@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, VertexId};
 use scx_check::Scope;
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent3d::{Extent3d, Hull3d};
@@ -31,13 +32,22 @@ use crate::assemble::{
     reversed, sew,
 };
 use crate::geom::{self, NotMade};
-use crate::import::{AsSurfaces, BuildError, Built, Import, Note, Recognition, Unbuilt, Waits};
+use crate::import::{
+    AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+};
 use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
+mod curveless;
 mod slivers;
+mod voids;
+
+use voids::Voids;
 
 type Result<T> = core::result::Result<T, BuildError>;
+
+/// A loop's uses, in order, and the caller's key of each use's edge.
+type KeyedUses = (Vec<(EdgeId, Sense)>, Vec<u64>);
 
 fn made(entity: u64, n: NotMade) -> BuildError {
     n.at(entity)
@@ -46,10 +56,24 @@ fn made(entity: u64, n: NotMade) -> BuildError {
 /// The file's side of a build: the exchange, its reader, and the assembly it feeds.
 struct Reading<'a> {
     ex: &'a Exchange,
+    /// The body being built.
+    body: &'a ImportedBody,
+    /// Each `EDGE_CURVE` of the body with no curve and the faces using it, made at the first
+    /// such edge ([`curveless::curveless_faces`]).
+    curveless: Option<BTreeMap<u64, Vec<[u64; 2]>>>,
+    /// What the build owes for the intersector's own fallbacks, noted on the operation when
+    /// the faces are read ([`Reading::curve_from_faces`]).
+    owed: Vec<Owed>,
     reader: Reader<'a>,
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
     joins: Joins,
+    /// The key of each `POLY_LOOP` side, by its two `CARTESIAN_POINT`s (lower id first):
+    /// sides no entity names, so each is keyed past the file's last entity
+    /// ([`Reading::poly_loop`]).
+    poly_sides: BTreeMap<[u64; 2], u64>,
+    /// The key the next new side takes.
+    next_side: u64,
 }
 
 /// Builds `body` from `ex` in `cx`'s document. The body is built once; the product tree
@@ -62,8 +86,81 @@ struct Reading<'a> {
 /// cannot be oriented, or records that do not finish; [`BuildError::Cancelled`] where
 /// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    let (body_out, parts) = run(ex, body, cx, None)?;
+    if let Some(keep) = exterior_facets(ex, body, *cx.doc) {
+        return exterior(ex, body, keep, cx);
+    }
+    let left = without_flat_voids(ex, body, *cx.doc);
+    let (body, flat) = left
+        .as_ref()
+        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
+    let (body_out, mut parts) = run(ex, body, cx, None)?;
+    parts.notes.splice(0..0, flat.iter().copied());
     finished(body, body_out, parts, None, cx)
+}
+
+/// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
+/// sheet ([`Voids::exterior_facets`]); `None` for any other body.
+fn exterior_facets(ex: &Exchange, body: &ImportedBody, doc: Document) -> Option<BTreeSet<u64>> {
+    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
+        return None;
+    }
+    Voids::new(ex, body, allowance_of(doc, body)).exterior_facets(body)
+}
+
+/// The faces `keep` of `body` ([`exterior_facets`]) as a sheet, each face on edges and
+/// vertices of its own: the file does not say how its triangles join, and a side may have
+/// more than two uses (the pin's `finish_exterior_facets`).
+fn exterior(
+    ex: &Exchange,
+    body: &ImportedBody,
+    mut keep: BTreeSet<u64>,
+    cx: &mut Cx<'_>,
+) -> Result<Built> {
+    let faces = keep.len();
+    // Each face once, the first time the body lists it.
+    let sheets = exploded(body, |f| keep.remove(&f.entity));
+    let join = allowance_of(*cx.doc, body);
+    let (out, mut parts) = run(ex, &sheets, cx, Some(join))?;
+    parts.notes.push(Note::ExteriorVoidsKept {
+        body: body.entity,
+        faces,
+    });
+    finished(&sheets, out, parts, None, cx)
+}
+
+/// `body` without its voids that enclose no volume ([`Voids::flat`]), with a note for each;
+/// `None` where it has none.
+fn without_flat_voids(
+    ex: &Exchange,
+    body: &ImportedBody,
+    doc: Document,
+) -> Option<(ImportedBody, Vec<Note>)> {
+    if body.kind != SolidOrSheet::Solid || body.shells.len() < 2 {
+        return None;
+    }
+    let flat = Voids::new(ex, body, allowance_of(doc, body)).flat(body);
+    if flat.is_empty() {
+        return None;
+    }
+    let notes = flat
+        .iter()
+        .filter_map(|&k| body.shells.get(k))
+        .map(|s| Note::FlatVoidLeftOut { shell: s.entity })
+        .collect();
+    let shells = body
+        .shells
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !flat.contains(k))
+        .map(|(_, s)| s.clone())
+        .collect();
+    Some((
+        ImportedBody {
+            shells,
+            ..body.clone()
+        },
+        notes,
+    ))
 }
 
 /// [`build`], and where the file's own topology leaves the body open, closes it through
@@ -103,9 +200,14 @@ pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -
 /// The body as one sheet per face, sewn at its allowance.
 fn close(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let join = allowance_of(*cx.doc, body);
+    let left = without_flat_voids(ex, body, *cx.doc);
+    let (body, flat) = left
+        .as_ref()
+        .map_or((body, &[][..]), |(b, n)| (b, n.as_slice()));
     let sheets = exploded(body, |_| true);
     let (exploded, parts) = run(ex, &sheets, cx, Some(join))?;
-    let (sewn, parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    let (sewn, mut parts, report) = sew(&exploded, parts, body.kind, join, cx)?;
+    parts.notes.splice(0..0, flat.iter().copied());
     finished(body, sewn, parts, Some(report), cx)
 }
 
@@ -354,9 +456,14 @@ fn run(
         .collect();
     let mut b = Reading {
         ex,
+        body,
+        curveless: None,
+        owed: Vec::new(),
         reader: Reader::new(ex, body.context.units),
         asm: Assembler::new(cx.doc, body.kind, body.context.uncertainty, shells, join),
         joins: Joins::default(),
+        poly_sides: BTreeMap::new(),
+        next_side: past_last_entity(ex),
     };
     b.joins(
         body,
@@ -386,6 +493,9 @@ fn run(
             let f = b.face(plan, k, &mut rec)?;
             b.asm.add_face(f);
         }
+    }
+    for owed in b.owed.drain(..) {
+        cx.scratch.owe(owed, None);
     }
     let finished = b.asm.finish(cx);
     // A step that saw the stop may have decided short of its answer (a join left unmade, a
@@ -480,6 +590,16 @@ pub fn import(
         built,
         unbuilt,
     })
+}
+
+/// The first id past every entity of `ex` (one past the largest; `u64::MAX` where the largest
+/// is that).
+fn past_last_entity(ex: &Exchange) -> u64 {
+    ex.sections
+        .iter()
+        .filter_map(|s| s.instances().last().map(|(id, _)| *id))
+        .max()
+        .map_or(1, |id| id.saturating_add(1))
 }
 
 /// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
@@ -676,22 +796,34 @@ impl Reading<'_> {
         let p = e
             .record("EDGE_CURVE")
             .ok_or_else(|| wrong(e, id, "EDGE_CURVE"))?;
-        let (v1, v2, g) = (
-            reference(id, p, 1)?,
-            reference(id, p, 2)?,
-            reference(id, p, 3)?,
-        );
-        let same = boolean(id, p, 4)?;
+        let (v1, v2) = (reference(id, p, 1)?, reference(id, p, 2)?);
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
-        let read = self.reader.curve(g).map_err(|x| x.within(id))?;
-        // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
-        // vertices, so the line's parameter need not be the file's.
-        let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
-        // A rational spline that is exactly a circle is that circle's arc (PF1123).
         let ends = [start.point(), end.point()];
         let closed = start.id() == end.id();
-        let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-            .unwrap_or(curve);
+        let (g, curve, same) = if matches!(p.get(3), Some(scx_p21::Param::Unset)) {
+            // Some exporters leave an edge between two faces without its curve (`$`): it is
+            // where the two faces' surfaces meet (PF1852). Its `same_sense` is the found
+            // curve's way from the start to the end.
+            if closed {
+                return Err(BuildError::Curveless {
+                    edge: id,
+                    cause: crate::import::Curveless::ClosesOnOneVertex,
+                });
+            }
+            let (curve, same) = self.curve_from_faces(id, ends, rec)?;
+            (id, curve, same)
+        } else {
+            let g = reference(id, p, 3)?;
+            let same = boolean(id, p, 4)?;
+            let read = self.reader.curve(g).map_err(|x| x.within(id))?;
+            // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
+            // vertices, so the line's parameter need not be the file's.
+            let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+            // A rational spline that is exactly a circle is that circle's arc (PF1123).
+            let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+                .unwrap_or(curve);
+            (g, curve, same)
+        };
         self.asm.add_edge(
             EdgeSpec {
                 entity: id,
@@ -704,6 +836,91 @@ impl Reading<'_> {
             rec.budget,
             rec.stop,
         )
+    }
+
+    /// The vertex at `CARTESIAN_POINT` `id` (a `POLY_LOOP`'s corner), one per point, keyed by
+    /// the point's id (the pin's `Builder::point_vertex`).
+    fn point_vertex(&mut self, id: u64) -> Result<Corner> {
+        if let Some(v) = self.asm.vertex_of(id) {
+            return Ok(v);
+        }
+        let q = self.reader.point(id)?;
+        self.asm.add_vertex(id, Point3::new(q[0], q[1], q[2]))
+    }
+
+    /// A `POLY_LOOP` (ISO 10303-42: a closed polygon of points, `params` its record) as edge
+    /// uses: a line from each point to the next and from the last back to the first, a point
+    /// written twice in a row once, and a last point that is the first left out (the pin's
+    /// `Builder::poly_loop`). Each point is a vertex and each side an edge, shared with every
+    /// other loop that has the same two points, as the faces of a `FACETED_BREP` share them;
+    /// a side runs from its point of the lower id. With the uses, each use's key.
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Degenerate`] naming the loop for one of fewer than three points or with a
+    /// side no longer than the body's allowance (the pin refuses both); the point reads'.
+    fn poly_loop(
+        &mut self,
+        lid: u64,
+        params: &[scx_p21::Param],
+        rec: &mut geom::Recognize<'_>,
+    ) -> Result<KeyedUses> {
+        let mut pts = refs(lid, params, 1)?;
+        pts.dedup();
+        if pts.len() > 1 && pts.first() == pts.last() {
+            pts.pop();
+        }
+        if pts.len() < 3 {
+            return Err(BuildError::Degenerate { edge: lid });
+        }
+        let mut uses = Vec::with_capacity(pts.len());
+        let mut keys = Vec::with_capacity(pts.len());
+        for (k, &a) in pts.iter().enumerate() {
+            let b = pts.get((k + 1) % pts.len()).copied().unwrap_or(a);
+            let pair = [a.min(b), a.max(b)];
+            let key = if let Some(&key) = self.poly_sides.get(&pair) {
+                key
+            } else {
+                let key = self.next_side;
+                // Keys past `u64::MAX` are none: no key is given twice.
+                self.next_side =
+                    key.checked_add(1)
+                        .ok_or(BuildError::TableFull(scx_brep::TableFull {
+                            kind: scx_brep::EntityKind::Edge,
+                        }))?;
+                self.poly_sides.insert(pair, key);
+                key
+            };
+            let (edge, way) = if let Some(e) = self.asm.edge_of(key) {
+                e
+            } else {
+                let (start, end) = (self.point_vertex(pair[0])?, self.point_vertex(pair[1])?);
+                if (end.point() - start.point()).length() <= self.asm.allowance() {
+                    return Err(BuildError::Degenerate { edge: lid });
+                }
+                let line = Line::through(start.point(), end.point()).map_err(|e| {
+                    BuildError::Geometry {
+                        entity: lid,
+                        cause: GeomCause::Curve(e),
+                    }
+                })?;
+                self.asm.add_edge(
+                    EdgeSpec {
+                        entity: key,
+                        curve_entity: lid,
+                        curve: Curve::Line(line),
+                        start,
+                        end,
+                        same_sense: true,
+                    },
+                    rec.budget,
+                    rec.stop,
+                )?
+            };
+            uses.push((edge, along((a < b) == (way == Sense::Forward))));
+            keys.push(key);
+        }
+        Ok((uses, keys))
     }
 
     /// The part of the spindle torus `read` that a face bounded by `loops` and `points` is
@@ -767,6 +984,22 @@ impl Reading<'_> {
                 // A point bound: the seam pass takes it where it is a pole.
                 let v = self.vertex(reference(lid, vp, 1)?)?;
                 points.push(v.id());
+                continue;
+            }
+            if let Some(pp) = le.record("POLY_LOOP") {
+                let (mut uses, mut keys) = self.poly_loop(lid, pp, rec)?;
+                if orientation == plan.reversed {
+                    uses = reversed(&uses);
+                    keys.reverse();
+                }
+                for (&key, &(_, sense)) in keys.iter().zip(&uses) {
+                    self.asm.copy_use(key, sense);
+                }
+                loops.push(BoundSpec {
+                    uses,
+                    outer,
+                    pcurves: Vec::new(),
+                });
                 continue;
             }
             let lp = le

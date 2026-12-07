@@ -546,7 +546,7 @@ fn seam(face: Face<'_>, edge: EdgeId) -> bool {
 
 /// The curve of a face's edge slid by `v`, its interval, and the surface it sweeps
 /// ([`slid_surface`]); [`SweepSolidUnsupported::SlidEdge`] where none is built.
-fn slid_wall(
+pub(crate) fn slid_wall(
     edge: Edge<'_>,
     v: Vec3,
     zone: f64,
@@ -618,8 +618,8 @@ fn check_edge(body: &Brep, e: EdgeId, step: Move, zone: f64) -> Result<EdgeSweep
     })
 }
 
-/// The surface a slid edge sweeps: a plane for a line, a cylinder for a circle slid along
-/// its axis, the exact NURBS extrusion of another curve where [`slid_form`] proves it;
+/// The surface a slid edge sweeps: a plane for a line and for a circle slid in its plane, a
+/// cylinder for a circle slid along its axis, the exact NURBS extrusion of another curve where [`slid_form`] proves it;
 /// `None` for any other.
 fn slid_surface(
     curve: &Curve,
@@ -638,6 +638,10 @@ fn slid_surface(
             Some(Surface::Cylinder(
                 Cylinder::new(*c.frame(), c.radius(), Sense::Forward).map_err(MakeError::from)?,
             ))
+        }
+        // A circle slid in its own plane: the wall is flat, its plane (the pin's `flat_wall`).
+        Curve::Circle(c) if v.dot(c.frame().z().as_vec()).abs() <= zone => {
+            Some(Surface::Plane(Plane::new(*c.frame())))
         }
         _ => slid_form(curve, interval, [p, q], v, zone),
     })
@@ -659,7 +663,12 @@ fn slid_form(
     zone: f64,
 ) -> Option<Surface> {
     use scx_nurbs::{KnotVector, NurbsCurve};
-    let form = curve.nurbs_over(interval).ok()?;
+    let form = match curve {
+        Curve::Circle(c) if interval.max() - interval.min() <= 0.25 * TAU => {
+            standard_arc(c, interval)?
+        }
+        _ => curve.nurbs_over(interval).ok()?,
+    };
     if !form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) {
         return None;
     }
@@ -675,6 +684,28 @@ fn slid_form(
     let path = NurbsCurve::new(knots, vec![[0.0; 3], [v.x, v.y, v.z]], None).ok()?;
     let surface = scx_nurbs_surface::NurbsSurface::translational(&form, &path).ok()?;
     Some(Surface::Nurbs(Arc::new(surface)))
+}
+
+/// A circle's arc over `interval`, at most a quarter turn (one span of the circle's own
+/// form, [`Curve::nurbs_over`]), as the one rational quadratic span in standard form: its
+/// end weights 1 and middle `cos(half the angle)`, on the interval. Its iso curves on the
+/// slid surface are then the arcs the exact pcurve writer reads in the circle's own angle
+/// (`scx_surface`'s conic iso, row PF500); the circle's form trimmed off its quarters has
+/// unequal end weights, which it does not read.
+fn standard_arc(c: &Circle, interval: Extent1d) -> Option<scx_nurbs::NurbsCurve<3>> {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let (a, b) = (interval.min(), interval.max());
+    let half = fmath::cos(0.5 * (b - a));
+    let o = c.frame().origin();
+    let at = |t: f64| Curve::Circle(*c).point(t);
+    let mid = o + (at(0.5 * (a + b)) - o) * (1.0 / half);
+    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).ok()?;
+    NurbsCurve::new(
+        knots,
+        vec![at(a).to_array(), mid.to_array(), at(b).to_array()],
+        Some(vec![1.0, half, 1.0]),
+    )
+    .ok()
 }
 
 /// The pin's `EdgeSweptOntoBody`: an edge between two planar faces of a solid slid with no

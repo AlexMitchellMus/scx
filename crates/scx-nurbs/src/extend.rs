@@ -141,7 +141,7 @@ impl<'a> Continuation<'a> {
                 let alpha = (t - lo) / (hi - lo);
                 gain = gain.max(alpha.abs() + (1.0 - alpha).abs());
                 let (a, b) = (*d.get(j)?, *d.get(j - 1)?);
-                *d.get_mut(j)? = P::affine(alpha, a, b);
+                *d.get_mut(j)? = P::affine(alpha, 1.0 - alpha, a, b);
             }
             let grown = gain * (1.0 + gamma(4));
             e = (grown * e + gamma(12) * (grown + 1.0) * size) * (1.0 + gamma(4));

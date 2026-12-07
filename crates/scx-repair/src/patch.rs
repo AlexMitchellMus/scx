@@ -108,9 +108,9 @@ use scx_brep::{
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_make::{
-    CurvatureJump, InnerJoin, IsoSpec, MatchedAcross, MatchedSpec, MatchedStation, Neighbour,
-    PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill, n_sided, n_sided_tangent,
-    stands_as_height_field,
+    CurvatureJump, InnerJoin, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec, MatchedStation,
+    Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill, n_sided,
+    n_sided_tangent, stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -535,13 +535,20 @@ fn patch(
             neighbour_joins(&result, &p.faces, &mut budget, cx.stop)
                 .map_err(|e| at_item(e, item, at))?
         };
+        // An isoparametric fill's own joins, between its patches, proved on the result.
+        let inner = if matches!(p.fill, Fill::Iso) && p.faces.len() > 1 {
+            inner_joins(&result, &p.faces, &mut budget, cx.stop)
+                .map_err(|e| at_item(e, item, at))?
+        } else {
+            p.inner
+        };
         holes.push(Hole {
             item,
             edges,
             fill: p.fill,
             faces: p.faces,
             joins,
-            inner: p.inner,
+            inner,
             jumps: p.jumps,
             matched: p.matched,
         });
@@ -875,6 +882,7 @@ fn place(
             runs,
             brep: sheet,
             inner: &inner,
+            pieces: None,
             face_sides,
         },
         doc,
@@ -921,7 +929,29 @@ struct FaceAcross<'a> {
     bend: bool,
 }
 
-impl MatchSide<'_> {
+impl<'a> MatchSide<'a> {
+    /// The part of the side between fractions `lo` and `hi` of its run, run the same way.
+    fn part(&self, lo: f64, hi: f64) -> Option<MatchSide<'a>> {
+        // The run's own end exactly at its end.
+        let at = |t: f64| match (t >= 1.0, self.sense) {
+            (true, Sense::Forward) => self.interval.max(),
+            (true, Sense::Reversed) => self.interval.min(),
+            (false, _) => self.at(t),
+        };
+        let (a, b) = (at(lo), at(hi));
+        Some(MatchSide {
+            curve: self.curve,
+            interval: Extent1d::new(a.min(b), a.max(b))?,
+            sense: self.sense,
+            across: self.across.as_ref().map(|f| FaceAcross {
+                surface: f.surface,
+                pcurve: f.pcurve,
+                fin: f.fin,
+                bend: f.bend,
+            }),
+        })
+    }
+
     /// The edge's parameter at `t` of the patch's run (0 at its start).
     fn at(&self, t: f64) -> f64 {
         let (a, b) = (self.interval.min(), self.interval.max());
@@ -992,6 +1022,23 @@ impl MatchSide<'_> {
     }
 }
 
+/// Whether the loop turns a corner where each side starts: the side arriving and the one
+/// leaving go different ways, by more than [`CORNER_TURN_DEG`].
+fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
+    let n = sides.len();
+    let turn = scx_num::fmath::cos(CORNER_TURN_DEG.to_radians());
+    let mut corner = vec![false; n];
+    for (k, slot) in corner.iter_mut().enumerate() {
+        let (Some(a), Some(b)) = (sides.get((k + n - 1) % n), sides.get(k)) else {
+            return Err(defect());
+        };
+        if let (Some(arrive), Some(leave)) = (a.tangent(1.0), b.tangent(0.0)) {
+            *slot = arrive.dot(leave) < turn;
+        }
+    }
+    Ok(corner)
+}
+
 /// The hole filled by the pin's matched fill (`fill::matched_patch` over
 /// `fill_matched::fill_matched`): one height field over the loop's plane, through `points`
 /// (row PF1797), meeting the faces round it as `continuity` asks: G1 within
@@ -1003,8 +1050,9 @@ impl MatchSide<'_> {
 ///
 /// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
 /// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
-/// fill); where it does not, through points on four sides meeting at corners, the pin's
-/// isoparametric fill ([`scx_make::iso_fill`], PF1799), else `None`, for the caller's
+/// fill); where it does not, through points, the pin's isoparametric fill
+/// ([`scx_make::iso_fill`], PF1799) on a loop it lays out (four corners, five or more
+/// corners, or a loop of fewer than three corners in four pieces), else `None`, for the caller's
 /// tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
 /// `a_five_sided_window_fills_g1` holds under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
@@ -1072,17 +1120,7 @@ fn place_matched(
         });
     }
     let n = sides.len();
-    // A corner where the loop turns: the edge arriving and the one leaving go different ways.
-    let turn = scx_num::fmath::cos(CORNER_TURN_DEG.to_radians());
-    let mut corner = vec![false; n];
-    for (k, slot) in corner.iter_mut().enumerate() {
-        let (Some(a), Some(b)) = (sides.get((k + n - 1) % n), sides.get(k)) else {
-            return Err(defect());
-        };
-        if let (Some(arrive), Some(leave)) = (a.tangent(1.0), b.tangent(0.0)) {
-            *slot = arrive.dot(leave) < turn;
-        }
-    }
+    let corner = corners(&sides)?;
     let no_station = |k: usize| {
         Fail::Item(PatchCause::Patch {
             edges: edges.clone(),
@@ -1143,28 +1181,70 @@ fn place_matched(
     // decision (PF1792)
     if !g2 && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
         // Through points on a loop no height field takes: the pin's general fill
-        // (`fill_iso::iso_fill`, row PF1799) where it is four sides each a corner, decided
-        // here from the loop before any fill; other loops are the caller's.
+        // (`fill_iso::iso_fill`, row PF1799), its layout decided here from the loop before
+        // any fill; loops with no layout here are the caller's.
         // perf: new work where the loop was refused before; on the G1 box top the whole
-        // patch_edges (fill, join, proofs) takes about 37 ms against the pin's 10.5 ms for
-        // its fill alone (patch_edges_report, no stitch).
-        if points.is_empty() || n != 4 || !corner.iter().all(|c| *c) {
+        // patch_edges (fill, join, proofs) takes about 37 ms (the fill 25.5) against the
+        // pin's 10.5 ms for its patch_edges_report (no stitch); on the G1 cylinder end
+        // through 4 guides (ring) 1246 ms (the fill 610) against the pin's 518.
+        if points.is_empty() {
             return Ok(None);
         }
-        let mut four = Vec::with_capacity(4);
+        // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
+        // pieces of its parameter, of two edges in two each.
+        let per = match n {
+            1 => 4,
+            2 => 2,
+            _ => 1,
+        };
+        let mut pieces = Vec::with_capacity(n * per);
         for side in &sides {
-            four.push(PatchSide::new(side.curve.clone(), side.interval));
+            for j in 0..per {
+                let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
+                pieces.push(side.part(lo, hi).ok_or_else(defect)?);
+            }
         }
-        let four = <&[PatchSide; 4]>::try_from(four.as_slice()).map_err(|_| defect())?;
+        let piece_corner = corners(&pieces)?;
+        let Some(layout) = IsoLayout::of(&piece_corner) else {
+            return Ok(None);
+        };
+        let mut piece_stations =
+            |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+                let side = pieces
+                    .get(k)
+                    .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))?;
+                ts.iter()
+                    .map(|&t| {
+                        let at_corner = t == 0.0 && piece_corner.get(k).copied().unwrap_or(false);
+                        side.station(t, at_corner)
+                            .map(|s| s.0)
+                            .ok_or(PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)))
+                    })
+                    .collect()
+            };
+        let patch_sides: Vec<PatchSide> = pieces
+            .iter()
+            .map(|p| PatchSide::new(p.curve.clone(), p.interval))
+            .collect();
         let spec = IsoSpec {
             tol,
             angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
+            corner_turn: CORNER_TURN_DEG.to_radians(),
             points,
         };
         let made = PlainCx::metered(budget, &doc, stop, |cx| {
-            iso_fill(four, &mut stations, &spec, cx)
+            iso_fill(&patch_sides, &mut piece_stations, &spec, cx)
         })
         .map_err(|e| failed(e, edges.clone()))?;
+        // One patch is joined by its corners; the others by their pieces, each run's in its
+        // order.
+        let by_run = (layout != IsoLayout::One).then(|| {
+            made.faces
+                .borders
+                .chunks(per)
+                .map(|c| c.iter().flatten().copied().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        });
         let faces = join_in(
             body,
             t,
@@ -1172,6 +1252,7 @@ fn place_matched(
                 runs,
                 brep: made.body,
                 inner: &[],
+                pieces: by_run,
                 face_sides,
             },
             doc,
@@ -1496,6 +1577,10 @@ struct Sheet<'a> {
     brep: Brep,
     /// An n-sided patch's inner joins; empty for a Coons patch.
     inner: &'a [InnerJoin],
+    /// For each run, the sheet's edges along it in its order, each run the run's way, where
+    /// the sheet gives them (an isoparametric fill about a centre or in a ring); `None` where
+    /// they are found from the hole's corners.
+    pieces: Option<Vec<Vec<EdgeId>>>,
     face_sides: [scx_brep::ShellId; 2],
 }
 
@@ -1517,19 +1602,7 @@ fn borders(
     m: &Brep,
     zone: f64,
 ) -> Result<(BTreeMap<VertexId, VertexId>, Vec<Border>), Fail> {
-    let mut corner: BTreeMap<VertexId, VertexId> = BTreeMap::new();
-    for v in m.vertices() {
-        let mut near = s.runs.iter().filter(|r| {
-            body.vertex(r.start)
-                .is_some_and(|b| (b.point() - v.point()).length() <= zone)
-        });
-        if let Some(r) = near.next() {
-            if near.next().is_some() {
-                return Err(defect());
-            }
-            corner.insert(v.id(), r.start);
-        }
-    }
+    let corner = corner_vertices(body, s, m, zone)?;
     // An n-sided patch's middle of side `i`: its inner edge `i`'s end that is not the centre.
     let mut middle: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (i, j) in s.inner.iter().enumerate() {
@@ -1593,6 +1666,51 @@ fn borders(
     Ok((corner, out))
 }
 
+/// The sheet's vertices at the hole's corners: each within `zone` of exactly one run's
+/// start.
+fn corner_vertices(
+    body: &Brep,
+    s: &Sheet<'_>,
+    m: &Brep,
+    zone: f64,
+) -> Result<BTreeMap<VertexId, VertexId>, Fail> {
+    let mut corner: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    for v in m.vertices() {
+        let mut near = s.runs.iter().filter(|r| {
+            body.vertex(r.start)
+                .is_some_and(|b| (b.point() - v.point()).length() <= zone)
+        });
+        if let Some(r) = near.next() {
+            if near.next().is_some() {
+                return Err(defect());
+            }
+            corner.insert(v.id(), r.start);
+        }
+    }
+    Ok(corner)
+}
+
+/// The sheet `m`'s border edges by run, as [`Sheet::pieces`] gives them, each with whether
+/// the sheet's face runs it the hole's way.
+fn piece_borders(m: &Brep, pieces: &[Vec<EdgeId>]) -> Result<Vec<Border>, Fail> {
+    let mut out = Vec::new();
+    for (run, edges) in pieces.iter().enumerate() {
+        for &edge in edges {
+            let e = m.edge(edge).ok_or_else(defect)?;
+            let mut fins = e.fins();
+            let (Some(fin), None) = (fins.next(), fins.next()) else {
+                return Err(defect());
+            };
+            out.push(Border {
+                edge,
+                run,
+                with: fin.sense == Sense::Forward,
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// MK11's sheet joined into `t` at the hole (module docs): its faces and inner joins in the
 /// draft's ids.
 fn join_in(
@@ -1605,14 +1723,23 @@ fn join_in(
 ) -> Result<(Vec<FaceId>, Vec<Join>), Fail> {
     let zone = doc.resolution().zone().mm();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
-    let (corner, mut border) = borders(body, s, &s.brep, zone)?;
+    let (corner, mut border) = match &s.pieces {
+        Some(p) => (
+            corner_vertices(body, s, &s.brep, zone)?,
+            piece_borders(&s.brep, p)?,
+        ),
+        None => borders(body, s, &s.brep, zone)?,
+    };
     // A sheet that runs the hole the wrong way is turned over; its ids are kept.
     let turned;
     let m = if border.first().is_some_and(|b| !b.with) {
         let mut d = s.brep.edit();
         d.reverse_sheet(&doc).map_err(|_| defect())?;
         turned = d.finish(&doc).map_err(|_| defect())?.0;
-        border = borders(body, s, &turned, zone)?.1;
+        border = match &s.pieces {
+            Some(p) => piece_borders(&turned, p)?,
+            None => borders(body, s, &turned, zone)?.1,
+        };
         &turned
     } else {
         &s.brep
@@ -1645,7 +1772,46 @@ fn join_in(
         let mine: Vec<&Border> = border.iter().filter(|b| b.run == i).collect();
         let old = body.edge(r.edge).ok_or_else(defect)?.ends();
         let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
-        if let [one] = mine.as_slice() {
+        if s.pieces.is_some() {
+            // The pieces replace the hole's edge, round the face the other way: from the
+            // run's end back to its start.
+            let mut at = r.end;
+            let mut uses = Vec::with_capacity(mine.len());
+            for b in mine.iter().rev() {
+                let mut g = m.edge(b.edge).ok_or_else(defect)?.geometry().clone();
+                g.ends = map_ends(g.ends)?;
+                let [p, q] = g.ends;
+                let (sense, next) = if q == at {
+                    (Sense::Reversed, p)
+                } else if p == at {
+                    (Sense::Forward, q)
+                } else {
+                    return Err(defect());
+                };
+                let x = t.add_edge(g).map_err(|_| defect())?;
+                es.insert(b.edge, x);
+                uses.push(EdgeUse::new(x, sense, placeholder.clone()));
+                at = next;
+            }
+            if at != r.start {
+                return Err(defect());
+            }
+            let found = t
+                .edit_face(round, |f| {
+                    for l in &mut f.loops {
+                        if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
+                            l.uses.splice(at..=at, uses.iter().cloned());
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .ok_or_else(defect)?;
+            if !found {
+                return Err(defect());
+            }
+            t.remove_edge(r.edge).ok_or_else(defect)?;
+        } else if let [one] = mine.as_slice() {
             // The hole's edge takes the side's curve and direction.
             let g = m.edge(one.edge).ok_or_else(defect)?.geometry();
             let ends = map_ends(g.ends)?;
@@ -1923,6 +2089,41 @@ fn off_plane(curve: &Curve, interval: Extent1d, o: Point3, z: Vec3) -> Option<f6
         _ => return None,
     };
     bound.is_finite().then_some(bound)
+}
+
+/// The edges between two of the patch's faces, in id order, with their tangency.
+fn inner_joins(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Join>, RepairError> {
+    let mine: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut pairs: BTreeMap<EdgeId, [FaceId; 2]> = BTreeMap::new();
+    for &f in faces {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let Some(e) = body.edge(u.edge) else { continue };
+            if let Some(other) = e
+                .fins()
+                .map(|x| x.face)
+                .find(|g| *g != f && mine.contains(g))
+            {
+                pairs.entry(u.edge).or_insert([f, other]);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for (edge, faces) in pairs {
+        if let Some(tangency) = tangency::across(body, edge, faces, budget, stop)? {
+            out.push(Join {
+                edge,
+                faces,
+                tangency,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// The edges between the patch's faces and others, in id order, with their tangency.

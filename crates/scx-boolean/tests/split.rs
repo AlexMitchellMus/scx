@@ -1093,3 +1093,222 @@ fn a_box_by_a_fitted_offset_tool_is_split_within_its_nets_bound() {
         assert!((got - want).abs() <= slack, "got {got}, want {want}");
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Sheets ending in a face or on an edge of the body (the pin's #20838 split tests).
+
+/// The rectangle `o + u U + v V`, `u` in `us`, `v` in `vs`, as one sheet face whose normal
+/// is `U x V` (the pin's split tests' `plane`).
+fn rectangle(
+    o: [f64; 3],
+    u: [f64; 3],
+    v: [f64; 3],
+    us: [f64; 2],
+    vs: [f64; 2],
+    doc: Document,
+) -> (Brep, FaceId) {
+    let at = |a: f64, b: f64| [0, 1, 2].map(|i| o[i] + a * u[i] + b * v[i]);
+    let corners = [
+        at(us[0], vs[0]),
+        at(us[1], vs[0]),
+        at(us[1], vs[1]),
+        at(us[0], vs[1]),
+    ];
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    let (s, faces) = sheet(&[(&corners, n)], doc);
+    (s, faces[0])
+}
+
+fn by_rectangle(body: &Brep, tool: &(Brep, FaceId)) -> Result<Sides, BooleanError> {
+    cut(
+        body,
+        &Tool::Sheet {
+            sheet: &tool.0,
+            facing: tool.1,
+        },
+    )
+}
+
+#[test]
+fn a_box_by_a_sheet_ending_in_a_face() {
+    // The pin's `body_by_a_tool_ending_in_a_face` (#20838): the plane x = 3 with one edge in
+    // the cube's bottom, its top, its side y = 0 or its side y = 10, reaching over the cube
+    // elsewhere, then with all four edges in those faces (the cube's own section). An edge
+    // of the sheet lying in a face of the body leaves it on one side of the sheet only.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    for (us, vs) in [
+        ([-1.0, 11.0], [0.0, 11.0]),
+        ([-1.0, 11.0], [-1.0, 10.0]),
+        ([0.0, 11.0], [-1.0, 11.0]),
+        ([-1.0, 10.0], [-1.0, 11.0]),
+        ([0.0, 10.0], [0.0, 10.0]),
+    ] {
+        let tool = rectangle(
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            us,
+            vs,
+            doc,
+        );
+        let s = by_rectangle(&body, &tool)
+            .unwrap_or_else(|e| panic!("y in {us:?}, z in {vs:?}: {e:?}"));
+        sound(&body, &s);
+        assert_eq!((s.front.len(), s.back.len()), (1, 1), "{us:?} {vs:?}");
+        // the sheet's normal is +x: behind it x < 3
+        close(side_volume(&s.done.body, &s.back), 300.0);
+        close(side_volume(&s.done.body, &s.front), 700.0);
+        on_side(
+            &s.done.body,
+            &s.front,
+            [3.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            1.0,
+        );
+        on_side(
+            &s.done.body,
+            &s.back,
+            [3.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            -1.0,
+        );
+    }
+}
+
+#[test]
+fn a_box_by_a_sheet_ending_on_edges() {
+    // The pin's `body_by_a_tool_ending_on_edges`: the plane through two opposite upright
+    // edges of the 3 x 4 x 10 box, as wide as its diagonal (5). Each half is a prism on a
+    // 3-4-5 triangle, 60.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [3.0, 4.0, 10.0], doc);
+    let tool = rectangle(
+        [0.0; 3],
+        [0.6, 0.8, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 5.0],
+        [-1.0, 11.0],
+        doc,
+    );
+    let s = by_rectangle(&body, &tool).unwrap();
+    sound(&body, &s);
+    assert_eq!((s.front.len(), s.back.len()), (1, 1));
+    close(side_volume(&s.done.body, &s.back), 60.0);
+    close(side_volume(&s.done.body, &s.front), 60.0);
+    // the normal is (0.8, -0.6, 0): the corner (3, 0) is in front
+    on_side(&s.done.body, &s.front, [0.0; 3], [0.8, -0.6, 0.0], 1.0);
+}
+
+#[test]
+fn a_box_by_a_leaning_sheet_ending_in_a_face() {
+    // The pin's `body_by_a_leaning_tool_ending_in_a_face`: a sheet leaning 60 degrees on the
+    // cube's bottom and ending in it, at x = 3 leaning towards +x and at x = 7 towards -x.
+    // It leaves through the top 10/sqrt(3) further on, so the cube's section on the foot's
+    // side is a trapezium of area 30 + 50/sqrt(3).
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let h = 3.0_f64.sqrt() / 2.0;
+    let foot_side = 300.0 + 500.0 / 3.0_f64.sqrt();
+    for (at, lean, behind) in [(3.0, 0.5, foot_side), (7.0, -0.5, 1000.0 - foot_side)] {
+        let tool = rectangle(
+            [at, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [lean, 0.0, h],
+            [-1.0, 11.0],
+            [0.0, 12.0],
+            doc,
+        );
+        let s = by_rectangle(&body, &tool).unwrap_or_else(|e| panic!("from x = {at}: {e:?}"));
+        sound(&body, &s);
+        close(side_volume(&s.done.body, &s.back), behind);
+        close(side_volume(&s.done.body, &s.front), 1000.0 - behind);
+    }
+}
+
+#[test]
+fn a_cylinder_by_a_sheet_ending_in_its_wall() {
+    // The pin's `body_by_a_tool_ending_in_a_curved_face`: a sheet as wide as the chord it
+    // cuts in the cylinder of radius 5 and height 10, ending in the wall on both sides.
+    // Through the axis each half is 125 pi; at x = 3 (the chord from y = -4 to 4) the
+    // segment in front is 10 (25 acos(3/5) - 12).
+    let doc = Document::default();
+    let body = cylinder(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let whole = 250.0 * PI;
+    let segment = 10.0 * (25.0 * scx_num::fmath::acos(0.6) - 12.0);
+    for (at, half_width, in_front) in [(0.0, 5.0, whole / 2.0), (3.0, 4.0, segment)] {
+        let tool = rectangle(
+            [at, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-half_width, half_width],
+            [-1.0, 11.0],
+            doc,
+        );
+        let s = by_rectangle(&body, &tool).unwrap_or_else(|e| panic!("at x = {at}: {e:?}"));
+        sound(&body, &s);
+        close(side_volume(&s.done.body, &s.back), whole - in_front);
+        close(side_volume(&s.done.body, &s.front), in_front);
+    }
+}
+
+#[test]
+fn a_sheet_touching_the_body_from_outside_does_not_divide() {
+    // The pin's `body_touched_by_a_tool_from_outside_is_refused`: the plane x = 3 below the
+    // cube with its edge in the bottom (right across it, or over a part of it) or above it
+    // with its edge in the top; and a slab, a roof over it and a pillar between them cut by
+    // the plane x = 7 through the slab and the pillar up to the roof's underside, the roof
+    // still joining the two sides.
+    let doc = Document::default();
+    let refused = BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide));
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    for (us, vs) in [
+        ([-1.0, 11.0], [-5.0, 0.0]),
+        ([2.0, 8.0], [-5.0, 0.0]),
+        ([-1.0, 11.0], [10.0, 15.0]),
+    ] {
+        let tool = rectangle(
+            [3.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            us,
+            vs,
+            doc,
+        );
+        assert_eq!(
+            by_rectangle(&body, &tool).unwrap_err(),
+            refused,
+            "y in {us:?}, z in {vs:?}"
+        );
+    }
+    let slab = cuboid([0.0; 3], [10.0, 10.0, 4.0], doc);
+    let pillar = cuboid([5.0, 0.0, 4.0], [10.0, 2.0, 6.0], doc);
+    let roof = cuboid([0.0, 0.0, 6.0], [10.0, 10.0, 8.0], doc);
+    let roofed = run(|cx| {
+        let lower = boolean(&slab, &pillar, BooleanOp::Union, cx)?.body;
+        boolean(&lower, &roof, BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    close(volume(&roofed), 400.0 + 20.0 + 200.0);
+    let tool = rectangle(
+        [7.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 11.0],
+        [-1.0, 6.0],
+        doc,
+    );
+    assert_eq!(by_rectangle(&roofed, &tool).unwrap_err(), refused);
+}

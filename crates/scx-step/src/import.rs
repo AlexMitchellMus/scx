@@ -13,6 +13,7 @@ use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_p21::P21Error;
+use scx_ssi::SsiError;
 use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Surface, SurfaceError};
 
@@ -103,6 +104,14 @@ pub enum BuildError {
     },
     /// An entity is not what its place needs.
     Malformed(Box<P21Error>),
+    /// An `EDGE_CURVE` the file gives no curve (`$`) whose curve cannot be found where its two
+    /// faces meet (the pin's `Builder::curve_from_faces`).
+    Curveless {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Why.
+        cause: Curveless,
+    },
     /// A curve or surface whose numbers do not make its kind.
     Geometry {
         /// The curve or surface entity.
@@ -111,9 +120,10 @@ pub enum BuildError {
         cause: GeomCause,
     },
     /// An edge whose vertices are the same point of a curve that does not close, or two
-    /// vertices at the same parameter of one: an edge of no length.
+    /// vertices at the same parameter of one: an edge of no length. Also a `POLY_LOOP` of
+    /// fewer than three points or with a side of no length.
     Degenerate {
-        /// The `EDGE_CURVE`.
+        /// The `EDGE_CURVE` (or the `POLY_LOOP`).
         edge: u64,
     },
     /// A gap the budget did not decide: the body is not built rather than built on a
@@ -205,7 +215,8 @@ impl BuildError {
             Self::Geometry { cause, .. } => match cause {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
-                GeomCause::Curve(_) | GeomCause::Placement => ErrorKind::Refused,
+                GeomCause::Curve(e) => e.kind(),
+                GeomCause::Placement => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }
@@ -213,6 +224,7 @@ impl BuildError {
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
+            Self::Curveless { cause, .. } => cause.kind(),
             Self::Undecided { .. } => ErrorKind::Exhausted,
             Self::Gap { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
@@ -232,6 +244,7 @@ impl BuildError {
             Self::Malformed(e) => e.name(),
             Self::Geometry { .. } => "step_bad_geometry",
             Self::Degenerate { .. } => "step_degenerate_edge",
+            Self::Curveless { .. } => "step_curveless_edge",
             Self::Undecided { .. } => "step_gap_undecided",
             Self::PastPatch { .. } => "step_edge_past_patch",
             Self::GapPastBody { .. } => "step_gap_past_body",
@@ -263,6 +276,7 @@ impl fmt::Display for BuildError {
                 GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),
             },
             Self::Degenerate { edge } => write!(f, "edge #{edge} has no length"),
+            Self::Curveless { edge, cause } => write!(f, "edge #{edge}: {cause}"),
             Self::Undecided {
                 entity,
                 gap,
@@ -308,6 +322,107 @@ impl From<TableFull> for BuildError {
 impl From<P21Error> for BuildError {
     fn from(e: P21Error) -> Self {
         Self::Malformed(Box::new(e))
+    }
+}
+
+/// Why an `EDGE_CURVE` with no curve (`$`) is not rebuilt where its faces meet
+/// ([`BuildError::Curveless`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Curveless {
+    /// It closes on one vertex, or on two at one point: there are no two points to find the
+    /// curve between.
+    ClosesOnOneVertex,
+    /// Other than two faces of the body use it: this many.
+    Faces(usize),
+    /// Its two faces' surfaces do not meet along it.
+    Apart {
+        /// The two faces.
+        faces: [u64; 2],
+        /// Why.
+        why: Apart,
+    },
+}
+
+impl Curveless {
+    /// The class of the cause (01 §5): the intersector's own where it refused, else a
+    /// refusal.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Apart {
+                why: Apart::Intersector(e),
+                ..
+            } => e.kind(),
+            _ => ErrorKind::Refused,
+        }
+    }
+}
+
+impl fmt::Display for Curveless {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ClosesOnOneVertex => f.write_str("an edge with no curve that closes on one vertex"),
+            Self::Faces(0) => f.write_str("an edge with no curve that no face uses"),
+            Self::Faces(1) => f.write_str(
+                "an edge with no curve that only one face uses, so no curve can be found from its faces",
+            ),
+            Self::Faces(n) => write!(f, "an edge with no curve that {n} faces use"),
+            Self::Apart { faces: [a, b], why } => write!(
+                f,
+                "an edge with no curve whose faces do not meet along it (faces #{a} and #{b}: {why})"
+            ),
+        }
+    }
+}
+
+/// Why two faces' surfaces do not meet along an edge with no curve ([`Curveless::Apart`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Apart {
+    /// A vertex lies farther than the body's allowance off a face's surface.
+    VertexOff {
+        /// The face.
+        face: u64,
+        /// The vertex's distance from the surface, in millimetres.
+        distance: f64,
+    },
+    /// A face's surface has no parameter box round the two vertices (a speed of zero, a pole,
+    /// with the range open).
+    NoBox {
+        /// The face.
+        face: u64,
+    },
+    /// The intersector refused the pair.
+    Intersector(SsiError),
+    /// No piece of where the surfaces meet runs through both vertices.
+    NoPiece,
+    /// The piece through both vertices is a whole closed curve on which they stand so nearly
+    /// opposite that, each known only to the allowance, they do not tell which arc the edge is.
+    EitherWay,
+    /// The traced curve is proved only farther than the body's allowance from the surfaces:
+    /// this far, in millimetres.
+    Off(f64),
+}
+
+impl fmt::Display for Apart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VertexOff { face, distance } => write!(
+                f,
+                "a vertex lies {distance:e} mm off the surface of face #{face}"
+            ),
+            Self::NoBox { face } => write!(
+                f,
+                "the surface of face #{face} has no parameter box round the vertices"
+            ),
+            Self::Intersector(e) => write!(f, "the intersection: {e}"),
+            Self::NoPiece => f.write_str("no piece of the intersection runs through both vertices"),
+            Self::EitherWay => f.write_str(
+                "the vertices stand opposite on a closed intersection curve, so either arc is the edge",
+            ),
+            Self::Off(d) => write!(f, "the traced curve lies {d:e} mm off the surfaces"),
+        }
     }
 }
 
@@ -421,6 +536,34 @@ pub enum Note {
         face: u64,
         /// The pairs of long edges made one (none for a face of short edges alone).
         pairs: usize,
+    },
+    /// The `EDGE_CURVE` names no curve (`$`, as some exporters write an edge between two
+    /// faces): its curve is where its two faces' surfaces meet, found by the intersector (the
+    /// pin's `Builder::curve_from_faces`, counted in its "edges with no curve rebuilt from
+    /// their faces' intersection").
+    CurveFromFaces {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The two faces.
+        faces: [u64; 2],
+    },
+    /// The void encloses no volume: its faces all lie on planes and its bounds within the
+    /// body's allowance of one plane (a flat sheet written on both sides, as mesh converters
+    /// write a cavity of no thickness). It bounds no material and is left out (the pin's
+    /// `drop_flat_voids`, #15018).
+    FlatVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+    },
+    /// The solid's voids are triangles each written twice, and some reach outside its outer
+    /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and
+    /// one copy of each of the outside voids' triangles, each a face on edges and vertices of
+    /// its own (the file does not say how they join; the pin's `exterior_void_facets`).
+    ExteriorVoidsKept {
+        /// The body.
+        body: u64,
+        /// The faces kept.
+        faces: usize,
     },
     /// The body's solid was refused and it is a sheet of the faces that build alone, sewn
     /// ([`build_as_surfaces`](crate::build_as_surfaces)); [`Built::surfaces`] holds the

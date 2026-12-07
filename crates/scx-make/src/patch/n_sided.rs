@@ -688,7 +688,7 @@ fn patch(
 }
 
 /// An edge of a patch's iso curve over `[0, 1]`.
-fn iso_edge(
+pub(super) fn iso_edge(
     draft: &mut Draft,
     patch: &NurbsSurface<3>,
     axis: ParamAxis,
@@ -713,7 +713,7 @@ fn unit_interval() -> Result<Extent1d, PatchError> {
 }
 
 /// A use of `edge` with the pcurve `origin + t dir` over `[0, 1]`.
-fn edge_use(
+pub(super) fn edge_use(
     edge: EdgeId,
     sense: Sense,
     origin: [f64; 2],

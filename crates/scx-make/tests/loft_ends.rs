@@ -67,6 +67,14 @@ fn nurbs_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
     }
 }
 
+/// A wall's piece of the skin; `None` for a wall that is flat, so its plane (WR-782).
+fn skin_of(body: &Brep, f: FaceId) -> Option<NurbsSurface<3>> {
+    match body.face(f).unwrap().surface() {
+        Surface::Plane(_) => None,
+        _ => Some(nurbs_of(body, f)),
+    }
+}
+
 /// The side to evaluate from at `x` in `[lo, hi]`: from inside the domain.
 fn side(x: f64, lo: f64, hi: f64) -> Approach {
     if x >= hi || (x > lo && x - lo > hi - x) {
@@ -108,8 +116,11 @@ fn each_point_takes_its_own_length() {
         let m = run(&sections, w).unwrap();
         assert_eq!(m.faces.walls.len(), 4);
         let mut chords = Vec::new();
+        // The wall from x = -5 to x = -5 is flat, so its plane (WR-782); the others bend.
         for &f in &m.faces.walls {
-            let s = nurbs_of(&m.body, f);
+            let Some(s) = skin_of(&m.body, f) else {
+                continue;
+            };
             let d = s.domain();
             let (v0, v1) = (d.y_min(), d.y_max());
             for u in [d.x_min(), d.x_max()] {
@@ -137,13 +148,14 @@ fn each_point_takes_its_own_length() {
 
 #[test]
 fn given_parameters_set_the_speed() {
-    // Like squares at heights 0, 2 and 8: every column's chords are 2 and 6, so the
+    // Like circles at heights 0, 2 and 8 (curved walls: like squares' would be flat, so
+    // planes, WR-782): every column's chords are 2 and 6, so the
     // chord-length parameters are 0, 1/4, 1 of the range, and the start speed is the weight
     // times 2 over a quarter of the range.
     let sections = [
-        Section::new(level(0.0), square(3.0, 0.0, 0.0)),
-        Section::new(level(2.0), square(3.0, 0.0, 0.0)),
-        Section::new(level(8.0), square(3.0, 0.0, 0.0)),
+        Section::new(level(0.0), circle(3.0)),
+        Section::new(level(2.0), circle(3.0)),
+        Section::new(level(8.0), circle(3.0)),
     ];
     for w in [1.0, 3.0] {
         let m = run(&sections, w).unwrap();

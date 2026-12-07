@@ -621,13 +621,22 @@ pub(crate) fn replace_open(
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
         return replace_core(body, with, &mut known, cx);
     }
-    match crate::seams::clear(body, &replaced, cx) {
-        None => replace_parting(body, with, &mut known, cx),
+    // A sphere cap whose pole a moved plane leaves is placed about its rim's axis first
+    // (the pin's `clear_sphere_poles`); the placement is kept.
+    let placed = crate::seams::poles::clear(body, with, &replaced, cx);
+    let body = placed.as_ref().map_or(body, |(b, _)| b);
+    let (done, touched) = match crate::seams::clear(body, &replaced, cx) {
+        None => replace_parting(body, with, &mut known, cx)?,
         Some(cleared) => {
             let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
-            Ok((crate::seams::back(cleared, done, cx), touched))
+            (crate::seams::back(cleared, done, cx), touched)
         }
-    }
+    };
+    let Some((_, first)) = placed else {
+        return Ok((done, touched));
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok((Done::new(done.body, changes, done.report), touched))
 }
 
 /// [`replace_open`] past its seam step. A touch of a replaced face whose walls do not meet

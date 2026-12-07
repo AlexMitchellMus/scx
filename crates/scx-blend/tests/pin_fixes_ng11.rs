@@ -5,6 +5,8 @@
 //!   top edge, runs on to the box's end under the chamfer.
 //! - #24996: rounds of one radius on one chamfered edge either side of a notch (one cylinder
 //!   either side) build, apart and together.
+//! - #25137: a round on a notch side's chamfered lower edge ends on the squarer wall on
+//!   either side of the notch.
 //! - WR-24294: rounds on the upright edges of a cavity sealed inside a block fill its corners.
 
 #![allow(
@@ -336,6 +338,62 @@ fn rounds_either_side_of_a_notch_in_one_chamfered_edge_build() {
             assert!(
                 (took - want).abs() < 1e-6,
                 "{case}: took {took}, want {want}"
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------- #25137
+
+/// #25137: the lower edge of a notch side's chamfer in [`chamfered_notch`] (gap 4.8, the notch
+/// 2.4 deep), at x = ∓2.4, z = 23, y from 17.6 to 20, rounded alone, on either side of the
+/// notch.
+///
+/// At the notch's inner corner (y = 17.6) four faces meet: the notch side, the side chamfer,
+/// the back chamfer and the back wall. Neither side edge lies along the other's end face, so
+/// scx ends the round on the squarer end face, the back wall y = 17.6 (row `PF922`). At the
+/// outer end it ends along the outer chamfer, y = 20 - 2 (z - 23), above the edge, and on the
+/// block's side y = 20 below it. In the section (`w = z - 23`) the round keeps the edge's 2.4
+/// at `w < 0` and `2.4 - 2 w` at `w > 0`. So it takes its section over 2.4 less one end's `W`
+/// of [`round_off_chamfer_lower_edge`]: `2.4 A - W`. It builds past r = 1.9416, where the
+/// pin's end needs the whole edge.
+///
+/// The pin picks the end face by the order of the vertex's edges
+/// (`docs/12-solidcore-bugs.md`, `blend-end-wall-by-order-round-the-vertex`). On the x = 2.4
+/// side it gives these volumes. On the x = -2.4 side it ends on the back chamfer, carried on
+/// below the edge, and takes 0.0370909 / 0.1420243 / 0.4272955 at R0.5 / 1 / 1.8. There it
+/// refuses R2 and R2.1 `TooLarge` (`CornersTakeWholeEdge`, naming 1.9016408).
+#[test]
+fn a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side() {
+    let takes = |r: f64| {
+        let one = round_off_chamfer_lower_edge(r, 1.0);
+        let section = round_off_chamfer_lower_edge(r, 2.0) - one;
+        2.4 * section - (section - one) / 2.0
+    };
+    assert!(
+        (takes(1.8) - 0.481_501_630_387).abs() < 1e-9,
+        "{}",
+        takes(1.8)
+    );
+    let part = chamfered_notch(4.8);
+    let before = vol(&part);
+    for x in [-2.4, 2.4] {
+        let edge = edge_at(&part, [x, 18.8, 23.0]);
+        for r in [0.5, 1.0, 1.8, 2.0, 2.1] {
+            let case = format!("x {x} R{r}");
+            let made = blended(
+                &case,
+                &part,
+                vec![edge],
+                Size::Radius(mm(r)),
+                Section::Circle,
+            );
+            assert_eq!(class(&made), Class::Solid, "{case}");
+            let took = before - vol(&made);
+            assert!(
+                (took - takes(r)).abs() < 1e-6,
+                "{case}: took {took}, want {}",
+                takes(r)
             );
         }
     }

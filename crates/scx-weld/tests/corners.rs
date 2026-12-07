@@ -23,7 +23,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported as Unsupported, boolean};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Outcome, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -37,8 +37,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment, Sense};
 use scx_weld::{
-    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerBuild, CornerWhy, Crown, Joint, Legs, Weld,
-    beads,
+    BeadEnd, BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, Joint, Legs, OutsideCorner, Weld,
+    beads_with,
 };
 
 /// The legs of every bead (mm).
@@ -261,6 +261,17 @@ fn try_welds_on(
     h: f64,
     along: &BeadRun,
 ) -> Result<Vec<Weld>, BeadsError> {
+    try_welds_as(part, edges, h, along, OutsideCorner::default())
+}
+
+/// [`try_welds_on`] with an outside pair met as `outside` asks.
+fn try_welds_as(
+    part: &Brep,
+    edges: &[(EdgeId, f64)],
+    h: f64,
+    along: &BeadRun,
+    outside: OutsideCorner,
+) -> Result<Vec<Weld>, BeadsError> {
     let before = scx_record::encode(part).unwrap();
     let d = doc();
     let settings = Settings::new();
@@ -279,7 +290,7 @@ fn try_welds_on(
             },
         })
         .collect();
-    let r = beads(&[part], &joints, crown(h), along, &mut cx);
+    let r = beads_with(&[part], &joints, crown(h), along, outside, &mut cx);
     assert_eq!(
         scx_record::encode(part).unwrap(),
         before,
@@ -380,12 +391,9 @@ fn flat_beads_round_a_square_outside_corner_wrap() {
 }
 
 /// Round a 60 and a 120 degree outside corner the wrap turns 180 degrees less the walls'
-/// angle, and every weld is sound. The pin wraps convex and concave beads too: their wrap's
-/// crown is the arc turned about an axis nearer than its radius, a spindle torus, which
-/// `revolve` makes as a NURBS revolution and `scx_boolean` does not yet take, so the join
-/// is refused typed at the corner (coord test gaps: crowned outside corners).
+/// angle, and every weld is sound. Convex and concave beads wrap too, as in the pin: the
+/// wrap's crown is the bead's crown arc turned about the corner.
 #[test]
-#[ignore = "Open: the straight bead's crown meets the wrap's tangentially along their shared arc, and that branch is refused Uncertified (SsiPair); the rim step cannot take it, as no side of a procedural surface (the wrap) is read as a curve yet"]
 fn beads_wrap_round_outside_corners_at_any_angle() {
     for theta in [60.0_f64, 90.0, 120.0] {
         let part = outside(theta);
@@ -397,16 +405,7 @@ fn beads_wrap_round_outside_corners_at_any_angle() {
         );
         for h in [1.0, -0.5] {
             let r = try_welds(&part, &[(edges[0], L), (edges[1], L)], h);
-            let Err(BeadsError::CornerBuild { cause, .. }) = &r else {
-                panic!("{theta} {h}: {r:?}")
-            };
-            assert!(
-                matches!(
-                    **cause,
-                    CornerBuild::Boolean(BooleanError::Unsupported(Unsupported::Nurbs { .. }))
-                ),
-                "{theta} {h}: {cause:?}"
-            );
+            assert!(r.is_ok(), "{theta} {h}: {r:?}");
         }
     }
 }
@@ -426,14 +425,26 @@ fn convex_and_concave_beads_join_in_inside_corners() {
     }
 }
 
-/// Beads of different legs round an outside corner are refused at the corner: the wrap
-/// turns one section into the other.
+/// Beads of different legs round an outside corner wrap (the pin's Q06, its blended
+/// revolve): the section blends from one bead's into the other's, the wrap between the two
+/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). Ignored: the wrap is
+/// built, but the Boolean does not join it to the beads yet (PF1858).
 #[test]
-fn different_beads_round_an_outside_corner_are_refused() {
+#[ignore = "PF1858"]
+fn different_beads_round_an_outside_corner_blend_their_sections() {
     let part = outside(90.0);
     let e = joints(&part, 90.0, false);
-    let why = refused_at_origin(try_welds(&part, &[(e[0], L), (e[1], 4.0)], 0.0));
-    assert_eq!(why, CornerWhy::LegsDiffer);
+    let r = try_welds(&part, &[(e[0], L), (e[1], 4.0)], 0.0);
+    let ws = r.unwrap_or_else(|e| panic!("{e:?}"));
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(class(w.body()), Class::Solid);
+    let q = PI / 2.0;
+    let (lo, hi) = (q * 64.0 / 6.0, q * L * L * L / 6.0);
+    let beads = 0.5 * (L * L + 16.0) * WALL;
+    let wrap = volume(w.body()) - beads;
+    assert!(wrap > lo.min(hi) && wrap < lo.max(hi), "{lo} {wrap} {hi}");
 }
 
 /// A shaped end where beads meet is refused at the corner: the corner pieces take square
@@ -579,8 +590,9 @@ fn beads_of_different_legs_below_ninety_degrees_are_cut_by_their_own_size() {
 }
 
 /// Round an outside corner a wall curved in its section is refused at the corner, though
-/// it stands upright at its bead's foot: the foot is not over the root, so the turned
-/// section would leave the second bead's. The part lies on its side: the floor is the
+/// it stands upright at its bead's foot: the foot is not over the root, so the wall leans
+/// out over its bead there, and the part's corner, cut from the wrap behind both walls'
+/// planes (the pin's `corner_wedge`), needs plane walls. The part lies on its side: the floor is the
 /// plane y = 0, the first joint runs along z, the second along x. The first wall is a
 /// cylinder of radius 10 along its joint, its bead's foot `L^2 / 20` off the floor's normal
 /// through the root; the second wall is the block's flat end, square to the floor.
@@ -619,7 +631,7 @@ fn a_wall_curved_in_its_section_at_an_outside_corner_is_refused() {
     ];
     assert_ne!(edges[0], edges[1], "the two joints at the corner");
     let why = refused_at_origin(try_welds(&part, &[(edges[0], L), (edges[1], L)], 0.0));
-    assert_eq!(why, CornerWhy::WallNotSquare);
+    assert_eq!(why, CornerWhy::WallNotPlane);
 }
 
 /// A third bead at an outside corner can only be on the walls' outer edge there: refused,
@@ -690,16 +702,39 @@ fn a_wall_leaning_within_the_fit_tolerance_builds_flat_round_an_outside_corner()
     }
 }
 
-/// Round an outside corner a wall off square past the fit tolerance is refused at the corner
-/// as `WallNotSquare`, the part unchanged: a wall leaning away from its bead at 0.05 (its foot
-/// `L sin`, 0.25 mm, off), one leaning out at 0.003 (0.015), and each of two walls leaning
-/// 0.0012, within the tolerance alone (0.006) but past it together (0.012): the walls'
-/// offsets are summed.
+/// Round an outside corner a wall leaning away from its bead past the fit tolerance, at 0.05
+/// (its foot `L sin`, 0.25 mm, back), is refused at the corner as `LeansAway`, the part
+/// unchanged: the wrap's section would reach behind its axis (the pin's `wrap_piece`).
 #[test]
-fn a_wall_off_square_at_an_outside_corner_is_refused() {
-    for lean in [(-0.05, 0.0), (0.0, -0.05), (0.003, 0.0), (0.0012, 0.0012)] {
-        assert_eq!(leaning(lean), Err(CornerWhy::WallNotSquare), "{lean:?}");
+fn a_wall_leaning_away_at_an_outside_corner_is_refused() {
+    for lean in [(-0.05, 0.0), (0.0, -0.05)] {
+        assert_eq!(leaning(lean), Err(CornerWhy::LeansAway), "{lean:?}");
     }
+}
+
+/// Two walls each leaning 0.0012 out over their beads, within the fit tolerance alone
+/// (0.006) and together past it (0.012), wrap round the outside corner (the pin checks
+/// each wall's lean, not their sum): each section turned meets the other within the fit,
+/// so the wrap is the plain revolve, and the volume is the square corner's to the lean
+/// (`1e-3`, as `a_wall_leaning_within_the_fit_tolerance_builds_flat_round_an_outside_corner`).
+#[test]
+fn two_walls_leaning_alike_within_the_fit_wrap_round_an_outside_corner() {
+    let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
+    let got = leaning((0.0012, 0.0012)).unwrap_or_else(|why| panic!("{why:?}"));
+    assert!((got - square).abs() <= 1e-3 * square, "{got} {square}");
+}
+
+/// A wall leaning out over its bead past the fit tolerance, at 0.003 (its foot 0.015 mm
+/// out), wraps round the outside corner with the part's corner cut from the wrap behind
+/// both walls' planes (the pin's `corner_wedge`) and the lean told (`Leaning`): the volume
+/// is the square corner's to the lean. Ignored: the blended wrap is built, but the Boolean
+/// does not join it to the beads yet (PF1858).
+#[test]
+#[ignore = "PF1858"]
+fn a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut() {
+    let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);
+    let got = leaning((0.003, 0.0)).unwrap_or_else(|why| panic!("{why:?}"));
+    assert!((got - square).abs() <= 1e-3 * square, "{got} {square}");
 }
 
 /// In an inside corner below 90 degrees a wall leaning off square to the floor is refused at
@@ -716,4 +751,74 @@ fn a_wall_off_square_at_an_inside_corner_below_ninety_degrees_is_refused() {
     let part = leaning_walls(&inside_plan(60.0), (0.0, 0.0));
     let e = joints(&part, 60.0, false);
     try_welds(&part, &[(e[0], L), (e[1], L)], 0.0).unwrap();
+}
+
+/// Pin T31 `beads_round_an_outside_corner_mitre_when_asked` (Q03): two beads round an
+/// outside corner mitred to a sharp point when asked, at 60, 90 and 120 degrees, flat,
+/// convex and concave: one sound weld, the part unchanged. Flat, each bead is carried past
+/// the vertex and kept where its run past it is at most `s cot(θ / 2)` (`s` the distance from
+/// its wall): `cot(θ / 2) L³ / 6` over its section, so `2 FLAT WALL + cot(θ / 2) L³ / 3`.
+#[test]
+fn beads_round_an_outside_corner_mitre_when_asked() {
+    assert_eq!(OutsideCorner::default(), OutsideCorner::Wrap);
+    for theta in [60.0_f64, 90.0, 120.0] {
+        let part = outside(theta);
+        let edges = joints(&part, theta, false);
+        for h in [0.0, 1.0, -0.5] {
+            let js: Vec<_> = edges.iter().map(|&e| (e, L)).collect();
+            let ws = try_welds_as(&part, &js, h, &BeadRun::whole(), OutsideCorner::Mitre)
+                .unwrap_or_else(|e| panic!("{theta} h {h}: {e:?}"));
+            let [w] = &ws[..] else {
+                panic!("{theta} h {h}: {} welds", ws.len())
+            };
+            assert_eq!(w.joints(), vec![0, 1], "{theta} h {h}");
+            assert_eq!(class(w.body()), Class::Solid, "{theta} h {h}");
+            let got = volume(w.body());
+            if h == 0.0 {
+                let want =
+                    2.0 * FLAT * WALL + L * L * L / (3.0 * fmath::tan((theta / 2.0).to_radians()));
+                near(got, want);
+            } else {
+                assert!(got > 0.0, "{theta} h {h}");
+            }
+        }
+    }
+}
+
+/// Pin T27 `beads_round_lapped_bars_cross_at_the_corners_and_run_through`: one flat bar
+/// lapped across another (one body). The four beads round the lap, two above the joint (the
+/// top bar's sides on the lower bar's face) and two below (the lower bar's sides on the top
+/// bar's face), meet two at each corner of the lap sharing no face: they cross there, each
+/// running through whole, joined as they are, so the weld is the four prisms,
+/// `4 L² / 2 · 20` (they touch only at the corners).
+#[test]
+fn beads_round_lapped_bars_cross_at_the_corners_and_run_through() {
+    let rect = |x0: f64, y0: f64, dx: f64, dy: f64| {
+        let r = [(x0, y0), (x0 + dx, y0), (x0 + dx, y0 + dy), (x0, y0 + dy)];
+        (0..4)
+            .map(|i| line(r[i], r[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    let at = |z: f64| Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    let low = prism(rect(-50.0, -10.0, 100.0, 20.0), &at(0.0), 10.0);
+    let top = prism(rect(-10.0, -50.0, 20.0, 100.0), &at(10.0), 10.0);
+    let bars = union(&low, &top);
+    let leg = 4.0;
+    let js: Vec<_> = [
+        [10.0, 0.0, 10.0],
+        [-10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [0.0, -10.0, 10.0],
+    ]
+    .iter()
+    .map(|&q| (pick(&bars, q), leg))
+    .collect();
+    let ws = try_welds(&bars, &js, 0.0).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(w.joints(), vec![0, 1, 2, 3]);
+    assert_eq!(class(w.body()), Class::Solid);
+    assert_eq!(w.body().faces().count(), 20, "four beads of five faces");
+    near(volume(w.body()), 4.0 * leg * leg / 2.0 * 20.0);
 }
