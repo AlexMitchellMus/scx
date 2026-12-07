@@ -50291,7 +50291,12 @@ zone itself (1e-5 by default), a thousand times looser than the pin's old bound.
 piece of a smooth spline (any piece under about 0.009 long at radius 1) became a line, and a
 joined run turned into a faceted wall. The cubic rule now uses `straight_bound` (the pin's rule,
 the zone standing for the body tolerance). The chord must still be longer than the zone.
-Ellipse arcs keep their zone rule. Mapping: `p3::sweeps::straight_bound ->
+Ellipse arcs keep their zone rule. The taper keeps the pin's looser read: the pin's drafted
+extrusion reads its profile by `prism::read` (`line_span` within the zone, #23378, #23598), so
+`scx_taper::extrude` reads its region by `Region::lines_within` (`Segment::read_line`, a cubic
+within the zone of its chord is that line), which keeps
+`a_drafted_nearly_straight_spline_keeps_its_walls_on_their_corners` (its assertion now reads
+the taper's read; the first CI run failed on it). Mapping: `p3::sweeps::straight_bound ->
 scx_planar::segment::straight_bound (whole)`. The cut rule of `joined_free_form` is PF1680
 (slice 2).
 

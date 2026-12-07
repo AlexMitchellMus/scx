@@ -683,6 +683,21 @@ impl Segment {
         }
     }
 
+    /// A cubic that lies within `zone` of its chord, running one way, as that line; any other
+    /// segment as it is. The read of a drafted profile: the pin's `prism::read` (`line_span`
+    /// within `min(tol, zone)`), which its taper extrusion takes a profile by (#23378,
+    /// #23598): a nearly straight spline's walls are drafted planes meeting their neighbours
+    /// on their corners. [`Segment::exact_form`] is the tighter read every region makes
+    /// (rounding only, #26596).
+    #[must_use]
+    pub fn read_line(&self, zone: f64) -> Self {
+        match *self {
+            Self::Cubic { start, c1, c2, end } => cubic_line(start, [c1, c2], end, [zone, zone])
+                .map_or(*self, |()| Self::line(start, end)),
+            _ => *self,
+        }
+    }
+
     /// Every coordinate it holds, a circle's radius, an ellipse's ratio and a held conic's
     /// weight among them (zeros after).
     pub(crate) fn coordinates(&self) -> [f64; COORDINATES] {
