@@ -2176,6 +2176,15 @@ Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joi
 
 Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`; research 88 "ledger-surface-9 slice 1 as built".
 
+### `ball-trimmed-block-deep-inset-refused`
+
+**The pin's solid offset of #25013's body refuses an inward offset from about 4 on, where the inset is a solid.** The 60 x 40 x 25 block `[-30, 30] x [-20, 20] x [0, 25]` intersected with the ball of radius 35.75 about `(0, 0, 12.5)`; every face moved in by `t` with the faces extended (`offset_solid(body, -t, false)`).
+- The truth: the body is convex (every edge convex), so the points at least `t` inside it are the block moved in by `t` intersected with the ball of radius `35.75 - t`: `box_ball(30 - t, 20 - t, 12.5 - t, 35.75 - t)` by z-slices, a solid until `t = 12.5` (the slab's height `25 - 2t`), nothing past it.
+- The pin (303f928276, probe): builds 3.0 (34882.124100135115, the closed form), 3.2 and 3.5; refuses 4, 4.5, 5, 5.5, 6, 9, 11, 12, 12.4 with status 1001, as it refuses 12.5 and on (empty).
+- scx: `offset_faces` (all faces, `Join::Extend`) builds 4, 6 and 12 at the closed form, Class::Solid; past 12.5, `OffsetError::NoSolid`.
+
+Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius` (row PF1947).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

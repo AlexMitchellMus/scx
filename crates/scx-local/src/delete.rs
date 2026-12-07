@@ -2410,6 +2410,15 @@ fn close(
     if let Some(patch) = cap_rim(work, faces, c, plan)? {
         return Ok(Reach::whole(patch));
     }
+    // A NURBS or procedural face met twice round four runs: decided on shape, the pin's
+    // extended-surface rebuild (`remove_extending_neighbours` adds its feature as
+    // `RebuildBrepType::ExtendSurface`, [`extended`]); no collapse is tried first.
+    if let Some(face) = curved_wrap(work.body, c) {
+        return match extended::close(work, faces, c, plan, cx)? {
+            Some(reach) => Ok(reach),
+            None => Err(DeleteUnsupported::RepeatedNeighbour { face }.into()),
+        };
+    }
     match collapse(work, faces, c, (reach, strict), plan) {
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
@@ -2487,6 +2496,35 @@ fn close(
         },
         r => r.map(Reach::whole),
     }
+}
+
+/// The face met on both opposite runs of a four-run cycle with three neighbours (a keyway
+/// through a shaft's whole length, the side on both its runs), where that face is NURBS or
+/// procedural: `collapse` fuses such a face with itself only on an analytic surface (its
+/// spokes run straight to the next junction), so the cycle goes to the pin's extended-surface
+/// rebuild from the start. `None` for any other cycle.
+fn curved_wrap(body: &Brep, c: &[Bound]) -> Option<FaceId> {
+    let runs = runs_of(c)?;
+    let [a, b, x, y] = &runs[..] else { return None };
+    if [a, b, x, y]
+        .iter()
+        .map(|r| r.face)
+        .collect::<BTreeSet<_>>()
+        .len()
+        != 3
+    {
+        return None;
+    }
+    let f = if a.face == x.face {
+        a.face
+    } else if b.face == y.face {
+        b.face
+    } else {
+        return None;
+    };
+    body.face(f)
+        .is_some_and(|g| matches!(g.surface(), Surface::Nurbs(_) | Surface::Procedural(_)))
+        .then_some(f)
 }
 
 /// A cap whose rim is a closed run of one loop of one face, not the whole loop (the pin's
