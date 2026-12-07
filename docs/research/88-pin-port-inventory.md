@@ -56362,6 +56362,46 @@ Ledger and one test: the procedural blend definition rows the repin left partial
 Tests: scx-record `a_chamfer_of_signed_offsets_keeps_its_signs` (the pin's `a_chamfer_with_a_zero_normal_offset_round_trips` and `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`: signed, zero and negative-zero offsets read back to the bit). Not portable: the pin's half that edits the stored distances and expects a refusal (scx stores no distances beside the signed offsets), and `a_chamfer_record_retains_which_side_of_each_foot_its_centre_lies_on` (the same check on the exact round's record). The #17875 body tests are on main (pole_rim, delete_chamfer). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+## ledger-blend-6 slice 2 as built (12-06, area-ledger-blend-6-2): full cliff roll-overs, PF1890
+
+The ledger's two cliff roll-over rows (`process_full_roll_over`, `create_cliff_roll_over_side_fg`, audit LA1: "a side face of any surface", "a rail face of any shape") were probed against the pin with matching scx bodies, rounds and equal chamfers of sizes 0.5 to 3:
+
+- Built as the pin, to 1e-9 of its volume taken off: tube rims (coaxial and eccentric bore), a holed plate whose bottom is flat, an x-axis cylinder or an off-centre sphere, fins whose ends or far side are z cylinders.
+- Refused where the pin builds:
+  - PF1890, fixed here: a fin whose top is a cylinder about the x axis, its top edge an arc. The round is turned about that axis; its end faces are the fin's end planes, along the axis but not through it. At sizes 2 and 3 the section at the vertex had not reached its end plane, and `turned_cap` refused Cap. Now `turn_on` gives the angle past each end at which every circle of the section meets the plane. The circles are the section's corners and, where it lies within an arc, the arc's point nearest the axis; a plane along the axis meets the circles in order of radius. `turned_region` turns the region on by that angle and its existing box cut takes it back to the plane. A section already past its plane turns on by 0, as before.
+  - PF1891, open: a fin whose far side is a cylinder, 1 thick at its middle, rounded at exactly 1. The rail touches the far edge at one point. The plan reads Unsettled NoCrossing and the blend is refused TooLarge. Sizes 1.00001 (Off) and 0.999 (Leaves) build as the pin.
+  - PF1892, open: the same fin at 0.99999, whose rail leaves twice 0.03 apart. The crease Boolean fails with Defect Trace.
+
+Tests: scx-blend `tests/full_roll_over.rs`. The volumes are pin-recorded answers.
+- Built: the fin over a cylindrical top at seven sizes (PF1890); thirteen full roll-overs onto side faces of any surface; the tangent touch's neighbours.
+- Ignored: PF1891 and PF1892.
+
+Ledger rows:
+- `create_cliff_roll_over_side_fg`: replaced by the crease trim.
+- `process_full_roll_over`: stays partial (PF1891, PF1892).
+
+Cost (instructions:u, one core, best of 3, op only = the run less the body-only run). `turn_on` is a closed form over at most five points, per turned end cap along the axis and per turned region; it adds no trace and no Boolean.
+- fintop round r = 1 (built before and after; five ops): 7,436,829,648 before, 7,436,829,674 after, i.e. +26 instructions, noise. Per op, scx takes 1,487M and the pin 277M (5.4x). That ratio predates this slice and is not from `turn_on`.
+- fintop round r = 2 (refused before, now built): scx 766M per op, the pin 632M (1.21x).
+
+sampled: none. retries: none. slow-downs: none added (+26 instructions on five ops). Found, not added: the fintop r = 1 round at 5.4x the pin. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-13 slice 1 as built (12-06, area-ledger-blend-13): ledger-blend-6 slice 2 on main, one run-on routine
+
+ledger-blend-6 slice 2 (PF1890, `turn_on`) and ledger-ops-4 slice 2 (PF1886, `run_past`) ported the same pin behaviour in crease.rs: a turned round's region is run on past its vertex until its section has crossed the end plane, then cut back by it. PF1886 took a section straddling a slanted end face; PF1890 a section not yet reaching an end plane along the axis. They are now one routine, `crease::run_past`, and `turn_on` is gone:
+
+- The section lies in a plane through the axis, and every end plane reaching `run_past` is along the axis (`turned_cap` refuses Corner otherwise). A point at signed distance `x` from the axis, turned by `a`, is at `x (x0(a) . n) + k` from the plane: linear in `x`. So the whole section is past the plane exactly when its least and greatest `x` are.
+- `section_reach` gives those two: over the corners (the edge's point, the feet) and the points of each arc (a circular round's, a sphere or torus wall's) nearest and farthest from the axis where they lie within the arc. `run_past` runs the region on until both have crossed, as the first crossing of each in closed form; `None` where one never does before the region would close.
+- This is exact for both cases. PF1886's corner-only reading missed a wall arc bulging past the corners; PF1890's nearest-point reading missed an arc's farthest point.
+- `turned_cap` marks the cut `past` whenever the run is positive, so PF1890's cases now also pass the run-on checks (every edge at the vertex convex; `ran_past` stray faces). All PF1890 rows still build to the pin's volume.
+
+Tests: no new tests; both sets pass: `full_roll_over` (PF1890's rows, 4 tests; PF1891/PF1892 still ignored) and `chamfers_meet_near_free_ends::chamfers_past_p_build_chain_first` (PF1886). The scx-blend filters crease, overflow, turned, cap and roll: 254 passed. t_rig `fillets/` (SCX_RIG_ONLY, SCCACHE_RECACHE=1): all 957 lines as in rig_count.txt.
+
+Ledger rows: as ledger-blend-6 slice 2 (`create_cliff_roll_over_side_fg` replaced, `process_full_roll_over` partial for PF1891/PF1892).
+
+Cost: `section_reach` reads at most five more points than PF1886's three corners, per turned end cap and per turned region; no trace or Boolean added. Not measured (a closed form of a few dozen flops).
+
+sampled: none. retries: none. slow-downs: not measured (closed form above). solidcore bugs: none. pin-shape: none.
 
 ## ledger-surface-6 port slice 3 as built (12-06)
 
