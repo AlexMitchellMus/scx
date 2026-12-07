@@ -49710,6 +49710,31 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
 
+## PF1541 check18 slice 1 as built (12-06, area-check18-1): bands proved through the faces' images
+
+**Re-measure (main 434e78816).** check2's rig dump (`scx_check::check`, `Scope::Full`, budget 2^24, every operand and made body of the PF1541 cases' `shell`/`offset_faces`/`thicken` calls), with a per-pair trace (local only). 25115 and 1525 are now clean; 12 bodies stay undecided, 30 pairs:
+- SsiRefused Unresolved on a smooth closed shared edge, NURBS x NURBS: 4567 input x2, result x5 (one of them Untraced); 7 pairs, the largest bucket.
+- SsiRefused Unresolved, Sphere x NURBS: 23077 x2 results, 3 pairs each (2 on a crease whose pcurve is not a box side, 1 at shared vertices only).
+- SsiRefused Stalled on loft creases whose pcurve is not a box side: 16806 result x4.
+- 15513 thicken results x3: FacesCross Exhausted x3 (crease pairs, 5-10 s each), SsiRefused x5 (2 Unresolved on the crease, 1 Unresolved and 2 Stalled at a shared vertex).
+- FacesCross Exhausted elsewhere: 4492 input mitre (Cylinder x Cylinder), cov-shell-plate-with-a-hole result and r36 #9 input x2 (harness budget only, as check4 found).
+- SsiRefused Unresolved, 4492 result: one Cylinder x Cylinder crease.
+- LoopsCross Exhausted: none (25115 decided by check4).
+
+**Why 4567 refuses.** Its rims are smooth joints of the shelled vase's offset nets, recorded 3.8e-6 to 4.1e-6 off the edge at an allowance of 1e-5. The band proof links the faces through the edge, so its `e` holds both accuracies and a side's bound is at least `e` plus its own (`det <= |tau| |alpha| |beta|`; `w . alpha <= |w| |alpha|`): `2 acc + acc' >= 1.24e-5`, past the allowance at any count of pieces (each rim spent its 512 pieces). Measured, the two faces' images lie far closer to each other than to the edge: 2e-14 apart on two rims, 5.2e-6 to 5.6e-6 on three.
+
+**What.** `scx-check` cross/band.rs. Where the accuracies leave the proof through the edge no room (`2 acc + acc'` at the allowance or more), decided before any piece is cut, the images are linked directly: `S_a(p_a(t)) = S_b(p_b(t)) + g(t)`, `|g| <= G` certified by `images_apart` (the mean value theorem over halved pieces of the edge, as `image_gap` measures an image against the edge), and `tau` the enclosure of side `b`'s image tangent `S_u u' + S_v v'` (`image_tangent`, now shared with `image_gap`). The same Cramer and sided bounds then hold with `G` in place of the two accuracies; each side's bound still adds its own accuracy. Where the images are not proved closer than the allowance less the smaller accuracy, the band is not taken (as before, the pair is asked whole). `images_apart` halves a piece until its derivative term is within `ROOM_SHARE` (a half) of the room its middle leaves under that cap: a choice of method like `APART`, the bound certified at any share. No tolerance or budget changed, nothing sampled, no pin function (the pin's check has no face-crossing test).
+
+**Moved (rig dump, 2^24).** 4567 result: SsiRefused x5 -> x1; 4567 input: x2 -> x1. The pair left on each is the rim whose images are 5.6e-6 apart: the proof needs `G (1 + delta) + acc <= 1e-5` with `acc` 4.13e-6 and `delta` about 3% from the sided bound, which leaves under 1e-7; at a share of 1/16 it still did not close. Every other body's findings are unchanged.
+
+**Cost** (whole `Scope::Full` check of the saved body, instructions:u, one pinned core, best of 3, main -> branch):
+- 4567 result: 102.03 G -> 242.47 G (2.38x; 4.3 s -> 10.4 s);
+- 4567 input: 9.99 G -> 77.19 G (7.73x; 0.43 s -> 3.35 s), most of it on the rim left undecided;
+- 1525 result 42.10 G -> 42.10 G, 23077 result 12.13 G -> 12.13 G (no pair reaches the new route).
+The cost is the halving: first-order enclosures of two separate images do not cancel, so the derivative term shrinks with the square of the piece (about 40 k pieces a rim at 14 mm radius). `// perf:` at `images_apart`. A cheaper exact bound (the two boundary iso-curves of the nets compared by their control points after knot refinement) is a follow-up row.
+
+- Tests: `cross::band::tests::faces_far_off_their_edge_are_banded_through_their_images` (two faces of a cylinder of radius 14 meeting along its rim, the edge recorded 4.1e-6 outside, accuracies 4.13e-6: not proved through the edge at 512 pieces, proved through the images; images 8.2e-6 apart are not linked). scx-check's tests all pass. None removed.
+- retries: none (the link is chosen from the recorded accuracies before any piece is cut; a link not proved leaves the band untaken, the existing outcome for an unproved band, not a second method). slow-downs: the cost above (4567 result 2.38x, input 7.73x); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
 ### PF1666 as built (2026-12-06)
 
 scx-difftest's fillets pin driver (`t_fillets.rs` `pin_run`, recorder only) was more lenient than

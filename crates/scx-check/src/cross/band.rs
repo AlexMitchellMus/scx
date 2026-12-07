@@ -79,6 +79,21 @@
 //! with no slack. Pieces may drop at the edge's ends, which are asked with the rest of the
 //! box. A crease keeps today's route (asked whole); a face on a closed surface has no tube.
 //!
+//! **Images measured against each other** (row `PF1541`). The proof links the two faces through
+//! the edge, so `e` holds both faces' accuracies on it, and a side's bound is never less than
+//! `e` plus its own: `|s| |alpha| >= e` from either rule (`det <= |tau| |alpha| |beta|`, and
+//! `w . alpha <= |w| |alpha|`). Where the accuracies are a third of the allowance or more
+//! (offset nets fitted within 4e-6 of the edge at an allowance of 1e-5: rig 4567's shelled
+//! vase), no count of pieces can settle the bands that way. The two pcurves' images can still
+//! lie far closer to each other than to the edge (4567's rims: 2e-14 and 5.6e-6 apart, each
+//! 4.1e-6 off the edge). So there, decided from the accuracies before any piece is cut, the
+//! images are linked directly: `S_a(p_a(t)) = S_b(p_b(t)) + g(t)` with `|g| <= G`, a certified
+//! bound ([`images_apart`]), and `S_b(p_b(t)) - S_b(p_b(t')) = (t - t') tau` with `tau` in the
+//! enclosure of the image's tangent `S_u u' + S_v v'` over both pieces. The same equation
+//! follows with `G` in place of the two accuracies in `e`; each side's bound still adds its
+//! own accuracy, the distance from its image to the edge. Where the images are further apart
+//! than the allowance less the smaller accuracy, the band is not taken.
+//!
 //! **Closed edges.** On a ring the pieces either side of where it starts meet in space at
 //! parameters a whole period apart. There `C(t) - C(t')` is taken the short way, across the
 //! start: the spread over the two arcs times the hull of `C'` over both, plus the gap between
@@ -518,12 +533,28 @@ fn band_of(
     }
     let [a, b] = <[Side<'_>; 2]>::try_from(sides).ok()?;
     let closed = edge.ends()[0] == edge.ends()[1];
+    // Through the edge a side's bound is at least `2 acc + acc'` (module doc, "Images measured
+    // against each other"): where that reaches the allowance the images are linked instead,
+    // and where they cannot be, no count of pieces proves the bands.
+    let least = (Ivl::from(a.acc) + Ivl::from(b.acc) + Ivl::from(a.acc.min(b.acc))).lo;
+    let via = if least >= allowed {
+        Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
+    } else {
+        None
+    };
     let sides = [a, b];
     let mut n = FIRST_PIECES;
     while n <= MAX_PIECES {
-        if let Verdict::Proved(tubes, stretches) =
-            proved(curve, (t0, t1), closed, &sides, n, allowed, budget)?
-        {
+        if let Verdict::Proved(tubes, stretches) = proved(
+            curve,
+            via.as_ref(),
+            (t0, t1),
+            closed,
+            &sides,
+            n,
+            allowed,
+            budget,
+        )? {
             let [ta, tb] = tubes;
             let [sa, sb] = stretches;
             let strip = |s: &Side<'_>,
@@ -583,21 +614,9 @@ pub(super) fn image_gap(
             .iter()
             .fold(1.0f64, |f, x| f.max(x.abs()));
         let at_m = (s - c).length() + 64.0 * f64::EPSILON * far;
-        let jet = pcurve.enclose_jet_over(a, b);
-        let uv = Extent2d::from_bounds(
-            jet.point.x.lo,
-            jet.point.y.lo,
-            jet.point.x.hi,
-            jet.point.y.hi,
-        )?;
-        let (du, dv) = (jet.d[0].x, jet.d[0].y);
+        let di = image_tangent(surface, pcurve, a, b)?;
         let dc = curve.enclose_jet_over(a, b).d[0];
-        let mut dg = [Ivl::from(0.0); 3];
-        for ((g, axis), c) in dg.iter_mut().zip(axes()).zip([dc.x, dc.y, dc.z]) {
-            let al = surface.along(axis, uv)?;
-            *g = al.du * du + al.dv * dv - c;
-        }
-        let slope = Vec3::new(dg[0], dg[1], dg[2]).norm().hi;
+        let slope = Vec3::new(di.x - dc.x, di.y - dc.y, di.z - dc.z).norm().hi;
         let term = (Ivl::from(0.5 * (b - a)) * Ivl::from(slope)).hi * up;
         if !term.is_finite() {
             return None;
@@ -615,6 +634,153 @@ pub(super) fn image_gap(
     Some(worst)
 }
 
+/// The enclosure over `[a, b]` of the tangent `S_u u' + S_v v'` of the image `S(p(t))` of
+/// the pcurve `p` on `surface`; `None` where an enclosure fails.
+fn image_tangent(surface: &Surface, pcurve: &Curve2, a: f64, b: f64) -> Option<Vec3<Ivl>> {
+    let jet = pcurve.enclose_jet_over(a, b);
+    let uv = Extent2d::from_bounds(
+        jet.point.x.lo,
+        jet.point.y.lo,
+        jet.point.x.hi,
+        jet.point.y.hi,
+    )?;
+    let (du, dv) = (jet.d[0].x, jet.d[0].y);
+    let mut d = [Ivl::from(0.0); 3];
+    for (dk, axis) in d.iter_mut().zip(axes()) {
+        let al = surface.along(axis, uv)?;
+        *dk = al.du * du + al.dv * dv;
+    }
+    Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// The share of the room a piece leaves, `cap` less its middle's gap, that [`images_apart`]
+/// halves its derivative term down to: a choice of method like [`APART`] (the bound is
+/// certified at any share; a smaller one is tighter and costs more pieces).
+const ROOM_SHARE: f64 = 0.5;
+
+/// A certified bound, in mm, on how far apart the images `S_a(p_a(t))` and `S_b(p_b(t))` of
+/// the edge's two pcurves lie over `[t0, t1]` (module doc, "Images measured against each
+/// other"); `None` when the budget runs out, an enclosure fails, or the bound is not under
+/// `cap`.
+///
+/// Over a piece `[a, b]` with middle `m`, `|g(t)| <= |g(m)| + (b - a) / 2 sup |g'|` for
+/// `g = S_a o p_a - S_b o p_b` (the mean value theorem), `g'` enclosed over the piece as the
+/// two image tangents' difference. A piece is halved until its derivative term is within
+/// [`ROOM_SHARE`] of the room under `cap` its middle leaves, or until it cannot be halved.
+// perf: the two images enclosed apart do not cancel, so the derivative term shrinks with the
+// square of the piece: about 40 k pieces a rim on rig 4567's shelled vase, whose whole check
+// goes 102.0e9 -> 242.5e9 instructions (result) and 10.0e9 -> 77.2e9 (input; PF1541, check18).
+fn images_apart(
+    [sa, sb]: [&Surface; 2],
+    [pa, pb]: [&Curve2; 2],
+    (t0, t1): (f64, f64),
+    cap: f64,
+    budget: &mut Budget,
+) -> Option<f64> {
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    let mut worst = 0.0f64;
+    let mut todo: Vec<(f64, f64)> = (0..FIRST_PIECES)
+        .map(|k| {
+            let at = |k: usize| {
+                if k >= FIRST_PIECES {
+                    t1
+                } else {
+                    t0 + (t1 - t0) * (k as f64 / FIRST_PIECES as f64)
+                }
+            };
+            (at(k), at(k + 1))
+        })
+        .collect();
+    while let Some((a, b)) = todo.pop() {
+        budget.charge(1).ok()?;
+        let m = 0.5 * (a + b);
+        let (x, y) = (sa.point(pa.point(m)), sb.point(pb.point(m)));
+        // The rounding of the two evaluations, far past what they leave.
+        let far = [x.x, x.y, x.z, y.x, y.y, y.z]
+            .iter()
+            .fold(1.0f64, |f, c| f.max(c.abs()));
+        let at_m = (x - y).length() + 64.0 * f64::EPSILON * far;
+        if at_m >= cap {
+            return None;
+        }
+        let (da, db) = (image_tangent(sa, pa, a, b)?, image_tangent(sb, pb, a, b)?);
+        let slope = Vec3::new(da.x - db.x, da.y - db.y, da.z - db.z).norm().hi;
+        let term = (Ivl::from(0.5 * (b - a)) * Ivl::from(slope)).hi * up;
+        if !term.is_finite() {
+            return None;
+        }
+        if term <= ROOM_SHARE * (cap - at_m) || m <= a || m >= b {
+            worst = worst.max((at_m + term) * up);
+            if worst >= cap {
+                return None;
+            }
+        } else {
+            todo.push((a, m));
+            todo.push((m, b));
+        }
+    }
+    Some(worst)
+}
+
+/// The link between the two faces' images along the edge (module doc, "Images measured
+/// against each other"): side `b`'s image, which the proof's `tau` follows, and how far
+/// side `a`'s lies from it.
+struct Images<'a> {
+    surface: &'a Surface,
+    pcurve: &'a Curve2,
+    /// The certified bound on the two images' distance, in mm.
+    gap: f64,
+    /// On a closed edge, how far side `b`'s image at the edge's end lies from its start.
+    seam: f64,
+}
+
+impl<'a> Images<'a> {
+    /// The link for side bands `a` and `b`; `None` where either is a tube, or the images are
+    /// not proved closer than the allowance less the smaller accuracy (no side's bound can be
+    /// within the allowance then).
+    fn of(
+        a: &Side<'a>,
+        b: &Side<'a>,
+        (t0, t1): (f64, f64),
+        closed: bool,
+        allowed: f64,
+        budget: &mut Budget,
+    ) -> Option<Self> {
+        let (
+            Kind::Side {
+                surface: sa,
+                pcurve: pa,
+                ..
+            },
+            Kind::Side {
+                surface: sb,
+                pcurve: pb,
+                ..
+            },
+        ) = (&a.kind, &b.kind)
+        else {
+            return None;
+        };
+        let cap = (Ivl::from(allowed) - Ivl::from(a.acc.min(b.acc))).lo;
+        let gap = images_apart([sa, sb], [pa, pb], (t0, t1), cap, budget)?;
+        let seam = if closed {
+            let (x, y) = (sb.point(pb.point(t1)), sb.point(pb.point(t0)));
+            let far = [x.x, x.y, x.z, y.x, y.y, y.z]
+                .iter()
+                .fold(1.0f64, |f, c| f.max(c.abs()));
+            (x - y).length() + 64.0 * f64::EPSILON * far
+        } else {
+            0.0
+        };
+        Some(Self {
+            surface: sb,
+            pcurve: pb,
+            gap,
+            seam,
+        })
+    }
+}
+
 /// The bands' verdict at one count of pieces.
 enum Verdict {
     /// Proved, with each side's tube boxes and dropped end runs' reach (empty and 0 for a
@@ -628,8 +794,10 @@ enum Verdict {
 /// Whether the bands cut into `n` pieces along the edge are proved (module doc): with each
 /// side's tube boxes (empty for a side band) when they are; `None` when the budget runs out
 /// or an enclosure fails.
+#[allow(clippy::too_many_arguments)]
 fn proved(
     curve: &Curve,
+    via: Option<&Images<'_>>,
     (t0, t1): (f64, f64),
     closed: bool,
     sides: &[Side<'_>; 2],
@@ -797,17 +965,23 @@ fn proved(
                 (q.t, p.t)
             };
             let round = (t1 - hi.0) + (lo.1 - t0);
-            let (tau, dt, seam) = if closed && round < s1 - s0 {
-                let (x, y) = (
-                    curve.enclose_jet_over(hi.0, t1).d[0],
-                    curve.enclose_jet_over(t0, lo.1).d[0],
-                );
-                (x.hull(y), round, gap)
-            } else {
-                (curve.enclose_jet_over(s0, s1).d[0], s1 - s0, 0.0)
+            // The tangent the link follows: the edge's, or side `b`'s image's where the
+            // images are linked directly (module doc, "Images measured against each other").
+            let tangent = |a: f64, b: f64| match via {
+                Some(v) => image_tangent(v.surface, v.pcurve, a, b),
+                None => Some(curve.enclose_jet_over(a, b).d[0]),
             };
-            let e = (Ivl::from(sides[0].acc)
-                + Ivl::from(sides[1].acc)
+            let (tau, dt, seam) = if closed && round < s1 - s0 {
+                let (x, y) = (tangent(hi.0, t1)?, tangent(t0, lo.1)?);
+                (x.hull(y), round, via.map_or(gap, |v| v.seam))
+            } else {
+                (tangent(s0, s1)?, s1 - s0, 0.0)
+            };
+            let link = via.map_or_else(
+                || Ivl::from(sides[0].acc) + Ivl::from(sides[1].acc),
+                |v| Ivl::from(v.gap),
+            );
+            let e = (link
                 + Ivl::from(p.slack)
                 + Ivl::from(q.slack)
                 + Ivl::from(rounding)
@@ -898,6 +1072,97 @@ fn sided(tau: Vec3<Ivl>, alpha: Vec3<Ivl>, beta: Vec3<Ivl>, e: f64, dt: f64) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two faces of a cylinder of radius 14 about `y`, below and above `y = 0`, meeting
+    /// smoothly along its rim there, uv `(arc length, y)`: side `a` below, side `b` above
+    /// (on a cylinder of radius `14 + apart`), each recorded `acc` off the edge.
+    fn rim_sides<'a>(surfaces: &'a [Surface; 2], pcurve: &'a Curve2, acc: f64) -> [Side<'a>; 2] {
+        let length = 2.0 * core::f64::consts::PI * 14.0;
+        let side = |k: usize| {
+            let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
+            let bx = Extent2d::from_bounds(0.0, lo, length, hi).unwrap_or_else(|| unreachable!());
+            let band = Band {
+                across: 1,
+                high: k == 0,
+                side: 0.0,
+                width: 0.05,
+                along: None,
+            };
+            Side {
+                acc,
+                kind: Kind::Side {
+                    surface: &surfaces[k],
+                    pcurve,
+                    band,
+                    uv: band.whole(bx).unwrap_or_else(|| unreachable!()),
+                    off: 0.0,
+                },
+            }
+        };
+        [side(0), side(1)]
+    }
+
+    fn rim(apart: f64) -> ([Surface; 2], Curve2, Curve) {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_num::vector3d::Point3;
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Y, Vec3::Z)
+            .unwrap_or_else(|| unreachable!());
+        let cylinder = |r: f64| {
+            Surface::Cylinder(
+                scx_surface::Cylinder::new(frame, Length::from_mm(r), Sense::Forward)
+                    .unwrap_or_else(|_| unreachable!()),
+            )
+        };
+        // The edge's rim, recorded 4.1e-6 outside the lower face's.
+        let edge = Curve::Circle(
+            scx_curve::Circle::new(frame, Length::from_mm(14.0 + 4.1e-6), Sense::Forward)
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        let pcurve = Curve2::Line(
+            scx_curve::Line2::new(Point2::new(0.0, 0.0), Vec2::new(14.0, 0.0))
+                .unwrap_or_else(|_| unreachable!()),
+        );
+        ([cylinder(14.0), cylinder(14.0 + apart)], pcurve, edge)
+    }
+
+    /// Faces each recorded 4.13e-6 off their edge at an allowance of 1e-5 (rig 4567's shelled
+    /// vase, row PF1541): through the edge no count of pieces proves their bands, a side's
+    /// bound being at least `2 acc + acc`. Their images coincide, so linked directly the bands
+    /// are proved. Images 8.2e-6 apart, more than the allowance less an accuracy, are not
+    /// linked, and the band is not taken.
+    #[test]
+    fn faces_far_off_their_edge_are_banded_through_their_images() {
+        let (allowed, acc) = (1e-5, 4.13e-6);
+        let span = (0.0, 2.0 * core::f64::consts::PI);
+        let (surfaces, pcurve, edge) = rim(0.0);
+        let [a, b] = rim_sides(&surfaces, &pcurve, acc);
+        let mut budget = Budget::unlimited();
+        let sides = [a, b];
+        let at = |via: Option<&Images<'_>>, n: usize, budget: &mut Budget| {
+            proved(&edge, via, span, true, &sides, n, allowed, budget)
+                .unwrap_or_else(|| unreachable!())
+        };
+        assert!(matches!(at(None, MAX_PIECES, &mut budget), Verdict::Not));
+        let via = Images::of(&sides[0], &sides[1], span, true, allowed, &mut budget)
+            .unwrap_or_else(|| unreachable!());
+        // The images coincide; the bound is halved only as far as the proof needs.
+        assert!(
+            via.gap < allowed - acc && via.seam < 1e-6 * allowed,
+            "{} {}",
+            via.gap,
+            via.seam
+        );
+        let n = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES]
+            .into_iter()
+            .find(|&n| matches!(at(Some(&via), n, &mut budget), Verdict::Proved(..)));
+        assert!(n.is_some());
+
+        let (surfaces, pcurve, _) = rim(8.2e-6);
+        let [a, b] = rim_sides(&surfaces, &pcurve, acc);
+        assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
+    }
 
     /// The bands' sides bound a smooth joint and a crease to the slack `e` (a smooth joint to
     /// `e` itself, the determinant there being zero), and give nothing at a fold.
