@@ -188,6 +188,16 @@ pub trait Trig: Ranged {
     /// rule on those, whole where the box holds the origin.
     #[must_use]
     fn atan2(y: Self, x: Self) -> Self;
+
+    /// The arctangent, in `[-pi/2, pi/2]`: [`fmath::atan`](crate::fmath::atan) for an `f64`;
+    /// for an interval an enclosure over it (`atan` rises: its ends' values padded by their
+    /// rounding); for a ring carrying derivatives the chain rule, `atan(x)' = x' / (1 + x^2)`,
+    /// which the default `atan2(x, 1)` gives. A ring carrying derivatives must not read
+    /// `atan` off its value's ends: that drops them.
+    #[must_use]
+    fn atan(self) -> Self {
+        Self::atan2(self, Self::lift(1.0))
+    }
 }
 
 /// The transcendental half of [`Trig`] without [`Ranged`]: a ring with sine and cosine, their
@@ -246,6 +256,10 @@ impl Trig for f64 {
     #[inline]
     fn atan2(y: Self, x: Self) -> Self {
         crate::fmath::atan2(y, x)
+    }
+    #[inline]
+    fn atan(self) -> Self {
+        crate::fmath::atan(self)
     }
 }
 
@@ -337,6 +351,16 @@ impl Trig for Ivl {
         }
         wide(lo, hi)
     }
+
+    /// The ends' [`fmath::atan`](crate::fmath::atan) (it rises), padded by its rounding.
+    fn atan(self) -> Self {
+        if self.lo.is_nan() || self.hi.is_nan() || self.lo > self.hi {
+            return Ivl::whole();
+        }
+        let (a, b) = (crate::fmath::atan(self.lo), crate::fmath::atan(self.hi));
+        let pad = 2.0 * f64::EPSILON * a.abs().max(b.abs()) + f64::MIN_POSITIVE;
+        Ivl::from(a).join_padded(Ivl::from(b), pad)
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +378,26 @@ mod tests {
             assert_eq!(Trig::sin_cos(x), crate::fmath::sin_cos(x));
         }
         assert!(Trig::sin_cos(f64::NAN).0.is_nan());
+    }
+
+    /// `atan` is `fmath::atan` in `f64`; an interval's encloses its points' (PF1728).
+    #[test]
+    fn atan_is_fmath_and_encloses() {
+        for x in [0.0, -0.0, 1.0, -2.5, 1e6, 1e300] {
+            assert_eq!(Trig::atan(x).to_bits(), crate::fmath::atan(x).to_bits());
+        }
+        let mut r = Rng::new(11);
+        for _ in 0..2000 {
+            let a = r.next_signed_unit() * 20.0;
+            let w = r.next_signed_unit().abs() * 8.0;
+            let i = Trig::atan(Ivl::new(a, a + w));
+            for k in 0..=16 {
+                let x = (a + w * f64::from(k) / 16.0).min(a + w);
+                assert!(holds(i, crate::fmath::atan(x)), "{a} {w} at {x}: {i:?}");
+            }
+        }
+        let n = Trig::atan(Ivl::new(f64::NAN, 1.0));
+        assert!(n.lo.is_infinite() || n.lo.is_nan());
     }
 
     #[test]
