@@ -693,6 +693,7 @@ impl fmt::Display for ReplaceRefusal {
             Self::LoopCrossesItself { .. } => "a loop of a face crosses or touches itself on the new surface",
             Self::LoopsUnchecked { .. } => "a curved face's loops could not be told apart within the check's budget",
             Self::SeamPassed { .. } => "a seam's end on a broken rim was passed by the rim's next vertex",
+            Self::EndsPassed { .. } => "an arc's new ends passed each other, consuming its rim",
         })
     }
 }

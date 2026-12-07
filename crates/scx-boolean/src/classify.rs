@@ -222,6 +222,7 @@ pub(crate) fn classify(
         }
     }
     // Seeds.
+    let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         let Some(view) = m.draft.edge(edge) else {
             return Err(BooleanError::Defect(BooleanDefect::Draft));
@@ -244,11 +245,18 @@ pub(crate) fn classify(
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
             stop.check()?;
-            // The faces' accuracies as stage 4 read them where they meet (PF1745).
-            let (pm, pt) = (Parts::of(fm), Parts::of(ft));
+            // The faces' accuracies as stage 4 read them where they meet (PF1745), each
+            // face's parts read once across its sections.
+            let [parts_a, parts_b] = &mut parts;
+            let (parts_m, parts_t) = match side {
+                Side::A => (parts_a, parts_b),
+                Side::B => (parts_b, parts_a),
+            };
+            let pm = parts_m.entry(mine).or_insert_with(|| Parts::of(fm));
+            let pt = parts_t.entry(theirs).or_insert_with(|| Parts::of(ft));
             let [acc_a, acc_b] = match side {
-                Side::A => pair_accuracy(ops, [(fm, &pm), (ft, &pt)], budget, stop)?,
-                Side::B => pair_accuracy(ops, [(ft, &pt), (fm, &pm)], budget, stop)?,
+                Side::A => pair_accuracy(ops, [(fm, pm), (ft, pt)], budget, stop)?,
+                Side::B => pair_accuracy(ops, [(ft, pt), (fm, pm)], budget, stop)?,
             };
             let coincidence = ops.coincidence(acc_a, acc_b);
             let along = Along {

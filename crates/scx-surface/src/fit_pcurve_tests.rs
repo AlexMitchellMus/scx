@@ -220,6 +220,51 @@ fn a_helix_on_a_cylinder_fits_one_line() {
     );
 }
 
+/// PF1762: the uv a fit follows visits a spline's knots as `on_chart` does (PF1732). A lead
+/// screw's crest of 220 and 281 turns (pitch 1.5875, radius 8.5), over the 64 samples alone,
+/// has steps of 7/8 of a turn that read as 1/8 back, and the lift's band was refused. The
+/// source's uv, on the cylinder, is the helix. (The fit itself of so many turns stops at its
+/// control-point cap, so the source is tested on its own; the exact pcurve takes these in
+/// `pcurve::tests::a_helix_of_many_turns_lifts_onto_its_cylinder`.)
+#[test]
+fn the_uv_of_a_helix_of_many_turns_follows_it_round_its_cylinder() {
+    let resolution = Resolution::default();
+    let cyl = Surface::Cylinder(Cylinder::new(world(), mm(8.5), Sense::Forward).unwrap());
+    let chart = cyl.chart().unwrap();
+    for turns in [220.0, 281.0] {
+        let over = span(0.0, turns * TAU);
+        let screw =
+            crate::Screw::new(Point3::ORIGIN, Vec3::Z, 1.5875, over, None, resolution).unwrap();
+        let row = Curve::Nurbs(Arc::new(screw.path(Point3::new(8.5, 0.0, 0.0)).unwrap()));
+        let source = UvSource::new(&row, &cyl, chart, over, resolution.approx().mm())
+            .unwrap_or_else(|e| panic!("{turns} turns: {e}"));
+        let period = 8.5 * TAU;
+        let u0 = source.eval(0.0)[0];
+        let mut last = u0;
+        for i in 0..=2000 {
+            let t = over.max() * f64::from(i) / 2000.0;
+            let [u, v] = source.eval(t);
+            let miss = (cyl.point(Point2::new(u, v)) - row.point(t)).length();
+            assert!(
+                miss <= resolution.approx().mm(),
+                "{turns} turns, t {t}: {miss}"
+            );
+            // The cylinder repeats every turn, so the image alone cannot tell a lost turn:
+            // the angle (an arc length, round the radius) runs on, under half a turn a step, to all the turns the helix makes.
+            assert!(
+                (u - last).abs() < 0.5 * period,
+                "{turns} turns, t {t}: u {u} after {last}"
+            );
+            last = u;
+        }
+        assert!(
+            ((last - u0).abs() - turns * period).abs() <= 1e-3,
+            "{turns} turns: the angle turned {}",
+            last - u0
+        );
+    }
+}
+
 /// 77 §2: a small circle of a sphere through its pole. Over an interval across the pole
 /// it is refused where it crosses (the caller splits there); each part, ending on the
 /// pole, is fitted within the aim, its `u` at the pole the azimuth of the circle's tangent

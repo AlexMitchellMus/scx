@@ -20,6 +20,27 @@
 //! `(R - c)(R + c + 2 a)` (`a = r_k cos tau`) stays positive, so `X` keeps its sign along a
 //! piece; other pairs, and radii further apart than the node gap, are the general method's.
 //!
+//! # Touching
+//!
+//! With `|c| = R` and `r_k = r` (the cylinder's axis on a tangent of the centre circle, a
+//! straight leg on a bend of one tube), `rho - Y` is `r |cos tau| - r cos tau` on one sign
+//! of `rho - R` (taking `c = R`; `c = -R` mirrors `tau`): zero over the half turn where
+//! `cos tau > 0` and on the other sign where `cos tau < 0`, so `X = 0` there, and the
+//! tubes touch along the whole meridian circle at the touch point (both normals radial in
+//! its plane). Elsewhere `X^2 = (rho - Y)(rho + Y) = 4 R r |cos tau|` where
+//! `c cos tau < 0`: one crossing loop through the circle's two nodes `tau = +- pi / 2`
+//! (`Y = c`, `Z = +- r`), leaving each along the cylinder's axis. The loop is smooth in its
+//! angle `phi`: `X = 2 sqrt(R r) sin phi`, `cos tau = -sign(c) sin^2 phi`,
+//! `sin tau = cos phi sqrt(1 + sin^2 phi)`, so its chord over `dphi` leaves it by at most
+//! `|p''| dphi^2 / 8`, `|p''| <= 2 sqrt(R r) + 6 r` (`Pair::touching_curvature`); the
+//! circle's is `r dt^2 / 8`. The circle is a contact (`CurveBound::ToSurfaces`), the loop
+//! a crossing, and the nodes `Crossing` nodes (two circle arcs and two loop arcs leave
+//! each). The form is taken only where the equalities hold exactly in the frames' numbers
+//! (the sweeps that make this pair build it so): a gap would part the circle, which the
+//! general method answers. `analytic::bend` answers the pair first where the extents keep
+//! the loop out exactly; a face's uv box that reaches past the meridian (a pcurve's hull)
+//! lets short stretches of the loop in beside the nodes, and this form answers that.
+//!
 //! # Beside a node
 //!
 //! The normals' sine falls to zero at a node, so the sine's bound (below, "The branches")
@@ -177,6 +198,11 @@ enum Form {
         kz: [f64; 2],
         curv: f64,
     },
+    /// The axes square, the cylinder's axis tangent to the torus's centre circle (`|c| = R`
+    /// exactly) and the radii equal exactly, the axis on the torus's plane and square to its
+    /// axis exactly (module docs, "Touching"): the meridian circle where the tubes touch and
+    /// the crossing loop through its two nodes. `u`, `cu`, `g0`, `ku` as in [`Form::Square`].
+    Touching { cu: f64, g0: f64, ku: [f64; 2] },
 }
 
 /// Which curve of the closed form a point is on: the side `sigma` of the torus's plane
@@ -257,26 +283,36 @@ impl<'s> Pair<'s> {
             }
             let u = zt.cross(zk).normalized()?.as_vec();
             let cu = o.dot(u);
-            // `X` keeps its sign along each piece, and the nodes are real (module docs)
-            if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) {
+            // The cylinder's axis on a tangent of the centre circle, the radii equal: the
+            // tubes touch along a meridian (module docs, "Touching"). Exact only: the curves
+            // are the ideal pair's, and a gap would part the circle.
+            if small == rk && cu.abs() == big && h == 0.0 && zt.dot(zk) == 0.0 {
+                Form::Touching {
+                    cu,
+                    g0: -o.dot(zk),
+                    ku: [xk.dot(u), yk.dot(u)],
+                }
+            } else if cu.is_nan() || big - cu.abs() <= 2.0 * rk.max(small) {
+                // `X` keeps its sign along each piece, and the nodes are real (module docs)
                 return None;
-            }
-            Form::Square {
-                cu,
-                g0: -o.dot(zk),
-                h,
-                ku: [xk.dot(u), yk.dot(u)],
-                kz: [xk.dot(zt), yk.dot(zt)],
-                curv: if small == rk {
-                    square_curvature(big, cu, rk)
-                } else {
-                    f64::INFINITY
-                },
+            } else {
+                Form::Square {
+                    cu,
+                    g0: -o.dot(zk),
+                    h,
+                    ku: [xk.dot(u), yk.dot(u)],
+                    kz: [xk.dot(zt), yk.dot(zt)],
+                    curv: if small == rk {
+                        square_curvature(big, cu, rk)
+                    } else {
+                        f64::INFINITY
+                    },
+                }
             }
         } else {
             return None;
         };
-        if let Form::Square { ku, .. } = form {
+        if let Form::Square { ku, .. } | Form::Touching { ku, .. } = form {
             return Some(Self {
                 torus,
                 cyl,
@@ -368,6 +404,9 @@ impl<'s> Pair<'s> {
         } = self.form
         {
             return self.at_square(t, way, [cu, g0, h], ku, kz);
+        }
+        if let Form::Touching { cu, g0, .. } = self.form {
+            return self.at_touching(t, way, cu, g0);
         }
         let sigma = way.sigma;
         let (st, ct) = fmath::sin_cos(t);
@@ -622,13 +661,67 @@ impl<'s> Pair<'s> {
         }
     }
 
+    /// [`Pair::at`] for [`Form::Touching`] (module docs, "Touching"): on the meridian circle
+    /// (`way.s` zero) `t` is the cylinder's angle; on the crossing loop it is
+    /// `beta + pi / 2 + phi`, the loop's angle `phi` from the node at `tau = pi / 2`.
+    fn at_touching(&self, t: f64, way: Way, cu: f64, g0: f64) -> Pt {
+        let eps = f64::EPSILON;
+        let (big, rk) = (self.big, self.rk);
+        let (tc, x, e_t) = if way.s == 0.0 {
+            (t, 0.0, 0.0)
+        } else {
+            let phi = t - self.beta - 0.5 * PI;
+            let (sp, cp) = fmath::sin_cos(phi);
+            let cos_tau = -cu.signum() * sp * sp;
+            let sin_tau = cp * (1.0 + sp * sp).sqrt();
+            let tau = fmath::atan2(sin_tau, cos_tau);
+            // `phi`'s rounding times the loop's speed (`|X'| <= 2 sqrt(R r)`,
+            // `|tau'| <= sqrt 2`), and `tau`'s own few units
+            let e_phi = up(2.0 * eps * (t.abs() + self.beta.abs() + PI));
+            let lobe = 2.0 * (big * rk).sqrt();
+            let e = up(e_phi * (lobe + 1.5 * rk) + 8.0 * eps * rk * (1.0 + tau.abs()));
+            (self.beta + tau, lobe * sp, e)
+        };
+        let (st, ct) = fmath::sin_cos(tc);
+        let v = x + g0;
+        let p = self.ok + (self.xk * ct + self.yk * st) * rk + self.zk * v;
+        let res = self.residual(&p);
+        let reach = self.reach(&p);
+        let fe = up(e_t + 8.0 * eps * (rk + x.abs() + g0.abs() + reach));
+        let (stt, _) = self.steps(&p);
+        Pt {
+            t,
+            way,
+            w: x,
+            p,
+            st: stt,
+            sk: [tc, v],
+            res,
+            off: 0.0,
+            fe,
+        }
+    }
+
+    /// For [`Form::Touching`], a bound on `|p''|` in the walk's parameter along `way`: `r` on
+    /// the meridian circle; on the crossing loop `|X''| <= 2 sqrt(R r)` and the circle's part
+    /// `r e(tau(phi))`, whose `Y = -r sin^2 phi` and `Z = r cos phi sqrt(1 + sin^2 phi)` have
+    /// second derivatives within `2 r` and `3.5 r` (module docs, "Touching"), rounded up.
+    fn touching_curvature(&self, way: Way) -> f64 {
+        let rk = self.rk;
+        if way.s == 0.0 {
+            up(rk)
+        } else {
+            up(2.0 * (self.big * rk).sqrt() * (1.0 + 4.0 * f64::EPSILON) + 6.0 * rk)
+        }
+    }
+
     /// The curve between two points of one piece: for parallel axes the side of the torus's
     /// plane their heights' sum is on (one of them may be on the plane), for square axes the
     /// first one's (a node's way is not its piece's, so the other's where it is a node).
     fn way(&self, a: &Pt, b: &Pt) -> Way {
         match self.form {
             Form::Parallel => Way::side(if a.w + b.w >= 0.0 { 1.0 } else { -1.0 }),
-            Form::Square { .. } => {
+            Form::Square { .. } | Form::Touching { .. } => {
                 if a.way.s == 0.0 {
                     b.way
                 } else {
@@ -876,9 +969,12 @@ impl Ctx<'_> {
         // Square axes with equal radii: each curve is smooth in the cylinder's angle, so
         // the chord leaves it by at most `curv dt^2 / 8`, the ends' own errors added (module
         // docs, "Beside a node"); this holds through a node, where the normals' sine does not.
-        if let Form::Square { curv, .. } = self.p.form
-            && curv.is_finite()
-        {
+        let curv = match self.p.form {
+            Form::Square { curv, .. } => curv,
+            Form::Touching { .. } => self.p.touching_curvature(self.p.way(a, b)),
+            Form::Parallel => f64::INFINITY,
+        };
+        if curv.is_finite() {
             let dt = wrap(b.t - a.t, TAU).abs();
             to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe)));
         }
@@ -1003,6 +1099,10 @@ pub(super) fn closed(
         }
         Form::Square { .. } => {
             let (cuts, specs) = square_pieces(&p, gap)?;
+            (cuts, specs, Vec::new())
+        }
+        Form::Touching { .. } => {
+            let (cuts, specs) = touching_pieces(&p);
             (cuts, specs, Vec::new())
         }
     };
@@ -1154,6 +1254,29 @@ fn square_pieces(p: &Pair<'_>, gap: f64) -> Option<SquarePieces> {
     Some((cuts, specs))
 }
 
+/// The pieces of a touching pair (module docs, "Touching"), node to node, and its two nodes
+/// (`tau = +- pi / 2`, on the meridian circle's way): the circle's two halves, and the
+/// crossing loop's two halves (`X` of one sign each), each on the loop's angle.
+fn touching_pieces(p: &Pair<'_>) -> SquarePieces {
+    let half = 0.5 * PI;
+    let circle = Way { sigma: 1.0, s: 0.0 };
+    let lobe = Way { sigma: 1.0, s: 1.0 };
+    let specs = vec![(p.beta + half, circle, 0.0), (p.beta - half, circle, 0.0)];
+    let seg = |way: Way, d0: f64, d1: f64| Seg {
+        side: 1.0,
+        way,
+        d0,
+        d1,
+    };
+    let cuts = vec![
+        (vec![seg(circle, -half, half)], Some([1, 0])),
+        (vec![seg(circle, half, PI + half)], Some([0, 1])),
+        (vec![seg(lobe, half, PI + half)], Some([0, 1])),
+        (vec![seg(lobe, PI + half, TAU + half)], Some([1, 0])),
+    ];
+    (cuts, specs)
+}
+
 /// Whether the pair is this module's and its curves meet a tangency (a node, or a touch
 /// within the gap of its level): `None` for any other pair. A pair without one is
 /// transversal everywhere, which the general method traces with far fewer vertices, so it
@@ -1161,9 +1284,12 @@ fn square_pieces(p: &Pair<'_>, gap: f64) -> Option<SquarePieces> {
 pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bool> {
     let p = Pair::of(a, b)?;
     let gap = tol.min(bar * bar / (32.0 * p.small));
-    if let Form::Square { .. } = p.form {
+    match p.form {
         // square axes: the closed form only where the radii meet in nodes
-        return square_pieces(&p, gap).map(|_| true);
+        Form::Square { .. } => return square_pieces(&p, gap).map(|_| true),
+        // the tubes touch along the meridian, nodes on it
+        Form::Touching { .. } => return Some(true),
+        Form::Parallel => {}
     }
     if p.d() <= tol {
         return None;
@@ -1486,6 +1612,10 @@ fn branch(
 ) -> Result<Option<Branch>, Unmet> {
     vs.dedup_by(|b, a| (b.pt.p - a.pt.p).length() == 0.0);
     let closed = ends[0] == CLOSED;
+    // The touching pair's meridian circle: the surfaces touch all along it (module docs,
+    // "Touching"), so the curve is within its bound of both, not of a crossing.
+    let contact =
+        matches!(cx.p.form, Form::Touching { .. }) && vs.iter().all(|v| v.pt.way.s == 0.0);
     if let (true, Some(f)) = (closed, vs.first().copied()) {
         vs.push(f);
     }
@@ -1554,7 +1684,11 @@ fn branch(
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
         ends,
         certificate: Certificate {
-            curve: CurveBound::ToIntersection(Length::from_mm(to)),
+            curve: if contact {
+                CurveBound::ToSurfaces(Length::from_mm(to))
+            } else {
+                CurveBound::ToIntersection(Length::from_mm(to))
+            },
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),
