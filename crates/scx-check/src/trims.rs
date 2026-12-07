@@ -38,8 +38,8 @@
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
 //! below its tolerance, at most once per test.
 
-use scx_brep::{Brep, Use, UseGeom};
-use scx_curve::Curve2;
+use scx_brep::{Brep, Edge, Use, UseGeom};
+use scx_curve::{Curve2, zero_speed_stretch};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -160,11 +160,10 @@ fn moved(trim: &NurbsCurve<2>, l: Option<Metric>, end: usize) -> Option<NurbsCur
 }
 
 /// The zero-speed stretch at end `end` (0: the start, 1: the end) of `trim` (the fork's
-/// `sm_ZeroSpeedRadiusStretch`, WR-668, read on the trim mapped by `l` and moved to the end):
-/// where its two end control points coincide and its second derivative does not vanish,
-/// `radius_tol |C'' x C'''| / (2 |C''|^3)`, the length over which the radius, growing as
-/// `2 |C''|^3 / |C'' x C'''| |t - t_end|`, stays below `radius_tol`. `0` for no stretch,
-/// and where the radius at the stretch's far end is off `radius_tol` by more than half it.
+/// `sm_ZeroSpeedRadiusStretch`, WR-668): where its two end control points coincide and its
+/// second derivative does not vanish, [`zero_speed_stretch`] of the trim mapped by `l` and
+/// moved to the end (the reading the 3D curve check shares), the length over which the
+/// radius's growth from the end keeps it below `radius_tol`. `0` for no stretch.
 fn stretch(trim: &NurbsCurve<2>, l: Option<Metric>, end: usize, radius_tol: f64) -> f64 {
     let pts = trim.points();
     let pair = if end == 0 {
@@ -192,30 +191,9 @@ fn stretch(trim: &NurbsCurve<2>, l: Option<Metric>, end: usize, radius_tol: f64)
     {
         return 0.0;
     }
-    let Some(local) = moved(trim, l, end) else {
-        return 0.0;
-    };
-    let Ok([_, _, d2, d3]) = local.derivs::<4>(param, side) else {
-        return 0.0;
-    };
-    let cross = (d2[0] * d3[1] - d2[1] * d3[0]).abs();
-    let d2_len = hypot(d2[0], d2[1]);
-    if cross <= EFF_ZERO * d2_len * d2_len {
-        return 0.0;
-    }
-    let s = radius_tol * cross / (2.0 * d2_len * d2_len * d2_len);
-    if s.partial_cmp(&(dom.max() - dom.min())) != Some(core::cmp::Ordering::Less) {
-        return 0.0;
-    }
-    let far = if end == 0 { param + s } else { param - s };
-    let Ok([_, a1, a2]) = local.derivs::<3>(far, Approach::Above) else {
-        return 0.0;
-    };
-    let r = radius_of(a1, a2);
-    if !r.is_finite() || (r - radius_tol).abs() > 0.5 * radius_tol {
-        return 0.0;
-    }
-    s
+    moved(trim, l, end)
+        .and_then(|local| zero_speed_stretch(&local, end, radius_tol))
+        .unwrap_or(0.0)
 }
 
 /// The least reading of `found` (parameter, value), if any.
@@ -248,18 +226,18 @@ fn tangent_end(u: Use<'_>, trim: &NurbsCurve<2>, interval: Extent1d, end: usize)
     } else {
         (dom.max(), interval.max())
     };
-    (edge_end - param).abs() <= near && faces_tangent(u, edge_end)
+    (edge_end - param).abs() <= near && faces_tangent(u.edge(), edge_end)
 }
 
-/// Whether the faces of the uses of `u`'s edge are tangent at the edge's parameter `t`
+/// Whether the faces of the uses of `edge` are tangent at the edge's parameter `t`
 /// (the face loop of the fork's `sm_IsZeroSpeedTangentEnd`): each face's normal at its
 /// use's pcurve point there (taken from below, as the pin) parallel to the first one's
 /// within [`PARALLEL_ANGLE_RAD`] (the pin's `SM_CONTINUITY_ANGLE`), and at least two such
 /// faces. A use with no pcurve is passed over; a normal that cannot be read is `false`.
-fn faces_tangent(u: Use<'_>, t: f64) -> bool {
+pub(crate) fn faces_tangent(edge: Edge<'_>, t: f64) -> bool {
     let mut first = None;
     let mut faces = 0usize;
-    for other in u.edge().uses() {
+    for other in edge.uses() {
         let UseGeom::Pcurve { curve, interval } = other.geom() else {
             continue;
         };
