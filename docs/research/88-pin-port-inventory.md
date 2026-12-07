@@ -56054,3 +56054,18 @@ Ledger only.
 - Cost (instructions:u, one pinned core, best of 3, main d15792b57 vs branch): scx-check `tube::` tests 3905.7M -> 3966.8M (+1.6%); `clearance::` 127.3M -> 155.9M (+22.5%), all in `vertices_within_a_widened_reach_are_found_and_only_those` (110.0M -> 138.9M, +26.3%): the five point evaluations per split cost +1.1% (measured with the old four-way split), the rest is the halving pattern on its blocks' planar faces (two levels of halves where one quartering did). The pin made the same trade. No corpus case: the search runs only for vertices and edges past the ratio limit.
 - Stitch (ledger only): `bad_gaps::VertexGaps::{read, bound}` -> replaced by `scx_repair::tighten::{vertex_need, edge_need}` (the end gaps of a wide edge and vertex, certified on every curve kind); `VertexGaps::exceeds` -> not needed (only `try_heal_vertex` reads it, itself not needed); `trim_ends_within` -> replaced by the body finish `tighten_wide` keeps a tightening behind (it proves every use end against the vertex, as `point_at_trim`); `heal_data::p2::{edge_branch, EdgeBranch::raise_holds}` -> not needed (`Fix_TolSizes`'s edge branch and size-class raise: the SMLib healer, 04 Q7, as `edge_branch_tolerance` before it).
 - sampled: none. retries: none. slow-downs: the clearance test above +26.3%; five surface points per cell split. solidcore bugs: none (the pin fixed its own). pin-shape: none.
+
+## misc port slice 2-3 as built (ledger-misc-2, 12-07): the squeeze of a sheet's own short edge
+
+`glue_or_squeeze` (heal/stitch/p2.rs) is ported into scx-stitch's own pass (`own::short`, `own::squeeze`). The pin
+decides, for two coincident vertices, from the common edges whose 10-segment polygon is shorter than twice their
+distance: none, glue; one lamina or wire edge, squeeze it; a manifold one or a second short one, neither. scx decides
+the same up front, then takes the squeezed edge out of its faces' loops (or its shell's wires) after the group's
+vertices are merged, and grows the merged vertex's accuracy, as `Measured`, to the certified farthest point of the
+squeezed curve (16 enclosed pieces), where that is beyond its reach. Where the pin leaves the pair unglued, scx still
+refuses `VerticesWithinCoincidence` (one sheet's merged points cannot leave it apart); so does a squeeze in a group
+of three or more, of an edge with no curve, or one that would empty a loop. The polygon holds the midpoint, so every
+edge the old midpoint bound called long is still long: no case that built before changes. A straight edge that
+short never reaches it (finish refuses it as `EdgeTooShort`); a short arc does. Tests: a 200-degree arc cutting a
+square's corner is squeezed (four edges, area 100, the check clean), and one bulging past the zone grows the vertex
+to at least its diameter. Both refused on main. Cost: the cut-ring sew 69.497M -> 69.557M instructions (+0.09%).
