@@ -319,6 +319,79 @@ pub(crate) fn meetings<'s>(
     Ok(out)
 }
 
+/// The pin's band test for rails that do not meet (`geometry_bands_clear_other_rails`,
+/// #18823 and #20532), where it holds the whole rail: the middle of `rail` where every sample
+/// of it lies inside the band of the other blend on the same support, between that blend's
+/// rail `band` and its edge `edge`. Rails proved
+/// apart never come within [`meetings`]' reach, yet one may lie wholly inside the other's band
+/// (a boss wall rounded at its foot and its top past half its height: each rail runs up past
+/// the other's), and the support kept between them is then less than nothing.
+///
+/// At each of [`SAMPLES`] points `p` inside `rail`, `r` is the band's rail point nearest `p`
+/// and `e` the edge point nearest `r`, so `e - r` is the band's section through `r` (the pin
+/// takes the chord to `r`'s foot, #18823). `p` is inside where it lies past the rail into the
+/// band by more than `tol` along that chord, short of the edge by more than `apart` or within
+/// `apart` of the edge itself (rail `a` running along band `b`'s edge covers it across its
+/// whole width, #20532), and nearer `e` than the band is wide. `tol` is the pin's solver
+/// tolerance and `apart` its ten of them. A section shorter than `2 apart` is no band.
+///
+/// Partial port: the pin refuses at any sample inside, less its exceptions near the blends'
+/// free and corner ends, past them and along run-ons (#22798, #19967, #24996, #16654), which
+/// are not ported here; a rail wholly inside the other's band needs none of them (that band
+/// covers every point the rail's blend touches the support at).
+///
+/// # Errors
+///
+/// A stop or a spent budget. A drop that fails otherwise (only a NURBS weight that is not
+/// positive, which no rail has) reads that sample as outside, as the fit reads it, and so the
+/// rail as not inside.
+pub(crate) fn rail_in_band(
+    rail: &FaceRail,
+    band: &FaceRail,
+    edge: (&Curve, Extent1d),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point3>, TouchError> {
+    let apart = 10.0 * tol;
+    let nearest = |c: &Curve, over: Extent1d, q: Point3, budget: &mut Budget| {
+        budget.charge(1).map_err(TouchError::Exhausted)?;
+        match c.invert_within(q, Some(&over), budget, stop) {
+            Ok(found) => Ok(Some(c.foot_within(&over, q, found).point)),
+            Err(CurveError::Exhausted(x)) => Err(TouchError::Exhausted(x)),
+            Err(CurveError::Stopped) => Err(TouchError::Stopped),
+            Err(_) => Ok(None),
+        }
+    };
+    let over = rail.over();
+    for k in 0..SAMPLES {
+        #[allow(clippy::cast_precision_loss)] // k < SAMPLES, small
+        let s = (k as f64 + 0.5) / SAMPLES as f64;
+        let p = rail.curve().point(over.min() + over.length() * s);
+        let Some(r) = nearest(band.curve(), band.over(), p, budget)? else {
+            return Ok(None);
+        };
+        let (Some(e), Some(foot_p)) = (
+            nearest(edge.0, edge.1, r, budget)?,
+            nearest(edge.0, edge.1, p, budget)?,
+        ) else {
+            return Ok(None);
+        };
+        let chord = e - r;
+        let width = chord.length();
+        if width <= 2.0 * apart {
+            return Ok(None);
+        }
+        let from_rail = (p - r).dot(chord) / width;
+        let at_edge = (p - foot_p).length() <= apart;
+        if !(from_rail > tol && (at_edge || from_rail < width - apart) && (p - e).length() < width)
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(rail.curve().point(over.mid())))
+}
+
 /// Whether rails `a` and `b`, which touch at `point`, are proved to touch nowhere else: they
 /// come within `reach` of each other only on one stretch about it, and have a point in common
 /// only within `reach` of it, where it is the same vertex. Two rails of length `l` that part

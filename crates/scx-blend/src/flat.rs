@@ -397,6 +397,26 @@ pub(crate) fn run_out_flats(
     Ok(Some((end.id(), surfaces(with))))
 }
 
+/// The NURBS planes about `edges` for their run-out (row `PF1926`, the pin's
+/// `straight_wedge` and `run_out::fits`, which read a face as a plane where it is planar
+/// within the tolerance, `carried_face::plane_normal`): each face of the edges and each face
+/// at their ends ([`Flats::at_ends`]), where one is proved. Empty where none is a NURBS
+/// plane.
+///
+/// # Errors
+///
+/// [`InsertError`] where the budget runs out or the call is stopped.
+pub(crate) fn run_on_flats(
+    body: &Brep,
+    edges: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<OnPlanes, InsertError> {
+    let mut with = BTreeMap::new();
+    Flats::default().at_ends(body, edges, &mut with, budget, cx)?;
+    Ok(surfaces(with))
+}
+
 fn surfaces(with: BTreeMap<FaceId, Plane>) -> OnPlanes {
     with.into_iter()
         .map(|(f, p)| (f, Surface::Plane(p)))
