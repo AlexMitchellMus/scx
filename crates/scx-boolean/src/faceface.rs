@@ -4095,6 +4095,12 @@ struct Spread {
 /// (60 §3.1 T1; the pin's tangency witness, WR-647 part A, #18064, takes such a range for the
 /// one contact at the point). An unproved one is [`BooleanUnsupported::TouchSpread`], not a
 /// defect. `None` where the end is no such crossing.
+///
+/// The edge through the point may end there: a tangent point at an operand vertex names the
+/// vertex, and the edges of the piece's face ending at it are read the same way ([`through`],
+/// `PF1731`). #23204's revolve cut: the slot's side edges touch the tool's cylinder at their top
+/// vertices, and the walls' sections end on them 3e-5 below; the pin holds such an end at the
+/// edge's crossing vertex (`find_proto_vertex_holding`, the edge piece within the face's band).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn spread_end(
     ops: Operands<'_>,
@@ -4124,11 +4130,8 @@ fn spread_end(
         }
         for (side, on) in [Side::A, Side::B].into_iter().zip(&q.on) {
             let [oa, ob] = *of;
-            let other = if side == Side::A { ob } else { oa };
-            for on in on {
-                let On::Edge { edge, t: tq } = *on else {
-                    continue;
-                };
+            let (mine, other) = if side == Side::A { (oa, ob) } else { (ob, oa) };
+            for (edge, tq) in through(mine, on) {
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
@@ -4179,6 +4182,44 @@ fn spread_end(
         }
     }
     Ok(None)
+}
+
+/// The edges of `mine`'s side a merged point's members `on` put it on, each with the edge's
+/// parameter there: an edge member at its own parameter, and a vertex member on each of
+/// `mine`'s open boundary edges that ends at the vertex, at that end (`PF1731`). Stage 3 keeps
+/// a vertex in place of the edges it ends, so a tangent point at an edge's end vertex names the
+/// vertex alone. A closed edge (a seam through the vertex) runs on past it: its dip is not the
+/// edge's tail, and a cut beside it stays the seam-sliver test's (#25023).
+fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
+    let mut out: Vec<(EdgeId, f64)> = Vec::new();
+    for on in on {
+        match *on {
+            On::Edge { edge, t } => out.push((edge, t)),
+            On::Vertex(v) => {
+                for ed in mine
+                    .face
+                    .loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .map(Use::edge)
+                {
+                    let EdgeShape::Curve { interval, .. } = ed.shape() else {
+                        continue;
+                    };
+                    let (start, end) = (ed.start().id(), ed.end().id());
+                    let t = match (start == v, end == v) {
+                        (true, false) => interval.min(),
+                        (false, true) => interval.max(),
+                        _ => continue,
+                    };
+                    if !out.contains(&(ed.id(), t)) {
+                        out.push((ed.id(), t));
+                    }
+                }
+            }
+            On::Face { .. } => {}
+        }
+    }
+    out
 }
 
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).

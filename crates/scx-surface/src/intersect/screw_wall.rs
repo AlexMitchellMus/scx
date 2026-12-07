@@ -46,7 +46,7 @@
 // `!(x > bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use scx_curve::Curve;
 use scx_curve::Line;
@@ -77,7 +77,8 @@ fn turned(v: Vec3, k: Vec3, theta: f64) -> Vec3 {
 /// How the line lies against the axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Lay {
-    /// Along it: `phi` and `rho` of the module docs, and `d0 / rho`.
+    /// Along it, touching the wall or missing it: `phi` and `rho` of the module docs, and
+    /// `d0 / rho`.
     Upright { phi: f64, rho: f64, cos: f64 },
     /// Square to it, at the ruling's angle `theta`.
     Level { theta: f64 },
@@ -161,12 +162,16 @@ impl<'a> ScrewWall<'a> {
             let n = k.cross(direction * (1.0 / dl));
             let (ca, cb) = (qv.dot(n), qv.dot(k.cross(n)));
             let rho = fmath::hypot(ca, cb);
-            let cos = o.dot(n) / rho;
-            // Only where the line touches the wall's reach (the two roots a turn meet within
-            // the rounding) or misses it: a crossing stays with the net, which the Boolean's
-            // edge readings at the wall's own edges agree with (screw_boolean's threads).
-            let half = fmath::acos(cos.abs().min(1.0));
-            if !(rho > eps && cos.is_finite() && half * 2.0 * fmath::hypot(rho, lambda) <= eps) {
+            let d0 = o.dot(n);
+            let cos = d0 / rho;
+            // Only where the line touches the wall's reach or misses it: a crossing stays with
+            // the net, which the Boolean's edge readings at the wall's own edges agree with
+            // (screw_boolean's threads). The touch is `|d0| = rho`, read as the line's
+            // distance outside the circle the generator's line turns about, `rho - |d0|`,
+            // against the rounding. The roots' half angle `acos(d0 / rho)` is no measure of
+            // it: a rounding of `d0` moves it by about its square root (a box turned by an
+            // edit before it is screwed, BB2).
+            if !(rho > eps && cos.is_finite() && rho - d0.abs() <= eps) {
                 return None;
             }
             Lay::Upright {
@@ -323,31 +328,24 @@ impl<'a> ScrewWall<'a> {
                 if cos.abs() > 1.0 + self.eps / rho {
                     return Ok(Vec::new());
                 }
-                let half = fmath::acos(cos.clamp(-1.0, 1.0));
+                // Otherwise `|d0| = rho` within the rounding ([`ScrewWall::of`]): the two
+                // roots a turn are one, a touch where `theta - phi` is 0 (`d0 > 0`) or a half
+                // turn (`d0 < 0`).
+                let touch = if cos < 0.0 { phi + PI } else { phi };
                 let rel = self.line.point(ce.min()) - self.a;
                 let qv = rel - self.k * rel.dot(self.k);
                 let v_at = |theta: f64| {
                     (qv.dot(turned(self.direction, self.k, theta)) - o.dot(self.direction)) / dd
                 };
-                // The two roots as one touch where their points lie within the tolerance:
-                // the chord between them across the axis and the rise between them.
-                let apart = fmath::hypot(2.0 * rho * fmath::sin(half), self.lambda * 2.0 * half);
-                let touch = apart <= tol;
-                let first = ((ue.min() - phi - half) / TAU).floor() - 1.0;
-                let last = ((ue.max() - phi + half) / TAU).ceil() + 1.0;
+                let first = ((ue.min() - touch) / TAU).floor() - 1.0;
+                let last = ((ue.max() - touch) / TAU).ceil() + 1.0;
                 if !(first.is_finite() && last.is_finite()) {
                     return Err(SurfaceError::NurbsIntersection);
                 }
                 let mut m = first;
                 while m <= last {
-                    let base = phi + m * TAU;
-                    if touch {
-                        out.extend(hit(base, v_at(base), Contact::Tangent));
-                    } else {
-                        for theta in [base - half, base + half] {
-                            out.extend(hit(theta, v_at(theta), Contact::Crossing));
-                        }
-                    }
+                    let theta = touch + m * TAU;
+                    out.extend(hit(theta, v_at(theta), Contact::Tangent));
                     m += 1.0;
                 }
             }

@@ -19,6 +19,7 @@ use scx_make::{
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -146,6 +147,33 @@ fn the_bar_screwed_partway_up_the_rod_has_the_pins_volume() {
 fn the_bar_screwed_through_the_rod_has_the_pins_volume() {
     // bbench `square-bar-screwed-through-rod`: from -90 to +1350 degrees
     bar_screwed(1440.0, 8_814.541_001_999_8);
+}
+
+/// The bar of [`bar_screwed`] moved to brep-bench's start by edits, as its runner does: turned
+/// `start` degrees about z, then moved along z by the pitch's share of that turn.
+fn bar_moved(start: f64, pitch: f64) -> Brep {
+    let doc = doc();
+    let bar = boxed([4.0, 12.0], [-8.0, 8.0], [-1.0, 1.0]);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, start.to_radians()).unwrap();
+    let rise = Affine::translation(Vec3::new(0.0, 0.0, pitch * start / 360.0));
+    let mut d = bar.edit();
+    d.transform(&turn, &doc).unwrap();
+    let bar = d.finish(&doc).map(|(b, _)| b).unwrap();
+    let mut d = bar.edit();
+    d.transform(&rise, &doc).unwrap();
+    d.finish(&doc).map(|(b, _)| b).unwrap()
+}
+
+#[test]
+fn the_bar_moved_to_the_benchs_start_and_screwed_partway_has_the_pins_volume() {
+    // bbench `square-bar-screwed-partway-up-rod` as its runner sets it: turned -120 degrees and
+    // lowered by edits first, so its upright edges touch their neighbours' walls at the corners
+    // only to the rounding. The pin (its swept_volume on the same start) builds
+    // 4550.143336650328, valid.
+    let s = sweep(&bar_moved(-120.0, 6.0), screw(720f64.to_radians(), 6.0)).unwrap();
+    let v = volume(&s.body);
+    let pin = 4_550.143_336_650_328;
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} against the pin's {pin}");
 }
 
 #[test]

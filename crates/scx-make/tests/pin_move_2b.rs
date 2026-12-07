@@ -10,7 +10,7 @@ use scx_brep::op::PlainCx;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Screw, ScrewAxis, Turn, Walls, cylinder, revolve, screw, sphere};
+use scx_make::{Screw, ScrewAxis, Turn, cylinder, revolve, screw, sphere};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -217,7 +217,6 @@ fn coil_cut(arc: bool, twin: bool) -> (f64, (usize, usize, usize)) {
         pitch: 1.25,
         turns: 21.25,
         law: vec![],
-        walls: Walls::Joined,
     };
     let coil = screw(
         &section,

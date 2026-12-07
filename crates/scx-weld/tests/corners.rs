@@ -417,7 +417,9 @@ fn two_edges_sharing_both_vertices_take_each_corner_from_its_vertex() {
 }
 
 /// At a tangent line-to-arc vertex the two beads' ends already coincide: a smooth run-on,
-/// not an outside corner with a wrap of no turn.
+/// not an outside corner with a wrap of no turn. The two beads share their square end face
+/// and are joined by a union, flat, convex and concave alike (row PF1035: the union of two
+/// beads sharing a square end face; the tube tee's joint that first showed it is one bead).
 #[test]
 fn a_tangent_line_and_arc_join_without_a_corner_piece() {
     let part = curved_walls(vec![
@@ -434,7 +436,9 @@ fn a_tangent_line_and_arc_join_without_a_corner_piece() {
     ]);
     let edges = [pick(&part, [0.0, 5.0, 0.0]), pick(&part, [13.5, 3.5, 0.0])];
     assert_ne!(edges[0], edges[1], "the two tangent joint edges");
-    assert!(one_weld(&part, &edges, 0.0) > 0.0);
+    for h in [0.0, 1.0, -0.5] {
+        assert!(one_weld(&part, &edges, h) > 0.0, "{h}");
+    }
 }
 
 /// A rectangular boss with a bead all round its foot: each corner a quarter-turn wrap, so
