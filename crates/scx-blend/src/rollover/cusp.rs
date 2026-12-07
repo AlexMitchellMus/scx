@@ -37,7 +37,7 @@ use scx_surface::Surface;
 use crate::corner::{CornerEvent, CornerRoute};
 use crate::plan::{Character, character};
 use crate::retried::Retried;
-use crate::{Bend, BlendAsk, BlendOptions, Blended, InsertError, Plan};
+use crate::{Bend, BlendAsk, BlendOptions, Blended, EdgeTurn, InsertError, Plan};
 
 /// A corner blended in two passes, at a cusp or at a ledge ([`super::ledge`]): the convex
 /// round `B1`'s edge and the concave round `B2`'s.
@@ -183,12 +183,33 @@ pub(crate) fn roll(
     }
     let faces: BTreeSet<FaceId> = first.made.iter().map(|m| m.face).collect();
     let chain = concave_chain(at, &remnants, &faces, ball, budget, cx.stop)?;
+    // each remnant keeps the turn rules of the B2 it is left of; the run-on arcs no remnant
+    // owns take the blend's turn (the pin's `remnant_turns`, #25510)
+    let mut rules: Vec<EdgeTurn> = Vec::new();
+    for &e in chain.iter().filter(|e| remnants.contains(e)) {
+        let origins = first.done.changes.edges.origins(e);
+        let of = |b: EdgeId| {
+            b == e
+                || origins
+                    .is_some_and(|o| o.iter().any(|x| matches!(x, Origin::Edge(y) if *y == b)))
+        };
+        rules.extend(
+            opts.edge_turns
+                .iter()
+                .filter(|t| concave.contains(&t.edge) && of(t.edge))
+                .map(|t| EdgeTurn { edge: e, ..*t }),
+        );
+    }
     let ask = BlendAsk {
         edges: chain,
         size: size.clone(),
         section,
     };
-    let second = match crate::blend_with(at, core::slice::from_ref(&ask), opts, cx) {
+    let then = BlendOptions {
+        edge_turns: rules,
+        ..opts.clone()
+    };
+    let second = match crate::blend_with(at, core::slice::from_ref(&ask), &then, cx) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),

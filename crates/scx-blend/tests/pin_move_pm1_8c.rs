@@ -730,6 +730,52 @@ fn a_ledge_twin_of_four_edges_rolls_over_in_one_call() {
     assert!(rel(vol(&made), want) < 1e-11, "{} {want}", vol(&made));
 }
 
+/// The same Roll-over with per-edge turn rules (#25510): the first pass takes the convex
+/// edge's rule, the second each remnant of the concave edge its own (the pin's
+/// `remnant_turns`), the run-on arc the blend's turn. The roll-over turns no corner of two
+/// rounds, so the twin is the closed form whichever rules and groups the edges carry.
+#[test]
+fn a_ledge_twin_rolls_over_with_its_edges_turn_rules() {
+    use scx_blend::{BlendOptions, EdgeTurn, TurnChoice, blend_with};
+    let (r1, r2) = (1.0, 0.4);
+    let b = stair_twin_of_four_edges();
+    let e1 = edge_at(&b, [0.0, -5.0, 0.0]);
+    let e2 = edge_at(&b, [5.0, 0.0, 0.0]);
+    let want = rolled_volume(r1, r2);
+    for (t1, t2) in [
+        (TurnChoice::Mitre, TurnChoice::Auto),
+        (TurnChoice::Auto, TurnChoice::Mitre),
+    ] {
+        for (g1, g2) in [(0, 1), (1, 0)] {
+            let case = format!("{t1:?} {g1}, {t2:?} {g2}");
+            let opts = BlendOptions {
+                edge_turns: vec![EdgeTurn::new(e1, t1, g1), EdgeTurn::new(e2, t2, g2)],
+                ..BlendOptions::default()
+            };
+            let made = with_cx(|cx| {
+                blend_with(
+                    &b,
+                    &[
+                        ask(vec![e1], r1, Section::Circle),
+                        ask(vec![e2], r2, Section::Circle),
+                    ],
+                    &opts,
+                    cx,
+                )
+            })
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .done
+            .body;
+            sound(&case, &made);
+            assert!(
+                rel(vol(&made), want) < 1e-11,
+                "{case}: {} {want}",
+                vol(&made)
+            );
+        }
+    }
+}
+
 /// The twin rounded 1 and 1. Its split ends at V, where the cliff's rim does too, so it stays
 /// there. The pin refuses this one (`a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal`),
 /// and so does scx: the convex round's edge runs on at V's foot only into the concave round's end
