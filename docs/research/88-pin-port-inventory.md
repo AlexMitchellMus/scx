@@ -59676,6 +59676,23 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## ledger-surface-11 port slice 1 as built (12-06)
+
+**The pin's `Surface::base_coincidence_check` (partial overlap), by kind pair.** The pin answers coincidence of two surfaces of any kinds from their boundary curves' meetings and a drop of each middle, checking second-order shape there. scx answers it per kind pair, and every pair the pin's general branch can answer has a route:
+
+- two NURBS patches: `scx_ssi::general::region` (PF694); a NURBS patch on an analytic surface: `scx_ssi::general::coincide` (PF686), and a NURBS face of less than half a turn read as its cylinder (PF907b);
+- two analytic surfaces of one kind: the closed forms (`overlap::planes`, coaxial, twin quadrics); of other kinds: no shared region (the pin's own `is_other_analytic_kind`);
+- procedural walls of equal records: `scx_ssi::analytic::twin` (PF1560); of different records: each read through its net (`scx_surface::read_as`, the net within the zone), then the NURBS route above.
+
+The last route had no test with records that differ. `scx-make` `tests/stacked_spline_extrusions.rs`: two extrusions of one closed spline, z 0..2 and 1..3 (each generator at its own height), the second also drawn from the opposite point (its seam half way round), in one joined wall and in eight. Union, intersection and difference all pass the full check as one solid at Cavalieri's `3A`, `A`, `A` (Green's area, exact) within 1e-9.
+
+**Left, not this function's.** A procedural face whose net lies past the zone is refused by the general intersector for any pair (`SsiError::Procedural`, 75 §13.27), coincident or not. The pin evaluates it exactly. The whole-surface branch is `not-needed` (`whole_surface_coincidence`, only the pin's unit tests).
+
+**Mapping.** `solidcore::surface::surface::p8::Surface::base_coincidence_check` -> `scx_ssi::general::region` + `scx_ssi::general::coincide::region` + `scx_ssi::analytic::{overlap, twin}` + `scx_surface::read_as` (replaced; partial -> replaced).
+
+**Tests.** Added `stacked_spline_extrusions::spline_extrusions_stacked_along_their_direction_share_their_walls` (12 Booleans, 8.7 s in the test profile). Removed: none. Pin not run on it: the truth is closed form.
+
+retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape: none.
 ## ledger-misc-5 port slice 1 as built (12-06, area-ledger-misc5-1): ledger only
 
 - `topology::face::p1::complete_merged_face_seam`: stays partial; the note now says why the left arms have no scx case. Revolution arm: not needed. A procedural face (the pin's `SurfOfRevolution`) of one operand never merges with a face of the other in `scx_boolean::build`'s merge (both merge arms exclude `Surface::Procedural`, BO32), so no merged group on a revolution exists. NURBS arm: two operands' NURBS faces merge only on equal records, so both use one seam line, and a face that covers that line has its own seam edge on it; the merged seam runs on through it. A seam end inside the group then needs two faces of one operand on the same net meeting along its seam line (an operand face split at its own seam). No corpus, rig or pin-built case has that shape (ledger-boolean-7's census); it still takes slits (`Owed::ScxRetry`, PF1251).
