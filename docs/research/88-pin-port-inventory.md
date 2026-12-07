@@ -53611,3 +53611,19 @@ retries: trace.rs BL44 arm, `Owed::ScxRetry` (RD68), existing retry now tagged, 
 retries: none new (BL44's stays, removed in slice 2). slow-downs: as above (SD129); the decision itself is now one or two zero searches per curved centre-start run (was minutes on some). sampled: none new. solidcore bugs: none. pin-shape: none.
 
 **Not ready (WIP at hand-back).** `t_rig` for `fillets/` (919 lines) lands two lines worse than `rig_count.txt`: `report-peg-concave-round-then-front-round-r2#3` (blend_dropping built -> failed blend_finish) and `report-peg-front-and-concave-rounds-together-r5#5` (built -> unsupported blend_rails_cross); main builds both. In each the up-front centre route is taken on a spline edge whose run goes far past the link's end (edge 1, link [0, 1], run to 1.95; edge 18, link [0.56, 1], run to 1.57): the centre run itself builds, and the body then fails to finish. So `κ d` crosses 1 only on the continued spline far past the end, where the edge's own march built a run the finish accepts. The decision must not take the centre route for a crossing the edge's march never reaches (candidates: read the fold over the run the edge march would need, or only past an end where the pin's own extension runs on the centre curve).
+
+## blend-pt9 slice 2 as built (12-06, WIP): PF1724, BL44's retry removed (RD68)
+
+**Where BL44 fired.** Once in the corpora: blend replay `issue_2656_blend_regressions.rs::ladder_021_round_runs_on_into_the_earlier_round`, edge 19 (a spline, link [0.551, 1]), whose edge march folded at t = 0.584; the centre-spine retry built it (count line `built truth`, so the owing never showed). The fold decision read the centre's distance at the middle station only (2.42; `κ` at most 0.344 over the run, so `κ d` 0.83), but between curved supports that distance changes along the edge: 3.12 at the link's start, 3.14 at the fold, where `κ` is 0.32.
+
+**Change.** `centre_distances` reads the centre's distance at the middle and at the run's ends inside the link (each solved from the middle's feet; an end with no section is not read), and `planes_may_fold` takes the range `[near, far]`: `κ far` reaches 1 somewhere and `κ near` stays under it somewhere, each a zero search of `r κ - 1` (slice 1) plus the run's start's side. The fold range is the run's own `lims`. The BL44 arm is removed: a fold or stall of the edge's march stands as refused. ladder_021 builds (truth) on the centre route from the start; blend replay unchanged on bless (no line moves); pt-0949/3632/a284 and b27 r1.0 still build.
+
+**0949's other ScxRetry.** `corner.rs` RD50 (PF1205): `station_on` does not settle and the crossing is taken in the run's spans (`crossing_in_spans`), 6 times in that case.
+
+**Tests.** Added `trace::tests::the_planes_may_fold_where_the_centres_farthest_distance_passes_one`. None removed.
+
+**Cost.** ladder_021 (whole replay case, one core): 47.23G before, 47.17G after. pt-0949/3632/a284 unchanged within 0.02%.
+
+retries: BL44 (Owed::ScxRetry, RD68) removed; none added. `centre_distances` skips an end with no section (a route input, declared). slow-downs: two station solves and up to one more zero search per curved centre-start run; measured as above. sampled: none. solidcore bugs: none. pin-shape: none.
+
+**Not ready:** carries slice 1's two rig lines (same cases fail on this tip).
