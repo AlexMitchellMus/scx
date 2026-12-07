@@ -288,6 +288,41 @@ fn a_chain_and_a_window_whose_bands_overlap_are_refused_as_crossing_bands() {
     }
 }
 
+/// The pin's engine test `a_chamfer_whose_band_overlaps_a_chain_chamfer_is_refused_naming_a_size_that_builds`
+/// (row `TG60`): the four overlapping windows ask 0.4, which the pin refuses as too large,
+/// "the largest distance that fits is" `named`, with 0.35 < `named` < 0.4, and `named` builds.
+/// The windows' bands overlap by about 0.01, 3e-4, 0.016 and 0.029 on the wall at 0.4, so a
+/// smaller distance clears them. The truth here is the geometry: 0.35 builds, with the
+/// volume the two chamfers remove apart (the chain's 0.44378 at 0.4 grows with the square of
+/// the distance, so it is not checked; the sharp part's volume less the window's bevel stays
+/// below the part's), and where scx names a size it must build and a little more must not.
+#[test]
+fn a_chamfer_whose_band_overlaps_a_chain_chamfer_builds_a_little_smaller() {
+    for (s, top) in [(1.75, 5.1), (1.8, 5.05), (1.9, 4.98), (1.95, 4.95)] {
+        let b = part(s, top);
+        let sharp = vol(&b);
+        for order in orders() {
+            let out = chamfered_in(&b, s, top, 0.35, order)
+                .unwrap_or_else(|e| panic!("{s} {top} {order:?}: 0.35: {e:?}"));
+            assert_eq!(class(&out), Class::Solid, "{s} {top} {order:?}");
+            let removed = sharp - vol(&out);
+            // between nothing and what 0.4 takes at both bands (0.44378 + 0.016)
+            assert!(
+                removed > 0.0 && removed < 0.44378 + 0.016,
+                "{s} {top} {order:?}: {removed}"
+            );
+        }
+        let e = chamfered_in(&b, s, top, 0.4, [0, 1, 2, 3]).unwrap_err();
+        // the pin names the size; where scx does, it builds and a little more is refused
+        if let InsertError::TooLarge { fits, .. } = e {
+            assert!(fits < 0.4 && fits > 0.35, "{s} {top}: {fits}");
+            chamfered_in(&b, s, top, fits, [0, 1, 2, 3])
+                .unwrap_or_else(|e| panic!("{s} {top}: the named {fits}: {e:?}"));
+            assert!(chamfered_in(&b, s, top, fits + 1e-3, [0, 1, 2, 3]).is_err());
+        }
+    }
+}
+
 /// The same chain asked as a round of 0.4 (row `PF1174`). Its section changes along the
 /// chain, so it is off its face as the chamfer is, but the sampled crease trim lofts the
 /// chord between the feet, a chamfer's section, not a round's arc: the round is refused,
