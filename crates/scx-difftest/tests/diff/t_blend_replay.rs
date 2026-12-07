@@ -4373,3 +4373,34 @@ fn a_concave_nxn_corner_beside_a_round_of_a_third_of_a_turn_or_more_builds() {
         );
     }
 }
+
+/// Row `PF1663`: walls leaning out (lean -25 about `(1, -1, 0)` or `(1, -3, 0)`, or -20 with
+/// rest `r = 1`) put a mate on `T` past `V` along its rail. The side on `T` leaves each mate the way its
+/// rail's run goes into its corner end, as the pin's `calc_rail_rail_interpolation` takes the
+/// incoming rail tangent; scx turned it toward `V`, which reversed it there (a conic of negative
+/// weight: `concave_nxn_patch` `Table`; a side that folded back: `Finish` `SidesDisagree`; the
+/// side not the pin's and a fill that folded: a check finding about `x`).
+/// Built, a solid with no findings, near the pin's volume (the corner face's interior is not
+/// the pin's; with `r` 1 main already sits 7.6e-5 off the pin about `(1, -3, 0)`).
+#[test]
+fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
+    // (lean, axis, K, rest, the pin's volume, relative bound)
+    for (th, ax, k, r, pin, rel) in [
+        (-25.0, -1.0, 0.2, 0.5, 759.767_913_926_005, 2e-5),
+        (-25.0, -3.0, 0.2, 0.5, 773.811_178_188_267, 2e-5),
+        (-20.0, -1.0, 0.1, 1.0, 768.775_183_094_849, 1e-4),
+        (-25.0, 0.0, 0.2, 0.5, 797.059_030_342_390, 2e-5),
+    ] {
+        let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th} {ax}: {e}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{th} {ax}");
+        assert!(f.is_clean(), "{th} {ax}: {f:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= rel * pin,
+            "{th} {ax}: {v} against the pin's {pin}"
+        );
+    }
+}
