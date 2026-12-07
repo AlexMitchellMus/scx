@@ -24,10 +24,11 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, SetBack, Size, blend_with};
 use scx_bodyq::{ContinuityTolerances, Order, continuity, face_surface, trimmed_face};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_check::{Class, Contacts, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
@@ -273,5 +274,70 @@ fn an_oblique_g2_corner_is_g2_at_every_seam_and_mirrors_into_itself() {
     assert_eq!(all_seams_g2(&got), 24);
     let mirror = Affine::reflection(p(0.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0)).unwrap();
     let off = off_symmetry(&got, &mirror);
+    assert!(off < 1e-12, "{off}");
+}
+
+/// The block `[0, side]^3`.
+fn block_of(side: f64) -> Brep {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, [mm(side); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The proofs a fill owes: its Sampled records' tags.
+fn owed_by(got: &Blended) -> Vec<Owed> {
+    sampled_warnings(&got.done.body)
+        .into_iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Sampled { owed } => Some(owed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Row `PF911`: a corner fill at setbacks grown past the default, where its pick is certified
+/// (the pin's `certified_scale` of the G2 fill, #13775; `order2_corner.rs` has the default
+/// setbacks, where no degree certifies, in the pin as here, and the fill is the least that
+/// built, owed [`Owed::ConvexFill`]). A cube corner of equal rounds r 2 on a block of side 40
+/// (room for every setback): at the default setback 3 and at 6 the fill owes the certificate;
+/// at 10.34765625, the setback the pin's own growth stops at for these rounds (its
+/// `box_corner_g2_rounds`, found by bisection to a hundredth of the scale; run on the
+/// pin, 12-07) it owes nothing: the pick is certified, so no sampled record is left. The
+/// fill is a sound solid, G2 at all 24 seams and rails, and a third of a turn about the
+/// diagonal maps it to itself, as at the default setback.
+///
+/// The pin certifies from a setback of 10.3 and the fill here from between 9 and 9.2: scx's
+/// certificate is not the pin's (not asked here: only that scx certifies where the pin
+/// does).
+#[test]
+fn a_g2_corner_set_back_past_the_default_is_a_certified_pick() {
+    let body = block_of(40.0);
+    let corner = p(40.0, 40.0, 40.0);
+    let mids = [
+        p(20.0, 40.0, 40.0),
+        p(40.0, 20.0, 40.0),
+        p(40.0, 40.0, 20.0),
+    ];
+    for sb in [3.0, 6.0] {
+        let got = run(&body, corner, mids, [2.0; 3], sb);
+        assert_eq!(owed_by(&got), [Owed::ConvexFill; 3], "setback {sb}");
+    }
+    let got = run(&body, corner, mids, [2.0; 3], 10.347_656_25);
+    assert_eq!(owed_by(&got), Vec::<Owed>::new());
+    // the fill's 18 edges and the rounds' 6 rails
+    assert_eq!(all_seams_g2(&got), 24);
+    let turn = Affine::rotation(
+        corner,
+        Vec3::new(1.0, 1.0, 1.0),
+        2.0 * core::f64::consts::PI / 3.0,
+    )
+    .unwrap();
+    let off = off_symmetry(&got, &turn);
     assert!(off < 1e-12, "{off}");
 }

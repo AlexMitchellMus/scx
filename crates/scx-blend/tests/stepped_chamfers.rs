@@ -366,9 +366,12 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.vertices().count(),
                 ];
                 assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
-                // the round within 3e-7 as before; the chamfer within what the kernel claims
+                // the round within what its faces claim (the resolution times the area the
+                // blend made, as in the test below); the chamfer within what the kernel
+                // claims of its faces and edges
                 let (v, off) = if is_round {
-                    (vol(&out), 3e-7)
+                    let zone = out.resolution().zone().mm();
+                    (vol(&out), zone * super::roll_on::new_area(&body, &out))
                 } else {
                     vol_within_claim(&out, &body, map.affine.apply(TURN))
                 };
@@ -467,6 +470,11 @@ fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
 /// the cove: the top and the front. Volumes: the pin's, and for the chamfer of 1 an integral
 /// computed apart from both kernels. Faces, edges and vertices: those of the smaller sizes
 /// above, and the piece past the split, its rib and the rail's knot there.
+///
+/// This is the test of the up-front run-on at a Cuts end with a face beyond (`geom.rs`
+/// `Ready::ahead`, row `PF953`): the branch fires in these blends, and with it switched off
+/// each blend is refused `EndFaces` (`Crossing` of the split's edge and the front's), which
+/// the `unwrap` below would fail on (checked by switching it off, 12-07).
 #[test]
 fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
     // the size, whether a round, and the volumes it is checked against
@@ -582,9 +590,13 @@ fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cu
                 out.vertices().count(),
             ];
             assert_eq!(counts, [17, 41, 26], "{shown}");
-            let v = vol(&out);
+            // within what the kernel claims of the faces and edges the blend made
+            let (v, off) = vol_within_claim(&out, &body, map.affine.apply(TURN));
             for truth in truths {
-                assert!((v - truth).abs() <= 1e-7, "{shown}: {v} against {truth}");
+                assert!(
+                    (v - truth).abs() <= off,
+                    "{shown}: {v} against {truth}, {off:e}"
+                );
             }
             let seam = out
                 .edges()
