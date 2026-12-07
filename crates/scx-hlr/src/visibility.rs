@@ -35,7 +35,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::invert::Inversion;
 use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{CrossError, Curve2, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve, read_as};
@@ -369,6 +369,460 @@ fn coincide(a: &Piece, b: &Piece, pad: f64) -> bool {
         && point_segment(b1, a0, a1) <= pad
 }
 
+/// More crossings than this between two curves are collapsed to the outermost when the
+/// curves stay together (the pin's 8, `crossings_past`).
+const OUTERMOST: usize = 8;
+
+/// A crossing of two curves `i` and `j` found by [`Work::image_cuts`], before
+/// [`Work::outermost`] keeps it or not.
+#[derive(Debug, Clone, Copy)]
+struct Crossed {
+    /// `i`'s parameter there, which orders the crossings.
+    ti: f64,
+    /// The pieces of `i` and `j` it lies on.
+    ki: usize,
+    kj: usize,
+    /// Where on the screen (a point of `i`'s piece), when it is known.
+    at: Option<Point2>,
+    /// Its parameter on `i`'s piece, when that is known.
+    si: Option<f64>,
+    /// The cuts of `i` and `j`, when they are not cut there already.
+    ca: Option<f64>,
+    cb: Option<f64>,
+}
+
+/// The piece of `item` whose parameters start at `t` or hold it.
+fn piece_at(pieces: &[Piece], t: f64) -> usize {
+    let holds = |p: &Piece| p.t[0].min(p.t[1]) <= t && t <= p.t[0].max(p.t[1]);
+    // the pieces run one way in the parameter: halve to the first that reaches `t`, and
+    // look along them all only if it does not hold `t`
+    let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else {
+        return usize::MAX;
+    };
+    let k = if first.t[0] <= last.t[1] {
+        pieces.partition_point(|p| p.t[0].max(p.t[1]) < t)
+    } else {
+        pieces.partition_point(|p| p.t[0].min(p.t[1]) > t)
+    };
+    if pieces.get(k).is_some_and(holds) && (k == 0 || pieces.get(k - 1).is_some_and(|p| !holds(p)))
+    {
+        return k;
+    }
+    pieces.iter().position(holds).unwrap_or(usize::MAX)
+}
+
+/// Whether curves `a` and `b` (by their pieces) stay within `reach` of each other between
+/// each two crossings of `list` in turn, `list` in `a`'s order ([`Work::outermost`]): every
+/// point of `a` from one to the next within `reach` of `b`'s pieces between the two
+/// crossings' own and one either side. A conic arc is taken as its chords, each with how far
+/// the arc may lie from it ([`sub_chords`]); a piece that is neither a chord nor a conic arc,
+/// or a crossing whose place is not known, is not together.
+fn together(list: &[Crossed], a: &[Piece], b: &[Piece], reach: f64) -> bool {
+    for w in list.windows(2) {
+        let (Some(x), Some(y)) = (w.first(), w.get(1)) else {
+            return false;
+        };
+        // `a` from `x` to `y`, which lie on its pieces `x.ki` and `y.ki`: segments, each
+        // with how far `a` may lie from it. The pieces run with the parameter or against
+        // it, as the curve's pieces were made.
+        let (k0, k1) = (x.ki, y.ki);
+        let up = k0 <= k1;
+        let mut path: Vec<(Point2, Point2, f64)> = Vec::new();
+        let mut k = k0;
+        loop {
+            match a.get(k).map(|p| &p.image) {
+                Some(&Curve2::Line { start, end }) => {
+                    let (first, last) = if up { (start, end) } else { (end, start) };
+                    let from = if k == k0 { x.at } else { Some(first) };
+                    let to = if k == k1 { y.at } else { Some(last) };
+                    let (Some(from), Some(to)) = (from, to) else {
+                        return false;
+                    };
+                    path.push((from, to, 0.0));
+                }
+                Some(&Curve2::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                }) => {
+                    let (first, last) = if up { (0.0, 1.0) } else { (1.0, 0.0) };
+                    let s0 = if k == k0 { x.si } else { Some(first) };
+                    let s1 = if k == k1 { y.si } else { Some(last) };
+                    let (Some(s0), Some(s1)) = (s0, s1) else {
+                        return false;
+                    };
+                    let Some((p0, p1, p2, w)) =
+                        conic_part([start, apex, end], weight, s0.min(s1), s0.max(s1))
+                    else {
+                        return false;
+                    };
+                    let mut parts = Vec::new();
+                    sub_chords(p0, p1, p2, w, reach, &EVERYWHERE, 0, &mut parts);
+                    if parts.is_empty() {
+                        return false;
+                    }
+                    path.extend(parts.into_iter().map(|(p, q, r)| (p, q, reach - r)));
+                }
+                _ => return false,
+            }
+            if k == k1 {
+                break;
+            }
+            k = if up { k + 1 } else { k - 1 };
+        }
+        let (l0, l1) = (
+            x.kj.min(y.kj).saturating_sub(1),
+            x.kj.max(y.kj).saturating_add(2),
+        );
+        let mut others = Vec::new();
+        for l in l0..l1.min(b.len()) {
+            match b.get(l).map(|p| &p.image) {
+                Some(&Curve2::Line { start, end }) => others.push((start, end, reach)),
+                Some(&Curve2::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                }) => sub_chords(start, apex, end, weight, reach, &EVERYWHERE, 0, &mut others),
+                _ => {}
+            }
+        }
+        let held = path.iter().all(|&(p, q, off)| covered(p, q, &others, off));
+        if !held {
+            return false;
+        }
+    }
+    true
+}
+
+/// A box holding every point.
+const EVERYWHERE: [f64; 4] = [
+    f64::NEG_INFINITY,
+    f64::NEG_INFINITY,
+    f64::INFINITY,
+    f64::INFINITY,
+];
+
+/// Whether the chord `a` (a piece of a curve drawn as chords) lies wholly within `pad` of the
+/// exact conic arc `b`: such a pair is not crossed, as two chords that lie on each other
+/// are not ([`coincide`]), for the same reason: the curves cross only within the zone,
+/// everywhere and nowhere in particular, and visibility changes where such a run starts or
+/// ends, which chords that only partly lie on the arc find. Decided exactly: the arc's
+/// chords near `a`, each with how far the arc may lie from it ([`sub_chords`]), must hold
+/// every point of `a` ([`covered`]).
+fn chord_on_conic(a: &Piece, b: &Piece, pad: f64) -> bool {
+    let (
+        &Curve2::Line { start: a0, end: a1 },
+        &Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        },
+    ) = (&a.image, &b.image)
+    else {
+        return false;
+    };
+    if a.sag <= 0.0 {
+        return false;
+    }
+    let around = |p: Point2, q: Point2| {
+        [
+            p.x.min(q.x) - pad,
+            p.y.min(q.y) - pad,
+            p.x.max(q.x) + pad,
+            p.y.max(q.y) + pad,
+        ]
+    };
+    // the arc lies in its control triangle (weight above zero): an end farther than the
+    // zone outside one of the triangle's sides is off the arc, at no halving at all
+    if weight > 0.0
+        && !(near_triangle(a0, [start, apex, end], pad)
+            && near_triangle(a1, [start, apex, end], pad))
+    {
+        return false;
+    }
+    let mut parts = Vec::new();
+    // each end first, on the arc's chords near it alone: most chords that cross an arc
+    // are turned away here at the cost of a few halvings
+    for p in [a0, a1] {
+        parts.clear();
+        sub_chords(start, apex, end, weight, pad, &around(p, p), 0, &mut parts);
+        if !covered(p, p, &parts, 0.0) {
+            return false;
+        }
+    }
+    parts.clear();
+    sub_chords(
+        start,
+        apex,
+        end,
+        weight,
+        pad,
+        &around(a0, a1),
+        0,
+        &mut parts,
+    );
+    covered(a0, a1, &parts, 0.0)
+}
+
+/// The chord of `pieces` across chord `k`'s high or low end, when the two abut.
+#[allow(clippy::float_cmp)] // abutting chords share their end parameter exactly
+fn across(pieces: &[Piece], k: usize, high: bool) -> Option<&Piece> {
+    let p = pieces.get(k)?;
+    let n = if high {
+        k.checked_add(1)?
+    } else {
+        k.checked_sub(1)?
+    };
+    let q = pieces.get(n)?;
+    let abut = if high {
+        p.t[1] == q.t[0]
+    } else {
+        q.t[1] == p.t[0]
+    };
+    abut.then_some(q)
+}
+
+/// Whether the meet `m` of chord `k` of `a` and chord `l` of `b` is at an end both chords
+/// share, with each chord lying on the other curve's chord across that end (the pin's
+/// `shared_point`, its `coincide` within `pad` as [`coincide`] has it).
+fn shared_point(
+    a: &[Piece],
+    k: usize,
+    b: &[Piece],
+    l: usize,
+    m: &scx_planar::Meet,
+    pad: f64,
+) -> bool {
+    // the end (0 or 1) of a chord a bracket lies at, within `pad`
+    let end_at = |pieces: &[Piece], k: usize, br: [f64; 2]| -> Option<bool> {
+        let p = pieces.get(k)?;
+        let Curve2::Line { start, end } = p.image else {
+            return None;
+        };
+        let len = start.distance(end);
+        if br[1] * len <= pad {
+            Some(false)
+        } else if (1.0 - br[0]) * len <= pad {
+            Some(true)
+        } else {
+            None
+        }
+    };
+    let (Some(fa), Some(fb)) = (end_at(a, k, m.a), end_at(b, l, m.b)) else {
+        return false;
+    };
+    let (Some(s), Some(t)) = (a.get(k), b.get(l)) else {
+        return false;
+    };
+    match (across(a, k, fa), across(b, l, fb)) {
+        (Some(s2), Some(t2)) => coincide(s, t2, pad) && coincide(s2, t, pad),
+        _ => false,
+    }
+}
+
+/// Chords of the conic arc `start, apex, end` of apex weight `w` (a rational quadratic
+/// Bézier), each with the distance `r` less how far its arc may lie from it, added to
+/// `out`. An arc lies within `w / (1 + w)` of its apex's height of its chord (the most, at
+/// its middle), and every point of the chord within that of the arc (the arc runs from one
+/// end of the chord to the other, so it crosses the chord's normal at every point of it):
+/// a point within `r` less that of the chord is within `r` of the arc. Halved at its
+/// middle until that is at most `r / 8`. Only the parts whose control triangle (which holds
+/// the arc, its weights being positive) meets the box `near` are kept.
+#[allow(clippy::too_many_arguments)]
+fn sub_chords(
+    start: Point2,
+    apex: Point2,
+    end: Point2,
+    w: f64,
+    r: f64,
+    near: &[f64; 4],
+    depth: u32,
+    out: &mut Vec<(Point2, Point2, f64)>,
+) {
+    let hull = [
+        start.x.min(apex.x).min(end.x),
+        start.y.min(apex.y).min(end.y),
+        start.x.max(apex.x).max(end.x),
+        start.y.max(apex.y).max(end.y),
+    ];
+    if !meet(&hull, near, 0.0) {
+        return;
+    }
+    let height = point_line(apex, start, end);
+    let off = w / (1.0 + w) * height;
+    if off <= 0.125 * r || depth >= 24 {
+        if off < r {
+            out.push((start, end, r - off));
+        }
+        return;
+    }
+    // halving a rational quadratic: the middle, the new apexes, their weight
+    let mid = (start.to_vec() + apex.to_vec() * (2.0 * w) + end.to_vec()) / (2.0 + 2.0 * w);
+    let left = (start.to_vec() + apex.to_vec() * w) / (1.0 + w);
+    let right = (apex.to_vec() * w + end.to_vec()) / (1.0 + w);
+    let half = (0.5 * (1.0 + w)).sqrt();
+    let (mid, left, right) = (mid.to_point(), left.to_point(), right.to_point());
+    sub_chords(start, left, mid, half, r, near, depth + 1, out);
+    sub_chords(mid, right, end, half, r, near, depth + 1, out);
+}
+
+/// The part `[s0, s1]` of the conic arc `p` (start, apex, end) of apex weight `w`, as one
+/// with end weights 1: its blossom at `(s0, s0)`, `(s0, s1)` and `(s1, s1)` in homogeneous
+/// form, the new apex's weight `W1 / sqrt(W0 W2)`. `None` if `s0 > s1` or a weight is not
+/// positive.
+fn conic_part(p: [Point2; 3], w: f64, s0: f64, s1: f64) -> Option<(Point2, Point2, Point2, f64)> {
+    if !(0.0..=s1).contains(&s0) || s1 > 1.0 {
+        return None;
+    }
+    let [a, b, c] = p;
+    // homogeneous control points
+    let h = [(a.to_vec(), 1.0), (b.to_vec() * w, w), (c.to_vec(), 1.0)];
+    let blossom = |u: f64, v: f64| {
+        let k = [(1.0 - u) * (1.0 - v), (1.0 - u) * v + u * (1.0 - v), u * v];
+        h.iter()
+            .zip(k)
+            .fold((Vec2::new(0.0, 0.0), 0.0), |(q, m), ((x, wx), kk)| {
+                (q + *x * kk, m + wx * kk)
+            })
+    };
+    let (q0, w0) = blossom(s0, s0);
+    let (q1, w1) = blossom(s0, s1);
+    let (q2, w2) = blossom(s1, s1);
+    if !(w0 > 0.0 && w1 > 0.0 && w2 > 0.0) {
+        return None;
+    }
+    Some((
+        (q0 / w0).to_point(),
+        (q1 / w1).to_point(),
+        (q2 / w2).to_point(),
+        w1 / (w0 * w2).sqrt(),
+    ))
+}
+
+/// Whether `p` lies within `pad` inside each side of the triangle `t` (so within `pad` of
+/// it, or nearer): each side's line moved out by `pad`, with a rounding margin. A triangle
+/// with no area keeps every point.
+fn near_triangle(p: Point2, t: [Point2; 3], pad: f64) -> bool {
+    let [a, b, c] = t;
+    let turn = (b - a).cross(c - a);
+    if turn == 0.0 {
+        return true;
+    }
+    let scale = [p, a, b, c]
+        .iter()
+        .fold(0.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
+    let margin = pad + 1e-9 * scale;
+    [(a, b), (b, c), (c, a)].iter().all(|&(u, v)| {
+        let side = v - u;
+        let len = side.dot(side).sqrt();
+        // outward distance of `p` past the side (the triangle's inside has the turn's sign)
+        len == 0.0 || -turn.signum() * side.cross(p - u) / len <= margin
+    })
+}
+
+/// The distance of `p` from the line through `a` and `b` (from `a` if they are one point).
+fn point_line(p: Point2, a: Point2, b: Point2) -> f64 {
+    let (u, v) = (b - a, p - a);
+    let len = u.dot(u).sqrt();
+    if len > 0.0 {
+        (u.x * v.y - u.y * v.x).abs() / len
+    } else {
+        v.dot(v).sqrt()
+    }
+}
+
+/// Whether every point of the segment `p q` lies within its distance, less `less`, of one
+/// of the segments `others` (each with its own): each one's distance along `p q` is convex, so the
+/// points within it are one interval, found in closed form, and the intervals must cover the
+/// segment.
+fn covered(p: Point2, q: Point2, others: &[(Point2, Point2, f64)], less: f64) -> bool {
+    let d = q - p;
+    let mut spans: Vec<[f64; 2]> = Vec::new();
+    for &(c, e, r) in others {
+        let r = r - less;
+        if r <= 0.0 {
+            continue;
+        }
+        if let Some(s) = within(p, d, c, e, r) {
+            spans.push(s);
+        }
+    }
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut reached = 0.0_f64;
+    for s in spans {
+        if s[0] > reached {
+            break;
+        }
+        reached = reached.max(s[1]);
+    }
+    reached >= 1.0
+}
+
+/// The parameters `s` in `[0, 1]` at which `p + s d` lies within `r` of the segment `c e`,
+/// an interval (the distance is convex in `s`), or `None` if none do.
+fn within(p: Point2, d: Vec2, c: Point2, e: Point2, r: f64) -> Option<[f64; 2]> {
+    let f = e - c;
+    let ff = f.dot(f);
+    let r2 = r * r;
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut take = |a: f64, b: f64| {
+        let (a, b) = (a.max(0.0), b.min(1.0));
+        if a <= b {
+            lo = lo.min(a);
+            hi = hi.max(b);
+        }
+    };
+    // within `r` of an end point `o`: |p - o + s d|^2 <= r^2, a quadratic in `s`
+    let mut disc = |o: Point2| {
+        let w = p - o;
+        let (qa, qb, qc) = (d.dot(d), w.dot(d), w.dot(w) - r2);
+        if qa <= 0.0 {
+            if qc <= 0.0 {
+                take(0.0, 1.0);
+            }
+            return;
+        }
+        let disc = qb * qb - qa * qc;
+        if disc >= 0.0 {
+            let h = disc.sqrt();
+            take((-qb - h) / qa, (-qb + h) / qa);
+        }
+    };
+    disc(c);
+    disc(e);
+    // within `r` of the inside: the foot falls in the segment, `0 <= u(s) <= 1`, and the
+    // signed distance `g(s)` across it is at most `r`; both are linear in `s`
+    if ff > 0.0 {
+        let w = p - c;
+        let (u0, u1) = (w.dot(f) / ff, d.dot(f) / ff);
+        let len = ff.sqrt();
+        let (g0, g1) = ((w.x * f.y - w.y * f.x) / len, (d.x * f.y - d.y * f.x) / len);
+        let mut a = 0.0_f64;
+        let mut b = 1.0_f64;
+        let mut clip = |v0: f64, v1: f64, lo: f64, hi: f64| {
+            // lo <= v0 + s v1 <= hi
+            if v1 == 0.0 {
+                if v0 < lo || v0 > hi {
+                    a = 1.0;
+                    b = 0.0;
+                }
+            } else {
+                let (s0, s1) = ((lo - v0) / v1, (hi - v0) / v1);
+                a = a.max(s0.min(s1));
+                b = b.min(s0.max(s1));
+            }
+        };
+        clip(u0, u1, 0.0, 1.0);
+        clip(g0, g1, -r, r);
+        take(a, b);
+    }
+    (lo <= hi).then_some([lo, hi])
+}
+
 /// The finest resolution of the scene's bodies: crossings closer than it are one meet.
 /// Element `i` of `v`: the indices are the work's own, so a miss is a defect.
 fn at<T>(v: &[T], i: usize) -> Result<&T, HlrError> {
@@ -436,10 +890,14 @@ struct Outline {
 
 /// A face as an occluder.
 struct Occluder<'a> {
+    /// Its place in the scene's face order, which breaks ties between faces equally near.
+    k: usize,
     body: usize,
     face: Face<'a>,
     bounds: [f64; 4],
     near: f64,
+    /// The depth of its box's far side.
+    far: f64,
 }
 
 struct Work<'a, 'b> {
@@ -473,7 +931,9 @@ struct Open {
     t: [f64; 2],
     /// Points tried so far.
     probes: u32,
-    best: Option<(f64, usize, FaceId)>,
+    /// The nearest hit so far: its distance, the face's place in the scene's order, the body
+    /// and the face.
+    best: Option<(f64, usize, usize, FaceId)>,
     pending: Option<Pending>,
     unplaced: Option<(usize, FaceId)>,
     /// The outline not known exactly whose box the span lies in, behind its nearest depth: a
@@ -632,7 +1092,7 @@ impl<'a> Work<'a, '_> {
                 if let Some(f) = around.first()
                     && let Some(b) = e.bounding_box()
                 {
-                    let (bounds, near) = box_image(lens, &b);
+                    let (bounds, near, _) = box_image(lens, &b);
                     self.outlines.push(Outline {
                         body: i,
                         face: f.id(),
@@ -690,7 +1150,7 @@ impl<'a> Work<'a, '_> {
             });
             return;
         };
-        let (bounds, near) = box_image(lens, &b);
+        let (bounds, near, _) = box_image(lens, &b);
         self.outlines.push(Outline {
             body: i,
             face,
@@ -737,19 +1197,76 @@ impl<'a> Work<'a, '_> {
             }
         }
         pairs.sort_unstable();
+        let mut events: BTreeMap<(usize, usize), Vec<Crossed>> = BTreeMap::new();
         for ((i, k), (j, l)) in pairs {
             self.stop.check()?;
             let pa = at(&at(&self.items, i)?.pieces, k)?.clone();
             let pb = at(&at(&self.items, j)?.pieces, l)?.clone();
-            if pa.sag + pb.sag > 0.0 && coincide(&pa, &pb, pad) {
+            if pa.sag + pb.sag > 0.0
+                && (coincide(&pa, &pb, pad)
+                    || chord_on_conic(&pa, &pb, pad)
+                    || chord_on_conic(&pb, &pa, pad))
+            {
                 continue;
             }
             let first = crossings(&pa.image, &pb.image, self.res, self.budget, self.stop);
-            for (pa, pb, got) in self.refined(i, pa, j, pb, first, pad)? {
-                self.take_crossings(i, &pa, j, &pb, got, pad)?;
+            let whole = (pa.t, pb.t);
+            for (sa, sb, got) in self.refined(i, pa, j, pb, first, pad)? {
+                // the pin's shared ends are looked for on whole chords only, as it does
+                let shared = ((sa.t, sb.t) == whole).then_some((k, l));
+                let list = events.entry((i, j)).or_default();
+                self.take_crossings(i, &sa, j, &sb, shared, got, pad, list)?;
+            }
+        }
+        for ((i, j), list) in events {
+            for e in self.outermost(i, j, list, pad)? {
+                if let Some(t) = e.ca {
+                    at_mut(&mut self.items, i)?.cuts.push(t);
+                }
+                if let Some(t) = e.cb {
+                    at_mut(&mut self.items, j)?.cuts.push(t);
+                }
             }
         }
         Ok(())
+    }
+
+    /// The pin's outermost crossings (`crossings_past`): two curves whose images lie on each
+    /// other cross again and again within their chords' sags, nowhere in particular;
+    /// visibility changes only where they come together or part. A pair with more than 8
+    /// crossings that stays together between every two in turn keeps its first and last.
+    ///
+    /// Together is decided exactly, not at a midpoint as the pin does: every point of `i`'s
+    /// image from one crossing to the next lies within `4 (sag_i + sag_j)` and the zone of
+    /// `j`'s pieces between the two crossings' own (and one either side, as the pin takes
+    /// them) ([`together`]). Chords lie within their sag of their curves, so the curves are
+    /// then within the pin's reach of each other there.
+    fn outermost(
+        &self,
+        i: usize,
+        j: usize,
+        mut list: Vec<Crossed>,
+        pad: f64,
+    ) -> Result<Vec<Crossed>, HlrError> {
+        if list.len() <= OUTERMOST {
+            return Ok(list);
+        }
+        list.sort_by(|a, b| a.ti.total_cmp(&b.ti));
+        let (a, b) = (at(&self.items, i)?, at(&self.items, j)?);
+        let sag = |item: &Item| item.pieces.iter().fold(0.0_f64, |m, p| m.max(p.sag));
+        let reach = 4.0 * (sag(a) + sag(b)) + pad;
+        // the distances below are of points of size `self.reach`, each to rounding
+        let reach = reach - 16.0 * ROUNDING * self.reach;
+        if reach <= 0.0 {
+            return Ok(list);
+        }
+        if !together(&list, &a.pieces, &b.pieces, reach) {
+            return Ok(list);
+        }
+        let (Some(first), Some(last)) = (list.first().copied(), list.last().copied()) else {
+            return Ok(list);
+        };
+        Ok(vec![first, last])
     }
 
     /// The pin's sub-chord refinement (`hlr.rs` crossing search, [`Owed::SplineChords`]):
@@ -802,38 +1319,82 @@ impl<'a> Work<'a, '_> {
         Ok(out)
     }
 
-    /// Cuts the curves `i` and `j` where the meets and overlaps of their pieces `pa` and `pb`
-    /// say, or marks the pieces pending on the crossing's failure.
+    /// The cuts of curves `i` and `j` where the meets and overlaps of their pieces `pa` and
+    /// `pb` say, added to `list`, or the pieces marked pending on the crossing's failure.
+    /// `shared`: the pieces' places in their curves, when they are whole chords; a meet at
+    /// ends both share is then left out when the curves lie on each other on both sides of it
+    /// (the pin's `shared_point`): two curves on each other touch at every chord end they
+    /// share, and only where such a run starts or ends does one side differ.
+    #[allow(clippy::too_many_arguments)]
     fn take_crossings(
         &mut self,
         i: usize,
         pa: &Piece,
         j: usize,
         pb: &Piece,
+        shared: Option<(usize, usize)>,
         got: Result<scx_planar::Crossings, CrossError>,
         pad: f64,
+        list: &mut Vec<Crossed>,
     ) -> Result<(), HlrError> {
         {
             match got {
                 Ok(found) => {
                     let (ma, mb) = (pa.map, pb.map);
-                    let mut ca = Vec::new();
-                    let mut cb = Vec::new();
                     let (ia, ib) = (at(&self.items, i)?, at(&self.items, j)?);
+                    let (ki, kj) = shared.unwrap_or((usize::MAX, usize::MAX));
+                    // the piece each lies on, for `outermost`; a finer chord's is its chord's
+                    let none = found.meets.is_empty() && found.overlaps.is_empty();
+                    let (ki, kj) = (
+                        if shared.is_some() || none {
+                            ki
+                        } else {
+                            piece_at(&ia.pieces, pa.t[0])
+                        },
+                        if shared.is_some() || none {
+                            kj
+                        } else {
+                            piece_at(&ib.pieces, pb.t[0])
+                        },
+                    );
                     for m in &found.meets {
-                        if !ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad) {
-                            ca.push(ma.t(0.5 * (m.a[0] + m.a[1])));
+                        if let Some((k, l)) = shared
+                            && pa.sag + pb.sag > 0.0
+                            && shared_point(&ia.pieces, k, &ib.pieces, l, m, pad)
+                        {
+                            continue;
                         }
-                        if !ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad) {
-                            cb.push(mb.t(0.5 * (m.b[0] + m.b[1])));
-                        }
+                        let ta = ma.t(0.5 * (m.a[0] + m.a[1]));
+                        list.push(Crossed {
+                            ti: ta,
+                            ki,
+                            kj,
+                            at: Some(m.at),
+                            si: shared.map(|_| 0.5 * (m.a[0] + m.a[1])),
+                            ca: (!ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad)).then_some(ta),
+                            cb: (!ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad))
+                                .then(|| mb.t(0.5 * (m.b[0] + m.b[1]))),
+                        });
                     }
                     for o in &found.overlaps {
-                        ca.extend([ma.t(o.a[0]), ma.t(o.a[1])]);
-                        cb.extend([mb.t(o.b[0]), mb.t(o.b[1])]);
+                        for e in 0..2 {
+                            let (Some(&sa), Some(&sb)) = (o.a.get(e), o.b.get(e)) else {
+                                continue;
+                            };
+                            list.push(Crossed {
+                                ti: ma.t(sa),
+                                ki,
+                                kj,
+                                at: match pa.image {
+                                    Curve2::Line { start, end } => Some(start.lerp(end, sa)),
+                                    _ => None,
+                                },
+                                si: shared.map(|_| sa),
+                                ca: Some(ma.t(sa)),
+                                cb: Some(mb.t(sb)),
+                            });
+                        }
                     }
-                    at_mut(&mut self.items, i)?.cuts.append(&mut ca);
-                    at_mut(&mut self.items, j)?.cuts.append(&mut cb);
                 }
                 Err(CrossError::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
                 Err(CrossError::Stopped(_)) => return Err(HlrError::Stopped),
@@ -1069,7 +1630,7 @@ impl<'a> Work<'a, '_> {
                     for &s in &open {
                         let sp = at_mut(&mut spans, s)?;
                         sp.done = Some(match sp.best {
-                            Some((_, body, face)) => Visibility::Hidden { body, face },
+                            Some((_, _, body, face)) => Visibility::Hidden { body, face },
                             None => Visibility::Uncertain,
                         });
                     }
@@ -1112,6 +1673,9 @@ impl<'a> Work<'a, '_> {
             sp.unplaced = None;
         }
         let tree = Tree::new(points.iter().enumerate().map(|(n, a)| (a.2, n)).collect());
+        // The scene-order place of the face that named each point's pending or unplaced, so the
+        // first in scene order names it whatever order the faces are searched in.
+        let mut first = vec![[usize::MAX; 2]; points.len()];
         let mut found = Vec::new();
         for occ in occluders {
             found.clear();
@@ -1125,6 +1689,16 @@ impl<'a> Work<'a, '_> {
                 if reach <= c {
                     continue;
                 }
+                // A face whose box lies wholly beyond the nearest hit found cannot be nearer:
+                // its hits are at least `depth - far` away, less the coincidence distance the
+                // reach above allows. The faces come farthest first, so this skips most faces
+                // in front of a hidden point.
+                if at(spans, s)?
+                    .best
+                    .is_some_and(|b| depth - occ.far - 2.0 * c > b.0)
+                {
+                    continue;
+                }
                 self.stop.check()?;
                 self.budget.charge(1)?;
                 let on = self.lies_on(at(spans, s)?.item, occ)?;
@@ -1132,29 +1706,33 @@ impl<'a> Work<'a, '_> {
                     Ray::Miss => {}
                     Ray::Hit(t) => {
                         let sp = at_mut(spans, s)?;
-                        if sp.best.is_none_or(|b| t < b.0) {
-                            sp.best = Some((t, occ.body, occ.face.id()));
+                        if sp.best.is_none_or(|b| (t, occ.k) < (b.0, b.1)) {
+                            sp.best = Some((t, occ.k, occ.body, occ.face.id()));
                         }
                     }
                     Ray::Pending => {
-                        at_mut(spans, s)?
-                            .pending
-                            .get_or_insert_with(|| Pending::Occluder {
+                        let k = &mut at_mut(&mut first, n)?[0];
+                        if occ.k < *k {
+                            *k = occ.k;
+                            at_mut(spans, s)?.pending = Some(Pending::Occluder {
                                 body: occ.body,
                                 face: occ.face.id(),
                             });
+                        }
                     }
                     Ray::Unplaced => {
-                        at_mut(spans, s)?
-                            .unplaced
-                            .get_or_insert_with(|| (occ.body, occ.face.id()));
+                        let k = &mut at_mut(&mut first, n)?[1];
+                        if occ.k < *k {
+                            *k = occ.k;
+                            at_mut(spans, s)?.unplaced = Some((occ.body, occ.face.id()));
+                        }
                     }
                 }
             }
         }
         for &(s, ..) in &points {
             let sp = at_mut(spans, s)?;
-            sp.done = if let Some((_, body, face)) = sp.best {
+            sp.done = if let Some((_, _, body, face)) = sp.best {
                 Some(Visibility::Hidden { body, face })
             } else if let Some(p) = sp.pending {
                 Some(Visibility::Pending(p))
@@ -1395,9 +1973,10 @@ impl<'a> Work<'a, '_> {
                 let Some(b) = face.bounding_box() else {
                     continue;
                 };
-                let (bounds, near) = box_image(lens, &b);
+                let (bounds, near, far) = box_image(lens, &b);
                 let pad = self.coincidence(0.0, face);
                 out.push(Occluder {
+                    k: out.len(),
                     body: i,
                     face,
                     bounds: [
@@ -1407,9 +1986,13 @@ impl<'a> Work<'a, '_> {
                         bounds[3] + pad,
                     ],
                     near,
+                    far,
                 });
             }
         }
+        // Farthest first: the faces nearest a point behind them come first, so the nearest
+        // hit is found early and faces wholly beyond it are not searched (`round`).
+        out.sort_by(|a, b| b.far.total_cmp(&a.far).then(a.k.cmp(&b.k)));
         out
     }
 
@@ -1616,7 +2199,7 @@ fn joined(item: &mut Item, at: [f64; 2], ends: [Point3; 2], lens: &Lens) {
 }
 
 /// The image box of a box under `lens`, and its nearest depth.
-fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64) {
+fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64, f64) {
     let mut bounds = [
         f64::INFINITY,
         f64::INFINITY,
@@ -1624,6 +2207,7 @@ fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64) {
         f64::NEG_INFINITY,
     ];
     let mut near = f64::INFINITY;
+    let mut far = f64::NEG_INFINITY;
     for c in b.corners() {
         let (p, d) = lens.image(c);
         bounds[0] = bounds[0].min(p.x);
@@ -1631,8 +2215,9 @@ fn box_image(lens: &Lens, b: &scx_num::extent3d::Extent3d) -> ([f64; 4], f64) {
         bounds[2] = bounds[2].max(p.x);
         bounds[3] = bounds[3].max(p.y);
         near = near.min(d);
+        far = far.max(d);
     }
-    (bounds, near)
+    (bounds, near, far)
 }
 
 /// How far a NURBS surface lies from an extrusion along `dir`, when its net is one: in one
@@ -2080,5 +2665,319 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), ps.len());
         assert!(ps.iter().all(|&p| p > 0.0 && p < 1.0));
+    }
+
+    /// Chords of the circle of radius `r` about the origin, `n` to the turn, `[k, k + 1]`
+    /// their parameters (abutting), their sag the chords'.
+    fn circle(n: usize, r: f64, from: usize, to: usize) -> Vec<Piece> {
+        let at = |k: usize| {
+            let a = core::f64::consts::TAU * k as f64 / n as f64;
+            let (s, c) = scx_num::fmath::sin_cos(a);
+            [r * c, r * s]
+        };
+        let sag = r * (1.0 - scx_num::fmath::cos(core::f64::consts::PI / n as f64));
+        (from..to)
+            .map(|k| {
+                let mut p = chord(at(k), at(k + 1), sag);
+                p.t = [k as f64, (k + 1) as f64];
+                p
+            })
+            .collect()
+    }
+
+    /// PF1870: the points of a segment within a distance of others, in closed form: covered
+    /// where the others' bands meet end to end, not where a gap or a bump leaves a point out.
+    #[test]
+    fn a_segment_is_covered_only_by_bands_that_hold_every_point() {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let r = 0.1;
+        // two halves of the line, apart by less than twice the band: covered
+        let halves = [
+            (p(0.0, 0.05), p(0.5, 0.05), r),
+            (p(0.6, -0.05), p(1.0, -0.05), r),
+        ];
+        assert!(covered(p(0.0, 0.0), p(1.0, 0.0), &halves, 0.0));
+        // apart by more: the middle is farther than `r` from both ends
+        let apart = [
+            (p(0.0, 0.0), p(0.4, 0.0), r),
+            (p(0.65, 0.0), p(1.0, 0.0), r),
+        ];
+        assert!(!covered(p(0.0, 0.0), p(1.0, 0.0), &apart, 0.0));
+        // a segment beside, just within and just beyond the band
+        assert!(covered(
+            p(0.0, 0.0),
+            p(1.0, 0.0),
+            &[(p(-0.05, 0.099), p(1.05, 0.099), r)],
+            0.0
+        ));
+        assert!(!covered(
+            p(0.0, 0.0),
+            p(1.0, 0.0),
+            &[(p(-0.05, 0.101), p(1.05, 0.101), r)],
+            0.0
+        ));
+        // a short segment: its end discs hold the end of the line, not beyond
+        let w = within(
+            p(0.0, 0.0),
+            p(1.0, 0.0) - p(0.0, 0.0),
+            p(1.0, 0.0),
+            p(2.0, 0.0),
+            r,
+        )
+        .unwrap();
+        assert!((w[0] - 0.9).abs() < 1e-12 && (w[1] - 1.0).abs() < 1e-12);
+        // tilted: the band of the inside alone
+        let w = within(
+            p(0.0, 0.0),
+            p(1.0, 0.0) - p(0.0, 0.0),
+            p(0.0, 0.2),
+            p(1.0, -0.2),
+            r,
+        )
+        .unwrap();
+        let half = 0.1 * (1.0f64 + 0.16).sqrt() / 0.4;
+        assert!((w[0] - (0.5 - half)).abs() < 1e-12 && (w[1] - (0.5 + half)).abs() < 1e-12);
+        assert_eq!(
+            within(
+                p(0.0, 0.0),
+                p(1.0, 0.0) - p(0.0, 0.0),
+                p(0.0, 1.0),
+                p(1.0, 1.0),
+                r
+            ),
+            None
+        );
+    }
+
+    /// PF1870, the pin's `shared_point`: two curves on each other meet at every chord end
+    /// they share; such a meet is no crossing where they go on together on both sides, and
+    /// is one where they part.
+    #[test]
+    fn a_shared_chord_end_is_a_crossing_only_where_the_curves_part() {
+        let pad = 1e-5;
+        let a = circle(64, 5.0, 0, 8);
+        // `b` lies on `a` from its chord 0 to 4 (its own 0 to 4), then turns off
+        let mut b = circle(64, 5.0, 0, 5);
+        let mut off = chord([5.0, 0.0], [5.0, 0.0], 0.0);
+        let end = |p: &Piece| match p.image {
+            Curve2::Line { end, .. } => end,
+            _ => unreachable!(),
+        };
+        off.image = Curve2::Line {
+            start: end(&b[4]),
+            end: end(&b[4]) + Vec2::new(0.0, 1.0),
+        };
+        off.t = [5.0, 6.0];
+        b.push(off);
+        let meet = |at: f64, bt: f64| scx_planar::Meet {
+            a: [at, at],
+            b: [bt, bt],
+            at: Point2::new(0.0, 0.0),
+            multiplicity: 1,
+            exact: true,
+        };
+        // a's chord 1 ends where b's chord 2 starts: together on both sides
+        assert!(shared_point(&a, 1, &b, 2, &meet(1.0, 0.0), pad));
+        // a's chord 2 starts where b's chord 1 ends
+        assert!(shared_point(&a, 2, &b, 1, &meet(0.0, 1.0), pad));
+        // where b turns off (its chord 4 ends, 5 starts): a crossing
+        assert!(!shared_point(&a, 4, &b, 5, &meet(1.0, 0.0), pad));
+        // a meet inside a chord is not at a shared end
+        assert!(!shared_point(&a, 1, &b, 1, &meet(0.5, 0.5), pad));
+        // at b's first chord's start there is no chord across: kept
+        assert!(!shared_point(&a, 0, &b, 0, &meet(0.0, 0.0), pad));
+    }
+
+    /// PF1870, the pin's outermost crossings: chords of one circle chorded twice, 64 and 60
+    /// to the turn, stay within four times their sags of each other between their crossings;
+    /// a circle half a sag larger crossed by a wavy one does not.
+    #[test]
+    fn curves_on_each_other_are_together_and_weaving_ones_are_not() {
+        let pad = 1e-5;
+        let a = circle(64, 5.0, 0, 16);
+        let b = circle(60, 5.0, 0, 15);
+        let reach = 4.0 * (a[0].sag + b[0].sag) + pad;
+        // a's vertices k = 1..15 and b's chord holding each
+        let list: Vec<Crossed> = (1..15)
+            .map(|k| {
+                let ang = core::f64::consts::TAU * k as f64 / 64.0;
+                let (s, c) = scx_num::fmath::sin_cos(ang);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let kj = (ang / core::f64::consts::TAU * 60.0).floor() as usize;
+                Crossed {
+                    ti: k as f64,
+                    ki: k,
+                    kj,
+                    at: Some(Point2::new(5.0 * c, 5.0 * s)),
+                    si: Some(0.0),
+                    ca: Some(k as f64),
+                    cb: None,
+                }
+            })
+            .collect();
+        assert!(together(&list, &a, &b, reach));
+        // the same crossings met down `a`'s piece order (its pieces made against the
+        // order the crossings are taken in): together as well
+        let back: Vec<Crossed> = list.iter().rev().copied().collect();
+        assert!(together(&back, &a, &b, reach));
+        // the other curve far beyond the reach: not together, either way
+        let far = circle(60, 5.0 + 10.0 * reach, 0, 15);
+        assert!(!together(&list, &a, &far, reach));
+        assert!(!together(&back, &a, &far, reach));
+        // a crossing whose other curve's chords are not near it (a gap in `b`): not together
+        let mut gap = b.clone();
+        gap[6].image = Curve2::Conic {
+            start: Point2::new(0.0, 0.0),
+            apex: Point2::new(0.0, 1.0),
+            end: Point2::new(1.0, 1.0),
+            weight: 1.0,
+        };
+        assert!(!together(&list, &a, &gap, reach));
+        // the same circle as exact quarter arcs: together, through their chords
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let quarter = |k: usize| {
+            let (s, c) = scx_num::fmath::sin_cos(core::f64::consts::FRAC_PI_2 * k as f64);
+            let (s1, c1) = scx_num::fmath::sin_cos(core::f64::consts::FRAC_PI_2 * (k + 1) as f64);
+            piece(
+                Curve2::Conic {
+                    start: Point2::new(5.0 * c, 5.0 * s),
+                    apex: Point2::new(5.0 * (c + c1), 5.0 * (s + s1)),
+                    end: Point2::new(5.0 * c1, 5.0 * s1),
+                    weight: h,
+                },
+                0.0,
+            )
+        };
+        let arcs = vec![quarter(0), quarter(1)];
+        let on: Vec<Crossed> = list.iter().map(|c| Crossed { kj: 0, ..*c }).collect();
+        let reach = 4.0 * a[0].sag + pad;
+        assert!(together(&on, &a, &arcs, reach));
+        // a circle larger by twice the reach: not
+        let big: Vec<Piece> = arcs
+            .iter()
+            .map(|p| match p.image {
+                Curve2::Conic {
+                    start,
+                    apex,
+                    end,
+                    weight,
+                } => {
+                    let g = |q: Point2| (q.to_vec() * (1.0 + 2.0 * reach / 5.0)).to_point();
+                    piece(
+                        Curve2::Conic {
+                            start: g(start),
+                            apex: g(apex),
+                            end: g(end),
+                            weight,
+                        },
+                        0.0,
+                    )
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert!(!together(&on, &a, &big, reach));
+        // the arcs as the first curve, the chords as the other, a quarter apart in the middle
+        let along: Vec<Crossed> = [0.2, 0.9]
+            .iter()
+            .enumerate()
+            .map(|(n, &f)| Crossed {
+                ti: f,
+                ki: n,
+                kj: if n == 0 { 3 } else { 30 },
+                at: None,
+                si: Some(f),
+                ca: None,
+                cb: None,
+            })
+            .collect();
+        let chords = circle(64, 5.0, 0, 32);
+        assert!(together(&along, &arcs, &chords, reach));
+        assert!(!together(&along, &big, &chords, reach));
+        // the part of a conic is the arc itself: its middle is on the circle
+        let Curve2::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } = arcs[0].image
+        else {
+            unreachable!()
+        };
+        let (p0, p1, p2, w) = conic_part([start, apex, end], weight, 0.25, 0.75).unwrap();
+        let mid = (p0.to_vec() + p1.to_vec() * (2.0 * w) + p2.to_vec()) / (2.0 + 2.0 * w);
+        assert!((mid.dot(mid).sqrt() - 5.0).abs() < 1e-12);
+        assert!((p0.to_vec().dot(p0.to_vec()).sqrt() - 5.0).abs() < 1e-12);
+    }
+
+    /// PF1870: a chord of a curve lying on an exact circle's arc, within the zone, is not
+    /// crossed with it; one off by more, or running past the arc's end, is.
+    #[test]
+    fn a_parameter_s_piece_is_the_first_that_holds_it_either_way_round() {
+        let up = circle(16, 5.0, 0, 8);
+        assert_eq!(piece_at(&up, 0.0), 0);
+        assert_eq!(piece_at(&up, 3.0), 2);
+        assert_eq!(piece_at(&up, 3.5), 3);
+        assert_eq!(piece_at(&up, 8.0), 7);
+        assert_eq!(piece_at(&up, 8.5), usize::MAX);
+        let down: Vec<Piece> = up
+            .iter()
+            .rev()
+            .map(|p| Piece {
+                t: [p.t[1], p.t[0]],
+                ..p.clone()
+            })
+            .collect();
+        assert_eq!(piece_at(&down, 8.0), 0);
+        assert_eq!(piece_at(&down, 3.0), 4);
+        assert_eq!(piece_at(&down, 0.5), 7);
+        assert_eq!(piece_at(&down, -1.0), usize::MAX);
+        // pieces out of order: found by looking along them all
+        let mut mixed = up.clone();
+        mixed.swap(1, 5);
+        assert_eq!(piece_at(&mixed, 1.5), 5);
+        assert_eq!(piece_at(&mixed, 5.5), 1);
+    }
+
+    #[test]
+    fn a_chord_lies_on_a_conic_only_within_the_zone_and_the_arc() {
+        let pad = 1e-5;
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let arc = piece(
+            Curve2::Conic {
+                start: Point2::new(5.0, 0.0),
+                apex: Point2::new(5.0, 5.0),
+                end: Point2::new(0.0, 5.0),
+                weight: h,
+            },
+            0.0,
+        );
+        // the control triangle's quick test: within the zone past a side, or inside; not beyond
+        let t = [
+            Point2::new(5.0, 0.0),
+            Point2::new(5.0, 5.0),
+            Point2::new(0.0, 5.0),
+        ];
+        assert!(near_triangle(Point2::new(4.0, 4.0), t, pad));
+        assert!(near_triangle(Point2::new(5.0 + 0.5 * pad, 2.0), t, pad));
+        assert!(!near_triangle(Point2::new(5.0 + 2.0 * pad, 2.0), t, pad));
+        assert!(!near_triangle(Point2::new(2.0, 2.0), t, pad));
+        // chords of the circle 2048 to the turn: sag 5 (1 - cos(pi / 2048)) = 5.9e-6
+        let fine = circle(2048, 5.0, 0, 600);
+        assert!(fine[0].sag < pad);
+        assert!(fine[..512].iter().all(|c| chord_on_conic(c, &arc, pad)));
+        // past the quarter's end
+        assert!(!chord_on_conic(&fine[520], &arc, pad));
+        // a coarser chord, its sag past the zone
+        let coarse = circle(256, 5.0, 0, 8);
+        assert!(coarse[0].sag > pad);
+        assert!(!chord_on_conic(&coarse[3], &arc, pad));
+        // the fine chords of a circle larger by twice the zone
+        let wide = circle(2048, 5.0 + 2.0 * pad, 0, 8);
+        assert!(!chord_on_conic(&wide[3], &arc, pad));
+        // an exact straight piece (no sag) is crossed as before
+        let mut exact = fine[3].clone();
+        exact.sag = 0.0;
+        assert!(!chord_on_conic(&exact, &arc, pad));
     }
 }
