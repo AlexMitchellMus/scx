@@ -128,9 +128,11 @@ pub enum RollWhy {
     },
     /// The face beyond a straight edge the ball rolls past is a cone holding the edge as one
     /// of its rulings (the pin's `continued_surface` continuing the cone as itself, row
-    /// `PT17`). The round there is a pipe about a hyperbola (the offset plane meeting the
-    /// offset cone), so its section changes along the edge and the crease region is no
-    /// extrusion: it is not built. `cause` is why the round's run on the cone continued past
+    /// `PT17`). The round there (or the chamfer, row `PF1290`: its chord joins the feet of the
+    /// same ball at the chamfer's offsets) is a pipe about a hyperbola (the offset plane
+    /// meeting the offset cone), so its section changes along the edge and the crease region
+    /// is no extrusion: [`crate::cone_wall`] builds it where it can. `cause` is why the run on
+    /// the cone continued past
     /// its face does not hold, decided in closed form before any march ([`WallCause`]);
     /// `None` where the centres do not fold within the run and only the region is missing.
     ConeWall {

@@ -217,6 +217,19 @@ fn the_square_closed_form_meets_the_check_s_bar_beside_its_nodes() {
     }
 }
 
+/// The same out of the corner's plane, axes parallel (PF1723 slice 3): beside the tangent
+/// nodes the signed root is smooth, so the spans there are bounded by its second
+/// derivative (`general::tube` "Beside a node"), where the check's pair fell to the general
+/// method and landed at its allowance.
+#[test]
+fn the_parallel_closed_form_meets_the_check_s_bar_beside_its_nodes() {
+    let within = 1e-5 / 16.0;
+    let nodes = [Point3::new(20.0, 0.0, 2.0), Point3::new(20.0, 0.0, -2.0)];
+    for first in [true, false] {
+        checked(&traced_with(tube(), first, within), off, &nodes, within);
+    }
+}
+
 /// Before PF1723 the closed form bounded each surface over the other's box when the torus
 /// came second, found no bound for the cylinder over the torus's turns, and left the pair to
 /// the general method, which refused at the tangent nodes.
@@ -277,4 +290,51 @@ fn a_cylinder_and_a_torus_on_parallel_axes_meet_in_closed_form_in_either_order()
         })
         .collect();
     assert_eq!(counts[0], counts[1], "{counts:?}");
+}
+
+/// The vertices of each branch of `t`.
+fn vertex_counts(t: &Traced) -> Vec<usize> {
+    t.branches
+        .iter()
+        .map(|b| b.curve.knots().len().saturating_sub(2))
+        .collect()
+}
+
+/// SD122: the closed form's pcurve spans are held by the quadrics' own second-partial
+/// bounds (a turn's arcs' second rate times the radii), not by their NURBS forms' hulls,
+/// which gave the whole-turn cylinder 6412 where about `1.11 / r_k` holds, so the branches
+/// carried 1.4k to 10k vertices at the union's bar (5k for square axes) and 14.5k at the
+/// check's. Now at most 836 (parallel) and 951 (square), and 2359 and 2683 at the check's
+/// bar: polylines, where the general method's cubic answers carry 120 to 260.
+#[test]
+fn the_closed_forms_branches_carry_few_vertices() {
+    let cases = [
+        ("parallel", traced_with(tube(), true, 1e-5)),
+        ("parallel", traced_with(tube(), false, 1e-5)),
+        (
+            "parallel at the check's bar",
+            traced_with(tube(), true, 1e-5 / 16.0),
+        ),
+        (
+            "parallel at the check's bar",
+            traced_with(tube(), false, 1e-5 / 16.0),
+        ),
+        ("square", traced_with(flat_tube(), true, 1e-5)),
+        ("square", traced_with(flat_tube(), false, 1e-5)),
+        (
+            "square at the check's bar",
+            traced_with(flat_tube(), true, 1e-5 / 16.0),
+        ),
+        (
+            "square at the check's bar",
+            traced_with(flat_tube(), false, 1e-5 / 16.0),
+        ),
+    ];
+    let counts: Vec<(&str, Vec<usize>)> =
+        cases.iter().map(|(n, t)| (*n, vertex_counts(t))).collect();
+    eprintln!("{counts:?}");
+    for (name, c) in &counts {
+        let most = if name.ends_with("bar") { 3000 } else { 1000 };
+        assert!(c.iter().all(|n| *n <= most), "{name}: {c:?}");
+    }
 }

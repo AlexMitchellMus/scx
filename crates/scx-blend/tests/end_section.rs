@@ -375,8 +375,12 @@ fn net_asks(e: EdgeId, foot: VertexId) -> Vec<(&'static str, BlendAsk)> {
 /// for a curved one), a curvature section or a cross-section law (nets). Each end section on
 /// the ledge is judged as the round's is: on main each was built with the ledge's edges
 /// crossing. The laws are built, the lip whole over them: the volume is the same round's on
-/// the box without the lip, plus the lip. The crease trim takes no curvature section or
-/// cross-section net yet (`RollWhy::Section`), so those are refused, not built wrong.
+/// the box without the lip, plus the lip (row PF1746: the crease trim takes the cross-section
+/// law's net too; the pin has no cross-section law, the truth is the plain round's 61/3 30
+/// (1 - pi/4) removed). The curvature section is refused up front (`RollWhy::Section`): its
+/// net meets the supports to the third order, which the crease Boolean does not take yet
+/// (row PF1746's follow-up). The pin builds it, its plain round's volume plus 496 (pin
+/// probe, 12-07).
 #[test]
 fn a_law_or_curvature_round_under_the_lip() {
     for at in [At::world(), At::turned()] {
@@ -394,13 +398,13 @@ fn a_law_or_curvature_round_under_the_lip() {
         };
         for ((name, ask), (_, bare)) in ask(&body).into_iter().zip(ask(&plain)) {
             let got = with_cx(|cx| blend(&body, &[ask], cx)).map(|m| m.done.body);
-            if name.starts_with("ball") {
-                let out = got.unwrap_or_else(|x| panic!("{name}: {x:?}"));
-                let without = with_cx(|cx| blend(&plain, &[bare], cx)).unwrap().done.body;
-                assert_solid(&out, vol(&without) + 496.0, name);
-            } else {
+            if name.starts_with("curvature") {
                 assert_eq!(why(got), RollWhy::Section, "{name}");
+                continue;
             }
+            let out = got.unwrap_or_else(|x| panic!("{name}: {x:?}"));
+            let without = with_cx(|cx| blend(&plain, &[bare], cx)).unwrap().done.body;
+            assert_solid(&out, vol(&without) + 496.0, name);
         }
     }
 }

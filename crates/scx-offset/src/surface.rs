@@ -475,7 +475,7 @@ fn defined(
 
 /// A revolution's offset as its offset meridian's revolution, whose normal at a pole is the
 /// meridian's (research 74 §104, `CO22`); `None` where `surface` is no revolution this offsets.
-fn revolved(
+pub(crate) fn revolved(
     surface: &Surface,
     d: Length,
     aim: f64,

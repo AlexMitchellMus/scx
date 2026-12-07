@@ -127,15 +127,16 @@ pub struct Screw {
 }
 
 impl Screw {
-    /// The most turns a screw takes: as many as the most spans of a turn
-    /// ([`scx_surface::Screw::MAX_SPANS`]) hold at the widest span, an eighth of a turn, so
-    /// more turns always need more spans than are built. The pin's `sweep::SCREW_MAX_TURNS`
-    /// (1500, solidcore-sweep `screw::MAX_TURNS`, its station bound over eight); a motion past
-    /// it is [`ScrewFault::TooManyTurns`], decided before anything is placed.
+    /// The most turns a screw takes: the pin's `sweep::SCREW_MAX_TURNS` (1500,
+    /// solidcore-sweep `screw::MAX_TURNS`: its 12 000 stations in all over the eight spans of
+    /// a turn at the widest span). scx bounds the spans per whole turn
+    /// ([`scx_surface::Screw::most_spans`], PF1732), so this is the pin's bound on the turns,
+    /// kept as it is; a motion past it is [`ScrewFault::TooManyTurns`], decided before
+    /// anything is placed.
     ///
     /// Public for SolidCraft's helix and screw sweeps (kernel `helix::MAX_HELIX_TURNS`, smlib
     /// `core::sweep`), which bound the turns they hand on by it.
-    pub const MAX_TURNS: f64 = scx_surface::Screw::MAX_SPANS as f64 / 8.0;
+    pub const MAX_TURNS: f64 = 1500.0;
 }
 
 /// Why a screw's motion is refused.
@@ -153,8 +154,7 @@ pub enum ScrewFault {
         /// The turns given.
         turns: f64,
     },
-    /// The turns are more than [`Screw::MAX_TURNS`]: the turn would need more spans than are
-    /// built, however coarse the resolution.
+    /// The turns are more than [`Screw::MAX_TURNS`], the pin's bound on a screw's turns.
     TooManyTurns {
         /// The turns given.
         turns: f64,
