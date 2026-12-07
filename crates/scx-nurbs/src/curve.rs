@@ -12,8 +12,13 @@
 //!
 //! Where the pin's knot insertion combines two control points with `CPoint::combine2`, this
 //! uses the affine form (`CPoint::affine2`, [`Control::affine`]), which keeps a coordinate
-//! equal in both points exactly, so insertion and splitting keep a plane exactly. Degree
-//! elevation keeps the pin's `combine2`: its Bezier sums lose that exactness anyway.
+//! equal in both points exactly, so insertion and splitting keep a plane exactly. Its two
+//! factors `(u - lo) / (hi - lo)` and `(hi - u) / (hi - lo)` are each computed from their own
+//! knot difference, as the pin's `eval::pcurve::insert_guide_knot` (`guide_factors`, which its
+//! `spline_space::embed`, guide curves and `segment_guide` use), not as `alpha` and
+//! `1 - alpha`: a factor of a few ulps beside a weight of `1e12` keeps its share of the point
+//! (PF1828). Degree elevation keeps the pin's `combine2`: its Bezier sums lose that exactness
+//! anyway.
 //!
 //! Degree elevation does not keep the pin's knot removal. A5.9 solves each removal's
 //! equations from both ends to a fixed middle one; across a span many times shorter than
@@ -638,8 +643,16 @@ impl Insertion<'_> {
         for i in 1..=r {
             l = k - p + i;
             for j in 0..=p - i - s {
-                let alf = (u - get(up, l + j)?) / (get(up, k + j + 1)? - get(up, l + j)?);
-                let c = P::affine(alf, get(rw, j + 1)?, get(rw, j)?);
+                let (lo, hi) = (get(up, l + j)?, get(up, k + j + 1)?);
+                // Both factors from their own knot differences (the pin's `guide_factors`),
+                // not `1 - alpha`: beside a heavy weight a factor of a few ulps still carries
+                // its share.
+                let c = P::affine(
+                    (u - lo) / (hi - lo),
+                    (hi - u) / (hi - lo),
+                    get(rw, j + 1)?,
+                    get(rw, j)?,
+                );
                 set(rw, j, c)?;
             }
             set(qw, l, get(rw, 0)?)?;
