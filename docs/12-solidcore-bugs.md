@@ -2239,6 +2239,15 @@ Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_
 
 Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
 
+### `turned-top-over-tangent-boss-refused`
+
+**The pin refuses to turn a block's top over a boss tangent inside the block's side, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 5 at (15, 10), z 0..15, tangent inside the side x = 20 along x = 20, y = 10; the top replaced by the plane through (0, 0, 10) turned `t` about x (`scx_local::replace_faces`, the pin's `local_operation`).
+- The truth: the block under the plane and the boss above it, `4000 + 4000 tan t + 25 pi (5 - 10 tan t)` while the plane stays under the boss top: 4673.9403 at 5 degrees, 4111.4579 at -5, 4448.8102 at 1. The vertex at the tangent line stays one vertex, where the turned top meets both walls.
+- The pin (303f928276, probe): refuses all three, `SplitAtEdgeEnd` at plus and minus 5 degrees and `EdgeVanishes` at 1. Its `split_moved_face_pinches` keeps the touch but the walls through it are tangent (the same outward normal), so their offsets never part.
+- scx: builds all three at the truth to 1e-9 (PF1978). Main refused 5 (`LoopsUnchecked`) and gave a defect at 1. At 20 degrees the plane passes over the boss top and both refuse (PF1981).
+
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex` (ledger-brep-3 slice 1, landed by ledger-local-1).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

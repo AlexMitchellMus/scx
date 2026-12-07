@@ -111,6 +111,7 @@ mod nodes;
 mod reach;
 mod split;
 mod step;
+mod touch;
 use crate::feet::Feet;
 use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
 
@@ -788,13 +789,15 @@ fn touches_parting(
     Ok(parting)
 }
 
-/// Whether a face the replacement keeps touches itself at `v` (its loops pass `v` twice, not at
-/// a seam's end) where the replacement moves one side's corner off the vertex and leaves the
-/// other's on it: a replaced face across exactly one side moves off `v` past the coincidence
-/// reach of the vertex's accuracy (the pin's `split_kept_face_pinches` with its local operation's
-/// `parts`, the pin's `moves(..) > tolerance` read as `within_coincidence_tol`, PF1179). A side of
-/// the touch runs from one pass through `v` to the next; the faces across it are those across
-/// its first and last use. A boss's wall moved in beside a notch's corner (a plate's underside
+/// Whether a face the replacement keeps touches itself at `v` (a loop passes `v` twice, not at
+/// a seam's end, or two loops pass it: [`touch::touches`]) where the replacement moves one
+/// side's corner off the vertex and leaves the other's on it: a replaced face across exactly one
+/// side moves off `v` past the coincidence reach of the vertex's accuracy (the pin's
+/// `split_kept_face_pinches` with its local operation's `parts`, the pin's
+/// `moves(..) > tolerance` read as `within_coincidence_tol`, PF1179). A side of the touch runs
+/// from one pass through `v` to the next; the faces across it are those across its first and
+/// last use ([`touch::across`]). A vertex passed three times or more is read as the pin reads
+/// it, by its first touches ([`touch`]). A boss's wall moved in beside a notch's corner (a plate's underside
 /// whose outline touches itself there): the boss's corner leaves the notch's, and one vertex on
 /// the notch's walls, which stay, cannot stand for both.
 fn kept_touch_parts(
@@ -826,53 +829,12 @@ fn kept_touch_parts(
         let Some(face) = body.face(g) else {
             continue;
         };
-        // Each pass through `v`: the use leaving it and the use of the same loop arriving
-        // before it, as (loop, position).
-        let mut passes: Vec<(usize, usize, usize)> = Vec::new();
-        let mut seam = false;
-        for lp in face.loops() {
-            let n = lp.len();
-            let uses: Vec<_> = lp.uses().collect();
-            for (i, u) in uses.iter().enumerate() {
-                if u.start().id() == v {
-                    passes.push((lp.index(), i, (i + n - 1) % n));
-                }
-            }
-            let at: Vec<EdgeId> = uses
-                .iter()
-                .filter(|u| u.start().id() == v || u.end().id() == v)
-                .map(|u| u.record().edge)
-                .collect();
-            seam |= at
-                .iter()
-                .enumerate()
-                .any(|(i, e)| at.iter().skip(i + 1).any(|x| x == e));
-        }
-        // Only a touch of two passes is read (the pin cuts one pinch at a time; a vertex passed
-        // three times or more is left to the refused-then-parted route).
-        let [(la, a_out, a_in), (lb, b_out, b_in)] = passes[..] else {
-            continue;
-        };
-        if seam {
-            continue;
-        }
-        // One loop through `v` twice: one side runs a_out .. b_in, the other b_out .. a_in.
-        // Two loops: each loop is a side, leaving at its pass and arriving just before it.
-        let sides = if la == lb {
-            [[(la, a_out), (la, b_in)], [(la, b_out), (la, a_in)]]
-        } else {
-            [[(la, a_out), (la, a_in)], [(lb, b_out), (lb, b_in)]]
-        };
-        let mut moves = [false; 2];
-        for (side, moving) in sides.iter().zip(&mut moves) {
-            for &(l, i) in side {
-                let Some(u) = face.loops().nth(l).and_then(|lp| lp.uses().nth(i)) else {
-                    continue;
-                };
-                let e = body
-                    .edge(u.record().edge)
-                    .ok_or_else(|| absent(u.record().edge.into()))?;
-                for h in e.fins().map(|f| f.face).filter(|&h| h != g) {
+        // Each touch the pin reads at `v` ([`touch::touches`]): a loop through it twice (not at
+        // a seam's end) gives its first two passes, two loops their first passes.
+        for sides in touch::touches(face, v) {
+            let mut moves = [false; 2];
+            for (side, moving) in sides.iter().zip(&mut moves) {
+                for h in touch::across(body, face, side)? {
                     let Some(s) = new.get(&h) else {
                         continue;
                     };
@@ -883,9 +845,9 @@ fn kept_touch_parts(
                     *moving = !within_coincidence_tol(res, d, acc, Accuracy::ZERO, size);
                 }
             }
-        }
-        if moves[0] != moves[1] {
-            return Ok(true);
+            if moves[0] != moves[1] {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -900,7 +862,14 @@ enum Pinch {
     /// A touch whose walls all pass within the vertex's reach of the point of the face's new
     /// surface nearest it: that point, the touch kept whole (the pin's `walls_meet`).
     Kept(Point3),
-    /// A touch some wall leaves: the walls part there (the pin's `split_moved_face_pinches`).
+    /// A touch whose sides' walls have, at the vertex, the same outward normals as each other
+    /// (walls tangent through it, a boss inside a block's side): their offsets by the move do
+    /// not part, so the pin keeps the vertex (`split_moved_face_pinches` where
+    /// `sides_offset_apart` is false), and it is placed as any other, where the walls meet the
+    /// new surface on their common tangent line, not at the foot (PF1978).
+    Together,
+    /// A touch some wall leaves and whose sides' offsets part: the walls part there (the pin's
+    /// `split_moved_face_pinches`).
     Parts,
 }
 
@@ -914,8 +883,12 @@ enum Pinch {
 /// touch into two crossings of its loops; the foot stands where the touch stood, on the
 /// face's new surface. A wall the replacement moves too is read on its new surface (the
 /// pin's #25285 review). Each surface is read whole (an analytic one, or a NURBS one past
-/// its face), as the pin extends each wall to reach the foot. `replaced` names the replaced
-/// faces and `surface` gives each face's surface as the replacement reads it.
+/// its face), as the pin extends each wall to reach the foot. A touch whose sides' offsets by
+/// the move do not part ([`touch::sides_offset_apart`]) is neither kept at the foot nor parted:
+/// its walls are tangent through the vertex, which is placed as any other
+/// ([`Pinch::Together`]).
+/// `replaced` names the replaced faces and `surface` gives each face's surface as the
+/// replacement reads it.
 fn pinch_at(
     body: &Brep,
     v: VertexId,
@@ -958,6 +931,22 @@ fn pinch_at(
     let s = surface(f).ok_or_else(|| absent(f.into()))?;
     let foot = s.point(s.invert(old, None, None, budget, stop)?.foot().at);
     let size = foot.x.abs().max(foot.y.abs()).max(foot.z.abs());
+    // The pin keeps a touch whose sides' offsets by the move do not part
+    // (`sides_offset_apart`, the move the distance from the vertex to the new surface): the
+    // walls are tangent through the vertex, which is placed as any other where they all meet
+    // the new surface, not at the foot ([`Pinch::Together`]).
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let reach = (foot - old).length();
+    let touches = touch::touches(face, v);
+    let mut apart = touches.is_empty();
+    for sides in &touches {
+        if !apart {
+            apart = touch::sides_offset_apart(body, face, v, sides, reach, budget, stop)?;
+        }
+    }
+    if !apart {
+        return Ok(Pinch::Together);
+    }
     for &g in faces.iter().filter(|&&g| g != f) {
         let wall = surface(g).ok_or_else(|| absent(g.into()))?;
         let d = wall.invert(foot, None, None, budget, stop)?.foot().distance;
@@ -2922,7 +2911,7 @@ impl Work<'_, '_> {
                 self.stop,
             )? {
                 Pinch::Kept(p) => Some(p),
-                Pinch::No | Pinch::Parts => None,
+                Pinch::No | Pinch::Together | Pinch::Parts => None,
             },
         )
     }
