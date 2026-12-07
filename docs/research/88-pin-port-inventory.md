@@ -60333,6 +60333,36 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
 - sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 
+## ledger-offset-35 port slice 1 as built (12-06)
+
+Area offset. The open-face filter of step_gaps, the curved cap, and a case for step walls
+over NURBS rails.
+
+- `step_gaps::on_a_face_of -> scx_local::replace::cap::Work::on_open_face` (ported): `cap`
+  makes no cap at a vertex one of whose edges borders a shell's open face, as the pin drops
+  the gap segments there (#17495). scx places such vertices by `replace::split` before it
+  tries a cap, so no case reaches the guard. A probe over scx-offset and the t_offset, t_local,
+  shell and hollow difftests made caps only at vertices off open faces (the ledge frustum) and
+  splits at open-face vertices (the chamfer corners). The pin drops open-face segments in seven
+  solidcore-ops unit tests and the issue_1795, issue_2954 and wr_657 offset tests; their scx
+  ports (open_lens, shell_round_to_hole, pin_move_pm1_4c, offset_chamfer_corners, the wr657
+  difftest cases) pass unchanged.
+- `cap_gap_polygon` (curved arm) and `curved_area_vector`: probed again with an instrumented
+  pin over solidcore-ops (unit and integration), solidcore-offset (unit and offset tests),
+  kernel_cases and topology. The curved arm fires in none. The rows stay partial and not
+  ported, with this evidence.
+- Step walls over NURBS rails: a pin-built case. A closed C1 cubic NURBS loop (four spans
+  about (20, 15): [6,0] [6,4] [2,6] [0,6]; [0,6] [-2,6] [-7,3] [-7,0]; [-7,0] [-7,-3] [-3,-5]
+  [0,-5]; [0,-5] [3,-5] [6,-4] [6,0], area 109.45 exactly) is extruded into a 40x30x10 block's
+  top and imprinted. The pin moves the blob or the rest of the top by 2 either way and builds
+  all four, 8 faces, at `12000 + A d` (A = 109.45 or 1090.55) to 2e-16. In the pin's own
+  tests the step-wall rails are only lines and rational arcs. scx refuses all four
+  (`TopologyChanges`). A ring of the NURBS curve carried to the new plane builds the rails,
+  but the wall, the extrusion of a NURBS generator, has a seam and no period, so its pcurves
+  are refused (`NeedsFit`). That is the next slice.
+- Cost: no added work on any measured case; the guard reads each edge's fins at a cap vertex
+  only.
+- Tests: none added (no case reaches the guard); the open-face cases above are its cover.
 
 ## ledger-blend-56 port slice 2 as built (12-06, PF1987): a concave N x N corner on a NURBS face
 
