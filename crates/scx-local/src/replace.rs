@@ -152,8 +152,10 @@ pub enum ReplaceRefusal {
     /// Two loops of a face, each met again on its own, cross or touch in the result (in the
     /// plane's coordinates, or a curved face's uv): two holes widened until they overlap,
     /// say (tasks `CO29`, `CO29b`). The faces' walls would need trimming against each
-    /// other, which a replacement does not do. Refused by the face move and draft;
-    /// [`replace_faces`] leaves such loops for its caller to judge.
+    /// other, which a replacement does not do. Refused by [`replace_faces`], the face move
+    /// and draft where the crossing is not rebuilt
+    /// ([`resolve_crossing_loops`](crate::resolve_crossing_loops)); the offset's replacements
+    /// leave such loops for their caller to judge.
     LoopsCross {
         /// The face.
         face: FaceId,
@@ -257,6 +259,13 @@ pub enum ReplaceUnsupported {
 /// around them (module docs). A pair whose surface is the face's own is no change; with no
 /// change the body comes back as it was.
 ///
+/// The loops of every face met again are judged on the result, as the pin's local operation
+/// does (`resolve_crossing_loops`, PF1981): a plane face whose loops cross is rebuilt from
+/// the stretches that bound it where [`resolve_crossing_loops`](crate::resolve_crossing_loops)
+/// builds it, and any face whose loops still cross, plane or curved (in its uv), is refused
+/// ([`loops_hold`]): a boss whose wall's foot, carried up a tilted top, rises past its own
+/// top rim would otherwise come back with that wall's loops crossing.
+///
 /// The work in the report is the surface intersections (closed-form or traced) plus the
 /// curve-surface intersections made; fitted pcurves that raised a degree are reported.
 ///
@@ -273,7 +282,7 @@ pub fn replace_faces(
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Replaced>, LocalError> {
-    replace_judged(
+    let (done, touched) = replace_judged(
         body,
         with,
         (BTreeMap::new(), BTreeMap::new()),
@@ -281,7 +290,19 @@ pub fn replace_faces(
         Finish::Oriented,
         (BTreeSet::new(), Pinches::Part),
         cx,
-    )
+    )?;
+    // The asked faces are the ones the pin's local operation moves.
+    let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
+    let done = match crate::crossing::resolve_crossing_loops(&done.body, &touched, &moved, cx)? {
+        Some(r) => {
+            let changes = done.changes.then(r.changes, &r.body, |o| o);
+            let work = done.report.work.saturating_add(r.report.work);
+            Done::new(r.body, changes, Report::empty(work))
+        }
+        None => done,
+    };
+    loops_hold(&done.body, &touched)?;
+    Ok(done)
 }
 
 /// [`replace_faces`] (with `given` edges, [`replace_faces_given`]) for an offset, whose result
@@ -314,6 +335,7 @@ pub fn replace_faces_crossing(
         (BTreeSet::new(), Pinches::Part),
         cx,
     )
+    .map(|(done, _)| done)
 }
 
 /// Which of the pin's offset operations an offset's replacement ([`replace_faces_opened`])
@@ -370,11 +392,13 @@ pub fn replace_faces_opened(
         opening,
         cx,
     )
+    .map(|(done, _)| done)
 }
 
-/// The public replacements: no loop check here, as a caller such as offset meets faces
-/// through crossing loops and judges the result itself; the edit stages check
-/// ([`replace_carrying`], draft). A lone sheet face is carried where no edge is given.
+/// The public replacements, with the faces whose loops were met again: no loop check here,
+/// as a caller such as offset meets faces through crossing loops and judges the result
+/// itself; [`replace_faces`] and the edit stages check ([`replace_carrying`], draft). A lone
+/// sheet face is carried where no edge is given.
 fn replace_judged(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -383,7 +407,7 @@ fn replace_judged(
     finish: Finish,
     (open, pinches): (BTreeSet<FaceId>, Pinches),
     cx: &mut Cx<'_>,
-) -> Result<Done<Replaced>, LocalError> {
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     let carry = if given.is_empty() {
         lone_sheet_carry(body, with)
     } else {
@@ -398,7 +422,7 @@ fn replace_judged(
         open,
         pinches,
     };
-    replace_open(body, with, known, cx).map(|(done, _)| done)
+    replace_open(body, with, known, cx)
 }
 
 /// The carry of a lone sheet face given a plane parallel to its own, the same way round:

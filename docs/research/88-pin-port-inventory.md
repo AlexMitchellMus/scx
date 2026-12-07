@@ -59816,3 +59816,39 @@ retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs
 - `solidcore_tess::mesher::pieces::enclosing_piece`: unmapped -> replaced by `scx_algo::cdt::triangulate`. Its only caller is `pieces::cut`, already replaced by CDT over the whole face (PT-tess2). CDT takes every loop as constraints and floods the inside, so no hole is assigned to a patch.
 - vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
 - tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## local port slice LOL1-2 as built (12-06, ledger-local-1): PF1981, replace_faces judges its loops
+
+- PF1981 (tier P, a wrong result): a block `20 x 20 x 10` with a boss r 5 at (14, 10), z 0..15,
+  its top replaced by the plane through (0, 0, 10) turned 20 degrees about x. The plane rises
+  past the boss top for y > 13.74, so the wall's foot curve crosses its top rim. Main's
+  `scx_local::replace_faces` judged no loops at all (only the face move's `replace_carrying`
+  and the draft did) and returned a Solid of 5562.718 with the wall's loop crossing itself;
+  the truth is 5563.788 (closed form below), and the pin's local operation refuses it
+  (`resolve_crossing_loops_of_face`, `LoopsCross`).
+- Now `replace_faces` does what the pin's local operation does after its offset faces are
+  built: `crate::crossing::resolve_crossing_loops` on the faces met again (a plane face whose
+  loops cross is rebuilt where that is built, the asked faces as the moved ones), then
+  `loops_hold` on them, plane faces in the plane and curved ones in their uv. The 20 degree
+  case is refused `LoopCrossesItself { wall }`: the wall is one loop through its seam, so the
+  pin's `LoopsCross` there is scx's self-crossing name. The offset's replacements
+  (`replace_faces_crossing`, `replace_faces_opened`) and `replace_faces_given` are unchanged:
+  their callers judge the loops themselves.
+  - pin `offset_executive::crossing_loops::resolve_crossing_loops` (offset area) is already
+    ported as `scx_local::crossing::resolve_crossing_loops`; this slice only routes
+    `replace_faces` through it, as the pin's local operation is routed. Plane crossings only
+    (curved faces' rebuild stays as before: refused, the pin's `classify_one_loop` for a
+    curved face is not ported, `crossing` module docs, "Not built yet").
+- Truth: `4000 + 4000 tan t` for the block under the plane, plus over the disk
+  `int_{-5}^{s0} 2 sqrt(25 - s^2) (5 - 10 tan t - s tan t) ds`, `s0 = min(5, 5 / tan t - 10)`,
+  in closed form. Built at 5 and 15 degrees to 1e-9 (the plane under the boss top).
+- tests: scx-local `replace::a_top_tilted_under_a_boss_top_builds_to_its_closed_form` (5, 15
+  degrees) and `replace::a_top_tilted_past_a_boss_top_is_refused_as_its_wall_s_loops_cross`
+  (20 degrees). Removed: none.
+- sampled: none. retries: none (the loop judgement runs once, after the build, as the pin's).
+  slow-downs: `replace_faces` now reads every face met again for crossing loops (the
+  `loops_hold` the face move already paid; boxes first) and runs `resolve_crossing_loops`'
+  plane test on them. Cost (instructions, the op alone, 15 degree case that builds): main
+  1.34M, branch 1.68M (+0.34M, 1.25x). The face move and draft already ran it; the offset's
+  replacements do not change.
+- solidcore bugs: none (the pin refuses where the truth needs the wall cut). pin-shape: none.
