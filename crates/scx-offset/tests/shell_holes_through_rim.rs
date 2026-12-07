@@ -12,6 +12,11 @@
 //! less the holes, pi 115^2 960 + 6 pi 95^2 770: 6314577671.7705825. Less the void, the
 //! integral over z in [-1080, 600] of its section, exact by Green's theorem between the
 //! section's kinks: 3934330207.5531203. Shell 2380247464.2174622.
+//!
+//! This is the pin's kernel case `shell/19692-shell-closed-cut-sphere-hole-by-rim` run in scx
+//! (row TG58): its operands, cuts, wall and closed form, in two shells (the outer and the
+//! void's). The pin's file extrudes the cuts' profiles; here they are the primitives
+//! (`scx_make`), as the file's own note says its cut bodies could not be stored as records.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
@@ -109,4 +114,9 @@ fn a_cut_ball_with_seven_holes_shells_closed_to_its_closed_form() {
     assert!((v - want).abs() <= 1e-9 * want, "{v} != {want}");
     let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid);
+    // the pin's case file: one body, two shells (the outer and the void's). The solid's region
+    // holds them; the body's own shells count each closed surface once per side, four here.
+    let solids: Vec<_> = out.regions().filter(|r| r.is_solid()).collect();
+    assert_eq!(solids.len(), 1);
+    assert_eq!(solids[0].shells().count(), 2);
 }

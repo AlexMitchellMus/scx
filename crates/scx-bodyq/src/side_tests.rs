@@ -259,6 +259,27 @@ fn a_crossing_shallower_than_coincidence_reads_no_side() {
     }
 }
 
+/// PF1743: stage 4 labels a crossing within the pin's 2 degrees tangent. The floor `z = 0`
+/// against a plane through the y axis tilted 0.01 or 0.001 rad, labelled so: from the floor
+/// `w = -x`, `a = sin t > 0` and `b = 0`, so its left is in front of the tilted plane and
+/// its right behind, a crossing, not one side for both (read so, a face's piece took the
+/// wrong side and the Boolean's seeds disagreed).
+#[test]
+fn a_crossing_labelled_tangent_reads_as_a_crossing() {
+    let y = line([0.0; 3], Y);
+    let on = along(&y, [-1.0, 1.0], Contact::Tangent);
+    let floor = plane([0.0; 3], Z, X, Forward);
+    for t in [0.01_f64, 0.001] {
+        let tilted = plane(
+            [0.0; 3],
+            [-scx_num::fmath::sin(t), 0.0, scx_num::fmath::cos(t)],
+            Y,
+            Forward,
+        );
+        assert_eq!(sides(&floor, &tilted, &on), Some([Front, Back]), "{t} rad");
+    }
+}
+
 // Tangencies along a curve.
 
 /// `f`: the plane `z = 0`; `g`: the cylinder of radius 2 about the line `y = 0, z = 2`,

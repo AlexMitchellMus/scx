@@ -118,6 +118,10 @@ const MAX_TILT: f64 = 0.05;
 /// The most lattice points one face may be given before it is too fine.
 const MAX_POINTS: f64 = 4.0e6;
 
+/// The fewest steps of the chord [`scale`] measures along each axis (its count since the
+/// NURBS faces were first meshed).
+const SCALE_STEPS: usize = 8;
+
 /// A NURBS face's rules: the spec's bounds, the face's scale, its net's gap and the bounds
 /// `M` over a grid of cells: each knot span of its box cut evenly to a few lattice sides.
 #[derive(Clone, Debug)]
@@ -872,7 +876,11 @@ impl Grid {
         if 2.0 * delta >= 0.5 * chord {
             return None;
         }
-        let scale = scale(surface, lo, hi)?;
+        // The knot spans' breaks in `u` and `v`: the cells are cut from them, and the scale
+        // reads the surface at least once per span.
+        let us = cuts(net, ParamAxis::U, lo.x, hi.x);
+        let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
+        let scale = scale(surface, lo, hi, (us.len() - 1, vs.len() - 1))?;
         let mut grid = Self {
             chord,
             zone,
@@ -896,8 +904,6 @@ impl Grid {
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
-        let us = cuts(net, ParamAxis::U, lo.x, hi.x);
-        let vs = cuts(net, ParamAxis::V, lo.y, hi.y);
         let (nu, nv) = (us.len() - 1, vs.len() - 1);
         let mut parts_u = vec![1usize; nu];
         let mut parts_v = vec![1usize; nv];
@@ -1597,10 +1603,24 @@ impl Grid {
 
 /// The per-axis scale of `uv` that makes it about isometric at the box's centre: each axis's
 /// chord across the box through the centre over its parameter span, 1 where that is 0.
-fn scale(surface: &Surface, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
+///
+/// The chord is a polyline of [`SCALE_STEPS`] even steps, or one per knot span the box
+/// crosses along that axis (`spans`) where it crosses more. A step longer than a span can
+/// skip a turn: across a screw wall of many turns, eight steps a turn or more apart each
+/// land near where they began, the chord is a fraction of the wall's length, and the
+/// lattice, cut in the shrunken `uv`, is far finer than the bounds need (SolidCraft's thread
+/// run-out band, one face per wall since `PF1713`). The scale is the triangulation's frame,
+/// never a bound: every bound is read in whatever scaled `uv` it is.
+// perf: one surface point per knot span crossed past eight, per axis, per face.
+fn scale(
+    surface: &Surface,
+    lo: Point2,
+    hi: Point2,
+    (spans_u, spans_v): (usize, usize),
+) -> Option<(f64, f64)> {
     let mid = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-    let along = |a: Point2, b: Point2, span: f64| {
-        let n = 8;
+    let along = |a: Point2, b: Point2, span: f64, spans: usize| {
+        let n = u32::try_from(spans.max(SCALE_STEPS)).unwrap_or(u32::MAX);
         let mut len = 0.0;
         let mut prev = surface.point(a);
         for k in 1..=n {
@@ -1616,8 +1636,18 @@ fn scale(surface: &Surface, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
     if !(du > 0.0 && dv > 0.0) {
         return None;
     }
-    let su = along(Point2::new(lo.x, mid.y), Point2::new(hi.x, mid.y), du);
-    let sv = along(Point2::new(mid.x, lo.y), Point2::new(mid.x, hi.y), dv);
+    let su = along(
+        Point2::new(lo.x, mid.y),
+        Point2::new(hi.x, mid.y),
+        du,
+        spans_u,
+    );
+    let sv = along(
+        Point2::new(mid.x, lo.y),
+        Point2::new(mid.x, hi.y),
+        dv,
+        spans_v,
+    );
     Some((su, sv))
 }
 
@@ -1905,6 +1935,65 @@ mod tests {
         let cells = (grid.us.len() - 1) * (grid.vs.len() - 1);
         // 1600 x 64 cells: the section still asks for many rows, the spans for few columns.
         assert!(cells <= MAX_CELLS / 8, "{cells} cells");
+    }
+
+    /// A coil of `turns` turns about `z`, `u` its turn (four quarter arcs a turn), `v` from
+    /// radius 4 to 5, rising `pitch` a turn: a screw wall of many turns read as one face.
+    fn coil(turns: usize, pitch: f64) -> Surface {
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let mut ku = vec![0.0; 3];
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        let quarters = 4 * turns;
+        for q in 0..=2 * quarters {
+            let a = core::f64::consts::FRAC_PI_4 * q as f64;
+            // A quarter arc's middle point is `1 / w` out, weighted `w`.
+            let (out, wt) = if q % 2 == 0 { (1.0, 1.0) } else { (1.0 / w, w) };
+            let z = pitch * a / core::f64::consts::TAU;
+            for r in [4.0, 5.0] {
+                points.push([
+                    r * out * scx_num::fmath::cos(a),
+                    r * out * scx_num::fmath::sin(a),
+                    z,
+                ]);
+                weights.push(wt);
+            }
+        }
+        for k in 1..quarters {
+            let t = k as f64 / 4.0;
+            ku.extend([t, t]);
+        }
+        ku.extend([turns as f64; 3]);
+        let rows = 2 * quarters + 1;
+        let net = NurbsSurface::new(
+            KnotVector::new(2, ku).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(rows, 2, points).unwrap(),
+            Some(Net::new(rows, 2, weights).unwrap()),
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// A face of many turns is scaled for its length round, not for where eight even steps
+    /// across it happen to land: at a whole number of turns a step each, they land a pitch
+    /// apart, and the scale (and so the lattice's spacing along the turn) was the pitch's
+    /// (SolidCraft's thread run-out band, 5.7 million triangles at chord 0.1 for 136 thousand).
+    #[test]
+    fn a_coil_of_many_turns_is_scaled_for_its_length_round() {
+        for turns in [1, 2, 8, 16] {
+            let surface = coil(turns, 1.5);
+            let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(turns as f64, 1.0));
+            let (net, _) = net_of(&surface, lo, hi).unwrap();
+            let spans = (cuts(net, ParamAxis::U, lo.x, hi.x).len() - 1, 1);
+            let (su, sv) = scale(&surface, lo, hi, spans).unwrap();
+            // Round the middle radius 4.5 a turn: 2 pi 4.5 = 28.3 mm, a little less as chords.
+            let round = core::f64::consts::TAU * 4.5;
+            assert!(
+                su > 0.9 * round && su <= 1.01 * hypot(round, 1.5),
+                "{turns}: {su}"
+            );
+            assert!((sv - 1.0).abs() < 1e-9, "{turns}: {sv}");
+        }
     }
 
     /// The unit square in space and `uv`, and its grid with the one crease `u = 0.5`.
