@@ -246,3 +246,57 @@ fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
         .collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The cone case above with a toroidal end face: the 10 x 20 x 30 box less the torus of
+/// radii 25 and 20 about the upright axis through (5, 56.23), centred at z = 15, its top edge
+/// x = 10, z = 30 rounded `r`. The end face's edges with the box's sides x = 0 and x = 10
+/// are spiric sections (quartics, written as NURBS curves); with its top and bottom,
+/// circles. Past r = 10 the rail on the top runs off its far edge x = 0, and the rail on the
+/// side x = 10 meets the spiric edge. The box less the torus's cut (`y` from
+/// `end(x, z) = 56.23 - sqrt(R(z)^2 - (x - 5)^2)`, `R(z) = 25 + sqrt(400 - (z - 15)^2)`, to
+/// 20, where that is below 20) less the round's corner section, as for the cone.
+/// The pin builds r 6, 9.9 and 12 at the same volumes (3534.0718134059 at r 12) and refuses
+/// r 10.01 (docs/12 `torus-end-overflow-moved-edge-refused`).
+#[test]
+fn an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued() {
+    const YC: f64 = 56.23;
+    let n = 800;
+    let radius = |z: f64| 25.0 + (400.0 - (z - 15.0) * (z - 15.0)).sqrt();
+    let end_at = |x: f64, z: f64| YC - (radius(z) * radius(z) - (x - 5.0) * (x - 5.0)).sqrt();
+    // the torus's cut reaches y = 20 at no height: R(z) is at most 45, below 56.23 - 20
+    // less nothing, so the cut runs the whole height at every x
+    let cut = simpson(
+        |x| simpson(|z| (20.0 - end_at(x, z)).max(0.0), 0.0, 30.0, n),
+        0.0,
+        10.0,
+        n,
+    );
+    let want = |r: f64| {
+        let lo = fmath::asin(((r - 10.0) / r).max(0.0));
+        let removed = simpson(
+            |t| {
+                let x = 10.0 - r + r * fmath::sin(t);
+                let z = 30.0 - r + r * fmath::cos(t);
+                simpson(|h| end_at(x, h).min(20.0), z, 30.0, n) * r * fmath::cos(t)
+            },
+            lo,
+            core::f64::consts::FRAC_PI_2,
+            n,
+        );
+        6000.0 - cut - removed
+    };
+    let block = with_cx(|cx| scx_make::block(&frame([0.0; 3]), [mm(10.0), mm(20.0), mm(30.0)], cx))
+        .unwrap()
+        .body;
+    let torus = with_cx(|cx| scx_make::torus(&frame([5.0, YC, 15.0]), mm(25.0), mm(20.0), cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&block, &torus, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
+        .into_iter()
+        .filter_map(|r| rounds_to(&body, [10.0, 5.0, 30.0], r, want(r)).err())
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

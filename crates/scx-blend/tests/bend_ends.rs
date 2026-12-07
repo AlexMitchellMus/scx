@@ -14,8 +14,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, Chamfer, CornerKind, EndKind, GeomError, InsertError, Size,
-    blend_with,
+    BlendAsk, BlendOptions, Blended, Chamfer, GeomError, InsertError, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, Imprint, boolean_with, imprint};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
@@ -252,20 +251,6 @@ fn judge_out(
     );
 }
 
-/// Whether the blend is refused as running out, at the plan or where the rail is cut.
-fn runs_out(body: &Brep, at: Point3, section: Section, d: f64) -> bool {
-    matches!(
-        blend(body, at, section, d),
-        Err(InsertError::Geom {
-            cause: GeomError::RunOut { .. },
-            ..
-        } | InsertError::Corner {
-            kind: CornerKind::End(EndKind::RunsOut),
-            ..
-        })
-    )
-}
-
 const RIMS: [Point3; 2] = [Point3::new(0.0, R, R), Point3::new(0.0, -R, R)];
 
 /// The sizes, and how many of a round's end ribs on a tangent side are marched there, their
@@ -337,36 +322,21 @@ fn a_slots_rim_runs_out_with_the_post_in_two_halves() {
     }
 }
 
-/// A blend is run on as far past the vertex as its edge is long. A size of 1 meets the round
-/// end's rim `sqrt(19) = 4.3589` past it, so an edge of 4.37 is long enough and one of 4.35
-/// is not: a chamfer runs out, a round is refused naming the size whose rail still ends on
-/// the end face. The pin builds down to 4.5 and refuses 4.3.
+/// A blend runs on past the vertex as far as its rail needs to reach the round end's rim, on an
+/// edge of any length: a size of 1 meets the rim `sqrt(19) = 4.3589` past the vertex, longer
+/// than the edges of 4.35 down to 1, and each round and chamfer builds the closed form. The pin
+/// builds down to 4.5 and refuses 4.3: it runs a rail on at most its spine curve's own length
+/// (an extension by the curve's domain), here the edge's; scx by its support face's length
+/// along it as well (row PF1957, `runout::support_reach`), the top face's, which the half round
+/// makes 10 longer than the edge.
 #[test]
-fn a_rim_runs_on_at_most_its_own_length() {
+fn a_rim_runs_on_past_its_own_length_to_the_rim() {
     for k in KINDS {
-        for length in [20.0, 8.6, 5.0, 4.37] {
+        for length in [20.0, 8.6, 5.0, 4.37, 4.35, 3.0, 1.0] {
             let at = Point3::new(0.5 * length - 25.0, R, R);
             let off = length * area(k, 1.0) + past(k, 1.0, 0.0);
             let body = bar(length);
             judge("short", &body, (at, k, 1.0), (7, 15, 10), off, 0);
-        }
-        for length in [4.35, 3.0] {
-            let at = Point3::new(0.5 * length - 25.0, R, R);
-            let got = blend(&bar(length), at, k, 1.0);
-            // a round is refused naming the largest whose rail still ends on the end face
-            // (the pin's `largest_ball_ending_on_end_face`), below the size asked
-            let fits = match &got {
-                Err(InsertError::Geom {
-                    cause: GeomError::PassesOverEndFace { fits, .. },
-                    ..
-                }) => Some(*fits),
-                _ => None,
-            };
-            assert!(
-                runs_out(&bar(length), at, k, 1.0) || fits.is_some_and(|f| f > 0.0 && f < 1.0),
-                "{length} {k:?} {:?}",
-                got.err()
-            );
         }
     }
 }

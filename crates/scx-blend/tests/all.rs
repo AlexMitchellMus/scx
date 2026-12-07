@@ -51,6 +51,7 @@ mod cone_wall;
 mod consumed;
 mod convex_turn_walls;
 mod corner;
+mod crease_curved_end;
 mod crease_pieces;
 mod creased_arm;
 mod crowded_ball;

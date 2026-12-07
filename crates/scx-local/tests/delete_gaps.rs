@@ -897,3 +897,24 @@ fn a_keyway_through_a_nurbs_shaft_deleted_gives_the_shaft() {
     let done = healed(&b, &g, PI * 25.0 * 20.0);
     assert_eq!(done.body.faces().count(), 3);
 }
+
+/// PF1239: the keyway through the whole NURBS shaft with the side's form seamed inside the
+/// side (its turn from `u0`, arc length round from `+x`), so the face crosses its surface's
+/// seam with no seam edge. The ring (the side extended along `z`, less the face) has its seam
+/// moved to the keyway's middle (with `u0` a quarter turn round or `-4 pi`, a knot of the form
+/// whose move by the period rounds: PF1974, PF1975, PF1976).
+/// The pin builds the shaft (its cylinder's NURBS form seamed at `+x`, pin probe: volume
+/// 1570.796326795, three faces, valid). Main refused each `Unsupported Nurbs Imprint`.
+#[test]
+fn a_keyway_through_a_nurbs_shaft_seamed_in_the_side_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let cut = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 22.0]));
+    for u0 in [1.0, 3.0, 2.5 * PI, 4.0 * PI, -2.0 * PI, -4.0 * PI] {
+        let b = with_nurbs_side_from(&cut, 20.0, false, u0);
+        assert_eq!(class(&b), Class::Solid, "u0 {u0}");
+        let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 20.0]);
+        assert_eq!(g.len(), 3, "u0 {u0}");
+        let done = healed(&b, &g, PI * 25.0 * 20.0);
+        assert_eq!(done.body.faces().count(), 3, "u0 {u0}");
+    }
+}

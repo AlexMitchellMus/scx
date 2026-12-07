@@ -2641,6 +2641,24 @@ fn blend_turned(
                 Err(stopped) => stopped,
             },
         ),
+        // a run-out rail past its side edge's far end, refused naming the radius of the ball
+        // whose rail reaches that end: an equal chamfer names it as its distance, as the pin
+        // does (pt-c968874193b59312)
+        Err(InsertError::Geom {
+            chain,
+            cause: GeomError::PastSideEdge { edge, face, fits },
+        }) => Err(InsertError::Geom {
+            chain,
+            cause: GeomError::PastSideEdge {
+                edge,
+                face,
+                fits: match chamfer_distance_per_radius(body, asks, edge, cx) {
+                    Ok(Some(per)) => fits * per,
+                    Ok(None) => fits,
+                    Err(stopped) => return Err(stopped),
+                },
+            },
+        }),
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -2673,6 +2691,37 @@ fn blend_turned(
         ),
         done => done,
     }
+}
+
+/// For an equal chamfer asked on `edge`, its distance per radius of the ball it rolls there:
+/// the asked distance over the ball's radius (its offset at the edge's wedge,
+/// [`crate::size`]), which names a radius fit in the chamfer's distance, as
+/// [`edge_fit`] reads a fit back through the chamfer. `None` for any other ask, and in a cusp,
+/// where the chamfer is the chord of the ball of its distance.
+fn chamfer_distance_per_radius(
+    body: &Brep,
+    asks: &[BlendAsk],
+    edge: EdgeId,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, InsertError> {
+    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
+        return Ok(None);
+    };
+    let crate::Size::Chamfer(crate::Chamfer::Equal(d)) = ask.size else {
+        return Ok(None);
+    };
+    let mut budget = cx.budget();
+    let Some((ball, m)) = edge_ball(body, edge, d.mm(), &mut budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let Some(wedge) = m.wedge else {
+        return Ok(None);
+    };
+    let Ok(at) = ask.size.at_wedge(edge, ball.faces, wedge, ask.section) else {
+        return Ok(None);
+    };
+    let o = at.offsets[0];
+    Ok((o.is_finite() && o > 0.0).then(|| d.mm() / o))
 }
 
 /// The pin's second cause beside a ball refused along its edge (`refuse_irregular_balls`,
