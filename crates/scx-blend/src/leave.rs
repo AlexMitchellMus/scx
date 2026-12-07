@@ -71,6 +71,7 @@ use crate::{Run, TraceEnd, TraceError};
 mod fence;
 mod iso;
 mod patch;
+mod seam;
 
 /// The most times the window is widened back towards the face.
 const WIDEN: u32 = 6;
@@ -287,6 +288,9 @@ pub(crate) enum Across<'a> {
     /// A procedural surface: no crossing with it is certified, only that there is none
     /// ([`Leaver::clear`]).
     Procedural,
+    /// The rail's own face across one of its sharp seams ([`seam`], row `PF1930`): crossed
+    /// where the rail's foot crosses one of the seam's iso lines.
+    Seam,
 }
 
 impl Across<'_> {
@@ -476,7 +480,15 @@ fn leave_fenced(
         .supports()
         .get(j)
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
-    let candidates = candidates(body, e, face_id)?;
+    let mut candidates = candidates(body, e, face_id)?;
+    // the face's own sharp seams, listed after its edges onto other faces (row PF1930)
+    let sharp: Vec<(usize, [(usize, f64); 2])> = seam::sharp(body, e, face_id, support.surface())
+        .into_iter()
+        .map(|s| {
+            candidates.push(s.candidate);
+            (candidates.len() - 1, s.isos)
+        })
+        .collect();
     let end_vertex = body
         .edge(e)
         .and_then(|x| [x.start().id(), x.end().id()].get(end).copied());
@@ -572,6 +584,17 @@ fn leave_fenced(
                 }
                 Err(e) => return Err(e),
             }
+        }
+    }
+
+    // the face's own sharp seams (row PF1930, #2349's closed Turn): the foot crosses one where
+    // its parameter crosses the iso line of either fin, the one at the domain's end it runs to
+    for &(k, [a, b]) in &sharp {
+        stop.check()?;
+        let gauges = [a, b].map(|(axis, at)| (k, Gauge::Iso { axis, at }));
+        match lv.by_forms(&candidates, &gauges, bracket, end, &mut best, budget, stop) {
+            Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
+            Err(e) => return Err(e),
         }
     }
 

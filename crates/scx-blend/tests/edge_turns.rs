@@ -455,3 +455,155 @@ fn each_end_of_a_joined_edge_keeps_its_own_pieces_rule() {
         assert!(rel(v, w) < 1e-9, "{inner:?}: {v} vs {w}");
     }
 }
+
+/// The 40 x 30 x 6 plate's twelve edges, each with the rule `rule` gives it (its index and
+/// whether it is upright), rounded at half the plate's thickness: the full round in turns
+/// (`full_round_in_turns`, #25477). The volume is the closed form of `pin_move_pm1_8c`.
+fn plate_round(
+    rule: impl Fn(usize, bool) -> (TurnChoice, u32),
+    turn: TurnChoice,
+) -> Result<Blended, InsertError> {
+    let plate = bx([0.0; 3], [40.0, 30.0, 6.0]);
+    let edges: Vec<(EdgeId, TurnChoice, u32)> = plate
+        .edges()
+        .enumerate()
+        .map(|(i, e)| {
+            let upright = (e.start().point().z - e.end().point().z).abs() > 1.0;
+            let (t, g) = rule(i, upright);
+            (e.id(), t, g)
+        })
+        .collect();
+    assert_eq!(edges.len(), 12);
+    run(&plate, &edges, 3.0, turn)
+}
+
+/// The pin's full round in turns with per-edge rules (#25510): each turn takes its own edges'
+/// rules, and the second turn's caps the rule of the highest group among its edges (the pin's
+/// `cap_turn`); the turns of a full round all run on tangentially, so the plate is the same
+/// whichever rules it is given and in whichever groups.
+#[test]
+fn a_plates_full_round_takes_its_edges_rules() {
+    use TurnChoice::{Auto, Mitre};
+    let (r, inner, perimeter) = (3.0, 34.0 * 24.0, 2.0 * (40.0 + 30.0 - 12.0));
+    let want = 2.0 * r * inner + perimeter * PI * r * r / 2.0 + 4.0 * PI * r * r * r / 3.0;
+    let rules: [&dyn Fn(usize, bool) -> (TurnChoice, u32); 4] = [
+        &|_, _| (Mitre, 0),
+        &|_, up| if up { (Mitre, 0) } else { (Auto, 1) },
+        &|_, up| if up { (Auto, 1) } else { (Mitre, 0) },
+        &|i, _| {
+            (
+                if i % 2 == 0 { Auto } else { Mitre },
+                u32::try_from(i).unwrap(),
+            )
+        },
+    ];
+    for (k, rule) in rules.into_iter().enumerate() {
+        let b = plate_round(rule, Auto).unwrap_or_else(|e| panic!("rules {k}: {e:?}"));
+        let b = b.done.body;
+        sound(&b);
+        assert_eq!(b.faces().count(), 18, "rules {k}");
+        let v = vol(&b);
+        assert!(rel(v, want) < 1e-9, "rules {k}: {v} vs {want}");
+    }
+}
+
+/// A swept turn is built in turns too, where the pin keeps the blend's refusal (its
+/// `!any_swept` before `full_round_in_turns`): the full round's turns all run on tangentially,
+/// so no corner takes a swept rule, and the plate is the closed form's whichever turn is asked
+/// (the more correct result: the pin refuses a valid full round for a rule it never reads).
+#[test]
+fn a_plates_full_round_with_a_swept_rule_is_built() {
+    use TurnChoice::{Mitre, Swept};
+    let (r, inner, perimeter) = (3.0, 34.0 * 24.0, 2.0 * (40.0 + 30.0 - 12.0));
+    let want = 2.0 * r * inner + perimeter * PI * r * r / 2.0 + 4.0 * PI * r * r * r / 3.0;
+    let check = |case: &str, made: Result<Blended, InsertError>| {
+        let b = made.unwrap_or_else(|e| panic!("{case}: {e:?}")).done.body;
+        sound(&b);
+        assert_eq!(b.faces().count(), 18, "{case}");
+        let v = vol(&b);
+        assert!(rel(v, want) < 1e-9, "{case}: {v} vs {want}");
+    };
+    check("all swept", plate_round(|_, _| (Swept, 0), Mitre));
+    check(
+        "rims swept",
+        plate_round(|_, up| if up { (Mitre, 0) } else { (Swept, 1) }, Mitre),
+    );
+    let plate = bx([0.0; 3], [40.0, 30.0, 6.0]);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: plate.edges().map(scx_brep::Edge::id).collect(),
+        size: Size::Radius(mm(3.0)),
+        section: Section::Circle,
+    };
+    let opts = BlendOptions {
+        turn: Swept,
+        ..BlendOptions::default()
+    };
+    check("blend swept", blend_with(&plate, &[ask], &opts, &mut cx));
+}
+
+/// Chamfers built in turns with per-edge rules (#25510, the pin's `turns_for_at` in
+/// `in_turns`): a 20 mm cube's upright edges chamfered 2, then its four top edges chamfered
+/// past the upright chamfers' short top edges, which meet across those edges (#19065,
+/// `crossing_ends_in_turns`) and are built two by two, each turn with its own edges' rules
+/// carried to the pieces the turn before left of them. A chamfer's turn takes no rule, so the
+/// cube is the closed form of `pin_move_pm1_2c` whichever rules its edges carry.
+#[test]
+fn chamfers_built_in_turns_carry_their_edges_rules() {
+    use TurnChoice::{Auto, Mitre};
+    let doc = Document::default();
+    let cube = bx([0.0; 3], [20.0; 3]);
+    let uprights: Vec<EdgeId> = [[0.0, 0.0], [20.0, 0.0], [0.0, 20.0], [20.0, 20.0]]
+        .iter()
+        .map(|&[x, y]| edge_at(&cube, [x, y, 10.0]))
+        .collect();
+    let chamfer = |edges: Vec<EdgeId>, d: f64| BlendAsk {
+        edges,
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = blend_with(
+        &cube,
+        &[chamfer(uprights, 2.0)],
+        &BlendOptions::default(),
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let top: Vec<EdgeId> = [[10.0, 0.0], [10.0, 20.0], [0.0, 10.0], [20.0, 10.0]]
+        .iter()
+        .map(|&[x, y]| edge_at(&b, [x, y, 20.0]))
+        .collect();
+    for s in [1.2, 1.5, 2.0] {
+        let want = {
+            let past: f64 = s - 1.0;
+            7840.0 - 32.0 * s * s - 4.0 * s * s * s / 3.0 + 8.0 * past * past * past / 3.0
+        };
+        for k in 0..2_u32 {
+            let opts = BlendOptions {
+                edge_turns: top
+                    .iter()
+                    .zip(0_u32..)
+                    .map(|(&e, i)| {
+                        EdgeTurn::new(e, if (i + k) % 2 == 0 { Auto } else { Mitre }, i % 2)
+                    })
+                    .collect(),
+                ..BlendOptions::default()
+            };
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let made = blend_with(&b, &[chamfer(top.clone(), s)], &opts, &mut cx)
+                .unwrap_or_else(|e| panic!("s {s}, rules {k}: {e:?}"))
+                .done
+                .body;
+            sound(&made);
+            let v = vol(&made);
+            assert!(rel(v, want) < 1e-9, "s {s}, rules {k}: {v} vs {want}");
+        }
+    }
+}

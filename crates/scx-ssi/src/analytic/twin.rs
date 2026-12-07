@@ -37,6 +37,19 @@
 //!   at the definition's angle `theta` is the first at `theta + phi`; each net's `u` is read
 //!   from that angle exactly, so the overlap is a rectangle in both `uv`.
 //!
+//! - **screws of one level line or circle** ([`one_screwed_level`], PF1939): two sweeps by
+//!   one screw of pieces of one line or circle square to the screw's axis, as the walls two
+//!   neighbouring screw prisms stand on the two pieces a characteristic cut splits an edge
+//!   into (helical milling of a rod beside the axis: the side's front half and the top disc
+//!   share the cut rim's ends; a bored block: its top edges cut where they touch the
+//!   cylinder of their distance from the axis). The generator records are equal, so at one
+//!   `(u, v)` both are one point; a level generator is lifted by `lambda theta` as it turns,
+//!   so two of its points at different angles of the screw stand at different heights, and
+//!   a line or circle meets itself only at one parameter (a circle's up to whole turns): the
+//!   patches meet exactly where their `(u, v)` windows share points. Pieces that only touch
+//!   end to end give a piece of no width along that row (the general method, asked there,
+//!   finds the two copies of one surface singular); pieces that overlap, the rectangle.
+//!
 //! The overlap is a rectangle per turn of `u` that meets: where both directions overlap with
 //! width, a piece with width; where one has width and the other only touches (its gap,
 //! carried into distance along the ruling and with `off` added, within the tolerance), a
@@ -262,6 +275,137 @@ pub(super) fn one_screwed_line(
         })
         .to_vec();
     Some(Intersection::Coincident(vec![Overlap { on_a, on_b }]))
+}
+
+/// The turn of a conic generator's own parameter (the quarter-arc parameter: four quarter
+/// arcs over `[0, 1]`, `scx_surface::procedural`'s `TURN`).
+const CONIC_TURN: f64 = 1.0;
+
+/// Two sweeps by one screw (equal records, no law) of pieces of one line or circle square to
+/// the screw's axis, over `ae` and `be`, within `tol` of each other (PF1939, module docs).
+///
+/// The surfaces' `u` is the same, and `v` too (a circle's up to whole turns). A point of the
+/// first at `(u, v)` and one of the second at `(u', v')` are one point only where `u = u'`
+/// (the heights `h + lambda theta` differ otherwise) and `v = v'` (a circle's up to a whole
+/// turn: a line or circle is one to one over a turn), so the patches meet where their
+/// windows, the second's moved by a whole turn of a circle's `v` or none, share points: a
+/// rectangle where they overlap with width, a row of no width where they meet end to end (or
+/// come within `tol`, the ends' chord). Rows apart by more than a chord within `tol` are
+/// apart in space by more than `tol` (two places within `tol` lie at angles of the screw
+/// within `tol / lambda`, which moves a point by at most `reach tol / lambda`, `reach` the
+/// generator's farthest from the axis over both windows, and a chord of a line or circle
+/// grows with its parameter's gap, a circle's up to half a turn: a gap of half a turn or
+/// more one way round is read by the shift that takes it the other way).
+///
+/// `None` where they are not that pair, the `u` windows share no width, a gap is too near to
+/// call, or nothing meets (the other closed forms, then the general method, answer those).
+pub(super) fn one_screwed_level(
+    x: &Procedural,
+    ae: &Extent2d,
+    y: &Procedural,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Intersection> {
+    let (Definition::Sweep(sa), Definition::Sweep(sb)) = (x.definition(), y.definition()) else {
+        return None;
+    };
+    let (Motion::Screw(m), Motion::Screw(mb)) = (sa.motion(), sb.motion()) else {
+        return None;
+    };
+    if m != mb || m.law().is_some_and(|l| !l.is_nought()) {
+        return None;
+    }
+    let g = sa.generator();
+    if g != sb.generator() {
+        return None;
+    }
+    let (k, o) = (m.axis().as_vec(), m.origin());
+    let lambda = m.pitch() / core::f64::consts::TAU;
+    let square = |v: Vec3| v - k * v.dot(k);
+    let eps = 32.0 * f64::EPSILON;
+    // A level generator: its shifts of `v` that bring it onto itself, and its reach.
+    let (shifts, reach, turn): (&[f64], f64, f64) = match g {
+        Generator::Line { origin, direction } => {
+            let d = direction.length();
+            if !(d > 0.0 && direction.dot(k).abs() <= eps * d) {
+                return None;
+            }
+            let far = [ae.min().y, ae.max().y, be.min().y, be.max().y]
+                .into_iter()
+                .map(|v| square(origin + direction * v - o).length())
+                .fold(0.0, f64::max);
+            (&[0.0], far, f64::INFINITY)
+        }
+        Generator::Conic { origin, a, b } => {
+            let r = a.length();
+            // A circle: square, equal semi-diameters, both square to the axis.
+            let circle = r > 0.0
+                && (b.length() - r).abs() <= eps * r
+                && a.dot(b).abs() <= eps * r * r
+                && a.dot(k).abs() <= eps * r
+                && b.dot(k).abs() <= eps * r;
+            if !circle {
+                return None;
+            }
+            (
+                &[-CONIC_TURN, 0.0, CONIC_TURN],
+                square(origin - o).length() + r,
+                CONIC_TURN,
+            )
+        }
+        _ => return None,
+    };
+    if !(lambda.abs() > 0.0 && lambda.is_finite() && reach.is_finite() && tol > 0.0) {
+        return None;
+    }
+    let (u0, u1) = (ae.min().x.max(be.min().x), ae.max().x.min(be.max().x));
+    if u0 >= u1 {
+        return None;
+    }
+    let bounds = x.bound() + y.bound();
+    let um = 0.5 * (u0 + u1);
+    let mut out = Vec::new();
+    for &dv in shifts {
+        let (lo, hi) = (be.min().y + dv, be.max().y + dv);
+        let (w0, w1) = (ae.min().y.max(lo), ae.max().y.min(hi));
+        let corners = if w0 < w1 {
+            [(u0, w0), (u1, w0), (u1, w1), (u0, w1)]
+        } else if w0 - w1 >= 0.5 * turn {
+            // half a turn or more apart this way round: the same places are nearer by
+            // another shift
+            continue;
+        } else {
+            // the gap's ends, `w1` the end of one window and `w0` the start of the other
+            let chord = (x.point(Point2::new(um, w1)) - x.point(Point2::new(um, w0))).length();
+            if !chord.is_finite() {
+                return None;
+            }
+            if chord + bounds <= tol {
+                let w = 0.5 * (w0 + w1);
+                [(u0, w), (u1, w), (u1, w), (u0, w)]
+            } else if chord - reach * tol / lambda.abs() - bounds > tol {
+                continue;
+            } else {
+                return None;
+            }
+        };
+        let on_a = corners
+            .map(|(u, v)| Point2::new(u, v.clamp(ae.min().y, ae.max().y)))
+            .to_vec();
+        let on_b = corners
+            .map(|(u, v)| {
+                Point2::new(
+                    u.clamp(be.min().x, be.max().x),
+                    (v - dv).clamp(be.min().y, be.max().y),
+                )
+            })
+            .to_vec();
+        out.push(Overlap { on_a, on_b });
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(Intersection::Coincident(out))
 }
 
 /// `p` screwed by the angle `phi` about the line through `o` along the unit `k`, lifted

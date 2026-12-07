@@ -230,19 +230,6 @@ fn screwed_to(body: &Brep, degrees: f64, rise: f64, want: f64) {
     assert!((v - want).abs() <= 1e-8 * want, "{v} against {want}");
 }
 
-/// The refusal of a body under a screw by name.
-fn refused_face(body: &Brep, degrees: f64, rise: f64) {
-    let angle = degrees.to_radians();
-    let e = sweep(body, screw(angle, rise * TAU / angle)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::ScrewFace { .. })
-        ),
-        "{e:?}"
-    );
-}
-
 /// The half of the rod at `x = a` (radius `r`, height `h`) with `y <= 0`.
 fn half_rod(a: f64, r: f64, h: f64) -> Brep {
     let block = boxed([a - r - 1.0, a + r + 1.0], [-r - 1.0, 0.0], [-1.0, h + 1.0]);
@@ -266,26 +253,53 @@ fn a_half_rod_beside_the_axis_screwed_has_the_flux_volume() {
     }
 }
 
-/// A front piece on a rod's side beside the axis is still refused up front: its pieces' walls
-/// on the shared rim meet in a procedural pair the union does not resolve yet (PF1917's
-/// remainder). The pin builds these, the truth they will be held to: helical milling of the
-/// rod at `x = 5` (radius 1, height 1, 180 degrees rising 2) is its volume plus the flux
-/// through its front faces, `pi + theta 2 h r d + rise pi r^2` = 13 pi (the pin:
-/// 40.840704496667); a block with a bore beside the axis at 60 degrees rising 1, the pin's
-/// 19.062967289546.
+/// A front piece on a rod's side beside the axis (PF1939): its pieces' walls on the rim the
+/// characteristic cut splits meet end to end (one level circle's two arcs, one level line's
+/// two pieces), which `scx_ssi`'s closed form answers. Helical milling of the rod at `x = 5`
+/// (radius 1, height 1, 180 degrees rising 2) is its volume plus the flux through its front
+/// faces, `pi + theta 2 h r d + rise pi r^2` = 13 pi (the pin: 40.840704496667). The truths
+/// of the rest are the swept volume integrated exactly: on each cylinder of radius `rho`
+/// about the axis the body is a set of angles times its height, its sweep that set moved
+/// along the helix's slope, whose area is piecewise linear in the angle; integrated over
+/// `rho` by tanh-sinh quadrature to 1e-14 (it gives 13 pi to 2e-15).
 #[test]
-fn a_body_with_a_rod_s_side_beside_the_axis_on_a_front_piece_is_refused_up_front() {
+fn a_body_with_a_rod_s_side_beside_the_axis_on_a_front_piece_screwed_has_its_swept_volume() {
+    use core::f64::consts::PI;
     let body = rod(5.0, 1.0, 1.0);
-    refused_face(&body, 180.0, 2.0);
-    refused_face(&body, 180.0, -2.0);
+    screwed_to(&body, 180.0, 2.0, 13.0 * PI);
+    screwed_to(&body, 180.0, -2.0, 13.0 * PI);
+    screwed_to(&body, 45.0, -0.5, 12.566_370_614_359_15);
+    screwed_to(&rod(3.0, 0.5, 2.0), 90.0, 1.0, 11.780_972_450_961_71);
+    // its half with y >= 0, whose whole side leads
     let block = boxed([3.0, 7.0], [0.0, 2.0], [-1.0, 2.0]);
-    refused_face(&boolean_of(&body, &block, BooleanOp::Intersect), 90.0, 1.0);
+    screwed_to(
+        &boolean_of(&body, &block, BooleanOp::Intersect),
+        90.0,
+        1.0,
+        6.0 * PI,
+    );
+}
+
+/// A block with a bore beside the axis (PF1939): its top and bottom edges at `x = 4` and
+/// `x = 6` are cut where they touch the cylinders of their distance from the axis, and the
+/// bore's side leads on its far half. At 60 degrees rising 1 the pin builds
+/// 19.062967289546, 3.4e-6 over the swept volume integrated exactly (as above),
+/// 19.062963878337 (docs/12 `screw-bored-block-volume`).
+#[test]
+fn a_block_bored_beside_the_axis_screwed_has_its_swept_volume() {
     let block = boxed([4.0, 6.0], [-1.0, 1.0], [0.0, 1.0]);
     let at = Frame::new(Point3::new(5.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
     let bore = cylinder(&at, mm(0.5), mm(3.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    refused_face(&boolean_of(&block, &bore, BooleanOp::Subtract), 60.0, 1.0);
+    let body = boolean_of(&block, &bore, BooleanOp::Subtract);
+    for (degrees, rise, truth) in [
+        (60.0, 1.0, 19.062_963_878_337_4),
+        (120.0, -1.5, 32.152_191_832_549_6),
+        (30.0, 0.25, 10.559_107_205_254),
+    ] {
+        screwed_to(&body, degrees, rise, truth);
+    }
 }
 
 /// A rod about the axis moves along its side: the top alone leads, sweeping `rise pi r^2`
