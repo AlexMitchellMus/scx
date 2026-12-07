@@ -16,11 +16,13 @@
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, VertexId};
+use scx_brep::{Brep, Document, EdgeShape, VertexId};
 use scx_check::{Finding, Scope};
+use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Vec3;
 use scx_repair::{
     CentreCause, OnItemFailure, RepairCause, RepairError, Step, centre_wide_vertices, repair,
 };
@@ -197,4 +199,93 @@ fn a_cancelled_pass_returns_cancelled() {
     })
     .unwrap_err();
     assert_eq!(e, RepairError::Cancelled);
+}
+
+/// The block with its first vertex wide (3 limits) and its first edge, which starts there,
+/// translated `delta` along a direction square to it, as far from the vertex as from the
+/// other end, and given the accuracy `2 delta` that covers it: a section `delta` off one
+/// face of the edge (the other face it bounds is parallel to the shift) and off the vertex.
+fn edge_off(delta: f64) -> (Brep, VertexId) {
+    let (_, limit) = limit();
+    let b = plain();
+    let v = b.vertices().next().unwrap();
+    let (id, e) = (v.id(), v.edges().next().unwrap().id());
+    let mut d = generate(Kind::Block, 0, 1).unwrap().draft;
+    d.vertex_mut(id).unwrap().accuracy = recorded(3.0 * limit);
+    let g = d.edge_mut(e).unwrap();
+    if let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        interval,
+    } = g.shape.clone()
+    {
+        let dir = l.direction();
+        let side = if dir.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+        let shift = side * delta;
+        g.shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(l.origin() + shift, dir).unwrap()),
+            interval,
+        };
+    } else {
+        panic!("the block's edge is not a line");
+    }
+    g.accuracy = recorded(2.0 * delta);
+    (finish(d), id)
+}
+
+/// Row `PF800`, the centring writer: a vertex wide on a body whose first edge stands 1e-6 to
+/// 9e-6 off its ends (inside the resolution) is put back on the corner with the accuracy
+/// that covers it, which is the zone: the body is then clean, as the pin's check finds it,
+/// and its volume, the unit block's, is the same where it stands and moved 10 mm.
+#[test]
+fn a_wide_vertex_whose_edge_stands_a_hair_off_is_centred_and_covers_it() {
+    let (zone, _) = limit();
+    let corner = plain().vertices().next().unwrap().point();
+    for delta in [1e-6, 5e-6, 9e-6] {
+        let (b, v) = edge_off(delta);
+        let done = run(&b, &Stop::new(), |b, cx| {
+            centre_wide_vertices(b, OnItemFailure::Stop, cx)
+        })
+        .unwrap_or_else(|e| panic!("{delta}: {e:?}"));
+        let after = done.body.vertex(v).unwrap();
+        assert!(
+            after.point().distance(corner) <= delta,
+            "{delta}: {:?}",
+            after.point()
+        );
+        let acc = after.accuracy().unwrap().acc.length().mm();
+        // the largest of twice the gap (delta: the ends spread delta, the centre is half of it
+        // from each), the spread (delta), the edge's reach (2 delta) and the zone
+        let want = zone.max(2.0 * delta);
+        assert!((acc - want).abs() <= 1e-15, "{delta}: {acc} against {want}");
+        assert!(
+            check(&done.body).is_clean(),
+            "{delta}: {:?}",
+            check(&done.body)
+        );
+        let volume = |b: &Brep| {
+            scx_mass::volume(
+                b,
+                scx_mass::RelAccuracy::new(1e-10).unwrap(),
+                &mut Scratch::new(),
+                &mut scx_num::budget::Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value
+        };
+        let doc = Document::with_resolution(done.body.resolution());
+        let mut m = done.body.edit();
+        m.transform(
+            &scx_num::math::Affine::translation(Vec3::new(10.0, 10.0, 10.0)),
+            &doc,
+        )
+        .unwrap();
+        let there = m.finish(&doc).unwrap().0;
+        assert!(
+            (volume(&there) - 1.0).abs() <= 1e-9 && (volume(&done.body) - 1.0).abs() <= 1e-9,
+            "{delta}: {} and {}",
+            volume(&done.body),
+            volume(&there)
+        );
+    }
 }

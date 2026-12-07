@@ -36,6 +36,7 @@ mod lens_near_pole;
 mod lumps;
 mod mass_memo;
 mod merge;
+mod near_records;
 mod nodal_mass;
 mod nurbs;
 mod operand_edges;

@@ -730,3 +730,27 @@ fn holes_that_touch_at_a_vertex_are_no_body() {
         refused.cause
     );
 }
+
+/// Row `PF560`: the pin's `untangle` also mends the chords of a curved face's edges that cross
+/// where the edges run closer than the chords sag; scx mends planar faces only. No body is
+/// known whose curved face needs it: a cylinder of radius 10 between two planes tilted 0.3 and
+/// 0.3035 (rise per run), 0.04 apart at its axis, so the band between its two ellipse edges
+/// narrows to 0.0055 at x = 10, closer than the chords of every spec below, built by scx's
+/// boolean and kept as a record. Its band is a face of a cylinder, its boundary in the
+/// face's pcurves, and the mesh is whole at each chord: closed, outward, unfolded, with the
+/// volume `pi 10^2 0.04` (the plane gap is odd in x, so its mean over the disc is 0.04).
+/// A body that does refuse on a curved face is what this row still waits for.
+#[test]
+fn edges_of_a_curved_face_closer_than_their_chords_sag_mesh_whole() {
+    let b = read(include_str!("data/thin_slab_on_a_cylinder.txt"));
+    let (area, volume) = measure(&b);
+    assert!(
+        (volume - core::f64::consts::PI * 100.0 * 0.04).abs() < 1e-6,
+        "the record's volume {volume}"
+    );
+    for chord in [0.02, 0.05, 0.1] {
+        let s = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let m = mesh(&b, &s).unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
+        sound(&m, chord, area, volume);
+    }
+}
