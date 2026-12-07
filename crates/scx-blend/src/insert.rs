@@ -7062,6 +7062,18 @@ impl Insert<'_> {
                     .record()
                     .surface
                     .clone();
+                // a rail run on past its curve's knots (PF1631) is written on the curve
+                // continued over its run (bit for bit inside the knots): an edge's interval
+                // stays inside its curve's domain (PF1769)
+                let written = match crate::turn::run_curve(r) {
+                    Ok(continued) => continued.unwrap_or_else(|| r.curve().clone()),
+                    Err(_) => {
+                        return Err(InsertError::Trim {
+                            edge: f.edge(),
+                            vertex: ends[0],
+                        });
+                    }
+                };
                 for w in knots.windows(2) {
                     let &[(a, v0), (b, v1)] = w else { continue };
                     let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
@@ -7070,7 +7082,7 @@ impl Insert<'_> {
                     })?;
                     let id = self.draft.add_edge(EdgeGeom::new(
                         EdgeShape::Curve {
-                            curve: r.curve().clone(),
+                            curve: written.clone(),
                             interval: piece,
                         },
                         [v0, v1],
