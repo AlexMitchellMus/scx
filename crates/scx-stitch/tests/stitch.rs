@@ -371,6 +371,82 @@ fn a_vertex_on_another_sheets_edge_cuts_it_and_the_overlap_is_joined() {
     assert!(out.done.report.raised.is_empty(), "the cuts are exact");
 }
 
+/// A cubic Bezier `C` from `(2, 0)` over `(2, 1)` and `(0, 1)` to `(0, 0)`, in `z = 0`.
+fn cubic(p: [(f64, f64); 4]) -> Curve {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = p.iter().map(|&(x, y)| [x, y, 0.0]).collect();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, pts, None).unwrap()))
+}
+
+#[test]
+fn a_vertex_inside_a_cubic_nurbs_edge_cuts_it_at_its_foot() {
+    // Sheet a: the line (0,0)-(2,0) and the cubic C back over it. Sheet b, above C: C's two
+    // halves (de Casteljau at 1/2, meeting at C(1/2) = (1, 0.75)) and two lines to (1, 2).
+    // b's corner (1, 0.75) lies inside a's cubic edge: the stitch finds its foot on the
+    // NURBS curve (t = 1/2) and cuts a's edge there, and each half is joined. The pin's split
+    // pass inverts any curve kind; on main this refused as waiting on the NURBS foot.
+    let mid = Point3::new(1.0, 0.75, 0.0);
+    let a = face_sheet(
+        &[Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)],
+        vec![
+            (
+                line(Point3::ORIGIN, Point3::new(2.0, 0.0, 0.0)),
+                [0.0, 1.0],
+                [0, 1],
+            ),
+            (
+                cubic([(2.0, 0.0), (2.0, 1.0), (0.0, 1.0), (0.0, 0.0)]),
+                [0.0, 1.0],
+                [1, 0],
+            ),
+        ],
+        &[(0, Sense::Forward), (1, Sense::Forward)],
+    );
+    let top = Point3::new(1.0, 2.0, 0.0);
+    let b = face_sheet(
+        &[Point3::ORIGIN, mid, Point3::new(2.0, 0.0, 0.0), top],
+        vec![
+            (
+                cubic([(1.0, 0.75), (0.5, 0.75), (0.0, 0.5), (0.0, 0.0)]),
+                [0.0, 1.0],
+                [1, 0],
+            ),
+            (
+                cubic([(2.0, 0.0), (2.0, 0.5), (1.5, 0.75), (1.0, 0.75)]),
+                [0.0, 1.0],
+                [2, 1],
+            ),
+            (line(Point3::new(2.0, 0.0, 0.0), top), [0.0, 1.0], [2, 3]),
+            (line(top, Point3::ORIGIN), [0.0, 1.0], [3, 0]),
+        ],
+        &[
+            (0, Sense::Reversed),
+            (1, Sense::Reversed),
+            (2, Sense::Forward),
+            (3, Sense::Forward),
+        ],
+    );
+    let out = run(&[&a, &b]).unwrap();
+    assert_eq!(out.report.split.len(), 1, "{:?}", out.report.split);
+    assert_eq!(out.report.joined.len(), 2, "{:?}", out.report.joined);
+    let body = &out.done.body;
+    assert_eq!(body.vertices().count(), 4);
+    assert_eq!(body.edges().count(), 5);
+    let shared = body.edges().filter(|e| e.fins().len() == 2).count();
+    assert_eq!(shared, 2);
+    // The cut is at C(1/2): a vertex there within the coincidence.
+    let at = body
+        .vertices()
+        .map(|v| (v.point() - mid).length())
+        .fold(f64::INFINITY, f64::min);
+    assert!(at < 1e-12, "{at}");
+    // The same in the other order.
+    let other = run(&[&b, &a]).unwrap();
+    assert_eq!(other.report.split.len(), 1);
+    assert_eq!(other.report.joined.len(), 2);
+}
+
 #[test]
 fn an_edge_with_two_possible_partners_is_left_open() {
     // b and c lie on each other, both against a: a's right edge and b's and c's left
