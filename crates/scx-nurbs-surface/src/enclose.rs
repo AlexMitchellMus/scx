@@ -299,6 +299,28 @@ impl<const D: usize> NurbsSurface<D> {
         })
     }
 
+    /// A2.3 in intervals: every derivative to the degree `p` of the `p + 1` basis functions
+    /// of the direction `axis` that are not zero on its span `span`, at the point `x`; row
+    /// `a` holds the `a`-th derivatives, in the net's order from `span - p`. Each interval
+    /// holds the exact derivative at the double `x` (only rounding widens them), the
+    /// enclosures' own bases ([`NurbsSurface::partials_over_piece`]), for a caller that
+    /// sums them over a net of its own (the stored coordinates widened by their rounding,
+    /// say).
+    ///
+    /// Errors with [`EnclosureCause::NotAPiece`] for a span that is not one and
+    /// [`EnclosureCause::BoxNotFinite`] for an `x` that is not finite.
+    pub fn basis_derivatives(&self, axis: ParamAxis, span: usize, x: f64) -> Result<Vec<Vec<Ivl>>> {
+        let knots = self.knot_vector(axis);
+        check_piece(axis, knots, span)?;
+        check_range(axis, Ivl::from(x))?;
+        let p = knots.degree();
+        let w = p + 1;
+        let mut ders = vec![IZ; w * w];
+        let mut work = vec![IZ; w * w + 4 * w];
+        ders_basis(knots.knots(), span, p, Ivl::from(x), &mut ders, &mut work);
+        Ok(ders.chunks_exact(w).map(<[Ivl]>::to_vec).collect())
+    }
+
     /// The enclosure in the scratch `buf` (`lay.total` long, zero).
     ///
     /// # Why it encloses (the sums are the pin's, regrouped)
