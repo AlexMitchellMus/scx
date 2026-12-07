@@ -70,6 +70,8 @@ pub struct PatchNode<const D: usize> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PatchTree<const D: usize> {
     patches: Vec<[usize; 2]>,
+    /// Each patch's [`patch_box`], by position in `patches`.
+    boxes: Vec<PatchBox<D>>,
     nodes: Vec<PatchNode<D>>,
 }
 
@@ -94,22 +96,27 @@ impl<const D: usize> PatchTree<D> {
             surface.degree(ParamAxis::V),
             points.ncols(),
         );
-        let patches = us
+        let patches: Vec<[usize; 2]> = us
             .iter()
             .flat_map(|&su| vs.iter().map(move |&sv| [su, sv]))
             .collect();
+        let boxes = patches
+            .iter()
+            .map(|&[su, sv]| patch_box(surface, su, sv))
+            .collect();
         let mut tree = Self {
             patches,
+            boxes,
             nodes: Vec::new(),
         };
         if !tree.patches.is_empty() {
-            tree.node(surface, 0..tree.patches.len());
+            tree.node(0..tree.patches.len());
         }
         tree
     }
 
     /// Builds the node of `run` and those below it, in pre-order; its index.
-    fn node(&mut self, surface: &NurbsSurface<D>, run: core::ops::Range<usize>) -> usize {
+    fn node(&mut self, run: core::ops::Range<usize>) -> usize {
         let at = self.nodes.len();
         self.nodes.push(PatchNode {
             bounds: PatchBox::EMPTY,
@@ -117,17 +124,15 @@ impl<const D: usize> PatchTree<D> {
             halves: None,
         });
         let bounds = if run.len() <= LEAF {
-            self.patches
+            self.boxes
                 .get(run)
                 .unwrap_or_default()
                 .iter()
-                .fold(PatchBox::EMPTY, |b, &[su, sv]| {
-                    b.join(&patch_box(surface, su, sv))
-                })
+                .fold(PatchBox::EMPTY, PatchBox::join)
         } else {
             let mid = run.start + run.len() / 2;
-            let a = self.node(surface, run.start..mid);
-            let b = self.node(surface, mid..run.end);
+            let a = self.node(run.start..mid);
+            let b = self.node(mid..run.end);
             let first = self.nodes.get(a).map_or(PatchBox::EMPTY, |n| n.bounds);
             let bounds = self.nodes.get(b).map_or(first, |n| first.join(&n.bounds));
             if let Some(n) = self.nodes.get_mut(at) {
@@ -146,6 +151,13 @@ impl<const D: usize> PatchTree<D> {
     #[must_use]
     pub fn patches(&self) -> &[[usize; 2]] {
         &self.patches
+    }
+
+    /// Each patch's [`patch_box`], by position in [`PatchTree::patches`]: built with the
+    /// tree, so a search reads it instead of taking the points' box again (PF1931).
+    #[must_use]
+    pub fn patch_boxes(&self) -> &[PatchBox<D>] {
+        &self.boxes
     }
 
     /// The nodes in pre-order: the root (every patch) first.

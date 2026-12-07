@@ -9,6 +9,8 @@ use scx_num::fmath;
 use scx_num::hash::Rng;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::Net;
+use scx_nurbs_surface::bezier::patch_at;
+use scx_nurbs_surface::patch_tree::patch_box;
 use scx_testkit::sample::{self, Knots, Spec, Weights};
 
 /// Random surfaces of every knot and weight kind.
@@ -81,12 +83,25 @@ fn a_patch_blossomed_alone_is_the_one_blossomed_with_the_rest() {
         let all = patches(n);
         let tree = n.patch_tree();
         assert_eq!(tree.patches().len(), all.len(), "{n:?}");
-        for (patch, &[su, sv]) in all.iter().zip(tree.patches()) {
+        assert_eq!(tree.patch_boxes().len(), all.len(), "{n:?}");
+        for (at, (patch, &[su, sv])) in all.iter().zip(tree.patches()).enumerate() {
             let alone = patch_at(n, su, sv).unwrap();
             assert_eq!((alone.lo, alone.hi), (patch.lo, patch.hi));
             assert_eq!(alone.degrees, patch.degrees);
             assert_eq!(bits(&alone.net), bits(&patch.net));
+            // The kept patch at the tree's position is the same patch, bit for bit, and is
+            // shared by a later call and by a clone made after it (PF1931).
+            let kept = n.kept_patch(at).unwrap();
+            assert_eq!((kept.lo, kept.hi), (patch.lo, patch.hi));
+            assert_eq!(bits(&kept.net), bits(&patch.net));
+            assert!(std::sync::Arc::ptr_eq(&kept, &n.kept_patch(at).unwrap()));
+            assert!(std::sync::Arc::ptr_eq(
+                &kept,
+                &n.clone().kept_patch(at).unwrap()
+            ));
+            assert_eq!(tree.patch_boxes()[at], patch_box(n, su, sv));
         }
+        assert!(n.kept_patch(all.len()).is_none());
     }
 }
 

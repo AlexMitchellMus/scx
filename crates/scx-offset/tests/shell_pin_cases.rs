@@ -19,7 +19,7 @@ use scx_num::fmath::{asin, sin_cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, OffsetUnsupported, shell};
+use scx_offset::{Join, OffsetError, shell};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -152,28 +152,85 @@ fn a_block_rounded_by_a_ball_shells_to_its_inset() {
 /// #25013 past 0.7917: the inset sides meet again across the ball's band at mid-height, so
 /// each corner's band of the inset comes apart in two and the sides meet along a new edge
 /// between them. The pin builds both (its `crossing_loops` split of a loop that crosses
-/// itself and `p1::inverted_cell_faces`). Here the replacement finds the band's loop crossing
-/// itself (PF1888) and the offset refuses it as a change of topology, which the shell builds
-/// from its regions: each corner's band two triangles of the inset ball.
+/// itself and `p1::inverted_cell_faces`). The shell builds them from the offset's refusal;
+/// the solid offset itself in `a_block_rounded_by_a_ball_offsets_inward_past_its_band`.
 #[test]
 fn a_block_rounded_by_a_ball_shells_past_its_band() {
-    let b = block_in_ball(35.75);
-    for t in [0.8, 2.4, 3.0] {
-        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-t))).collect();
-        let r = with_cx(|cx| scx_offset::offset_faces(&b, &asks, Join::Extend, cx));
-        assert!(
-            matches!(
-                r,
-                Err(OffsetError::Unsupported(
-                    OffsetUnsupported::TopologyChanges { .. }
-                ))
-            ),
-            "wall {t}: {:?}",
-            r.map(|_| ())
-        );
-    }
     for t in [2.4, 3.0] {
         shells_to_its_inset(t);
+    }
+}
+
+/// The pin's #25013 inset as SolidCraft's solid offset asks it (`offset_solid`, every face
+/// moved in by `t` with the faces extended), against the pin's recorded volumes
+/// (`offset_solid`, which equal the closed form `box_ball(30 - t, 20 - t, 12.5 - t,
+/// 35.75 - t)` to 4e-16): the body is proved the intersection of its faces' sides, so the
+/// inset is the intersection of the moved sides (PF1947), at 0.8 just past where the inset
+/// sides meet again across the ball's band (0.7917) and at 2.4 and 3.0 well past it, and at
+/// 0.5 short of it. Every inset face comes from the faces whose moved side it lies on.
+#[test]
+fn a_block_rounded_by_a_ball_offsets_inward_past_its_band() {
+    let r = 35.75;
+    let b = block_in_ball(r);
+    for (t, pin) in [
+        (0.5, 55_112.352_130_649_175),
+        (0.8, 52_392.619_046_131_74),
+        (2.4, 39_240.537_998_641_055),
+        (3.0, 34_882.124_100_135_115),
+    ] {
+        let want = box_ball_volume(30.0 - t, 20.0 - t, 12.5 - t, r - t, 200_000);
+        assert!(rel(want, pin) <= 1e-9, "wall {t}: {want} {pin}");
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-t))).collect();
+        let done = with_cx(|cx| scx_offset::offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("wall {t}: {e:?}"));
+        solid(&done.body);
+        assert!(
+            rel(vol(&done.body), pin) <= 1e-6,
+            "wall {t}: {} {pin}",
+            vol(&done.body)
+        );
+        for f in done.body.faces() {
+            assert!(
+                done.changes
+                    .faces
+                    .origins(f.id())
+                    .is_some_and(|o| !o.as_slice().is_empty()),
+                "wall {t}: face {:?} has no origin",
+                f.id()
+            );
+        }
+    }
+}
+
+/// #25013's body moved in deeper, where the pin's `offset_solid` refuses (status 1001 from 4
+/// on, 3.5 builds; probe at 303f928276; `ball-trimmed-block-deep-inset-refused`): the points at least
+/// `t` inside a convex body are its moved sides' intersection, so the inset is
+/// `box_ball(30 - t, 20 - t, 12.5 - t, 35.75 - t)` until the slab's height 25 - 2t is gone.
+/// Past the inradius 12.5 the moved sides hold nothing: [`OffsetError::NoSolid`], decided by
+/// the proved reading (PF1947), not handed on to the face-by-face join.
+#[test]
+fn a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius() {
+    let r = 35.75;
+    let b = block_in_ball(r);
+    let asks = |t: f64| -> Vec<_> { b.faces().map(|f| (f.id(), mm(-t))).collect() };
+    for t in [4.0, 6.0, 12.0] {
+        let want = box_ball_volume(30.0 - t, 20.0 - t, 12.5 - t, r - t, 200_000);
+        let done = with_cx(|cx| scx_offset::offset_faces(&b, &asks(t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("wall {t}: {e:?}"));
+        solid(&done.body);
+        assert!(
+            rel(vol(&done.body), want) <= 1e-6,
+            "wall {t}: {} {want}",
+            vol(&done.body)
+        );
+    }
+    for t in [12.6, 20.0] {
+        let made = with_cx(|cx| scx_offset::offset_faces(&b, &asks(t), Join::Extend, cx));
+        assert!(
+            matches!(made, Err(OffsetError::NoSolid)),
+            "wall {t}: {:?}",
+            made.map(|d| vol(&d.body))
+        );
     }
 }
 
