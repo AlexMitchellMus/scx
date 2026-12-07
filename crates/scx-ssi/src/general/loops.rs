@@ -2049,6 +2049,20 @@ impl<'s> System<4> for IsoTouch<'_, 's> {
             other: i.other.near(x[1], x[2])?,
         })
     }
+
+    /// Across the side of `tau`, `s` or `t` whose image in space is widest (its width times
+    /// the largest of its column's first three rows, the points' partials). The resolution
+    /// reads the size of the points' box, which those three set and `lambda` does not, so
+    /// each halving brings an undecided box toward the floor: on a coincident stretch the
+    /// solve meets the floor at its first undecided box instead of walking the stretch box
+    /// by box (PF1535). `lambda` is decided by the zero and Krawczyk tests as the box
+    /// shrinks about it.
+    fn halve(&self, x: &[Ivl; 4], e: &Enclosed<4>) -> Option<[[Ivl; 4]; 2]> {
+        solve::halve_by(x, |i, side| {
+            let rows = e.columns.get(i)?.get(..3)?;
+            (i < 3).then(|| solve::reach(side, rows))
+        })
+    }
 }
 
 /// [`IsoTouch`] expanded at a box's middle.
@@ -2109,5 +2123,62 @@ fn iso(c: &Jet1, o: &Jet1, along_u: bool) -> Enclosed<3> {
         columns: [[ct.x, ct.y, ct.z], neg(o.su), neg(o.sv)],
         size: c.size().max(o.size()),
         at: c.mid(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use super::*;
+
+    /// A biquadratic sheet over `[0, 1]^2`, arched across `u` (`z` down to `-0.6` in the
+    /// middle row of its net) and straight along `v`: each line of constant `u` lies in it
+    /// along a ruling.
+    fn arched() -> Surface {
+        let kv = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for i in 0..3_u32 {
+            for j in 0..3_u32 {
+                let z = if i == 1 { -0.6 } else { 0.0 };
+                pts.push([f64::from(i) - 1.0, f64::from(j) - 1.0, z]);
+            }
+        }
+        let n = NurbsSurface::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+        Surface::Nurbs(Arc::new(n))
+    }
+
+    #[test]
+    fn an_edge_along_a_coincident_stretch_is_undecided_at_its_first_floor_box() {
+        // PF1535: a piece's edge (here the line u = 0.3 of the sheet) lying along the other
+        // surface (the same sheet) is tangent to it all along, so the touch system has no
+        // single root there. Its solve halves across the side that sets the box's size in
+        // space and so stops at its first box at the floor, where halving by image width
+        // (the `lambda` column and the tangency row) walked the stretch box by box.
+        let s = arched();
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let sys = Iso {
+            curve: Patch::new(&s, &uv).unwrap(),
+            along_u: false,
+            fixed: 0.3,
+            other: Patch::new(&s, &uv).unwrap(),
+        };
+        let start = [Ivl::new(0.0, 1.0); 3];
+        let w = 1e-6;
+        let x = [
+            Ivl::new(0.5, 0.5 + w),
+            Ivl::new(0.3, 0.3 + w),
+            Ivl::new(0.5, 0.5 + w),
+        ];
+        let (floor, tol) = (1e-5, 1e-5);
+        // 33 boxes (55 halving by image width).
+        let mut budget = Budget::new(64);
+        let r = sys.touch(&x, &start, floor, [tol, 2.0], &mut budget, &Stop::new());
+        assert!(matches!(r, Ok(None)), "{r:?}");
     }
 }
