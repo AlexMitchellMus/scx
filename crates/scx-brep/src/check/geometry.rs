@@ -367,17 +367,24 @@ fn wrapped(
         .enumerate()
         .find_map(|(k, (d, h))| {
             let (period, h) = (d.period()?, h?);
-            let over = covered_twice(period, h, rings, k)?;
-            (!one_place(surface, rings, k, period, over, res)).then_some(k)
+            let twice = covered_twice(period, h, rings, k)?;
+            (!one_place(surface, rings, k, period, twice, res)).then_some(k)
         })
 }
 
-/// Whether a stretch `over` wide along the closed direction `k`, covered twice by the face
-/// ([`widest_overlap`]), is one place: at every sample, the point that far back along `k` lies
-/// within the zone of it. A loop whose vertex at a seam stands off the seam by less than the
-/// zone (a merged point's gap within the resolution, recorded as exact) covers the stretch
-/// between them twice, and within the zone two places are one. A stretch of half the period or
-/// more is a wrap whatever its points (a whole extra turn lands every point on itself).
+/// Whether the stretch `twice` along the closed direction `k`, covered twice by the face
+/// ([`widest_overlap`]), is one place: where it lies (its far end in its own row, and every
+/// sample whose place along `k` falls in it), the point its width back along `k` lies within
+/// the zone. A loop whose vertex at a seam stands off the seam by less than the zone (a merged
+/// point's gap within the resolution, recorded as exact) covers the stretch between them
+/// twice, and within the zone two places are one. A stretch of half the period or more is a
+/// wrap whatever its points (a whole extra turn lands every point on itself).
+///
+/// The width is read on the surface where the stretch is, not at every sample: a parameter's
+/// step is not the same length everywhere. A cylinder's `u` runs its rational quarter arcs,
+/// where a step is `2 sqrt(2) / pi` of it on the wall at a quarter's ends and more towards its
+/// middle, so a vertex a zone off the seam, its stretch read a quarter round, stood 1.17 zones
+/// off (PF670: a screw 0.86 to 1 zones off its hole, its wall's piece below the plate).
 ///
 /// The stretch is what the face covers twice, not the loops' span past a period: a strip wound
 /// round a cylinder spans several periods and covers each place once, and where its two sides
@@ -388,19 +395,33 @@ fn one_place(
     rings: &[Vec<Point2>],
     k: usize,
     period: f64,
-    over: f64,
+    twice: Twice,
     res: Resolution,
 ) -> bool {
     let zone = res.zone().mm();
+    let over = twice.width;
+    let along = |p: &Point2| if k == 0 { p.x } else { p.y };
+    let back = |p: &Point2| {
+        if k == 0 {
+            Point2::new(p.x - over, p.y)
+        } else {
+            Point2::new(p.x, p.y - over)
+        }
+    };
+    // The stretch's far end in its own row, and the samples standing in it.
+    let end = if k == 0 {
+        Point2::new(twice.from + over, twice.row)
+    } else {
+        Point2::new(twice.row, twice.from + over)
+    };
+    let inside = |p: &&Point2| {
+        let past = (along(p) - twice.from).rem_euclid(period);
+        past <= over
+    };
     over < 0.5 * period
-        && rings.iter().flatten().all(|p| {
-            let q = if k == 0 {
-                Point2::new(p.x - over, p.y)
-            } else {
-                Point2::new(p.x, p.y - over)
-            };
-            dist(surface.point(*p), surface.point(q)) <= zone
-        })
+        && core::iter::once(&end)
+            .chain(rings.iter().flatten().filter(inside))
+            .all(|p| dist(surface.point(*p), surface.point(back(p))) <= zone)
 }
 
 /// The widest stretch the face covers more than once along the closed direction `k` of period
@@ -411,11 +432,22 @@ fn covered_twice(
     (lo, hi): (f64, f64),
     rings: &[Vec<Point2>],
     k: usize,
-) -> Option<f64> {
+) -> Option<Twice> {
     let slack = period * WRAP_SLACK;
     (hi - lo > period + slack)
         .then(|| widest_overlap(rings, k, period))
-        .filter(|over| *over > slack)
+        .filter(|twice| twice.width > slack)
+}
+
+/// A stretch a face covers more than once along a closed direction ([`widest_overlap`]).
+#[derive(Clone, Copy, Debug)]
+struct Twice {
+    /// How wide it is along the direction.
+    width: f64,
+    /// Where it starts along the direction, within one period.
+    from: f64,
+    /// The row (the other parameter) it was read at.
+    row: f64,
 }
 
 /// The first of a pcurve's samples `uvs` that is [`JUMP`] of a period or more from the one
@@ -524,8 +556,9 @@ pub(crate) fn past_a_period(domain: UvDomain, loops: &[LoopRecord]) -> [bool; 2]
 /// Between two samples' rows the loops' sides are straight, so a stretch's width is linear in
 /// the row until two sides cross at one place. Its largest is at an end of the gap or at such a
 /// crossing. Rows within a billionth of the height are taken as one, so no read falls across a
-/// segment flat to rounding. Infinite where a side is not finite.
-fn widest_overlap(rings: &[Vec<Point2>], k: usize, period: f64) -> f64 {
+/// segment flat to rounding. Infinite where a side is not finite. The stretch carries where
+/// it starts and the row it was read at.
+fn widest_overlap(rings: &[Vec<Point2>], k: usize, period: f64) -> Twice {
     let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
     let mut rows: Vec<f64> = rings.iter().flatten().map(|p| split(p).1).collect();
     rows.sort_by(f64::total_cmp);
@@ -539,7 +572,11 @@ fn widest_overlap(rings: &[Vec<Point2>], k: usize, period: f64) -> f64 {
         .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
         .map(|(p, q)| (split(p), split(q)))
         .collect();
-    let mut widest = 0.0_f64;
+    let mut widest = Twice {
+        width: 0.0,
+        from: 0.0,
+        row: rows.first().copied().unwrap_or(0.0),
+    };
     for w in rows.windows(2) {
         let &[lo, hi] = w else { continue };
         let mid = lo + 0.5 * (hi - lo);
@@ -556,7 +593,11 @@ fn widest_overlap(rings: &[Vec<Point2>], k: usize, period: f64) -> f64 {
             })
             .collect();
         if !across.iter().flat_map(|s| s.at).all(f64::is_finite) {
-            return f64::INFINITY;
+            return Twice {
+                width: f64::INFINITY,
+                from: 0.0,
+                row: lo,
+            };
         }
         let mut reads = vec![0.0, 1.0];
         for (i, a) in across.iter().enumerate() {
@@ -565,7 +606,11 @@ fn widest_overlap(rings: &[Vec<Point2>], k: usize, period: f64) -> f64 {
             }
         }
         for s in reads {
-            widest = widest.max(overlap_at(&across, s, period));
+            let (width, from) = overlap_at(&across, s, period);
+            if width > widest.width {
+                let row = lo + s * (hi - lo);
+                widest = Twice { width, from, row };
+            }
         }
     }
     widest
@@ -607,8 +652,8 @@ fn crossings(a: &Side, b: &Side, period: f64, out: &mut Vec<f64>) {
 /// How often a place is covered steps up by one past each start and down past each end, and its
 /// mean round the period is the row's width over the period, which gives the count before the
 /// first side. A gap as wide as rounding does not part two stretches: the row is one where the
-/// sides beside it cross, and past it they are one stretch.
-fn overlap_at(sides: &[Side], s: f64, period: f64) -> f64 {
+/// sides beside it cross, and past it they are one stretch. With it, where it starts.
+fn overlap_at(sides: &[Side], s: f64, period: f64) -> (f64, f64) {
     let mut steps: Vec<(f64, f64)> = Vec::with_capacity(sides.len());
     let mut width = 0.0;
     for x in sides {
@@ -621,20 +666,33 @@ fn overlap_at(sides: &[Side], s: f64, period: f64) -> f64 {
     let stepped: f64 = steps.iter().map(|(at, step)| step * (period - at)).sum();
     let mut count = ((width - stepped) / period).round();
     // The stretch open at the period's start joins the one open at its end.
-    let (mut longest, mut run, mut first) = (0.0_f64, 0.0, None);
+    // Each run as (width, start); the first is kept to join the last.
+    let (mut longest, mut run, mut first) = ((0.0_f64, 0.0), (0.0, 0.0), None);
     let mut from = 0.0;
     for (at, step) in steps.into_iter().chain([(period, 0.0)]) {
         if count.abs() >= 2.0 {
-            run += at - from;
+            if run.0 == 0.0 {
+                run.1 = from;
+            }
+            run.0 += at - from;
         } else if at - from > period * WRAP_SLACK {
             first.get_or_insert(run);
-            longest = longest.max(run);
-            run = 0.0;
+            if run.0 > longest.0 {
+                longest = run;
+            }
+            run = (0.0, 0.0);
         }
         count += step;
         from = at;
     }
-    longest.max(run + first.unwrap_or(0.0)).min(period)
+    let (head, _) = first.unwrap_or((0.0, 0.0));
+    let last = if run.0 > 0.0 {
+        (run.0 + head, run.1)
+    } else {
+        first.unwrap_or(run)
+    };
+    let (width, start) = if last.0 > longest.0 { last } else { longest };
+    (width.min(period), start)
 }
 
 /// Twice the signed area of the closed polygon `ring`.
@@ -1120,7 +1178,7 @@ mod tests {
         let period = 4.0 * core::f64::consts::PI;
         let strip =
             |w: f64, shear: f64| vec![p(0.0, 0.0), p(w, 0.0), p(w + shear, 3.0), p(shear, 3.0)];
-        let over = |rings: &[Vec<Point2>], k| widest_overlap(rings, k, period);
+        let over = |rings: &[Vec<Point2>], k| widest_overlap(rings, k, period).width;
         assert!(over(&[strip(period, 7.5)], 0) < 1e-12 * period);
         // Wound three times round, and the same a thousandth too wide.
         assert!(over(&[strip(period, 3.0 * period)], 0) < 1e-12 * period);
@@ -1178,15 +1236,15 @@ mod tests {
                 p(top + 0.1, 2.0),
             ]
         };
-        let w = widest_overlap(&[arch(1.0)], 0, 1.0);
+        let w = widest_overlap(&[arch(1.0)], 0, 1.0).width;
         assert!((w - 0.2).abs() < 1e-12, "{w}");
         // The feet wide of the period by half a leg share half of it; by a leg, they touch.
-        let w = widest_overlap(&[arch(0.9)], 0, 1.0);
+        let w = widest_overlap(&[arch(0.9)], 0, 1.0).width;
         assert!((w - 0.1).abs() < 1e-12, "{w}");
-        assert!(widest_overlap(&[arch(0.8)], 0, 1.0) < 1e-12);
+        assert!(widest_overlap(&[arch(0.8)], 0, 1.0).width < 1e-12);
         // Feet past the period by 0.25 stand clear, and the legs cross above them: the overlap
         // is widest between two samples' rows.
-        let w = widest_overlap(&[arch(1.25)], 0, 1.0);
+        let w = widest_overlap(&[arch(1.25)], 0, 1.0).width;
         assert!(w > 0.1, "{w}");
     }
 
@@ -1207,8 +1265,8 @@ mod tests {
                 side(0.6 + gap, false),
             ]
         };
-        assert!((overlap_at(&sides(0.0), 0.0, 1.0) - 0.5).abs() < 1e-12);
-        assert!((overlap_at(&sides(0.1), 0.0, 1.0) - 0.3).abs() < 1e-12);
+        assert!((overlap_at(&sides(0.0), 0.0, 1.0).0 - 0.5).abs() < 1e-12);
+        assert!((overlap_at(&sides(0.1), 0.0, 1.0).0 - 0.3).abs() < 1e-12);
     }
 
     #[test]
@@ -1264,6 +1322,43 @@ mod tests {
         ];
         let hull = [Some((0.0, 1.2 * period)), Some((0.0, 2.0))];
         assert_eq!(wrapped(&s, hull, &[arch], res), Some(0));
+    }
+
+    #[test]
+    fn a_rim_ending_a_zone_past_the_seam_is_one_place_wherever_the_wall_is_sampled() {
+        // PF670: a wall piece of radius 1.5 and 2 high, its seams the period apart, its top rim
+        // running from `gap` past one seam round to `gap` past the other, sampled every eighth
+        // of a turn. The rim's ends stand at a quarter's end, where a step in `u` is
+        // `2 sqrt(2) / pi` of it on the wall; read at a quarter's middle the same step is about
+        // 1.17 times as far, and the stretch covered twice is only beside the seam.
+        let r = 1.5;
+        let s = Surface::Cylinder(
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+        );
+        let period = s.domain().u.period().unwrap();
+        let res = Resolution::default();
+        let zone = res.zone().mm();
+        let speed = 2.0 * core::f64::consts::SQRT_2 * core::f64::consts::FRAC_1_PI;
+        let wraps = |gap: f64| {
+            let du = gap / speed;
+            let eighth = period / 8.0;
+            let mut ring: Vec<Point2> = (0..=8).map(|i| p(f64::from(i) * eighth, 0.0)).collect();
+            ring.push(p(period, 1.0));
+            ring.extend((0..=8).rev().map(|i| p(du + f64::from(i) * eighth, 2.0)));
+            ring.extend([p(0.0, 2.0), p(0.0, 1.0)]);
+            wrapped(
+                &s,
+                [Some((0.0, period + du)), Some((0.0, 2.0))],
+                &[ring],
+                res,
+            )
+        };
+        for within in [0.5 * zone, 0.9 * zone, 0.99 * zone] {
+            assert_eq!(wraps(within), None, "{within:e}");
+        }
+        for past in [1.01 * zone, 2.0 * zone, 1e-3] {
+            assert_eq!(wraps(past), Some(0), "{past:e}");
+        }
     }
 
     /// A use of edge `e` along `curve` over `[0, 1]`.
