@@ -54021,3 +54021,47 @@ As built:
 - **Slow-down, declared** (`// perf:` at the leaf): every span is bisected at least once, two more enclosures a span. The run-out band 0.25 s to 1.15 s, the M10 union 0.11 s to 0.59 s, the joined loft tube 0.10 s to 0.19 s, the G1 window 0.25 s to 0.32 s, the tube record 0.07 s to 0.25 s.
 - **What is left.** A rational span's `|C''|` enclosure stays loose (PF1809); it sets the circle's remaining segments and most of the threads' edge steps. The threads are at 2.3x the pin. pin-shape: none.
 - Tests: `edge::tests::a_spans_control_legs_bound_its_tangents_turn` (a quarter circle's fan is 90 degrees, a straight span with a repeated point 0, a zero weight none). `a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` now holds 4 segments an arc (was 6). The cusp test's `P0 = P1 = P2` case expected a refusal and now expects a straight segment under 0.2 radians; the refusal it proved is gone on purpose. No test was removed.
+
+## tess-aniso2 slice 1 as built (12-07, area-tess-aniso2-1): PF1809, a rational piece bounded by its numerators' hulls; part of SD145
+
+The pin samples its edges' sag and turn; scx proves them. There is no pin function to port. This slice tightens a proof and keeps it as strong.
+
+- **The bound.** `scx_nurbs::NurbsCurve::<3>::piece_bounds`. On a piece of one knot span, `C = A / w`, and:
+  - `C' = N1 / w²` with `N1 = A' w - A w'`;
+  - `C'' = N2 / w³` with `N2 = M w - 2 w' N1` and `M = A'' w - w'' A`;
+  - `C' × C'' = N1 × M / w⁴`.
+  Each numerator is written in the Bernstein basis, with interval coefficients. The piece's coefficients are blossoms of the span's own control points and knots (de Boor with its arguments in turn), so no knot is inserted. Products are convolutions of the scaled coefficients `C(n, k) c_k`. The coefficients' hull holds each numerator, and over a piece it is within the square of the piece's length of the range. The interval quotient rule divides enclosures that each carry the weight's whole spread, so it stayed many times wide.
+- **Use.** `edge::enclose` reads the hulls on a rational piece with no still end, where they bound the speed away from 0. Otherwise it reads the centred enclosures, met with the hulls where both hold. A polynomial piece keeps the centred enclosures: the hulls cost more there and gained nothing measured (the scaled loft's refused face rose 6%).
+- **What it moved.** Counts move little:
+  - The two long helical edges of the run-out band have 604 and 617 samples. The edge's own bound asks for 229 and 235 of them. The other 457 and 469 are crease breaks: the flank sweeps' nets are rational arcs with double knots, and each helix is sampled where it crosses each such line (PF1817).
+  - The 64-arc circle already took 22 segments on TA1-4 (18 is the least at 20 degrees).
+  - The gain is time. With tight bounds, `grow`'s halves seldom pay, so bisection stops at once.
+- Plan op cost: instructions:u, best of 3 on one core, test profile, each body's read subtracted. TA1-4 (1904321b4) against this branch, triangle counts at chord 0.1 under 20 degrees:
+
+| body | TA1-4 op | branch op | TA1-4 tris | branch tris |
+|---|---|---|---|---|
+| thread run-out band | 24,659M | 2,372M | 9,210 | 9,200 |
+| M10 union | 12,411M | 934M | 5,196 | 5,196 |
+| tube record (chord extent × 1e-3) | 5,614M | 1,828M | 6,824 | 6,836 |
+| loft tube joined to a cylinder | 4,246M | 2,170M | 22,062 | 22,082 |
+| G2 corner box, patched | 14,261M | 13,834M | 22,696 | 22,696 |
+| G1 five-sided window | 7,663M | 5,638M | 8,532 | 8,524 |
+| twisted notched sweep, filleted | 10,632M | 10,300M | 13,036 | 13,036 |
+| G2 rounded boss plate | 1,921M | 448M | 684 | 684 |
+| square-to-circle loft | 1,889M | 129M | 2,620 | 2,620 |
+| screwed disc groove cut | 205M | 22M | 248 | 248 |
+| stitched sheet (faces refused on both) | 3,228M | 1,629M | 39 | 39 |
+| scaled loft (face refused on both) | 1,566M | 1,567M | 0 | 0 |
+| coil wire (one face refused on both) | 2,326M | 2,326M | 152 | 152 |
+| railed helical skin | 512M | 512M | 4,924 | 4,924 |
+| issue 851 arc blend | 27M | 45M | 604 | 610 |
+
+- **Checked apart from the bounds.** The slice 2 oracle ran on every curved face of every body above (threads with the dense seed). Worst results: 0.98 of the chord (joined loft tube) and 20.00 degrees (threads). Tube record: 0.38 of the chord and 12.4 degrees.
+- **Slightly more triangles (declared).** Issue 851 arc blend +6, joined loft tube +20, tube record +12. With tight bounds `grow` keeps a span whole where loose bounds split it, and split halves of one segment or less can join their neighbours across knots (`across`).
+- **Slow-down (declared).** Issue 851 arc blend: 27M to 45M instructions (1.67x, 18M; the hull's products on its few rational edges). Every other body is equal or cheaper.
+- **SD145.** The edge half is won back: run-out band 24.7G to 2.4G, M10 union 12.4G to 0.93G, tube record 5.6G to 1.8G. The G2 corner box (14.3G to 13.8G) and the twisted sweep (10.6G to 10.3G) are still set by the grid's quarter enclosures (PF1808's `// perf:`). That is the next slice.
+- **Re-expected test (own commit, coordinator ruling).** `t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` is re-expected after PF1805/PF1808:
+  - at 0.005 no face is left (was face 3 at 0.0652 rad);
+  - at 0.02 face 7 is left at 0.0898 rad (was face 5 at 0.1167). It is still narrow and sharper than the pin's 0.117. PF1820 owes it.
+- Tests: `piece_bounds::tests::a_short_piece_of_a_rational_arc_is_bounded_near_its_own_values` (within 5 to 10% of the sampled speed, bend and turn rate on a hundredth of a quarter circle, and inside the interval quotient rule's), `a_piece_over_a_knot_or_a_zero_weight_has_no_bounds` and `a_polynomial_pieces_bounds_hold_its_values`. The scx-tess suite passes unchanged. No test was removed.
+- sampled: none. retries: none. One route is declared: the hulls are read on a rational piece with no still end where they bound the speed away from 0, and the centred enclosures otherwise. Both are proved enclosures, and the less of each is taken where both are read. No refusal is retried. slow-downs: issue 851 arc blend 27M to 45M (above). solidcore bugs: none. pin-shape: none.
