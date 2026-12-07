@@ -55333,3 +55333,19 @@ Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_cross
 None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 2 as built (12-06)
+
+The pin's pole drops in `cover_coincident_surface_inner` (solidcraft#20980: `pole_drop`, `add_drop`, `with_pole_v`) ported into `scx_surface::cover::Surface::covers`: for a sphere covering a sphere, a foot within `tol` of one of the sphere's poles (the pin's `LocationType::Pole`, within the tolerance's angle) takes the last foot's `u` and adds only its `v`; the feet's box is grown in `v` to the poles reached; feet that all fell on a pole give no box (`Cover::Outside`, the pin's failure). Before, a pole foot carried whatever `u` the inversion named (the domain start, or the direction of rounding noise off the axis), widening the box `covers_grown` hands to merge as the face's domain. Every other kind keeps the global foot (the pin refuses a pole drop there; scx's foot is the nearest point over the whole surface, as before).
+
+Mapping:
+- `surface::surface::p3::{pole_drop, add_drop, with_pole_v}` -> `scx_surface::cover::Surface::covers` (whole).
+- `surface::surface::exact_pieces::point_at_trim` -> replaced: its one caller, `heal::bad_gaps::trim_ends_within` (a tightened vertex still covers its pcurve ends), is `scx_repair::tighten::tighten_wide`'s finish, which proves every use end against the vertex.
+- `surface::surface::assert_valid::fails_net_fold_test` -> not needed: its one caller `topology::brep::p4::shrink_folded_faces` is not needed (coordinator ruling (a) 12-07); test #5 itself is `scx_surface::health::nurbs_health`.
+- `query::curve_surface_gap::cone_residual::span_holding` -> not needed, and `Setup::piece` -> ported: the repin change (#25588) is the ulp-wide piece between the net's and the SMLib polar circle's knots; scx evaluates a cone by its own closed form, with no polar conversion.
+
+Tests: `cover::tests::a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_extent` (the feet's box is the region's own `u` extent and its `v` to the pole, both poles; it fails on main). None removed. rig `SCX_RIG_ONLY=sphere`: 79 lines, identical to rig_count.
+
+Cost: one distance per foot to the two pole points, sphere-on-sphere only; not measured (no case on it moves).
+
+sampled: none (the cover stays Sampled under Owed::SurfaceCover as before). retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
