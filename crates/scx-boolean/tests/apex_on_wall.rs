@@ -129,3 +129,55 @@ fn a_cone_touching_a_cylinders_wall_with_its_apex_is_cut() {
         }
     }
 }
+
+/// The area of the lens two discs share: radius 8 about the origin and radius `r` about
+/// `(8, 0)` (the standard two-circle formula at the distance 8).
+fn lens(r: f64) -> f64 {
+    r * r * scx_num::fmath::acos(r / 16.0) + 64.0 * scx_num::fmath::acos((128.0 - r * r) / 128.0)
+        - 0.5 * r * (256.0 - r * r).sqrt()
+}
+
+/// A full cone whose apex `(8, 0, 5)` lies on a cylinder's wall, its axis along the wall's
+/// ruling (cylinder of radius 8 about z, 10 high; the cone's base, radius 5, on `z = 0`
+/// about `(8, 0, 0)`): the two solids overlap in a body the cone's slices cut from the
+/// cylinder's. The slice at height `z` is a disc of radius `5 - z` about `(8, 0)`, so the
+/// common volume is `integral of lens(5 - z)` over `[0, 5]` (Simpson, 20000 steps, whose
+/// error is far below the check), and every operation is that identity with the operands'
+/// volumes.
+#[test]
+#[ignore = "PFTG19C"]
+fn a_full_cone_with_its_apex_on_a_cylinders_wall_along_a_ruling_is_cut() {
+    let doc = Document::default();
+    let va = core::f64::consts::PI * 64.0 * 10.0;
+    let vb = core::f64::consts::PI * 25.0 * 5.0 / 3.0;
+    let n = 20_000_usize;
+    let h = 5.0 / n as f64;
+    let mut common = lens(5.0) + lens(0.0);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        common += w * lens(5.0 - h * i as f64);
+    }
+    common *= h / 3.0;
+    let a = cylinder(&frame([0.0; 3], [1.0, 0.0, 0.0]), mm(8.0), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    let b = cone(
+        &frame([8.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        [mm(5.0), mm(0.0)],
+        mm(5.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    for (what, got, want) in [
+        ("a + b", run(&a, &b, BooleanOp::Union), va + vb - common),
+        ("a & b", run(&a, &b, BooleanOp::Intersect), common),
+        ("a - b", run(&a, &b, BooleanOp::Subtract), va - common),
+        ("b - a", run(&b, &a, BooleanOp::Subtract), vb - common),
+    ] {
+        assert!(
+            (got - want).abs() <= 1e-9 * va,
+            "{what}: {got} against {want}"
+        );
+    }
+}
