@@ -636,10 +636,16 @@ impl Segment {
 
     /// The line or arc a general segment is within `zone`, proved; otherwise itself.
     ///
-    /// - A cubic whose control points all lie within `zone` of its chord, their positions
-    ///   along the chord never falling back by more than `zone`, is that chord
-    ///   ([`Curve::line_within`]): the curve lies in its control points' hull. One bending
-    ///   further off its chord, or turning back, stays the cubic.
+    /// - A cubic whose control points all lie within its straight bound of its chord, their
+    ///   positions along the chord never falling back by more, is that chord
+    ///   ([`Curve::line_within`]): the curve lies in its control points' hull. The bound is
+    ///   [`STRAIGHT_ULPS`] units in the last place of the cubic's largest coordinate (at least
+    ///   1), the rounding a line held in a cubic carries, and never more than a thousandth of
+    ///   `zone` (the pin's `p3::sweeps::straight_bound`, #26596). A cubic bending further off
+    ///   its chord, or turning back, stays the cubic: any piece short enough lies within the
+    ///   zone of its chord (one of chord `c` bending at radius `r` lies `c^2 / 8r` off it,
+    ///   2.8e-9 at `c = 1.5e-4`, `r = 1`), and taken for a line it would put a crease in the
+    ///   smooth curve it is a piece of.
     /// - An ellipse arc whose semi-axes differ by at most `zone` lies within `zone` of the
     ///   circle of its major semi-axis about its centre: the arc of that circle between its
     ///   ends, the same way round; a whole ellipse stays one (a circle has its own seam).
@@ -652,7 +658,9 @@ impl Segment {
     pub fn exact_form(&self, zone: f64) -> Self {
         match *self {
             Self::Cubic { start, c1, c2, end } => {
-                cubic_line(start, [c1, c2], end, zone).map_or(*self, |()| Self::line(start, end))
+                let bound = straight_bound([start, c1, c2, end], zone);
+                cubic_line(start, [c1, c2], end, [zone, bound])
+                    .map_or(*self, |()| Self::line(start, end))
             }
             Self::Ellipse {
                 centre,
@@ -773,13 +781,29 @@ pub fn circle_point(centre: Point2, seam: UnitVec2, along: f64, across: f64) -> 
     }
 }
 
+/// How far from its chord, in units in the last place of its largest coordinate, a cubic
+/// that is a line held in a spline lies: rounding (the pin's `p3::sweeps::STRAIGHT_ULPS`, the
+/// allowance a joint knot's removal has in a loft's section curves).
+pub const STRAIGHT_ULPS: f64 = 128.0;
+
+/// How far the cubic with control points `points` may lie from its chord and still be that
+/// line ([`Segment::exact_form`]): [`STRAIGHT_ULPS`] units in the last place of its largest
+/// coordinate (at least 1), never more than a thousandth of `zone`. The pin's
+/// `p3::sweeps::straight_bound` (#26596), its body tolerance here the zone.
+fn straight_bound(points: [Point2; 4], zone: f64) -> f64 {
+    let size = points
+        .iter()
+        .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
+    (STRAIGHT_ULPS * f64::EPSILON * size).min(zone * 1e-3)
+}
+
 /// Whether the cubic from `a` through `inner` to `b` is the line from `a` to `b` within
-/// `zone`: its chord longer than `zone`, and the curve on the line within `zone` running one
-/// way, by [`scx_curve::Curve::line_within`] (the one line test of a curve: every control
-/// point within `zone` of the chord, their positions along it never falling back by more).
-fn cubic_line(a: Point2, inner: [Point2; 2], b: Point2, zone: f64) -> Option<()> {
+/// `bound`: its chord longer than `zone`, and the curve on the line within `bound` running
+/// one way, by [`scx_curve::Curve::line_within`] (the one line test of a curve: every control
+/// point within `bound` of the chord, their positions along it never falling back by more).
+fn cubic_line(a: Point2, inner: [Point2; 2], b: Point2, [zone, bound]: [f64; 2]) -> Option<()> {
     let length = a.distance(b);
-    if !(length.is_finite() && length > zone && zone > 0.0) {
+    if !(length.is_finite() && length > zone && bound > 0.0) {
         return None;
     }
     let lift = |p: Point2| [p.x, p.y, 0.0];
@@ -788,6 +812,6 @@ fn cubic_line(a: Point2, inner: [Point2; 2], b: Point2, zone: f64) -> Option<()>
     let nurbs = NurbsCurve::new(knots, points, None).ok()?;
     let over = nurbs.domain();
     Curve::Nurbs(Arc::new(nurbs))
-        .line_within(over, zone)
+        .line_within(over, bound)
         .map(|_| ())
 }
