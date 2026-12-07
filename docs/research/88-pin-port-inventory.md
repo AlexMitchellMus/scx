@@ -59719,6 +59719,40 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## ledger-blend-51 slice 2 as built (12-07, area-ledger-blend51-2): equal chamfers on a split ruling
+
+The pin builds an equal chamfer on both pieces of a cone's ruling split in two (the profile
+(0,0), (5,0), (7.5,5), (10,10), (0,10) revolved 0.4; chamfers 1, 1.5, 2) at the one-ruling
+volumes, keeping the split, so two cone faces. scx built 1 and refused 1.5 and 2 (`ConeWall`:
+the cone wall's region takes one edge, and the rails of the larger chamfers leave the face).
+
+Ruling 12-07 (route a): one implementation, the body LB38-2 gives the round. `own_splits::out`
+now takes equal chamfers too, decided up front from the chain: every vertex where asked edges
+meet holds two of them that are collinear pieces of one line to the records' rounding
+(`ROUND_OFF`), with one plane face beside both and cones on their other side; every split
+there lies between two cones, and `Covers::one` (`same_surface`) reads them as one surface.
+Anything else keeps the body as given (the old refusal). The chamfer then meets one cone face
+and one edge, and the one-link cone wall builds it.
+
+Difference from the pin: one cone face where the pin keeps two, same volume (docs/12
+`split-ruling-chamfer-one-cone-face`, a difference by choice, not a pin bug).
+
+Truth: 1.5 gives 98.338571099306 and 2 gives 79.664758226997, the pin's split-ruling volumes
+(98.338571099303, 79.664758226995) and the one-ruling chamfer (`chamfered`) to 1e-9; full
+check (`Scope::Full`) Solid at both; one cone face. At 2 the pin's own check fails.
+
+Costs (instructions:u, best of 3 on one core, op minus skip): chamfer 1 (built before)
+2.32G -> 2.15G; 1.5 refused 1.31G -> built 4.88G; 2 refused 1.68G -> built 5.45G. Pin 0.89G,
+1.17G, 1.45G. The two newly built cases are about 4x the pin.
+
+Tests: added `cone_wall::chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`; the
+split-ruling test's doc now says chamfers take the split out. None removed.
+
+Ledger: `without_splits_at_picks` note (equal chamfers on a split ruling, a choice past the pin).
+
+sampled: none. retries: none. slow-downs: chamfer 1.5 and 2 on the split ruling build at about
+4x the pin's count (were refusals). solidcore bugs: none new; docs/12 difference by choice
+`split-ruling-chamfer-one-cone-face`. pin-shape: none.
 ## ledger-blend-48 slice 1 as built (12-07, area-ledger-blend48-1): the band test's crossing pieces (PF1970)
 
 The last part of the pin's `geometry_bands_clear_other_rails`, #18178, left by ledger-blend-41.
@@ -59916,3 +59950,84 @@ The patches a NURBS inversion bounds are bicubic, so the products `lower_bound_s
 - Cost (instructions:u, best of 3, pinned core): the SD157 body 36.2G -> 32.9G.
 - Tests: `bernstein_algebra`'s products of (3, 3) by (3, 3) and its bicubic square check the path against the per-coefficient reference. None added or removed.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-sweep-9 slice 2 as built (12-06, area-ledger-sweep9-2): slid edges that turn back (PF1962)
+
+The pin's `edge_sweep_higher` (translational) builds any edge curve with no tangent along the slide
+(`check_curve_sweep`), unchecked for the sheet crossing itself. scx built it where the curve runs one way
+across its chord seen along the slide (`monotone_along`) or is a convex chain of conics (`convex_across`), so
+an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `SlidEdge`.
+
+- `sweep_selected::simple_across`: a third proof, in the one up-front predicate
+  `one_way || convex_across || simple_across` of `slid_form` (no retry, no refinement). The form is cut into
+  Bezier spans (`scx_nurbs::bezier::bezier_spans`, positive weights). Each span's hodograph numerator
+  `W X' - W' X` as a degree `2p - 1` Bezier, seen along the slide, has every coefficient past its rounding on
+  one side of a line through the origin (the span is regular and one way, so simple); two spans that follow
+  each other are parted by a line through their join square to the difference of the unit directions to the
+  control points beside it (the rest of each strictly on its side); any other two spans are apart by a
+  separating line square to a segment between two control points of one of them (complete for hulls). Each
+  dot is cleared by `gamma(16 p + 16)` of its terms' magnitudes plus the form's size.
+- Mapping: `api_brep::non_manifold_sweep` -> `scx_make::sweep_selected::sweep_selected` stays partial (an
+  edge whose spans the tests cannot part, a tight bend, is still `SlidEdge`; curved faces as before); the
+  translational `edge_sweep_higher` row notes the three proofs.
+- Tests: scx-make tests/sweep_selected.rs `a_cubic_that_turns_back_across_its_chord_sweeps_its_extrusion`
+  (the hook prism, slid `(0.5, -0.25, 2)`: one face more, the new face's area by Simpson quadrature of
+  `|C' x v|`, volume unchanged, full check clean); unit tests `a_hook_cubic_is_proved_by_the_third_proof_only`
+  (not one way, not a conic chain, proved simple), `a_hooked_s_is_proved_simple_span_by_span` (six quarter
+  arcs; proved for two slides, refused for one in its plane), `a_crossing_or_looping_curve_is_not_proved_simple`.
+  Removed: none.
+- sampled: none. retries: none (one predicate decided up front). slow-downs: none on cases that built before
+  (`simple_across` runs only where both earlier proofs fail, edges refused before); the new case's op not
+  measured against the pin. solidcore bugs: the pin builds a slid edge that crosses itself seen along the
+  slide (a self-crossing sheet) unchecked; scx refuses it (`a_crossing_or_looping_curve_is_not_proved_simple`).
+  pin-shape: none.
+## ledger-blend-58 port slice 1 as built (12-06, area-ledger-blend58-1): equal chamfer fits (PF1979, PF1980)
+
+- PF1980: an equal chamfer's End refusals OverflowsSideEdge and PassesOverEndFace now name the chamfer's distance, as PastSideEdge does since LB43-3. One arm in `insert.rs` now covers all three refusals (`radius_fit`, `with_fit`, `chamfer_distance_per_radius`), as the pin's `chamfer_sized` reads every radius fit through `chamfer_fit`. On the root-boss case (`cov-junction-boss-tilt-20-root-round`), chamfers of 1.5 and 0.5 now name 0.31100896285197. The pin names 0.31100896285333424, and the closed form is r* cot(w/2) at the chain's narrowest middle wedge. Before this slice scx named the radius 0.26251417.
+- PF1979: the sloped-boss chamfer (pt-3f7ae0dd18cfc3ea) uses the same definition in both kernels. An equal chamfer is the chord of one constant ball, whose offset is read at the middle of the edge's parameter interval: the pin's `prepare_sized_offsets` `wedge_at(interval.evaluate(0.5))` and scx's `chain::measure_chain`. Neither kernel keeps the setback d along an edge whose wedge varies. On this rim the wedge runs from 60 to 120 degrees, so the setback runs from about 1.73 to 0.59 ball radii, and it equals d only at the middle station. The pin documents this ("with fixed offsets on a curved face, the sizes hold where the wedge was measured").
+  - Both kernels name the same ball, 0.99 (the peak 1 less the fit margin). They name different distances only because the middle stations differ. scx's edge is an exact ellipse whose parameter is the angle, so its middle is at 200.905 degrees (wedge 100.277, d/o 0.83499). The pin's middle is at 200.073 degrees (wedge 99.881, d/o 0.84087), read from the point of its refusal.
+  - Built at the distances that name the same ball, scx's volumes equal the pin's: 211.2913116557 against 211.2913116567, and 214.8816142210 against 214.8816142305. Both kernels build at 0.8266 and at 0.8325.
+  - Matching the pin's station would mean copying its NURBS parameterisation of the rim, which is a representation artefact, so it was not done. A chamfer that keeps d at every station is beyond the pin and is PF1992 (tier X; docs/12 `equal-chamfer-distance-held-at-one-station`). PF1979 closes as parity.
+- Tests: `scx-difftest t_chamfer_fits` has two tests, one for the sloped boss against the closed-form wedge and the pin's volumes, and one for the root boss against the closed form and the pin's distance. No test was removed. No count-file row moves, because every recorded OverflowsSideEdge or PassesOverEndFace row is a round.
+- Found while probing (PF1989, PF1990, PF1991):
+  - (A) On the ridge, a round of 1.53 is named PastSideEdge 1.5 in scx and PassesOverEndFace 0.6567 by the pin. The pin's passes-over judgement overrides a past-side refusal.
+  - (B) The tile-chain equal chamfer builds in scx where the pin refuses it PassesOverEndFace, and where scx's round of the same ball refuses too.
+  - (C) The ridge chamfer of 0.5 is refused as a raw geom_run_out.
+- sampled: none. retries: none (the new arm swallows nothing; `Ok(None)` keeps the radius as before). slow-downs: the new arm runs only on these three refusals of an equal chamfer: one more `edge_ball` read and one middle reading. The pin was not measured: only refused cases are touched, and they refuse at the same step.
+- solidcore bugs: none. pin-shape: none.
+## ledger-blend-52 port slice 1 as built (12-06, area-ledger-blend52-1): equal chamfers join over a near-straight corner (PF1297, #13911)
+
+- why the four #13911 chamfers (pt b0acbb6e, bd13874c, ee075372, f58fe487; sizes 0.34 to 1)
+  refused `Mitre{Uncertified}`: scx's over-side join bound (`join_gap::over_side`, the pin's
+  `join_tolerance_deg`) took only offsets fixed by the ask (rounds, `Chamfer::Offsets`). Equal
+  chamfers fell to the first-order bound (#16627, 1.15e-3 degrees at size 1), below the
+  corners' 3.4e-3 degrees, so they were mitred, and a mitre of two rails 3.4e-3 degrees apart
+  cannot be certified. The pin joins them: its chamfer offsets are fixed at preparation
+  (`session::two_offsets`) and go through `join_tolerance_deg` like a round's. The trace and
+  its certificate are unchanged; the corner now takes the pin's route.
+- pin -> scx: `join_gap::at_vertex` -> `scx_blend::join_gap::at_vertex` +
+  `join_gap::chamfer_offsets`; `join_gap::join_tolerance_deg` -> `join_gap::over_side` +
+  `join_gap::Spans`. scx fixes an equal chamfer's offset `d tan(W/2)` at the chain's measured
+  wedge W after the links are decided, so the bound cannot read W. W is a wedge on a link of
+  the chain, and links need the same size and section, so W lies within [narrowest, widest]
+  wedge over every edge asked that size (`wedge::narrowest_wedge` beside `widest_wedge`, one
+  search `least_key`; each widened by the angle rounding `64 eps / sin w`). The reach is the
+  middle of the two ends' offsets with the half spread and rounding in its bound; the walls
+  gap adds twice each side's shift. Two-distance and distance-angle chamfers keep the
+  first-order bound (offsets not monotone in the wedge with one bound; test-gap line).
+- result: all four build, volumes against the pin to about 2e-10 relative, owed
+  TraceContraction like the other #13911 rows (b0ac 29369.137560 vs 29369.137566, bd13
+  29409.973233 vs .973237, ee07 29238.151767 vs .151774, f58f 29419.029278 vs .029281).
+- tests: `join_gap::tests::an_equal_chamfer_s_offset_covers_its_wedge_span` (the offset
+  enclosure against `tan(w/2)` at both ends), `join_gap::tests::equal_chamfers_join_over_past_the_first_order_angle`
+  (two arcs r50/r40 turning 3.4e-3 degrees: Over with Equal(1), a right-angle span; a turn with
+  two distances), `wedge::tests::the_narrowest_wedge_of_the_crossing_curve_is_off_its_middle`
+  extended with the proved ends; fillets pin rows of the four cases blessed. Removed: none.
+- found (PF1982, tier P, test-gaps): two equal chamfers joined across a sharp side edge of two
+  cylinder walls refuse `Rib` once d k is above about 2e-6, on the Behind route that predates
+  this slice too; rounds build there.
+- sampled: none new. retries: none (a span whose wedge search errs other than Exhausted or
+  Stopped gives no span, so the first-order bound, as the pin's "behind where a quantity
+  cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
+  that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
+  chamfers. solidcore bugs: none. pin-shape: none.

@@ -200,6 +200,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
+- [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 
 **Suspected**
 
@@ -1776,6 +1777,17 @@ Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_t
 
 Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
 
+### `split-ruling-chamfer-one-cone-face`
+
+**An equal chamfer on both pieces of a ruling split in two: solidcore keeps the split and leaves two cone faces; scx takes the split out first, as both do for a round, and leaves one.**
+
+- Input: the profile (0, 0), (5, 0), (7.5, 5), (10, 10), (0, 10) revolved 0.4 about y, so the slanted side is one cone written as two faces split at (7.5, 5); both pieces of the ruling chamfered equally by 1, 1.5 and 2.
+- Truth: the two cone faces are one surface and the two edges one line, so the chamfer is the chamfer of the unsplit ruling: the same body as the profile without (7.5, 5) chamfered on its one edge.
+- Pin (303f928276, probe): builds all three with 8 faces, at 109.609847832632, 98.338571099303 and 79.664758226995, the one-ruling volumes; at 2 its own check fails. It takes splits out for rounds only.
+- scx: takes the split out for equal chamfers too where the chain is collinear pieces on one plane face beside one cone surface, decided before the build (ruling 12-07); the chamfer then meets one cone face. Same volumes to 1e-9, full check Solid at all three. Before, 1.5 and 2 were refused (the cone wall's region takes one edge).
+
+Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`); research 88, "ledger-blend-51 slice 2 as built". Current pin.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2238,6 +2250,15 @@ Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_
 - scx: builds each at the truth to 1e-9, Class::Solid, with no gap-end split. An scx plane is its frame only.
 
 Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
+
+### `equal-chamfer-distance-held-at-one-station`
+
+**An equal chamfer of distance d holds d only at one station of an edge whose wedge varies, in solidcore and in scx alike (row PF1992, tier X).** Both make the chamfer the chord of one constant ball, whose offset is read at the middle of the edge's parameter interval (the pin's `prepare_sized_offsets`; scx's `chain::measure_chain`). The pin's own note says so: "with fixed offsets on a curved face, the sizes hold where the wedge was measured".
+- The case: pt-3f7ae0dd18cfc3ea, an r 3 boss whose top is cut 30 degrees, with a slot at x 2..2.6, chamfered on its rim. The wedge runs from 60 to 120 degrees along the rim, so the setback runs from about 1.73 to 0.59 ball radii and equals d only at the middle.
+- The truth: an equal chamfer keeps the setback d on both faces at every station, with a ball radius that varies along the edge.
+- The pin: constant offsets read at its edge's middle (200.07 degrees round the rim).
+- scx: the same definition, read at its exact ellipse's middle (200.905 degrees). For one ball the two kernels build the same chamfer: the volumes agree to 5e-11 (`scx-difftest t_chamfer_fits`). The distance each names for a fit differs only because the stations differ: 0.8266356 in scx, 0.8324581 in the pin.
+- Accepted for parity (coordinator, 12-07). The keep-d chamfer is post-parity work, PF1992.
 
 ## Fixed in solidcore
 

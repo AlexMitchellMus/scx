@@ -43,9 +43,16 @@
 //!
 //! **Offsets** are the blend's own, fixed along the edge: a round's radius on both faces and
 //! a chamfer held as offsets ([`Size::at_wedge`]'s `Offsets`). The pin also takes chamfers
-//! whose two offsets are fixed once from setbacks at preparation; scx fixes those at the
-//! chain's measured wedge, which is not known before the links are made, so they take the
-//! first-order bound here (left for a later slice).
+//! whose two offsets are fixed once from setbacks at preparation (its `session::two_offsets`).
+//! scx fixes those at the chain's measured wedge ([`crate::chain::measure_chain`],
+//! [`crate::wedge::unfold`]), which is not known before the links are made. For an equal
+//! chamfer that wedge is always one read on a link of its chain, every link asked the same
+//! size and section (the plan's links), so it lies within the proved narrowest and widest
+//! wedges along every edge asked that size ([`Spans`]); its offsets `d tan(a / 2)` grow with
+//! the wedge `a`, so they lie between the offsets at those two ends. The reach is taken as
+//! their middle, the half spread added to its bound and to the offset off the shared face
+//! ([`chamfer_offsets`]). Chamfers of two distances or of a distance and an angle (offsets
+//! not monotone in the wedge, and moved where they fold) still take the first-order bound.
 //!
 //! **Rounding** ([`scx_num::certified`]): unit vectors carry `unit_error`, the angle's cosine
 //! and sine their certified dot and cross bounds, every bend term is rounded up from upper
@@ -478,8 +485,11 @@ struct AtVertex {
     binormal: Vec3,
     /// The reach along the shared face (the offset off the wall), with the rail's shift.
     reach: Bounded,
-    /// The offset off the shared face.
-    down: f64,
+    /// The offset off the shared face, with how far the chain's measured wedge may move it
+    /// ([`chamfer_offsets`]; none for offsets fixed whatever the wedge).
+    down: Bounded,
+    /// The rail's shift off the edge's offset by the wall's tilt (module docs).
+    shift: f64,
     /// The blend's other face, the wall.
     wall: FaceId,
     /// The edge's curvature bound next to the vertex.
@@ -494,28 +504,150 @@ fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Result<(f64, bool, [f64; 2]), 
     Ok((if at_start { lo } else { hi }, at_start, [lo, hi]))
 }
 
-/// The blend of `e`'s offsets off its faces in fin order, where they are fixed along the
-/// edge whatever the wedge (module docs), else `None`.
-fn fixed_offsets(ask: &BlendAsk, e: EdgeId, faces: [FaceId; 2], wedge: f64) -> Option<[f64; 2]> {
-    if !matches!(
-        ask.size,
-        Size::Radius(_) | Size::Chamfer(crate::size::Chamfer::Offsets { .. })
-    ) {
+/// The blend of `e`'s offsets off its faces in fin order with how far each may stand from
+/// them: exact where they are fixed along the edge whatever the wedge (a radius, a chamfer
+/// held as offsets), an equal chamfer's within its size's wedge span `span`
+/// ([`chamfer_offsets`]); `None` otherwise (module docs).
+fn offsets(
+    ask: &BlendAsk,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    wedge: f64,
+    span: Option<[f64; 2]>,
+) -> Option<([f64; 2], f64)> {
+    match ask.size {
+        Size::Radius(_) | Size::Chamfer(crate::size::Chamfer::Offsets { .. }) => ask
+            .size
+            .at_wedge(e, faces, wedge, ask.section)
+            .ok()
+            .map(|w| (w.offsets, 0.0)),
+        Size::Chamfer(crate::size::Chamfer::Equal(_)) => {
+            chamfer_offsets(ask, e, faces, span?).map(|r| ([r.value; 2], r.bound))
+        }
+        _ => None,
+    }
+}
+
+/// An equal chamfer's offset (the same off both faces, `d tan(a / 2)` at wedge `a`) at
+/// whatever wedge in `[lo, hi]` its chain is measured at: the middle of its offsets at the
+/// two ends, bounded by their half spread and the rounding of each (the half angle's and the
+/// tangent's, within an ulp each in `fmath`, taken as `gamma(8)` relative). The offset grows
+/// with the wedge, so the two ends bound it. `None` where it does not convert at an end.
+fn chamfer_offsets(
+    ask: &BlendAsk,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    [lo, hi]: [f64; 2],
+) -> Option<Bounded> {
+    let at = |w: f64| {
+        ask.size
+            .at_wedge(e, faces, w, ask.section)
+            .ok()
+            .map(|x| x.offsets[0])
+    };
+    let (r_lo, r_hi) = (at(lo)?, at(hi)?);
+    if !(r_lo.is_finite() && r_hi.is_finite() && 0.0 < r_lo && r_lo <= r_hi) {
         return None;
     }
-    ask.size
-        .at_wedge(e, faces, wedge, ask.section)
-        .ok()
-        .map(|w| w.offsets)
+    let value = 0.5 * (r_lo + r_hi);
+    let bound = up(0.5 * (r_hi - r_lo) + gamma(8) * r_hi, 2);
+    Some(Bounded { value, bound })
+}
+
+/// The wedges an equal chamfer's chain may be measured at, per asked size and section
+/// (module docs): the least of the proved narrowest wedges and the most of the proved widest
+/// along every asked edge of that size and section ([`crate::wedge::narrowest_wedge`],
+/// [`crate::wedge::widest_wedge`]), each moved out by the rounding of an angle read from two
+/// unit vectors (as [`crate::chain::measure_chain`] allows), found once per size when a join
+/// first asks for it.
+pub(crate) struct Spans<'a> {
+    asks: &'a [BlendAsk],
+    ask_of: &'a BTreeMap<EdgeId, usize>,
+    /// Each size's span by its first ask's index; `None` where an edge's wedge is not bounded.
+    found: Vec<(usize, Option<[f64; 2]>)>,
+}
+
+impl<'a> Spans<'a> {
+    /// No span found yet for `asks`, asked of the edges in `ask_of`.
+    pub(crate) fn new(asks: &'a [BlendAsk], ask_of: &'a BTreeMap<EdgeId, usize>) -> Self {
+        Self {
+            asks,
+            ask_of,
+            found: Vec::new(),
+        }
+    }
+
+    /// The span of `ask`'s size and section, of an equal chamfer only; `None` for any other
+    /// size, or where an edge's wedge is not bounded.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop; the edges' readings'.
+    fn of(
+        &mut self,
+        body: &Brep,
+        ask: &BlendAsk,
+        budget: &mut Budget,
+    ) -> Result<Option<[f64; 2]>, TraceError> {
+        let Size::Chamfer(crate::size::Chamfer::Equal(d)) = ask.size else {
+            return Ok(None);
+        };
+        let same = |a: &BlendAsk| a.size == ask.size && a.section == ask.section;
+        let Some(first) = self.asks.iter().position(same) else {
+            return Ok(None);
+        };
+        if let Some(&(_, span)) = self.found.iter().find(|(i, _)| *i == first) {
+            return Ok(span);
+        }
+        let d = d.mm();
+        let mut span: Option<[f64; 2]> = None;
+        let mut bounded = true;
+        for (&e, _) in self
+            .ask_of
+            .iter()
+            .filter(|(_, i)| self.asks.get(**i).is_some_and(same))
+        {
+            let Some(edge) = body.edge(e) else {
+                return Err(TraceError::NoEdge { edge: e });
+            };
+            // the precision `narrowest`'s station search takes: the edge's accuracy over twice
+            // the size
+            let gap = crate::chain::accuracy(body, edge) / (2.0 * d);
+            let ends = crate::wedge::narrowest_wedge(body, e, gap, budget).and_then(|lo| {
+                crate::wedge::widest_wedge(body, e, gap, &|_| false, budget).map(|hi| [lo, hi])
+            });
+            match ends {
+                Ok([lo, hi]) => {
+                    let [a, z] = span.unwrap_or([lo, hi]);
+                    span = Some([a.min(lo), z.max(hi)]);
+                }
+                Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
+                Err(_) => {
+                    bounded = false;
+                    break;
+                }
+            }
+        }
+        // the rounding of an angle read from two unit vectors, as `measure_chain` allows
+        let span = span.filter(|_| bounded).and_then(|[lo, hi]| {
+            let room = |w: f64| 64.0 * f64::EPSILON / fmath::sin(w);
+            let (lo, hi) = (lo - room(lo), (hi + room(hi)).min(core::f64::consts::PI));
+            (lo > 0.0 && lo <= hi).then_some([lo, hi])
+        });
+        self.found.push((first, span));
+        Ok(span)
+    }
 }
 
 /// [`AtVertex`] of blended edge `e` (asked by `ask`) on `shared`, the plane of unit normal
 /// `normal`, read as `r` at its end `v`; `None` where the model does not hold.
+#[allow(clippy::too_many_arguments)]
 fn at_vertex(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
     ask: &BlendAsk,
+    span: Option<[f64; 2]>,
     shared: FaceId,
     normal: Vec3,
     r: &Reading,
@@ -543,7 +675,7 @@ fn at_vertex(
         return Ok(None);
     };
     let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
-    let Some(offsets) = fixed_offsets(ask, e, r.faces, wedge) else {
+    let Some((offsets, spread)) = offsets(ask, e, r.faces, wedge, span) else {
         return Ok(None);
     };
     let (Some(&o_shared), Some(&o_wall)) = (offsets.get(k), offsets.get(1 - k)) else {
@@ -556,7 +688,10 @@ fn at_vertex(
         return Ok(None);
     };
     let (o_shared, o_wall) = (o_shared.abs(), o_wall.abs());
-    let shift = up(2.0 * (o_shared + o_wall) * tilt / (1.0 - tilt), 4);
+    let shift = up(
+        2.0 * (up(o_shared + spread, 1) + up(o_wall + spread, 1)) * tilt / (1.0 - tilt),
+        4,
+    );
     if !(o_shared.is_finite() && o_wall.is_finite() && shift.is_finite()) {
         return Ok(None);
     }
@@ -568,9 +703,13 @@ fn at_vertex(
         binormal,
         reach: Bounded {
             value: o_wall,
-            bound: shift,
+            bound: up(shift + spread, 1),
         },
-        down: o_shared,
+        down: Bounded {
+            value: o_shared,
+            bound: spread,
+        },
+        shift,
         wall,
         bend,
     }))
@@ -581,12 +720,14 @@ fn at_vertex(
 /// edges `blended` share one plane, both other faces are walls ruled along its normal, the
 /// side edge `side` is the walls' common edge, and the shared section lies over the other
 /// blend either way round.
+#[allow(clippy::too_many_arguments)]
 fn over_side(
     body: &Brep,
     v: VertexId,
     blended: [(EdgeId, &BlendAsk); 2],
     side: EdgeId,
     xsect_tol: f64,
+    spans: &mut Spans<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
@@ -606,9 +747,13 @@ fn over_side(
         return Ok(false);
     };
     let normal = plane.frame().z().as_vec();
+    let (span_a, span_b) = (
+        spans.of(body, ask_a, budget)?,
+        spans.of(body, ask_b, budget)?,
+    );
     let (Some(one), Some(two)) = (
-        at_vertex(body, a, v, ask_a, shared, normal, &ra)?,
-        at_vertex(body, b, v, ask_b, shared, normal, &rb)?,
+        at_vertex(body, a, v, ask_a, span_a, shared, normal, &ra)?,
+        at_vertex(body, b, v, ask_b, span_b, shared, normal, &rb)?,
     ) else {
         return Ok(false);
     };
@@ -642,7 +787,13 @@ fn over_side(
     let eps = f64::EPSILON;
     let reach = (one.reach.value + one.reach.bound).max(two.reach.value + two.reach.bound);
     let room = xsect_tol * (1.0 - 16.0 * eps) - 8.0 * eps * reach;
-    let walls = (one.down - two.down).abs() + 2.0 * (one.reach.bound + two.reach.bound);
+    let walls = up(
+        (one.down.value - two.down.value).abs()
+            + one.down.bound
+            + two.down.bound
+            + 2.0 * (one.shift + two.shift),
+        3,
+    );
     let wall_gap = Bounded {
         value: walls,
         bound: gamma(4) * walls,
@@ -690,6 +841,7 @@ pub(crate) fn joins_across(
     v: VertexId,
     blended: [(EdgeId, &BlendAsk); 2],
     side: EdgeId,
+    spans: &mut Spans<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Across>, TraceError> {
@@ -725,7 +877,7 @@ pub(crate) fn joins_across(
     let xsect_tol = 2.0 * body.resolution().zone().mm();
     // the join angle: the tangency tolerance where the over-side model proves the gap, else
     // #16627's first-order bound (the pin's `join_tolerance_deg`, the model tried first)
-    if over_side(body, v, blended, side, xsect_tol, budget, stop)? {
+    if over_side(body, v, blended, side, xsect_tol, spans, budget, stop)? {
         return Ok(Some(Across::Over));
     }
     Ok(tangent_within(&at_v, behind(size, xsect_tol, TANGENCY_TOL)).then_some(Across::Behind))
