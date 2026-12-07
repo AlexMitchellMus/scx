@@ -21,7 +21,7 @@
 //!   `a_sphere_window_on_rational_arcs_holds_each_order_asked_and_not_the_next`): each
 //!   order asked held within the angle tolerance by the fill's own report, and from G2 the
 //!   face's normal curvature across and along its sides the sphere's;
-//! - a triangle refused by name: three corners take the pin's pole, not ported.
+//! - a triangle: three corners take one patch about a pole, as the pin's.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -381,23 +381,32 @@ fn a_pentagon_takes_patches_about_its_centre() {
     assert!(d <= TOL, "{d}");
 }
 
+/// Three corners: one patch whose side `u = 0` collapses to the first corner (the pin's
+/// pole). The face has the three sides and a collapsed edge at the pole, passes through the
+/// point and keeps its sides.
 #[test]
-fn a_triangle_has_no_layout_here() {
+fn a_triangle_takes_one_patch_about_a_pole() {
     let c = [
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(10.0, 0.0, 0.0),
         Point3::new(0.0, 10.0, 0.0),
     ];
     let sides: Vec<PatchSide> = (0..3).map(|k| line(c[k], c[(k + 1) % 3])).collect();
+    let point = Point3::new(3.0, 3.0, 1.0);
     let mut st = plain(&sides);
-    let e = fill(&sides, &mut st, &[Point3::new(3.0, 3.0, 1.0)]).unwrap_err();
-    assert_eq!(
-        e,
-        PatchError::Unsupported(PatchUnsupported::IsoLayout {
-            sides: 3,
-            corners: 3
-        })
-    );
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    eprintln!("triangle: {:?} spans {:?}", m.faces.achieved, m.faces.spans);
+    assert_eq!((m.faces.layout, m.faces.faces.len()), (IsoLayout::One, 1));
+    assert_eq!(m.faces.borders.len(), 3);
+    sides_on(&m);
+    let d = off(&m.body, m.faces.faces[0], point);
+    assert!(d <= TOL, "{d}");
+    let collapsed = m
+        .body
+        .edges()
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .count();
+    assert_eq!((m.body.edges().count(), collapsed), (4, 1));
 }
 
 /// The sphere window's radius and half-widths in longitude and latitude (the pin's `R`,

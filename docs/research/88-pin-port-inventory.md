@@ -55851,3 +55851,13 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
   (bilinear wall, closed-form side and ruling; a guard, it passes before the change too);
   `scx-weld corners::a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut` un-ignored
   (PF1858 part).
+
+## sc-fix14 port slice 3 as built (12-07, area-sc-fix14-3): PF1848 part 4, the pole
+
+- Case: SolidCraft's Form Surface at G1 or G2 with a crown on a three-sided hole. The pin's `fill_iso` lays one patch on three corners as on four, its fourth side the line from the first side's start to itself (a pole), `Patch::pole` set; its knot lines take the one row across the pole as both ends, and the fold check excuses the pole's row. scx refused three corners (no layout).
+- scx: `scx_make::patch::iso`: `IsoLayout::from_counts` takes `(3, 3)` as `One`; `Quilt::one` builds the pole side and sets `Patch::pole`; `knot_line_rows` and `folds` as the pin. The face is made with its pole edge collapsed (`EdgeShape::Collapsed`). `scx_repair::patch::borders` skips the collapsed edge (it borders no run of the hole); the join otherwise unchanged.
+- Mapping: pin geom fill_iso Quilt::one's three-sided arm, Patch.pole, knot_line_rows' pole arm, folds' pole excuse -> scx_make::patch::iso (same names; whole). Still not here: sides of several edges between corners (`loop_sides`' chains, `side_curve`, `corner_scales`), slice 4.
+- Pin check (303f928276 probe, the triangular prism `(0, 0), (10, 0), (0, 10)` 2 mm tall, top removed, G1 crown 0.25, no guides): the pin's volume turns on its pick order (docs/12 `fill-pole-pick-order`): 297.5676665111 with its pole at `(10, 0)`, 279.3433288116 at `(0, 0)`. scx's pole is the loop's first corner, `(0, 0)`, for every pick order: 279.3433288115 (4e-13 relative), net 18 x 18 (16 spans) as the pin's.
+- Cost (instructions:u, best of 3, one pinned core, per call by repetition): the triangle crowned at G1, pin patch_edges_report 163.5M, scx patch_edges 367.4M (2.2x; refused before).
+- Tests: scx-make `iso_fill::a_triangle_takes_one_patch_about_a_pole` (one face, three borders, the point within the tolerance, one collapsed edge); scx-surfacing `fill::a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned` (the pin's volume with its pole at `(0, 0)`, every rotation of the picks). Removed: scx-make `iso_fill::a_triangle_has_no_layout_here` (three corners have the pole layout now; on purpose).
+- sampled: none new. retries: none. slow-downs: the triangle's crowned fill 2.2x the pin's (new work where refused). solidcore bugs: `fill-pole-pick-order` (new). pin-shape: none.
