@@ -3469,4 +3469,84 @@ mod tests {
             0.0
         );
     }
+
+    /// Row PF1931: [`Pair::outside_plane`] on a cylinder's cap. A segment in the cap's plane
+    /// clear of the cap's rim, its middle proved outside the disc, scores at most minus its
+    /// distance from the rim's box; the same segment through the middle of the disc, proved
+    /// inside, gets no bound (only a middle proved outside does).
+    #[test]
+    fn a_piece_outside_a_plane_face_is_bounded_and_one_inside_is_not() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let (Some(ba), Some(bb)) = (bounds(side), bounds(cap)) else {
+            panic!("both faces have edges")
+        };
+        // The rim's box: flat along the cap's normal, a square across it.
+        let Some(rim) = bb.first().map(|b| b.bx) else {
+            panic!("the cap has a rim")
+        };
+        let widths = rim.map(|i| i.hi - i.lo);
+        let Some(flat) = (0..3).min_by(|&i, &j| widths[i].total_cmp(&widths[j])) else {
+            panic!("three axes")
+        };
+        let (u, w) = ((flat + 1) % 3, (flat + 2) % 3);
+        let mid = rim.map(|i| 0.5 * (i.lo + i.hi));
+        let r = 0.5 * widths[u];
+        let at = |a: f64, b: f64| {
+            let mut q = mid;
+            q[u] += a;
+            q[w] += b;
+            q
+        };
+        let segment = |from: [f64; 3], to: [f64; 3]| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(NurbsCurve::new(k, vec![from, to], None).unwrap().into())
+        };
+        let allowed = 1e-5;
+        let pair = Pair {
+            body: &body,
+            faces: [side, cap],
+            bounds: [ba, bb],
+            caps: [side, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let bound = |c: &Curve| {
+            let it = Item::on(c, 0.0, 1.0);
+            let q = c.enclose_over(0.0, 1.0);
+            let bx = [q.x, q.y, q.z];
+            let m = c.point(0.5);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let Ok(got) = pair.outside_plane(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
+                panic!("the bound is asked")
+            };
+            got
+        };
+        // Half a radius past the rim's box, across a fifth of it.
+        let out = segment(at(1.5 * r, -0.1 * r), at(1.5 * r, 0.1 * r));
+        let Some(v) = bound(&out) else {
+            panic!("a piece outside the cap is bounded")
+        };
+        assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
+        let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
+        assert_eq!(bound(&inside), None);
+    }
 }

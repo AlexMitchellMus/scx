@@ -535,3 +535,35 @@ fn a_step_across_a_closed_ellipse_on_a_plane_is_built() {
         held(&got, 12000.0 + area * d, 8, &what);
     }
 }
+
+/// A leaning cylinder imprinted across the block's top edge (its section by the top an
+/// ellipse cut by the side y = 30 or x = 40): the step across the open ellipse arc, as the
+/// pin builds it. Its wall is the elliptic cylinder between the arc and its copy carried down
+/// the axis, its ends on the side lines up from the imprint's edges down the side. The half
+/// disk moves up only (down, its end would run into the side pieces across the imprint's
+/// edges: the pin refuses `LoopsCross`); the rest moves up from either imprint and down from
+/// the one on y = 30 (the pin builds it; on x = 40 it refuses `LoopsCross`, and scx refuses
+/// too). Truth: the block plus the moved piece's area by the distance, the half disk
+/// 25 pi / (2 cos 30) by the section of the r5 cylinder leaning 30 degrees.
+#[test]
+fn a_step_across_an_open_ellipse_arc_is_built() {
+    let half = PI * 25.0 / 30f64.to_radians().cos() / 2.0;
+    let cases = [
+        ((40.0, 15.0), true, 2.0),
+        ((40.0, 15.0), false, 2.0),
+        ((20.0, 30.0), true, 2.0),
+        ((20.0, 30.0), false, 2.0),
+        ((20.0, 30.0), false, -2.0),
+    ];
+    for ((cx, cy), moves_disk, d) in cases {
+        let b = ellipsed_block(cx, cy, 30.0);
+        let piece = tops(&b, 10.0)
+            .into_iter()
+            .find(|&f| (b.face(f).unwrap().uses().count() == 2) == moves_disk)
+            .unwrap();
+        let area = if moves_disk { half } else { 1200.0 - half };
+        let what = format!("ellipse arc at ({cx},{cy}) disk {moves_disk} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 9, &what);
+    }
+}

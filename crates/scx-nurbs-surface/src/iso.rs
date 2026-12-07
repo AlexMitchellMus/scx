@@ -16,6 +16,7 @@
 //! | `extract_iso_crv(.., Direction::UV)`: `CallFailed` | none: the axis is a [`ParamAxis`] |
 //! | a parameter outside the domain extrapolates | [`NurbsSurfaceError::Edit`] over `ParameterOutside` |
 //! | `srf_tool::p1::extract_patch` (a box of parameters, the pin's own tolerances) | [`NurbsSurface::restrict`]: splits at the box's ends, no snapping |
+//! | `form_fill::rechart::chart::restricted` (`eval::pcurve::segment_guide` per row, `insert_guide_knot`) | [`NurbsSurface::restrict_direct`] |
 
 use scx_num::extent2d::Extent2d;
 use scx_nurbs::{NurbsCurve, NurbsError};
@@ -141,6 +142,30 @@ impl<const D: usize> NurbsSurface<D> {
     /// (take [`NurbsSurface::iso`]); the splits' own errors ([`NurbsSurfaceError::Edit`]),
     /// such as an unclamped end, as they come.
     pub fn restrict(&self, uv: &Extent2d) -> Result<Self> {
+        self.restrict_with(uv, Self::split)
+    }
+
+    /// [`NurbsSurface::restrict`] inserting the cuts with the direct factors, each line cut as
+    /// [`NurbsCurve::trimmed_direct`] cuts it: the pin's `rechart::chart::restricted`, which
+    /// restricts each row of the net along u, then along v, with `eval::pcurve::segment_guide`
+    /// (`insert_guide_knot`, whose second factor is `(hi - t) / (hi - lo)`, not `1 - alpha`).
+    /// Beside a heavy weight a factor of a few ulps keeps its share of the point (PF1828).
+    /// The app's chart crop (`rechart::restricted`) and its one-direction row restriction
+    /// (`parameter_line::restrict_row` on each row) are this.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsSurface::restrict`].
+    pub fn restrict_direct(&self, uv: &Extent2d) -> Result<Self> {
+        self.restrict_with(uv, Self::split_direct)
+    }
+
+    /// [`NurbsSurface::restrict`] cutting with `split`.
+    fn restrict_with(
+        &self,
+        uv: &Extent2d,
+        split: impl Fn(&Self, ParamAxis, f64) -> Result<(Self, Self)>,
+    ) -> Result<Self> {
         self.check_box(uv)?;
         let ranges = [
             (ParamAxis::U, uv.x_min(), uv.x_max()),
@@ -150,10 +175,10 @@ impl<const D: usize> NurbsSurface<D> {
         for (axis, lo, hi) in ranges {
             let (a, b) = self.knot_vector(axis).ends();
             if a < lo {
-                piece = piece.split(axis, lo)?.1;
+                piece = split(&piece, axis, lo)?.1;
             }
             if hi < b {
-                piece = piece.split(axis, hi)?.0;
+                piece = split(&piece, axis, hi)?.0;
             }
         }
         Ok(piece)
