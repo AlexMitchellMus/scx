@@ -65,8 +65,11 @@ use scx_nurbs::Approach;
 
 use super::{NewCurve, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
+use crate::feet::Feet;
 use crate::motion::TANGENT_ANGLE;
 use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
+use scx_num::budget::{Budget, Stop};
+use scx_ssi::analytic::IntersectionCurve;
 
 /// A vertex split, planned.
 pub(super) struct Split {
@@ -322,22 +325,19 @@ impl Work<'_, '_> {
         let NewCurve::Pieces(ps, _) = self.section(e, f, g, &near)? else {
             return Ok(None);
         };
-        let mid = a + (b - a) * 0.5;
-        let Some(c) = nearest_piece(&ps, mid, &mut self.feet, self.budget, self.stop) else {
-            return Ok(None);
-        };
-        let ia = self.feet.invert(&c, a, None, self.budget, self.stop)?;
-        let ib = self.feet.invert(&c, b, None, self.budget, self.stop)?;
-        let (fa, fb) = (ia.foot(), ib.foot());
-        if fa.distance > self.tol || fb.distance > self.tol {
-            return Ok(None);
-        }
-        let (c, ta, tb) = if fa.at <= fb.at {
-            (c, fa.at, fb.at)
-        } else {
-            (c.reversed(), -fa.at, -fb.at)
-        };
-        Ok(Extent1d::new(ta, tb).map(|i| (c, i)))
+        Ok(
+            match held_piece(
+                &ps,
+                [a, b],
+                self.tol,
+                &mut self.feet,
+                self.budget,
+                self.stop,
+            )? {
+                Held::One(c, i) => Some((c, i)),
+                Held::None | Held::Two => None,
+            },
+        )
     }
 
     /// The split of four plane faces (module docs): every point three planes' meet.
@@ -757,6 +757,63 @@ impl Work<'_, '_> {
 /// # Errors
 ///
 /// A [`LocalDefect`] when the draft lacks what the plan read, or its tables are full.
+/// What [`held_piece`] found among a section's pieces.
+#[derive(Debug)]
+enum Held {
+    /// No open piece holds both corners.
+    None,
+    /// The one piece holding both, run from the first corner to the second over the interval.
+    One(Curve, Extent1d),
+    /// Two pieces or more hold both: the new edge is ambiguous.
+    Two,
+}
+
+/// The one piece of a section `ps` through both corners `[a, b]` (the pin's
+/// `step_gaps::held_section`, #21215): an open piece (a closed one, its ends within `tol`
+/// of each other, has two ways between the corners) whose feet of both corners on its span
+/// lie within `tol` of them at distinct parameters, run from `a` to `b`. Two such pieces
+/// leave the edge ambiguous, as the pin refuses its bridge there. The pin also asks its
+/// B-spline piece's control polygon to lie within `tol` of the holding plane; a piece here is
+/// the two faces' own section, on both surfaces by its construction.
+fn held_piece(
+    ps: &[IntersectionCurve],
+    [a, b]: [Point3; 2],
+    tol: f64,
+    feet: &mut Feet,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Held, LocalError> {
+    let mut found: Option<(Curve, Extent1d)> = None;
+    for pc in ps {
+        let c = &pc.curve;
+        if c.point(pc.span.min()).distance(c.point(pc.span.max())) <= tol {
+            continue;
+        }
+        let ia = feet.invert(c, a, Some(&pc.span), budget, stop)?;
+        let ib = feet.invert(c, b, Some(&pc.span), budget, stop)?;
+        let (fa, fb) = (
+            c.foot_within(&pc.span, a, ia),
+            c.foot_within(&pc.span, b, ib),
+        );
+        if fa.distance > tol || fb.distance > tol {
+            continue;
+        }
+        let piece = if fa.at <= fb.at {
+            Extent1d::new(fa.at, fb.at).map(|i| (c.clone(), i))
+        } else {
+            Extent1d::new(-fa.at, -fb.at).map(|i| (c.reversed(), i))
+        };
+        let Some(piece) = piece.filter(|(_, i)| i.length() > 0.0) else {
+            continue;
+        };
+        if found.is_some() {
+            return Ok(Held::Two);
+        }
+        found = Some(piece);
+    }
+    Ok(found.map_or(Held::None, |(c, i)| Held::One(c, i)))
+}
+
 pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> {
     let v = split.v;
     let lineage = |_| absent(v.into());
@@ -893,5 +950,78 @@ mod tests {
         let deg = core::f64::consts::PI / 180.0;
         let shallow = Vec3::new(fmath::cos(deg), 0.0, fmath::sin(deg));
         assert!(on_top(&line(shallow), 0.0), "one degree");
+    }
+
+    /// A circle of radius 2 about the z axis in z = 98, over `[lo, hi]`, as a section piece.
+    fn arc(lo: f64, hi: f64) -> IntersectionCurve {
+        let c = Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::new(0.0, 0.0, 98.0), Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        IntersectionCurve::new(
+            c,
+            Extent1d::new(lo, hi).unwrap(),
+            scx_ssi::analytic::Contact::Transversal,
+        )
+    }
+
+    fn held(ps: &[IntersectionCurve], ends: [Point3; 2]) -> Held {
+        held_piece(
+            ps,
+            ends,
+            TOL,
+            &mut Feet::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// The pin's `held_section` (#21215): the one open piece through both corners, run from
+    /// the first to the second, either way round its parameter.
+    #[test]
+    fn a_section_piece_through_both_corners_is_the_ridge_run_from_the_first() {
+        let half = core::f64::consts::FRAC_PI_2;
+        let a = Point3::new(2.0, 0.0, 98.0);
+        let b = Point3::new(0.0, 2.0, 98.0);
+        for (ends, from, to) in [([a, b], a, b), ([b, a], b, a)] {
+            let Held::One(c, i) = held(&[arc(-half, 2.0 * half)], ends) else {
+                panic!("one piece");
+            };
+            assert!(c.point(i.min()).distance(from) < 1e-9);
+            assert!(c.point(i.max()).distance(to) < 1e-9);
+            assert!((i.length() - half).abs() < 1e-9);
+        }
+    }
+
+    /// A closed piece has two ways between the corners and is passed over; two pieces through
+    /// both leave the ridge ambiguous; a piece off a corner holds nothing (the pin's
+    /// `held_section`, which refuses the bridge for all three).
+    #[test]
+    fn a_closed_piece_a_second_piece_or_one_off_a_corner_is_no_ridge() {
+        let half = core::f64::consts::FRAC_PI_2;
+        let a = Point3::new(2.0, 0.0, 98.0);
+        let b = Point3::new(0.0, 2.0, 98.0);
+        assert!(matches!(held(&[arc(0.0, 4.0 * half)], [a, b]), Held::None));
+        assert!(matches!(
+            held(
+                &[arc(-half, 2.0 * half), arc(-0.5 * half, 2.0 * half)],
+                [a, b]
+            ),
+            Held::Two
+        ));
+        assert!(matches!(
+            held(&[arc(0.0, 4.0 * half), arc(-half, 2.0 * half)], [a, b]),
+            Held::One(..)
+        ));
+        let off = Point3::new(0.0, 2.0, 98.0 + 10.0 * TOL);
+        assert!(matches!(
+            held(&[arc(-half, 2.0 * half)], [a, off]),
+            Held::None
+        ));
     }
 }
