@@ -49070,7 +49070,7 @@ sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs:
 
 **Cost** (scx-iges test programs, instructions:u, one pinned core, best of 3, slice 1 vs slice 2, files with no colours): trimmed box 13.799M -> 13.801M, six patches 27.703M -> 27.716M, analytic round trips 1364.25M -> 1364.14M (one directory read per face; noise level). Pin op not measured (SolidCraft kernel crate, no pin probe drives it).
 
-sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+sampled: none. retries: none. slow-downs: none new (slice 1's +7.1% on crossings_on_a_procedural_face stands; its `// perf:` comment now sits at `space_meets`). solidcore bugs: none. pin-shape: none.
 ## boolean47 port slice 1 as built (PF1654, 12-06): a rim grazing a block side a hair inside its tangent, bridged to the corner
 
 **Cases.** scx-boolean `tangent_block`: the union of the cylinder r 12.5 (height 50) and the block 50 x (25 - d) x 25 standing `d` inside the cylinder\x27s tangent plane y = -12.5 (the pin\x27s #20421 rig, `a_round_ends_on_a_side_a_hair_off_its_cylinders_tangent_plane`). Main refused `Defect(LooseSpan{operand 0, edge 0})` at d = 9e-6, 9.9e-6 and 1e-5 and built every other standoff tried (0 to 1e-4 and -1e-7 to -1e-4).
@@ -54395,7 +54395,7 @@ Ruling (coordinator, 12-07, option A): the pin's world-frame chart is a new `Fac
 - The angles and heights are the chart's (`x / neutral`, `y`), as the pin's `param`, so the rounding bounds (`gamma(4)`, `gamma(5)`) are the pin's; the vertices are lifted at those angles in closed form. An scx-surface cylinder's `Sense` moves the folded radius by `sense at` (the pin's are outward).
 - Cost (instructions:u per call, difference of 1000 and 3000 calls, same host; `tangent_cylinder` from a plane chart, `tangent_plane` from it, then `fold_face` of a quarter-cylinder rectangle, slices 6 and 7 together): pin 9.90k, scx 11.94k (1.21x). Closed forms per segment as the pin's (one sin_cos per vertex, two divisions); the extra is the arcs conversions (an atan per `point`, two `Arcs::parameter` per domain) and building scx_curve `Line`/`Circle` with their frames. Under SD155's umbrella unless main gives it its own SD row.
 - Tests: `folded::tests`, the pin's 8 fold.rs tests on scx types (plus, in the quarter-cylinder test, each circle edge's interval ends checked at its vertices). None removed.
-- sampled: none. retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+- sampled: none. retries: none. slow-downs: none new (slice 1's +7.1% on crossings_on_a_procedural_face stands; its `// perf:` comment now sits at `space_meets`). solidcore bugs: none. pin-shape: none.
 - Remaining sheetmetal rows: face.rs 32.
 
 ## sheetmetal port slice 8 as built (12-07, area-ledger-sheetmetal-2): a face developed, and two images of one edge compared
@@ -55511,7 +55511,7 @@ Tests: `cover::tests::a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_
 
 Cost: one distance per foot to the two pole points, sphere-on-sphere only; not measured (no case on it moves).
 
-sampled: none (the cover stays Sampled under Owed::SurfaceCover as before). retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+sampled: none (the cover stays Sampled under Owed::SurfaceCover as before). retries: none. slow-downs: none new (slice 1's +7.1% on crossings_on_a_procedural_face stands; its `// perf:` comment now sits at `space_meets`). solidcore bugs: none. pin-shape: none.
 
 ## ledger-surface-3 port slice 3 as built (12-06)
 
@@ -58231,6 +58231,18 @@ PF1917's remainder. The ScrewFace refusal of a circle beside the axis on a curve
 - sampled: `split_faces.rs` `space_meets`, Owed::SplitMeetingsUnproved, only where `meetings` is not proved (the NURBS touch test; no rig case). retries: none (the space route is chosen from the curve kinds up front). slow-downs: crossings_on_a_procedural_face +7.1% (above), `// perf:` at `in_space`. solidcore bugs: none. pin-shape: none.
 - Left: a line and a circle, or a cut with no pcurve in one piece, crossing off a plane are still met in uv (a singular pair there stays Crossing).
 
+## ledger-ops-10 slice 2 as built (12-06, area-ledger-ops-10-2): every other split crossing met in space
+
+- `split::cut_face` -> `scx_boolean::split_faces::crossed` (whole). Every pair that no closed form, no planar crossing and no circle/line rule takes is met in space by `Curve::meetings`, as slice 1 meets ellipse and NURBS pairs: the pin's `merge_curves_on_surface` classifies with `global_curve_intersect`. The uv route (`uv_meets`, `pcurve_of`) is removed from split_faces (one implementation; `imprint_curves::uv` keeps it for its own curves). A line and a circle off a plane, and a cut with no pcurve in one piece (a whole circle across a seam), now meet. `SplitUnsupported::Crossing` is left only for a shared stretch not proved along.
+- Test: `split_faces::a_circle_across_the_seam_crossed_by_rulings`. A sphere tool's circles z = 2, 8 round a rod's side, crossed by an upright cylinder tool's rulings either side of the seam. Six regions against closed forms, a vertex at each of the four crossings, nothing owed.
+  - On main (and slice 1) the split gave 3 regions, a wrong result: the mid and top bands were one piece and the upper crossings were missed. Now it matches the closed form.
+  - No test removed. split_faces/split tests (104) and t_rig split cases unchanged.
+- Cost (instructions:u, one pinned core, best of 3, slice 1 -> slice 2):
+  - crossings_through_a_pole: 7267.4M -> 4412.8M (-39%);
+  - circles_on_a_ball_shared_or_touching_off_a_plane: 1599.4M -> 1597.1M;
+  - line_cuts_of_two_curved_tools_on_one_ruling_are_one_edge: 29.27M -> 29.24M;
+  - crossings_on_a_curved_face, crossings_on_a_procedural_face, one_pass_matches_one_tool_at_a_time and faces_by_a_closed_nurbs_tube: unchanged (within 0.001%).
+- sampled: none new (SplitMeetingsUnproved as slice 1; no existing test owes it). retries: none. slow-downs: none new (slice 1's +7.1% on crossings_on_a_procedural_face stands; its `// perf:` comment now sits at `space_meets`). solidcore bugs: none. pin-shape: none.
 ## ledger-offset-22 slice 1 as built (12-06): PF1938
 
 The pin's last lobe case (#25686 `box_with_corner_cylinder_lobes_shells_unfilleted_and_filleted`, asym_fil2.5_t0.8) refused `Section{Unresolved}` at (-14.2, 15, 3.5). Cause: a round 2.5 on a lobe r 5 about the box's corner is a torus of major radius 2.5; shelled by `t`, its offset (minor 2.5 - t) has its inner equator at `t` from the lobe's axis, where the box walls' offsets (also `t` from the axis) are tangent to it. The plane-torus section crosses itself there (a saddle of the field), at the corner of four of the torus's pieces. The field path's `zeros::split_into` lets a proved saddle square split past the floor towards its node squares only "within the tolerance", which it measured by the box's diagonal, while the field rules' floor (`FieldRules::at_floor`) measures the box's longest side. At t 0.8 the square at the node had sides at the floor (9.17e-6) and a diagonal of 1.0136e-5 over the tolerance, so it stopped short of its node squares. t 1, 0.9 and 0.5 passed by where their squares fell.
