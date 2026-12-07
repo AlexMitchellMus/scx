@@ -316,8 +316,8 @@ fn corner_truth(laws: &[[f64; 2]; 3], big: f64, h: f64) -> f64 {
 /// `bug:variable-law-corner-stretched-law`). Laws whose end balls differ take that patch on
 /// the asked laws (`three_variable_laws_with_end_balls_apart_meet_a_coons_corner`) where one
 /// round ends on both its crossings; `[1, 2], [2, 1], [1.5, 1.5]`, whose rounds each end on one
-/// crossing (two faces with a gap), stays the vertex blend's refusal (the pin refuses it too,
-/// `NoCenterLineTraced`).
+/// crossing, takes the n-sided fill (the pin refuses it,
+/// `law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill`).
 #[test]
 fn three_variable_laws_ending_on_one_ball_are_its_sphere() {
     for (laws, big) in [
@@ -342,8 +342,6 @@ fn three_variable_laws_ending_on_one_ball_are_its_sphere() {
             "{laws:?}: removed {got}, the truth {truth}"
         );
     }
-    let (_, out) = rounded(&[[1.0, 2.0], [2.0, 1.0], [1.5, 1.5]], LawRound::RollingBall);
-    assert_eq!(out.unwrap_err().name(), "blend_via_setback");
 }
 
 /// Bounds on the volume three rolling-ball laws `laws` (as [`corner_truth`]'s) take from the
@@ -521,5 +519,145 @@ fn three_variable_laws_with_end_balls_apart_meet_a_coons_corner() {
             "{laws:?}: {} degrees",
             angle.to_degrees()
         );
+    }
+}
+
+/// Every rail of the rounds (an edge between a cone or cylinder and one of the block's
+/// planes near the corner) lies, at sampled points, on its support at the asked law's radius
+/// from its edge: a point `p` on the top `z = 10` or a side `x = 0`, `y = 0` is, for some leg
+/// `i` with that support, `r_i(s)` from leg `i`'s edge line at its station `s` (the block's
+/// faces are square, so the foot is `r` from the edge). The number of points read.
+fn rails_at_law(body: &Brep, laws: &[[f64; 2]; 3]) -> usize {
+    use scx_surface::Surface;
+    // each leg: its direction from (0, 0, 10) and its supports' tests
+    let dirs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+    let mut n = 0;
+    for e in body.edges() {
+        let kinds: Vec<bool> = e
+            .fins()
+            .filter_map(|f| body.face(f.face))
+            .map(|f| matches!(f.surface(), Surface::Cone(_) | Surface::Cylinder(_)))
+            .collect();
+        let planes = e
+            .fins()
+            .filter_map(|f| body.face(f.face))
+            .filter(|f| matches!(f.surface(), Surface::Plane(_)))
+            .count();
+        if kinds.iter().filter(|&&k| k).count() != 1 || planes != 1 {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        // only on the supports (the top and the sides through the corner), not the far ends
+        let m = curve.point(interval.mid());
+        if !((m.z - 10.0).abs() < 1e-9 || m.x.abs() < 1e-9 || m.y.abs() < 1e-9) {
+            continue;
+        }
+        for k in 0..=8 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0;
+            let p = curve.point(t);
+            let q = [p.x, p.y, p.z - 10.0];
+            let fits = (0..3).any(|i| {
+                let d = dirs[i];
+                let s = q[0] * d[0] + q[1] * d[1] + q[2] * d[2];
+                let off = [q[0] - s * d[0], q[1] - s * d[1], q[2] - s * d[2]];
+                let dist = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
+                let r = laws[i][0] + (laws[i][1] - laws[i][0]) * s / 10.0;
+                s > 0.0 && s <= 10.0 + 1e-9 && (dist - r).abs() <= 1e-7
+            });
+            assert!(fits, "rail point {p:?} is at no leg's asked radius");
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Each round's end station for three rolling-ball laws `laws` at the block's corner (as
+/// [`corner_truth`]'s): the farther of its rails' crossings with the other two on their
+/// shared faces. On a face square to both edges the feet are `(s, r_i(s))` and `(r_j(t), t)`
+/// in the face's edge coordinates, so the crossing is `s = r_j(t)`, `t = r_i(s)`: with
+/// `r = a + k s`, `s = (a_j + k_j a_i) / (1 - k_i k_j)`. Independent of the blend.
+fn law_ends(laws: &[[f64; 2]; 3]) -> [f64; 3] {
+    let k = laws.map(|[a, b]| (b - a) / 10.0);
+    let at = |i: usize, j: usize| (laws[j][0] + k[j] * laws[i][0]) / (1.0 - k[i] * k[j]);
+    [
+        at(0, 1).max(at(0, 2)),
+        at(1, 0).max(at(1, 2)),
+        at(2, 0).max(at(2, 1)),
+    ]
+}
+
+/// Three rolling-ball laws at the block's corner whose rails end apart on two or three faces
+/// (row `PF1244` (b), ruled 12-07), each round ending at its parallel through the farther of
+/// its crossings ([`law_ends`]):
+///
+/// - `[1, 1.5]` along x, `[1, 2]` along y, `[1.5, 2.5]` down z (ends 1.6080, 1.6162, 1.1616):
+///   on the top both rails pass their crossing (the parabola), on the side y = 0 the down
+///   round's rail ends at its crossing and the x round's past it (the rail-rail cubic, tangent
+///   to both rails: a convex corner where it leaves the crossing), on the side x = 0 both end
+///   at their crossing (no side): a five-sided hole. The pin builds it with its laws
+///   stretched (`bug:variable-law-corner-stretched-law`, 15.921412613 removed), so the
+///   volume is held to the asked laws' bounds, not the pin's.
+/// - `[1, 2]`, `[2, 1]`, `[1.5, 1.5]`: each round ends on one crossing, a hole of five or six
+///   sides; the pin refuses it (`ExecutiveStepFailed`, probed 12-07), so it is built beyond
+///   the pin and held to the same truth.
+///
+/// Each is filled by the n-sided patch tangent to the three cones and the faces: a solid
+/// whose rails are at the asked radii, removing a volume within [`apart_bounds`], and every
+/// edge of the fill proved G1 by `scx_bodyq::continuity`.
+#[test]
+fn law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill() {
+    for laws in [
+        [[1.0, 1.5], [1.0, 2.0], [1.5, 2.5]],
+        [[1.0, 2.0], [2.0, 1.0], [1.5, 1.5]],
+    ] {
+        let ends = law_ends(&laws);
+        let (body, out) = rounded(&laws, LawRound::RollingBall);
+        let got = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}"));
+        let out = &got.done.body;
+        assert_eq!(class(out), Class::Solid, "{laws:?}");
+        let removed = removed(&body, out);
+        let (lower, upper) = apart_bounds(&laws, ends, 0.01);
+        eprintln!(
+            "{laws:?}: ends {ends:?} faces {} removed {removed} bounds {lower}..{upper} angle {}",
+            out.faces().count(),
+            largest_seam_angle(out).to_degrees()
+        );
+        assert!(
+            removed >= lower && removed <= upper,
+            "{laws:?}: removed {removed}, bounds {lower}..{upper}"
+        );
+        assert!(rails_at_law(out, &laws) >= 6 * 9, "{laws:?}");
+        // every edge of the fill is proved G1 (and the fill claims no more)
+        let fill: Vec<_> = got.fills[0].faces().to_vec();
+        assert!((5..=6).contains(&fill.len()), "{laws:?}: one quad a side");
+        let tol = scx_bodyq::ContinuityTolerances {
+            gap: mm(1e-6),
+            angle: scx_make::G1_ANGLE,
+            curvature: 1e-6,
+            curvature_rate: 1e-6,
+            curvature_accel: 1e-6,
+        };
+        for e in out.edges() {
+            if matches!(e.shape(), EdgeShape::Collapsed)
+                || !e.fins().any(|f| fill.contains(&f.face))
+            {
+                continue;
+            }
+            let c = scx_bodyq::continuity(
+                out,
+                e.id(),
+                &tol,
+                &mut Budget::new(10_000_000),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(
+                c.proved >= Some(scx_bodyq::Order::G1),
+                "{laws:?} {}: {c:?}",
+                e.id()
+            );
+        }
     }
 }

@@ -106,6 +106,20 @@ pub enum SectionForm {
         /// The unit normal of the chamfer's plane.
         normal: Vec3,
     },
+    /// A rolling-ball law round's parallel between planes (row `PF1244`,
+    /// [`crate::law_hole`]): the circle its cone, of the unit `axis` through `origin`, of
+    /// radius `radius + slope h` at `h` along the axis, touches its end ball along. The
+    /// section's plane is square to the axis, not to the edge.
+    Cone {
+        /// The parallel's centre, on the axis.
+        origin: Point3,
+        /// The cone's unit axis, away from the vertex.
+        axis: Vec3,
+        /// The parallel's radius.
+        radius: f64,
+        /// The cone's change of radius per unit along the axis.
+        slope: f64,
+    },
 }
 
 impl HoleSection {
@@ -119,11 +133,13 @@ impl HoleSection {
         }
     }
 
-    /// The ball's radius, or for a chord its half length: the section's size.
+    /// The ball's radius, or for a chord its half length, or for a law round's parallel its
+    /// radius: the section's size.
     #[must_use]
     pub fn size(&self) -> Length {
         match self.form {
             SectionForm::Arc { radius, .. } => radius,
+            SectionForm::Cone { radius, .. } => Length::from_mm(radius),
             SectionForm::Chord { .. } => {
                 Length::from_mm(0.5 * (self.ends[1] - self.ends[0]).length())
             }
@@ -168,7 +184,10 @@ pub enum SpringForm {
         /// The rails' crossing.
         crossing: Point3,
     },
-    /// Between parallel rails (a join of unequal rounds, row `BL14e`): the cubic
+    /// Between parallel rails (a join of unequal rounds, row `BL14e`), or the rail-rail
+    /// interpolation's cubic Hermite between law rounds' rails (row `PF1244`,
+    /// [`crate::law_hole`]): a cubic Bezier `P, inner[0], inner[1], Q` tangent to each rail
+    /// at its end. Between parallel rails it is
     /// `P, P + (L/3) d, Q - (L/3) d, Q`, `d` the edges' direction from `P`'s round to `Q`'s
     /// and `L` the distance along it, tangent to each rail at its end; its middle is the
     /// middle of `P Q`. Across a seam with unequal setbacks (row `BL14f`) both inner points
@@ -199,6 +218,20 @@ pub enum SpringForm {
         /// The face's surface.
         face: CurvedFace,
     },
+    /// The rail-rail interpolation's circular arc (row `PF1244`, [`crate::law_hole`], the
+    /// pin's `interpolate_endpts_and_tangents` where the rails' tangent lines meet as far
+    /// from both ends): the rational quadratic `P, X, Q` with middle weight `weight`, the
+    /// cosine of the angle each rail makes with the chord `P Q`.
+    Arc {
+        /// The rails' tangent lines' crossing.
+        crossing: Point3,
+        /// The middle control point's weight.
+        weight: f64,
+    },
+    /// Between two law rounds whose rails both end at their crossing on the face (row
+    /// `PF1244`): no spring, the hole's sections meet there; the curve is the point, a line
+    /// over a zero interval, and the fill takes no side for it.
+    Point,
 }
 
 impl Spring {
@@ -208,15 +241,32 @@ impl Spring {
     pub fn controls(&self) -> Vec<Point3> {
         let [p, q] = self.ends;
         match self.form {
-            SpringForm::Parabola { crossing } => vec![p, crossing, q],
+            SpringForm::Parabola { crossing } | SpringForm::Arc { crossing, .. } => {
+                vec![p, crossing, q]
+            }
             SpringForm::Cubic { inner: [a, b] } => vec![p, a, b, q],
             SpringForm::Crease {
                 inner: [a, b], at, ..
             } => vec![p, a, at, b, q],
+            SpringForm::Point => vec![p],
             SpringForm::Curved { .. } => match &self.curve {
                 Curve::Nurbs(c) => c.points().iter().map(|&x| Point3::from_array(x)).collect(),
                 _ => vec![p, q],
             },
+        }
+    }
+
+    /// The weights of [`Self::controls`]: `None` where the Bezier is polynomial (every form
+    /// but [`SpringForm::Arc`] and [`SpringForm::Curved`]).
+    #[must_use]
+    pub fn weights(&self) -> Option<Vec<f64>> {
+        match self.form {
+            SpringForm::Arc { weight, .. } => Some(vec![1.0, weight, 1.0]),
+            SpringForm::Curved { .. } => match &self.curve {
+                Curve::Nurbs(c) => c.weights().map(<[f64]>::to_vec),
+                _ => None,
+            },
+            _ => None,
         }
     }
 }
@@ -374,7 +424,10 @@ fn away(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
 
 /// The rounds about `v` in loop order, each with its face shared with the next: from the
 /// first round, across its second face (fin order) to the round there, and so on.
-fn loop_order(v: VertexId, sets: &[EdgeSetback]) -> Result<Vec<(usize, FaceId)>, HoleError> {
+pub(crate) fn loop_order(
+    v: VertexId,
+    sets: &[EdgeSetback],
+) -> Result<Vec<(usize, FaceId)>, HoleError> {
     let bad = HoleError::NoLoop { vertex: v };
     let n = sets.len();
     let mut out: Vec<(usize, FaceId)> = Vec::with_capacity(n);
@@ -1188,7 +1241,7 @@ fn section(
 
 /// The arc of the ball of radius `r` about `centre` in the plane normal to `a` through it,
 /// from `ends[0]` to `ends[1]` (each `r` from `centre` in that plane), the short way.
-fn arc(
+pub(crate) fn arc(
     edge: EdgeId,
     a: Vec3,
     centre: Point3,
@@ -1229,7 +1282,7 @@ fn arc(
 
 /// The spring on `face` from `ends[0]` (round `edges[0]`, direction `dirs[0]` away from the
 /// vertex) to `ends[1]` (round `edges[1]`), tangent to both rails; `scale` the corner's size.
-fn spring(
+pub(crate) fn spring(
     face: FaceId,
     edges: [EdgeId; 2],
     ends: [Point3; 2],

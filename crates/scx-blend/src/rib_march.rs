@@ -697,6 +697,9 @@ pub(crate) fn from_tangent_end(
     };
     let odd = order % 2 == 1;
     let zero_speed = odd && order > 1;
+    // perf: the pin's settling of every rib's points on faces it encloses, a few Newton
+    // steps per station past the residual stop ([`settled`], [`encloses`])
+    let enclosed = pair.s.iter().all(|s| encloses(s));
     let end0 = tan.uv[1];
     let end1 = turned(1, end0, other.uv[1]);
     // a section that leaves its end across the end surface at a small angle: a chamfer's
@@ -729,13 +732,13 @@ pub(crate) fn from_tangent_end(
     };
     let sigma_at = |t: f64| sigma0 + (sigma1 - sigma0) * share(t);
     // the exact point at `t` from a guess, on the other end's side of the tangent end
-    // a zero-speed rib's points settled ([`settled`]), where the residual stop leaves them off
+    // a zero-speed rib's points, and every rib's on enclosed faces, settled ([`settled`])
     let solve = |t: f64, alpha: f64, uv: Point2| {
         let sigma = sigma_at(t);
         let shift = standoff.map(|s| s.shift(t));
         section_point(&pair, section, sigma, alpha, uv, shift)
             .map(|p| {
-                if zero_speed {
+                if zero_speed || enclosed {
                     settled(&pair, section, sigma, p, shift)
                 } else {
                     p
@@ -1146,16 +1149,28 @@ fn section_point(
     None
 }
 
+/// Whether the pin settles a rib's points on `s` ([`settled`]): the faces its certificate
+/// encloses (`tangent_end_rib::certificate::Face::of`, #17744): not a cone, a cylinder (no
+/// net it evaluates past its knots as the kernel does) or a blend evaluated by its
+/// definition (here a procedural face).
+fn encloses(s: &Surface) -> bool {
+    matches!(
+        s,
+        Surface::Plane(_) | Surface::Sphere(_) | Surface::Torus(_) | Surface::Nurbs(_)
+    )
+}
+
 /// A rib point of [`section_point`] with its Newton steps continued until they settle
 /// ([`scx_algo::krawczyk::newton`]: the step no longer shrinks), or the point as it is where
 /// they fail or do not move it (the pin's `settled_point`, #17744, row `PF1567`). The residual
 /// stop leaves `alpha` off by the residual over the system's least singular value, which
 /// vanishes toward a tangent end: on the peg's G3 front round a station at `t = 1/16` stood
 /// 3e-5 off along the rail (its standoff from the front face 5e-11 for the `s^5` law's 3e-12),
-/// and no station count fitted the rib past it. The pin settles on the faces it encloses;
-/// scx settles a zero-speed rib's points ([`from_tangent_end`]), the rib whose system
-/// vanishes at its end: settled everywhere, a cusp's roll-over on a cylinder's net
-/// (`rails_cross`) moved a point onto a rail's knot line.
+/// and no station count fitted the rib past it. Settled, as the pin's, where both faces are
+/// ones it encloses ([`encloses`]), and on a zero-speed rib ([`from_tangent_end`]), whose
+/// system vanishes at its end, on any faces: on a cylinder's net too, where the pin does not
+/// settle (settling every rib, a cusp's roll-over on a cylinder's net (`rails_cross`) moved a
+/// point onto a rail's knot line).
 fn settled(
     pair: &Pair<'_>,
     section: usize,
@@ -1667,7 +1682,7 @@ mod tests {
     use super::*;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
-    use scx_surface::{Cylinder, Plane, Torus};
+    use scx_surface::{Cone, Cylinder, Plane, Sphere, Torus};
 
     const TOL: f64 = 5e-7;
 
@@ -1682,6 +1697,39 @@ mod tests {
             Vec3::new(0.0, 1.0, 0.0)
         };
         Surface::Plane(Plane::new(Frame::new(origin, z, x).unwrap()))
+    }
+
+    /// The pin's `certificate::Face::of`: a plane, sphere, torus or spline is enclosed, a
+    /// cylinder or cone is not; a rib is settled only where both its faces are.
+    #[test]
+    fn ribs_are_settled_on_the_faces_the_pin_encloses() {
+        let ball = Surface::Sphere(
+            Sphere::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap(),
+        );
+        let flat = plane(Point3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, 1.0));
+        assert!(encloses(&ball) && encloses(&flat));
+        assert!(!encloses(&cylinder(10.0)));
+        let cone = Surface::Cone(
+            Cone::new(Frame::WORLD, Length::from_mm(10.0), 0.3, Sense::Forward).unwrap(),
+        );
+        assert!(!encloses(&cone));
+        // a settled point on the ball's section `u = 0.3` where it meets z = 5: on both, no
+        // farther off them than the section's own point
+        let pair = Pair {
+            s: [&ball, &flat],
+            dom: [None, None],
+            tol: TOL,
+        };
+        let guess = feet(&flat, &flat, Point3::new(8.0, 2.5, 5.0)).1[0];
+        let at = section_point(&pair, 0, 0.3, 0.6, guess, None).unwrap();
+        let off = |x: Point3| (x.z - 5.0).abs().max((x.to_vec().length() - 10.0).abs());
+        let (_, _, x) = settled(&pair, 0, 0.3, at, None);
+        assert!(
+            off(x) <= off(at.2).max(1e-14),
+            "{:e} {:e}",
+            off(x),
+            off(at.2)
+        );
     }
 
     fn feet(a: &Surface, b: &Surface, p: Point3) -> (Point3, [Point2; 2]) {
