@@ -884,7 +884,7 @@ impl Path {
         let size = match target.shape {
             Shape::Plane => 0.0,
             Shape::Cylinder { r, .. } | Shape::Sphere { r } => r,
-            Shape::Cone { r, k } => r.abs() + k.abs() * (curve + o),
+            Shape::Cone { r, k, .. } => r.abs() + k.abs() * (curve + o),
             Shape::Torus { big, small } => big + small,
             Shape::Hyperboloid { r, c, .. } => r + c.abs() * (curve + o),
         };
@@ -1128,9 +1128,12 @@ enum Shape {
         r: f64,
         arcs: Arcs,
     },
+    /// `x^2 + y^2 = (r + k z)^2`, its `v` the height over `dz` (`1` for the analytic cone; a
+    /// revolved line's own parameter, whose height rises `dz` per unit, row `PF1766`).
     Cone {
         r: f64,
         k: f64,
+        dz: f64,
     },
     Sphere {
         r: f64,
@@ -1193,6 +1196,7 @@ impl Target {
                 Shape::Cone {
                     r: c.radius().mm(),
                     k: c.slope(),
+                    dz: 1.0,
                 },
             ),
             Surface::Sphere(c) => (
@@ -1206,19 +1210,22 @@ impl Target {
                     small: c.minor().mm(),
                 },
             ),
-            Surface::Procedural(p) => return Self::hyperboloid(p),
+            Surface::Procedural(p) => return Self::revolved_line(p),
             Surface::Nurbs(_) => return None,
         };
         Some(Self { axes, shape })
     }
 
-    /// A procedural revolution of a line skew to its axis (the wall an edge sweeps turning
-    /// about a line it neither meets nor parallels, BB2): the one-sheet hyperboloid, an exact
-    /// quadric, so a curve meets it at the roots of the same closed form as the other
-    /// quadrics. `None` for every other procedural surface, and for a line within the
-    /// rounding of meeting, paralleling or being square to the axis (a cone, a cylinder or a
-    /// plane, not read here).
-    fn hyperboloid(p: &crate::procedural::Procedural) -> Option<Self> {
+    /// A procedural revolution of a line: skew to its axis (the wall an edge sweeps turning
+    /// about a line it neither meets nor parallels, BB2), the one-sheet hyperboloid; meeting
+    /// it within the rounding, or parallel to it, the cone or cylinder (row `PF1766`, read as
+    /// [`Shape::Cone`] in the revolution's own uv: `u` the turn from the generator, `v` its
+    /// parameter, the cylinder as a cone of slope `0`), where the generator's range stays on
+    /// one side of the axis (one nappe). Each an exact quadric, so a curve meets it at the
+    /// roots of the same closed form as the other quadrics. `None` for every other procedural
+    /// surface, for a line within the rounding of being square to the axis (a plane, not
+    /// read here), and for a cone's generator crossing the axis.
+    fn revolved_line(p: &crate::procedural::Procedural) -> Option<Self> {
         use crate::procedural::{Closed, ClosedForm};
         let Some(ClosedForm::Revolution(rev, Closed::Line { o, d })) = p.closed_form() else {
             return None;
@@ -1228,19 +1235,22 @@ impl Target {
         let w = o - rev.origin();
         let (rw, rd) = (radial(w), radial(d));
         let dl = d.length();
-        let size = w.length() + dl;
         let eps = 1e3 * f64::EPSILON;
-        // parallel to the axis (a cylinder) or square to it (a plane): not a hyperboloid
-        if rd.length() <= eps * dl || d.dot(a).abs() <= eps * dl {
+        // square to the axis (a plane): not read here
+        if d.dot(a).abs() <= eps * dl {
             return None;
+        }
+        // parallel to the axis (a cylinder): the cone of slope 0
+        if rd.length() <= eps * dl {
+            return Self::revolved_cone(rev, o, d, rw, true);
+        }
+        // meeting the axis: the cone
+        if rev.line_apex().is_some() {
+            return Self::revolved_cone(rev, o, d, rw, false);
         }
         let v0 = -rw.dot(rd) / rd.dot(rd);
         let waist = rw + rd * v0;
         let r = waist.length();
-        // meeting the axis (a cone): not a hyperboloid
-        if r <= eps * size {
-            return None;
-        }
         let x = waist * (1.0 / r);
         let y = a.cross(x);
         let centre = rev.origin() + a * (w + d * v0).dot(a);
@@ -1258,6 +1268,47 @@ impl Target {
         })
     }
 
+    /// [`Target::revolved_line`]'s cone or cylinder: the generator `o + d t` about `rev`'s
+    /// axis, `rw` the radial part of `o` from the axis's origin, `parallel` for a cylinder
+    /// (slope `0`; else the radius's rise per height along the generator). The axes sit at
+    /// `o`'s foot on the axis with `x` towards `o` (towards the generator's side where `o` is
+    /// on the axis), so `u` is the turn from the generator and `t` is the height over
+    /// `d . a`. `None` where the generator's range reaches the far nappe.
+    fn revolved_cone(
+        rev: &crate::procedural::Revolution,
+        o: Point3,
+        d: Vec3,
+        rw: Vec3,
+        parallel: bool,
+    ) -> Option<Self> {
+        let a = rev.axis().as_vec();
+        let dz = d.dot(a);
+        let r = rw.length();
+        let side = rw
+            .normalized()
+            .or_else(|| (d - a * dz).normalized())?
+            .as_vec();
+        let k = if parallel {
+            0.0
+        } else {
+            (d - a * dz).dot(side) / dz
+        };
+        let range = rev.range();
+        // one nappe: the radius `r + k dz t` is not negative over the range
+        if [range.min(), range.max()]
+            .iter()
+            .any(|&t| r + k * dz * t < -1e3 * f64::EPSILON * (r + (d * t).length()))
+        {
+            return None;
+        }
+        let foot = o - rw;
+        let frame = Frame::new(foot, a, side)?;
+        Some(Self {
+            axes: Axes::new(&frame, Sense::Forward),
+            shape: Shape::Cone { r, k, dz },
+        })
+    }
+
     /// `g(u)`: the equation on the piece.
     fn equation(&self, p: &Piece) -> Bern {
         let (x, y, z, h) = (&p.x, &p.y, &p.z, &p.h);
@@ -1265,7 +1316,7 @@ impl Target {
         match self.shape {
             Shape::Plane => *z,
             Shape::Cylinder { r, .. } => rad2.sub(&h.mul(h).scale(r * r)),
-            Shape::Cone { r, k } => {
+            Shape::Cone { r, k, .. } => {
                 let w = h.scale(r).add(&z.scale(k));
                 rad2.sub(&w.mul(&w))
             }
@@ -1289,7 +1340,7 @@ impl Target {
         match self.shape {
             Shape::Plane => (z, [0.0, 0.0, 1.0]),
             Shape::Cylinder { r, .. } => (rad2 - r * r, [2.0 * x, 2.0 * y, 0.0]),
-            Shape::Cone { r, k } => {
+            Shape::Cone { r, k, .. } => {
                 let w = r + k * z;
                 (rad2 - w * w, [2.0 * x, 2.0 * y, -2.0 * k * w])
             }
@@ -1321,7 +1372,7 @@ impl Target {
             Shape::Cylinder { r, .. } => (rho() - r).abs(),
             Shape::Sphere { r } => (fmath::hypot(rho(), z) - r).abs(),
             Shape::Torus { big, small } => (fmath::hypot(rho() - big, z) - small).abs(),
-            Shape::Cone { r, k } => {
+            Shape::Cone { r, k, .. } => {
                 let rho = rho();
                 let n = (k * k + 1.0).sqrt();
                 if r + k * cone_foot(rho, z, r, k) > 0.0 {
@@ -1345,7 +1396,7 @@ impl Target {
     /// far nappe.
     fn on_sheet(&self, (_, _, z): (f64, f64, f64)) -> bool {
         match self.shape {
-            Shape::Cone { r, k } => r + k * z >= 0.0,
+            Shape::Cone { r, k, .. } => r + k * z >= 0.0,
             _ => true,
         }
     }
@@ -1389,9 +1440,11 @@ impl Target {
                 angles(&mut out, arcs, 2.0 * PI * r);
                 pair(&mut out, Z, [lo.y, hi.y]);
             }
-            Shape::Cone { .. } => {
+            Shape::Cone { dz, .. } => {
                 angles(&mut out, TURN, 1.0);
-                pair(&mut out, Z, [lo.y, hi.y]);
+                // `v`'s sides are heights, rising with `v` where `dz > 0`.
+                let (a, b) = (lo.y * dz, hi.y * dz);
+                pair(&mut out, Z, if dz > 0.0 { [a, b] } else { [b, a] });
             }
             Shape::Sphere { r } => {
                 angles(&mut out, TURN, 1.0);
@@ -1503,10 +1556,13 @@ impl Target {
                 Point2::new(arcs.of_direction(x, y), z),
                 (Some(2.0 * PI * r), None),
             ),
-            Shape::Cone { r, k } => {
+            Shape::Cone { r, k, dz } => {
                 let v = cone_foot(rho(), z, r, k);
                 let v = if r + k * v > 0.0 { v } else { -r / k };
-                (Point2::new(TURN.of_direction(x, y), v), (Some(1.0), None))
+                (
+                    Point2::new(TURN.of_direction(x, y), v / dz),
+                    (Some(1.0), None),
+                )
             }
             Shape::Sphere { .. } => (
                 Point2::new(TURN.of_direction(x, y), HALF.of_direction(rho(), z)),
