@@ -1133,7 +1133,7 @@ a gap (the chain wholly behind the plane, main) takes about 0.3 s, its fit withi
 lead's extrusion on the mitre plane (an affine image of the profile segment), or a relative width for `tightened`
 when the lower bound is far above `GAP_WIDTH`. SD60.
 
-### A chamfered hole through a round, shelled: the offset nets' enclosures (shell-tan2 slice 1, 2026-12-06)
+### A chamfered hole through a round, shelled: the offset nets' enclosures (shell-tan2 slice 1, 2026-12-06, SD110)
 
 Found on 2026-12-06 (shell-tan2 slice 1, PF770), **deferred, measured.** #24797 at y 40 (a hole through a rounded
 edge, its rim chamfered, shelled 2 inward closed and open) was refused at once on main; it now builds. The op (both

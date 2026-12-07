@@ -233,7 +233,7 @@ fn found(
                 // perf: #24797 at y 45 now reaches the replacement and its later checks and is
                 // refused Exhausted after about 450 s, where it was refused NotExact here at
                 // once (row PF1677, SD106); at y 40 it builds at 3.1x the pin's op, mostly the
-                // offset nets' enclosures (docs/13, shell-tan2)
+                // offset nets' enclosures (SD110, docs/13)
                 (Section::Chord, _) if asked.contains_key(&f) => continue,
                 (Section::Chord | Section::Smooth { .. }, _) => {
                     return Err(unsupported(f, BlendWhy::NotExact));
