@@ -353,11 +353,55 @@ fn with_next(sides: &[FillSide]) -> impl Iterator<Item = (&FillSide, [FacePlane;
     sides.iter().zip(next).map(|(s, n)| (s, [s.face, n.face]))
 }
 
+/// For each face `m`, where the two rails meeting on face `m` converge ahead of their
+/// setback ends (`s > 0` along side `m`, `t > 0` along side `m - 1`), returns the distances
+/// `(s, t)` along the two rails and the exact de Casteljau half-curve control points
+/// `[P3, P4, P5]` of the fair `alpha = 3/8` G2 quintic spring curve on face `m`.
+fn face_springs(sides: &[FillSide]) -> Vec<Option<(f64, f64, [Point3; 3])>> {
+    let n = sides.len();
+    let end_point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    let blend3 = |p: Point3, i: Point3, q: Point3, cp: f64, ci: f64, cq: f64| {
+        Point3::ORIGIN
+            + (p - Point3::ORIGIN) * cp
+            + (i - Point3::ORIGIN) * ci
+            + (q - Point3::ORIGIN) * cq
+    };
+    (0..n)
+        .map(|m| {
+            let cur = sides.get(m)?;
+            let prev = sides.get((m + n - 1) % n)?;
+            let p = end_point(cur.section.first()?);
+            let q = end_point(prev.section.last()?);
+            let normal = cur.face.normal;
+            let u_prev = normal.cross(prev.toward);
+            let u_cur = normal.cross(cur.toward);
+            let d_cur = cur.toward.dot(u_prev);
+            let d_prev = prev.toward.dot(u_cur);
+            if d_cur.abs() <= 1e-9 || d_prev.abs() <= 1e-9 {
+                return None;
+            }
+            let s = (q - p).dot(u_prev) / d_cur;
+            let t = (p - q).dot(u_cur) / d_prev;
+            if !(s > 0.0 && t > 0.0) {
+                return None;
+            }
+            let inter = p + cur.toward * s;
+            // Exact de Casteljau half-curve points (rows 3, 4, 5) of the symmetric alpha = 3/8
+            // G2 quintic Bezier from p to q with corner inter.
+            let p3 = blend3(p, inter, q, 0.453_125, 0.515_625, 0.031_25);
+            let p4 = blend3(p, inter, q, 0.312_5, 0.585_937_5, 0.101_562_5);
+            let p5 = blend3(p, inter, q, 0.207_031_25, 0.585_937_5, 0.207_031_25);
+            Some((s, t, [p3, p4, p5]))
+        })
+        .collect()
+}
+
 /// The first three rows of each setback patch: its round's position and derivatives along its
-/// edge at the end section, at the speed that gives the patch its spoke's (from the section's
-/// middle to the middle of them all). The pin's speed: half of it left saddles in a box
-/// corner's setback patches.
+/// edge at the end section. Where both rails of a round converge ahead on their faces, the
+/// step is capped to the exact de Casteljau half-curve step (`3/16` of the shorter rail
+/// distance to the rail intersection) so the spring curves stay strictly inside the rails.
 fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 3]>, FillError> {
+    let springs = face_springs(sides);
     let middles = sides
         .iter()
         .map(|s| {
@@ -371,9 +415,17 @@ fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 
         .collect::<Result<Vec<Vec3>, FillError>>()?;
     #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
     let centre = middles.iter().fold(Vec3::ZERO, |a, &m| a + m) / sides.len() as f64;
-    let mut out = Vec::with_capacity(sides.len());
-    for ((side, planes), &middle) in with_next(sides).zip(&middles) {
-        let step = side.toward * ((middle - centre).length() / 5.0);
+    let n = sides.len();
+    let mut out = Vec::with_capacity(n);
+    for (m, ((side, planes), &middle)) in with_next(sides).zip(&middles).enumerate() {
+        let mut step_len = (middle - centre).length() / 5.0;
+        if let (Some((s_low, _, _)), Some((_, t_high, _))) = (
+            springs.get(m).copied().flatten(),
+            springs.get((m + 1) % n).copied().flatten(),
+        ) {
+            step_len = step_len.min(0.1875 * s_low.min(t_high));
+        }
+        let step = side.toward * step_len;
         let moved = |times: f64| -> Vec<[f64; 4]> {
             let d = step * times;
             let row = side.section.iter();
@@ -601,8 +653,9 @@ fn fair(
     let solve = |_| defect("the fill's equations");
     let count = maps.first().map_or(0, |m| m.adds.len());
     // the conditions: the coefficients are x's, then y's, then z's
+    let springs = face_springs(sides);
     let (mut a, mut rhs) = (Vec::new(), Vec::new());
-    for ((_, planes), map) in with_next(sides).zip(maps) {
+    for (m, ((_, planes), map)) in with_next(sides).zip(maps).enumerate() {
         let [low, high] = planes;
         for (i, h) in column_places(map.fixed.q) {
             let plane = if h { high } else { low };
@@ -610,6 +663,25 @@ fn fair(
                 a.extend(map.adds.iter().map(|add| n * add.get(i).unwrap_or(&0.0)));
             }
             rhs.push(plane.normal.dot(plane.point - Point3::ORIGIN));
+        }
+        // Pin rows 3, 4, 5 of col 0 (`u = 1` half of the spring curve on face `m`) to the
+        // exact de Casteljau half-curve points of the fair G2 quintic spring curve.
+        if let Some((_, _, [p3, p4, p5])) = springs.get(m).copied().flatten() {
+            for (row, target_pt) in [(ACROSS - 2, p3), (ACROSS - 1, p4), (ACROSS, p5)] {
+                let idx = row * (map.fixed.q + 1);
+                let coords = (target_pt - Point3::ORIGIN).to_array();
+                for (axis, target) in coords.into_iter().enumerate() {
+                    for c in 0..3 {
+                        let scale = if c == axis { 1.0 } else { 0.0 };
+                        a.extend(
+                            map.adds
+                                .iter()
+                                .map(|add| scale * add.get(idx).unwrap_or(&0.0)),
+                        );
+                    }
+                    rhs.push(target);
+                }
+            }
         }
     }
     let size = rhs.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
