@@ -912,16 +912,17 @@ fn skin_route(
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     along::short_pieces(profile, &lift, path, (at, placed), zone)?;
-    let largest = walls::farthest(profile.outer());
     let stretch = match frame {
         PathFrame::Shaped(shape) => {
             along::carry(path, plane, &first, shape, res)?;
-            along::clear_of_axes(path, largest * shape.end_scale.max(1.0), !parallel, zone)?;
+            let reach = along::Reach::of(shape, profile.outer(), &lift, (at, placed), zone);
+            along::clear_of_axes(path, &reach, !parallel, zone)?;
             false
         }
         // a rail sizes the profile as it goes: only the arcs' turns are read up front
         PathFrame::Railed { fit, .. } => {
-            along::clear_of_axes(path, largest, false, zone)?;
+            let reach = along::Reach::Every(walls::farthest(profile.outer()));
+            along::clear_of_axes(path, &reach, false, zone)?;
             *fit == RailFit::Stretch
         }
     };

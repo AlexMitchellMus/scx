@@ -31,7 +31,7 @@ use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
@@ -271,7 +271,8 @@ impl Pair<'_> {
     }
 
     /// The point of both surfaces nearest `guess` in the plane through `q` across `t`, by
-    /// Newton's method on `A(uv_a) = B(uv_b)`, `(A - q) . t = 0`.
+    /// Newton's method on `A(uv_a) = B(uv_b)`, `(A - q) . t = 0`. `t` is a unit vector: the
+    /// plane's row is weighed against the partials' in [`solve4`]'s singular test.
     fn correct(&self, guess: [Point2; 2], q: Point3, t: Vec3) -> Option<State> {
         let mut x = [guess[0].x, guess[0].y, guess[1].x, guess[1].y];
         for _ in 0..24 {
@@ -341,8 +342,11 @@ impl Pair<'_> {
     fn chord(&self, s0: &State, s1: &State, t: Vec3) -> Option<Chord> {
         let mid = s0.p.midpoint(s1.p);
         let guess = [s0.uv[0].midpoint(s1.uv[0]), s0.uv[1].midpoint(s1.uv[1])];
-        let c = s1.p - s0.p;
-        let across = if c.length() > 0.0 { c } else { t };
+        // The plane across the chord by its unit direction: [`Pair::correct`]'s singular test
+        // weighs its plane row against the partials, so a chord's length there made the test
+        // depend on the step against the parameters' scale (row PF1791: a mitre at 6000 mm
+        // refused where it built at a fifth of the size).
+        let across = (s1.p - s0.p).normalized().map_or(t, UnitVec3::as_vec);
         let m = self.correct(guess, mid, across)?;
         let sag = (m.p - mid).length();
         if sag.is_nan() || sag > self.tol {

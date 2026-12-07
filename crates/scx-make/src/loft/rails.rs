@@ -10,9 +10,9 @@
 // rail's guided point is the closest point of the section's pieces, read in closed form,
 // and its wire parameter is the curve's `u`; the plain loft is the loft's own skin through
 // the sections (its ends kept), not a curve per control point; the stations are placed and
-// certified by MK10's loop ([`Guides`]), which raises a wall unproved at the cap instead of
-// refusing the loft. A rail crossing a station's plane more than once is refused, as in the
-// pin. Errors are typed.
+// certified by MK10's loop ([`Guides`]), which refuses a span unproved at the cap as the pin
+// does (`RailPastStationCap`, PF1775). A rail crossing a station's plane more than once is
+// refused, as in the pin. Errors are typed.
 
 //! [`loft_rails`]: a loft held to one or more rails (research 75 §4.1; task `MK10b`).
 //!
