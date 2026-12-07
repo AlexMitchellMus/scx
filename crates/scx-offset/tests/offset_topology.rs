@@ -1243,9 +1243,9 @@ fn a_rim_notched_at_a_slant_shelled_past_its_offset_goes() {
 /// moved cylinder `π (10 - d)² (20 - 2d)`); scx builds each to it, Solid. The pin (303f928276)
 /// builds to 3.5 (its volumes here, to 1e-9) and refuses past it at both angles (60°:
 /// `EdgeVanishes` at 4 and 5, `LoopGapUncertified` at 6; 70°: `LoopGapUncertified` at 4, 5 and 6:
-/// docs/12 `slanted-rim-notch-shell-refused`). At 60° just short of the event, from 5 to the
-/// event, scx refuses too, typed (`TopologyChanges`, the side and the notch: a vertex the
-/// replacement places on the thin lens, PF2011).
+/// docs/12 `slanted-rim-notch-shell-refused`). Just short of each event (60° at 5 to 5.08, 70°
+/// at 3.85 and 3.9) the lens is thin and its edge on the side turns past square to the way it
+/// ran: scx keeps its side of the two faces (PF2011).
 #[test]
 fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
     for (ang, cases) in [
@@ -1256,6 +1256,9 @@ fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
                 (4.0, None, 8),
                 (4.5, None, 8),
                 (4.9, None, 8),
+                (5.0, None, 8),
+                (5.05, None, 8),
+                (5.08, None, 8),
                 (5.5, None, 7),
                 (6.0, None, 7),
             ][..],
@@ -1264,6 +1267,8 @@ fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
             70.0,
             &[
                 (3.5, Some(4545.49480856831), 8),
+                (3.85, None, 8),
+                (3.9, None, 8),
                 (4.0, None, 7),
                 (5.0, None, 7),
                 (6.0, None, 7),
@@ -1292,13 +1297,6 @@ fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
             assert_eq!(done.body.faces().len(), faces, "{ang} {d}");
         }
     }
-    let b = rim_notched_at(60.0, 0.0);
-    assert!(matches!(
-        with_cx(|cx| scx_offset::shell(&b, &[], mm(-5.0), Join::Extend, cx)),
-        Err(OffsetError::Unsupported(
-            scx_offset::OffsetUnsupported::TopologyChanges { .. }
-        ))
-    ));
 }
 
 /// The tool notching the rim of [`tilted_notched`]: a cylinder of radius 4 along `y`, the cone
