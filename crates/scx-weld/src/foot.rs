@@ -1958,10 +1958,10 @@ impl Joint<'_> {
     }
 
     /// On a joint between faces, once the toes at the check stations hold: each support's
-    /// strip from the root to the toe proved on its face over the whole joint at the full
-    /// legs ([`Joint::strip_off_face`], the pin's `toes_on_bodies`), whatever the spans and
-    /// shaped ends (stricter than needed, never looser, as the pin's). Nothing on a joint
-    /// along an edge.
+    /// strip from the root to the toe proved on its face over the bead's spans at the full
+    /// legs ([`Joint::strip_off_face`], the pin's `toes_on_bodies`), whatever the shaped ends
+    /// (stricter than needed there, never looser, as the pin's). Nothing on a joint along an
+    /// edge.
     fn strips_on_faces(
         &self,
         plan: &Plan,
@@ -1972,7 +1972,7 @@ impl Joint<'_> {
             return Ok(());
         }
         for (i, sup) in self.supports.iter().enumerate() {
-            match self.strip_off_face(i, budget, cx)? {
+            match self.strip_off_face(i, &plan.within, budget, cx)? {
                 Strip::Held => {}
                 Strip::Off(at) => return Err(self.toe_off(i, sup.leg, at, plan, budget, cx)?),
                 Strip::Unproved(at) => return Err(self.strip_not_proved(i, at)),

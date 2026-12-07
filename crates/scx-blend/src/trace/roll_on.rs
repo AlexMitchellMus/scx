@@ -126,7 +126,9 @@ pub(crate) fn piece(
         _ => run.blend().size(),
     };
     let side = round.side();
-    match march_piece(body, run, size, at, swap, side, tol, scale, budget, stop)? {
+    match march_piece(
+        body, run, size, at, swap, side, tol, scale, false, budget, stop,
+    )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         _ => Ok(None),
     }
@@ -174,11 +176,13 @@ fn smooth_at(
 }
 
 /// A piece of a roll-on as marched: whole where both rails reach the join on their faces,
-/// else its rolled-on rail leaves its face first (at a [`TraceEnd::Boundary`]), the kept
-/// rail reaching the join.
+/// else one rail leaves its face first (at a [`TraceEnd::Boundary`]), the other reaching the
+/// join: the rolled-on rail, or (row `PF1929`, where the march lets it) the kept one.
 pub(crate) struct Marched {
     pub(crate) run: Run,
     pub(crate) whole: bool,
+    /// The rail that left its face before the join, where one did (not at a free end).
+    pub(crate) left: Option<usize>,
 }
 
 /// The piece of `run` past `at` with slot `swap`'s support swapped for the face `at.onto`'s
@@ -186,6 +190,12 @@ pub(crate) struct Marched {
 /// roll-on piece: `run`'s kept rail does not run on to the join, the first ball is not the
 /// run's, a foot starts off its face, or the march leaves the faces otherwise than by the
 /// rolled-on rail alone.
+///
+/// With `kept_may_leave` (row `PF1929`, a roll-on across both seams at a join, [`chained`]),
+/// the kept rail may leave its face before the join instead, across the seam of its own side
+/// that `run`'s kept rail crossed too: the piece runs from `at` to the join all the same (its
+/// kept face's surface continued past that seam), and is not whole; the rail's own crossing
+/// on the piece is read after ([`crate::leave::leaves_in`]).
 #[allow(clippy::too_many_arguments)]
 fn march_piece(
     body: &Brep,
@@ -196,6 +206,7 @@ fn march_piece(
     side: Side,
     tol: f64,
     scale: f64,
+    kept_may_leave: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Marched>, TraceError> {
@@ -217,6 +228,11 @@ fn march_piece(
         // and the piece runs to the run's end, the join's section (row PF1001: at a turned joint
         // not the edge's end, but the section holding the next link's ball)
         Toward::Join if kept_end == Some(TraceEnd::Join { vertex: at.vertex }) => {
+            run.lims.get(at.end).copied()
+        }
+        // row PF1929: the run's kept rail left its face too before the join (across its own
+        // side's seam there), so the piece still runs to the join's section
+        Toward::Join if kept_may_leave && matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
             run.lims.get(at.end).copied()
         }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
@@ -390,11 +406,22 @@ fn march_piece(
     // BL16u)
     // at a free end both rails leave their faces before the limit instead
     let left = leg.exits.iter().all(Option::is_some);
-    let reached = leg.reached == limit && pick(&leg.exits, keep).is_none();
+    // row PF1929: with `kept_may_leave` one rail of the two may leave, the kept one too
+    let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left);
+    let reached = leg.reached == limit && kept_on;
     if leg.out || (if free { !left } else { !reached }) {
         return Ok(None);
     }
     let exit = *pick(&leg.exits, swap);
+    let gone = if free {
+        None
+    } else if exit.is_some() {
+        Some(swap)
+    } else if pick(&leg.exits, keep).is_some() {
+        Some(keep)
+    } else {
+        None
+    };
     let mut spans: Vec<RailSpan> = leg.spans;
     let mut joints = leg.joints;
     if dir < 0.0 {
@@ -413,7 +440,9 @@ fn march_piece(
     for (j, end) in ends.iter_mut().enumerate() {
         if let Some(slot) = end.get_mut(at.end) {
             *slot = match (leg.exits.get(j).copied().flatten(), at.to) {
-                (Some(bracket), _) if j == swap || free => TraceEnd::Boundary { bracket },
+                (Some(bracket), _) if j == swap || free || gone == Some(j) => {
+                    TraceEnd::Boundary { bracket }
+                }
                 (_, Toward::Join) => TraceEnd::Join { vertex: at.vertex },
                 (_, Toward::End) => TraceEnd::RunsOut { t: limit },
             };
@@ -421,7 +450,7 @@ fn march_piece(
     }
     for (j, r) in rails.iter_mut().enumerate() {
         if let Some(bracket) = leg.exits.get(j).copied().flatten()
-            && (j == swap || free)
+            && (j == swap || free || gone == Some(j))
         {
             *r = lo_hi(bracket[1]);
         }
@@ -470,7 +499,8 @@ fn march_piece(
             retried: run.retried(),
             join_cuts: [None; 2],
         },
-        whole: free || exit.is_none(),
+        whole: free || gone.is_none(),
+        left: gone,
     }))
 }
 
@@ -485,6 +515,13 @@ const MOST_PIECES: usize = 8;
 /// such a roll-on: a piece is not built ([`march_piece`]), leaves its face otherwise than
 /// across a smooth seam, or the last piece's faces are not a link's at the join.
 ///
+/// `across` (row `PF1929`, the pin's #26014): the join is where both of `run`'s faces end at
+/// smooth seams, so the next link shares neither, and each of `run`'s rails crosses its seam
+/// before the join. The rail that crosses first rolls on at `at`; on that piece the kept rail
+/// crosses its own seam ([`march_piece`]'s `kept_may_leave`) and rolls on there in turn, so
+/// the last piece runs on both faces of the next link. A piece whose rolled-on rail leaves
+/// again (the `BL16u` chain) is not this roll-on.
+///
 /// # Errors
 ///
 /// The march's own, the crossing's ([`crate::leaves`]), the budget's and the stop's.
@@ -495,6 +532,7 @@ pub(crate) fn chained(
     k: usize,
     at: Crossing,
     boundary: EdgeId,
+    across: bool,
     tol: f64,
     scale: f64,
     budget: &mut Budget,
@@ -524,6 +562,7 @@ pub(crate) fn chained(
             side,
             tol,
             scale,
+            across,
             budget,
             stop,
         )?
@@ -544,7 +583,11 @@ pub(crate) fn chained(
             return Ok(next.map(|n| (pieces, n)));
         }
         // the rolled-on rail leaves its face before the join: across a smooth seam, it
-        // rolls on again from there
+        // rolls on again from there; `across`, the kept rail does, onto its side's face
+        let rail = if across { 1 - swap } else { swap };
+        if m.left != Some(rail) {
+            return Ok(None);
+        }
         let leaves = match crate::leave::leaves_in(body, &m.run, true, [false; 2], budget, stop) {
             Ok(ls) => ls,
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
@@ -552,7 +595,7 @@ pub(crate) fn chained(
         };
         let Some(l) = leaves
             .iter()
-            .find(|l| l.rail() == swap && l.end() == at.end && l.smooth())
+            .find(|l| l.rail() == rail && l.end() == at.end && l.smooth())
         else {
             return Ok(None);
         };
@@ -562,7 +605,7 @@ pub(crate) fn chained(
             end: at.end,
             vertex: at.vertex,
             onto: l.onto(),
-            rail: swap,
+            rail,
             to: at.to,
         };
         pieces.push((at, boundary, m.run));
@@ -603,7 +646,9 @@ pub(crate) fn to_end(
         return Ok(None);
     };
     let size = run.blend().size();
-    match march_piece(body, run, size, at, swap, side, tol, scale, budget, stop)? {
+    match march_piece(
+        body, run, size, at, swap, side, tol, scale, false, budget, stop,
+    )? {
         Some(p) if p.whole => Ok(Some(p.run)),
         _ => Ok(None),
     }

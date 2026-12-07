@@ -2,9 +2,10 @@
 //! The stitch's truth tests (74 §4.4, ST4), each judged against the solid the sheets came
 //! from and against closed forms, never against the pin's output.
 //!
-//! - *Exploded recipes:* testkit bodies and Boolean results taken apart into one sheet per
-//!   face and stitched back are the same solid: shells, faces, edges and vertices, the
-//!   closed-form volume and area through `scx-mass`, and `scx-check`'s contract.
+//! - *Exploded recipes:* testkit bodies taken apart into one sheet per face and stitched
+//!   back are the same solid: shells, faces, edges and vertices, the closed-form volume and
+//!   area through `scx-mass`, and `scx-check`'s contract. (Boolean results: scx-boolean's
+//!   `stitched_back.rs`, since scx-stitch sits below scx-boolean.)
 //! - *Perturbation:* one sheet moved just inside the coincidence stitches; just outside it
 //!   joins nothing, with the typed report.
 //! - *Permutation:* any order of the sheets gives the same bits.
@@ -20,7 +21,6 @@
 use std::collections::BTreeSet;
 use std::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, FaceSide};
 use scx_check::{Contacts, contract};
@@ -160,32 +160,6 @@ fn exploded_random_recipes_are_the_same_solid() {
             same_solid(&body, None, &format!("{kind:?} seed {seed}"));
         }
     }
-}
-
-fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
-    let doc = Document::default();
-    let mut scratch = Scratch::new();
-    let settings = Settings::new();
-    let stop = Stop::new();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx).unwrap().body
-}
-
-#[test]
-fn exploded_boolean_results_are_the_same_solid() {
-    // Unit cubes: [0,1]^3 and [1/2,3/2]^3 overlap in an eighth.
-    let (a, b) = (cube(0.0, 1.0), cube(0.5, 1.0));
-    let union = boolean_of(&a, &b, BooleanOp::Union);
-    let cut = boolean_of(&a, &b, BooleanOp::Subtract);
-    let both = boolean_of(&a, &b, BooleanOp::Intersect);
-    // The L-shaped difference has the cube's area: the notch swaps three faces for three.
-    same_solid(&union, Some((1.875, 6.0 + 6.0 - 1.5)), "union");
-    same_solid(&cut, Some((0.875, 6.0)), "difference");
-    same_solid(&both, Some((0.125, 1.5)), "intersection");
-    // A cube less a smaller cube cutting through a corner, then a cylinder of faces.
-    let small = cube(0.75, 0.5);
-    let notched = boolean_of(&a, &small, BooleanOp::Subtract);
-    same_solid(&notched, Some((1.0 - 0.015_625, 6.0)), "notched");
 }
 
 /// The sheets of `body` exploded, the sheet of face `moved` translated by `by`, then
@@ -395,7 +369,8 @@ fn shuffled(n: usize, mut seed: u64) -> Vec<usize> {
 
 #[test]
 fn permuted_sheets_give_the_same_bits_for_every_recipe() {
-    let (a, b) = (cube(0.0, 1.0), cube(0.5, 1.0));
+    // The Boolean union's case is scx-boolean's
+    // `permuted_sheets_of_a_boolean_union_give_the_same_bits` (scx-stitch is below it).
     let bodies = [
         solid(Kind::Block, 2, 2),
         solid(Kind::Cylinder, 0, 5),
@@ -404,7 +379,6 @@ fn permuted_sheets_give_the_same_bits_for_every_recipe() {
         solid(Kind::Torus, 0, 3),
         solid(Kind::Holed, 0, 2),
         solid(Kind::Cavity, 0, 1),
-        boolean_of(&a, &b, BooleanOp::Union),
     ];
     for (k, body) in bodies.iter().enumerate() {
         let sheets = explode(body, |_| false);

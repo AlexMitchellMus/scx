@@ -576,3 +576,198 @@ fn seams_that_failed_the_sweep_build_at_their_neighbours_volume() {
     let side = blend_opening(99.5938, 0.5, Size::Radius(mm(0.6)), Section::Circle);
     assert_twin(side, (16_545.830_181_382, 10), "PF540 seam 99.5938");
 }
+
+/// The pin's `radial_hole` (solidcore#3474): a cylinder r 10 about +Z from 0 to `height`, its
+/// seam the line at +X (y = 0), with a blind radial hole r 2 at each of `zs`, from 4 outside
+/// the wall in to 6 from the axis, the hole's axis turned `turn` degrees about +Z from +X and
+/// `off` to its left, its own seam at its bottom. At `turn` 0 and `off` 2 + 1e-5 the hole's
+/// wall passes 1e-5 from the seam: the cut leaves the mouth touching the seam, split there in
+/// two, the seam in two there too. The same hole a quarter turn round is the same solid, its
+/// seam far from the hole.
+fn radial_hole(turn: f64, off: f64, height: f64, zs: &[f64]) -> Brep {
+    let doc = Document::default();
+    let mut body = cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(height),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = fmath::sin_cos(turn.to_radians());
+    for &z in zs {
+        let frame = Frame::new(
+            Point3::new(6.0 * c - off * s, 6.0 * s + off * c, z),
+            Vec3::new(c, s, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let tool = cylinder(&frame, mm(2.0), mm(8.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        body = with_cx(|cx| boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body);
+    }
+    body
+}
+
+/// The mouth of [`radial_hole`]'s hole at height `z`: its edges between the cylinder r 10 and
+/// the hole's wall, the top piece (through the top of the mouth, where the wall at `z` + 2
+/// meets the cylinder) first.
+fn mouth(b: &Brep, turn: f64, off: f64, z: f64) -> Vec<EdgeId> {
+    let (s, c) = fmath::sin_cos(turn.to_radians());
+    let x = (100.0 - off * off).sqrt();
+    let top = nearest_edge(b, Point3::new(x * c - off * s, x * s + off * c, z + 2.0));
+    let (tc, tf) = (b.edge(top).unwrap(), |e: &scx_brep::Edge<'_>| {
+        let mut on: Vec<_> = e.fins().map(|f| f.face).collect();
+        on.sort_unstable();
+        on
+    });
+    let mut out = vec![top];
+    out.extend(
+        b.edges()
+            .filter(|e| e.id() != top && tf(e) == tf(&tc))
+            .map(scx_brep::Edge::id),
+    );
+    out
+}
+
+/// `size` and `section` on each of `asks`' edges (one ask a list) of `b`: the volume and
+/// the face, edge and vertex counts of the body, which with `checked` checks without a
+/// finding. A check costs about ten times the blend here (2 to 17 s in the test profile), so
+/// one body under test a kind is checked: the others are compared by volume and counts with
+/// it or with the twins, as the pin compares them.
+fn blended_counts(
+    b: &Brep,
+    asks: &[(Vec<EdgeId>, Size, Section)],
+    checked: bool,
+) -> Result<(f64, [usize; 3]), String> {
+    let asks: Vec<BlendAsk> = asks
+        .iter()
+        .map(|(edges, size, section)| BlendAsk {
+            edges: edges.clone(),
+            size: size.clone(),
+            section: *section,
+        })
+        .collect();
+    let out = with_cx(|cx| blend_with(b, &asks, &BlendOptions::default(), cx))
+        .map_err(|e| format!("{e:?}"))?
+        .done
+        .body;
+    if checked {
+        let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+        if let Some(f) = report.list.first() {
+            return Err(format!("{f:?}"));
+        }
+    }
+    Ok((
+        vol(&out),
+        [
+            out.faces().len(),
+            out.edges().count(),
+            out.vertices().count(),
+        ],
+    ))
+}
+
+/// The two kinds the pin's #3474 tests take: a round and an equal chamfer of `size`.
+fn kinds(size: f64) -> [(&'static str, Size, Section); 2] {
+    [
+        ("round", Size::Radius(mm(size)), Section::Circle),
+        (
+            "chamfer",
+            Size::Chamfer(Chamfer::Equal(mm(size))),
+            Section::Chord,
+        ),
+    ]
+}
+
+/// The pin's `a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin`
+/// (solidcore#3474, the pin's `seam_pieces::seam_touch`): a round or chamfer of 0.3 on the
+/// mouth of a blind radial hole whose wall passes 1e-5 from the cylinder's seam builds the
+/// solid its twin a quarter turn round builds: a body with the twin's counts (faces, edges,
+/// vertices) and volume, which checks clean. The mouth touches the seam, split there in two,
+/// and is picked by its top piece alone (run on into the other across the hole's own seam,
+/// #2864) or by both. The seam is turned off the mouth and the pieces joined; blended across
+/// the touch, each side's blend loops on the cylinder (`Loop`).
+#[test]
+fn a_blend_on_a_hole_s_mouth_a_hair_off_the_seam_equals_its_twin() {
+    let off = 2.0 + 1e-5;
+    let mut failed = Vec::new();
+    for (name, size, section) in kinds(0.3) {
+        let twin = radial_hole(90.0, off, 20.0, &[10.0]);
+        let picked = mouth(&twin, 90.0, off, 10.0);
+        assert_eq!(picked.len(), 1, "the twin's mouth is one closed edge");
+        let reference = blended_counts(&twin, &[(picked, size.clone(), section)], false)
+            .unwrap_or_else(|e| panic!("{name} on the twin a quarter turn round: {e}"));
+        let body = radial_hole(0.0, off, 20.0, &[10.0]);
+        let both = mouth(&body, 0.0, off, 10.0);
+        assert_eq!(both.len(), 2, "the mouth's pieces");
+        // the body is checked once a kind, picked by both pieces
+        for (picks, checked) in [(vec![both[0]], false), (both.clone(), true)] {
+            match blended_counts(&body, &[(picks.clone(), size.clone(), section)], checked) {
+                Ok(got)
+                    if (got.0 - reference.0).abs() < 1e-7 * reference.0 && got.1 == reference.1 => {
+                }
+                Ok(got) => failed.push(format!(
+                    "{name} on {picks:?}: {got:?} against the twin's {reference:?}"
+                )),
+                Err(e) => failed.push(format!("{name} on {picks:?}: {e}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart`
+/// (solidcore#3474): two of [`radial_hole`]'s holes at z 8 and z 22 of a cylinder r 10, h 30,
+/// both walls 1e-5 from its seam, so that both mouths touch the seam. A round or chamfer on
+/// the first mouth at 0.3 and on the second mouth's two pieces at 0.3 and 0.5 is refused or
+/// keeps both sizes: its body is neither the one with the second mouth at 0.3 all round nor
+/// the one at 0.5, which both build. Turning the seam off the first mouth joins the pieces at
+/// every vertex the seam ended at, and an edge joined of two pieces takes one size.
+#[test]
+fn a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart() {
+    let off = 2.0 + 1e-5;
+    let body = radial_hole(0.0, off, 30.0, &[8.0, 22.0]);
+    let [first, other] = [8.0, 22.0].map(|z| mouth(&body, 0.0, off, z));
+    assert_eq!(
+        (first.len(), other.len()),
+        (2, 2),
+        "each mouth in two pieces"
+    );
+    let mut failed = Vec::new();
+    for ((name, at3, section), (_, at5, _)) in kinds(0.3).into_iter().zip(kinds(0.5)) {
+        // the second mouth's pieces at `second`, one ask a size
+        let blended_at = |second: [&Size; 2]| {
+            let mut asks = vec![(first.clone(), at3.clone(), section)];
+            if second[0] == second[1] {
+                asks.push((other.clone(), second[0].clone(), section));
+            } else {
+                asks.push((vec![other[0]], second[0].clone(), section));
+                asks.push((vec![other[1]], second[1].clone(), section));
+            }
+            blended_counts(&body, &asks, false)
+        };
+        // the second mouth at one size all round: both mouths' seams are turned off the chain
+        let all = [&at3, &at5].map(|one| {
+            let got = blended_at([one, one]);
+            if let Err(e) = &got {
+                failed.push(format!(
+                    "{name} with the second mouth at {one:?} all round: {e}"
+                ));
+            }
+            got
+        });
+        let Ok(mixed) = blended_at([&at3, &at5]) else {
+            continue;
+        };
+        for got in all.into_iter().flatten() {
+            if (mixed.0 - got.0).abs() < 1e-7 * got.0 && mixed.1 == got.1 {
+                failed.push(format!(
+                    "{name}: the second mouth at 0.3 and 0.5 built {mixed:?}, as at one size"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
