@@ -54661,3 +54661,16 @@ sampled: none new (the route's `FittedForm` stays). retries: none (no new fallba
 
   A body with no wide accuracy pays one scan. A wide one pays the gap brackets, the clearance searches and one finish (`// perf:` in tighten.rs).
 - sampled: none. retries: none. slow-downs: heal of a body with wide accuracies, +15-16% (declared, the pin's own added work). solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-2 port slice 3 as built (12-06, area-ledger-ops2-3): ops rows that other slices finished
+
+- `solidcore_ops::bead::beads_with` -> ported (`scx_weld::beads::beads_with`). Its one gap, `OutsideCorner::Mitre`, landed with ledger-weld-1.
+- `solidcore_ops::spline_space::embed` -> replaced by `scx_nurbs::embed::NurbsCurve::embed`. The ops entry only forwards the kernel's general embed, which nurbs slice 3 ported whole.
+- `solidcore_ops::trim::remove_extended_feature` -> ported. #26977 changes it only by the refusal's operation name (`remove_round_junction` became `remove_extending_neighbours`). The behaviour #26977 adds is in the app's Delete Face (`kernel/delete_face.rs`). It uses `remove_extending_neighbours`, whose own row stays partial (scx-local: cone, torus and NURBS rings, spheres short of the turn).
+- Left in ops, waiting on other areas:
+  - `offset::{by_kind, offset_refused}` need the offset area's re-pin rows. #26282: the fold's point and the largest wall searched from it (`sheets::{surface_point, descend, wall_from}`). #25742: `overhang.rs`. #26445: `thin_features` dome void. #26392: `periodic_boundary` seam incidence. All are unmapped offset rows.
+  - `offset::{thicken, faces_move_refused}` (offset area).
+  - `sweep::*` (make/sweep builders).
+  - `trim` ring-groove rows (scx-local, PS23).
+  - `face_surface::planar_tensor` (app-level T-spline import, deferred).
+- Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
