@@ -57210,3 +57210,13 @@ Test and ledger slice. No kernel code changed.
 - Left in io: the five `kernel.rs` big-net volume-sign rows (`sign_cells_estimate`, `over_budget` and the control counters). The pin refuses a shell up front when its estimate passes 16384 cells. scx runs `volume_sign` under the build's `Budget`. Whether an up-front estimate is wanted is a budget-design question for the coordinator.
 - CI time: the two tests add about 3 s to the tests job (`tp_step` 2.5 s, 4 imports; `analytic` 0.5 s).
 - sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-8 slice 1 as built (12-06, area-ledger-ops-8-1): the io big-net volume-sign rows
+
+Ledger slice. No code changed.
+
+- `solidcore_step::kernel::{sign_cells_estimate, over_budget, curve_controls, pcurve_controls, surface_controls}` -> replaced by `scx_mass::volume_sign` under the build's `Budget` (coordinator ruling 12-07).
+  - The pin estimates a shell's starting enclosure cells from its control counts and refuses before evaluating any when the estimate passes 16384 (`BIG_NET_SIGN_CELLS`).
+  - scx has one budget mechanism: `volume_sign` takes the build's `Budget` and `Stop` and stops with a typed refusal when it is spent. An up-front estimate would be a second, guessed budget.
+  - If a case shows the budget spent where the pin refused fast, it gets an SD row.
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
