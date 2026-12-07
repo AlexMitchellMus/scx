@@ -1250,7 +1250,9 @@ fn screwed(
 /// # Errors
 ///
 /// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
-///   (`Region::with_pinches`), not held here yet.
+///   (`Region::with_pinches`) unless the path is one straight line and the frame perpendicular
+///   or parallel with no twist or scale, `plane` at the path's start square to it (the pin's
+///   linear sweep, the region's extrusion).
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
 ///   its tangent and its plane neither crosses the path (a plane that does carries the profile
@@ -1285,11 +1287,36 @@ pub fn sweep(
     frame: &PathFrame,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
-    // a pinch (`Region::with_pinches`) is not held here yet: refused by name
-    profile.unpinched()?;
     let doc = cx.doc;
     cx.stop.check()?;
     check(frame, doc.resolution().zone().mm())?;
+    // A pinch (`Region::with_pinches`, PF1656) is held only along one straight line, square
+    // to it at its start: the pin's linear sweep (`ops::sweep::sweep_placed` takes any path
+    // `path_as_line` reads as a line to `create_linear_sweep`), the plain sweep's
+    // (`walls::build`). A profile kept parallel with no twist or scale is that sweep there
+    // too. Any other route refuses it by name.
+    let linear;
+    let frame = if profile.pinches().is_empty() {
+        frame
+    } else {
+        let lawless = matches!(
+            frame,
+            PathFrame::Shaped(Shape {
+                orientation: Orientation::Perpendicular | Orientation::Parallel { .. },
+                twist,
+                end_scale,
+            }) if *twist == 0.0 && *end_scale == 1.0
+        );
+        let zone = doc.resolution().zone().mm();
+        if !(lawless
+            && walls::straight(path, *doc).is_some()
+            && along::starts_on(plane, path, zone)?)
+        {
+            profile.unpinched()?;
+        }
+        linear = PathFrame::Shaped(Shape::PLAIN);
+        &linear
+    };
     let square;
     let frame = match upright_square(frame, path) {
         Some(f) => {

@@ -69,6 +69,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 - [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
+- [`pinched-profile-turned-loses-its-holes`](#pinched-profile-turned-loses-its-holes): a revolve of a profile whose loops touch at a point passes its check but leaves the holes out; its translate sweep along an arc fills them.
 
 **Wrong intersections, projections and sections**
 
@@ -2146,6 +2147,24 @@ Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_ta
 - scx: 19.06296387833843, 1e-14 from the truth.
 
 Evidence: scx-make tests/sweep_screw.rs `a_block_bored_beside_the_axis_screwed_has_its_swept_volume` (row PF1939).
+
+### `sphere-quarter-union-inside-out`
+
+**The pin's union of a ball's lower quarter with the same ball's upper half, quarter first, gives a body its own mass refuses.** The ball of radius 8 about (40, 8, 10) (`make_sphere` at the origin, not turned, then moved); its lower quarter is its intersection with the box 20 x 20 x 10 turned -45 degrees about z with its corner at (40, 8, 0) (the wedge between the half-planes at -45 and 45 degrees, z below 10); the upper half is the same ball turned by pi about z intersected with the box from (20, -12, 10) of size 40 x 40 x 10. The quarter's sphere face holds its seam.
+- The truth: five quarters of a half ball, 2/3 pi 8^3 x 1.25 = 1340.41286553164 mm^3, one solid.
+- The pin (303f928276, probe): the union quarter first answers a body (4 faces, 8 edges, 6 vertices) whose `mass_properties` refuses it ("nonpositive mass or volume"); the other order builds 1340.4128655316454. With the quarter cut from the turned ball (its seam off the quarter) both orders build the truth.
+- scx: both orders build one solid of 4 faces and the truth's volume.
+
+Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joins_the_upper_half` (row PF1942).
+
+### `pinched-profile-turned-loses-its-holes`
+
+**The pin's revolve of a profile whose loops touch at a point builds a body that passes its check but leaves the holes out of the volume, and its translate sweep of one along an arc fills the hole.** The WR-591 plate (the 10 x 6 outline and the triangle `(0, 3), (2, 3.5), (2, 2.5)` touching it at `(0, 3)`) and a 10 x 6 plate with two triangles touching each other at `(5, 2)`, revolved a whole turn by `ops::sweep::revolve` (cap on) about a line 5 off the plate, and swept by `sweep_placed`.
+- The truth (Pappus, the holes' areas and centroids in closed form): the plate about `x = -5` along y is `2 pi (600 - 19/3)` = 3730.1176773623 mm^3, about `y = -5` along x `2 pi 472` = 2965.6634649888; the two-triangle plate about `x = -5` is 3510.2061916110 and about `y = -5` 2827.4333882308. Along the arc of radius 20 through 0.5 rad (about y), translated, the plate is `59 * 20 sin 0.5` = 565.7221355530.
+- The pin (303f928276, probe): every revolve passes `check(CheckLevel::All)`, but at 3769.9111843078 (`2 pi 600`, the outline alone), 3015.9289474462 (`2 pi 480`), 3744.7784430790 and 3028.4953180606; a part turn of the same profiles is refused status 1001; the translate sweep along the arc is 584.8991570971 (`61 * 20 sin 0.5`, the hole added). A plate with the triangle clear of the outline revolves right (3723.8344920551). Along a straight line both plates sweep right (`A l`).
+- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`.
+
+Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`; research 88 "ledger-surface-9 slice 1 as built".
 
 ## Fixed in solidcore
 

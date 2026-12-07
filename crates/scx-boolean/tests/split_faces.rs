@@ -1260,3 +1260,66 @@ fn nurbs_sections_touching_on_a_rod() {
         );
     }
 }
+
+/// A circle cut round a rod's side, across its seam, crossed by two line cuts either side of
+/// the seam: a sphere tool about (0, 0, 5) of radius sqrt 34 meets the side (radius 5, z 0 to
+/// 10) in the circles z = 2 and z = 8, and an upright cylinder tool about (5, 0) of radius 1
+/// in the rulings at angle +-t, t = atan2(sqrt 0.99, 4.9). A whole circle on the side has no
+/// pcurve in one piece, so the pair was `SplitUnsupported::Crossing` met in uv; met in space
+/// (the pin's `global_curve_intersect`) each line crosses each circle once. The side parts
+/// into the three bands (heights 2, 6, 2), each into the strip between the rulings (2 t wide)
+/// and the rest; a piece across the seam may come as two faces, so each region's area is
+/// summed against its closed form.
+#[test]
+fn a_circle_across_the_seam_crossed_by_rulings() {
+    let doc = Document::default();
+    let body = rod(doc);
+    let side = body
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let (s, c) = (
+        ball([0.0, 0.0, 5.0], 34.0_f64.sqrt()),
+        upright(5.0, 0.0, 1.0),
+    );
+    let tools = [Tool::Surface(&s), Tool::Surface(&c)];
+    let (done, owed) = cut_owing(&body, &[side], &tools);
+    let done = done.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(owed.is_empty(), "{owed:?}");
+    covers(&body, &[side], &done);
+    let t = scx_num::fmath::atan2(0.99_f64.sqrt(), 4.9);
+    // Each piece by the band and side of the rulings its middle lies in.
+    let mut regions: BTreeMap<(i32, bool), f64> = BTreeMap::new();
+    for p in pieces(&done, side) {
+        let f = done.body.face(p).unwrap();
+        let uv = f.record().uv_extent().unwrap();
+        let mid = f.surface().point(scx_num::vector2d::Point2::new(
+            0.5 * (uv.x_interval().min() + uv.x_interval().max()),
+            0.5 * (uv.y_interval().min() + uv.y_interval().max()),
+        ));
+        let band = if mid.z < 2.0 {
+            0
+        } else if mid.z < 8.0 {
+            1
+        } else {
+            2
+        };
+        let strip = scx_num::fmath::atan2(mid.y, mid.x).abs() < t;
+        *regions.entry((band, strip)).or_default() += area(&done.body, p);
+    }
+    assert_eq!(regions.len(), 6, "{regions:?}");
+    for ((band, strip), got) in regions {
+        let h = if band == 1 { 6.0 } else { 2.0 };
+        let turn = if strip { 2.0 * t } else { 2.0 * PI - 2.0 * t };
+        close(got, 5.0 * turn * h);
+    }
+    // A vertex at each of the four crossings.
+    for (y, z) in [(1.0, 2.0), (1.0, 8.0), (-1.0, 2.0), (-1.0, 8.0)] {
+        let at = Point3::new(4.9, y * 0.99_f64.sqrt(), z);
+        assert!(
+            done.body.vertices().any(|v| v.point().distance(at) <= 1e-6),
+            "a vertex at {at:?}"
+        );
+    }
+}
