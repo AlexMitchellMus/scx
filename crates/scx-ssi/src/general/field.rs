@@ -183,8 +183,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
-    StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
-    off_pole, off_rim, range, rim, root, strict_sign,
+    StallAt, Trace, box_groups, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal,
+    lerp, link, off_pole, off_rim, range, rim, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -2692,26 +2692,10 @@ fn touches(
             return Err(unresolved(&n.bbox));
         }
     }
-    let mut parent: Vec<usize> = (0..near.len()).collect();
-    for (i, a) in near.iter().enumerate() {
-        for (j, b) in near.iter().enumerate().skip(i + 1) {
-            if !a.bbox.are_disjoint(&b.bbox, tol) {
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                if let Some(p) = parent.get_mut(ri.max(rj)) {
-                    *p = ri.min(rj);
-                }
-            }
-        }
-    }
+    let boxes: Vec<Extent3d> = near.iter().map(|n| n.bbox).collect();
     let mut out_touches = Vec::new();
-    for g in 0..near.len() {
-        if root(&mut parent, g) != g {
-            continue;
-        }
-        let members: Vec<&Near> = (0..near.len())
-            .filter(|&k| root(&mut parent, k) == g)
-            .filter_map(|k| near.get(k))
-            .collect();
+    for group in box_groups(&boxes, tol) {
+        let members: Vec<&Near> = group.iter().filter_map(|&k| near.get(k)).collect();
         let zeros = members
             .iter()
             .filter_map(|n| n.zeros)
