@@ -210,6 +210,11 @@ struct Layers {
     /// `[family]`: the feature-family libraries (07 "Feature crates", research 89). Each is
     /// also listed in the library order; none may depend on another in this list.
     family: Vec<String>,
+    /// `[base]`: the libraries an application may link without scx's topology, modelling or
+    /// file crates (PF1668). Each is also listed in the library order; each depends only on
+    /// others in this list, and on a test kit as a dev-dependency: no other workspace crate
+    /// and no crate outside the workspace.
+    base: Vec<String>,
 }
 
 /// `cargo xtask bench`: every benchmark target built in the bench profile, none run.
@@ -257,6 +262,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
     let mut difftest_external = Vec::new();
     let mut tool_external = Vec::new();
     let mut family: Vec<String> = Vec::new();
+    let mut base: Vec<String> = Vec::new();
     let mut libs = 0;
     for line in text.lines() {
         let line = strip_comment(line).trim();
@@ -298,6 +304,13 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
                 family.push(line.to_string());
                 continue;
             }
+            "base" => {
+                if base.iter().any(|b| b == line) {
+                    return Err(format!("layers.txt [base] lists {line} twice"));
+                }
+                base.push(line.to_string());
+                continue;
+            }
             other => return Err(format!("layers.txt: unknown section [{other}]")),
         };
         if out.iter().any(|(n, _)| n == line) {
@@ -312,6 +325,7 @@ fn parse_layers(text: &str) -> Result<Layers, String> {
         difftest_external,
         tool_external,
         family,
+        base,
     })
 }
 
@@ -549,7 +563,9 @@ fn layers(root: &Path) -> Result<String, String> {
 /// A test kit is a dev-dependency only (of a library, difftest or bench crate); nothing
 /// depends on a bench crate. Neither is ever published. A `[family]` crate is a library and
 /// depends (in any table) on no other `[family]` crate: a user takes one feature family
-/// without the others (research 89, R2).
+/// without the others (research 89, R2). A `[base]` crate is a library and depends only on
+/// other `[base]` crates, and on a test kit as a dev-dependency (PF1668): an application
+/// links it without scx's topology, modelling or file crates or any crate outside scx.
 fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     let role_of = |n: &str| layers.roles.iter().find(|(m, _)| m == n).map(|(_, r)| *r);
     let names: Vec<&str> = crates.iter().filter_map(|m| m.name.as_deref()).collect();
@@ -576,7 +592,20 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
             );
         }
         let is_family = |n: &str| layers.family.iter().any(|f| f == n);
+        let is_base = |n: &str| layers.base.iter().any(|b| b == n);
         for (dep, kind) in &manifest.deps {
+            if is_base(name)
+                && !is_base(dep)
+                && !(*kind == Kind::Dev && role_of(dep) == Some(Role::Testkit))
+            {
+                let _ = writeln!(
+                    errors,
+                    "{name} may not depend on {dep} (a [base] crate depends only on other \
+                     [base] crates, and on a test kit as a dev-dependency: an application \
+                     links it without scx's topology, modelling or file crates)"
+                );
+                continue;
+            }
             if is_family(name) && is_family(dep) {
                 let _ = writeln!(
                     errors,
@@ -637,6 +666,11 @@ fn check_layers(layers: &Layers, crates: &[Manifest]) -> String {
     for f in &layers.family {
         if !matches!(role_of(f), Some(Role::Library(_))) {
             let _ = writeln!(errors, "layers.txt [family] lists {f}, not a library");
+        }
+    }
+    for b in &layers.base {
+        if !matches!(role_of(b), Some(Role::Library(_))) {
+            let _ = writeln!(errors, "layers.txt [base] lists {b}, not a library");
         }
     }
     errors
@@ -1964,6 +1998,46 @@ mod tests {
         let e = check_layers(&l, &base(&[]));
         assert!(e.contains("[family] lists d, not a library"), "{e}");
         assert!(parse_layers(&format!("{LAYERS}[family]\nb\nb\n")).is_err());
+    }
+
+    #[test]
+    fn a_base_crate_depends_on_base_crates_only() {
+        let with_c = LAYERS.replacen("b # above a\n", "b # above a\nc\n", 1);
+        let l = parse_layers(&format!("{with_c}[base]\na\nb\n")).unwrap();
+        let with = |b_deps: &'static [&'static str]| {
+            crates(&[
+                ("a", &[]),
+                ("b", b_deps),
+                ("c", &["a", "b"]),
+                ("d", &[]),
+                ("m", &[]),
+                ("k", &[]),
+                ("t", &[]),
+            ])
+        };
+        // A base crate on a base crate, and on a test kit to test with.
+        assert_eq!(check_layers(&l, &with(&["a", "dev:k"])), "");
+        // Not on a library outside the list, though it is below in the order.
+        let l2 = parse_layers(&format!("{with_c}[base]\nc\n")).unwrap();
+        let e = check_layers(&l2, &with(&[]));
+        assert!(e.contains("c may not depend on a (a [base] crate"), "{e}");
+        // Not on a crate outside the workspace, even one [external] allows libraries.
+        let l3 = parse_layers(&format!("{with_c}proptest\n[base]\na\nb\n")).unwrap();
+        let outside: [&'static [&'static str]; 2] = [&["proptest"], &["dev:proptest"]];
+        for deps in outside {
+            let e = check_layers(&l3, &with(deps));
+            assert!(
+                e.contains("b may not depend on proptest (a [base] crate"),
+                "{e}"
+            );
+        }
+        // A test kit as a normal dependency is refused by both rules.
+        let e = check_layers(&l, &with(&["k"]));
+        assert!(e.contains("b may not depend on k (a [base] crate"), "{e}");
+        let l4 = parse_layers(&format!("{LAYERS}[base]\nd\n")).unwrap();
+        let e = check_layers(&l4, &with(&[]));
+        assert!(e.contains("[base] lists d, not a library"), "{e}");
+        assert!(parse_layers(&format!("{LAYERS}[base]\na\na\n")).is_err());
     }
 
     #[test]
