@@ -215,8 +215,13 @@ pub enum ProceduralError {
     SelfIntersecting {
         /// The middle of the piece where the fold was found.
         at: Point2,
-        /// The least radius of curvature there on the offset's side.
+        /// The least radius of curvature on the offset's side: at `at`, or, for an offset's
+        /// fold, the least the pin's wall search reached over the box (the wall a move must
+        /// stay under).
         radius: f64,
+        /// The proof `radius` owes: `Some` where it is sampled, not a certified minimum
+        /// (an offset's wall search, `FoldWall`).
+        owed: Option<scx_num::cert::Owed>,
     },
     /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
     /// piece of the fold check: its partials there are parallel or zero (a pole), so the
@@ -347,7 +352,7 @@ impl fmt::Display for ProceduralError {
                     "the offset's net runs past its base's domain along {axis}"
                 )
             }
-            Self::SelfIntersecting { at, radius } => write!(
+            Self::SelfIntersecting { at, radius, .. } => write!(
                 f,
                 "the offset folds at ({}, {}), where the radius of curvature is {radius}",
                 at.x, at.y

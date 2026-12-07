@@ -56065,6 +56065,71 @@ Area make, core, num, brep, check, bodyq and stitch (successor of ledger-misc-1)
 - sampled: none. retries: none. solidcore bugs: none.
 - slow-downs: none on built cases; this route is new work only on cases refused before.
 - pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
+
+## ledger-offset-9 port slice 1 as built (12-06): the fold's wall, the radial hole off the seam, the fit driver rows
+
+The wall a fold names (pin #26282). An offset refused because it folds names the largest wall
+that fits. scx named the radius of curvature at the middle of the first piece the fold check
+proved folded. The pin searches for the least radius of curvature on the offset's side over the
+face: a 9 x 9 grid on each Bezier patch, then a pattern search from the least sample
+(`largest_wall_among`, `descend`). Where that search gives a radius that is not below the move
+(a bend that tightens to nothing between the samples), the pin also searches from the fold's own
+point (`wall_from`). `scx_surface::procedural::offset::largest_wall` now does the same over the
+fold check's pieces (the box cut at the base's breaks), and its `descend` is the pin's search.
+`ProceduralError::SelfIntersecting` gains `owed: Option<Owed>`. The offset's fold sets it to
+`Owed::FoldWall` (163): the refusal is proved, but the radius is sampled. A draft's fold sets
+`None`. A shell reads this radius as its `WallTooThin` room. For an elliptic cylinder (2 x 1)
+moved 0.8 into its bend, main named 0.576 and the branch names 0.5, the closed form `b^2/a`.
+
+The radial hole a hair off the seam (pin #3475 test). The pin's
+`a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form` is ported to
+`scx-offset` `shell_seam.rs`. The test places the hole 1e-5 off the seam line, 1e-5 across it and
+1e-3 off it, each with a quarter-turn twin. The shell is -1 with the top open. Every result is
+Solid at its closed-form volume (Simpson's rule on the disc integral) to 1e-9. In the first two
+places, scx's boolean puts the mouth through a vertex of the seam, as the pin's does: the body
+has [5, 8, 5] faces, edges and vertices where the twin has [5, 6, 4]. That is the pin's trigger
+for `touching_holes`. scx's seam step carries a seam that its loops split as one edge, so in all
+three places the shell gives the twin's [9, 12, 8]. The pin keeps the mouth split on the outside
+when the hole is 1e-5 across the line, so its shell adds [4, 6, 4] there where scx's adds
+[4, 4, 3]. The two are the same part, and scx's result has fewer edges.
+
+Mapping:
+- `sheets::largest_wall_among` -> `scx_surface::procedural::offset::largest_wall` (whole; the face
+  region is the fold check's box, as for the rest of the check).
+- `sheets::descend` -> `scx_surface::procedural::offset::descend` (whole).
+- `sheets::wall_from` -> `largest_wall` (whole).
+- `sheets::surface_point` -> replaced by `SelfIntersecting::at`: the base uv on the known face.
+- `sheets::offset_net` -> replaced by `Offset::new`. scx fits the definition with
+  `scx_surface::approximate`, which places joints, kinks and seams as the pin's `offset_knots`
+  and `seam_meets` do.
+- `sheets::include_patch_bound` -> replaced by `approximate::net_bound`. The pin uses it as a
+  shortcut in the error-form bound; scx's fit bounds its own pieces.
+- `sheets::sampled_offset`, `sampled_patch_bound` -> not needed. They serve only the pin's
+  "Certify geometry" off setting, and scx has no Fast setting (PF1052 as built; PF1433).
+- `shell_seams::touching_holes` -> replaced by `scx_offset::seams::clear`, through
+  `scx_brep::seam`'s split seam carried whole. Proof: the ported test.
+
+Tests:
+- `shell_seam::a_cylinder_with_a_radial_hole_a_hair_off_its_seam_shells_to_its_closed_form`:
+  the pin's test, ported. The 1e-5-across count is changed on purpose, as described above.
+- `procedural::offset::tests::a_bend_that_tightens_between_the_samples_names_a_wall_less_than_the_distance`:
+  the pin's #26282 unit test, ported. Main passes it too.
+- `procedural::offset::tests::a_fold_names_the_least_radius_over_the_box`: new. It fails on main.
+
+Status lines:
+- sampled: `largest_wall` (offset.rs), `Owed::FoldWall`, on the refusal path only. Every offset
+  fold refusal lands on it. A certified minimum of the radius would need an interval
+  minimisation of the side curvature over the box; that is not built.
+- retries: none.
+- slow-downs: refusal path only, up to 81 shape readings per piece plus two pattern searches of
+  240 readings each. Measured with the scx-surface unit tests, instructions:u, best of 3:
+  - `offsets_past_the_least_radius_are_refused` (5 refusals): 1135.9M -> 1145.7M (+0.87%).
+  - `a_bend...` (4 refusals): 1219.1M -> 1253.7M (+2.8%).
+  - the elliptic test: 1329.9M -> 1336.3M.
+  - the smooth pole test: +0.01%.
+  Built offsets are unchanged.
+- solidcore bugs: none.
+- pin-shape: none.
 ## ledger-blend-11 port slice 1 as built (12-06, area-ledger-blend11-1): PF1897, an equal chamfer's fit kind
 
 - Pin: `fit_size::largest_size_on_its_faces` sizes a constant-radius solver whose two offsets are one (`rolls_a_ball`, `EFF_ZERO (1 + r_0)`) as `FitKind::Radius` of that offset, and only unequal offsets as `FitKind::Scale`; a rolled rail is sized only for `Radius`. `chamfer_fit` reads a radius fit back as `lambda = fit / r_1` (`holds([r1, r1])`), a scale fit as `lambda`. The corner's cusp fit (`make_nx1_corner_topology`'s `fit_kind`) names 0 either way.

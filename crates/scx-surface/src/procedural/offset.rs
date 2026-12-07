@@ -1280,7 +1280,8 @@ fn fold(
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
             return Err(ProceduralError::SelfIntersecting {
                 at: Point2::new(um, vm),
-                radius: least_radius(base, pole, d, um, vm),
+                radius: largest_wall(base, poles, d, (&cu, &cv), [um, vm]),
+                owed: Some(scx_num::cert::Owed::FoldWall),
             });
         }
         let room = um > u0 && um < u1 && vm > v0 && vm < v1;
@@ -1318,16 +1319,142 @@ fn fold(
     Ok(Fold::Clear)
 }
 
-/// The least radius of curvature at `(u, v)` on the offset's side: `1 / k` for the principal
-/// curvature `k` with the largest `k d`.
-fn least_radius(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f64) -> f64 {
+/// The radius `1 / k` of the largest principal curvature `k` on the offset's side (the sign
+/// of `d`) at `(u, v)`, on `pole`'s factor where one holds there; infinite where the surface
+/// bends away or its normal vanishes (the pin's `Derivatives::wall`, `sheets.rs`).
+fn wall(base: &Surface, pole: Option<&PoleFactor>, d: f64, u: f64, v: f64) -> f64 {
     let s = pole.map_or_else(|| shape(base, d, u, v), |p| pole_shape(p, d, u, v));
+    if !(s.w2 > 0.0 && s.w2.is_finite()) {
+        return f64::INFINITY;
+    }
     let w = s.w2.sqrt();
     let h = s.mean / (2.0 * s.w2 * w);
-    let k = s.gauss / s.w2.sqr();
-    let r = (h * h - k).max(0.0).sqrt();
-    let kd = if d >= 0.0 { h + r } else { h - r };
-    1.0 / kd.abs()
+    let g = s.gauss / s.w2.sqr();
+    let r = (h * h - g).max(0.0).sqrt();
+    let k = if d >= 0.0 { h + r } else { r - h };
+    if k > 0.0 { 1.0 / k } else { f64::INFINITY }
+}
+
+/// The samples per side of a piece [`largest_wall`] reads: `0, 1/8, .., 1` (the pin's 9 x 9).
+const WALL_SAMPLES: u8 = 8;
+
+/// The steps of [`descend`]'s pattern search (the pin's 60), from a sixteenth of the piece.
+const DESCEND_STEPS: usize = 60;
+
+/// The largest wall a fold at `fold` leaves, named in its refusal: the least radius of
+/// curvature on the offset's side over the pieces `cuts` (the box cut at the base's breaks),
+/// read on a 9 x 9 grid per piece and then by a pattern search from the least sample
+/// ([`descend`]); where that is not below `|d|` (a bend that tightens to nothing between the
+/// samples), also the search from the fold's own point, whose radius is. The pin's
+/// `largest_wall_among`, `descend` and `wall_from` (`offset/construction/sheets.rs`, #26282).
+///
+/// Sampled, as the pin's: the refusal is proved (the fold at `fold`), the room it names is
+/// the least radius the search reached, not a certified minimum
+/// (the refusal carries `Owed::FoldWall`).
+// perf: refusal path only, 81 shape readings per piece plus up to 480 for the two searches.
+fn largest_wall(
+    base: &Surface,
+    poles: &[PoleFactor],
+    d: f64,
+    (cu, cv): (&[f64], &[f64]),
+    fold: [f64; 2],
+) -> f64 {
+    let pieces = || {
+        cu.windows(2).flat_map(move |u| {
+            cv.windows(2).filter_map(move |v| match (u, v) {
+                ([u0, u1], [v0, v1]) => Some([*u0, *u1, *v0, *v1]),
+                _ => None,
+            })
+        })
+    };
+    let pole_of = |[u0, u1, v0, v1]: [f64; 4]| {
+        pole_at(
+            poles,
+            [Ivl::new(u0, u1), Ivl::new(v0, v1)],
+            [Approach::Above; 2],
+        )
+    };
+    let mut best: Option<(f64, [f64; 4], f64, f64)> = None;
+    for piece in pieces() {
+        let pole = pole_of(piece);
+        let [u0, u1, v0, v1] = piece;
+        let mut here = (f64::INFINITY, 0.5, 0.5);
+        for a in 0..=WALL_SAMPLES {
+            for c in 0..=WALL_SAMPLES {
+                let (s, t) = (
+                    f64::from(a) / f64::from(WALL_SAMPLES),
+                    f64::from(c) / f64::from(WALL_SAMPLES),
+                );
+                let r = wall(base, pole, d, u0 + s * (u1 - u0), v0 + t * (v1 - v0));
+                if r < here.0 {
+                    here = (r, s, t);
+                }
+            }
+        }
+        if best.is_none_or(|b| here.0 < b.0) {
+            best = Some((here.0, piece, here.1, here.2));
+        }
+    }
+    // The piece holding `fold`, with the fold's local point there.
+    let from_fold = || {
+        let [u, v] = fold;
+        pieces()
+            .find(|&[u0, u1, v0, v1]| {
+                u0 < u1 && v0 < v1 && (u0..=u1).contains(&u) && (v0..=v1).contains(&v)
+            })
+            .map(|piece| {
+                let [u0, u1, v0, v1] = piece;
+                let (s, t) = ((u - u0) / (u1 - u0), (v - v0) / (v1 - v0));
+                let r = wall(base, pole_of(piece), d, u, v);
+                (r, piece, s, t)
+            })
+    };
+    // No sample bends that way: the search starts from the fold, a point that does.
+    if best.is_none_or(|b| !b.0.is_finite()) {
+        best = from_fold();
+    }
+    let search = |(r, piece, s, t): (f64, [f64; 4], f64, f64)| {
+        descend(
+            |s, t| {
+                let [u0, u1, v0, v1] = piece;
+                wall(
+                    base,
+                    pole_of(piece),
+                    d,
+                    u0 + s * (u1 - u0),
+                    v0 + t * (v1 - v0),
+                )
+            },
+            (r, s, t),
+        )
+    };
+    let found = best.map_or(f64::INFINITY, search);
+    if found < d.abs() {
+        found
+    } else {
+        found.min(from_fold().map_or(f64::INFINITY, search))
+    }
+}
+
+/// The pattern search of [`largest_wall`] in one piece, its local `(s, t)` in `[0, 1]`, from
+/// the radius `r` at `(s, t)`: steps of a sixteenth along each local axis, halved where none
+/// lowers `wall`, [`DESCEND_STEPS`] times; the least radius reached (the pin's `descend`).
+fn descend(wall: impl Fn(f64, f64) -> f64, (mut r, mut s, mut t): (f64, f64, f64)) -> f64 {
+    let mut step = 1.0 / 16.0;
+    for _ in 0..DESCEND_STEPS {
+        let mut moved = false;
+        for (ds, dt) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
+            let (s2, t2) = ((s + ds).clamp(0.0, 1.0), (t + dt).clamp(0.0, 1.0));
+            let r2 = wall(s2, t2);
+            if r2 < r {
+                (r, s, t, moved) = (r2, s2, t2, true);
+            }
+        }
+        if !moved {
+            step *= 0.5;
+        }
+    }
+    r
 }
 
 /// The knots of a NURBS base inside `over` across which its offset is not twice
