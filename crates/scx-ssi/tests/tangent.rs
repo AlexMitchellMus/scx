@@ -770,3 +770,172 @@ fn a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve
         }
     }
 }
+
+/// A wall tangent to the cylinder along a line and crossing it along another, in one answer:
+/// the wide wall of [`INSIDE_WIDE`] (`x = 10 - y^2 / 10`, over y from -4.3 to 12) against the
+/// cylinder r 10 with its window two radians to each side. The wall meets the cylinder where
+/// `(10 - y^2 / 10)^2 + y^2 = 100`, that is at `y^2 (y^2 - 100) = 0`: touching along `y = 0`
+/// (the line x = 10) and crossing along `y = 10` (the line x = 0, a quarter turn round, in
+/// the window; the other crossing, y = -10, is past the wall). Both are 20 long.
+///
+/// (Row PF815's test of the same pair, `a_wide_wall_crossing_inside_the_window_is_not_left_out`,
+/// accepts a refusal; this one is the closed form: a tangent branch and a crossing branch, with
+/// no node between them, or a typed refusal that names no wrong curve.)
+#[test]
+#[ignore = "PF1829"]
+fn a_tangent_line_beside_a_crossing_line_is_traced_as_both() {
+    let c = cylinder(
+        common::world(),
+        10.0,
+        Sense::Forward,
+        [-2.0, 2.0],
+        [-1.0, 21.0],
+    );
+    let w = wall(INSIDE_WIDE.0, INSIDE_WIDE.1, 0.0);
+    let (r, used) = ask(&(
+        "tangent beside crossing",
+        (&w.0, w.1),
+        (&c.surface, c.extent),
+    ));
+    println!("tangent beside crossing: {used} units");
+    let t = match r {
+        Ok(Answer::Traced(t)) => t,
+        other => panic!("{other:?}"),
+    };
+    assert!(t.touches.is_empty() && t.nodes.is_empty(), "{t:?}");
+    let [a, b] = t.branches.as_slice() else {
+        panic!("{t:?}")
+    };
+    let (tangent, crossing) = if a.contact() == Contact::Tangent {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    on_truth("tangent beside crossing", tangent, |q: Point3| {
+        hypot(q.x - 10.0, q.y)
+    });
+    assert!(
+        (length(tangent) - 20.0).abs() <= 1e-6,
+        "{}",
+        length(tangent)
+    );
+    assert_eq!(crossing.contact(), Contact::Transversal);
+    assert!(
+        (length(crossing) - 20.0).abs() <= 1e-4,
+        "{}",
+        length(crossing)
+    );
+    for q in verts(crossing) {
+        assert!(hypot(q.x, q.y - 10.0) <= 2.0 * TOL, "{q:?}");
+    }
+}
+
+/// A sheet meeting its plane along its rim `v = 0` and along an interior line `v = 1/2`: the
+/// plane `z = 0` of `f` and the sheet `x = 10 u`, `y = 4 v`, `z = c v^3 (v - 1/2)^2` in `f` (a
+/// Bezier quintic in v, no extrusion). The height is zero to the third order on the rim and
+/// to the second at `v = 1/2`, where it does not change sign: so the contact is two tangent
+/// lines, `y = 0` (the sheet's rim) and `y = 2` (its inside), each 10 long, and the sheet is
+/// clear of the plane elsewhere. After [`a_sheet_meeting_a_plane_to_the_third_order_along_its_rim_is_one_tangent_curve`],
+/// with a second contact inside.
+#[test]
+fn a_rim_contact_and_an_interior_contact_are_two_tangent_curves() {
+    let f = frame(p(1.0, -2.0, 0.5), v(0.3, -0.2, 1.0), v(1.0, 0.4, 0.1));
+    let floor = plane_side(f, [-1.0, 11.0], [-1.0, 5.0]);
+    // Power coefficients of z / c in v: v^5 - v^4 + v^3 / 4. Its Bezier ordinates are
+    // `b_i = sum_j C(i, j) / C(5, j) a_j`.
+    let a = [0.0, 0.0, 0.0, 0.25, -1.0, 1.0];
+    let choose = |n: usize, k: usize| -> f64 {
+        (1..=k).fold(1.0, |acc, j| acc * (n + 1 - j) as f64 / j as f64)
+    };
+    let ordinate = |i: usize| -> f64 {
+        (0..=i.min(5))
+            .map(|j| choose(i, j) / choose(5, j) * a[j])
+            .sum()
+    };
+    let sheet = |c: f64| -> Nb {
+        let points = [0.0, 1.0]
+            .iter()
+            .flat_map(|&s| {
+                (0..=5).map(move |i| {
+                    let lift = c * ordinate(i);
+                    let q = f.origin()
+                        + *f.x() * (10.0 * s)
+                        + *f.y() * (4.0 * i as f64 / 5.0)
+                        + *f.z() * lift;
+                    [q.x, q.y, q.z]
+                })
+            })
+            .collect();
+        let knots = |p: usize| {
+            let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            scx_nurbs::KnotVector::new(p, k).unwrap()
+        };
+        let net = scx_nurbs_surface::Net::new(2, 6, points).unwrap();
+        let n = scx_nurbs_surface::NurbsSurface::new(knots(1), knots(5), net, None).unwrap();
+        let e = n.domain();
+        (Surface::Nurbs(Arc::new(n)), e)
+    };
+    // The two lines of contact, as distances from a point: y = 0 and y = 2 in `f`.
+    let off = |q: Point3| {
+        let d = q - f.origin();
+        let z = d.dot(*f.z());
+        [0.0, 2.0]
+            .map(|y| hypot(d.dot(*f.y()) - y, z))
+            .into_iter()
+            .fold(f64::MAX, f64::min)
+    };
+    for c in [20.0, 200.0] {
+        let s = sheet(c);
+        for (form, x, y) in [
+            ("plane first", (&floor.surface, floor.extent), (&s.0, s.1)),
+            ("sheet first", (&s.0, s.1), (&floor.surface, floor.extent)),
+        ] {
+            let name = format!("{c} {form}");
+            let (r, used) = ask(&("rim and inside", x, y));
+            println!("{name}: {used} units");
+            // Each contact as its two ends (a closed-form answer: a tangent line over its span;
+            // a traced one: the first and last vertex of its branch), 10 long on y = 0 and y = 2.
+            let ends: Vec<[Point3; 2]> = match r {
+                Ok(Answer::Closed(Intersection::Pieces { curves, points })) => {
+                    assert!(points.is_empty(), "{name}: {points:?}");
+                    curves
+                        .iter()
+                        .map(|k| {
+                            assert_eq!(k.contact, Contact::Tangent, "{name}");
+                            [k.span.min(), k.span.max()].map(|t| k.curve.point(t))
+                        })
+                        .collect()
+                }
+                Ok(Answer::Traced(t)) => {
+                    assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+                    t.branches
+                        .iter()
+                        .map(|b| {
+                            on_truth(&name, b, off);
+                            let vs = verts(b);
+                            [vs[0], vs[vs.len() - 1]]
+                        })
+                        .collect()
+                }
+                other => panic!("{name}: {other:?}"),
+            };
+            assert_eq!(ends.len(), 2, "{name}: {ends:?}");
+            for [a, z] in &ends {
+                assert!(off(*a) <= 1e-9 && off(*z) <= 1e-9, "{name}: {a:?} {z:?}");
+                assert!(
+                    ((*z - *a).length() - 10.0).abs() <= 1e-6,
+                    "{name}: {a:?} {z:?}"
+                );
+            }
+            let mut ys: Vec<f64> = ends
+                .iter()
+                .map(|[a, _]| (*a - f.origin()).dot(*f.y()))
+                .collect();
+            ys.sort_by(f64::total_cmp);
+            assert!(
+                ys[0].abs() <= 1e-6 && (ys[1] - 2.0).abs() <= 1e-6,
+                "{name}: {ys:?}"
+            );
+        }
+    }
+}
