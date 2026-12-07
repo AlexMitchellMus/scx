@@ -42,6 +42,7 @@
 //! exactly; `over` and the reference stay on the 3-D curve's parameter.
 
 use core::f64::consts::PI;
+use std::borrow::Cow;
 
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -320,6 +321,22 @@ impl OnChart {
     #[must_use]
     pub const fn chart(&self) -> &Chart {
         &self.chart
+    }
+
+    /// A NURBS 3-D curve's knots on this pcurve's parameter (moved by [`Self::shift`],
+    /// which keeps their order) and its degree: where the pcurve may stop being smooth.
+    /// `None` for any other 3-D curve (an analytic one is smooth throughout).
+    #[must_use]
+    pub fn knots(&self) -> Option<(Cow<'_, [f64]>, usize)> {
+        let Curve::Nurbs(n) = &self.curve else {
+            return None;
+        };
+        let knots = if self.shift == ParamShift::NONE {
+            Cow::Borrowed(n.knots())
+        } else {
+            Cow::Owned(n.knots().iter().map(|&k| self.shift.apply(k)).collect())
+        };
+        Some((knots, n.degree()))
     }
 
     /// The span the lift was made over, on the 3-D curve's parameter.
