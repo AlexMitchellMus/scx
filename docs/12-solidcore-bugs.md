@@ -2185,6 +2185,15 @@ Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`
 
 Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius` (row PF1947).
 
+### `torus-end-overflow-moved-edge-refused`
+
+**The pin refuses a cliff overflow past a toroidal end face just past the cliff, and builds it a little further on.** The 10 x 20 x 30 box less the torus of radii 25 and 20 about the upright axis through (5, 56.23), centred at z = 15; its top edge x = 10, z = 30 rounded `r`. Past r = 10 the rail on the top runs off its far edge x = 0, and the round ends on the torus continued (#26204). The end face's edges with the sides x = 0 and x = 10 are spiric sections.
+- The truth: the box less the torus's cut less the round's corner section, as the cone case of `cylinder_end_overflow` (the end `y = 56.23 - sqrt(R(z)^2 - (x - 5)^2)`, `R(z) = 25 + sqrt(400 - (z - 15)^2)`), by nested Simpson: 3891.25028045 at r 6, 3681.59389756 at r 9.9, 3534.07181356 at r 12.
+- The pin (303f928276, probe): builds r 6, 9.9 and 12 at the truth (3534.0718134059 at r 12); refuses r 10.01, `CreaseTrimNotBuilt(MovedEdgeLeavesGeometry)` in `trim_at_creases`.
+- scx: builds all four at the truth to 1e-10 relative, Class::Solid.
+
+Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued` (ledger-blend-50 slice 2).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
