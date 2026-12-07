@@ -56,13 +56,14 @@ use std::sync::Arc;
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{KnotVector, NurbsCurve, bezier, mapped_parameter};
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
@@ -177,17 +178,26 @@ fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
         None => (e_h, 0.0),
         Some(w) => {
             let w_min = w.points().iter().copied().fold(f64::INFINITY, f64::min);
-            let room = (Ivl::from(w_min) - Ivl::from(e_h)).lo;
-            if room.is_nan() || room <= 0.0 {
-                return None;
-            }
-            let moved = (Ivl::from(e_h) * (Ivl::from(1.0) + Ivl::from(p_max)) / Ivl::from(room)
-                + Ivl::from(gamma(2)) * Ivl::from(p_max))
-            .hi;
-            (moved, e_h)
+            (moved(e_h, p_max, w_min)?, e_h)
         }
     };
     (point.is_finite() && weight.is_finite()).then_some(Cut { net, point, weight })
+}
+
+/// How far a rational net's or curve's points move when each homogeneous coordinate and weight
+/// is within `e_h` of the exact one's: `e_h (1 + |P|) / (w - e_h)`, with the division's own
+/// `gamma(2) |P|` (`p_max` the greatest point coordinate, `w_min` the least weight); `None`
+/// where `e_h` leaves no positive weight.
+fn moved(e_h: f64, p_max: f64, w_min: f64) -> Option<f64> {
+    let room = (Ivl::from(w_min) - Ivl::from(e_h)).lo;
+    if room.is_nan() || room <= 0.0 {
+        return None;
+    }
+    Some(
+        (Ivl::from(e_h) * (Ivl::from(1.0) + Ivl::from(p_max)) / Ivl::from(room)
+            + Ivl::from(gamma(2)) * Ivl::from(p_max))
+        .hi,
+    )
 }
 
 /// One patch over its clip, with a side whose rim the clip reaches.
@@ -565,10 +575,10 @@ fn answer(
                 });
             }
             Meeting::Overlap { over, reversed, .. } => {
-                if reversed || over[0] != over[1] {
+                if reversed {
                     return Ok(None);
                 }
-                let Some(b) = branch(p, [&ca, &cb], over[0], tol, swap) else {
+                let Some(b) = branch(p, [&ca, &cb], over, tol, swap) else {
                     return Ok(None);
                 };
                 out.branches.push(b);
@@ -578,41 +588,35 @@ fn answer(
     Ok(Some(out))
 }
 
-/// The stretch `over` that the rims `c` of `p` share as a branch along the first, in the
-/// caller's order when `swap`; `None` where the rims are not on one basis (the same knots,
-/// both rational or both not), so that the second's pcurve is not that parameter. Weights a
-/// rounding apart (a circle's `sqrt(2) / 2` rounded on each side, `booleans/1140`) are one
-/// basis to within [`reweighed`], when that is within a quarter of `tol`.
+/// The stretch `over` (its range on each rim) that the rims `c` of `p` share as a branch
+/// along the first, in the caller's order when `swap`; `None` where the rims are not one
+/// curve on one parameter ([`one_curve`]). On one knot vector the stretch is the same range
+/// on both, and weights a rounding apart (a circle's `sqrt(2) / 2` rounded on each side,
+/// `booleans/1140`) are one basis to within [`reweighed`], when that is within a quarter of
+/// `tol`. On different knots the second's parameter is the first's mapped onto its domain,
+/// and its pcurve is the second rim's iso line at that parameter.
 fn branch(
     p: [&Patch<'_>; 2],
     c: [&NurbsCurve<3>; 2],
-    over: Extent1d,
+    over: [Extent1d; 2],
     tol: f64,
     swap: bool,
 ) -> Option<Branch> {
     let [ca, cb] = c;
-    if ca.knot_vector() != cb.knot_vector() {
-        return None;
-    }
-    // The weights' share held to the strips' bar (a quarter of the coincidence), so that the
-    // rims are one curve on one parameter to within it.
-    let reweighed = reweighed(ca, cb).filter(|&r| r <= 0.25 * tol)?;
-    // The rims' distance, by the partition of unity of their common basis: the points'
-    // differences, and the weights' (`reweighed`).
-    let diff = ca
-        .points()
-        .iter()
-        .zip(cb.points())
-        .fold(Ivl::from(0.0), |d, (x, y)| {
-            let v = Vec3::new(
-                Ivl::from(x[0]) - Ivl::from(y[0]),
-                Ivl::from(x[1]) - Ivl::from(y[1]),
-                Ivl::from(x[2]) - Ivl::from(y[2]),
-            );
-            Ivl::from(d.hi.max(v.norm().hi))
-        })
-        .hi;
-    let diff = (Ivl::from(diff) + Ivl::from(reweighed)).hi;
+    let (map, diff) = if ca.knot_vector() == cb.knot_vector() {
+        if over[0] != over[1] {
+            return None;
+        }
+        // The weights' share held to the strips' bar (a quarter of the coincidence), so that
+        // the rims are one curve on one parameter to within it.
+        let reweighed = reweighed(ca, cb).filter(|&r| r <= 0.25 * tol)?;
+        let diff = (Ivl::from(apart(ca, cb)) + Ivl::from(reweighed)).hi;
+        (None, diff)
+    } else {
+        let one = one_curve(ca, cb, tol).ok()?;
+        (Some(one.map), one.gap)
+    };
+    let over = over[0];
     let round = |q: &Patch<'_>| {
         let size =
             q.n.points()
@@ -628,7 +632,9 @@ fn branch(
     let curve = ca.trimmed(over).ok()?;
     let kv = curve.knot_vector().clone();
     let pa = line_on(&kv, |t| p[0].uv(t))?;
-    let pb = line_on(&kv, |t| p[1].uv(t))?;
+    let pb = line_on(&kv, |t| {
+        p[1].uv(map.map_or(t, |[onto, from]| mapped_parameter(t, onto, from)))
+    })?;
     let on = [up(ra), up(diff + ra + rb)];
     let far = Length::from_mm(on[0].max(on[1]));
     let on = on.map(|d| OnSurface::Within(Length::from_mm(d)));
@@ -647,6 +653,236 @@ fn branch(
             on_surface: if swap { [on1, on0] } else { [on0, on1] },
         },
     })
+}
+
+/// The rims' distance for their points alone, by the partition of unity of their one basis:
+/// the greatest distance between their control points (their weights' share is
+/// [`reweighed`]'s).
+fn apart(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
+    a.points()
+        .iter()
+        .zip(b.points())
+        .fold(Ivl::from(0.0), |d, (x, y)| {
+            let v = Vec3::new(
+                Ivl::from(x[0]) - Ivl::from(y[0]),
+                Ivl::from(x[1]) - Ivl::from(y[1]),
+                Ivl::from(x[2]) - Ivl::from(y[2]),
+            );
+            Ivl::from(d.hi.max(v.norm().hi))
+        })
+        .hi
+}
+
+/// Why two rims on different knots that share a stretch are not one curve on one parameter
+/// ([`one_curve`]); the pair then goes on to the survey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotOneCurve {
+    /// The second rim's domain does not map onto the first's exactly: a knot's affine image
+    /// is no float, so the mapped rim is another curve.
+    Map,
+    /// The two could not be cut into Bezier pieces of one degree (unclamped knots, or an
+    /// insertion or a raise refused).
+    Basis,
+    /// On one basis the rims are farther apart than a quarter of the coincidence, or their
+    /// weights are too far apart to bound ([`reweighed`]).
+    Apart,
+}
+
+/// Two rims on one basis ([`one_curve`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct OneCurve {
+    /// The first rim's domain and the second's: the second's parameter at the first's `t` is
+    /// `mapped_parameter(t, map[0], map[1])`.
+    pub(super) map: [[f64; 2]; 2],
+    /// A bound on the distance between the rims at those parameters.
+    pub(super) gap: f64,
+}
+
+/// Rims `a` and `b` on different knots as one curve: the second's domain mapped onto the
+/// first's (affinely, every knot's image exact), each cut into Bezier pieces at every knot
+/// either has (Boehm's insertion up to its degree), the pieces of the lower degree raised to
+/// the higher ([`bezier::elevate`]), so that piece by piece their distance at each parameter is
+/// bounded by their points' and weights' differences ([`apart`], [`reweighed`]) and each one's
+/// rounding from its own curve ([`Pieces`]). That is the pin's shared stretch (it trims the
+/// first rim and leaves the second's parameter to its drop), with the second's pcurve exact.
+///
+/// # Errors
+///
+/// [`NotOneCurve`]: where no exact map, no Bezier pieces, or no bound within a quarter of
+/// `tol`.
+pub(super) fn one_curve(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    tol: f64,
+) -> Result<OneCurve, NotOneCurve> {
+    let (da, db) = (a.domain(), b.domain());
+    let (onto, from) = ([da.min(), da.max()], [db.min(), db.max()]);
+    let mapped = if onto == from {
+        b.clone()
+    } else {
+        let knots: Vec<f64> = b
+            .knots()
+            .iter()
+            .map(|&k| mapped_parameter(k, from, onto))
+            .collect();
+        if !b
+            .knots()
+            .iter()
+            .zip(&knots)
+            .all(|(&k, &kp)| maps_exactly(k, kp, from, onto))
+        {
+            return Err(NotOneCurve::Map);
+        }
+        let kv = KnotVector::new(b.degree(), knots).map_err(|_| NotOneCurve::Map)?;
+        NurbsCurve::new(kv, b.points().to_vec(), b.weights().map(<[f64]>::to_vec))
+            .map_err(|_| NotOneCurve::Map)?
+    };
+    let mut cuts: Vec<f64> = [a, &mapped]
+        .iter()
+        .flat_map(|c| c.knot_vector().breakpoints().map(|(k, _)| k))
+        .filter(|&k| onto[0] < k && k < onto[1])
+        .collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let degree = a.degree().max(b.degree());
+    let pa = Pieces::of(a, &cuts, degree).ok_or(NotOneCurve::Basis)?;
+    let pb = Pieces::of(&mapped, &cuts, degree).ok_or(NotOneCurve::Basis)?;
+    let rational = a.weights().is_some() || b.weights().is_some();
+    let mut gap = Ivl::from(0.0);
+    for (x, y) in pa.pieces.iter().zip(&pb.pieces) {
+        let (x, y) = (
+            bezier_piece(x, rational).ok_or(NotOneCurve::Basis)?,
+            bezier_piece(y, rational).ok_or(NotOneCurve::Basis)?,
+        );
+        let w = reweighed(&x, &y).ok_or(NotOneCurve::Apart)?;
+        gap = Ivl::from(gap.hi.max((Ivl::from(apart(&x, &y)) + Ivl::from(w)).hi));
+    }
+    let gap = (gap + Ivl::from(pa.rounding) + Ivl::from(pb.rounding)).hi;
+    if gap.is_nan() || gap > 0.25 * tol {
+        return Err(NotOneCurve::Apart);
+    }
+    Ok(OneCurve {
+        map: [onto, from],
+        gap,
+    })
+}
+
+/// Whether `k` on the domain `from` maps onto `kp` on `onto` exactly: `(kp - a) (d - c) =
+/// (k - c) (b - a)` in exact arithmetic, every difference exact.
+fn maps_exactly(k: f64, kp: f64, [c, d]: [f64; 2], [a, b]: [f64; 2]) -> bool {
+    let diffs = [
+        two_sum(kp, -a),
+        two_sum(k, -c),
+        two_sum(d, -c),
+        two_sum(b, -a),
+    ];
+    if diffs.iter().any(|&(x, e)| e != 0.0 || !x.is_finite()) {
+        return false;
+    }
+    let [(x, _), (y, _), (s, _), (r, _)] = diffs;
+    two_prod(x, s) == two_prod(y, r)
+}
+
+/// A curve as Bezier pieces of one degree, in homogeneous points `[w x, w y, w z, w]` (weight
+/// one where it is not rational), with a bound on how far each piece's points are from the
+/// exact ones, as points of space.
+///
+/// Each insertion level adds at most `gamma(12) M` to a homogeneous coordinate and carries what
+/// came before times `1 + gamma(4)` (as [`cut`]'s), so after `L` levels the error is at most
+/// `gamma(16 L + 4) M`, `M` the curve's greatest homogeneous coordinate or weight. Raising a
+/// piece by `t` takes each new point as `sum_j m_j q_j` with `m_j = C(p, j) C(t, i - j) / C(p +
+/// t, i)`, positive and summing to one, each rounded within `gamma(3)` (the binomials are
+/// integers held exactly): the error before is carried times `1 + gamma(3)` and the sum adds at
+/// most `gamma(p + 4) M` (a sum of `p + 1` products); `gamma(2 (p + t) + 8)` is used. A rational
+/// curve's points then move as [`moved`] says.
+struct Pieces {
+    pieces: Vec<Vec<[f64; 4]>>,
+    rounding: f64,
+}
+
+impl Pieces {
+    /// `c` cut at `cuts` (its interior knots among them) and raised to `degree`; `None` where
+    /// `c` is not clamped, an insertion or a raise is refused, or the bound leaves no weight.
+    fn of(c: &NurbsCurve<3>, cuts: &[f64], degree: usize) -> Option<Self> {
+        if !c.knot_vector().is_clamped() {
+            return None;
+        }
+        let p = c.degree();
+        let mut cut = c.clone();
+        let mut levels = 0_usize;
+        for &u in cuts {
+            let have = cut.knot_vector().multiplicity(u);
+            if have < p {
+                cut = cut.insert_knot(u, p - have).ok()?;
+                levels += p - have;
+            }
+        }
+        let homogeneous: Vec<[f64; 4]> = match (cut.weighted_points(), cut.weights()) {
+            (Some(wp), Some(w)) => wp
+                .iter()
+                .zip(w)
+                .map(|(q, &w)| [q[0], q[1], q[2], w])
+                .collect(),
+            _ => cut
+                .points()
+                .iter()
+                .map(|q| [q[0], q[1], q[2], 1.0])
+                .collect(),
+        };
+        if homogeneous.len() != p * (cuts.len() + 1) + 1 {
+            return None;
+        }
+        let biggest = |xs: &mut dyn Iterator<Item = f64>| xs.fold(0.0_f64, |m, x| m.max(x.abs()));
+        let m = match (c.weighted_points(), c.weights()) {
+            (Some(wp), Some(w)) => {
+                biggest(&mut wp.iter().flatten().copied()).max(biggest(&mut w.iter().copied()))
+            }
+            _ => biggest(&mut c.points().iter().flatten().copied()),
+        };
+        let times = degree.checked_sub(p)?;
+        let mut pieces = Vec::with_capacity(cuts.len() + 1);
+        for k in 0..=cuts.len() {
+            let piece = homogeneous.get(k * p..=k * p + p)?;
+            pieces.push(if times == 0 {
+                piece.to_vec()
+            } else {
+                bezier::elevate(piece, times).ok()?
+            });
+        }
+        let mut e_h = Ivl::from(gamma(16 * levels + 4)) * Ivl::from(m);
+        if times > 0 {
+            e_h = e_h * (Ivl::from(1.0) + Ivl::from(gamma(3)))
+                + Ivl::from(gamma(2 * degree + 8)) * Ivl::from(m);
+        }
+        let e_h = e_h.hi;
+        let rounding = if c.weights().is_some() {
+            let p_max = biggest(&mut pieces.iter().flatten().flat_map(|q| {
+                let w = q[3];
+                [q[0] / w, q[1] / w, q[2] / w]
+            }));
+            let w_min = pieces
+                .iter()
+                .flatten()
+                .map(|q| q[3])
+                .fold(f64::INFINITY, f64::min);
+            moved(e_h, p_max, w_min)?
+        } else {
+            e_h
+        };
+        rounding.is_finite().then_some(Self { pieces, rounding })
+    }
+}
+
+/// A Bezier piece's homogeneous points as a curve on `[0, 1]`: rational where `rational`.
+fn bezier_piece(q: &[[f64; 4]], rational: bool) -> Option<NurbsCurve<3>> {
+    let n = q.len().checked_sub(1)?;
+    let kv = KnotVector::new(n, [vec![0.0; n + 1], vec![1.0; n + 1]].concat()).ok()?;
+    if rational {
+        let weighted = q.iter().map(|x| [x[0], x[1], x[2]]).collect();
+        NurbsCurve::from_homogeneous(kv, weighted, q.iter().map(|x| x[3]).collect()).ok()
+    } else {
+        NurbsCurve::new(kv, q.iter().map(|x| [x[0], x[1], x[2]]).collect(), None).ok()
+    }
 }
 
 /// A bound on how far the second rim `b` moves from the first `a` at each parameter for its
