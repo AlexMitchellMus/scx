@@ -3158,7 +3158,7 @@ fn ends_past_bend(
 /// resolution: first the bend (`o` leaving under `e` continued, deeper than the tolerance,
 /// keeps the part across the run-on and the cap), then the second orders where they differ
 /// more than both third orders, else `o`'s third order.
-fn run_on_leaves(
+pub(crate) fn run_on_leaves(
     body: &Brep,
     v: VertexId,
     e: EdgeId,

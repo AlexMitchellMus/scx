@@ -51781,6 +51781,55 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+## PF1661 as built (12-06, blend-runout1 slice 1): the round run out through a wall a hair off tangent
+
+`pt-d09793dc91925ffa` and its mirror `pt-b64f1088c62516f3` are the pin's
+`a_round_runs_out_through_the_wall_where_the_rim_turns_towards_it` at a bend of 1e-4 degrees:
+the disc's rim leaves V a hair off tangent to the arc, no deeper than the tolerance under it
+(4e-11). The pin runs the round on past V and out through the disc's wall, as at no bend
+(`pt-3a0b`, `pt-3ccb`), and ends it on the rim where its rail on the top meets it.
+
+**Cause.** Main traced the round past V only to the trace's reach past an open end (WR-609, 6 mm:
+t 0.9602 against the rim's crossing near 1.0399). The run-on that carries a rail to its
+crossing with the continuing edge (`runout::run_on`, row `PT10b`) was not asked: its secant
+branch skips an edge that continues the run's within the pin's 10 degrees
+(`plan::continues_at`), as the smooth vertex's End, and its parabola branch (PF936) takes only
+an edge that runs on exactly (`chain::runs_on`), which a 1e-4 degree bend is not. So the rail on
+the top ended `RunsOut` short of the rim, the End was `RunsOut` and the end face cut the round
+short of V: 103.92 mm^3 removed against the pin's 111.41 (b64f built MISSED, owing `RailEnd`).
+Under PF1613's first-span cut the same trace left d097's wall rail with a crossing at V that
+graze-reads (`Grazing` on edge 8), and its End refused `geom_run_out`.
+
+**What changed.** The secant branch's skip now holds only where the End there is the smooth
+vertex's cap: the edge continues the run's within the pin's tangency and the round run on past
+V stays in the part. Where it leaves the part (`plan::run_on_leaves`, the pin's
+`run_on_leaves_the_part`, already the plan's test for the End at that vertex), the End is the
+run-out's, and the rail is traced on to its crossing as the pin's run-out rail is, within the
+pin's reach (`REACH`, the edge's range). Both rails then end `Boundary` and the End is
+`OnEndFace`, as at no bend. A failed read of the edges there is `Missed::Unread`, never read as
+no run-on.
+
+**Mapping.** `blend_corner::end::run_on_leaves_the_part` -> `scx_blend::plan::run_on_leaves`,
+now also gating `scx_blend::runout::run_on` (whole). pin-shape: none.
+
+**Cases.** fillets_pin_tests: d097 unsupported `geom_run_out` -> built, certified; b64f built
+MISSED (owed `RailEnd`, 1e-4) -> built, certified; both at the pin's volume to 1e-15 relative,
+removing 111.4067 mm^3 (more than the section along the two edges plus 1, the pin test's own
+bound). Every other row unchanged, the PF1613 cases (20fd, 7cb8, 9575, a41d, a746, d1e3, da99,
+63b3) included. Fillets corpus, blend_replay and t_rig unchanged.
+
+**Test.** `t_fillets::the_round_runs_out_through_the_wall_a_hair_off_tangent` (d097 and b64f:
+built, contract clean, no owed proof, the pin's volume to 1e-9, removed volume above the pin
+test's closed-form bound) replaces `the_round_whose_first_span_was_kept_over_the_tolerance_refuses`,
+which asserted d097's refusal: removed on purpose, its refusal is what this row fixes.
+
+**Cost** (instructions:u, one pinned core, best of 3; scx: the case's `pin_tests_fillets_progress`
+run less a run matching no case, so it holds the contract check and volume too; pin: the
+recorder with the row removed less with it recorded). d097: scx 4,757M against the pin 1,597M (2.98x); b64f: scx 3,799M against the pin 1,243M (3.06x). Work units: b64f 13,530 (main, built MISSED) -> 24,713; d097 refused -> 27,822. Main's instructions for b64f: not measured.
+
+retries: none (the run-on is decided from the vertex's edges before it is traced, by the pin's
+own test; no refusal is caught). sampled: none (b64f's `RailEnd` owe is dropped).
+slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run-on re-trace from V to the rim; SD row wanted (number from the coordinator). solidcore bugs: none.
 
 ## blend-ellipse1 port slice 1 as built (12-06): PF115, a round on a drafted ellipse's top rim
 
