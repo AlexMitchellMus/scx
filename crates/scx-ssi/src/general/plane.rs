@@ -38,6 +38,18 @@
 //!
 //! Where any step does not close the pair goes on to the survey, as before. Nothing is
 //! sampled: a meeting the curve search does not prove gives no answer here.
+//!
+//! # The net cut to the clip
+//!
+//! The pin asks the test of the patch the face's clip cuts from the surface (its
+//! `extract_patch`). So here: where the clip stops inside the domain along a clamped direction,
+//! the net is first cut there ([`NurbsSurface::split`], as [`NurbsSurface::restrict`]), and
+//! the clip's sides are the cut net's rims (row PF693, the `booleans/1140` pairs whose clips
+//! stop at the halving cut). The cut keeps the parameters, so the rim curves, the uvs and the
+//! partials across the strip are read from the surface itself; only the cut net's points and
+//! weights, which the plane, the stand and the end span are read from, carry the cut's
+//! rounding, and [`Cut`] bounds it: every distance from the plane is widened by it and every
+//! weight ratio narrowed by it, so the proof is that of the exact cut net.
 
 use std::sync::Arc;
 
@@ -101,9 +113,89 @@ fn range(x: &Extent2d, axis: ParamAxis) -> (f64, f64) {
     }
 }
 
+/// A surface's net cut to a clip ([module docs](self#the-net-cut-to-the-clip)), with bounds
+/// on how far the computed net is from the exact one.
+struct Cut {
+    /// The net over the clip along every clamped direction it stops inside; the domain
+    /// elsewhere.
+    net: NurbsSurface<3>,
+    /// A bound on each control point's distance from the exact cut's (per coordinate,
+    /// so also on any unit direction's dot product); 0 where nothing is cut.
+    point: f64,
+    /// A bound on each weight's distance from the exact cut's.
+    weight: f64,
+}
+
+/// `n` cut to `clip` along each direction whose knots are clamped and which the clip stops
+/// inside, with the rounding bounds of [`Cut`]; `None` where a split is refused or the
+/// bounds give no positive weight.
+///
+/// Each split inserts its knot up to the degree (Boehm's insertion, the complement factors):
+/// every new homogeneous coordinate is `a A + b B` with `a = alpha` (one division of two
+/// differences, relative error at most `gamma(3)`), `b = 1 - fl(alpha)` (absolute error at
+/// most `gamma(4)`) and `|a| + |b| <= 1 + gamma(4)`, so each level of insertion adds at most
+/// `gamma(12) M` (`M` the net's greatest homogeneous coordinate or weight, which convex
+/// combinations do not grow) and carries the error before it times `1 + gamma(4)`: after `L`
+/// levels at most `gamma(16 L + 4) M`. A rational net's points are its homogeneous points over
+/// its weights, which moves each by at most `(e_h (1 + |P|)) / (w - e_h)` and the division's
+/// own `gamma(2) |P|`.
+fn cut(n: &NurbsSurface<3>, clip: &Extent2d) -> Option<Cut> {
+    let mut net = n.clone();
+    let mut levels = 0_usize;
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let kv = n.knot_vector(axis);
+        if !kv.is_clamped() {
+            continue;
+        }
+        let (a, b) = range(&n.domain(), axis);
+        let (lo, hi) = range(clip, axis);
+        if a < lo && lo < b {
+            net = net.split(axis, lo).ok()?.1;
+            levels += kv.degree();
+        }
+        if a < hi && hi < b {
+            net = net.split(axis, hi).ok()?.0;
+            levels += kv.degree();
+        }
+    }
+    if levels == 0 {
+        return Some(Cut {
+            net,
+            point: 0.0,
+            weight: 0.0,
+        });
+    }
+    let biggest = |xs: &mut dyn Iterator<Item = f64>| xs.fold(0.0_f64, |m, x| m.max(x.abs()));
+    let m_h = match (n.weighted_points(), n.weights()) {
+        (Some(wp), Some(w)) => biggest(&mut wp.points().iter().flatten().copied())
+            .max(biggest(&mut w.points().iter().copied())),
+        _ => biggest(&mut n.points().points().iter().flatten().copied()),
+    };
+    let e_h = up(gamma(16 * levels + 4) * m_h);
+    let p_max = biggest(&mut net.points().points().iter().flatten().copied());
+    let (point, weight) = match net.weights() {
+        None => (e_h, 0.0),
+        Some(w) => {
+            let w_min = w.points().iter().copied().fold(f64::INFINITY, f64::min);
+            let room = (Ivl::from(w_min) - Ivl::from(e_h)).lo;
+            if room.is_nan() || room <= 0.0 {
+                return None;
+            }
+            let moved = (Ivl::from(e_h) * (Ivl::from(1.0) + Ivl::from(p_max)) / Ivl::from(room)
+                + Ivl::from(gamma(2)) * Ivl::from(p_max))
+            .hi;
+            (moved, e_h)
+        }
+    };
+    (point.is_finite() && weight.is_finite()).then_some(Cut { net, point, weight })
+}
+
 /// One patch over its clip, with a side whose rim the clip reaches.
 struct Patch<'s> {
+    /// The surface: its rim curves, uvs and partials.
     n: &'s NurbsSurface<3>,
+    /// Its net cut to the clip: its points, weights and knots across.
+    cut: &'s Cut,
     clip: Extent2d,
     side: Side,
     /// The fixed parameter of the side.
@@ -131,21 +223,22 @@ fn reach(kv: &KnotVector, lo: f64, hi: f64) -> Vec<usize> {
 }
 
 impl<'s> Patch<'s> {
-    /// `n` over `clip` at `side`, when the clip reaches that side of the domain and the knots
-    /// across it are clamped.
-    fn of(n: &'s NurbsSurface<3>, clip: &Extent2d, side: Side) -> Option<Self> {
-        let d = n.domain();
+    /// `n` over `clip` at `side`, when the clip reaches that side of the cut net's domain and
+    /// the knots across it are clamped.
+    fn of(n: &'s NurbsSurface<3>, cut: &'s Cut, clip: &Extent2d, side: Side) -> Option<Self> {
+        let net = &cut.net;
+        let d = net.domain();
         let (lo, hi) = range(&d, side.axis);
         let (clo, chi) = range(clip, side.axis);
         let at = if side.high { hi } else { lo };
         if (side.high && chi != hi) || (!side.high && clo != lo) {
             return None;
         }
-        let kx = n.knot_vector(side.axis);
+        let kx = net.knot_vector(side.axis);
         if !kx.is_clamped() || kx.degree() == 0 {
             return None;
         }
-        let ka = n.knot_vector(other(side.axis));
+        let ka = net.knot_vector(other(side.axis));
         let (alo, ahi) = range(clip, other(side.axis));
         let along = reach(ka, alo, ahi);
         let across = reach(kx, clo, chi);
@@ -155,6 +248,7 @@ impl<'s> Patch<'s> {
         }
         Some(Self {
             n,
+            cut,
             clip: *clip,
             side,
             at,
@@ -166,22 +260,24 @@ impl<'s> Patch<'s> {
 
     /// The control point at index `a` along the side and `c` across.
     fn point(&self, a: usize, c: usize) -> Option<[f64; 3]> {
-        let nv = self.n.knot_vector(ParamAxis::V).point_count();
+        let net = &self.cut.net;
+        let nv = net.knot_vector(ParamAxis::V).point_count();
         let (i, j) = match self.side.axis {
             ParamAxis::U => (c, a),
             ParamAxis::V => (a, c),
         };
-        self.n.points().points().get(i * nv + j).copied()
+        net.points().points().get(i * nv + j).copied()
     }
 
     /// The weight at index `a` along and `c` across.
     fn weight(&self, a: usize, c: usize) -> Option<f64> {
-        let nv = self.n.knot_vector(ParamAxis::V).point_count();
+        let net = &self.cut.net;
+        let nv = net.knot_vector(ParamAxis::V).point_count();
         let (i, j) = match self.side.axis {
             ParamAxis::U => (c, a),
             ParamAxis::V => (a, c),
         };
-        match self.n.weights() {
+        match net.weights() {
             None => Some(1.0),
             Some(w) => w.points().get(i * nv + j).copied(),
         }
@@ -215,18 +311,19 @@ impl<'s> Patch<'s> {
 
     /// How the patch stands on `plane`: its rim row's distance from it and the least distance
     /// of the rest, with the side they lie on; `None` where the rest is not strictly on one
-    /// side.
+    /// side. Each distance is widened by the cut's rounding, each weight by its own.
     fn stand(&self, plane: &Plane) -> Option<Stand> {
+        let (ep, ew) = (self.cut.point, self.cut.weight);
         let mut e = 0.0_f64;
         let mut sign = 0.0_f64;
         let mut m = f64::INFINITY;
         let (mut wlo, mut whi) = (f64::INFINITY, 0.0_f64);
         for &c in &self.across {
             for &a in &self.along {
-                let h = plane.h(self.point(a, c)?);
+                let h = plane.h(self.point(a, c)?) + Ivl::new(-ep, ep);
                 let w = self.weight(a, c)?;
-                wlo = wlo.min(w);
-                whi = whi.max(w);
+                wlo = wlo.min((Ivl::from(w) - Ivl::from(ew)).lo);
+                whi = whi.max((Ivl::from(w) + Ivl::from(ew)).hi);
                 if c == self.rim {
                     e = e.max(h.mag());
                     continue;
@@ -259,7 +356,7 @@ impl<'s> Patch<'s> {
     /// The bound `δ` in space on how far a point of the clip with `W <= w` lies from the rim
     /// (module docs), or `None` where it gives none.
     fn reach_in_space(&self, w: f64, ratio: f64) -> Option<f64> {
-        let kx = self.n.knot_vector(self.side.axis);
+        let kx = self.cut.net.knot_vector(self.side.axis);
         let k = kx.knots();
         let p = kx.degree();
         let s = if self.side.high {
@@ -360,7 +457,10 @@ pub(super) fn boundary_plane(
     let [Surface::Nurbs(a), Surface::Nurbs(b)] = s else {
         return Ok(None);
     };
-    let (pa, pb) = (sides(a, e[0]), sides(b, e[1]));
+    let (Some(ca), Some(cb)) = (cut(a, e[0]), cut(b, e[1])) else {
+        return Ok(None);
+    };
+    let (pa, pb) = (sides(a, &ca, e[0]), sides(b, &cb, e[1]));
     if pa.is_empty() || pb.is_empty() {
         return Ok(None);
     }
@@ -371,8 +471,12 @@ pub(super) fn boundary_plane(
         .chain(pb.iter().map(|p| (true, p)))
         .collect();
     for (of_b, by) in planes {
-        budget.charge(1)?;
         stop.check()?;
+        // The plane of the side and how each patch stands on it are passes over the nets
+        // read; a step is charged only where a pair stands on opposite sides and the proof
+        // runs, so that the cut, which makes every clipped face's sides candidates (planar
+        // faces' twins whose rims have no area or whose rows lie in the plane), adds no
+        // budgeted work where no plane qualifies.
         let Some(plane) = by.plane() else {
             continue;
         };
@@ -387,6 +491,7 @@ pub(super) fn boundary_plane(
             if sb.sign == sa.sign {
                 continue;
             }
+            budget.charge(1)?;
             let (x, y) = if of_b { (other, by) } else { (by, other) };
             let (ax, ay) = if of_b { (sb, sa) } else { (sa, sb) };
             if let Some(t) = answer([x, y], [ax, ay], s, tol, swap, budget, stop)? {
@@ -397,11 +502,11 @@ pub(super) fn boundary_plane(
     Ok(None)
 }
 
-/// The sides of `n` its clip reaches.
-fn sides<'s>(n: &'s NurbsSurface<3>, clip: &Extent2d) -> Vec<Patch<'s>> {
+/// The sides of `n`, cut to `clip` as `cut`, that its clip reaches.
+fn sides<'s>(n: &'s NurbsSurface<3>, cut: &'s Cut, clip: &Extent2d) -> Vec<Patch<'s>> {
     SIDES
         .iter()
-        .filter_map(|&side| Patch::of(n, clip, side))
+        .filter_map(|&side| Patch::of(n, cut, clip, side))
         .collect()
 }
 
