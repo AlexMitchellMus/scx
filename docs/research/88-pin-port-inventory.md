@@ -54370,6 +54370,22 @@ retries: none (the kept hulls are a cache; `hulls` fills unbuilt rectangles from
 - Tests: tests/law_ends.rs (3): the pin's kernel test (cylinder rim, 2x tolerance refused naming both radii and the tolerance, 0.5x builds; open edge not refused) and ops test (cup's concave floor circle and a rim, 1.6 <-> 0.8 both ways refused; 1.6 and 1.6 + 1e-12 build the cup's Pappus volume, 6 faces), each in scx's terms.
 - sampled: none. retries: none. slow-downs: none measured; the added work is one up-front pass over the asks, two law evaluations per closed law edge (no geometry). solidcore bugs: none. pin-shape: none.
 - Investigated, not changed (sent to the coordinator): pin #25137 (`rail_ends_cross_fit`, `RailEndsCross`): on the pin's chamfered notch (gap 4.8) the round on the side chamfer's lower edge ends at the notch's reflex inner corner along the back chamfer's plane in the pin (y = 17.6 - 2w) and square on y = 17.6 in scx. scx takes 0.0382528 / 0.1513189 / 0.4815016 at R0.5 / 1 / 1.8 against the pin's closed form 0.0370909 / 0.1420243 / 0.4272955, and builds R2 and R2.1 (Solid), which the pin refuses as `CornersTakeWholeEdge` (fit just under 1.9416408).
+
+## ledger-blend-1 slice 2 as built (12-06, area-ledger-blend-1-2): #25137 recorded, not ported
+
+Pin #25137 refuses a round on the lower edge of a notch side's chamfer as too large. At the notch's inner corner (four faces) it ends the round on the back chamfer, carried on below the edge across the wall, so from r = 2.4 / (√5 - 1) its rails cross (`BlendFailure::RailEndsCross`). It then names the fit `rail_ends_cross_fit` (`length r / (length + overlap)` less the fit margin), refused `CornersTakeWholeEdge` by `refuse_corner_past_its_face`. Its end face comes from `finish_nx1_end`'s first-round-the-vertex pick, which neither `face_holds_edge` nor `edge_leaves_in_face` decides there. A run of the pin on both sides of the notch shows that pick flips by side:
+
+| R | pin x = -2.4 | pin x = +2.4 | scx, both sides | closed form `2.4 A - W` |
+|---|---|---|---|---|
+| 0.5 | 0.037090931 | 0.038252757 | 0.0382527573 | 0.0382527573 |
+| 1 | 0.142024335 | 0.151318946 | 0.1513189465 | 0.1513189465 |
+| 1.8 | 0.427295455 | 0.481501630 | 0.4815016304 | 0.4815016304 |
+| 2 | TooLarge 1.9016408 | 0.591739125 | 0.5917391251 | 0.5917391251 |
+
+Ruling (coordinator, 12-06): truth over pin, no order dependence. scx keeps PF922's end on the squarer wall, and the case is recorded under docs/12 `blend-end-wall-by-order-round-the-vertex`. The ledger rows `p3::rail_ends_crossed` and `fit_size::rail_ends_cross_fit` are not-needed on this route. Open: no other body was probed where the rails cross after both ends cut them on planes.
+
+- Test added: `pin_fixes_ng11::a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`. It covers R 0.5, 1, 1.8, 2 and 2.1 on both sides, Solid, within 1e-6 of `2.4 A - W`. Its doc comment records the pin's values. No scx code changed and no volumes moved.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: `blend-end-wall-by-order-round-the-vertex` (new body). pin-shape: none.
 ## sc-fix12 port slice 1 as built (12-06, area-sc-fix12-1): PF1799 rest, the pin's general fill about a centre and in a ring
 
 - Case: SolidCraft's Form Surface on a cylinder's end G1 to its wall through 4 to 64 guides (one closed circular rim edge): an upright wall bounds no height field, and the loop is not four corners, so main refused `FillCause::ThroughPoints`.
