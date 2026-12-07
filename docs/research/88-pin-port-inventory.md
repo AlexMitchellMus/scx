@@ -52469,6 +52469,37 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - **Test** (`scx-blend` `tests/short_end.rs`): `a_law_round_whose_rail_stops_at_the_upright_s_end`: a valid solid, no face's edges crossing, the volume taken between the constant rounds' of radius 1 and 1.5 (each exact), and a constant law's equal to the round's. Changed on purpose (`stepped_chamfers.rs`): `an_edge_between_two_surfaces_is_not_taken_for_a_split` expected the crease front's chamfer and round of 0.5 refused at the step; they now end there on the crease's two faces, the slope's net rail stopping at the first, so the test asserts sound solids (`check`, `contract`) at 0.5 and 1 with the round taking less than the chamfer (the pin's answer on that body was not had: its extrude refused the profile). The smooth front is still refused. No test removed.
 - retries: none. slow-downs: a net end on two faces now pays `exact_net` and `met_between` (one nearest point of the shared edge on the net), and where that edge is not met `short`'s certified crossings and one cut; not measured on a built case (none in the rig moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
 
+### PF1737 as built (12-06, offset-spheroid1 slice 1)
+
+- Case: scx-offset `pin_move_pm1_5c::a_bore_through_a_spheroid_grows_by_its_meridians_minkowski_sum` (tg-batch5,
+  ignored as PF1737): a ring revolved from an ellipse arc (semi-axes 5 and 4) and a straight bore of radius 3, grown
+  1, 2 and 2.9 with `Join::Round`. Main refused `Unsupported(Kind { face 0 })`.
+- Pin probe (303f928276, `offset_solid(.., round)` on the same ring revolved from a rational quadratic arc): builds
+  4 faces at 615.740760, 1153.199026, 1753.348412; the closed-form Minkowski moments of the meridian section give
+  615.740767, 1153.199034, 1753.348418. scx now builds 4 faces matching the same truth to 1e-7 (the test's bar).
+- Cause 1 (`read_nets::read`): the face's `uv_box` is a rounded-out enclosure a few ulps past the procedural net's
+  knots (u -3.5e-16 and 1 + 1.6e-15), so `net_over` answered None and the executive refused the face by kind. The
+  box is now cut back to the domain by `scx_surface::one_period`, the rule every other reader of a procedural face
+  uses (BO23, PF1032).
+- Cause 2 (`meets::meet_surface`): the net (a NURBS revolution) was continued by its margins first and then
+  offset. The continued ellipse arc ran past the axis (its generator left its half-plane), so it was no longer read
+  as a revolution, and the generic offset definition's fold check stayed undecided after 156 s (`Net { Uncertified
+  }`). A net read as a revolution is now offset as one on its own domain (`surface::revolved`, the existing CO22
+  route) and the offset then continued by the face's margins: the pin's order (`faceuse_offset` makes the offset
+  of the face's own surface, `SurfOfRevolution::create_offset_surface`, and `reach::extended_by_margin` extends
+  the new surface). Nets that are no revolution keep the continue-then-fit route.
+- Mapping: pin `OffsetGeometryCreation::faceuse_offset_with_backend` + `SurfOfRevolution::create_offset_surface` +
+  `reach::extended_by_margin` -> `scx_offset::meets::meet_surface` (whole for a revolution net: offset, then
+  continue). No ledger key changes state (all three already ported/replaced).
+- Checks: scx-offset 581 tests pass; t_rig passes (no line moves).
+- Cost: see docs/13 (PF1737): 29.9G / 32.2G / 40.0G vs the pin's 2.31G / 2.35G / 4.20G (12.9x, 13.7x, 9.5x); main
+  refused at 1.9M. The new test takes 11 s alone in the test profile (48 s in a loaded full scx-offset run).
+- Tests: the PF1737 test un-ignored. No test removed.
+- sampled: none new. retries: none new; the call reuses `surface::revolved`, which reads a revolution offset that
+  fails other than by a fold, collapse or stop (`OffPlane`, `NotWithin`, `CrossesAxis`, ...) as no revolution, so
+  such a net goes on to the continue-then-fit route; that mapping predates this slice (`defined`). slow-downs: the
+  three built cases above, over 1.5x the pin (SD row asked). solidcore bugs: none. pin-shape: none.
+
 ## PF1732 as built (12-06, screw-spans1 port slice 1): a screw's spans bounded per turn
 - Pin: solidcore-sweep `sweep::screw` bounds a screw sweep's spans at `MAX_STATIONS` (12 000) in all, at its
   caller's tolerance (SolidCraft asks a ten-thousandth of the pitch, so about 16 spans a turn), and its turns at
