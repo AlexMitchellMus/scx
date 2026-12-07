@@ -794,8 +794,9 @@ fn kinked_d(kink: f64, at_arc: bool) -> (Vec<Segment>, f64, f64) {
 /// their normals' bisector, and the body is a valid solid of the smooth D's offset volume
 /// (`c = pi`; the kink's own wedge, `|t_a - t_b| t^2 h^3 / 6` at most, is about `1e-8` of
 /// it). Just
-/// past it the joint is a corner, which an arc's wall (or, under the curvature rule, a
-/// cubic's) cannot take: refused `Seam`, as before.
+/// past it the joint is a corner, which under the curvature rule neither an arc's wall
+/// nor a cubic's can take: refused `Seam`, as before (the other rules close it by one
+/// plane: [`a_kink_just_past_the_zone_closes_its_gap_by_one_plane`]).
 #[test]
 fn a_kink_within_the_zone_at_the_top_is_smooth_and_one_past_it_a_corner() {
     let zone = doc().resolution().zone().mm();
@@ -824,8 +825,48 @@ fn a_kink_within_the_zone_at_the_top_is_smooth_and_one_past_it_a_corner() {
         close(v, offset_volume(area, len, PI, t, h), REL);
         let over = side * kink_for(1.1 * zone);
         let r = region(kinked_d(over, at_arc).0, vec![]);
-        let refused = if at_arc { corner } else { Corner::Extend };
-        let e = cornered_taper(&r, h, t, refused).unwrap_err();
-        assert_eq!(e.name(), "Seam", "{at_arc} {side} {refused:?}: {e}");
+        let e = cornered_taper(&r, h, t, Corner::Extend).unwrap_err();
+        assert_eq!(e.name(), "Seam", "{at_arc} {side}: {e}");
     }
+}
+
+/// PF19-a2: a kink between an arc and a cubic (or two cubics) just past the smooth rule,
+/// on the side where the moved segments part: the moved ends `g` apart at the top for
+/// `g` from just past the zone to twice it, where the tangent planes' top edges (moved end
+/// to the moved tangents' meet, `g / (2 cos(theta / 2))`) are no longer than the zone, so
+/// no edge can be built on them (before, two cubics broke the body there, a `Build`
+/// defect, and an arc was refused `Seam`). The gap is closed under the tangent and the
+/// round rules by the one plane through the joint and the two moved ends, which holds
+/// both walls' end rulings: a valid solid of 6 faces, the plane one corner face, of the
+/// smooth D's offset volume (the kink's wedge is under `1e-7` of it). Twice the zone
+/// apart for two cubics (the edges the zone to rounding) builds either way. Past it two
+/// cubics take their tangent planes (7 faces). The pin builds all of these (5 faces
+/// within its section tolerance, twice the zone; 303f928276).
+#[test]
+fn a_kink_just_past_the_zone_closes_its_gap_by_one_plane() {
+    let zone = doc().resolution().zone().mm();
+    let (t, h) = (0.2, 2.0);
+    let d = t * h;
+    let kink_for = |gap: f64| 2.0 * fmath::asin(0.5 * gap / d);
+    let cases = [
+        (true, 1.1, Corner::Tangent),
+        (true, 1.9, Corner::Round),
+        (false, 1.5, Corner::Tangent),
+        (false, 1.1, Corner::Round),
+    ];
+    for (at_arc, gap, corner) in cases {
+        let (segs, area, len) = kinked_d(-kink_for(gap * zone), at_arc);
+        let (body, f) = cornered_built(&region(segs, vec![]), h, t, corner);
+        assert_eq!(body.faces().len(), 6, "{at_arc} {gap} {corner:?}");
+        assert_eq!(f.corners.len(), 1);
+        let v = volume(&body, Point3::new(-1.0, 0.0, h / 2.0));
+        close(v, offset_volume(area, len, PI, t, h), REL);
+    }
+    let (segs, ..) = kinked_d(-kink_for(2.0 * zone), false);
+    let (body, _) = cornered_built(&region(segs, vec![]), h, t, Corner::Tangent);
+    assert!([6, 7].contains(&body.faces().len()));
+    let (segs, ..) = kinked_d(-kink_for(2.5 * zone), false);
+    let (body, f) = cornered_built(&region(segs, vec![]), h, t, Corner::Tangent);
+    assert_eq!(body.faces().len(), 7);
+    assert_eq!(f.corners.len(), 2);
 }
