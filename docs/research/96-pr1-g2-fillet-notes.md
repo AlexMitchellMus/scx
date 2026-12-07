@@ -43,13 +43,15 @@ asked for, through the existing net-mitre route. On the 40 block's top turn at `
 | `scx-ssi` `FlatEnd` critical points and the near-parallel refit guard | Also no case changes on that body. It adds a sampled guard with no `Owed` tag. A case that needs it should first get a typed refusal and a row. |
 | `faceface.rs` `sliver_on_edge` | Also no case changes. It is a fallback after `line_on_line` with a `10 * zone` threshold and no proof that the piece lies along the edge. |
 | `planar_fill` spring curves, dome fullness and ridge momentum, inscribed-sphere apex | Not measurably better, and it breaks tests. On the cube's G2 corner, saddle points in the convex fill (Gaussian curvature below 0 on a 21 x 21 grid of each fill face) fall from 414 to 249 of 2646, but the deepest saddle grows from -0.38 to -0.95 per mm^2. Seams are G2 both ways. It changes the order-2 corner away from the pin's volume (`order2_corner`). It fails three more existing tests (`mixed_setback`, and two `planar_fill` unit tests on the equal-curvature step and on the budget and stop). It does not fix the two-edge fill's G1 seam (PF1969). The constants (`0.1875`, the quintic blend weights, the step's `/ 5`) are not derived. |
+| `planar_fill` revisions 9015f0901 (rolling-ball saddle apex at 45 degrees, step-consistent springs) and 76615bcbb (rail steps linear in v, degree at least 6, apex at 30 degrees) | Checked 12-07 (ledger-blend-55) with the PR head's `planar_fill.rs` on main. Both fail the same 8 tests: the 4 above, plus `order2_corner`'s placed-and-mirrored, concave and every-net-turns-back tests and `g2_corner_truth`'s certified setback pick. Deepest saddle on the cube's G2 corner at `r = 2`, main -0.38 per mm^2: -0.95 (9015f0901), -0.25 (76615bcbb). On the mixed step corner (`mixed_setback`), main -5.6: -27.4, then -0.89. The step's volume leaves the pin's 8997.306466: 8997.862735, then 8995.613977. PF1969's seam jump stays 3.351 per mm. The constants are still not derived: the 45 and 30 degree apex points, `/ 5`, the `0.5 (a + b)` radius, the minimum degree and the gates. |
 | `Fullness::Fair` (a quintic G2 section with handle `3/8`) | A new section kind with no pin counterpart, and no case it fixes. The claim of monotone curvature from 10 to 170 degrees is not proved, and above G2 it falls back to an underived weight `0.4`. If a fairer section is wanted, it is a feature row with a derivation. |
 
 ## 3. Found on the way
 
 - `pin-mitre-drops-a-round` (docs/12): the pin returns one round of an asked mitred pair, with
   no error.
-- PF1965: two unequal-radius turns still refused at the far end's cap.
+- PF1965: two unequal-radius turns still refused at the far end's cap. Same cause as PF1966
+  (the run-on region's Boolean met the oblique tee, renamed `Cap`); built since PF1966.
 - PF1966: five unequal-radius turns refused in the crease Boolean's cylinder pair.
 - PF1969: main's G2 setback fill at a two-edge turn is G1 at one seam (curvature jump 1.53 per
   mm). The PR does not change it.

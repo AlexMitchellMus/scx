@@ -1070,17 +1070,12 @@ fn prepare(
             };
             region(r, &[c0, c1], budget, cx)
         };
-        // a run-on that does not make its region answers the refusal it had before
-        let ran_on = r
-            .ends
-            .into_iter()
-            .zip(cuts)
-            .find_map(|(v, c)| c.and_then(|c| c.past).map(|_| v));
-        let made = match (made, ran_on) {
-            (Ok(Ok(w)), _) => w,
-            (Ok(Err(_)) | Err(_), Some(v)) => return Err(refuse(RollWhy::Cap { vertex: v })),
-            (Ok(Err(why)), None) => return Err(refuse(why)),
-            (Err(cause), None) => {
+        // a region that is not made, run on or not, answers its own cause (row PF1965: a
+        // run-on's was named `Cap`, which hid it)
+        let made = match made {
+            Ok(Ok(w)) => w,
+            Ok(Err(why)) => return Err(refuse(why)),
+            Err(cause) => {
                 return Err(InsertError::Crease {
                     chain: r.chain,
                     cause,
@@ -1235,14 +1230,10 @@ fn take(
         // perf: PF1215 (SD7): a curved law's net region costs 3.3-21.4x the pin's op, nearly
         // all of it this Boolean's tangent contact between each support plane and the net
         // along its v rim (the rail)
+        // a Boolean that does not finish, run on or not, answers its own typed cause (row
+        // PF1965: a run-on's was named `Cap`, which hid an `SsiPair` refusal)
         let done = match boolean(&at, w, op, cx) {
             Ok(done) => done,
-            // a run-on the Boolean does not finish answers the refusal it had before
-            Err(e) if e.kind() == ErrorKind::Unsupported && ran_on.is_some() => {
-                return Err(refuse(RollWhy::Cap {
-                    vertex: ran_on.unwrap_or(r.ends[0]),
-                }));
-            }
             Err(e) => {
                 return Err(InsertError::Crease {
                     chain: r.chain,
