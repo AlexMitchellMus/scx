@@ -59029,11 +59029,11 @@ slid aslant were `SlidEdge`.
   turn counts as none), the chord's two corners too (or the closing join of a closed edge), and the summed
   projected angle under two turns. The closed outline then turns one way once round, so it is convex and
   simple: the extrusion is regular and one to one.
-- A circle or an ellipse past a quarter turn slid out of its plane is the procedural `Extrusion` of the conic
+- A circle or an ellipse past a half turn slid out of its plane is the procedural `Extrusion` of the conic
   (the pin's `SurfOfExtrusion`; a whole turn is periodic, its seam the vertex's path). Two closed-form
   pcurves in `scx_surface::pcurve`: `extrusion_rims` (the conic copy at either end of the extrusion, an
   `AngleLine2` along `u`, sharing `conic_copy` with `sweep_rims`) and `extrusion_ruling` (a line along the
-  extrusion at the generator's turn parameter). A quarter turn or less keeps its one standard span.
+  extrusion at the generator's turn parameter). A half turn or less keeps its NURBS form (an arc past a half turn runs one way across no direction, so the first proof never holds for it; up-front rule, so no built case changes route).
 - Mapping: `api_brep::non_manifold_sweep` -> `scx_make::sweep_selected::sweep_selected` (partial: an edge
   neither one way nor a convex chain, e.g. an S-bend or a cubic, stays `SlidEdge`; curved faces as before).
 - Tests: scx-make tests/sweep_selected.rs `a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion`

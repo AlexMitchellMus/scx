@@ -647,12 +647,13 @@ fn slid_surface(
         Curve::Circle(c) if v.dot(c.frame().z().as_vec()).abs() <= zone => {
             Some(Surface::Plane(Plane::new(*c.frame())))
         }
-        // A circle or an ellipse slid out of its plane past a quarter turn: the procedural
+        // A circle or an ellipse slid out of its plane past a half turn: the procedural
         // extrusion of the conic itself (the pin's `SurfOfExtrusion`). A planar curve slid out
         // of its plane is one to one and regular (seen along `v` it is its own affine image,
-        // an arc within one turn), and its conic iso curves are exact on the extrusion; a
-        // quarter turn or less stays the one standard span of [`slid_form`].
-        Curve::Circle(_) | Curve::Ellipse(_) if interval.max() - interval.min() > 0.25 * TAU => {
+        // an arc within one turn), and its conic iso curves are exact on the extrusion. An arc
+        // past a half turn runs one way across no direction, so [`slid_form`]'s first proof
+        // never holds for it; a half turn or less stays [`slid_form`]'s NURBS form.
+        Curve::Circle(_) | Curve::Ellipse(_) if interval.max() - interval.min() > 0.5 * TAU => {
             let along = Extent1d::new(0.0, 1.0).ok_or(SweepSolidError::Defect {
                 why: "the unit range is not a range",
             })?;
