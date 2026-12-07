@@ -55070,3 +55070,28 @@ The pin's `assembly::seams::spline_axis_in` takes an end of a spline closed in o
 - On the case: built closed, 150 faces, in about 21 s and 20 MB peak (the pin: 2.8 s, 61 MB). The time is the gap pass's and pcurve fit's nearest-point searches and Bernstein products, a slow-down against the pin to row separately.
 - Tests: scx-step `analytic::an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch` (arcs 2e-3 mm off the tube running past the patch's start: built and continued at 0.01 mm stated, refused `PastPatch` at 1e-7 mm; it fails on slice 1). None removed.
 - sampled: none. retries: none. slow-downs: none added by this slice (the continuation's gaps were already proved; they are kept, not recomputed); the case's 7x against the pin is the existing search cost, for an SD row. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-3 slice 1 as built (12-06, area-ledger-blend-3): fillet_geom and fillet_solver repin1 rows decided, five tests
+
+The rows of `fillet_geom` and `fillet_solver` that this slice decides are marked in pin_fn_ledger.tsv (note `ledger-blend-3 slice 1`):
+- #2811 (PR #26867): p1 `update_split_face_apart_from`, p2 `update_edge_split_face_apart_from`, p5 `update_geom_split_face_apart_from`, and p6 `rail_is_apart_from` and `should_swap_faces_apart_from` are not needed. The pin's fix saves work: it skips its per-split UpdateTopologyChanges classification for rails and vertices proved apart from the split-off face. scx writes one Draft and has no such pass.
+- The #23834 end-face run-on record (p1 `FilletVertex::end_face_run_on` and `set_end_face_run_on`, p2 `end_face_run_on_rail_face`) is replaced by `scx_blend::turned_back` (docs/12 `turned-back-end-by-curve-kind`).
+- p2 `RailAtVertex::at_vertex`, `crossings_ahead`, `rails_at_vertex` and `rails_cross_beside_vertex` are partial in `scx_blend::end_face::mitre` with `turn::crossing` on the exact rails nearest the vertex. The pin's named "ahead along both rails" test has no named counterpart; no case is known. `foot_uv` and `rail_end_at_vertex` are replaced by `turn::rail_foot` and `end_face::rail_end`.
+- p5 `iso_v_line` and `trim_iso_v_line` (solidcraft#10850) are not needed. They work around CreateLineSegment and knot-insertion rounding; scx writes rail pcurves by `pcurve_of` over the exact interval.
+- p6 `same_station_other_rail_point` (#26424) is replaced, like `other_rail_point`. Its behaviour does not hold in scx yet; see PF1862 below.
+- `surface_plane_curve::Tracer::between_in_domain` is replaced by the scx-ssi certified plane section.
+- The `tangent_end_rib::certificate` rows (#25754: `contracts_in`, `Rib::contraction_over`, `piece_on`, `first_pieces`, `piece` and `span_bound`) are replaced by `rib_march::from_tangent_end`. It is sampled (Owed::RibTangentEnd), and its certification is owed at tier L.
+- fillet_solver p2 `calc_line_spine_two_offset_geom` is replaced by `two_distance_conic` plus Section::Conic's certified net (PF1391). An exact translated-conic class is post-parity, with SD32.
+- p4 `uv_periods_of` and `IntersectorSolver::rail_base_surface` are replaced by the certified march, `trace`.
+- p5 `end_sections_fit` `rail_at_end_surface`, `cuts_as_continued`, `natural_interval`, `natural_uv_domain`, `rail_at_end_plane` and `boundary_requires_cut` (#26203/#26204) are replaced by `end_fits::overflow`, `leave::leaves` and the crease trim.
+
+Tests, all new in scx-blend:
+- `hole_rims_far_apart` (#2811): 30 rims rounded 0.3 in one call, one solid at the Pappus closed form to 1e-6. Passes. An ignored timing harness shows the cost is not quadratic: 30, 60, 120 and 180 rims take 31, 40, 109 and 205 ms.
+- `tangent_end_any_size` (#25641/#25754): R 20.5 and R 28 rounds ending in the cylinder's tangent plane. Both build, at the closed form within 2e-7. Passes.
+- `split_disc_edge` (#26203): the pin test's 18 rows, at its closed forms to 1e-8. Passes.
+- `acute_mitre_seam` (#26424): ignored as PF1862. At R = r scx refuses at every wedge angle (Trace Station Undecided at the seam). Some radii near r are refused as Unrolled NotLine. The radii that build come out with 22 edges where the pin has 21.
+- `sharp_lip_chamfer` (#25319/#25564): ignored as PF1864. `Size::at_wedge` refuses 8 of 10 unequal-chamfer rows as SizeError::Folds, because the chord's offset radius is not positive although its feet stay apart on their faces. The fix is slice 2.
+
+None removed.
+
+sampled: none new (the tangent-end rib is already Owed::RibTangentEnd). retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
