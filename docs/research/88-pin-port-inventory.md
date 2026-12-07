@@ -59534,3 +59534,11 @@ Area offset (successor of ledger-offset-27). Step walls over a closed ellipse.
 - Cost (instructions:u, one pinned core, best of 3, op alone): the washer at 1.5 was refused (Cap) and now builds at 37.0M, against the pin's 1060.0M (0.03x); at 1.2 38.1M against the pin's 1143.6M. Washer r 0.5 (no Off chain) does not reach `turned_off`.
 - LB46 slice 2 (the pin's edec178a46 both-sides sizing in `insert::reaching_fit`) is not in this slice. It stays on branch area-ledger-blend46-2 because no case reaches its NotLine arm: the bar and the washer now build, and a tube cut by a slanted slab refuses Rollover. The ledger row `untraced_round_leaves_its_face` goes back to partial.
 - sampled: none new (`wholly_off_face` is the pin's existing sampled judge, already in use by `reaching_fit`). retries: none; `turned_off` is decided once per turned round, before any end cut or region is built. slow-downs: a turned round whose chain is Off on one face now runs the judge (seven section solves) once; not measured separately on a case that built before (none found in the turned/crease/notch test files, 221 tests). Corpus case-cost not run: batch case-cost by the coordinator. solidcore bugs: `pin-round-refuses-past-trace-domain` (new). pin-shape: none.
+
+
+## ledger-blend-50 port slice 2 as built (12-06)
+
+Test, docs/12 and ledger only, on LB47-1 (whose curved_cap runs on in every case).
+- `fillet_cliff_overflow::cut_fillet_at_open_end`, NURBS edge at a curved end face: pin case found. The 10 x 20 x 30 box less a torus (radii 25 and 20, axis upright through (5, 56.23), centre z 15), its top edge x = 10 rounded past the cliff. The end face's edges with the box's sides are spirics written as NURBS. The pin builds r 6, 9.9 and 12 at the closed form and refuses r 10.01; scx on LB47-1 builds all four at the closed form to 1e-10. A rail-plane meet for the NURBS edge (`nurbs_meets`) was built first and dropped once LB47-1 made `meets_end` unneeded. Row stays partial for LB47's other arms.
+- tests: 1 added (`cylinder_end_overflow::an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued`), none removed.
+- sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: `torus-end-overflow-moved-edge-refused` (new). pin-shape: none.
