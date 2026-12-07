@@ -3381,6 +3381,12 @@ fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_mer
 /// the heights 2 and 8: two arcs of its ellipses and two of its straight lines, alone as a
 /// sheet.
 fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
+    elliptic_patch_off(turn, (t0, t1), 0.0, 1e-7)
+}
+
+/// [`elliptic_patch`] with the two arcs written on ellipses `off` wider in both semi-axes
+/// (off the tube by about `off` all along), in a file stating `uncertainty` (mm).
+fn elliptic_patch_off(turn: f64, (t0, t1): (f64, f64), off: f64, uncertainty: f64) -> Exchange {
     let (a, bb) = (7.5, 5.0);
     let f = Frame::new(
         Point3::new(1.0, 2.0, 0.0),
@@ -3400,7 +3406,11 @@ fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
     let [v00, v10, v11, v01] = [p00, p10, p11, p01].map(|p| w.vertex(p));
     let arc = |w: &mut W, z: f64, s: u64, e: u64| {
         let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let el = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+        let el = w.add(format!(
+            "ELLIPSE('',#{ax},{},{})",
+            real(a + off),
+            real(bb + off)
+        ));
         w.add(format!("EDGE_CURVE('',#{s},#{e},#{el},.T.)"))
     };
     let bottom = arc(&mut w, 2.0, v00, v10);
@@ -3417,7 +3427,7 @@ fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
     let face = w.face(&[bx], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('patch',(#{shell}))"));
-    w.file(&[item])
+    w.file_in(&[item], uncertainty, false)
 }
 
 /// The pin's `reseam` (`reseamed`, `gap_middle_of`): a face lying across a closed spline's
@@ -3539,6 +3549,27 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
             .any(|n| matches!(n, Note::PatchContinued { .. }))
     );
     let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
+    assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
+}
+
+/// Row PF1836: a face's arcs run a little past its spline patch's start and lie 2e-3 mm off
+/// the tube all along (as a producer's ellipse beside its bicubic). In a file stating 0.01 mm
+/// the patch is continued to them and the face built, the arcs on the continued patch at their
+/// gap, as the pin continues the patch and its edge tolerance takes the gap. Stated 1e-7 mm,
+/// the continued patch still leaves them past the allowance, and the face is refused.
+#[test]
+fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch() {
+    let file = |uncertainty| elliptic_patch_off(0.5, (-0.01, 0.4), 2e-3, uncertainty);
+    let s = try_built(&file(0.01)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(s.faces.len(), 1);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::PatchContinued { .. })),
+        "{:?}",
+        s.notes
+    );
+    let past = try_built(&file(1e-7)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 
