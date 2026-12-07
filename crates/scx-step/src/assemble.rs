@@ -1311,8 +1311,11 @@ impl<'a> Assembler<'a> {
                             waits: Waits::PcurveFit,
                         },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
-                        // does; a stop stays the caller's.
-                        PcurveWriteError::Fit { cause, .. } if cause != FitCause::Stopped => {
+                        // does; a stop stays the caller's, and a budget that runs out is the
+                        // caller's limit, not the fitter's refusal.
+                        PcurveWriteError::Fit { cause, .. }
+                            if !matches!(cause, FitCause::Stopped | FitCause::Exhausted(_)) =>
+                        {
                             BuildError::Pending {
                                 entity: face.entity,
                                 waits: Waits::PcurveFit,

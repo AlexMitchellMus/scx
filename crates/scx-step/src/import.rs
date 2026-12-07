@@ -206,7 +206,8 @@ impl BuildError {
             Self::Geometry { cause, .. } => match cause {
                 GeomCause::Surface(e) => e.kind(),
                 GeomCause::Offset(e) => e.kind(),
-                GeomCause::Curve(_) | GeomCause::Placement => ErrorKind::Refused,
+                GeomCause::Curve(e) => e.kind(),
+                GeomCause::Placement => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
             | Self::NotOrientable { .. }

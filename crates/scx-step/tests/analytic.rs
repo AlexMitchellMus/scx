@@ -1788,15 +1788,9 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     );
 }
 
-/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
-/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
-/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
-/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
-/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
-/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
-/// the square, by the closed form's quadrature.
-#[test]
-fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+/// The saddle sheet of [`an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone`]
+/// and its unevenly written side, whose pcurve the fitter fits.
+fn uneven_saddle() -> (Exchange, u64) {
     let mut w = W::default();
     let p: [V; 4] = [
         [0.0, 0.0, 0.0],
@@ -1828,7 +1822,20 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     let face = w.face(&[bound], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let b = built(&w.file(&[model]));
+    (w.file(&[model]), uneven)
+}
+
+/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
+/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
+/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
+/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
+/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
+/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
+/// the square, by the closed form's quadrature.
+#[test]
+fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+    let (ex, uneven) = uneven_saddle();
+    let b = built(&ex);
     assert_eq!(counts(&b)[2..], [1, 4, 4]);
     assert!(b.raised.is_empty(), "{:?}", b.raised);
     let fitted: Vec<_> = b
@@ -1878,6 +1885,47 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     };
     let got = sheet_area(&b);
     assert!((got - want).abs() <= 1e-5, "{got} against {want}");
+}
+
+/// A budget that runs out in a pcurve fit is the caller's limit, refused as the fit's
+/// `Exhausted` (kind Exhausted), never as a fit that waits for the fitter (PF1837): at every
+/// budget up to the one the saddle builds under, its refusal is of kind Exhausted, and some
+/// budget runs out in the fit of its uneven side.
+#[test]
+fn a_budget_spent_in_a_pcurve_fit_is_refused_as_exhausted() {
+    let (ex, _) = uneven_saddle();
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut in_fit = 0;
+    let mut limit = 1_u64;
+    loop {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let Err(e) = build(&ex, &r.bodies[0], &mut cx) else {
+            break;
+        };
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit}: {e:?}"
+        );
+        if let BuildError::Pcurve {
+            cause:
+                PcurveWriteError::Fit {
+                    cause: scx_brep::FitCause::Exhausted(_),
+                    ..
+                },
+            ..
+        } = e
+        {
+            in_fit += 1;
+        }
+        limit += 1 + limit / 64;
+        assert!(limit < 1 << 32, "not built under any budget");
+    }
+    assert!(in_fit > 0, "no budget ran out in the fit");
 }
 
 /// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of
