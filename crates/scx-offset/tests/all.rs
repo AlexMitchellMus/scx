@@ -64,6 +64,7 @@ mod pin_move_pm1_4c;
 mod pin_move_pm1_5c;
 mod pin_move_pm1_8c;
 mod pin_move_pm1_8c_d;
+mod reblend_beside_boss;
 mod relations;
 mod shell_cut_ball;
 mod shell_drilled_tip;
