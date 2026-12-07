@@ -23,8 +23,9 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::Scope;
 use scx_curve::Curve;
 use scx_make::loft::{
-    Loft, LoftEnd, LoftFaces, RunSection, Section, loft, loft_open, loft_rails, loft_sheet,
-    loft_to_point, section_runs,
+    Loft, LoftEnd, LoftFaces, OpenSection, RunSection, Section, SpaceEnds, SpaceSkin, loft,
+    loft_open, loft_rails, loft_rails_space, loft_sheet, loft_to_point, open_space_curves,
+    section_runs,
 };
 use scx_make::{Made, PatchSide, RailFit};
 use scx_mass::{RelAccuracy, volume};
@@ -35,6 +36,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::Segment;
@@ -769,4 +771,107 @@ fn a_sheet_through_one_spline_a_section_is_one_smooth_face() {
     assert_eq!(walls.len(), 1);
     let worst = knot_crease(&m.body, &walls);
     assert!(worst < 1e-3, "{worst}");
+}
+
+/// solidcraft#17014's hull half held to two rails, one through the start of each matched
+/// section and one through its end (the keel and the deck line the application draws): the
+/// sheet through the three drawn splines is one face, and it goes through the rails, which it
+/// is proved to within the tolerance asked, and through the sections' ends. The three sections
+/// are one run each, so a rail meets each on its run's end, and the sheet stays one face
+/// without a crease.
+#[test]
+fn a_sheet_through_one_spline_a_section_follows_two_rails_on_its_runs() {
+    let station = |x: f64, spans: &[[Q; 4]]| {
+        let joins = (0..spans.len()).map(|i| i > 0).collect::<Vec<_>>();
+        let section = Section::new(level(x), cubics(spans.iter().copied())).with_joins(joins);
+        OpenSection::Flat(section)
+    };
+    let given = [
+        station(0.0, &HULL_BOW),
+        station(5000.0, &HULL_MID),
+        station(10000.0, &HULL_STERN),
+    ];
+    let mut cx = PlainCx::new();
+    let sections = open_space_curves(&given, &cx.cx(&Document::default())).unwrap();
+    // The rails: the cubic through each matched section's start, and through its end.
+    let end = |first: bool| -> Vec<[f64; 3]> {
+        sections
+            .iter()
+            .map(|s| {
+                let u = if first {
+                    s.curve.knots()[0]
+                } else {
+                    s.curve.knots()[s.curve.knots().len() - 1]
+                };
+                s.curve.point(u, Approach::Above).unwrap()
+            })
+            .collect()
+    };
+    let rail = |points: &[[f64; 3]]| {
+        let t = parameters(points, Param::ChordLength).unwrap();
+        interpolate(points, &t, 2, &End::Point, &End::Point)
+            .unwrap()
+            .into_curve()
+            .unwrap()
+    };
+    let (keel, deck) = (end(true), end(false));
+    let rails = [rail(&keel), rail(&deck)];
+    let tol = 1e-3;
+    let m = loft_rails_space(
+        &sections,
+        &rails,
+        RailFit::Scale,
+        Accuracy::new(Length::from_mm(tol)).unwrap(),
+        SpaceEnds::Open,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    clean(&m.body);
+    let SpaceSkin::Sheet(face) = m.faces.skin else {
+        panic!("not a sheet: {:?}", m.faces.skin);
+    };
+    assert_eq!(m.body.faces().count(), 1);
+    // Every span of the loft is proved within the tolerance asked.
+    let cert = &m.faces.certificate;
+    assert_eq!(cert.spans.len(), 2 * (cert.wires - 1));
+    for s in &cert.spans {
+        let scx_surface::certificate::SpanBound::Bounded(b) = s.bound else {
+            panic!("unbounded span {:?}", s.wires);
+        };
+        assert!(
+            b.mm() <= tol,
+            "rail {} span {:?}: {}",
+            s.rail,
+            s.wires,
+            b.mm()
+        );
+    }
+    // The sections' ends, which both rails pass through, lie on the sheet, and so do the rails
+    // between them to within what the pin's own test holds its rails to (0.05).
+    let surface = m.body.face(face).unwrap().surface();
+    let off = |p: [f64; 3]| {
+        surface
+            .invert(
+                Point3::from_array(p),
+                None,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .foot()
+            .distance
+    };
+    for p in keel.iter().chain(&deck) {
+        assert!(off(*p) < 1e-3, "{p:?}: {}", off(*p));
+    }
+    for r in &rails {
+        let (lo, hi) = (r.knots()[0], r.knots()[r.knots().len() - 1]);
+        for i in 0..=20 {
+            let u = lo + (hi - lo) * f64::from(i) / 20.0;
+            let p = r.point(u, Approach::Above).unwrap();
+            assert!(off(p) < 0.05, "{p:?}: {}", off(p));
+        }
+    }
+    assert!(knot_crease(&m.body, &[face]) < 1e-3);
 }
