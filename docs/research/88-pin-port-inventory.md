@@ -51274,6 +51274,30 @@ unchanged. Cause change: a case whose fit would have failed on such an edge now 
 GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
 sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
 checked against the pin's run. pin-shape: none.
+## blend-rails6 port slice 1 as built (12-06, PF1717): a concave N x N corner beside a net round
+
+Branch `area-blend-rails6-1`. blend-rails5 charted any turned `T`, but on a cone or torus `T` the pin's bodies stopped at `ConcaveNxNStep::Crossing`: a round beside `T` there is a net round (a `Procedural` blend face whose rails are NURBS curves: plane `y = 1` x cone, a hyperbola; plane x torus about `z`, a spiric curve; on the torus about `y`, the plane `z = 0` through its axis, a meridian). This slice takes net rounds through the corner on the pin's route:
+- **Crossing** (the pin's `calc_rail_int_rail`, the `RailXRail` vertex): a NURBS rail and `K`'s by `Curve::meetings` over both runs within the corner's tolerance, the meeting nearest `V`. Line with line or circle stays closed form.
+- **Mate** (the pin's `calc_mate_geom_with`, `tsect_pnt().uv_pos` of the other rail): a round's rails are by the spine parameter, so the ball's section through `fa` meets the rail on `T` at the same parameter: `concave_nxn::net_mate` inverts `fa` on its rail (`Curve::invert_within`, the certified NURBS search) and reads the rail on `T` there, with its direction.
+- **The side on the round** (the pin's `create_uv_curve`, an iso line where both ends lie on one): `concave_nxn::net_patch` takes the face's own net over the knot spans holding the side (`NurbsSurface::restrict`, then `algebra::srf_from_nurbs`); the side is the image of the `u` line through the two ends' `uv` (their rails' pcurves, the lines `v = const`), its field the net's `S_u`, and its pcurve on the round that line (`in_params`, shared with `image`). `slope` reads a net neighbour's section the same way.
+- **Trim** (`mixed::trim_to`, shared): a NURBS rail is inverted by `invert_within` (it refused `Trim` before), and keeps the pcurves that are not closed forms (the net's `v = const` line, a traced rail on the support), by the same parameter; its run may then only shorten. Line and circle rails are unchanged.
+
+Pin cases (the br5 probe at 303f928276; scx / pin, relative; each Solid and clean):
+- cone about `z`, K 0.3: 890.710999606 / 890.709315362, 1.9e-6
+- torus about `z` (centre `z = -1`), K 0.3: 834.925720484 / 834.924045816, 2.0e-6
+- torus about `y`, K 0.3: 835.909260006 / 835.907853177, 1.7e-6
+- K 1.0: cone 891.704171146 / 891.694916310 (1.04e-5), torus about `z` 835.913421825 / 835.901203587 (1.46e-5), about `y` 836.904862926 / 836.893554950 (1.35e-5): over the 1e-5 bar, left out of the test with the sphere r 12 K 1.0 (row PF1716; every K 1.0 curved-`T` body sits above the pin by about this much).
+
+Cost, op only (instructions:u, best of 3, one core; the build minus the build that skips the blend): pin 125.37 / 117.21 / 104.72 G, scx 229.34 / 198.23 / 183.42 G (1.83x, 1.69x, 1.75x) for cone, torus about `z`, torus about `y` at K 0.3. All three were refused on main. A profile of the cone body puts about 40% in `planar_fill::sector`'s QP (`QpRows::violated`, `row`: the body's other corners, SD104) and about 13% in `scx_algo::bernstein` products; the corner's own work is not visible.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_int_rail_with_solvers` -> `mixed::concave_nxn::crossing` (partial for the concave N x N corner: a NURBS rail by `Curve::meetings`)
+- `fillet_geom::p3::FilletBrep::calc_mate_geom_with` -> `mixed::concave_nxn::net_mate` (for a net round at the concave N x N corner)
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers` -> `mixed::concave_nxn::corner` (partial: NURBS `T` refuses `concave_nxn_faces`; the pin's fill on a curved `T` refused `CurvedFill`, no case)
+
+Tests: added difftest `a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route` (3 bodies: Solid, clean, within 1e-5 of the pin, the side on `T` within 1e-9 and tangent to its rails) with `turned_step`. `on_curved_t` now finds the rail at each end of the side as the other edge on `T` there within 1e-6 (a net round's rail is NURBS), not the one analytic edge. Removed: none.
+
+sampled: none (the meeting has a gap within the tolerance; the mate is on the rail by construction). retries: none (meetings, inversion and restrict errors are typed refusals, `Crossing`, `Mate`, `NotClosedForm`, `Trim`; no second route). slow-downs: the three bodies are 1.69x to 1.83x the pin's op (above, refused on main; SD104's cause, outside this corner); one rail inversion per net-round end and one `meetings` per NURBS crossing added; cylinder, sphere and plane bodies unchanged (no NURBS rail). solidcore bugs: none. pin-shape: none (the side on a net round is the pin's iso line; the crossing and mate are the pin's points by scx's searches).
 
 ## make-sc1 slice 3 as built (12-07, area-make-sc1-3): PF1720, a loft circle begun where the pairing wants it
 

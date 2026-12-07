@@ -904,7 +904,9 @@ fn finish(
 }
 
 /// Moves end `k` of `rail` to its point nearest `p` (on it within `tol`), and rebuilds its
-/// closed-form pcurves on the blend's `surface` and its support there.
+/// closed-form pcurves on the blend's `surface` and its support there; a pcurve that is not
+/// a closed form (on a net, or a traced rail on the support) is kept, by the same parameter,
+/// and the run may then only shorten.
 #[allow(clippy::too_many_arguments)]
 fn trim_to(
     body: &Brep,
@@ -917,7 +919,12 @@ fn trim_to(
     edge: EdgeId,
 ) -> Result<(), CornerError> {
     let bad = CornerError::Trim { edge };
-    let foot = *rail.curve.invert(p, None).map_err(|_| bad)?.foot();
+    // a NURBS rail (a net round's, row `PF1717`) by the certified search
+    let foot = *rail
+        .curve
+        .invert_within(p, None, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|_| bad)?
+        .foot();
     if foot.distance.is_nan() || foot.distance > tol {
         return Err(bad);
     }
@@ -938,8 +945,21 @@ fn trim_to(
     .filter(|x| x.length() > 0.0)
     .ok_or(bad)?;
     let support = body.face(rail.face).ok_or(bad)?.surface();
-    rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
-    rail.on_support = pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    // a NURBS rail (a net round's, row `PF1717`) keeps the pcurves that are not closed forms,
+    // which are by the same parameter (the line `v = const` on a net, the traced rail on the
+    // support): the trim only shortens its run
+    let nurbs = matches!(rail.curve, Curve::Nurbs(_));
+    let net = matches!(surface, Surface::Procedural(_) | Surface::Nurbs(_));
+    if nurbs && !over.is_contained_by(&rail.over, 0.0) {
+        return Err(bad);
+    }
+    if !(nurbs && net) {
+        rail.on_blend = pcurve_of(&rail.curve, surface, over, res).map_err(CornerError::Pcurve)?;
+    }
+    if !nurbs || rail.closed_form {
+        rail.on_support =
+            pcurve_of(&rail.curve, support, over, res).map_err(CornerError::Pcurve)?;
+    }
     rail.over = over;
     Ok(())
 }
