@@ -55095,3 +55095,17 @@ Tests, all new in scx-blend:
 None removed.
 
 sampled: none new (the tangent-end rib is already Owed::RibTangentEnd). retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-2 port slice 2 as built (12-07, area-ledger-blend-2-2): #23834 run-on end measured, PF1863 open
+
+Pin end.rs rows new at 303f928276 for an end face that runs on past a side edge:
+- `end_face_runs_on_past_side_edge` reopened as partial, and `side_edgeuse_across_end_face_run_on` marked not-ported, both PF1863 (tier P). In the pin's #23834 part, a rib's sides run on tangentially into the fillets at its feet. The rib's top round, once its rail on the top passes the fillets' starts, ends on the fillets' rims (edge N between the top and the fillet), and the pin's merge takes off the fillets' slivers. scx ends the round on the side's plane continued (`Insert::extend_past`, the pin's `OnExtendEdge`) and leaves the slivers. The volume taken is the rib's section only: short of the closed form by 1.8e-9 at r 2.3, 5.2e-6 at r 2.5 and 1.09e-3 at r 3.0. The hook would sit beside `geom::ends_across_seams` (rail continued across a seam's vertex) and `Insert::extend_past`. The end curve then crosses two end faces (the side plane and the fillet), which insert does not build today.
+- `end_rail_on_rolled_edge_end` stays unmapped: it needs the edge-contact round (pin #24374/#24737, fillet_solver rolled_edges, carried_face.rs), which scx-blend does not build: PF1865 (ledger-blend-5); the row stays unmapped.
+
+Tests added (scx-blend tests/rib_top_round.rs, the pin's `a_rib_s_top_round_past_its_rounded_feet_takes_off_their_slivers`, checked against the closed form: section r^2 (1 - pi/4) times 1.2, plus twice the integral of w(x) h(x) over the slivers):
+- `a_ribs_top_round_short_of_its_rounded_feet_takes_the_ribs_section`, r 2.2: passes, within 2e-13 relative.
+- `a_ribs_top_round_past_its_rounded_feet_takes_off_their_slivers`, r 2.3, 2.5 and 3.0: ignored as PF1863.
+
+None removed.
+
+sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
