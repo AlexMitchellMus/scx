@@ -59391,3 +59391,34 @@ and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_
 
 sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
 refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.
+## ledger-offset-30 slice 1 as built (12-06, area-ledger-offset30-1): the hood corner's crease meet settles (PF1951)
+
+- PF1951 (the pin's hood corner, `issue_1502_thicken_rim_halves`, Out 2): the offsets of the two faces cross
+  twice near each station of the crease: once just off the crease (A's v about 2e-4, B's v about 0.996 at
+  t 0.25: the meet, inside both faces outwards and just past both inwards) and again about a millimetre across
+  it (A's v -0.009, B's v 0.80). Between the two the offsets lie closest, and there the station's 4x4 solve is
+  singular. `stations::station_meet` started each station from the foot of the last station's lift in space,
+  carried to the next station; on this crease the faces' normals turn about 6 degrees between the first two
+  stations, so the stale lift put the guess between the two crossings (B's v 0.908) and Newton stepped away.
+  Found by solving both crossings on the exact offsets in an independent script (two rational patches, both
+  roots to 1e-9).
+- Fix (decided up front, not a retry): each station starts from the source crease's own feet on both offsets
+  there (an offset stands over its base along the normal, so the foot of a point of the base has that point's
+  parameters), moved by the last station's offset from the crease's feet in each face's parameters. Newton
+  from there reaches the near crossing in 3 to 4 steps at every station checked (t 1/32 to 31/32, both sides).
+  The work per station is unchanged (two warm inversions, of the crease point instead of the lifted guess),
+  plus two inversions once per meet for the crease's feet at its start.
+- Route: the pin marches the extended offsets' intersection (MateEdges, `global_surface_intersect`); scx's
+  station meet (ruled 12-06, PF1465 ROUTE follow-up) stays, only its start changes.
+- With the sweep proof set aside (diagnostic only), the hood thickens to ten faces both Out 2 and In 2. The
+  hood test stays ignored for PF1954 (the sweep proof).
+- `sweep.rs`: two `eprintln!` probe lines left by LO26-1 removed.
+- Tests: stations.rs `the_hood_corners_crease_meets_its_offsets_next_to_the_crease` (the two hood patches moved
+  2: every station settles, the cubic lies within 1e-4 of both offsets and within 0.05 of the moved crease,
+  where the far crossing is a millimetre off). On main it does not finish (killed after 9 minutes); branch
+  9.7 s. Removed: none. scx-offset's whole test program passes (660); t_rig 15513 (3 cases) and 16806 lines
+  unchanged.
+- Cost (instructions:u, one pinned core, best of 3, t_rig `SCX_RIG_ONLY=15513`, the three thicken cases that
+  take the station meet, whole run): main 628.724G -> branch 628.297G (-0.07%).
+- sampled: none new (the cubic stays `Owed::CreaseStations`). retries: none. slow-downs: none measured (above).
+  solidcore bugs: none. pin-shape: none. Ledger: no key moved (PF row in scx's own station meet).
