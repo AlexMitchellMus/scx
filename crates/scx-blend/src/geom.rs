@@ -1094,7 +1094,9 @@ pub fn faces(
 /// end face. Only a chain with such an End of its own is refused so. Each End's judgement is
 /// a geometric fact of its rail, whichever step failed first: the pin asks it after the End's
 /// vertices, edges or face fail, so an End already refused so at its vertex (`end_fit`, with
-/// its own fit) is named by that least too. Anything else, a failure that already names
+/// its own fit) is named by that least too, and so is an End refused past its side edge's
+/// far end ([`GeomError::PastSideEdge`]): the pin's judgement replaces whatever failure its
+/// End's edges had (row PF1989). Anything else, a failure that already names
 /// another fit or is sized later (`MidRun`, by its fit on its faces), or one
 /// whose judgement fails, keeps `failed` (running out of budget or stopped stands as itself).
 pub(crate) fn passes_over(
@@ -1111,7 +1113,6 @@ pub(crate) fn passes_over(
             | GeomError::Stopped
             | GeomError::Grazes { .. }
             | GeomError::MidRun { .. }
-            | GeomError::PastSideEdge { .. }
             | GeomError::OverflowsSideEdge { .. }
     ) {
         return failed;
@@ -6308,6 +6309,24 @@ fn stopped_past(
                     face: f,
                 });
             }
+            // the pin's vertices failing: the rail misses the end face's surface, so the
+            // End is judged as one that failed (row PF1990): where a ball whose rail still
+            // ends on the face is below the blend's, it passes over the face and is refused
+            // so, a chamfer as a round; otherwise the stop is read as before
+            Err(crate::runout::Missed::NoCrossing) => {
+                match passes_over_stopped(
+                    body,
+                    run,
+                    (k, f, v),
+                    [t_v, inner, 0.5 * (a + b)],
+                    tol,
+                    budget,
+                    stop,
+                )? {
+                    Some(refused) => return Err(refused),
+                    None => continue,
+                }
+            }
             Err(_) => continue,
         };
         let short = if end == 0 { t - t_v } else { t_v - t };
@@ -6328,6 +6347,48 @@ fn stopped_past(
         }
     }
     Ok(())
+}
+
+/// [`stopped_past`]'s rail `k` that crossed no end face surface (`f`, at vertex `v`; `[t_v,
+/// inner, reached]` its spine parameters at the vertex, at its other end and where it
+/// stopped): the pin's End whose vertices failed (`rail_crossing_nearest` finding no end on
+/// the end face's surface), judged by `end_passing_over_end_face`. The refusal naming the
+/// largest ball whose rail still ends on the face, where the rail misses the surface and that
+/// ball is below the blend's; `None` otherwise, or where the judgement fails (the pin's
+/// `Err(_) => None`: nothing is built from it).
+///
+/// # Errors
+///
+/// [`GeomError::Exhausted`] and [`GeomError::Stopped`].
+fn passes_over_stopped(
+    body: &Brep,
+    run: &Run,
+    (k, f, v): (usize, FaceId, VertexId),
+    [t_v, inner, reached]: [f64; 3],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<GeomError>, GeomError> {
+    let missed = |m| match m {
+        crate::runout::Missed::Exhausted(x) => Err(GeomError::Exhausted(x)),
+        crate::runout::Missed::Stopped => Err(GeomError::Stopped),
+        _ => Ok(None),
+    };
+    match crate::runout::meets_end_surface(run, k, body, f, [inner, reached], budget, stop) {
+        Ok(false) => {}
+        Ok(true) => return Ok(None),
+        Err(m) => return missed(m),
+    }
+    let e = run.edge();
+    match crate::runout::over_end_fit(body, run, e, k, f, v, t_v, tol, budget, stop) {
+        Ok(Some(fits)) => Ok(Some(GeomError::PassesOverEndFace {
+            edge: e,
+            face: f,
+            fits,
+        })),
+        Ok(None) => Ok(None),
+        Err(m) => missed(m),
+    }
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the

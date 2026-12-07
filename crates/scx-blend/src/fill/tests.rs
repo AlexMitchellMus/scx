@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! The routes of a corner with Gⁿ rounds (PF1005) and the G2 fill at a turn (row `BL14c`).
+//! The routes of a corner with Gⁿ rounds (PF1005) and their refusal at a turn (row `BL14c`,
+//! PF1969).
 //! Truth is closed form: a plane's normal curvature is zero, so a G2 section meets it with
 //! zero curvature at its foot; the refusals are the pin's `classify_setback`, decided from the
 //! asks and the faces before any work.
@@ -13,16 +14,14 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
 use scx_surface::Surface;
 use scx_surface::blend::{Fullness, NetError, NetFit, Section, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 use super::{
-    CornerFill, CurvedFillWhy, FillError, FillMade, SetbackFill, TooShortWhy, Work, arc_bezier,
-    ball_jets, corner_fill, curved_graph, pieces_hold, round_jets, setback_fill_g2,
-    spring_off_face,
+    CornerFill, CurvedFillWhy, FillError, FillMade, TooShortWhy, Work, arc_bezier, ball_jets,
+    corner_fill, curved_graph, pieces_hold, round_jets, spring_off_face,
 };
 use crate::corner::curved::{curved_setbacks, distance, gradient};
 use crate::corner::quadric_ball::Quadric;
@@ -168,30 +167,6 @@ fn routed(
     (made, budget.used())
 }
 
-/// The G2 fill of the turn of G2 rounds 1 and 2, and the budget it used.
-fn turn_fill(body: &Brep) -> (SetbackFill, u64) {
-    let (asks, plan) = asked(body, &TURN, &radii(&[1.0, 2.0]), &[G2, G2]);
-    let mut budget = Budget::unlimited();
-    let corner = corner_at(body, &plan, p(10.0, 10.0, 10.0));
-    let fill = setback_fill_g2(
-        body,
-        &plan,
-        &asks,
-        corner,
-        &BlendOptions::default(),
-        &mut budget,
-        &Stop::new(),
-    );
-    (fill.unwrap(), budget.used())
-}
-
-fn plane_normal(body: &Brep, f: FaceId) -> Vec3 {
-    match body.face(f).unwrap().surface() {
-        Surface::Plane(pl) => pl.frame().z().as_vec(),
-        other => panic!("not a plane: {other:?}"),
-    }
-}
-
 fn nurbs_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
     match body.face(f).unwrap().surface() {
         Surface::Nurbs(s) => (**s).clone(),
@@ -199,56 +174,26 @@ fn nurbs_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
     }
 }
 
-/// The point, first and second derivatives of `c` at `u` in `[0, 1]`.
-fn jet(c: &NurbsCurve<3>, u: f64) -> [Vec3; 3] {
-    let side = if u < 0.5 {
-        Approach::Above
-    } else {
-        Approach::Below
+/// G2 rounds 1 and 2 turning at a sharp edge are refused before any work, naming the first
+/// round (PF1969): the only patch that takes the hole is tangent only, so its seams would be
+/// G1 under a G2 ask (it was built, with a curvature jump at a seam), and the pin builds no
+/// Setback there (`classify_setback` takes only corners whose every edge is blended).
+#[test]
+fn g2_rounds_at_a_turn_are_refused_before_any_work() {
+    let body = block();
+    let (asks, plan) = asked(&body, &TURN, &radii(&[1.0, 2.0]), &[G2, G2]);
+    let (made, used) = routed(
+        &body,
+        &asks,
+        &plan,
+        p(10.0, 10.0, 10.0),
+        &BlendOptions::default(),
+    );
+    let Err(FillError::TangentOnly { edge }) = made else {
+        panic!("not refused: {made:?}");
     };
-    c.derivs::<3>(u, side).unwrap().map(Vec3::from)
-}
-
-/// Each G2 round's side of a turn's fill is its Gⁿ section: from rail end to rail end, tangent
-/// to both planes there, with zero curvature at both (G2 to a plane).
-#[test]
-fn each_g2_side_of_a_turn_is_the_rounds_section_with_zero_curvature_at_its_feet() {
-    let body = block();
-    let (fill, _) = turn_fill(&body);
-    assert_eq!(fill.hole.sections.len(), 2);
-    for s in &fill.hole.sections {
-        let Curve::Nurbs(c) = &s.curve else {
-            panic!("a G2 round's side is not its NURBS section: {:?}", s.curve);
-        };
-        assert_eq!((s.over.min(), s.over.max()), (0.0, 1.0));
-        for (k, u) in [0.0, 1.0].into_iter().enumerate() {
-            let [pt, d1, d2] = jet(c, u);
-            let foot = s.ends[k].to_vec();
-            assert!((pt - foot).length() < 1e-9, "foot {k}: {pt:?} vs {foot:?}");
-            let n = plane_normal(&body, s.faces[k]);
-            assert!(
-                d1.normalized().unwrap().as_vec().dot(n).abs() < 1e-9,
-                "not tangent at foot {k}"
-            );
-            let kappa = d1.cross(d2).length() / (d1.length() * d1.length() * d1.length());
-            assert!(kappa < 1e-9, "curvature {kappa} at foot {k}");
-        }
-    }
-}
-
-/// A turn's G2 fill repeats to the bit and the budget.
-#[test]
-fn a_g2_turn_repeats_to_the_bit_and_the_budget() {
-    let body = block();
-    let (a, used) = turn_fill(&body);
-    let (b, again) = turn_fill(&body);
-    assert!(used > 0);
-    assert_eq!(used, again);
-    assert_eq!(a.hole, b.hole);
-    assert_eq!(a.faces().len(), b.faces().len());
-    for (x, y) in a.faces().iter().zip(b.faces()) {
-        assert_eq!(nurbs_of(&a.sheet, *x), nurbs_of(&b.sheet, *y));
-    }
+    assert!(asks.iter().any(|a| a.edges.contains(&edge)), "{edge:?}");
+    assert_eq!(used, 0);
 }
 
 /// A Gⁿ round under a fit other than exact is refused before any work: a bound proves a

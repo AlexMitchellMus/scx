@@ -60052,6 +60052,92 @@ an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `Sl
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
 
+## ledger-offset-34 port slice 1 as built (12-06, area-ledger-offset34-1): a rim notched across by a cylinder, shelled past its lens
+
+Area offset (successor of ledger-brep-4). `do_extended_offset`'s arms were listed against the
+ledger: split_moved_face_pinches, covered recesses, open-face crossings, extinct branches,
+kept edges, collapsed-face mating and squeezing, tangent extension, open lenses and opening
+tubes, periodic edges, empty lenses, loop gaps and step corners, vertex caps, side walls,
+extended faces, crossing loops, coincident opposites, the crossing planar insets refusal, the
+merge, cavity regions and a local operation's kept cavities (#18570) each have their own row,
+ported or replaced; the driver stays partial only through empty_lens, edgeuse_across_collapsed_face,
+crossing_loops and step_gaps. Spot checks on the pin (303f928276): offset_faces of any face of
+a block with a closed box cavity keeps the cavity (5400-5800, the closed form); a 2-thick slab
+shelled closed by 1 or more refuses NoRoom.
+
+- Case: the cylinder of radius 10 and height 20 less the cylinder of radius 4 along `y` through
+  `(-12, 0, 22)`: a notch across the top rim, a lens on the notch's cylinder with its material
+  outside, its axis square to the rim's. Shelled closed by `d`, the moved rim's nearest point
+  `(-(10 - d), 0, 20 - d)` is `(2 + d) sqrt 2` from the notch's axis and leaves the notch grown
+  by `d` from `d = (4 - 2 sqrt 2)/(sqrt 2 - 1) = 2.828`. Main built up to 2.8 and refused
+  `TopologyChanges` from 2.9 (`Ring::near` read only axes along the circle's). The pin builds
+  every case: 1697.7561603787617 (1), 3059.036249077406 (2), 3625.0012494381253 (2.5),
+  3930.500601697557 (2.8), 4026.8657424005505 (2.9, 7 faces), 4120.554318515906 (3),
+  4918.518852527713 (4), 5490.288715481054 (5). scx now builds all eight to the closed form
+  (past the event the cavity is the moved cylinder, `pi (10 - d)^2 (20 - 2d)`; short of it the
+  moved cylinder less the grown notch, an independent Boolean) and to the pin's to 1e-9, class
+  Solid, 8 then 7 faces.
+- Mapping:
+  - `empty_lens::lens -> scx_offset::lens::lens_of` (partial: as before; a lens on a cylinder
+    whose axis crosses the circle's square, material outside, now read).
+  - `empty_lens::OffsetExecutive::eliminate_empty_lenses -> scx_offset::lens::empty` (partial:
+    the circle's least distance from a line square to its normal is closed form,
+    `Ring::near_across`: `sqrt(max(|v.e| - r, 0)^2 + (v.m)^2)`, `e = m x w`, the direction
+    towards the one nearest point, or `sign(v.m) m` over the circle's inside; the result checked
+    by the grown cylinder's tangent plane there, as for the axial case).
+  - `empty_lens::delete_offset_faces -> scx_local::delete::lens::close` (unchanged).
+- Probed, no gap: a 30 x 20 x 10 block less the ball of radius 7 about `(15, -4, 14)` (a lens on
+  the ball across the top front edge, its neighbours' meet a line) shelled closed 0.5 to 4 builds
+  in scx on main as the pin's (1038.6039751996, ..., 4926.1357063219 at 3.3 past the event,
+  5464.2397063219 at 4); the same block less a cylinder of radius 5 along `(0, 1, 1)` through
+  `(15, -3, 13)` builds at 0.5 and 1 as the pin's and refuses past its event (`d >= 1.83`) where
+  the pin refuses too (`OffsetRefused Unsound NotManifoldSolid`; scx `TopologyChanges`): parity.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): scx 64M at d 3, 63M at 5;
+  the pin's shell 9504M and 6522M (0.007x, 0.010x). Short of the event the new read is two
+  closed forms per lens face per offset (not measured, a few dozen flops).
+- Tests: `offset_topology::a_rim_notched_square_to_its_axis_shelled_past_its_offset_goes` (eight
+  depths, closed form, pin, Solid, faces), `lens::tests::a_circles_least_distance_from_a_line_across_it`
+  (closed form and a 100 000-point brute force), and
+  `lens::tests::a_circles_least_level_from_a_cone_and_its_tangent_plane` changed on purpose: its
+  last line said a line across the circle has no nearest point; it now has one (18, straight up)
+  and a cone's axis across the circle is still not read. Removed: none.
+- sampled: none. retries: none. slow-downs: none measured (the up-front read adds two closed forms
+  per lens face). solidcore bugs: none. pin-shape: none (the pin decides from its edges' trims;
+  scx's up-front closed form is the scx design already in place for this row).
+- Left: a cone's axis across the circle, or any axis at a slant to it (material outside); tori
+  (parity); round lenses whose neighbours' meet is not a circle; NURBS lenses whose meet is not a
+  circle.
+## ledger-blend-51 slice 3 as built (12-07, area-ledger-blend51-3): G2 rounds at a turn (PF1969)
+
+PF1969: the 40 block's two top edges that meet at a corner, rounded r 2 with the order-2 section under `TurnChoice::Auto` (the default), took the n-sided setback fill, which removed 72.610346321 with 4 fill faces and was G1 at a seam (a curvature jump of 3.35/mm, 1.53/mm on the rails). `n_sided_curvature` makes the patch tangent only and measures the jumps: no route of `setback_fill_g2` ever gave G2, and every `SmoothOrder` is G2 or more.
+
+The pin: `Blend::Curvature` 2 at that turn is refused, `NotSolid` under Mitre and Auto, `CornerRefused` with a setback of 3 or 5 asked (probe at 303f928276; `classify_setback` takes only corners whose every edge is blended).
+
+Ruling 12-07 (coordinator):
+- Auto at a turn of smooth-section rounds takes the mitre of PF1971 (`turn::net_mitre`) wherever `turn::closes` holds. This is decided in `classify` with the Mitre case, and it is not a retry: the swept turn takes no smooth section.
+- The G1 setback fill is no longer offered to Gⁿ rounds at a turn or a join. Where no G2 route is left (the mitre does not close, or a setback is asked), `corner_fill` refuses with `FillError::TangentOnly`. This is decided before any work and reported as `InsertError::ViaSetback`, as the pin refuses.
+- `setback_fill_g2` is removed.
+
+40 block, before and after:
+- Before: Auto built the fill, removing 72.610346321, G1 at a seam.
+- After: the mitre, no fill, 8 faces, the same body to 1e-12 as the asked Mitre. That is the closed form `2 A (40 - s)` of `g2_turn_mitre.rs`, with every rail proved G2.
+
+Cost (instructions:u, op minus skip): 18.39G before (fill) and 16.12G after (mitre). The pin refuses.
+
+Rig: one corner in the whole rig takes the new Auto mitre. It is in `fillets/cov-fillet-g2-corner-beside-a-cylinder#3` (vertex 3), whose result does not change: it is still refused at its corner beside the cylinder (`BelowG2`, as the pin refuses). The rig counts are unchanged.
+
+Tests:
+- Added `g2_turn_mitre::a_g2_turn_left_to_auto_is_the_mitre`, `g2_turn_mitre::a_setback_asked_at_a_g2_turn_is_refused` and `fill::tests::g2_rounds_at_a_turn_are_refused_before_any_work`.
+- Removed on purpose, because they proved behaviour of the G1-only fill, which is now gone:
+  - `g2_turn_mitre::a_g2_turn_left_to_auto_keeps_its_fill`: Auto at a G2 turn took the setback fill.
+  - `fill::tests::each_g2_side_of_a_turn_is_the_rounds_section_with_zero_curvature_at_its_feet`: the turn fill's sides were the rounds' Gⁿ sections, of zero curvature at the feet.
+  - `fill::tests::a_g2_turn_repeats_to_the_bit_and_the_budget`: the turn fill was deterministic.
+
+Ledger: the `blend_setback` rows' note now says that `setback_fill_g2` was removed.
+
+docs/12 `g2-turn-refused`.
+
+sampled: none. retries: none. slow-downs: none (the mitre is cheaper than the fill was). solidcore bugs: `g2-turn-refused` (new). pin-shape: none.
 ## ledger-blend-57 port slice 1 as built (12-06, area-ledger-blend57-1): rounds at a bevel whose supports both bend (#19144)
 
 The branch left on `calc_rail_limited_fillet_pair` and `split_end_rail` was named "two analytic chamfers at a bevel", with no built case. The pin's built case for it is #19144's: two analytic rounds, not chamfers (`wr697_ball_corner.rs` `rounds_follow_a_three_degree_crease_in_both_supports`). A 20 mm box is cut so that its side wall and its bottom each bend by `a` at `y = +-1/2`, and the three edges on `x + z = 20` are rounded together. The two side links share no support, and each pair of side rails reaches the bend apart, so both ends of the seam between the flat round and each inclined round split. The pin cuts the deeper round's side gap by the shallow round's side face, from the side rail's crossing with the other round.
@@ -60141,3 +60227,24 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - Cost (instructions:u, one pinned core, best of 3, op alone): the hole-on-the-side section, scx `screw` 362.6M (364.47M with the op minus 1.86M without) against the pin's `screw_sweep` 4,119.9M (4,120.30M minus 0.44M): 0.088x. Refused before. Unpinched screws: one empty-map lookup per vertex and path call, nothing else.
 - Tests: `profile_pinches::a_pinched_profile_screws_round_an_axis_keeping_its_holes` (three meridian cases, the side case mirrored to `x < 0`, and a quarter turn across the helix as a twisted extrusion, `A pitch turns`; closed shells, fins alternating, the Boolean's radial order agreeing at each pinch path, within approx; faces = segments + 2; volume within 1e-7; a pinch on a section touching the axis refused at the pinch). The pin has no pinched-screw test to port. None removed.
 - sampled: none new (the across-the-helix case takes the exact one-way decision, no `HelixTilt` sample). retries: none. slow-downs: none on built cases (unpinched path adds a map lookup; not measured on the corpus, batch case-cost). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-58 port slice 2 as built (12-07, area-ledger-blend58-2): ends passing over their end faces (PF1989, PF1990, PF1991)
+
+- PF1990, the truth first. The tile chain (record 76736a981347dfb3, edges 22, 23, 21) is the concave edge where a boss's front wall (y = 3, corners rounded r 1) meets a crowned top's cylinder. Its End at (3.29, 3.29, 9.70) is on the hip into the other cylinder `F` (face 8, axis along y). Probing scx's own builds, the wall rail comes down onto `F` on the corner cylinder for every chamfer up to 0.33 and every round up to 0.47. Past that it stays above `F` round the whole corner: at a chamfer of 0.5 it reaches the next wall's seam at z 10.64, while `F` is at 9.58 there. So the blend passes over the end face. That is a fact of the geometry, not the pin's word. scx built those chamfers through an end whose stopped rail crossed no end face surface: a vertex at (3, 2.93, 9.58) lies on the extensions of the next wall and of `F`, in neither face. The pin refuses with 0.3174873. scx refused rounds of 0.6 and more only because their rib across the next wall failed to certify.
+  - Fix, in two parts:
+    - `runout::over_end::fit` judges an equal chamfer as a round. The pin's chamfer solver has constant offsets, and the ball's rail is the same whatever the section. Before, the fit took a Circle section only.
+    - `geom::stopped_past` used to read a rail that crossed no end face surface as stopped. Now, where `meets_end_surface` also misses, it is the pin's vertices failing, and `passes_over_stopped` refuses it as passing over the face.
+  - The tile chamfers of 0.38, 0.5 and 1.0 now name 0.31748547 (the pin's 0.3174873; the small gap is the middle-station difference of PF1979). Rounds of 0.6 and 1.0 name 0.46 directly. A chamfer of 0.3 still builds, its rail ending on `F`.
+- PF1991: the ridge chamfer of 0.5 (record e3719a18c317241a, edge 27) used to be a bare `geom_run_out`. With the fit judging chamfers, it names 0.42988924, the pin's 0.4298892.
+- PF1989: `geom::passes_over` no longer keeps a `PastSideEdge` failure. The pin's `end_passing_over_end_face` replaces whatever failure the End's edges had (session.rs, the corner edge geometry's `Err`). The ridge round of 1.527522 now names 0.65667 like the pin, where scx used to name the side edge's 1.5. The ridge chamfer of 1.0 names 0.42989 where scx used to name `PastSideEdge` 0.98.
+- Tests: two tests were added to `scx-difftest t_chamfer_fits`, the tile chain and the ridge, each with the pin's figures. No test was removed.
+- sampled: none. retries: none new (the judgement's skipped failure is the pin's `Err(_) => None`, already declared under RD46). slow-downs: only refused ends pay. A stopped rail crossing nothing now pays one `meets_end_surface` search and one `over_end::fit` walk where it used to be read as stopped. Cases that refused before are unchanged. Not measured against the pin.
+- solidcore bugs: none. pin-shape: none.
+## ledger-blend-62 port slice 1 as built (12-06, area-ledger-blend62-1): open-round seam turn checked on #20532; blend partials closed by mapping
+
+- `chain_seams::chain_seam_turns`, `seam_turns_for_open_round` -> `scx_blend::seam_pieces::off_open_round` (ported). What was left: the pin runs a single open round first on the body as it is and turns the cylinder's seam only after that pass is refused (solidcore-ops `pass`), because the turned chart broke #20532's bore; scx turns up front, a decision read from the body (no retry). Checked on #20532's part (the pin's `a_bore_rim_round_that_builds_beside_the_seam_keeps_the_bore`): a 40 x 40 x 30 block, bore r 10, a keyway 3 wide and 3 deep to a half circle at (20, 33), a hole r 1.19 at (20, 33.3); the keyway floor's edge on the bore rounded 0.3. scx builds the pin's body (38417.104504 to 1e-5, from 38417.162663), a sound solid, the bore's seam back where it was, with the seam at 0, 45, 180 degrees (turned into the gap, put back) and 300 (already clear, not turned). The pin's `window_tolerance` (no turn where an edge has no exact NURB) and its turned-surface `taken` test are not needed: scx edges hold exact curves, and scx puts seams back from its turn record (`seams_back`), not by matching surfaces.
+- `tangent_rollover::roll_over_tangent_edges` -> `scx_blend::tangent_roll::decide` (ported): each arm has its route (closed form `prismatic_off`, sections `off_all_along`, sharp far edge `on_edge`, T-4583 `rolled_end`, partial roll `plan::onto_ends`/`insert::rolled_past`, #26028 PF1929). `sides_wholly_off` -> ported, sampled (Owed::RollSections), as the earlier slices left it.
+- `session::faces_corner_geometry` -> ported (dispatcher): every arm's callee row is ported or not-needed; the default arm's law corners stay on `create_corner_patch_default_with` (PF1244).
+- `fillet_geom::p4::create_uv_curve` -> replaced: a wrapper of `create_uv_curve_on_face` (replaced), whose callers are replaced by scx's corner events; the plane branch the 3x2 ribs need is `mixed::three_two::rib_plane` (PF1683).
+- tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
+- sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.

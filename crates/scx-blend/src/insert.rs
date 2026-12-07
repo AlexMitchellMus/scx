@@ -5420,7 +5420,9 @@ fn once_routed(
                         {
                             via
                         }
-                        FillError::BelowG2 { .. } | FillError::UnlikeSections { .. } => via,
+                        FillError::BelowG2 { .. }
+                        | FillError::UnlikeSections { .. }
+                        | FillError::TangentOnly { .. } => via,
                         cause => InsertError::Fill {
                             vertex: *vertex,
                             cause,
