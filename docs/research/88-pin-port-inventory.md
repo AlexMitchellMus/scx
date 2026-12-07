@@ -60550,3 +60550,13 @@ sampled: none. retries: none. slow-downs: none (a few dot products per General c
 - **Truth.** The pin builds r up to 1.4. From 1.5 to 1.81 it refuses 1001 (does not sew), at 1.82 NoRoom, and from 1.8154 TooLarge BandsOverlap. For r 1 to 2, the test checks every mesh point off the planes: it lies on its round's cylinder, and (2 r clear of the edge ends) in no other round's removed region. It also checks Full Solid and 16 faces, and the pin's volume at r 1 and 1.4 to 1e-8. The pin's refusals are in docs/12 under `oblique-four-edge-round-refused` (Suspected: a pointwise truth, not a closed form).
 - **Tests.** Added `convex_turn_walls::the_oblique_four_edge_round_builds_past_the_pins_sizes`. Removed: none.
 - ledger: no row moves. sampled: none. retries: none. slow-downs: none (a test only; 1 s). solidcore bugs: `oblique-four-edge-round-refused` (new, Suspected). pin-shape: none.
+
+## step-perf2: a per-surface shifted-net cache, considered and not built (12-07, area step-perf2, SD157)
+
+The idea: keep each surface's nets shifted to the query (`shifted`, `D = w P - q w`) across a NURBS inversion's queries.
+- PF1931 already builds each surface's Bezier patches and patch index once. What is left per query is the shift itself, and the shift depends on the query, so a cache per surface cannot hold it.
+- Measured on the SD157 body at slice 6 (self time): `shifted` 0.28%, `Index::patch` 0.14%, `box_sq` 0.14%, `Index::seed` 0.05%. That is under about 0.7% in all.
+- The cost per query is the piece search: bounding (`Piece::bounded`, `lower_bound_sq`, `hull_bound_sq`) and halving. Slices 4-6 went after that.
+- Not built.
+- Parallel queries (par-gap-1): anything per surface added later is built once and then read-only (built before the queries fan out, or behind a `OnceLock`), never a map filled during queries. Per-query state (the patch index's `built` map, the heap, the incumbent) stays the query's own. A query then reads the same values whichever query built them, so the results keep their bits.
+- Also tried and dropped: four running maxima in `max_abs_coefficient` and a branch-free `is_finite`. They were bit-identical but took 1.2% more instructions on the body (30.21G -> 30.57G).
