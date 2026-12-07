@@ -172,7 +172,7 @@ impl<'a> Joint<'a> {
     /// fit). Of the leg found, not the leg asked: a face far shorter than the leg asked
     /// still gets its fit.
     ///
-    /// On a joint between faces each leg's strip is proved too, over the whole joint
+    /// On a joint between faces each leg's strip is proved too, over the spans
     /// ([`Joint::strip_off_face`], the pin's `toes_on_bodies`): a leg whose strip's proof does
     /// not finish is not taken as holding, and the halving goes on below it, stopping once
     /// the bracket is within the strip's margin ([`strip_margin`]).
@@ -191,7 +191,27 @@ impl<'a> Joint<'a> {
         let Some(sup) = self.supports.get(i) else {
             return Ok(0.0);
         };
-        let z = sup.leg;
+        self.room_from(i, sup.leg, plan, budget, cx)
+    }
+
+    /// [`Joint::room`] searched down from the leg `z` on support `i`, not its own: from the
+    /// leg a station's feet are found at, where no toe is found at the joint's (the pin's
+    /// `toes_held`, its search from the `no_toe` fit, #25512).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Joint::room`].
+    pub(super) fn room_from(
+        &self,
+        i: usize,
+        z: f64,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<f64, BeadError> {
+        let Some(sup) = self.supports.get(i) else {
+            return Ok(0.0);
+        };
         let zone = cx.doc.resolution().zone().mm();
         let ts = self.check_stations(&plan.within);
         // whether the toes hold at `leg`; `Err(at)` where the strip's proof did not finish at
@@ -217,7 +237,7 @@ impl<'a> Joint<'a> {
             if self.edge.is_some() {
                 return Ok(Ok(true));
             }
-            Ok(match tried.strip_off_face(i, budget, cx)? {
+            Ok(match tried.strip_off_face(i, &plan.within, budget, cx)? {
                 Strip::Held => Ok(true),
                 Strip::Off(_) => Ok(false),
                 Strip::Unproved(at) => Err(at),
