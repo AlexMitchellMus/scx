@@ -16,7 +16,9 @@
 //!   of the three planes, solved in closed form and refused where they are near parallel; where
 //!   one of the three is an analytic surface, the point where the other two planes' line
 //!   crosses it, the crossing nearest the old junction (a D-shaped disc rounded all round: its
-//!   side, its flat and its top);
+//!   side, its flat and its top); where fewer than two are planes, the point where the meet of
+//!   `n` and `m_1` (its piece through the old junction) crosses `m_2`, the crossing nearest the
+//!   old junction (a lens of two cylinders rounded all round: its top and its two sides);
 //! - runs of two neighbours `n_1` and `n_2` joined by a kept edge (the spoke), the same
 //!   neighbour `m` across both: the spoke's end, moved to where the spoke's curve crosses `m`,
 //!   the spoke run on to it.
@@ -34,10 +36,10 @@
 //! chord runs the way of the old run's, so a round wider than its face (planes whose meets
 //! cross over) is refused as [`DeleteRefusal::GapDoesNotClose`].
 //!
-//! **Not built.** A deleted face with runs of one or of more than two neighbours, a vertex of
-//! three faces of which fewer than two are planes and is no spoke's end, a junction between two
-//! neighbours with no single spoke or with different faces across, a NURBS neighbour, and a
-//! whole loop that is a hole or a NURBS face's: `None`, and the caller keeps its refusal.
+//! **Not built.** A deleted face with runs of one or of more than two neighbours, a junction
+//! between two neighbours with no single spoke or with different faces across, a NURBS
+//! neighbour, and a whole loop that is a hole or a NURBS face's: `None`, and the caller keeps
+//! its refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -272,22 +274,10 @@ fn shape(
             }
         }
     }
-    // Every other junction's three faces hold at least two planes: their line meets the third
-    // face's surface (the pin's `edgeuse_across_collapsed_face`, whose extended edges are
-    // trimmed where they cross the face across).
-    for (_, runs) in &rings {
-        let k = runs.len();
-        for i in 0..k {
-            let (a, b) = (nth(runs, i)?, nth(runs, (i + 1) % k)?);
-            let t = triple(a.n, a.m, b.m);
-            if a.n == b.n
-                && !spokes.contains_key(&t)
-                && t.iter().filter(|f| planes.contains_key(f)).count() < 2
-            {
-                return Ok(None);
-            }
-        }
-    }
+    // Every other junction is two runs of one neighbour: the meet of the neighbour and the
+    // first face across, trimmed where it crosses the second (the pin's
+    // `edgeuse_across_collapsed_face`, whose extended edges are trimmed where they cross the
+    // face across), whatever the three faces' kinds (all analytic, as read above).
     Ok(Some(Shape {
         rings,
         planes,
@@ -391,6 +381,11 @@ fn build(
             };
             let p = if let Some((v, ..)) = shape.spokes.get(&t) {
                 moved.get(v).copied().ok_or(LocalDefect::Boundary)?
+            } else if t.iter().filter(|f| shape.planes.contains_key(f)).count() < 2 {
+                // Fewer than two planes: the run's own meet (`n` with the face across it),
+                // the piece through the old junction, where it crosses the next run's face.
+                junction(work, a, b.m, point(a.to)?, &corners)?
+                    .ok_or_else(|| refuse(NoClosure::NoMeet))?
             } else if let Some(&other) = t.iter().find(|f| !shape.planes.contains_key(f)) {
                 let two: Vec<FaceId> = t.iter().copied().filter(|&f| f != other).collect();
                 let [f1, f2] = two[..] else {
@@ -594,6 +589,37 @@ fn build(
         }
     }
     Ok(patch)
+}
+
+/// Where the meet of `run`'s two faces crosses the surface of `third`: the piece of the
+/// section nearest the old junction `old`, then its crossing nearest `old`; `None` where the
+/// faces do not meet there or the piece does not cross.
+fn junction(
+    work: &mut Work<'_, '_>,
+    run: &Run,
+    third: FaceId,
+    old: Point3,
+    corners: &[Point3; 8],
+) -> Result<Option<Point3>, LocalError> {
+    let (sa, sb, sc) = (
+        work.surface_of(run.n)?.clone(),
+        work.surface_of(run.m)?.clone(),
+        work.surface_of(third)?.clone(),
+    );
+    let NewCurve::Pieces(pieces, false) = work.section_of(run.edge, &sa, &sb, corners)? else {
+        return Ok(None);
+    };
+    let mut best: Option<(f64, Curve)> = None;
+    for piece in pieces {
+        let off = work.foot_on(&piece.curve, old)?.foot().distance;
+        if best.as_ref().is_none_or(|(d, _)| off < *d) {
+            best = Some((off, piece.curve));
+        }
+    }
+    let Some((_, curve)) = best else {
+        return Ok(None);
+    };
+    work.hit(&curve, &sc, old, corners)
 }
 
 /// The piece of the section of `run`'s two faces through `p0` and `p1`, if one passes both.

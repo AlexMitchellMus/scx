@@ -149,7 +149,8 @@ fn block() -> Brep {
 /// is a quarter ellipse with the setbacks as its semi-axes, its complement in their rectangle
 /// the removed section; the flip swaps the distances across the same faces; equal setbacks
 /// match the round of their chord `a sqrt 2`; and a side setback (10) past the block's height
-/// (9) is refused, the body left as it was.
+/// (9) is refused, the body left as it was ([`two_distance_fillet_past_a_face_has_no_room`]
+/// names the refusal).
 #[test]
 fn two_distance_fillet_of_a_block_keeps_both_setbacks() {
     let original = block();
@@ -202,7 +203,7 @@ fn two_distance_fillet_of_a_block_keeps_both_setbacks() {
             assert!((vol(&chord) - got).abs() < 1e-4);
         }
     }
-    assert!(fillet(&original, &[edge], [5.0, 10.0], false).is_err());
+    assert!(asks(&original, edge, [5.0, 10.0], false).is_err());
     assert!((vol(&original) - 21.0 * 13.0 * 9.0).abs() < 1e-9);
 }
 
@@ -234,8 +235,10 @@ fn two_distance_fillet_of_a_cylinder_rim_revolves_the_conic() {
 
 /// The pin refuses an edge whose faces are not straight in its section ("the selected edge
 /// does not admit an exact conic blend"), and so does scx, typed and naming the edge: here the
-/// straight edge where a half cylinder's flat face meets its curved side, whose section
-/// square to the edge is a circle.
+/// straight edge where a quarter cylinder's flat face meets its curved side, whose section
+/// square to the edge is a circle (the pin, 303f928276, refuses it at the fillet surface). A half cylinder's straight edge is refused earlier, as the pin does
+/// (`RailLeavesFace` at `check_conic_room`): its flat face's far edge lies on the curved side
+/// too, so no setback fits.
 #[test]
 fn two_distance_fillet_refuses_faces_not_straight_in_section() {
     let doc = Document::default();
@@ -263,22 +266,117 @@ fn two_distance_fillet_refuses_faces_not_straight_in_section() {
         .unwrap()
         .body;
     let edge = edge_near(&half, p(0.0, 5.0, 5.0));
-    let got = two_distance_conic(
-        &half,
-        &[edge],
-        [mm(1.0), mm(2.0)],
-        false,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    );
+    let got = asks(&half, edge, [1.0, 2.0], false);
     assert!(
         matches!(
             got,
             Err(TraceError::Size {
-                cause: SizeError::ConicNotStraight { .. },
+                cause: SizeError::ConicNoRoom { .. },
                 ..
             })
         ),
         "{got:?}"
     );
+    let cyl = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    // the quarter of the cylinder in x >= 0, y >= 0
+    let cut = |o: Point3, size: [f64; 3]| {
+        made::block(
+            &Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+            size.map(mm),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let minus = |a: &Brep, b: &Brep| {
+        with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body
+    };
+    let quarter = minus(
+        &minus(&cyl, &cut(p(-11.0, -11.0, -1.0), [11.0, 22.0, 12.0])),
+        &cut(p(-1.0, -11.0, -1.0), [12.0, 11.0, 12.0]),
+    );
+    assert!((vol(&quarter) - 250.0 * PI).abs() < 1e-6);
+    let edge = edge_near(&quarter, p(0.0, 10.0, 5.0));
+    for d in [[1.0, 2.0], [2.0, 1.0], [1.0, 1.0]] {
+        let got = asks(&quarter, edge, d, false);
+        assert!(
+            matches!(
+                got,
+                Err(TraceError::Size {
+                    cause: SizeError::ConicNotStraight { .. },
+                    ..
+                })
+            ),
+            "{d:?}: {got:?}"
+        );
+    }
+}
+
+/// The asks of the two-distance fillet of `edge` on `body` with `d`, or why there are none.
+fn asks(body: &Brep, edge: EdgeId, d: [f64; 2], flip: bool) -> Result<Vec<BlendAsk>, TraceError> {
+    two_distance_conic(
+        body,
+        &[edge],
+        [mm(d[0]), mm(d[1])],
+        flip,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// The pin's `check_conic_room` (#15243, `session/two_offsets.rs`): a setback past the face it
+/// runs along puts that rail off its face, refused at the setup naming the face, before the
+/// blend can overflow or roll over. Truth: the block's side face is 9 high, so the setbacks
+/// scaled together fit while the side one is at most 9 (`[5, 10]` scale 0.9 of the larger, 10:
+/// 9 mm; `[4, 9.2]` scale 9/9.2 of 9.2: 9 mm), and an equal pair is the ball of radius `d`
+/// (a right wedge), which fits to radius 9: `[10, 10]` is refused naming 9 where main built a
+/// round overflowing the side face (the pin refuses it alike). The flip asks the same rails.
+/// Pairs within the faces (`[14, 2]`, `[8.9, 8.9]`) are asked as before.
+#[test]
+fn two_distance_fillet_past_a_face_has_no_room() {
+    let body = block();
+    let edge = edge_near(&body, p(21.0, 6.5, 9.0));
+    let side = body
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(pl)
+                if pl.frame().z().as_vec().dot(Vec3::new(1.0, 0.0, 0.0)).abs() > 0.999
+                    && (pl.frame().origin().x - 21.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    for (d, flip) in [
+        ([5.0, 10.0], false),
+        ([10.0, 5.0], true),
+        ([4.0, 9.2], false),
+        ([10.0, 10.0], false),
+    ] {
+        match asks(&body, edge, d, flip) {
+            Err(TraceError::Size {
+                edge: at,
+                cause:
+                    SizeError::ConicNoRoom {
+                        edge: e,
+                        face,
+                        fits,
+                    },
+            }) => {
+                assert_eq!((at, e, face), (edge, edge, side), "{d:?}");
+                assert!((fits.mm() - 9.0).abs() < 1e-9, "{d:?}: fits {}", fits.mm());
+            }
+            other => panic!("{d:?} {flip}: {other:?}"),
+        }
+    }
+    for d in [[14.0, 2.0], [8.9, 8.9]] {
+        assert!(asks(&body, edge, d, false).is_ok(), "{d:?}");
+    }
 }
