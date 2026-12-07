@@ -464,7 +464,7 @@ const SHARE: usize = 256;
 /// What a piece came to.
 enum PieceOut {
     Cell(CellOut),
-    Floors(Vec<valley::Floor>),
+    Floors(valley::Valleys),
 }
 
 /// Traces `cell`, or finds its floors where it is a tangency (research 73 §38): tried when
@@ -3107,6 +3107,9 @@ pub(super) fn traced(
         };
         met.get_mut(k).is_some_and(|m| *m.get_or_insert_with(find))
     };
+    // The squares of valley pieces proved to hold a crossing, with their pieces' partners:
+    // traced after the pieces, each as a piece of its own.
+    let mut crossing_squares: Vec<(Extent2d, Vec<Extent3d>)> = Vec::new();
     let mut flat = FlatEdges::new(&uvs, |k| form.field(&Net::of(ns, uvs.get(k)?)?));
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
@@ -3176,7 +3179,9 @@ pub(super) fn traced(
         let o = match trace_or_floors(&cell, &wk, margins, budget, stop) {
             Ok(PieceOut::Cell(o)) => o,
             Ok(PieceOut::Floors(f)) => {
-                floors.extend(f);
+                floors.extend(f.floors);
+                crossing_squares
+                    .extend(f.crossings.into_iter().map(|r| (r, piece.partners.clone())));
                 continue;
             }
             Err(h) => return Err(piece_error(h, ns, &uv)),
@@ -3184,6 +3189,52 @@ pub(super) fn traced(
         if o.arcs.is_empty() && !o.touches.is_empty() {
             touched.push((uv, margins(), near.len()..near.len() + o.touches.len()));
         }
+        arcs.extend(o.arcs);
+        ports.extend(o.ports);
+        overlaps.extend(o.overlaps);
+        near.extend(o.touches);
+        spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+    }
+    // Each crossing square of a valley piece is traced alone (row PF1829): the trace, not the
+    // floors, follows a crossing. Its arcs link with the others' by place.
+    for (k, (uv, partners)) in crossing_squares.into_iter().enumerate() {
+        let id = pieces.len() + k;
+        let bbox = ns
+            .box_over(uv)
+            .ok_or_else(|| unresolved_at(ns.point(uv.mid()), tol))?;
+        let refuse = || unresolved(&bbox);
+        let net = Net::of(ns, &uv).ok_or_else(refuse)?;
+        let g = form.field(&net).ok_or_else(refuse)?;
+        let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
+        let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
+        let piece = FieldRules {
+            ns,
+            fs,
+            fe,
+            partners,
+            tol,
+            floor,
+            b,
+            field_slack,
+            form: &form,
+            net: &net,
+        };
+        let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
+        let cell = Cell {
+            id,
+            uv,
+            tol,
+            bar,
+            g,
+            j,
+            d2,
+            net: cell_net,
+            rim: rim(&uv, ne),
+            rules: &piece,
+        };
+        let o = Trace::new(&cell, Some(wk))
+            .finish(&cell, budget, stop)
+            .map_err(|h| piece_error(h, ns, &uv))?;
         arcs.extend(o.arcs);
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
@@ -3253,7 +3304,11 @@ pub(super) fn traced(
                 let Some(f) = valley::piece(uv, &g, &wk, margins, budget, stop)? else {
                     return Err(e);
                 };
-                floors.extend(f);
+                // A piece of touches only has no crossing to leave to the trace.
+                if !f.crossings.is_empty() {
+                    return Err(e);
+                }
+                floors.extend(f.floors);
                 for k in members.clone() {
                     if let Some(x) = keep.get_mut(k) {
                         *x = false;
