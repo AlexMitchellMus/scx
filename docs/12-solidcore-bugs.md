@@ -1927,6 +1927,22 @@ Evidence: pin probe (make-sc1) of solidcore-ops `loft` with `Curve::Arc` section
 
 Evidence: pin probe (ssi-pf2), `Torus::new` over `[0, 2 pi]^2` and `BSplineSurface::from_nurb` of the bilinear net, `global_surface_intersect` with both surfaces' edges used and `approx_tol3d(1e-6)` (research 88, "ssi-pf2 port slice 1 as built").
 
+### `rational-edge-volume-status-1001`
+
+**The pin reads a cube with one rational edge of strong weights and then cannot take its volume.** `solidcore_cadir::read_bodies` of cadmpeg's unit cube (10 mm) with edge 0, `(0,0,0)` to `(10,0,0)`, made a NURBS over `[0, 10]` reads one solid, not opened, but `Body::from_record` then `volume(1e-9)` answers `Status(1001)` for degree 1 weights `[1e12, 1]` and for degree 2 points `(0,0,0), (5,0,0), (10,0,0)` weights `[1, 1e10, 1]`. The same shapes read slowly where they build: degree 2 `[1e10, 1, 1]` 67 s, `[1e12, 1, 1]` 48 s, degree 3 `[1e12, 1, 1, 1]` 56 s.
+- The truth: each edge is the straight segment between its ends (positive weights, collinear points), so the solid is the cube, volume 1000.
+- scx: reads every one of these as the cube in 2-120 ms, volume exact (the degree-1 two-point edge as its line since PF1781); a curve whose weight zero lies within a double's step of its domain is refused early by `NurbsCurve::check_weight_zeros` (PF1803).
+
+Evidence: pin probe (cadir-weight1, 303f928276), research 88 "cadir-weight1 port slice 1 as built".
+
+### `absolute-weight-limit-refuses-harmless-curves`
+
+**The pin refuses rational curves by absolute weight size, not by what the weights do to the curve.** The record validation (`solidcore-record` `brep.rs`: weighted coordinates at most `1e12`, weights at least `1e-12`) refuses, in the same probe, degree 2 weights `[1, 1e-13, 1]` (the edge then opens the region as a sheet of the other faces) though the curve is harmless (zeros of its weights at `1/2 +- i/2`), and every shape from weight `1e13` up, `[1e13, 1, 1]` among them, whose weight zeros are `3e-6` from the domain (in `u`). Scaling all weights by one factor gives the same curve and changes the pin's answer.
+- The truth: the curve is the segment; the cube's volume is 1000.
+- scx: builds them all, volume exact; it refuses only a curve whose weight function has a zero within a double's step of its domain (PF1803), which no enclosure can settle.
+
+Evidence: as above.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

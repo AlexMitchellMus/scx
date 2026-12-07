@@ -181,8 +181,19 @@ pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
 /// An edge's curve: [`curve`], with a two-point degree-1 B-spline read as its line
 /// ([`segment`]), and whether the result runs at the written curve's own parameter (a pcurve
 /// a source gives over the written curve is one over the result only then).
+///
+/// A rational curve left whose weight function has a zero within a double's step of its
+/// domain is refused here (PF1803, [`NurbsCurve::check_weight_zeros`]): no certified
+/// enclosure of it can settle, so every one would split to the arithmetic's floor and refuse
+/// late. The check runs after the line read, which takes the two-point segments of any
+/// weights.
 pub(crate) fn edge_curve(c: &geom::Curve) -> Result<(Curve, bool), NotMade> {
-    curve(c).map(segment)
+    let (made, same) = curve(c).map(segment)?;
+    if let Curve::Nurbs(n) = &made {
+        n.check_weight_zeros()
+            .map_err(|e| curve_err(CurveError::Nurbs(e)))?;
+    }
+    Ok((made, same))
 }
 
 /// A curve as an edge reads it, and whether it runs at the curve's own parameter.

@@ -21,6 +21,7 @@
 //! | none: a G1 extension of an end whose derivative vanishes | [`NurbsError::ZeroTangent`] |
 //! | `SolidError::Unsupported` at a domain end (`basis_eval`, `crv_eval`) | none: the ends evaluate |
 //! | none: an index past a slice the built values' counts rule out | [`NurbsError::Defect`] |
+//! | none: the record's absolute weight limits (`1e-12`, weighted coordinates `1e12`) refuse some hostile weights | [`NurbsError::WeightZeroNearDomain`] (a zero of the weights within a double's step of the domain, PF1803) |
 //! | none: `CurveFunction` is polynomial by construction | [`NurbsError::Rational`] (a rational factor or derivative curve) |
 //!
 //! The kinds (research 62 §1.1): a degree above [`MAX_DEGREE`](crate::MAX_DEGREE) and a
@@ -185,6 +186,19 @@ pub enum NurbsError {
         /// The end's parameter.
         parameter: f64,
     },
+    /// A zero of a rational curve's weight function is proved closer to a span end of its
+    /// domain than the step between doubles there (PF1803,
+    /// [`NurbsCurve::check_weight_zeros`](crate::NurbsCurve::check_weight_zeros)): the
+    /// Taylor series of `1 / w` that every certified enclosure of the curve takes converges
+    /// on no representable cell there, so the curve cannot be enclosed at any accuracy.
+    WeightZeroNearDomain {
+        /// The span end's parameter.
+        at: f64,
+        /// The proved bound on the zero's distance from it, in the parameter.
+        distance: f64,
+        /// The step between doubles at `at`.
+        step: f64,
+    },
     /// A step failed through the crate's own fault: an index the built values' invariants
     /// rule out was missing. A bug.
     Defect {
@@ -198,8 +212,9 @@ impl NurbsError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            // valid input the elevation cannot finish
-            Self::Unstable => ErrorKind::Unsupported,
+            // valid input the elevation cannot finish; a valid curve no certified enclosure
+            // can settle on (PF1803)
+            Self::Unstable | Self::WeightZeroNearDomain { .. } => ErrorKind::Unsupported,
             // fixed caps on the input (research 62 M1); a degree of zero is refused
             Self::Degree { degree, .. } if *degree > 0 => ErrorKind::Exhausted,
             Self::DerivativeOrder { .. } => ErrorKind::Exhausted,
@@ -257,6 +272,7 @@ impl NurbsError {
             Self::ZeroTangent { .. } => "zero_tangent",
             Self::Degenerate { .. } => "degenerate",
             Self::Unstable => "unstable",
+            Self::WeightZeroNearDomain { .. } => "weight_zero_near_domain",
             Self::Defect { .. } => "defect",
         }
     }
@@ -342,6 +358,11 @@ impl fmt::Display for NurbsError {
                 "a knot difference rounded to zero or the result overflowed evaluating at {parameter}"
             ),
             Self::Unstable => f.write_str("degree elevation's rounding error would pass its bound"),
+            Self::WeightZeroNearDomain { at, distance, step } => write!(
+                f,
+                "a zero of the weights lies within {distance:e} of parameter {at}, under the \
+                 step {step:e} between doubles there"
+            ),
             Self::Defect { why } => f.write_str(why),
         }
     }
@@ -434,6 +455,11 @@ mod tests {
             NurbsError::ZeroTangent { parameter: 0.0 },
             NurbsError::Degenerate { parameter: 0.0 },
             NurbsError::Unstable,
+            NurbsError::WeightZeroNearDomain {
+                at: 0.0,
+                distance: 0.0,
+                step: 0.0,
+            },
             NurbsError::Defect { why: "" },
         ];
         let names: Vec<&str> = all.iter().map(NurbsError::name).collect();
