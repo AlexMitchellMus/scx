@@ -12,8 +12,12 @@
 //!   cell is dropped when its enclosure lies at or below the best end so far, or when the
 //!   enclosure of the derivative excludes 0 (a monotone cell's largest value is at an end of
 //!   the cell, which a neighbour or the interval end holds); a cell whose range is within the
-//!   tolerance is taken whole, else halved. Across a knot of a NURBS curve the derivative's
-//!   enclosure holds both sides, so a kink is a candidate until it is pinned down.
+//!   tolerance is taken whole, else narrowed to its turning point by an interval Newton step
+//!   on the derivative (the pin solves for these points), or halved where no step applies.
+//!   Across a knot of a NURBS curve the derivative's enclosure holds both sides, so a kink
+//!   is a candidate until it is pinned down. A B-spline's spans (rational or not) are first
+//!   read by their control hulls, and only those whose hull passes the best known value by
+//!   more than the tolerance are searched.
 //! - **The interior.** The face's uv hull is searched the same way with
 //!   [`Surface::along`], which also encloses the two partials of the coordinate. A cell with a
 //!   partial that excludes 0 has no critical point; a cell [`Face::side_of_cell`] proves
@@ -729,6 +733,14 @@ impl Run<'_> {
                 }
                 continue;
             }
+            match turning_step(curve, a, b, axis, sign) {
+                Turning::None => continue,
+                Turning::Within(c, d) => {
+                    stack.push((c, d, depth + 1));
+                    continue;
+                }
+                Turning::Halve => {}
+            }
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
         }
@@ -1023,6 +1035,64 @@ impl Run<'_> {
     }
 }
 
+/// What one interval Newton step on the coordinate's slope says of a cell ([`turning_step`]).
+enum Turning {
+    /// The cell holds no largest value of its own: the slope has no zero there, or only one
+    /// where the coordinate is least.
+    None,
+    /// The cell's one turning point is within `[c, d]`, at most half the cell.
+    Within(f64, f64),
+    /// No step: halve the cell.
+    Halve,
+}
+
+/// One interval Newton step towards the turning point of `sign * coordinate(axis)` in the
+/// cell `[a, b]` of one smooth piece of `curve`, where its slope `g = C' . e` may vanish: the
+/// pin solves for these points (`curve::curve::turning::add_turning_points`, the roots of
+/// `C' . e`), which the halving search would reach in one halving per bit.
+///
+/// Where the enclosure of `g' = C'' . e` over the cell excludes 0, `g` is strictly monotone
+/// there. Rising, any zero is where the coordinate is least, so the cell's largest is at an
+/// end, which a neighbour or the interval's end holds ([`Turning::None`]). Falling, the one
+/// zero lies in `m - g(m) / g'([a, b])` (`m` the middle), met with the cell: an empty meet
+/// means no zero, so the coordinate is monotone over the cell ([`Turning::None`]); else the
+/// coordinate rises up to the meet and falls after it, so the cell's largest is in it
+/// ([`Turning::Within`]). The step converges quadratically once the cell is narrow. A meet
+/// wider than half the cell, a cell across a NURBS knot (where `g'` may jump, or `g` itself
+/// at a kink), or a slope enclosure that does not exclude 0 halves instead.
+fn turning_step(curve: &Curve, a: f64, b: f64, axis: usize, sign: f64) -> Turning {
+    if let Curve::Nurbs(n) = curve {
+        let kv = n.knot_vector();
+        match (kv.span(a, Approach::Above), kv.span(b, Approach::Below)) {
+            (Ok(sa), Ok(sb)) if sa == sb => {}
+            _ => return Turning::Halve,
+        }
+    }
+    let d2 = curve.jet_over::<Ivl, 2>(Ivl::new(a, b), Approach::Above).d[1];
+    let g2 = signed(pick(d2.x, d2.y, d2.z, axis), sign);
+    if g2.lo > 0.0 {
+        return Turning::None;
+    }
+    if g2.hi.is_nan() || g2.hi >= 0.0 {
+        return Turning::Halve;
+    }
+    let m = 0.5 * (a + b);
+    let d1 = curve.jet_over::<Ivl, 1>(Ivl::from(m), Approach::Above).d[0];
+    let gm = signed(pick(d1.x, d1.y, d1.z, axis), sign);
+    let step = Ivl::from(m) - gm / g2;
+    if !(step.lo.is_finite() && step.hi.is_finite()) {
+        return Turning::Halve;
+    }
+    let (c, d) = (step.lo.max(a), step.hi.min(b));
+    if c > d {
+        return Turning::None;
+    }
+    if d - c > 0.5 * (b - a) {
+        return Turning::Halve;
+    }
+    Turning::Within(c, d)
+}
+
 /// `r` met with the range of the coordinate over the control points a NURBS curve's cell
 /// `[a, b]` is a convex combination of (the weights are positive, so a point of each span
 /// lies in the hull of its `degree + 1` control points): exact for a coordinate that is
@@ -1139,9 +1209,9 @@ struct HullScan {
     scanned: u64,
 }
 
-/// On a B-spline of degree two or more (not rational), the spans' control hulls: a span lies
-/// in the hull of its `degree + 1` control points, so its largest coordinate is at most
-/// theirs. Where that top is within `tol` of the largest value known (`known`, or the
+/// On a B-spline of degree two or more, the spans' control hulls: a span lies in the hull of
+/// its `degree + 1` control points (a rational one too, its weights being positive, as
+/// `NurbsCurve` holds them), so its largest coordinate is at most theirs. Where that top is within `tol` of the largest value known (`known`, or the
 /// curve's value at a knot inside `iv`), the span needs no search; the rest are returned
 /// as cells for it. `None` on any other curve, or where `iv` leaves the knot range.
 ///
@@ -1161,7 +1231,7 @@ fn hull_scan(
         return None;
     };
     let p = n.degree();
-    if p < 2 || n.is_rational() {
+    if p < 2 {
         return None;
     }
     let (a, b) = (iv.min(), iv.max());
