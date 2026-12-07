@@ -1039,7 +1039,7 @@ const DEGENERATE: f64 = 1e-9;
 /// each sample, from the walk's uv at that parameter. Newton from that warm start
 /// ([`local_foot`]) is taken where it lands within `tol` of the curve's point (a point of the
 /// face on the curve, to the resolution, as the span certificate's rail takes one,
-/// `certificate::span`), or inside the domain within `near`, the fit's aim, which a curve off
+/// `certificate::span`) off a closed direction's seam ([`InverseSource::on_seam`]), or inside the domain within `near`, the fit's aim, which a curve off
 /// its face by less than the aim needs (a foot there is a point of the face the pcurve may
 /// run through, as [`seen_off`] reads one; row SD157). Only elsewhere, and at the walk's first sample (no
 /// warm start), is the global search over the face's Bezier patches run ([`invert`]). The uv only seeds the fit: the fit's pcurve is certified against the edge
@@ -1143,7 +1143,11 @@ impl<'a> InverseSource<'a> {
             None => None,
         };
         let uv = match local {
-            Some((uv, d)) if d <= self.tol || (d <= self.near && self.inside(uv)) => uv,
+            Some((uv, d))
+                if (d <= self.tol && !self.on_seam(uv)) || (d <= self.near && self.inside(uv)) =>
+            {
+                uv
+            }
             _ => invert(n, q, start, None, budget, self.stop)?.into_foot().at,
         };
         if !(uv.x.is_finite() && uv.y.is_finite()) {
@@ -1168,6 +1172,19 @@ impl<'a> InverseSource<'a> {
     fn inside(&self, uv: Point2) -> bool {
         let [u, v] = self.domain;
         u.min() < uv.x && uv.x < u.max() && v.min() < uv.y && uv.y < v.max()
+    }
+
+    /// Whether `uv` lies on the seam of a closed direction: Newton is projected onto the
+    /// domain, so a foot held there may be where the search stopped while the curve runs on
+    /// across the seam, its nearest point on the far side, however near the curve (PF1977:
+    /// an arc crossing a cylinder form's seam took the edge's foot, up to `tol` off, at
+    /// every sample within `tol` of the seam, and no fit came within an aim under `tol`).
+    fn on_seam(&self, uv: Point2) -> bool {
+        [uv.x, uv.y]
+            .into_iter()
+            .zip(self.domain)
+            .zip(self.closed)
+            .any(|((x, d), closed)| closed && (x == d.min() || x == d.max()))
     }
 
     /// `uv` taken by whole periods into the domain in each direction with a period.
