@@ -59360,3 +59360,29 @@ and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_
 
 sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
 refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.
+## local port slice LOL1-1 as built (12-06, ledger-local-1)
+
+- PF1879 (tier P): deleting a block's four mitred top rounds beside a boss standing in the
+  top's middle refused `PatchIntersectsFace { boss wall }`. Cause: `patch_meets`'
+  on-and-in-hull certificate read the wall's bottom seam vertex, which lies on the top's plane
+  (a carrier) inside the rim rounds' box, as a contact with the patch. That vertex is a vertex
+  of the top's own inner loop, which no deleted face reaches: the heal grows the top only off
+  its old face, so the wall meets the top where it already stood. Each carrier now holds its
+  face's vertices that no deleted face reaches (`Carrier::kept`) and such a vertex is no
+  certificate. The pin's `validate_patch` intersects each patch face with every face and
+  finds no crossing of both interiors and no point off the rim there, so it builds; scx now
+  builds too (sharp block plus boss, closed form `60 40 25 + pi 2.4^2 4.8`, Solid, 8 faces).
+  - `solidcore::blend::feature_executive::validate_patch` -> `scx_local::delete::patch_meets`
+    (partial, as before: the note records the kept-vertex rule).
+- RD54's narrowed draft fallback (scx-offset `draft::drafted`: on `PatchIntersectsFace`, the
+  draft made again without what stands on the round's flat, owing `Owed::ScxRetry`) is
+  removed: its only case (draft_standing "block [0,0]") now builds on the first route.
+  `standing::holding` went with it (no other caller).
+- PF1943: its named case (spline prism rounded all round, shelled -2) was built by LO21-2
+  before this slice, and the hole case by LO25-1; the rest (procedural neighbours) needs a
+  pin-built case scx reaches, which waits on the blend gap PF1955. Nothing built here.
+- tests: `draft_standing::a_blocks_mitred_rounds_beside_a_boss_delete_to_the_sharp_block`
+  (new, closed form). The draft cases of `a_boss_the_round_never_reaches_stays_on_the_top`
+  keep their closed forms with no retry. Removed: none.
+- sampled: none. retries: one scx retry removed (RD54 draft arm); none added.
+- solidcore bugs: none. pin-shape: none.
