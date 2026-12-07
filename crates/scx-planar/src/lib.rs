@@ -119,7 +119,8 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
-    Clearance, CornerCut, smooth_joint, smooth_joint_moved, walls_apart, walls_apart_cut,
+    Clearance, CornerCut, one_wall_across, smooth_joint, smooth_joint_moved, walls_apart,
+    walls_apart_cut,
 };
 pub use inward::{InwardBoundError, inward_bound, inward_bound_along};
 pub use join::{

@@ -50468,6 +50468,43 @@ slice 2). t_rig passes locally (no line worse).
 sampled: none. retries: none. slow-downs: none measured (the bound is a fold over four points
 in place of none; the line test runs as before). pin-shape: none. solidcore bugs: none.
 
+## make-rev1 port slice 2 as built (12-07): PF1680, where a drawn curve's walls part
+
+**Pin.** `create_linear_sweep` and the rotational sweeps cut a profile curve with `split`
+(`subdivide_at_discontinuity` at C1, angle 0.5 degrees): at every joint short of C1 with
+matching curvature. `joined_free_form` (#24004, its line test changed by #26596) then joins
+back the joints that are G1 between two polynomial pieces, neither of them straight to
+rounding. So a line or an arc next to a curved piece still sweeps into its own plane or
+cylinder, a corner still parts the walls, and a fillet rail of Hermite pieces is one wall.
+
+**scx.** `extrude_joined`, `extrude_sheet_joined` and `revolve_joined` made one wall of every
+run the caller marked. Now `scx_planar::one_wall_across` decides each marked joint the pin's
+way. The tangents must meet within 0.5 degrees (the pin's `continuity_angle_tol`). Then either
+both pieces are free-form (a cubic or a polynomial Bézier, not `Segment::is_straight` to the
+slice 1 bound), or the signed curvatures agree within the pin's G2 gap, `1e-7 (1 + max |k|)`.
+Collinear lines, arcs of one circle and an ellipse's quarters stay one wall.
+`scx_make::extrude::cut_where_walls_part` applies the rule in `ring` (every extrude) and
+in `revolve`'s loop runs. The pin's parametric C1 test has no part here: scx joins a run's
+pieces at matched speed (`joined_pieces`), so the geometric test is the same test.
+
+Mapping: `p3::sweeps::joined_free_form -> scx_planar::general::one_wall_across +
+scx_make::extrude::cut_where_walls_part (whole)`.
+
+**Tests.** `scx-make tests/drawn_curve_walls.rs` ports the pin's six tests in
+`solidcore-sweep sweep/api_brep.rs`: the C1 S-curve (1 wall), the short bent piece (#26596,
+1 wall), the straight piece between curved ones (3 walls), the speed jump at a tangent joint
+(1 wall), the line and tangent arc in one rational spline (2 walls), and the triangle of
+straight cubics (3 walls, 5 faces). Two tests were changed on purpose. Their joints are now
+cut, so each was redrawn to keep what it proves.
+`extrude_runs::an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree`: the cubic now leaves
+the arc with its curvature (inner point (0, 8.8), was (0, 7)), so the arc and cubic stay one
+run. `revolve_runs::an_inner_control_point_on_the_axis_is_refused`: the two cubics now meet
+along the axis (G1), where they used to meet at a corner. scx-planar, scx-offset pf88_named
+and t_rig pass locally (no rig line worse).
+
+sampled: none. retries: none. slow-downs: not measured. The rule adds work at each marked
+joint: two derivative pairs, and for two free-form neighbours a line test of each (at most
+MAX_BEZIER_CTRL points). pin-shape: none. solidcore bugs: none.
 ## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
 
 Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves a shared piece's pcurve onto A's edge only for two lines or two equal curves, so another shared edge of a procedural face of B (an arc or a helix on another parameter) would be `Unsupported(Pcurve)`.

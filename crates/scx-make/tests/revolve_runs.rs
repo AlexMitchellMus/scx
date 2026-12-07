@@ -239,10 +239,12 @@ fn half_an_ellipse_traced_as_nurbs_turns_to_one_spheroid_wall() {
 
 #[test]
 fn an_inner_control_point_on_the_axis_is_refused() {
-    // The joined run's middle control point, the cubics' shared end, lies on the axis.
+    // The joined run's middle control point, the cubics' shared end, lies on the axis. The
+    // cubics meet along the axis (G1), so the run stays one wall; they met at a corner, which
+    // now parts the walls (PF1680, changed on purpose).
     let segs = vec![
-        Segment::cubic(p([4.0, 0.0]), p([3.0, 1.0]), p([1.0, 2.0]), p([0.0, 3.0])),
-        Segment::cubic(p([0.0, 3.0]), p([1.0, 4.0]), p([3.0, 5.0]), p([4.0, 6.0])),
+        Segment::cubic(p([4.0, 0.0]), p([3.0, 1.0]), p([0.0, 2.0]), p([0.0, 3.0])),
+        Segment::cubic(p([0.0, 3.0]), p([0.0, 4.0]), p([3.0, 5.0]), p([4.0, 6.0])),
         Segment::line(p([4.0, 6.0]), p([4.0, 0.0])),
     ];
     let r = region(segs);
