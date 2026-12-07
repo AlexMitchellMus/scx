@@ -27,14 +27,20 @@
 //!   The corner coefficients are surface points (to rounding, far under `eps`), so their
 //!   distances are free upper bounds.
 //! - **Index.** The surface's [`PatchTree`] (built once per surface, shared by its clones)
-//!   boxes the control points of runs of patches. The box bounds the distance from below
-//!   ([`box_sq`], each gap taken short by more than a corner's rounding), so a patch is
-//!   blossomed ([`patch_at`]) and its bound built only where the search reaches it: a
-//!   query near one part of a surface of 16384 patches builds a handful.
-//! - **Search.** The incumbent starts at the best corner of every patch (the least, the
-//!   first patch in order and then its first corner among equals), found by walking the
-//!   tree nearer box first and skipping a box farther than the incumbent; then polished by
-//!   Newton from it and from `near`. The search walks the tree again, nearer box first, and
+//!   boxes the control points of each patch and of runs of patches. The box bounds the
+//!   distance from below ([`box_sq`], each gap taken short by more than a corner's
+//!   rounding), so a patch is read and its bound built only where the search reaches it: a
+//!   query near one part of a surface of 16384 patches builds a handful. The patch itself
+//!   is the surface's kept one ([`NurbsSurface::kept_patch`]): blossomed ([`patch_at`](scx_nurbs_surface::bezier::patch_at)) the
+//!   first time any query reaches it and shared by every later query on the surface, as a
+//!   face check asks thousands of feet of one face (row PF1931: a 460 by 30 span offset net
+//!   blossomed its patches anew for every foot). Only its shift to the query is per query.
+//! - **Search.** The incumbent starts at the best corner of the patches of the first leaf
+//!   reached by walking the tree nearer box first (the least, the first patch in order and
+//!   then its first corner among equals); then polished by Newton from it and from `near`.
+//!   Any incumbent will do, the search certifying the foot whatever it starts from; a good
+//!   one keeps the search small, and a walk for the best corner of every patch reached
+//!   hundreds of thin patches a query whose boxes crowd about the foot (row PF1931). The search walks the tree again, nearer box first, and
 //!   drops a node whose box is not below the incumbent less the gap `eps`; at a leaf of the
 //!   tree each patch still open is bounded and the patches are refined in order of their
 //!   bounds, each best first (a heap keyed by the bound, then a
@@ -86,7 +92,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree, patch_box};
+use scx_nurbs_surface::patch_tree::{PatchBox, PatchTree};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use crate::error::SurfaceError;
@@ -106,9 +112,7 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 // The certified Bézier extraction is the NURBS surface's own (it keeps the hulls made from
 // it); the inversion, the certificates and the hulls here read it.
-pub(crate) use scx_nurbs_surface::bezier::{
-    Hb, Patch, at, lerp, mid, patch_at, patches, spans, up,
-};
+pub(crate) use scx_nurbs_surface::bezier::{Hb, Patch, at, lerp, mid, patches, spans, up};
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -283,8 +287,14 @@ fn nearest(
         stop,
         seq: 0,
     };
-    // The first incumbent: the best corner of every patch (the least squared distance, the
-    // first patch then the first corner among equals), then Newton from it and from `near`.
+    // The first incumbent: the best corner of the first leaf the walk reaches, nearer box
+    // first (the least squared distance, the first patch then the first corner among
+    // equals); then Newton from it and from `near`. The search below certifies the foot
+    // whatever the incumbent, and starts a Newton run from any corner that beats it, so the
+    // incumbent need not be the best corner of every patch: on a net of thin patches whose
+    // boxes crowd about a foot that walk took hundreds of patches a query, where the search
+    // after a foot on the surface opens none (row PF1931: about 1244 patches a query on the
+    // 460 by 30 span flare offset).
     if !tree.nodes().is_empty() {
         let mut first = None;
         index.seed(&mut search, 0, &mut first, budget)?;
@@ -829,17 +839,17 @@ impl<'a> Index<'a> {
             .map_or(f64::INFINITY, |nd| box_sq(&nd.bounds, self.q, self.degrees))
     }
 
-    /// [`box_sq`] of the patch at position `at`.
+    /// [`box_sq`] of the patch at position `at` (its box kept with the tree).
     fn patch_sq(&self, at: usize) -> f64 {
         self.tree
-            .patches()
+            .patch_boxes()
             .get(at)
-            .map_or(f64::INFINITY, |&[su, sv]| {
-                box_sq(&patch_box(self.n, su, sv), self.q, self.degrees)
-            })
+            .map_or(f64::INFINITY, |b| box_sq(b, self.q, self.degrees))
     }
 
-    /// The patch at position `at`, shifted to the query: blossomed on first use, one unit.
+    /// The patch at position `at`, shifted to the query on first use, one unit: the
+    /// surface's kept patch ([`NurbsSurface::kept_patch`], blossomed once for every query on
+    /// the surface: row PF1931), bit for bit [`patch_at`](scx_nurbs_surface::bezier::patch_at)'s.
     fn patch(
         &mut self,
         at: usize,
@@ -849,10 +859,8 @@ impl<'a> Index<'a> {
         if !self.built.contains_key(&at) {
             search.tick(budget)?;
             let made = self
-                .tree
-                .patches()
-                .get(at)
-                .and_then(|&[su, sv]| patch_at(self.n, su, sv))
+                .n
+                .kept_patch(at)
                 .map(|patch| (patch.lo, patch.hi, shifted(&patch, self.q)));
             self.built.insert(at, made);
         }
@@ -870,26 +878,28 @@ impl<'a> Index<'a> {
         })
     }
 
-    /// The best corner of the patches below `node` into the incumbent, nearer box first;
-    /// a box farther than the incumbent is skipped, its corners being no nearer.
-    /// `first` keeps the incumbent's patch and corner, to break exact ties toward the first
-    /// patch and its first corner, as a scan in order would.
+    /// The best corner of the patches of the first leaf below `node` into the incumbent,
+    /// nearer box first; a box farther than the incumbent is skipped, its corners being no
+    /// nearer. `first` keeps the incumbent's patch and corner, to break exact ties toward the
+    /// first patch and its first corner. Whether a leaf was taken.
     fn seed(
         &mut self,
         search: &mut Search<'_>,
         node: usize,
         first: &mut Option<(usize, usize)>,
         budget: &mut Budget,
-    ) -> Result<(), Halt> {
+    ) -> Result<bool, Halt> {
         search.tick(budget)?;
         if self.node_sq(node) > search.best_sq {
-            return Ok(());
+            return Ok(false);
         }
         if let Some(halves) = self.halves(node) {
             for (half, _) in halves {
-                self.seed(search, half, first, budget)?;
+                if self.seed(search, half, first, budget)? {
+                    return Ok(true);
+                }
             }
-            return Ok(());
+            return Ok(false);
         }
         let run = self
             .tree
@@ -913,7 +923,7 @@ impl<'a> Index<'a> {
                 }
             }
         }
-        Ok(())
+        Ok(first.is_some())
     }
 
     /// Searches the patches below `node`, nearer box first: a node whose box may not beat
