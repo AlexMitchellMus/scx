@@ -26,6 +26,8 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Aim, curve_curve_gap};
 
 use super::Reading;
+
+mod hairpins;
 use crate::ImportedBody;
 use crate::import::Note;
 

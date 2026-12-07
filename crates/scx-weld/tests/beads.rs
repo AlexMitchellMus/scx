@@ -598,8 +598,9 @@ fn beads_round_an_outside_corner_are_one_wrapped_weld() {
 /// blended revolve): the wrap's section blends from one bead's into the other's, and lies
 /// between the two sections' own quarter revolves. Each leg in turn: the wall's, then the
 /// floor's. Ignored: the wrap is built, but the Boolean does not join it to the beads yet
-/// (`PF1858`: a bead edge along the wrap's wall on the turning axis, and a bead plane meeting
-/// the wrap's NURBS wall tangentially along their shared section).
+/// (`PF1858`: a bead's cap plane is tangent to the wrap's crown at its corner, where both rim
+/// edges lie on the plane; the rounding blurs that corner to about 5.6e-6 mm, over the rim
+/// span's bar of an eighth of the tolerance).
 #[test]
 #[ignore = "PF1858"]
 fn beads_of_different_legs_round_an_outside_corner_blend_their_sections() {

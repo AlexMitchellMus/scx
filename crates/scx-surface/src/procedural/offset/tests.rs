@@ -973,8 +973,8 @@ fn from_net(base: &Surface, d: f64, net: &NurbsSurface<3>, stated: f64) -> Offse
 }
 
 /// A fitted net given back with its definition is the same offset, its bound the one stated,
-/// and closes where its base closes smoothly though the net's two ends meet at an angle: the
-/// points and the normals on the two sides of the cut are one.
+/// and closes where its base closes smoothly: the points and the normals on the two sides of
+/// the cut are one.
 #[test]
 fn an_offset_of_a_ring_from_its_net_closes_smoothly() {
     let over = boxed(0.0, 0.0, 4.0, 1.0);
@@ -1104,17 +1104,31 @@ fn the_normals_direction_is_only_where_no_fold_is_proved() {
     assert!(o.normal_direction_over(over).is_none());
 }
 
-/// A closed chamfer's support on the offset of an extruded ring whose fitted net meets itself at
-/// an angle at the cut: the Hermite net of the exact section, proved within the offset's own
+/// The net of `o`, fitted closed across its seam, with its second row moved by 1e-5 (within
+/// [`AIM`]): a net whose two ends meet at an angle at the cut, as one recorded before the fit
+/// closed its seams.
+fn kinked(o: &Offset) -> NurbsSurface<3> {
+    let n = o.net();
+    let cols = n.points().ncols();
+    let mut points: Vec<[f64; 3]> = n.points().points().to_vec();
+    for p in points.iter_mut().skip(cols).take(cols) {
+        p[0] += 1e-5;
+    }
+    n.with_points(Net::new(n.points().nrows(), cols, points).unwrap())
+        .unwrap()
+}
+
+/// A closed chamfer's support on the offset of an extruded ring whose net meets itself at an
+/// angle at the cut: the Hermite net of the exact section, proved within the offset's own
 /// bound, closes exactly by the period (its end rows the same to the bit) and smoothly (one
 /// tangent on both sides of the cut), and is the offset at the same parameters.
 #[test]
 fn a_closed_chamfers_support_closes_by_the_period() {
     let over = boxed(0.0, 0.0, 4.0, 1.0);
-    let fitted = try_offset(&ring(), -0.25, over, AIM).unwrap();
-    let o = from_net(&ring(), -0.25, fitted.net(), AIM);
-    // the fitted net's ends meet at an angle: the pin's reason to swap
-    let net = Surface::Nurbs(Arc::new(fitted.net().clone()));
+    let fitted = kinked(&try_offset(&ring(), -0.25, over, AIM).unwrap());
+    let o = from_net(&ring(), -0.25, &fitted, AIM);
+    // the net's ends meet at an angle: the pin's reason to swap
+    let net = Surface::Nurbs(Arc::new(fitted.clone()));
     let side = [Approach::Above; 2];
     let ends = |v: f64| {
         let a = net.normal(Point2::new(0.0, v), side).unwrap().as_vec();
@@ -1158,8 +1172,8 @@ fn a_closed_chamfers_support_closes_by_the_period() {
 fn a_closed_chamfers_support_is_only_where_the_pin_makes_one() {
     let over = boxed(0.0, 0.0, 4.0, 1.0);
     let support = |base: &Surface, tolerance: f64| {
-        let fitted = try_offset(base, -0.25, over, AIM).unwrap();
-        let o = from_net(base, -0.25, fitted.net(), AIM);
+        let fitted = kinked(&try_offset(base, -0.25, over, AIM).unwrap());
+        let o = from_net(base, -0.25, &fitted, AIM);
         let mut budget = Budget::new(50_000_000);
         o.closed_chamfer_support(tolerance, &mut budget, &Stop::new())
             .unwrap()
@@ -1497,4 +1511,84 @@ fn offsets_of_a_screw_sweep_and_a_spans_revolution_are_b_plus_d_n() {
             }
         }
     }
+}
+
+/// A closed ring whose legs differ at each corner, so no symmetry closes its net, extruded.
+fn uneven_ring() -> Surface {
+    let ks = [0.3, 0.55, 0.7, 0.45];
+    let corner = [
+        ([2.0, 0.0], [0.0, 1.0]),
+        ([0.0, 2.0], [-1.0, 0.0]),
+        ([-2.0, 0.0], [0.0, -1.0]),
+        ([0.0, -2.0], [1.0, 0.0]),
+    ];
+    let mut row: Vec<[f64; 2]> = vec![corner[0].0];
+    for i in 0..4 {
+        let ((p, t), (q, s)) = (corner[i], corner[(i + 1) % 4]);
+        let (la, lb) = (2.0 * ks[i], 2.0 * ks[(i + 1) % 4]);
+        row.push([p[0] + la * t[0], p[1] + la * t[1]]);
+        row.push([q[0] - lb * s[0], q[1] - lb * s[1]]);
+        row.push(q);
+    }
+    let mut knots = vec![0.0; 4];
+    for j in 1..4 {
+        knots.extend([f64::from(j); 3]);
+    }
+    knots.extend([4.0; 4]);
+    let points = row
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(3, knots).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(13, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// The offset of a net that closes smoothly is fitted closed across its seam (the pin's
+/// `seam_meets` and `close_seam`, `offset::construction::sheets`): its two end rows are one
+/// curve and its partial across the cut is one on both sides, so the net takes the period and
+/// its normal does not turn there, inside the aim and certified as before. Fitted open, the
+/// ends met at an angle of up to 2.4e-2 (aim 1e-3) and 8.2e-5 (aim 1e-6). A base with a corner
+/// at the cut is fitted as it was.
+#[test]
+fn the_offset_of_a_smoothly_closed_net_is_fitted_closed_across_its_seam() {
+    let over = boxed(0.0, 0.0, 4.0, 1.0);
+    let side = [Approach::Above; 2];
+    for base in [ring(), uneven_ring()] {
+        for (d, aim) in [(-0.25, 1e-3), (-0.25, 1e-6), (0.5, 1e-6), (0.5, 1e-8)] {
+            let o = try_offset(&base, d, over, aim).unwrap();
+            assert!(o.proof().is_certified(), "{d} {aim}: {:?}", o.proof());
+            assert!(o.bound() <= aim, "{d} {aim}: {}", o.bound());
+            let net = o.net().clone();
+            assert!(net.clone().with_period(ParamAxis::U).is_ok(), "{d} {aim}");
+            let net = Surface::Nurbs(Arc::new(net));
+            for v in [0.0, 0.5, 1.0] {
+                let (a, b) = (Point2::new(0.0, v), Point2::new(4.0, v));
+                assert_eq!(net.point(a), net.point(b), "{d} {aim} {v}");
+                let turn =
+                    net.normal(a, side).unwrap().as_vec() - net.normal(b, side).unwrap().as_vec();
+                assert!(turn.length() <= 1e-8, "{d} {aim} {v}: {turn:?}");
+            }
+        }
+    }
+    // the first leg turned off the last: a corner at the cut, no seam to close
+    let Surface::Nurbs(n) = ring() else {
+        unreachable!()
+    };
+    let mut points: Vec<[f64; 3]> = n.points().rows().flatten().copied().collect();
+    for j in [2, 3] {
+        points[j][0] += 0.3;
+    }
+    let cornered = Surface::Nurbs(Arc::new(
+        n.with_points(Net::new(13, 2, points).unwrap()).unwrap(),
+    ));
+    let o = try_offset(&cornered, -0.25, over, 1e-6).unwrap();
+    let net = Surface::Nurbs(Arc::new(o.net().clone()));
+    let (a, b) = (Point2::new(0.0, 0.5), Point2::new(4.0, 0.5));
+    assert!(net.point(a).distance(net.point(b)) > 1e-3);
 }

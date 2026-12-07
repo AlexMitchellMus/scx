@@ -573,3 +573,139 @@ fn a_badge_wraps_onto_a_tube_with_a_slot_across_its_end() {
     let body = cut_box(&tube, [-12.0, -1.0, 10.0], [12.0, 1.0, 21.0]);
     badge_wraps(&body);
 }
+
+/// A cylinder of radius `r` and height 20 about z with a disc of radius `rho` at height 7 sunk
+/// `depth` into its wall (pin #26682's pocket).
+fn wrapped_round_pocket(r: f64, rho: f64, depth: f64) -> Brep {
+    let sleeve = cylinder(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(r),
+        Length::from_mm(20.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let plane = frame([0.0, r, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]);
+    wrap(&sleeve, &[disc([0.0, 7.0], rho)], plane, -depth).unwrap()
+}
+
+/// The pocket's floor edge: on the floor's radius (its wrapped curve within its fit), at the
+/// sketch's height.
+fn pocket_floor(pocket: &Brep, r: f64, rho: f64, depth: f64) -> Vec<scx_brep::EdgeId> {
+    let floor: Vec<_> = pocket
+        .edges()
+        .filter(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            (0..=8).all(|k| {
+                let p = curve
+                    .point(interval.min() + (interval.max() - interval.min()) * f64::from(k) / 8.0);
+                ((p.x * p.x + p.y * p.y).sqrt() - (r - depth)).abs() < 1e-5
+                    && (p.z - 7.0).abs() <= rho + 1e-5
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!floor.is_empty(), "R {r}: the floor edge");
+    floor
+}
+
+/// The pocket's floor edge blended by `size` and `section`: built as a solid that adds `flat`,
+/// the flat pocket's ring, to within the wrap's bound.
+///
+/// Truth, as the pin derives it: the flat pocket's ring is its section turned about the
+/// pocket's axis; wrapped onto radius `R` lengths scale by `r / R` for `r` in `[R - d, R]`
+/// and the walls tilt by at most `rho / R`, so the ring differs from the flat one by at most
+/// `(rho + d)/R + (rho/R)^2` of it.
+fn blends_the_pocket_floor(
+    (r, rho, depth, d): (f64, f64, f64, f64),
+    size: scx_blend::Size,
+    section: scx_surface::blend::Section,
+    flat: f64,
+) {
+    use scx_blend::{BlendAsk, blend};
+    let pocket = wrapped_round_pocket(r, rho, depth);
+    let floor = pocket_floor(&pocket, r, rho, depth);
+    let before = volume(&pocket);
+    let ask = BlendAsk {
+        edges: floor,
+        size,
+        section,
+    };
+    let made =
+        with_cx(|cx| blend(&pocket, &[ask], cx)).unwrap_or_else(|e| panic!("R {r}, d {d}: {e:?}"));
+    let class = with_cx(|cx| {
+        scx_check::check(&made.done.body, cx, scx_check::Scope::Import)
+            .unwrap()
+            .class
+    });
+    assert_eq!(class, scx_check::Class::Solid, "R {r}, d {d}");
+    let added = volume(&made.done.body) - before;
+    let bound = (rho + d) / r + (rho / r) * (rho / r);
+    assert!(
+        (added - flat).abs() <= bound * flat,
+        "R {r}, d {d}: added {added}, flat ring {flat}, bound {bound}"
+    );
+}
+
+/// The floor edge chamfered by `d`: the flat ring adds `pi (rho d^2 - d^3/3)` (a section
+/// `d^2 / 2` turned about the pocket's axis at `rho - d/3`).
+fn chamfers_the_pocket_floor(r: f64, rho: f64, depth: f64, d: f64) {
+    use scx_blend::{Chamfer, Size};
+    use scx_surface::blend::Section;
+    let flat = PI * (rho * d * d - d * d * d / 3.0);
+    blends_the_pocket_floor(
+        (r, rho, depth, d),
+        Size::Chamfer(Chamfer::Equal(Length::from_mm(d))),
+        Section::Chord,
+        flat,
+    );
+}
+
+/// The pin's `wrapped_round_pocket_takes_a_chamfer_as_deep_as_the_pocket` (pin #26682): a
+/// round pocket of radius 1 sunk 0.2 into a cylinder's wall (radius 10 or 22, height 20, the
+/// sketch at height 7), its floor edge chamfered by the depth and by just under it. At the
+/// depth the chamfer's top rail runs along the pocket's rim and touches it tangentially where
+/// the wall runs round the axis; the pin refused that (radius 22) or lost volume (radius 10)
+/// until its curve classification collapsed the touch's tolerance range to one point. scx's
+/// meets are certified crossings, so the rail ends on the rim with no range to collapse.
+/// scx refused it (`Rib`) while the wrapped floor circle's fit turned through its seam
+/// (row PF1877).
+#[test]
+fn a_wrapped_round_pocket_takes_a_chamfer_as_deep_as_the_pocket() {
+    for r in [10.0_f64, 22.0] {
+        for d in [0.2, 0.999 * 0.2] {
+            chamfers_the_pocket_floor(r, 1.0, 0.2, d);
+        }
+    }
+}
+
+/// The same pocket at radius 10 chamfered by half its depth. Its rails' gap to the wrapped
+/// wall equals the tolerance to within the wall net's bound, and asked against it alone the
+/// gap search ran on for over 30 minutes under an unlimited budget (row PF1878).
+#[test]
+fn a_wrapped_round_pocket_takes_a_chamfer_half_as_deep_as_the_pocket() {
+    chamfers_the_pocket_floor(10.0, 1.0, 0.2, 0.1);
+}
+
+/// The same pocket at radius 10, its floor edge rounded by the depth and by half of it (row
+/// PF1877: refused `Rib` at the depth while the floor circle's fit turned through its seam).
+/// The flat ring is the spandrel `d^2 (1 - pi/4)` turned at `rho - c d`, its centroid
+/// `c d = d (10 - 3 pi) / (12 - 3 pi)` from the wall.
+#[test]
+fn a_wrapped_round_pocket_takes_a_round_as_deep_as_the_pocket() {
+    use scx_blend::Size;
+    use scx_surface::blend::Section;
+    let rho = 1.0;
+    let c = (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
+    for d in [0.2, 0.1] {
+        let flat = 2.0 * PI * (rho - c * d) * d * d * (1.0 - PI / 4.0);
+        blends_the_pocket_floor(
+            (10.0, rho, 0.2, d),
+            Size::Radius(Length::from_mm(d)),
+            Section::Circle,
+            flat,
+        );
+    }
+}

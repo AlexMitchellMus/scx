@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A ring's reach in pieces ([`super::surface_pieces`], test-gaps BRM19a): the grouping past
 //! [`super::RING_PIECES`] patches and the one-box fallback. A plane face held in its own plane
-//! ([`super::flat::Flat`], PF808).
+//! ([`super::flat::Flat`], PF808). A coaxial ring's band ([`super::Band`]) and a box outside
+//! a cylinder ([`super::outside_cylinder`]), PF1841.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,11 +22,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Plane, Surface, Torus};
+use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
-use super::{RING_PIECES, surface_pieces};
+use super::{Band, RING_PIECES, outside_cylinder, surface_pieces};
 use crate::replace::Work;
 
 fn mm(x: f64) -> Length {
@@ -332,4 +333,111 @@ fn a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam() {
         .unwrap()
         .id();
     assert!(!Held::of(&b, &[side]).is_world());
+}
+
+fn about(o: [f64; 3], z: Vec3) -> Frame {
+    let x = if z.x == 0.0 && z.y == 0.0 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+}
+
+fn bore(x: f64, r: f64, z: Vec3) -> Surface {
+    Surface::Cylinder(Cylinder::new(about([x, 0.0, 2.0], z), mm(r), Sense::Forward).unwrap())
+}
+
+#[test]
+fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
+    // The rim round of PF1841: what the heal adds lies 0.9 to 1.1 from the z axis.
+    let band = Band {
+        axis: about([0.0, 0.0, 3.0], Vec3::new(0.0, 0.0, -1.0)),
+        lo: 0.9,
+        hi: 1.1,
+    };
+    let tol = 1e-7;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    // Inside: 0.5 + 0.12 < 0.9; outside: 1.5 - 0.12 > 1.1; either way along the axis.
+    assert!(band.misses(&bore(0.5, 0.12, up), tol));
+    assert!(band.misses(&bore(0.5, 0.12, -up), tol));
+    assert!(band.misses(&bore(1.5, 0.12, up), tol));
+    // Crossing the band, or touching it within `tol`, is not cleared.
+    assert!(!band.misses(&bore(0.85, 0.12, up), tol));
+    assert!(!band.misses(&bore(0.78, 0.12, up), tol));
+    assert!(!band.misses(&bore(1.22, 0.12, up), tol));
+    // Holding the axis and the band: not cleared.
+    assert!(!band.misses(&bore(0.0, 2.0, up), tol));
+    // Tilted: its distances from the axis are not `d - r ..= d + r`, so not cleared.
+    let tilted = Vec3::new(0.0, 0.6, 0.8);
+    assert!(!band.misses(&bore(0.5, 0.12, tilted), tol));
+    // A ball, any way round.
+    let ball = |x: f64, r: f64| {
+        Surface::Sphere(Sphere::new(about([x, 0.0, 7.0], up), mm(r), Sense::Forward).unwrap())
+    };
+    assert!(band.misses(&ball(0.3, 0.5), tol));
+    assert!(band.misses(&ball(2.0, 0.5), tol));
+    assert!(!band.misses(&ball(1.0, 0.05), tol));
+    // A plane is never cleared.
+    assert!(!band.misses(&Surface::Plane(Plane::new(about([0.0; 3], up))), tol));
+}
+
+#[test]
+fn a_box_is_outside_a_cylinder_only_when_its_shadow_keeps_past_the_radius() {
+    let c = Cylinder::new(
+        about([0.0; 3], Vec3::new(0.0, 0.0, 1.0)),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let corners = |lo: [f64; 3], hi: [f64; 3]| -> Vec<Point3> {
+        let mut out = Vec::new();
+        for &x in &[lo[0], hi[0]] {
+            for &y in &[lo[1], hi[1]] {
+                for &z in &[lo[2], hi[2]] {
+                    out.push(Point3::new(x, y, z));
+                }
+            }
+        }
+        out
+    };
+    let tol = 1e-7;
+    // Beside it: x from 1.5.
+    assert!(outside_cylinder(
+        &c,
+        &corners([1.5, -2.0, -5.0], [3.0, 2.0, 5.0]),
+        tol
+    ));
+    // Its corner shadow (0.8, 0.8) is past the radius (1.13), but its near edge (x = 0.8,
+    // y from -2 to 2) passes within 0.8 of the axis: not outside.
+    assert!(!outside_cylinder(
+        &c,
+        &corners([0.8, -2.0, 0.0], [3.0, 2.0, 1.0]),
+        tol
+    ));
+    // A corner box past the radius on the diagonal: its nearest point (0.75, 0.75) is 1.06
+    // from the axis.
+    assert!(outside_cylinder(
+        &c,
+        &corners([0.75, 0.75, 0.0], [2.0, 2.0, 1.0]),
+        tol
+    ));
+    // Holding the axis: not outside.
+    assert!(!outside_cylinder(
+        &c,
+        &corners([-2.0, -2.0, 0.0], [2.0, 2.0, 1.0]),
+        tol
+    ));
+    // Touching within `tol`: not outside.
+    assert!(!outside_cylinder(
+        &c,
+        &corners([1.0, -1.0, 0.0], [2.0, 1.0, 1.0]),
+        tol
+    ));
+    // A box flat along the axis (all corners on one shadow segment) beside it.
+    assert!(outside_cylinder(
+        &c,
+        &corners([1.5, 0.0, 0.0], [3.0, 0.0, 1.0]),
+        tol
+    ));
 }

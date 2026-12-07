@@ -108,6 +108,7 @@
 //! The result contract is not run (research 78 R11); the input is read only.
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -131,7 +132,8 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use scx_planar::{PlanarError, Region};
 use scx_surface::{
-    CurveSurfaceHit, Cylinder, Extrusion, Plane, Procedural, Surface, SurfaceError, intersect_curve,
+    CurveSurfaceHit, Cylinder, Definition, Extrusion, Plane, Procedural, Surface, SurfaceError,
+    intersect_curve,
 };
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
@@ -306,7 +308,7 @@ pub fn extend_sheet(
     let mut budget = cx.budget();
     let mut x = Grow::new(sheet, res, &mut budget, cx.stop, d, None);
     x.corners = x.corners()?;
-    let plan = if nurbs_and_planes(sheet) {
+    let plan = if nurbs_and_planes(sheet) || one_procedural(sheet) {
         x.nurbs(&picked, how)?
     } else if several_nurbs(sheet) {
         x.pieces(&picked, how)?
@@ -1383,6 +1385,73 @@ fn nurbs_and_planes(sheet: &Brep) -> bool {
     nurbs == 1
 }
 
+/// Whether the sheet is one face on a blend, an offset, a revolution or an extrusion: grown
+/// by that surface's extension as the pin's ops `one_face` grows any surface that does not
+/// reach past its trims (`surface_grown` over `Surface::extended_by_distance`: a blend by its
+/// definition, an offset by its base, a revolution or an extrusion by its exact B-spline
+/// form), PF1883.
+fn one_procedural(sheet: &Brep) -> bool {
+    let mut faces = sheet.faces();
+    match (faces.next(), faces.next()) {
+        (Some(f), None) => match f.surface() {
+            Surface::Procedural(p) => matches!(
+                p.definition(),
+                Definition::Blend(_)
+                    | Definition::Offset(_)
+                    | Definition::Revolution(_)
+                    | Definition::Extrusion(_)
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The NURBS surface that stands for `s` over its face box `dom` where the extension reads
+/// sides, partials and iso curves: a NURBS surface itself; a blend's net (its points
+/// exactly); an offset's net (within its certified bound, over its box); a revolution's or an
+/// extrusion's exact form over `dom`. `None` for any other kind.
+fn net_view(s: &Surface, dom: Extent2d) -> Option<Cow<'_, NurbsSurface<3>>> {
+    match s {
+        Surface::Nurbs(n) => Some(Cow::Borrowed(&**n)),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(_) => p.exact_net().map(Cow::Borrowed),
+            Definition::Offset(_) => p.net_over(&dom).map(|(n, _)| Cow::Borrowed(n)),
+            Definition::Revolution(_) | Definition::Extrusion(_) => {
+                p.to_nurbs(&dom).ok().map(Cow::Owned)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The box face `f`'s straight pcurves span (a pole's point use adds nothing: its side's
+/// corners are its neighbours' ends); `None` where a use is not a straight pcurve or a point.
+fn pcurve_box(f: scx_brep::Face<'_>) -> Option<Extent2d> {
+    let mut pts: Vec<Point2> = Vec::new();
+    for u in f.uses() {
+        match u.geom() {
+            UseGeom::Point(_) => {}
+            UseGeom::Pcurve {
+                curve: c @ Curve2::Line(_),
+                interval,
+            } => {
+                pts.push(c.point(interval.min()));
+                pts.push(c.point(interval.max()));
+            }
+            UseGeom::Pcurve { .. } => return None,
+        }
+    }
+    let (first, rest) = pts.split_first()?;
+    let (mut lo, mut hi) = (*first, *first);
+    for p in rest {
+        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
+}
+
 /// Whether the sheet is several faces, each on a NURBS surface: grown as the pieces of one
 /// surface ([`Grow::pieces`]).
 fn several_nurbs(sheet: &Brep) -> bool {
@@ -1393,7 +1462,8 @@ fn several_nurbs(sheet: &Brep) -> bool {
 }
 
 /// The NURBS face to grow and its edge on the side, for the one edge `e` picked (the pin's
-/// `side_extend::curved_of`): `e`'s own face where that is the NURBS one; for a plane's edge,
+/// `side_extend::curved_of`): `e`'s own face where that is the NURBS one (or a one-face
+/// procedural sheet's, [`one_procedural`]); for a plane's edge,
 /// the NURBS face across the seam that meets `e` at a vertex, and its edge there other than
 /// the seam.
 fn curved_of(body: &Brep, e: EdgeId) -> Result<(FaceId, EdgeId), LocalError> {
@@ -1404,7 +1474,7 @@ fn curved_of(body: &Brep, e: EdgeId) -> Result<(FaceId, EdgeId), LocalError> {
         .ok_or(ExtendRefusal::NotBoundary(e))?
         .face;
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    if matches!(face.surface(), Surface::Nurbs(_)) {
+    if matches!(face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
         return Ok((f, e));
     }
     let ends = edge.ends();
@@ -1660,13 +1730,16 @@ impl Grow<'_, '_> {
         let body = self.work.body;
         let (face, e) = curved_of(body, one_pick(picked)?)?;
         let f = body.face(face).ok_or_else(|| absent(face.into()))?;
-        let Surface::Nurbs(n) = f.surface() else {
-            return Err(ExtendUnsupported::Surface(face).into());
+        // A NURBS face's box is its net's; another kind's (`one_procedural`) the box its
+        // straight pcurves span, which [`Grow::grown_pieces`] checks is its whole box.
+        let dom = match f.surface() {
+            Surface::Nurbs(n) => n.domain(),
+            Surface::Procedural(_) => pcurve_box(f).ok_or(ExtendUnsupported::Surface(face))?,
+            _ => return Err(ExtendUnsupported::Surface(face).into()),
         };
         if f.loops().count() != 1 {
             return Err(ExtendUnsupported::Surface(face).into());
         }
-        let dom = n.domain();
         let pieces = Pieces {
             surface: f.surface().clone(),
             whole: dom,
@@ -1719,11 +1792,13 @@ impl Grow<'_, '_> {
         let band = NEAR * self.work.tol;
         let sides = |f: FaceId| -> Result<(&Surface, Extent2d, SideUses), LocalError> {
             let fv = body.face(f).ok_or_else(|| absent(f.into()))?;
-            let Surface::Nurbs(n) = fv.surface() else {
-                return Err(ExtendUnsupported::Surface(f).into());
+            let dom = match fv.surface() {
+                Surface::Nurbs(n) => n.domain(),
+                Surface::Procedural(_) => pcurve_box(fv).ok_or(ExtendUnsupported::Surface(f))?,
+                _ => return Err(ExtendUnsupported::Surface(f).into()),
             };
-            let dom = n.domain();
-            let on = use_sides(fv, n, dom, band).ok_or(ExtendUnsupported::NotSide(e))?;
+            let n = net_view(fv.surface(), dom).ok_or(ExtendUnsupported::Surface(f))?;
+            let on = use_sides(fv, &n, dom, band).ok_or(ExtendUnsupported::NotSide(e))?;
             Ok((fv.surface(), dom, on))
         };
         // The face is its surface's whole box: every use runs along a side of it (a pole's
@@ -1750,14 +1825,30 @@ impl Grow<'_, '_> {
         if !pieces.on_side(dom, side) {
             return Err(ExtendUnsupported::NotSide(e).into());
         }
-        let by = scx_surface::extend_by_distance_at(
-            &pieces.surface,
-            pieces.whole,
-            dom,
-            side,
-            self.d,
-            how.into(),
-        )
+        // An offset grows by its base (the pin's `offset_extended`): one face, so the length
+        // is measured at the face's own side.
+        let is_offset = matches!(&pieces.surface, Surface::Procedural(p)
+            if matches!(p.definition(), Definition::Offset(_)));
+        let by = if is_offset {
+            scx_surface::extend_offset_by_distance(
+                &pieces.surface,
+                pieces.whole,
+                side,
+                self.d,
+                how.into(),
+                self.work.budget,
+                self.work.stop,
+            )
+        } else {
+            scx_surface::extend_by_distance_at(
+                &pieces.surface,
+                pieces.whole,
+                dom,
+                side,
+                self.d,
+                how.into(),
+            )
+        }
         .map_err(|err| match err {
             SurfaceError::SideNotAtFormEnd { .. } => ExtendUnsupported::Continuation(face).into(),
             SurfaceError::BelowLeastStep { .. } => ExtendRefusal::BelowResolution.into(),
@@ -1778,14 +1869,14 @@ impl Grow<'_, '_> {
                 at: Some(Entity::Face(face)),
             });
         }
-        let Surface::Nurbs(grown) = &by.extended.surface else {
-            return Err(ExtendUnsupported::Surface(face).into());
-        };
         let far = side_at(by.to, side);
         // Each face on the side and its new piece: the grown surface itself for one face.
         let cut: Vec<Surface> = if pieces.faces.len() == 1 {
             vec![by.extended.surface.clone()]
         } else {
+            let Surface::Nurbs(grown) = &by.extended.surface else {
+                return Err(ExtendUnsupported::Surface(face).into());
+            };
             pieces
                 .cut(grown)?
                 .into_iter()
@@ -1842,9 +1933,9 @@ impl Grow<'_, '_> {
         };
         let mut new_edges = BTreeMap::new();
         for (f, gs) in &touched {
-            let Surface::Nurbs(g) = gs else {
-                return Err(ExtendUnsupported::Surface(*f).into());
-            };
+            // A procedural result's iso curves are its net's: a blend's exactly, an offset's
+            // within its certified bound.
+            let g = net_view(gs, by.to).ok_or(ExtendUnsupported::Surface(*f))?;
             let fv = body.face(*f).ok_or_else(|| absent((*f).into()))?;
             for u in fv.uses() {
                 let h = u.record().edge;

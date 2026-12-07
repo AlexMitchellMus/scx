@@ -187,3 +187,116 @@ fn a_query_just_off_a_net_far_from_the_origin_closes_its_pieces_at_their_roundin
         }
     }
 }
+
+/// De Casteljau's two parts of a Bezier line made level by level, each level a new vector:
+/// the reference [`split_net`]'s in-place levels must match bit for bit (row SD157).
+fn parts_whole(c: &[Hb], step: impl Fn(&Hb, &Hb) -> Hb) -> (Vec<Hb>, Vec<Hb>) {
+    let mut level = c.to_vec();
+    let (mut lower, mut upper) = (Vec::new(), Vec::new());
+    while let (Some(&first), Some(&last)) = (level.first(), level.last()) {
+        lower.push(first);
+        upper.push(last);
+        level = level.windows(2).map(|w| step(&w[0], &w[1])).collect();
+    }
+    upper.reverse();
+    (lower, upper)
+}
+
+/// `net` split along `u` or `v` line by line by [`parts_whole`].
+fn split_whole(
+    net: &[Hb],
+    (du, dv): (usize, usize),
+    along_u: bool,
+    step: impl Fn(&Hb, &Hb) -> Hb + Copy,
+) -> (Vec<Hb>, Vec<Hb>) {
+    let (mut lower, mut upper) = (net.to_vec(), net.to_vec());
+    let (lines, len) = if along_u {
+        (dv + 1, du + 1)
+    } else {
+        (du + 1, dv + 1)
+    };
+    for line in 0..lines {
+        let idx = |t: usize| {
+            if along_u {
+                t * (dv + 1) + line
+            } else {
+                line * (dv + 1) + t
+            }
+        };
+        let c: Vec<Hb> = (0..len).map(|t| net[idx(t)]).collect();
+        let (a, b) = parts_whole(&c, step);
+        for (t, (x, y)) in a.into_iter().zip(b).enumerate() {
+            lower[idx(t)] = x;
+            upper[idx(t)] = y;
+        }
+    }
+    (lower, upper)
+}
+
+/// Row SD157: the nets halved, and split at a fraction, in place are the levels made whole,
+/// bit for bit, along either parameter, on every knot and weight kind.
+#[test]
+fn a_net_split_in_place_is_de_casteljaus_levels_made_whole() {
+    for n in &randoms(0x157) {
+        for patch in patches(n) {
+            let (net, degrees) = (&patch.net, patch.degrees);
+            for along_u in [true, false] {
+                let (a, b) = halved(net, degrees, along_u);
+                let (x, y) = split_whole(net, degrees, along_u, mid);
+                assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
+                let s = 0.3125;
+                let (a, b) = split_at(net, degrees, along_u, s);
+                let (x, y) = split_whole(net, degrees, along_u, |p, q| lerp(p, q, s, 0.0, 1.0));
+                assert_eq!((bits(&a), bits(&b)), (bits(&x), bits(&y)), "{n:?}");
+            }
+        }
+    }
+}
+
+/// Row SD157: a piece split below a target keeps every part whose bound is below it, each
+/// with the bound [`Piece::split`] gives it, bit for bit, and drops only parts whose bound
+/// is not below it (those whose hull bound alone reached it).
+#[test]
+fn a_split_below_a_target_keeps_the_parts_whose_bound_is_below_it() {
+    let mut rng = Rng::new(0x5d157);
+    let (mut kept, mut dropped) = (0_usize, 0_usize);
+    for n in &randoms(0x157) {
+        let p = {
+            let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
+            Point3::new(r(-2.0, 2.0), r(-2.0, 2.0), r(-2.0, 2.0))
+        };
+        for patch in patches(n) {
+            let mut work = vec![Piece::of_patch(&patch, p).unwrap()];
+            for _ in 0..3 {
+                let mut next = Vec::new();
+                for piece in &work {
+                    let all = piece.split().unwrap();
+                    let mut sq: Vec<f64> = all.iter().map(|c| c.lb_sq).collect();
+                    sq.extend(piece.corners().iter().map(|c| c.0));
+                    for &t in &sq {
+                        let below = piece.split_below(Some(t)).unwrap();
+                        // Each part kept is a part of the whole split, in order, the same.
+                        let mut rest = all.iter();
+                        for a in &below {
+                            let b = rest
+                                .find(|b| (b.lo, b.hi) == (a.lo, a.hi))
+                                .unwrap_or_else(|| panic!("{n:?} {p:?} {t}"));
+                            assert_eq!(a.lb_sq.to_bits(), b.lb_sq.to_bits());
+                            assert_eq!(a.flat, b.flat);
+                            assert_eq!(bits(&a.net), bits(&b.net));
+                        }
+                        // Every part below the target is kept.
+                        let open = |v: &[Piece]| v.iter().filter(|c| c.lb_sq < t).count();
+                        assert_eq!(open(&below), open(&all), "{n:?} {p:?} {t}");
+                        kept += below.len();
+                        dropped += all.len() - below.len();
+                    }
+                    next.extend(all);
+                }
+                work = next;
+            }
+        }
+    }
+    // Both arms are reached.
+    assert!(kept > 1000 && dropped > 1000, "{kept} {dropped}");
+}

@@ -2203,8 +2203,8 @@ fn ready(
         // crosses both faces (row PF1863, the pin's #23834)
         // perf: the cut across the face beyond is enclosed and trimmed as a chain end
         // (`EndAt::Cuts`): #23834's rib top round at r 2.5 costs 787.1M instructions against
-        // the plane end's 67.9M (11.6x), #3462 at r 1 61.7M against 47.5M (1.30x); the plane
-        // end built a wrong volume (PF1863, SD row asked)
+        // the plane end's 67.9M (11.6x) and the pin's 197.7M (4.0x), #3462 at r 1 61.7M
+        // against 47.5M (1.30x); the plane end built a wrong volume (PF1863, SD159)
         if let Some(t) = &tb {
             let convex_round = crate::corner::bend_of(plan, e) == Some(crate::Bend::Convex)
                 && blend.section() != Section::Chord;
@@ -5978,9 +5978,18 @@ fn sampled_gap(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface`
-/// ([`pcurve_edge_gap`]), asked against each allowance in turn: the first proved within
-/// one records that allowance (a gap proved within it is within it, whatever the bracket's
-/// upper end), the last the bracket's upper end.
+/// ([`pcurve_edge_gap`]), asked against each allowance in turn (ascending): the first proved
+/// within one records that allowance (a gap proved within it is within it, whatever the
+/// bracket's upper end), the last the bracket's upper end.
+///
+/// Each allowance is asked as an [`Aim::Decide`] whose width is the step to the next
+/// allowance (the last's, the step from the one before; a lone allowance's, itself): a
+/// bracket that straddles the allowance within that width leaves the gap to the next
+/// allowance's ask, as a straddle the search could not cut finer always did. Asked as
+/// [`Aim::Against`], a gap equal to an allowance to within the bracket's floor (twice a
+/// procedural net's bound) is never decided, and the search ran on until the budget, which
+/// the blend's caller may leave unlimited (row PF1878: a chamfer on a wrapped pocket's floor
+/// ran past 30 minutes on its 5e-6 ask, its bracket held at `[0, 6.5e-6]`).
 fn within<'a>(
     surface: &Surface,
     pc: &'a Curve2,
@@ -5993,15 +6002,17 @@ fn within<'a>(
     let mut lower = None;
     let last = allowances.len().saturating_sub(1);
     for (k, &allowance) in allowances.iter().enumerate() {
-        match pcurve_edge_gap(
-            surface,
-            pc,
-            curve,
-            &over,
-            Aim::Against(allowance),
-            budget,
-            stop,
-        ) {
+        let next = allowances.get(k + 1).map(|&a| a - allowance);
+        let before = k
+            .checked_sub(1)
+            .and_then(|j| allowances.get(j))
+            .map(|&a| allowance - a);
+        let step = next.or(before).unwrap_or(allowance);
+        let aim = Aim::Decide {
+            allowance,
+            width: if step > 0.0 { step } else { allowance },
+        };
+        match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
             Ok(b) if b.exceeds(allowance) == Some(false) => {
                 return Ok((pc, if k < last { allowance } else { b.upper() }));
             }
