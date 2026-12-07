@@ -28,7 +28,17 @@
 //!   first grid within `tol` of every station, within `angle_tol` of each neighbour's normal
 //!   at every G1/G2 station clear of clashing corners, and within `curvature_tol` of each G2
 //!   neighbour's normal curvature clear of the fades, is the fill. Otherwise
-//!   [`PatchUnsupported::MatchShort`] with how close the best grid came.
+//!   [`PatchUnsupported::MatchShort`] with how close the best grid came. With positions only
+//!   and no points (the pin's plain fill, `fill::fill_loop`, which its crowned patch takes)
+//!   the grids double from 4 to `MAX_LOOP_SPANS` (64) and start again from 4 on denser stations,
+//!   the pin's schedule, so the net the crown spreads over is the pin's.
+//! - **Crown** (`MatchedSpec::crown`, the pin's `fill::crown_fill`): the fitted surface's
+//!   control points whose support keeps clear of the loop move along the normal by `crown`
+//!   times the domain's diagonal times the bubble `16 s (1 - s) t (1 - t)` blossomed at their
+//!   knots; the net is refined by knot insertion until every point supporting the domain's
+//!   middle moves (where the middle is inside the loop). The loop does not move
+//!   ([`PatchUnsupported::CrownLoop`] if it would); no room within `MAX_LOOP_SPANS` (64) is
+//!   [`PatchUnsupported::CrownRoom`].
 //!
 //! **Sampled** (`Owed::MatchedFill`): the three checks are read at the stations (the fitted
 //! ones and the checks halfway between), as the pin reads them; nothing between stations is
@@ -66,7 +76,7 @@ use scx_num::fmath;
 use scx_num::ordered_solve::Band;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
 
@@ -74,6 +84,9 @@ use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
 pub const MAX_MATCHED_SPANS: usize = 128;
 /// Fewest spans: the first grid tried (the pin's).
 const MIN_SPANS: usize = 4;
+/// Most spans of the plain fill (positions only, no points) across the box's longer side:
+/// the pin's `fill::MAX_FILL_SPANS`.
+const MAX_LOOP_SPANS: usize = 64;
 /// The share of the run from a corner to the next over which what the corner cannot hold
 /// fades in (the pin's `FADE_SHARE`).
 pub const FADE_SHARE: f64 = 0.15;
@@ -152,6 +165,9 @@ pub struct MatchedSpec<'a> {
     /// Points the surface passes through, at most [`MAX_FILL_POINTS`], each over the inside
     /// of the loop (module docs).
     pub points: &'a [Point3],
+    /// How full the middle is made (module docs, the pin's plain fill's `crown`): 0 none,
+    /// else in [`super::MIN_CROWN`] ..= [`super::MAX_CROWN`].
+    pub crown: f64,
 }
 
 /// The fill and what it achieved at its stations (sampled, module docs).
@@ -186,6 +202,8 @@ pub struct MatchedFill {
     pub spans: [usize; 2],
     /// Stations read.
     pub stations: usize,
+    /// The control points that took the crown's bump (0 uncrowned).
+    pub crowned: usize,
 }
 
 /// The stations along side `k` at the side parameters given (each in `[0, 1]`).
@@ -216,7 +234,12 @@ pub fn fill_matched(
     count_sides(sides)?;
     let positive = |x: f64| x.is_finite() && x > 0.0;
     // The curvature tolerance may be infinite: a G1 fill asks no curvature.
-    if !(positive(spec.tol) && positive(spec.angle_tol) && spec.curvature_tol > 0.0) {
+    // A range test also throws out a NaN crown.
+    if !(positive(spec.tol)
+        && positive(spec.angle_tol)
+        && spec.curvature_tol > 0.0
+        && (super::MIN_CROWN..=super::MAX_CROWN).contains(&spec.crown))
+    {
         return Err(PatchError::Refused(PatchRefusal::MatchSpec));
     }
     if spec.points.len() > MAX_FILL_POINTS
@@ -1152,6 +1175,16 @@ fn fit_round(
     } else {
         SMOOTHNESS
     };
+    // Positions only and no points: the pin's plain fill (`fill::fill_loop`, which its
+    // crowned patch takes), whose grids double from [`MIN_SPANS`] to `MAX_LOOP_SPANS` (64) and
+    // start again from the coarsest on denser samples. Its net is what the crown's bump
+    // spreads over, so its grids are the pin's, not sized by the shortfall.
+    let plain = spec.points.is_empty() && smoothness == SMOOTHNESS;
+    let last = if plain {
+        MAX_LOOP_SPANS
+    } else {
+        MAX_MATCHED_SPANS
+    };
     let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for q in &uv {
         for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
@@ -1194,8 +1227,8 @@ fn fit_round(
     let extent = [hi[0] - lo[0], hi[1] - lo[1]];
     let longer = extent[0].max(extent[1]);
     let mut best = Shortfall::default();
-    let mut level = level;
-    while level <= MAX_MATCHED_SPANS {
+    let mut level = if plain { MIN_SPANS } else { level };
+    while level <= last {
         budget.charge(1).map_err(PatchError::Exhausted)?;
         if stop.is_set() {
             return Err(PatchError::Stopped);
@@ -1224,6 +1257,7 @@ fn fit_round(
         let curved = cur <= spec.curvature_tol;
         if dev <= spec.tol && off <= spec.tol && ang <= spec.angle_tol && curved && holds {
             let surface = grid.surface(&heights, &frame)?;
+            let (surface, crowned) = crown_fill(surface, &uv, spec.crown, frame.n)?;
             return Ok(Round::Done(Box::new(MatchedFill {
                 surface,
                 origin: frame.o,
@@ -1238,14 +1272,228 @@ fn fit_round(
                 point_deviation: off,
                 spans,
                 stations: all.len(),
+                crowned,
             })));
         }
         if !holds {
             return Ok(Round::Denser(best, level));
         }
-        level = next_level(level, s, spec);
+        level = if plain {
+            2 * level
+        } else {
+            next_level(level, s, spec)
+        };
     }
     Ok(Round::Exhausted(best))
+}
+
+/// The fitted height field `surface` (parameters plane coordinates) with the crown's bump
+/// (the pin's `fill::crown_fill`): 0 gives it back as it is. A control point whose support
+/// rectangle keeps clear of the sampled loop `uv` moves along `normal` by `crown` times the
+/// domain's diagonal times the bubble `16 s (1 - s) t (1 - t)` blossomed at its knots, so the
+/// surface between the moved points is the bubble exactly and the surface over the loop does
+/// not move (those points' basis functions are nought along it). A net too coarse to give
+/// every point supporting the domain's middle that room (where the middle is inside the
+/// loop) is refined by knot insertion, which leaves the surface as it is, up to
+/// `MAX_LOOP_SPANS` (64) each way. The surface and how many points took the bump.
+fn crown_fill(
+    surface: NurbsSurface<3>,
+    uv: &[[f64; 2]],
+    crown: f64,
+    normal: Vec3,
+) -> Result<(NurbsSurface<3>, usize), PatchError> {
+    if crown == 0.0 {
+        return Ok((surface, 0));
+    }
+    if !finite(normal) {
+        return Err(unsupported_shape());
+    }
+    let gap = loop_gap(uv);
+    let mut base = surface;
+    loop {
+        if let Some((crowned, points)) = crown_net(&base, uv, gap, crown, normal)? {
+            // The bump's support keeps clear of the loop, so the loop's samples do not move
+            // (the pin's `crown_drift` check).
+            let at = |s: &NurbsSurface<3>, q: [f64; 2]| s.point(q, [Approach::Above; 2]).ok();
+            let mut drift = 0.0f64;
+            for q in uv {
+                if let (Some(a), Some(b)) = (at(&base, *q), at(&crowned, *q)) {
+                    let d = fmath::hypot(fmath::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]);
+                    drift = drift.max(d);
+                }
+            }
+            if drift > 0.0 {
+                return Err(PatchError::Unsupported(PatchUnsupported::CrownLoop {
+                    drift,
+                }));
+            }
+            return Ok((crowned, points));
+        }
+        // No room inside the loop yet: halve the cells (the surface itself does not change).
+        let counts = [base.points().nrows(), base.points().ncols()];
+        let spans = counts.map(|c| c.saturating_sub(3));
+        if spans.iter().all(|s| *s >= MAX_LOOP_SPANS) {
+            return Err(PatchError::Unsupported(PatchUnsupported::CrownRoom));
+        }
+        for (axis, s) in [ParamAxis::U, ParamAxis::V].into_iter().zip(spans) {
+            if s < MAX_LOOP_SPANS {
+                base = subdivide(&base, axis)?;
+            }
+        }
+    }
+}
+
+/// The crown's bump on the net of `base` (the pin's `crown_net`): `None` when no control point
+/// keeps clear of the loop, or when a point supporting the domain's middle (inside the loop)
+/// does not; else the bumped surface and how many points moved.
+fn crown_net(
+    base: &NurbsSurface<3>,
+    uv: &[[f64; 2]],
+    gap: [f64; 2],
+    crown: f64,
+    normal: Vec3,
+) -> Result<Option<(NurbsSurface<3>, usize)>, PatchError> {
+    let domain = base.domain();
+    let (lo, hi) = (domain.min(), domain.max());
+    let ends = [[lo.x, hi.x], [lo.y, hi.y]];
+    let size = fmath::hypot(ends[0][1] - ends[0][0], ends[1][1] - ends[1][0]);
+    if !(size > 0.0 && size.is_finite()) {
+        return Err(unsupported_shape());
+    }
+    // The bubble `4 s (1 - s)` each way, a quadratic in the plane coordinate.
+    let quad = |[lo, hi]: [f64; 2]| {
+        let w2 = (hi - lo) * (hi - lo);
+        [-4.0 * lo * hi / w2, 4.0 * (lo + hi) / w2, -4.0 / w2]
+    };
+    let (qu, qv) = (quad(ends[0]), quad(ends[1]));
+    let (ku, kv) = (base.knots(ParamAxis::U), base.knots(ParamAxis::V));
+    let net = base.points();
+    let cols = net.ncols();
+    let middle = [
+        0.5 * (ends[0][0] + ends[0][1]),
+        0.5 * (ends[1][0] + ends[1][1]),
+    ];
+    let holds = |span: [f64; 2], x: f64| span[0] < x && x < span[1];
+    let (mut at_middle, mut raised_middle, mut moved) = (0usize, 0usize, 0usize);
+    let mut ctrl: Vec<[f64; 3]> = Vec::with_capacity(net.nrows() * cols);
+    for (i, row) in net.rows().enumerate() {
+        let su = support(ku, i);
+        for (j, p) in row.iter().enumerate() {
+            let mut q = *p;
+            if let (Some((u_span, u_knots)), Some((v_span, v_knots))) = (su, support(kv, j)) {
+                let supports = holds(u_span, middle[0]) && holds(v_span, middle[1]);
+                at_middle += usize::from(supports);
+                if clear_of_loop(u_span, v_span, uv, gap) {
+                    let bump = crown * size * blossom(qu, u_knots) * blossom(qv, v_knots);
+                    q = [
+                        p[0] + normal.x * bump,
+                        p[1] + normal.y * bump,
+                        p[2] + normal.z * bump,
+                    ];
+                    moved += 1;
+                    raised_middle += usize::from(supports);
+                }
+            }
+            ctrl.push(q);
+        }
+    }
+    if moved == 0 || (raised_middle != at_middle && inside(uv, middle)) {
+        return Ok(None);
+    }
+    let points = Net::new(net.nrows(), cols, ctrl).map_err(PatchError::Surface)?;
+    let crowned = base.with_points(points).map_err(PatchError::Surface)?;
+    Ok(Some((crowned, moved)))
+}
+
+/// The same surface with a knot inserted in the middle of every span along `axis` (the pin's
+/// `subdivide`): only its net is finer.
+fn subdivide(surface: &NurbsSurface<3>, axis: ParamAxis) -> Result<NurbsSurface<3>, PatchError> {
+    let knots = surface.knots(axis);
+    let mut mids: Vec<f64> = knots
+        .windows(2)
+        .filter_map(|w| match *w {
+            [a, b] if b > a => Some(0.5 * (a + b)),
+            _ => None,
+        })
+        .collect();
+    mids.dedup();
+    let mut out = surface.clone();
+    for m in mids {
+        out = out
+            .insert_knot(axis, m, 1)
+            .map_err(|_| defect("a crown's knot insertion"))?;
+    }
+    Ok(out)
+}
+
+/// A cubic control point's knot interval (where its basis is not nought) and its knot triple,
+/// whose blossom is the value the point takes for the spline to be a quadratic exactly (the
+/// pin's `support`).
+fn support(knots: &[f64], i: usize) -> Option<([f64; 2], [f64; 3])> {
+    let interval = [*knots.get(i)?, *knots.get(i + 4)?];
+    let triple = [*knots.get(i + 1)?, *knots.get(i + 2)?, *knots.get(i + 3)?];
+    (interval[1] >= interval[0]).then_some((interval, triple))
+}
+
+/// The quadratic `a + b x + c x^2`'s blossom at a knot triple (the pin's `blossom`).
+fn blossom([a, b, c]: [f64; 3], t: [f64; 3]) -> f64 {
+    let mean = (t[0] + t[1] + t[2]) / 3.0;
+    let pair = (t[0] * t[1] + t[1] * t[2] + t[0] * t[2]) / 3.0;
+    a + b * mean + c * pair
+}
+
+/// Whether the rectangle `u` x `v` keeps clear of the sampled loop `uv`: its middle inside
+/// the loop and no loop segment within `gap` of it (the pin's `clear_of_loop`).
+fn clear_of_loop(u: [f64; 2], v: [f64; 2], uv: &[[f64; 2]], gap: [f64; 2]) -> bool {
+    if !inside(uv, [(u[0] + u[1]) / 2.0, (v[0] + v[1]) / 2.0]) {
+        return false;
+    }
+    let lo = [u[0] - gap[0], v[0] - gap[1]];
+    let hi = [u[1] + gap[0], v[1] + gap[1]];
+    let m = uv.len();
+    (0..m).all(|k| match (uv.get(k), uv.get((k + 1) % m)) {
+        (Some(a), Some(b)) => !segment_meets_rect(*a, *b, lo, hi),
+        _ => false,
+    })
+}
+
+/// The largest step between neighbouring loop samples each way (the pin's `loop_gap`): a
+/// rectangle this far clear of the samples is clear of the loop between them too.
+fn loop_gap(uv: &[[f64; 2]]) -> [f64; 2] {
+    let m = uv.len();
+    let mut gap = [0.0f64; 2];
+    for k in 0..m {
+        let (Some(a), Some(b)) = (uv.get(k), uv.get((k + 1) % m)) else {
+            continue;
+        };
+        for ((g, x), y) in gap.iter_mut().zip(a).zip(b) {
+            *g = g.max((y - x).abs());
+        }
+    }
+    gap
+}
+
+/// Whether the segment `p`-`q` meets the rectangle `lo`-`hi` (Liang-Barsky clipping, the
+/// pin's `segment_meets_rect`).
+fn segment_meets_rect(p: [f64; 2], q: [f64; 2], lo: [f64; 2], hi: [f64; 2]) -> bool {
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (((pd, qd), l), h) in p.into_iter().zip(q).zip(lo).zip(hi) {
+        let delta = qd - pd;
+        if delta == 0.0 {
+            if pd < l || pd > h {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((l - pd) / delta, (h - pd) / delta);
+        let (a, b) = if a > b { (b, a) } else { (a, b) };
+        t0 = t0.max(a);
+        t1 = t1.min(b);
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
@@ -1266,6 +1514,7 @@ mod level_tests {
         angle_tol: 1e-3,
         curvature_tol: f64::INFINITY,
         points: &[],
+        crown: 0.0,
     };
 
     /// SD142: a G2 fill doubles as the pin does, whatever its shortfall.

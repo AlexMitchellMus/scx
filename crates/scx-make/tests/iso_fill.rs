@@ -98,11 +98,21 @@ fn fill(
     stations: &mut MatchedStationsFn<'_>,
     points: &[Point3],
 ) -> Result<scx_make::Made<scx_make::IsoFaces>, PatchError> {
+    crowned(sides, stations, points, 0.0)
+}
+
+fn crowned(
+    sides: &[PatchSide],
+    stations: &mut MatchedStationsFn<'_>,
+    points: &[Point3],
+    crown: f64,
+) -> Result<scx_make::Made<scx_make::IsoFaces>, PatchError> {
     let spec = IsoSpec {
         tol: TOL,
         angle_tol: ANGLE,
         corner_turn: 1f64.to_radians(),
         points,
+        crown,
     };
     iso_fill(
         sides,
@@ -171,21 +181,21 @@ fn a_quarter_cylinder_window_passes_through_a_point_inside() {
     ));
 }
 
-#[test]
-fn a_square_held_flat_along_its_rim_through_a_point() {
-    let c = [
+/// The square `[0, 10]^2` in `z = 0`, its sides leaving G1 to faces whose normal is `z`.
+fn flat_square() -> [Point3; 4] {
+    [
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(10.0, 0.0, 0.0),
         Point3::new(10.0, 10.0, 0.0),
         Point3::new(0.0, 10.0, 0.0),
-    ];
-    let sides = [
-        line(c[0], c[1]),
-        line(c[1], c[2]),
-        line(c[2], c[3]),
-        line(c[3], c[0]),
-    ];
-    let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+    ]
+}
+
+/// The flat square's G1 stations: up, leaving each side inwards.
+fn flat_stations(
+    c: [Point3; 4],
+) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+    move |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
         let (a, b) = (c[k], c[(k + 1) % 4]);
         let along = (b - a).normalized().unwrap().as_vec();
         let up = Vec3::new(0.0, 0.0, 1.0);
@@ -203,7 +213,19 @@ fn a_square_held_flat_along_its_rim_through_a_point() {
                 clash: false,
             })
             .collect())
-    };
+    }
+}
+
+#[test]
+fn a_square_held_flat_along_its_rim_through_a_point() {
+    let c = flat_square();
+    let sides = [
+        line(c[0], c[1]),
+        line(c[1], c[2]),
+        line(c[2], c[3]),
+        line(c[3], c[0]),
+    ];
+    let mut st = flat_stations(c);
     let point = Point3::new(5.0, 5.0, 1.0);
     let m = fill(&sides, &mut st, &[point]).unwrap();
     let a = m.faces.achieved;
@@ -238,6 +260,7 @@ fn hostile_specs_are_refused() {
         angle_tol: ANGLE,
         corner_turn: 1f64.to_radians(),
         points: &[],
+        crown: 0.0,
     };
     let e = iso_fill(&sides, &mut st, &zero, &mut PlainCx::new().cx(&doc)).unwrap_err();
     assert_eq!(e, PatchError::Refused(PatchRefusal::MatchSpec));
@@ -563,4 +586,124 @@ fn a_sphere_window_on_arcs_holds_each_order_asked() {
         assert!(miss * R <= 2.0 * ANGLE, "G{}: {miss:e}", k + 1);
     }
     assert!(misses[0] > 10.0 * misses[1], "{misses:?}");
+}
+
+/// The nearest point to `p` on any of the fill's faces (their certified feet).
+fn foot_on(m: &scx_make::Made<scx_make::IsoFaces>, p: Point3) -> Point3 {
+    m.faces
+        .faces
+        .iter()
+        .map(|f| {
+            m.body
+                .face(*f)
+                .unwrap()
+                .surface()
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .into_foot()
+        })
+        .min_by(|a, b| a.distance.total_cmp(&b.distance))
+        .unwrap()
+        .point
+}
+
+/// The pin's crown on a tube's end (row PF1848, `a_tube_end_capped_g1_holds_the_wall_and_does_not_fold`'s
+/// crown): the circle in four quarter arcs G1 to the tube's wall, crowned 0.1, fills its
+/// middle out of the tube (the inner patch whole) by more than 0.5.
+#[test]
+fn a_crowned_tube_end_fills_out_of_the_tube() {
+    let sides = quarters();
+    let up = |crown: f64| {
+        let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+            let s = &sides[k];
+            Ok(ts
+                .iter()
+                .map(|&t| {
+                    let a = s.interval.min() + (s.interval.max() - s.interval.min()) * t;
+                    MatchedStation {
+                        point: s.curve.point(a),
+                        across: Some(MatchedAcross {
+                            leave: Vec3::new(0.0, 0.0, 1.0),
+                            normal: Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.0),
+                            bend: None,
+                            jet: None,
+                        }),
+                        corner: false,
+                        clash: false,
+                    }
+                })
+                .collect())
+        };
+        let m = crowned(&sides, &mut st, &[], crown).unwrap();
+        let a = m.faces.achieved;
+        eprintln!("tube end crown {crown}: {a:?} spans {:?}", m.faces.spans);
+        assert_eq!(m.faces.layout, IsoLayout::Ring);
+        sides_on(&m);
+        // Uncrowned the wall is held; the pin's test checks no angle once crowned (the
+        // crown moves the spokes' neighbours along each patch's own normal, so the patches
+        // kink across the spokes as the pin's do: docs/12 `fill-crown-spoke-kink`).
+        if crown == 0.0 {
+            assert!(a.normal_excess <= ANGLE, "{a:?}");
+        }
+        foot_on(&m, Point3::ORIGIN).z
+    };
+    let (plain, out) = (up(0.0), up(0.1));
+    assert!(out > plain + 0.5, "{plain} {out}");
+}
+
+/// The pin's `a_crown_fills_out_to_the_side_the_neighbours_face`: the sphere window G1,
+/// crowned 0.1, rises away from the sphere's centre with the faces' normals outward, and
+/// sinks towards it given them inward.
+#[test]
+fn a_crown_fills_out_to_the_side_the_faces_across_face() {
+    let sides = window();
+    let middle = |crown: f64, inward: bool| {
+        let mut beside = sphere_beside(&sides, 1);
+        let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
+            let mut got = beside(k, ts)?;
+            if inward {
+                for s in &mut got {
+                    if let Some(a) = s.across.as_mut() {
+                        a.normal *= -1.0;
+                    }
+                }
+            }
+            Ok(got)
+        };
+        let m = crowned(&sides, &mut st, &[], crown).unwrap();
+        foot_on(&m, Point3::new(R, 0.0, 0.0)).to_vec().length()
+    };
+    let (plain, out, sunk) = (middle(0.0, false), middle(0.1, false), middle(0.1, true));
+    eprintln!("the window's middle {plain:.4} from the centre, crowned {out:.4}, inward {sunk:.4}");
+    assert!(
+        out > plain + 0.1 && sunk < plain - 0.1,
+        "{plain} {out} {sunk}"
+    );
+}
+
+/// The pin's `a_crowned_fill_cannot_report_a_pre_crown_guide_measurement`: the square at G0
+/// through (5, 5, 3), crowned 0.05, no longer passes through its point, and is refused by
+/// name; and the flat square G1 with no point has no control point clear of its held rows
+/// (two each side of four), so a crown on it is refused as the pin's ("no room").
+#[test]
+fn a_crown_that_misses_its_point_or_has_no_room_is_refused() {
+    let c = flat_square();
+    let sides = [
+        line(c[0], c[1]),
+        line(c[1], c[2]),
+        line(c[2], c[3]),
+        line(c[3], c[0]),
+    ];
+    let mut st = plain(&sides);
+    let e = crowned(&sides, &mut st, &[Point3::new(5.0, 5.0, 3.0)], 0.05).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PatchError::Refused(PatchRefusal::CrownMissesPoints { .. })
+        ),
+        "{e:?}"
+    );
+    let mut st = flat_stations(c);
+    let e = crowned(&sides, &mut st, &[], 0.1).unwrap_err();
+    assert_eq!(e, PatchError::Unsupported(PatchUnsupported::CrownRoom));
 }

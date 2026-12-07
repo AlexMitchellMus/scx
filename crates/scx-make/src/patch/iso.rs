@@ -109,6 +109,10 @@ use crate::face::{Bound, face};
 
 /// Most spans of the fill's space each way (the pin's `MAX_ISO_SPANS`).
 pub const MAX_ISO_SPANS: usize = 64;
+/// The least crown a fill takes (the pin's `fill::MIN_CROWN`).
+pub const MIN_CROWN: f64 = -0.9;
+/// The greatest crown a fill takes (the pin's `fill::MAX_CROWN`).
+pub const MAX_CROWN: f64 = 3.0;
 /// Most free control points one solve takes (the pin's `MAX_BANDED_POINTS`).
 pub const MAX_BANDED_POINTS: usize = 6000;
 /// Stations per span of a side (the pin's).
@@ -159,6 +163,10 @@ pub struct IsoSpec<'a> {
     pub corner_turn: f64,
     /// Points the fill passes through, at most [`MAX_FILL_POINTS`].
     pub points: &'a [Point3],
+    /// How full the middle is made: its inside control points moved out along the fill's
+    /// normals by `crown` times the loop's size (the pin's `IsoSpec::crown`; 0 none). The
+    /// caller keeps it in the pin's range, [`MIN_CROWN`] ..= [`MAX_CROWN`].
+    pub crown: f64,
 }
 
 /// How an isoparametric fill lays its patches (module docs).
@@ -358,6 +366,20 @@ fn iso_within(
             && along.angle.iter().all(|a| *a <= spec.angle_tol);
         let refine = refinable(spans, wanted, shared, quilt.unknowns);
         if !wanted.iter().any(|w| *w) || (must && !refine) {
+            let (quilt, achieved) = if spec.crown == 0.0 {
+                (quilt, achieved)
+            } else {
+                let quilt = crowned(quilt, &at, spec.crown, size)?;
+                let located: Vec<_> = spec.points.iter().map(|p| nearest(&quilt, *p)).collect();
+                let count = spoke_count(&quilt);
+                let (achieved, _) = measure(&quilt, &at, spec.points, &located, count)?;
+                if achieved.point_deviation > spec.tol {
+                    return Err(PatchError::Refused(PatchRefusal::CrownMissesPoints {
+                        points: achieved.point_deviation,
+                    }));
+                }
+                (quilt, achieved)
+            };
             return finished(&quilt, &work, achieved, spans, cx, budget, stop);
         }
         if !refine {
@@ -1826,12 +1848,7 @@ fn solve(
     stations: &[Station],
     spec: &IsoSpec<'_>,
 ) -> Result<(Quilt, IsoAchieved, Along), PatchError> {
-    let spoke_count = quilt
-        .patches
-        .iter()
-        .map(|p| station_count(&p.ku))
-        .max()
-        .unwrap_or(0);
+    let spoke_count = spoke_count(&quilt);
     if quilt.unknowns == 0 {
         let located = spec
             .points
@@ -1920,6 +1937,109 @@ fn solve(
         }
     }
     Ok((quilt, achieved, most))
+}
+
+/// Stations along each spoke: the most along any patch's u (the pin's count).
+fn spoke_count(quilt: &Quilt) -> usize {
+    quilt
+        .patches
+        .iter()
+        .map(|p| station_count(&p.ku))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The quilt with its middle filled out by `crown` times the loop's `size` along the
+/// patches' normals (to the side the faces across face), on control points clear of the
+/// rows the conditions hold (`n + 1` rows from a G^n side), so the loop and what is held
+/// across it do not move (the pin's `crowned`). One patch rises by
+/// `16 u (1 - u) v (1 - v)`; patches about a centre by `u (2 - u) v (2 - v)` (nought on the
+/// loop, one at the centre, the same on a spoke from either side); a ring's patches by
+/// `v (2 - v)` from the loop, its inner patch by one. Each control point moves at its
+/// Greville abscissae, once however many patches hold it.
+fn crowned(
+    mut quilt: Quilt,
+    stations: &[Station],
+    crown: f64,
+    size: f64,
+) -> Result<Quilt, PatchError> {
+    let held = 1 + stations.iter().map(|s| s.order).max().unwrap_or(0);
+    // Out to the side the faces across face (the patches all turn one way).
+    let mut facing = 0.0;
+    for s in stations {
+        if let Some(n) = quilt.patches.get(s.patch).and_then(|p| p.normal(s.uv)) {
+            facing += n.dot(s.normal);
+        }
+    }
+    let out = if facing < 0.0 { -1.0 } else { 1.0 };
+    let layout = quilt.layout;
+    let about_centre = layout != IsoLayout::One;
+    let bump = |k: usize, x: f64, y: f64| match layout {
+        IsoLayout::One => 16.0 * x * (1.0 - x) * y * (1.0 - y),
+        IsoLayout::Centre => x * (2.0 - x) * y * (2.0 - y),
+        IsoLayout::Ring if k < 4 => y * (2.0 - y),
+        IsoLayout::Ring => 1.0,
+    };
+    let mut moved: Vec<Option<Point3>> = vec![None; quilt.unknowns];
+    let mut any = false;
+    for (k, patch) in quilt.patches.iter().enumerate() {
+        let [cu, cv] = patch.counts;
+        let greville = |kv: &KnotVector| {
+            shared::greville(kv).map_err(|_| defect("a Greville abscissa's knots"))
+        };
+        let (gu, gv) = (greville(&patch.ku)?, greville(&patch.kv)?);
+        // The rows clear of those the conditions hold, from the loop's sides of each patch (a
+        // ring patch's sides across the loop are spokes; the inner patch has none).
+        let ring = layout == IsoLayout::Ring && k < 4;
+        let inside = layout == IsoLayout::Ring && k >= 4;
+        let first = |across_loop: bool| {
+            if inside || (ring && across_loop) {
+                0
+            } else {
+                held
+            }
+        };
+        let far = |c: usize| {
+            if about_centre {
+                c
+            } else {
+                c.saturating_sub(held)
+            }
+        };
+        for j in first(false)..far(cv) {
+            for i in first(true)..far(cu) {
+                let Some(id) = quilt.slot(k, patch.flat(i, j)) else {
+                    continue;
+                };
+                let (x, y) = (
+                    gu.get(i).copied().unwrap_or(0.5),
+                    gv.get(j).copied().unwrap_or(0.5),
+                );
+                let Some(n) = patch.normal([x, y]) else {
+                    continue;
+                };
+                let (Some(slot), Some(p)) = (moved.get_mut(id), patch.net.get(patch.flat(i, j)))
+                else {
+                    continue;
+                };
+                if slot.is_none() {
+                    *slot = Some(*p + n * (out * crown * size * bump(k, x, y)));
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return Err(PatchError::Unsupported(PatchUnsupported::CrownRoom));
+    }
+    for (patch, slots) in quilt.patches.iter_mut().zip(&quilt.slots) {
+        for (p, s) in patch.net.iter_mut().zip(slots) {
+            if let Some(v) = s.and_then(|s| moved.get(s).copied().flatten()) {
+                *p = v;
+            }
+        }
+    }
+    Ok(quilt)
 }
 
 /// The derivatives `[c', c'', ..., c^(order)]` of the linkage curve leaving a station across
