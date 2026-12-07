@@ -189,6 +189,9 @@ fn kind(
     let c = match rim.curve {
         Curve::Circle(c) => c,
         Curve::Nurbs(_) => {
+            if let Some(k) = nurbs_circle(rim, f) {
+                return Ok(k);
+            }
             return match crossed.get(&rim.edge) {
                 Some(Ok(t)) => Ok(Kind::Points(
                     t.iter().map(|&t| rim.curve.point(t)).collect(),
@@ -225,6 +228,56 @@ fn kind(
         )));
     }
     Err(Undecided::TorusEdge { edge: rim.edge })
+}
+
+/// Whether `rim` is a NURBS edge lying along a meridian or a parallel of `torus`
+/// ([`nurbs_circle`]): its crossings with the contour are then the closed forms', not
+/// [`nurbs_edge::crossings`]' (which leaves an edge running along the contour undecided).
+pub(crate) fn nurbs_on_circle(rim: &Rim<'_>, torus: &Torus) -> bool {
+    nurbs_circle(rim, torus.frame()).is_some()
+}
+
+/// A NURBS edge of a face on the torus of frame `f` that is a parallel or a meridian, read
+/// from its control polygon: with every weight positive the curve lies in the hull of its
+/// control points, so where every point lies within the edge's `near` of the plane square
+/// to the axis at the height of the edge's middle, the edge lies in that plane, and being on
+/// the torus it runs along the parallel through its middle (the plane cuts the torus in at
+/// most two circles, apart unless they are one, and the edge is connected). Likewise where
+/// every point lies within `near` of the plane through the axis and the edge's middle, and
+/// strictly on the middle's side of the axis: the edge is on that meridian. A corner ball's
+/// or a rim round's edge written as a rational arc (2903, 851, 14283) is such an edge, and
+/// under a view across that meridian it runs along the contour. `None` for any other edge,
+/// which goes on to [`nurbs_edge::crossings`]. The test is one pass over the points.
+fn nurbs_circle(rim: &Rim<'_>, f: &Frame) -> Option<Kind> {
+    let Curve::Nurbs(n) = rim.curve else {
+        return None;
+    };
+    if n.weights()
+        .is_some_and(|w| w.iter().any(|&w| w.is_nan() || w <= 0.0))
+    {
+        return None;
+    }
+    let (o, a) = (f.origin(), *f.z());
+    let points = || n.points().iter().map(|p| Point3::new(p[0], p[1], p[2]) - o);
+    let near = rim.near;
+    let mid = rim.curve.point(rim.interval.mid()) - o;
+    let h = mid.dot(a);
+    let radial = mid - a * h;
+    if points().all(|p| (p.dot(a) - h).abs() <= near) {
+        return Some(Kind::Parallel {
+            h,
+            rho: radial.length(),
+        });
+    }
+    let u = radial.normalized()?;
+    let across = a.cross(*u);
+    if points().all(|p| p.dot(across).abs() <= near && p.dot(*u) > near) {
+        return Some(Kind::Meridian(fmath::atan2(
+            mid.dot(*f.y()),
+            mid.dot(*f.x()),
+        )));
+    }
+    None
 }
 
 /// The silhouette candidates of a torus face bounded by `rims`.
@@ -425,4 +478,143 @@ pub(crate) fn edge_planes(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use core::f64::consts::TAU;
+    use std::sync::Arc;
+
+    use scx_brep::EdgeId;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+
+    use super::*;
+
+    const R: f64 = 5.0;
+    const SMALL: f64 = 2.0;
+    const NEAR: f64 = 1e-7;
+
+    fn torus() -> Torus {
+        let f = Frame::new(
+            Point3::new(0.3, -1.2, 0.7),
+            Vec3::new(0.2, 0.3, 1.0),
+            Vec3::new(1.0, -0.4, 0.1),
+        )
+        .unwrap();
+        Torus::new(
+            f,
+            Length::from_mm(R),
+            Length::from_mm(SMALL),
+            Sense::Forward,
+        )
+        .unwrap()
+    }
+
+    /// A quarter of `c` from `from`, as a rational NURBS edge (a corner ball's or a round's
+    /// edge is written so).
+    fn quarter(c: Circle, from: f64) -> Curve {
+        let over = Extent1d::new(from, from + TAU / 4.0).unwrap();
+        Curve::Nurbs(Arc::new(Curve::Circle(c).nurbs_over(over).unwrap()))
+    }
+
+    fn rim(curve: &Curve) -> Rim<'_> {
+        let Curve::Nurbs(n) = curve else {
+            panic!("a NURBS edge")
+        };
+        Rim {
+            edge: EdgeId::from_raw(0),
+            curve,
+            interval: n.domain(),
+            near: NEAR,
+        }
+    }
+
+    /// The meridian circle at major angle `th`, and the direction out to it.
+    fn meridian(t: &Torus, th: f64) -> (Circle, Vec3) {
+        let f = t.frame();
+        let radial = *f.x() * fmath::cos(th) + *f.y() * fmath::sin(th);
+        let frame = Frame::new(f.origin() + radial * R, radial.cross(*f.z()), radial).unwrap();
+        (
+            Circle::new(frame, Length::from_mm(SMALL), Sense::Forward).unwrap(),
+            radial,
+        )
+    }
+
+    /// A NURBS quarter of a meridian is the meridian, at its angle, and one of a parallel is
+    /// the parallel, at its height and radius; a quarter of a circle in neither kind of
+    /// plane is neither, and goes on to the crossings search.
+    #[test]
+    fn nurbs_meridians_and_parallels_are_read_from_their_points() {
+        let t = torus();
+        let f = *t.frame();
+        for th in [0.0, 0.9, 2.2, 4.0] {
+            for from in [0.0, 1.0, 3.5] {
+                let (c, _) = meridian(&t, th);
+                let e = quarter(c, from);
+                match nurbs_circle(&rim(&e), &f) {
+                    Some(Kind::Meridian(got)) => {
+                        let off = (got - th + TAU / 2.0).rem_euclid(TAU) - TAU / 2.0;
+                        assert!(off.abs() < 1e-12, "{th} {from}: {got}");
+                    }
+                    _ => panic!("{th} {from}: not a meridian"),
+                }
+            }
+        }
+        for v0 in [0.3, 1.2, 2.5, -0.7, -2.9] {
+            let (c, s) = (fmath::cos(v0), fmath::sin(v0));
+            let frame = Frame::new(f.origin() + *f.z() * (SMALL * s), *f.z(), *f.x()).unwrap();
+            let circle =
+                Circle::new(frame, Length::from_mm(R + SMALL * c), Sense::Forward).unwrap();
+            let e = quarter(circle, 0.4);
+            match nurbs_circle(&rim(&e), &f) {
+                Some(Kind::Parallel { h, rho }) => {
+                    assert!((h - SMALL * s).abs() < 1e-12, "{v0}: {h}");
+                    assert!((rho - (R + SMALL * c)).abs() < 1e-12, "{v0}: {rho}");
+                }
+                _ => panic!("{v0}: not a parallel"),
+            }
+        }
+        // Tilted off the axis plane and off square to the axis by 1e-3 rad.
+        let tilt = *f.z() + *f.y() * 1e-3;
+        let frame = Frame::new(f.origin(), tilt, *f.x()).unwrap();
+        let circle = Circle::new(frame, Length::from_mm(R), Sense::Forward).unwrap();
+        let e = quarter(circle, 0.2);
+        assert!(nurbs_circle(&rim(&e), &f).is_none());
+        let (c, radial) = meridian(&t, 0.9);
+        let turned =
+            Frame::new(c.frame().origin(), *c.frame().z() + radial * 1e-3, radial).unwrap();
+        let off = Circle::new(turned, Length::from_mm(SMALL), Sense::Forward).unwrap();
+        assert!(nurbs_circle(&rim(&quarter(off, 0.5)), &f).is_none());
+    }
+
+    /// A NURBS meridian seen square to its plane runs along the contour: the crossings
+    /// search leaves it undecided, and the candidates take it as the meridian it is, every
+    /// splitter decided (the census's 2903 and 851 rounds: a corner ball's edge).
+    #[test]
+    fn a_nurbs_meridian_along_the_contour_splits_as_a_meridian() {
+        let t = torus();
+        let f = *t.frame();
+        for th in [0.0, 0.9, 2.2, 4.0] {
+            let (c, radial) = meridian(&t, th);
+            let e = quarter(c, 0.3);
+            let r = rim(&e);
+            let d = radial.cross(*f.z());
+            let view = View::new(d, *f.z()).unwrap();
+            let searched =
+                nurbs_edge::crossings(&r, &t, &view, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+            assert!(searched.is_err(), "{th}: {searched:?}");
+            assert!(nurbs_on_circle(&r, &t));
+            let got = candidates(FaceId::from_raw(0), &t, &view, &[r], &Crossed::new()).unwrap();
+            assert!(!got.is_empty());
+            for c in &got {
+                assert!(
+                    matches!(&c.splitter, Splitter::Found(Ok(_)) | Splitter::Plane(_)),
+                    "{th}: a splitter not decided"
+                );
+            }
+        }
+    }
 }
