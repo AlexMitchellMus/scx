@@ -1252,7 +1252,6 @@ fn a_cut_across_a_whole_nurbs_wall_keeps_the_part_below() {
 /// the part of the tube inside it each carry the same traced edges, as two nets' boundary; their
 /// union is the whole tube, of volume `pi r^2 h`, in either order.
 #[test]
-#[ignore = "PF1749"]
 fn the_two_halves_of_one_traced_cut_join_into_the_whole() {
     let doc = Document::default();
     let (r, h) = (10.0, 40.0);

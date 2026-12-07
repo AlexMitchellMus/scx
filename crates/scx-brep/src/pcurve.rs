@@ -1163,7 +1163,9 @@ fn place_items(
 /// their pcurves end apart in uv by more than numeric zero (each lifts within the vertex's
 /// ball, so the joint held, but not at one point), both are made to end at one uv, as the pin's trim of each
 /// pcurve to the vertex leaves them. The common end is the middle of the two where both
-/// pcurves can move an end ([`end_moved`]), the fixed one's end where only one can; the joint
+/// pcurves can move an end ([`end_moved`]) and are of one kind, the line's end where a line
+/// meets a NURBS curve (a turned line moves along its whole length, a NURBS end only over its
+/// last span), the fixed one's end where only one can; the joint
 /// stays as it is where neither can, where either's image would move past the `zone` (not a
 /// hair: a tolerant vertex's joint, left as written), and on a surface with no enclosure of
 /// its partials (a procedural one). Decided from the kinds up front: nothing is tried and undone. Gives, per
@@ -1220,6 +1222,13 @@ fn common_ends(
             continue;
         }
         let to = match (movable(a, *ia, sense, true), movable(b, *ib, nsense, false)) {
+            // A line's end move turns the whole line about its other end, so its image moves
+            // along all its length (a strip of the face's area, gap times length over two); a
+            // NURBS end move moves its last span only. So a line meeting a NURBS curve keeps
+            // its place (an iso of the face, the exact one, stays on it) and the NURBS end
+            // meets it, as the pin trims each pcurve to the vertex and leaves the line whole.
+            (true, true) if matches!((a, b), (Curve2::Line(_), Curve2::Nurbs(_))) => *end,
+            (true, true) if matches!((a, b), (Curve2::Nurbs(_), Curve2::Line(_))) => *start,
             (true, true) => Point2::new(0.5 * (end.x + start.x), 0.5 * (end.y + start.y)),
             (true, false) => *start,
             (false, true) => *end,
@@ -1292,14 +1301,36 @@ fn end_param(over: Extent1d, sense: Sense, last: bool) -> f64 {
 }
 
 /// Whether [`end_moved`] can move this end of `pc`: a line's (turned about its other end), and
-/// a NURBS curve's where the end is its clamped end (its end control point moves).
+/// a NURBS curve's where the end is its clamped end or lies inside its domain (cut there
+/// first, [`cut_at`], so its end control point moves).
 fn movable(pc: &Curve2, over: Extent1d, sense: Sense, last: bool) -> bool {
     let t = end_param(over, sense, last);
     match pc {
         Curve2::Line(_) => over.max() > over.min(),
-        Curve2::Nurbs(n) => clamped_end(n, t).is_some(),
+        Curve2::Nurbs(n) => {
+            let d = n.domain();
+            clamped_end(n, t).is_some() || (d.min() < t && t < d.max())
+        }
         _ => false,
     }
+}
+
+/// `n` cut at `t`, an end of a use's interval inside its domain, keeping the side the use
+/// runs over (`last`: the use ends at `t`, so the part below it): the same curve there
+/// ([`NurbsCurve::trimmed`], knots inserted at `t` to full multiplicity), clamped at `t`.
+/// As the pin's boolean trims each pcurve to the vertex's parameter. `n` itself where `t`
+/// is clamped already.
+fn cut_at(n: &NurbsCurve<2>, t: f64, below: bool) -> Option<NurbsCurve<2>> {
+    if clamped_end(n, t).is_some() {
+        return Some(n.clone());
+    }
+    let d = n.domain();
+    let range = if below {
+        Extent1d::new(d.min(), t)
+    } else {
+        Extent1d::new(t, d.max())
+    }?;
+    n.trimmed(range).ok()
 }
 
 /// The index of the control point a NURBS curve ends at, where `t` is an end of its domain
@@ -1336,7 +1367,8 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
             Line2::new(fixed - dir * o, dir).ok().map(Curve2::Line)
         }
         Curve2::Nurbs(n) => {
-            let i = clamped_end(n, t)?;
+            let n = cut_at(n, t, t == over.max())?;
+            let i = clamped_end(&n, t)?;
             let mut points = n.points().to_vec();
             let at = points.get_mut(i)?;
             *at = [to.x, to.y];

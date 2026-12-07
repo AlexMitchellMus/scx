@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! A curved rolling-ball law's region at a cliff (row `PF1092`, ruled 12-05): the crease trim
 //! ([`crate::crease`]) of a round whose radius law is curved, along a straight edge between
-//! two planes.
+//! two planes. A cross-section law's round (row `PF1746`; the pin's `fillet_overflow` trims
+//! any blend sheet at the creases) is taken the same way: its sections lie square to the
+//! edge, so each end below is that square section's plane rather than a touch circle's.
 //!
 //! The pin's round is the union of the law's balls, skinned. Here it is the round's
 //! [`Blend`] net, certified, the same surface the trace route builds for a curved law with no
@@ -11,7 +13,8 @@
 //! - each rail is the polynomial `start + dir x + foot law(x) / law(0)` ([`law_rail`]): every
 //!   section square to the edge is the start's, scaled about the edge;
 //! - `w`, square to the edge and to the corner's bisector, lies in every touch circle's plane
-//!   (the balls' centres move in the plane of the edge and the bisector); each rail stood off
+//!   (the balls' centres move in the plane of the edge and the bisector) and in every square
+//!   section's; each rail stood off
 //!   its support along `w`, by a twentieth of the section, outward, is a second polynomial;
 //! - a line behind the edge, off it by the same, along the bisector;
 //! - the ruled faces rail to stand-off, stand-off to line, line to stand-off and stand-off to
@@ -93,19 +96,21 @@ pub(crate) fn law_rail(
         .map(|c| Curve::Nurbs(Arc::new(c)))
 }
 
-/// What [`net_region`] reads of a crease round of a curved law: the edge's start and unit
+/// What [`net_region`] reads of a crease round of a net: the edge's start and unit
 /// direction, the feet at the start (from the edge, on the supports), the law on the spine's
-/// parameter and the round's definition.
+/// parameter, whether the net's sections lie square to the edge (a cross-section law's; else
+/// a rolling ball's touch circles) and the round's definition.
 pub(crate) struct NetRound<'a> {
     pub(crate) start: Point3,
     pub(crate) dir: Vec3,
     pub(crate) feet: [Vec3; 2],
     pub(crate) law: Law,
+    pub(crate) square: bool,
     pub(crate) blend: &'a Blend,
 }
 
-/// One end of the long region: the touch circle's plane there (a point and its unit normal)
-/// and the five corners in it (rail A, stand-off A, the line behind the edge, stand-off B,
+/// One end of the long region: the section's plane there (the touch circle's, or the square
+/// section's) and the five corners in it (rail A, stand-off A, the line behind the edge, stand-off B,
 /// rail B).
 struct End {
     x: f64,
@@ -186,8 +191,9 @@ pub(crate) fn net_region(
     let behind = r.start - bis * e;
     // the half wedge's sine: the ball's centre is `law(x) / half` off the edge
     let half = ua.cross(bis).length();
-    // the end at `x`: the touch circle's plane (its normal the centres' line's direction,
-    // through both feet) and its five corners; `None` where the law is not positive there
+    // the end at `x`: the section's plane (a touch circle's: its normal the centres' line's
+    // direction, through both feet; a square section's: the edge's) and its five corners;
+    // `None` where the law is not positive there
     let end_at = |x: f64| -> Option<End> {
         if r.law.at(x).partial_cmp(&0.0) != Some(Ordering::Greater) {
             return None;
@@ -195,7 +201,11 @@ pub(crate) fn net_region(
         let (pa, pb) = (rail(fa, x), rail(fb, x));
         // the centre's direction: the edge, and the bisector by the law's rate over the
         // half wedge's sine (the centre is `law(x) / sin` along it)
-        let c1 = r.dir + bis * (r.law.rate(x) / half);
+        let c1 = if r.square {
+            r.dir
+        } else {
+            r.dir + bis * (r.law.rate(x) / half)
+        };
         let n = unit(c1)?;
         let (qa, qb) = (pa + da * e, pb + db * e);
         // where the plane meets the line behind the edge
@@ -229,7 +239,11 @@ pub(crate) fn net_region(
             };
             // the corners past the cut by `e`, and the touch circle too: its centre is the
             // ball's moved back along the centres' line by r r' / |c'|^2, and its points lie
-            // within its radius times the plane's tilt off square of the centre along the edge
+            // within its radius times the plane's tilt off square of the centre along the edge.
+            // A square section is a circular arc tangent to the supports at its feet: it lies in
+            // the triangle of the feet and the edge, inside the corners' hull, and the test is
+            // `x` past the cut less the cut's slope times the distance off the edge, concave
+            // over the plane, so the corners decide it alone
             let (rx, k) = (r.law.at(x), r.law.rate(x) / half);
             let c1 = 1.0 + k * k;
             let along = x - (rx * r.law.rate(x)) / c1;
@@ -240,7 +254,7 @@ pub(crate) fn net_region(
             // the circle lies within its radius of its centre, and the centre within the
             // ball's distance off the edge
             let wide = rx / half + rho;
-            let arc = sign * (along - xk) - rho * tilt - tilt_k * wide > e;
+            let arc = r.square || sign * (along - xk) - rho * tilt - tilt_k * wide > e;
             let beyond = arc
                 && end
                     .corners
