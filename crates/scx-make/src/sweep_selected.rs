@@ -995,6 +995,14 @@ fn axes_meet(c: Point3, z: Vec3, origin: Point3, axis: Vec3, zone: f64) -> Optio
 /// refused where a point of the curve inside it is proved within the zone of the axis, or an
 /// end or the middle lies past it; otherwise not built (a piece left undecided, or an end the surface does not read as its pole,
 /// [`SweepSolidUnsupported::TurnedEdge`]).
+///
+/// A curve whose form lies within the zone of one plane square to the axis turns in that
+/// plane: its wall is that plane (the pin's `flat_wall`, a curve turned in a plane square to
+/// the axis, as [`turned_surface`] makes a circle's), built where its Bezier pieces prove it
+/// farther than the zone from the axis ([`clear_of_centre`]) and its distance from the axis
+/// proved monotone ([`distance_monotone`]: each circle about the axis meets it once (so the wall does not cross itself; the pin's
+/// `flat_wall` takes any flat wall unchecked)), refused where a point
+/// of it is proved within the zone.
 #[allow(clippy::too_many_arguments)]
 fn revolved(
     e: EdgeId,
@@ -1026,6 +1034,25 @@ fn revolved(
     } else {
         let form = curve.nurbs_over(interval).map_err(|_| off())?;
         let positive = form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0));
+        if let Some(h) = square_level(&form, origin, axis, zone) {
+            let centre = origin + axis * h;
+            if !positive {
+                return Err(off());
+            }
+            return match clear_of_centre(&form, centre, zone) {
+                // One to one: each circle about the axis met once (the distance from the axis
+                // monotone along the curve), so the curve and its turned copy keep apart and
+                // the wall is the plane's region between them.
+                AxisSide::Clear if !distance_monotone(&form, centre, zone) => Err(off()),
+                AxisSide::Clear => Frame::new(centre, axis, radial)
+                    .map(|f| Surface::Plane(Plane::new(f)))
+                    .ok_or(SweepSolidError::Defect {
+                        why: "a meridian frame has parallel axes",
+                    }),
+                AxisSide::Meets => Err(meets()),
+                AxisSide::Undecided => Err(off()),
+            };
+        }
         let in_plane = form
             .points()
             .iter()
@@ -1197,6 +1224,146 @@ fn clear_of_axis(
         pieces.push((left, pole_lo, false));
     }
     AxisSide::Clear
+}
+
+/// The height along the unit `axis` from `origin` of the plane square to it that holds every
+/// control point of `form` within the zone (so the curve, in their hull for positive
+/// weights), `None` where none does.
+fn square_level(
+    form: &scx_nurbs::NurbsCurve<3>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+) -> Option<f64> {
+    let height = |c: &[f64; 3]| (Point3::new(c[0], c[1], c[2]) - origin).dot(axis);
+    let h = height(form.points().first()?);
+    form.points()
+        .iter()
+        .all(|c| (height(c) - h).abs() <= zone)
+        .then_some(h)
+}
+
+/// How the curve `form` (positive weights, its control points within the zone of the plane
+/// square to the axis through `centre`, the axis's point there) lies against the axis: the
+/// pin's `check_curve_sweep` (a crossing of the axis refused), here proved on its hull. Its
+/// Bezier pieces are halved by de Casteljau's algorithm until each is decided. This is a
+/// search refined by a stated rule, not a retry: a piece whose control points all lie
+/// farther than the zone from `centre` along the direction from `centre` to their mean is
+/// clear (the piece lies in their hull, on the far side of the line square to that direction
+/// at the zone); a piece no wider than the zone that is not clear is decided by its end
+/// points, which are the curve's: one within the zone of the axis meets it, otherwise it is
+/// undecided. Halving shrinks every piece below the zone, so the search ends.
+fn clear_of_centre(form: &scx_nurbs::NurbsCurve<3>, centre: Point3, zone: f64) -> AxisSide {
+    let Some(spans) = scx_nurbs::bezier::bezier_spans(form) else {
+        return AxisSide::Undecided;
+    };
+    let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    let mut pieces: Vec<Vec<[f64; 4]>> = spans
+        .into_iter()
+        .map(|span| span.iter().map(|&(q, w)| [q[0], q[1], q[2], w]).collect())
+        .collect();
+    while let Some(pts) = pieces.pop() {
+        let n = pts.len() as f64;
+        let mean = pts
+            .iter()
+            .fold(Vec3::ZERO, |m, h| m + (point(h) - centre) * (1.0 / n));
+        let clear = mean.normalized().is_some_and(|d| {
+            let d = d.as_vec();
+            pts.iter().all(|h| (point(h) - centre).dot(d) > zone)
+        });
+        if clear {
+            continue;
+        }
+        let wide = pts
+            .iter()
+            .flat_map(|a| pts.iter().map(move |b| (point(a) - point(b)).length()))
+            .fold(0.0_f64, f64::max);
+        if !wide.is_finite() {
+            return AxisSide::Undecided;
+        }
+        if wide <= zone {
+            let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+                return AxisSide::Undecided;
+            };
+            return if [first, last]
+                .iter()
+                .any(|h| (point(h) - centre).length() <= zone)
+            {
+                AxisSide::Meets
+            } else {
+                AxisSide::Undecided
+            };
+        }
+        let Ok((left, right)) = scx_nurbs::bezier::split(&pts, 0.5) else {
+            return AxisSide::Undecided;
+        };
+        pieces.push(right);
+        pieces.push(left);
+    }
+    AxisSide::Clear
+}
+
+/// Whether the distance from `centre` runs one way along the curve `form` (positive
+/// weights, lying in a plane through `centre`), so each circle about `centre` in that plane
+/// meets it at most once. On a Bezier piece the point lies in the hull of the control points
+/// `P_i` and, for positive weights, the tangent in the cone of the steps `P_(i+1) - P_i`, so
+/// the derivative of the squared distance, `2 (p - centre) . p'`, has the sign every
+/// `(P_i - centre) . (P_(j+1) - P_j)` shares. A piece is rising where each of those, over the
+/// step's length, is at least `-zone` (a tangent square to the radius at a vertex of an
+/// ellipse, say, within the resolution), falling where each is at most `zone`; one that is
+/// both says nothing, one that is neither is halved by de Casteljau's algorithm, and is
+/// undecided (false) once no wider than the zone. True where every piece that tells agrees
+/// and one tells. A search refined by a stated rule, not a retry.
+fn distance_monotone(form: &scx_nurbs::NurbsCurve<3>, centre: Point3, zone: f64) -> bool {
+    let Some(spans) = scx_nurbs::bezier::bezier_spans(form) else {
+        return false;
+    };
+    let point = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    let mut pieces: Vec<Vec<[f64; 4]>> = spans
+        .into_iter()
+        .map(|span| span.iter().map(|&(q, w)| [q[0], q[1], q[2], w]).collect())
+        .collect();
+    let mut sign: Option<bool> = None;
+    while let Some(pts) = pieces.pop() {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for (a, b) in pts.iter().zip(pts.iter().skip(1)) {
+            let d = point(b) - point(a);
+            let Some(d) = d.normalized() else {
+                continue;
+            };
+            for h in &pts {
+                let x = (point(h) - centre).dot(d.as_vec());
+                (lo, hi) = (lo.min(x), hi.max(x));
+            }
+        }
+        if !(lo.is_finite() && hi.is_finite()) {
+            return false;
+        }
+        let (rising, falling) = (lo >= -zone, hi <= zone);
+        if rising != falling {
+            if sign.is_some_and(|s| s != rising) {
+                return false;
+            }
+            sign = Some(rising);
+            continue;
+        }
+        if rising {
+            continue;
+        }
+        let wide = pts
+            .iter()
+            .flat_map(|a| pts.iter().map(move |b| (point(a) - point(b)).length()))
+            .fold(0.0_f64, f64::max);
+        if !wide.is_finite() || wide <= zone {
+            return false;
+        }
+        let Ok((left, right)) = scx_nurbs::bezier::split(&pts, 0.5) else {
+            return false;
+        };
+        pieces.push(right);
+        pieces.push(left);
+    }
+    sign.is_some()
 }
 
 /// Whether each end of the generator's `domain` that `on` marks as on the axis (its start,

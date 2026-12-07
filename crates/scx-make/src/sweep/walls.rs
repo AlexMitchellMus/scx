@@ -85,7 +85,10 @@ use scx_surface::{
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
-use crate::extrude::{general_reach, given, loops_of, ruled_loop, ruled_net, segment_nurbs};
+use crate::extrude::{
+    Place as ExtrudePlace, extrude_into, general_reach, given, loops_of, ruled_loop, ruled_net,
+    segment_nurbs,
+};
 use crate::face_nurbs::face_surface;
 use crate::frames::{Corner, FrameError, G1_TANGENTS, Path, Piece, Rotation, Station, Stop};
 use crate::revolve::Wall;
@@ -162,6 +165,8 @@ pub struct CornerFaces {
 ///   a profile segment of a kind with no exact NURBS form, and [`Unsupported::SpindleTorus`]
 ///   for a profile arc whose circle crosses an arc piece's axis outside it and which ends on
 ///   that axis (one clear of it is swept as its exact revolution).
+/// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a
+///   pinch (`Region::with_pinches`) along any path but one straight line ([`straight`]).
 /// - A [`Defect`] when the body does not finish, or [`MakeError::Full`].
 pub(crate) fn build(
     profile: &Region,
@@ -255,6 +260,43 @@ pub(super) fn built(
     let joined = Joined::of(path, doc);
     let plan = Plan::new(profile, frame, joined.path.as_ref().unwrap_or(path), doc)
         .map_err(|e| joined.named(e))?;
+    // A pinched region (`Region::with_pinches`, PF1656) along one straight line is the pin's
+    // linear sweep (`ops::sweep::sweep_placed`'s `path_as_line` route, `create_linear_sweep`):
+    // the extrusion of the region along the frame's z (the start's tangent, `Plan::new`
+    // checked), whose pinch uprights carry every wall through the pinch. Along any other path
+    // it is refused by name.
+    if let Profile::Region(region) = profile
+        && !region.pinches().is_empty()
+    {
+        let Some([from, to]) = straight(path, doc) else {
+            region.unpinched()?;
+            return Err(MakeError::Defect(Defect::Interval));
+        };
+        let mut asm = Assembly::new(&doc)?;
+        let made = extrude_into(
+            &mut asm,
+            region,
+            &[],
+            &ExtrudePlace::of(frame),
+            [0.0, from.distance(to)],
+            true,
+        )?;
+        let walls = made
+            .walls
+            .iter()
+            .map(|l| l.iter().map(|&f| Wall::Face(f)).collect())
+            .collect();
+        return Ok(Made {
+            body: asm.finish()?,
+            faces: SweepFaces {
+                start: Some(made.start),
+                end: Some(made.end),
+                walls: joined.spread(vec![walls]),
+                corners: Vec::new(),
+                basis: None,
+            },
+        });
+    }
     let asm = match profile {
         Profile::Region(_) => Assembly::new(&doc)?,
         Profile::Chain(_) => Assembly::one_sheet(&doc)?,
@@ -276,6 +318,21 @@ pub(super) fn built(
             basis: None,
         },
     })
+}
+
+/// The ends of `path` when it is one straight line: one line piece, or line pieces that
+/// [`Joined`] joins into one (the pin's `path_as_line`, which `sweep_placed` sweeps as the
+/// linear sweep); `None` for any other path.
+pub(super) fn straight(path: &Path, doc: Document) -> Option<[Point3; 2]> {
+    let joined = Joined::of(path, doc);
+    let p = joined.path.as_ref().unwrap_or(path);
+    let mut pieces = p.joints().map(|(piece, _, _)| *piece);
+    match (pieces.next(), pieces.next()) {
+        (Some(Piece::Line { from, to }), None) if !p.is_closed(doc.resolution()) => {
+            Some([from, to])
+        }
+        _ => None,
+    }
 }
 
 /// A path with each run of consecutive line pieces that lie on one line joined into that one

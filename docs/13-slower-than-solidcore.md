@@ -1187,6 +1187,24 @@ instead of 3,300). Chamfer fit 58.43 G -> 38.49 G (61x the pin), round fit 91.16
 march (box-test steps of 1e-3 to 2e-3, whose certified bound is already half the tolerance), the ~400 spans still
 crept per leg, and the result's checks.
 
+### The mitre seam's closed-form round near the leg radius: the certified net to the closing knot (ledger-blend-33 slice 1, 2026-12-06, PF1862)
+
+scx `area-ledger-blend33-1` against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the seam's blend alone (the kite's legs rounded `r = 2` mitred, then the apex edge and the seam rounded `R`; legs and seam less legs only; the pin by a probe of its `sequential_fillet_over_acute_convex_mitre_seam`).
+
+| Case | solidcore | main | scx | Ratio to pin |
+|---|---|---|---|---|
+| 45 deg R 1.5 | 0.601G | 30.60G | 21.16G | 35 |
+| 45 deg R 1.95 | 0.591G | 0.606G | 53.99G | 91 |
+| 45 deg R 1.995 | 0.650G | refused (298.7G) | 47.95G | 74 |
+| 30 deg R 1.99 | 1.039G | refused (300.5G) | 46.52G | 45 |
+| 90 deg R 1.9 | 0.431G | 96.20G | 47.44G | 110 |
+
+The full table is in research 88, "ledger-blend-33 slice 1". Against main every row costs 31-51% less, but 45 R 1.95 is 89x main: main's march closed that seam far from its tip, at 3.4e-10 off the pin's volume; the closed-form run certifies its net to within 6e-3 of the tip and lands on the pin's volume to 2e-15.
+
+**Where the time goes** (perf, one run of 45 R 1.95): the certified net (`Blend::to_nurbs_across`) over the run up to the closing knot, its series arithmetic (`Ser::mul`) and the station solves (`station::solve_from`, Krawczyk). Near the tip the two offset cylinders turn tangent, so the stations' conditioning falls and the net's spans get fine; the closer `R` is to `r`, the thinner the offsets (radius `r - R`) and the worse.
+
+**Ideas left** (estimates): (1) a known-centre net for exact-rail runs on a centre spine (option (b) of the 12-07 PF1862 ruling): each station read from the spine and the rails, not solved, so no Krawczyk proof near the tip; most of the op; (2) a looser knot rule (the pin's own closing piece is accepted where its balls stand within the tolerance, wherever the knot is) would trade the forward rail bound for cost.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

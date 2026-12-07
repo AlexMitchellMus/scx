@@ -2746,6 +2746,17 @@ fn run<R: Reach>(
         }
     }
     if law.is_none() && tracer.past == [false; 2] && !R::SOLVED {
+        // a mitre seam of two cylinders of one radius (row `PF1862`): the closed-form run is
+        // on the centre's ellipse, its rails exact ellipses ([`closed::mitre`]), decided up
+        // front from the supports as the march's spine is below ([`centre::mitre`])
+        let mitre_blend = if centred {
+            None
+        } else {
+            centre::mitre(curve, tracer.blend.supports(), size, at.offsets, tol)
+                .map(|spine| Blend::new([s0.clone(), s1.clone()], spine, size, section))
+                .transpose()
+                .map_err(|cause| TraceError::Blend { cause })?
+        };
         let ask = closed::Ask {
             body,
             rims,
@@ -2757,10 +2768,16 @@ fn run<R: Reach>(
             joins,
             beside,
             seeds,
-            blend: &tracer.blend,
+            blend: mitre_blend.as_ref().unwrap_or(&tracer.blend),
             tol,
         };
         if let Some(m) = closed::run(&ask, |j, uv| tracer.point_side(j, uv), budget, stop)? {
+            let mut closes = [None, None];
+            if let Some((end, piece)) = m.close
+                && let Some(slot) = closes.get_mut(end)
+            {
+                *slot = Some(piece);
+            }
             return Ok(R::ran(Run {
                 edge: e,
                 faces: reading.faces,
@@ -2768,10 +2785,10 @@ fn run<R: Reach>(
                 spans: Vec::new(),
                 rails: m.rails,
                 ends: m.ends,
-                exact: Some(m.exact),
+                exact: m.exact,
                 closed: Some(m.closed),
                 joints: Vec::new(),
-                closes: [None, None],
+                closes,
                 past: [false; 2],
                 sampled: m.sampled,
                 lims: m.lims,
