@@ -47,6 +47,14 @@ pub(crate) trait System<const N: usize> {
     /// its middle (a box's three enclosures in [`roots`]) with the work at that point done
     /// once. `None` where it cannot be expanded.
     fn near(&self, x: &[Ivl; N]) -> Option<Self::Near<'_>>;
+
+    /// The two halves of `x`, over which the system is `e`, that [`roots`] goes on with: by
+    /// default across the side whose image is widest ([`halve`]). A system whose
+    /// resolution reads only some of its unknowns halves across those instead. `None` when
+    /// the side cannot be split in `f64`.
+    fn halve(&self, x: &[Ivl; N], e: &Enclosed<N>) -> Option<[[Ivl; N]; 2]> {
+        halve(x, &e.columns)
+    }
 }
 
 /// A system expanded at a point, enclosed over boxes about it: each enclosure as
@@ -137,7 +145,7 @@ where
                 size: Length::from_mm(e.size),
             });
         }
-        let Some([lo, hi]) = halve(&x, &e.columns) else {
+        let Some([lo, hi]) = sys.halve(&x, &e) else {
             return Err(SsiError::Unresolved {
                 at: e.at,
                 size: Length::from_mm(e.size),
@@ -257,13 +265,29 @@ fn grow<const N: usize>(x: &[Ivl; N]) -> [Ivl; N] {
 /// The two halves of `x` across the side whose image is widest: the side's width times the
 /// largest magnitude in its column. `None` when that side cannot be split in `f64`.
 fn halve<const N: usize>(x: &[Ivl; N], columns: &[[Ivl; N]; N]) -> Option<[[Ivl; N]; 2]> {
+    halve_by(x, |i, side| Some(reach(side, columns.get(i)?)))
+}
+
+/// A side's width times the largest magnitude in `rows` of its column: the width of its
+/// image there. A column that is not bounded still gives the side's width as its measure.
+pub(crate) fn reach(side: &Ivl, rows: &[Ivl]) -> f64 {
+    let w = side.hi - side.lo;
+    let s = rows.iter().fold(0.0_f64, |m, c| m.max(c.mag()));
+    if s.is_finite() && s > 0.0 { w * s } else { w }
+}
+
+/// The two halves of `x` across the first side of the largest `reach` (`None` for a side
+/// never halved). `None` when no side is offered or it cannot be split in `f64`.
+pub(crate) fn halve_by<const N: usize>(
+    x: &[Ivl; N],
+    reach: impl Fn(usize, &Ivl) -> Option<f64>,
+) -> Option<[[Ivl; N]; 2]> {
     // The first side of the largest reach.
     let mut best: Option<(usize, f64)> = None;
-    for (i, (side, column)) in x.iter().zip(columns).enumerate() {
-        let w = side.hi - side.lo;
-        let s = column.iter().fold(0.0_f64, |m, c| m.max(c.mag()));
-        // A column that is not bounded still gives the side's width as its measure.
-        let reach = if s.is_finite() && s > 0.0 { w * s } else { w };
+    for (i, side) in x.iter().enumerate() {
+        let Some(reach) = reach(i, side) else {
+            continue;
+        };
         if best.is_none_or(|(_, r)| reach > r) {
             best = Some((i, reach));
         }

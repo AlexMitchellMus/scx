@@ -1110,7 +1110,7 @@ fn dist(p: Point2, q: Point2) -> f64 {
 }
 
 /// The counter-clockwise angle from `u` to `w`, in `(0, 2 pi]`.
-fn ccw_sweep(u: Vec2, w: Vec2) -> f64 {
+pub(crate) fn ccw_sweep(u: Vec2, w: Vec2) -> f64 {
     let s = fmath::atan2(u.x * w.y - u.y * w.x, u.x * w.x + u.y * w.y);
     if s <= 0.0 { s + TAU } else { s }
 }
