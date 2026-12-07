@@ -396,6 +396,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`, `crates/scx-blend/tests/short_end.rs` (`either_side_of_an_upright_side`), `crates/scx-blend/tests/pin_fixes_ng11.rs` (`a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`); research 88, "PF922 as built" and "ledger-blend-1 slice 2".
 - Seen: current pin.
 
+### `turned-back-end-by-curve-kind`
+
+**Where a round's rail runs past its end face's edge into a lobe of its face under a smooth rising face, whether the end is cut on the end face's plane or carried across the rising face depends on the curve kind of the face's edge at the end, not on the geometry.**
+
+- Input: #3462's slot beside a rounded riser (`crates/scx-blend/tests/end_short_of_face.rs`): a 16 x 5 x 8 box with a 3 x 5 x 2.5 riser whose foot is rounded 2 (concave), and a slot whose wall x = -10.4505 leaves a 0.4505 strip of top before that round. The slot wall's front edge is rounded `r`. Past 0.4505 the front rail crosses the strip's front edge line past its end W = (-10, 48, 8), inside the front face's lobe under the foot round.
+- solidcore's #15767 end (`rail_passes_side_edge_end`) ends the rail there and cuts the round on the end face's plane. That is the end its test of #15767 case 2 holds as right. It applies only where it proves every edge of the face clear of the segment from W to the rail's end, and it proves only lines and B-splines. Here the front face's edge at W is the foot round's arc, a circle, so it is not proved, and the pin carries the cut across the foot round (#23834). It takes 1.717029418 at r = 1, a sliver of 2.147e-4 more. Its #3462 test holds that as right. In #15767 case 2 the same edge is a plane-torus spline, proved, and it builds the plane cut. Both are sound solids. Which one it builds turns on the curve kind alone.
+- scx proves every curve kind by interval enclosures (`scx_blend::turned_back`), so it ends on the end face's plane in both: (1 - pi/4) r^2 along the edge's height 8, 1.716814693 at r = 1. The pin's `refuse_end_short_of_its_face` refuses a case like this as too large, where its global merge cannot cut the face. scx needs no such refusal.
+- Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
+- Seen: current pin.
+
 ### `blend-end-through-a-hollow-crosses-itself`
 
 **A chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.**

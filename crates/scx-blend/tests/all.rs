@@ -57,6 +57,7 @@ mod end;
 mod end_face_mitre;
 mod end_rail_rollover;
 mod end_section;
+mod end_short_of_face;
 mod extrusion_round;
 mod far_crown;
 mod fin_top_round;

@@ -54271,3 +54271,14 @@ Ruling (coordinator, 12-06): truth over pin, no order dependence. scx keeps PF92
 
 - Test added: `pin_fixes_ng11::a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`. It covers R 0.5, 1, 1.8, 2 and 2.1 on both sides, Solid, within 1e-6 of `2.4 A - W`. Its doc comment records the pin's values. No scx code changed and no volumes moved.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: `blend-end-wall-by-order-round-the-vertex` (new body). pin-shape: none.
+
+## ledger-blend-1 slice 3 as built (12-06, area-ledger-blend-1-3): #3462 recorded, not ported
+
+Pin #3462 is a round on a slot wall's front edge whose top rail runs past the end of the strip's front edge, W, into the front face's lobe under a concave foot round that rises smoothly from the strip. Its `fit_size::end_short_of_its_face` and `p3::refuse_end_short_of_its_face` refuse that (RailLeavesFace) where the global merge leaves the face uncut. With #23834 the pin builds it instead: it ends the rail on the foot round's edge and cuts the foot round with the round's cylinder, as its test's closed form shows.
+
+scx builds it by `crate::turned_back` (the pin's #15767 `rail_passes_side_edge_end`). The rail ends at R on the edge's line past W, and the round is cut on the strip's plane. Volume: (1 - pi/4) r^2 × 8, 1.716814693 at r = 1, against the pin's 1.717029418. The pin's #15767 end is off at #3462 only because its `edge_clear_of_segment` proves lines and B-splines, and the front face's edge at W is a circle. scx proves every kind.
+
+Ruling (coordinator, 12-06), option (b): keep scx's end and record docs/12 `turned-back-end-by-curve-kind`. The five ledger rows of end_short_of_its_face are now not-needed (about 160 loc).
+
+- Test added: `end_short_of_face::a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`. It covers r 0.45, 0.5 and 1 with the foot round, and 0.5 and 1 with the foot square. Each is Solid and within 1e-8 of scx's closed form. Its doc comment records the pin's values. No scx code changed.
+- sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: `turned-back-end-by-curve-kind` (new). pin-shape: none.
