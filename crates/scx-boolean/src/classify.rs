@@ -382,8 +382,9 @@ pub(crate) fn check_seed(
 
 /// The class of a component of `side` with `faces` by one point in a region of the other
 /// operand: by [`by_middles`], else a point inside its first face, with the face of the
-/// other it lies on where [`lies_on`] placed it. `None` when every point tried is on the
-/// other operand.
+/// other it lies on where [`lies_on`] placed it (a face the point lies on, or one at the edge
+/// it lies on when every inside point does, [`on_edge_face`]). `None` when every point tried
+/// is on the other operand and no face places it.
 fn point_class(
     ops: Operands<'_>,
     m: &Imprint,
@@ -409,8 +410,22 @@ fn point_class(
         // on (the pin's classify_remaining takes its next point, #6472): the piece's other
         // inside points place it, as after a face below (PF902: a chamfer plane touched along
         // a pocket's upright edge, whose first inside point fell on that edge).
-        PointClass::On(_) => {
-            return Ok(across(ops, m, side, first, budget, stop)?.map(|c| (c, None)));
+        PointClass::On(w) => {
+            if let Some(c) = across(ops, m, side, first, budget, stop)? {
+                return Ok(Some((c, None)));
+            }
+            // Every inside point lies on the other's boundary, the first on its edge: a lone
+            // piece narrower than the resolution's reach of that edge (PF612: a boss's foot
+            // over a block's side by just past the resolution, its lens face against the
+            // same lens of a coincident copy). It is on the edge's face whose surface the
+            // whole piece lies within coincidence of, as for a face below; faces at the
+            // edge that place it differently leave it unplaced.
+            return match w {
+                Entity::Edge(e) if faces.len() == 1 => {
+                    on_edge_face(ops, m, side, first, e, budget, stop)
+                }
+                _ => Ok(None),
+            };
         }
         _ => return Ok(None),
     };
@@ -436,6 +451,53 @@ fn point_class(
             against: g,
         })),
     }
+}
+
+/// [`Class::On`] for the lone plane draft face `f` of `side` by [`lies_on`] against the plane
+/// faces of the other operand at its edge `e`, with the face that places it: `None` when none
+/// does, when two place it differently, or for a face or neighbour of another kind. Planes
+/// only: a curved sliver within the reach of a plane across an edge (a ball's zone under a
+/// bore's cap, `ops_cases`' clipped sphere at z -8) is no coincident face, and stays
+/// unplaced.
+fn on_edge_face(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+    e: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Class, Option<FaceId>)>, BooleanError> {
+    let Some(&(_, mine)) = m
+        .pieces
+        .iter()
+        .find_map(|(k, ps)| ps.contains(&f).then_some(k))
+    else {
+        return Ok(None);
+    };
+    let plane = |s: &Surface| matches!(s, Surface::Plane(_));
+    if !m.draft.face(f).is_some_and(|v| plane(v.surface())) {
+        return Ok(None);
+    }
+    let other = ops.of(side.other());
+    let Some(edge) = other.edge(e) else {
+        return Ok(None);
+    };
+    let mut placed: Option<(Class, FaceId)> = None;
+    for g in edge.fins().map(|fin| fin.face) {
+        if !other.face(g).is_some_and(|gf| plane(gf.surface())) {
+            continue;
+        }
+        let Some(c) = lies_on(ops, m, side, mine, f, g, budget, stop)? else {
+            continue;
+        };
+        match placed {
+            None => placed = Some((c, g)),
+            Some((d, _)) if d == c => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    Ok(placed.map(|(c, g)| (c, Some(g))))
 }
 
 /// The class of the draft face `f` of `side` by the first of the points
