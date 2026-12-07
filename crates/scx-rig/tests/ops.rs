@@ -1633,3 +1633,44 @@ fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
         }
     }
 }
+
+/// The WR-591 plate (the 10 x 6 outline and the triangle touching it at `(0, 3)`, a pinch)
+/// swept 4 along z: the pin's `sweep_placed` sends a straight path to its linear sweep, and
+/// a pin probe builds 236 (`59 * 4`) followed or translated, along one line or two collinear
+/// ones; scx sweeps the pinched region along the line as its extrusion. Round a corner both
+/// refuse (the pin status 1001; scx `Pinched`).
+#[test]
+fn a_pinched_plate_sweeps_along_a_line_as_the_pin_s_linear_sweep() {
+    let pts = |p: &[[f64; 2]]| -> Vec<String> {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+            })
+            .collect()
+    };
+    let mut plate = pts(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0], [0.0, 3.0]]);
+    plate.extend(pts(&[[0.0, 3.0], [2.0, 3.5], [2.0, 2.5]]));
+    let profile = list(&plate);
+    let sweep = |frame: &str, path: &str| {
+        format!(r#"{{"cap": true, "frame": "{frame}", "path": {path}, "profile": {profile}}}"#)
+    };
+    let one = list(&[line([0.0; 3], [0.0, 0.0, 4.0])]);
+    let two = list(&[
+        line([0.0; 3], [0.0, 0.0, 1.0]),
+        line([0.0, 0.0, 1.0], [0.0, 0.0, 4.0]),
+    ]);
+    for frame in ["follow", "translate"] {
+        for path in [&one, &two] {
+            close(
+                volume(&go("sweep", &sweep(frame, path), &[]).unwrap()),
+                236.0,
+            );
+        }
+    }
+    let corner = list(&[
+        line([0.0; 3], [0.0, 0.0, 4.0]),
+        line([0.0, 0.0, 4.0], [8.0, 0.0, 12.0]),
+    ]);
+    assert!(go("sweep", &sweep("follow", &corner), &[]).is_err());
+}
