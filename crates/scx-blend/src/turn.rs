@@ -104,9 +104,10 @@ pub(crate) fn chord_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
 /// Whether the turn at `corner` of two analytic chamfers on one curved support whose side
 /// rails reach the sharp edge apart is [`exact_mitre`]'s side turn ([`exact_side_turn`],
 /// row `PF1297`; the pin's `calc_nx2_vert_fillet_x_fillet` with its `FilletXSideFace` edge,
-/// which meets the two faces whatever they are): the deeper a cone cut by the other chamfer's
-/// side face, a plane. Where the plane is the deeper the turn stays refused (row `BL22b`;
-/// `chamfer_turn`'s arc and upright set apart). SolidCraft #12316's groove: its top arc's
+/// which meets the two faces whatever they are): the deeper cut by the other chamfer's side
+/// face, a plane. The deeper is a cone, or a plane cut by the cone's side face in a line
+/// (row `BL22b`, `chamfer_turn`'s arc and upright set apart, as the pin builds them:
+/// [`planes_cut`], [`rail_on_plane`]). SolidCraft #12316's groove: its top arc's
 /// chamfer, a cone, and an upright edge's, a plane, both on the groove's cylinder, reach the
 /// front top edge 0.012 apart at 0.5 (the plane chamfer's equal distances are chords on the
 /// cylinder); the cone runs on to the front face and is cut by it on a generator
@@ -122,17 +123,17 @@ pub(crate) fn chamfer_side_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bo
         body.face(f)
             .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
     };
-    let cone = |e: &ExactRound| matches!(e, ExactRound::Cone(_));
     !s.close
         && chamfer(&ea)
         && chamfer(&eb)
         && s.shared[0] == s.shared[1]
         && !plane(s.shared[0])
-        // the deeper, the one whose side rail reaches the sharp edge further out, the cone
+        // the deeper, the one whose side rail reaches the sharp edge further out, cut by the
+        // other's side face, a plane
         && if s.further > 0.0 {
-            cone(&ea) && plane(s.side[1])
+            plane(s.side[1])
         } else {
-            cone(&eb) && plane(s.side[0])
+            plane(s.side[0])
         }
 }
 
@@ -2887,6 +2888,21 @@ pub(crate) fn between_rails(f: &BlendFace, p: Point3, within: f64) -> bool {
         let hp = h(p);
         return h0.min(h1) - within <= hp && hp <= h0.max(h1) + within;
     }
+    // a chamfer's plane between two line rails (row `BL22b`): its section is the segment
+    // between the rails' feet of `p`, so `p` is on the face between them, and past a rail by
+    // no more than `within` across them
+    if let ExactRound::Plane(_) = round
+        && let [Curve::Line(l0), Curve::Line(l1)] = f.rails.each_ref().map(|r| &r.curve)
+    {
+        let foot = |l: &Line| {
+            let d = l.direction();
+            l.origin() + d * d.dot(p - l.origin())
+        };
+        let (q0, q1) = (foot(l0), foot(l1));
+        let w = q1 - q0;
+        let (len, s) = (w.length(), w.dot(p - q0));
+        return len > 0.0 && -within * len <= s && s <= len * (len + within);
+    }
     let at = |q: Point3| tube_direction(round, q);
     let [r0, r1] = f.rails.each_ref().map(|r| at(r.curve.point(r.over.mid())));
     let (Some(a), Some(b), Some(p)) = (r0, r1, at(p)) else {
@@ -2914,6 +2930,9 @@ pub(crate) fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -
             return crate::law_turn::cone_cut(c, plane, at, Resolution::new(Length::from_mm(tol))?);
         }
         ExactRound::Torus(t) => t,
+        // a chamfer's plane (row `BL22b`, the plane the deeper): the line the two planes meet
+        // in, through the point of it nearest `at`
+        ExactRound::Plane(p) => return planes_cut(p, plane, at),
         _ => return None,
     };
     let (o, z) = (torus.frame().origin(), torus.frame().z().as_vec());
@@ -2927,6 +2946,63 @@ pub(crate) fn side_cut(deep: &ExactRound, plane: &Plane, at: Point3, tol: f64) -
     let centre = o + out * (side * torus.major().mm());
     let circle = Circle::new(Frame::new(centre, n, *out)?, r, Sense::Forward).ok()?;
     Some(Curve::Circle(circle))
+}
+
+/// Where the side rail `rail` crosses the plane `plane` nearest its end `k` (row `BL22b`): a
+/// line's one crossing ([`crate::corner::rail_meets`]); a circle's, `A cos t + B sin t = D`
+/// in its own frame, the root of the two nearest the end. `None` for a rail that misses the
+/// plane or is neither.
+fn rail_on_plane(rail: &FaceRail, k: usize, plane: &Plane) -> Option<f64> {
+    let c = match &rail.curve {
+        Curve::Line(_) => {
+            return crate::corner::rail_meets(rail, k, &Surface::Plane(*plane));
+        }
+        Curve::Circle(c) => c,
+        _ => return None,
+    };
+    let (n, f) = (plane.frame().z().as_vec(), c.frame());
+    let r = c.radius().mm();
+    let (a, b) = (
+        r * n.dot(f.x().as_vec()),
+        r * c.sense().sign() * n.dot(f.y().as_vec()),
+    );
+    let d = n.dot(plane.frame().origin() - f.origin());
+    let h = fmath::hypot(a, b);
+    let q = d / h;
+    if !(h > 0.0 && q.abs() <= 1.0) {
+        return None;
+    }
+    let (phi, half) = (fmath::atan2(b, a), fmath::acos(q));
+    let end = if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    };
+    // each root moved by whole turns to the nearest the end
+    let near = |t: f64| t + TAU * ((end - t) / TAU).round();
+    [near(phi - half), near(phi + half)]
+        .into_iter()
+        .min_by(|x, y| (x - end).abs().total_cmp(&(y - end).abs()))
+}
+
+/// The line where the planes `a` and `b` meet, its origin the point of it nearest `at`
+/// (`at + x n_a + y n_b` on both planes). `None` for planes that do not cross (parallel, or
+/// too near it for the solve to have a value).
+fn planes_cut(a: &Plane, b: &Plane, at: Point3) -> Option<Curve> {
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let dir = na.cross(nb).normalized()?;
+    let c = na.dot(nb);
+    let det = 1.0 - c * c;
+    let (ra, rb) = (
+        na.dot(a.frame().origin() - at),
+        nb.dot(b.frame().origin() - at),
+    );
+    let (x, y) = ((ra - c * rb) / det, (rb - c * ra) / det);
+    let origin = at + na * x + nb * y;
+    if !(origin.x.is_finite() && origin.y.is_finite() && origin.z.is_finite()) {
+        return None;
+    }
+    Line::new(origin, *dir).ok().map(Curve::Line)
 }
 
 /// The parameter where the line `rail` meets cylinder `cyl` past its end `k`, where that is
@@ -3149,6 +3225,8 @@ fn rail_stops(
             };
             crate::corner::rail_meets(rail, k, &Surface::Cylinder(through)).map(|t| (t, true))
         }
+        // a chamfer's plane (row `BL22b`): where the rail crosses it
+        (ExactRound::Plane(p), _) => rail_on_plane(rail, k, p).map(|t| (t, true)),
         // a linear rolling-ball law's cone (row PF712): the line's roots on the quadric
         (ExactRound::Cone(c), _) => crate::law_turn::rail_on_cone(rail, k, c).map(|t| (t, true)),
         (ExactRound::Torus(torus), Cut::Marched) => {
