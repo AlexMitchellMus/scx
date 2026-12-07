@@ -50658,6 +50658,23 @@ removed. sampled: none. retries: none. slow-downs: none (test drivers and the ri
 `blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
 none. pin-shape: none.
 
+## offset-boss1 slice 1 as built (12-06, area-offset-boss1-1): PF612, a boss just past the resolution over a block's edge shells
+
+**Where PF612 stood.** On main (after PF1179, 91142affa) the #23690 boss (r 2.4, 4.8 high, on a 60 x 40 x 25 block, over its +X side by `over`) shells at 1e-8, 1e-6, 1e-5 (the reach: the union reads the lens as a touch, 8 faces), 1.5e-5 and up. The ignored test was un-ignored there. A sweep between the steps found the rest: from 1.00001e-5 to about 1.4e-5 the shell refused `TopologyChanges[1]`.
+
+**Cause.** The union keeps the lens (9 faces). The face-by-face offset refuses (the 4-face vertex at each end of the lens parts into a vertical edge), and the shell falls to `terms` (the body read as a union of its faces' sides). Its certificate, body less the cover, refused `Defect(Classify)` on the lens face (face 9): the lens is 1.00001e-5 to 1.4e-5 wide, so every inside point `inner_uvs` gives lies within the reach of the cover's edge along the lens (`PointClass::On(Edge)`), and `across` found no point in a region. Past about 1.4e-5 an inside point clears the edge and the case built as before.
+
+**Change (scx-boolean `classify`).** `point_class`: where the first inside point lies on an edge of the other operand and `across` finds every inside point on the other's boundary, a lone plane piece is placed by `lies_on` (the existing max rule, `EC1b`: the certified box of the piece over its uv box within the coincidence of the other face's surface, plus the merged points' gap) against the plane faces at that edge (`on_edge_face`). One face placing it places it (`Class::On`, the face recorded as for a face hit); two placing it differently, or none, leave it unplaced (the `Classify` defect as before). Planes only: with any surface, `ops_cases::a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom` (z -8, offset 1.25e-5, a known `Classify` refusal) built with the wrong area (1517.38997 against 1517.38941): a ball's zone of height 9.4e-6 under the bore's cap is within reach of the cap but is not a coincident face.
+
+Truth: the shell's closed form, `body - inset - pi (2.4 - t)^2 4.8 + 2 t lens(2.4 - t, over)`; at 1.001e-5, wall 0.5 the shell's volume is 4808.421236267362 against 4808.4212362673625. The pin (303f928276, all fixes on, its default cylinder seam) refuses every overhang tried (1e-5, 1.001e-5, 1.2e-5, 1.5e-5; walls 0.5 and 1): `OffsetRefused { Unsound: NotManifoldSolid }` (at 1e-5 wall 0.5 `NotSolidBecause(Invalid)`). scx builds past the pin here; truth over pin.
+
+Mapping: `solidcore::boolean::merge::p4::classify_remaining -> scx_boolean::classify::point_class / on_edge_face` (ported; note extended). `proto_topology::p3::on_edge_curve` note: the #23690 case builds.
+
+Tests: new `scx-offset pin_fix_pf44::a_boss_overhanging_the_outer_edge_between_the_steps_shells` (1e-7, 5e-6, 9.99e-6, 1.00001e-5, 1.0001e-5, 1.001e-5, 1.01e-5, 1.1e-5, 1.2e-5, 1.4e-5, 2e-5, 5e-5; walls 0.5 and 1; closed form to 1e-6 and class Solid). Removed: none.
+
+Cost (instructions:u, one pinned core, best of 3; the boss test alone with the shell minus without it, union included in both): over 1.001e-5, wall 0.5: main refused at 210.28 M, branch builds at 313.69 M; the pin refuses at 5207 M (its probe, op minus skip). Over 1.5e-5 (built on both): 289.58 M on main and branch. The new step runs only where a lone piece's every inside point lies on the other's boundary (a `Classify` defect before), so no case that built or refused otherwise does more work.
+
+retries: none. `on_edge_face` is asked on `across`'s answer that every inside point lies on the other's boundary (no point placed it), not after a refusal: nothing is run again and no setting changes; `lies_on` is the rule the face branch already asks. sampled: none. slow-downs: the newly built case does 103.4 M more than main's refusal (it now builds); none elsewhere. solidcore bugs: none (the pin refuses these bodies; scx's answer is checked against the closed form). pin-shape: none.
 ## blend-touch1 port slice 1 as built (12-06): PF575
 
 Builder blend-touch1, branch `area-blend-touch1-1`. Row PF575 (LP1-NG7's third gap): two rounds whose bands overlap by less than a vertex's reach cross twice, `2 sqrt(2 (r + 5) |d|)` apart (about 0.022 at r 1, d -1e-5), and `touch::meet` put the touch at whichever crossing its golden-section search reached, about 0.011 off the touch.
