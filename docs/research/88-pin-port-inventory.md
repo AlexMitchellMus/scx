@@ -59619,6 +59619,34 @@ Area offset (successor of ledger-offset-27). Step walls over a closed ellipse.
 - LB46 slice 2 (the pin's edec178a46 both-sides sizing in `insert::reaching_fit`) is not in this slice. It stays on branch area-ledger-blend46-2 because no case reaches its NotLine arm: the bar and the washer now build, and a tube cut by a slanted slab refuses Rollover. The ledger row `untraced_round_leaves_its_face` goes back to partial.
 - sampled: none new (`wholly_off_face` is the pin's existing sampled judge, already in use by `reaching_fit`). retries: none; `turned_off` is decided once per turned round, before any end cut or region is built. slow-downs: a turned round whose chain is Off on one face now runs the judge (seven section solves) once; not measured separately on a case that built before (none found in the turned/crease/notch test files, 221 tests). Corpus case-cost not run: batch case-cost by the coordinator. solidcore bugs: `pin-round-refuses-past-trace-domain` (new). pin-shape: none.
 
+## ledger-ssi-10 port slice 1 as built (12-07, area-ledger-ssi10-1): PF1931 part 2, the node squares' grouping
+
+Ledger rows moved: none (scx's own field-path grouping; no pin function maps to it).
+
+- **Diagnosis.** After LSS6-1 the six-thick shell (`offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends`) spent half its run in `Extent3d::are_disjoint`: `zeros::Cell::node_arcs` grouped 161,840 node squares of one ask by testing every pair (O(n^2)). `field::touches` grouped its critical cells the same way.
+- **Fix.** `zeros::box_groups`: the pairs from `scx_algo::BoxTree::self_pairs` (the same `are_disjoint` test pair by pair, exact contract), union-find keeping the smaller root, the groups listed by first member. Both callers use it; groups and their order are unchanged, so every verdict and refusal is the same. The per-group member scan (O(n x groups)) went too.
+- **Not yet fixed.** The shell still ends the gate refused `Exhausted` on four pairs (faces 0/17, 2/13, 14/15, 15/16): each is a plane face against the flare round's offset net, sharing one exact line edge (a smooth joint). SSI traces their crossing as branches parallel to the edge at 3.5087e-5, outside the plane face (score about -3.5e-5), which the piece search cannot settle within `PIECES`. Next slice: an exact sign bound (ruled 12-07).
+- **Tests.** `zeros::tests::box_groups_are_the_every_pair_groups` (300 random cubes plus a touching chain and a cube 1e-3 past it, at tolerances 0, 1e-3 and 0.1: the same groups as the all-pairs grouping, each sorted). The six-thick test stays ignored on PF1931 with its reason updated.
+- **Cost** (cpu_core instructions:u, one pinned P-core): six-thick shell 2523.87G (175 s) -> 2231.71G (131 s), -11.6%; `the_rounds_section_marches_through_its_tangent_crossing` 499.161G -> 499.167G (+0.001%).
+
+sampled: none. retries: none. slow-downs: none (a box tree is built per grouping; +0.001% on the field-path case measured). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-10 port slice 2 as built (12-07, area-ledger-ssi10-2): PF1931 part 2, the plane-face sign bound
+
+Ledger rows moved: none (scx-check's own crossing search; ruled 12-07: an exact sign bound, not an Owed leave-out).
+
+- **Built.** `cross::Pair::outside_plane`: over a piece of an intersection item, `sd_k <= -L` for a plane face `k` when `L` (a certified lower bound on the piece's distance to every boundary edge of the face) passes the piece's own bound plus the face's accuracy, and the certified point-in-face test puts the piece's middle outside (undecided: no bound). Line edges: `line_apart`, the piece's hull points projected across the line toward the middle, the along-line part of the direction bounded, all in outward interval arithmetic. Other edges: `boxes_lower`, the box gap. The argument (connected piece, feet never meeting the boundary) is in the code comment.
+- **Verdicts.** The six-thick shell's four plane/net pairs (0/17, 2/13, 14/15, 15/16) now decide. The gate then stops on a plane/net pair sharing a line edge at the allowance (possible depth 3.7e-5 against 1e-5, `AtAllowance`) and two SSI refusals (`Unresolved` on net pairs): PF1931 part 3. The test stays ignored, its reason updated.
+- **Tests.** `cross::tests::a_branch_beside_a_diagonal_line_edge_is_proved_apart_by_its_hull` (the six-thick geometry: a branch 3.5e-5 beside a diagonal line over 20 mm, proved apart by nearly that, where its axis box reaches over the line), `a_branch_crossing_or_touching_a_line_edge_is_not_proved_apart` (the bound does not fire), `boxes_lower_is_the_gap_diagonal`.
+- **Cost** (cpu_core instructions:u, one pinned P-core): six-thick shell 2231.71G (131 s) -> 1411.15G (66 s), -36.8%; two-thick shell 511.439G -> 511.401G (-0.007%).
+
+sampled: none. retries: none. slow-downs: none (one plane-face hull pass and a foot per piece that would otherwise be cut; the two-thick case measured -0.007%). solidcore bugs: none. pin-shape: none (the pin runs no face-pair check in its shell, ruling 746).
+
+## ledger-ssi-10 port slice 3 as built (12-07, area-ledger-ssi10-3): trace2d ledger notes
+
+Ledger only. `trace2d::valley` (partial, target `valley::piece`): the note maps the pin's valley cell and its Tangent, Clear and Split verdicts onto scx's valley squares, floors, deep vertices and crossing squares (PF1829), and rim contact (PF1753); left are contact curves of order 3 and 4 off the rim. `trace2d::contact_curve` (partial -> not-ported: none of its order-3/4 proof is in scx): the route is decided (the pin reaches it on NURBS pairs only through fitted forms, which scx's `algebraic::trace` already dispatches to the field path), the home is a contact arm in `valley::piece`, and the design is under review before code. `trace2d::crossing` and `Emit::crossing` are left to ledger-ssi-9's notes.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-misc-4 port slice 1 as built (12-06, area-ledger-misc4-1): PF1239 NURBS face across its seam, PF1974, PF1975, PF1976
 
 - Pin: `blend/feature_executive.rs` `ext_surface_rebuild` on a keyway through a NURBS shaft whose form's seam lies inside the side (the pin's own cylinder form, seamed at `+x`; pin probe: 1570.796326795, three faces, valid). The side's face crosses its surface's seam with no seam edge, so its pcurves run on the periodic cover past the domain's end. scx made the ring over the extended surface's domain, whose seam edge then lay inside the hole, and the boolean refused the imprint (`Unsupported Nurbs Imprint`).

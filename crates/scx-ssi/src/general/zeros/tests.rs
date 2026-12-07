@@ -350,3 +350,68 @@ fn a_field_zero_along_two_edges_is_their_corner() {
     let third = field([[0.0, 0.0], [0.0, -0.25], [0.0, 0.5]], 0.0);
     assert_eq!(off_corner(&third, 0, 2), None);
 }
+
+/// Every pair tested, as the node squares' and the touches' groups were found before the box
+/// tree (row PF1931): the same groups, in the same order, on chains, clusters, boxes that
+/// meet only within the tolerance and boxes that meet at a face.
+fn groups_by_every_pair(boxes: &[Extent3d], tol: f64) -> Vec<Vec<usize>> {
+    let mut parent: Vec<usize> = (0..boxes.len()).collect();
+    for (i, a) in boxes.iter().enumerate() {
+        for (j, b) in boxes.iter().enumerate().skip(i + 1) {
+            if !a.are_disjoint(b, tol) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if let Some(p) = parent.get_mut(ri.max(rj)) {
+                    *p = ri.min(rj);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for g in 0..boxes.len() {
+        if root(&mut parent, g) != g {
+            continue;
+        }
+        out.push(
+            (0..boxes.len())
+                .filter(|&k| root(&mut parent, k) == g)
+                .collect(),
+        );
+    }
+    out
+}
+
+#[test]
+fn box_groups_are_the_every_pair_groups() {
+    use scx_num::vector3d::Point3;
+    let cube = |x: f64, y: f64, z: f64, s: f64| {
+        Extent3d::from_corners(Point3::new(x, y, z), Point3::new(x + s, y + s, z + s)).unwrap()
+    };
+    // Coordinates from a fixed sequence, so the run is the same every time.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut boxes: Vec<Extent3d> = (0..300)
+        .map(|_| cube(10.0 * next(), 10.0 * next(), next(), 0.05 + 0.4 * next()))
+        .collect();
+    // A chain along x, each cube touching the next at a face, and one cube a gap of 1e-3
+    // past the chain's end: one group at tolerance 0, joined at 1e-3.
+    boxes.extend((0..20).map(|i| cube(20.0 + f64::from(i), 0.0, 0.0, 1.0)));
+    boxes.push(cube(40.001, 0.0, 0.0, 1.0));
+    for tol in [0.0, 1e-3, 0.1] {
+        let got = box_groups(&boxes, tol);
+        assert_eq!(got, groups_by_every_pair(&boxes, tol), "tol {tol}");
+        assert!(got.iter().all(|g| g.is_sorted()));
+    }
+    let at = |tol| {
+        box_groups(&boxes, tol)
+            .into_iter()
+            .find(|g| g.contains(&300))
+            .unwrap()
+    };
+    assert_eq!(at(0.0), (300..320).collect::<Vec<_>>());
+    assert_eq!(at(1e-3), (300..321).collect::<Vec<_>>());
+}
