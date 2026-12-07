@@ -332,7 +332,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: each round's ball at distance `t` along its edge has the asked radius `1 + t/10`. At the corner the three rounds end on the ball tangent to all three faces whose radius is also each law's at its station, `r = 1 + r/10`, so `r = 10/9`, and the corner is that ball's sphere, tangent to each cone along a parallel. Taken off: 14.8312, matched to about 1e-4 by a point quadrature of the asked laws' balls that is independent of the blend (the midpoint rule on 0.02, 0.01 and 0.005 mm cells gives 14.8149, 14.8253 and 14.8291, converging on it). For 2 to 1: `r = 20/11`, 13.5806.
 - solidcore: 13.973521539 taken (15.873364064 for 2 to 1), 10 faces. It finds the corner with each law held at its vertex value (`SmTemporaryRadiusChange`, a corner calculated as constant radius), so each round is trimmed 1 mm along its edge at radius 1. It then runs the law from 1 there to 2 at the far end: the rail at `x = 5.5` stands at radius 1.5 where the asked law gives 1.55. The corner is filled with a bicubic Coons patch (`create_corner_blend_on_faces`).
 - scx: the asked laws up to the trim and the end ball's sphere (`scx_blend::law_ball`, row PF1244). Where the end balls differ (1 to 2, 1 to 2 and 2 to 3: solidcore takes 21.668875594, its rounds ending 2 mm and 1 mm along their edges on its held radii), scx ends each round where its rail crosses its neighbour's on the asked laws (2.1212 along x and y, 1.2121 down z, closed form `2.1/0.99` and `1.2/0.99`) and fills the corner with solidcore's four-sided Coons patch on those ends (`scx_blend::law_coons`): 23.447173 taken, 10 faces, inside the bounds of a point quadrature of the asked laws with the corner zone left free (21.152 to 26.451). The corner patch itself is not unique, so only the rounds are truth here.
-- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built".
+- A constant radius beside variable laws is held the same way (ledger-blend-53, 12-06). `[1, 6]`, `[1, 6]` and a constant 2: the truth is the ball of radius 2 (`1 + t/2 = 2` at 2) and its sphere; solidcore takes 53.103340948 with a Coons patch on its held radii 1, 1, 2, scx 65.848506 (the sphere, matched by the point quadrature). `[1, 5]`, `[1, 5]`, constant 2.5: solidcore 44.634588580, scx 56.282814 (Coons on the asked laws, inside its quadrature bounds). Of 120 random three-law corners solidcore builds 39 and of 60 with one constant leg 27, every one with 3 or 4 sides; under the asked laws most of them end apart on two or three faces (five- or six-sided corners).
+- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built", "ledger-blend-53 slice 2 as built".
 - Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
 
 ### `thin-step-shell-cavity-too-big`
@@ -2228,6 +2229,15 @@ Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@Alex
 - scx: builds all four at the truth to 1e-10 relative, Class::Solid.
 
 Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued` (ledger-blend-50 slice 2).
+
+### `plane-parameterisation-refused`
+
+**The pin refuses a face moved onto a valid plane when the plane is parametrised other than the face's own.** Three local operations from the pin's own tests, each refused as not sound after `split_edges_at_step_corners_in` splits an edge at a gap end: a 20 cube's top moved to z = 80 on a plane over the unit square at 20 mm a unit (`a_far_top_on_a_unit_square_plane_is_refused_as_not_sound`, whose docs call it a defect of its own); a 60 x 40 x 20 block's top split at x = 30, the piece x < 30 raised 1 on a plane in another frame (`a_coplanar_neighbour_raised_off_its_twin_is_refused_as_not_sound`); a 10 cube's top moved onto the plane through (0, 0, 11) tilted 2 degrees about x, its frame a quarter turn from the face's (`a_quarter_turned_top_is_refused_typed_not_a_port_invariant`).
+- The truth: each is a valid solid. 20 * 20 * 80 = 32000; 60 * 40 * 20 + 30 * 40 = 49200 (8 faces, a step); 10 * 10 * (11 + 5 tan 2 deg) = 1117.4603847.
+- The pin (303f928276, instrumented probe by ledger-offset-29): refuses all three, `Unsound`.
+- scx: builds each at the truth to 1e-9, Class::Solid, with no gap-end split. An scx plane is its frame only.
+
+Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
 
 ## Fixed in solidcore
 

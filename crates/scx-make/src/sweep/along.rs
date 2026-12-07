@@ -377,32 +377,13 @@ pub(super) fn build(
         Frame::new(cap_at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let end_frame = Frame::new(end.place(cap_at), end.apply(way), end.apply(x))
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
-        if back {
-            r.iter().rev().map(|&e| (e, sense)).collect()
-        } else {
-            r.iter().map(|&e| (e, sense)).collect()
-        }
-    };
-    // A pinched region's caps are bounded by its walks (`Region::walks`): the loops meeting
-    // at a pinch are one loop of the cap through it, as the extrusion's caps are.
-    let (start_rims, end_rims) = match pinched {
-        Some(region) => (
-            walked(&region.walks(), &start_rims)?,
-            walked(&region.walks(), &end_rims)?,
-        ),
-        None => (start_rims, end_rims),
-    };
-    let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
-        .iter()
-        .map(|r| ring(r, !with, Sense::Forward))
-        .collect();
-    let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
-        .iter()
-        .map(|r| ring(r, with, Sense::Reversed))
-        .collect();
-    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
-    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    let [start, end_cap] = caps(
+        &mut asm,
+        [start_frame, end_frame],
+        [start_rims, end_rims],
+        pinched,
+        with,
+    )?;
     Ok(Made {
         body: asm.finish()?,
         faces: SweepFaces {
@@ -415,10 +396,10 @@ pub(super) fn build(
     })
 }
 
-/// A pinched region translated along an open path of lines and arcs with corners (PF1961,
-/// the pin's translate `sweep_placed`): the path is cut at its corners into smooth runs, and
-/// each run's walls are the profile, moved to the run's start, carried parallel along it
-/// ([`loop_walls`]). A translated section is the profile itself, so a corner's section is
+/// A region translated along an open path of lines and arcs with corners (the pin's
+/// translate `sweep_placed`; PF1961 pinched, PF1973 any region): the path is cut at its
+/// corners into smooth runs, and each run's walls are the profile, moved to the run's start,
+/// carried parallel along it ([`loop_walls`]). A translated section is the profile itself, so a corner's section is
 /// exact: each run starts on the run before's end vertices and rims, one edge at each corner
 /// shared by both runs' walls, and each pinch has one path per run, shared by every wall
 /// there, its fins in the region's radial order. The caps are at the path's two ends, on the
@@ -477,6 +458,7 @@ pub(super) fn build_runs(
     let with = plane.z().dot(*first.tangent) < 0.0;
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
+    let pinched = (!region.pinches().is_empty()).then_some(region);
     let mut asm = Assembly::new(&doc)?;
     let mut walls = Vec::with_capacity(runs.len());
     let mut before: Option<Vec<Walled>> = None;
@@ -524,7 +506,7 @@ pub(super) fn build_runs(
             zone,
             with,
             shape,
-            pinched: Some(region),
+            pinched,
         };
         let mut pins: Vec<Pin> = Vec::new();
         let mut made = Vec::with_capacity(loops.len());
@@ -532,8 +514,10 @@ pub(super) fn build_runs(
             let start = before.as_ref().and_then(|b| b.get(k));
             made.push(loop_walls(&mut asm, lp, &carried, &mut pins, start)?);
         }
-        let ring_faces: Vec<Vec<FaceId>> = made.iter().map(|w| w.ring.clone()).collect();
-        pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
+        if let Some(region) = pinched {
+            let ring_faces: Vec<Vec<FaceId>> = made.iter().map(|w| w.ring.clone()).collect();
+            pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
+        }
         if before.is_none() {
             start_rims = made.iter().map(|w| w.rims[0].clone()).collect();
         }
@@ -557,23 +541,13 @@ pub(super) fn build_runs(
         Frame::new(first.at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
     let end_frame =
         Frame::new(first.at + moved, way, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
-        if back {
-            r.iter().rev().map(|&e| (e, sense)).collect()
-        } else {
-            r.iter().map(|&e| (e, sense)).collect()
-        }
-    };
-    let start_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &start_rims)?
-        .iter()
-        .map(|r| ring(r, !with, Sense::Forward))
-        .collect();
-    let end_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &end_rims)?
-        .iter()
-        .map(|r| ring(r, with, Sense::Reversed))
-        .collect();
-    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
-    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    let [start, end_cap] = caps(
+        &mut asm,
+        [start_frame, end_frame],
+        [start_rims, end_rims],
+        pinched,
+        with,
+    )?;
     Ok(Made {
         body: asm.finish()?,
         faces: SweepFaces {
@@ -584,6 +558,51 @@ pub(super) fn build_runs(
             basis: None,
         },
     })
+}
+
+/// The caps at the path's two ends, on the planes of `frames` (the start's facing back along
+/// the path's way, the end's on along it), bounded by `rims`, each loop's rim edges at that
+/// end in its segment order. The rims run against each loop, which is clockwise seen from the
+/// start cap's front (with it when `with`: a profile drawn facing back, whose loops are
+/// counter-clockwise seen from there). A pinched region's caps are bounded by its walks
+/// (`Region::walks`): the loops meeting at a pinch are one loop of the cap through it, as the
+/// extrusion's caps are. [`build`]'s and [`build_runs`]' one cap code (PF1973).
+///
+/// # Errors
+///
+/// A [`Defect`] where a walk names a rim not made, or a cap face does not finish.
+fn caps(
+    asm: &mut Assembly,
+    [start_frame, end_frame]: [Frame; 2],
+    [start_rims, end_rims]: [Vec<Vec<EdgeId>>; 2],
+    pinched: Option<&Region>,
+    with: bool,
+) -> Result<[FaceId; 2], MakeError> {
+    let (start_rims, end_rims) = match pinched {
+        Some(region) => (
+            walked(&region.walks(), &start_rims)?,
+            walked(&region.walks(), &end_rims)?,
+        ),
+        None => (start_rims, end_rims),
+    };
+    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
+        if back {
+            r.iter().rev().map(|&e| (e, sense)).collect()
+        } else {
+            r.iter().map(|&e| (e, sense)).collect()
+        }
+    };
+    let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
+        .iter()
+        .map(|r| ring(r, !with, Sense::Forward))
+        .collect();
+    let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
+        .iter()
+        .map(|r| ring(r, with, Sense::Reversed))
+        .collect();
+    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
+    let end = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    Ok([start, end])
 }
 
 /// How a profile's loops are drawn at the path's two ends: its plane's points there, its

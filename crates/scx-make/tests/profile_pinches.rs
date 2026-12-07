@@ -909,3 +909,80 @@ fn a_pinched_profile_translated_round_corners_keeps_its_holes() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A pinched profile translated along a line, then round a corner onto an arc (PF1973,
+/// `along::build_runs`): the line rises 6 along the plane's normal; the arc, a quarter turn
+/// of radius `3 sqrt 2` about the plane's `y` through (3, 0, 9), leaves the line's end at 45
+/// degrees to it and rises 6 more to (0, 0, 12), its tangent never dipping to the profile's
+/// plane. The arc's run carries the profile parallel through the arc's own motion. Every
+/// section is the profile, so the volume is `A` times 12 (Cavalieri), facing the profile's
+/// normal and against it; two runs, one solid, within `1e-7`.
+#[test]
+fn a_pinched_profile_translated_along_a_line_then_round_a_corner_onto_an_arc() {
+    let doc = doc();
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
+        ..Shape::PLAIN
+    });
+    let mut failed = Vec::new();
+    for (name, drawn) in [
+        ("WR-591 plate", polygons(&[&WR591_OUTLINE, &WR591_HOLE])),
+        (
+            "two triangles",
+            polygons(&[&PLATE, &LEFT_TRIANGLE, &RIGHT_TRIANGLE]),
+        ),
+    ] {
+        let (region, plane) = region_of(&drawn, doc);
+        let want = green(&drawn).abs() * 12.0;
+        for (how, up) in [("facing", 1.0), ("facing back", -1.0)] {
+            let case = format!("{name}, {how}");
+            let o = plane.origin();
+            let at = |q: [f64; 3]| {
+                o + plane.x().as_vec() * q[0]
+                    + plane.y().as_vec() * q[1]
+                    + plane.z().as_vec() * (up * q[2])
+            };
+            let pieces = [
+                Piece::Line {
+                    from: o,
+                    to: at([0.0, 0.0, 6.0]),
+                },
+                Piece::Arc {
+                    centre: at([3.0, 0.0, 9.0]),
+                    axis: (plane.y().as_vec() * up).normalized().unwrap(),
+                    start: at([0.0, 0.0, 6.0]),
+                    angle: FRAC_PI_2,
+                },
+            ];
+            let path = Path::new(&pieces, doc.resolution()).unwrap();
+            assert_eq!(path.corners().count(), 1, "{case}");
+            let m = match sweep(
+                &region,
+                &plane,
+                &path,
+                &parallel,
+                &mut PlainCx::new().cx(&doc),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            match closed_walls(&m.body, doc) {
+                Ok((_, v)) => {
+                    if rel(v, want) > 1e-7 {
+                        failed.push(format!("{case}: volume {v} want {want}"));
+                    }
+                }
+                Err(e) => failed.push(format!("{case}: {e}")),
+            }
+            if m.faces.walls.len() != 2 {
+                failed.push(format!("{case}: runs {}", m.faces.walls.len()));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

@@ -1185,3 +1185,103 @@ fn a_bottom_moved_past_a_pin_touching_a_ribs_flat_side_builds_to_its_closed_form
         0.8 + PI * r * r,
     );
 }
+
+/// The faces of `b` whose every edge starts at `x <= at`.
+fn faces_left_of(b: &Brep, faces: &[FaceId], at: f64) -> Vec<FaceId> {
+    faces
+        .iter()
+        .copied()
+        .filter(|&p| {
+            b.face(p)
+                .unwrap()
+                .loops()
+                .flat_map(|l| {
+                    l.uses()
+                        .map(|u| u.edge().start().point().x)
+                        .collect::<Vec<_>>()
+                })
+                .all(|x| x <= at + 1e-9)
+        })
+        .collect()
+}
+
+/// The three local operations where the pin's `split_edges_at_step_corners_in` splits an
+/// edge at a gap end before its check refuses the body (an instrumented pin, ledger-offset-29
+/// handoff): `local_operation`'s `a_far_top_on_a_unit_square_plane_is_refused_as_not_sound`
+/// and `a_coplanar_neighbour_raised_off_its_twin_is_refused_as_not_sound`, and p1's
+/// `a_quarter_turned_top_is_refused_typed_not_a_port_invariant`. Each refusal comes from the
+/// plane's parameterisation the pin's tests give it (a unit square at 20 mm a unit, a frame
+/// other than the face's, a quarter-turned frame; the pin's own docs call the first a defect
+/// of its own). An scx plane is its frame only, and the geometry is a valid solid: scx builds
+/// each at its closed form, with no split at a gap end (solidcore bug
+/// `plane-parameterisation-refused`).
+#[test]
+fn the_pins_step_corner_split_cases_build_at_their_closed_forms() {
+    let doc = Document::default();
+    // a 20 cube's top moved to z = 80: 20 * 20 * 80
+    let m = scx_make::block(
+        &frame_at(0.0, 1.0),
+        [mm(20.0); 3],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let done = replace(&m.body, &[(m.faces.top, plane(80.0, 1.0))]).unwrap();
+    close(vol(&done.body), 32000.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 6);
+    // the 10 cube's top on the plane through (0, 0, 11) tilted 2 degrees about x, its frame a
+    // quarter turn from the face's: 10 * 10 * (11 + 5 tan 2)
+    let m = block();
+    let (s, c) = (
+        scx_num::fmath::sin(2.0_f64.to_radians()),
+        scx_num::fmath::cos(2.0_f64.to_radians()),
+    );
+    let tilted = Frame::new(
+        Point3::new(0.0, 0.0, 11.0),
+        Vec3::new(0.0, -s, c),
+        Vec3::new(0.0, c, s),
+    )
+    .unwrap();
+    let done = replace(
+        &m.body,
+        &[(m.faces.top, Surface::Plane(Plane::new(tilted)))],
+    )
+    .unwrap();
+    close(vol(&done.body), 100.0 * (11.0 + 5.0 * s / c));
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 6);
+    // a 60 x 40 x 20 block, its top split at x = 30 and the piece x < 30 raised 1: a step,
+    // 60 * 40 * 20 + 30 * 40
+    let b = scx_make::block(
+        &frame_at(0.0, 1.0),
+        [mm(60.0), mm(40.0), mm(20.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let cut = Surface::Plane(Plane::new(
+        Frame::new(Point3::new(30.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    let split = with_cx(|cx| {
+        scx_boolean::split_faces(
+            &b.body,
+            &[b.faces.top],
+            &[scx_boolean::Tool::Surface(&cut)],
+            cx,
+        )
+    })
+    .unwrap();
+    let pieces = split
+        .changes
+        .faces
+        .split_of(b.faces.top)
+        .unwrap()
+        .pieces
+        .clone();
+    let [piece] = faces_left_of(&split.body, &pieces, 30.0)[..] else {
+        panic!("one piece left of x = 30");
+    };
+    let done = replace(&split.body, &[(piece, plane(21.0, 1.0))]).unwrap();
+    close(vol(&done.body), 48000.0 + 1200.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().len(), 8);
+}

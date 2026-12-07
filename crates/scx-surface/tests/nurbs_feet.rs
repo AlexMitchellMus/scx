@@ -350,3 +350,47 @@ fn an_edge_off_its_face_within_the_aim_fits_as_cheaply_as_one_on_it() {
         "{units_off} units off the face, {units_on} on it"
     );
 }
+
+/// PF1977: an arc of the radius-5 circle crossing the seam of its cylinder's exact NURBS
+/// form, the form's seam on the arc's own angle zero (the form turned from `u0`, a whole
+/// number of periods), fits a pcurve whose image is the arc to the aim, as with the seam
+/// anywhere else. Before, a warm foot held at the domain's edge within the resolution's
+/// approximation of the arc was taken at each sample within it of the seam (the arc running
+/// on across the seam, its nearest point on the far side), the samples there were off by up
+/// to that, more than the aim, and the fit was refused `Missed`.
+#[test]
+fn an_arc_across_a_cylinder_forms_seam_on_its_own_angle_zero_fits_within_the_aim() {
+    use core::f64::consts::PI;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Cylinder;
+    let cyl = Cylinder::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap();
+    let arc = Curve::Circle(
+        scx_curve::Circle::new(Frame::WORLD, Length::from_mm(5.0), Sense::Forward).unwrap(),
+    );
+    // From below `-y` round through `+x` (angle 2 pi) to below `-y` on the other side.
+    let a = 0.2_f64.asin();
+    let over = Extent1d::new(1.5 * PI + a, 3.5 * PI - a).unwrap();
+    let aim = 5e-7;
+    let l = 10.0 * PI;
+    for u0 in [0.0, -l, l, 1.0, 2.5 * PI] {
+        let box_ = Extent2d::from_bounds(u0, 0.0, u0 + l, 20.0).unwrap();
+        let s = Surface::Nurbs(Arc::new(cyl.to_nurbs(&box_).unwrap()).with_smooth_periods());
+        let fit = spline_pcurve(
+            &arc,
+            &s,
+            over,
+            PcurveAim::within(aim),
+            Resolution::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("u0 {u0}: {e:?}"));
+        assert!(fit.bound <= aim, "u0 {u0}: {}", fit.bound);
+        let pc = fit.curve();
+        for i in 0..=400 {
+            let t = over.min() + (over.max() - over.min()) * f64::from(i) / 400.0;
+            let d = (s.point(pc.point(t)) - arc.point(t)).length();
+            assert!(d <= aim, "u0 {u0} at {t}: {d}");
+        }
+    }
+}
