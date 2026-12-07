@@ -32,7 +32,10 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_weld::{BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, Legs, Weld, beads};
+use scx_weld::{
+    BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, Weld, beads, between_angle,
+    meet_angle,
+};
 
 const L: f64 = 6.0;
 
@@ -273,4 +276,50 @@ fn ends_linked_within_the_tolerance_are_grouped_whatever_their_order() {
             other => panic!("{order:?}: {other:?}"),
         }
     }
+}
+
+/// A weld between two parts sized by its throat (the pin's `weld_among` with `Size::Throat`
+/// in `a_weld_between_two_parts_turned_and_read_back_is_the_weld_in_place`): the gusset's side
+/// meets the plate's top at 90 degrees ([`between_angle`] on the line where they meet, and
+/// [`meet_angle`] on the joint [`joints_between`] finds), a throat of `L / sqrt 2` gives the
+/// legs `L`, and the bead is the right triangle of legs `L` along the gusset's 45 mm foot.
+#[test]
+fn a_weld_between_two_parts_sized_by_its_throat_takes_the_legs_of_their_angle() {
+    let parts = parts();
+    let top = face_at(&parts[PLATE], [0.0, 0.0, 0.0], Vec3::Z);
+    let side = face_at(&parts[GUSSET], [0.0, 3.0, 0.0], Vec3::Y);
+    let (curve, interval) = line([15.0, 3.0, 0.0], [60.0, 3.0, 0.0]);
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let pair = [&parts[GUSSET], &parts[PLATE]];
+    let at = FaceJoint {
+        curve: curve.clone(),
+        interval,
+    };
+    let angle = between_angle(pair, [side, top], &at, &cx).unwrap();
+    assert!(
+        (angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-12,
+        "{angle}"
+    );
+    let met = meet_angle(pair, [side, top], &cx).unwrap().unwrap();
+    assert!((met - angle).abs() <= 1e-12, "{met} {angle}");
+    let legs = Legs::for_throat(mm(L / core::f64::consts::SQRT_2), angle, Crown::Flat).unwrap();
+    let joint = BeadJoint::Faces {
+        parts: [GUSSET, PLATE],
+        faces: [side, top],
+        legs,
+        curve,
+        interval,
+    };
+    let ws = welds(&parts, &[joint], 0.0).unwrap();
+    let [w] = &ws[..] else {
+        panic!("{} welds", ws.len())
+    };
+    assert_eq!(class(w.body()), Class::Solid);
+    let want = L * L / 2.0 * 45.0;
+    let v = volume(w.body());
+    assert!((v - want).abs() <= 1e-8 * want, "{v} {want}");
 }
