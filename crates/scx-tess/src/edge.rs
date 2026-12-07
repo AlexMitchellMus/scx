@@ -225,6 +225,7 @@ pub(crate) fn sample_edge_for(
         face_len,
         param_step,
         least: if start == end { 3 } else { 2 },
+        zone: spec.resolution().zone().mm(),
     };
 
     let (lo, hi) = (interval.min(), interval.max());
@@ -574,6 +575,8 @@ struct Need {
     /// crease ([`Grid::crease_params`]).
     breaks: Vec<f64>,
     least: u64,
+    /// The resolution's zone: points closer are one.
+    zone: f64,
 }
 
 /// A run of equal parameter steps.
@@ -751,7 +754,18 @@ fn open_cuts(open: Open, lo: f64, hi: f64) -> Vec<f64> {
 /// from the chord's line is its distance from the segment, each way.
 fn open_conic(edge: EdgeId, open: Open, lo: f64, hi: f64, need: &Need) -> Result<Plan, TessError> {
     let mut ends = vec![lo];
-    ends.extend(open_cuts(open, lo, hi));
+    // A cut within the zone of an end, along the curve, would be a sample at the end's vertex
+    // (PF1714: a hyperbola from a hair before its apex, cut at 0, a sample 3e-16 from its
+    // start that a planar face reads as two points at one). Its piece is merged into the next;
+    // that piece's bounds read its whole span, so they still hold. `speed` bounds `|C'|` over
+    // `[lo, hi]`, so `d speed` bounds the arc within `d` of an end.
+    let speed = open_bounds(open, hi - lo, lo.abs().max(hi.abs()), 0.0)[1];
+    let apart = |d: f64| d * speed > need.zone;
+    ends.extend(
+        open_cuts(open, lo, hi)
+            .into_iter()
+            .filter(|&t| apart(t - lo) && apart(hi - t)),
+    );
     ends.push(hi);
     let mut pieces = Vec::with_capacity(ends.len() - 1);
     let mut chord = 0.0f64;
@@ -1294,6 +1308,7 @@ mod tests {
             param_step: f64::INFINITY,
             breaks: Vec::new(),
             least,
+            zone: 0.0,
         }
     }
 

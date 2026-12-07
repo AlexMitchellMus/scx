@@ -2126,6 +2126,29 @@ impl<'a> Own<'a> {
     }
 }
 
+/// The piece of NURBS curve `curve` over the edge's interval `[ta, tb]`, where an end of the
+/// interval is an interior knot of multiplicity at least the degree: a joint where the curve
+/// may turn, so the curve past it is another edge's, not this one's (row `PF1703`: a loft's
+/// square section is one NURBS curve with a joint at each corner, and each wall's rim edge
+/// runs on it over one span). A station at such an end reads the spine from above, the next
+/// span's tangent there; on the piece the end is the domain's, read on this span. The piece
+/// is on the same parameter and evaluates bit for bit as the curve does on the interval
+/// ([`scx_nurbs::NurbsCurve::trimmed`] inserts nothing at a knot of that multiplicity).
+/// `None` where no end is such a joint: the curve is the spine as it is.
+fn own_piece(curve: &Curve, [ta, tb]: [f64; 2]) -> Option<Curve> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    let kv = n.knot_vector();
+    let d = kv.domain();
+    let joint = |t: f64| t > d.min() && t < d.max() && kv.multiplicity(t) >= kv.degree();
+    if !(joint(ta) || joint(tb)) {
+        return None;
+    }
+    let piece = n.trimmed(Extent1d::new(ta, tb)?).ok()?;
+    Some(Curve::Nurbs(Arc::new(piece)))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run<R: Reach>(
     body: &Brep,
@@ -2148,6 +2171,9 @@ fn run<R: Reach>(
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
+    // the edge's own piece where its interval ends at a joint of the curve (row PF1703)
+    let own = own_piece(curve, [ta, tb]);
+    let curve = own.as_ref().unwrap_or(curve);
     // a straight edge stored as a NURBS curve is the line it is, by the same parameter: its
     // round can be the closed form ([`closed`])
     let spine = curve.as_line().map(Curve::Line);

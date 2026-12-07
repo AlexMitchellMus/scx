@@ -506,6 +506,18 @@ impl Rules {
                     let pk = self.u.angle(third.0.x);
                     pa.min(pb) <= pk && pk <= pa.max(pb)
                 };
+                // Along a rim: both ends at one `v`, to within the zone along the surface (a
+                // rim met by an edge that runs on along it, a hair off).
+                if within && (a.0.y - b.0.y).abs() * slant <= self.zone {
+                    let v = 0.5 * (a.0.y + b.0.y);
+                    let rho = (r0 + slope * v).abs();
+                    let off = self.u.angle(third.0.x) - 0.5 * (pa + pb);
+                    let dv = third.0.y - v;
+                    let dr = (r0 + slope * third.0.y).abs() - rho;
+                    if rim_folds(rho, span, off, dv, dr) {
+                        return true;
+                    }
+                }
                 let rho = if within { ra.max(rb) } else { ra.min(rb) };
                 let s = sin(0.25 * span);
                 slanted(2.0 * rho * s * s, slant)
@@ -606,6 +618,26 @@ fn meets(at: &[(f64, f64); 3]) -> impl Iterator<Item = f64> + '_ {
         let theta = (wi * pi + wj * pj) / (wi + wj);
         theta.is_finite().then_some(theta)
     })
+}
+
+/// Whether every triangle on a ruled face's side along a rim, at radius `rho` over the angle
+/// `span`, is turned over, its third corner `off` the span's middle in angle (within the span),
+/// `dv` along the axis and `dr` in radius: the band between the rim and the third corner is
+/// narrower than the side's chord dips inside the rim (PF1714, a 0.01 chamfer's cone under a
+/// 0.07 chord). Read in the meridian plane at the third corner's angle, the chord's foot taken
+/// there: a side it misjudges is cut once more or refined as before.
+///
+/// In the meridian plane at a corner's angle `phi`, the chord lies `s(phi) = rho - rho cos(span
+/// / 2) / cos(phi - mid)` inside the rim, and a corner off it by `dv` along the axis and `dr`
+/// in radius (`dr = slope dv` on the surface) makes a triangle whose normal there agrees with
+/// the surface's just when `dv² + dr² + dr s(phi) > 0`. Turned over at the third corner, with
+/// `dr < 0`, so is every triangle refining puts on the side: a point inside is at weights
+/// `w` of the corners, its `dv` and `dr` the third's times `w_k`, and `s` concave and 0 at the
+/// side's ends, so `s` there is at least `w_k s(phi_k)`: the inequality scales by `w_k²` on the
+/// left and by at least that on the right. No point inside mends it; the side is cut.
+fn rim_folds(rho: f64, span: f64, off: f64, dv: f64, dr: f64) -> bool {
+    let dip = rho - rho * cos(0.5 * span) / cos(off);
+    dr < 0.0 && dip > 0.0 && dv * dv + dr * dr + dr * dip <= 0.0
 }
 
 /// A ruled surface's distance bound from a point `depth` inside it along its radius.

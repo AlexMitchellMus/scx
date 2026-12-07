@@ -193,6 +193,10 @@ const THROUGH_BASE: u64 = 64;
 /// A seed within this many coincidences of a step's span is on it.
 pub(super) const NEAR: f64 = 4.0;
 
+/// The steps to either side of an exit on a stretch over which the point where the surfaces
+/// touch is bracketed ([`March::stretch_touch`]): the step's length in as many parts.
+const TOUCH_SCAN: u32 = 16;
+
 /// The most steps one walk takes, as the pin's trace (`MAX_TRACE_POINTS`: upstream fails a
 /// trace on its 5000th point, "the tolerance is too small or a surface is poorly defined").
 /// A walk past it is [`SsiError::Stalled`] where it got to.
@@ -1885,10 +1889,11 @@ impl March<'_, '_> {
     /// along the unit `d`, with its node: within [`NEAR`] coincidences of the curve and at its
     /// own parameters on both surfaces. The node is made if new; the vertex is a node's, whose
     /// distance to the intersection is its distance to the curve, or the coincidence.
-    fn along_end(&mut self, e: &State, d: Vec3) -> Result<Option<(Vert, usize)>, SsiError> {
-        let Some((n, off)) = self.along_node(e)? else {
+    fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+        let Some((n, off, at)) = self.along_node(e, h)? else {
             return Ok(None);
         };
+        let e = &at;
         let [ja, jb] = &e.j;
         let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
             return Ok(None);
@@ -1906,8 +1911,13 @@ impl March<'_, '_> {
     }
 
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
-    /// [`Self::along_end`]), made if new, with the exit's distance to the curve.
-    fn along_node(&mut self, e: &State) -> Result<Option<(usize, f64)>, SsiError> {
+    /// [`Self::along_end`]), made if new, with the exit's distance to the curve and the
+    /// node's state. Two curves of the intersection meet only where the surfaces touch (where
+    /// they cross, the intersection is one curve), so the node is the point of the curve
+    /// where the normals agree ([`Self::stretch_touch`]) when one lies within the step `h`
+    /// of the exit: the exit itself is solved on a rim that is all intersection there, which
+    /// fixes no point of it (PF1685).
+    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<(usize, f64, State)>, SsiError> {
         for a in self.along {
             let f = match a
                 .curve
@@ -1931,10 +1941,85 @@ impl March<'_, '_> {
                     d.x.abs() <= self.uv_tol(e, k, 0) && d.y.abs() <= self.uv_tol(e, k, 1)
                 });
             if sheet {
-                return Ok(Some((self.made_node(e, NodeKind::Stretch), f.distance)));
+                let (at, off) = match self.stretch_touch(a, f.at, h)? {
+                    Some(t) => (t, t.gap),
+                    None => (*e, f.distance),
+                };
+                return Ok(Some((self.made_node(&at, NodeKind::Stretch), off, at)));
             }
         }
         Ok(None)
+    }
+
+    /// The point of the curve `a` within `h` of its parameter `s0` (in space) where the
+    /// surfaces touch, nearest `s0`: a root of `g(s) = (n_A x n_B) . C'(s)`, the sine of the
+    /// angle between the normals about the curve (both surfaces hold the curve, so both
+    /// normals are across it), bracketed by a sign change on [`TOUCH_SCAN`] steps out to
+    /// either side and halved until no parameter lies between the bracket's ends. Halved only
+    /// to the resolution, the node stood up to half of it along the curve from the touch,
+    /// which a vertex the two operands share there does not record (PF1685: `4.3e-6` from a
+    /// rod's and a thread's common rim vertex, their uses that far apart in uv). `None`
+    /// where `g` changes sign nowhere in the window (the exit stands as solved).
+    fn stretch_touch(&mut self, a: &Along<'_>, s0: f64, h: f64) -> Result<Option<State>, SsiError> {
+        let at = |m: &Self, s: f64| -> Option<(State, f64)> {
+            let [pa, pb] = a.pcurves;
+            let st = m.state([pa.point(s), pb.point(s)])?;
+            let [ja, jb] = st.j;
+            let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
+            Some((st, ja.normal()?.cross(jb.normal()?).dot(tau)))
+        };
+        let Some((_, g0)) = at(self, s0) else {
+            return Ok(None);
+        };
+        let speed = a.curve.jet::<1>(s0, Approach::Above).d[0].length();
+        if !(speed > 0.0 && h > 0.0) {
+            return Ok(None);
+        }
+        let ds = h / speed / f64::from(TOUCH_SCAN);
+        // The nearest bracket: the steps outward on both sides in turn.
+        let mut last = [(s0, g0); 2];
+        let mut bracket = None;
+        'scan: for i in 1..=TOUCH_SCAN {
+            for (k, dir) in [-1.0, 1.0].into_iter().enumerate() {
+                let s = a.over.clamp_value(s0 + dir * ds * f64::from(i));
+                self.budget.charge(1)?;
+                let Some((_, g)) = at(self, s) else { continue };
+                let Some(&(sp, gp)) = last.get(k) else {
+                    continue;
+                };
+                if g == 0.0 || (g < 0.0) != (gp < 0.0) {
+                    bracket = Some(if dir < 0.0 {
+                        [(s, g), (sp, gp)]
+                    } else {
+                        [(sp, gp), (s, g)]
+                    });
+                    break 'scan;
+                }
+                if let Some(l) = last.get_mut(k) {
+                    *l = (s, g);
+                }
+            }
+        }
+        let Some([(mut lo, mut glo), (mut hi, _)]) = bracket else {
+            return Ok(None);
+        };
+        loop {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            let mid = 0.5 * (lo + hi);
+            if !(mid > lo && mid < hi) {
+                break;
+            }
+            let Some((_, g)) = at(self, mid) else {
+                return Ok(None);
+            };
+            if g != 0.0 && (g < 0.0) == (glo < 0.0) {
+                (lo, glo) = (mid, g);
+            } else {
+                hi = mid;
+            }
+        }
+        Ok(at(self, 0.5 * (lo + hi)).map(|(st, _)| st))
     }
 
     /// The arcs from node `n` along `d`.
@@ -2238,7 +2323,7 @@ impl March<'_, '_> {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
                 if exit.is_some()
-                    && let Some((v, n)) = self.along_end(&next, fr.t * sign)?
+                    && let Some((v, n)) = self.along_end(&next, fr.t * sign, h)?
                 {
                     verts.push(v);
                     runs.push(Run {
@@ -2325,7 +2410,7 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
-                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign)? {
+                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign, h)? {
                             verts.push(v);
                             runs.push(Run {
                                 verts,

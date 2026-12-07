@@ -526,6 +526,21 @@ pub fn pcurve_standing(
     {
         return Ok((pc, fit));
     }
+    // A circle or an ellipse on a sweep's end rim (its conic generator where the motion
+    // starts or stops: a round thread's start face meets its screw wall there): `u` fixed,
+    // `v` the generator's turn parameter of the curve's angle (PF1685).
+    if let Surface::Procedural(s) = surface
+        && let Some((pc, fit)) = sweep_rims(curve, s, over)
+            .into_iter()
+            .flatten()
+            .find_map(|pc| {
+                lifted(&pc, curve, surface, &ts, &points, tol)
+                    .ok()
+                    .map(|fit| (pc, fit))
+            })
+    {
+        return Ok((pc, fit));
+    }
     for (i, (&t, &p)) in ts.iter().zip(&points).enumerate() {
         let miss = distance(surface, p).ok_or(no_form)?;
         // NaN refuses (07 §6 rule 5).
@@ -1769,6 +1784,71 @@ fn meridians(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 
             }
         }
         _ => {}
+    }
+    out
+}
+
+/// The pcurves a circle or an ellipse may have on a sweep's end rims (row PF1685): the rim
+/// at each end `u` of the motion is the conic generator carried there, `S(u, v) = M(u)(o +
+/// a cos + b sin)` at the generator's turn parameter `v`. Read back from the surface's own
+/// points at the angles `0`, `pi / 2` and `pi` (exact for the rigid motion of a screw), its
+/// angle of a curve point gives `v` as an [`AngleLine2`] along `v` at that `u`, as
+/// [`meridians`] gives a revolution's conic generator. Of the angle's turns the one whose
+/// `v` at the interval's middle is nearest the range is kept. The caller's lifting check
+/// decides; a motion with a law that bends the rim off a conic fails it.
+fn sweep_rims(curve: &Curve, s: &Procedural, over: Extent1d) -> [Option<Curve2>; 2] {
+    let mut out = [None, None];
+    let Definition::Sweep(w) = s.definition() else {
+        return out;
+    };
+    if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
+        || !matches!(w.generator(), Generator::Conic { .. })
+    {
+        return out;
+    }
+    let range = w.range();
+    let reach = 1e-9 * (range.max() - range.min());
+    let inside = |v: f64| (range.min() - reach..=range.max() + reach).contains(&v);
+    let (t0, t1) = (over.min(), over.max());
+    let tm = 0.5 * (t0 + t1);
+    // A quarter of the interval at most (a whole turn's middle is ambiguous).
+    let tq = t0 + 0.25 * (t1 - t0).min(PI);
+    let ParamDomain::Bounded(window) = s.domain().u else {
+        return out;
+    };
+    for (slot, u) in out.iter_mut().zip([window.min(), window.max()]) {
+        let at = |phi: f64| s.point(Point2::new(u, TURN.parameter(phi)));
+        let (p0, p1, p2) = (at(0.0), at(FRAC_PI_2), at(PI));
+        let origin = p0 + (p2 - p0) * 0.5;
+        let (a, b) = (p0 - origin, p1 - origin);
+        let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
+        let det = aa * bb - ab * ab;
+        if det.is_nan() || det.abs() <= f64::EPSILON * aa * bb {
+            continue;
+        }
+        let angle = |q: Point3| {
+            let d = q - origin;
+            let (da, db) = (d.dot(a), d.dot(b));
+            fmath::atan2((aa * db - ab * da) / det, (bb * da - ab * db) / det)
+        };
+        let (th0, thq) = (angle(curve.point(t0)), angle(curve.point(tq)));
+        let d = (thq - th0 + PI).rem_euclid(TAU) - PI;
+        let sense = if d >= 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let start = th0 - sense.sign() * t0;
+        let vm = TURN.parameter(start + sense.sign() * tm);
+        let mid = 0.5 * (range.min() + range.max());
+        let start = start - (vm - mid).round() * TAU;
+        let v = |t: f64| TURN.parameter(start + sense.sign() * t);
+        if !(inside(v(t0)) && inside(v(t1))) {
+            continue;
+        }
+        *slot = AngleLine2::new(TURN, AngleAxis::V, start, sense, u, 0.0)
+            .ok()
+            .map(Curve2::AngleLine);
     }
     out
 }
