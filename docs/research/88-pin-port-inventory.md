@@ -50733,6 +50733,36 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+## PF1707 as built (12-06)
+
+`scx_planar::general::legs_turn_less_than_half` (cubics and Béziers): the bisector is now taken
+between the hull's extreme control legs (most clockwise and most counter-clockwise, picked by
+exact cross products), not the end legs. An S-cubic's end legs are parallel, so the old bisector
+put the middle leg behind it and the region was refused `Degenerate::Turns`. The tangent is a
+convex combination of the legs, so it stays in their cone; the final exact dot test proves every
+leg on the bisector's positive side, so the result is still a proof (certified), and a wrong
+pick can only refuse. Legs spanning a half turn or more are still refused (bisector zero or a
+leg behind it). Tests: `general_segments::an_s_cubic_whose_legs_span_less_than_a_half_turn_is_a_region_edge`
+(both gist S-cubics, areas against Simpson quadrature),
+`a_cubic_whose_legs_span_past_a_half_turn_is_still_refused`. None removed. sampled: none.
+retries: none. slow-downs: none (a linear pass over at most a few legs, exact arithmetic as before).
+solidcore bugs: not checked against the pin's run. pin-shape: none.
+
+## PF1708 as built (12-06)
+
+`scx_p21::product::transformation` (the reader that decides which written item is `item_1`):
+a file may write `transform_item_1` in `rep_2`'s items (a non-conformant exporter habit), and
+the reader swaps the items on that evidence. The evidence was one-sided: `transform_item_1`
+held only by `rep_2` swapped, even when `transform_item_2` was held only by `rep_2` too. With
+both items in the assembly's representation (the repro: SolidCraft's `two_instance_assembly`
+with the part's placement moved into the assembly's rep) the child was placed inverted. Now a
+swap needs evidence for it and none for the written order; where the two items' evidence
+disagrees (both in one representation) they are read as ISO writes them, item_1 -> item_2.
+Test: `scx-step products::items_both_in_the_assemblys_representation_are_read_as_written`
+(both relationship directions; failed before the fix, translation -754 for +754). The swapped
+writing tests (`the_child_sits_at_the_parent_placement_...`) are unchanged and pass. None
+removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: not checked against
+the pin's run. pin-shape: none.
 
 ## blend-rails5 port slice 1 as built (12-06, PF1664 rest): a concave N x N corner on a sphere
 
