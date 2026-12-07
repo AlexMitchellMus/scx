@@ -116,6 +116,7 @@ pub fn tight_boxes(body: &Brep, e: Entity, cx: &mut Cx<'_>) -> Result<TightBox, 
         scratch: cx.scratch,
         budget: &mut budget,
         stop: cx.stop,
+        floor: UNSEEDED,
     };
     run.entity(e)
 }
@@ -165,6 +166,7 @@ pub fn tight_box_charged(
         scratch,
         budget,
         stop,
+        floor: UNSEEDED,
     };
     run.entity(e).map(|b| b.outer)
 }
@@ -191,6 +193,7 @@ pub fn tight_body_boxes(body: &Brep, cx: &mut Cx<'_>) -> Result<TightBox, BodyqE
         scratch: cx.scratch,
         budget: &mut budget,
         stop: cx.stop,
+        floor: UNSEEDED,
     };
     run.whole()
 }
@@ -203,6 +206,91 @@ struct Run<'a> {
     scratch: &'a mut Scratch,
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// What the box so far already holds, per side ([`slot`]): a search of an edge or face
+    /// passes over what lies at or below it ([`Run::whole`]); `-inf` (nothing) for an entity
+    /// boxed on its own.
+    floor: [f64; 6],
+}
+
+/// A floor's bits, as a memo entry keeps them: an answer searched above one floor is not
+/// another's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Floor([u64; 6]);
+
+/// A floor owns nothing on the heap.
+impl Weigh for Floor {
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+/// No floor: every side is searched in full.
+const UNSEEDED: [f64; 6] = [f64::NEG_INFINITY; 6];
+
+/// The index of a side in a floor: `axis` and `sign` (`+1` for the largest coordinate, `-1`
+/// for the least, as the searches take `sign * coordinate`).
+fn slot(axis: usize, sign: f64) -> usize {
+    2 * axis + usize::from(sign < 0.0)
+}
+
+/// What the body's pass has boxed so far ([`Run::whole`]), per side ([`slot`]) as the
+/// largest `sign * coordinate`: the outer side (grown, certified) and the inner one (a
+/// value reached at a point of the body).
+struct SoFar {
+    outer: [f64; 6],
+    inner: [f64; 6],
+}
+
+impl SoFar {
+    /// The floor for an entity grown by `margin`: per side, the least of the inner side and
+    /// the outer side less `margin` (rounded down). A point at or below it is in the box so
+    /// far once grown by `margin`, and no higher than a value the body reaches, so a search
+    /// that passes over it changes neither box.
+    fn floor(&self, margin: f64) -> [f64; 6] {
+        let mut f = UNSEEDED;
+        for (i, x) in f.iter_mut().enumerate() {
+            if let (Some(&o), Some(&n)) = (self.outer.get(i), self.inner.get(i)) {
+                *x = n.min(round_down(o - margin));
+            }
+        }
+        f
+    }
+
+    /// Adds an entity's raw box searched above `floor`, grown by `margin` and met with its
+    /// `loose` box: a side whose search found nothing above the floor adds nothing outside
+    /// (the box so far holds it); every inner side is a value reached.
+    fn add(&mut self, raw: TightBox, floor: [f64; 6], margin: f64, loose: Option<Extent3d>) {
+        let sides = |b: Extent3d| {
+            let (lo, hi) = (b.min(), b.max());
+            [hi.x, -lo.x, hi.y, -lo.y, hi.z, -lo.z]
+        };
+        let (out, inn) = (sides(raw.outer), sides(raw.inner));
+        let cap = loose.map_or([f64::INFINITY; 6], sides);
+        for i in 0..6 {
+            let (Some(&o), Some(&n), Some(&f), Some(&c)) =
+                (out.get(i), inn.get(i), floor.get(i), cap.get(i))
+            else {
+                continue;
+            };
+            if let Some(x) = self.inner.get_mut(i) {
+                *x = x.max(n);
+            }
+            if o > f
+                && let Some(x) = self.outer.get_mut(i)
+            {
+                *x = x.max(round_up(o + margin).min(c));
+            }
+        }
+    }
+
+    fn boxes(&self) -> Option<TightBox> {
+        let [ox, nx, oy, ny, oz, nz] = self.outer;
+        let [ix, jx, iy, jy, iz, jz] = self.inner;
+        Some(TightBox {
+            outer: Extent3d::from_bounds(-nx, -ny, -nz, ox, oy, oz)?,
+            inner: Extent3d::from_bounds(-jx, -jy, -jz, ix, iy, iz)?,
+        })
+    }
 }
 
 /// What an edge's raw box is computed from.
@@ -378,28 +466,59 @@ impl Run<'_> {
         }
     }
 
+    /// The body's box as the pin's pass builds it (`SmBrep::CalculateTightBoundingBox`,
+    /// `query/brep.rs`: each face's tight box only where its loose box is not inside the box
+    /// so far): each face, wire edge and lone vertex in turn, every search (a face's edges
+    /// and interior) passing over what the box so far already holds ([`SoFar::floor`]), so a
+    /// face whose sides are all inside it reads its ends and first cells and stops. Per side,
+    /// not per box as the pin's: a face inside on five sides is searched on the sixth only.
+    /// Each entity's answer is kept with its floor (a warm call reaches the same floors).
     fn whole(&mut self) -> Res<TightBox> {
-        let mut hull: Option<TightBox> = None;
-        let add = |b: TightBox, h: &mut Option<TightBox>| {
-            *h = Some(h.map_or(b, |x| x.union(b)));
+        let mut so_far = SoFar {
+            outer: UNSEEDED,
+            inner: UNSEEDED,
         };
-        for face in self.body.faces() {
-            let b = self.face_box(face)?;
-            add(b, &mut hull);
-        }
-        for edge in self.body.edges() {
-            if edge.is_wire() {
-                let b = self.edge_box(edge.id())?;
-                add(b, &mut hull);
+        // The defect for a box that does not close, named by the first entity added (each
+        // side of a finite search is finite, so only a NaN can leave one open).
+        let mut fail: Option<BodyqError> = None;
+        let res: Res<()> = (|| {
+            for face in self.body.faces() {
+                let margin = self.margin(face.accuracy().map(|a| a.length().mm()));
+                self.floor = so_far.floor(margin);
+                let raw = self.face_raw(face)?;
+                so_far.add(raw, self.floor, margin, face.bounding_box());
+                self.floor = UNSEEDED;
+                fail.get_or_insert_with(|| {
+                    BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() })
+                });
             }
-        }
-        for v in self.body.vertices() {
-            if v.edges().next().is_none() {
-                let b = self.entity(Entity::Vertex(v.id()))?;
-                add(b, &mut hull);
+            for edge in self.body.edges() {
+                if edge.is_wire() {
+                    let margin = self.margin(edge.accuracy().map(|r| r.acc.length().mm()));
+                    let raw = self.edge_raw(edge.id())?;
+                    so_far.add(raw, UNSEEDED, margin, edge.bounding_box());
+                    fail.get_or_insert_with(|| {
+                        BodyqError::Defect(BodyqDefect::NoEdgeBox { edge: edge.id() })
+                    });
+                }
             }
-        }
-        hull.ok_or(BodyqError::Refused(BodyqRefusal::EmptyBody))
+            for v in self.body.vertices() {
+                if v.edges().next().is_none() {
+                    let b = self.entity(Entity::Vertex(v.id()))?;
+                    so_far.add(b, UNSEEDED, 0.0, None);
+                    fail.get_or_insert_with(|| {
+                        BodyqError::Defect(BodyqDefect::NoNormal {
+                            at: Entity::Vertex(v.id()),
+                        })
+                    });
+                }
+            }
+            Ok(())
+        })();
+        self.floor = UNSEEDED;
+        res?;
+        let fail = fail.ok_or(BodyqError::Refused(BodyqRefusal::EmptyBody))?;
+        so_far.boxes().ok_or(fail)
     }
 
     /// How far a box is grown for an entity of accuracy `acc` (mm), rounded up.
@@ -663,11 +782,12 @@ impl Run<'_> {
             .flatten()
             .fold(0.0, |m: f64, (_, _, e)| m.max(in_reach(e)));
         let tol = self.tol(scale);
-        let key = face_key(&input, tol);
+        let floor = self.floor.map(f64::to_bits);
+        let key = face_key(&input, tol, &floor);
         let margin = input.margin;
         let miss = match self
             .scratch
-            .memo::<(FaceIn, u64), TightBox>(key, (input, tol.to_bits()))
+            .memo::<((FaceIn, u64), Floor), TightBox>(key, ((input, tol.to_bits()), Floor(floor)))
         {
             Memo::Hit(hit) => return hit.charge(|w| self.charge(w)),
             Memo::Miss(miss) => miss,
@@ -709,6 +829,10 @@ impl Run<'_> {
                     }
                 };
                 let on_edges = side_of(edges);
+                // What the body's box so far holds ([`Run::whole`]; unseeded when the face is
+                // boxed alone): an interior at or below it adds nothing, so it is not searched.
+                let floor = self.floor.get(slot(axis, sign)).copied();
+                let seen = floor.map_or(on_edges, |f| on_edges.max(f));
                 let mut reached = side_of(edges_in);
                 // The closed forms first (the "sure box": the boundary's closed forms and the
                 // surface's own extreme): a plane or cylinder has no interior extreme to add,
@@ -721,8 +845,8 @@ impl Run<'_> {
                         if at == Some(UvSide::Inside) {
                             reached = reached.max(value);
                         }
-                        if top <= on_edges + tol {
-                            Some(on_edges.max(top))
+                        if top <= seen + tol {
+                            Some(seen.max(top))
                         } else {
                             match at {
                                 Some(UvSide::Inside) => Some(top),
@@ -754,9 +878,9 @@ impl Run<'_> {
                         (c, _) => c,
                     };
                     match cap {
-                        Some(c) if c <= on_edges + tol => on_edges.max(c),
+                        Some(c) if c <= seen + tol => seen.max(c),
                         _ => {
-                            let side = self.interior_max(face, uv, axis, sign, on_edges, tol)?;
+                            let side = self.interior_max(face, uv, axis, sign, seen, tol)?;
                             reached = reached.max(side.inner);
                             side.outer
                         }
@@ -1372,8 +1496,9 @@ fn edge_words(input: &EdgeIn, w: &mut Vec<u64>) {
 
 /// A face's scratch key: its tolerance and each use's edge ends. The entry holds the full
 /// input, so this need only spread faces.
-fn face_key(input: &FaceIn, tol: f64) -> u64 {
+fn face_key(input: &FaceIn, tol: f64, floor: &[u64; 6]) -> u64 {
     let mut w = vec![TAG_FACE, tol.to_bits()];
+    w.extend(floor);
     for lp in &input.loops {
         w.push(lp.len() as u64);
         for (_, _, e) in lp {
