@@ -58798,3 +58798,39 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+## ledger-blend-44 port slice 2 as built (12-06, area-ledger-blend44-2)
+
+Builder ledger-blend-44. The fillet_exact build decisions, two small blend partials and the curved end
+cut of #26204, checked at pin 303f928276.
+
+- `fillet_exact::classify_exact_blend` -> ported: `scx_surface::blend::exact::analyse` (line, circle,
+  still ball, law cone), `closed::still` (#2403, #2652) and `two_distance_conic` (#26150). The conic,
+  the conic pair, the nodal quartic and the circle-spine conic are built as certified nets: the same
+  faces, cost only (SD32, after parity). Placements are decided to rounding, not body tolerance.
+- `fillet_exact::exact_fillet_geom_of_class` -> ported, arm by arm: the line two-offset (#22797) is
+  `closed::chord`'s plane (`chamfer_notched_loop.rs`); the circle linear arm behind WR-421 (fix flag
+  `fillet_chamfer_cone_on_arc`, off by default) is the exact cone (truth over pin); the point is
+  `closed::still`; rational spine classes are nets. Only SD32 is left.
+- `blend_corner::end::end_face_runs_on_past_side_edge` -> ported. Its callers: the end on an end face
+  cut (`run_out.rs` `a_round_ending_in_an_earlier_round_matches_the_pin`, #2364);
+  `fit_of_end_past_side_edges`, which the pin asks before the build and scx only after a failure
+  (`geom::end_fit`), so such ends build; the #23834 block, `turned_back::end_face_runs_on` with
+  `EndAt::Cuts` (PF1863, `rib_top_round.rs`). No overlap with blend-42's cap_end at-vertex or PF1953.
+- `fillet_solver::p3::process_full_roll_over` -> ported: PF1892 is built (`full_roll_over.rs`, no
+  ignored tests). The pin's tangent side-edge refusal is `tangent_roll::decide`, taken up front.
+- `fillet_cliff_overflow::cut_fillet_at_open_end` stays partial, one gap closed. Pin #26204 cuts the
+  round at an end face continued as itself. Checked by pin probes on a 10 x 20 x 30 box whose y = 20 end
+  is cut by a curved face, its top edge x = 10 rounded past the cliff (r above 10): a cylinder (already
+  tested) and a sphere build at the pin's volume to 1e-10. A cone did not: its edges with the box's side
+  planes are hyperbolas, and `crease::meets_end` read only line and circle edges, so `curved_cap`
+  refused `NotPlane` where the pin builds (5119.5545225165 at r 10.01). `meets_end` now meets an
+  ellipse, hyperbola or parabola in the rail's plane in closed form (`conic_meets`, one quadratic; a
+  false root is dropped by the existing foot on the edge within tolerance). Still open: a NURBS edge
+  there, and an end where every rail ends on the curved face (`curved_cap` refuses; no case found
+  where the pin builds one).
+- Tests: added `cylinder_end_overflow::an_overflow_past_a_conical_end_is_cut_by_the_cone_continued`,
+  r 6, 9.9, 10.01 and 12 against a closed-form volume (two-dimensional Simpson of the cone's cut and
+  the round's corner section, checked against the pin's volumes to 1e-12). Removed: none.
+- Cost: the new arms run only for a conic edge at a curved end face, one quadratic per edge where the
+  round used to refuse. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
