@@ -221,6 +221,23 @@ impl Torus {
         })
     }
 
+    /// Bounds of `|S_uu|`, `|S_uv|` and `|S_vv|` at every `uv`: with `e`, `w` the turns'
+    /// cosine and sine pairs (along the radial and the axis), `S_uu = (R + r cos) e''`,
+    /// `S_uv = r cos' e'` and `S_vv = r w''`, so `(|R| + r) a2`, `r a1^2` and `r a2` for the
+    /// arcs' rates `a1`, `a2` ([`Arcs::rates_most`]). So the image of a uv chord `(du, dv)`
+    /// leaves the chord between its ends' points by at most an eighth of
+    /// `M_uu du^2 + 2 M_uv |du dv| + M_vv dv^2` (PF1723).
+    #[must_use]
+    pub fn second_partials_most(&self) -> [f64; 3] {
+        let [a1, a2] = TURN.rates_most();
+        let pad = 1.0 + 4.0 * f64::EPSILON;
+        [
+            (self.major.abs() + self.minor) * a2 * pad,
+            self.minor * a1 * a1 * pad,
+            self.minor * a2 * pad,
+        ]
+    }
+
     /// STEP's `(u, v)` at `uv`: both angles in radians.
     #[must_use]
     pub fn to_step(&self, uv: Point2) -> Point2 {

@@ -45,6 +45,7 @@ mod recognize;
 mod ruled_strip;
 mod same_revolution;
 mod seam_moved_extrusion;
+mod second_partials;
 mod skinned;
 mod src_b_truth;
 mod surface_shape;

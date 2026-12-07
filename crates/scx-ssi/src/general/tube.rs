@@ -33,6 +33,21 @@
 //! (`square_curvature`). The exact points at the span's ends are within their forward
 //! errors of the vertices.
 //!
+//! With parallel axes the levels' factors of `Q` read `R + r - rho = (g_t + 2 B sin^2(th/2))
+//! / (R + r + rho)` and `rho - (R - r) = (g_b + 2 B cos^2(th/2)) / (rho + R - r)`
+//! (`th = t - beta`, `g_t = (R + r)^2 - (d + r_k)^2`, `g_b = (d - r_k)^2 - (R - r)^2`). Where
+//! an extreme touches its level its gap is nothing but rounding, and with it set to zero
+//! the signed root is `w = sqrt(2 B) sin(th/2) sqrt(G)` at the top (`cos(th/2)` at the
+//! bottom), `G` the other factor over the denominators, smooth through the node while the
+//! other factor stays off zero. Within a quarter turn of a touched node the points come from
+//! this factored form (its root keeps its relative accuracy where `Q` falls to zero, where
+//! `sqrt(Q)` loses half the digits), and a span's chord leaves this ideal curve by at most
+//! `(r_k + |w''|) dt^2 / 8`, `|w''|` enclosed over the span in intervals (`jet_beside`). The
+//! true curve stands from the ideal one by at most `sqrt(|g| G)`, or `|g| G / (2 |w|)` off
+//! the node, for the gap as computed (the vertices) and for its bound against the
+//! surfaces' own (the rounding of `R + r`, `d + r_k` and `d`): a few tenths of a micron
+//! here, which the node's reach adds too.
+//!
 //! # The closed form, parallel axes
 //!
 //! In the torus's own axes (centre at the origin, `Z` its axis times its sense) the
@@ -75,6 +90,8 @@ use std::sync::Arc;
 use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::trig::Trig as _;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -86,7 +103,6 @@ use super::net::up;
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
 };
-use super::zeros::derivative_bounds;
 
 use core::f64::consts::{PI, TAU};
 
@@ -132,6 +148,13 @@ struct Pair<'s> {
     kappa: f64,
     /// Which closed form.
     form: Form,
+    /// For parallel axes: whether `rho`'s greatest (at `t = beta`) and least (at
+    /// `beta + pi`) touch the outer and inner levels (nodes there, set from the walks), the
+    /// gaps `outer^2 - hi^2` and `lo^2 - inner^2` as computed, and how far the computed gaps
+    /// may stand from the surfaces' own (module docs, "Beside a node").
+    touched: [bool; 2],
+    gaps: [f64; 2],
+    gap_err: [f64; 2],
 }
 
 /// The two pairs this module answers (module docs).
@@ -169,6 +192,15 @@ impl Way {
     fn side(sigma: f64) -> Self {
         Self { sigma, s: 1.0 }
     }
+}
+
+/// [`Pair::jet_beside`]'s enclosures over a span.
+#[derive(Clone, Copy, Debug)]
+struct Beside {
+    w1: f64,
+    w2: f64,
+    g: f64,
+    least: f64,
 }
 
 /// A point of the closed form: its angle on the cylinder, its height off the torus's plane,
@@ -270,6 +302,9 @@ impl<'s> Pair<'s> {
                 c: [0.0; 2],
                 kappa,
                 form,
+                touched: [false; 2],
+                gaps: [0.0; 2],
+                gap_err: [0.0; 2],
             });
         }
         let c = [o.dot(xt), o.dot(yt)];
@@ -277,6 +312,20 @@ impl<'s> Pair<'s> {
         let ex = [xk.dot(xt), xk.dot(yt)];
         let ey = [yk.dot(xt), yk.dot(yt)];
         let beta = fmath::atan2(c[0] * ey[0] + c[1] * ey[1], c[0] * ex[0] + c[1] * ex[1]);
+        // The touches' gaps: each difference of levels is exact where they are near
+        // (Sterbenz), its sum and product round once. Against the surfaces' own, `R + r` and
+        // `d + r_k` (or `|d - r_k|`) round once each and `d` carries the rounding of `o` and
+        // of its two dot products (`2 eps` of `|o|`'s parts) and of its root.
+        let eps = f64::EPSILON;
+        let (outer, inner) = (big + small, big - small);
+        let (hi, lo) = (d + rk, (d - rk).abs());
+        let e_d = up(3.0 * eps * (o.x.abs() + o.y.abs() + o.z.abs()) + eps * d);
+        let gap = |a: f64, b: f64| {
+            let g = (a - b) * (a + b);
+            let e = up(2.0 * eps * g.abs() + (a + b) * (0.5 * eps * (a + b) + e_d));
+            (g, e)
+        };
+        let ((gt, et), (gb, eb)) = (gap(outer, hi), gap(lo, inner));
         Some(Self {
             torus,
             cyl,
@@ -302,6 +351,9 @@ impl<'s> Pair<'s> {
             c,
             kappa,
             form,
+            touched: [false; 2],
+            gaps: [gt, gb],
+            gap_err: [et, eb],
         })
     }
 
@@ -325,6 +377,9 @@ impl<'s> Pair<'s> {
         ];
         let rho = fmath::hypot(q[0], q[1]);
         let (big, small) = (self.big, self.small);
+        if let Some(top) = self.beside(t) {
+            return self.at_beside(t, way, rho, top);
+        }
         let qq = (small - rho + big) * (small + rho - big);
         let w = sigma * qq.max(0.0).sqrt();
         // the cylinder's height of the torus's height `w`
@@ -359,6 +414,123 @@ impl<'s> Pair<'s> {
             off: rho - big,
             fe,
         }
+    }
+
+    /// The gap of the node at the top (`top`) or the bottom, as computed, and its error.
+    fn gap(&self, top: bool) -> (f64, f64) {
+        let [gt, gb] = self.gaps;
+        let [et, eb] = self.gap_err;
+        if top { (gt, et) } else { (gb, eb) }
+    }
+
+    /// For parallel axes, the touched node whose quarter turn holds the cylinder's angle `t`:
+    /// `Some(true)` at `t = beta`, `Some(false)` at `beta + pi`.
+    fn beside(&self, t: f64) -> Option<bool> {
+        if self.form != Form::Parallel {
+            return None;
+        }
+        let th = wrap(t - self.beta, TAU).abs();
+        if self.touched[0] && th <= 0.5 * PI {
+            Some(true)
+        } else if self.touched[1] && th >= 0.5 * PI {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// [`Pair::at`] beside a touched node (`top` as [`Pair::beside`]), from the factored
+    /// form `Q = (g_t + 2 B sin^2(th / 2)) (g_b + 2 B cos^2(th / 2)) / D` (module docs,
+    /// "Beside a node"), whose root keeps its relative accuracy where `Q` falls to zero.
+    fn at_beside(&self, t: f64, way: Way, rho: f64, top: bool) -> Pt {
+        let eps = f64::EPSILON;
+        let (big, small) = (self.big, self.small);
+        let th = wrap(t - self.beta, TAU);
+        let (sh, ch) = fmath::sin_cos(0.5 * th);
+        let ft = self.gaps[0] + self.b2 * (2.0 * sh * sh);
+        let fb = self.gaps[1] + self.b2 * (2.0 * ch * ch);
+        let dd = (big + small + rho) * (rho + big - small);
+        let qq = ft * fb / dd;
+        let w = way.sigma * qq.max(0.0).sqrt();
+        let (st, ct) = fmath::sin_cos(t);
+        let v = (w + self.h0) * self.s;
+        let p = self.ok + (self.xk * ct + self.yk * st) * self.rk + self.zk * v;
+        let reach = self.reach(&p);
+        let res = self.residual(&p);
+        // The root to 16 units of its own, and `th`'s rounding (`t - beta` and the half)
+        // times the most `|w'|` about it; the placement adds its own rounding.
+        let e_th = up(2.0 * eps * (t.abs() + self.beta.abs() + TAU));
+        let slope = self
+            .jet_beside(Ivl::new(th - e_th, th + e_th), top)
+            .map_or(f64::INFINITY, |j| j.w1);
+        let fe =
+            up(16.0 * eps * w.abs() + slope * e_th + 8.0 * eps * (w.abs() + self.h0.abs() + reach));
+        let (stt, _) = self.steps(&p);
+        Pt {
+            t,
+            way,
+            w,
+            p,
+            st: stt,
+            sk: [t, v],
+            res,
+            off: rho - big,
+            fe,
+        }
+    }
+
+    /// Over the cylinder's angles `th` from `beta`, beside the node at `th = 0` (`top`) or
+    /// at `pi`, enclosures of the ideal curve's (its touch exact) `|w'|` and `|w''|`, the
+    /// most of `G` and the least of the ideal `|w|` (module docs, "Beside a node"); `None`
+    /// where an enclosure is not finite or the other factor reaches zero.
+    fn jet_beside(&self, th: Ivl, top: bool) -> Option<Beside> {
+        let f = Ivl::from;
+        let (one, two) = (f(1.0), f(2.0));
+        let (s, c) = th.sin_cos();
+        let (sh, ch) = (th * f(0.5)).sin_cos();
+        let (a2, b2) = (f(self.a2), f(self.b2));
+        let big = f(self.big);
+        let (outer, inner) = (big + f(self.small), big - f(self.small));
+        let rho2 = a2 + b2 * c;
+        if !rho2.is_positive() {
+            return None;
+        }
+        let rho = rho2.sqrt();
+        // `w = sqrt(2 B) k sqrt(G)`, `G = n / D`: `k` the half angle's sine at the top, its
+        // cosine at the bottom, `n` the other factor
+        let (n, n1, n2, k, k1, k2) = if top {
+            let n = f(self.gaps[1]) + b2 * (one + c);
+            (n, -(b2 * s), -(b2 * c), sh, ch * f(0.5), -(sh * f(0.25)))
+        } else {
+            let n = f(self.gaps[0]) + b2 * (one - c);
+            (n, b2 * s, b2 * c, ch, -(sh * f(0.5)), -(ch * f(0.25)))
+        };
+        let d = (outer + rho) * (rho + inner);
+        let r1 = -(b2 * s) / (two * rho);
+        let r2 = (-(b2 * c) - two * r1 * r1) / (two * rho);
+        let rr = two * rho + two * big;
+        let d1 = rr * r1;
+        let d2 = two * r1 * r1 + rr * r2;
+        let g = n / d;
+        if !g.is_positive() {
+            return None;
+        }
+        let g1 = (n1 - g * d1) / d;
+        let g2 = (n2 - two * g1 * d1 - g * d2) / d;
+        let q = g.sqrt();
+        let q1 = g1 / (two * q);
+        let q2 = (g2 - two * q1 * q1) / (two * q);
+        let sb = (two * b2).sqrt();
+        let w1 = sb * (k1 * q + k * q1);
+        let w2 = sb * (k2 * q + two * k1 * q1 + k * q2);
+        let least = (sb * k * q).mig();
+        let j = Beside {
+            w1: w1.mag(),
+            w2: w2.mag(),
+            g: g.hi,
+            least,
+        };
+        (j.w1.is_finite() && j.w2.is_finite() && j.g.is_finite()).then_some(j)
     }
 
     /// `p`'s exact distances to the torus and to the cylinder (rounding included).
@@ -644,11 +816,14 @@ struct Bounds {
 
 struct Ctx<'a> {
     p: &'a Pair<'a>,
-    /// Second-partial bounds of the torus's and the cylinder's uv over their extents.
-    d2: [f64; 2],
+    /// Bounds of `|S_uu|`, `|S_uv|`, `|S_vv|` of the torus's and the cylinder's uv, at every
+    /// uv.
+    d2: [[f64; 3]; 2],
     bar: f64,
-    /// The nodes' points.
+    /// The nodes' points, and how far the true curves may stand from each beyond its own
+    /// error (a touched node's gap read to rounding).
     nodes: Vec<Pt>,
+    node_reach: Vec<f64>,
 }
 
 impl Ctx<'_> {
@@ -671,19 +846,16 @@ impl Ctx<'_> {
         })
     }
 
-    // perf: `d2` comes from `derivative_bounds` over the surfaces' NURBS forms (a whole-turn
-    // cylinder's gives 6412 where `1 / r_k` holds), so `on` holds spans to the bar and the
-    // branches carry thousands of vertices (88 "ssi-cyltor2 slice 2 as built"); an analytic
-    // second-partial bound for the quadrics would lift it.
     fn span(&self, a: &Pt, b: &Pt) -> Bounds {
         let (ua, ub) = (self.uvs(a), self.uvs(b));
         let on = zip3(
             ua,
             ub,
             zip2(self.periods(), self.d2, |q, d| (q, d)),
-            |x, y, (q, d2)| {
-                let step = wrap(y.x - x.x, q[0]).abs() + wrap(y.y - x.y, q[1]).abs();
-                up(0.125 * d2 * step * step + a.res.max(b.res))
+            |x, y, (q, [muu, muv, mvv])| {
+                let (du, dv) = (wrap(y.x - x.x, q[0]).abs(), wrap(y.y - x.y, q[1]).abs());
+                let bend = up(muu * du * du + 2.0 * muv * du * dv + mvv * dv * dv);
+                up(0.125 * bend + a.res.max(b.res))
             },
         );
         let eps = up(on[0] + on[1]);
@@ -697,9 +869,9 @@ impl Ctx<'_> {
                 to = up(on[1] + eps / m);
             }
         }
-        for n in &self.nodes {
+        for (n, reach) in self.nodes.iter().zip(&self.node_reach) {
             let r = (a.p - n.p).length().max((b.p - n.p).length());
-            to = to.min(up(2.0 * on[1] + r + n.fe));
+            to = to.min(up(2.0 * on[1] + r + n.fe + reach));
         }
         // Square axes with equal radii: each curve is smooth in the cylinder's angle, so
         // the chord leaves it by at most `curv dt^2 / 8`, the ends' own errors added (module
@@ -710,6 +882,29 @@ impl Ctx<'_> {
             let dt = wrap(b.t - a.t, TAU).abs();
             to = to.min(up(on[1] + 0.125 * curv * dt * dt + a.fe.max(b.fe)));
         }
+        // Parallel axes within a quarter turn of a touched node: the ideal curve's signed
+        // root is smooth through it (module docs, "Beside a node"), so the chord leaves it by
+        // at most `(r_k + |w''|) dt^2 / 8`; the vertices stand within their errors and the
+        // computed gap's reach of it, and the curve within the true gap's.
+        if let (Some(top), Some(_)) = (self.p.beside(a.t), self.p.beside(b.t))
+            && self.p.beside(a.t) == self.p.beside(b.t)
+            && let Some(j) = self.beside_span(a, b, top)
+        {
+            let dt = wrap(b.t - a.t, TAU).abs();
+            let chord = 0.125 * (self.p.rk + j.w2) * dt * dt;
+            let (gap, gap_err) = self.p.gap(top);
+            let reach = |gap: f64| {
+                let e = gap * j.g;
+                if j.least > 0.0 {
+                    e.sqrt().min(e / (2.0 * j.least))
+                } else {
+                    e.sqrt()
+                }
+            };
+            let computed = reach(gap.abs());
+            let truth = reach(gap.abs() + gap_err);
+            to = to.min(up(on[1] + chord + a.fe.max(b.fe) + computed + truth));
+        }
         // On one stretch `rho` is monotone, so where it stays on one side of `R` the height
         // is monotone too: the curve over the span lies between the ends' heights on the
         // cylinder, within their spread of the chord's helix (module docs).
@@ -717,6 +912,20 @@ impl Ctx<'_> {
             to = to.min(up(on[1] + (b.w - a.w).abs() + a.fe + b.fe));
         }
         Bounds { on, to }
+    }
+
+    /// [`Pair::jet_beside`] over the span from `a` to `b` beside the node `top`.
+    fn beside_span(&self, a: &Pt, b: &Pt, top: bool) -> Option<Beside> {
+        let p = self.p;
+        let th0 = wrap(a.t - p.beta, TAU);
+        let th1 = th0 + wrap(b.t - a.t, TAU);
+        let (lo, hi) = (th0.min(th1), th0.max(th1));
+        if top {
+            return p.jet_beside(Ivl::new(lo, hi), true);
+        }
+        // about `pi`: the span read in `[0, 2 pi)`
+        let (lo, hi) = (wrap(lo - PI, TAU) + PI, wrap(hi - PI, TAU) + PI);
+        (lo <= hi).then(|| p.jet_beside(Ivl::new(lo, hi), false))?
     }
 
     fn ok(&self, b: &Bounds) -> bool {
@@ -774,7 +983,7 @@ pub(super) fn closed(
     tol: f64,
     bar: f64,
 ) -> Option<Traced> {
-    let p = Pair::of(a, b)?;
+    let mut p = Pair::of(a, b)?;
     if p.form == Form::Parallel && p.d() <= tol {
         return None;
     }
@@ -797,11 +1006,12 @@ pub(super) fn closed(
             (cuts, specs, Vec::new())
         }
     };
-    // Each surface over its own extent (PF1723: with the torus second, the cylinder was
-    // bounded over the torus's extent, which it has no NURBS form over, and the pair fell to
-    // the general method).
-    let d2 = [derivative_bounds(a, ae)?.1, derivative_bounds(b, be)?.1];
-    let d2 = if p.ti == 0 { d2 } else { [d2[1], d2[0]] };
+    if p.form == Form::Parallel {
+        p.touched = [0.0, PI].map(|e| node_specs.iter().any(|n| n.0 == p.beta + e));
+    }
+    // The quadrics' own second-partial bounds, which hold at every uv (PF1723: the NURBS
+    // forms' hulls gave a whole-turn cylinder 6412 where its own is about `1.11 / r_k`).
+    let d2 = [p.torus.second_partials_most(), p.cyl.second_partials_most()];
     // the nodes: for parallel axes the extreme's angle, on the torus's plane
     let node_pts: Vec<Pt> = node_specs
         .iter()
@@ -811,11 +1021,26 @@ pub(super) fn closed(
             q
         })
         .collect();
+    // beside a touched node, how far the true curves may stand from the node (module docs,
+    // "Beside a node")
+    let node_reach: Vec<f64> = node_specs
+        .iter()
+        .map(|&(t, _, _)| match p.beside(t) {
+            Some(top) => {
+                let (gap, gap_err) = p.gap(top);
+                let th = Ivl::from(if top { 0.0 } else { PI });
+                p.jet_beside(th, top)
+                    .map_or(f64::INFINITY, |j| up(((gap.abs() + gap_err) * j.g).sqrt()))
+            }
+            None => 0.0,
+        })
+        .collect();
     let cx = Ctx {
         p: &p,
         d2,
         bar,
         nodes: node_pts.clone(),
+        node_reach,
     };
     let mut out = Traced::default();
     let mut walk_pieces = Vec::new();
