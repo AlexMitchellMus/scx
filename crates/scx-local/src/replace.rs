@@ -1537,6 +1537,9 @@ pub(crate) enum Trace {
     },
 }
 
+/// A curve's crossing with a surface: its parameter on the curve, its point, how they meet.
+type Crossing = (f64, Point3, HitContact);
+
 /// An edge's curve after the replacement, before its piece is chosen.
 pub(crate) enum NewCurve {
     /// The pieces of its faces' new surfaces' intersection, and whether it gave points only.
@@ -3024,42 +3027,15 @@ impl Work<'_, '_> {
         prefer: &[Point3],
         corners: &[Point3; 8],
     ) -> Result<Option<(Point3, HitContact)>, LocalError> {
-        let se = self.extent(s, corners)?;
-        let ce = match c.domain() {
-            ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
-            d => {
-                let t = self
-                    .feet
-                    .invert(c, old, None, self.budget, self.stop)?
-                    .foot()
-                    .at;
-                let speed = c.jet::<1>(t, Approach::Above).d[0].length();
-                let m = corners[0].distance(corners[7]) / speed.max(f64::MIN_POSITIVE);
-                // A traced curve ends: its run, clipped.
-                match d {
-                    ParamDomain::Bounded(b) => {
-                        Extent1d::new((t - m).max(b.min()), (t + m).min(b.max()))
-                    }
-                    _ => Extent1d::new(t - m, t + m),
-                }
-            }
-        };
-        let Some(ce) = ce else {
+        let Some(hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
-        self.calls += 1;
-        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
         let mut on_run = Vec::new();
         let points: Vec<(Point3, HitContact)> = hits
-            .iter()
-            .filter_map(|h| match h {
-                CurveSurfaceHit::Point {
-                    t, point, contact, ..
-                } => {
-                    on_run.push(run.is_some_and(|r| self.on_run(c, r, *t)));
-                    Some((*point, *contact))
-                }
-                CurveSurfaceHit::Overlap { .. } => None,
+            .into_iter()
+            .map(|(t, point, contact)| {
+                on_run.push(run.is_some_and(|r| self.on_run(c, r, t)));
+                (point, contact)
             })
             .collect();
         // The hits on the run, if any; of those the nearest `old`, then of those the nearest
@@ -3090,6 +3066,72 @@ impl Work<'_, '_> {
             by = q;
         }
         Ok(best)
+    }
+
+    /// Every point where `c` crosses `s` over the work box, nearest `old` first (overlaps
+    /// left out); empty when they do not cross there.
+    pub(crate) fn hits(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Vec<Point3>, LocalError> {
+        let mut points: Vec<Point3> = self
+            .crossings(c, s, old, corners)?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(_, p, _)| p)
+            .collect();
+        points.sort_by(|a, b| a.distance(old).total_cmp(&b.distance(old)));
+        Ok(points)
+    }
+
+    /// The points where `c` crosses `s` over the work box (a bounded curve's run about `old`
+    /// as far as the box's diagonal), with their parameters on `c` and how they meet; `None`
+    /// when the curve has no run there.
+    fn crossings(
+        &mut self,
+        c: &Curve,
+        s: &Surface,
+        old: Point3,
+        corners: &[Point3; 8],
+    ) -> Result<Option<Vec<Crossing>>, LocalError> {
+        let se = self.extent(s, corners)?;
+        let ce = match c.domain() {
+            ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+            d => {
+                let t = self
+                    .feet
+                    .invert(c, old, None, self.budget, self.stop)?
+                    .foot()
+                    .at;
+                let speed = c.jet::<1>(t, Approach::Above).d[0].length();
+                let m = corners[0].distance(corners[7]) / speed.max(f64::MIN_POSITIVE);
+                // A traced curve ends: its run, clipped.
+                match d {
+                    ParamDomain::Bounded(b) => {
+                        Extent1d::new((t - m).max(b.min()), (t + m).min(b.max()))
+                    }
+                    _ => Extent1d::new(t - m, t + m),
+                }
+            }
+        };
+        let Some(ce) = ce else {
+            return Ok(None);
+        };
+        self.calls += 1;
+        let hits = intersect_curve(c, &ce, s, &se, self.res, self.budget, self.stop)?;
+        Ok(Some(
+            hits.iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point {
+                        t, point, contact, ..
+                    } => Some((*t, *point, *contact)),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .collect(),
+        ))
     }
 
     /// Whether `c`'s parameter `t` lies on `run` (a periodic curve's taken round its period),
