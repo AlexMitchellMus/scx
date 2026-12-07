@@ -335,11 +335,12 @@ fn a_shell_under_a_deep_dip_off_the_face_builds() {
     assert!(samples >= 3 * 17);
 }
 
-/// Under a dip of 2 at a wall of 3 the fold lies in the face's box (radius 2.95 at
-/// (10, 7.3)) but off the triangle: the pin's fold test reads the face's own part of its box
-/// (#20961, `TrimmedFace`) and builds; scx refuses `WallTooThin`, room 2.95.
+/// Under a dip of 4 at a wall of 2.5 the offset folds in the face's box (radius 2.42 at
+/// (10, 7.3)) but off the triangle, whose inset (inradius 10 / (2 + sqrt 2) = 2.93) still
+/// leaves a cavity: the pin's fold test reads the face's own part of its box (#20961,
+/// `TrimmedFace`) and builds; the fold over the whole box refused `WallTooThin`, room 2.42
+/// (row `PF1908`). (A dip of 2 folds only past a wall of 2.95, past the inradius: no cavity.)
 #[test]
-#[ignore = "PF1908: the face's own region (#20961)"]
 fn a_shell_under_a_dip_in_the_face_box_but_off_the_face_builds() {
-    let _ = builds(2.0, 3.0);
+    let _ = builds(4.0, 2.5);
 }

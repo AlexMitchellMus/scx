@@ -432,7 +432,7 @@ fn a_near_cusp_is_unproven() {
     let o = Offset::capped(
         s.clone(),
         near,
-        [over, over],
+        ([over, over], &WholeBox),
         AIM,
         1 << 10,
         &mut budget,
@@ -1707,4 +1707,90 @@ fn a_fold_names_the_least_radius_over_the_box() {
         }
     }
     assert_eq!(folds, 1);
+}
+
+/// A bicubic patch over `[0, 10]^2` (knots `0, 5, 10`, control points at the Greville
+/// abscissae on z = 5, so `u = x`, `v = y`), its corner control point lowered by 2: flat on
+/// the triangle `x + y <= 10`, bent only over `[5, 10]^2`, tightest on its lower side (radius
+/// 2.95) at about (10, 7.3), off the triangle.
+fn dipped_patch() -> Surface {
+    let g = [0.0, 5.0 / 3.0, 5.0, 25.0 / 3.0, 10.0];
+    let mut pts = Vec::new();
+    for (i, &x) in g.iter().enumerate() {
+        for (j, &y) in g.iter().enumerate() {
+            let z = if i == 4 && j == 4 { 3.0 } else { 5.0 };
+            pts.push([x, y, z]);
+        }
+    }
+    let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 5.0, 10.0, 10.0, 10.0, 10.0]).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(k(), k(), Net::new(5, 5, pts).unwrap(), None).unwrap(),
+    ))
+}
+
+/// The triangle `x + y <= 10` of [`dipped_patch`]'s box, placed exactly.
+struct Triangle;
+
+impl FaceRegion for Triangle {
+    fn place(&self, piece: Extent2d) -> Place {
+        let (lo, hi) = (piece.min(), piece.max());
+        if lo.x + lo.y > 10.0 {
+            Place::Outside
+        } else if hi.x + hi.y < 10.0 {
+            Place::Inside
+        } else {
+            Place::Unknown
+        }
+    }
+
+    fn contains(&self, at: Point2) -> bool {
+        at.x + at.y <= 10.0
+    }
+}
+
+/// A region that places nothing and holds every point.
+struct Unknown;
+impl FaceRegion for Unknown {
+    fn place(&self, _: Extent2d) -> Place {
+        Place::Unknown
+    }
+    fn contains(&self, _: Point2) -> bool {
+        true
+    }
+}
+
+/// The pin's #20961 (`certify_regular_on` with `TrimmedFace`): moved 3 below, the patch folds
+/// over its box (its least radius there 2.95) but not over the triangle, where it is flat; the
+/// fold check over the triangle alone proves the offset regular, and says it proved only that
+/// part ([`Offset::on_region`]). Over the whole box it is refused with the radius the box
+/// attains; over a region that cannot place a piece, as strictly as over the whole box.
+#[test]
+fn a_fold_off_the_face_region_is_passed_over() {
+    let s = dipped_patch();
+    let whole = boxed(0.0, 0.0, 10.0, 10.0);
+    let made = |region: &dyn FaceRegion| {
+        Offset::regular_on(
+            s.clone(),
+            Length::from_mm(-3.0),
+            whole,
+            (whole, region),
+            AIM,
+            &mut Budget::new(50_000_000),
+            &Stop::new(),
+        )
+    };
+    let e = made(&WholeBox).unwrap_err();
+    let ProceduralError::SelfIntersecting { at, radius, .. } = e else {
+        panic!("{e:?}");
+    };
+    assert!(at.x + at.y > 10.0, "{at:?}");
+    assert!((radius - 2.95).abs() < 0.01, "{radius}");
+    let o = made(&Triangle).unwrap();
+    assert!(o.proof().is_certified(), "{:?}", o.proof());
+    assert!(o.on_region());
+    assert!(!made(&WholeBox).is_ok_and(|o| o.on_region()));
+    assert!(matches!(
+        made(&Unknown),
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
 }

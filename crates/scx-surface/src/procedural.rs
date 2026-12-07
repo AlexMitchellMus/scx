@@ -107,7 +107,10 @@ use base::{Depth, Top};
 pub use blend::BlendSurface;
 pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
-pub use offset::{Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten};
+pub use offset::{
+    FaceRegion, Fold, MAX_FOLD_PIECES, MAX_SUPPORT_SPANS, Offset, OffsetProof, OffsetWritten,
+    Place, WholeBox,
+};
 pub use path::{Carry, PathMotion, RailPiece};
 pub(crate) use revolved::revolution_offset;
 pub use revolved::{

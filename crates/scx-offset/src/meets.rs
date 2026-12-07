@@ -28,9 +28,9 @@
 //!   continued past its domain may bend tighter there than anywhere on the face (a patch
 //!   flat on a triangle, dipping past its hypotenuse, refused a wall the face allows). Past
 //!   the face's box the net is the definition to its bound, folded or not; a meet that lands
-//!   there is not proved regular, as the pin's is not. The face's own trimmed part of its box
-//!   (#20961, `TrimmedFace`) is not yet read: a fold inside the box but off the face still
-//!   refuses.
+//!   there is not proved regular, as the pin's is not. Within the box the fold is proved over
+//!   the face's own part of it only (#20961, the pin's `TrimmedFace`, [`OnFace`]): a fill's
+//!   patch runs past its trimmed loop, where nothing holds its curvature.
 //! - **A whole turn.** The fit opens a periodic base, so its net has no period; where the box
 //!   is one whole period of the base and the net's end rows are proved one curve, the net
 //!   takes the period back, so a seam on it has its two uses a period apart.
@@ -48,17 +48,18 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Face, FaceId};
+use scx_brep::{Face, FaceId, UvSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::{Definition, SideMargins, Surface};
+use scx_surface::{Definition, FaceRegion, Place, SideMargins, Surface};
 
 use crate::error::{NetWhy, OffsetSurfaceError};
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
-use crate::surface::{Apex, Route, clamped, offset_with, revolved};
+use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved};
 
 /// An asked face's surface for the replacement, or why it has none.
 pub(crate) enum Meet {
@@ -137,6 +138,11 @@ pub(crate) fn meet_surface(
         (None, _) => face.uv_box(),
     };
     // The replacement makes the face's edges again: a cone is not held to its old radii.
+    let on_face = OnFace(face);
+    let regular = regular.map(|over| Regular {
+        over,
+        region: &on_face,
+    });
     let made = offset_with(
         &base,
         along,
@@ -163,6 +169,31 @@ pub(crate) fn meet_surface(
         net,
         exact: made.surface.clone(),
     })
+}
+
+/// A face's own part of its surface's parameter box, for the fold check (the pin's
+/// `TrimmedFace`, #20961, `offset_executive/p2.rs`): a box is off the face or on it whole only
+/// where the face's pcurves' enclosures prove it ([`Face::side_of_cell`]), and a point is on
+/// the face where it is inside or near its boundary ([`Face::contains_uv`]), as the pin's
+/// classifier calls a point on the boundary the face's.
+///
+/// The pin also keeps a box off the face only clear of the band within the face's tolerance
+/// of its edges in space, where its classifier calls a point the face's; scx's region is its
+/// pcurves', so a fold within that band but outside the pcurves is passed over here.
+struct OnFace<'a>(Face<'a>);
+
+impl FaceRegion for OnFace<'_> {
+    fn place(&self, piece: Extent2d) -> Place {
+        match self.0.side_of_cell(piece) {
+            Some(UvSide::Inside) => Place::Inside,
+            Some(UvSide::Outside) => Place::Outside,
+            Some(UvSide::Near) | None => Place::Unknown,
+        }
+    }
+
+    fn contains(&self, at: Point2) -> bool {
+        matches!(self.0.contains_uv(at), Some(UvSide::Inside | UvSide::Near))
+    }
 }
 
 /// `net`, fitted over `over` on `base`, with `base`'s period along each axis where `over` spans
