@@ -1874,3 +1874,128 @@ fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
     assert_eq!(e.sides[1], SideGrown::AroundAxis);
     assert_eq!(e.to.x_interval(), face.x_interval());
 }
+
+/// The offset by `d` of `base` over `face`, procedural (its points exact; the coarse aim is
+/// only its fit's).
+fn offset_of(base: Surface, face: Extent2d, d: f64) -> Surface {
+    let made = scx_surface::Offset::new(
+        base,
+        Length::from_mm(d),
+        face,
+        1e-2,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(scx_surface::Procedural::new(made).unwrap()))
+}
+
+/// The pin's `revolution_turned_on` under its offsets (ledger-surface-7): the offset by 0.5 of
+/// the quarter torus above has its sides round the axis turned on as its base's, by the angle
+/// that is the distance along the base's parallel through the side's middle (the pin measures
+/// on the base), and offset again over the turned box; past a quarter of the open turn each
+/// side stops there (`UpToLimit`). The grown sheet is on the offset torus (minor radius 3 +/-
+/// 0.5). Truth: closed form.
+#[test]
+fn an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base() {
+    use core::f64::consts::PI;
+    let circle = scx_curve::Circle::new(
+        Frame::new(
+            Point3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (rev, face) = revolved_arc(circle);
+    let v_mid = face.y_interval().mid();
+    let b = rev.point(Point2::new(0.0, v_mid));
+    let radius = hypot(b.x, b.y);
+    let off = offset_of(rev.clone(), face, 0.5);
+    let base = rev;
+    let minor = |p: Point3| hypot(hypot(p.x, p.y) - 10.0, p.z);
+    let r_off = minor(off.point(Point2::new(0.0, v_mid)));
+    assert!((r_off - 3.0).abs() > 0.49, "{r_off}");
+    let d = 2.0;
+    let e = extend_sides_over(
+        &off,
+        face,
+        ContinueAs::Ruled,
+        d,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides[0], SideGrown::Extended);
+    assert_eq!(e.sides[1], SideGrown::Extended);
+    for uv in grid(&Extent2d::from_intervals(
+        e.to.x_interval(),
+        face.y_interval(),
+    )) {
+        let p = e.surface.point(uv);
+        assert!((minor(p) - r_off).abs() <= 1e-9, "{p:?}");
+    }
+    let at = |u: f64| e.surface.point(Point2::new(u, v_mid));
+    let below = turn_about_z(at(e.to.x_min()), at(face.x_min()));
+    let above = turn_about_z(at(face.x_max()), at(e.to.x_max()));
+    for turned in [below, above] {
+        assert!((radius * turned - d).abs() <= 1e-9 * d, "{turned}");
+    }
+    // Nine tenths of the turn made: a quarter of the open tenth, pi / 20, is less than 2 / 10.
+    let wide = Extent2d::from_intervals(
+        scx_num::extent1d::Extent1d::new(0.0, 0.9).unwrap(),
+        face.y_interval(),
+    );
+    let off = offset_of(base, wide, 0.5);
+    let e = extend_sides_over(
+        &off,
+        wide,
+        ContinueAs::Ruled,
+        d,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides[0], SideGrown::UpToLimit);
+    assert_eq!(e.sides[1], SideGrown::UpToLimit);
+    let at = |u: f64| e.surface.point(Point2::new(u, v_mid));
+    let below = turn_about_z(at(e.to.x_min()), at(wide.x_min()));
+    let above = turn_about_z(at(wide.x_max()), at(e.to.x_max()));
+    for turned in [below, above] {
+        assert!((turned - PI / 20.0).abs() <= 1e-12, "{turned}");
+    }
+}
+
+/// An offset of a revolution whose generator is no circle arc in a plane through the axis
+/// keeps its sides round the axis (`AroundAxis`), as the pin leaves its base's.
+#[test]
+fn an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis() {
+    let circle = scx_curve::Circle::new(
+        Frame::new(
+            Point3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.5),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (rev, face) = revolved_arc(circle);
+    let off = offset_of(rev, face, 0.5);
+    let e = extend_sides_over(
+        &off,
+        face,
+        ContinueAs::Ruled,
+        2.0,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides[0], SideGrown::AroundAxis);
+    assert_eq!(e.sides[1], SideGrown::AroundAxis);
+    assert_eq!(e.to.x_interval(), face.x_interval());
+}

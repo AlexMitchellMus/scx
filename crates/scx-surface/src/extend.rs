@@ -761,26 +761,10 @@ pub fn extend_offset_by_distance(
         (s, _) => s,
     };
     let base = extend_by_distance(o.base(), base_dom, base_side, distance, how)?;
-    let mut grown = Offset::new(
-        base.extended.surface.clone(),
-        o.distance(),
-        base.to,
-        o.aim(),
-        budget,
-        stop,
-    )
-    .map_err(SurfaceError::Procedural)?;
-    for (axis, f) in [ParamAxis::U, ParamAxis::V].into_iter().zip(flip) {
-        if f {
-            grown = grown.reversed(axis);
-        }
-    }
-    let grown = grown.transformed(o.place())?;
-    let made = Procedural::new(grown).map_err(SurfaceError::Procedural)?;
-    let to = flipped(base.to, flip);
+    let (surface, to) = offset_over(o, base.extended.surface.clone(), base.to, budget, stop)?;
     Ok(ByDistance {
         extended: Extended {
-            surface: Surface::Procedural(Arc::new(made)),
+            surface,
             joints: base
                 .extended
                 .joints
@@ -805,8 +789,36 @@ pub fn extend_offset_by_distance(
     })
 }
 
+/// Offset `o` again over base `base` (grown from `o`'s) over the base's box `base_to`: the same
+/// distance and aim, its net fitted over that box, run against the base where `o` runs, and
+/// placed as `o`; with the box in the offset's own uv.
+///
+/// # Errors
+///
+/// [`SurfaceError::Procedural`] with those of [`crate::Offset::new`] (a fold over the grown
+/// box, the fit's budget and stop) and of the placement.
+pub(crate) fn offset_over(
+    o: &Offset,
+    base: Surface,
+    base_to: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Surface, Extent2d)> {
+    let flip = o.flip();
+    let mut grown = Offset::new(base, o.distance(), base_to, o.aim(), budget, stop)
+        .map_err(SurfaceError::Procedural)?;
+    for (axis, f) in [ParamAxis::U, ParamAxis::V].into_iter().zip(flip) {
+        if f {
+            grown = grown.reversed(axis);
+        }
+    }
+    let grown = grown.transformed(o.place())?;
+    let made = Procedural::new(grown).map_err(SurfaceError::Procedural)?;
+    Ok((Surface::Procedural(Arc::new(made)), flipped(base_to, flip)))
+}
+
 /// `b` with each direction negated where `flip` says.
-fn flipped(b: Extent2d, flip: [bool; 2]) -> Extent2d {
+pub(crate) fn flipped(b: Extent2d, flip: [bool; 2]) -> Extent2d {
     let (lo, hi) = (b.min(), b.max());
     let u = if flip[0] {
         [-hi.x, -lo.x]

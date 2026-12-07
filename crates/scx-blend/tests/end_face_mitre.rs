@@ -23,9 +23,10 @@
 use scx_blend::{
     BlendAsk, BlendOptions, CornerError, EndFaceStep, InsertError, Size, TurnChoice, blend_with,
 };
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, sampled_warnings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::units::Length;
@@ -155,8 +156,31 @@ fn two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face() {
                 (v - want).abs() <= 1e-7 * want,
                 "r {r} {turn:?}: {v} against {want}"
             );
+            // the crease is exact (the pin's `exact_mitre_curve`): the ellipse the plane
+            // `x = y` cuts from both cylinders, from P on T down to Q on F, and
+            // nothing is sampled
+            assert_eq!(creases(&out, r), 1, "r {r} {turn:?}");
+            assert!(sampled_warnings(&out).is_empty(), "r {r} {turn:?}");
         }
     }
+}
+
+/// The ellipse edges on the plane `x = y` that lie on both cylinders of radius `r` (axes
+/// `x = r, z = 2 - r` and `y = r, z = 2 - r`).
+fn creases(b: &Brep, r: f64) -> usize {
+    b.edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Ellipse(_),
+                interval,
+            } => (0..=16).all(|i| {
+                let q = curve.point(interval.min() + interval.length() * f64::from(i) / 16.0);
+                let on = |a: f64| (scx_num::fmath::hypot(a - r, q.z - (2.0 - r)) - r).abs() < 1e-9;
+                (q.x - q.y).abs() < 1e-9 && on(q.x) && on(q.y)
+            }),
+            _ => false,
+        })
+        .count()
 }
 
 /// Rounds the two top edges at the cut vertex by `r` (the one along y, on W) and `q` (the one

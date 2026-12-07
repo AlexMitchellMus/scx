@@ -5,15 +5,16 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
-use scx_curve::CurveError;
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve, pcurve_of};
 
-use crate::corner::{At, CornerError};
+use crate::corner::{At, CornerError, axis, meet_two, plane_cut};
 use crate::plan::Character;
 use crate::turn::{
     crossing, curve_foot, face, face_mut, in_run, march_rounds, meet_three, rail_foot, side_cut,
@@ -308,7 +309,7 @@ fn end_cut(
         let over = if cut.domain().period().is_some() {
             crate::corner::short_arc(u0, u1)
         } else {
-            scx_num::extent1d::Extent1d::new(u0.min(u1), u0.max(u1)).filter(|o| o.length() > 0.0)
+            Extent1d::new(u0.min(u1), u0.max(u1)).filter(|o| o.length() > 0.0)
         }
         .ok_or(CornerError::Shape)?;
         return Ok(Rib {
@@ -370,8 +371,11 @@ fn character(
 /// Each round ends on the crease, shared by slot, and its cut, which F takes in its loop
 /// ([`FaceEnd::SideCut`]); there is no corner face.
 ///
-/// The crease is the pin's march of the two round surfaces from Q to P, where they touch on
-/// T (`calc_nx2_vert_fillet_x_fillet`, [`march_rounds`]), sampled and owed its certificate.
+/// The crease of two cylinders of one radius whose axes meet, with P and Q on their plane
+/// of symmetry, is the exact ellipse that plane cuts from them ([`exact_crease`], the pin's
+/// `exact_mitre_curve` for the mitre placed on its end face). Any other crease is the pin's
+/// march of the two round surfaces from Q to P, where they touch on T
+/// (`calc_nx2_vert_fillet_x_fillet`, [`march_rounds`]), sampled and owed its certificate.
 ///
 /// # Errors
 ///
@@ -485,13 +489,19 @@ pub(crate) fn mitre(
     {
         return Err(refused(EndFaceStep::CreaseEndOffEndFace));
     }
-    // the crease, from Q to P where the rounds touch on T
-    let (m, sampled) = march_rounds([fa, fb], [q, p], reach, res, budget, stop)?;
+    // the crease, from Q to P where the rounds touch on T: exact where it is a plane cut,
+    // else the pin's march
+    let (crease_curve, crease_over, [on_a, on_b], sampled) =
+        if let Some(cut) = exact_crease([fa, fb], [a.2, b.2], [p, q], vertex, reach, res)? {
+            (cut.0, cut.1, cut.2, None)
+        } else {
+            let (m, sampled) = march_rounds([fa, fb], [q, p], reach, res, budget, stop)?;
+            (m.curve, m.over, m.on, Some(sampled))
+        };
     let cuts = [
         end_cut(fa, &end, [q, ends[0]], reach, res, budget, stop)?,
         end_cut(fb, &end, [q, ends[1]], reach, res, budget, stop)?,
     ];
-    let [on_a, on_b] = m.on;
     for (((x, c), on), cut) in [a, b].into_iter().zip(on_t).zip([on_a, on_b]).zip(cuts) {
         let f = face_mut(all, x)?;
         let (edge, surface) = (f.edge, f.surface.clone());
@@ -505,12 +515,12 @@ pub(crate) fn mitre(
             pcurve_of(&rail.curve, &surface, rail.over, res).map_err(CornerError::Pcurve)?;
         let crease = Rib {
             grown: None,
-            curve: m.curve.clone(),
-            over: m.over,
+            curve: crease_curve.clone(),
+            over: crease_over,
             on_blend: on,
             on_face: None,
             standoff: None,
-            sampled: Some(Arc::clone(&sampled)),
+            sampled: sampled.as_ref().map(Arc::clone),
             stands: None,
         };
         if let Some(e) = f.ends.get_mut(x.2) {
@@ -526,4 +536,78 @@ pub(crate) fn mitre(
         }
     }
     Ok(())
+}
+
+/// The exact crease from P to Q of the end-face mitre's rounds `f` (ending at `ends`), where
+/// both are cylinders of one radius whose axes meet: two such cylinders meet in the two
+/// ellipses their planes of symmetry cut from them, and the crease is the arc of the one
+/// holding P and Q (the pin's `blend_corner::exact_mitre_curve`, its `far_placed` arm). `None`
+/// where the rounds are not two such cylinders, the axes pass apart or near parallel, P or Q
+/// is off a cylinder or off both planes, or the cut misses them, each by more than `reach`.
+///
+/// # Errors
+///
+/// [`CornerError::Pcurve`] where the arc has no pcurve on a round.
+fn exact_crease(
+    [fa, fb]: [&BlendFace; 2],
+    [ka, kb]: [usize; 2],
+    [p, q]: [Point3; 2],
+    vertex: Point3,
+    reach: f64,
+    res: Resolution,
+) -> Result<Option<(Curve, Extent1d, [Curve2; 2])>, CornerError> {
+    let (Ok((ca, ua)), Ok((cb, ub))) = (axis(fa, ka), axis(fb, kb)) else {
+        return Ok(None);
+    };
+    let r = ca.radius().mm();
+    // the pin: two cylinders of unequal radii meet in a quartic, not a plane conic
+    if !((cb.radius().mm() - r).abs() <= reach && r > reach) {
+        return Ok(None);
+    }
+    // C: where the axes meet
+    let Some(two) = meet_two(
+        vertex,
+        [(ca.frame().origin(), ua), (cb.frame().origin(), ub)],
+    ) else {
+        return Ok(None);
+    };
+    if !(two.gap <= reach && two.drift <= reach && two.sine > 0.0) {
+        return Ok(None);
+    }
+    let c = two.point;
+    // P and Q on both cylinders
+    for x in [p, q] {
+        for (o, u) in [(ca.frame().origin(), ua), (cb.frame().origin(), ub)] {
+            let off = x - o;
+            let gap = ((off - u * off.dot(u)).length() - r).abs();
+            if gap.is_nan() || gap > reach {
+                return Ok(None);
+            }
+        }
+    }
+    // the plane of symmetry holding both
+    let Some(m) = [ua + ub, ua - ub].into_iter().find_map(|n| {
+        let n = n.normalized()?.as_vec();
+        ((p - c).dot(n).abs() <= reach && (q - c).dot(n).abs() <= reach).then_some(n)
+    }) else {
+        return Ok(None);
+    };
+    let Ok(cut) = plane_cut(c, m, ua, r, ca.frame().x().as_vec()) else {
+        return Ok(None);
+    };
+    let Ok(over) = cut.arc(p, q) else {
+        return Ok(None);
+    };
+    // the arc's ends at P and Q: neither is moved (P ends both rails on T, the end ribs start
+    // from Q)
+    let (s, e) = (cut.curve.point(over.min()), cut.curve.point(over.max()));
+    let near = |x: Point3, y: Point3| (x - y).length() <= reach;
+    if !((near(s, p) && near(e, q)) || (near(s, q) && near(e, p))) {
+        return Ok(None);
+    }
+    let on = [
+        pcurve_of(&cut.curve, &fa.surface, over, res).map_err(CornerError::Pcurve)?,
+        pcurve_of(&cut.curve, &fb.surface, over, res).map_err(CornerError::Pcurve)?,
+    ];
+    Ok(Some((cut.curve, over, on)))
 }
