@@ -60403,6 +60403,12 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - scx refuses the blend first: an r1 rail runs onto the G2 face, a Procedural face, and leave.rs certifies no crossing there (Trace Procedural). This is row PF2002, to be fixed in slice 2. Once the blend builds, delete::rebuild::shape takes a procedural neighbour with an exact net.
 - Test: offset_drop::explore_lo36_g2_front_block (#[ignore], PF2002). It prints the three blend orders and the shells.
 - sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-62 port slice 3 as built (12-06, area-ledger-blend62-3): the tangent-end rib's points settled on enclosed faces
+
+- `tangent_end_rib::settled_point` -> `scx_blend::rib_march::settled` with `encloses` (ported). The pin settles every rib point (Newton continued past the residual stop) where its certificate encloses both faces (`certificate::Face::of`: not a cone, a cylinder or a definition-evaluated blend). scx settled only zero-speed ribs (PF1567). It now also settles any rib whose faces are both a plane, sphere, torus or spline. Zero-speed ribs stay settled on any faces, because their system vanishes at the end. On a cylinder's net the pin does not settle, which is the case that moved a cusp roll-over onto a knot line when every rib was settled.
+- tests: scx-blend unit `rib_march::tests::ribs_are_settled_on_the_faces_the_pin_encloses`. scx-blend (1598 tests) and t_rig fillet are unchanged. Removed: none.
+- sampled: none. retries: none. slow-downs: a few more Newton evaluations per station on ribs over enclosed faces. Each station is already within the residual stop, so the settle usually takes one or two steps; not measured.
 ## ledger-local-2 slice 1 as built (12-06, area-ledger-local2-1): PF1998, a wall cut where its loop crosses itself
 
 - PF1998 (tier P): a block `20 x 20 x 10` with a boss r 5 (at (15, 10), tangent inside x = 20, and at (14, 10)), z 0..15, its top replaced by the plane through (0, 0, 10) turned 20 degrees about x. The plane rises past the boss top for y > 13.74, so the wall's foot crosses its top rim twice. Main refused it `LoopCrossesItself { wall }` (LOL1-2); the pin's local operation refuses it `LoopsCross`. The truth is a valid solid: the block under the plane, the boss above it up to where the plane meets its top (5563.788, closed form in the tests).
