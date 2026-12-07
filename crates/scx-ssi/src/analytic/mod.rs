@@ -418,6 +418,7 @@ pub fn intersect(
             match screw::screw_cylinder(w, ae, (b, c), be, tol.mm(), true) {
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
+                    .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
                     .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }
@@ -425,6 +426,7 @@ pub fn intersect(
             match screw::screw_cylinder(w, be, (a, c), ae, tol.mm(), false) {
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
+                    .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
                     .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }

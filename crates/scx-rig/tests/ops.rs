@@ -1579,36 +1579,54 @@ fn cusp_noisy(block: &CuspBlock, seed: u32, noise: f64, order: [usize; 2]) {
     );
 }
 
-/// The pin's noisy seeds that build today ([`cusp_noisy`]): seed 22 in both orders and seed
-/// 12 with the second tool first. The procedural spindle's rims and generator pcurves are
-/// certified against its definition (PF1620), so no seed refuses `no_exact_pcurve` (PF1622).
+/// The pin's noisy seeds that build ([`cusp_noisy`]). The procedural spindle's rims and
+/// generator pcurves are certified against its definition (PF1620), so no seed refuses
+/// `no_exact_pcurve` (PF1622). The tool's arc face (a lemon of a spindle torus) and the
+/// block's back-arc cylinder are on one axis, met where their meridians meet at the
+/// coincidence tolerance: one touch along the cusp circle (PF1647; `ssi_pair` before on seed
+/// 14). An edge lying along the boundary edge of a face stage 4 found coincident with the face
+/// beside it, and an edge lying along the other face's own edge with the two faces leaving it
+/// opposite ways (the second tool's cusp edge on the first's lemon), are no wall between
+/// voids (PF1647; `thinner_than_resolution` before on seeds 7, 12, 28 and 32).
 #[test]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_through_sketch_rounding() {
     let block = cusp_block();
-    cusp_noisy(&block, 22, 5e-10, [1, 0]);
-    cusp_noisy(&block, 22, 5e-10, [0, 1]);
-    cusp_noisy(&block, 12, 5e-10, [1, 0]);
+    for (seed, noise, orders) in [
+        (22, 5e-10, &[[1usize, 0], [0, 1]][..]),
+        (12, 5e-10, &[[1, 0], [0, 1]][..]),
+        (7, 5e-10, &[[0, 1]][..]),
+        (28, 1e-9, &[[0, 1]][..]),
+        (32, 5e-10, &[[0, 1]][..]),
+        (14, 3e-9, &[[1, 0]][..]),
+    ] {
+        for &order in orders {
+            cusp_noisy(&block, seed, noise, order);
+        }
+    }
 }
 
 /// The pin's other noisy seeds and orders ([`cusp_noisy`]).
 ///
-/// Open: each refuses `thinner_than_resolution` (7, 8, 4 both ways; 12, 2 and 3 one way;
-/// 28, 33 and 32 one way) or `ssi_pair` (14 both ways; 28, 33, 2, 32 and 3 the other way).
+/// Open (PF1647): each refuses `thinner_than_resolution` at an edge of one side lying inside
+/// (not along the edge of) a face stage 4 found coincident with the face beside it. The
+/// sketch noise leaves a real slab there, about 2e-10 thick on seed 7 (faces 2 and 2 at
+/// (0, -54.5, 8.4)), far below the resolution, in a body kept elsewhere; the pin drops it.
+/// Blocks a hair apart refuse at the same kind of ask, where the slabs are the whole result,
+/// so the ask cannot simply be skipped.
 #[test]
-#[ignore = "Open: the other noisy seeds refuse thinner_than_resolution or ssi_pair"]
+#[ignore = "Open (PF1647): noise slabs between coincident faces refuse thinner_than_resolution"]
 fn a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding() {
     let block = cusp_block();
     for (seed, noise, orders) in [
-        (7, 5e-10, &[[1usize, 0], [0, 1]][..]),
-        (12, 5e-10, &[[0, 1]][..]),
+        (7, 5e-10, &[[1usize, 0]][..]),
         (8, 1e-9, &[[1, 0], [0, 1]][..]),
-        (28, 1e-9, &[[1, 0], [0, 1]][..]),
+        (28, 1e-9, &[[1, 0]][..]),
         (33, 1e-9, &[[1, 0], [0, 1]][..]),
         (2, 5e-10, &[[1, 0], [0, 1]][..]),
-        (32, 5e-10, &[[1, 0], [0, 1]][..]),
+        (32, 5e-10, &[[1, 0]][..]),
         (3, 1e-9, &[[1, 0], [0, 1]][..]),
         (4, 3e-9, &[[1, 0], [0, 1]][..]),
-        (14, 3e-9, &[[1, 0], [0, 1]][..]),
+        (14, 3e-9, &[[0, 1]][..]),
     ] {
         for &order in orders {
             cusp_noisy(&block, seed, noise, order);

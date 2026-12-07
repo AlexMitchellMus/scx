@@ -421,11 +421,17 @@ fn selected(
             }
         }
     }
+    // A solid kept elsewhere is bounded by a kept face that lies within coincidence of no
+    // face of the other side: a face of a coincident pair may itself bound only the sliver
+    // (`PF1647`; blocks a hair apart, whose difference is slabs alone).
+    let near = crate::guard::near_faces(ff);
     let solid_cell = |m: Membership| {
-        kept.values().any(|k| {
-            let [front, back] = k.solid();
-            (front && k.cells[0] == m) || (back && k.cells[1] == m)
-        })
+        kept.values()
+            .filter(|k| !near.contains(&(k.side, k.of)))
+            .any(|k| {
+                let [front, back] = k.solid();
+                (front && k.cells[0] == m) || (back && k.cells[1] == m)
+            })
     };
     crate::guard::thin_at_contacts(ops, ff, rule, labels, &solid_cell, budget, stop)?;
     let keeps = |faces: [FaceId; 2]| {
@@ -550,7 +556,6 @@ fn selected(
     }
     // The result's faces from an operand face with no contact stage 4 found (CO8's guard
     // passes a region with one); the draft's face ids are the body's.
-    let near = crate::guard::near_faces(ff);
     let far: BTreeSet<FaceId> = kept
         .iter()
         .filter(|(_, k)| !near.contains(&(k.side, k.of)))

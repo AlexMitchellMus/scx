@@ -890,6 +890,103 @@ fn a_leg_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian() {
     }
 }
 
+/// A cylinder on a spindle torus part's axis meets it in circles about the axis where their
+/// meridians meet (row PF1647, the pin's #15049 cusp): the lemon's widest circle touches a
+/// cylinder of radius `r - R`, tangent, also with the radius a tenth of the resolution either
+/// way; a
+/// narrower cylinder crosses the lemon, and any inside the apple's reach crosses the apple,
+/// in two circles `+-sqrt(r^2 - d^2)` up the axis (`d` the cylinder's line's distance from
+/// the meridian circle's centre); a wider one misses the lemon. In either order, on a
+/// tilted torus too. A cylinder off the axis is not this route.
+#[test]
+fn a_cylinder_on_a_spindle_toruss_axis_meets_it_where_the_meridians_meet() {
+    use super::Contact;
+    use scx_surface::{SpindlePart, TorusPart};
+    let tilted = frame([2.0, 0.6, -0.1], [0.1, 0.2, 1.0], [1.0, 0.0, 0.0]);
+    let world = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let (big, small) = (0.6, 1.0);
+    for f in [world, tilted] {
+        let (o, z) = (f.origin(), f.z().as_vec());
+        let cylinder = |r: f64, shift: f64| {
+            let fr = Frame::new(o + f.x().as_vec() * shift, z, f.x().as_vec()).unwrap();
+            let c = Cylinder::new(fr, Length::from_mm(r), Sense::Forward).unwrap();
+            let e = Extent2d::from_bounds(0.0, -2.0, TAU * r, 2.0).unwrap();
+            (Surface::Cylinder(c), e)
+        };
+        for (p, lemon) in [(TorusPart::Apple, false), (TorusPart::Lemon, true)] {
+            let s = SpindlePart::new(&f, Length::from_mm(big), Length::from_mm(small), p).unwrap();
+            let part = Surface::Procedural(Arc::new(s.surface().clone()));
+            let over = s.over();
+            let centre = if lemon { -big } else { big };
+            // (cylinder radius, the circles' heights and contact; none: apart)
+            let mut cases = vec![(0.3, Some(Contact::Transversal))];
+            if lemon {
+                for r in [small - big, small - big + 1e-10, small - big - 1e-10] {
+                    cases.push((r, Some(Contact::Tangent)));
+                }
+                cases.push((0.5, None));
+            } else {
+                cases.push((1.2, Some(Contact::Transversal)));
+            }
+            for (r, contact) in cases {
+                let (cyl, ce) = cylinder(r, 0.0);
+                for first in [true, false] {
+                    let got = if first {
+                        intersect(&part, &over, &cyl, &ce, acc(), res())
+                    } else {
+                        intersect(&cyl, &ce, &part, &over, acc(), res())
+                    };
+                    let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                        if contact.is_none() && matches!(got, Closed::Solved(Intersection::Empty)) {
+                            continue;
+                        }
+                        panic!("{lemon} {r}: {got:?}");
+                    };
+                    assert!(points.is_empty(), "{lemon} {r}: {points:?}");
+                    let Some(contact) = contact else {
+                        assert!(curves.is_empty(), "{lemon} {r}: {curves:?}");
+                        continue;
+                    };
+                    let d = (r - centre).abs();
+                    let h = if contact == Contact::Tangent {
+                        0.0
+                    } else {
+                        ((small - d) * (small + d)).sqrt()
+                    };
+                    let mut heights = Vec::new();
+                    for c in &curves {
+                        assert_eq!(c.contact, contact, "{lemon} {r}");
+                        let mut at = None;
+                        for k in 0..=8 {
+                            let t =
+                                c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                            let q = c.curve.point(t) - o;
+                            let hq = q.dot(z);
+                            assert!(
+                                ((q - z * hq).length() - r).abs() < 1e-9,
+                                "{lemon} {r}: {q:?}"
+                            );
+                            assert!(at.is_none_or(|a: f64| (a - hq).abs() < 1e-9), "{lemon} {r}");
+                            at = Some(hq);
+                        }
+                        heights.extend(at);
+                    }
+                    heights.sort_by(f64::total_cmp);
+                    heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                    let want: Vec<f64> = if h == 0.0 { vec![0.0] } else { vec![-h, h] };
+                    assert_eq!(heights.len(), want.len(), "{lemon} {r}: {heights:?}");
+                    for (got, want) in heights.iter().zip(&want) {
+                        assert!((got - want).abs() < 1e-6, "{lemon} {r}: {heights:?}");
+                    }
+                }
+            }
+            // off the axis: not this route
+            let (cyl, ce) = cylinder(small - big, 0.1);
+            assert!(super::spindle::coaxial_cylinder(&part, &over, &cyl, &ce, 1e-6).is_none());
+        }
+    }
+}
+
 /// A ring torus and a cylinder of its tube's radius on a tangent of its centre circle (a
 /// straight leg on a bend, PF1571, brep-bench's bull-nose run along a line and on round an
 /// arc) meet along the meridian through the tangent point alone, tangent, where the extents
