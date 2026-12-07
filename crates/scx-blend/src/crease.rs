@@ -62,8 +62,10 @@
 //! the two circles meet nearest the edge inside its wedge, and both of `W`'s sides are arcs
 //! ([`two_walls`]). About a circular edge's axis a sphere or torus is a wall in every plane
 //! through the axis (the sphere's great circle, the torus's tube; [`meridian`]), the section
-//! turned with the edge, its side on the wall an arc. A cone along a straight edge stays
-//! refused ([`RollWhy::NotPlane`]).
+//! turned with the edge, its side on the wall an arc. A cone holding a straight edge as a
+//! ruling, the other support a plane, is no extrusion: under a round or a chamfer it is
+//! [`RollWhy::ConeWall`], which [`crate::cone_wall`] builds where it can (rows `PT17`,
+//! `PF1290`).
 //!
 //! **Turned (row `BL36e`).** A circular edge between faces coaxial with it (planes square
 //! to its axis, coaxial cylinders and cones) has the same section in every plane through
@@ -1756,10 +1758,10 @@ fn section(
                             Some(s.clone())
                         })
                     }
-                    // a cone holding the edge as a ruling, under a round: a cone wall, the
-                    // other support a plane ([`cone_wall`])
+                    // a cone holding the edge as a ruling, under a round or a chord: a cone
+                    // wall, the other support a plane ([`cone_wall`])
                     Some(s @ Surface::Cone(c))
-                        if matches!(ask.section, Section::Circle)
+                        if matches!(ask.section, Section::Circle | Section::Chord)
                             && ruling(c, curve, *interval, tol) =>
                     {
                         cone = Some((k, f, *c));
@@ -1817,7 +1819,7 @@ fn section(
             into: reading.into,
         };
         return match on.get(1 - k) {
-            Some(Surface::Plane(_)) => Ok(Err(cone_wall(ask, edge, reading.faces, &wall))),
+            Some(Surface::Plane(_)) => Ok(Err(cone_wall(ask, edge, reading.faces, k, &wall))),
             _ => Ok(Err(RollWhy::NotPlane { face: f })),
         };
     }
@@ -2109,31 +2111,42 @@ struct OnCone {
     into: [Vec3; 2],
 }
 
-/// The refusal of a round on the plane and the cone wall along the straight `edge`
-/// ([`RollWhy::ConeWall`]). The ball's centres lie on the plane offset by its radius and the
-/// cone offset by it (the same axis and half-angle), whose meet is a conic, a hyperbola for
-/// an edge on a ruling, in a plane holding the edge's direction. Where that conic's station
+/// The refusal of a round or a chamfer on the plane and the cone wall along the straight
+/// `edge` ([`RollWhy::ConeWall`]); `k` is the cone's index among `faces`. A chamfer's chord
+/// joins the feet of the ball at its offsets (row `PF1290`), as across two planes, and the
+/// cone's tangent plane is one plane along the ruling, so the offsets are the same all along
+/// the edge. The ball's centres lie on the plane and the cone (the same axis and
+/// half-angle), each offset by the ball's offset from it, whose meet is a conic, a hyperbola
+/// for an edge on a ruling, in a plane holding the edge's direction. Where that conic's station
 /// along the edge is least or greatest within the run the trace marches, the edge
 /// lengthened by the WR-609 reach past each end (twice the setback plus the radius), the
 /// centres fold back there and no ball touches both faces beyond: the refusal is
 /// [`WallCause::Folds`] at once, decided before any march. Otherwise there is no cause:
 /// only the region (a pipe about the hyperbola, stitched rather than extruded) is not built.
 /// Nothing is traced for the refusal; the region's build traces the run.
-fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) -> RollWhy {
+fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], k: usize, wall: &OnCone) -> RollWhy {
     let face = wall.face;
-    let Size::Radius(r) = ask.size else {
+    // a law's round is not taken on a cone wall
+    if matches!(ask.size, Size::Law(_)) {
         return RollWhy::NotPlane { face };
-    };
+    }
     let [ia, ib] = wall.into;
+    // the tangent plane of a cone is one plane along a ruling, so the wedge, and with it a
+    // chamfer's offsets, is the same all along the edge (row PF1290)
     let wedge = fmath::acos(ia.dot(ib).clamp(-1.0, 1.0));
     let Ok(at) = ask.size.at_wedge(edge, faces, wedge, ask.section) else {
+        return RollWhy::Section;
+    };
+    // the ball's offsets from the plane and from the cone: a round's radius twice, or a
+    // chamfer's offsets, whose ball's feet the chord joins
+    let (Some(&rp), Some(&rc)) = (at.offsets.get(1 - k), at.offsets.get(k)) else {
         return RollWhy::Section;
     };
     let Some(bis) = unit(ia + ib) else {
         return RollWhy::Section;
     };
     let reach = 2.0 * at.setbacks[0].max(at.setbacks[1]) + at.offsets[0].max(at.offsets[1]);
-    if let Some((u, centre)) = folds(wall, bis, r.mm())
+    if let Some((u, centre)) = folds(wall, bis, [rp, rc])
         .into_iter()
         .flatten()
         .flatten()
@@ -2168,7 +2181,9 @@ fn cone_wall(ask: &BlendAsk, edge: EdgeId, faces: [FaceId; 2], wall: &OnCone) ->
 /// `g(u, v) = |q|^2 - h^2 - (r_off + k h)^2 = 0`, `q = c - O`, on its nappe
 /// `r_off + k h > 0`. The station `u` is extreme where `dg/dv = 0`, a line; on it `g` is a
 /// quadratic in one unknown, solved in closed form. `None` where the conic has no such line.
-fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool, Point3)>; 2]> {
+/// `[r, rc]`: the ball's offset from the plane and from the cone (a round's radius twice; a
+/// chamfer's two offsets, row PF1290).
+fn folds(wall: &OnCone, bis: Vec3, [r, rc]: [f64; 2]) -> Option<[Option<(f64, bool, Point3)>; 2]> {
     let cone = &wall.cone;
     let frame = cone.frame();
     let z: Vec3 = frame.z().into();
@@ -2180,7 +2195,7 @@ fn folds(wall: &OnCone, bis: Vec3, r: f64) -> Option<[Option<(f64, bool, Point3)
     // the cone's outward normal at the edge's middle: `w - k z`, `w` radial
     let mid = wall.start + wall.dir * (0.5 * wall.len) - o;
     let w = unit(mid - z * mid.dot(z))?;
-    let r_off = cone.radius().mm() + side(w - z * k) * r * kk.sqrt();
+    let r_off = cone.radius().mm() + side(w - z * k) * rc * kk.sqrt();
     let np = unit(wall.plane)?;
     let d = wall.dir;
     let e = unit(np.cross(d))?;
