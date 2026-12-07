@@ -51660,3 +51660,35 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 | #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
+
+## blend-ellipse1 port slice 1 as built (12-06): PF115, a round on a drafted ellipse's top rim
+
+- Re-check on main 8f4b516c5: the pin's own case (a 7.5 x 2.5 ellipse, taper 40, height 6, r 0.2) already built
+  at the pin's answer. The plan's stand-in (15 x 10, taper 25, height 10, r 2; pt-641ebe9be4ffa493#0) was refused:
+  the drafted wall's B-spline fit has a C0 knot line, and the sampled trace halved its step toward the line forever
+  until a zero-length span refused (`trace_rail` Order).
+- Mapping: `fillet_section::station::knot_line_turns` -> `scx_nurbs_surface::NurbsSurface::turns_across` (whole:
+  the interval determinant `det[R_{i-1}, R_i, R_{i+1}, R_i']` at `4 q` samples on the line's span).
+  `knot_line_turns_memo` -> not needed (asked only when a step crosses a line). `may_kink` and the crossing block
+  of `GnSectionFsg::build` -> `scx_surface::Blend::rail_joint_sampled` plus `Tracer::joint_sampled` in
+  scx-blend's march (partial: the sampled trace only; certified traces keep their own joints). The crossing
+  station is put on the far piece by a secant held in its bracket (60 rounds, to `1e-12 (1 + |k|)`), as the pin's.
+- Difference from the pin: where the far foot is already past the line at the station the march stands on (a
+  valley, g = 2.4e-7 on the stand-in), the pin's bracket misses and it raises a Defect. scx joins the two pieces
+  at that station only where one ball touches both pieces there: the two stations' centres and their feet on the
+  other support agree to the tolerance traced to, and the strip of that ball between the two arcs (the foot on the
+  kinked support jumps across the valley, as the true contact does) lies within `jump^2 / (8 r)` of their chord.
+  Past that it refuses typed (`RailError::KnotLine`), as the pin's Defect. On the stand-in: centres 7.2e-12 apart,
+  other feet 7.2e-12, jump 6.7e-6 (sag 2.8e-12), tolerance 5e-6. A secant that runs out of rounds refuses typed
+  (`KnotLine`), never joins.
+- Rows moved: pt-641ebe9be4ffa493#0 unsupported -> built sampled owed=TraceContraction (pin built). Taken volume
+  21.88704939504 against the closed form 21.88704921088 and the pin's 21.887049212.
+- Cost (instructions:u, stand-in case, best of 3): pin op about 19.3G; scx op about 20.8G (1.08x). Main refused.
+- Tests: new unit test `turns::tests::a_knot_line_turns_only_where_the_face_does` (the pin's). `t_ellipse_rim`
+  rewritten over both pin cases against the closed form and the pin's taken volume; its test renamed
+  `..._builds_at_the_pins_volume` -> `a_round_on_the_top_rim_of_a_drafted_ellipse_takes_what_the_pins_does`,
+  plus `..._of_the_plans_drafted_ellipse_...`. No test removed. `..._of_the_plans_drafted_ellipse_...` reaches the
+  valley join (checked locally); the valley refusal and the secant's refusal are untested (coord test-gaps, PF115).
+- sampled: no new site; the crossing lives inside the existing Owed::TraceContraction trace. retries: none.
+  slow-downs: none known (the check runs only on steps that cross a full knot line). solidcore bugs: none.
+  pin-shape: none.
