@@ -159,7 +159,6 @@ fn a_chain_round_past_the_strip_is_refused() {
 /// The pin's refusal names the size that builds: [`NAMED`], or up to `sqrt 2` times its
 /// tolerance (1e-4) more, the bisection's reading of a contact off the strip (PF1900).
 #[test]
-#[ignore = "PF1900"]
 fn a_chain_round_past_the_strip_is_refused_naming_the_size_that_builds() {
     let b = part();
     let mut failed = Vec::new();

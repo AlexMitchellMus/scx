@@ -2326,6 +2326,11 @@ fn blend_turned(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // the pin's first refusal of the build (`refuse_rolled_ends_unbuilt`, T-4583), before
+    // the trace
+    if let Some(refused) = rolled_ends_unbuilt(body, asks, cx)? {
+        return Err(refused);
+    }
     match blend_once(body, asks, opts, cx) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
@@ -2690,6 +2695,46 @@ fn faces_fit(
     Ok(least.refusal())
 }
 
+/// The pin's `refuse_rolled_ends_unbuilt` (T-4583): rounds of several whose rail rolls over a
+/// smooth far edge of its face onto a face that no face at an open end of its edge meets
+/// ([`crate::rolled_end`]) have no face to end on there; the least of their limits (the
+/// largest radius whose rail stays on its face) is refused as too large, less the pin's fit
+/// margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open, at it the rail reaches
+/// the smooth edge), at the face that rail lies past. `None` where no round is so. What the
+/// reads owe is noted on `cx`.
+fn rolled_ends_unbuilt(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let found = match crate::rolled_end::unbuilt(body, asks, tolerance, &mut budget, cx.stop) {
+        Ok(found) => found.noted(cx),
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(cause) => return Err(InsertError::Plan(cause)),
+    };
+    let mut least = LeastFit::default();
+    for u in found {
+        let Some(edge) = body.edge(u.edge) else {
+            continue;
+        };
+        let site = FitSite {
+            face: u.face,
+            at: None,
+        };
+        least.offer(
+            u.edge,
+            u.own,
+            u.limit,
+            crate::chain::accuracy(body, edge),
+            site,
+        );
+    }
+    Ok(least.refusal())
+}
+
 /// The least fit named over the edges sized ([`faces_fit`], [`corners_fit`]): the one path
 /// that turns a bound into the refusal's size.
 #[derive(Default)]
@@ -2867,6 +2912,36 @@ enum FitScope {
         /// The edge whose ball folds.
         folds: EdgeId,
     },
+    /// Every rail of every asked edge on the faces it was asked on, no roll-over read: the
+    /// pin's check at the blend's setup, before its roll-overs are decided
+    /// (`check_conic_room`).
+    Asked,
+}
+
+/// The pin's `check_conic_room` (`session/two_offsets.rs`, #15243): the largest size of
+/// `ask` at edge `e` whose rails stay on the faces asked (no roll-over read, as at the pin's
+/// setup: [`FitScope::Asked`]), in the ask's [`Size::scale`](crate::Size::scale), with the face
+/// and boundary point where it is least; `None` where no boundary point bounds it. Sampled,
+/// as every fit ([`crate::FIT_BASIS`]). Its caller refuses an ask past it.
+///
+/// # Errors
+///
+/// [`crate::TraceError::Exhausted`] and [`crate::TraceError::Stopped`]: the fit's search fails
+/// by nothing else ([`crate::fit::largest_size_on_its_faces`]).
+pub(crate) fn room_on_asked_faces(
+    body: &Brep,
+    e: EdgeId,
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, FitSite)>, crate::TraceError> {
+    let tolerance = body.resolution().approx();
+    match edge_fit(body, e, ask, tolerance, FitScope::Asked, budget, stop) {
+        Ok(fit) => Ok(fit.map(|(fit, _, site)| (fit, site))),
+        Err(InsertError::Exhausted(x)) => Err(crate::TraceError::Exhausted(x)),
+        // the search's only other failure is a stop (`largest_size_on_its_faces`, `edge_ball`)
+        Err(_) => Err(crate::TraceError::Stopped),
+    }
 }
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
@@ -2930,6 +3005,8 @@ fn edge_fit(
     let decided = match scope {
         // the plan found this edge's ball folding off the face, not rolling
         FitScope::OnFace { folds, .. } if folds == e => crate::tangent_roll::Decided::default(),
+        // at the setup no roll-over is decided yet
+        FitScope::Asked => crate::tangent_roll::Decided::default(),
         _ => match crate::tangent_roll::decide(
             body,
             e,
@@ -2987,7 +3064,7 @@ fn edge_fit(
     }
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
-        FitScope::All | FitScope::Rolled => None,
+        FitScope::All | FitScope::Rolled | FitScope::Asked => None,
     };
     let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
         body,
