@@ -2464,10 +2464,16 @@ fn split_into<R: Rules>(
     // ([`Cell::classify`]) while its rounding floor ([`Square::floor_span`]) is still
     // inside it (row `PT13f`: at a tangent node the floor comes before the node squares).
     // Below that the quarters, all saddles by the Hessian they inherit, resolve nothing
-    // and would only multiply; a wider one is left to the floor, as before.
+    // and would only multiply; a wider one is left to the floor, as before. "Within the
+    // tolerance" is by the box's longest side, the measure the field rules' floor takes
+    // (`FieldRules::at_floor`): by the diagonal, a saddle square whose sides had reached
+    // the floor but whose diagonal had not (up to sqrt 3 times the side) stopped there,
+    // short of its node squares (row `PF1938`: a plane tangent to a torus's inner equator,
+    // whose section crosses itself there, refused at the corner of four of the torus's
+    // pieces).
     let saddle = R::CRITICAL
         && bbox.as_ref().is_some_and(|b| {
-            diagonal(b) <= cell.tol && q.saddle() && q.floor_span(b, cell.sides(q)).is_some()
+            b.max_length() <= cell.tol && q.saddle() && q.floor_span(b, cell.sides(q)).is_some()
         });
     if (!saddle && cell.rules.at_floor(cell.size(q), bbox.as_ref())) || q.level >= MAX_LEVEL {
         return Err(cell.stall(StallWhy::Unresolved, q, bbox));

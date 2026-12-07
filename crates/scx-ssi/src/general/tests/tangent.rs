@@ -367,10 +367,13 @@ fn saddle(f: &Frame, lift: f64) -> Patch {
 
 /// The exact saddle `z = xy` touches the floor `z = 0` at the origin and crosses it along both
 /// axes: `intersect` refuses where a survey cut runs through the origin (the march stalls
-/// there in place, an undecided pair turned), and answers elsewhere. The pass finds the contact with no tangent curve, two crossing directions not along
-/// one line where the surfaces meet: a crossing node, with four crossing branches from it to the
-/// rims along the axes, each certified to the intersection and sampled within its bound of both
-/// surfaces.
+/// there in place, an undecided pair turned), and answers elsewhere. Where it refuses, the
+/// floor's fitted form (degree 1) answers first, as for the troughs, owing `FittedForm`: the
+/// field path splits the proved saddle squares at the origin on to its node squares (row
+/// PF1938; before it, squares whose sides had reached the floor but whose diagonals had not
+/// stopped there, and the tangent pass answered, owing `TangentTrace`). Either way a crossing
+/// node, with four crossing branches from it to the rims along the axes, each certified to
+/// the intersection and sampled within its bound of both surfaces.
 #[test]
 fn an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node() {
     for f in frames() {
@@ -382,7 +385,7 @@ fn an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node() {
             let want_owed = if proved.is_ok() {
                 None
             } else {
-                Some(Owed::TangentTrace)
+                Some(Owed::FittedForm)
             };
             assert_eq!(owed, want_owed, "{proved:?}");
             let [node] = traced.nodes.as_slice() else {
