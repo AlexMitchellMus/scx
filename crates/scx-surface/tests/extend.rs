@@ -31,7 +31,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, ContinueAs, Continuity, Cylinder, Joint, Plane, SideGrown, SideMargins, Sphere, Surface,
     SurfaceError, Torus, extend, extend_by_distance, extend_by_distance_at, extend_by_margin,
-    extend_by_side_margins, extend_offset_by_distance, extend_sides,
+    extend_by_side_margins, extend_offset_by_distance, extend_sides, extend_sides_over,
 };
 
 fn frame() -> Frame {
@@ -1644,4 +1644,95 @@ fn natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left() 
     let full = extend_sides(&arc_wall(4), ContinueAs::Natural, d).unwrap();
     assert_eq!(full.sides[0], SideGrown::Closed);
     assert_eq!(full.sides[1], SideGrown::Closed);
+}
+
+/// The pin's `extended_in_turn` on a revolution (ledger-surface-5 slice 2): a quarter turn of
+/// the line `x = 5`, `z` in `[0, 10]`, about z (a quarter cylinder) extended 2 past every
+/// side leaves its sides round the axis (`AroundAxis`) and runs its ends on along the line,
+/// to `z` in `[-2, 12]`; as an extrusion of the quarter circle by `(0, 0, 10)` all four
+/// sides grow, the circle run on by `2 / 5` rad each way (Ruled: along its end tangents).
+/// Truth: closed form.
+#[test]
+fn procedural_surfaces_extend_on_every_side_in_turn() {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Extrusion, Procedural, Revolution};
+    let line = scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    let rev: Surface = Procedural::new(
+        Revolution::new(
+            &scx_curve::Curve::Line(line),
+            Extent1d::new(0.0, 10.0).unwrap(),
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .into();
+    let Surface::Procedural(p) = &rev else {
+        panic!("a revolution is procedural");
+    };
+    let d = p.domain();
+    let v = match d.v {
+        scx_num::domain::ParamDomain::Bounded(e) => e,
+        other => panic!("{other:?}"),
+    };
+    let face = Extent2d::from_intervals(Extent1d::new(0.0, 0.25).unwrap(), v);
+    let e = extend_sides_over(
+        &rev,
+        face,
+        ContinueAs::Natural,
+        2.0,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        e.sides,
+        [
+            SideGrown::AroundAxis,
+            SideGrown::AroundAxis,
+            SideGrown::Extended,
+            SideGrown::Extended
+        ]
+    );
+    for (uv, z) in [
+        ((e.to.x_min(), e.to.y_min()), -2.0),
+        ((e.to.x_max(), e.to.y_max()), 12.0),
+    ] {
+        let p = e.surface.point(Point2::new(uv.0, uv.1));
+        assert!((p.z - z).abs() < 1e-6, "{p:?}");
+        assert!((hypot(p.x, p.y) - 5.0).abs() < 1e-9, "{p:?}");
+    }
+    let c = scx_curve::Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+    let ext: Surface = Procedural::new(
+        Extrusion::new(
+            &scx_curve::Curve::Circle(c),
+            Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+            Vec3::new(0.0, 0.0, 10.0),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .into();
+    let Surface::Procedural(p) = &ext else {
+        panic!("an extrusion is procedural");
+    };
+    let d = p.domain();
+    let b = |x: scx_num::domain::ParamDomain| match x {
+        scx_num::domain::ParamDomain::Bounded(e) => e,
+        other => panic!("{other:?}"),
+    };
+    let face = Extent2d::from_intervals(b(d.u), b(d.v));
+    let e = extend_sides_over(
+        &ext,
+        face,
+        ContinueAs::Ruled,
+        2.0,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides, [SideGrown::Extended; 4]);
 }

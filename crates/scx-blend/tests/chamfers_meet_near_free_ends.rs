@@ -25,6 +25,11 @@ use scx_num::vector3d::Point3;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
+/// The pin's volume of the one feature at 0.4 (#25865's test).
+const PIN_04: f64 = 245.846_268_336_935;
+/// The pin's volume of the one feature at 0.5.
+const PIN_05: f64 = 245.442_112_443_979_82;
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -163,29 +168,96 @@ fn chamfers_clear_of_each_other_near_free_ends_build_as_two_features_do() {
 /// The pin's case at 0.4: the bands overlap near both free ends; the pin builds the one
 /// feature in turns, as the chain then the V do here (245.846268336935).
 #[test]
-#[ignore = "PF1885: one feature refused BandsCross; the V then the chain refused Unrolled Cap (PF1886)"]
+#[ignore = "PF1886: the V then the chain: the chain's rail leaves onto the V's face, refused Cap"]
 fn chamfers_overlapping_near_free_ends_build_as_two_features_do() {
     let [one, chain_v, v_chain] = three_ways(0.4);
     assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");
     assert!(rel(v_chain, one) < 1e-10, "{v_chain} {one}");
 }
 
-/// The pin's case at 0.5 (past the size at which the V's bevel reaches `P`, so the V does
-/// not go first): the chain alone, then the V, give the one feature.
+/// The pin's case at 0.4, the one feature: built in turns (the chain, a tangent chain, one
+/// turn; then the V), the same solid as the chain then the V built as two features, at the
+/// pin's volume.
 #[test]
-#[ignore = "PF1886: the chain alone refused Unrolled Cap at P"]
+fn chamfers_overlapping_near_free_ends_build_in_turns() {
+    let part = notched_arc_block();
+    let (chain, v) = picks(&part);
+    let mut all = chain.clone();
+    all.push(v);
+    let one = chamfer(&part, all, 0.4).unwrap().done.body;
+    assert_eq!(class(&one), Class::Solid);
+    let first = chamfer(&part, chain, 0.4).unwrap().done.body;
+    let two = chamfer(&first, vec![edge_at(&first, V_AT)], 0.4)
+        .unwrap()
+        .done
+        .body;
+    assert!(
+        rel(vol(&two), vol(&one)) < 1e-10,
+        "{} {}",
+        vol(&two),
+        vol(&one)
+    );
+    assert!(rel(vol(&one), PIN_04) < 1e-9, "{}", vol(&one));
+    let counts = |b: &Brep| [b.faces().count(), b.edges().count(), b.vertices().count()];
+    assert_eq!(counts(&one), counts(&two));
+}
+
+/// The pin's case at 0.5 (past the size at which the V's bevel reaches `P`, so the V does
+/// not go first): the chain alone, then the V, give the one feature, at the pin's volume
+/// (the chain's turned end runs on past `P` through the end face there).
+#[test]
 fn chamfers_past_p_build_chain_first() {
     let part = notched_arc_block();
     let (chain, v) = picks(&part);
     let mut all = chain.clone();
     all.push(v);
     let one = chamfer(&part, all, 0.5).unwrap().done.body;
+    assert_eq!(class(&one), Class::Solid);
     let first = chamfer(&part, chain, 0.5).unwrap().done.body;
     let two = chamfer(&first, vec![edge_at(&first, V_AT)], 0.5)
         .unwrap()
         .done
         .body;
-    assert!(rel(vol(&two), vol(&one)) < 1e-10);
+    assert!(
+        rel(vol(&two), vol(&one)) < 1e-10,
+        "{} {}",
+        vol(&two),
+        vol(&one)
+    );
+    assert!(rel(vol(&one), PIN_05) < 1e-9, "{}", vol(&one));
+}
+
+/// The pin's case at 0.45 and 0.48 (pin volumes 245.6549068531694, 245.52977711357792): the
+/// rails cross near both free ends but not past both (the pin's `near_free_end`, #19967),
+/// so the one feature is built in turns as at 0.4, the chain then the V.
+#[test]
+fn chamfers_crossing_near_free_ends_not_past_them_build_in_turns() {
+    for (d, pin) in [
+        (0.45, 245.654_906_853_169_4),
+        (0.48, 245.529_777_113_577_92),
+    ] {
+        let part = notched_arc_block();
+        let (chain, v) = picks(&part);
+        let mut all = chain.clone();
+        all.push(v);
+        let one = chamfer(&part, all, d)
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .done
+            .body;
+        assert_eq!(class(&one), Class::Solid, "{d}");
+        let first = chamfer(&part, chain, d).unwrap().done.body;
+        let two = chamfer(&first, vec![edge_at(&first, V_AT)], d)
+            .unwrap()
+            .done
+            .body;
+        assert!(
+            rel(vol(&two), vol(&one)) < 1e-10,
+            "{d}: {} {}",
+            vol(&two),
+            vol(&one)
+        );
+        assert!(rel(vol(&one), pin) < 1e-9, "{d}: {}", vol(&one));
+    }
 }
 
 /// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.

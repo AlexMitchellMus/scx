@@ -246,7 +246,9 @@ const fn chamfer(f: &ExactRound) -> bool {
 /// plane: [`plane_turn`]'s and [`side_face_turn`]'s there), whose rails beside the sharp
 /// edge either leave their supports at one point, as [`closes`] reads it, or leave apart
 /// where one round is a cylinder and the other's side face a plane, which cuts it
-/// ([`exact_side_turn`]); or a cylinder and a torus on one plane support whose rails leave
+/// ([`exact_side_turn`]), or where both are tori (row `PF1887`: two concave rounds at a
+/// convex crease on a sphere, the deeper cut by the shallower's side face, the shallower's
+/// side rail run on round its circle to the deeper); or a cylinder and a torus on one plane support whose rails leave
 /// apart, the torus cut by the cylinder's side face, a plane; or two tori on one plane
 /// support (row `PF1595`: a half torus's flat rim and a notch's top arc, a boss's rim and a
 /// notch's), met as on a curved support: where their side rails leave at one point, the two
@@ -283,7 +285,7 @@ pub(crate) fn exact_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     // meets the two rounds whatever they are, and its `FilletXSideFace` cuts the deeper by
     // the shallower's side face whatever that is
     let tori = matches!((ea, eb), (ExactRound::Torus(_), ExactRound::Torus(_)));
-    (curved && (s.close || cut)) || (flat && !s.close && torus_cut) || (flat && tori)
+    (curved && (s.close || cut || tori)) || (flat && !s.close && torus_cut) || (flat && tori)
 }
 
 /// The two runs at a sharp-1 turn read beside its sharp edge: each run's analytic form,
@@ -2891,6 +2893,50 @@ fn run_on_within(l: &Line, over: Extent1d, k: usize, centre: Point3, r: f64) -> 
     run.unwrap_or(over)
 }
 
+/// `over`, circle `c`'s run, continued past its end `k` round the circle to where it leaves
+/// the ball of radius `r` about `centre` (row `PF1887`), never shortened and never past one
+/// whole turn; `over` itself where its end `k` lies outside that ball. The squared distance
+/// from `centre` is a sinusoid in the angle, `m + a cos t + b sin t` (read off the circle at
+/// 0, a quarter and a half turn, so either sense holds), and the circle leaves the ball where
+/// it reaches `r^2`, in closed form.
+fn circle_on_within(c: &Circle, over: Extent1d, k: usize, centre: Point3, r: f64) -> Extent1d {
+    let d2 = |t: f64| (c.point(t) - centre).length_squared();
+    let (f0, fq, fh) = (
+        d2(0.0),
+        d2(0.5 * core::f64::consts::PI),
+        d2(core::f64::consts::PI),
+    );
+    let (m, a) = (0.5 * (f0 + fh), 0.5 * (f0 - fh));
+    let b = fq - m;
+    let end = if k == 0 { over.min() } else { over.max() };
+    if !(d2(end) <= r * r) {
+        return over;
+    }
+    // inside the ball where `cos(t - phi) <= (r^2 - m) / amp`
+    let amp = fmath::hypot(a, b);
+    let reach = if amp > 0.0 && (r * r - m) / amp < 1.0 {
+        let (phi, alpha) = (
+            fmath::atan2(b, a),
+            fmath::acos(((r * r - m) / amp).max(-1.0)),
+        );
+        if k == 0 {
+            end - (end - (phi + alpha)).rem_euclid(TAU)
+        } else {
+            end + (phi + TAU - alpha - end).rem_euclid(TAU)
+        }
+    } else if k == 0 {
+        over.max() - TAU
+    } else {
+        over.min() + TAU
+    };
+    let run = if k == 0 {
+        Extent1d::new(reach.max(over.max() - TAU).min(over.min()), over.max())
+    } else {
+        Extent1d::new(over.min(), reach.min(over.min() + TAU).max(over.max()))
+    };
+    run.unwrap_or(over)
+}
+
 /// The crossing of shared rails `a` and `b` beyond their runs: of two lines (row `PF933`,
 /// [`line_crossing`]), or of a line and a circle (row `PF1602`, [`line_circle_crossing`]:
 /// two concave rounds across a convex sharp edge, one's shared rail a ruling of their
@@ -3013,14 +3059,15 @@ fn rail_stops(
             // beside a reflex angle a line rail meets the torus past its end, as on a
             // cylinder ([`past_end`]): it is searched on past end `k` as far as it stays
             // inside the ball about the torus's centre that holds the whole torus
+            // (row `PF1887`): a circle, past a convex sharp edge between two concave rounds
+            // on a curved support, the same way, round its own circle
+            let (centre, ball) = (
+                torus.frame().origin(),
+                torus.major().mm() + torus.minor().mm(),
+            );
             let over = match &rail.curve {
-                Curve::Line(l) => run_on_within(
-                    l,
-                    rail.over,
-                    k,
-                    torus.frame().origin(),
-                    torus.major().mm() + torus.minor().mm(),
-                ),
+                Curve::Line(l) => run_on_within(l, rail.over, k, centre, ball),
+                Curve::Circle(c) => circle_on_within(c, rail.over, k, centre, ball),
                 _ => rail.over,
             };
             first_meeting(
@@ -3216,7 +3263,12 @@ fn exact_side_turn(
     // beside a reflex angle the shallower side rail meets the deeper round past its end
     // ([`past_end`]): the rounds run on past the vertex, every rail a line on a plane, so
     // the shared rails cross past their runs too and every rail is run on to its end
-    let past = !(s1.over.min() <= ts && ts <= s1.over.max());
+    let side_past = !(s1.over.min() <= ts && ts <= s1.over.max());
+    // two circles on a curved support (row `PF1887`: two concave rounds across a convex
+    // sharp edge on a sphere) cross inside their runs: only the shallower side rail runs on,
+    // round its circle, past the sharp edge
+    let circles = matches!((&s0.curve, &d0.curve), (Curve::Circle(_), Curve::Circle(_)));
+    let past = side_past && !circles;
     // the deep side rail's end on the side face: a line's, run on to it; a torus's circle
     // meets it at its own end
     let td = match &d1.curve {
@@ -3329,7 +3381,7 @@ fn exact_side_turn(
     let (edge, surface) = (f.edge, f.surface.clone());
     let [r0, r1] = &mut f.rails;
     let (sh, sd) = if sh_s { (r0, r1) } else { (r1, r0) };
-    for (rail, t) in [(sh, t_s0), (sd, ts)] {
+    for (rail, t, past) in [(sh, t_s0, past), (sd, ts, side_past)] {
         if past {
             crate::corner::trim_rail_at(body, &surface, rail, shallow.2, t, res, edge)?;
         } else {

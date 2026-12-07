@@ -429,10 +429,10 @@ fn convex_and_concave_beads_join_in_inside_corners() {
 
 /// Beads of different legs round an outside corner wrap (the pin's Q06, its blended
 /// revolve): the section blends from one bead's into the other's, the wrap between the two
-/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). Ignored: the wrap is
-/// built, but the Boolean does not join it to the beads yet (PF1858).
+/// sections' own quarter revolves (`(pi / 2) l^3 / 6` for legs `l`). The Boolean joins the
+/// wrap to the beads since its crown's corner on the cap plane, where the section's rim and
+/// the axis's meet, is read as both rims (row PF1858).
 #[test]
-#[ignore = "PF1858"]
 fn different_beads_round_an_outside_corner_blend_their_sections() {
     let part = outside(90.0);
     let e = joints(&part, 90.0, false);
@@ -514,11 +514,10 @@ fn reach_square(outer: bool) -> f64 {
 /// outside corner every tapered end's zone lies clear of the other bead, so the tapered weld
 /// is the square one less six ends' loss ([`end_loss`]), not eight; in a square inside
 /// corner it is sound and smaller (a free end's zone there reaches into the other bead).
-/// Ignored: each bead builds, but the Boolean does not join beads with tapered (NURBS) zones
-/// yet (PF1876): `Unsupported(Nurbs)` after the foot, over the defect `LooseSpan` (a kept
-/// piece of an edge lying on the other operand's face ends at no merged point).
+/// The tapered zones' bottom faces lie in the floor beside the beads' own bottoms, so each
+/// bead's seam between them crosses the other's in the floor with no wall across it (PF1876:
+/// the stage-2 span end on the boundary names the crossing).
 #[test]
-#[ignore = "PF1876"]
 fn spans_that_reach_a_corner_shape_only_the_free_ends() {
     let spans = [(0.0, 0.4), (0.6, 1.0)];
     for outer in [true, false] {
@@ -546,7 +545,7 @@ fn a_free_tapered_end_takes_two_thirds_of_its_zone() {
 /// beads united as they are (one weld); before, refused at the vertex. The one span a quarter
 /// of the wall from each end: in a square inside corner the two square beads still overlap
 /// where both lie within `L` of both walls, `x, y` in `[4.5, 5]`, under `min(5 - x, 5 - y)`:
-/// `0.5^3 / 3`. (Tapered there: PF1876, the Boolean joining tapered zones.)
+/// `0.5^3 / 3`. Tapered, the beads are built sound and smaller (the pin's test).
 #[test]
 fn spans_short_of_a_corner_leave_free_ends_and_unite_the_beads() {
     let part = inside(90.0);
@@ -557,8 +556,8 @@ fn spans_short_of_a_corner_leave_free_ends_and_unite_the_beads() {
         square,
         2.0 * FLAT * 0.5 * WALL - fmath::powi(0.25 * WALL - L, 3).abs() / 3.0,
     );
-    // tapered: PF1876 (the Boolean joining tapered zones), in
-    // `spans_that_reach_a_corner_shape_only_the_free_ends`'s ignored test
+    let tapered = spanned(&part, &edges, &spans, [BeadEnd::Taper; 2]);
+    assert!(tapered > 0.0 && tapered < square, "{tapered} {square}");
 }
 
 /// Below 90 degrees each bead is cut at the other's wall over spans that reach the corner:
@@ -857,7 +856,8 @@ fn two_walls_leaning_alike_within_the_fit_wrap_round_an_outside_corner() {
 /// A wall leaning out over its bead past the fit tolerance, at 0.003 (its foot 0.015 mm
 /// out), wraps round the outside corner with the part's corner cut from the wrap behind
 /// both walls' planes (the pin's `corner_wedge`) and the lean told (`Leaning`): the volume
-/// is the square corner's to the lean.
+/// is the square corner's to the lean. The Boolean joins the blended wrap to the beads
+/// since PF1856 and PF1859 (row PF1858).
 #[test]
 fn a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut() {
     let square = 2.0 * FLAT * 25.0 + FLAT * (L / 3.0) * (PI / 2.0);

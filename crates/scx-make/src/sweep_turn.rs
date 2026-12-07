@@ -47,6 +47,7 @@ use scx_planar::{Place, Region, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::extrude::{Span, extrude};
+use crate::sweep_revolved::Revolved;
 use crate::sweep_solid::{
     Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, face_region,
 };
@@ -116,7 +117,21 @@ pub(crate) fn sweep_turn(
             if crate::sweep_turn_planes::takes(body) {
                 return crate::sweep_turn_planes::turn(body, origin, k, angle, id, cx);
             }
-            return crate::sweep_revolved::turn(body, origin, k, angle, id, cx);
+            // Curved faces on planes, quadrics and tori that are not one body of revolution:
+            // face by face, the pin's prism route with its curved characteristics.
+            let of_revolution = crate::sweep_revolved::of_revolution(body, k, zone);
+            if crate::sweep_turn_faces::takes(body, of_revolution) {
+                return crate::sweep_turn_faces::turn(body, origin, k, angle, id, cx);
+            }
+            // A body of revolution: one revolve and a band, or, where its section is not one
+            // that route sweeps, face by face as the pin builds every turned body.
+            return match crate::sweep_revolved::turn(body, origin, k, angle, id, cx)? {
+                Revolved::Swept(swept) => Ok(swept),
+                Revolved::Declined(_) if crate::sweep_turn_faces::takes_revolution(body) => {
+                    crate::sweep_turn_faces::turn(body, origin, k, angle, id, cx)
+                }
+                Revolved::Declined(why) => Err(SweepSolidError::Unsupported(why)),
+            };
         }
     }
     // The heights of the vertices along the axis, one per resolution.

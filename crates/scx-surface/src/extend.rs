@@ -45,7 +45,7 @@ use crate::{Result, Surface, SurfaceError};
 mod mirror;
 mod sides;
 
-pub use sides::{ExtendedSides, SideGrown, extend_sides};
+pub use sides::{ExtendedSides, SideGrown, extend_sides, extend_sides_over};
 
 /// A surface over a wider domain ([`extend`]): the surface and where continued pieces meet
 /// the old ones.
@@ -492,6 +492,11 @@ pub struct ByDistance {
 /// A NURBS surface continued past side `side` of its face box `dom` by `distance`, measured
 /// across the side at its middle (the pin's `Surface::extended_by_distance`), as `how` says.
 ///
+/// A revolution or an extrusion is extended by its exact B-spline form
+/// ([`Procedural::to_nurbs`], the pin's `as_b_spline` arm, PF1883), over the definition's
+/// range in each bounded direction: the result is that form's extension, a NURBS surface. A
+/// blend is continued by its definition (module `mirror`, `blend_by_distance`).
+///
 /// Natural, where `dom`'s side is the end of the net (PF1866, the pin's route): the rows'
 /// own continuation ([`scx_nurbs_surface::SideRows::grown`], Natural) solved for the distance
 /// by the same bracket and Illinois steps as a mirror's, below. The joint is
@@ -521,7 +526,8 @@ pub struct ByDistance {
 /// a distance that works where one was found; those of the construction.
 /// [`SurfaceError::NotReached`] for a distance not finite and positive, or not reached in
 /// [`BRACKET_TRIES`] doublings; [`SurfaceError::NotExtendable`] for a kind other than a
-/// NURBS surface (an analytic face is grown by its own closed forms); [`SurfaceError::Across`]
+/// NURBS surface, a blend, a revolution or an extrusion (an analytic face is grown by its own
+/// closed forms, an offset by [`extend_offset_by_distance`]); [`SurfaceError::Across`]
 /// where the length cannot be enclosed to the stop; those of the iso curve, its continuation
 /// and [`extend`].
 pub fn extend_by_distance(
@@ -581,10 +587,24 @@ pub fn extend_by_distance_at(
     if !(fixed && inside) {
         return Err(SurfaceError::NotReached { distance });
     }
+    let form;
     let n = match surface {
         Surface::Nurbs(n) => n,
         Surface::Procedural(p) if matches!(p.definition(), Definition::Blend(_)) => {
             return mirror::blend_by_distance(surface, dom, at, side, distance);
+        }
+        // A revolution or extrusion by its exact B-spline form, as the pin's
+        // `as_b_spline` arm (PF1883): the form over the definition's own range in a bounded
+        // direction (so a side inside it is not the form's end, as the pin's), over `dom`'s
+        // in a closed one; the result is that form extended, a NURBS surface.
+        Surface::Procedural(p)
+            if matches!(
+                p.definition(),
+                Definition::Revolution(_) | Definition::Extrusion(_)
+            ) =>
+        {
+            form = Arc::new(p.to_nurbs(&form_box(p.domain(), dom))?);
+            &form
         }
         _ => {
             return Err(SurfaceError::NotExtendable {
@@ -670,6 +690,16 @@ pub fn extend_by_distance_at(
         }
     }
     Err(SurfaceError::NotReached { distance })
+}
+
+/// The box a procedural surface's exact form covers for an extension of face box `dom`: the
+/// definition's range in each bounded direction, `dom`'s in a closed (or unbounded) one.
+fn form_box(d: scx_num::domain::UvDomain, dom: Extent2d) -> Extent2d {
+    let pick = |p: ParamDomain, face: Extent1d| match p {
+        ParamDomain::Bounded(e) => e,
+        _ => face,
+    };
+    Extent2d::from_intervals(pick(d.u, dom.x_interval()), pick(d.v, dom.y_interval()))
 }
 
 /// Whether `a` lies within `b`.

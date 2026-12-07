@@ -10,9 +10,9 @@
 //!
 //! At `R = r` both legs' offsets collapse onto their axes, which meet: the ball stands still
 //! and the seam's round is the lune of its sphere between the two great circles it touches
-//! the legs along (scx-blend `closed::still::lune`). Radii just below `r` are not built yet
-//! (PF1862: the round runs off a leg across the elliptic seam, `Unrolled`, or its station is
-//! undecided next to the still ball).
+//! the legs along (scx-blend `closed::still::lune`). Below `r` the round's spine is the
+//! ellipse its ball's centre runs on (`trace::centre::mitre`); within `0.01 r` of `r` it is not
+//! built yet (PF1862: the march toward the seam's vanishing end stalls).
 //!
 //! The counts are the pin's `[10, 21, 13]` and the collapsed rib where the seam's round
 //! vanishes at the top (research 80 `BL52d`), as scx writes a vanishing end: `[10, 22, 13]`.
@@ -222,26 +222,66 @@ fn equal_radius_mitre_seams_round_to_the_closed_form() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// #26424 part 1: the 45 degree corner over the three bands the pin refused.
+/// The pin's volumes (303f928276) of radii below `r`, by wedge angle and radius.
+const PIN: [(f64, f64, f64); 5] = [
+    (45.0, 1.8, 6_523.293_227_957_791),
+    (45.0, 1.95, 6_516.748_952_572_671),
+    (45.0, 1.995, 6_514.680_508_661_955),
+    (30.0, 1.9, 4_139.848_905_842_667),
+    (30.0, 1.99, 4_131.830_880_027_004),
+];
+
+/// Each of `PIN`'s cases of wedge angle `wedge` and a radius in `radii` that built: its volume
+/// against the pin's, to `1e-9` relative.
+fn against_pin(wedge: f64, radii: &[f64]) -> Vec<String> {
+    PIN.iter()
+        .filter(|(w, r, _)| *w == wedge && radii.contains(r))
+        .filter_map(|&(w, r, want)| {
+            let v = vol(&sequential(w, r).ok()?);
+            ((v - want).abs() > 1e-9 * want)
+                .then(|| format!("{w} deg R {r}: volume {v}, pin {want}"))
+        })
+        .collect()
+}
+
+/// #26424 part 1: the 45 degree corner over the two lower bands the pin refused. The seam
+/// between the leg rounds is an ellipse: the round's spine is the conic its ball's centre runs
+/// on (scx-blend `trace::centre::mitre`), the pin's trace on the legs' offsets.
 #[test]
-#[ignore = "PF1862"]
 fn an_acute_mitre_seam_rounds_up_to_the_legs_radius() {
-    let failed = sweep(45.0, &[1.5, 1.7, 1.8, 1.95, 1.995, 2.0]);
+    let radii = [1.5, 1.7, 1.8, 1.95, 2.0];
+    let mut failed = sweep(45.0, &radii);
+    failed.extend(against_pin(45.0, &radii));
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// #26424 part 2: acute, right and obtuse corners.
 #[test]
-#[ignore = "PF1862"]
 fn mitre_seams_of_other_wedge_angles_round_up_to_the_legs_radius() {
     let mut failed = Vec::new();
     for (wedge, radii) in [
-        (30.0, &[1.7, 1.9, 1.99, 2.0][..]),
+        (30.0, &[1.7, 1.9, 2.0][..]),
         (60.0, &[1.7, 1.9, 2.0][..]),
         (90.0, &[1.9, 2.0][..]),
         (120.0, &[2.0][..]),
     ] {
         failed.extend(sweep(wedge, radii));
+        failed.extend(against_pin(wedge, radii));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// #26424's band just below `r` (`R` within `0.01 r` of it), which the pin builds: the march
+/// toward the seam's vanishing top end shrinks its steps with the square of the distance to
+/// it, and faster the smaller `r - R` is, so it reaches 65,536 spans before the closing piece
+/// is certified (`Stalled`, PF1862).
+#[test]
+#[ignore = "PF1862"]
+fn mitre_seams_round_just_below_the_legs_radius() {
+    let mut failed = Vec::new();
+    for (wedge, radii) in [(45.0, &[1.995][..]), (30.0, &[1.99][..])] {
+        failed.extend(sweep(wedge, radii));
+        failed.extend(against_pin(wedge, radii));
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

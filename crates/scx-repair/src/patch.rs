@@ -1125,8 +1125,9 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 /// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
 /// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
 /// fill); where it does not, through points, the pin's isoparametric fill
-/// ([`scx_make::iso_fill`], PF1799) on a loop it lays out (four corners, five or more
-/// corners, or a loop of fewer than three corners in four pieces), else `None`, for the caller's
+/// ([`scx_make::iso_fill`], PF1799) on a loop it lays out (three or more corners, its sides
+/// running corner to corner over one edge or several, or a loop of fewer than three corners
+/// in four pieces), else `None`, for the caller's
 /// tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
 /// `a_five_sided_window_fills_g1` holds under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
@@ -1739,6 +1740,10 @@ fn borders(
         let (Some(fin), None) = (fins.next(), fins.next()) else {
             continue;
         };
+        // A three-sided patch's pole (the general fill's collapsed edge) borders no run.
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
         let [p, q] = e.ends();
         let run = match (
             corner.get(&p),
@@ -1802,22 +1807,48 @@ fn corner_vertices(
 }
 
 /// The sheet `m`'s border edges by run, as [`Sheet::pieces`] gives them, each with whether
-/// the sheet's face runs it the hole's way.
+/// the sheet's face runs it the hole's way: each piece runs from the vertex it shares with
+/// the piece before it round the loop, whatever its own curve's direction (a centred
+/// sheet's halves run their curves opposite ways).
 fn piece_borders(m: &Brep, pieces: &[Vec<EdgeId>]) -> Result<Vec<Border>, Fail> {
-    let mut out = Vec::new();
-    for (run, edges) in pieces.iter().enumerate() {
-        for &edge in edges {
-            let e = m.edge(edge).ok_or_else(defect)?;
-            let mut fins = e.fins();
-            let (Some(fin), None) = (fins.next(), fins.next()) else {
-                return Err(defect());
-            };
-            out.push(Border {
-                edge,
-                run,
-                with: fin.sense == Sense::Forward,
-            });
-        }
+    let all: Vec<(usize, EdgeId)> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(run, edges)| edges.iter().map(move |&e| (run, e)))
+        .collect();
+    if all.len() < 3 {
+        return Err(defect());
+    }
+    let ends = |e: EdgeId| m.edge(e).map(scx_brep::Edge::ends).ok_or_else(defect);
+    let mut out = Vec::with_capacity(all.len());
+    for (k, &(run, edge)) in all.iter().enumerate() {
+        let before = all
+            .get((k + all.len() - 1) % all.len())
+            .ok_or_else(defect)?
+            .1;
+        let [p, q] = ends(edge)?;
+        let shared = ends(before)?;
+        let start = if shared.contains(&p) {
+            p
+        } else if shared.contains(&q) {
+            q
+        } else {
+            return Err(defect());
+        };
+        let e = m.edge(edge).ok_or_else(defect)?;
+        let mut fins = e.fins();
+        let (Some(fin), None) = (fins.next(), fins.next()) else {
+            return Err(defect());
+        };
+        let from = match fin.sense {
+            Sense::Forward => p,
+            Sense::Reversed => q,
+        };
+        out.push(Border {
+            edge,
+            run,
+            with: from == start,
+        });
     }
     Ok(out)
 }

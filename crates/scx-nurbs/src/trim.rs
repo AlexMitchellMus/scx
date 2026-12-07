@@ -28,7 +28,7 @@
 
 use scx_num::extent1d::Extent1d;
 
-use crate::curve::{MISSING_POINT, check_finite, check_weights};
+use crate::curve::{Factors, MISSING_POINT, check_finite, check_weights};
 use crate::{Approach, KnotVector, NurbsCurve, NurbsError, Result};
 
 impl<const D: usize> NurbsCurve<D> {
@@ -45,6 +45,20 @@ impl<const D: usize> NurbsCurve<D> {
     /// [`NurbsError::ParameterOutside`] where `range` reaches past the domain (the end
     /// named), [`NurbsError::EmptyDomain`] for a `range` of one value, and the split's own.
     pub fn trimmed(&self, range: Extent1d) -> Result<Self> {
+        self.trimmed_with(range, Factors::Complement)
+    }
+
+    /// [`NurbsCurve::trimmed`] inserting the cuts with the direct factors
+    /// ([`NurbsCurve::insert_knot_direct`], the pin's guide-curve restriction, PF1828).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`NurbsCurve::trimmed`].
+    pub fn trimmed_direct(&self, range: Extent1d) -> Result<Self> {
+        self.trimmed_with(range, Factors::Direct)
+    }
+
+    fn trimmed_with(&self, range: Extent1d, factors: Factors) -> Result<Self> {
         let domain = self.domain();
         let (lo, hi) = (range.min(), range.max());
         for end in [lo, hi] {
@@ -63,9 +77,9 @@ impl<const D: usize> NurbsCurve<D> {
         }
         // Only the cuts needed, and no copy before a single cut (the same work as two splits).
         match (lo > domain.min(), hi < domain.max()) {
-            (true, true) => Ok(self.split(lo)?.1.split(hi)?.0),
-            (true, false) => Ok(self.split(lo)?.1),
-            (false, true) => Ok(self.split(hi)?.0),
+            (true, true) => Ok(self.split_with(lo, factors)?.1.split_with(hi, factors)?.0),
+            (true, false) => Ok(self.split_with(lo, factors)?.1),
+            (false, true) => Ok(self.split_with(hi, factors)?.0),
             (false, false) => Ok(self.clone()),
         }
     }

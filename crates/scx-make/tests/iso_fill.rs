@@ -21,7 +21,7 @@
 //!   `a_sphere_window_on_rational_arcs_holds_each_order_asked_and_not_the_next`): each
 //!   order asked held within the angle tolerance by the fill's own report, and from G2 the
 //!   face's normal curvature across and along its sides the sphere's;
-//! - a triangle refused by name: three corners take the pin's pole, not ported.
+//! - a triangle: three corners take one patch about a pole, as the pin's.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -381,23 +381,220 @@ fn a_pentagon_takes_patches_about_its_centre() {
     assert!(d <= TOL, "{d}");
 }
 
+/// The pentagon with its first side in two edges, the joint three tenths along it (six
+/// edges, five corners): the side is one side of the layout, its two halves on two patches
+/// about the centre; the joint falls inside the first half, so that half's sheet edge is
+/// cut there. A border per given edge: the first edge's one piece, the second's the rest
+/// of the first half and the second half.
 #[test]
-fn a_triangle_has_no_layout_here() {
+fn a_side_of_two_edges_about_a_centre_is_cut_at_its_joint() {
+    let mut c: Vec<Point3> = (0..5)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 5.0;
+            Point3::new(
+                10.0 * scx_num::fmath::cos(a),
+                10.0 * scx_num::fmath::sin(a),
+                0.0,
+            )
+        })
+        .collect();
+    let joint = c[0] + (c[1] - c[0]) * 0.3;
+    c.insert(1, joint);
+    let sides: Vec<PatchSide> = (0..6).map(|k| line(c[k], c[(k + 1) % 6])).collect();
+    let point = Point3::new(0.5, -0.5, 2.0);
+    let mut st = plain(&sides);
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    assert_eq!(m.faces.layout, IsoLayout::Centre);
+    assert_eq!(m.faces.faces.len(), 5);
+    assert_eq!(
+        m.faces.borders.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 2, 2, 2, 2, 2]
+    );
+    sides_on(&m);
+    // Each border edge runs between points of its given edge.
+    for (k, edges) in m.faces.borders.iter().enumerate() {
+        let (a, b) = (c[k], c[(k + 1) % 6]);
+        for &e in edges {
+            for v in m.body.edge(e).unwrap().ends() {
+                let p = m.body.vertex(v).unwrap().point();
+                let t = (p - a).dot(b - a) / (b - a).dot(b - a);
+                let off = (a + (b - a) * t).distance(p);
+                assert!(
+                    (-1e-9..=1.0 + 1e-9).contains(&t) && off <= 1e-9,
+                    "{k}: {t} {off}"
+                );
+            }
+        }
+    }
+    let d = off_any(&m, point);
+    assert!(d <= TOL, "{d}");
+}
+
+/// Three corners: one patch whose side `u = 0` collapses to the first corner (the pin's
+/// pole). The face has the three sides and a collapsed edge at the pole, passes through the
+/// point and keeps its sides.
+#[test]
+fn a_triangle_takes_one_patch_about_a_pole() {
     let c = [
         Point3::new(0.0, 0.0, 0.0),
         Point3::new(10.0, 0.0, 0.0),
         Point3::new(0.0, 10.0, 0.0),
     ];
     let sides: Vec<PatchSide> = (0..3).map(|k| line(c[k], c[(k + 1) % 3])).collect();
+    let point = Point3::new(3.0, 3.0, 1.0);
     let mut st = plain(&sides);
-    let e = fill(&sides, &mut st, &[Point3::new(3.0, 3.0, 1.0)]).unwrap_err();
-    assert_eq!(
-        e,
-        PatchError::Unsupported(PatchUnsupported::IsoLayout {
-            sides: 3,
-            corners: 3
+    let m = fill(&sides, &mut st, &[point]).unwrap();
+    eprintln!("triangle: {:?} spans {:?}", m.faces.achieved, m.faces.spans);
+    assert_eq!((m.faces.layout, m.faces.faces.len()), (IsoLayout::One, 1));
+    assert_eq!(m.faces.borders.len(), 3);
+    sides_on(&m);
+    let d = off(&m.body, m.faces.faces[0], point);
+    assert!(d <= TOL, "{d}");
+    let collapsed = m
+        .body
+        .edges()
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .count();
+    assert_eq!((m.body.edges().count(), collapsed), (4, 1));
+}
+
+/// The square `(0, 0) .. (10, 10)` at `z = 2` with its side on `y = 0` given in two edges
+/// split at `(5, 0)`, in the loop's order from `(0, 0)` turned by `turn` edges.
+fn split_square(turn: usize) -> Vec<PatchSide> {
+    let c = [
+        Point3::new(0.0, 0.0, 2.0),
+        Point3::new(5.0, 0.0, 2.0),
+        Point3::new(10.0, 0.0, 2.0),
+        Point3::new(10.0, 10.0, 2.0),
+        Point3::new(0.0, 10.0, 2.0),
+    ];
+    let mut sides: Vec<PatchSide> = (0..5).map(|k| line(c[k], c[(k + 1) % 5])).collect();
+    sides.rotate_left(turn);
+    sides
+}
+
+/// G1 stations on walls standing down from each side: the fill leaves each side upwards,
+/// in the wall's plane.
+fn walls(
+    sides: &[PatchSide],
+) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> + '_ {
+    move |k, ts| {
+        let s = &sides[k];
+        let (a, b) = (
+            s.curve.point(s.interval.min()),
+            s.curve.point(s.interval.max()),
+        );
+        let along = (b - a).normalized().unwrap().as_vec();
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        Ok(ts
+            .iter()
+            .map(|&t| MatchedStation {
+                point: s
+                    .curve
+                    .point(s.interval.min() + (s.interval.max() - s.interval.min()) * t),
+                across: Some(MatchedAcross {
+                    leave: up,
+                    normal: along.cross(up),
+                    bend: None,
+                    jet: None,
+                }),
+                corner: false,
+                clash: false,
+            })
+            .collect())
+    }
+}
+
+/// The volume between the sheet's one face and `z = 0`, over the face's unit square:
+/// `|z (x_u y_v - x_v y_u)|` by 16-point Gauss-Legendre on 32 panels each way.
+fn volume_under(m: &scx_make::Made<scx_make::IsoFaces>) -> f64 {
+    let s = m.body.face(m.faces.faces[0]).unwrap().surface().clone();
+    let rule = gauss(16);
+    let panels: u32 = 32;
+    let mut sum = 0.0;
+    for i in 0..panels {
+        for j in 0..panels {
+            for &(x, wx) in &rule {
+                for &(y, wy) in &rule {
+                    let u = (f64::from(i) + 0.5 * (x + 1.0)) / f64::from(panels);
+                    let v = (f64::from(j) + 0.5 * (y + 1.0)) / f64::from(panels);
+                    let jet = s.jet::<1>(
+                        scx_num::vector2d::Point2::new(u, v),
+                        [Approach::Above, Approach::Above],
+                    );
+                    let (p, su, sv) = (jet.point(), jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+                    sum += wx * wy * p.z * (su.x * sv.y - sv.x * su.y);
+                }
+            }
+        }
+    }
+    (sum / (4.0 * f64::from(panels * panels))).abs()
+}
+
+/// The `n`-point Gauss-Legendre rule on `[-1, 1]` by Newton's method on the Legendre
+/// polynomial.
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|i| {
+            let mut x =
+                scx_num::fmath::cos(core::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+            let mut dp = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-15 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
         })
-    );
+        .collect()
+}
+
+/// A square with one side in two edges (five edges, four corners): the pin's `loop_sides`
+/// chains the two into one side of one patch, laid on it by their lengths. Filled G1 to
+/// walls standing down from the sides through `(3, 3, 3)` from every edge as the loop's
+/// first: one face, a border edge per given edge, the sides on it, through the point, and
+/// the same volume under it to two parts in a million, whichever edge comes first (the
+/// pin's volume on the prism itself is scx-surfacing's
+/// `a_top_with_a_side_of_two_edges_takes_one_patch`).
+#[test]
+fn a_side_of_two_edges_is_one_side_of_the_patch() {
+    let point = Point3::new(3.0, 3.0, 3.0);
+    let mut first = None;
+    for turn in 0..5 {
+        let sides = split_square(turn);
+        let mut st = walls(&sides);
+        let m = fill(&sides, &mut st, &[point]).unwrap();
+        let v = volume_under(&m);
+        eprintln!(
+            "split square turned {turn}: {:?} spans {:?} volume {v}",
+            m.faces.achieved, m.faces.spans
+        );
+        assert_eq!((m.faces.layout, m.faces.faces.len()), (IsoLayout::One, 1));
+        // A border per edge, the split side's two pieces among them.
+        assert_eq!(m.faces.borders.len(), 5);
+        assert!(m.faces.borders.iter().all(|b| b.len() == 1));
+        assert_eq!(m.body.edges().count(), 5);
+        sides_on(&m);
+        let d = off(&m.body, m.faces.faces[0], point);
+        assert!(d <= TOL, "{d}");
+        let v0 = *first.get_or_insert(v);
+        // Turned, the patch's u and v change places; the least squares' fairing weighs them
+        // alike only to its regularisation. The pin's own volumes on the prism, its rim picked
+        // from each edge in turn, spread over 9e-7 of the volume (318.250_070_7 to
+        // 318.250_356_8 at 303f928276).
+        assert!(
+            (v - v0).abs() <= 2e-6 * v0,
+            "turned {turn}: {v} against {v0}"
+        );
+    }
 }
 
 /// The sphere window's radius and half-widths in longitude and latitude (the pin's `R`,

@@ -184,7 +184,7 @@ use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
     StallAt, Trace, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal, lerp, link,
-    off_pole, range, rim, root, strict_sign,
+    off_pole, off_rim, range, rim, root, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -3139,12 +3139,25 @@ pub(super) fn traced(
             None => form.field(&net).ok_or_else(refuse)?,
         };
         let g = flat.settle(id, g);
-        let g = at_poles(&uv)
-            .find_map(|k| {
-                let (h, runs) = off_pole(&g, k)?;
-                (runs || run_to(k)).then_some(h)
-            })
-            .unwrap_or(g);
+        let pole_h = at_poles(&uv).find_map(|k| {
+            let (h, runs) = off_pole(&g, k)?;
+            (runs || run_to(k)).then_some(h)
+        });
+        // A side of the piece on the rim that lies on both surfaces, with one curve leaving
+        // it (row PF1859): the quotient off it is traced, and the side is a rim run.
+        let on_rim = rim(&uv, ne);
+        let rim_h = || {
+            (0..4)
+                .filter(|&k| on_rim.get(k) == Some(&true) && poles.get(k) != Some(&true))
+                .find_map(|k| Some((k, off_rim(&g, k)?)))
+        };
+        let (g, whole_rim) = match pole_h {
+            Some(h) => (h, None),
+            None => match rim_h() {
+                Some((k, h)) => (h, Some(k)),
+                None => (g, None),
+            },
+        };
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, &net, tol).ok_or_else(refuse)?;
         let piece = FieldRules {
@@ -3171,6 +3184,20 @@ pub(super) fn traced(
             continue;
         }
         let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
+        // The side is on both surfaces to the field's rounding, as the quotient's zeros are
+        // the curve beside a pole ([`off_pole`]): its run has no strip.
+        if let Some(edge) = whole_rim {
+            spans.push((
+                uv,
+                RimSpan {
+                    edge,
+                    along: [0.0, 1.0],
+                    strip: 0.0,
+                    sign: 0,
+                },
+                d2,
+            ));
+        }
         let cell = Cell {
             id,
             uv,

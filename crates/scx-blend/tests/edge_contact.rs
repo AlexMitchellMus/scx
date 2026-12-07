@@ -380,3 +380,171 @@ fn a_round_past_a_shallow_boss_rolls_on_its_rim() {
         Surface::Torus(_)
     ));
 }
+
+/// The ring `13 <= rho <= 14` (z from -2 to 0) with a tab on its top: the ring's sector
+/// within `0.4` rad of the x axis, height 1. The concave edge at the foot of the tab's end
+/// face at `+0.4` (a radial line) rounded r (> 1): the ball rolls on the tab's top edge, and the
+/// strip ends on the ring's two cylinders, not on planes square to the edge.
+fn ring_tab() -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let at = |z: f64| {
+        Frame::new(
+            Point3::new(0.0, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let mut op = |a: &Brep, b: &Brep, o: scx_boolean::BooleanOp| {
+        scx_boolean::boolean(a, b, o, &mut cx).unwrap().body
+    };
+    let cyl = |z: f64, rho: f64, h: f64| made::cylinder(&at(z), mm(rho), mm(h), &doc).unwrap().body;
+    let ring = op(
+        &cyl(-2.0, 14.0, 2.0),
+        &cyl(-2.0, 13.0, 2.0),
+        scx_boolean::BooleanOp::Subtract,
+    );
+    let (c4, s4) = (fmath::cos(0.4), fmath::sin(0.4));
+    let o = Point2::new(0.0, 0.0);
+    let (a, b) = (
+        Point2::new(15.0 * c4, -15.0 * s4),
+        Point2::new(15.0 * c4, 15.0 * s4),
+    );
+    let region = Region::new(
+        vec![
+            Segment::line(o, a),
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::line(b, o),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let wedge = made::extrude(&region, &at(0.0), Span::new(mm(0.0), mm(1.0)), &doc)
+        .unwrap()
+        .body;
+    let top = op(
+        &cyl(0.0, 14.0, 1.0),
+        &cyl(0.0, 13.0, 1.0),
+        scx_boolean::BooleanOp::Subtract,
+    );
+    let tab = op(&wedge, &top, scx_boolean::BooleanOp::Intersect);
+    let body = op(&ring, &tab, scx_boolean::BooleanOp::Union);
+    let e = edge_at(&body, Point3::new(13.5 * c4, 13.5 * s4, 0.0));
+    (body, e)
+}
+
+/// What the ball of radius `r` adds rolling from the ring's top onto the tab's top edge
+/// ([`ring_tab`]): in the section square to the edge (`t` off the end face, `z` up) the
+/// region under the arc from the foot `(tc, 0)` to the top edge `(0, 1)`, centre `(tc, r)`;
+/// each line along the edge at `t` crosses the ring for `sqrt(14^2 - t^2) - sqrt(13^2 - t^2)`.
+/// Integrated in closed form along the edge, then over the arc's angle by Simpson's rule (a
+/// smooth integrand; 20000 steps, converged to the last digit shown below).
+fn ring_tab_added(r: f64) -> f64 {
+    let tc = (r * r - (r - 1.0) * (r - 1.0)).sqrt();
+    let end = fmath::acos((r - 1.0) / r);
+    let g = |a: f64, rr: f64| 0.5 * (a * (rr * rr - a * a).sqrt() + rr * rr * fmath::asin(a / rr));
+    let f = |p: f64| {
+        let a = tc - r * fmath::sin(p);
+        (g(a, 14.0) - g(a, 13.0)) * r * fmath::sin(p)
+    };
+    let n = 20_000;
+    let h = end / f64::from(n);
+    let mut s = f(0.0) + f(end);
+    for i in 1..n {
+        s += if i % 2 == 1 { 4.0 } else { 2.0 } * f(h * f64::from(i));
+    }
+    s * h / 3.0
+}
+
+/// The pin's "curved cylindrical ends" variant of
+/// `concave_round_edge_contact_variants_and_l_wall_margin` (r 1.02): its round ends on the
+/// ring's cylinders (the pin's `end_rail_on_rolled_edge_end`). The pin adds 0.223128632436
+/// (probe at 303f928276; its test holds it within 1e-3 of the section times the length, 1);
+/// the truth is 0.2231286324463 ([`ring_tab_added`]).
+#[test]
+fn a_round_past_a_ring_tab_rolls_on_its_edge_and_ends_on_the_ring_s_cylinders() {
+    let want = ring_tab_added(1.02);
+    close(want, 0.223_128_632_446_338, 1e-13);
+    let (body, e) = ring_tab();
+    let got = rounded(&body, &[(vec![e], 1.02)]).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    close(vol(out) - vol(&body), want, 1e-9);
+    assert_eq!(got.made.len(), 1);
+    assert!(matches!(
+        out.face(got.made[0].face()).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
+}
+
+/// The rib of [`rib`] with both ends cut slanting, the plate and the rib ending on the planes
+/// `y = -10 + x / 2` and `y = 10 + x / 2` (the rib built as one extrusion of its section in
+/// x, y, the plate and rib as one solid): the strip's ends are oblique planes. Both ends are
+/// parallel, so each line along the edge crosses the strip for the edge's length, 20, and the
+/// round adds the section times 20 (the pin's `end_rail_on_rolled_edge_end` ends the rail on
+/// an oblique end face as on a square one).
+#[test]
+fn a_round_past_a_rib_with_slanted_ends_ends_on_them() {
+    let doc = Document::default();
+    let k = 0.5;
+    let prism = |pts: &[[f64; 2]], z0: f64, h: f64| {
+        let n = pts.len();
+        let segs = (0..n)
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % n]);
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            })
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, z0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        made::extrude(&region, &frame, Span::new(mm(0.0), mm(h)), &doc)
+            .unwrap()
+            .body
+    };
+    let ends = |x: f64| [-10.0 + k * x, 10.0 + k * x];
+    let plate = prism(
+        &[
+            [-10.0, ends(-10.0)[0]],
+            [10.0, ends(10.0)[0]],
+            [10.0, ends(10.0)[1]],
+            [-10.0, ends(-10.0)[1]],
+        ],
+        -2.0,
+        2.0,
+    );
+    let rib = prism(
+        &[
+            [-1.0, ends(-1.0)[0]],
+            [1.0, ends(1.0)[0]],
+            [1.0, ends(1.0)[1]],
+            [-1.0, ends(-1.0)[1]],
+        ],
+        0.0,
+        1.0,
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = scx_boolean::boolean(&plate, &rib, scx_boolean::BooleanOp::Union, &mut cx)
+        .unwrap()
+        .body;
+    for r in [1.25, 2.0] {
+        let e = edge_at(&body, Point3::new(1.0, k, 0.0));
+        let got = rounded(&body, &[(vec![e], r)]).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(
+            vol(out) - vol(&body),
+            20.0 * edge_contact_section(r, 1.0),
+            1e-11,
+        );
+        assert_eq!(got.made.len(), 1);
+    }
+}

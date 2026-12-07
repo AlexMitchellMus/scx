@@ -391,6 +391,12 @@ pub enum InsertError {
         /// built in turns ([`crossing_in_turns`]), so this refusal is seen only where a turn
         /// is refused too.
         past_ends: Vec<[EdgeId; 2]>,
+        /// Where the crossing judged lies near free ends of both edges without lying past
+        /// both ([`near_free_end`], the pin's `near_free_end`, #19967), that pair; empty
+        /// otherwise. With `past_ends`, the pin's `bands_meeting_at_free_ends`: equal
+        /// chamfers meeting there are built in turns ([`crossing_in_turns`]); rounds are not
+        /// (the pin refuses them there).
+        near_ends: Vec<[EdgeId; 2]>,
     },
     /// The pin's Mixed corner of rounds at `vertex` (row `PT15f`, pin #22151): a convex and
     /// a concave blend leave the vertex along one tangent on a common plane face that
@@ -1188,13 +1194,22 @@ fn blend_asked(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
-    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer)
-    if opts.turn == crate::TurnChoice::Swept
-        && let Some(ask) = asks.iter().position(|a| {
-            a.section != scx_surface::blend::Section::Circle
-                || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
-        })
-    {
+    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer). An ask may
+    // take a swept turn where one of its edges has a swept rule ([`EdgeTurn`]) or has none
+    // while the blend's turn is swept (the pin's `any_swept` over its `EdgeEndTurns`)
+    let swept_at = |e: &EdgeId| {
+        let mut rules = opts.edge_turns.iter().filter(|t| t.edge == *e).peekable();
+        if rules.peek().is_none() {
+            opts.turn == crate::TurnChoice::Swept
+        } else {
+            rules.any(|t| t.turn == crate::TurnChoice::Swept)
+        }
+    };
+    if let Some(ask) = asks.iter().position(|a| {
+        (a.section != scx_surface::blend::Section::Circle
+            || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
+            && a.edges.iter().any(swept_at)
+    }) {
         return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
     }
     // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
@@ -1257,7 +1272,15 @@ fn blend_asked(
         mut made,
         fills,
         removed,
-    } = blend_clean(&clean.body, &clean.asks, opts, cx)?;
+    } = blend_clean(
+        &clean.body,
+        &clean.asks,
+        &BlendOptions {
+            edge_turns: clean.turns,
+            ..opts.clone()
+        },
+        cx,
+    )?;
     for m in &mut made {
         m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
     }
@@ -1766,7 +1789,7 @@ fn turned_over_in_turns(
     let Some(turns) = turns.value else {
         return Ok(None);
     };
-    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
+    in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
 /// (pin #19065, `blend_corner::crossing_ends`) Equal chamfers whose Ends meet across an
@@ -1800,7 +1823,7 @@ fn crossing_ends_in_turns(
     let Some(turns) = turns.map_err(InsertError::Plan)? else {
         return Ok(None);
     };
-    in_turns(body, asks, &turns, budget.used(), opts, cx).map(Some)
+    in_turns(body, asks, &turns, budget.used(), false, opts, cx)
 }
 
 /// `ask` of an earlier body as it is asked of `at`, which the edits `before` made of it: an
@@ -1885,6 +1908,55 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
     })
 }
 
+/// Whether `p`'s foot on `edge` of `body` (its closest point on the edge, an end where `p`
+/// lies past it) lies within `|p - foot|` (plus `apart`, ten times `tol`) of an end that no
+/// other edge of `blended` meets, and farther than that from the other end (the pin's band
+/// check, `fillet_executive::session` `near_free_end`, #19967). False for a closed edge and a
+/// curve whose foot is no closed form, as in [`past_free_end`]. Closed form: one inversion
+/// and the ends of the other blended edges.
+fn near_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: f64) -> bool {
+    let apart = 10.0 * tol;
+    let Some(x) = body.edge(edge) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, interval } = x.shape() else {
+        return false;
+    };
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    if (ends[0] - ends[1]).length() <= tol {
+        return false;
+    }
+    let Ok(inv) = curve.invert(p, Some(interval)) else {
+        return false;
+    };
+    let near = |q: Point3, at: Point3| (at - q).length();
+    // the pin's drop is over the edge's interval: past it, the nearer end
+    let foot = match inv {
+        Inversion::Outside(_) => {
+            let f = inv.foot().point;
+            if near(ends[0], f) <= near(ends[1], f) {
+                ends[0]
+            } else {
+                ends[1]
+            }
+        }
+        Inversion::Inside(_) => inv.foot().point,
+    };
+    let reach = (p - foot).length() + apart;
+    let corner = |q: Point3| {
+        blended.iter().filter(|&&e| e != edge).any(|&e| {
+            body.edge(e).is_some_and(|o| {
+                [o.start().point(), o.end().point()]
+                    .iter()
+                    .any(|&c| (c - q).length() <= tol)
+            })
+        })
+    };
+    [(ends[0], ends[1]), (ends[1], ends[0])]
+        .into_iter()
+        .any(|(q, other)| near(q, foot) <= reach && near(other, foot) > reach && !corner(q))
+}
+
 /// (pin #22798, solidcore-ops `crossing_in_turns`) Rounds refused only because their bands
 /// cross past free ends of their edges (`refused` is [`InsertError::BandsCross`] with its
 /// `past_ends` pairs: two edges that end on a face beyond, their rails running on past those
@@ -1896,6 +1968,14 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
 /// other takes off: the result is the body less both rounds' removal regions, whichever goes
 /// first.
 ///
+/// (pin #25865, #19967) Equal chamfers whose bands meet past free ends of their edges are
+/// built the same way, with two differences the pin makes for them. A tangent chain of the
+/// asked edges is one turn ([`chains_of`]): an edge of it alone cannot end its chamfer where
+/// the chain runs on, so a crossing inside one chain leaves the refusal standing. And a later
+/// turn is built only while each of its edges is whole ([`in_turns`]' `whole`): a chamfer
+/// keeps the half-space on the material's side of its plane near its edge, and intersections
+/// commute, only while the earlier turns have not cut that edge.
+///
 /// Each asked edge takes the first turn that none of the edges it crosses has taken, in the
 /// body's edge order (so the turns do not depend on the order of selection). The turns are
 /// built in that order, else, where a turn refuses, the other way round (the pin's: where the
@@ -1903,9 +1983,10 @@ fn past_free_end(body: &Brep, edge: EdgeId, blended: &[EdgeId], p: Point3, tol: 
 /// the pin's own retries after the blend's refusal, so every face the turns make owes
 /// [`Owed::PinRetry`] (RD64, PF1612).
 ///
-/// `None` where `refused` names no such pairs, an ask is not a round of constant radius, a
-/// setback is asked, fewer than two turns are needed, or the turns refuse in both orders: the
-/// first refusal then stands.
+/// `None` where `refused` names no such pairs, the asks are not all rounds of constant radius
+/// or all equal chamfers, a setback is asked, two crossing chamfers are on one tangent chain,
+/// fewer than two turns are needed, or the turns refuse in both orders: the first refusal
+/// then stands.
 ///
 /// # Errors
 ///
@@ -1917,13 +1998,31 @@ fn crossing_in_turns(
     refused: &InsertError,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
-    let InsertError::BandsCross { past_ends, .. } = refused else {
+    let InsertError::BandsCross {
+        past_ends,
+        near_ends,
+        ..
+    } = refused
+    else {
         return Ok(None);
     };
     let round = |a: &BlendAsk| {
         matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
     };
-    if past_ends.is_empty() || !opts.setbacks.is_empty() || !asks.iter().all(round) {
+    let chamfer = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Chamfer(crate::Chamfer::Equal(_)))
+            && a.section == scx_surface::blend::Section::Chord
+    };
+    let chamfers = asks.iter().all(chamfer);
+    // (#19967) chamfers also take the pairs that meet near free ends (the pin's
+    // `bands_meeting_at_free_ends`); rounds only those that cross past them
+    let pairs: Vec<[EdgeId; 2]> = if chamfers {
+        past_ends.iter().chain(near_ends).copied().collect()
+    } else {
+        past_ends.clone()
+    };
+    let past_ends = &pairs;
+    if past_ends.is_empty() || !opts.setbacks.is_empty() || !(chamfers || asks.iter().all(round)) {
         return Ok(None);
     }
     // the asked edges in the body's edge order, each with its ask
@@ -1934,25 +2033,59 @@ fn crossing_in_turns(
         .collect();
     edges.sort_unstable();
     edges.dedup_by_key(|x| x.0);
+    // (#19967) a chamfer's tangent chain is one turn; a round's every edge its own
+    let chain_of = if chamfers {
+        let ids: Vec<(EdgeId, Option<Length>)> = edges
+            .iter()
+            .map(|&(e, i)| {
+                let size = match asks.get(i).map(|a| &a.size) {
+                    Some(crate::Size::Chamfer(crate::Chamfer::Equal(d))) => Some(*d),
+                    _ => None,
+                };
+                (e, size)
+            })
+            .collect();
+        match chains_of(body, &ids) {
+            Some(c) => c,
+            // an asked edge whose joint cannot be read: the refusal stands, as the pin's
+            // `chains_among` error leaves it
+            None => return Ok(None),
+        }
+    } else {
+        (0..edges.len()).collect()
+    };
+    let chain = |i: usize| chain_of.get(i).copied().unwrap_or(i);
+    let place = |e: EdgeId| edges.iter().position(|x| x.0 == e);
+    let same_chain = |&[a, b]: &[EdgeId; 2]| match (place(a), place(b)) {
+        (Some(i), Some(j)) => chain(i) == chain(j),
+        _ => false,
+    };
+    if past_ends.iter().any(same_chain) {
+        return Ok(None);
+    }
     let mut turn_of: Vec<Option<usize>> = vec![None; edges.len()];
     for i in 0..edges.len() {
-        let Some(&(e, _)) = edges.get(i) else {
+        if turn_of.get(i).copied().flatten().is_some() {
             continue;
-        };
+        }
+        let members: Vec<usize> = (0..edges.len()).filter(|&j| chain(j) == chain(i)).collect();
+        let mine = |e: EdgeId| place(e).is_some_and(|j| members.contains(&j));
         let taken: Vec<usize> = past_ends
             .iter()
-            .filter_map(|&[a, b]| match (a == e, b == e) {
+            .filter_map(|&[a, b]| match (mine(a), mine(b)) {
                 (true, _) => Some(b),
                 (_, true) => Some(a),
                 _ => None,
             })
-            .filter_map(|other| edges.iter().position(|x| x.0 == other))
+            .filter_map(place)
             .filter_map(|j| turn_of.get(j).copied().flatten())
             .collect();
         // at most as many turns are taken as it has crossings, so one is free
         let first = (0..=taken.len()).find(|t| !taken.contains(t));
-        if let Some(slot) = turn_of.get_mut(i) {
-            *slot = first;
+        for j in members {
+            if let Some(slot) = turn_of.get_mut(j) {
+                *slot = first;
+            }
         }
     }
     let turns = turn_of.iter().flatten().max().map_or(0, |&t| t + 1);
@@ -1985,10 +2118,10 @@ fn crossing_in_turns(
     let forward: Vec<Vec<BlendAsk>> = (0..turns).map(turn).collect();
     let backward: Vec<Vec<BlendAsk>> = forward.iter().rev().cloned().collect();
     for sequence in [forward, backward] {
-        let done = match in_turns(body, asks, &sequence, 0, opts, cx) {
-            Ok(done) => done,
+        let done = match in_turns(body, asks, &sequence, 0, chamfers, opts, cx) {
+            Ok(Some(done)) => done,
             Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
-            Err(_) => continue,
+            Ok(None) | Err(_) => continue,
         };
         let Blended {
             done,
@@ -2017,6 +2150,11 @@ fn crossing_in_turns(
 /// the turns before ([`carried`]). The changes are the turns' composed ([`Changes::then`]);
 /// each [`MadeFace`] names its ask in `asks`, its chain numbered on from the turns before.
 ///
+/// With `whole` (the pin's `Turned::whole`, #25865), a later turn is built only while each
+/// of its edges is as it was: carried as one edge whose ends are the asked edge's ends, in
+/// either order, within the edge's accuracy ([`same_ends`]); `None` where one is not (cut,
+/// shortened or gone).
+///
 /// # Errors
 ///
 /// The first error of a turn: its refusal, a spent budget or a stop.
@@ -2025,9 +2163,10 @@ fn in_turns(
     asks: &[BlendAsk],
     turns: &[Vec<BlendAsk>],
     mut work: u64,
+    whole: bool,
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
+) -> Result<Option<Blended>, InsertError> {
     // each turn's asks' places in `asks`
     let place = |a: &BlendAsk| {
         asks.iter()
@@ -2045,6 +2184,12 @@ fn in_turns(
                 None => vec![a.clone()],
                 Some(before) => carried(a, before, &at),
             };
+            if whole
+                && let Some(before) = &changes
+                && !a.edges.iter().all(|&e| kept_whole(body, e, before, &at))
+            {
+                return Ok(None);
+            }
             places.extend(now.iter().map(|_| place(a)));
             asked.extend(now);
         }
@@ -2072,14 +2217,74 @@ fn in_turns(
         at = done.body;
     }
     let report = reported(&at, work);
-    Ok(Blended {
+    Ok(Some(Blended {
         removed,
         ..Blended::new(
             Done::new(at, changes.unwrap_or_default(), report),
             made,
             fills,
         )
-    })
+    }))
+}
+
+/// Whether `edge` of `body` is whole on `at`, which the edits `before` made of `body`: not
+/// split, still there, and its ends where they were ([`same_ends`], within its accuracy on
+/// `at`; the pin's `in_turns` check with `edge_end_points` and `edge::tolerance`).
+fn kept_whole(body: &Brep, edge: EdgeId, before: &Changes, at: &Brep) -> bool {
+    if before.edges.split_of(edge).is_some() {
+        return false;
+    }
+    let (Some(was), Some(now)) = (body.edge(edge), at.edge(edge)) else {
+        return false;
+    };
+    same_ends(
+        [now.start().point(), now.end().point()],
+        [was.start().point(), was.end().point()],
+        crate::chain::accuracy(at, now),
+    )
+}
+
+/// Whether `now`'s ends are `was`'s, in either order, within `tol` (the pin's `same_ends`).
+fn same_ends(now: [Point3; 2], was: [Point3; 2], tol: f64) -> bool {
+    let near = |p: Point3, q: Point3| (p - q).length() <= tol;
+    let [a0, a1] = now;
+    let [b0, b1] = was;
+    (near(a0, b0) && near(a1, b1)) || (near(a0, b1) && near(a1, b0))
+}
+
+/// Which tangent chain among `edges` each is on (the pin's `blend_refusal::chains_among`):
+/// one number per edge, the same for two edges exactly when a run of `edges` joins them,
+/// each running on into the next at a shared vertex by the joint test a blended chain is
+/// held to ([`crate::chain::rolls_on`] at the edge's size: parallel to rounding, or turned
+/// within the pin's tangency, 10 degrees, its `BAND_CHAIN_TANGENCY`); an edge not in `edges`
+/// joins nothing. `None` where a joint cannot be read. The work is one joint test per pair
+/// of edges sharing a vertex.
+fn chains_of(body: &Brep, edges: &[(EdgeId, Option<Length>)]) -> Option<Vec<usize>> {
+    let mut chain: Vec<usize> = (0..edges.len()).collect();
+    let mut ends = Vec::with_capacity(edges.len());
+    for &(e, _) in edges {
+        let x = body.edge(e)?;
+        ends.push([x.start().id(), x.end().id()]);
+    }
+    for (i, (&(a, size), ea)) in edges.iter().zip(&ends).enumerate() {
+        for (j, (&(b, _), eb)) in edges.iter().zip(&ends).enumerate().skip(i + 1) {
+            for &v in ea.iter().filter(|v| eb.contains(v)) {
+                match crate::chain::rolls_on(body, a, b, v, size) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => return None,
+                }
+                if let (Some(&keep), Some(&gone)) = (chain.get(i), chain.get(j)) {
+                    for c in &mut chain {
+                        if *c == gone {
+                            *c = keep;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(chain)
 }
 
 /// [`blend_with`] of `asks` at once, each asked edge of a constant size first run on across
@@ -2684,6 +2889,41 @@ fn edge_fit(
     let Some((mut ball, m)) = edge_ball(body, e, own, budget, stop)? else {
         return Ok(None);
     };
+    // what is sized, the blend's own size of that kind, its offsets' ratio, and the factor
+    // that names a fit in the ask's own size
+    let (kind, size, ratio, named) = match &ask.size {
+        Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0], 1.0),
+        Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0], 1.0),
+        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
+        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
+        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
+            (FitKind::Radius, own, [1.0, 1.0], 1.0)
+        }
+        Size::Chamfer(_) => {
+            let Some(wedge) = m.wedge else {
+                return Ok(None);
+            };
+            let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
+                return Ok(None);
+            };
+            let [o0, o1] = at.offsets;
+            if !(o0 > 0.0 && o1 > 0.0) {
+                return Ok(None);
+            }
+            if (o1 - o0).abs() <= scx_num::math::EFF_ZERO * (1.0 + o0) {
+                // offsets that are one roll the ball of that offset (the pin's `rolls_a_ball`
+                // on a chamfer solver), sized as its radius (`largest_size_on_its_faces`,
+                // `FitKind::Radius`), rolled rails included; the fit is read back through the
+                // chamfer by the offsets' factor, `fit / r_1` (`chamfer_fit`, PF1897)
+                (FitKind::Radius, o0, [1.0, 1.0], own / o0)
+            } else {
+                // two offsets scaled together: a factor of the offsets is the same factor of
+                // the ask's scale
+                (FitKind::Scale, 1.0, at.offsets, own)
+            }
+        }
+        Size::Law(_) => return Ok(None),
+    };
     // the sides that roll over onto the face beyond, as the plan decided them: the ball
     // rolls on that face, on the side of it the ball is on of the face rolled off, turned
     // where the two faces' material lies on opposite sides of their surfaces
@@ -2735,7 +2975,8 @@ fn edge_fit(
     }
     let rolled = off.iter().any(Option::is_some).then(|| crate::fit::Rolled {
         off,
-        radius: own,
+        // the ball's radius: a round's, or an equal chamfer's one offset
+        radius: if kind == FitKind::Radius { size } else { own },
         tolerance: tolerance.mm(),
         accuracy: body
             .edge(e)
@@ -2747,28 +2988,6 @@ fn edge_fit(
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
         FitScope::All | FitScope::Rolled => None,
-    };
-    let (kind, size, ratio) = match &ask.size {
-        Size::Radius(_) => (FitKind::Radius, own, [1.0, 1.0]),
-        Size::ChordWidth(_) => (FitKind::Chord, own, [1.0, 1.0]),
-        // in a cusp (a knife edge, no wedge) an equal chamfer is the chord of the ball of
-        // its distance (`trace::in_cusp`): sized as that ball, as the pin sizes it
-        Size::Chamfer(crate::Chamfer::Equal(_)) if m.wedge.is_none() => {
-            (FitKind::Radius, own, [1.0, 1.0])
-        }
-        Size::Chamfer(_) => {
-            let Some(wedge) = m.wedge else {
-                return Ok(None);
-            };
-            let Ok(at) = ask.size.at_wedge(e, ball.faces, wedge, ask.section) else {
-                return Ok(None);
-            };
-            if !at.offsets.iter().all(|o| *o > 0.0) {
-                return Ok(None);
-            }
-            (FitKind::Scale, 1.0, at.offsets)
-        }
-        Size::Law(_) => return Ok(None),
     };
     let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
         body,
@@ -2785,11 +3004,7 @@ fn edge_fit(
     else {
         return Ok(None);
     };
-    // a factor of the offsets is the same factor of the ask's scale
-    Ok(Some(match kind {
-        FitKind::Scale => (fit * own, own, site),
-        FitKind::Radius | FitKind::Chord => (fit, own, site),
-    }))
+    Ok(Some((fit * named, own, site)))
 }
 
 /// The ball a blend of size `own` (mm, the knife-edge rule's scale) rolls on edge `e`, with
@@ -7238,6 +7453,14 @@ impl Insert<'_> {
             }
             _ => false,
         };
+        // (#19967) a crossing that is not past free ends of both edges but near them: each
+        // edge's foot of it near a free end of the edge, or past one
+        let near_ends = |a: EdgeId, b: EdgeId, p: Point3| {
+            [a, b].into_iter().all(|e| {
+                past_free_end(body, e, &blended, p, reach)
+                    || near_free_end(body, e, &blended, p, reach)
+            })
+        };
         let meetings =
             crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop)
                 .map_err(|e| match e {
@@ -7249,6 +7472,11 @@ impl Insert<'_> {
                             face: x.support,
                             at: x.point,
                             past_ends: Vec::new(),
+                            near_ends: if a != b && near_ends(a, b, x.point) {
+                                vec![[a, b]]
+                            } else {
+                                Vec::new()
+                            },
                         },
                         _ => InsertError::Full,
                     },
@@ -7266,6 +7494,7 @@ impl Insert<'_> {
                                 face: x.support,
                                 at: x.point,
                                 past_ends: pairs,
+                                near_ends: Vec::new(),
                             },
                             _ => InsertError::Full,
                         }
@@ -11915,7 +12144,8 @@ impl Insert<'_> {
         else {
             return Ok(Some(false));
         };
-        match curve_curve_gap(cb, ib, ca, ia, Aim::Against(self.reach), budget, self.stop) {
+        // a straddle within [`scx_surface::NEAR`] of the reach is `None` (PF1895)
+        match curve_curve_gap(cb, ib, ca, ia, Aim::near(self.reach), budget, self.stop) {
             Ok(g) => Ok(g.exceeds(self.reach).map(|over| !over)),
             Err(GapError::Undecided {
                 why: Short::Exhausted(e),
@@ -13296,5 +13526,91 @@ mod tests {
             curved_piece(&arc, &quarter, [foot, past], 1e-6, &Stop::new()).unwrap(),
             None
         );
+    }
+
+    /// The arm and boss of `tests/boss_round_fit.rs` (the pin's #16016), swept 5, and its
+    /// edge at C = (-36, -65): a square wedge whose side rail rolls over onto the boss.
+    fn arm_and_boss() -> (Brep, scx_brep::EdgeId) {
+        use scx_planar::Segment;
+        use scx_testkit::bodies::made::{self, Region, Span};
+        let doc = scx_brep::Document::default();
+        let p = |x: f64, y: f64| scx_num::vector2d::Point2::new(x, y);
+        let segs = vec![
+            Segment::line(p(0.0, -65.0), p(0.0, -40.0)),
+            Segment::line(p(0.0, -40.0), p(-72.0, -40.0)),
+            Segment::line(p(-72.0, -40.0), p(-72.0, -90.0)),
+            Segment::arc(
+                p(-54.0, -90.0),
+                p(-72.0, -90.0),
+                p(-36.0, -90.0),
+                Sense::Forward,
+            ),
+            Segment::line(p(-36.0, -90.0), p(-36.0, -65.0)),
+            Segment::line(p(-36.0, -65.0), p(0.0, -65.0)),
+        ];
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let mm = Length::from_mm;
+        let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(5.0)), &doc)
+            .unwrap()
+            .body;
+        let q = Point3::new(-36.0, -65.0, 2.5);
+        let e = body
+            .edges()
+            .find(|e| {
+                matches!(e.shape(), scx_brep::EdgeShape::Curve { curve, interval }
+                    if (curve.point(interval.mid()) - q).length() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        (body, e)
+    }
+
+    /// Row `PF1897`: a chamfer whose two offsets are one is sized as the ball of that offset
+    /// (the pin's `largest_size_on_its_faces`, `FitKind::Radius`), rolled rails included, and
+    /// its fit read back through the chamfer (`chamfer_fit`). At the boss the side rail rolls
+    /// over and the wedge is square (offset = distance): the equal chamfer's fit is the round's,
+    /// the closed form 3217/86 at the far end of y = -65. Unequal offsets are a scale of two,
+    /// which the pin does not size on a rolled rail: no fit.
+    #[test]
+    fn an_equal_chamfer_is_sized_as_its_ball_rolled_rails_included() {
+        let (body, e) = arm_and_boss();
+        let tolerance = scx_brep::Document::default().resolution().approx();
+        let fit = |size: Size, section: Section| {
+            let ask = BlendAsk {
+                edges: vec![e],
+                size,
+                section,
+            };
+            let budget = &mut Budget::unlimited();
+            super::edge_fit(
+                &body,
+                e,
+                &ask,
+                tolerance,
+                super::FitScope::All,
+                budget,
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let mm = Length::from_mm;
+        let (round, ..) = fit(Size::Radius(mm(38.0)), Section::Circle).unwrap();
+        assert!((round - 3217.0 / 86.0).abs() < 1e-9, "{round}");
+        let (equal, own, site) = fit(Size::Chamfer(Chamfer::Equal(mm(38.0))), Section::Chord)
+            .expect("an equal chamfer's rolled rail is sized");
+        assert!(
+            (equal - round).abs() < 1e-9,
+            "{equal} vs the round's {round}"
+        );
+        assert!((own - 38.0).abs() < 1e-12);
+        let at = site.at.unwrap();
+        assert!(at.x.abs() < 1e-6 && (at.y + 65.0).abs() < 1e-6, "{at:?}");
+        let face = body.edge(e).unwrap().fins().next().unwrap().face;
+        let unequal = Size::Chamfer(Chamfer::Distances {
+            first: mm(38.0),
+            second: mm(30.0),
+            along: face,
+        });
+        assert!(fit(unequal, Section::Chord).is_none());
     }
 }

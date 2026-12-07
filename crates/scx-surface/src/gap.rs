@@ -143,6 +143,10 @@ impl Bracket {
     }
 }
 
+/// The share of an allowance at which a bracket still straddling it decides nothing finer:
+/// [`Aim::near`]'s width, and the width scx-check leaves to `AtAllowance` (row PF1895).
+pub const NEAR: f64 = 1e-3;
+
 /// When a gap search is done.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Aim {
@@ -166,6 +170,21 @@ pub enum Aim {
 }
 
 impl Aim {
+    /// [`Aim::Decide`] for `allowance` at the width [`NEAR`] times it: a gap within that
+    /// share of the allowance is left straddling ([`Bracket::exceeds`] `None`), where
+    /// [`Aim::Against`] would search on until the budget, which a caller may leave
+    /// unlimited (row PF1895). An allowance with no such width (zero, or not finite) is
+    /// asked as [`Aim::Against`], decided up front.
+    #[must_use]
+    pub fn near(allowance: f64) -> Self {
+        let width = NEAR * allowance;
+        if width.is_finite() && width > 0.0 {
+            Self::Decide { allowance, width }
+        } else {
+            Self::Against(allowance)
+        }
+    }
+
     fn check(self) -> Result<Self, GapError> {
         match self {
             Self::Width(w) if w.is_finite() && w > 0.0 => Ok(self),

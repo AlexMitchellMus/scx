@@ -184,7 +184,7 @@ impl Assembler<'_> {
         Ok(true)
     }
 
-    /// Whether edge `x`, not a circle, lies on `circle` over `[0, over]` within the
+    /// Whether edge `x` (not a circle, or a circle off the centre) lies on `circle` over `[0, over]` within the
     /// allowance ([`Self::lies_along`]).
     fn lies_on(&self, x: &EdgeIn, circle: &Circle, over: f64, work: &mut Work<'_>) -> bool {
         Extent1d::new(0.0, over)
@@ -435,7 +435,12 @@ impl Assembler<'_> {
             let Some(x) = self.edge_in(e) else {
                 return Ok(None);
             };
-            let Curve::Circle(k) = &x.curve else {
+            // A circle off the centre (a small circle's arc within the allowance of the
+            // meridian) is read as any other curve.
+            let Some(k) = (match &x.curve {
+                Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => Some(k),
+                _ => None,
+            }) else {
                 if !half
                     .circle(south)
                     .is_some_and(|k| self.lies_on(x, &k, core::f64::consts::PI, work))
@@ -756,9 +761,13 @@ impl Assembler<'_> {
         let first = self.edge_in(e)?;
         let (lo, hi) = (first.interval.min(), first.interval.max());
         let start = first.curve.point(lo);
+        // A circle about the sphere's centre is a great circle, its plane its own; a small
+        // circle's arc (one a writer leaves within the allowance of a great circle's) and
+        // another curve take the plane through the centre, its start and its middle.
         let n = match &first.curve {
-            Curve::Circle(k) => k.frame().z().as_vec(),
-            // Another curve: the plane through the centre, its start and its middle.
+            Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => {
+                k.frame().z().as_vec()
+            }
             other => (start - c)
                 .cross(other.point(0.5 * (lo + hi)) - c)
                 .normalized()?
@@ -769,9 +778,13 @@ impl Assembler<'_> {
             normal: n,
             radius: r,
         };
+        // A circle about the centre is compared in closed form; any other curve, a small
+        // circle's arc too, by its certified distance from the great circle.
         if !path.iter().all(|&(e, _)| {
             self.edge_in(e).is_some_and(|x| match &x.curve {
-                Curve::Circle(_) => great.holds(&x.curve, reach),
+                Curve::Circle(k) if (k.frame().origin() - c).length() <= reach => {
+                    great.holds(&x.curve, reach)
+                }
                 _ => great
                     .circle(start)
                     .is_some_and(|k| self.lies_on(x, &k, TAU, work)),

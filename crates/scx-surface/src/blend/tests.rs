@@ -400,6 +400,77 @@ fn round_between_plane_and_cylinder() {
     }
 }
 
+/// Pin #25627: far from the origin the rounding of the feet's coordinates moves Newton's
+/// step by more than a fixed fraction of the feet's parameters, so a stop relative to the
+/// parameters is never met (the pin's station stopped there only after it added
+/// `foot_move`'s stop at 64 ulps of the feet's coordinates). scx's `newton` stops where
+/// its step stops shrinking, wherever the part lies, and Krawczyk's box proves the root:
+/// [`round_between_plane_and_cylinder`]'s round moved 0, 1000, 5000 and 10000 along all
+/// three axes, the cylinder in closed form and as its NURBS net, is at its closed-form
+/// centre within the station's bound, and that bound grows only with the coordinates'
+/// rounding there.
+#[test]
+fn a_round_far_from_the_origin_is_solved_and_proved() {
+    let (big, r) = (3.0_f64, 0.75_f64);
+    let y = 2.0 * (big * r).sqrt();
+    for far in [0.0, 1000.0, 5000.0, 10000.0] {
+        let o = Vec3::new(far, -0.5 * far, 0.25 * far);
+        let axis_frame = Frame::new(
+            Point3::new(0.0, 0.0, big) + o,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        )
+        .unwrap();
+        let cyl = Surface::Cylinder(Cylinder::new(axis_frame, mm(big), Sense::Forward).unwrap());
+        let floor = plane(Point3::ORIGIN + o, Vec3::new(0.0, 0.0, 1.0));
+        let centre = |t: f64| Point3::new(t, y, r) + o;
+        let axis_at = |t: f64| Point3::new(t, 0.0, big) + o;
+        let cyl_foot = |t: f64| {
+            let c = centre(t);
+            axis_at(t) + (c - axis_at(t)) * (big / (big + r))
+        };
+        let Surface::Cylinder(k) = &cyl else {
+            unreachable!()
+        };
+        let foot_uv = k.invert(cyl_foot(0.0), None).into_foot().at;
+        let ex = Extent2d::from_bounds(foot_uv.x - 1.0, -5.0, foot_uv.x + 1.0, 5.0).unwrap();
+        let net = Surface::Nurbs(Arc::new(cyl.to_nurbs(&ex).unwrap()));
+        let floor_rail = rail(Point2::new(0.0, y - 0.2), Vec2::new(1.0, 0.0));
+        let cyl_rail = rail(Point2::new(foot_uv.x + 0.1, 0.0), Vec2::new(0.0, 1.0));
+        // the coordinates' rounding there (an ulp of 10000 is 1.8e-12): the proved box
+        // grows with it, about 4e-14 of the distance, and stays within 1e-13 of it
+        let rounding = 1e-13 * (o.length() + 10.0);
+        let ulps = 4.0 * f64::EPSILON * (o.length() + big + r);
+        for second in [cyl.clone(), net] {
+            let s0 = side_towards(&floor, Point2::new(0.0, y), centre(0.0));
+            let s1 = side_towards(&second, foot_uv, centre(0.0));
+            let b = Blend::new(
+                [
+                    Support::new(Arc::new(floor.clone()), s0, floor_rail.clone()),
+                    Support::new(Arc::new(second), s1, cyl_rail.clone()),
+                ],
+                x_line(Point3::new(0.0, y, r) + o),
+                Size::Constant(mm(r)),
+                Section::Circle,
+            )
+            .unwrap();
+            let mut cache = StationCache::new();
+            for t in [-1.0, 0.0, 2.5] {
+                let s = b.station_in(t, &mut cache).unwrap();
+                assert!(
+                    s.bound() <= rounding,
+                    "{far}: bound {} over {rounding}",
+                    s.bound()
+                );
+                let gap = s.centre().distance(centre(t));
+                assert!(gap <= s.bound() + ulps, "{far}: centre off by {gap}");
+                let foot = s.feet()[1].distance(cyl_foot(t));
+                assert!(foot <= s.bound() + ulps, "{far}: foot off by {foot}");
+            }
+        }
+    }
+}
+
 /// The image of a rail under the surface's uv map and the spine's reparameterisation
 /// `t' = (t + by) / stretch`: `rail'(t') = map(rail(t' stretch - by))`.
 fn moved_rail(origin: Point2, direction: Vec2, map: &UvMap, by: f64, stretch: f64) -> Curve2 {
