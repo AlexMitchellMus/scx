@@ -58717,6 +58717,39 @@ Builder ledger-blend-39, branch `area-ledger-blend39-2`. Ledger and docs only (n
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
   pin-shape: none.
 
+## ledger-blend-44 port slice 1 as built (12-06, area-ledger-blend44-1)
+
+Builder ledger-blend-44. Ledger and docs only (no kernel code): the three tangent_rollover partials
+reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blend-36, PF1929).
+
+- `tangent_rollover::sections` -> ported, by `scx_blend::tangent_roll::carried` (the 17 stations
+  solved middle outward, each from the one before) and `off_all_along` (`trace::contacts_at`). A
+  station not solved answers not carried / not off, owing `Owed::PinRetry` (the pin's probe swallow,
+  RD11), as already tagged. #26028's `past_domain`: the pin holds a rolled smooth side's contact to its
+  base's domain, so a contact on an extension misses the ball and nothing rolls; scx reads the
+  station's uv against the face beyond's region (`on_face`, `trace::side_on`), so such a contact is
+  Outside and not carried. Same answer. Edge rolls are `on_edge`'s.
+- `tangent_rollover::is_ball_at` -> replaced by the certified station
+  (`scx_surface::blend::Blend::station_from`). The pin needs the check because its solver's extended
+  offsets stop being offsets by the ball past a face's end (#2652). scx solves on the exact surfaces and
+  the blend's own section, so every solved station is the ball within `Station::bound`. The
+  edge_refusals use is `fit::section_at` (ledger-blend-24).
+- `tangent_rollover::carried_rolled` -> ported: `tangent_roll::carried` + `on_face` (smooth sides,
+  turned where the materials face opposite ways), `on_edge::in_fan` (edge sides, #24374 margin), and
+  `offset_unfolded` (the fold proof, asked by `decide` before `carried`).
+- Checked at the repin: every pin commit on tangent_rollover.rs since 08ddd4cd09 (#24737, #26028,
+  #26159, #26637, the torus shoulder) has a mapped scx home. #26637's `rolled_end_unbuilt` stays
+  partial (PF1900, ledger-blend-43). So `FilletSession::roll_over_tangent_edges` stays partial only
+  for that call.
+- `fillet_exact::keep_definition` -> replaced: scx builds an exact class's face on the exact surface
+  itself (`closed::*`), so there is no net to keep a definition on or re-certify; the definition is the
+  MadeFace's. Its last open item, the rim chamfered to the cone apex (PF1937), is built since LB35-1
+  (`rim_chamfer_apex.rs` is no longer ignored).
+- Tests: none added, none removed. The behaviours are covered by `tangent_chain_wide_faces.rs` (#26014,
+  the #26028 case), `tangent_rollover.rs` (`a_round_rolls_over_both_strips_at_once_inside_both_rims`),
+  `edge_contact.rs` and `slot_in_revolved_body.rs`.
+- Cost: no code changed. sampled: none new. retries: none new. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
 ## ledger-blend-43 port slice 1 as built (12-06, area-ledger-blend43-1): #18506 builds at the size it names (tests + ledger)
 
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
