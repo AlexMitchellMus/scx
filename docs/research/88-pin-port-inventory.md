@@ -55778,6 +55778,14 @@ ledger-blend-5 slice 1 (above) rebased on main and finished by the coordinator's
 - slow-downs: SD160 (one union per chain over main's wrong crease trim: rib both sides 4.14M -> 69.90M, shallow boss 5.15M -> 38.64M). Against the pin: the pin's op on the rib with both sides in one ask (r 1.25) is 712.25M instructions (probe at 303f928276, op only, best of 3: 763.79M - 51.54M), so scx's 69.90M is 0.098x the pin.
 - sampled: none. solidcore bugs: none new. pin-shape: none.
 
+## ledger-surface-4 port slice 3 as built (12-06, area-ledger-surface4-3): a chamfer's signed offsets, rows decided (ledger only)
+
+- The pin's #25564 rows in `surface::procedural_blend::chamfer` and `BlendDefinition::stored_offsets`, after ledger-blend-6's PF1864 port (`scx_blend::size::Size::at_wedge`, signed chord offsets):
+  - `ChamferDefinition::offsets` partial -> ported (`Size::at_wedge`).
+  - `signed_lengths`, `BlendDefinition::stored_offsets` -> replaced: scx carries the signed offsets on the blend's `Size::Offsets` from `at_wedge` onwards and the record writes them as they are; the pin traces unsigned lengths and signs them again.
+  - `holds_signed`, `matches_offsets` -> not needed: they check that the pin's two stored copies of one size (the chamfer definition and the offsets) agree; scx stores one. `matches_offsets`'s other caller, `exact::class_is_chamfer`, goes with the ExactRound rows (blend builders).
+  - `holds` stays partial: its fit-size use (an equal chamfer sized as a radius, an unequal one by a scale) maps to `scx_blend::insert`, which sizes every chamfer with a wedge as a scale of its offsets; routed to the coordinator for the blend fit owner.
+- Tests: none (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 ## misc port slice 1 as built (ledger-misc-1, 12-06)
 
 Area make, core and num (successor of ledger-sheetmetal-1). Branch area-ledger-misc1-1.
