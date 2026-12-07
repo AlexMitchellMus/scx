@@ -12914,16 +12914,16 @@ solidcore::develop::fold::tangent	solidcore	develop/fold.rs	489	23	sheetmetal	po
 solidcore::develop::hermite::Hom::of	solidcore-kernel	develop/hermite.rs	81	6	sheetmetal	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::develop::hermite::Hom::point	solidcore-kernel	develop/hermite.rs	89	8	sheetmetal	ported	scx_sheetmetal::seg::Hom::point	JUDGED	R8	owner and name match
 solidcore::develop::hermite::Hom::lerp	solidcore-kernel	develop/hermite.rs	99	6	sheetmetal	ported	scx_sheetmetal::seg::Hom::lerp	JUDGED	R8	owner and name match
-solidcore::develop::hermite::Hom::toward	solidcore-kernel	develop/hermite.rs	107	6	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::Smooth::span	solidcore-kernel	develop/hermite.rs	118	3	sheetmetal	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore::develop::hermite::Smooth::rates	solidcore-kernel	develop/hermite.rs	124	3	sheetmetal	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore::develop::hermite::Smooth::slack	solidcore-kernel	develop/hermite.rs	135	3	sheetmetal	replaced	scx type fields and constructors (accessor/setter shape, 04 §1)	JUDGED	R4	
-solidcore::develop::hermite::Smooth::at	solidcore-kernel	develop/hermite.rs	142	39	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::smooth_pieces	solidcore-kernel	develop/hermite.rs	208	38	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::line	solidcore-kernel	develop/hermite.rs	248	10	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::conic	solidcore-kernel	develop/hermite.rs	260	14	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::bezier	solidcore-kernel	develop/hermite.rs	277	29	sheetmetal	ported	scx_sheetmetal::hermite::nodes	JUDGED	PI-misc	following a carried curve by cubic pieces: `hermite`
-solidcore::develop::hermite::bezier_rates	solidcore-kernel	develop/hermite.rs	317	60	sheetmetal	ported	scx_sheetmetal::hermite::bezier_rates	JUDGED	R8	distinct name in home crate
+solidcore::develop::hermite::Hom::toward	solidcore-kernel	develop/hermite.rs	107	6	sheetmetal	ported	scx_sheetmetal::hermite::Smooth::at	JUDGED	PF1639	PF1639: the rate of de Casteljau's last level, inline in Smooth::at
+solidcore::develop::hermite::Smooth::span	solidcore-kernel	develop/hermite.rs	118	3	sheetmetal	ported	scx_sheetmetal::hermite::Smooth::span	JUDGED	PF1639	PF1639: whole (an Extent1d)
+solidcore::develop::hermite::Smooth::rates	solidcore-kernel	develop/hermite.rs	124	3	sheetmetal	ported	scx_sheetmetal::hermite::Smooth::rates	JUDGED	PF1639	PF1639: whole
+solidcore::develop::hermite::Smooth::slack	solidcore-kernel	develop/hermite.rs	135	3	sheetmetal	ported	scx_sheetmetal::hermite::Smooth::slack	JUDGED	PF1639	PF1639: whole
+solidcore::develop::hermite::Smooth::at	solidcore-kernel	develop/hermite.rs	142	39	sheetmetal	ported	scx_sheetmetal::hermite::Smooth::at	JUDGED	PF1639	PF1639: whole; plus parabola and hyperbola forms
+solidcore::develop::hermite::smooth_pieces	solidcore-kernel	develop/hermite.rs	208	38	sheetmetal	ported	scx_sheetmetal::hermite::smooth_pieces	JUDGED	PF1639	PF1639: whole over scx_curve::Curve and Extent1d, typed SmoothError for the pin's None; parabola and hyperbola in closed form (88 "swap-gaps1 slice 3 as built")
+solidcore::develop::hermite::line	solidcore-kernel	develop/hermite.rs	248	10	sheetmetal	ported	scx_sheetmetal::hermite::line	JUDGED	PF1639	PF1639: whole
+solidcore::develop::hermite::conic	solidcore-kernel	develop/hermite.rs	260	14	sheetmetal	ported	scx_sheetmetal::hermite::conic	JUDGED	PF1639	PF1639: whole
+solidcore::develop::hermite::bezier	solidcore-kernel	develop/hermite.rs	277	29	sheetmetal	ported	scx_sheetmetal::hermite::bezier	JUDGED	PF1639	PF1639: whole: scx_nurbs::bezier::bezier_spans paired with the knot breakpoints
+solidcore::develop::hermite::bezier_rates	solidcore-kernel	develop/hermite.rs	317	60	sheetmetal	ported	scx_sheetmetal::hermite::bezier_rates	JUDGED	PF1639	PF1639: whole: one implementation over plane and space vectors (Coords), the step width the pin's
 solidcore::develop::hermite::choose	solidcore-kernel	develop/hermite.rs	379	3	sheetmetal	replaced	direct call of `fold` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::develop::hermite::fourth	solidcore-kernel	develop/hermite.rs	388	8	sheetmetal	ported	scx_sheetmetal::hermite::fourth	JUDGED	R9	body shape Jaccard 0.75
 solidcore::develop::hermite::remainder	solidcore-kernel	develop/hermite.rs	400	3	sheetmetal	replaced	direct call of `powi` (forwarder: no logic of its own)	JUDGED	R5	
@@ -21362,7 +21362,7 @@ solidcore::prism::profile::finite2	solidcore-kernel	prism/profile.rs	426	3	plana
 solidcore::prism::profile::h	solidcore-kernel	prism/profile.rs	430	3	planar	replaced	scx_planar::segment::Segment::cubic	JUDGED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
 solidcore::prism::profile::point_of	solidcore-kernel	prism/profile.rs	435	3	planar	replaced	direct call of `new` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore::prism::profile::bezier_points	solidcore-kernel	prism/profile.rs	440	7	planar	ported	scx_dxf::write::bezier_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore::prism::profile::Seg2::cubic_contains	solidcore-kernel	prism/profile.rs	454	72	planar	replaced	scx_planar::segment::Segment::cubic	MEASURED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
+solidcore::prism::profile::Seg2::cubic_contains	solidcore-kernel	prism/profile.rs	454	72	planar	ported	scx_planar::segment_piece::Segment::contains_piece	JUDGED	PF1640	PF1640: whole; the same candidates (Bernstein roots of the piece end's faster coordinate, the span's ends included) and the blossom test on all four controls within the pin's tolerance (88 "swap-gaps1 slice 1 as built")
 solidcore::prism::profile::Seg2::start	solidcore-kernel	prism/profile.rs	529	13	planar	ported	scx_profile::Seg2::start	JUDGED	R8	owner and name match
 solidcore::prism::profile::Seg2::end	solidcore-kernel	prism/profile.rs	545	13	planar	ported	scx_profile::Seg2::end	JUDGED	R8	owner and name match
 solidcore::prism::profile::Seg2::translate	solidcore-kernel	prism/profile.rs	560	24	planar	replaced	scx_planar::segment::Segment::cubic	JUDGED	PI-planar	profile segments (Seg2): cubic containment, arc build, curve on frame, even-odd containment: scx segment and profile functions
@@ -28086,7 +28086,7 @@ solidcore_ops::pick::stored_tolerance	solidcore-ops	pick.rs	321	9	ops	ported	scx
 solidcore_ops::pick::stored_face	solidcore-ops	pick.rs	342	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::pick::stored_edge	solidcore-ops	pick.rs	361	7	ops	ported	scx_bodyq::pick::pick	JUDGED	PI-ops	entities picked by point: scx bodyq pick
 solidcore_ops::point_identity::ordered_nearby_points	solidcore-ops	point_identity.rs	13	6	ops	ported	scx_planar::point_identity::ordered_nearby_points	JUDGED	R8	distinct name elsewhere in scx
-solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	54	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
+solidcore_ops::prism::cubic_contains	solidcore-ops	prism.rs	54	3	ops	ported	scx_planar::segment_piece::Segment::contains_piece	JUDGED	PF1640	PF1640: the ops forwarder of Seg2::cubic_contains; callers call Segment::contains_piece
 solidcore_ops::prism::<Out as Answer>::refusal	solidcore-ops	prism.rs	69	3	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part
 solidcore_ops::prism::regions_frame	solidcore-ops	prism.rs	75	3	ops	replaced	direct call of `plane` (forwarder: no logic of its own)	JUDGED	R5	
 solidcore_ops::prism::op2	solidcore-ops	prism.rs	79	7	ops	ported	scx_make::prism::prism	JUDGED	PI-ops	extrusion of planar material and uniform-prism test: scx prism and bodyq cap prism_part

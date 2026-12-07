@@ -359,3 +359,49 @@ fn the_quartics_carry_their_pcurves_on_both_surfaces() {
         }
     }
 }
+
+/// The bar's end face `x = 12` (`|y| <= 8`, `|z| <= 1`) against the wall of its top edge
+/// `z = 1`, screwed upward (PF1577, the bar cases): the edge itself is the ruling at the
+/// start, on the face's top side, and the quartics leave it at `y = 0` and at the edge's ends
+/// rising out of the face at a shallow angle, within the tolerance of the side for several
+/// tolerances along. Each crosses the side (its distance from the side grows all the way), so
+/// it meets the face at the side alone: the closed form answers, with no curve past the face.
+#[test]
+fn a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it() {
+    let turn = Extent1d::new(0.0, 1.5 * TAU).unwrap();
+    let m = Screw::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        PITCH,
+        turn,
+        None,
+        res(),
+    )
+    .unwrap();
+    let edge = Line::new(Point3::new(12.0, -8.0, 1.0), Vec3::new(0.0, 16.0, 0.0)).unwrap();
+    let sweep = Sweep::new(&Curve::Line(edge), Extent1d::new(0.0, 1.0).unwrap(), m).unwrap();
+    let w = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+    let we = Extent2d::from_bounds(0.0, 0.0, 1.5 * TAU, 1.0).unwrap();
+    let f = Frame::new(Point3::new(12.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let pe = Extent2d::from_bounds(-8.0, -1.0, 8.0, 1.0).unwrap();
+    let p = Surface::Plane(Plane::new(f));
+    for r in [
+        intersect(&w, &we, &p, &pe, acc(), res()),
+        intersect(&p, &pe, &w, &we, acc(), res()),
+    ] {
+        let x = curves(&r);
+        assert!(
+            x.iter().any(|c| matches!(c.curve, Curve::Line(_))
+                && samples(c).all(|q| (q.z - 1.0).abs() < 1e-9)),
+            "{x:?}"
+        );
+        for c in &x {
+            for q in samples(c) {
+                assert!(
+                    q.y.abs() <= 8.0 + 1e-9 && q.z.abs() <= 1.0 + 1e-9,
+                    "past the face: {q:?}"
+                );
+            }
+        }
+    }
+}
