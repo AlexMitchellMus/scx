@@ -60468,3 +60468,9 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
   - `joined_chamfers_across_the_side_edge_build_as_the_pin`, ignored as PF1982, with the pin's volumes for when it is built.
   Removed: none.
 - ledger: no row moves (`join_gap::at_vertex` stays as ledger-blend-52 left it). sampled: none. retries: none. slow-downs: none (tests only; 2 s). solidcore bugs: none. pin-shape: none.
+## ledger-blend-55 slice 3 (12-07, area-ledger-blend55-3): PF1985 builds through PF1966's tee
+
+- **Cause.** The NodeCraft four-edge round (PR #1 d576c6e8c) refused from r 1.5 with `Unrolled { Leaves, Cap }`. Like PF1965, that was a run-on region's Boolean meeting PF1966's oblique tee. With the tee solved (LB51-1, already on 4043c6efe, before LB55-1's Cap fix), all sizes build. No kernel change.
+- **Truth.** The pin builds r up to 1.4. From 1.5 to 1.81 it refuses 1001 (does not sew), at 1.82 NoRoom, and from 1.8154 TooLarge BandsOverlap. For r 1 to 2, the test checks every mesh point off the planes: it lies on its round's cylinder, and (2 r clear of the edge ends) in no other round's removed region. It also checks Full Solid and 16 faces, and the pin's volume at r 1 and 1.4 to 1e-8. The pin's refusals are in docs/12 under `oblique-four-edge-round-refused` (Suspected: a pointwise truth, not a closed form).
+- **Tests.** Added `convex_turn_walls::the_oblique_four_edge_round_builds_past_the_pins_sizes`. Removed: none.
+- ledger: no row moves. sampled: none. retries: none. slow-downs: none (a test only; 1 s). solidcore bugs: `oblique-four-edge-round-refused` (new, Suspected). pin-shape: none.
