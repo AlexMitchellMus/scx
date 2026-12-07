@@ -77,6 +77,7 @@ mod g2_corner_truth;
 mod geom;
 mod hair_off_end;
 mod hole_rim;
+mod hole_rim_mitre;
 mod hole_rim_on_chamfer;
 mod hole_rims_far_apart;
 mod hollow;
