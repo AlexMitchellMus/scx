@@ -489,45 +489,45 @@ solidcore::develop::face::closed	solidcore-kernel	develop/face.rs	856	17	sheetme
 solidcore::develop::face::flat_ends	solidcore-kernel	develop/face.rs	883	67	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::face::flat_edge	solidcore-kernel	develop/face.rs	958	21	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
 solidcore::develop::face::straight	solidcore-kernel	develop/face.rs	982	9	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
-solidcore::develop::flat::Flat::cells	solidcore-kernel	develop/flat.rs	67	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Flat::nurbs	solidcore-kernel	develop/flat.rs	73	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Flat::covers	solidcore-kernel	develop/flat.rs	79	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::refuse	solidcore-kernel	develop/flat.rs	84	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::zero	solidcore-kernel	develop/flat.rs	88	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::as_f64	solidcore-kernel	develop/flat.rs	94	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Hom::map	solidcore-kernel	develop/flat.rs	108	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Hom::map_ref	solidcore-kernel	develop/flat.rs	119	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Hom::map_poly	solidcore-kernel	develop/flat.rs	130	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::from_fn	solidcore-kernel	develop/flat.rs	150	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::at	solidcore-kernel	develop/flat.rs	158	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::times	solidcore-kernel	develop/flat.rs	168	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::plus	solidcore-kernel	develop/flat.rs	176	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::minus	solidcore-kernel	develop/flat.rs	181	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::neg	solidcore-kernel	develop/flat.rs	186	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::d_s	solidcore-kernel	develop/flat.rs	191	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::Poly::d_t	solidcore-kernel	develop/flat.rs	198	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::dot	solidcore-kernel	develop/flat.rs	206	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::det3	solidcore-kernel	develop/flat.rs	214	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::cofactor	solidcore-kernel	develop/flat.rs	225	26	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::first_nonzero	solidcore-kernel	develop/flat.rs	253	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::encloses_zero	solidcore-kernel	develop/flat.rs	263	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::spans_over	solidcore-kernel	develop/flat.rs	286	20	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::knots_ok	solidcore-kernel	develop/flat.rs	308	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::degree	solidcore-kernel	develop/flat.rs	313	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::taylor_scale	solidcore-kernel	develop/flat.rs	318	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::cell_taylor	solidcore-kernel	develop/flat.rs	329	73	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::cell_curvature	solidcore-kernel	develop/flat.rs	404	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::restrict	solidcore-kernel	develop/flat.rs	420	18	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::same_plane	solidcore-kernel	develop/flat.rs	444	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::positive_on_line	solidcore-kernel	develop/flat.rs	465	26	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::binomial	solidcore-kernel	develop/flat.rs	493	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::bernstein_on_unit	solidcore-kernel	develop/flat.rs	500	22	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::de_casteljau_half	solidcore-kernel	develop/flat.rs	524	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::crease_at	solidcore-kernel	develop/flat.rs	544	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::certify_flat	solidcore-kernel	develop/flat.rs	569	114	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::box_centre	solidcore-kernel	develop/flat.rs	685	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::widen	solidcore-kernel	develop/flat.rs	702	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::flat::read	solidcore-kernel	develop/flat.rs	723	22	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::flat::Flat::cells	solidcore-kernel	develop/flat.rs	67	3	sheetmetal	ported	scx_sheetmetal::SplineFlat::cells		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Flat::nurbs	solidcore-kernel	develop/flat.rs	73	3	sheetmetal	replaced	scx_sheetmetal::SplineFlat::surface		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): borrows the certified NurbsSurface instead of copying its net
+solidcore::develop::flat::Flat::covers	solidcore-kernel	develop/flat.rs	79	3	sheetmetal	ported	scx_sheetmetal::SplineFlat::covers		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::refuse	solidcore-kernel	develop/flat.rs	84	3	sheetmetal	replaced	scx_sheetmetal::FlatRefusal		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): typed refusal value
+solidcore::develop::flat::zero	solidcore-kernel	develop/flat.rs	88	3	sheetmetal	ported	scx_sheetmetal::spline_flat::zero		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::as_f64	solidcore-kernel	develop/flat.rs	94	3	sheetmetal	ported	scx_sheetmetal::spline_flat::as_f64		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Hom::map	solidcore-kernel	develop/flat.rs	108	8	sheetmetal	replaced	array map		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): Hom is [T; 4]; core array map/each_ref
+solidcore::develop::flat::Hom::map_ref	solidcore-kernel	develop/flat.rs	119	8	sheetmetal	replaced	array each_ref().map		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): Hom is [T; 4]
+solidcore::develop::flat::Hom::map_poly	solidcore-kernel	develop/flat.rs	130	8	sheetmetal	replaced	array each_ref().map		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): Hom is [T; 4]
+solidcore::develop::flat::Poly::from_fn	solidcore-kernel	develop/flat.rs	150	7	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::from_fn		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::at	solidcore-kernel	develop/flat.rs	158	9	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::times	solidcore-kernel	develop/flat.rs	168	7	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::times		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::plus	solidcore-kernel	develop/flat.rs	176	4	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::plus		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::minus	solidcore-kernel	develop/flat.rs	181	4	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::minus		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::neg	solidcore-kernel	develop/flat.rs	186	3	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::neg		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::d_s	solidcore-kernel	develop/flat.rs	191	5	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::d_s		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::Poly::d_t	solidcore-kernel	develop/flat.rs	198	5	sheetmetal	ported	scx_sheetmetal::spline_flat::Poly::d_t		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::dot	solidcore-kernel	develop/flat.rs	206	6	sheetmetal	ported	scx_sheetmetal::spline_flat::dot		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::det3	solidcore-kernel	develop/flat.rs	214	9	sheetmetal	ported	scx_sheetmetal::spline_flat::det3		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::cofactor	solidcore-kernel	develop/flat.rs	225	26	sheetmetal	ported	scx_sheetmetal::spline_flat::cofactor		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::first_nonzero	solidcore-kernel	develop/flat.rs	253	8	sheetmetal	ported	scx_sheetmetal::spline_flat::first_nonzero		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::encloses_zero	solidcore-kernel	develop/flat.rs	263	3	sheetmetal	ported	scx_sheetmetal::spline_flat::encloses_zero		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::spans_over	solidcore-kernel	develop/flat.rs	286	20	sheetmetal	ported	scx_sheetmetal::spline_flat::spans_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::knots_ok	solidcore-kernel	develop/flat.rs	308	3	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): KnotVector invariant: finite, non-decreasing
+solidcore::develop::flat::degree	solidcore-kernel	develop/flat.rs	313	3	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): KnotVector::degree
+solidcore::develop::flat::taylor_scale	solidcore-kernel	develop/flat.rs	318	9	sheetmetal	ported	scx_sheetmetal::spline_flat::taylor_scale		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::cell_taylor	solidcore-kernel	develop/flat.rs	329	73	sheetmetal	ported	scx_sheetmetal::spline_flat::cell_taylor		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): basis by NurbsSurface::basis_derivatives (A2.3 in intervals, the enclosures' own)
+solidcore::develop::flat::cell_curvature	solidcore-kernel	develop/flat.rs	404	13	sheetmetal	ported	scx_sheetmetal::spline_flat::cell_curvature		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::restrict	solidcore-kernel	develop/flat.rs	420	18	sheetmetal	ported	scx_sheetmetal::spline_flat::restrict		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::same_plane	solidcore-kernel	develop/flat.rs	444	12	sheetmetal	ported	scx_sheetmetal::spline_flat::same_plane		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::positive_on_line	solidcore-kernel	develop/flat.rs	465	26	sheetmetal	ported	scx_sheetmetal::spline_flat::positive_on_line		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::binomial	solidcore-kernel	develop/flat.rs	493	3	sheetmetal	ported	scx_sheetmetal::spline_flat::binomial		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::bernstein_on_unit	solidcore-kernel	develop/flat.rs	500	22	sheetmetal	ported	scx_sheetmetal::spline_flat::bernstein_on_unit		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::de_casteljau_half	solidcore-kernel	develop/flat.rs	524	17	sheetmetal	ported	scx_sheetmetal::spline_flat::de_casteljau_half		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::crease_at	solidcore-kernel	develop/flat.rs	544	15	sheetmetal	ported	scx_sheetmetal::spline_flat::crease_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::certify_flat	solidcore-kernel	develop/flat.rs	569	114	sheetmetal	ported	scx_sheetmetal::certify_flat		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): whole; typed FlatRefusal; NotSpline unreachable on a NurbsSurface; no cancel check (bounded by cells, no cx at this layer)
+solidcore::develop::flat::box_centre	solidcore-kernel	develop/flat.rs	685	13	sheetmetal	ported	scx_sheetmetal::spline_flat::box_centre		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::widen	solidcore-kernel	develop/flat.rs	702	12	sheetmetal	ported	scx_sheetmetal::spline_flat::widen		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): ported as written
+solidcore::develop::flat::read	solidcore-kernel	develop/flat.rs	723	22	sheetmetal	replaced	scx_sheetmetal::spline_flat::homogeneous		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 1 (12-06): reads NurbsSurface weighted points and weights (the stored homogeneous net)
 solidcore::develop::fold::fail	solidcore-kernel	develop/fold.rs	42	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::fold::mirror	solidcore-kernel	develop/fold.rs	47	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::fold::fold_point	solidcore-kernel	develop/fold.rs	96	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
