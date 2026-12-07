@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Ported from the pin's `blend_corner::join_gap` tests and `blend_corner`'s
 //! `blends_join_only_below_the_intersection_tolerance` (#16627, #13911): they check that the
 //! code computes the module docs' formulas, rounded up; the bound itself is proved there.

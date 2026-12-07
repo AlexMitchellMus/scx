@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Whether two blends that run on into each other at a vertex, with one sharp side edge
 //! between their other faces, share one section there (a Join) or turn (row `PF1613`; the
 //! pin's `blend_corner::classify`, its `side_edges_tangent`, and `blend_corner::join_gap`,
