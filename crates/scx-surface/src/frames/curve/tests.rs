@@ -8,6 +8,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use super::{
@@ -337,4 +338,178 @@ fn the_cross_tangent_is_the_sections_affine_image() {
             "{u}"
         );
     }
+}
+
+/// The sweep `S(u, v) = T(v) + M(v) C(u)` at one point, the frame the upright source's and the
+/// scales polynomials in `v`: the surface the cross tangent is the `v`-derivative of.
+fn swept(c: &NurbsCurve<3>, section: &NurbsCurve<3>, u: f64, v: f64) -> Vec3 {
+    let frame = frame_rate(c, v, NormalSource::Up(Vec3::Z)).unwrap().frame;
+    let scale = scales(v).0;
+    let p = section.point(u, Approach::Above).unwrap();
+    let [t, ..] = c.derivs::<1>(v, Approach::Above).unwrap();
+    let mut s = self::v(t);
+    for j in 0..3 {
+        s += frame[j] * (scale[j] * p[j]);
+    }
+    s
+}
+
+/// The scales of the frame's axes and their derivatives at `v`.
+fn scales(v: f64) -> ([f64; 3], [f64; 3]) {
+    (
+        [1.0 + 0.5 * v, 2.0 - v * v, 0.5 + 3.0 * v],
+        [0.5, -2.0 * v, 3.0],
+    )
+}
+
+#[test]
+fn the_cross_tangent_is_the_swept_surfaces_derivative() {
+    // TG6 (parameters off the path's knots, where T''' jumps and a difference of the frame is first order): the cross tangent against central differences of a surface built from the same
+    // motion, the section rational (the circle) and the path out of plane.
+    let c = loop_curve();
+    let section = circle(0.5);
+    let h = 1e-5;
+    for v0 in [0.12, 0.33, 0.5, 0.71, 0.9] {
+        let frame = frame_rate(&c, v0, NormalSource::Up(Vec3::Z)).unwrap();
+        let [_, d] = c.derivs::<2>(v0, Approach::Above).unwrap();
+        let (scale, scale_rate) = scales(v0);
+        let motion = SweepMotion {
+            velocity: v(d),
+            frame,
+            scale,
+            scale_rate,
+        };
+        let ct = cross_tangent(&section, &motion).unwrap();
+        for u in spaced(16, 0.0, 1.0) {
+            let fd = (swept(&c, &section, u, v0 + h) - swept(&c, &section, u, v0 - h)) * (0.5 / h);
+            let p = section.point(u, Approach::Above).unwrap();
+            assert!(
+                close(motion.cross_tangent_at(p), fd, 1e-6),
+                "{v0} {u} {:?} {fd:?}",
+                motion.cross_tangent_at(p)
+            );
+            assert!(
+                close(v(ct.point(u, Approach::Above).unwrap()), fd, 1e-6),
+                "{v0} {u}"
+            );
+        }
+    }
+}
+
+/// A helix `(r cos t, r sin t, p t)` on `[0, 2]` through 61 points of degree 7: its parameter is
+/// the closed form's to about 1e-9.
+fn helix_curve(r: f64, p: f64) -> NurbsCurve<3> {
+    let t = spaced(60, 0.0, 2.0);
+    let pts: Vec<[f64; 3]> = t
+        .iter()
+        .map(|&t| [r * fmath::cos(t), r * fmath::sin(t), p * t])
+        .collect();
+    interpolate(&pts, &t, 7, &End::Point, &End::Point)
+        .unwrap()
+        .into_curve()
+        .unwrap()
+}
+
+/// The rotation-minimising normal of the helix `(r cos t, r sin t, p t)` that starts as the
+/// principal normal: `z = cos(phi) N + sin(phi) B`, `phi = -p t / L`, `L = sqrt(r^2 + p^2)`
+/// (the frame turns against the torsion, which is what keeps it from turning about the tangent).
+fn helix_z(r: f64, p: f64, t: f64) -> Vec3 {
+    let l = scx_num::vector3d::sqrt(r * r + p * p);
+    let x = Vec3::new(-r * fmath::sin(t), r * fmath::cos(t), p) * (1.0 / l);
+    let n = Vec3::new(-fmath::cos(t), -fmath::sin(t), 0.0);
+    let phi = -p * t / l;
+    n * fmath::cos(phi) + x.cross(n) * fmath::sin(phi)
+}
+
+#[test]
+fn the_rotation_minimising_rate_on_a_helix_is_the_closed_form_frames() {
+    // TG7. The closed form's own derivative is the principal part of the helix's frame: dz/dt
+    // = -(r / L) cos(phi) x, and dx/dt = (-r cos t, -r sin t, 0) / L.
+    let (r, p) = (2.0, 0.7);
+    let l = scx_num::vector3d::sqrt(r * r + p * p);
+    let c = helix_curve(r, p);
+    for t in [0.2, 0.7, 1.1, 1.6, 1.9] {
+        let z = helix_z(r, p, t);
+        let rate = frame_rate(&c, t, NormalSource::RotationMinimising(z)).unwrap();
+        let x = Vec3::new(-r * fmath::sin(t), r * fmath::cos(t), p) * (1.0 / l);
+        let phi = -p * t / l;
+        let want_dz = x * (-(r / l) * fmath::cos(phi));
+        let want_dx = Vec3::new(-r * fmath::cos(t), -r * fmath::sin(t), 0.0) * (1.0 / l);
+        assert!(close(rate.frame[0], x, 1e-7), "{t}");
+        assert!(close(rate.rate[0], want_dx, 1e-5), "{t}");
+        assert!(
+            close(rate.rate[2], want_dz, 1e-5),
+            "{t}: {:?}",
+            rate.rate[2]
+        );
+        assert!(close(rate.frame[1], z.cross(x), 1e-7), "{t}");
+        // And the closed form's derivative is a central difference of its own z.
+        let h = 1e-6;
+        let fd = (helix_z(r, p, t + h) - helix_z(r, p, t - h)) * (0.5 / h);
+        assert!(close(want_dz, fd, 1e-8), "{t}");
+    }
+}
+
+#[test]
+fn carried_rotation_minimising_normals_on_a_helix_meet_the_closed_form() {
+    // TG7: curve_frames from the closed form's start, against the closed form along the helix.
+    let (r, p) = (2.0, 0.7);
+    let c = helix_curve(r, p);
+    let at = spaced(40, 0.0, 2.0);
+    let f = curve_frames(&c, helix_z(r, p, 0.0), &at, res()).unwrap();
+    for s in &f.stations {
+        let want = helix_z(r, p, s.param);
+        assert!(close(s.normal.as_vec(), want, 1e-5), "{}", s.param);
+    }
+}
+
+/// A closed square of side 2 as a degree-1 curve: one point at the seam, two tangents there.
+fn square() -> NurbsCurve<3> {
+    NurbsCurve::new(
+        KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+        vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap()
+}
+
+/// TG5 (#18117): the closing angle is spread only where the curve closes by every test, so a
+/// closed rational circle whose stations stop short of an end, a closed curve with two
+/// tangents at the seam, an open curve, and two stations alone all stay open.
+#[test]
+fn a_closed_curve_is_closed_only_when_all_its_conditions_hold() {
+    let c = circle(1.0);
+    let n = Vec3::new(1.0, 0.0, 1.0);
+    let whole = curve_frames(&c, n, &spaced(16, 0.0, 1.0), res()).unwrap();
+    assert!(whole.closed);
+    // Stations short of the last end, or starting after the first, do not cover the domain.
+    for at in [
+        spaced(16, 0.0, 0.999),
+        spaced(16, 0.001, 1.0),
+        spaced(16, 0.25, 0.75),
+    ] {
+        let f = curve_frames(&c, n, &at, res()).unwrap();
+        assert!(!f.closed, "{at:?}");
+        assert_eq!(f.stations.len(), at.len());
+    }
+    // The stations it shares with the whole run are the same: nothing was spread on a circle.
+    let part = curve_frames(&c, n, &spaced(16, 0.0, 1.0)[..9], res()).unwrap();
+    for (a, b) in part.stations.iter().zip(&whole.stations) {
+        assert!(close(a.normal.as_vec(), b.normal.as_vec(), 1e-9));
+    }
+    // Two stations are never a closed frame, though they sit at the ends.
+    let two = curve_frames(&c, n, &[0.0, 1.0], res()).unwrap();
+    assert!(!two.closed);
+    // Closed in position but with a corner at the seam: the tangents differ.
+    let sq = curve_frames(&square(), Vec3::Z, &[0.0, 0.25, 0.5, 0.75, 1.0], res()).unwrap();
+    assert!(!sq.closed);
+    // An open curve whose ends are apart.
+    let open = curve_frames(&line(), Vec3::Z, &spaced(4, 0.0, 1.0), res()).unwrap();
+    assert!(!open.closed);
 }

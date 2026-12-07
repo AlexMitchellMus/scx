@@ -2210,15 +2210,10 @@ fn a_curved_rolling_ball_law_that_peaks_is_its_nets_ended_on_their_crossing() {
     }
 }
 
-/// The SolidCraft case 22816's round: a variable rolling ball on the top rim of a frustum
-/// (radii 2 and 1, height 3), a rim closed on itself at its one vertex. The law runs from
-/// that vertex, 0.14 to 0.28 halfway round and back (the pin's tie of the edge's two ends
-/// runs it from the interval's start), its pieces meeting at a dip at the vertex and a peak
-/// halfway round. The round takes off between what the rim's constant rounds of 0.14 and
-/// 0.28 take: the corner's area `r^2 (cot(a/2) - (pi - a)/2)`, `cos a = -1/sqrt(10)`,
-/// turned about the axis at its centroid (Pappus), 0.01167637 and 0.04600476.
-#[test]
-fn a_law_on_a_rim_closed_on_itself_runs_from_its_vertex() {
+/// The SolidCraft case 22816's frustum (radii 2 and 1, height 3) and the frustum with its top
+/// rim rounded by a variable rolling ball, 0.14 at the rim's one vertex (on +x) rising to 0.28
+/// halfway round and back.
+fn frustum_with_a_variable_rim_round() -> (Brep, Brep) {
     let doc = Document::default();
     let body = made::cone(&Frame::WORLD, [mm(2.0), mm(1.0)], mm(3.0), &doc)
         .unwrap()
@@ -2245,7 +2240,19 @@ fn a_law_on_a_rim_closed_on_itself_runs_from_its_vertex() {
     )
     .unwrap();
     let out = run(&body, &[edge_ask(rim.id(), Size::law(law))]).unwrap();
-    let out = solid(out.done.body);
+    (body, solid(out.done.body))
+}
+
+/// The SolidCraft case 22816's round: a variable rolling ball on the top rim of a frustum
+/// (radii 2 and 1, height 3), a rim closed on itself at its one vertex. The law runs from
+/// that vertex, 0.14 to 0.28 halfway round and back (the pin's tie of the edge's two ends
+/// runs it from the interval's start), its pieces meeting at a dip at the vertex and a peak
+/// halfway round. The round takes off between what the rim's constant rounds of 0.14 and
+/// 0.28 take: the corner's area `r^2 (cot(a/2) - (pi - a)/2)`, `cos a = -1/sqrt(10)`,
+/// turned about the axis at its centroid (Pappus), 0.01167637 and 0.04600476.
+#[test]
+fn a_law_on_a_rim_closed_on_itself_runs_from_its_vertex() {
+    let (body, out) = frustum_with_a_variable_rim_round();
     let [before, after] = [&body, &out].map(|x| {
         volume(
             x,
@@ -2262,4 +2269,59 @@ fn a_law_on_a_rim_closed_on_itself_runs_from_its_vertex() {
         (0.01167637..0.04600476).contains(&removed),
         "removed {removed}"
     );
+}
+
+/// The pin's #23099 (`a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side`,
+/// solidcraft#22816): a 0.2 hole 0.8 deep from the frustum's top (z 2.2..3), its rim running
+/// across [`frustum_with_a_variable_rim_round`]'s round, cuts on either side of the rim's
+/// vertex. The pin refused the holes at (0, -0.85) and (-0.8, 0.3) (a dropped tangent edge's
+/// UV polygon past the round's domain); their mirrors built. Each cut is one valid solid; by
+/// the law's mirror symmetry in y (the same radius at angles t and -t from the vertex) each
+/// hole's volume is its mirror's within the pin's 1e-7; and each lies between the closed forms
+/// that bound it: the frustum less the rim's constant round of 0.28 (0.04600476) and the
+/// hole's column through z 2.2..3, and less the round of 0.14 (0.01167637) and the column
+/// through z 2.2..2.72, below every round.
+#[test]
+fn a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side() {
+    let (_, rounded) = frustum_with_a_variable_rim_round();
+    let column = |h: f64| core::f64::consts::PI * 0.1 * 0.1 * h;
+    let frustum = 7.0 * core::f64::consts::PI;
+    let (low, high) = (
+        frustum - 0.04600476 - column(0.8),
+        frustum - 0.01167637 - column(0.52),
+    );
+    let doc = Document::default();
+    for [x, y] in [[0.0, 0.85], [-0.8, 0.3]] {
+        let mut volumes = Vec::new();
+        for side in [-1.0, 1.0] {
+            let at = [x, side * y];
+            let hole = made::cylinder(
+                &Frame::new(
+                    Point3::new(at[0], at[1], 2.2),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                mm(0.1),
+                mm(0.8),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let cut = boolean(&rounded, &hole, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("{at:?}: {e:?}"))
+                .body;
+            let cut = solid(cut);
+            assert_eq!(cut.regions().filter(|r| r.is_solid()).count(), 1, "{at:?}");
+            let (v, _) = body_volume(&cut);
+            assert!(low < v && v < high, "{at:?}: {v} not in {low}..{high}");
+            volumes.push(v);
+        }
+        assert!(
+            (volumes[0] - volumes[1]).abs() <= 1e-7 * volumes[1].abs().max(1.0),
+            "({x}, +-{y}): {volumes:?} differ by more than the mirror allows"
+        );
+    }
 }

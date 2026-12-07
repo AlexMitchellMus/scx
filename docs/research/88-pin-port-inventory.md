@@ -51457,6 +51457,64 @@ Branch `area-taper4-1`. Row PF1692 (tier P). **Before** (main `f7da206bd`), in a
 
 sampled: none. retries: none (the fill is chosen up front from the corner rule and the joint's side). slow-downs: none added beyond SD37 (one cone face per round gap); refused-case cost unchanged (the refusal for `Extend` and arc crossings is reached at the same point). solidcore bugs: none. pin-shape: none.
 
+## PF1697 as built (12-06)
+
+`scx_tess` curved lattice under a turning bound, ring torus only. A torus R6 r2 at chord 3 and
+20 degrees gave 5,764 triangles (462 without the angle): every side was held to the tube's
+radius times the angle in every direction (`a rho`, rho = min(r, R - r)), the lattice was laid
+equilateral at that side, and every edge sampled to it. But the normal turns `|cos psi|` per
+radian of `phi` along a parallel, over `R + r cos psi` of length: a quarter of the tube's rate
+on the outer equator. Now (curved.rs, edge.rs):
+- `Rules::torus_turn`: the most the normal turns between two points along the path straight in
+  angle, `sqrt(dpsi^2 + c^2 dphi^2)`, c the largest `|cos psi|` over the path (the torus's
+  normal is the unit sphere's longitude/latitude map whatever its radii). A proved bound, no
+  sampling. A side passes the angle when it is within the old `a rho` length or within this
+  turn (`side_turns_within`), so nothing is held tighter than before. `side_fails` cuts a
+  boundary side failing both (it refined to a Refinement defect before).
+- The lattice of a ring torus under a binding angle: rows `ROW * SIDE * a` apart in `psi`, each
+  row's step `SIDE * a / |cos psi|` in `phi` (with the chord's spatial side as before); the
+  triangulation's scale is stretched in `u` by how far the bound stretches the lattice, read at
+  the box's largest `|cos psi|` (1 where the angle does not bind: unchanged scale).
+- Edges: a parallel or meridian pcurve on a ring torus (a `Line2` or `AngleLine2` of one `v`
+  or one `u`) is sampled for the turn along it (`curved::torus_turn_length`), not `a rho`.
+- Spheres, cylinders, cones, horn tori, and tori with no angle take the old path unchanged.
+- scx-tess-model `TessSpec` angle doc: the ring-torus reading added.
+
+Counts (display_plan, triangles; pin = solidcore_tess::plan with MeshTolerance{chord, angle}
+at the box diagonal, same bodies):
+
+| body | chord | angle | pin | scx before | scx after | worst corner-normal turn after |
+|---|---|---|---|---|---|---|
+| torus R6 r2 | 3 | 20 | 2048 | 5764 | 1462 | 20.00 |
+| torus R6 r2 | 3 | 10 | 8192 | 21460 | 5418 | 10.00 |
+| torus R6 r2 | 0.5 | 20 | 4096 | 5764 | 1456 | 20.00 |
+| torus R6 r2 | 0.5 | 10 | 8192 | 21460 | 5418 | 10.00 |
+| torus R6 r2 | 3 / 0.5 | none | 128 / 256 | 462 / 484 | 462 / 484 | - |
+| sphere r10 | 3 / 0.5 | 20 | 960 | 530 | 530 | 20.02 |
+| sphere r10 | 3 / 0.5 | 10 | 3968 | 2240 | 2240 | 9.97 |
+| cylinder r10 h20 | 3 / 0.5 | 20 | 352 | 68 | 68 | 20.00 |
+| cylinder r10 h20 | 3 / 0.5 | 10 | 994 | 140 | 140 | 10.00 |
+
+(The pin's own worst corner-normal turn: 15.9 at 20, 7.96 at 10.) The ideal for a 20-degree
+side on this torus is about 750 at the lattice's SIDE (0.8); 1462 includes the boundary rows and
+refinement.
+
+Sweep (local probe, not committed): 7 tori (full R6r2, R3r2, R10r1, R50r0.5; cut_torus 6/2 at
+1 and 1.9; torus_seat 6/[1,2]) x 2 frames x chords 3, 0.5, 0.05, 0.005 x angles 5, 10, 20,
+45, 90 x floor on/off, 560 plans: no case got a triangle more, none newly failed, 22 that were
+refused (Refinement on the fat R3r2 torus at 5-10 degrees) now mesh; the 20 left refused are
+R3r2 at chord 0.005 at every angle (also refused before; the chord path, not this row).
+Totals 59.2M -> 15.9M triangles, 115.8 s -> 29.1 s of display_plan (release, wall).
+
+Tests: scx-tess `a_torus_is_meshed_for_the_turn_of_its_normal` (both frames, 20 and 10 degrees:
+closed by the T13 oracle, every triangle's corner normals within the angle, count at most
+1,600 / 6,000), unit `a_torus_turn_bounds_its_normals_between_two_points` (2000 pairs, the
+normals along the path within the bound; the parallel case exact; most_abs_cos). None removed.
+No count file reads display_plan (t_rig runs no tess op), so none moved.
+sampled: none. retries: none (the side cut is the existing boundary-cut route, decided up
+front by a proved test). slow-downs: none; display_plan on the torus 0.011 s -> 0.002 s
+(wall, release; instructions not measured). solidcore bugs: none (the pin meets the bound with
+its power-of-two grid, 2048 at 20 degrees). pin-shape: none.
 ## PF1703 as built (12-06, area-blend-loft1-1)
 
 `scx_blend::trace::run` now reads its spine on the edge's own piece (`own_piece`) where the
@@ -51618,3 +51676,108 @@ Branch `area-taper5-1`. Ruling 12-07 PF1692/PF1722 option (a), the pin's route.
   `Seam` (not measured: no such case known). solidcore bugs: none. pin-shape: the ruled
   arc wall is the pin's shape (PF1473's: a cone cut by the neighbour's wall along their
   certified SSI seam would be exact, `Owed::RuledCorner` paid off).
+## PF123 slice 6 as built (2026-12-06): STEP cancel (#25377) and a region's reach (#25657)
+
+The last two queued parts of PF123 (area-pf123f-1).
+
+**#25377, STEP Cancel stops the shell orientation check.** scx already passed the stop into the
+shell volume sign, and the pin's test was ported (dd039b18f), but a stopped build could still end
+on a body decided short (a join `short` left unmade under the stop) or be built again. Now, as the
+pin does:
+- `assemble::Assembler::finish_draft` checks the stop before each shell's volume sign (the pin's
+  check on entering `shell_volume_positive`);
+- `build::run` ends with the new typed `BuildError::Cancelled` ("STEP import cancelled",
+  `step_cancelled`, kind `Cancelled`) whenever the stop is set at its end, whatever the finish gave
+  (the pin's `read_at`);
+- `build_closing_gaps` does not close a stopped build again (the pin's `read_with`), and `import`
+  starts no body after the stop: each is `Unbuilt` with `Cancelled`. `build_as_surfaces` already
+  kept a stopped refusal.
+The pin's `read_with` finer read is still not ported (ledger `partial`, as before).
+
+**#25657, a planar region's certified reach along a direction.** scx had the older pin's
+`region_inward_bound` as `scx_planar::inward_bound`, capped at 0; the pin replaced it with
+`prism::reach::region_reach_lower`, uncapped (its one caller, SolidCraft's frame bend clearance,
+caps it). The module is now `scx_planar::reach`: `reach_lower` and `reach_lower_along` (the
+pin's `projected_direction`), uncapped, refusing `ReachError::NotFinite`; one implementation. No
+scx library caller used the old names.
+
+- Tests: `tp_step::cancelling_step_import_interrupts_the_shell_volume_check` now asserts the
+  build's own `Cancelled` and its text, that `build_closing_gaps` does not rebuild, and that
+  `import` (plain and closing-gaps with refused-as-surfaces) builds nothing under a stop.
+  `inward_overlap::a_rectangle_s_bound_is_its_nearest_corner` now expects the uncapped 1;
+  `a_region_ahead_reaches_from_its_near_side` is new. #25657 has no pin tests.
+- Not portable: the pin's `CancelToken::after_polls(2)` (a stop set after a set number of polls);
+  scx's `Stop` is a flag, so the stop mid-build is tested only as set from the start (test-gaps).
+- Cost: none added to a build without a stop (one flag read per shell and per body).
+## PF1715 as built (12-07, blend-determ1 slice 1)
+
+No order or shared-state dependence found: the rows reported as drift were stale count lines,
+not results that change with what ran before. Reproduced on main cdf7a9acc: fillets corpus
+filtered to each case (twice each), two full runs, and three blesses of both fillets count files
+in one process (both progress tests side by side): every run gives the same lines, bit for bit
+(volume and work), and the blesses leave both count files unchanged. 15858#4 lands
+`built -` (certified, V 57992.336291, w 5432) and 16654#12 `built sampled owed=RailEnd`
+(V 315265.443867, w 25658) in every run; both lines were last moved by BPT6-1 (PF1602,
+775ae2597), which explains branches based before it seeing TraceAtSeam/RibTrace. pt-629037fc
+lands `built -` in every bless. Kernel search: no static or hash-ordered state, and no
+pointer-keyed cache, reaches a blend (per-body `OnceLock` cells only; `Recent` in
+scx-mass keys borrowed curves for its own lifetime).
+booleans count: two lines stale on main, the same in two full blesses and two filtered runs,
+blessed: `17346-drafted-wall-near-miss-r5-over-r2-refused#2` unsupported (extrude draft) ->
+built unchecked: the subtract of the 5-degree drafted pocket from the box gives V
+14169.874482888, the closed form 16000 - (2000 - 2000 t + 2000 t^2 / 3), t = tan 5 deg, is
+14169.874482888146 (the pin's driver does not run the step); `3897-sweep-ring-along-a-short-arc-
+joined-to-a-collar#6` sampled RunAlongSampled -> truth+pin (certified, the pin's volume and the
+truth). Moving merges not bisected (taper and sweep slices after 741b961bd / 795fe3f1b).
+Test added: scx-difftest t_fillets `a_call_lands_the_same_after_other_calls_as_alone` (both
+calls alone, then in the same run after the corpus's first calls and each other; Land
+equal bit for bit). None removed. sampled: none. retries: none. slow-downs: none (test and
+count file only). solidcore bugs: none. pin-shape: none.
+## boolean56 port slice 1 as built (12-06): PF1684 threads on one helix a phase apart
+
+Branch `area-boolean56-1` (from boolean54's WIP). Row PF1684 (tier P). **Before**, two screw threads of one axis and
+pitch, the second started a phase on along the helix (their walls coincide over the turn both reach), refused: the SSI
+twin's unit test answered `General` (a guard refused an identical screw), and the imprint could not carry B's helix
+edge onto A's wall (`Unsupported(Nurbs, Imprint)`).
+
+**Fix.** `scx_ssi::analytic::twin::one_screw_by_phase` takes one screw for both walls. The imprint's `Build::carried`
+chooses, up front from the kinds (both pieces nets, unequal, the face a procedural wall), `Build::phased`: B's helix
+is written on A's wall by the screw wall's exact phased writer (`scx_surface::phased_row`, from
+`Screw::phased_map`: the net-to-net map is a piecewise Moebius map in `u`, so the pcurve is an exact degree-1
+rational curve with breaks at both nets' stations), and the gap is bounded by acc(a) + acc(b) from the proven
+`Coincident` plus the measured distance between the helices; no span-by-span bound. A line on a ruling of a screw wall
+(the end face of one thread inside the other's wall) gets its exact pcurve (`u = param_at(theta)`, `v` affine;
+`intersect::ruling::ruling_pcurve`) instead of a fit.
+
+**Mapping.** solidcore's coincident-surface imprint of a shared spline edge (`scx_boolean::imprint::Build::phased`) and
+its spline pcurve of a line on a ruled surface (`scx_surface::pcurve` ruling branch); no pin fn keys moved in the
+ledger.
+
+**Tests.** scx-surface `phased_row` (3 tests: the phased pcurve lifts to the helix to 1e-13 for phases pi, pi/2, 1,
+flank and crest, both senses; other pitch or a slanted row has none; the inner ruling's exact pcurve). scx-make
+`screw_boolean::threads_on_one_helix_a_half_turn_apart_combine` and `..._a_quarter_turn_apart_combine` (Pieces and
+Joined, union/intersect/subtract both orders, volumes = closed form = the pin's; the quarter turn at uv 1e-5: the
+ruling's exact `u` and the helix pcurve's end at the vertex cut on the net differ by the net bound, 3-D within zone).
+None removed.
+
+**Cost** (wall, one host, per op): half turn scx 2.1-3.0 s vs pin 0.15-0.80 s (3-14x); quarter turn 3.0-3.4 s vs pin
+0.64-3.3 s (1-5x). Hot path: `faceface::runs_along` -> `Curve::proved_along` (`nurbs_invert`, 55%) and `contact::ef`
+-> `intersect_curve_ranged` (41%), pre-existing paths proving the two helix nets (half a span apart) run along each
+other; the exact phased map could answer it (SD117, `// perf:` at `runs_along`; PF1730, tier L). The exact ruling pcurve removed a 30 s fit per op.
+
+sampled: none. retries: none (the phased carry is chosen up front by kinds, not after a failure). slow-downs: as in
+Cost (proved_along on helix nets). solidcore bugs: none. pin-shape: none. Open: round threads, laws, unequal pitch, a
+crest's ruling over a whole turn.
+## area pf19b1 port slice 1 as built (12-06): PF19-b, the pin's boolean fixes #18494, #23099, #23419, #23481, #23576
+
+Each of the five pin PRs was read with its tests and run in scx. Each fix patches a pin route that scx built differently: proto-topology edge sameness, the drop lib's clamped UV tangents, SMLib's Face->Vertex chart, the drop's foot at a turned profile's axis, and the merge driver and the enclosure's coil cells. No kernel code changes; the slice ports the PRs' tests. Two tests found gaps, and each test holds scx's answer of today and names its row: PF1731 (the #23204 cut) and PF1732 (the 281-turn coil).
+
+| Pin PR | Pin change | scx | Test |
+|---|---|---|---|
+| #18494 | `proto.rs` (`are_same_curve`, the proto manager): two arcs with the same ends, cut by the y hole's seam, were taken for one edge; the cut refused at d = -1e-5, -2e-5 | already present: contacts and sections are found exactly or certified (ledger: replaced) | `scx-boolean` `ops_cases::a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts` (ported, all nine misses, closed form within the pin's 3e-5) |
+| #23099 | `surface_drop_lib` p1/p3: the dropped tangent edge's UV polygon left the round's domain by 2e-16..7e-7 | already present: rig `booleans/22816-...` built, rig=pass | `scx-blend` `law::a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side` (ported: four holes, mirror volumes within 1e-7, closed-form bounds); the round is shared with `a_law_on_a_rim_closed_on_itself_runs_from_its_vertex` through `frustum_with_a_variable_rim_round` |
+| #23419 | `query/face/p2.rs` `point_classify_with_topology`: a vertex's drop on a closed face named the seam's far side; the pin's check refused a valid cut | already present: scx_check reads each face on its own chart (ledger: replaced by `scx_brep::boundary::classify`) | `scx-difftest` `t_booleans::a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid` (ported on the pin's traced operands, `ops-data/issue_23204_rounded_revolve_cut.bodies.json.gz`, added to `sync-pin-cases`). The cut is Solid, the import scope is clean, it keeps the contract and its volume is 15724.043506. **PF1731:** the full scope finds 2 sampled `TrimShape` `Sharp` trims on the new edges near (-6, 11.5, -12) and its mirror. Edge 55 is Measured at 2.8e-5; edge 59 is Certified at 2e-7 and ends 3e-5 off the mirror vertex, so the two sides differ. Counts are 16/42/27 against the pin's 18/43/27. The test holds this answer |
+| #23481 | drop curve and surface point solve at a turned profile's axis ("the drop found no foot point") | already present: rig `booleans/23492-*` (3) and `sweeps/23057-*` (4), the PR's seven kernel cases, all built truth, rig=pass | covered by `t_rig` (the PR has no other test) |
+| #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
+
+sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.

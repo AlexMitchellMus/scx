@@ -5821,6 +5821,32 @@ fn cancelling_step_import_interrupts_the_shell_volume_check() {
         .map(|b| counts(&b))
         .expect_err("a set stop cancels the build");
     assert_eq!(e.kind(), ErrorKind::Cancelled, "{e} ({})", e.name());
+    // The pin's `read.unwrap_err() == "STEP import cancelled"`: the build's own cause, not a
+    // step's.
+    assert!(matches!(e, BuildError::Cancelled), "{e} ({})", e.name());
+    assert_eq!(e.to_string(), "STEP import cancelled");
+    // Closing gaps does not build a stopped body again, and the import starts no body.
+    let e = scx_step::build_closing_gaps(&ex, &r.bodies[0], &mut cx)
+        .map(|b| counts(&b))
+        .expect_err("a set stop cancels the closing build");
+    assert!(matches!(e, BuildError::Cancelled), "{e} ({})", e.name());
+    for opts in [
+        ReadOptions::default(),
+        ReadOptions::default()
+            .closing_gaps()
+            .keeping_refused_as_surfaces(),
+    ] {
+        let i = import(&ex, &opts, &mut cx).expect("the read needs no build");
+        assert!(i.built.is_empty());
+        assert_eq!(i.unbuilt.len(), 1);
+        assert!(
+            i.unbuilt
+                .iter()
+                .all(|u| matches!(u.why, BuildError::Cancelled)),
+            "{:?}",
+            i.unbuilt
+        );
+    }
     assert_eq!(counts(&built(&ex)), [2, 2, 6, 12, 8]);
 }
 

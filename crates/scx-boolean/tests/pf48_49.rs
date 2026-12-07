@@ -543,3 +543,36 @@ fn a_sliver_from_rim_to_rim_is_kept_and_one_along_an_edge_is_not() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// TG1: the pin re-recorded its primitive_creation boolean_distance goldens (+1.99e-5, +2.01e-5,
+// -2.01e-5, tolerance 1e-5) with the #22458 fix. The positive side is held above; this is the
+// negative side, the shelf shifted the other way (a gap at the pocket wall and an overhang past
+// the opposite wall), across the same window.
+
+/// A shelf shifted by `+e` from the pocket's near wall (gap `e` there, overlap `e` into the far
+/// wall): inside the window the shelf mates the wall; past it the union keeps the overlap's
+/// `36 e` out of the volume, as for the positive shift.
+#[test]
+fn a_shelf_shifted_the_other_way_joins_across_the_coincidence_window() {
+    let body = go(
+        &blk([0.0; 3], [20.0; 3]),
+        &blk([2.0; 3], [16.0, 16.0, 18.0]),
+        BooleanOp::Subtract,
+        "pocketed",
+    );
+    for e in [0.0, 5.0e-6, 1.0e-5, 1.01e-5, 1.5e-5, 1.99e-5, 2.01e-5] {
+        let what = format!("e {e:e}");
+        let shelf = blk([2.0 + e, 8.0, 2.0], [16.0, 2.0, 18.0]);
+        let joined = go(&body, &shelf, BooleanOp::Union, &what);
+        proved(&joined, &what);
+        assert_eq!(solids(&joined), 1, "{what}");
+        let v = volume(&joined);
+        let want = if e <= 1.0e-5 {
+            3968.0
+        } else {
+            3968.0 - 36.0 * e
+        };
+        assert!((v - want).abs() <= 1e-9, "{what}: {v} against {want}");
+    }
+}

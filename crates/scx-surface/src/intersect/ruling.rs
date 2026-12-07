@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! A line lying on an end ruling of a screwed line: a body edge on the wall of the screw
-//! prism swept from it (row PF1577).
+//! A line lying on a ruling of a screwed line: a body edge on the wall of the screw prism
+//! swept from it (row PF1577, an end ruling), or on a ruling between the ends (PF1684: the
+//! end face of one thread inside the wall of another on the same helix).
 //!
 //! **The surface.** A screw sweep of the line `g(v) = O + D v` about the axis through `A`
 //! along the unit `k`, with the lift `lambda = pitch / 2 pi` per radian and no radial law,
@@ -10,8 +11,10 @@
 //! end rulings are exact to the rounding.
 //!
 //! **Where it is taken.** Decided up front from the definitions: a line whose two ends lie
-//! on the end ruling `G(theta_e)` (`theta_e` an end of the turn) to the rounding of their
-//! coordinates, and a generator that is
+//! on one ruling `G(theta_e)` to the rounding of their coordinates, `theta_e` an end of the
+//! turn or, between the ends, the one ruling the line can lie on (the one at the line's
+//! height for a generator square to the axis, the one at its angle about the axis for one
+//! along it), and a generator that is
 //!
 //! - square to the axis: every point of `G(theta)` is at the height `lambda theta` above
 //!   that of `G(0)`, so a ruling within `tol` of the line has `|lambda (theta - theta_e)|`
@@ -19,24 +22,26 @@
 //!   the wall nowhere else.
 //! - along the axis, over less than a whole turn: `G(theta)` is the parallel line at the
 //!   chord `2 r |sin((theta - theta_e) / 2)|` from it (`r` its distance from the axis), which
-//!   grows away from `theta_e` up to a half turn. Past a half turn the far end's chord must
-//!   exceed `tol`, else the answer is the general one (not taken: an error, never empty).
+//!   grows away from `theta_e` either way up to a half turn. Past a half turn the farther
+//!   end's chord must exceed `tol`, else the answer is the general one (not taken: an error,
+//!   never empty).
 //!
 //! Any other line or generator takes the surface's net as before.
 //!
 //! **The answer.** The line's stretch whose foot on `G(theta_e)` lies in the face's `v`
-//! range, `theta_e` in its `u` range: one [`CurveSurfaceHit::Overlap`], or a point where the
+//! range, the net's parameter at `theta_e` (`theta_e` itself at an end, a station) in its `u`
+//! range: one [`CurveSurfaceHit::Overlap`], or a point where the
 //! stretch closes to one place (an end of the line on a corner of the face).
 
 use core::f64::consts::{PI, TAU};
 
-use scx_curve::Curve;
 use scx_curve::Line;
+use scx_curve::{Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Resolution;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Contact, CurveSurfaceHit};
@@ -61,15 +66,16 @@ enum Lay {
 /// The pair, decided up front.
 pub(super) struct Ruling<'a> {
     line: &'a Line,
-    /// The end ruling's angle.
-    theta: f64,
-    /// A point of the end ruling (the image of `O`) and its direction (the image of `D`).
+    /// The net's parameter `u` at the ruling's angle
+    /// ([`Screw::param_at`](crate::procedural::Screw::param_at); an end's own angle).
+    u: f64,
+    /// A point of the ruling (the image of `O`) and its direction (the image of `D`).
     p: Point3,
     d: Vec3,
     /// The generator's range in `v`.
     range: Extent1d,
-    /// The turn's length.
-    width: f64,
+    /// The angle from the ruling to the farther end of the turn.
+    far: f64,
     lay: Lay,
     eps: f64,
 }
@@ -128,18 +134,39 @@ impl<'a> Ruling<'a> {
         } else {
             return None;
         };
-        for theta in [turn.min(), turn.max()] {
+        // The end rulings first (PF1577), then the one ruling a line between them can lie on
+        // (PF1684): for a square generator the one at the line's height, for one along the
+        // axis the one at the line's angle about it.
+        let between = match lay {
+            Lay::Square if lambda != 0.0 => Some((x0 - origin).dot(k) / lambda),
+            Lay::Square => None,
+            Lay::Along { r } => {
+                let w = x0 - a - k * (x0 - a).dot(k);
+                let phi = fmath::atan2(off.cross(w).dot(k), off.dot(w));
+                (r > 0.0).then(|| phi + TAU * ((turn.min() - phi) / TAU).ceil())
+            }
+        };
+        let inside = between.filter(|t| turn.min() < *t && *t < turn.max());
+        for theta in [Some(turn.min()), Some(turn.max()), inside]
+            .into_iter()
+            .flatten()
+        {
             let p = a + k * (lambda * theta) + turned(origin - a, k, theta);
             let d = turned(direction, k, theta);
             let from = |x: Point3| (x - p).cross(d).length() / dl;
             if from(x0) <= eps && from(x1) <= eps {
+                let u = if inside == Some(theta) {
+                    m.param_at(theta)
+                } else {
+                    theta
+                };
                 return Some(Self {
                     line,
-                    theta,
+                    u,
                     p,
                     d,
                     range,
-                    width: turn.length(),
+                    far: (theta - turn.min()).max(turn.max() - theta),
                     lay,
                     eps,
                 });
@@ -158,14 +185,14 @@ impl<'a> Ruling<'a> {
     ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
         let tol = res.zone().mm();
         if let Lay::Along { r } = self.lay
-            && self.width > PI
-            && 2.0 * r * fmath::sin(0.5 * self.width) <= tol + self.eps
+            && self.far > PI
+            && 2.0 * r * fmath::sin(0.5 * self.far) <= tol + self.eps
         {
             return Err(SurfaceError::NurbsIntersection);
         }
         let ue = se.x_interval();
-        let slack = 8.0 * f64::EPSILON * (1.0 + self.theta.abs());
-        if !ue.contains_value(self.theta, slack) {
+        let slack = 8.0 * f64::EPSILON * (1.0 + self.u.abs());
+        if !ue.contains_value(self.u, slack) {
             return Ok(Vec::new());
         }
         let Some(ve) = se.y_interval().intersect(self.range) else {
@@ -186,7 +213,7 @@ impl<'a> Ruling<'a> {
         if lo > hi {
             return Ok(Vec::new());
         }
-        let u = self.theta.clamp(ue.min(), ue.max());
+        let u = self.u.clamp(ue.min(), ue.max());
         if lo == hi {
             let v = v_at(lo).clamp(ve.min(), ve.max());
             return Ok(vec![CurveSurfaceHit::Point {
@@ -199,6 +226,28 @@ impl<'a> Ruling<'a> {
         let t = Extent1d::new(lo, hi).ok_or(SurfaceError::NurbsIntersection)?;
         Ok(vec![CurveSurfaceHit::Overlap { t }])
     }
+}
+
+/// The exact pcurve over `ce` of a line lying on a ruling of the screw wall `q` (module docs:
+/// an end ruling, or the one between the ends it can lie on; PF1684, the end face of one
+/// thread inside the wall of another on the same helix): `u` the net's at the ruling's
+/// angle, `v` the foot's on the ruling, affine in the line's parameter. `None` where the
+/// pair does not take this route.
+pub(crate) fn ruling_pcurve(c: &Curve, ce: &Extent1d, q: &Procedural) -> Option<Curve2> {
+    let r = Ruling::of(c, ce, q)?;
+    let dd = r.d.dot(r.d);
+    let v_at = |t: f64| (r.line.point(t) - r.p).dot(r.d) / dd;
+    let (t0, t1) = (ce.min(), ce.max());
+    let slope = (v_at(t1) - v_at(t0)) / (t1 - t0);
+    if !(slope.is_finite() && slope != 0.0) {
+        return None;
+    }
+    Line2::new(
+        Point2::new(r.u, v_at(t0) - slope * t0),
+        Vec2::new(0.0, slope),
+    )
+    .ok()
+    .map(Curve2::Line)
 }
 
 #[cfg(test)]
