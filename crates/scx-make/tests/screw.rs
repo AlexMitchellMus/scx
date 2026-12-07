@@ -917,6 +917,48 @@ fn a_law_of_zeros_is_still_like_no_law() {
     assert_eq!(pieces(&held)[3], 0);
 }
 
+/// TG28 (solidcore #24205, `axis_points`): one run of two collinear lines on the axis, a vertex
+/// mid-run. The pentagon `(0,-1) (4,-1) (4,1) (0,1) (0,0)` has its last two edges on the axis,
+/// meeting at `(0, 0)`: the coil is the rectangle's (Pappus `96 pi`), sound, the two axis edges
+/// have no wall, and every vertex on the axis lies at a profile height (`-1`, `0`, `1`) plus a
+/// whole number of pitches.
+#[test]
+fn a_run_of_two_lines_on_the_axis_builds_its_coil() {
+    let pentagon = polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0], [0.0, 0.0]]);
+    let pitch = 8.0;
+    let what = "two lines on the axis";
+    let m = screw(
+        &region(core::slice::from_ref(&pentagon)),
+        &plain(),
+        ScrewAxis::of(&plain()),
+        &motion(pitch, 3.0, &[]),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let bad = violations(&m.body.edit(), rows());
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert_volume(&m.body, &plain(), 96.0 * PI, what);
+    let pieces: Vec<usize> = m.faces.walls[0].iter().map(Vec::len).collect();
+    assert_eq!(pieces.len(), 5, "{what}: {pieces:?}");
+    assert!(pieces[..3].iter().all(|&n| n > 0), "{what}: {pieces:?}");
+    assert_eq!(&pieces[3..], &[0, 0], "{what}: {pieces:?}");
+    let mut on_axis = Vec::new();
+    for v in m.body.vertices() {
+        let p = v.point();
+        if fmath::hypot(p.x, p.y) <= 1e-6 {
+            on_axis.push(p.z);
+        }
+    }
+    assert!(!on_axis.is_empty(), "{what}: no vertex on the axis");
+    for z in on_axis {
+        let h = z.rem_euclid(pitch);
+        assert!(
+            [0.0, 1.0, pitch - 1.0].iter().any(|t| (h - t).abs() < 1e-6),
+            "{what}: axis vertex at height {z}"
+        );
+    }
+}
+
 /// Sections that touch the axis where scx refuses: two runs on the axis and an arc or circle
 /// reaching it inside are [`ScrewFault::Axis`].
 #[test]
