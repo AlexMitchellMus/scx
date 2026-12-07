@@ -1972,6 +1972,14 @@ Evidence: scx-mesh tests/crossed.rs; research 88 "mesh-bores1 slice 1 as built" 
 
 Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exactly`, `geom::tests::rows_without_support_are_dropped_and_the_break_joins_exactly`, `a_curve_line_without_support_is_dropped`; research 88 "ledger-nurbs-surface-1 port slice 3 as built".
 
+### `surface-weight-range-refuses-reweighted-quadric`
+
+**The pin refuses a rational surface by its weights' range, though a reweighting changes only its pace.** A STEP solid of three faces (two planes and a side written as the exact rational B-spline of the cylinder radius 5, height 10), the side's weights at `v = 0` scaled by `sqrt(R)` and at `v = 10` by `1 / sqrt(R)`: the pin (goldens `build_rust` on `solidcore_step_export::import`) builds it at `R = 1` and `1e2` (3 faces, stitched, one solid), and from `R = 1e4` (and at `1e6`, `1e10`, `1e15`) makes only the two planes, the side failing with status 1001 (`weights_are_valid`: a weight outside `[1e-3, 100]`), so no solid.
+- The truth: a weight scale along a direction of one Bezier span is a Mobius reparametrisation; the side is the cylinder for every `R > 0`, the solid's volume `250 pi`.
+- scx (row `PF1835`, step-reweight1 slice 1): builds the solid as the cylinder for every `R` from `1e2` to `1e17` (the file's number limit stops `1e20`), volume `250 pi`, recognition levelling the weights exactly (powers of two) first. `scx-step analytic::a_reweighted_cylinder_is_built_as_the_cylinder`.
+
+Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

@@ -321,6 +321,41 @@ fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
     }
 }
 
+/// #25935 (the pin's `a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds`): a
+/// 70 x 25 x 29.5 block joined across the top of the loft shelled open at both ends
+/// ([`a_circle_to_rectangle_loft_shells_open_at_both_ends`]): x -70..0, y -12.5..12.5,
+/// z 70.5..100, its top in the rim's plane and its sides through the rectangle's long top
+/// edges. A ruling of the loft's corner wall lies in a side's plane and meets the top edge
+/// where the plane is tangent to the wall, a singular point of their intersection. The pin's
+/// marcher stopped 2e-5 short of that point and the join was refused with the loop left open;
+/// it now ends the curve on the point (`singular_splits::end_curves_at_singular_points`).
+/// scx's march ends a branch on a proved node it reaches (`general::march`), so this holds
+/// the answer: one valid solid holding the shell and part of the block (less than all of it:
+/// the block overlaps the wall).
+///
+/// Refused today, before any intersection is traced: the block's top edge runs along the
+/// outer wall's straight top boundary, which is not of degree 1, and on past the patch's
+/// corner, so the edge-face test cuts along it to its piece cap and is undecided
+/// (`Unsupported(Nurbs { site: EdgeSurface })`), row PF1856.
+#[test]
+#[ignore = "PF1856"]
+fn a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds() {
+    let b = loft3495();
+    let shell = &shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
+    let joined = op(
+        shell,
+        &block([-70.0, -12.5, 70.5], [70.0, 25.0, 29.5]),
+        BooleanOp::Union,
+    );
+    let found = with_cx(|cx| scx_check::check(&joined, cx, Scope::Import)).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    let (v, s) = (vol(&joined, 1e-9), vol(shell, 1e-9));
+    assert!(
+        v > s && v < s + 70.0 * 25.0 * 29.5,
+        "{v} against the shell's {s}"
+    );
+}
+
 /// The volume of [`holed_round`] by Simpson's rule over the hole's sections across `y`, split
 /// where the round meets the flat top.
 fn holed_round_volume(y: f64) -> f64 {

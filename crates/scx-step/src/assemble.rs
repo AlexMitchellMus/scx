@@ -63,7 +63,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
@@ -354,6 +354,11 @@ impl<'a> Assembler<'a> {
     /// the source's stated uncertainty, never below the document's zone.
     pub fn allowance(&self) -> f64 {
         allowance(*self.doc, self.uncertainty)
+    }
+
+    /// The document's resolution.
+    pub fn resolution(&self) -> Resolution {
+        self.doc.resolution()
     }
 
     /// The vertex already made for `key`.
@@ -1311,8 +1316,11 @@ impl<'a> Assembler<'a> {
                             waits: Waits::PcurveFit,
                         },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
-                        // does; a stop stays the caller's.
-                        PcurveWriteError::Fit { cause, .. } if cause != FitCause::Stopped => {
+                        // does; a stop stays the caller's, and a budget that runs out is the
+                        // caller's limit, not the fitter's refusal.
+                        PcurveWriteError::Fit { cause, .. }
+                            if !matches!(cause, FitCause::Stopped | FitCause::Exhausted(_)) =>
+                        {
                             BuildError::Pending {
                                 entity: face.entity,
                                 waits: Waits::PcurveFit,
