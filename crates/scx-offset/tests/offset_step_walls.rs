@@ -407,3 +407,75 @@ fn a_step_across_a_circle_on_a_plane_is_built() {
         held(&got, 12000.0 + area * d, 8, &what);
     }
 }
+
+/// A 40 x 30 x 10 block whose top is imprinted with an r8 cylinder standing at `(cx, cy)`
+/// from z = 5, the circle crossing the block's edge: the top split by an open arc into the
+/// piece inside the circle and the rest, and each side face the circle crosses split by the
+/// imprint's outline (two rulings and the arc at z = 5) into two pieces of one plane.
+fn arced_block(cx: f64, cy: f64) -> Brep {
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [40.0, 30.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let tool = scx_make::cylinder(
+        &at([cx, cy, 5.0]),
+        mm(8.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body;
+    assert_eq!(tops(&body, 10.0).len(), 2, "the top is split in two");
+    body
+}
+
+/// The piece of the top at z = 10 inside the circle of radius 8 about `(cx, cy)`.
+fn arc_piece(b: &Brep, cx: f64, cy: f64) -> FaceId {
+    let pieces: Vec<FaceId> = tops(b, 10.0)
+        .into_iter()
+        .filter(|&f| {
+            let face = b.face(f).unwrap();
+            let ps: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
+            let n = ps.len() as f64;
+            let (x, y) = ps
+                .iter()
+                .fold((0.0, 0.0), |(x, y), p| (x + p.x / n, y + p.y / n));
+            (x - cx).hypot(y - cy) < 8.0
+        })
+        .collect();
+    assert_eq!(pieces.len(), 1);
+    pieces[0]
+}
+
+/// A step across an open arc (the pin's `is_step_across_edge` / `create_step_wall` with
+/// curved rails ending on side faces, PF1944): the arced block's piece inside the circle
+/// moved up or down 2. The wall between the two arcs is the r8 cylinder, its ends on the side
+/// faces' imprinted rulings (the pin's `split_edges_at_step_corners`). The step adds or takes
+/// off the piece's area times 2: a half disk at (40, 15), a quarter disk at the corner
+/// (40, 30), and at (36, 15) the disk less the segment past x = 40 (chord half-width
+/// `sqrt(48)`, half-angle `acos(1/2)`). The pin builds each as a checked solid (probed on the
+/// pin): faces and volumes 9 12201.061929829746 / 11798.938070170254, 10
+/// 12100.530964914873 / 11899.469035085127, 9 12323.508198948533 / 11676.491801051467.
+#[test]
+fn a_step_across_an_open_arc_is_built() {
+    let segment = 64.0 * (PI - 0.5f64.acos()) + 4.0 * 48.0f64.sqrt();
+    for (cx, cy, area, faces) in [
+        (40.0, 15.0, 32.0 * PI, 9),
+        (40.0, 30.0, 16.0 * PI, 10),
+        (36.0, 15.0, segment, 9),
+    ] {
+        for d in [2.0, -2.0] {
+            let b = arced_block(cx, cy);
+            let piece = arc_piece(&b, cx, cy);
+            let what = format!("arc at ({cx}, {cy}) by {d}");
+            let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, 12000.0 + area * d, faces, &what);
+        }
+    }
+}
