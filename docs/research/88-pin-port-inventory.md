@@ -51993,3 +51993,45 @@ slow-downs: d097 and b64f at about 3x the pin (above); the added work is the run
   (zone, 2 zone] (the joined use's recorded gap). No test removed.
 - sampled: none new. retries: none. slow-downs: none (one gap search per joined use, as before, to a wider
   reach). solidcore bugs: none. pin-shape: none.
+
+## ssi-cyltor1 slice 1 as built (12-06, area-ssi-cyltor1-1): PF1723, the parallel-axes cylinder x torus in either order
+
+SolidCraft's circle swept round a corner into an arc (PF1706's repro, `scx-make
+sweep_corner_faces`) meets the arc run's tube with the line run's cylinder at the corner. The
+pin's route for a cylinder against a torus is `torus_special_cases_into`
+(surface/surface/p2.rs), which takes the cylinder as a cone into `intersect_revolved_into`
+(surf_of_revolution/p3.rs): coaxial pairs meet in exact circles, every other pair goes to the
+general intersection (`base_global_surface_intersect_into`, the SMLib march). scx answers the
+coaxial pairs in `analytic::coaxial`, the parallel-axes pairs with tangent nodes in closed form
+(`general::tube`, 80 BL15s), and the rest by the general method.
+
+Out of the corner's plane the axes are parallel (the cylinder's along the torus's axis, 10 off
+it, touching the tube's inner equator at the corner: tangent nodes at `(20, 0, +-2)`). The
+union asks the pair cylinder first, and `tube::parallel` bounded each surface's second
+partials over the other's box (the cylinder over the torus's turns, which it has no NURBS form
+over), found none, and left the pair to the general method, which refused at the node; the
+boolean's sampled pass then traced it (`Owed::TangentTrace`). Fixed: each surface is bounded
+over its own extent, so the closed form answers in either order and the union's pair owes
+nothing.
+
+Not in this slice (slice 2): in the corner's plane the cylinder's axis passes through the
+torus's centre square to its axis, and the union refuses that pair at its tangent node
+(`Unresolved` at `(20, 0, 2)`, general method; no closed form for square axes). The out-of-plane
+body still checks unclean: the line run's wall against the tube sits at its allowance beside
+the nodes (the closed form's certificate there is the span's reach from the node), and the arc
+run's lead against the tube, a tangent leg on the bend, is asked with the tube's box a rounding
+past its start meridian, so `bend::meridian` cannot keep out its second curve and the general
+method refuses at a node. Both want the square-axes closed form (the cylinder's axis in the
+torus's plane: the curves are the cylinder against `rho - R = +-(y - c)` for equal radii) and
+the check's reading of node-side spans.
+
+Tests: added `scx-ssi tests/cyl_torus.rs`
+`a_cylinder_and_a_torus_on_parallel_axes_meet_in_closed_form_in_either_order` (the union's
+surfaces and boxes, both orders: no owed, the two nodes exact, vertices on both surfaces, the
+same counts); fails on main (refused cylinder first). Added `scx-make sweep_corner_faces`
+`a_circle_round_a_corner_into_an_arc_checks_clean`, ignored for slice 2. None removed.
+Seen on main, not this slice's: `a_square_round_a_corner_into_an_arc_names_its_corner_faces`
+fails (out of plane: 3 corner faces named, 2 expected).
+sampled: none (one sampled site no longer reached for this pair). retries: none.
+slow-downs: none added (the closed form replaces the general method's refusal and the sampled
+tangent trace for this pair; not measured). solidcore bugs: none. pin-shape: none.

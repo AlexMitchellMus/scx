@@ -537,10 +537,10 @@ pub(super) fn parallel(
     let gap = tol.min(bar * bar / (32.0 * p.small));
     let (loops, node_gaps, touch_gaps) = walks(&p, gap).ok()?;
     let node_ds: Vec<f64> = node_gaps.iter().map(|n| n.0).collect();
-    let d2 = [
-        derivative_bounds(a, ext[0])?.1,
-        derivative_bounds(b, ext[1])?.1,
-    ];
+    // Each surface over its own extent (PF1723: with the torus second, the cylinder was
+    // bounded over the torus's extent, which it has no NURBS form over, and the pair fell to
+    // the general method).
+    let d2 = [derivative_bounds(a, ae)?.1, derivative_bounds(b, be)?.1];
     let d2 = if p.ti == 0 { d2 } else { [d2[1], d2[0]] };
     // the nodes: the extreme's angle, on the torus's plane
     let node_pts: Vec<Pt> = node_gaps

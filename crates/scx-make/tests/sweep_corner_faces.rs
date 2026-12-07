@@ -161,3 +161,40 @@ fn an_open_chain_round_a_corner_into_an_arc_names_every_face() {
         every_face_named(&m.body, &m.faces);
     }
 }
+
+/// The gist circle round both corners checks clean (PF1723): the union of the runs meets
+/// the arc run's torus with the line run's cylinder and its lead. Out of the corner's plane
+/// (axes parallel) the union's pair is the closed form now; the check still leaves the line
+/// run's wall against the tube at its allowance beside the tangent nodes, and the arc run's
+/// lead against the tube (a tangent leg on the bend, the tube's box a rounding past its start
+/// meridian) refused at a node. In the corner's plane (the cylinder's axis through the
+/// torus's centre, square to its axis) the union's pair is refused at a tangent node.
+#[test]
+#[ignore = "PF1723 slice 2: cylinder x torus with the axes square, in the torus's plane (closed form owed)"]
+fn a_circle_round_a_corner_into_an_arc_checks_clean() {
+    for out in [true, false] {
+        let circle = Segment::circle(Point2::new(0.0, 0.0), 2.0, Sense::Forward);
+        let r = Region::new(vec![circle], Vec::new(), doc().resolution()).unwrap();
+        let m = sweep(
+            &r,
+            &plane(),
+            &path(out),
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_or_else(|e| panic!("out {out}: {e}"));
+        let found = scx_check::check(
+            &m.body,
+            &mut PlainCx::new().cx(&doc()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        assert!(found.list.is_empty(), "out {out}: {found:?}");
+        assert!(
+            found.undecided.is_empty(),
+            "out {out}: {:?}",
+            found.undecided
+        );
+        assert_eq!(found.class, scx_check::Class::Solid, "out {out}");
+    }
+}
