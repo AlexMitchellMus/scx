@@ -125,6 +125,7 @@ mod query;
 mod region_writer;
 mod retried;
 mod rib_march;
+mod rolled_end;
 mod rollover;
 mod room;
 mod runout;
