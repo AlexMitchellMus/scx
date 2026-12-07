@@ -54837,6 +54837,38 @@ A pin probe on the same plate found two gaps where scx refuses what the pin buil
 
 Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_builds_trimmed_at_its_bottom`. It covers the arc at 1.09, 1.2 and 1.3 against Pappus, and the front side at 1.09 against the pin's 12.116980278.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
+## ledger-sweep port slice 1 as built (12-06, area-ledger-sweep-1): the envelope route of a convex body slid
+
+- Worklist: the `solidcore::sweep::swept_volume` kernel rows and the `solidcore_ops::swept_volume` rows that a convex body slid reaches. Probed first (pin 303f928276 against scx main): a capsule (a cylinder and two half balls) slid aslant, a plate over a rounded rectangle slid aslant, and the bench's rounded block (`swept/rounded-block-slid-aslant`). scx main refused all three (the curved faces lie on several quadrics, so the union routes refuse). The pin builds the capsule and refuses the plate, because its own extrude writes the corner walls as splines, which have no characteristic in the pin. Arcs and helices of such bodies are refused by the pin as well (`an_arc_of_a_box_is_refused_by_name`; a screw of a sphere). So the parity gap is slides.
+- Ported: new `scx_make::sweep_envelope`, the pin's envelope shell for a slide.
+  - `convex`: one solid in one shell, every face bulging out, and every edge between two surfaces turning the same all along and convex at its middle. Collapsed edges (poles) are skipped.
+  - `cut_at_characteristics`: `split_faces` with one tool a pass, the pin's 256-cut cap kept as `MAX_CUTS`. The plane of the characteristic comes from `characteristic`: a cylinder's through its axis, a cone's through two rulings and the apex, a sphere's great circle.
+  - `leads`: the pin's `sort`. It reads the sign of `n . v` at an inner point beyond 1e-9 of the speed, then the face's further inner points. A face that slides along itself does not lead.
+  - `envelope`: the pin's `assemble` in envelope mode. The faces that do not lead stay where they are, and the leading faces come from the moved copy. A wall stands on each edge the leading faces use once (`sweep_selected::slid_wall`), with the ends' path lines.
+- `sweep_solid` takes the route where its union routes refuse (a `Quadrics` body and an `ObliqueArc`). A body that is not certified convex goes on to those refusals as before.
+- `sweep_selected::slid_surface`:
+  - A circle slid in its own plane gives that plane (the pin's `flat_wall`). The NURBS extrusion before it was refused there: the arc's tangent lies along the slide at the silhouette end.
+  - An arc of at most a quarter turn is extruded from its standard rational form (end weights 1). The circle's own form trimmed off its quarters has unequal end weights. The exact pcurve writer's conic iso (PF500) does not read those, and gave `NeedsFit` on a cut corner arc. This applies to `sweep_selected`'s slides too.
+- Mapping:
+  - `slide_characteristic` -> `sweep_envelope::characteristic` (partial: the torus arms are left; a torus face is never certified convex, so only the prism route reaches them). `plane_slid` -> `along_itself`.
+  - `bulges_out`, `edge_turn_constant`, `edge_convex` -> same names (whole).
+  - `edge_point`, `grid`, `side_at`, `side_inside` -> replaced: `Curve::point`/`tangent_dir`, the face's inner points (`Face::inner_uv`, `FaceRecord::inner_uvs`), `leads`.
+  - `ops::convex`, `tools` -> `convex`, `cut_at_characteristics` (whole).
+  - `ops::sort`, `cut_at_characteristics`, `assemble`, `envelope_embeds`, `swept_volume` -> partial: the slide and envelope arms only. Turns, screws and the prism mode are left.
+  - `flat_wall` -> partial: `slid_surface` (a line, and a circle in its plane).
+  - `plane_tool`, `Reach::about`, `bulge` -> not needed: scx's tools are unbounded surfaces.
+  - `segment`, `refused`, `invalid` and the vector helpers -> not needed or replaced.
+  - 33 rows moved.
+- Cost (instructions:u, one pinned core, 10 runs per slide, the build of the body subtracted, same host):
+  - capsule: scx 43.9M a slide, against 1.88G in the pin;
+  - plate: scx 22.0M a slide; the pin refuses it.
+  - scx main refused both, so there is no main cost to compare. Other slides are unchanged: the route is tried only where main refused.
+- Tests:
+  - New: `scx-make` `sweep_envelope::a_rounded_plate_slid_aslant_is_its_envelope` (three slides, one in the plate's plane) and `a_capsule_slid_aslant_is_its_envelope` (two slides). Each checks the route, a solid, and the closed form of the Minkowski sum (Cauchy and Steiner, in the module docs) to 1e-7.
+  - New: `scx-blend` `swept_rounded_block::a_rounded_block_slid_aslant_is_its_envelope`, the bench case and two more slides against the closed form.
+  - New: the unit test `a_box_edge_is_convex_either_way_round`.
+  - None removed. scx-make: 1163 of 1163 pass.
+- sampled: none. retries: none. slow-downs: none (new builds only). solidcore bugs: none. pin-shape: the envelope is wired only where the union routes refuse; the pin takes it for every convex slide, and `sweep_drum` duplicates it for drums.
 
 ## ledger-brep-1 port slice 2 as built (12-06, area-ledger-brep-2): repin1 sphere poles off a moved plane's rim (clear_sphere_poles)
 
