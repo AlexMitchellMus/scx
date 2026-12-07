@@ -1577,7 +1577,14 @@ fn pieces(
                         out.push((e, [Some(i), Some(j)]));
                     }
                 }
-                if let Some(e) = piece(tn, t0 + period) {
+                // A closed B-spline's last piece ends at its turned curve's end, at most: the
+                // sum `t0 + period` is a few ulps off it either way, and an edge's interval
+                // past a NURBS curve's knot range is refused (PF1769).
+                let end = match curve.domain() {
+                    ParamDomain::Bounded(d) => (t0 + period).min(d.max()),
+                    _ => t0 + period,
+                };
+                if let Some(e) = piece(tn, end) {
                     out.push((e, [Some(i_n), Some(i0)]));
                 }
             }
@@ -5480,6 +5487,35 @@ mod loop_tests {
         );
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, [Some(3), Some(3)]);
+    }
+
+    /// PF1769: a closed B-spline's last piece, `[t_n, t_0 + length]`, ends within its turned
+    /// curve's knot range wherever the cut falls: the sum is a few ulps off the range's end
+    /// (the turned curve's knots are moved by differences), and an edge past the range is
+    /// refused.
+    #[test]
+    fn the_piece_across_a_closed_curves_joint_stays_within_its_knot_range() {
+        let n = circle(1e-9);
+        let c = section(Curve::Nurbs(Arc::new(n)), [0.0, 4.0]);
+        let Loop::Closed(l) = loop_of(&c, REACH) else {
+            panic!("a loop");
+        };
+        let Curve::Nurbs(m) = &l.curve else {
+            panic!("a NURBS loop");
+        };
+        for k in 1..40 {
+            let t0 = 0.1 * f64::from(k) + 1e-3;
+            let round = Curve::Nurbs(Arc::new(turned(m, t0).unwrap()));
+            let ParamDomain::Bounded(d) = round.domain() else {
+                panic!("bounded");
+            };
+            let span = Extent1d::new(d.min(), d.max()).unwrap();
+            let got = pieces(&round, span, true, 4.0, &[(t0, 3)], REACH);
+            assert!(
+                got.iter().all(|(e, _)| e.max() <= d.max()),
+                "{t0}: {got:?} {d:?}"
+            );
+        }
     }
 
     /// Ends farther apart than the reach are an open curve; so are a line's, and a speck's
