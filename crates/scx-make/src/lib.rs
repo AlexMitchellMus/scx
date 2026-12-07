@@ -97,6 +97,7 @@ pub use patch::{
     PatchUnsupported, TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic,
     coons_chamfer, cross_derivative, fill_matched, fit_cross_ends, gordon, gordon_across,
     loft_curves, loft_curves_across, n_sided, n_sided_curvature, n_sided_tangent,
+    stands_as_height_field,
 };
 pub use polyhedron::{PolyhedronFaces, PolyhedronFault, polyhedron};
 pub use prism::{PrismFaces, prism};
