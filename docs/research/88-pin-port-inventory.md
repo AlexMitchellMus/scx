@@ -49493,6 +49493,23 @@ the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
   existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
   measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## swap-gaps1 slice 3 as built (PF1639, 12-06): a space curve followed by proved cubic pieces
+
+**Row.** PF1639 (tier P, SolidCraft swap gap, gist triage PF-new-f): SolidCraft's flat layout (`feature-sheet-metal/src/flat/layout.rs` `follow`) carries outline curves under a bend into the zone as proved cubic pieces through the pin's `develop::hermite::smooth_pieces(&Curve, span)`. scx-sheetmetal had only the 2-D `rates` over a `Segment` ("the 3-D form waits for a caller").
+
+**Built.** `scx_sheetmetal::hermite::smooth_pieces(&scx_curve::Curve, Extent1d) -> Result<Vec<Smooth>, SmoothError>` and `Smooth::{span, rates, slack, at}`, the pin's method whole: a line (rate its velocity's length), a circle or ellipse (every derivative at most `sqrt(max(|x'|^2, |y'|^2) + |x' . y'|)`), a NURBS curve cut into its Bezier pieces (`scx_nurbs::bezier::bezier_spans` paired with the knot breakpoints), each bounded from its homogeneous control points with the pin's slack (`5 p ROUNDING` of the curve's longest weighted point and heaviest weight over its least weight). `Smooth::at` reads the piece's own form (de Casteljau with the rate from its last level for a Bezier piece). The pieces must cover the span end to end, else refused. scx holds parabolas and hyperbolas as kinds (the pin's record held them as splines), so they get closed forms too: `o + x1 t + x2 t^2` (rate at most `|x1| + 2 |x2| max|t|`, second derivative `2 x2`) and `o + x cosh t + y sinh t` (every derivative at most `(|x| + |y|) cosh(max|t|)`). Every bound proved, rounded outward by ROUNDING; nothing sampled. The pin's `None` becomes `SmoothError` (`Span`, `Pieces`, `Uncovered`, `Unbounded`, `Kind` for a kind with no form; scx has no traced-curve kind).
+
+One implementation: the 2-D `bezier_rates` (width 1) and the pin's 3-D one (a step `width`) are now one generic `bezier_rates` over plane and space vectors (a private `Coords` trait); the 2-D path computes bit for bit as before (same operations, `/ powi(1, k)` exact), and the 111 scx-sheetmetal tests pass unchanged. `nodes`, `fourth`, `remainder` and `cubic` were already ported; scx's `nodes` runs over [0, 1], so a caller following a piece over `[lo, hi]` maps `t = lo + u (hi - lo)` and scales the step in `remainder` by `hi - lo`.
+
+- `pin develop::hermite::smooth_pieces, line, conic, bezier, Smooth::{span, rates, slack, at} -> scx_sheetmetal::hermite` same names (whole; plus parabola and hyperbola).
+- `pin develop::hermite::bezier_rates -> scx_sheetmetal::hermite::bezier_rates` (whole, one generic implementation for 2-D and 3-D).
+- `pin Hom::toward -> inline in Smooth::at` (whole).
+
+**Tests** (`scx-sheetmetal/tests/smooth.rs`, new): ported `a_quarter_circle_is_followed_by_cubic_pieces_within_their_bound` (rates 4.11882, 12.2289, 50.865, 290.12; 33 nodes at 1e-5; each cubic within 7.21e-7 of the curve and the circle) and `a_pieces_slack_is_the_rounding_of_reading_it` (8 ROUNDING, 7 ROUNDING, 10 ROUNDING (2 + sqrt 2)). Not portable: `a_traced_intersection_has_no_smooth_pieces` (scx has no traced-curve kind). Added `a_spline_is_cut_at_its_knots_and_read_on_each_piece`, `open_conics_are_one_piece_each_within_their_rates`, `an_empty_span_and_one_past_the_spline_are_refused`. Removed: none.
+
+**Cost.** A new function with no scx caller (SolidCraft calls it): no case reaches it. The 2-D `rates` path does the same arithmetic as before (one more `Vec` of pairs per Bezier segment, built from the homogeneous points).
+
+sampled: none. retries: none. slow-downs: one small allocation per 2-D Bezier `rates` call (the control points copied into pairs for the shared implementation); not measured, no case-level change expected. solidcore bugs: none. pin-shape: none.
 ## PF1653 check17 slice 1 as built (12-06, area-check17-1): corner ball at a dropped tube end run
 
 scx-only (scx-check `faces_cross`; no pin counterpart). 1207 r0-5#3 (round then check): F1/F9 and F2/F9 (the bar top plane and the NURBS bar face against the merged round net face, after PF1212) were refused `SsiRefused` `Unresolved` near V15, where the bar's straight edge comes in beside the smooth joint E21. The joint's tube on F2 drops its first piece there (n 16, the run's image reaches 0.21 mm from the vertex): the box beside the straight edge fails the "clear" claim, so the run is asked whole and the intersector meets the faces touching along the joint.
