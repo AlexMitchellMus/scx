@@ -17,6 +17,9 @@ scx-algo = { path = "../scx-algo" }
 # pieces cut at its NURBS knots (hermite::smooth_pieces).
 scx-curve = { path = "../scx-curve" }
 scx-nurbs = { path = "../scx-nurbs" }
+# scx-nurbs-surface (layers.txt): a B-spline surface certified to lie flat (spline_flat), its
+# basis enclosed in intervals.
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # Lengths and 2-D vectors (scx-planar and scx-algo's own base).
 scx-num = { path = "../scx-num" }
 
