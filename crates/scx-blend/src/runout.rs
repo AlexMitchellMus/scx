@@ -1221,6 +1221,13 @@ pub(crate) fn run_on(
 /// A rail that leaves a short edge along a long face (the top's edge of a strip 10 wide, its
 /// rail on the side wall running on 30 past the strip to the wall's rim) reaches its crossing
 /// as the pin's does. 0 where the face has no box or the spine no speed there.
+///
+/// [`REACH`] 1.0 is the pin's factor 0.5 after its B465 retry doubles it, taken up front with
+/// no retry. The face's box along the tangent is close to the pin's measure, the support
+/// surface's parameter domain scaled to 3D, not the same: they differ where the surface's
+/// domain is larger than the face (an untrimmed spline, a plane made larger than its loop),
+/// on a curved face (the box's length is not the arc's) and on a face slanted to the spine
+/// (the box's projection is longer than the face's extent along it).
 fn support_reach(body: &Brep, run: &Run, support: FaceId, end: usize, t_v: f64) -> f64 {
     let Some(b) = body.face(support).and_then(scx_brep::Face::bounding_box) else {
         return 0.0;
