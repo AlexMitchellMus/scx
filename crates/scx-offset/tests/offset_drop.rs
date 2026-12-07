@@ -757,3 +757,96 @@ fn a_spline_prism_s_straight_top_edges_rounded_shelled_past_their_rounds() {
     );
     assert_eq!(class(&made.body), Class::Solid);
 }
+
+/// A block 30 x 20 x 10 with a through hole in its middle, a 10 x 6 box (`square`) or a
+/// cylinder of radius 3, rounded by 1 on every outer edge and its hole's top rim, and on the
+/// hole's other edges too where `hole_all` (the bottom rim, and a square hole's four inner
+/// corners). The top face then loses both its loops: its outer loop to the outer rounds and
+/// its hole loop to the rim rounds.
+fn holed_block_rounded(square: bool, hole_all: bool) -> Brep {
+    let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let hole = if square {
+        with_cx(|cx| scx_make::block(&at([10.0, 7.0, -1.0]), [10.0, 6.0, 12.0].map(mm), cx))
+            .unwrap()
+            .body
+    } else {
+        with_cx(|cx| scx_make::cylinder(&at([15.0, 10.0, -1.0]), mm(3.0), mm(12.0), cx))
+            .unwrap()
+            .body
+    };
+    let b = with_cx(|cx| boolean(&block, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let inner = |p: Point3| p.x > 5.0 && p.x < 25.0 && p.y > 2.0 && p.y < 18.0;
+    let edges = b
+        .edges()
+        .filter(|e| {
+            let ps: Vec<Point3> = e
+                .geometry()
+                .ends
+                .iter()
+                .map(|&v| b.vertex(v).unwrap().point())
+                .collect();
+            let top = ps.iter().all(|p| (p.z - 10.0).abs() < 1e-9);
+            let seam = e.fins().map(|f| f.face).collect::<BTreeSet<_>>().len() < 2;
+            !seam && (hole_all || top || !ps.iter().all(|p| inner(*p)))
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+/// Shelled 2 inward, every round of 1 drops: the cavity is the sharp body's offset, the block
+/// inset by 2 (26 x 16) less the hole grown by 2, from z = 2 to 8. The hole grows to a 14 x 10
+/// box, its inner corners rounded 3 where they were rounded 1 (concave, they grow), or to a
+/// cylinder of radius 5. Before, the top face's dropped outer loop shifted its hole loop's
+/// place, the hole loop's edit missed it, and the shell was a defect (an absent edge's
+/// pcurve). The pin builds all four (303f928276), to the same cavities.
+#[test]
+fn a_holed_block_rounded_all_round_shelled_past_its_rounds() {
+    let corner = (4.0 - PI) * 9.0;
+    for (square, hole_all, grown, pin) in [
+        (true, false, 140.0, 1656.0),
+        (
+            true,
+            true,
+            140.0 - corner,
+            5344.818841481665 - 3642.4648447755126,
+        ),
+        (
+            false,
+            false,
+            25.0 * PI,
+            5662.745119800206 - 3637.9840178386758,
+        ),
+        (
+            false,
+            true,
+            25.0 * PI,
+            5658.398784924862 - 3633.637682963332,
+        ),
+    ] {
+        let b = holed_block_rounded(square, hole_all);
+        let body = vol(&b);
+        let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+        let cavity = body - vol(&made.body);
+        let want = (26.0 * 16.0 - grown) * 6.0;
+        let case = (square, hole_all);
+        assert!(
+            (cavity - want).abs() <= 1e-8 * want,
+            "{case:?}: {cavity} vs {want}"
+        );
+        assert!(
+            (cavity - pin).abs() <= 1e-8 * want,
+            "{case:?}: the pin's {pin}"
+        );
+        assert_eq!(class(&made.body), Class::Solid, "{case:?}");
+    }
+}

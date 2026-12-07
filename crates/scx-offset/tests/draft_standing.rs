@@ -604,3 +604,24 @@ fn two_bosses_on_one_rounded_top_one_over_the_round_stay_while_the_sides_draft()
         assert_solid(&what, &d.body, CYLINDER + 2.0 * BOSS);
     }
 }
+
+/// PF1879: the block's four mitred top rounds deleted beside a boss in the top's middle. The
+/// top grows back to the sharp block's rim; the boss's wall meets the top only on the top's
+/// own inner loop, away from the gap, so it is no contact with the heal (the pin's
+/// `validate_patch` finds no crossing either). Truth: the sharp block and the boss,
+/// `60 40 25 + pi 2.4^2 4.8`.
+#[test]
+fn a_blocks_mitred_rounds_beside_a_boss_delete_to_the_sharp_block() {
+    let (b, _) = under_boss("block", [0.0, 0.0]);
+    let rounds: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 2.0).abs() < 1e-12)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(rounds.len(), 4);
+    let d = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
+    assert_solid("deleted", &d.body, 60.0 * 40.0 * 25.0 + BOSS);
+    assert_eq!(d.body.faces().count(), 8);
+}

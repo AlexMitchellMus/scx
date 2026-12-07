@@ -296,6 +296,10 @@ struct Round {
     /// A linear radius law's round ([`Taper`], row `PF1092`): `feet` and `circle` are then
     /// those at the edge's start, scaled along the edge about the cone's apex.
     taper: Option<Taper>,
+    /// For a turned round, whether its ball is off each face (in the order of `feet`): the
+    /// face the plan names off, and the other judged by the pin's own judge
+    /// ([`turned_off`]). Unread for other rounds.
+    off: [bool; 2],
 }
 
 /// The round of a linear radius law between two planes along a straight edge (row
@@ -873,7 +877,7 @@ fn cut_rounds(
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
         for link in planned.chain().links() {
             budget.charge(1)?;
-            let r = match section(
+            let mut r = match section(
                 body,
                 chain,
                 planned.ask(),
@@ -887,6 +891,9 @@ fn cut_rounds(
                 Ok(r) => r,
                 Err(why) => return Err(refuse(why)),
             };
+            if r.turned.is_some() {
+                r.off = turned_off(body, plan, &r, ask, budget, cx)?;
+            }
             // a concave turned round is not taken: its region's checks (`strayed`) read
             // what a Boolean took away
             if fill && r.turned.is_some() {
@@ -1692,7 +1699,7 @@ fn strip_fit(body: &Brep, asks: &[BlendAsk], rounds: &[Round]) -> Option<f64> {
 }
 
 /// The body's separate solids.
-fn solids(body: &Brep) -> usize {
+pub(crate) fn solids(body: &Brep) -> usize {
     body.regions().filter(|r| r.is_solid()).count()
 }
 
@@ -2134,6 +2141,7 @@ fn section(
         turned,
         walls,
         taper,
+        off: [false; 2],
     }))
 }
 
@@ -3427,7 +3435,7 @@ fn turned_cap(
         }
     }
     for (k, foot) in r.feet.into_iter().enumerate() {
-        if off_face(body, plan, r, k) {
+        if r.off.get(k).copied().unwrap_or(false) {
             continue;
         }
         let Some(q) = crossing(t, w + foot, angle, at, n) else {
@@ -3554,7 +3562,7 @@ fn strayed(body: &Brep, plan: &Plan, r: &Round, changes: &Changes) -> Option<Fac
     };
     let mut ok: Vec<FaceId> = r.faces.to_vec();
     for (k, f) in r.faces.iter().enumerate() {
-        if !off_face(body, plan, r, k) {
+        if !r.off.get(k).copied().unwrap_or(false) {
             continue;
         }
         if let Some(face) = body.face(*f) {
@@ -3749,6 +3757,53 @@ fn bulges_not(
         }
     }
     Ok(true)
+}
+
+/// Whether the turned round `r`'s ball is off each of its faces (in the order of `feet`),
+/// decided before its end cuts: off a face the plan names ([`off_face`]), and where the plan
+/// names one face of a chain off its face from the start (the trace stops at the first foot
+/// off, [`crate::TraceError::StartsOutside`]), the other judged by the pin's judge of a ball
+/// off its face, at every section between the edge's ends ([`crate::fit::wholly_off_face`],
+/// the pin's `untraced_round_leaves_its_face`, #18506, whose rail classification takes each
+/// rail alone). A quarter washer's outer top arc rounded wider than both its faces
+/// (row `PF1967`): both rails off, the region turned to the end planes through the axis.
+///
+/// # Errors
+///
+/// A stop or a spent budget.
+fn turned_off(
+    body: &Brep,
+    plan: &Plan,
+    r: &Round,
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<[bool; 2], InsertError> {
+    let mut off = [0, 1].map(|k| off_face(body, plan, r, k));
+    if off == [false; 2] || off == [true; 2] {
+        return Ok(off);
+    }
+    let Size::Radius(size) = &ask.size else {
+        return Ok(off);
+    };
+    let own = size.mm();
+    let Some((ball, _)) = crate::insert::edge_ball(body, r.edge, own, budget, cx.stop)? else {
+        return Ok(off);
+    };
+    let Some(blended) = body.edge(r.edge) else {
+        return Ok(off);
+    };
+    let accuracy = crate::chain::accuracy(body, blended);
+    for (k, o) in off.iter_mut().enumerate() {
+        let (false, Some(face)) = (*o, r.faces.get(k)) else {
+            continue;
+        };
+        let Some(rail) = ball.faces.iter().position(|f| f == face) else {
+            continue;
+        };
+        *o = crate::fit::wholly_off_face(body, &ball, rail, own, accuracy, budget, cx.stop)?;
+    }
+    Ok(off)
 }
 
 /// Whether the plan has `r`'s chain off its `k`th face: the face the plan names off, or one
@@ -5107,6 +5162,7 @@ mod tests {
             turned: None,
             walls: [None; 2],
             taper: None,
+            off: [false; 2],
         };
         (r, [cut(x0, 1.0), cut(x0 + 10.0, -1.0)])
     }

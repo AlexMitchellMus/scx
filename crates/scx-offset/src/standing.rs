@@ -264,27 +264,6 @@ pub(crate) fn over_moved_round(
     Ok(None)
 }
 
-/// What stands on a plane beside a curved face beside an asked one, the first such plane whose
-/// standing faces hold `face` (`None`: any).
-pub(crate) fn holding(
-    body: &Brep,
-    asked: &BTreeSet<FaceId>,
-    face: Option<FaceId>,
-) -> Option<Standing> {
-    let rounds = rounds(body, asked);
-    let flats: BTreeSet<FaceId> = rounds
-        .iter()
-        .filter_map(|&r| body.face(r))
-        .flat_map(beside)
-        .map(|(_, f)| f)
-        .filter(|&f| !asked.contains(&f) && is_plane(body, f))
-        .collect();
-    flats
-        .into_iter()
-        .filter_map(|p| standing_on(body, p, asked, &rounds))
-        .find(|s| face.is_none_or(|f| s.faces.contains(&f)))
-}
-
 /// Everything that stands on the plane of `stand` (module docs), or `None` for nothing.
 fn standing_on(
     body: &Brep,
