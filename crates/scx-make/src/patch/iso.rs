@@ -9,8 +9,9 @@
 // [`MatchedStationsFn`](super::StationsFn) at fractions of each side, each located on its
 // side by its point; the result is a sheet of one face per patch with each side's distance
 // certified (`span_bound`), as [`coons`](super::coons) and [`n_sided`](super::n_sided)
-// give. Not here yet: loops of three corners (the pin's pole), sides of several edges
-// between corners, orders above G1, and the crown.
+// give; the energy's integrals are `basis_jet`'s exact Gauss products. Not here yet: loops
+// of three corners (the pin's pole), sides of several edges between corners, and the
+// crown.
 //! The isoparametric fill through points (row PF1799), the pin's general fill
 //! (`fill_iso::iso_fill`): tensor patches whose boundary rows are the sides exactly, their
 //! insides least squares. The layout is chosen from the loop before any fill, as the pin's:
@@ -39,9 +40,10 @@
 //!   least one more than the continuity asked.
 //! - **The inside**: with the loop's rows held, the other control points (each patch's
 //!   inside, the spokes', the inner corners', each once) minimise, by least squares, the
-//!   misfit to the conditions plus a vanishing multiple of the patches' thin-plate energy
-//!   `S_uu^2 + 2 S_uv^2 + S_vv^2` (its weight `scx_forms::fill::guide_regularization`, the
-//!   pin's). G1 at a station: `n . c' = 0` for the cross derivative `c'` into the patch (`n`
+//!   misfit to the conditions plus a vanishing multiple of the patches' fairing energy (the
+//!   thin plate `S_uu^2 + 2 S_uv^2 + S_vv^2` plus, asked order `n >= 2`, the energy of order
+//!   `n + 1`, each scaled to unit trace; its weight `scx_forms::fill::guide_regularization`,
+//!   the pin's). G1 at a station: `n . c' = 0` for the cross derivative `c'` into the patch (`n`
 //!   the face's normal there), and the weak rows `w . c' = s`, `t . c' = a` in its tangent
 //!   plane (`w` the leave direction, `t = n x w`) holding the Coons start's own cross
 //!   derivative turned into that plane, weighed [`HERMITE_WEIGHT`]. Within [`CLASH_SHARE`] of
@@ -53,13 +55,21 @@
 //!   two patches' derivatives away from it are opposed up to the linear gluing of a G1 join
 //!   at an `N`-valent point (C. Loop, J. Peters, J. Hahn): `D_a + beta(t) D_b = alpha(t) L`,
 //!   `alpha = 2 cos(2 pi / N) t` towards the centre (`N = 3` at a ring's inner corner), at a
-//!   ring spoke's foot what the loop's two sides there ask ([`foot_gluing`]). Each point is
-//!   a position row at its nearest point of the last solution, fitted again (Hoschek's
-//!   parameter correction), [`ROUNDS`] rounds.
+//!   ring spoke's foot what the loop's two sides there ask ([`foot_gluing`]). G2 to G4 at a
+//!   station whose face across gives its height jet ([`Jet`], row PF1848): the patch's
+//!   linkage curve across the side (its partials of orders 2 ..= n into the patch, read on
+//!   the frame `t = n x w`, `w`) holds the face's jet, each order `k` linearised about the
+//!   last solution (the pin's `linkage_rows`), weighed by the span across to the power
+//!   `k - 1` and faded in near a corner as G1 is, the order a corner allows read from the
+//!   two faces' jets there (the pin's `corner_agreement`). Each point is a position row at
+//!   its nearest point of the last solution, fitted again (Hoschek's parameter
+//!   correction): [`ROUNDS`] rounds, or [`ROUNDS_PER_ORDER`] per order asked from G2.
 //! - **Refinement**: the spans along u (or v) are halved while the normals at the stations of
 //!   the sides running that way miss the faces' (or each other's across a spoke, clear of the
 //!   inner corners) by more than the angle tolerance beyond the edge's own lean out of the
-//!   face's tangent plane; both ways while a point is missed or a patch folds, and always
+//!   face's tangent plane, or (from G2) a jump of order `k` measured clear of the corners
+//!   ([`CORNER_SHARE`]) turns the normal by more than the angle tolerance over half the
+//!   loop's size; both ways while a point is missed or a patch folds, and always
 //!   both ways where patches share spaces (a uniform grid's middles added to every space);
 //!   up to [`MAX_ISO_SPANS`] spans and [`MAX_BANDED_POINTS`] free points. A fill that then
 //!   still misses the angle or a point, or folds, is refused ([`PatchUnsupported::IsoShort`]).
@@ -74,6 +84,7 @@ use scx_brep::{
     VertexRecord,
 };
 use scx_forms::fill::basis::{TensorBasis, Term};
+use scx_forms::fill::linkage::{Jet, MAX_CONTINUITY};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
@@ -110,6 +121,14 @@ const MIN_STATIONS: usize = 12;
 const HERMITE_WEIGHT: f64 = 0.05;
 /// Rounds of solving with points, each relocating them (the pin's `ROUNDS`).
 const ROUNDS: usize = 3;
+/// Rounds of relinearising the rows of order two and up (and relocating the points) per
+/// order asked above one: each order's right-hand side reads the lower derivatives of the
+/// last solution (the pin's `ROUNDS_PER_ORDER`).
+const ROUNDS_PER_ORDER: usize = 2;
+/// The share of a side, from either of its corners, whose stations' jumps of order two and
+/// up are not measured: at a corner the two sides' conditions meet and overdetermine the
+/// fill (the pin's `CORNER_SHARE`).
+const CORNER_SHARE: f64 = 0.1;
 /// The share of a side near a clashing corner whose stations are not held, and over which
 /// the rows fade back in (the pin's `CLASH_SHARE`); also the share of a spoke near an inner
 /// corner whose angle is not held.
@@ -186,6 +205,12 @@ pub struct IsoAchieved {
     pub normal_excess: f64,
     /// The farthest point from the fill (0 with none).
     pub point_deviation: f64,
+    /// `jumps[k]`, k = 2 ..= 4: the largest jump, clear of the loop's corners, of the k-th
+    /// derivative of the linkage curves' height above the face across, per unit length of
+    /// their foot (`(n . c^(k) - target) / |x_1|^k`, 1/length^(k-1)), at the stations asked
+    /// order k or more: the normal curvature (k = 2), its rate of change (3) and that rate's
+    /// (4). Zero below 2 (the pin's `Achieved::jumps`).
+    pub jumps: [f64; MAX_CONTINUITY + 1],
 }
 
 /// An isoparametric fill's faces, its sides' certified distances and what it achieved.
@@ -287,18 +312,18 @@ fn iso_within(
             corners,
         }));
     };
-    // The highest continuity asked, from each side's middle.
+    // The highest continuity asked, from each side's middle (a side's continuity is one
+    // along it): G1 with a face across, the jet's order with one.
     let mut order = 0usize;
     for k in 0..n {
-        if read(stations, k, &[0.5])?
-            .first()
-            .is_some_and(|s| s.1.is_some())
-        {
-            order = 1;
+        if let Some(Some(a)) = read(stations, k, &[0.5])?.first().map(|s| s.1) {
+            order = order.max(asked(&a));
         }
     }
     let degree = (order + 1).max(if spec.points.is_empty() { 1 } else { 2 });
-    let clash = corner_clash(&work, stations, spec.angle_tol)?;
+    // The loop's size: the diagonal of its sides' control points' box (the pin's).
+    let size = loop_size(&work);
+    let corners = corner_orders(&work, stations, size, spec.angle_tol)?;
     let mut extra: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
     let mut spans = [1usize; 2];
     loop {
@@ -306,7 +331,7 @@ fn iso_within(
         budget.charge(1).map_err(PatchError::Exhausted)?;
         let quilt = Quilt::new(layout, &work, &extra, degree)?;
         let shared = !quilt.seams.is_empty();
-        let at = placed(sides, &work, &quilt, stations, &clash)?;
+        let at = placed(sides, &work, &quilt, stations, &corners)?;
         let fewest = |d: usize| {
             quilt
                 .patches
@@ -322,13 +347,15 @@ fn iso_within(
         }
         let (quilt, achieved, along) = solve(quilt, &at, spec)?;
         let folded = quilt.patches.iter().any(folds);
-        let mut wanted = along.map(|a| a > spec.angle_tol);
+        let mut wanted = along.missing(order, size, spec.angle_tol);
         if folded || achieved.point_deviation > spec.tol {
             wanted = [true; 2];
         }
+        // The tangent plane, the points and unfolded patches are what a fill must have; the
+        // orders above G1 are held as tightly as the finest space allows, and reported.
         let must = !folded
             && achieved.point_deviation <= spec.tol
-            && along.iter().all(|a| *a <= spec.angle_tol);
+            && along.angle.iter().all(|a| *a <= spec.angle_tol);
         let refine = refinable(spans, wanted, shared, quilt.unknowns);
         if !wanted.iter().any(|w| *w) || (must && !refine) {
             return finished(&quilt, &work, achieved, spans, cx, budget, stop);
@@ -654,8 +681,13 @@ fn read(
     if got.len() != ts.len()
         || got.iter().any(|s| {
             !finite(s.point.to_vec())
-                || s.across
-                    .is_some_and(|a| !(finite(a.leave) && finite(a.normal)))
+                || s.across.is_some_and(|a| {
+                    !(finite(a.leave)
+                        && finite(a.normal)
+                        && a.jet.is_none_or(|j| {
+                            (2..=MAX_CONTINUITY).contains(&j.order) && j.is_finite()
+                        }))
+                })
         })
     {
         return Err(PatchError::Refused(PatchRefusal::Neighbour(k)));
@@ -706,18 +738,59 @@ fn fraction(given: &PatchSide, forward: bool, p: Point3, guess: f64) -> f64 {
     if forward { x } else { 1.0 - x }
 }
 
-/// Whether the faces at each corner (`[k]`: where side `k` starts) clash: no one surface is
-/// within the angle tolerance of both their tangent planes there (the pin's
-/// `corner_agreement` at G1: agreement 0). At a corner the fill's normal is the loop's own,
-/// `d0 x d1`, so each face's must be within the tolerance of it; where the loop runs
-/// straight on, the two faces' within twice the tolerance of each other.
-fn corner_clash(
+/// The continuity a face across asks: G1, or its jet's order (the pin's
+/// `jet.map_or(1, |j| j.order)`).
+fn asked(a: &MatchedAcross) -> usize {
+    a.jet.map_or(1, |j| j.order)
+}
+
+/// The diagonal of the box of the sides' control points (the pin's loop size, which carries
+/// a jump over the fill: [`turn`]).
+fn loop_size(work: &[Side]) -> f64 {
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for h in work.iter().flat_map(|s| s.work.points()) {
+        for ((l, u), x) in lo.iter_mut().zip(hi.iter_mut()).zip([h[0], h[1], h[2]]) {
+            let x = x / h[3];
+            *l = l.min(x);
+            *u = u.max(x);
+        }
+    }
+    let d = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    if d.is_finite() { d } else { 0.0 }
+}
+
+/// How far (radians) a jump `jump` of order `k` turns the normal over half of `size`: by
+/// Taylor's theorem a jump of order k (1/length^(k-1)) turns it by `jump d^(k-1) / (k-1)!`
+/// at a distance `d` from the edge, and no point of the fill is farther from the loop than
+/// half its size (the pin's `turn`).
+fn turn(jump: f64, k: usize, size: f64) -> f64 {
+    let factorial: f64 = (1..k).map(|i| i as f64).product();
+    let e = i32::try_from(k).unwrap_or(i32::MAX).saturating_sub(1);
+    jump * fmath::powi(0.5 * size, e) / factorial
+}
+
+/// Whether every jump of order 2 ..= `order` is within the angle tolerance once carried into
+/// the fill ([`turn`]; the pin's `within_order`).
+fn within_order(
+    jumps: &[f64; MAX_CONTINUITY + 1],
+    order: usize,
+    size: f64,
+    angle_tol: f64,
+) -> bool {
+    (2..=order).all(|k| jumps.get(k).is_some_and(|j| turn(*j, k, size) <= angle_tol))
+}
+
+/// To what order the faces at each corner (`[k]`: where side `k` starts) agree, from their
+/// conditions at the two sides' ends ([`corner_agreement`]); no cap (`usize::MAX`) where
+/// either side asks G0 there (the pin's `corner_orders`).
+fn corner_orders(
     work: &[Side],
     stations: &mut StationsFn<'_>,
+    size: f64,
     angle_tol: f64,
-) -> Result<Vec<bool>, PatchError> {
+) -> Result<Vec<usize>, PatchError> {
     let n = work.len();
-    let mut out = vec![false; n];
+    let mut out = vec![usize::MAX; n];
     for (k, slot) in out.iter_mut().enumerate() {
         let prev = (k + n - 1) % n;
         let before = read(stations, prev, &[1.0])?.first().and_then(|s| s.1);
@@ -731,16 +804,120 @@ fn corner_clash(
         let (Some(d0), Some(d1)) = (unit(d0), unit(d1)) else {
             continue;
         };
-        let cos2 = fmath::cos(2.0 * angle_tol);
-        let tangent = match unit(d0.cross(d1)) {
-            Some(corner) if d0.dot(d1) < cos2 => [x.normal, y.normal]
-                .iter()
-                .all(|n| n.dot(corner).abs() >= fmath::cos(angle_tol)),
-            _ => x.normal.dot(y.normal).abs() >= cos2,
-        };
-        *slot = !tangent;
+        *slot = corner_agreement(&x, &y, [d0, d1], size, angle_tol);
     }
     Ok(out)
+}
+
+/// To what order the faces `before` and `after` a corner of the loop agree there, where no
+/// surface can meet both with more (the pin's `corner_agreement`): 0 where no surface is
+/// within `angle_tol` of both tangent planes (at a corner the fill's normal is the loop's
+/// own, `d0 x d1` of the sides' unit tangents `directions`, so each face's must be within
+/// the tolerance of it; where the loop runs straight on, the two within twice the tolerance
+/// of each other), or, with both faces' jets, where their twists between the two sides
+/// differ; else the highest order k up to both jets' whose forms `H_2 ... H_k` agree along
+/// both tangents once carried over half the loop's `size` ([`turn`]).
+fn corner_agreement(
+    before: &MatchedAcross,
+    after: &MatchedAcross,
+    directions: [Vec3; 2],
+    size: f64,
+    angle_tol: f64,
+) -> usize {
+    let cos = before.normal.dot(after.normal);
+    let [d0, d1] = directions;
+    let cos2 = fmath::cos(2.0 * angle_tol);
+    let tangent = match d0.cross(d1).normalized() {
+        Some(corner) if d0.dot(d1) < cos2 => [before.normal, after.normal]
+            .iter()
+            .all(|n| n.dot(corner.as_vec()).abs() >= fmath::cos(angle_tol)),
+        _ => cos.abs() >= cos2,
+    };
+    if !tangent {
+        return 0;
+    }
+    let (Some(a), Some(b)) = (before.jet, after.jet) else {
+        return 1;
+    };
+    // Heights along each one's own normal; along the other's they change sign with the order.
+    let sign = if cos < 0.0 { -1.0 } else { 1.0 };
+    let form = |x: &MatchedAcross, jet: &Jet, m: usize, d: Vec3| {
+        let t = x.normal.cross(x.leave);
+        jet.form(m, [d.dot(t), d.dot(x.leave)])
+    };
+    // G1 along both sides fixes the fill's twist `n . S_uv` at the corner twice, from each
+    // face's second form between the two directions, `H_2(d0, d1)`: where those differ, not
+    // even G1 holds there.
+    let twist = |x: &MatchedAcross, jet: &Jet| {
+        Some(0.25 * (form(x, jet, 2, d0 + d1)? - form(x, jet, 2, d0 - d1)?))
+    };
+    match (twist(before, &a), twist(after, &b)) {
+        (Some(x), Some(y)) if turn((x - sign * y).abs(), 2, size) <= angle_tol => {}
+        _ => return 0,
+    }
+    let mut agreed = 1;
+    for m in 2..=a.order.min(b.order) {
+        let same =
+            directions.iter().all(
+                |d| match (form(before, &a, m, *d), form(after, &b, m, *d)) {
+                    (Some(x), Some(y)) => turn((x - sign * y).abs(), m, size) <= angle_tol,
+                    _ => false,
+                },
+            );
+        if !same {
+            return agreed;
+        }
+        agreed = m;
+    }
+    agreed
+}
+
+/// What a station asks by how near it is to corners whose faces agree to less (the pin's
+/// `Asked`): within [`CLASH_SHARE`] of such a corner the orders above the corner's agreement
+/// are not asked, and over the next share they come back by a smoothstep (`fade` 0 to 1);
+/// where the corner's tangent planes disagree the station is not held to the angle
+/// tolerance.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    /// The order the face across asks.
+    want: usize,
+    full: usize,
+    fade: f64,
+    held: bool,
+}
+
+impl Asked {
+    /// For a station asking `asked`, at fraction `distance` of its side from each of the
+    /// side's corners, whose faces agree to `agreement` (`usize::MAX`: no cap).
+    fn near(asked: usize, ends: [(usize, f64); 2]) -> Asked {
+        let mut a = Asked {
+            want: asked,
+            full: asked,
+            fade: 1.0,
+            held: true,
+        };
+        for (agreed, distance) in ends {
+            if agreed >= asked || distance >= 2.0 * CLASH_SHARE {
+                continue;
+            }
+            a.full = a.full.min(agreed);
+            let x = ((distance - CLASH_SHARE) / CLASH_SHARE).clamp(0.0, 1.0);
+            a.fade = a.fade.min(x * x * (3.0 - 2.0 * x));
+            if agreed == 0 && distance < CLASH_SHARE {
+                a.held = false;
+            }
+        }
+        a
+    }
+
+    /// The highest order asked at all.
+    fn order(&self) -> usize {
+        if self.fade > 0.0 {
+            self.want
+        } else {
+            self.full
+        }
+    }
 }
 
 /// A tensor patch on `ku x kv` with fixed weights: control `(i, j)` (i along u) at
@@ -1467,7 +1644,7 @@ fn halve(extra: &mut [Vec<f64>; 2], spans: &mut [usize; 2], quilt: &Quilt, wante
     }
 }
 
-/// A station of a side with a face across, on a patch (the pin's `Station`, G1).
+/// A station of a side with a face across, on a patch (the pin's `Station`).
 struct Station {
     patch: usize,
     side: usize,
@@ -1475,8 +1652,17 @@ struct Station {
     across: (usize, usize, f64),
     normal: Vec3,
     leave: Vec3,
-    /// The rows' weight: 1, or the smoothstep fade near a clashing corner.
+    /// The face as a height over its tangent plane, G2 and up.
+    jet: Option<Jet>,
+    /// The order asked here ([`Asked::order`]): orders up to `full` at full weight, those
+    /// above it at `fade`.
+    order: usize,
+    full: usize,
+    /// The smoothstep fade near a corner whose faces agree to less.
     fade: f64,
+    /// Clear of the corners (by [`CORNER_SHARE`]) and asked its full order: its jumps are
+    /// measured.
+    clear: bool,
     /// How far (radians) the edge leans out of the face's tangent plane here.
     tilt: f64,
     /// Held to the angle tolerance.
@@ -1504,7 +1690,7 @@ fn placed(
     work: &[Side],
     quilt: &Quilt,
     stations: &mut StationsFn<'_>,
-    clash: &[bool],
+    corners: &[usize],
 ) -> Result<Vec<Station>, PatchError> {
     let n = work.len();
     let mut out = Vec::new();
@@ -1554,19 +1740,20 @@ fn placed(
                     continue;
                 };
                 let (uv, (du, dv, sign)) = station_on(on, t);
-                // Near a clashing corner: not held within the share, faded in over the next.
-                let (mut fade, mut held) = (1.0f64, true);
-                for (c, dist) in [
-                    (clash.get(k).copied().unwrap_or(false), s),
-                    (clash.get((k + 1) % n).copied().unwrap_or(false), 1.0 - s),
-                ] {
-                    if !c || dist >= 2.0 * CLASH_SHARE {
-                        continue;
-                    }
-                    let y = ((dist - CLASH_SHARE) / CLASH_SHARE).clamp(0.0, 1.0);
-                    fade = fade.min(y * y * (3.0 - 2.0 * y));
-                    held &= dist >= CLASH_SHARE;
-                }
+                // Near a corner whose faces agree to less: the orders above not asked
+                // within the share, faded in over the next; not held where they clash.
+                let want = asked(&across);
+                let ask = Asked::near(
+                    want,
+                    [
+                        (corners.get(k).copied().unwrap_or(usize::MAX), s),
+                        (
+                            corners.get((k + 1) % n).copied().unwrap_or(usize::MAX),
+                            1.0 - s,
+                        ),
+                    ],
+                );
+                let clear = s > CORNER_SHARE && s < 1.0 - CORNER_SHARE && ask.full == want;
                 let (nrm, w) = (across.normal, across.leave);
                 let d = p.eval(uv, [du, dv])? * sign;
                 let slide = d.dot(nrm.cross(w));
@@ -1582,9 +1769,13 @@ fn placed(
                     across: (du, dv, sign),
                     normal: nrm,
                     leave: w,
-                    fade,
+                    jet: across.jet,
+                    order: ask.order(),
+                    full: ask.full,
+                    fade: ask.fade,
+                    clear,
                     tilt,
-                    held,
+                    held: ask.held,
                     speed,
                     slide,
                 });
@@ -1628,13 +1819,13 @@ fn scaled(c: Vec<Term>, x: f64) -> Vec<Term> {
     c.into_iter().map(|(i, j, v)| (i, j, v * x)).collect()
 }
 
-/// The free points by least squares, rounds of them with points, and what the last achieves
-/// with the largest held excess per direction (the pin's `solve`, G1).
+/// The free points by least squares, rounds of them with points or orders above G1, and
+/// what the last achieves along each direction (the pin's `solve`).
 fn solve(
     mut quilt: Quilt,
     stations: &[Station],
     spec: &IsoSpec<'_>,
-) -> Result<(Quilt, IsoAchieved, [f64; 2]), PatchError> {
+) -> Result<(Quilt, IsoAchieved, Along), PatchError> {
     let spoke_count = quilt
         .patches
         .iter()
@@ -1653,10 +1844,13 @@ fn solve(
     if quilt.unknowns > MAX_BANDED_POINTS {
         return Err(defect("more free points than one solve takes"));
     }
+    let top = stations.iter().map(|s| s.order).max().unwrap_or(1);
+    // The fairing energy of order n + 1 for a fill asked G^n (the thin plate up to G1).
+    let fairing = top.max(1) + 1;
     let energy = quilt
         .patches
         .iter()
-        .map(thin_plate)
+        .map(|p| energy(p, fairing))
         .collect::<Result<Vec<_>, _>>()?;
     let smooth = knot_line_rows(&quilt, spec.angle_tol)?;
     let regularization = scx_forms::fill::guide_regularization(
@@ -1666,29 +1860,19 @@ fn solve(
     );
     let mut located: Vec<(usize, [f64; 2])> = Vec::new();
     let mut achieved = IsoAchieved::default();
-    let mut most = [0.0; 2];
-    for round in 0..ROUNDS {
+    let mut most = Along::default();
+    let rounds = if top >= 2 {
+        ROUNDS_PER_ORDER * top
+    } else {
+        ROUNDS
+    };
+    for round in 0..rounds {
         let mut rows = smooth.clone();
-        // A station faded to nothing asks order 0 there: no rows.
-        for s in stations.iter().filter(|s| s.fade > 0.0) {
+        for s in stations {
             let Some(patch) = quilt.patches.get(s.patch) else {
                 continue;
             };
-            let (du, dv, sign) = s.across;
-            let first = scaled(patch.row(s.uv, [du, dv], [false; 2])?, sign);
-            let t = s.normal.cross(s.leave);
-            rows.push(Row {
-                terms: along(s.patch, &first, s.normal),
-                value: 0.0,
-                weight: s.fade,
-            });
-            for (dir, value) in [(s.leave, s.speed), (t, s.slide)] {
-                rows.push(Row {
-                    terms: along(s.patch, &first, dir),
-                    value,
-                    weight: s.fade * HERMITE_WEIGHT,
-                });
-            }
+            linkage_rows(&mut rows, patch, s)?;
         }
         // Across each spoke the two patches' derivatives away from it are opposed, up to
         // the gluing functions.
@@ -1731,11 +1915,113 @@ fn solve(
         quilt.set(&solved);
         located = spec.points.iter().map(|p| nearest(&quilt, *p)).collect();
         (achieved, most) = measure(&quilt, stations, spec.points, &located, spoke_count)?;
-        if spec.points.is_empty() && round == 0 {
+        if top < 2 && spec.points.is_empty() && round == 0 {
             break;
         }
     }
     Ok((quilt, achieved, most))
+}
+
+/// The derivatives `[c', c'', ..., c^(order)]` of the linkage curve leaving a station across
+/// its side into the patch: the iso-parameter curve, growing into the patch (the pin's
+/// `linkage`).
+fn linkage(patch: &Patch, s: &Station, order: usize) -> Result<Vec<Vec3>, PatchError> {
+    let (du, dv, sign) = s.across;
+    (1..=order)
+        .map(|k| Ok(patch.eval(s.uv, [k * du, k * dv])? * sign_power(sign, k)))
+        .collect()
+}
+
+/// `sign^k` for a sign of one.
+fn sign_power(sign: f64, k: usize) -> f64 {
+    if sign < 0.0 && !k.is_multiple_of(2) {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// The mean span across a station's side: of v for sides 0 and 2, of u for 1 and 3.
+fn span_across(patch: &Patch, side: usize) -> f64 {
+    let kv = if side.is_multiple_of(2) {
+        &patch.kv
+    } else {
+        &patch.ku
+    };
+    1.0 / breaks(kv).len().saturating_sub(1).max(1) as f64
+}
+
+/// A station's rows, linearised about the patch as it stands (the pin's `linkage_rows`):
+/// - G1: `n . c' = 0`, and the weak rows `w . c' = s`, `t . c' = a` in the face's tangent
+///   plane only (`t = n x w`), so they never pull against the G1 row;
+/// - orders k = 2 ..= n: `n . c^(k) = T_k(x_1 ... x_(k-1))` (`Jet::linearised`) by Newton's
+///   method: `T_k` replaced by its tangent at the last solution's `x0`, so the row is
+///   `n . c^(k) - sum_j grad_j T_k . x_j = T_k(x0) - sum_j grad_j T_k . x0_j`, with
+///   `x_j = (t . c^(j), w . c^(j))`; each weighed by `h^(k-1)` against the G1 row (`h` the
+///   span across), so every order says how far it misses over one span.
+///
+/// Orders up to the station's `full` take weight 1, those above its `fade`; a station asking
+/// order 0 (faded out at a clashing corner) has no rows.
+fn linkage_rows(rows: &mut Vec<Row>, patch: &Patch, s: &Station) -> Result<(), PatchError> {
+    let (du, dv, sign) = s.across;
+    let (n, w) = (s.normal, s.leave);
+    let t = n.cross(w);
+    // The coefficients of c' ... c^(order) on the control points.
+    let derivative: Vec<Vec<Term>> = (1..=s.order)
+        .map(|k| {
+            Ok(scaled(
+                patch.row(s.uv, [k * du, k * dv], [false; 2])?,
+                sign_power(sign, k),
+            ))
+        })
+        .collect::<Result<_, PatchError>>()?;
+    let Some(first) = derivative.first() else {
+        return Ok(());
+    };
+    let fade = if s.full >= 1 { 1.0 } else { s.fade };
+    rows.push(Row {
+        terms: along(s.patch, first, n),
+        value: 0.0,
+        weight: fade,
+    });
+    for (dir, value) in [(w, s.speed), (t, s.slide)] {
+        rows.push(Row {
+            terms: along(s.patch, first, dir),
+            value,
+            weight: fade * HERMITE_WEIGHT,
+        });
+    }
+    let Some(jet) = s.jet else {
+        return Ok(());
+    };
+    let c = linkage(patch, s, jet.order)?;
+    let x0: Vec<[f64; 2]> = c.iter().map(|d| [d.dot(t), d.dot(w)]).collect();
+    let Some(targets) = jet.linearised(&x0) else {
+        return Ok(());
+    };
+    let span = span_across(patch, s.side);
+    for (k, target) in (2..=s.order).zip(targets) {
+        let Some(top) = derivative.get(k - 1) else {
+            continue;
+        };
+        let mut terms = along(s.patch, top, n);
+        let mut value = target.value;
+        for (j, (g, x)) in target.gradient.iter().zip(&x0).enumerate().take(k - 1) {
+            let Some(cj) = derivative.get(j) else {
+                continue;
+            };
+            terms.extend(along(s.patch, cj, (t * g[0] + w * g[1]) * -1.0));
+            value -= g[0] * x[0] + g[1] * x[1];
+        }
+        let fade = if k <= s.full { 1.0 } else { s.fade };
+        let e = i32::try_from(k).unwrap_or(i32::MAX).saturating_sub(1);
+        rows.push(Row {
+            terms,
+            value,
+            weight: fade * fmath::powi(span, e),
+        });
+    }
+    Ok(())
 }
 
 /// Rows keeping each patch tangent continuous across its own C0 knot lines (the pin's
@@ -1798,11 +2084,41 @@ fn knot_line_rows(quilt: &Quilt, angle_tol: f64) -> Result<Vec<Row>, PatchError>
     Ok(rows)
 }
 
-/// The thin-plate energy between control points (flat indices `i * cv + j`):
-/// `sum_r C(2, r) G_u^(r) x G_v^(2 - r)` of the spaces' Gram matrices (the pin's
-/// `energy_of` at order 2).
-fn thin_plate(patch: &Patch) -> Result<Vec<(usize, usize, f64)>, PatchError> {
-    let (gu, gv) = (gram(&patch.ku)?, gram(&patch.kv)?);
+/// A patch's fairing energy for a fill asked G^n, between its control points (flat indices
+/// `i * cv + j`; the pin's `energy`): the thin plate (order 2) and, for `m = n + 1 > 2`, the
+/// energy of order `m`, each scaled to unit trace. The higher order spreads the change the
+/// conditions ask (of curvature, of its rate) over the fill rather than squeezing it into
+/// the first span along its sides; the thin plate, whose null space (the planes) the loop
+/// pins, keeps the system definite where the higher order's is not.
+fn energy(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchError> {
+    let thin = energy_of(patch, 2)?;
+    if m <= 2 {
+        return Ok(thin);
+    }
+    let high = energy_of(patch, m)?;
+    let trace = |e: &[(usize, usize, f64)]| {
+        e.iter()
+            .filter(|(a, b, _)| a == b)
+            .map(|(_, _, x)| *x)
+            .sum::<f64>()
+    };
+    let (t2, tm) = (trace(&thin), trace(&high));
+    if !(t2 > 0.0 && tm > 0.0) {
+        return Ok(thin);
+    }
+    Ok(thin
+        .into_iter()
+        .map(|(a, b, x)| (a, b, x / t2))
+        .chain(high.into_iter().map(|(a, b, x)| (a, b, x / tm)))
+        .collect())
+}
+
+/// A patch's fairing energy of order `m` between its control points (flat indices
+/// `i * cv + j`): `int int sum_r C(m, r) |d_u^r d_v^(m - r) S|^2`, the terms
+/// `G_u^(r) x G_v^(m - r)` of the spaces' Gram matrices; order 2 is the thin plate
+/// `S_uu^2 + 2 S_uv^2 + S_vv^2` (the pin's `energy_of`).
+fn energy_of(patch: &Patch, m: usize) -> Result<Vec<(usize, usize, f64)>, PatchError> {
+    let (gu, gv) = (gram(&patch.ku, m)?, gram(&patch.kv, m)?);
     let at = |g: &[Vec<Vec<f64>>], r: usize, a: usize, b: usize| {
         g.get(r)
             .and_then(|x| x.get(a))
@@ -1811,14 +2127,14 @@ fn thin_plate(patch: &Patch) -> Result<Vec<(usize, usize, f64)>, PatchError> {
             .unwrap_or(0.0)
     };
     let [cu, cv] = patch.counts;
-    let binom = |r: usize| if r == 1 { 2.0 } else { 1.0 };
+    let binom = |k: usize| (0..k).fold(1.0, |c, i| c * (m - i) as f64 / (i + 1) as f64);
     let mut out = Vec::new();
     for i in 0..cu {
         for k in 0..cu {
             for j in 0..cv {
                 for l in 0..cv {
-                    let e: f64 = (0..=2)
-                        .map(|r| binom(r) * at(&gu, r, i, k) * at(&gv, 2 - r, j, l))
+                    let e: f64 = (0..=m)
+                        .map(|r| binom(r) * at(&gu, r, i, k) * at(&gv, m - r, j, l))
                         .sum();
                     if e != 0.0 {
                         out.push((i * cv + j, k * cv + l, e));
@@ -1830,11 +2146,16 @@ fn thin_plate(patch: &Patch) -> Result<Vec<(usize, usize, f64)>, PatchError> {
     Ok(out)
 }
 
-/// The Gram matrices `int N_a^(r) N_b^(r)` for r = 0, 1, 2 (Gauss-Legendre on each span,
-/// exact for the degrees used).
-fn gram(kv: &KnotVector) -> Result<Vec<Vec<Vec<f64>>>, PatchError> {
+/// The Gram matrices `int N_a^(r) N_b^(r)` for r = 0 ..= `m` (at most the basis rows'
+/// [`scx_forms::fill::basis::MAX_ORDER`]; Gauss-Legendre on each span, exact for the
+/// degrees used) (the pin's `gram`).
+fn gram(kv: &KnotVector, m: usize) -> Result<Vec<Vec<Vec<f64>>>, PatchError> {
+    const TOP: usize = scx_forms::fill::basis::MAX_ORDER;
+    if m > TOP {
+        return Err(defect("a fairing order past the basis rows'"));
+    }
     let n = kv.point_count();
-    let mut g = vec![vec![vec![0.0; n]; n]; 3];
+    let mut g = vec![vec![vec![0.0; n]; n]; m + 1];
     for w in breaks(kv).windows(2) {
         let (Some(&lo), Some(&hi)) = (w.first(), w.get(1)) else {
             continue;
@@ -1843,7 +2164,7 @@ fn gram(kv: &KnotVector) -> Result<Vec<Vec<Vec<f64>>>, PatchError> {
             let t = 0.5 * (lo + hi) + 0.5 * (hi - lo) * x;
             let weight = 0.5 * (hi - lo) * wt;
             let jet = kv
-                .basis_jet::<2>(t, Approach::Above)
+                .basis_jet::<TOP>(t, Approach::Above)
                 .map_err(PatchError::Compatible)?;
             let first = jet.first();
             for (r, gr) in g.iter_mut().enumerate() {
@@ -2011,29 +2332,80 @@ fn block_owners(quilt: &Quilt) -> Vec<Option<usize>> {
         .collect()
 }
 
+/// What a fill achieves at the stations of the sides running along u (`[0]`) and along v
+/// (`[1]`): where it falls short the spans that way are halved (the pin's `Along`).
+#[derive(Clone, Copy, Debug, Default)]
+struct Along {
+    /// The largest held excess.
+    angle: [f64; 2],
+    /// The largest jump of each order ([`IsoAchieved::jumps`]).
+    jumps: [[f64; MAX_CONTINUITY + 1]; 2],
+}
+
+impl Along {
+    /// The directions whose sides miss the angle tolerance, or an order's
+    /// ([`within_order`]).
+    fn missing(&self, order: usize, size: f64, angle_tol: f64) -> [bool; 2] {
+        [0, 1].map(|d| {
+            self.angle.get(d).is_some_and(|a| *a > angle_tol)
+                || self
+                    .jumps
+                    .get(d)
+                    .is_some_and(|j| !within_order(j, order, size, angle_tol))
+        })
+    }
+}
+
 /// What the quilt achieves at the stations, across the spokes (clear of the inner
-/// corners) and at the points, and the largest held excess along u (sides 0 and 2) and
-/// along v (the pin's `measure` at G1).
+/// corners) and at the points, and along each direction (the pin's `measure`).
 fn measure(
     quilt: &Quilt,
     stations: &[Station],
     points: &[Point3],
     located: &[(usize, [f64; 2])],
     spoke_count: usize,
-) -> Result<(IsoAchieved, [f64; 2]), PatchError> {
+) -> Result<(IsoAchieved, Along), PatchError> {
     let mut r = IsoAchieved::default();
-    let mut most = [0.0f64; 2];
+    let mut most = Along::default();
     for s in stations {
-        let Some(normal) = quilt.patches.get(s.patch).and_then(|p| p.normal(s.uv)) else {
+        let Some(patch) = quilt.patches.get(s.patch) else {
+            continue;
+        };
+        let Some(normal) = patch.normal(s.uv) else {
             continue;
         };
         let a = fmath::acos(normal.dot(s.normal).abs().clamp(0.0, 1.0));
         r.normal_deviation_all = r.normal_deviation_all.max(a);
+        let d = s.side % 2;
         if s.held {
             r.normal_deviation = r.normal_deviation.max(a);
             r.normal_excess = r.normal_excess.max(a - s.tilt);
-            if let Some(x) = most.get_mut(s.side % 2) {
+            if let Some(x) = most.angle.get_mut(d) {
                 *x = x.max(a - s.tilt);
+            }
+        }
+        let Some(jet) = s.jet.filter(|_| s.order >= 2 && s.clear) else {
+            continue;
+        };
+        // The linkage curve's height above the face, per unit length along its foot.
+        let c = linkage(patch, s, jet.order)?;
+        let (n, t, w) = (s.normal, s.normal.cross(s.leave), s.leave);
+        let Some(first) = c.first() else {
+            continue;
+        };
+        let foot = (*first - n * first.dot(n)).length().max(1e-300);
+        let x: Vec<[f64; 2]> = c.iter().map(|v| [v.dot(t), v.dot(w)]).collect();
+        let mut wants = jet.targets(&x).unwrap_or_default();
+        wants.truncate(s.order.saturating_sub(1));
+        for (k, want) in (2..).zip(wants) {
+            let (Some(ck), Some(jump)) = (c.get(k - 1), r.jumps.get_mut(k)) else {
+                continue;
+            };
+            let e = i32::try_from(k).unwrap_or(i32::MAX);
+            let here = ((n.dot(*ck) - want) / fmath::powi(foot, e)).abs();
+            *jump = jump.max(here);
+            if let Some(x) = most.jumps.get_mut(d).and_then(|j| j.get_mut(k)) {
+                *x = x.max(here);
             }
         }
     }
@@ -2050,7 +2422,7 @@ fn measure(
                 if !seam.near_inner(t, CLASH_SHARE) {
                     r.normal_deviation = r.normal_deviation.max(x);
                     r.normal_excess = r.normal_excess.max(x);
-                    most = most.map(|m| m.max(x));
+                    most.angle = most.angle.map(|m| m.max(x));
                 }
             }
         }

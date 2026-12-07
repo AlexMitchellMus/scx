@@ -75,9 +75,11 @@
 //! every point, else a typed refusal. The pin fills such loops by its general fill
 //! (`fill_iso`), a patch on a development; a height field takes the same loops when they
 //! bound one over their plane. A loop that bounds none, of four sides meeting at corners,
-//! takes the pin's general fill itself at G0 or G1 ([`scx_make::iso_fill`], its one-patch
-//! layout, row PF1799), decided from the loop before any fill; other such loops are
-//! refused (`NotHeightField`, `StandsAlong`: the pin's other layouts are not ported).
+//! takes the pin's general fill itself ([`scx_make::iso_fill`], rows PF1799, PF1848),
+//! decided from the loop before any fill: at G0 or G1, and at G2 when points are
+//! given, each face across giving its height jet (`scx_forms::fill::linkage::surface_jet`)
+//! for the fill's linkage rows. Loops its layouts do not cover are refused
+//! (`NotHeightField`, `StandsAlong`).
 //!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
@@ -107,6 +109,7 @@ use scx_brep::{
     LoopRecord, UseGeom, VertexId,
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
+use scx_forms::fill::linkage::surface_jet;
 use scx_make::{
     CurvatureJump, InnerJoin, IsoLayout, IsoSpec, MatchedAcross, MatchedSpec, MatchedStation,
     Neighbour, PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill, n_sided,
@@ -927,6 +930,8 @@ struct FaceAcross<'a> {
     fin: Sense,
     /// G2: the face's normal curvature is asked too.
     bend: bool,
+    /// G2 on the isoparametric fill: the face's height jet too (`scx_make::MatchedAcross::jet`).
+    jet: bool,
 }
 
 impl<'a> MatchSide<'a> {
@@ -948,6 +953,7 @@ impl<'a> MatchSide<'a> {
                 pcurve: f.pcurve,
                 fin: f.fin,
                 bend: f.bend,
+                jet: f.jet,
             }),
         })
     }
@@ -1006,6 +1012,13 @@ impl<'a> MatchSide<'a> {
         } else {
             (None, 0.0)
         };
+        // The face as a height over its tangent plane to second order (the pin's
+        // `surface_jet` for a G2 edge of its general fill).
+        let jet = if face.jet {
+            Some(surface_jet(face.surface, uv, sides, normal, leave, 2)?)
+        } else {
+            None
+        };
         Some((
             MatchedStation {
                 point,
@@ -1013,6 +1026,7 @@ impl<'a> MatchSide<'a> {
                     leave,
                     normal,
                     bend,
+                    jet,
                 }),
                 corner,
                 clash: false,
@@ -1110,6 +1124,7 @@ fn place_matched(
                 pcurve,
                 fin: u.sense(),
                 bend: g2,
+                jet: false,
             })
         };
         sides.push(MatchSide {
@@ -1126,35 +1141,6 @@ fn place_matched(
             edges: edges.clone(),
             cause: PatchError::Refused(scx_make::PatchRefusal::Neighbour(k)),
         })
-    };
-    // The largest curvature beside the loop, at the first round's stations (G2 only).
-    let mut largest = 0.0f64;
-    for (k, side) in sides.iter().enumerate().filter(|_| g2) {
-        for i in 0..16 {
-            let (_, l) = side
-                .station(f64::from(i) / 16.0, false)
-                .ok_or_else(|| no_station(k))?;
-            largest = largest.max(l);
-        }
-    }
-    if g2 && !(largest > 0.0 && largest.is_finite()) {
-        // Every face beside the loop is flat: nothing sets a curvature scale (the pin's
-        // tolerance is a share of a round's).
-        return Err(Fail::Item(PatchCause::Patch {
-            edges,
-            cause: PatchError::Refused(scx_make::PatchRefusal::MatchSpec),
-        }));
-    }
-    let spec = MatchedSpec {
-        tol,
-        angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
-        // G1 asks no curvature: nothing to hold it to.
-        curvature_tol: if g2 {
-            CURVATURE_SHARE * largest
-        } else {
-            f64::INFINITY
-        },
-        points,
     };
     let mut stations = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
         let side = sides
@@ -1177,16 +1163,21 @@ fn place_matched(
         }
         cause => Fail::Item(PatchCause::Patch { edges, cause }),
     };
-    // perf: short of G2 a loop's first round of stations is read once more for this
-    // decision (PF1792)
-    if !g2 && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
+    // perf: short of G2, and at G2 through points (PF1848), a loop's first round of
+    // stations is read once more for this decision (PF1792)
+    if (!g2 || !points.is_empty())
+        && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?
+    {
         // Through points on a loop no height field takes: the pin's general fill
         // (`fill_iso::iso_fill`, row PF1799), its layout decided here from the loop before
         // any fill; loops with no layout here are the caller's.
         // perf: new work where the loop was refused before; on the G1 box top the whole
         // patch_edges (fill, join, proofs) takes about 37 ms (the fill 25.5) against the
         // pin's 10.5 ms for its patch_edges_report (no stitch); on the G1 cylinder end
-        // through 4 guides (ring) 1246 ms (the fill 610) against the pin's 518.
+        // through 4 guides (ring) 1246 ms (the fill 610) against the pin's 518. At G2
+        // (PF1848), counted in instructions per call against the pin's patch_edges_report:
+        // the box top 5.23e9 against 3.72e9 (1.41x), the cylinder end ring 8.42e9 against
+        // 2.33e9 (3.6x; about a third of it proving the joins, which the pin does not).
         if points.is_empty() {
             return Ok(None);
         }
@@ -1201,7 +1192,12 @@ fn place_matched(
         for side in &sides {
             for j in 0..per {
                 let (lo, hi) = (j as f64 / per as f64, (j + 1) as f64 / per as f64);
-                pieces.push(side.part(lo, hi).ok_or_else(defect)?);
+                let mut piece = side.part(lo, hi).ok_or_else(defect)?;
+                // At G2 the general fill reads each face's height jet (PF1848).
+                if let Some(face) = piece.across.as_mut() {
+                    face.jet = g2;
+                }
+                pieces.push(piece);
             }
         }
         let piece_corner = corners(&pieces)?;
@@ -1268,6 +1264,35 @@ fn place_matched(
             matched: None,
         }));
     }
+    // The largest curvature beside the loop, at the first round's stations (G2 only).
+    let mut largest = 0.0f64;
+    for (k, side) in sides.iter().enumerate().filter(|_| g2) {
+        for i in 0..16 {
+            let (_, l) = side
+                .station(f64::from(i) / 16.0, false)
+                .ok_or_else(|| no_station(k))?;
+            largest = largest.max(l);
+        }
+    }
+    if g2 && !(largest > 0.0 && largest.is_finite()) {
+        // Every face beside the loop is flat: nothing sets a curvature scale (the pin's
+        // tolerance is a share of a round's).
+        return Err(Fail::Item(PatchCause::Patch {
+            edges,
+            cause: PatchError::Refused(scx_make::PatchRefusal::MatchSpec),
+        }));
+    }
+    let spec = MatchedSpec {
+        tol,
+        angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
+        // G1 asks no curvature: nothing to hold it to.
+        curvature_tol: if g2 {
+            CURVATURE_SHARE * largest
+        } else {
+            f64::INFINITY
+        },
+        points,
+    };
     let fill = fill_matched(n, &mut stations, &spec, budget, stop)
         .map_err(|e| failed(e, edges.clone()))?;
     // The loop runs counter-clockwise about the face's front where it runs so about the
