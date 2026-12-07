@@ -2343,7 +2343,37 @@ fn run<R: Reach>(
     if R::JUDGES {
         match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
             None => {}
-            Some(ball_regular::Irregular::NotEnclosed { face, offset, fits }) => {
+            Some(ball_regular::Irregular::NotEnclosed {
+                face,
+                offset,
+                mut fits,
+            }) => {
+                // (#2652, the pin's `refuse_irregular_balls`) the station judged may lie off
+                // its plane, so its size bounds nothing alone: a face as wide as the ball along
+                // part of the edge only names its least radius toward the ball there (less the
+                // fit margin), which caps it
+                if law.is_none() && fits > 0.0 {
+                    let ask = closed::Ask {
+                        body,
+                        rims,
+                        edge: e,
+                        faces: reading.faces,
+                        lims,
+                        tm,
+                        from,
+                        joins,
+                        beside,
+                        seeds,
+                        blend: &tracer.blend,
+                        tol,
+                    };
+                    if let Some(open) = closed::still::open_zone(&ask, budget, stop)?
+                        && open.partial
+                        && open.fits < fits
+                    {
+                        fits = open.fits;
+                    }
+                }
                 return Err(TraceError::TooTight {
                     edge: e,
                     face: {
