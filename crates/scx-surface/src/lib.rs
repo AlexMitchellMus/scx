@@ -210,11 +210,12 @@ pub use pcurve::{
 };
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Definition, DraftWall, Extrusion, Fold, Generator, InVolume,
+    BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
     MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
-    Offset, OffsetProof, OffsetWritten, PathMotion, Procedural, ProceduralError, REVOLVED_PLANE,
-    REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution, RevolvedError, RevolvedOffset, Screw,
-    Sweep, collapses_everywhere, offset_revolved, revolution_axis, same_revolution,
+    Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural, ProceduralError,
+    REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution, RevolvedError,
+    RevolvedOffset, Screw, Sweep, WholeBox, collapses_everywhere, offset_revolved, revolution_axis,
+    same_revolution,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};

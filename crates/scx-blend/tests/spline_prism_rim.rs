@@ -15,6 +15,13 @@
 //! (the line-cubic corners add curvature terms of order `delta^3`; it gives 2616.90073). The
 //! pin builds 2622.6633666444864, taking off 7.34: the pin is wrong,
 //! `docs/12-solidcore-bugs.md` `spline-prism-top-rim-volume`.
+//!
+//! **Truth (PF1933).** With every edge rounded by 1 the body is the prism shrunk by 1 grown by
+//! the unit ball: the profile eroded by 1 (area `A`, perimeter `L`, by the same Simpson
+//! sums) between heights 1 and 9, so `8 (A + L + pi) + 2 A + pi L / 2 + 4 pi / 3` =
+//! 2599.4943393498, which the pin builds too. Its four corners on the spline wall are the
+//! balls touching it and two planes (`corner::quadric_ball`, a free face; the pin's 3x3
+//! corner, a sphere through the three arcs).
 
 #![allow(
     clippy::unwrap_used,
@@ -38,6 +45,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -128,35 +136,38 @@ fn cubic(t: f64) -> ([f64; 2], [f64; 2]) {
     (p, v)
 }
 
-/// The area of the profile eroded by `d`: under the cubic's parallel curve at `d` inside,
-/// between `x = d` and `x = 20 - d`, above `y = d`, by Simpson's rule over the cubic's
-/// parameter (`y dx`, `dx/dt` of the parallel curve in closed form: `x' (1 - d k)`, `k` the
-/// signed curvature).
-fn eroded_area(d: f64) -> f64 {
-    let q = |t: f64| -> ([f64; 2], f64) {
-        let (p, v) = cubic(t);
-        let s = fmath::hypot(v[0], v[1]);
-        // the second derivative, for the curvature
-        let u = 1.0 - t;
-        let c = [[20.0, 10.0], [15.0, 16.0], [5.0, 16.0], [0.0, 10.0]];
-        let ddb = [6.0 * u, 6.0 * (t - 2.0 * u), 6.0 * (u - 2.0 * t), 6.0 * t];
-        let mut a = [0.0_f64; 2];
-        for k in 0..4 {
-            for j in 0..2 {
-                a[j] += ddb[k] * c[k][j];
-            }
+/// The cubic's parallel curve at `d` inside, at `t`: its point and derivative, `B' (1 - d k)`
+/// with `k` the cubic's signed curvature.
+fn parallel(t: f64, d: f64) -> ([f64; 2], [f64; 2]) {
+    let (p, v) = cubic(t);
+    let s = fmath::hypot(v[0], v[1]);
+    // the second derivative, for the curvature
+    let u = 1.0 - t;
+    let c = [[20.0, 10.0], [15.0, 16.0], [5.0, 16.0], [0.0, 10.0]];
+    let ddb = [6.0 * u, 6.0 * (t - 2.0 * u), 6.0 * (u - 2.0 * t), 6.0 * t];
+    let mut a = [0.0_f64; 2];
+    for k in 0..4 {
+        for j in 0..2 {
+            a[j] += ddb[k] * c[k][j];
         }
-        let curvature = (v[0] * a[1] - v[1] * a[0]) / (s * s * s);
-        (
-            [p[0] - d * v[1] / s, p[1] + d * v[0] / s],
-            v[0] * (1.0 - d * curvature),
-        )
-    };
+    }
+    let curvature = (v[0] * a[1] - v[1] * a[0]) / (s * s * s);
+    let stretch = 1.0 - d * curvature;
+    (
+        [p[0] - d * v[1] / s, p[1] + d * v[0] / s],
+        [v[0] * stretch, v[1] * stretch],
+    )
+}
+
+/// The profile eroded by `d`: its area and its perimeter. The region under the cubic's
+/// parallel curve at `d` inside, between `x = d` and `x = 20 - d`, above `y = d`; by Simpson's
+/// rule over the cubic's parameter (`y dx` for the area, `|dq/dt|` for the arc).
+fn eroded(d: f64) -> (f64, f64) {
     let cross = |x: f64| -> f64 {
         let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
         for _ in 0..80 {
             let mid = 0.5 * (lo + hi);
-            if q(mid).0[0] > x {
+            if parallel(mid, d).0[0] > x {
                 lo = mid;
             } else {
                 hi = mid;
@@ -167,15 +178,28 @@ fn eroded_area(d: f64) -> f64 {
     let (t0, t1) = (cross(20.0 - d), cross(d));
     let n = 4000_u32;
     let h = (t1 - t0) / f64::from(n);
-    let f = |t: f64| {
-        let (p, dx) = q(t);
-        p[1] * dx
+    let simpson = |f: &dyn Fn(f64) -> f64| {
+        let mut sum = f(t0) + f(t1);
+        for i in 1..n {
+            sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(t0 + h * f64::from(i));
+        }
+        sum * h / 3.0
     };
-    let mut sum = f(t0) + f(t1);
-    for i in 1..n {
-        sum += if i % 2 == 1 { 4.0 } else { 2.0 } * f(t0 + h * f64::from(i));
-    }
-    -sum * h / 3.0 - d * (20.0 - 2.0 * d)
+    let area = -simpson(&|t| {
+        let (q, dq) = parallel(t, d);
+        q[1] * dq[0]
+    }) - d * (20.0 - 2.0 * d);
+    let arc = simpson(&|t| {
+        let dq = parallel(t, d).1;
+        fmath::hypot(dq[0], dq[1])
+    });
+    let sides = parallel(t0, d).0[1] + parallel(t1, d).0[1] - 2.0 * d;
+    (area, arc + sides + 20.0 - 2.0 * d)
+}
+
+/// The area of the profile eroded by `d`.
+fn eroded_area(d: f64) -> f64 {
+    eroded(d).0
 }
 
 /// The module's oracle: the sharp prism less the volume the round takes off, over the round's
@@ -232,14 +256,33 @@ fn a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile() {
     assert!((v - want).abs() <= 1e-10 * want, "{v} vs {want}");
 }
 
-/// PF1933: every edge rounded by 1 builds as the pin's (2599.4943393498).
+/// The every-edge oracle: the profile is convex and every edge is rounded by 1, so the body
+/// is the prism shrunk by 1 (the eroded profile `Q` between heights 1 and 9) grown by the
+/// unit ball. Its section at a height within the shrunk prism is `Q` grown by the unit
+/// disc, `A + L + pi`; at `t` above or below it `Q` grown by `s = sqrt(1 - t^2)`,
+/// `A + L s + pi s^2`, which integrates over `t` in `[0, 1]` to `A + L pi / 4 + 2 pi / 3`.
+fn every_edge_truth() -> f64 {
+    let (a, l) = eroded(1.0);
+    8.0 * (a + l + PI) + 2.0 * a + PI * l / 2.0 + 4.0 * PI / 3.0
+}
+
+/// PF1933: every edge rounded by 1 is the shrunk prism grown by the ball (to 1e-10
+/// relative; the pin builds the same, 2599.4943393498). Each corner on the spline
+/// wall is the ball touching it and two planes, solved on the wall's surface
+/// (`corner::quadric_ball`, a free face).
 #[test]
-#[ignore = "PF1933"]
-fn a_spline_prism_with_every_edge_rounded_builds() {
+fn a_spline_prism_with_every_edge_rounded_is_the_shrunk_prism_grown_by_the_ball() {
+    let want = every_edge_truth();
+    assert!((want - 2_599.494_339_35).abs() < 1e-8, "the oracle: {want}");
     let prism = spline_prism();
     let got = rounded(&prism, |_, _| true).unwrap();
     let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().class);
     assert_eq!(class, Class::Solid);
     let v = vol(&got);
-    assert!((v - 2_599.494_339_349_8).abs() <= 1e-6, "{v}");
+    assert!((v - want).abs() <= 1e-10 * want, "{v} vs {want}");
+    let spheres = got
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .count();
+    assert_eq!(spheres, 8, "a sphere at each of the eight corners");
 }
