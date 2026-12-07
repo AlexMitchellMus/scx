@@ -1359,3 +1359,49 @@ fn an_l_of_walls_rises_whole() {
         assert!(near_box(vbox(&out), [0.0, 0.0, 0.0, 5.0, 5.0, 15.0]));
     }
 }
+
+/// PF1794 (SolidCraft's `a_bspline_extended_naturally`): the sheet `z = x^2 / 20` over
+/// `0 <= x, y <= 10` as SolidCraft writes it, cubic in `u in [0, 1]` and linear in
+/// `v in [0, 10]`, its sides `x = 0` and `x = 10` straight lines on `t in [0, 1]` (so at
+/// another pace than the rows they lie on). Grown past `x = 10` by 2 and 5, Natural, Tangent
+/// or Curvature, it stays one face of four edges. Naturally the new side lies where the arc
+/// from `x = 10` is the length asked, every vertex on the parabola, and the area is 10 times
+/// the arc from `x = 0` (closed form).
+#[test]
+fn a_bspline_sheet_with_straight_sides_grows_past_its_side() {
+    let b = scx_record::read_text(
+        include_str!("data/pf1794-parabola-sheet.txt"),
+        &doc(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    // The arc of `z = x^2 / 20` from `x = 0`: `10 (w sqrt(1 + w^2) + asinh w) / 2`, `w = x / 10`.
+    let arc = |x: f64| {
+        let w = x / 10.0;
+        5.0 * (w * (1.0 + w * w).sqrt() + fmath::ln(w + (1.0 + w * w).sqrt()))
+    };
+    let side = edge_through(&b, [10.0, 5.0, 5.0]);
+    for d in [2.0, 5.0] {
+        let out = natural(&b, side, d);
+        assert_eq!(counts(&out), (1, 4, 4));
+        assert_eq!(class(&out), Class::Sheet);
+        let end = vbox(&out)[3];
+        assert!((arc(end) - arc(10.0) - d).abs() < 1e-7, "{d}: {end}");
+        for v in out.vertices() {
+            let p = v.point();
+            assert!((p.z - p.x * p.x / 20.0).abs() < 1e-9, "{p:?}");
+        }
+        assert!(
+            rel(total_area(&out), 10.0 * arc(end)) < 1e-7,
+            "{d}: {}",
+            total_area(&out)
+        );
+        for how in [Continuation::Tangent, Continuation::Curvature] {
+            let out = run(&b, &[side], d, how)
+                .unwrap_or_else(|err| panic!("{how:?} {d}: {err}"))
+                .body;
+            assert_eq!(counts(&out), (1, 4, 4));
+            assert_eq!(class(&out), Class::Sheet);
+        }
+    }
+}

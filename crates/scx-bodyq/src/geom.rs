@@ -293,8 +293,9 @@ mod tests {
 
     #[test]
     fn unprovable_curves_may_reach() {
+        // An interval past a NURBS curve's domain cannot be written since PF1769
+        // (Draft::finish refuses it), so only the non-NURBS case is asked here.
         let q = Point3::new(0.0, 100.0, 0.0);
-        assert!(reach(&polyline(4), (-1.0, 4.0), 0.1, q).0);
         let line =
             Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
         assert_eq!(reach(&line, (0.0, 4.0), 0.1, q), (true, 0));

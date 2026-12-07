@@ -1607,3 +1607,50 @@ fn a_bar_near_its_corner_centres_measures_to_the_finest_accuracy() {
         );
     }
 }
+
+/// PF1804: by shape laws along a smooth open path, a triangle drawn half way up the first line
+/// is carried back unchanged to the start and is the start section: the body of the triangle
+/// drawn at the start (twisted, and scaled round the bend).
+#[test]
+fn a_profile_by_laws_drawn_part_way_is_carried_back_to_the_start() {
+    let pieces = [
+        line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
+        Piece::Arc {
+            centre: p3(-15.0, 15.0, 0.0),
+            axis: unit(0.0, 0.0, -1.0),
+            start: p3(-20.0, 15.0, 0.0),
+            angle: FRAC_PI_2,
+        },
+    ];
+    for (what, shape) in [
+        (
+            "twisted",
+            Shape {
+                twist: PI / 3.0,
+                ..Shape::PLAIN
+            },
+        ),
+        (
+            "scaled",
+            Shape {
+                end_scale: 1.5,
+                ..Shape::PLAIN
+            },
+        ),
+    ] {
+        let frame = PathFrame::Shaped(shape);
+        let want =
+            measure_to(&triangle_on_path_at(-15.0, &pieces, &frame).unwrap(), 1e-10).unwrap();
+        let body =
+            triangle_on_path_at(0.0, &pieces, &frame).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let bad = violations(&body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{what}: {bad:?}");
+        let got = measure_to(&body, 1e-10).unwrap();
+        assert!(
+            (got.volume - want.volume).abs() <= 1e-9 * want.volume,
+            "{what}: {} vs {}",
+            got.volume,
+            want.volume
+        );
+    }
+}

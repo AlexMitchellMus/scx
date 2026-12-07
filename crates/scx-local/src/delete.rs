@@ -3784,7 +3784,19 @@ fn collapse(
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
     if wraps {
-        // Nothing meets: the repeated face is one surface with itself.
+        // The repeated face is one surface with itself: nothing meets across it. The other
+        // pair, two distinct faces, may close to an edge with the repeated face's rim run on
+        // round to it (PF1796: a chamfer between a shaft flat's top and the shaft's wall at
+        // both ends of the flat); where it does not, the repeated face fuses with itself
+        // below (a flat across a shaft deleted).
+        for t in 0..2 {
+            if runs.get(t).map(|r| r.face) == runs.get(t + 2).map(|r| r.face) {
+                continue;
+            }
+            if let Some(cand) = meet_edge(work, &runs, &spokes, &carried, &corners, t, &prior)? {
+                found.push(cand);
+            }
+        }
     } else if one_kept {
         let junctions = (&spokes[..], &spoke_at[..]);
         if let Some(cand) = kept_corner(work, &runs, kept_at, junctions, &corners, &prior)? {
@@ -5815,24 +5827,62 @@ fn meet_edge(
     let body = work.body;
     let at = |i: usize| i % 4;
     let tol = work.tol;
-    // Point A where runs t, t+1, t+2 meet; point B where t+2, t+3, t meet.
-    let mut pts = Vec::with_capacity(2);
+    // Point A where runs t, t+1, t+2 meet; point B where t+2, t+3, t meet. Each is where its
+    // spoke crosses the far run's surface on the other spoke of the pair too (not another
+    // branch of the same surfaces), nearest its old junction first.
+    let mut hits: Vec<(Point3, Vec<Point3>)> = Vec::with_capacity(2);
     for (i, far, also) in [(t, at(t + 2), at(t + 1)), (at(t + 2), t, at(t + 3))] {
         let j = nth(runs, i)?.junction;
         let old = body.vertex(j).ok_or_else(|| absent(j.into()))?.point();
         let s = work.surface_of(nth(runs, far)?.face)?.clone();
-        let Some(p) = work.hit(&nth(spokes, i)?.1, &s, old, corners)? else {
-            return Ok(None);
-        };
-        // On the other spoke of the pair too (not another branch of the same surfaces).
         let other = &nth(spokes, also)?.1;
-        if work.foot_on(other, p)?.foot().distance > tol {
+        let mut on = Vec::new();
+        for p in work.hits(&nth(spokes, i)?.1, &s, old, corners)? {
+            if work.foot_on(other, p)?.foot().distance <= tol {
+                on.push(p);
+            }
+        }
+        if on.is_empty() {
             return Ok(None);
         }
-        pts.push(p);
+        hits.push((old, on));
     }
-    let [pa, pb] = pts[..] else {
+    let [(old_a, ref at_a), (old_b, ref at_b)] = hits[..] else {
         return Err(LocalDefect::Boundary.into());
+    };
+    // The new edge on runs t and t+2's surfaces, from B to A.
+    let (ft, fo) = (nth(runs, t)?.face, nth(runs, at(t + 2))?.face);
+    let gap_edge = gap_edge(body, nth(runs, t)?)?;
+    // A and B close on one piece of that section. A spoke crossing the far surface more than
+    // once (a line through a cylinder) gives more than one pair: of the pairs that close, the
+    // one nearest the old junctions (PF1795: a bevel's side meets its round's circle nearer
+    // its old end on the circle's far crossing, the round's arc meets the side on the near
+    // one). Every pair is decided exactly; with one crossing each there is one pair, held to
+    // the piece below as before.
+    let mut pieces = None;
+    let (pa, pb) = if let ([pa], [pb]) = (&at_a[..], &at_b[..]) {
+        (*pa, *pb)
+    } else {
+        let NewCurve::Pieces(found, _) = work.section(gap_edge, ft, fo, corners)? else {
+            return Ok(None);
+        };
+        let mut pairs: Vec<(f64, Point3, Point3)> = at_a
+            .iter()
+            .flat_map(|&pa| {
+                at_b.iter()
+                    .map(move |&pb| (pa.distance(old_a) + pb.distance(old_b), pa, pb))
+            })
+            .filter(|(_, pa, pb)| pa.distance(*pb) > tol)
+            .collect();
+        pairs.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let Some(&(_, pa, pb)) = pairs
+            .iter()
+            .find(|(_, pa, pb)| piece_through(work, &found, &[(*pa, tol), (*pb, tol)]).is_some())
+        else {
+            return Ok(None);
+        };
+        pieces = Some(found);
+        (pa, pb)
     };
     if pa.distance(pb) <= tol {
         return Ok(None);
@@ -5880,11 +5930,13 @@ fn meet_edge(
     let Some(spokes) = extend(work, &all, &moved, prior)? else {
         return Ok(None);
     };
-    // The new edge on runs t and t+2's surfaces, from B to A.
-    let (ft, fo) = (nth(runs, t)?.face, nth(runs, at(t + 2))?.face);
-    let gap_edge = gap_edge(body, nth(runs, t)?)?;
-    let NewCurve::Pieces(pieces, _) = work.section(gap_edge, ft, fo, corners)? else {
-        return Ok(None);
+    let pieces = if let Some(pieces) = pieces {
+        pieces
+    } else {
+        let NewCurve::Pieces(pieces, _) = work.section(gap_edge, ft, fo, corners)? else {
+            return Ok(None);
+        };
+        pieces
     };
     let on: Vec<Point3> = [pa, pb]
         .into_iter()

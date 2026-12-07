@@ -20,6 +20,7 @@ use scx_local::{Deleted, LocalError, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -515,4 +516,97 @@ fn a_small_cap_s_flat_deleted_gives_the_ball() {
     assert_eq!(g.len(), 1);
     let done = healed(&b, &g, 4.0 / 3.0 * PI * 125.0);
     assert_eq!(done.body.faces().count(), 1);
+}
+
+/// The plate `0..160 x 0..100 x 0..10` whose corner at `(160, 100)` is cut by the circle of
+/// radius 32.5 about `(130, 67.5)`, a sketched bevel from `(160, bevel)` on the side to the
+/// circle at 40 degrees standing for the corner between them (SolidCraft's
+/// `deleting_a_sketched_chamfer_beside_a_round_corner_gives_the_sharp_corner`). Returns the
+/// body and the bevel face.
+fn bevelled_arc_corner_plate(bevel: f64) -> (Brep, FaceId) {
+    let (c, r) = (p(130.0, 67.5), 32.5);
+    let a = 40f64.to_radians();
+    let (sin, cos) = fmath::sin_cos(a);
+    let on = p(c.x + r * cos, c.y + r * sin);
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(160.0, 0.0)),
+        Segment::line(p(160.0, 0.0), p(160.0, bevel)),
+        Segment::line(p(160.0, bevel), on),
+        Segment::arc(c, on, p(130.0, 100.0), Sense::Forward),
+        Segment::line(p(130.0, 100.0), p(0.0, 100.0)),
+        Segment::line(p(0.0, 100.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let m = scx_make::extrude(
+        &region,
+        &common::plain(),
+        scx_make::Span::new(mm(0.0), mm(10.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let bevel = m.faces.walls[0][2];
+    (m.body, bevel)
+}
+
+/// The plate with its sharp corner: the side `x = 160` meets the circle at `y = 80`, the
+/// crossing on the circle's arc toward the corner (the other, at `y = 55`, is past the side's
+/// far end of the arc). Area: the polygon to the chord plus the circular segment over it.
+fn sharp_arc_corner_plate_volume() -> f64 {
+    let (r, from) = (32.5_f64, fmath::atan(12.5 / 30.0));
+    let turn = PI / 2.0 - from;
+    let polygon = 160.0 * 100.0 - 0.5 * 30.0 * 20.0;
+    10.0 * (polygon + 0.5 * r * r * (turn - fmath::sin(turn)))
+}
+
+/// PF1795: the bevel deleted gives the sharp corner. At `bevel = 65` the side's own line meets
+/// the circle nearer its old end at `y = 55` (on the side's far, wrong arc), the circle's arc
+/// at `y = 80`; the two must close on one section line.
+#[test]
+fn a_sketched_bevel_beside_a_round_corner_deleted_gives_the_sharp_corner() {
+    for bevel in [70.0, 65.0] {
+        let (b, f) = bevelled_arc_corner_plate(bevel);
+        let done = healed(&b, &[f], sharp_arc_corner_plate_volume());
+        assert_eq!(done.body.faces().count(), 7, "bevel {bevel}");
+    }
+}
+
+/// PF1796: a shaft of radius `r` (`z = 0..40`) with a flat at `x = 8` whose top edge is
+/// chamfered 1 mm (the plane `x + z = 47`): the chamfer borders the shaft's wall at both ends
+/// of the flat, the wall's top rim running the long way round between them. Deleted, the flat
+/// and the top meet again along their line and the flatted shaft is back (SolidCraft's
+/// `deleting_a_chamfer_on_a_shaft_flat_gives_the_flatted_shaft`, radii 10 and 9.8).
+#[test]
+fn a_chamfer_on_a_shaft_flat_deleted_gives_the_flatted_shaft() {
+    for r in [10.0, 9.8] {
+        let shaft = cylinder_at([0.0; 3], r, 40.0);
+        let flat = minus(&shaft, &block_at([8.0, -12.0, -1.0], [4.0, 24.0, 42.0]));
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let cut = Frame::new(
+            Point3::new(8.0 - 10.0 * s, -12.0, 39.0 + 10.0 * s),
+            Vec3::new(s, 0.0, s),
+            Vec3::new(s, 0.0, -s),
+        )
+        .unwrap();
+        let wedge = scx_make::block(
+            &cut,
+            [20.0, 24.0, 20.0].map(mm),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let b = minus(&flat, &wedge);
+        let g: Vec<FaceId> = b
+            .faces()
+            .filter(|f| {
+                matches!(f.surface(), scx_surface::Surface::Plane(p)
+                    if (p.frame().z().dot(Vec3::new(s, 0.0, s)).abs() - 1.0).abs() < 1e-9)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(g.len(), 1, "r {r}");
+        let half = (r * r - 64.0_f64).sqrt();
+        let segment = r * r * fmath::acos(8.0 / r) - 8.0 * half;
+        let done = healed(&b, &g, 40.0 * (PI * r * r - segment));
+        assert_eq!(done.body.faces().count(), 4, "r {r}");
+    }
 }
