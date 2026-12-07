@@ -56085,3 +56085,18 @@ Left in this group, not moved:
 
 - tests: none added (ledger only); pin tests listed above.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none new (PS23 for the ring rows).
+
+## ledger-surface-6 port slice 1 as built (12-06)
+
+Ledger and one test: the fillet station's repin rows and the seam-strip normal-cone rows, decided against code already on main.
+
+- `blend::fillet_section::station::{ders_basis_with_scratch, ders_basis_into_deg3, ders_basis_into}` -> duplicate of `scx_nurbs_surface::enclose::ders_basis` (A2.3 in intervals on the caller's work slice, the pin's order and bits; the pin's stack-buffer split by degree is an allocation choice). Their pin callers (`mass::enclosure`, `geom::nurbs_enclosure`) are scx_nurbs_surface's enclosures.
+- `station::foot_move` -> replaced by `scx_algo::krawczyk::newton`: the pin's #25627 stop (a step that moves each foot by at most 64 ulps of its coordinates, so a station far from the origin stops) is newton's settle rule, which stops where the step stops shrinking and never relative to the parameters; Krawczyk's box proves the root.
+- `surface::normal_cone::{Sweep::of_extrusion, Sweep::of_net, Sweep::cone, ConeSource::of, ConeSource::cone}` -> replaced by `scx_boolean::seam_strip::{ball_uv, crossing}` (PF1860): every kind's normals are read over the uv box holding its points in the ball (`Surface::normal_angle_over`), so no per-kind sweep cone is built. `may_have_normal_cones` -> not needed (scx's proof reads every kind, so every pin case with cones reaches `seam_strip::strip`).
+- `normal_cone::{seam_strip_width, point_strip_width, sweep_intersection_reach, reach_of}` -> replaced by `scx_boolean::seam_strip::width`; `tube_within_band`, `to_segment` -> replaced by stage 2's `Lying` piece (the seam proved within coincidence of the other face). `least_crossing_sine`, `crossing_over_ball`: targets corrected to `seam_strip::{least_sine, crossing}`. The pin's other `seam_strip_width` caller, `geom::tools::find_edge_proved_along`'s seam widening, is the stage-4 join of `seam_strip::strip`.
+
+Dispatch: the pin reads the strip only where both surfaces have a closed-form or linear-sweep cone; scx reads every kind, a superset.
+
+Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
+
+sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
