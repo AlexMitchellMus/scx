@@ -59719,6 +59719,38 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## ledger-blend-48 slice 1 as built (12-07, area-ledger-blend48-1): the band test's crossing pieces (PF1970)
+
+The last part of the pin's `geometry_bands_clear_other_rails`, #18178, left by ledger-blend-41.
+
+- mapping: `geometry_bands_clear_other_rails` -> `insert::Insert::bands_clear` +
+  `touch::rail_in_band` + `touch::meetings`, now ported whole.
+  - #18178: the pin also band-tests rails that touch, sampling the middle of each piece
+    between the rails' `curve_crossings`. scx skipped every pair `touch::meetings` found to
+    meet; it now reads them, and `rail_in_band` takes the meetings' parameters on the rail as
+    `cuts`: its samples are the fifteen sixteenths plus the middle of each piece between the
+    rail's kept ends and the cuts. Crossing rails stay refused by `meetings` (`BandsCross`).
+  - the boundary rule: a tangent touch or a run together lies on the band's rail, so its
+    `from_rail` is at most `tol` and it is not inside. LB41's trial failed for two reasons.
+    `rails_along` and the touching cases at d >= 0 failed only on what the build owed: a met
+    pair read at samples owes `Owed::RailBand` (PF1940), as an unmet one does; the tests now
+    allow it. The pocket/boss round at d = -1e-5 (a lens 1e-5 deep, which the pin builds; its
+    test cites "the solvers' tolerance of 4e-5") was refused because scx's band `tol` was the
+    resolution's `approx` (5e-6). The pin's `band_rails` (session.rs ~5860) takes the largest
+    solver `approx_tol_3d`, `TOL_FACTOR` (4) times each blended edge's accuracy (p2.rs:831),
+    at least 4e-5. Port correction (coordinator's ruling, 12-07, not a tolerance raise):
+    `bands_clear` now takes that, `TOL_FACTOR * chain::accuracy` over the blended edges, at
+    least `TOL_FACTOR` zones; `apart` and the prune's `margin` follow from it. Nothing else
+    reads it.
+- tests: `touch.rs` `a_dip_between_the_samples_is_found_at_the_middle_of_its_piece` (an arc
+  dipping 0.02 into a band between two samples is missed at the sixteenths and found at its
+  piece's middle; an arc tangent to the band's rail, cut at the touch, is inside nowhere).
+- sampled: met pairs read at samples now owe `Owed::RailBand` (165), as unmet ones did; no new
+  Owed code.
+- retries: none. slow-downs: each met pair on a support is now read (15 samples plus one
+  per piece), the cost an unmet pair already had; the larger `tol` changed no pair's prune in
+  the cases counted (touching_rails, rails_along, bands_cross, slotted_hole: the same pairs
+  pruned and read with either `tol`).
 ## ledger-offset-31 port slice 2 as built (12-06)
 
 Area offset. Step walls over an open ellipse arc.

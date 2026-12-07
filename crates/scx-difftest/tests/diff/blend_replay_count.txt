@@ -9,10 +9,10 @@ blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#asked ref
 blend.rs::a_chamfer_too_large_is_refused_with_the_distance_that_builds#fit built sampled owed=RailBand
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.25 built truth -
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.4999 built sampled owed=RailBand
-blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev0_r0.5 built sampled owed=RailBand
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.25 built truth -
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.4999 built sampled owed=RailBand
-blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.5 built truth -
+blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p1_rev1_r0.5 built sampled owed=RailBand
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.25 built truth -
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.4999 built truth -
 blend.rs::a_full_round_whose_rails_meet_along_part_of_one_of_them#p2_rev0_r0.5 built truth -

@@ -15,7 +15,7 @@ pt-034fcdcae814542d#0 built sampled pin=built owed=ScxRetry
 pt-03563bbd57602ba1#0 built - pin=built -
 pt-03ec2c986f311da4#0 built - pin=built -
 pt-040d818b6c1bd371#0 built sampled pin=built owed=PinRetry
-pt-041988bef113cbb2#0 built - pin=built -
+pt-041988bef113cbb2#0 built sampled pin=built owed=RailBand
 pt-043cf79286e32ec6#0 refused - pin=refused blend_too_large
 pt-047fc483e758f665#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-04920f54ab5e0910#0 built - pin=built -
@@ -111,7 +111,7 @@ pt-1a20df0c6a86e178#0 built - pin=built -
 pt-1a4cdf497a25dbf8#0 built - pin=built -
 pt-1b098ec27f5a781a#0 built - pin=built -
 pt-1b1f1c4f025c70a5#0 built - pin=built -
-pt-1bc2145fecf95bd2#0 built - pin=built -
+pt-1bc2145fecf95bd2#0 built sampled pin=built owed=RailBand
 pt-1bf9e54a4bcbce5a#0 built - pin=built - differs=1e-6
 pt-1c1f703d52b87888#0 built - pin=built -
 pt-1c20faec92382d7e#0 built - pin=built -
@@ -136,7 +136,7 @@ pt-1f741604ffe442b6#0 built - pin=built -
 pt-1ff954bd9b921384#0 built sampled pin=built owed=MixedCorner
 pt-2082b2eef86b6f19#0 built sampled pin=built owed=RailBand
 pt-2096840558d3f02c#0 built - pin=built -
-pt-209cce5b4d0b15fa#0 built - pin=built -
+pt-209cce5b4d0b15fa#0 built sampled pin=built owed=RailBand
 pt-20c3ed08a5ab6016#0 built - pin=built -
 pt-20fdc4013fa6e3f6#0 built sampled pin=built owed=TraceContraction
 pt-21e3068137050e67#0 built - pin=built -
@@ -146,7 +146,7 @@ pt-22ebfd456322adb5#0 built - pin=built -
 pt-230b5544787b2cc4#0 built sampled pin=built owed=ScxRetry
 pt-2393895814193d8a#0 built - pin=built -
 pt-23a60f4c08bc1bf2#0 built - pin=built -
-pt-23f420415a132867#0 built - pin=built -
+pt-23f420415a132867#0 built sampled pin=built owed=RailBand
 pt-241702ce2f290763#0 built - pin=built -
 pt-24665c654a88e410#0 refused - pin=refused geom_passes_over_end_face fits 0.1671068
 pt-249930971299dd62#0 built sampled pin=built owed=RibTrace
@@ -194,7 +194,7 @@ pt-2b5fbe06e6f8da78#0 built - pin=built -
 pt-2b72cca215cbd1ef#0 built - pin=built -
 pt-2b7ce7c31cf7462c#0 unsupported - pin=refused BL16: blend_unrolled Interacts
 pt-2ba5b69ddfeb725f#0 built - pin=built -
-pt-2bd1d470eb839545#0 built - pin=built -
+pt-2bd1d470eb839545#0 built sampled pin=built owed=RailBand
 pt-2c4d3a792d9f75db#0 refused - pin=refused plan_swept_not_round
 pt-2c52c2afec08ebb1#0 built - pin=built -
 pt-2c6324af02f676a4#0 built - pin=built -
@@ -208,7 +208,7 @@ pt-2e2e14391b4b4ca1#0 built - pin=built -
 pt-2e2fc0087a3b1643#0 built - pin=built -
 pt-2e57669b827b73cc#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
 pt-2e6bb49fea1ce4f4#0 built - pin=built -
-pt-2ea1a2541003176c#0 built - pin=built -
+pt-2ea1a2541003176c#0 built sampled pin=built owed=RailBand
 pt-2eb640ec145f5167#0 built - pin=built -
 pt-2eba9d01cf6b7adf#0 built - pin=built -
 pt-2ed1184276428415#0 refused - pin=refused geom_past_side_edge fits 3.9704410
@@ -410,7 +410,7 @@ pt-59897c7a7c5e7ffe#0 built - pin=built -
 pt-59cce8053b314a23#0 built - pin=built -
 pt-59cd4faa413f226a#0 built - pin=built -
 pt-59fe43873425ae85#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
-pt-5a090cbe1c6fe961#0 built - pin=built -
+pt-5a090cbe1c6fe961#0 built sampled pin=built owed=RailBand
 pt-5a135cbbb139caee#0 built - pin=built -
 pt-5a147049bc70831d#0 built - pin=built -
 pt-5a2209f528e43166#0 built sampled pin=built owed=PinRetry
@@ -463,7 +463,7 @@ pt-6169495220704200#0 built - pin=built -
 pt-617f4aa9f1fa0318#0 built - pin=built -
 pt-6185030b1ea6f814#0 built - pin=built -
 pt-61af3868f5ca19b3#0 built - pin=built -
-pt-61b12d7dcaefad31#0 built - pin=built -
+pt-61b12d7dcaefad31#0 built sampled pin=built owed=RailBand
 pt-61d4239c39f5249f#0 built sampled pin=built owed=MitreNet
 pt-620256307a265789#0 built - pin=built -
 pt-6227cfdfb5e62631#0 built - pin=built -
@@ -499,7 +499,7 @@ pt-67430608837336e5#0 refused - pin=refused blend_too_large
 pt-6764373fd24a18a8#0 built - pin=built -
 pt-676f3d9c3b46ca90#0 built sampled pin=built owed=PinRetry
 pt-6779cddffbce150b#0 refused - pin=refused blend_too_large
-pt-677d67ae02e55d77#0 built - pin=built -
+pt-677d67ae02e55d77#0 built sampled pin=built owed=RailBand
 pt-67d07a1d031156d0#0 built sampled pin=built owed=RibTrace
 pt-6805987e58fbc052#0 built - pin=built -
 pt-683a81645f48c5b4#0 built - pin=built -
@@ -549,7 +549,7 @@ pt-6f3fe1d3a10d5f8d#0 built - pin=built -
 pt-6f41a7f98046a6a4#0 built - pin=built -
 pt-6f4d8b5b5838e972#0 refused - pin=refused blend_too_large
 pt-6f5a40b330ca5844#0 built sampled pin=built owed=RibTrace
-pt-6f6f8d5e26d11475#0 built - pin=built -
+pt-6f6f8d5e26d11475#0 built sampled pin=built owed=RailBand
 pt-6fa18c9b2add6a92#0 built - pin=refused -
 pt-6fd579d93a285d7c#0 built - pin=built -
 pt-7017cb24a62ef322#0 built - pin=built -
@@ -568,7 +568,7 @@ pt-7301881fac075a05#0 built - pin=built -
 pt-730ff9a6bd641e81#0 built - pin=built -
 pt-733b6ac776a73157#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-738080f8247eccaf#0 built sampled pin=built owed=RibTrace
-pt-73cb381eb5fc6490#0 built - pin=built -
+pt-73cb381eb5fc6490#0 built sampled pin=built owed=RailBand
 pt-7407d83beabd8334#0 built - pin=built -
 pt-74a9006e8fb38ef0#0 built - pin=built -
 pt-751ef05897c6ed66#0 built sampled pin=built owed=RibTrace
@@ -585,7 +585,7 @@ pt-7661543e6f9b9a1d#0 built - pin=built -
 pt-76661a159cf2551a#0 refused - pin=refused blend_breaks_through
 pt-7674e898faf30519#0 built - pin=built -
 pt-768fd3e6b8618e8f#0 built - pin=built -
-pt-7694910de625da60#0 built - pin=built -
+pt-7694910de625da60#0 built sampled pin=built owed=RailBand
 pt-76ea88e024c55d81#0 built - pin=built -
 pt-76ee048fe4d4fff7#0 built - pin=built -
 pt-773ff88d5b70cd20#0 built - pin=built -
@@ -735,7 +735,7 @@ pt-95c1c2c665e90472#0 built - pin=built -
 pt-95c44e381e02787f#0 built - pin=built -
 pt-95c4e41afa53975e#0 built - pin=built -
 pt-96959755c0bcc796#0 built - pin=built -
-pt-96afe3570d1df85a#0 built - pin=built -
+pt-96afe3570d1df85a#0 built sampled pin=built owed=RailBand
 pt-9703be845462e192#0 built - pin=refused -
 pt-97156f8c1b6acdad#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.8550803684615017: its step has shrunk to 0.000000000000022700413383671465 and the leg takes too many spans)
 pt-9752f3a620243100#0 built - pin=built -
@@ -747,7 +747,7 @@ pt-98715e74ebf49d84#0 built - pin=built -
 pt-987fbb7c70165e70#0 built sampled pin=built owed=RailBand
 pt-988b67e9b154dad3#0 built - pin=built -
 pt-9895fe01cbfe9cc7#0 built sampled pin=built owed=ScxRetry
-pt-989cc74863d02ce3#0 built - pin=built -
+pt-989cc74863d02ce3#0 built sampled pin=built owed=RailBand
 pt-98ed21e074eb3200#0 built sampled pin=built owed=RibTrace
 pt-9913d300f2f98cb4#0 built - pin=built -
 pt-99421a5bd6657148#0 built - pin=built -
@@ -762,7 +762,7 @@ pt-9aa3fc2c1c98c3f5#0 built - pin=built -
 pt-9af060349cdd4060#0 built sampled pin=built owed=RibTrace
 pt-9b027ff9299ab97a#0 built - pin=built -
 pt-9b4caa5fb0e24b50#0 built - pin=built -
-pt-9b8d1898bded91f4#0 built - pin=built -
+pt-9b8d1898bded91f4#0 built sampled pin=built owed=RailBand
 pt-9b96e43c68fecccb#0 built sampled pin=built owed=RailBand
 pt-9ba6cacf4ba3013b#0 built - pin=built -
 pt-9bca4d88dda51473#0 built - pin=built -
@@ -846,27 +846,27 @@ pt-aa2d2735d8eaf4ee#0 built sampled pin=built owed=ScxRetry
 pt-aa3a7ea59b691fcc#0 built - pin=built -
 pt-aa3ff17e72aba38a#0 refused - pin=refused blend_too_large
 pt-aa8042faa906f732#0 built - pin=built -
-pt-aa90e47d52ca1a2a#0 built - pin=built -
+pt-aa90e47d52ca1a2a#0 built sampled pin=built owed=RailBand
 pt-aa93a83b26358649#0 built - pin=built -
 pt-ab10f2c187e98a2c#0 built sampled pin=built owed=RibTrace
 pt-ab51d64378bb9f2a#0 refused - pin=refused blend_too_large
 pt-ab71f1360a99a6cb#0 built - pin=built -
 pt-ab8fa786d4d19d7a#0 built - pin=built -
 pt-aba2dfb55b01aa7d#0 built - pin=built -
-pt-abb563dc6bad65cc#0 built - pin=built -
+pt-abb563dc6bad65cc#0 built sampled pin=built owed=RailBand
 pt-abb80b15db43f1bc#0 built - pin=built -
 pt-abc93e84846dbbf3#0 built sampled pin=built owed=ScxRetry
 pt-ac0c19bd6a6d2aad#0 built - pin=built -
 pt-ac4a0329e31fb96d#0 built - pin=built -
 pt-ac94a03d1d037f6b#0 built - pin=built -
-pt-ad48aeefa4d4bbea#0 built - pin=built -
+pt-ad48aeefa4d4bbea#0 built sampled pin=built owed=RailBand
 pt-ada47aa355502601#0 built sampled pin=built owed=RailBand
 pt-ae4bfc9b91e2d579#0 built sampled pin=built owed=RailBand
 pt-ae6e8a27b7ff1ae4#0 refused - pin=refused blend_too_large
 pt-af0e34452d1f8730#0 built - pin=built -
 pt-af7acf2c9e8ea045#0 built - pin=built -
 pt-af8d1a74904a100b#0 built - pin=built -
-pt-af906a0ca32384b8#0 built - pin=built -
+pt-af906a0ca32384b8#0 built sampled pin=built owed=RailBand
 pt-afadb62df1a6422b#0 built sampled pin=built owed=RailBand
 pt-afc83a69b1cc450e#0 built - pin=built -
 pt-b04595d097071db4#0 built sampled pin=built owed=RailBand
@@ -881,7 +881,7 @@ pt-b1c790c4c59ca778#0 built sampled pin=built owed=RailBand
 pt-b1dc627f77eb35d1#0 built sampled pin=built owed=RibTrace
 pt-b1e4915796024ddd#0 refused - pin=refused blend_too_large
 pt-b23959b3007bea29#0 built - pin=refused -
-pt-b23ea562cfef912c#0 built - pin=built -
+pt-b23ea562cfef912c#0 built sampled pin=built owed=RailBand
 pt-b25d1a0c0b835fb2#0 built - pin=built -
 pt-b25e9f00ed075d05#0 refused - pin=refused blend_too_small
 pt-b2963f0bea2fb932#0 built sampled pin=built owed=TraceAtSeam
@@ -918,7 +918,7 @@ pt-b6dbe384fadc2b72#0 built - pin=built -
 pt-b6e72e9e6b9c182c#0 refused - pin=refused geom_passes_over_end_face fits 0.4600000
 pt-b6f3c8c384eb5a87#0 built - pin=built -
 pt-b709bf2f421e8bf0#0 built - pin=built -
-pt-b7591e77c1de2f90#0 built - pin=built -
+pt-b7591e77c1de2f90#0 built sampled pin=built owed=RailBand
 pt-b761e6b2a1b50843#0 built - pin=built -
 pt-b7840156657301bd#0 built - pin=built -
 pt-b81895ed076d42bb#0 built - pin=built -
@@ -944,7 +944,7 @@ pt-bb2d761deeb08922#0 built - pin=built -
 pt-bb740b7d2ccb6979#0 built sampled pin=built owed=RibTangentEnd
 pt-bb810ffd56c38960#0 built - pin=built -
 pt-bbaead607e2269fa#0 built sampled pin=built owed=ScxRetry
-pt-bcd193ad744c9381#0 built - pin=built -
+pt-bcd193ad744c9381#0 built sampled pin=built owed=RailBand
 pt-bd000aa1c767db13#0 built sampled pin=built owed=PinRetry
 pt-bd0da9f55677d1b6#0 refused - pin=refused blend_too_large
 pt-bd13874c68a9a696#0 unsupported - pin=built blend_mitre
@@ -1004,7 +1004,7 @@ pt-c968874193b59312#0 refused - pin=refused geom_past_side_edge fits 0.9774169
 pt-c979ed39f5585afa#0 built - pin=built -
 pt-c9a25d9669541fed#0 built - pin=built -
 pt-c9c94538b4d7ba91#0 built - pin=built -
-pt-c9cbaf3224433027#0 built - pin=built -
+pt-c9cbaf3224433027#0 built sampled pin=built owed=RailBand
 pt-c9e9f690e6dfb9cd#0 built - pin=built -
 pt-ca38a2c0144620a3#0 built - pin=built -
 pt-ca9ad4a87bffbd11#0 built - pin=built -
@@ -1036,9 +1036,9 @@ pt-cf4c586a424c6c69#0 built - pin=built -
 pt-cf738cf7be887bc0#0 built - pin=built -
 pt-cfb64d5c84409ec7#0 refused - pin=refused plan_trace trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
 pt-cfb80c78465a0405#0 refused - pin=refused size_not_positive
-pt-cfb9c07afbaf53af#0 built - pin=built -
+pt-cfb9c07afbaf53af#0 built sampled pin=built owed=RailBand
 pt-d00449d9290113b0#0 built - pin=built -
-pt-d0832451a16aa550#0 built - pin=built -
+pt-d0832451a16aa550#0 built sampled pin=built owed=RailBand
 pt-d09793dc91925ffa#0 built - pin=built -
 pt-d0c484a103b90942#0 built sampled pin=built owed=RibTrace
 pt-d0cda3c22e875c24#0 built - pin=built -
@@ -1074,7 +1074,7 @@ pt-d73f95d060f02de2#0 built - pin=built -
 pt-d8519af106e4f42a#0 built - pin=built -
 pt-d853243122275145#0 built - pin=built -
 pt-d87d10212735939a#0 built - pin=refused -
-pt-d88753dbbf7caffe#0 built - pin=built -
+pt-d88753dbbf7caffe#0 built sampled pin=built owed=RailBand
 pt-d88e0117a474d491#0 built - pin=built -
 pt-d8daa340e55448a7#0 built - pin=built -
 pt-d8e5a94180013d9e#0 built - pin=built -
@@ -1122,7 +1122,7 @@ pt-e0bcbdd14827bf3b#0 built sampled pin=built owed=RailBand
 pt-e0ffa4b14a2c26ba#0 built - pin=built -
 pt-e130c16c31c93eac#0 built - pin=built -
 pt-e15921a07c7efb80#0 built - pin=built -
-pt-e180e8398c069174#0 built - pin=built -
+pt-e180e8398c069174#0 built sampled pin=built owed=RailBand
 pt-e18c3f0d9f55233a#0 built - pin=built -
 pt-e24d1e00339c1a86#0 built - pin=built -
 pt-e2620cd77c5156b6#0 built - pin=built -
@@ -1191,7 +1191,7 @@ pt-f0c7ba63059bef60#0 built - pin=built -
 pt-f0d7840937bfc16a#0 built - pin=built -
 pt-f0f162cf99903b99#0 built - pin=built -
 pt-f12700c99d62509f#0 built sampled pin=built owed=RailMeetings
-pt-f133b54a0b47cd47#0 built - pin=built -
+pt-f133b54a0b47cd47#0 built sampled pin=built owed=RailBand
 pt-f14efb1e30da4aa8#0 built - pin=built -
 pt-f18e351d32e1deb0#0 built - pin=built -
 pt-f1d1ffad3618e794#0 built - pin=built -
@@ -1205,7 +1205,7 @@ pt-f2fe1a9f2f2048e4#0 built - pin=built -
 pt-f30a6a6a518ff66a#0 built - pin=built -
 pt-f325261f33add3b2#0 built - pin=built -
 pt-f34f65c0d0a881c3#0 built - pin=built -
-pt-f374fecb03ec0307#0 built - pin=built -
+pt-f374fecb03ec0307#0 built sampled pin=built owed=RailBand
 pt-f37ea087971f6d9a#0 refused - pin=refused blend_too_large
 pt-f38950df50bcefe4#0 refused - pin=refused blend_too_large
 pt-f3add123c88749ed#0 built - pin=built -
@@ -1219,7 +1219,7 @@ pt-f4de676070187fd9#0 built - pin=built -
 pt-f500a730aef5d502#0 built sampled pin=built owed=RailBand
 pt-f50deb251c14f6bd#0 built - pin=built -
 pt-f5335424409e41dc#0 built sampled pin=built owed=RibTrace
-pt-f5616abb6b1c82ab#0 built - pin=built -
+pt-f5616abb6b1c82ab#0 built sampled pin=built owed=RailBand
 pt-f564818187891cea#0 built - pin=built -
 pt-f56c1e50b31c8e69#0 built - pin=built -
 pt-f5875a43fc1bb65f#0 built - pin=built -
