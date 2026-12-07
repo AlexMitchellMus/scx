@@ -146,8 +146,8 @@ pub enum TraceError {
         fits: Option<f64>,
     },
     /// A rail of a round or chamfer about an arc's axis would be an arc whose ends are
-    /// `chord` apart, within the resolution (two of the trace's tolerances): its two end
-    /// vertices would be one (the pin's `RailBelowResolution`, #2546,
+    /// `chord` apart, within the resolution (two of the part's zones, the check's least
+    /// reach at a pole): its two end vertices would be one (the pin's `RailBelowResolution`, #2546,
     /// [`crate::meridian`]). Refused before the run; `fits` is the largest size whose rail
     /// the part resolves (open), and at `point_size` the rail closes to a point on the axis.
     RailBelowResolution {
