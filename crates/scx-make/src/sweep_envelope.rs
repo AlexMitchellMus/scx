@@ -24,16 +24,19 @@
 //! up front, as the pin certifies it: one solid bounded by one shell, every face bulging out
 //! (a plane, or a cylinder, cone or sphere with the material inside), and every edge between
 //! two surfaces turning by the same angle all along (`edge_turn_constant`) and convex at its
-//! middle (`edge_convex`). A closed connected set locally convex everywhere is convex. A
-//! body that is not certified is left to the other routes (`None`).
+//! middle (`edge_convex`). A closed connected set locally convex everywhere is convex.
 //!
-//! The route is taken where the union routes refuse a slide (curved faces on several
-//! quadrics, or a leading planar face with an oblique arc): the pin takes it for every
-//! convex body slid.
+//! A body that is not certified takes the pin's prism route: the cut body united with the
+//! solid each leading face sweeps (`sweep_selected::slid_piece`; a face moving one way is
+//! met once by each line along the slide, the pin's `prism_embeds` for a plane or quadric).
+//!
+//! `sweep_solid` takes this module where its own routes refuse a slide (curved faces on
+//! several quadrics, or a leading planar face with an oblique arc): the pin takes it for
+//! every slide.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_boolean::{Tool, split_faces};
+use scx_boolean::{BooleanOp, Tool, boolean_all, split_faces};
 use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Face, FaceId, FaceRecord, FaceSide,
@@ -48,9 +51,9 @@ use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
 use crate::MakeError;
-use crate::sweep_selected::slid_wall;
+use crate::sweep_selected::{slid_piece, slid_wall};
 use crate::sweep_solid::{
-    Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, moved,
+    Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, joined, moved,
 };
 
 /// The pin's `MAX_CUTS`: the most characteristic tools the cut takes in turn before the
@@ -69,32 +72,27 @@ fn defect(why: &'static str) -> SweepSolidError {
     SweepSolidError::Defect { why }
 }
 
-/// The swept solid of a convex `body` slid by `v`, as its envelope shell (module docs);
-/// `None` for a body not certified convex, which the other routes take or refuse.
+/// The swept solid of `body` slid by `v` (the pin's `swept_volume` of a slide): `body` cut on
+/// its characteristics, then the envelope shell of a body certified convex, and otherwise the
+/// cut body united with the solid each leading face sweeps (the pin's prism route).
 ///
 /// # Errors
 ///
 /// - [`SweepSolidRefusal::NotSolid`] for a face with no material side, and
-///   [`SweepSolidUnsupported::Lean`] for a face whose lean is not decided or still split
-///   after the cut.
-/// - [`SweepSolidUnsupported::SlidEdge`] for an edge between a leading face and one that does
-///   not lead whose slid surface is not built (a curve that turns back across the slide).
-/// - The cut's errors ([`SweepSolidError::Boolean`]), [`SweepSolidUnsupported::Surface`] past
-///   the pin's limit of cuts, and [`SweepSolidError::Make`] or [`SweepSolidError::Finish`]
-///   where the shell is not written; a defect for a slid body with no leading face (the pin's
-///   `Exception`).
-pub(crate) fn slide(
-    body: &Brep,
-    v: Vec3,
-    cx: &mut Cx<'_>,
-) -> Result<Option<Swept>, SweepSolidError> {
+///   [`SweepSolidUnsupported::Lean`] for a face whose lean is not decided after the cut.
+/// - [`SweepSolidUnsupported::SlidEdge`] for an edge whose slid surface is not built (a curve
+///   that turns back across the slide), and [`SweepSolidUnsupported::CurvedSlide`] for a
+///   leading face with a pole on the prism route.
+/// - The cut's and the union's errors ([`SweepSolidError::Boolean`]),
+///   [`SweepSolidUnsupported::Surface`] past the pin's limit of cuts, and
+///   [`SweepSolidError::Make`] or [`SweepSolidError::Finish`] where a shell is not written; a
+///   defect for a slid body with no leading face (the pin's `Exception`).
+pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidError> {
     let doc = *cx.doc;
-    let Some(dir) = v.normalized() else {
-        return Ok(None);
-    };
-    if !convex(body, cx)? {
-        return Ok(None);
-    }
+    let dir = v
+        .normalized()
+        .ok_or_else(|| defect("a slide with no direction"))?;
+    let convex = convex(body, cx)?;
     let cut = cut_at_characteristics(body, dir, cx)?;
     let mut front = BTreeSet::new();
     for face in cut.faces() {
@@ -105,13 +103,37 @@ pub(crate) fn slide(
     if front.is_empty() {
         return Err(defect("a slid body has no leading face"));
     }
-    let far = moved(&cut, &Affine::translation(v), doc)?;
-    let body = envelope(&cut, &far, &front, v, cx)?;
-    Ok(Some(Swept {
-        body,
-        route: Route::Envelope,
-        pieces: 1,
-    }))
+    if convex {
+        let far = moved(&cut, &Affine::translation(v), doc)?;
+        let body = envelope(&cut, &far, &front, v, cx)?;
+        return Ok(Swept {
+            body,
+            route: Route::Envelope,
+            pieces: 1,
+        });
+    }
+    // the prism route: the cut body and each leading face's prism
+    let mut pieces = Vec::with_capacity(front.len());
+    for face in cut.faces().filter(|f| front.contains(&f.id())) {
+        // A pole (a collapsed edge) inside a leading piece: the piece's prism is not written
+        // with one yet (the pin's `assemble` keeps it as a vertex loop).
+        if face
+            .uses()
+            .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        {
+            return Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::CurvedSlide { face: face.id() },
+            ));
+        }
+        pieces.push(slid_piece(face, v, 1.0, cx)?);
+    }
+    let refs: Vec<&Brep> = pieces.iter().collect();
+    let done = boolean_all(&cut, &refs, BooleanOp::Union, cx)?;
+    Ok(Swept {
+        body: joined(done.body, cx)?,
+        route: Route::SlideFaces,
+        pieces: pieces.len(),
+    })
 }
 
 /// The pin's `characteristic` under a slide along the unit `d`: the plane that cuts a face

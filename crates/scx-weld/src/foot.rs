@@ -60,7 +60,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use crate::bead::{Bead, BeadFaces, Joint as Asked, Material};
-use crate::corner::WallCut;
+use crate::corner::{Rod, WallCut};
 use crate::error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
 use crate::run::{self, BeadEnd, BeadRun, BeadSpan, Ramp};
 use crate::section::{Crown, Legs};
@@ -317,6 +317,7 @@ pub(crate) struct EndReading {
     pub root_normals: [Vec3; 2],
     pub faces: [FaceId; 2],
     pub planar: [bool; 2],
+    pub rods: [Option<Rod>; 2],
     pub length: f64,
     pub rows: Vec<[f64; 4]>,
 }
@@ -2016,9 +2017,13 @@ impl Joint<'_> {
                     Entity::Face(f) => Some(f),
                     _ => None,
                 };
-                let mut met = hits
-                    .iter()
-                    .filter(|h| h.depth > past && face_of(h).is_some_and(|f| f != own));
+                // the faces met where the bead is kept: a face where it is cut afterwards is
+                // passed over, and the next face along the ray still counts
+                let mut met = hits.iter().filter(|h| {
+                    h.depth > past
+                        && face_of(h).is_some_and(|f| f != own)
+                        && !self.excused(h.at, legs)
+                });
                 let Some(first) = met.next() else {
                     continue;
                 };
@@ -2094,6 +2099,7 @@ impl Joint<'_> {
                 .supports
                 .each_ref()
                 .map(|s| matches!(s.surface, Surface::Plane(_))),
+            rods: self.supports.each_ref().map(|s| Rod::of(s.surface)),
             length: run::length(self.curve, &self.breaks, self.lo, self.hi),
             rows,
         })
