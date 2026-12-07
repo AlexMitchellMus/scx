@@ -12,12 +12,26 @@
 //!   `∫ √(100 − x²) dx` over `[5, 10]`;
 //! - the plane `x = 10`: the edge is on it and nothing moves;
 //! - refused: an edge of two faces, the sheet's own plane, a parallel plane apart.
+//!
+//! And on one NURBS face (row `PF1896`, the pin's route for any face surface: the surface
+//! extended ruled past every side by 1.5 times the edge's distance), the parabola sheet
+//! `y = x²`, `x` in `[0, 1]`, `z` in `[0, 1]`, each area in closed form with
+//! `L = arc(0, 1)` the parabola's length:
+//!
+//! - its top `z = 1` onto `z = 1.5` (`1.5 L`), onto `z = 0.6` (`0.6 L`), onto the leaning
+//!   plane `z = 1.2 + 0.2 x` (`1.2 L + 0.2 (5^1.5 − 1) / 12`), onto `z = 1` (unchanged);
+//! - its side `x = 1` onto `y = 1.3`: the ruled extension runs along the tangent `(1, 2)` at
+//!   `(1, 1)` and meets the plane at `(1.15, 1.3)`, `0.15 √5` on (`L + 0.15 √5`);
+//! - refused: its top onto `x = −5`, which its neighbours, the lines `x = 0` and `x = 1` along
+//!   z, never meet.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
 
-use common::{doc, edge_through, mm, plain, rel, total_area, with_cx};
+use common::{
+    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, rel, total_area, with_cx,
+};
 use scx_brep::Brep;
 use scx_brep::op::{Done, PlainCx};
 use scx_local::{ExtendRefusal, Extended, LocalError, LocalRefusal, mate_sheet_edge};
@@ -158,4 +172,70 @@ fn refusals() {
         ))),
         ExtendRefusal::NotBoundary(edge)
     );
+}
+
+fn parabola_mate(through: [f64; 3], s: &Surface) -> Result<Done<Extended>, LocalError> {
+    let b = parabola_sheet_to(1.0);
+    let e = edge_through(&b, through);
+    with_cx(|cx| mate_sheet_edge(&b, e, s, cx))
+}
+
+fn parabola_area(through: [f64; 3], s: &Surface) -> f64 {
+    let made = parabola_mate(through, s).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(made.body.faces().count(), 1);
+    assert_eq!(made.body.edges().count(), 4);
+    assert_eq!(class(&made.body), scx_check::Class::Sheet);
+    total_area(&made.body)
+}
+
+const TOP: [f64; 3] = [0.5, 0.25, 1.0];
+
+#[test]
+fn a_nurbs_sheet_s_top_mates_with_planes_above_and_below() {
+    let l = parabola_arc(1.0);
+    let up = parabola_area(TOP, &plane([0.0, 0.0, 1.5], [0.0, 0.0, 1.0]));
+    assert!(rel(up, 1.5 * l) < 1e-9, "{up} {}", 1.5 * l);
+    let down = parabola_area(TOP, &plane([0.0, 0.0, 0.6], [0.0, 0.0, 1.0]));
+    assert!(rel(down, 0.6 * l) < 1e-9, "{down} {}", 0.6 * l);
+    let lean = parabola_area(TOP, &plane([0.0, 0.0, 1.2], [-0.2, 0.0, 1.0]));
+    let want = 1.2 * l + 0.2 * (fmath::powf(5.0, 1.5) - 1.0) / 12.0;
+    assert!(rel(lean, want) < 1e-7, "{lean} {want}");
+}
+
+#[test]
+fn a_nurbs_sheet_s_side_runs_on_its_ruled_extension() {
+    let s = plane([0.0, 1.3, 0.0], [0.0, 1.0, 0.0]);
+    let made = parabola_mate([1.0, 1.0, 0.5], &s).unwrap_or_else(|e| panic!("{e}"));
+    for z in [0.0, 1.0] {
+        assert!(
+            made.body
+                .vertices()
+                .any(|v| v.point().distance(Point3::new(1.15, 1.3, z)) < 1e-12)
+        );
+    }
+    let got = parabola_area([1.0, 1.0, 0.5], &s);
+    let want = parabola_arc(1.0) + 0.15 * 5.0_f64.sqrt();
+    assert!(rel(got, want) < 1e-9, "{got} {want}");
+}
+
+#[test]
+fn a_nurbs_sheet_s_edge_on_the_surface_stays() {
+    let b = parabola_sheet_to(1.0);
+    let e = edge_through(&b, TOP);
+    let made = with_cx(|cx| mate_sheet_edge(&b, e, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), cx))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let pts = |b: &Brep| -> Vec<Point3> { b.vertices().map(scx_brep::Vertex::point).collect() };
+    assert_eq!(pts(&made.body), pts(&b));
+}
+
+#[test]
+fn a_nurbs_sheet_s_neighbours_that_miss_the_section_are_refused() {
+    let b = parabola_sheet_to(1.0);
+    let e = edge_through(&b, TOP);
+    match with_cx(|cx| mate_sheet_edge(&b, e, &plane([-5.0, 0.0, 0.0], [1.0, 0.0, 0.0]), cx)) {
+        Err(LocalError::Refused(LocalRefusal::Extend(why))) => {
+            assert_eq!(why, ExtendRefusal::NoSection(e));
+        }
+        other => panic!("{other:?}"),
+    }
 }

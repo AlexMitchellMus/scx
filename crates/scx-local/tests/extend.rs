@@ -16,7 +16,9 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
+use common::{
+    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, rel, total_area, with_cx,
+};
 use scx_brep::op::Done;
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Class;
@@ -928,34 +930,6 @@ fn an_ellipse_arc_moves_to_its_offset() {
 /// `[0, 1]` in v (the pin's `parabola` surface), as one NURBS face.
 fn parabola_sheet() -> Brep {
     parabola_sheet_to(1.0)
-}
-
-/// [`parabola_sheet`] trimmed at `u = u1` (its surface still running to `u = 1`).
-fn parabola_sheet_to(u1: f64) -> Brep {
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
-    let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
-        .iter()
-        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
-        .collect();
-    let n = NurbsSurface::new(
-        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(3, 2, points).unwrap(),
-        None,
-    )
-    .unwrap();
-    let trim = Bound::Box(Extent2d::from_bounds(0.0, 0.0, u1, 1.0).unwrap());
-    let trim = (u1 < 1.0).then_some(&trim);
-    with_cx(|cx| scx_make::nurbs_sheet(n, trim, cx))
-        .unwrap()
-        .body
-}
-
-/// The parabola's arc length from `x = 0` to `x`.
-fn parabola_arc(x: f64) -> f64 {
-    let t = 2.0 * x;
-    0.5 * x * (1.0 + t * t).sqrt() + 0.25 * fmath::ln(t + (t * t + 1.0).sqrt())
 }
 
 /// After the pin's `extend_sheet` on one B-spline face (`one_face`, Natural): the parabola

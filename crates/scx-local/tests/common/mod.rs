@@ -203,3 +203,34 @@ pub fn beveled_ball_on_plate(cavity: Option<([f64; 3], f64, Vec3)>) -> (Brep, Fa
             .body;
     (body, cone)
 }
+
+/// The sheet of the parabola `y = x^2`, `x` in `[0, 1]` along u, extruded along z over
+/// `[0, 1]` in v (the pin's `parabola` surface), as one NURBS face, trimmed at `u = u1` (its
+/// surface still running to `u = 1`).
+pub fn parabola_sheet_to(u1: f64) -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let trim =
+        scx_make::Bound::Box(scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, u1, 1.0).unwrap());
+    let trim = (u1 < 1.0).then_some(&trim);
+    with_cx(|cx| scx_make::nurbs_sheet(n, trim, cx))
+        .unwrap()
+        .body
+}
+
+/// The parabola's arc length from `x = 0` to `x`.
+pub fn parabola_arc(x: f64) -> f64 {
+    let t = 2.0 * x;
+    0.5 * x * (1.0 + t * t).sqrt() + 0.25 * scx_num::fmath::ln(t + (t * t + 1.0).sqrt())
+}
