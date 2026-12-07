@@ -309,6 +309,10 @@ impl<'a> Assembler<'a> {
     /// An empty assembly of a `kind` body of `shells` in `doc`, whose source states
     /// `uncertainty`.
     ///
+    /// A solid's every [`ShellRole::Outer`] shell is a lump of its own, and each
+    /// [`ShellRole::Void`] lines the lump of the outer shell before it in `shells` (the first
+    /// one's when none comes before it).
+    ///
     /// With `join`, the body is assembled face by face (for [`sew`]): each face is made on
     /// edges and vertices of its own, and a face's vertices within `join` of each other are one
     /// vertex. Each [`add_face`](Self::add_face) closes the face whose vertices and edges were
@@ -1127,30 +1131,58 @@ impl<'a> Assembler<'a> {
     }
 
     /// The shells of the body's regions, one pair per plan shell.
+    ///
+    /// A solid's every outer shell bounds a lump of its own: a solid region of its own, and a
+    /// shell of its own in the outside (a shell must be connected, and two lumps apart are
+    /// not; one solid region per connected face set, as the Boolean and the makers write
+    /// them). A void lines the lump of the nearest outer shell before it in plan order (the
+    /// first outer shell's when none comes before it), as a STEP solid lists its outer shell
+    /// and then its voids.
     fn shells(&mut self) -> Result<Vec<ShellPair>> {
         let mut out = Vec::with_capacity(self.shells.len());
         match self.kind {
             SolidOrSheet::Solid => {
-                let outside = self.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
-                let solid = self.draft.add_region(true)?;
-                for plan in &self.shells {
-                    out.push(if plan.role == ShellRole::Void {
+                let first_outer = self.shells.iter().position(|p| p.role != ShellRole::Void);
+                // The solid region a void before any outer shell lines (with no outer shell
+                // at all, the one solid region of the body).
+                let mut solid = match first_outer {
+                    Some(_) => None,
+                    None => Some(self.draft.add_region(true)?),
+                };
+                let mut lead = None;
+                for (i, plan) in self.shells.iter().enumerate() {
+                    if plan.role == ShellRole::Void {
+                        let region = if let Some(r) = solid.or(lead) {
+                            r
+                        } else {
+                            let r = self.draft.add_region(true)?;
+                            lead = Some(r);
+                            r
+                        };
                         let void = self.draft.add_region(false)?;
                         let v = self.draft.add_shell(ShellRecord::new(void))?;
-                        let lining = self.draft.add_shell(ShellRecord::new(solid))?;
-                        ShellPair {
+                        let lining = self.draft.add_shell(ShellRecord::new(region))?;
+                        out.push(ShellPair {
                             out: v,
                             inside: lining,
                             signed: Some(v),
-                        }
+                        });
                     } else {
-                        let m = self.draft.add_shell(ShellRecord::new(solid))?;
-                        ShellPair {
+                        // The first outer shell takes the region voids before it already
+                        // line; every later one starts a lump of its own.
+                        let region = match lead.take() {
+                            Some(r) if Some(i) == first_outer => r,
+                            _ => self.draft.add_region(true)?,
+                        };
+                        solid = Some(region);
+                        let outside = self.draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+                        let m = self.draft.add_shell(ShellRecord::new(region))?;
+                        out.push(ShellPair {
                             out: outside,
                             inside: m,
                             signed: Some(m),
-                        }
-                    });
+                        });
+                    }
                 }
             }
             SolidOrSheet::Sheet => {

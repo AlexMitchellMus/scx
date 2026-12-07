@@ -34,17 +34,18 @@
 
 use core::f64::consts::TAU;
 
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
-use scx_surface::{Definition, Motion, Procedural, Screw};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::{Definition, Motion, Procedural, Screw, phased_helix};
 
 use super::screw::{ARC_SLACK, MAX_TURNS, MIN_SINE, crossings, on_cylinder, straight_spans};
 use super::twin;
-use super::{Contact, Intersection, IntersectionCurve};
+use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// A sweep of a line by a screw with no law: the screw, the generator's `o + t d`.
 fn screwed_line(p: &Procedural) -> Option<(&Screw, Point3, Vec3)> {
@@ -58,6 +59,85 @@ fn side(v: f64, v0: f64, v1: f64) -> Approach {
     } else {
         Approach::Above
     }
+}
+
+/// One wall's side of a corner path ([`given`]): the wall, its profile point the path is the
+/// helix of (on the first) or passes through (on the second), that point's generator
+/// parameter, and the generator's speed there (a line's direction's length; NaN where not
+/// known, which refuses a parameter past the range).
+struct OnWall<'a> {
+    wall: &'a Procedural,
+    at: Point3,
+    v: f64,
+    speed: f64,
+}
+
+/// The exact pcurves of the path `m` gives `first.at` (its net row, the curve a closed form
+/// here answers) on both walls, over the curve's `span`, the curve read forward (`u` the
+/// first's net `u`) or reversed (`-u`): on the first wall the iso line `(u, v)`, on the second
+/// the helix's row at its own `v`, `u' = param_at(turn_at(u) - phi)` ([`phased_helix`], exact
+/// to the rounding). The fitter's foot on the second wall's net would sit up to both nets'
+/// bounds off the path, past the warm foot's acceptance, and so be found by global inversion
+/// per sample (`sweep-solid6` handoff); the closed form knows the exact `(u, v)` and gives
+/// it. A generator parameter past its wall's range is taken at the range's end, the move
+/// added to the gap. Each gap bounds `|S(p(t)) - C(t)|` on the definition and on the net:
+/// the curve is the first's net row (within the first's bound of the definition, which is
+/// the helix), the second's definition is that helix to [`PhasedRow::apart`], and its net
+/// within its bound of it; `rounding` is the construction's. `None` where the helix leaves
+/// the second's turn by more than `reach` (the general method answers those).
+///
+/// [`PhasedRow::apart`]: scx_surface::PhasedRow::apart
+fn given(
+    m: &Screw,
+    first: &OnWall<'_>,
+    second: &OnWall<'_>,
+    forward: bool,
+    span: Extent1d,
+    reach: f64,
+    rounding: f64,
+) -> Option<[GivenPcurve; 2]> {
+    // A generator parameter within its sweep's range, and how far that moves its point.
+    let held = |w: &OnWall<'_>| -> Option<(f64, f64)> {
+        let Definition::Sweep(sw) = w.wall.definition() else {
+            return None;
+        };
+        let r = sw.range();
+        let v = w.v.clamp(r.min(), r.max());
+        let moved = if v == w.v {
+            0.0
+        } else {
+            (v - w.v).abs() * w.speed
+        };
+        Some((v, moved))
+    };
+    let ((va, moved_a), (vb, moved_b)) = (held(first)?, held(second)?);
+    let su = if forward { 1.0 } else { -1.0 };
+    let on_first = NurbsCurve::new(
+        KnotVector::new(1, vec![span.min(), span.min(), span.max(), span.max()]).ok()?,
+        vec![[su * span.min(), va], [su * span.max(), va]],
+        None,
+    )
+    .ok()?;
+    let row = phased_helix(m, first.at, m, (second.at, vb), (0.0, su), span, reach)?;
+    let Curve2::Nurbs(on_second) = row.pcurve else {
+        return None;
+    };
+    let (ba, bb) = (first.wall.bound(), second.wall.bound());
+    let gap_a = ba + moved_a + rounding;
+    let gap_b = ba + bb + row.apart + moved_b + rounding;
+    if !(gap_a.is_finite() && gap_b.is_finite()) {
+        return None;
+    }
+    Some([
+        GivenPcurve {
+            curve: on_first,
+            gap: Length::from_mm(gap_a),
+        },
+        GivenPcurve {
+            curve: std::sync::Arc::unwrap_or_clone(on_second),
+            gap: Length::from_mm(gap_b),
+        },
+    ])
 }
 
 /// The distance between the segments `[p0, p1]` and `[q0, q1]`, all square to the axis
@@ -219,12 +299,30 @@ pub(super) fn square_pair(
     } else {
         (path.reversed(), Extent1d::new(-u1, -u0)?)
     };
+    let [on_x, on_y] = given(
+        m,
+        &OnWall {
+            wall: x,
+            at: ao + ad * s,
+            v: s,
+            speed: ad.length(),
+        },
+        &OnWall {
+            wall: y,
+            at: bo + bd * t,
+            v: t,
+            speed: bd.length(),
+        },
+        forward > 0.0,
+        span,
+        tol,
+        rounding,
+    )?;
     Some(Intersection::Pieces {
-        curves: vec![IntersectionCurve::new(
-            Curve::Nurbs(curve.into()),
-            span,
-            Contact::Transversal,
-        )],
+        curves: vec![IntersectionCurve {
+            pcurves: [Some(on_x), Some(on_y)],
+            ..IntersectionCurve::new(Curve::Nurbs(curve.into()), span, Contact::Transversal)
+        }],
         points: Vec::new(),
     })
 }
@@ -378,11 +476,34 @@ fn wall_band(
             } else {
                 (path.reversed(), Extent1d::new(-u1, -u0)?)
             };
-            curves.push(IntersectionCurve::new(
-                Curve::Nurbs(curve.into()),
+            let [on_wall, on_band] = given(
+                m,
+                &OnWall {
+                    wall,
+                    at: root.at,
+                    v: root.v,
+                    speed: f64::NAN,
+                },
+                &OnWall {
+                    wall: band,
+                    at: bo + bd * t,
+                    v: t,
+                    speed: bd.length(),
+                },
+                forward > 0.0,
                 span,
-                Contact::Transversal,
-            ));
+                tol,
+                rounding,
+            )?;
+            let pcurves = if wall_first {
+                [Some(on_wall), Some(on_band)]
+            } else {
+                [Some(on_band), Some(on_wall)]
+            };
+            curves.push(IntersectionCurve {
+                pcurves,
+                ..IntersectionCurve::new(Curve::Nurbs(curve.into()), span, Contact::Transversal)
+            });
         }
     }
     if curves.is_empty() {

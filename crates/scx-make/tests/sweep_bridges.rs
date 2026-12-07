@@ -268,3 +268,61 @@ fn what_is_not_a_bridge_keeps_its_corners() {
         "left as given"
     );
 }
+
+/// SolidCraft's pipe (PF1780, the pin's
+/// `sweep_pipe_along_contiguous_tangent_3d_arcs_in_different_planes`, case 2): a 20 lead,
+/// arcs of 50 by 53, 60 and 45 degrees in three planes through 6-decimal rounded points with
+/// a 0.0009 bridge between the first two, and a 20 lead out, as SolidCraft passes it. Read
+/// for the r3 disc by `sweep_path` the chain is one pipe of `pi 9 (40.0009 + 50 (sum of the
+/// arcs' angles))` (the pin holds its fitted sweep to 1e-3 of that). `Path::new` does not know
+/// the profile's reach, so it reads the bridge's 1e-3 rad turns as corners next to arcs.
+#[test]
+fn solidcraft_pipe_across_a_rounded_bridge_is_one_pipe() {
+    let arc = |a: [f64; 3], c: [f64; 3], ax: [f64; 3], angle: f64| Piece::Arc {
+        centre: p3(c[0], c[1], c[2]),
+        axis: UnitVec3::checked(Vec3::new(ax[0], ax[1], ax[2])).unwrap(),
+        start: p3(a[0], a[1], a[2]),
+        angle,
+    };
+    let line = |a: [f64; 3], b: [f64; 3]| Piece::Line {
+        from: p3(a[0], a[1], a[2]),
+        to: p3(b[0], b[1], b[2]),
+    };
+    let (a1, a2, a3) = (0.9250245002990906, 1.0471974984343042, 0.7853982600538431);
+    let pieces = vec![
+        line([0.0, 0.0, 0.0], [20.0, 0.0, 0.0]),
+        arc(
+            [20.0, 0.0, 0.0],
+            [20.000000009319304, 50.00000074121088, 0.0],
+            [0.0, 0.0, 1.0],
+            a1,
+        ),
+        line([59.931776, 19.909249, 0.0], [59.932317, 19.909968, 0.0]),
+        arc(
+            [59.932317, 19.909968, 0.0],
+            [59.932312342092885, 19.90996988631342, 50.00000232336069],
+            [0.798635475408545, -0.6018150691192088, 9.71036295887729e-8],
+            a2,
+        ),
+        arc(
+            [85.991672, 54.4919, 25.0],
+            [46.05990243089946, 84.582648941649, 25.00000242267238],
+            [-0.5211871084959938, -0.6916386418477578, 0.499999987040574],
+            a3,
+        ),
+        line(
+            [84.934613, 77.423291, 55.618622],
+            [77.895676, 91.581447, 67.86607],
+        ),
+    ];
+    let res = doc().resolution();
+    let profile = circle(3.0);
+    let at = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let plain = PathFrame::Shaped(Shape::PLAIN);
+    let path = sweep_path(&pieces, &profile, res).unwrap();
+    let made = sweep(&profile, &at, &path, &plain, &mut PlainCx::new().cx(&doc())).unwrap();
+    let want = PI * 9.0 * (40.0009 + 50.0 * (a1 + a2 + a3));
+    let got = volume(&made.body);
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    assert_eq!(made.body.faces().count(), 8);
+}
