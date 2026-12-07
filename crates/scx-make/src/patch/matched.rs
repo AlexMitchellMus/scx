@@ -1251,6 +1251,7 @@ mod level_tests {
             deviation,
             angle,
             curvature: 0.0,
+            points: 0.0,
         }
     }
 
@@ -1258,6 +1259,7 @@ mod level_tests {
         tol: 1e-4,
         angle_tol: 1e-3,
         curvature_tol: f64::INFINITY,
+        points: &[],
     };
 
     /// SD142: a G2 fill doubles as the pin does, whatever its shortfall.
