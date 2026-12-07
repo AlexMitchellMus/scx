@@ -336,7 +336,7 @@ fn regions_overlap_thin_regions_touching_along_an_edge_share_no_area() {
 /// The least `(p - at) . d` over `region`'s outer loop sampled 400 times along each piece,
 /// and 0, the bound's cap.
 fn sampled_least(region: &Region, at: Point2, d: Vec2) -> f64 {
-    let mut least = 0.0_f64;
+    let mut least = f64::INFINITY;
     for seg in region.outer().segments() {
         for i in 0..=400 {
             let q = seg.point_at(f64::from(i) / 400.0);
@@ -346,11 +346,11 @@ fn sampled_least(region: &Region, at: Point2, d: Vec2) -> f64 {
     least
 }
 
-/// TG15 (LP3-D, `inward_bound`): over seeded random regions (a convex polygon, a whole
+/// TG15 (LP3-D, `reach_lower`): over seeded random regions (a convex polygon, a whole
 /// circle, a whole ellipse of two arcs, an arc closed by its chord, a cubic closed by a line,
 /// at every scale from 1e-2 to 1e3), from random points along random directions of random
 /// length: the bound never exceeds the sampled least `(p - at) . d` (it is proved, so no
-/// sample may lie below it), is at most 0, and for the polygon, the circle and the ellipse,
+/// sample may lie below it; uncapped, as the pin's `region_reach_lower`), and for the polygon, the circle and the ellipse,
 /// where it is exact, lies within a few ulps (16, of the products' magnitude) below the
 /// closed form: the least vertex, `c . d - r |d|`, `c . d - sqrt((A . d)^2 + (B . d)^2)`.
 #[test]
@@ -382,12 +382,12 @@ fn the_bound_is_sound_over_random_regions_and_exact_where_it_is_a_closed_form() 
                         p(c.x + r * fmath::cos(a), c.y + r * fmath::sin(a))
                     })
                     .collect();
-                let least = pts.iter().map(|&q| dot(q)).fold(0.0_f64, f64::min);
+                let least = pts.iter().map(|&q| dot(q)).fold(f64::INFINITY, f64::min);
                 (region(poly(&pts), vec![]), Some(least))
             }
             1 => {
                 let r = u(0.5, 3.0) * scale;
-                (disc(c, r), Some((dot(c) - r * norm).min(0.0)))
+                (disc(c, r), Some(dot(c) - r * norm))
             }
             2 => {
                 let m = u(1.0, 3.0) * scale;
@@ -408,7 +408,7 @@ fn the_bound_is_sound_over_random_regions_and_exact_where_it_is_a_closed_form() 
                         ],
                         vec![],
                     ),
-                    Some((dot(c) - reach).min(0.0)),
+                    Some(dot(c) - reach),
                 )
             }
             3 => {
@@ -444,9 +444,8 @@ fn the_bound_is_sound_over_random_regions_and_exact_where_it_is_a_closed_form() 
                 )
             }
         };
-        let got = inward_bound(&region, at, d).unwrap();
+        let got = reach_lower(&region, at, d).unwrap();
         let sampled = sampled_least(&region, at, d);
-        assert!(got <= 0.0, "trial {trial}: {got} is above 0");
         assert!(
             got <= sampled,
             "trial {trial}: {got} is above the sampled least {sampled}"
