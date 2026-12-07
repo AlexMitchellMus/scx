@@ -457,8 +457,8 @@ fn bumped_cylinder() {
         let rows = base.points().nrows();
         let cols = base.points().ncols();
         let n = NurbsSurface::new(
-            base.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
-            base.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+            base.knot_vector(ParamAxis::U).clone(),
+            base.knot_vector(ParamAxis::V).clone(),
             Net::new(rows, cols, pts).unwrap(),
             base.weights().cloned(),
         )
@@ -986,8 +986,8 @@ fn a_far_sphere_form_moved_by_a_millimetre_is_refused() {
         let mid = pts.len() / 2;
         pts[mid][0] += 1e-3;
         let moved = NurbsSurface::new(
-            base.knot_vector(scx_nurbs_surface::ParamAxis::U).clone(),
-            base.knot_vector(scx_nurbs_surface::ParamAxis::V).clone(),
+            base.knot_vector(ParamAxis::U).clone(),
+            base.knot_vector(ParamAxis::V).clone(),
             Net::new(base.points().nrows(), base.points().ncols(), pts).unwrap(),
             base.weights().cloned(),
         )
