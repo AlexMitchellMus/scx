@@ -512,3 +512,51 @@ fn a_pcurve_taken_back_through_the_net_is_proved_a_span_at_a_time() {
     let seen = (s.point(Point2::new(along[2], v)) - on.point(breaks[2])).length();
     assert!(seen > 0.5 * step && seen <= b.upper(), "{b:?}, {seen}");
 }
+
+/// A traced row's last span can be one ulp long after a triple knot (row PF1602,
+/// pt-7985d500: a cone's rail row ends on `[9.412419878687347, 9.412419878687349]`). On a
+/// rational curve the interval evaluator's weight box over such a span reaches zero, so its
+/// point is the whole line, and a piece one ulp long cannot be cut: the gap was undecided
+/// however near the curve lay. The control hull of positive weights bounds it: the gap of a
+/// straight rational cubic along the plane's `x` axis from the line `v = 0` is decided, and
+/// holds what is read at points.
+#[test]
+fn a_rational_edge_s_one_ulp_last_span_is_bounded_by_its_hull() {
+    let a = 9.412419878687347_f64;
+    let b = f64::from_bits(a.to_bits() + 1);
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 4.7, 4.7, 4.7, a, a, a, b, b, b, b];
+    let n = knots.len() - 4;
+    let points: Vec<[f64; 3]> = (0..n)
+        .map(|i| [b * i as f64 / (n - 1) as f64, 0.0, 0.0])
+        .collect();
+    let weights: Vec<f64> = (0..n).map(|i| 1.0 + 0.1 * i as f64).collect();
+    let curve = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, Some(weights)).unwrap(),
+    ));
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let plane = Surface::Plane(Plane::new(frame));
+    let along = |t: f64| plane.point(Point2::new(t, 0.0)) - plane.point(Point2::new(0.0, 0.0));
+    let x = along(1.0);
+    let pcurve =
+        Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0 / x.length(), 0.0)).unwrap());
+    let got = pcurve_edge_gap(
+        &plane,
+        &pcurve,
+        &curve,
+        &over(0.0, b),
+        Aim::Against(100.0),
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(got.upper().is_finite() && got.upper() <= 100.0, "{got:?}");
+    for t in [0.0, 1.0, 4.7, 8.0, a, b] {
+        let d = (plane.point(pcurve.point(t)) - curve.point(t)).length();
+        assert!(d <= got.upper(), "t {t}: {d} past {got:?}");
+    }
+}

@@ -49678,3 +49678,27 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+## blend-pt5 slice 1 as built (12-06): PF1602, a rational edge's one-ulp last span is bounded by its hull
+
+- Case: pt-7985d500 (rail_off on its cone support, face 2, reach 3.5e-5). The traced rail lay within
+  6.1e-11 of the net row, yet `pcurve_edge_gap` stayed undecided (`Short::Precision`, upper inf). Cause:
+  the row is a rational cubic whose last span is one ulp long, `[9.412419878687347, 9.412419878687349]`,
+  after a triple knot. Over that span the interval evaluator's weight box reaches zero, so the row's
+  point is the whole line; the piece is too short to cut, so the search could never bound it. The cone
+  was not the problem, so no cone-specific distance was needed.
+- Fix (scx-surface `gap.rs`, `PcurveField::piece`): the edge's jets are `Curve::enclose_derivs_over::<2>`
+  (the interval jets met with the control hulls of positive weights, crate `hull`, BR12) in place of
+  `jet_over`. That enclosure is never wider than `jet_over`'s. The cone rail is now proved, bracket upper
+  2.97e-5 against the 3.0e-5 allowance.
+- Result: pt-7985d500 still refuses rail_off, but later, on the run-on piece of edge 13's rail on the
+  NURBS face 4 (gap 0.034 at t = -0.082). That is the same fault as pt-72731fcb (blend-pt5 next slice).
+  No count-file row changes.
+- Tests: added `scx-surface gap_truth::a_rational_edge_s_one_ulp_last_span_is_bounded_by_its_hull`
+  (fails on main with Undecided, passes here). No pin test (the pin's check is sampled). None removed.
+- Cost (instructions:u, one core, `pin_tests_fillets_progress` filtered, best of 2): pt-7985d500 (refused,
+  runs further) 73.73G -> 153.80G (2.09x; the extra work is the rest of the trace up to the later rail_off).
+  All other pt-7* cases together (64) 304.16G -> 304.24G (+0.02%), pt-a* (79 cases) 323.25G -> 323.27G
+  (+0.01%). No outcome changed in either subset.
+- retries: none. slow-downs: pt-7985d500, refused, 2.09x main (runs on to a later refusal); the hull per
+  piece is otherwise within noise on the subsets measured. Corpora: batch case-cost (coordinator).
+  sampled: none. solidcore bugs: none. pin-shape: none.
