@@ -24,7 +24,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, Cylinder, Plane, Recognized, Sphere, Surface, SurfaceError, Torus, Written, recognize,
     recognize_written,
@@ -321,6 +321,84 @@ fn exact_rational_forms() {
         let again = rec(&n, &over_n, 1e-6).unwrap();
         assert_eq!(again, r, "{name}");
         assert_eq!(again.deviation.mm().to_bits(), r.deviation.mm().to_bits());
+    }
+}
+
+/// `n` (one span of degree 1 along v) with the weights of its first line along v scaled by
+/// `sqrt(r)` and of its last by `1 / sqrt(r)`: the same surface, its pace along v crushed
+/// toward the start.
+fn reweighted(n: &NurbsSurface<3>, r: f64) -> NurbsSurface<3> {
+    let cols = n.points().ncols();
+    assert_eq!(cols, 2);
+    let w = n
+        .weights()
+        .unwrap()
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(k, w)| {
+            if k % cols == 0 {
+                w * r.sqrt()
+            } else {
+                w / r.sqrt()
+            }
+        })
+        .collect();
+    NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        n.points().clone(),
+        Some(Net::new(n.points().nrows(), cols, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// The exact rational cylinder and cone reweighted along their rulings (a Mobius
+/// reparametrisation, row `PF1835`) are the same kinds, sizes to `1e-9`, deviation within
+/// rounding, facing the way the unweighted forms' recognitions face. On main the cylinder was
+/// missed from a scale of about `1e10` (its certificate's bound grew as the scale squared,
+/// and from `1e13` no sample gave a candidate). The scales go past what a file may write
+/// (`1e9` a number) to show none is a limit here.
+#[test]
+fn a_reweighted_cylinder_or_cone_is_still_recognised() {
+    for (name, s, over) in exact_cases() {
+        if !matches!(s, Surface::Cylinder(_) | Surface::Cone(_)) {
+            continue;
+        }
+        let base = s.to_nurbs(&over).unwrap();
+        let (plain, over_n) = nurbs(base.clone());
+        let first = rec(&plain, &over_n, 1e-6).unwrap();
+        for r in [1e2, 1e4, 1e8, 1e10, 1e13, 1e16, 1e20, 1e30] {
+            let (n, over_n) = nurbs(reweighted(&base, r));
+            let got = rec(&n, &over_n, 1e-6).unwrap_or_else(|| panic!("{name} {r:e}: None"));
+            assert!(
+                same_kind(&got.surface, &s),
+                "{name} {r:e}: {:?}",
+                got.surface
+            );
+            let size = |s: &Surface| match s {
+                Surface::Cylinder(k) => k.radius().mm(),
+                Surface::Cone(k) => k.half_angle(),
+                _ => f64::NAN,
+            };
+            assert!(
+                (size(&got.surface) - size(&s)).abs() <= 1e-9,
+                "{name} {r:e}"
+            );
+            assert!(
+                got.deviation.mm() <= 1e-12,
+                "{name} {r:e}: {:?}",
+                got.deviation
+            );
+            if r <= 1e8 {
+                check(&n, &over_n, &got, 1e-6);
+            }
+            // the same side out as the unweighted form's
+            let p = plain.point(over_n.mid());
+            let (_, a) = foot_normal(&got.surface, p);
+            let (_, b) = foot_normal(&first.surface, p);
+            assert!(a.dot(b) > 0.0, "{name} {r:e}");
+        }
     }
 }
 

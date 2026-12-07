@@ -499,6 +499,62 @@ fn a_perturbed_cylinder_is_refuted_and_bounded() {
     );
 }
 
+/// `n` with the weights of its first line along v scaled by `sqrt(r)` and of its last by
+/// `1 / sqrt(r)` (a net one span along v of degree 1): the same surface, its pace along v
+/// crushed toward `v`'s start (row `PF1835`).
+fn reweighted(n: &NurbsSurface<3>, r: f64) -> NurbsSurface<3> {
+    let cols = n.points().ncols();
+    let w = n
+        .weights()
+        .unwrap()
+        .points()
+        .iter()
+        .enumerate()
+        .map(|(k, w)| {
+            if k % cols == 0 {
+                w * r.sqrt()
+            } else {
+                w / r.sqrt()
+            }
+        })
+        .collect();
+    NurbsSurface::new(
+        n.knot_vector(ParamAxis::U).clone(),
+        n.knot_vector(ParamAxis::V).clone(),
+        n.points().clone(),
+        Some(Net::new(n.points().nrows(), cols, w).unwrap()),
+    )
+    .unwrap()
+}
+
+/// A cylinder's exact net reweighted along its rulings is the same cylinder: proved within
+/// rounding for every scale, its weights levelled exactly first (row `PF1835`; on main the
+/// bound grew as the scale squared, `6.7e-6` at `1e4`, and was undecided from about `1e10`).
+/// A wider radius is refuted with a witness that is a point of the reweighted net at least
+/// `by` off it.
+#[test]
+fn a_reweighted_cylinder_is_proved_and_its_witness_is_its_own() {
+    let f = frame([1.5, -2.0, 0.7], [0.3, -0.4, 0.86]);
+    let s = Surface::Cylinder(Cylinder::new(f, mm(2.5), Sense::Forward).unwrap());
+    let base = s.to_nurbs(&ext((0.2, 3.5), (-1.0, 4.0))).unwrap();
+    assert_eq!(base.points().ncols(), 2);
+    let k = Analytic::of(&s).unwrap();
+    for r in [1e2, 1e6, 1e10, 1e15, 1e20, 1e30] {
+        let n = reweighted(&base, r);
+        let Proof::Proved { bound } = analytic(&n, &k, acc(1e-9)) else {
+            panic!("{r:e} is proved");
+        };
+        assert!(bound.mm() <= 1e-12, "{r:e}: {bound:?}");
+    }
+    let wider = Surface::Cylinder(Cylinder::new(f, mm(2.51), Sense::Forward).unwrap());
+    let n = reweighted(&base, 1e20);
+    let Proof::Refuted { at, by } = analytic(&n, &Analytic::of(&wider).unwrap(), acc(1e-6)) else {
+        panic!("another radius is refuted");
+    };
+    let truth = from_kind(&wider, Surface::Nurbs(Arc::new(n)).point(at));
+    assert!(1e-6 < by.mm() && by.mm() <= truth, "{by:?} {truth}");
+}
+
 // ---------------------------------------------------------------- span_bound
 
 /// The circle of radius `r` about the z axis at height `z`, a quarter turn from the x axis:
