@@ -1545,21 +1545,15 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
     assert!(b.raised.is_empty());
 }
 
-/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
-/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
-/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
-/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
-/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
-/// past the patch would refuse the body, as they refuse it in the pin.
 /// A rational surface whose weight function has a zero within a double's step of its domain is
-/// refused at once with a typed cause (PF1810): the cylinder of [`bspline_cylinder_body_w`]
-/// with `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are `1.8e-15` apart.
-/// On main it was refused as an edge lying 10 mm off its face (the surface's inversion near
-/// the crushed end), after 15 ms; from `heavy` 1e10 to 1e15 it still is, a wrong refusal of
-/// its own (the surface is the cylinder) that the check does not reach.
+/// refused at once with a typed cause (PF1810) where it is kept as the file's net: the
+/// cylinder of [`bspline_cylinder_body_w`] with a control point moved off it (so not the
+/// cylinder) and `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are
+/// `1.8e-15` apart. Unbumped, the same weights are the cylinder, read as it
+/// ([`a_reweighted_cylinder_is_built_as_the_cylinder`]).
 #[test]
 fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
-    let (ex, surface) = bspline_cylinder_body_w(0.0, 1e17);
+    let (ex, surface) = bspline_cylinder_body_w(0.05, 1e17);
     let e = try_built(&ex).unwrap_err();
     let BuildError::Geometry { entity, cause } = &e else {
         panic!("{e:?}")
@@ -1577,11 +1571,43 @@ fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
         ),
         "{e:?}"
     );
-    // Unscaled it is the cylinder.
-    let (ex, _) = bspline_cylinder_body_w(0.0, 1.0);
-    near(vol(&built(&ex)), PI * 25.0 * 10.0);
 }
 
+/// The cylinder of [`bspline_cylinder_body_w`] reweighted along its rulings by any scale the
+/// file can write is the cylinder (row PF1835): a reweighting is a Mobius reparametrisation
+/// along v, the same surface, and recognition levels the weights exactly before it samples
+/// and proves. On main it was refused from `heavy` 1e10 to 1e15 as an edge lying 10 mm off
+/// its face (1.1 s at 1e10), and from 1e16 as a weight zero by the domain. The pin refuses
+/// the side from about 1e4 (its weights outside `[1e-3, 100]`).
+#[test]
+fn a_reweighted_cylinder_is_built_as_the_cylinder() {
+    for heavy in [1e2, 1e4, 1e6, 1e8, 1e10, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17] {
+        let (ex, surface) = bspline_cylinder_body_w(0.0, heavy);
+        let b = built(&ex);
+        assert_eq!(counts(&b), [2, 2, 3, 3, 2], "{heavy:e}");
+        near(vol(&b), PI * 25.0 * 10.0);
+        let [r] = b.recognized.as_slice() else {
+            panic!("{heavy:e}: {:?}", b.recognized)
+        };
+        assert_eq!(r.surface, surface);
+        match &r.built_on {
+            Surface::Cylinder(c) => assert!((c.radius().mm() - 5.0).abs() < 1e-9),
+            other => panic!("{heavy:e}: {other:?}"),
+        }
+        assert!(
+            (0.0..1e-12).contains(&r.deviation.mm()),
+            "{heavy:e}: {:?}",
+            r.deviation
+        );
+    }
+}
+
+/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
+/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
+/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
+/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
+/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
+/// past the patch would refuse the body, as they refuse it in the pin.
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
