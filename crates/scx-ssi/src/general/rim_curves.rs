@@ -152,6 +152,15 @@ fn widened(mut t: Traced, delta: [Option<f64>; 2]) -> Traced {
     t
 }
 
+/// `starts` with those on a side of the other patch too after the rest, each part in its
+/// order: the pin's `find_boundary_start_points_under` adds its edge crossings last. Such a
+/// start is at a corner of where the curve may run, on a side of each patch, so the way into
+/// both is read at the corner; a curve that also has a start inside the other patch is
+/// marched from there and ends at the corner on the side, as the pin traces it.
+pub(super) fn edge_crossings_last(starts: &mut [RimPoint]) {
+    starts.sort_by_key(|p| p.on_both);
+}
+
 /// The two patches in the one order they are worked in; `swap` when it is not the caller's.
 struct Pair<'s> {
     s: [&'s Surface; 2],
@@ -189,6 +198,7 @@ impl Pair<'_> {
                 Class::Beside => {}
             }
         }
+        edge_crossings_last(&mut starts);
         // The curves are marched from the starts first, as the pin traces from its boundary
         // start points before it searches the interior. Beside a shared region they are left to
         // the search, which keeps away from the region: a march has no direction where the

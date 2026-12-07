@@ -17,8 +17,8 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::super::rim_curves::trace;
-use super::super::rims::normal;
+use super::super::rim_curves::{edge_crossings_last, trace};
+use super::super::rims::{normal, rims};
 use super::super::{
     Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled,
 };
@@ -754,4 +754,50 @@ fn a_side_along_a_ball_is_split_where_it_crosses_the_seam() {
             assert!((length - core::f64::consts::TAU).abs() <= 4e-3, "{length}");
         }
     }
+}
+
+/// A wall through a floor whose far side `x = 8` is the wall's own far side: the start there is
+/// on a side of both patches (the pin's edge crossing), the one at `x = 2` only on the wall's.
+/// The floor's sides are read first when it is asked first, so the corner is found first; it is
+/// marched last, as the pin adds its edge crossings last, and the curve is the same either way.
+#[test]
+fn a_start_on_both_patches_sides_is_marched_last() {
+    let make = |f: &Frame| {
+        [
+            wall(f, [2.0, 8.0], [-1.0, 3.0]),
+            floor(f, [0.0, 8.0], [-5.0, 5.0], 0.0),
+        ]
+    };
+    for f in frames() {
+        let [w, fl] = make(&f);
+        for (pair, corner_first) in [([&fl, &w], true), ([&w, &fl], false)] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let r = rims(
+                [&pair[0].0, &pair[1].0],
+                [&pair[0].1, &pair[1].1],
+                res(),
+                res().zone(),
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .unwrap();
+            let found: Vec<bool> = r.points.iter().map(|p| p.on_both).collect();
+            assert_eq!(found, [corner_first, !corner_first], "{r:?}");
+            let mut starts = r.points.clone();
+            edge_crossings_last(&mut starts);
+            let order: Vec<(bool, Point3)> = starts.iter().map(|p| (p.on_both, p.point)).collect();
+            for ((on_both, p), (want, x)) in order.iter().zip([(false, 2.0), (true, 8.0)]) {
+                assert_eq!(*on_both, want);
+                assert!(near(*p, place(&f, [x, 0.0, 0.0]), TOL), "{p:?}");
+            }
+        }
+    }
+    each(0, make, |f, t| {
+        assert_eq!(t.branches.len(), 1, "{t:?}");
+        assert!(t.touches.is_empty(), "{t:?}");
+        let b = &t.branches[0];
+        ends_at(b, place(f, [2.0, 0.0, 0.0]), place(f, [8.0, 0.0, 0.0]), TOL);
+        assert_eq!(b.contact(), Contact::Transversal);
+    });
 }
