@@ -479,6 +479,9 @@ struct Cut {
     /// At a turn of two circular rounds of unequal radii ([`crossed`]): the neighbour and the
     /// reach of the two regions' common part.
     crossing: Option<Crossing>,
+    /// At a convex turn whose rounds do not mirror ([`convex_turn`]): cut on the neighbour's
+    /// wall, keeping the material side, so `B \ W_1 \ W_2` intersects the two rounds cleanly.
+    wall: Option<EdgeId>,
 }
 
 /// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
@@ -992,7 +995,12 @@ fn cut_rounds(
             // corner fills the gap, so the gap is not filled here (row PF985)
             // a concave round is cut at end planes and mitres only: a run-on past the end
             // face, a gap's part or a cliff are read for a region taken away
-            if fill && (cut.past.is_some() || cut.gap.is_some() || cut.cliff.is_some()) {
+            if fill
+                && (cut.past.is_some()
+                    || cut.gap.is_some()
+                    || cut.cliff.is_some()
+                    || cut.wall.is_some())
+            {
                 return Err(refuse(RollWhy::Concave));
             }
             if beyond && let Some(g) = cut.gap {
@@ -1488,6 +1496,7 @@ pub(crate) fn tangent_ring(
         on: Some(cliff),
         gap: None,
         crossing: None,
+        wall: None,
     };
     let region = turned_region(&r, &t, &[Some(cut), None], budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
@@ -2681,12 +2690,17 @@ fn end_cut(
                 return Err(RollWhy::Corner { vertex: v });
             };
             // two circular rounds of unequal radii are never mirrored: their sheets cross
-            // ([`crossed`]), decided from the radii; otherwise a mitre or an uneven corner
+            // ([`crossed`]), decided from the radii; otherwise a mitre, an uneven reflex corner,
+            // or a convex turn cut on each neighbour's wall
             if unequal(r, o, v) {
-                return crossed(r, o, at, tol).ok_or(RollWhy::NotMirror { vertex: v });
+                return crossed(r, o, at, tol)
+                    .or_else(|| convex_turn(r, o, at, tol))
+                    .ok_or(RollWhy::NotMirror { vertex: v });
             }
             match mitre(r, o, v, at, tol) {
-                Err(why @ RollWhy::NotMirror { .. }) => uneven(r, o, at, tol).ok_or(why),
+                Err(why @ RollWhy::NotMirror { .. }) => uneven(r, o, at, tol)
+                    .or_else(|| convex_turn(r, o, at, tol))
+                    .ok_or(why),
                 cut => cut,
             }
         }
@@ -2859,6 +2873,7 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         on: Some(g),
         gap: None,
         crossing: None,
+        wall: None,
     })
 }
 
@@ -2879,6 +2894,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         on: None,
         gap: None,
         crossing: None,
+        wall: None,
     }
 }
 
@@ -2952,6 +2968,7 @@ fn line_cap(
             on: Some(g),
             gap: None,
             crossing: None,
+            wall: None,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -3065,6 +3082,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         on: None,
         gap: None,
         crossing: None,
+        wall: None,
     })
 }
 
@@ -3231,6 +3249,7 @@ fn crease_end(
             on: None,
             gap: None,
             crossing: None,
+            wall: None,
         });
     }
     None
@@ -3369,6 +3388,7 @@ fn turned_cap(
         on: None,
         gap: None,
         crossing: None,
+        wall: None,
     })
 }
 
@@ -3871,6 +3891,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         on: None,
         gap: None,
         crossing: None,
+        wall: None,
     })
 }
 
@@ -3930,6 +3951,12 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     let crossing =
         |c: &[Cut; 2], e: EdgeId| c.iter().any(|c| c.crossing.is_some_and(|x| x.with == e));
     if crossing(rc, o.edge) && crossing(oc, r.edge) {
+        return true;
+    }
+    // two rounds at a convex turn whose walls lean differently: each cut on the other's wall,
+    // keeping the material side, so `B \ W_1 \ W_2` is order-independent ([`convex_turn`])
+    let wall_turn = |c: &[Cut; 2], e: EdgeId| c.iter().any(|c| c.wall == Some(e));
+    if wall_turn(rc, o.edge) && wall_turn(oc, r.edge) {
         return true;
     }
     let sides = |x: &Round, c: &[Cut; 2]| {
@@ -4103,6 +4130,51 @@ fn uneven(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
             reach: 3.1 * longest / d1.cross(d2).length(),
         }),
         crossing: None,
+        wall: None,
+    })
+}
+
+/// The end of the straight round `r` at a convex turn (`at`) where the neighbour `o`'s wall
+/// leans differently, so no plane through `at` mirrors one section onto the other: each
+/// round's region is cut on the other's wall plane, keeping the material side (`(p - at) . n
+/// >= 0`). Because both walls bound the convex corner of the body, every point of the body
+/// near `at` lies on the kept side of both walls, so `B \ W_1 \ W_2 = B \ (W_1 u W_2)`
+/// intersects the two blend surfaces cleanly without a step or a gap.
+fn convex_turn(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
+    if r.turned.is_some() || o.turned.is_some() || r.walled() || o.walled() {
+        return None;
+    }
+    if r.taper.is_some() || o.taper.is_some() {
+        return None;
+    }
+    let v = r.ends.into_iter().find(|v| o.ends.contains(v))?;
+    let (d1, rf, _) = at_end(r, v);
+    let (d2, of, _) = at_end(o, v);
+    let mut shared = (0..2).flat_map(|i| (0..2).map(move |j| (i, j)));
+    let (i, j) = shared.find(|(i, j)| r.faces.get(*i) == o.faces.get(*j))?;
+    if shared.any(|(i, j)| r.faces.get(i) == o.faces.get(j)) {
+        return None;
+    }
+    let (rt, rw) = (*rf.get(i)?, *rf.get(1 - i)?);
+    let (ot, ow) = (*of.get(j)?, *of.get(1 - j)?);
+    // a wall's plane, its normal to the other round's edge, the foot on the shared face on
+    // the same (material) side of the wall — i.e., a convex corner on the shared face
+    let wall = |d: Vec3, w: Vec3, top: Vec3, other: Vec3| {
+        let n = unit(d.cross(w))?;
+        let n = if n.dot(other) > 0.0 { n } else { -n };
+        (n.dot(other) > 1e-6 && n.dot(top) > tol).then_some(n)
+    };
+    let n = wall(d2, ow, ot, d1)?;
+    wall(d1, rw, rt, d2)?;
+    Some(Cut {
+        at,
+        normal: n,
+        past: None,
+        cliff: None,
+        on: None,
+        gap: None,
+        crossing: None,
+        wall: Some(o.edge),
     })
 }
 
@@ -4179,6 +4251,7 @@ fn crossed(r: &Round, o: &Round, at: Point3, tol: f64) -> Option<Cut> {
             with: o.edge,
             reach: 3.1 * longest / sin,
         }),
+        wall: None,
     })
 }
 
@@ -4201,6 +4274,7 @@ fn corner_piece(
             on: None,
             gap: None,
             crossing: None,
+            wall: None,
         };
         // the start cut keeps what is past it along the edge, the end cut what is before it:
         // the prism within the reach of the vertex either way
@@ -4949,6 +5023,7 @@ mod tests {
             on: None,
             gap: None,
             crossing: None,
+            wall: None,
         };
         let r = Round {
             chain: 0,
