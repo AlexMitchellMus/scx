@@ -20,7 +20,10 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
-use scx_make::loft::{End, LoftCapped, LoftError, LoftRefusal, loft_capped, loft_capped_loops};
+use scx_make::loft::{
+    End, LoftCapped, LoftError, LoftRefusal, LoftSheet, SectionCurve, loft_capped,
+    loft_capped_loops,
+};
 use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -340,6 +343,74 @@ fn holes_pair_by_order() {
     let m = built_loops(&[at(0.0), at(20.0)], 1);
     near(volume(&m.body), (1600.0 - 34.0 * PI) * 20.0);
     assert_eq!(m.faces.holes.len(), 2);
+}
+
+/// The sources of a hole's walls, wall by wall.
+fn hole_sources(hole: &LoftSheet) -> Vec<Vec<SectionCurve>> {
+    hole.faces.iter().map(|f| f.sources.clone()).collect()
+}
+
+/// Curve `curve` of each of `sections` sections.
+fn on_each(sections: usize, curve: usize) -> Vec<SectionCurve> {
+    (0..sections)
+        .map(|section| SectionCurve { section, curve })
+        .collect()
+}
+
+/// PF1787 (SolidCraft's `a_loft_through_holed_sections_keeps_the_hole_and_names_its_walls`):
+/// a hole's walls name the hole's curves on every section, as the outer walls name theirs. A
+/// hole loop is turned, so it runs on its negated domain; its walls were named by the pieces'
+/// places on the unturned one, and so named nothing. A ring (circles of radius 20 about 12 at
+/// z 0 and 20, the app's case), the two holes of `holes_pair_by_order`, and a square hole of
+/// four lines, each wall one line.
+#[test]
+fn a_hole_s_walls_name_the_hole_s_curves() {
+    // the app's ring: its bore one wall, from the hole's one circle on both sections
+    let ring = |z| vec![circle(20.0, z, true), circle(12.0, z, true)];
+    let m = built_loops(&[ring(0.0), ring(20.0)], 1);
+    near(volume(&m.body), PI * (400.0 - 144.0) * 20.0);
+    assert!(!m.faces.walls.is_empty());
+    assert!(m.faces.walls.iter().all(|w| w.sources == on_each(2, 0)));
+    let [hole] = m.faces.holes.as_slice() else {
+        panic!("{} holes", m.faces.holes.len())
+    };
+    assert!(!hole.faces.is_empty());
+    for s in hole_sources(hole) {
+        assert_eq!(s, on_each(2, 0));
+    }
+    // two holes, each its own circle
+    let at = |z| {
+        vec![
+            square_at(20.0, z),
+            circle_at(-8.0, 3.0, z, true),
+            circle_at(8.0, 5.0, z, false),
+        ]
+    };
+    let m = built_loops(&[at(0.0), at(20.0)], 1);
+    assert_eq!(m.faces.holes.len(), 2);
+    for hole in &m.faces.holes {
+        assert!(!hole.faces.is_empty());
+        for s in hole_sources(hole) {
+            assert_eq!(s, on_each(2, 0));
+        }
+    }
+    // a square hole of four lines through three sections: each wall one line, all four named
+    let sections: Vec<Vec<Vec<PatchSide>>> = [(20.0, 0.0), (12.0, 20.0), (20.0, 40.0)]
+        .iter()
+        .map(|&(h, z)| vec![square_at(h, z), square_at(h / 2.0, z)])
+        .collect();
+    let m = built_loops(&sections, 2);
+    let [hole] = m.faces.holes.as_slice() else {
+        panic!("{} holes", m.faces.holes.len())
+    };
+    let mut named: Vec<usize> = Vec::new();
+    for s in hole_sources(hole) {
+        let curve = s.first().map(|c| c.curve).unwrap();
+        assert_eq!(s, on_each(3, curve));
+        named.push(curve);
+    }
+    named.sort_unstable();
+    assert_eq!(named, [0, 1, 2, 3]);
 }
 
 /// What a loft with holes refuses, before any skin: sections without as many loops, a hole off
