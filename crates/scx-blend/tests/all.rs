@@ -9,6 +9,7 @@ mod ball_regular;
 mod ball_wider;
 mod bands_cross;
 mod bands_past_end;
+mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
 mod boss_round_fit;

@@ -1044,3 +1044,77 @@ fn deterministic() {
     assert_eq!(lengths(&one.body), lengths(&two.body));
     assert_eq!(one.body.faces().len(), two.body.faces().len());
 }
+
+/// A plane crossing a block and tangent to a cylinder standing on it, the tangent line
+/// ending inside the section's top edge (PF1304, once `TouchBesideSheet`; the pin's
+/// `create_planar_section_curves` answers the rectangle's four lines and the tangent line):
+/// the 4 x 2 rectangle with its top edge cut where the line meets it, and the line, 3 long,
+/// a wire of the sheet's own shell ending at the cut.
+#[test]
+fn a_tangent_line_ending_inside_the_sheet_s_edge_cuts_it() {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let two = boolean(
+        &cuboid([0.0; 3], [4.0, 4.0, 2.0], doc),
+        &cyl([1.0, 2.0, 2.0], 1.0, 3.0, doc),
+        BooleanOp::Union,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let s = cut(&two, &plane([2.0, 0.0, 0.0], [1.0, 0.0, 0.0]), doc);
+    assert_eq!(s.faces().len(), 1);
+    assert_eq!(s.shells().len(), 1);
+    near(area(&s), 8.0, 1e-9);
+    same(&wire_lengths(&s), &[3.0]);
+    same(&lengths(&s), &[2.0, 2.0, 2.0, 2.0, 3.0, 4.0]);
+    let foot = Point3::new(2.0, 2.0, 2.0);
+    let at = s
+        .vertices()
+        .filter(|v| v.point().distance(foot) <= 1e-9)
+        .collect::<Vec<_>>();
+    assert_eq!(at.len(), 1, "one vertex where the line meets the edge");
+    assert_eq!(
+        at[0].edges().count(),
+        3,
+        "the edge's two pieces and the line"
+    );
+    on_both(&s, [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], |_| 0.0, 1e-9);
+}
+
+/// The same with a second block on the cylinder's top: the tangent line runs from inside
+/// one rectangle's top edge to inside the other's bottom edge, joining the two pieces of
+/// the section into one shell.
+#[test]
+fn a_tangent_line_between_two_sections_joins_their_shells() {
+    let doc = Document::default();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let low = boolean(
+        &cuboid([0.0; 3], [4.0, 4.0, 2.0], doc),
+        &cyl([1.0, 2.0, 2.0], 1.0, 3.0, doc),
+        BooleanOp::Union,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let three = boolean(
+        &low,
+        &cuboid([0.0, 0.0, 5.0], [4.0, 4.0, 7.0], doc),
+        BooleanOp::Union,
+        &mut cx,
+    )
+    .unwrap()
+    .body;
+    let s = cut(&three, &plane([2.0, 0.0, 0.0], [1.0, 0.0, 0.0]), doc);
+    assert_eq!(s.faces().len(), 2);
+    assert_eq!(s.shells().len(), 1);
+    near(area(&s), 16.0, 1e-9);
+    same(&wire_lengths(&s), &[3.0]);
+    same(
+        &lengths(&s),
+        &[2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 3.0, 4.0, 4.0],
+    );
+    on_both(&s, [2.0, 0.0, 0.0], [1.0, 0.0, 0.0], |_| 0.0, 1e-9);
+}
