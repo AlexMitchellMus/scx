@@ -56014,3 +56014,9 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - sampled: none. retries: none. solidcore bugs: none.
 - slow-downs: none on built cases; this route is new work only on cases refused before.
 - pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
+
+## ledger-blend-7 port slice 3 as built (12-06, area-ledger-blend-7): #25576, a sphere seam turned only after a failure
+
+- Pin: `chain_seams::sphere_seam_turns_off_chain` (7 loc) and its caller in solidcore-ops' blend pass. The pin turns a sphere's seam into the gap the chain leaves only after a first pass fails with the round's end across the seam. It keeps that pass only where the result is as sound as the input, so it is a retry. scx turns seams off the chain before the blend, once (`seam_pieces`). The ledger row goes from unmapped to replaced (JUDGED).
+- Test: none added. ledger-blend-8's `sphere_rim_beside_seam.rs` already carries the pin's #25576 check, ignored as PF1889: scx refuses the second rim and notch vertex at every notch turn (`exact_side_turn`, Apart), so the refusal is not a seam problem. Removed: none.
+- sampled: none. retries: none (the pin's retry is not ported). slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
