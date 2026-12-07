@@ -63,8 +63,44 @@ fn round(body: &Brep, edge: EdgeId, r: f64) -> Result<Brep, scx_blend::InsertErr
 /// The pin's volume of `brepForFillet2` before the rounds.
 const PIN_V0: f64 = 3616.411473110070;
 
-/// One solid that keeps its contract, its volume removed by the round within `1e-4` of the
-/// pin's removed volume (the pin's skin holds its radius within `4e-5`, #24894).
+/// The pin's accuracy on its round's skin: it holds its radius within `4e-5` (#24894).
+const PIN_SKIN: f64 = 4e-5;
+
+/// The volume band of `out`'s round faces against the pin's: two skins, each within its
+/// accuracy of the true round, bound a volume of at most the round's area times the two
+/// accuracies (scx's recorded on each face, else the body's resolution; the pin's
+/// [`PIN_SKIN`]).
+fn round_band(out: &Brep) -> f64 {
+    let mut band = 0.0;
+    let mut rounds = 0;
+    for f in out.faces() {
+        let scx_surface::Surface::Procedural(p) = f.surface() else {
+            continue;
+        };
+        if !matches!(p.definition(), scx_surface::Definition::Blend(_)) {
+            continue;
+        }
+        rounds += 1;
+        let acc = f
+            .accuracy()
+            .map_or_else(|| out.resolution().zone().mm(), |a| a.length().mm());
+        let area = scx_mass::face_area(
+            f,
+            RelAccuracy::new(1e-9).unwrap(),
+            &mut scx_brep::op::Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        band += (acc + PIN_SKIN) * area;
+    }
+    assert!(rounds > 0, "no round face");
+    band
+}
+
+/// One solid that keeps its contract, its volume removed by the round within the two skins'
+/// band ([`round_band`]) of the pin's removed volume.
 fn like_the_pin(out: &Brep, pin_v: f64) {
     let doc = Document::default();
     let mut cx = PlainCx::new();
@@ -73,14 +109,22 @@ fn like_the_pin(out: &Brep, pin_v: f64) {
     assert_eq!(class, Class::Solid);
     scx_check::contract(out, &mut cx, Contacts::Refused).unwrap();
     let (got, want) = (PIN_V0 - vol(out), PIN_V0 - pin_v);
+    let band = round_band(out);
     assert!(
-        (got - want).abs() <= 1e-4 * want,
-        "removed {got} for the pin's {want}"
+        (got - want).abs() <= band,
+        "removed {got} for the pin's {want}, band {band}"
     );
+    // the pin's [8, 17, 11] and the collapsed rib where the round vanishes, as scx writes a
+    // vanishing end (research 80 `BL52d`)
+    let collapsed = out
+        .edges()
+        .filter(|e| matches!(e.shape(), scx_brep::EdgeShape::Collapsed))
+        .count();
+    assert_eq!(collapsed, 1);
     assert_eq!(
         [
             out.faces().count(),
-            out.edges().count(),
+            out.edges().count() - collapsed,
             out.vertices().count()
         ],
         [8, 17, 11]
@@ -98,9 +142,10 @@ fn the_converted_body_has_the_pins_volume() {
 /// The pin's #24894 `round_rail_stays_on_the_support_at_a_collapsed_end`
 /// (`stubs4-degenerate-brepForFillet2-e5-r0.5`): the round of edge 5 runs out where its
 /// supports turn tangent at the corner `(-4, 2, 22)`, its rail ending on the support's
-/// boundary there. The pin builds it (`3616.228562111954`); scx's trace refuses it mid-edge.
+/// boundary there. The pin builds it (`3616.228562111954`); so does scx (row PF1924: the
+/// leg's first span cut to the tolerance, and the rail run on past the start keeping its
+/// closing piece at the vanishing end).
 #[test]
-#[ignore = "PF1924"]
 fn a_round_that_runs_out_at_a_collapsed_end_builds_as_the_pin() {
     let (body, edges) = converted("brepForFillet2");
     let out = round(&body, edges[5], 0.5).unwrap();
@@ -109,29 +154,12 @@ fn a_round_that_runs_out_at_a_collapsed_end_builds_as_the_pin() {
 
 /// The pin's #24894 `round_holds_its_radius_on_the_extension_used_for_trimming`
 /// (`stubs4-degenerate-brepForFillet2-e7-r0.5`): the round of edge 7, which runs out at the
-/// corner `(-4, 8, 28)`. The pin builds it (`3614.981376088978`, its Level 2 check clean); scx's
-/// trace refuses it mid-edge. The pin's radius check on its untrimmed skin reads its solver's
+/// corner `(-4, 8, 28)`. The pin builds it (`3614.981376088978`, its Level 2 check clean); so
+/// does scx (row PF1924: the leg's first span, refused for no series at the least step, cut). The pin's radius check on its untrimmed skin reads its solver's
 /// internals: not portable, the volume and the contract stand for it.
 #[test]
-#[ignore = "PF1924"]
 fn a_second_round_that_runs_out_at_a_collapsed_end_builds_as_the_pin() {
     let (body, edges) = converted("brepForFillet2");
     let out = round(&body, edges[7], 0.5).unwrap();
     like_the_pin(&out, 3614.981376088978);
-}
-
-/// Today's answer for both, so a change shows: a typed refusal of the trace, never a defect.
-#[test]
-fn both_rounds_are_refused_by_the_trace_today() {
-    let (body, edges) = converted("brepForFillet2");
-    for e in [5, 7] {
-        let err = round(&body, edges[e], 0.5).err().unwrap();
-        assert!(
-            matches!(
-                err,
-                scx_blend::InsertError::Plan(scx_blend::PlanError::Trace { .. })
-            ),
-            "{err:?}"
-        );
-    }
 }

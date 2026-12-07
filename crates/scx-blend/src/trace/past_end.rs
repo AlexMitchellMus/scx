@@ -12,11 +12,12 @@
 //! traced (however far it was run on past the other end since) and no further than the run's
 //! own limit there (the WR-609 reach, an arc's closing extension, a law's held span). The
 //! rails, their ends and every other part of the run stay as traced: only the spans and the
-//! blend's rails, over which the net is built, run on.
+//! blend's rails, over which the net is built, run on (a vanishing other end keeps its
+//! closing piece, row `PF1924`).
 //!
 //! [`trace_past`]: super::trace_past
 
-use super::{Run, Tracer, placeholder};
+use super::{Run, Tracer, own_closes, placeholder};
 use scx_brep::Brep;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
@@ -141,8 +142,12 @@ fn march_past(
     };
     let own = run.blend.supports();
     let mut curves = Vec::with_capacity(2);
-    for (j, s) in own.iter().enumerate() {
-        curves.push(match rail_curve_closed(&spans, &[], j) {
+    for (j, (s, ends)) in own.iter().zip(run.ends).enumerate() {
+        // the other end keeps its closing piece where the rail vanishes there (row PF1924):
+        // the spans run on at `end` only, and a rail cut at the spans' far end would be read
+        // past it, over the closing piece, as its last cubic continued
+        let closes = own_closes(run.closes, ends);
+        curves.push(match rail_curve_closed(&spans, &closes, j) {
             Some(c) => c,
             None => placeholder(s.rail().point(t0))?,
         });
