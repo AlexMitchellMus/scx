@@ -1490,3 +1490,86 @@ fn a_span_bending_tighter_than_the_profile_reaches_is_refused() {
         "near the limit",
     );
 }
+
+/// PF1804 (SolidCraft's `a_controlled_sweep_takes_a_profile_drawn_part_way_along_its_path_as_its_start`):
+/// by shape laws (a twist and an end scale, along a line and an arc; the end scale round a
+/// square corner), a triangle drawn half way up the first line is carried back unchanged to
+/// the path's start and is the start section: the same body as the triangle drawn at the
+/// start. Its plane's origin lies off the path, as SolidCraft draws it.
+#[test]
+fn a_profile_by_laws_drawn_part_way_along_its_path_is_its_start_section() {
+    // the plane at `(0, y, 0)` facing up the path; its `y` axis is `-z`
+    let at = |y: f64| Frame::new(p3(0.0, y, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let corners = [(-22.0, 0.0), (-18.0, 0.0), (-22.0, -4.0)];
+    let tri = Region::new(
+        (0..3)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 3]);
+                Segment::line(Point2::new(a.0, a.1), Point2::new(b.0, b.1))
+            })
+            .collect(),
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let line = PathSeg::Line {
+        a: p3(-20.0, -15.0, 0.0),
+        b: p3(-20.0, 15.0, 0.0),
+    };
+    let smooth = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            line,
+            PathSeg::Arc {
+                a: p3(-20.0, 15.0, 0.0),
+                centre: p3(-15.0, 15.0, 0.0),
+                axis: -Vec3::Z,
+                angle: PI / 2.0,
+            },
+        ])],
+    };
+    let cornered = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            line,
+            PathSeg::Line {
+                a: p3(-20.0, 15.0, 0.0),
+                b: p3(10.0, 15.0, 0.0),
+            },
+        ])],
+    };
+    let twisted = Shape {
+        twist: PI / 3.0,
+        ..Shape::PLAIN
+    };
+    let scaled = Shape {
+        end_scale: 1.5,
+        ..Shape::PLAIN
+    };
+    let moments = |b: &Brep| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
+        let m = mass(
+            b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        (m.volume, m.first)
+    };
+    for (what, path, shape) in [
+        ("twisted", &smooth, twisted),
+        ("scaled", &smooth, scaled),
+        ("scaled round a corner", &cornered, scaled),
+    ] {
+        let (want, _, _) = sweep(&tri, &at(-15.0), path, shape).unwrap();
+        let (got, _, _) =
+            sweep(&tri, &at(0.0), path, shape).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        solid(&got);
+        let ((v, f), (w, g)) = (moments(&got), moments(&want));
+        near(v, w, 1e-9, what);
+        assert!(
+            (f - g).length() <= 1e-9 * g.length(),
+            "{what}: {f:?} vs {g:?}"
+        );
+    }
+}
