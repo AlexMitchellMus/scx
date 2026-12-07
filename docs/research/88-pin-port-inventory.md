@@ -56944,3 +56944,10 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
   after the heal (before the heal there can be more edges on a face, each pair met once more;
   not measured). sampled: none. solidcore bugs: none (the pin refuses; scx builds a correct
   shell, its volume equal at every built angle).
+- **Ledger (repin deltas of p2):** `refuse_singular_or_folding_offset` (#26282: the fold point,
+  scx `Part::Fold { at }`), `shell_brep` (#25742: `scx_offset::overhang`), `offset_face_prefix`
+  (#25318: `scx_offset::strip`), `do_solid_offset` (#26668: replaced by ledger-offset-4's seam
+  rows) moved partial -> ported; `shell_brep_simple_reporting` ported, its #26643 message change
+  (the retry's refusal printed after the first) not ported: no decision reads it, and scx's
+  typed refusal is the first's as the pin's class is; `do_extended_offset` stays partial only
+  through its pieces' rows (open lens, step gaps, opening tube).
