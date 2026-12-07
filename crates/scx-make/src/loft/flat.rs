@@ -110,7 +110,6 @@ pub(super) fn flat(plan: &Plan, cx: &mut Cx<'_>) -> Result<Option<Made<LoftFaces
                 through: 0.0,
                 wires: 2,
                 spans: Vec::new(),
-                raised: Vec::new(),
             },
         },
     }))
