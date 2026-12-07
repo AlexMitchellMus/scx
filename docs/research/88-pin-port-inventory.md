@@ -50028,6 +50028,69 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
 
+## local-pf70 port slice 1 as built (12-06): #17892's box rounded to its hole, and the boss touching the round
+
+Row PF70 (#24678, #24440, #17892). Re-check first: #24678 is ported and passes (PF5-2,
+`pin_move_pm1_5c.rs`); #24440's seven tests are ported and pass (offset-finish2 slice 1,
+`chamfers_consumed.rs`). Left: #17892, whose r 3.5 and r 4 shells (`shell_round_to_hole.rs`,
+ignored) were refused `TopologyChanges { faces: [top, end, round] }`, and the pin's fourth test
+(a boss touching the round's tangent edge on the open face), not ported, which main also refused
+the same way (it built through the shell's bridge before SO1-3 removed it; no test held it).
+
+**What refused.** The step under the open top (`scx_local::replace::step`) closes its ends only
+on a plane side. At r 4 the hole cuts the round's tangent edge in two, each piece ending on the
+hole's cylinder: no step, so the corner at the box's end met three surfaces that leave a gap. At
+r 3.5, and for the boss, the hole's (boss's) circle touches the tangent edge at one point: the
+top face passes that vertex twice, and the tangent edge is two edges there.
+
+**Built.**
+- `step::Work::side_line`: a step end whose side is a cylinder with its axis along the wall (over
+  the step's height, within the tolerance): the edge up the end is the cylinder's ruling in the
+  wall, `sqrt(r^2 - d^2)` from the axis's foot on the old vertex's side, met with each face's new
+  plane; exact, closed form (the pin closes such an end through `step_gaps::close_loop_gap` on
+  its ruled wall). A wall missing or touching the cylinder, or an old vertex over the axis, keeps
+  the end refused.
+- `part::part` (the touch parting): a parted vertex where one edge runs on into another of the
+  same curve (the curves' own `==`) between the same faces is joined (`Draft::join_edges_at`):
+  the touch's other fan left it, so it is no corner. The tangent edge is one edge again and the
+  step runs its whole length; the hole's (boss's) circle is its own loop on the top.
+
+Mapping:
+- pin `offset_geometry_creation::is_step_across_edge` -> `scx_local::replace::step::Work::steps`
+  (partial: cylinder-side ends added; open curved rails, cones and spheres still not built)
+- pin `offset_geometry_creation::create_step_wall` -> `scx_local::replace::step::build` (partial,
+  as above; no change to the wall itself)
+- pin `step_gaps::close_loop_gap` -> `scx_local::replace::cap::build` + `step::Work::side_line`
+  (partial: a step end on a cylinder side along the wall now closed form)
+- pin `vertex_fans::split_moved_face_pinches` -> `scx_local::part::part` (partial: a parted
+  vertex left between two edges of one curve is joined)
+
+**Tests.** `shell_round_to_hole.rs`: `a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form`
+un-ignored (r 3.5 and r 4 to the pin's closed forms, 1e-9, scx_check Solid);
+`a_boss_touching_a_rounds_edge_on_the_open_face_shells_to_its_closed_form` ported (the pin's
+fourth #17892 test: 1287.730061686, closed form, Solid). The pin's crossing boss stays refused
+(`TopologyChanges`; the pin names it `TangentGapUncertified`, test-gaps line). None removed.
+
+**Routes taken (declared).** r 3.5 and the touching boss build through the replacement's
+existing refused-then-parted rerun (`replace_parting`, Owed::ScxRetry, PF1652): the shell does not
+part touches up front (`Pinches::Kept`, as the pin's shell splits none). r 4 builds through the
+shell's existing seam retry (Owed::PinRetry, RD51): its first try is refused `SeamPassed`. No new
+retry; both are recorded on the result.
+
+**Cost** (instructions:u, one pinned core, best of 3, op alone: the run with the shell less the
+run without it; scx's test build at its opt level 2, the pin's probe in release; one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| hole r 3.5 | 5.70M refused | 1.586G built | 7.901G |
+| hole r 4 | 2.733G refused | 5.778G built | 10.726G |
+| boss touching | 6.04M refused | 75.5M built | 5.703G |
+| boss crossing (refused both) | 1.336253741G | 1.336255085G (+0.0001%) | refused |
+
+Built cases are 0.20x, 0.54x and 0.013x the pin's op. retries: none new (r 3.5 and the touching
+boss take the existing ScxRetry parted rerun, PF1652; r 4 the existing PinRetry seam retry,
+RD51). slow-downs: none measured (the refused crossing case is unchanged); corpus case-cost not
+run (batch case-cost, coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## blend-ball2 port slice 2 as built (12-06, area-blend-ball2-2): PF1292, the partial-zone cap (pin #2652)
 
@@ -50065,6 +50128,46 @@ foot still reads no wedge and the pass skips there, as the pin's (`drop.success`
 - sampled: none. retries: none. slow-downs: elliptic r 3.5 built +0.34 % (the widened zone
   reading), declared. solidcore bugs: none. pin-shape: an unread wedge counts as no dip, as the
   pin's (scx idiom: owe the scan's Owed; it would refuse where the pin builds).
+
+## blend-ball2 port slice 3 as built (12-06, area-blend-ball2-3): PF1292, chamfers in the ball scan
+
+**What.** The pin makes every chamfer its constant-radius solver of two radii, the offsets fixed
+at the wedge it measures once (`prepare_chamfers_along`), and its `rolls_a_ball` reads the radii
+only: an equal chamfer rolls a ball, judged by checks 1 and 2 with progress over the feet alone
+(its section is not circular), and the dip pass runs on it; unequal ones are judged by check 1.
+scx's `judged_as` now reads the size alone the same way: `Size::Constant` of any section rolls
+(a chamfer of equal offsets, a conic or curvature-continuous round), `Size::Offsets` is check 1.
+`ball_is_regular_scan` is whole. Not judged, by decision: `Size::Setbacks` (setbacks held at every
+station) and `Size::ChordWidth` (a constant chord width): their ball's radius follows the wedge
+along the edge, while the pin judges fixed offsets measured at one wedge, a ball scx does not
+roll; the pin has no constant-chord-width solver at all.
+
+**Cases.** every-fillet-after-fillet-curvature-front-then-side-r3#3 (a curvature-continuous
+round, `Constant` with a non-circular section) moves `unsupported` (trace_rail, the station's
+series not enclosed) -> `refused` `trace_too_tight` naming 1.8107764259627233 (the pin refuses
+naming 1.8114941875470387); its rig row moves the same. pt-629037fc819560e5 `built sampled
+RibTrace` -> `built` is main's drift (main gives it too). pt-b1e4915796024ddd (the open shaft's
+flat-end chamfer of 2) is unchanged: unsupported at `trace_station` before the scan (the pin's
+refusal, Distance 0.977, is its open-end fit, not the scan's). No other row moved.
+
+**Tests.** New in scx-blend tests/ball_regular.rs: `unequal_offsets_tighter_than_the_side_name_its_radius`
+(test-gaps PF1292: a two-offset chamfer on a pin's rim refused naming the side's radius by
+check 1, the other way round built; an equal chamfer of 1.4 built, of 2 refused naming 1.5) and
+`a_fold_across_a_closed_rim_s_seam_is_refined_round_it` (test-gaps PF1292: the pin on a slope
+with its seam turned 0.03 either side of the fold; `refine` wraps past the rim's end, checked
+with a probe, and names 2 as with the seam away). None removed.
+
+**Cost** (instructions:u, best of 3, one core, slice 2 -> slice 3, op = test less setup). Equal
+chamfers, now scanned as the pin scans them: pin rim d 1.4 built 4.08e6 -> 5.45e6; d 2 refused
+2.16e6 -> 58.5e6 (the scan runs before the march's own focal refusal); X-pin 0.8 d 0.5 built
+7.438e9 -> 7.673e9 (+3.2 %); X-pin 0 d 0.6 built 8.422e9 -> 8.654e9 (+2.8 %); X-pin 0 d 1 built
+10.805e9 -> 11.039e9 (+2.2 %); X-pin 0.8 d 1 231.93e9 -> 232.19e9 (+0.1 %; still fails deep in
+the trace, `Rail { Order }`: a chord section's feet-only progress sees no fold there, as the
+pin's). Rounds unchanged. SD97 unchanged.
+
+- sampled: none new. retries: none. slow-downs: equal chamfers and constant non-circular rounds
+  pay the scan and dip pass (+2-3 % built on the X-pin, refusal of a too-large chamfer 2.2e6 ->
+  58.5e6 instructions), declared. solidcore bugs: none. pin-shape: none.
 ## boolean51 port slice 1 as built (12-06, area-boolean51-1): PF1647 rest, noise slabs inside a coincident face
 
 **Gap.** After BO45-1, 13 of the 22 seed-order runs of the #15049 cusp test refused `thinner_than_resolution`. In each, an edge of one side lies *inside* a face of the other (not along its edge), the face beside the edge is that face's coincident partner, and the sketch noise leaves a real slab between the two, about 2e-10 thick (seed 7 [1, 0]: s = -1.78e-10, faces 2/2 at (0, -54.5, 8.4)). `thin_at_contacts` asked that edge as a tangent line, where a wall between two voids is refused whether or not its solid is kept elsewhere.
@@ -50229,3 +50332,21 @@ Follows boolean49's handoff: the d 1e-5 union (R1, d <= z) refused `Defect(Build
 - Rows (d x shank/screw x U/S/I x both orders, d 0.5, 0.8, 0.86, 0.9, 0.95 and 1 zones): main refused U (both orders, shank and screw) at d 0.86, 0.9, 0.95 and 1 zones (16 rows, `Defect(Build)`); all now build flush (R1: dv = the crescent, 9d, within the wall-area x zone bound 2.8e-4), contract clean. S built and I ThinnerThanResolution at every d, as main. d 0.5 and 0.8 zones built on main and still do. boolean49's 32 rows (d 1.1e-5 to 2e-5) still build: `a_screw_off_its_hole_within_its_bands_is_built_in_both_orders` passes.
 - Tests: added `interference::a_screw_off_its_hole_within_the_zone_is_built_flush_in_both_orders` (d 0.5, 0.9 and 1 zones; U and S both orders within the bound; I refused ThinnerThanResolution), and scx-brep `check::geometry::tests::a_rim_ending_a_zone_past_the_seam_is_one_place_wherever_the_wall_is_sampled` (a wall sampled every eighth turn: 0.5, 0.9 and 0.99 zones are one place; 1.01 and 2 zones and 1e-3 still wrap). Existing wrap tests unchanged (`.width` read). No test removed.
 - sampled: none. retries: none. slow-downs: none (the check reads fewer samples). solidcore bugs: none new (PF670's row: the pin is no guide at these d). pin-shape: none (scx check; the pin has no such check).
+
+## blend-cases17 port slice 1 as built (12-06): PF1556 rest, blend B at the pin's bar
+
+- Re-check on main 0aeeeb1ce: the curved_end_face r 1 cases (PF1542's blend B) already build as the pin does.
+  BC16-3 narrowed the dip rule to crowds whose crossings are told apart, and BC16-1/2 certify the rib to the
+  caller's bound. The end face's cut is now the certified general-SSI rib (Krawczyk bound 1.41e-6, the rib
+  5.9e-8 off the round and 4.4e-8 off the cylinder), and the volume equals the truth bit for bit at c 7 and c 13,
+  both ends (697.2626841425339, 738.445279125415, 857.2626841425339, 898.445279125415). No reroute to the march is
+  needed (END RIB ROUTE ruling: fix where it fails, not by rerouting), so none is built.
+- Test change: `curved_end_face` r 1 goes back to the pin's 1e-12 volume bar (blend-cases11 had widened it by the
+  rib's bound, `L delta |p| / 3`); the rib checks stay (one rib on the cylinder, its record Certified or
+  RibTrace, the rib within its bound). Helper `rounds_to_truth_within_its_rib` renamed `rounds_to_truth_on_its_rib`;
+  only this file reads it. No test removed.
+- Left (tier L, not done): 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 stays built sampled
+  owed=RibTrace (its cusp ribs are marched); certifying it is tier L. PF1542's five defeature_replay cases are all
+  match-pin on main.
+- No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
+  solidcore bugs: none. pin-shape: none.
