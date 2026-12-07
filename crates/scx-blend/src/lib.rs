@@ -100,6 +100,7 @@ mod free_cap;
 mod geom;
 mod handoff;
 mod insert;
+mod join_gap;
 pub mod keep_edge;
 mod keep_features;
 mod keeps_nothing;

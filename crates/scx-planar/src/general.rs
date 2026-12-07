@@ -871,7 +871,10 @@ pub(crate) fn area_term(seg: &Segment, o: Point2) -> (f64, f64) {
 }
 
 /// A cubic's tangent keeps within an open half turn: its control legs' directions are all
-/// proved on the positive side of the bisector of its end legs (both non-zero).
+/// proved on the positive side of the bisector of the hull's extreme legs (the most clockwise
+/// and the most counter-clockwise leg). The tangent is a convex combination of the legs, so
+/// it stays in their cone; the extreme legs, not the end legs, bound that cone (an S-cubic's
+/// end legs are parallel while its middle leg turns away).
 pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
     match *seg {
         Segment::Cubic { start, c1, c2, end } => legs_turn_less_than_half(&[start, c1, c2, end]),
@@ -890,8 +893,10 @@ pub(crate) fn cubic_turns_less_than_half(seg: &Segment) -> bool {
 }
 
 /// A Bézier's tangent keeps within an open half turn: its control legs' directions are all
-/// proved on the positive side of the bisector of its end legs (both non-zero); an inner leg
-/// of zero length is no direction.
+/// proved on the positive side of the bisector of the hull's extreme legs. The end legs must
+/// be non-zero (they are the tangent at the ends); an inner leg of zero length is no direction.
+/// The extreme legs are picked by exact cross products, and the final dot test proves every
+/// leg on the bisector's positive side, so a wrong pick can only refuse, never accept.
 fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
     let legs: Vec<(IP, bool)> = controls
         .windows(2)
@@ -900,18 +905,29 @@ fn legs_turn_less_than_half(controls: &[Point2]) -> bool {
             _ => (IP::exact(Point2::new(0.0, 0.0)), true),
         })
         .collect();
+    let last = legs.len().saturating_sub(1);
     let (Some(&(d0, _)), Some(&(dn, _))) = (legs.first(), legs.last()) else {
         return false;
     };
-    let n0 = d0.norm2();
-    let nn = dn.norm2();
-    if n0.pos() != Verdict::Yes || nn.pos() != Verdict::Yes {
+    if d0.norm2().pos() != Verdict::Yes || dn.norm2().pos() != Verdict::Yes {
         return false;
     }
-    let u = d0
-        .scale(Iv::exact(1.0).div(n0.sqrt()))
-        .add(dn.scale(Iv::exact(1.0).div(nn.sqrt())));
-    let last = legs.len() - 1;
+    // the most clockwise and most counter-clockwise non-zero legs
+    let (mut cw, mut ccw) = (d0, d0);
+    for &(d, zero) in &legs {
+        if zero {
+            continue;
+        }
+        if cw.cross(d).neg_sign() == Verdict::Yes {
+            cw = d;
+        }
+        if ccw.cross(d).pos() == Verdict::Yes {
+            ccw = d;
+        }
+    }
+    let u = cw
+        .scale(Iv::exact(1.0).div(cw.norm2().sqrt()))
+        .add(ccw.scale(Iv::exact(1.0).div(ccw.norm2().sqrt())));
     legs.iter()
         .enumerate()
         .all(|(i, &(d, zero))| (zero && i != 0 && i != last) || u.dot(d).pos() == Verdict::Yes)

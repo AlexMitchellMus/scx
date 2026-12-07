@@ -284,7 +284,7 @@ impl Rules {
             return None;
         }
         let sag = match self.kind {
-            Kind::Ruled { r0, slope, .. } => {
+            Kind::Ruled { r0, slope, slant } => {
                 // Each corner off the apex: its angle and radius. An apex has no angle,
                 // and its radius is 0, so it adds nothing to the bound below.
                 let mut at = [(0.0, 0.0); 3];
@@ -317,15 +317,32 @@ impl Rules {
                 // A point of the triangle at weights `w` lies `sum w_i rho_i - |sum w_i b_i|`
                 // inside the surface along its radius (`b_i` a corner's offset from the
                 // axis): concave in `w`, and at most `max_i (rho_i - d . b_i)` for every unit
-                // `d`. With `d` at the middle of the span that is the largest
-                // `2 rho_i sin²((phi_i - mid) / 2)`.
+                // `d`. With `d` at angle `theta` that is the largest
+                // `2 rho_i sin²((phi_i - theta) / 2)`: a bound at every `theta`, so the least of
+                // it at the middle of the span and where two corners' terms meet ([`meets`]:
+                // corners at unequal radii, a cone's two rims, meet off the middle). That depth
+                // is along the radius: the point is nearer the surface's line through its height
+                // in their meridian plane, by the cosine of the line's slant ([`slanted`]).
+                let worst = |theta: f64| {
+                    at.iter()
+                        .map(|&(phi, rho)| {
+                            let s = sin(0.5 * (phi - theta));
+                            2.0 * rho * s * s
+                        })
+                        .fold(0.0, f64::max)
+                };
                 let mid = 0.5 * (lo + hi);
-                at.iter()
-                    .map(|&(phi, rho)| {
-                        let s = sin(0.5 * (phi - mid));
-                        2.0 * rho * s * s
-                    })
-                    .fold(0.0, f64::max)
+                // On a cylinder every corner is at one radius: the middle is the least. Elsewhere
+                // the meets are read only for a triangle the middle does not hold.
+                let at_mid = slanted(worst(mid), slant);
+                if slope == 0.0 || at_mid <= self.chord * (1.0 + SLACK) {
+                    at_mid
+                } else {
+                    slanted(
+                        meets(&at).fold(worst(mid), |b, theta| b.min(worst(theta))),
+                        slant,
+                    )
+                }
             }
             Kind::Round {
                 rho,
@@ -386,7 +403,7 @@ impl Rules {
             return true;
         }
         let sag = match self.kind {
-            Kind::Ruled { r0, slope, .. } => {
+            Kind::Ruled { r0, slope, slant } => {
                 if a.2 || b.2 {
                     return false;
                 }
@@ -405,7 +422,7 @@ impl Rules {
                 };
                 let rho = if within { ra.max(rb) } else { ra.min(rb) };
                 let s = sin(0.25 * span);
-                2.0 * rho * s * s
+                slanted(2.0 * rho * s * s, slant)
             }
             Kind::Round { rho, pinch, .. } => {
                 if !(a.2 || b.2) && (self.u.angle(b.0.x) - self.u.angle(a.0.x)).abs() >= PI {
@@ -433,6 +450,33 @@ impl Rules {
         };
         sag > self.chord * (1.0 + SLACK)
     }
+}
+
+/// The angles between each two of a ruled triangle's corners `(phi, rho)` where their terms
+/// `2 rho sin²((phi - theta) / 2)` of [`Rules::bound`] meet, to second order in the angles
+/// (weighted by `sqrt(rho)`). Every angle gives a bound; the least is near these.
+fn meets(at: &[(f64, f64); 3]) -> impl Iterator<Item = f64> + '_ {
+    [(0, 1), (1, 2), (0, 2)].into_iter().filter_map(|(i, j)| {
+        let (&(pi, ri), &(pj, rj)) = (at.get(i)?, at.get(j)?);
+        let (wi, wj) = (sqrt(ri), sqrt(rj));
+        let theta = (wi * pi + wj * pj) / (wi + wj);
+        theta.is_finite().then_some(theta)
+    })
+}
+
+/// A ruled surface's distance bound from a point `depth` inside it along its radius.
+///
+/// Why it is an upper bound: the radius `rho(z) = r0 + slope z` is affine in the height, so a
+/// point of a triangle at weights `w` has `sum w_i rho_i = rho(z)` at its own height `z`, and
+/// [`Rules::bound`]'s depth is at least `rho(z) - r`, `r` its distance from the axis. In the
+/// point's meridian plane the surface holds the straight line `r = rho(z)` (a generator), at
+/// angle `a` to the axis with `cos a = 1 / slant` (`slant = sqrt(1 + slope²)`, 1 on a
+/// cylinder). A point at horizontal distance `rho(z) - r` from a line at angle `a` to the
+/// vertical is `(rho(z) - r) cos a` from it, and the foot lies on the surface (its radius is
+/// `r + (rho(z) - r) cos² a >= 0`, the same nappe), so the distance to the surface is at most
+/// `depth / slant`.
+fn slanted(depth: f64, slant: f64) -> f64 {
+    depth / slant
 }
 
 /// A triangle within its bounds.
@@ -1236,7 +1280,11 @@ pub(crate) fn curved_face(
     // triangulation fails.
     let rows = |s: &mut Points| cylinder_rows(rules, surface, lo, hi, scale, s);
     let fallback: Option<&dyn Fn(&mut Points)> = match rules.kind {
-        Kind::Ruled { slope, .. } if slope == 0.0 && rules.edge.is_none() => Some(&rows),
+        Kind::Ruled { r0, slope, .. }
+            if rules.edge.is_none() && no_cone_rows(rules, r0, slope, lo.y, hi.y) =>
+        {
+            Some(&rows)
+        }
         _ => None,
     };
     let plain = |c: &Corners| rules.bound(surface, c);
@@ -2829,7 +2877,7 @@ fn cylinder_rows(
     scale: (f64, f64),
     s: &mut Points,
 ) {
-    let Kind::Ruled { r0, slant, .. } = rules.kind else {
+    let Kind::Ruled { r0, slope, slant } = rules.kind else {
         return;
     };
     let (phi0, phi1) = (rules.u.angle(lo.x), rules.u.angle(hi.x));
@@ -2838,7 +2886,8 @@ fn cylinder_rows(
         return;
     }
     let du_per_rad = (hi.x - lo.x) / span_u;
-    let rho = r0.abs();
+    // A cone's at its wider rim, so a triangle between two rows passes at its larger radius.
+    let rho = (r0 + slope * lo.y).abs().max((r0 + slope * hi.y).abs());
     let dphi = SIDE * rules.ruled_step(rho);
     let dv = ROW * dphi * rho / slant;
     let n = ((hi.y - lo.y) / dv).ceil();
@@ -2854,6 +2903,15 @@ fn cylinder_rows(
         k += 1.0;
     }
     place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+}
+
+/// Whether a ruled face asked no edge length has no rows of its own: a cylinder, or a cone
+/// between rims within [`RATIO`] of each other, neither at its apex ([`cone_rows`] lays
+/// none), whose first triangulation failing gets [`cylinder_rows`] at its wider rim.
+fn no_cone_rows(rules: &Rules, r0: f64, slope: f64, y0: f64, y1: f64) -> bool {
+    let (a, b) = ((r0 + slope * y0).abs(), (r0 + slope * y1).abs());
+    let (small, wide) = (a.min(b), a.max(b));
+    slope == 0.0 || (small > rules.chord && wide / small <= RATIO)
 }
 
 /// A cone face's rows when no edge length is asked: between rims whose radii differ by more

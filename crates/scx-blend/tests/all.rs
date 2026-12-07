@@ -175,6 +175,7 @@ mod taken_whole;
 mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;
+mod tiny_arc_chamfer;
 mod too_large;
 mod torus_ball_corner;
 mod torus_corner;
