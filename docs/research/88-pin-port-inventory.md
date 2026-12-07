@@ -60457,3 +60457,46 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+## ledger-blend-52 slice 2 (12-06): PF1972 probed, no case (not ported)
+
+- PF1972: overflow_first's lead and second passes go through `blend_once`, so a single open
+  round beside a cylinder takes no seam turn there (`seam_pieces::off_open_round`), where the
+  pin's `together` pass (overflow None, no Roll-over step) would. Probed by routing both passes
+  through the turn (a `blend_pass` beside `blend_once`) with a marker where it fired: it fired
+  in no fillets pin test, no fillets corpus case, no rig case and no scx-blend overflow, plate,
+  seam or roll test, and no count line moved. No pin-built case differs, so the turn is not
+  ported (the brief's condition); PF1972 stays open with this census, and the
+  `chain_seams::seam_turns_for_open_round` row stays partial. A case would be a round that
+  overflows a face and goes first, alone, on an open edge beside a cylinder whose seam its End
+  can reach, with another ask that does not overflow.
+- the case tried on the pin: a plate 40 x 20 x 3 with vertical corners of radius 4 less a
+  groove (x -10..10, y 1..3, z 1 up), its front top edge rounded 1.2, 1.5 or 2.5 (over the
+  groove's front edge), alone and with the back top edge at 0.5. The pin builds all eight;
+  scx builds 0.5 (to 4e-11 of the pin) but refuses every overflowing radius alone too
+  (`Unrolled{Off, Cap}` at the edge's end vertex), so the gap is in scx's roll handling of one
+  open round, not the overflow-first pass (PF2007, probe in coord notes area-ledger-blend-52 handoff); PF1972
+  stays unreached.
+
+## ledger-blend-52 port slice 3 as built (12-06, area-ledger-blend52-3): the chamfer plane the deeper at a side turn (BL22b)
+
+- probe: the pin's `chamfer_sides` on `chamfer_turn`'s arc-and-front part (both walls), the arc
+  chamfered 1 along the top and `second` on the wall, the upright 1 along the front or the wall
+  and `second` on the other, `second` 0.5, 1, 2: the pin builds all 12 (8 faces, valid). scx
+  built 6 (the cone the deeper, LB45-1) and refused the other 6 at the route (`Corner{Turn}`,
+  the plane the deeper).
+- pin -> scx: `calc_nx2_vert_fillet_x_fillet_with_context`'s `FilletXSideFace` edge where the
+  deeper is the plane chamfer -> `turn::exact_side_turn` with `turn::planes_cut` (the plane
+  chamfer cut by the cone chamfer's side face, a plane: their line, closed form),
+  `turn::rail_on_plane` (the shallower side rail, a circle on the top, stopped where it crosses
+  the plane chamfer: `A cos t + B sin t = D`, the root nearest its end), and
+  `turn::between_rails` reading a plane chamfer across its two line rails.
+  `turn::chamfer_side_turn` routes either order (the other's side face a plane).
+- result: all 12 build, to 1e-12 of the pin's volumes (measured 1e-13 or better).
+- tests: `chamfer_turn::the_arc_and_the_upright_build_whichever_is_deeper` (the 12 against the
+  pin's recorded volumes). Changed on purpose: `chamfer_turn::an_arc_and_the_upright_at_its_end_mitre_across_the_wall`
+  asserted the apart placement (front set 1e-3 further, the plane the deeper) refused
+  `Corner`; it now builds (as the pin does) and is checked to take a little more than the
+  meeting chamfers' closed form. Removed: none.
+- sampled: none new (the cut is closed form; the mitre is the existing cone-plane section).
+  retries: none. slow-downs: none on routes that built before (the new arms run only where
+  the deeper is a plane chamfer, which was refused). solidcore bugs: none. pin-shape: none.
