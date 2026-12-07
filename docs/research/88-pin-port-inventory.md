@@ -54830,3 +54830,17 @@ Refusals: the pin refuses 9 faces by its chamfer heuristics, in `delete_fillet_c
 Not portable: the pin's unit tests of the classifier's internals (`a_box_edge_chamfer_has_its_first_and_third_edges_as_sides`, `a_frustum_top_is_ambiguous`, `a_groove_flank_is_no_chamfer`, `profile_lines_of_the_coaxial_surfaces` and the like). scx has no classifier for them to test. The draft half of #26102 (`gusset_bracket_with_root_rounds_drafts_all_configurations`, scx-offset) goes to test-gaps.
 
 - sampled: none. retries: none (no code changed). slow-downs: none (no code changed). solidcore bugs: none (the pin's refusals are its heuristics, not wrong answers). pin-shape: none.
+
+## ledger-brep-1 port slice 3 as built (12-06, area-ledger-brep-3): repin1 brep rows mapped by their parents
+
+- No code. 24 brep rows new at pin 303f928276 (1200 loc) are each a repin split or a helper of a function the ledger already maps, so each takes its parent's state and target (JUDGED, PI-brep):
+  - `edgeuse::p3::evaluate_binormal_in` (441): evaluate_binormal_uv's body, moved by the repin to defer its edits (LazyBrep); replaced, `scx_blend::chain::read`, as evaluate_binormal_uv.
+  - The temporary move to the origin and back (#22596): `edgeuse::p3::prove_temporary_move`, `before_temporary_move`, `edge_move_content`, `edge_move_contents`, `brep::p5::transform_temporarily`, `KeptGeometry::before`, `KeptGeometry::after`, `same_bits` (249). Not-needed: scx never shifts the operands (area-ledger-boolean-1 marked the boolean's own temporary move not-needed).
+  - `edgeuse::p3::cover_moved_trims_in` (25): cover_moved_trims with the temporary move's modes; replaced, `write_pcurves_fitting`, as cover_moved_trims.
+  - Memo keys of given geometry: `fit_gap_surface_key_of`, `fit_gap_edge_digest_of`, `gap_sample_key_of` (38); replaced, `scx_brep::op` Memo, as their parents.
+  - Sampled gap speed-ups: `edgeuse::p1::blend_gap_samples`, `BlendGapSample::take`, `max_gap_sample_at`, `heal::gap::blend_drop` (172); replaced, `scx_check::gaps::edge_gaps` (certified bounds, not samples), as `surface_drop`. `face::p2::sampled_trim_gap` (53), the uncertified "Certify geometry off" measure, is not-needed: scx has no uncertified mode.
+  - Notifications limited to some loops: `face::p3::notify_loops`, `loopuse::face_notify_edit_loops` (116); replaced as `face::p3::notify` and `face_notify_edit`.
+  - The proofs of the span a vertex carry adds (#21898): `edgeuse::p3::curve_face_gap_bound`, `vertex::added_span`, `added_span_reaches`, `added_span_bounds` (106); replaced, `Draft::join_edges`, as `carry_far_edge_ends` (an scx edge re-trims on its own curve; the draft's finish checks the body).
+- Left: `edge::lamina_side_at_edge` (its reader `query::edge::lamina_side_classify_at_edge` is unmapped in bodyq) and `brep::p4::shrink_folded_faces` (its test `fails_net_fold_test` is unmapped in surface): they go with those areas' rows. `local_operation::offset_seam_within` needs an offset-surface seam certificate; `seam_turn::sphere_seam_split` and `edges_arc_off_axis` serve the blend seam-pieces join.
+- Tests: none added or removed (ledger only). Cost: none (no code).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
