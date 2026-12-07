@@ -221,3 +221,88 @@ fn refusals() {
         assert_eq!(e(&at, &h).name(), "spine_skin_subdivisions");
     }
 }
+
+/// The circle of radius `r` in the frame's `y`-`z` plane (`x = 0`), rational quadratic.
+fn frame_ring(r: f64) -> NurbsCurve<3> {
+    let c = ring(0.0);
+    NurbsCurve::new(
+        c.knot_vector().clone(),
+        c.points()
+            .iter()
+            .map(|[x, y, _]| [0.0, r * x, r * y])
+            .collect(),
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap()
+}
+
+/// Nine-and-more rational circles placed round a half circle of radius 3 (`z` carried up) on a
+/// spine whose parameter runs `[0, span]` over it; the worst distance of the skin from the torus
+/// of tube radius 1.
+fn torus_error(derivs: SpineDerivs, span: f64) -> f64 {
+    let (big, small) = (3.0, 1.0);
+    let spine = {
+        let c = ring(0.0);
+        let knots = c
+            .knot_vector()
+            .knots()
+            .iter()
+            .map(|k| 2.0 * span * k)
+            .collect();
+        NurbsCurve::new(
+            KnotVector::new(2, knots).unwrap(),
+            c.points()
+                .iter()
+                .map(|[x, y, z]| [big * x, big * y, *z])
+                .collect(),
+            c.weights().map(<[f64]>::to_vec),
+        )
+        .unwrap()
+    };
+    let rings: Vec<_> = (0..17).map(|_| frame_ring(small)).collect();
+    let profiles = CompatibleCurves::from_curves(&rings).unwrap();
+    let at: Vec<f64> = (0..17).map(|k| span * f64::from(k) / 16.0).collect();
+    let mut spec = how(derivs, 3);
+    spec.align = Some(Align {
+        normal: Vec3::Z,
+        subdivisions: 4,
+    });
+    let s = skin_along_spine(&profiles, &spine, &at, &spec, res()).unwrap();
+    assert_eq!(s.owed, Some(Owed::SpineFrame));
+    assert!(s.skinned.through < 1e-9, "{derivs:?}");
+    let sur = &s.skinned.surface;
+    grid()
+        .map(|uv| {
+            let [x, y, z] = sur.point(uv, AT).unwrap();
+            (fmath::hypot(fmath::hypot(x, y) - big, z) - small).abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn rational_profiles_placed_round_a_circle_spine_skin_a_torus() {
+    // TG8: seventeen rational circles drawn in the frame's y-z plane, placed on a half circle
+    // (the spine's parameter running over [0, 1] as the skin's does), skinned with no
+    // derivative, the spine's at the ends and at every profile: every skin point is on the
+    // torus to the skin's own interpolation error (measured 4e-6, 1.7e-4, 1.9e-5).
+    for (derivs, bar) in [
+        (SpineDerivs::None, 1e-5),
+        (SpineDerivs::Ends, 5e-4),
+        (SpineDerivs::All, 1e-4),
+    ] {
+        let worst = torus_error(derivs, 1.0);
+        assert!(worst < bar, "{derivs:?} {worst}");
+    }
+}
+
+#[test]
+#[ignore = "TG8: All holds the spine's derivative per spine parameter, not per skin parameter: off the torus by 2.5e-3 when the spine runs [0, 0.5] over the half circle"]
+fn the_held_derivative_does_not_depend_on_the_spines_parameter_scale() {
+    // The same skin on the same placed profiles, only the spine reparametrised: the surface
+    // must not change. It does: 1.9e-5 for a spine on [0, 1], 2.46e-3 for one on [0, 0.5].
+    let (even, halved) = (
+        torus_error(SpineDerivs::All, 1.0),
+        torus_error(SpineDerivs::All, 0.5),
+    );
+    assert!(halved < 10.0 * even.max(1e-5), "{even} {halved}");
+}

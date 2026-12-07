@@ -51623,6 +51623,39 @@ pin-shape: none.
 - Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
   at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.
 
+## PF123 slice 6 as built (2026-12-06): STEP cancel (#25377) and a region's reach (#25657)
+
+The last two queued parts of PF123 (area-pf123f-1).
+
+**#25377, STEP Cancel stops the shell orientation check.** scx already passed the stop into the
+shell volume sign, and the pin's test was ported (dd039b18f), but a stopped build could still end
+on a body decided short (a join `short` left unmade under the stop) or be built again. Now, as the
+pin does:
+- `assemble::Assembler::finish_draft` checks the stop before each shell's volume sign (the pin's
+  check on entering `shell_volume_positive`);
+- `build::run` ends with the new typed `BuildError::Cancelled` ("STEP import cancelled",
+  `step_cancelled`, kind `Cancelled`) whenever the stop is set at its end, whatever the finish gave
+  (the pin's `read_at`);
+- `build_closing_gaps` does not close a stopped build again (the pin's `read_with`), and `import`
+  starts no body after the stop: each is `Unbuilt` with `Cancelled`. `build_as_surfaces` already
+  kept a stopped refusal.
+The pin's `read_with` finer read is still not ported (ledger `partial`, as before).
+
+**#25657, a planar region's certified reach along a direction.** scx had the older pin's
+`region_inward_bound` as `scx_planar::inward_bound`, capped at 0; the pin replaced it with
+`prism::reach::region_reach_lower`, uncapped (its one caller, SolidCraft's frame bend clearance,
+caps it). The module is now `scx_planar::reach`: `reach_lower` and `reach_lower_along` (the
+pin's `projected_direction`), uncapped, refusing `ReachError::NotFinite`; one implementation. No
+scx library caller used the old names.
+
+- Tests: `tp_step::cancelling_step_import_interrupts_the_shell_volume_check` now asserts the
+  build's own `Cancelled` and its text, that `build_closing_gaps` does not rebuild, and that
+  `import` (plain and closing-gaps with refused-as-surfaces) builds nothing under a stop.
+  `inward_overlap::a_rectangle_s_bound_is_its_nearest_corner` now expects the uncapped 1;
+  `a_region_ahead_reaches_from_its_near_side` is new. #25657 has no pin tests.
+- Not portable: the pin's `CancelToken::after_polls(2)` (a stop set after a set number of polls);
+  scx's `Stop` is a flag, so the stop mid-build is tested only as set from the start (test-gaps).
+- Cost: none added to a build without a stop (one flag read per shell and per body).
 ## PF1715 as built (12-07, blend-determ1 slice 1)
 
 No order or shared-state dependence found: the rows reported as drift were stale count lines,
@@ -51682,3 +51715,16 @@ other; the exact phased map could answer it (SD117, `// perf:` at `runs_along`; 
 sampled: none. retries: none (the phased carry is chosen up front by kinds, not after a failure). slow-downs: as in
 Cost (proved_along on helix nets). solidcore bugs: none. pin-shape: none. Open: round threads, laws, unequal pitch, a
 crest's ruling over a whole turn.
+## area pf19b1 port slice 1 as built (12-06): PF19-b, the pin's boolean fixes #18494, #23099, #23419, #23481, #23576
+
+Each of the five pin PRs was read with its tests and run in scx. Each fix patches a pin route that scx built differently: proto-topology edge sameness, the drop lib's clamped UV tangents, SMLib's Face->Vertex chart, the drop's foot at a turned profile's axis, and the merge driver and the enclosure's coil cells. No kernel code changes; the slice ports the PRs' tests. Two tests found gaps, and each test holds scx's answer of today and names its row: PF1731 (the #23204 cut) and PF1732 (the 281-turn coil).
+
+| Pin PR | Pin change | scx | Test |
+|---|---|---|---|
+| #18494 | `proto.rs` (`are_same_curve`, the proto manager): two arcs with the same ends, cut by the y hole's seam, were taken for one edge; the cut refused at d = -1e-5, -2e-5 | already present: contacts and sections are found exactly or certified (ledger: replaced) | `scx-boolean` `ops_cases::a_hole_whose_axis_misses_an_equal_crossing_hole_by_a_hair_cuts` (ported, all nine misses, closed form within the pin's 3e-5) |
+| #23099 | `surface_drop_lib` p1/p3: the dropped tangent edge's UV polygon left the round's domain by 2e-16..7e-7 | already present: rig `booleans/22816-...` built, rig=pass | `scx-blend` `law::a_hole_through_a_variable_round_on_a_frustums_rim_cuts_on_either_side` (ported: four holes, mirror volumes within 1e-7, closed-form bounds); the round is shared with `a_law_on_a_rim_closed_on_itself_runs_from_its_vertex` through `frustum_with_a_variable_rim_round` |
+| #23419 | `query/face/p2.rs` `point_classify_with_topology`: a vertex's drop on a closed face named the seam's far side; the pin's check refused a valid cut | already present: scx_check reads each face on its own chart (ledger: replaced by `scx_brep::boundary::classify`) | `scx-difftest` `t_booleans::a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid` (ported on the pin's traced operands, `ops-data/issue_23204_rounded_revolve_cut.bodies.json.gz`, added to `sync-pin-cases`). The cut is Solid, the import scope is clean, it keeps the contract and its volume is 15724.043506. **PF1731:** the full scope finds 2 sampled `TrimShape` `Sharp` trims on the new edges near (-6, 11.5, -12) and its mirror. Edge 55 is Measured at 2.8e-5; edge 59 is Certified at 2e-7 and ends 3e-5 off the mirror vertex, so the two sides differ. Counts are 16/42/27 against the pin's 18/43/27. The test holds this answer |
+| #23481 | drop curve and surface point solve at a turned profile's axis ("the drop found no foot point") | already present: rig `booleans/23492-*` (3) and `sweeps/23057-*` (4), the PR's seven kernel cases, all built truth, rig=pass | covered by `t_rig` (the PR has no other test) |
+| #23576 | merge driver (coincident tubes, mirrored curved walls), enclosure (multi-turn coil), sweep bridges | bridges: nurbs slice 26; `tighten_monotone`: as built above; joins already present; the coil is PF1732 | `scx-boolean` `flush_joins` (new file: tubes end to end, coaxial and tilted 1 degree; mirrored tabs on a hollow cylinder's inner wall; one at a time and `boolean_all`); `scx-make` `screw::a_lead_screw_coil_of_281_turns_is_refused_too_fine`. **PF1732:** scx refuses the 281-turn coil `TooFine { spans: 12001 }` because `procedural/screw.rs` `MAX_SPANS` (12 000) caps the whole wall; ruled (a), a per-turn bound. The test holds the refusal; the pin builds it. Not portable: `crates/engine` and `crates/kernel` tests (SolidCraft app and SMLib adapter, not kernel) |
+
+sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.

@@ -1498,3 +1498,79 @@ fn a_boolean_without_its_op_or_two_inputs_is_bad_data() {
         assert_eq!(scx_run(c), Land::Input(c.bad.clone().unwrap()), "{}", c.key);
     }
 }
+
+/// The traced operands of pin #23419 (`issue_23204_rounded_revolve_cut`): the part and the
+/// tool a 360 degree revolve cut is handed, after the profile's corner arc ends were rounded
+/// to 9 decimals (2.5e-10 off the arcs), opened with the heal as the pin's test does.
+fn rounded_revolve_operands() -> (Brep, Brep) {
+    let doc = Document::default();
+    let gz = std::fs::File::open(
+        super::pin_cases::ops_data().join("issue_23204_rounded_revolve_cut.bodies.json.gz"),
+    )
+    .unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut text)
+        .unwrap();
+    let all: serde_json::Map<String, Json> = serde_json::from_str(&text).unwrap();
+    let healed = |key: &str| -> Brep {
+        let r = scx_import_sc::record::Brep::from_value(&tree(&all[key]).unwrap()).unwrap();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_import_sc::open(&r, scx_import_sc::Trust::Heal, &mut cx)
+            .unwrap()
+            .body
+    };
+    (healed("part"), healed("tool"))
+}
+
+/// Pin #23419 (`a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid`, solidcraft#23204):
+/// the cut builds one body, which the pin's check refused at Face->Vertex because a vertex's
+/// drop on a closed face named the seam's far side. scx's check reads every face on its own
+/// chart: the cut has no finding of `scx_check`'s import scope, keeps the contract, and has
+/// the unrounded profile's volume, 15724.04351, within the pin's 1e-3.
+///
+/// Not yet the pin's answer (PF1731): the full scope finds two sampled `TrimShape`
+/// `Sharp` trims on the cut's new edges near (-6, 11.5, -12) and its mirror, and the cut has
+/// 16 faces and 42 edges where the pin has 18 and 43 (27 vertices both). The test holds
+/// those as they are, so a change to either fails it.
+#[test]
+fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
+    let (part, tool) = rounded_revolve_operands();
+    let cut = boolean_of(&part, &tool, BooleanOp::Subtract).unwrap();
+    let doc = Document::default();
+    let found = |scope| scx_check::check(&cut, &mut PlainCx::new().cx(&doc), scope).unwrap();
+    let import = found(scx_check::Scope::Import);
+    assert!(
+        import.list.is_empty() && import.undecided.is_empty(),
+        "{import:?}"
+    );
+    scx_check::contract(
+        &cut,
+        &mut PlainCx::new().cx(&doc),
+        scx_check::Contacts::Refused,
+    )
+    .unwrap();
+    let solids = cut.regions().filter(|r| r.is_solid()).count();
+    assert_eq!(solids, 1);
+    let v = scx_volume(&cut).unwrap();
+    assert!((v - 15724.04351).abs() < 1e-3, "volume {v}");
+    let full = found(scx_check::Scope::Full);
+    let sharp = full
+        .list
+        .iter()
+        .filter(|f| {
+            matches!(
+                f,
+                scx_check::Finding::TrimShape {
+                    fault: scx_check::TrimFault::Sharp,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!((sharp, full.list.len()), (2, 2), "{full:?}");
+    let counts = [cut.faces().len(), cut.edges().len(), cut.vertices().len()];
+    assert_eq!(counts, [16, 42, 27]);
+}

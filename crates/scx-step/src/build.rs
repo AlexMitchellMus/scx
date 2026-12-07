@@ -59,7 +59,8 @@ struct Reading<'a> {
 ///
 /// [`BuildError`]: a kind a later task reads ([`BuildError::Pending`]), an entity or
 /// geometry the body cannot be made of, a gap the budget leaves undecided, a shell that
-/// cannot be oriented, or records that do not finish.
+/// cannot be oriented, or records that do not finish; [`BuildError::Cancelled`] where
+/// `cx.stop` was set before the build ended.
 pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
     let (body_out, parts) = run(ex, body, cx, None)?;
     finished(body, body_out, parts, None, cx)
@@ -82,9 +83,15 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
 ///
 /// # Errors
 ///
-/// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid.
+/// As [`build`]; [`BuildError::Stitch`] where the stitch refuses or cannot close a solid. A
+/// build that ends with `cx.stop` set is not closed: its result stands.
 pub fn build_closing_gaps(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Built> {
-    match build(ex, body, cx) {
+    let built = build(ex, body, cx);
+    // A stopped build is not built again (the pin's `read_with`, #25377).
+    if cx.stop.is_set() {
+        return built;
+    }
+    match built {
         Err(BuildError::Unfinished(_) | BuildError::NotOrientable { .. }) => close(ex, body, cx),
         Ok(built) if body.kind == SolidOrSheet::Sheet && !open_edges(&built.body).is_empty() => {
             close(ex, body, cx)
@@ -380,11 +387,19 @@ fn run(
             b.asm.add_face(f);
         }
     }
-    b.asm.finish(cx)
+    let finished = b.asm.finish(cx);
+    // A step that saw the stop may have decided short of its answer (a join left unmade, a
+    // sign not refined), so a stopped build has no body, whatever the finish gave (the pin's
+    // `read_at`, #25377).
+    if cx.stop.is_set() {
+        return Err(BuildError::Cancelled);
+    }
+    finished
 }
 
 /// Reads `ex` and builds each body it lists, once. A body that cannot be built is
-/// [`Unbuilt`] with its cause, and the rest are built; the report's
+/// [`Unbuilt`] with its cause, and the rest are built, until `cx.stop` is set: every body
+/// after that is [`BuildError::Cancelled`] without being started. The report's
 /// [`raised`](crate::ImportReport::raised) holds every built body's raises in entity order.
 ///
 /// # Errors
@@ -399,6 +414,14 @@ pub fn import(
     let mut built = Vec::new();
     let mut unbuilt = Vec::new();
     for body in &read.bodies {
+        // Once the stop is set no further body is built: each is cancelled.
+        if cx.stop.is_set() {
+            unbuilt.push(Unbuilt {
+                entity: body.entity,
+                why: BuildError::Cancelled,
+            });
+            continue;
+        }
         let made = if opts.close_gaps {
             build_closing_gaps(ex, body, cx)
         } else {
