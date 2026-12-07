@@ -45,7 +45,7 @@ use super::build::LoftEnd;
 use super::build::{LoftCertificate, MAX_DEGREE};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Grid, Points, cap_face, finish_solid, mean, one_point};
+use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, one_point};
 use super::leave::{Leave, leaves_of, left};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -1069,7 +1069,7 @@ fn written(
             across,
             shift,
             points,
-            flat: Some(zone),
+            flat: Flat::Sheet(zone),
         }
         .write(&mut asm)?;
         let bands = vs.len() - 1;

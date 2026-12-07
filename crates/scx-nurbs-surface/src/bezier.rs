@@ -1,0 +1,338 @@
+// Written for solidcorex. Apache-2.0.
+//! A NURBS surface's Bézier patches with certified error bounds: each knot span pair's
+//! homogeneous points `(w P, w)`, read off the B-spline by blossoming (each Bézier point is
+//! the blossom `f(a^(p - k), b^k)` of the span `[a, b]`, by de Boor's levels), in `u` and
+//! then in `v`. Unclamped knots need nothing more. Every coefficient carries its own bound
+//! of its distance from the exact one: a step at a knot is exact, and a step is taken from
+//! its nearer end, so a tiny weight's coefficient keeps a tiny error beside a large one.
+//!
+//! The patches feed the certified hulls ([`crate::hull`]) and, in `scx-surface`, the point
+//! inversion's branch and bound and the certificates.
+
+use core::cmp::Ordering;
+
+use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+
+use crate::{NurbsSurface, ParamAxis};
+
+/// A homogeneous point `(w x, w y, w z, w)`.
+pub type H = [f64; 4];
+
+/// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
+/// (`(p + 1) x (q + 1)`, row `i` along `u`).
+#[derive(Clone, Debug)]
+pub struct Patch {
+    /// The low corner of the uv rectangle.
+    pub lo: Point2,
+    /// The high corner of the uv rectangle.
+    pub hi: Point2,
+    /// The degrees `(p, q)` in `u` and `v`.
+    pub degrees: (usize, usize),
+    /// The homogeneous points with their error bounds, index `i (q + 1) + j`.
+    pub net: Vec<Hb>,
+}
+
+/// A homogeneous point as computed, with a bound of each coordinate's error.
+pub type Hb = (H, H);
+
+/// `x (1 + 4 eps)` and a little more: an error bound rounded up, underflow included.
+pub fn up(x: f64) -> f64 {
+    x * (1.0 + 4.0 * f64::EPSILON) + 4.0 * f64::MIN_POSITIVE
+}
+
+fn knot(t: &[f64], i: usize) -> f64 {
+    t.get(i).copied().unwrap_or(f64::NAN)
+}
+
+/// The coordinate `k` of a homogeneous point.
+pub fn at(h: &H, k: usize) -> f64 {
+    h.get(k).copied().unwrap_or(f64::NAN)
+}
+
+/// The blossom step at `x` between the knots `tj < tk`: `(1 - s) a + s b` with
+/// `s = (x - tj) / (tk - tj)`, and its error.
+///
+/// It is computed from the nearer end, `a + s (b - a)` or `b + r (a - b)` with
+/// `r = (tk - x) / (tk - tj)` taken from the knots itself, so the small fraction carries its
+/// own `3 eps` relative error and the result stays accurate where it is tiny beside a large
+/// end (a tiny weight beside a clustered knot). The error is the inputs' errors mixed as the
+/// values are (`r e_a + s e_b`, with `8 eps` to spare for the rounding of `r` and `s`) and
+/// the rounding of the fraction, the difference, the product and the sum, under
+/// `5 eps t |b - a| + eps |out|` for the fraction `t` used, taken as
+/// `6 eps (t |b - a| + |out|)`; rounded up. `x` lies in `[tj, tk]`, so `r` and `s` are in
+/// `[0, 1]`.
+pub fn lerp(a: &Hb, b: &Hb, x: f64, tj: f64, tk: f64) -> Hb {
+    let (s, r) = ((x - tj) / (tk - tj), (tk - x) / (tk - tj));
+    let mut out = ([0.0; 4], [0.0; 4]);
+    for k in 0..4 {
+        let (va, vb) = (at(&a.0, k), at(&b.0, k));
+        let (v, t) = if s <= r {
+            (va + s * (vb - va), s)
+        } else {
+            (vb + r * (va - vb), r)
+        };
+        let mixed = r * at(&a.1, k) + s * at(&b.1, k);
+        let e = mixed * (1.0 + 8.0 * f64::EPSILON)
+            + 6.0 * f64::EPSILON * (t * (vb - va).abs() + v.abs());
+        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
+            *slot = v;
+            *err = up(e);
+        }
+    }
+    out
+}
+
+/// The midpoint `(a + b) / 2` and its error: the mean of the errors and one rounding of
+/// the sum (the halving is exact), as `eps |m|`, rounded up.
+pub fn mid(a: &Hb, b: &Hb) -> Hb {
+    let mut out = ([0.0; 4], [0.0; 4]);
+    for k in 0..4 {
+        let m = 0.5 * (at(&a.0, k) + at(&b.0, k));
+        let e = 0.5 * (at(&a.1, k) + at(&b.1, k)) + f64::EPSILON * m.abs();
+        if let (Some(slot), Some(err)) = (out.0.get_mut(k), out.1.get_mut(k)) {
+            *slot = m;
+            *err = up(e);
+        }
+    }
+    out
+}
+
+/// The Bezier points of each span of the B-spline of degree `p` on knots `t` with points
+/// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order.
+pub fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
+    let mut out = Vec::new();
+    // De Boor's levels, one buffer for every blossom.
+    let mut d: Vec<Hb> = Vec::with_capacity(p + 1);
+    for s in p..c.len() {
+        let (a, b) = (knot(t, s), knot(t, s + 1));
+        if a.partial_cmp(&b) != Some(Ordering::Less) {
+            continue;
+        }
+        let Some(window) = c.get(s - p..=s) else {
+            continue;
+        };
+        let points = (0..=p)
+            .map(|k| {
+                // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
+                d.clear();
+                d.extend_from_slice(window);
+                for r in 1..=p {
+                    let x = if r <= p - k { a } else { b };
+                    for j in (s - p + r..=s).rev() {
+                        let i = j - (s - p);
+                        let (tj, tk) = (knot(t, j), knot(t, j + p + 1 - r));
+                        let (Some(&prev), Some(&cur)) = (d.get(i - 1), d.get(i)) else {
+                            continue;
+                        };
+                        // At a knot the blossom is a point itself: exact, so a tiny
+                        // weight keeps its own relative error.
+                        if let Some(slot) = d.get_mut(i) {
+                            *slot = if x == tj || tk <= tj {
+                                prev
+                            } else if x == tk {
+                                cur
+                            } else {
+                                lerp(&prev, &cur, x, tj, tk)
+                            };
+                        }
+                    }
+                }
+                d.get(p).copied().unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+            })
+            .collect();
+        out.push((a, b, points));
+    }
+    out
+}
+
+/// Every Bezier patch of `n`, `u` spans outer.
+pub fn patches(n: &NurbsSurface<3>) -> Vec<Patch> {
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let points = n.points();
+    let nv = points.ncols();
+    // The weighted points are the net's own (exact) data: no error yet.
+    let hom: Vec<Hb> = match (n.weighted_points(), n.weights()) {
+        (Some(wp), Some(w)) => wp
+            .points()
+            .iter()
+            .zip(w.points())
+            .map(|(a, &w)| ([a[0], a[1], a[2], w], [0.0; 4]))
+            .collect(),
+        _ => points
+            .points()
+            .iter()
+            .map(|a| ([a[0], a[1], a[2], 1.0], [0.0; 4]))
+            .collect(),
+    };
+    // Along u, column by column: per u span, its (p + 1) x nv points.
+    let columns: Vec<Vec<(f64, f64, Vec<Hb>)>> = (0..nv)
+        .map(|j| {
+            let col: Vec<Hb> = hom.iter().skip(j).step_by(nv.max(1)).copied().collect();
+            spans(tu, p, &col)
+        })
+        .collect();
+    let u_spans = columns.first().map_or(0, Vec::len);
+    let mut out = Vec::new();
+    for su in 0..u_spans {
+        let Some(&(ua, ub, _)) = columns.first().and_then(|c| c.get(su)) else {
+            continue;
+        };
+        // Along v, Bezier row by row: per v span, its q + 1 points.
+        let rows: Vec<Vec<(f64, f64, Vec<Hb>)>> = (0..=p)
+            .map(|k| {
+                let row: Vec<Hb> = columns
+                    .iter()
+                    .map(|c| {
+                        c.get(su)
+                            .and_then(|s| s.2.get(k))
+                            .copied()
+                            .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+                    })
+                    .collect();
+                spans(tv, q, &row)
+            })
+            .collect();
+        let v_spans = rows.first().map_or(0, Vec::len);
+        for sv in 0..v_spans {
+            let Some(&(va, vb, _)) = rows.first().and_then(|r| r.get(sv)) else {
+                continue;
+            };
+            let bounded: Vec<Hb> = rows
+                .iter()
+                .flat_map(|r| r.get(sv).map_or_else(Vec::new, |s| s.2.clone()))
+                .collect();
+            let euclid = bounded
+                .iter()
+                .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+            // A patch without a finite box (a weight's quotient past the range) is left out.
+            if Extent3d::hull(euclid).is_none() {
+                continue;
+            }
+            out.push(Patch {
+                lo: Point2::new(ua, va),
+                hi: Point2::new(ub, vb),
+                degrees: (p, q),
+                net: bounded,
+            });
+        }
+    }
+    out
+}
+
+/// The patch of `n` over the span pair `(su, sv)` (`knots_u[su] < knots_u[su + 1]`, the
+/// same in `v`), bit for bit [`patches`]'s: its window of the net blossomed alone, on the
+/// same knots. `None` where [`patches`] has no such patch.
+pub fn patch_at(n: &NurbsSurface<3>, su: usize, sv: usize) -> Option<Patch> {
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    let (tu, tv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    let (tu, tv) = (tu.get(su.checked_sub(p)?..)?, tv.get(sv.checked_sub(q)?..)?);
+    let hom = |i: usize, j: usize| -> Hb {
+        match (n.weighted_points(), n.weights()) {
+            (Some(wp), Some(w)) => {
+                let (a, w) = (wp.get(i, j), w.get(i, j));
+                a.zip(w).map_or(([f64::NAN; 4], [0.0; 4]), |(a, &w)| {
+                    ([a[0], a[1], a[2], w], [0.0; 4])
+                })
+            }
+            _ => n.points().get(i, j).map_or(([f64::NAN; 4], [0.0; 4]), |a| {
+                ([a[0], a[1], a[2], 1.0], [0.0; 4])
+            }),
+        }
+    };
+    // Along u, the window's columns; then along v, its Bezier rows.
+    let columns: Vec<(f64, f64, Vec<Hb>)> = (sv - q..=sv)
+        .map(|j| {
+            let col: Vec<Hb> = (su - p..=su).map(|i| hom(i, j)).collect();
+            spans(tu, p, &col).into_iter().next()
+        })
+        .collect::<Option<_>>()?;
+    let &(ua, ub, _) = columns.first()?;
+    let rows: Vec<(f64, f64, Vec<Hb>)> = (0..=p)
+        .map(|k| {
+            let row: Vec<Hb> = columns
+                .iter()
+                .map(|c| {
+                    c.2.get(k)
+                        .copied()
+                        .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+                })
+                .collect();
+            spans(tv, q, &row).into_iter().next()
+        })
+        .collect::<Option<_>>()?;
+    let &(va, vb, _) = rows.first()?;
+    let bounded: Vec<Hb> = rows.into_iter().flat_map(|r| r.2).collect();
+    let euclid = bounded
+        .iter()
+        .map(|(h, _)| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]));
+    Extent3d::hull(euclid)?;
+    Some(Patch {
+        lo: Point2::new(ua, va),
+        hi: Point2::new(ub, vb),
+        degrees: (p, q),
+        net: bounded,
+    })
+}
+
+/// The spans of `n` along `axis` that [`patches`] lists (each `s` with `t[s] < t[s + 1]`)
+/// whose closed interval meets `[lo, hi]`, in order.
+fn spans_meeting(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<usize> {
+    let (t, p) = (n.knots(axis), n.degree(axis));
+    let count = match axis {
+        ParamAxis::U => n.points().nrows(),
+        ParamAxis::V => n.points().ncols(),
+    };
+    (p..count)
+        .filter(|&s| match (t.get(s), t.get(s + 1)) {
+            (Some(&a), Some(&b)) => a < b && a <= hi && b >= lo,
+            _ => false,
+        })
+        .collect()
+}
+
+/// The knot lines bounding the spans `ss` along `axis` (each span's start, then the last
+/// one's end).
+fn lines(n: &NurbsSurface<3>, axis: ParamAxis, ss: &[usize]) -> Option<Vec<f64>> {
+    let t = n.knots(axis);
+    let mut out = ss
+        .iter()
+        .map(|&s| t.get(s).copied())
+        .collect::<Option<Vec<f64>>>()?;
+    out.push(*t.get(ss.last()? + 1)?);
+    Some(out)
+}
+
+/// Every span [`patches`] lists, along `u` and along `v` (the knot index `s` of each, as
+/// [`patch_at`] takes it), with the knot lines of the grid they make: each span's start and
+/// then the last one's end. `None` where an axis has no span.
+pub(crate) fn span_grid(n: &NurbsSurface<3>) -> Option<[(Vec<usize>, Vec<f64>); 2]> {
+    let along = |axis| {
+        let ss = spans_meeting(n, axis, f64::NEG_INFINITY, f64::INFINITY);
+        let ts = lines(n, axis, &ss)?;
+        Some((ss, ts))
+    };
+    Some([along(ParamAxis::U)?, along(ParamAxis::V)?])
+}
+
+/// The patches of `n` over the spans that meet `uv` (closed), `u` spans outer, with the knot
+/// lines of those spans along `u` and `v`; each patch bit for bit [`patches`]'s
+/// ([`patch_at`]). `None` where no span meets `uv` or a patch meeting it is one [`patches`]
+/// leaves out.
+#[must_use]
+pub fn patches_over(
+    n: &NurbsSurface<3>,
+    uv: &Extent2d,
+) -> Option<(Vec<f64>, Vec<f64>, Vec<Patch>)> {
+    let su = spans_meeting(n, ParamAxis::U, uv.x_min(), uv.x_max());
+    let sv = spans_meeting(n, ParamAxis::V, uv.y_min(), uv.y_max());
+    let (us, vs) = (lines(n, ParamAxis::U, &su)?, lines(n, ParamAxis::V, &sv)?);
+    let patches = su
+        .iter()
+        .flat_map(|&a| sv.iter().map(move |&b| patch_at(n, a, b)))
+        .collect::<Option<Vec<_>>>()?;
+    Some((us, vs, patches))
+}

@@ -1443,6 +1443,188 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
     }
 }
 
+/// A `FACE_SURFACE` on a plane through `o` with normal `z`, bounded by one `POLY_LOOP` of the
+/// points `ids` (`FACE_OUTER_BOUND` with `orientation`); the face and its loop.
+fn poly_face_loop(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> (u64, u64) {
+    let l = w.add(format!("POLY_LOOP('',({}))", list(ids)));
+    let bound = w.add(format!("FACE_OUTER_BOUND('',#{l},{})", b(orientation)));
+    let s = w.plane(o, z, x);
+    (w.add(format!("FACE_SURFACE('',(#{bound}),#{s},.T.)")), l)
+}
+
+/// [`poly_face_loop`]'s face.
+fn poly_face(w: &mut W, ids: &[u64], orientation: bool, o: V, z: V, x: V) -> u64 {
+    poly_face_loop(w, ids, orientation, o, z, x).0
+}
+
+/// The pin's `a_faceted_brep_of_poly_loops_is_a_closed_solid` (topology_tests.rs): a
+/// `FACETED_BREP` tetrahedron of four `FACE_SURFACE`s on planes, each bounded by a `POLY_LOOP`
+/// of three of its four points. Each point is one vertex and each side one edge, shared by the
+/// two faces it bounds, so the shell closes: the solid of volume 10³/6.
+#[test]
+fn a_faceted_brep_of_poly_loops_is_a_closed_solid() {
+    let mut w = W::default();
+    let p = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+    ]
+    .map(|q| w.pt(q));
+    let k = 1.0 / 3f64.sqrt();
+    let x = [-(0.5f64.sqrt()), 0.5f64.sqrt(), 0.0];
+    // Each face's points counter-clockwise seen from outside.
+    let faces = [
+        poly_face(
+            &mut w,
+            &[p[0], p[2], p[1]],
+            true,
+            [0.0; 3],
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[1], p[3]],
+            true,
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[0], p[3], p[2]],
+            true,
+            [0.0; 3],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        poly_face(
+            &mut w,
+            &[p[1], p[2], p[3]],
+            true,
+            [10.0, 0.0, 0.0],
+            [k, k, k],
+            x,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('tetra',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 4, 6, 4]);
+    near(vol(&b), 1000.0 / 6.0);
+}
+
+/// A `FACETED_BREP` cube whose square `POLY_LOOP`s are written as files write them: one with
+/// its first point again at its end, one with a point twice in a row, and one wound the other
+/// way under a bound of `orientation` `.F.` (the pin's `Builder::poly_loop`, which drops the
+/// repeats). Each is still its square: the cube of volume 10³, twelve edges.
+#[test]
+fn poly_loops_with_repeated_points_or_turned_bounds_are_their_polygons() {
+    let mut w = W::default();
+    let c: Vec<u64> = (0..8)
+        .map(|i| {
+            let q = |bit: usize| if i & bit == 0 { 0.0 } else { 10.0 };
+            w.pt([q(1), q(2), q(4)])
+        })
+        .collect();
+    let f = |w: &mut W, ids: &[usize], orientation: bool, o: V, z: V, x: V| {
+        let ids: Vec<u64> = ids.iter().map(|&i| c[i]).collect();
+        poly_face(w, &ids, orientation, o, z, x)
+    };
+    let (o, t) = ([0.0; 3], [10.0; 3]);
+    let faces = [
+        // Bottom (-z), its first point again at its end.
+        f(
+            &mut w,
+            &[0, 2, 3, 1, 0],
+            true,
+            o,
+            [0.0, 0.0, -1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Top (+z), a point twice in a row.
+        f(
+            &mut w,
+            &[4, 5, 5, 7, 6],
+            true,
+            t,
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ),
+        // Front (-y), wound clockwise seen from outside under a turned bound.
+        f(
+            &mut w,
+            &[0, 4, 5, 1],
+            false,
+            o,
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[2, 3, 7, 6],
+            true,
+            t,
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[0, 2, 6, 4],
+            true,
+            o,
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+        f(
+            &mut w,
+            &[1, 5, 7, 3],
+            true,
+            t,
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("FACETED_BREP('cube',#{shell})"));
+    let b = built(&w.file(&[solid]));
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8]);
+    near(vol(&b), 1000.0);
+}
+
+/// A `POLY_LOOP` of fewer than three points, or with a side no longer than the file's
+/// uncertainty, bounds no polygon: the body is refused naming the loop (the pin refuses both).
+#[test]
+fn a_poly_loop_of_two_points_or_a_side_of_no_length_is_refused() {
+    for second in [None, Some([1e-9, 0.0, 0.0])] {
+        let mut w = W::default();
+        let a = w.pt([0.0; 3]);
+        let bp = w.pt([10.0, 0.0, 0.0]);
+        let mut ids = vec![a, bp];
+        if let Some(q) = second {
+            let c = w.pt([0.0, 10.0, 0.0]);
+            let near_a = w.pt(q);
+            ids.extend([c, near_a]);
+        }
+        let (face, l) = poly_face_loop(
+            &mut w,
+            &ids,
+            true,
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        );
+        let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let e = try_built(&w.file(&[model])).unwrap_err();
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if edge == l),
+            "{second:?}: {e:?}"
+        );
+    }
+}
+
 /// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
 /// skipped with its reason, an unbuilt body with its cause, or an error of the whole file) and
 /// the unspoilt cube is the only body built; none panics.
@@ -6440,4 +6622,234 @@ fn a_hole_low_in_the_strip_stays_on_the_first_turn() {
     let s = built(&ex);
     assert_eq!(counts(&s)[2], 1);
     near(sheet_area(&s), want);
+}
+
+/// The pin's `a_void_of_no_volume_is_left_out` (topology_tests.rs): a solid with a void of no
+/// volume, a square at z = 5 written as two triangles on each side, all four faces round the
+/// diagonal they share, as mesh converters write a flat cavity. The void bounds no material,
+/// so it is left out (the pin's `drop_flat_voids`, #15018): the body is the outer cube, with
+/// one note naming the void's shell.
+#[test]
+fn a_void_of_no_volume_is_left_out() {
+    let mut w = W::default();
+    let outer = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0; 3],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let outer = closed_shell(&mut w, &outer);
+    let ps: [V; 4] = [
+        [2.0, 2.0, 5.0],
+        [8.0, 2.0, 5.0],
+        [8.0, 8.0, 5.0],
+        [2.0, 8.0, 5.0],
+    ];
+    let vs: Vec<(u64, V)> = ps.iter().map(|p| (w.vertex(*p), *p)).collect();
+    let e01 = w.line_edge(vs[0], vs[1], true);
+    let e12 = w.line_edge(vs[1], vs[2], true);
+    let e23 = w.line_edge(vs[2], vs[3], true);
+    let e30 = w.line_edge(vs[3], vs[0], true);
+    let e02 = w.line_edge(vs[0], vs[2], true);
+    let triangle = |w: &mut W, uses: [(u64, bool); 3], z: V| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, o)| w.oe(e, o)).collect();
+        let bound = w.bound(&oes, true, true);
+        let plane = w.plane([5.0, 5.0, 5.0], z, [1.0, 0.0, 0.0]);
+        w.face(&[bound], plane, true)
+    };
+    let (up, down) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0]);
+    let faces = [
+        triangle(&mut w, [(e01, true), (e12, true), (e02, false)], up),
+        triangle(&mut w, [(e02, true), (e23, true), (e30, true)], up),
+        triangle(&mut w, [(e02, true), (e12, false), (e01, false)], down),
+        triangle(&mut w, [(e30, false), (e23, false), (e02, false)], down),
+    ];
+    let inner = closed_shell(&mut w, &faces);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    let s = built(&w.file(&[solid]));
+    assert_eq!(counts(&s), [2, 2, 6, 12, 8]);
+    near(vol(&s), 1000.0);
+    assert_eq!(s.notes, [Note::FlatVoidLeftOut { shell: inner }]);
+}
+
+/// A void a hair out of one plane is not flat: within the allowance (1e-7 mm here) it is
+/// left out, past it the void is kept and the build refuses its two faces in one plane or
+/// builds it, but never drops it.
+#[test]
+fn a_void_out_of_its_plane_by_more_than_the_allowance_is_not_left_out() {
+    for (lift, flat) in [(5e-8, true), (1e-3, false)] {
+        let mut w = W::default();
+        let outer = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0; 3],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let outer = closed_shell(&mut w, &outer);
+        // A tetrahedron of height `lift` over a triangle at z = 5.
+        let p = [
+            [2.0, 2.0, 5.0],
+            [8.0, 2.0, 5.0],
+            [2.0, 8.0, 5.0],
+            [4.0, 4.0, 5.0 + lift],
+        ];
+        let ids = p.map(|q| w.pt(q));
+        let tri = |w: &mut W, [a, c, d]: [usize; 3]| {
+            let n = cross3(sub3(p[c], p[a]), sub3(p[d], p[a]));
+            let x = sub3(p[c], p[a]);
+            poly_face(w, &[ids[a], ids[c], ids[d]], true, p[a], n, x)
+        };
+        // Wound to face into the tetrahedron: out of the material round the cavity.
+        let faces = [
+            tri(&mut w, [0, 1, 2]),
+            tri(&mut w, [0, 3, 1]),
+            tri(&mut w, [0, 2, 3]),
+            tri(&mut w, [1, 3, 2]),
+        ];
+        let inner = closed_shell(&mut w, &faces);
+        let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.T.)"));
+        let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+        let ex = w.file(&[solid]);
+        let left_out = try_built(&ex).is_ok_and(|s| {
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::FlatVoidLeftOut { .. }))
+        });
+        assert_eq!(left_out, flat, "lift {lift}");
+    }
+}
+
+/// The pin's `tetrahedron_with_doubled_voids`: the tetrahedron of corner (0, 0, 10) and legs
+/// 10 mm of `POLY_LOOP` triangles, with each of `triangles` written as a void of two faces,
+/// the triangle each way round.
+fn tetrahedron_with_doubled_voids(triangles: &[([usize; 3], V)]) -> (Exchange, u64) {
+    let mut w = W::default();
+    let points: [V; 14] = [
+        [0.0, 0.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [0.0, 10.0, 10.0],
+        [0.0, 0.0, 20.0],
+        [1.0, 1.0, 0.0],
+        [4.0, 1.0, 0.0],
+        [1.0, 5.0, 0.0],
+        [1.0, 1.0, 11.0],
+        [2.0, 1.0, 11.0],
+        [1.0, 2.0, 11.0],
+        [4.0, 6.0, 10.0],
+        [6.0, 4.0, 10.0],
+        [5.0, 6.0, 0.0],
+        [8.0, 6.0, 14.0],
+    ];
+    let ids = points.map(|p| w.pt(p));
+    let triangle = |w: &mut W, [a, c, d]: [usize; 3], normal: V| {
+        let x = sub3(points[c], points[a]);
+        poly_face(w, &[ids[a], ids[c], ids[d]], true, points[a], normal, x)
+    };
+    let outer = [
+        triangle(&mut w, [0, 2, 1], [0.0, 0.0, -1.0]),
+        triangle(&mut w, [0, 1, 3], [0.0, -1.0, 0.0]),
+        triangle(&mut w, [0, 3, 2], [-1.0, 0.0, 0.0]),
+        triangle(&mut w, [1, 2, 3], [1.0, 1.0, 1.0]),
+    ];
+    let voids: Vec<u64> = triangles
+        .iter()
+        .map(|&([a, c, d], normal)| {
+            let faces = [
+                triangle(&mut w, [a, c, d], normal),
+                triangle(&mut w, [a, d, c], neg(normal)),
+            ];
+            let shell = closed_shell(&mut w, &faces);
+            w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{shell},.F.)"))
+        })
+        .collect();
+    let outer = closed_shell(&mut w, &outer);
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},({}))", list(&voids)));
+    (w.file(&[solid]), solid)
+}
+
+/// The tetrahedron's faces and the kept triangles as a sheet: each face on edges and vertices
+/// of its own, of area three right triangles with 10 mm legs, an equilateral triangle with
+/// 10√2 mm sides and `added`, with the note naming the faces kept.
+#[track_caller]
+fn exterior_kept(triangles: &[([usize; 3], V)], faces: usize, added: f64) -> Built {
+    let (ex, solid) = tetrahedron_with_doubled_voids(triangles);
+    let s = try_built(&ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet, "the facets are open surfaces");
+    let c = counts(&s);
+    assert_eq!(c[2..], [faces, 3 * faces, 3 * faces], "{c:?}");
+    near(sheet_area(&s), 150.0 + 50.0 * 3f64.sqrt() + added);
+    assert_eq!(s.notes, [Note::ExteriorVoidsKept { body: solid, faces }]);
+    s
+}
+
+fn points_of(s: &Built) -> Vec<V> {
+    s.body
+        .vertices()
+        .map(|v| {
+            let p = v.point();
+            [p.x, p.y, p.z]
+        })
+        .collect()
+}
+
+/// The pin's `an_exterior_doubled_void_keeps_its_facets_as_surfaces`: a triangulated file can
+/// label faces below its outer shell as a doubled void. They cannot bound a cavity; the four
+/// faces of the tetrahedron and the lower triangle are visible, as a sheet.
+#[test]
+fn an_exterior_doubled_void_keeps_its_facets_as_surfaces() {
+    let s = exterior_kept(&[([4, 5, 6], [0.0, 0.0, 1.0])], 5, 6.0);
+    let min_z = points_of(&s)
+        .iter()
+        .map(|p| p[2])
+        .fold(f64::INFINITY, f64::min);
+    assert!(min_z.abs() < 1e-12, "the exterior triangle is at z = 0");
+}
+
+/// The pin's `an_exterior_doubled_void_does_not_recover_an_unrelated_interior_void`: a doubled
+/// triangle wholly inside the tetrahedron and touching no exterior one stays left out.
+#[test]
+fn an_exterior_doubled_void_does_not_recover_an_unrelated_interior_void() {
+    let s = exterior_kept(
+        &[([4, 5, 6], [0.0, 0.0, 1.0]), ([7, 8, 9], [0.0, 0.0, 1.0])],
+        5,
+        6.0,
+    );
+    let ps = points_of(&s);
+    assert!(
+        ps.iter().any(|p| p[2].abs() < 1e-12),
+        "the exterior triangle is visible"
+    );
+    assert!(
+        ps.iter().all(|p| (p[2] - 11.0).abs() > 1e-9),
+        "the interior triangle stays left out"
+    );
+}
+
+/// The pin's `an_exterior_doubled_void_keeps_an_edge_connected_shell_within_the_outer_bounds`:
+/// a doubled triangle within the outer box that shares a side with an exterior one continues
+/// the exterior sheet and is kept too.
+#[test]
+fn an_exterior_doubled_void_keeps_an_edge_connected_shell_within_the_outer_bounds() {
+    let s = exterior_kept(
+        &[
+            ([10, 11, 13], [-8.0, -8.0, 8.0]),
+            ([7, 8, 9], [0.0, 0.0, 1.0]),
+            ([10, 11, 12], [20.0, 20.0, 2.0]),
+        ],
+        6,
+        201f64.sqrt() + 4.0 * 3f64.sqrt(),
+    );
+    let ps = points_of(&s);
+    assert!(
+        ps.iter()
+            .any(|p| sub3(*p, [8.0, 6.0, 14.0]).iter().all(|d| d.abs() < 1e-12)),
+        "the connected triangle is visible"
+    );
+    assert!(
+        ps.iter().all(|p| (p[2] - 11.0).abs() > 1e-9),
+        "the interior triangle stays left out"
+    );
 }

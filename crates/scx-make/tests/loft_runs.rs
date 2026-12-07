@@ -150,29 +150,59 @@ fn skin_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
     }
 }
 
+/// A wall read for its normal: its piece of the skin, or the plane a flat wall is (WR-782),
+/// whose normal is the same everywhere.
+enum Wall {
+    Skin(Box<NurbsSurface<3>>),
+    Plane(Vec3),
+}
+
+fn wall_of(body: &Brep, f: FaceId) -> Wall {
+    match body.face(f).unwrap().surface() {
+        Surface::Nurbs(n) => Wall::Skin(Box::new((**n).clone())),
+        Surface::Plane(p) => Wall::Plane(Vec3::from(p.frame().z())),
+        other => panic!("a wall on {other:?}"),
+    }
+}
+
 /// The height and the angle (degrees) between the walls at 21 places up every edge between
-/// neighbours of `walls`, which go round.
+/// neighbours of `walls`, which go round. The walls share their parameter across the
+/// sections; a plane wall's normal is its plane's, and the height is read on the skin beside
+/// it (0 between two planes).
 fn creases(body: &Brep, walls: &[FaceId]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     for (k, &f) in walls.iter().enumerate() {
         let (a, b) = (
-            skin_of(body, f),
-            skin_of(body, walls[(k + 1) % walls.len()]),
+            wall_of(body, f),
+            wall_of(body, walls[(k + 1) % walls.len()]),
         );
         let ends = |s: &NurbsSurface<3>, axis| {
             let k = s.knots(axis);
             (k[0], k[k.len() - 1])
         };
-        let normal = |s: &NurbsSurface<3>, u: f64, side: Approach, v: f64| {
-            let j = s.jet::<1>([u, v], [side, Approach::Below]).unwrap();
-            let d = |i, k| Vec3::from_array(j.get(i, k).unwrap());
-            (j.get(0, 0).unwrap()[2], d(1, 0).cross(d(0, 1)))
+        // The height and normal of `w` at its start in `u` (or its end, `last`), at `v`.
+        let normal = |w: &Wall, last: bool, v: f64| match w {
+            Wall::Skin(s) => {
+                let (u, side) = if last {
+                    (ends(s, ParamAxis::U).1, Approach::Below)
+                } else {
+                    (ends(s, ParamAxis::U).0, Approach::Above)
+                };
+                let j = s.jet::<1>([u, v], [side, Approach::Below]).unwrap();
+                let d = |i, k| Vec3::from_array(j.get(i, k).unwrap());
+                (Some(j.get(0, 0).unwrap()[2]), d(1, 0).cross(d(0, 1)))
+            }
+            Wall::Plane(n) => (None, *n),
         };
-        let up = ends(&a, ParamAxis::V);
+        let up = match (&a, &b) {
+            (Wall::Skin(s), _) | (_, Wall::Skin(s)) => ends(s, ParamAxis::V),
+            _ => (0.0, 0.0),
+        };
         for i in 0..=20 {
             let v = up.0 + (up.1 - up.0) * f64::from(i) / 20.0;
-            let (z, p) = normal(&a, ends(&a, ParamAxis::U).1, Approach::Below, v);
-            let (_, q) = normal(&b, ends(&b, ParamAxis::U).0, Approach::Above, v);
+            let (za, p) = normal(&a, true, v);
+            let (zb, q) = normal(&b, false, v);
+            let z = za.or(zb).unwrap_or(0.0);
             out.push((z, fmath::atan2(p.cross(q).length(), p.dot(q)).to_degrees()));
         }
     }

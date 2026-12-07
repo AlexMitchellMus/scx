@@ -75,7 +75,7 @@ use scx_nurbs_surface::NurbsSurface;
 
 use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Cells, Grid, Points, cap_face, finish_solid};
+use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{Anchor, MAX_RAILS, Parts, Railed, middle};
 use super::two_rails::{sheet, unit};
@@ -217,7 +217,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
             columns: [None, None],
             inner: Vec::new(),
         },
-        flat: None,
+        flat: Flat::Skin,
     }
     .write(&mut asm)?;
     let ends = match caps {

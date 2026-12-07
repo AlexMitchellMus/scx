@@ -347,21 +347,53 @@ pub fn revolution_axis(surface: &Surface) -> Option<(Point3, Vec3)> {
     }
 }
 
+/// A surface read as a revolution by [`as_revolution`].
+pub(crate) struct AsRevolution<'a> {
+    /// The revolution.
+    pub(crate) revolution: std::borrow::Cow<'a, Revolution>,
+    /// The gap the reading allows.
+    pub(crate) gap: f64,
+    /// The revolution's natural normal is opposite the surface's: a net whose turn runs
+    /// along `v`, read with its directions swapped.
+    pub(crate) reversed: bool,
+}
+
 /// `surface` as a revolution: a procedural revolution as it is, a NURBS net read as one
-/// within [`RECOGNISED`] (module docs; same parametrisation, `u` the turn and `v` the net's
-/// first column, so the same natural normal), with the gap that reading allows; `None` for
-/// every other surface.
+/// within [`RECOGNISED`] (module docs), with the gap that reading allows; `None` for every
+/// other surface.
+///
+/// A net whose turn runs along `u` is read with its parametrisation, `v` the net's first
+/// column, so the same natural normal. One whose turn runs along `v` is read swapped, its
+/// first row the generator, and the revolution's natural normal is the net's reversed
+/// ([`AsRevolution::reversed`]). The pin's `recognise_placed_revolution`, whose
+/// `AnalyticSupport::derive_revolution` reads each degree-2 direction of the net, `u` then
+/// `v`, and whose `orientation_flips` reports the normal's sense against the net's: two
+/// readings of the net as it is, in the pin's order, neither loosened nor asked again.
 #[must_use]
-pub(crate) fn as_revolution(surface: &Surface) -> Option<(std::borrow::Cow<'_, Revolution>, f64)> {
+pub(crate) fn as_revolution(surface: &Surface) -> Option<AsRevolution<'_>> {
     match surface {
         Surface::Procedural(p) => match p.definition() {
-            Definition::Revolution(r) => Some((std::borrow::Cow::Borrowed(r), 0.0)),
+            Definition::Revolution(r) => Some(AsRevolution {
+                revolution: std::borrow::Cow::Borrowed(r),
+                gap: 0.0,
+                reversed: false,
+            }),
             _ => None,
         },
         Surface::Nurbs(n) => {
-            let nr = NurbsRevolution::of(n)?;
+            let (nr, reversed) = match NurbsRevolution::of(n) {
+                Some(nr) => (nr, false),
+                // perf: the swapped net is a copy of the net, made only where `v` is of
+                // degree 2 and the `u` reading found no turn.
+                None if n.degree(ParamAxis::V) == 2 => (NurbsRevolution::of(&n.swapped())?, true),
+                None => return None,
+            };
             let r = nr.revolution().ok()?;
-            Some((std::borrow::Cow::Owned(r), nr.slack))
+            Some(AsRevolution {
+                revolution: std::borrow::Cow::Owned(r),
+                gap: nr.slack,
+                reversed,
+            })
         }
         _ => None,
     }

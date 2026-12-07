@@ -767,3 +767,105 @@ fn knots_up_to_a_join_follow_the_pin_s_ladder() {
     assert_eq!(k.knots_up_to(g1g2, true), [3.0]);
     assert_eq!(k.knots_up_to(c1, true), Vec::<f64>::new());
 }
+
+/// The rows and weights of [`cylinder`] of radius `r`.
+fn cylinder_rows(r: f64) -> (Vec<Vec<P>>, Vec<Vec<f64>>) {
+    let (bottom, w) = circle(r, 0.0);
+    let (top, _) = circle(r, 1.0);
+    let rows = bottom.iter().zip(&top).map(|(a, b)| vec![*a, *b]).collect();
+    (rows, w.iter().map(|&x| vec![x, x]).collect())
+}
+
+/// A cylinder of radius 2 whose last row in u (the seam's second copy) has its top weight
+/// moved to `top`: the end iso curves' points are equal, their weights apart.
+fn cylinder_top_weight(top: f64) -> NurbsSurface<3> {
+    let (rows, mut ws) = cylinder_rows(2.0);
+    let n = ws.len();
+    ws[n - 1][1] = top;
+    surface(
+        kv(2, &CIRCLE_U),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &rows,
+        Some(&ws),
+    )
+}
+
+/// Row `PF1840`: end rows whose weights are apart by rounding (two ulps on one weight, as a
+/// face image's net carries) are one curve within the derived bound `max |P_i - Q_i| + 2 e /
+/// (1 - e) max |Q_i - Q_0|` (here `0 + ~4 ulp x 1`), so the cylinder takes its period; they are
+/// not one curve exactly.
+#[test]
+fn end_weights_apart_by_rounding_are_one_curve_within_the_bound() {
+    use scx_num::domain::ParamDomain;
+    let two_ulps = f64::from_bits(1.0_f64.to_bits() + 2);
+    let c = cylinder_top_weight(two_ulps);
+    assert!(ends_within(&c, ParamAxis::U, 1e-15));
+    assert!(!ends_within(&c, ParamAxis::U, 0.0));
+    let p = c.with_period(ParamAxis::U).unwrap();
+    assert_eq!(p.period(ParamAxis::U), Some(1.0));
+    assert_eq!(
+        p.param_domain(ParamAxis::U),
+        ParamDomain::periodic(1.0, 0.0).unwrap()
+    );
+}
+
+/// Row `PF1840`'s near miss: a weight apart by `1e-6` bounds the ends' distance by `2e-6 / (1
+/// - 1e-6)` (the rows are 1 tall): within `2.1e-6`, not within `2e-6`, and far over the
+/// rounding scale `3e-9`, so no period.
+#[test]
+fn end_weights_apart_past_rounding_are_refused() {
+    use scx_nurbs_surface::NurbsSurfaceError;
+    let c = cylinder_top_weight(1.0 + 1e-6);
+    assert!(ends_within(&c, ParamAxis::U, 2.1e-6));
+    assert!(!ends_within(&c, ParamAxis::U, 2.0e-6));
+    assert!(matches!(
+        c.with_period(ParamAxis::U),
+        Err(NurbsSurfaceError::NotClosed { axis: ParamAxis::U })
+    ));
+}
+
+/// The cylinder with its u knots scaled to `[a, b]` (`a + t (b - a)` for the circle's `t`).
+fn cylinder_over(a: f64, b: f64) -> NurbsSurface<3> {
+    let (rows, ws) = cylinder_rows(2.0);
+    let knots: Vec<f64> = CIRCLE_U
+        .iter()
+        .map(|&t| match t {
+            0.0 => a,
+            1.0 => b,
+            t => a + t * (b - a),
+        })
+        .collect();
+    surface(
+        kv(2, &knots),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &rows,
+        Some(&ws),
+    )
+}
+
+/// Row `PF1840`: a net over a face's box starting a rounding below 0 (`[-1.1102230246251569e-14,
+/// 31.41592653589792]`, the PF1827 wall) has no exact float length; its period is `fl(b - a)`,
+/// within half an ulp of the true length.
+#[test]
+fn an_inexact_length_takes_the_rounded_period() {
+    let (a, b) = (-1.1102230246251569e-14, 31.41592653589792);
+    assert_ne!(scx_num::eft::two_sum(b, -a).1, 0.0);
+    let p = cylinder_over(a, b).with_period(ParamAxis::U).unwrap();
+    assert_eq!(p.period(ParamAxis::U), Some(b - a));
+    assert_eq!(p.period(ParamAxis::U), Some(31.41592653589793));
+}
+
+/// Where the length is an exact difference the period is that length, as before row
+/// `PF1840`.
+#[test]
+fn an_exact_length_takes_the_exact_period() {
+    use scx_num::domain::ParamDomain;
+    let (a, b) = (0.5, 1.5);
+    assert_eq!(scx_num::eft::two_sum(b, -a), (1.0, 0.0));
+    let p = cylinder_over(a, b).with_period(ParamAxis::U).unwrap();
+    assert_eq!(p.period(ParamAxis::U), Some(1.0));
+    assert_eq!(
+        p.param_domain(ParamAxis::U),
+        ParamDomain::periodic(1.0, 0.5).unwrap()
+    );
+}

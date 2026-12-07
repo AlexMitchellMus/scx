@@ -322,6 +322,38 @@ impl Bernstein2 {
         self.mul_within(other, MAX_WIDE_DEGREE)
     }
 
+    /// The coefficient `(i, j)` of [`Self::mul`]'s product, alone and with the same bits: the
+    /// same terms (each factor's coefficient times its binomials) summed in the same order,
+    /// `self`'s coefficients row by row, then over the product's binomials.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a degree of the product exceeds [`MAX_DEGREE`] (as
+    /// [`Self::mul`]), or where `(i, j)` is past the product's degrees.
+    pub fn mul_coefficient(&self, other: &Self, i: usize, j: usize) -> Result<f64> {
+        let (du, dv) = (self.du + other.du, self.dv + other.dv);
+        if du > MAX_DEGREE || dv > MAX_DEGREE {
+            return Err(invalid(Invalid::Unrepresentable));
+        }
+        if i > du || j > dv {
+            return Err(invalid(Invalid::SizeMismatch));
+        }
+        let at = |f: &Self, r: usize, c: usize| -> Result<f64> {
+            let x =
+                f.c.get(r * (f.dv + 1) + c)
+                    .copied()
+                    .ok_or_else(|| invalid(Invalid::SizeMismatch))?;
+            Ok(x * binomial(f.du, r) * binomial(f.dv, c))
+        };
+        let mut sum = 0.0;
+        for ia in i.saturating_sub(other.du)..=i.min(self.du) {
+            for ja in j.saturating_sub(other.dv)..=j.min(self.dv) {
+                sum += at(self, ia, ja)? * at(other, i - ia, j - ja)?;
+            }
+        }
+        Ok(sum / (binomial(du, i) * binomial(dv, j)))
+    }
+
     /// The product, refused past `bound` in either direction.
     fn mul_within(&self, other: &Self, bound: usize) -> Result<Self> {
         let (du, dv) = (self.du + other.du, self.dv + other.dv);
@@ -330,15 +362,19 @@ impl Bernstein2 {
         }
         // each factor's coefficients times their binomials, once: `(c C(du, i)) C(dv, j)`,
         // the same products in the same order as scaling at every use, so the same bits
+        // (into one allocation of the known size: collected from a flattened iterator it
+        // grew by reallocation, about a sixth of the product's work, SD48)
         let scaled = |f: &Self| -> Vec<f64> {
-            let rows = f.rows().enumerate();
-            rows.flat_map(|(i, r)| {
+            let mut out = Vec::with_capacity(f.c.len());
+            for (i, r) in f.rows().enumerate() {
                 let bi = binomial(f.du, i);
-                r.iter()
-                    .enumerate()
-                    .map(move |(j, &x)| x * bi * binomial(f.dv, j))
-            })
-            .collect()
+                out.extend(
+                    r.iter()
+                        .enumerate()
+                        .map(|(j, &x)| x * bi * binomial(f.dv, j)),
+                );
+            }
+            out
         };
         let (a, b) = (scaled(self), scaled(other));
         let mut out = vec![0.0; (du + 1) * (dv + 1)];

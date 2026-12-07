@@ -1144,6 +1144,25 @@ fn lens(big: f64, r: f64, d: f64) -> f64 {
 /// frustum's is the rig case's 30-digit 44645.6729051.
 #[test]
 fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
+    notched_rounds_drafted_in(0.0);
+}
+
+/// The notch of
+/// [`a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`] turned about
+/// the axis (the pin's #18252 `OldWall::holds_edge`): the arc where the notch's wall meets the
+/// top plane then has a box whose far corner stands past the old wall, though the arc itself is
+/// inside it; the pin proves it inside from its ends (`arc_peaks_at_its_ends`). Truth: the
+/// parts are round, so the volume is the unturned one.
+#[test]
+fn a_round_side_drafted_in_past_a_turned_notch_in_its_rim_builds_to_its_closed_form() {
+    for turn in [30.0, 45.0, 60.0, 135.0] {
+        notched_rounds_drafted_in(turn * DEG);
+    }
+}
+
+/// The cylinder and the frustum notched at `turn` about the axis from +y, drafted 3 degrees
+/// in, held to their closed forms.
+fn notched_rounds_drafted_in(turn: f64) {
     let d = doc();
     let cyl = |at: Point3, r: f64, h: f64| {
         let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
@@ -1159,7 +1178,11 @@ fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
     )
     .unwrap()
     .body;
-    let notch = cyl(Point3::new(0.0, 10.0, 40.0), 1.2, 10.0);
+    let notch = cyl(
+        Point3::new(10.0 * fmath::sin(turn), 10.0 * fmath::cos(turn), 40.0),
+        1.2,
+        10.0,
+    );
     for (part, h0, k0) in [
         (cyl(Point3::new(0.0, 0.0, 0.0), 10.0, 50.0), 10.0, 0.0),
         (frustum, 25.0, 0.3),
@@ -1195,11 +1218,12 @@ fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
         if k0 > 0.0 {
             assert!((want - 44_645.672_905_1).abs() < 1e-6, "{want}");
         }
-        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG).unwrap();
+        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG)
+            .unwrap_or_else(|e| panic!("h0 {h0} turn {turn}: {e:?}"));
         let got = vol(&done.body);
         assert!(
             (got - want).abs() <= 1e-8 * want,
-            "h0 {h0}: {got} vs {want}"
+            "h0 {h0} turn {turn}: {got} vs {want}"
         );
         assert_eq!(class(&done.body), Class::Solid);
     }

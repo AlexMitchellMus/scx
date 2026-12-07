@@ -37,6 +37,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::closed;
+use crate::flux::Flux;
 
 /// How far a loop's arcs may miss a whole turn and still be read as one.
 const TURN_SLACK: f64 = 1e-6;
@@ -229,7 +230,7 @@ fn up(x: f64) -> f64 {
 /// The value of `face`'s integral, `-(z - z0) (S_u x S_v)_z` over its domain (as the
 /// cells sum it), when it is a sphere face trimmed by circles about one axis through its
 /// centre; `None` leaves it to the cells.
-pub(crate) fn value(face: Face<'_>, z0: f64) -> Option<Ivl> {
+pub(crate) fn value(face: Face<'_>, flux: Flux) -> Option<Ivl> {
     let Surface::Sphere(sphere) = face.surface() else {
         return None;
     };
@@ -272,7 +273,7 @@ pub(crate) fn value(face: Face<'_>, z0: f64) -> Option<Ivl> {
                 + closed::rect_on(
                     surface,
                     &frame,
-                    z0,
+                    flux,
                     (a.phi_in, a.phi_out),
                     (i(base), i(r.theta)),
                 )?;
@@ -290,7 +291,7 @@ pub(crate) fn value(face: Face<'_>, z0: f64) -> Option<Ivl> {
             + closed::rect_on(
                 surface,
                 &frame,
-                z0,
+                flux,
                 (i(0.0), i(2.0 * PI)),
                 (i(PI / 2.0), i(-PI / 2.0)),
             )?;
@@ -303,7 +304,7 @@ pub(crate) fn value(face: Face<'_>, z0: f64) -> Option<Ivl> {
     // The surface the chart traces sits within `2 R eps` of the sphere's; the circles
     // within `d` of the latitude circles.
     let d = d + i(2.0) * big * eps;
-    let reach = i((i(frame.origin().z) - i(z0)).mag()) + big + d;
+    let reach = i((i(flux.coord(frame.origin())) - i(flux.at)).mag()) + big + d;
     let pi = i(PI) + i(1e-15);
     // The flux of `(0, 0, z - z0)` (divergence one) between two surfaces within `d` of
     // each other: the volume between them, at most their area times `d`, plus the flux
