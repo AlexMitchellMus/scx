@@ -60427,3 +60427,18 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - Cost (instructions:u, the Boolean alone, best of 3): rod 20 main 25.0M, branch 7.3M; rod 60 main 23.3M, branch 7.9M. The closed form replaces the traced marcher. For other cone-cylinder pairs that Miller-Goldman leaves General, the added work is a few dot products.
 
 sampled: none. retries: none. slow-downs: none (a few dot products per General cone-cylinder pair). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-61 port slice 2 as built (12-06, area-ledger-blend61-2): a curved end face at a crowded four-edge vertex (PF1997)
+
+- The pin case (LB54's arm (a), variant 2): the upright's end face is a cylinder (radius 50, axis along y) through the end vertex. At this vertex of four edges, the rails reach the cylinder first, so the pin cuts the round there with the end face's surface continued (`cut_fillet_at_open_end` with `continued_surface`). scx refused it `Crowded`, because `short_face` capped only on a planar face chosen first.
+- `short_face` now returns the face it chose and whether that face is planar. A curved face goes to the new `crease::end_wall`:
+  - It takes a cylinder only, and only under a straight round on plane supports, with the edge outside the cylinder running away from the axis.
+  - The region's end cut stands past the vertex by the cylinder's fall from its tangent plane over the section's reach, `R - sqrt(R^2 - w^2)`. Here `w` is the parallelogram's sides plus a twentieth of the larger each way, as in `region`.
+  - The new `Cut::end_wall` carries the solid cylinder. `region` subtracts it from the slab.
+  - The other end face is kept whole, as `Cut::beside` already checks.
+- A run-on region (`run_on`), as `curved_cap` uses, would cut the upright beyond the end face, so it is not used here.
+- Result: the pin's 21390.552053438 with counts [13, 30, 19], in the world frame and turned. Test `short_end::a_curved_end_face_at_the_short_end`, no longer ignored.
+- Left as before (refused `Crowded`): a cone or another curved kind as the end face, a round on a wall support, and a section wider than the radius.
+- Cost: the end cut adds one cylinder build and one Boolean (the subtract) to a case that was refused before. No other case reaches `end_wall`.
+
+sampled: none. retries: none. slow-downs: none on cases built before. solidcore bugs: none. pin-shape: none.
