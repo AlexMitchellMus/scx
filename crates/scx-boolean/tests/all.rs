@@ -63,6 +63,7 @@ mod seam_start;
 mod section;
 mod section_regions;
 mod sliver;
+mod small_parts;
 mod split;
 mod split_faces;
 mod split_nurbs;

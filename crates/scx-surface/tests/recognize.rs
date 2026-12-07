@@ -1106,3 +1106,69 @@ fn a_cylinder_or_cone_starting_past_its_frames_x_axis_is_recognised_with_its_siz
         }
     }
 }
+
+// ------------------------------------------------- the pin's wider circle fit (refine_circle)
+
+/// The rational quadratic arc `homogeneous` on `knots` (the pin's test spline) extruded one
+/// unit along z: a NURBS surface whose u rows are the arc.
+fn extruded_arc(knots: &[f64], homogeneous: &[[f64; 4]]) -> Surface {
+    let mut points = Vec::new();
+    let mut weights = Vec::new();
+    for h in homogeneous {
+        for z in [0.0, 1.0] {
+            points.push([h[0] / h[3], h[1] / h[3], h[2] / h[3] + z]);
+            weights.push(h[3]);
+        }
+    }
+    let n = homogeneous.len();
+    Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(2, knots.to_vec()).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(n, 2, points).unwrap(),
+            Some(Net::new(n, 2, weights).unwrap()),
+        )
+        .unwrap(),
+    ))
+}
+
+/// The pin's `a_wider_fit_must_hold_on_the_whole_trim` (`eval::sphere::refine_circle`,
+/// which ops' `curve_fit::refine_circle` forwards to the app's record import): a unit
+/// quarter circle with a simple knot halfway, so neither span alone fits its radius well,
+/// continued past a double knot by an arc that leaves the circle's plane. The pin widens a
+/// one-span circle fit to the run of simple knots inside the face's trim; scx has no
+/// one-span fit to widen: `recognize` restricts the surface to the face's box and proves the
+/// whole piece a cylinder there. Over the trim `[0, 1]` it is the unit cylinder about z, to
+/// rounding; over `[0, 1.25]`, which holds the other arc, it is no cylinder (the pin's
+/// `None`).
+#[test]
+fn an_extruded_arc_split_by_simple_knots_is_its_cylinder_on_its_trim() {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let mid = 0.5 * (1.0 + h);
+    let knots = [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.25, 1.25, 1.25];
+    let points = [
+        [1.0, 0.0, 0.0, 1.0],
+        [mid, 0.5 * h, 0.0, mid],
+        [0.5 * h, mid, 0.0, mid],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0, 1.0],
+        [0.0, 2.0, 1.0, 1.0],
+    ];
+    let s = extruded_arc(&knots, &points);
+    let trim = ext((0.0, 1.0), (0.0, 1.0));
+    let r = rec(&s, &trim, 1e-6).expect("the trimmed piece is a cylinder");
+    let Surface::Cylinder(c) = &r.surface else {
+        panic!("{:?}", r.surface)
+    };
+    assert!((c.radius().mm() - 1.0).abs() < 1e-14, "{:?}", c.radius());
+    assert!(r.deviation.mm() < 1e-12, "{:?}", r.deviation);
+    check(&s, &trim, &r, 1e-6);
+    let wider = rec(&s, &ext((0.0, 1.25), (0.0, 1.0)), 1e-6);
+    assert!(
+        !matches!(
+            wider.as_ref().map(|r| &r.surface),
+            Some(Surface::Cylinder(_))
+        ),
+        "{wider:?}"
+    );
+}
