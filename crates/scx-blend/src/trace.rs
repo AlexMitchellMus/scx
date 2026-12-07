@@ -2943,7 +2943,7 @@ fn run<R: Reach>(
             if centre_start
                 && planes_may_fold(
                     curve,
-                    lims,
+                    moving(&tracer.blend, lims, tol),
                     centre_distances(
                         &tracer,
                         &reading,
@@ -3006,6 +3006,37 @@ fn run<R: Reach>(
         }
     }
     traced
+}
+
+/// Row `PF1724`: the run `[a, b]` the fold decision reads, an end with no speed (row
+/// `PF1246`, a [`Lead`](scx_surface::blend::Lead) whose curvature there is finite, else the
+/// trace has refused `Folds` already) held in by `δ = sqrt(2 tol / |D(t0)|)`. There
+/// `C' = |t - t0| D`, so the edge moves `|D| δ² / 2 = tol` from its end over `δ`: within the
+/// kernel's tolerance of one point, where the stations' planes turn by no more than the
+/// curvature times `tol`. The curvature `|C' x C''| / |C'|^3` is `0 / 0` at such an end: read
+/// up to it, its enclosure is unbounded on every piece that touches the end and the zero
+/// search halves toward it down to the subnormal floats (minutes, the zero-speed arc of
+/// `zero_speed_spine.rs`); held in by `δ` it is bounded within a few halvings. An end that
+/// runs on past the edge, or has speed, is read to `[a, b]` itself; an edge all within `tol`
+/// of its ends reads no run.
+fn moving(blend: &Blend, [a, b]: [f64; 2], tol: f64) -> ([f64; 2], bool) {
+    let held = |t: f64, inward: f64| match blend.lead_at(t).filter(|l| l.t0() == t) {
+        Some(l) => {
+            let d = (l.jet::<0>(t).point - Point3::ORIGIN).length();
+            if d > 0.0 {
+                t + inward * (2.0 * tol / d).sqrt()
+            } else {
+                t
+            }
+        }
+        None => t,
+    };
+    let (lo, hi) = (held(a, 1.0), held(b, -1.0));
+    if lo < hi {
+        ([lo, hi], hi < b)
+    } else {
+        ([a, a], false)
+    }
 }
 
 /// Row `PF1724`: the least and greatest distance from the edge to the ball's centre over the
@@ -3093,7 +3124,7 @@ fn centre_at(
 /// A route choice, not a claim: the run on either route is certified by its own march.
 fn planes_may_fold(
     curve: &Curve,
-    [a, b]: [f64; 2],
+    ([a, b], still_end): ([f64; 2], bool),
     [near, far]: [f64; 2],
     link: [f64; 2],
     mut centre: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
@@ -3139,22 +3170,48 @@ fn planes_may_fold(
     // where `κ r` crosses 1 within the run; `None` where the search takes no answer, every
     // parameter where the curve stops (its curvature unbounded there: `κ r` passes every
     // value)
-    let zeros = |r: f64, budget: &mut Budget| -> Result<Option<Vec<f64>>, TraceError> {
-        match curve.property_zeros(over, Property::Radius(r), tol / r, budget, stop) {
-            Ok(zeros) => Ok(Some(
-                zeros
-                    .iter()
-                    .flat_map(|z| match z {
-                        Zero::At(t) | Zero::Near(t) => vec![*t],
-                        Zero::Along(x) => vec![x.min(), x.max()],
-                    })
-                    .collect(),
-            )),
-            Err(PropertyError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
-            Err(PropertyError::Stopped) => Err(TraceError::Stopped),
-            Err(PropertyError::Stationary { at, .. }) => Ok(Some(vec![at])),
-            Err(_) => Ok(None),
+    // a held-in end with no speed at the run's high end ([`moving`]) is read on the reversed
+    // curve, from that end: the enclosures the search refines (`enclose_derivs_over`) are
+    // tight near a span's start where `C'` runs to zero and loose near its end (the
+    // zero-speed arc of `zero_speed_spine.rs`, its end within 6e-4 of the run's: 7 s read
+    // forward, under 1 ms reversed), so the run's half next to it is searched reversed
+    let reversed = match (still_end, curve) {
+        (true, Curve::Nurbs(n)) => Some(Curve::Nurbs(Arc::new(n.reversed()))),
+        _ => None,
+    };
+    let halves: Vec<(Extent1d, Option<&Curve>)> = match &reversed {
+        Some(rc) => {
+            let m = 0.5 * a + 0.5 * b;
+            [
+                (Extent1d::new(a, m), None),
+                (Extent1d::new(-b, -m), Some(rc)),
+            ]
+            .into_iter()
+            .filter_map(|(o, c)| o.filter(|o| o.length() > 0.0).map(|o| (o, c)))
+            .collect()
         }
+        None => vec![(over, None)],
+    };
+    let zeros = |r: f64, budget: &mut Budget| -> Result<Option<Vec<f64>>, TraceError> {
+        let mut out = Vec::new();
+        for &(o, rc) in &halves {
+            // the reversed curve's parameter `u` is `-t`
+            let sign = if rc.is_some() { -1.0 } else { 1.0 };
+            match rc
+                .unwrap_or(curve)
+                .property_zeros(o, Property::Radius(r), tol / r, budget, stop)
+            {
+                Ok(zeros) => out.extend(zeros.iter().flat_map(|z| match z {
+                    Zero::At(t) | Zero::Near(t) => vec![sign * t],
+                    Zero::Along(x) => vec![sign * x.min(), sign * x.max()],
+                })),
+                Err(PropertyError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+                Err(PropertyError::Stopped) => return Err(TraceError::Stopped),
+                Err(PropertyError::Stationary { at, .. }) => out.push(sign * at),
+                Err(_) => return Ok(None),
+            }
+        }
+        Ok(Some(out))
     };
     // `κ far` reaches 1 somewhere (crossing it, or over it from the start), and `κ near`
     // stays under it somewhere (crossing it, or under it from the start)
@@ -6571,7 +6628,7 @@ mod tests {
         let tol = 1e-9;
         let mut folds = |c: &Curve, run: [f64; 2], d: f64| {
             let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(c, t, d)));
-            planes_may_fold(c, run, [d, d], run, at, tol, &mut budget, &stop).unwrap()
+            planes_may_fold(c, (run, false), [d, d], run, at, tol, &mut budget, &stop).unwrap()
         };
         assert!(folds(&ellipse, [0.0, half], 1.0));
         assert!(!folds(&ellipse, [0.0, half], 0.25));
@@ -6579,6 +6636,62 @@ mod tests {
         assert!(!folds(&circle, [0.0, half], 0.5));
         assert!(!folds(&circle, [0.0, half], 2.0));
         assert!(!folds(&ellipse, [half - 0.25, half + 0.25], 1.0));
+    }
+
+    /// Row `PF1724`: a run whose high end is held in from an end with no speed ([`moving`])
+    /// has its half next to that end searched on the reversed curve, its zeros read back on
+    /// the edge's own parameter: the ellipse 2 by 1 written as a NURBS quarter decides as it
+    /// does read forward (a centre 1 off may fold, 1/4 off may not), and every probe it
+    /// solves is within the run.
+    #[test]
+    fn a_run_read_from_its_high_end_decides_as_read_forward() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Ellipse::new(
+            Frame::WORLD,
+            Length::from_mm(2.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let half = core::f64::consts::FRAC_PI_2;
+        let quarter = Extent1d::new(0.0, half).unwrap();
+        let n = Curve::Ellipse(ellipse).nurbs_over(quarter).unwrap();
+        let c = Curve::Nurbs(Arc::new(n));
+        let dom = match &c {
+            Curve::Nurbs(n) => n.domain(),
+            _ => unreachable!(),
+        };
+        let run = [dom.min(), dom.max()];
+        for d in [1.0, 0.25] {
+            let mut asked = Vec::new();
+            let mut folds = |still_end: bool, asked: &mut Vec<f64>| {
+                let at = |t: f64, _: &mut Budget| {
+                    asked.push(t);
+                    Ok(Some(toward_origin(&c, t, d)))
+                };
+                planes_may_fold(
+                    &c,
+                    (run, still_end),
+                    [d, d],
+                    run,
+                    at,
+                    1e-9,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
+            };
+            let forward = folds(false, &mut asked);
+            let reversed = folds(true, &mut asked);
+            assert_eq!(forward, reversed, "{d}");
+            assert_eq!(forward, d == 1.0, "{d}");
+            assert!(
+                asked.iter().all(|t| (run[0]..=run[1]).contains(t)),
+                "{asked:?}"
+            );
+        }
     }
 
     /// Row `PF1724`: the centre's distance changes along the edge, so the decision reads its
@@ -6603,7 +6716,7 @@ mod tests {
         let run = [0.0, core::f64::consts::FRAC_PI_2];
         let mut folds = |d: [f64; 2]| {
             let at = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&ellipse, t, d[1])));
-            planes_may_fold(&ellipse, run, d, run, at, 1e-9, &mut budget, &stop).unwrap()
+            planes_may_fold(&ellipse, (run, false), d, run, at, 1e-9, &mut budget, &stop).unwrap()
         };
         assert!(!folds([0.4, 0.4]));
         assert!(folds([0.4, 0.6]));
@@ -6632,7 +6745,17 @@ mod tests {
         let run = [0.0, core::f64::consts::FRAC_PI_2];
         let mut folds = |side: Option<f64>| {
             let at = |t: f64, _: &mut Budget| Ok(side.map(|d| toward_origin(&ellipse, t, d)));
-            planes_may_fold(&ellipse, run, [1.0, 1.0], run, at, 1e-9, &mut budget, &stop).unwrap()
+            planes_may_fold(
+                &ellipse,
+                (run, false),
+                [1.0, 1.0],
+                run,
+                at,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
         };
         assert!(folds(Some(1.0)));
         assert!(!folds(Some(-1.0)));
