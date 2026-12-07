@@ -25,12 +25,13 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-surface = { path = "../scx-surface" }
 # scx-brep (layers.txt): a body's faces laid flat (body_flat), read from their uses' pcurves.
 scx-brep = { path = "../scx-brep" }
+# scx-make and scx-stitch (layers.txt): a flat region folded into a one-face sheet
+# (body_fold, through scx_make::face) and folded pieces sewn (scx_stitch::sew_within); the
+# boxes, cylinders and spheres body_flat's tests lay flat.
+scx-make = { path = "../scx-make" }
+scx-stitch = { path = "../scx-stitch" }
 # Lengths and 2-D vectors (scx-planar and scx-algo's own base).
 scx-num = { path = "../scx-num" }
-
-[dev-dependencies]
-# scx-make (layers.txt): the boxes, cylinders and spheres body_flat's tests lay flat.
-scx-make = { path = "../scx-make" }
 
 [lints]
 workspace = true

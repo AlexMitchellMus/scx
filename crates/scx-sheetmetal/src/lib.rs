@@ -77,6 +77,7 @@
 mod bead;
 mod bend;
 mod body_flat;
+mod body_fold;
 mod cells;
 mod chart;
 mod contour;
@@ -121,6 +122,7 @@ pub use bead::{
 };
 pub use bend::{BendMap, JointFrame, Side};
 pub use body_flat::{BodyFlat, FlattenError, FlattenRefusal, flatten, flatten_faces};
+pub use body_fold::{FoldError, fold_region, fold_sew};
 pub use chart::{Aim, Chart, Flat, Followed};
 pub use contour::{CONTOUR_TOL, ContourRefusal, ContourSide, PARALLEL_TOL, offset_contour};
 pub use corner_tail::{
