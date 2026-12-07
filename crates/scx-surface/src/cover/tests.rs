@@ -178,3 +178,29 @@ fn a_region_across_or_below_the_seam_of_a_sweep_is_covered() {
     };
     assert!(max <= 1e-9, "{max}");
 }
+
+/// The pin's pole drops (solidcraft#20980, `pole_drop`, `add_drop`, `with_pole_v`): a sphere
+/// covering a region of a sphere that reaches its pole (a cap split along a meridian). The
+/// feet on the pole are one point for every `u`, so they take the last foot's `u` and add
+/// only their `v`: the feet's box is the region's own in `u` (the same sphere), grown in `v`
+/// to the pole, not widened to whatever `u` a pole's inversion names.
+#[test]
+fn a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_extent() {
+    let f = frame(Point3::new(3.0, -1.0, 2.0), Vec3::new(1.0, 0.2, 0.1));
+    let s = Surface::Sphere(Sphere::new(f, Length::from_mm(4.0), Sense::Forward).unwrap());
+    for (v0, v1) in [(0.5, 1.0), (0.0, 0.4)] {
+        let r = region(0.3, v0, 0.45, v1);
+        let Cover::Within { max, reached, .. } = covers(&s, &s, &r) else {
+            panic!("{r:?} not covered");
+        };
+        assert!(max <= 1e-9, "{max}");
+        assert!(
+            (reached.x_min() - 0.3).abs() <= 1e-9 && (reached.x_max() - 0.45).abs() <= 1e-9,
+            "{reached:?}"
+        );
+        assert!(
+            (reached.y_min() - v0).abs() <= 1e-6 && (reached.y_max() - v1).abs() <= 1e-6,
+            "{reached:?}"
+        );
+    }
+}
