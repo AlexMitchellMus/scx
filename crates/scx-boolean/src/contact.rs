@@ -624,6 +624,8 @@ pub(crate) fn interferences(
                 }
             }
         }
+        let unnamed = unnamed_crossings(ops, &touched, found, budget, stop)?;
+        found.contacts.extend(unnamed);
         Ok(())
     };
     if let Err(e) = run(&mut found) {
@@ -638,6 +640,132 @@ pub(crate) fn interferences(
     }
     found.touched = touched;
     Ok(found)
+}
+
+/// The crossings no edge-face hit names (PF1876): an edge `e` lying on a face `f` of the other
+/// side over a span whose end is on `f`'s boundary inside a boundary edge `g`, where `g` lies
+/// along every face of `e` there and `e` along every face of `g`. Two pairs of coplanar faces,
+/// each pair's common edge crossing the other's (the seams between two welds' square and
+/// tapered bottoms in one floor): every face of either edge holds the other edge, so neither
+/// edge crosses a face and no hit is made, though the two edges cross. Each such end is an
+/// edge-edge contact of `e` and `g`, as a hit near the boundary makes in [`ef`], unless a
+/// contact of the two names that place already. Anywhere an edge has a face no span of the
+/// other side lies on, the edge-face test of that face names the crossing, and nothing is
+/// added.
+fn unnamed_crossings(
+    ops: Operands<'_>,
+    touched: &Touched,
+    found: &Found,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Contact>, BooleanError> {
+    let mut out: Vec<Contact> = Vec::new();
+    // perf: a pass over the spans; boundary feet only at the ends of an edge whose every face
+    // holds a span of the other side
+    let lain: std::collections::BTreeSet<(Side, FaceId)> = found
+        .spans
+        .iter()
+        .map(|s| (s.side.other(), s.face))
+        .collect();
+    let all_lain = |side: Side, edge: EdgeId| {
+        ops.of(side).edge(edge).is_some_and(|ed| {
+            ed.fins().len() > 0 && ed.fins().all(|fin| lain.contains(&(side, fin.face)))
+        })
+    };
+    // Whether `edge` of `side` (its point `at` at parameter `t`) lies on every face of
+    // `other` (of the other side) by a span of stage 2 holding `t`, or ending within `reach`.
+    let along_all = |side: Side, edge: EdgeId, t: f64, at: Point3, other: EdgeId, reach: f64| {
+        let (Some(ed), Some(og)) = (ops.of(side).edge(edge), ops.of(side.other()).edge(other))
+        else {
+            return false;
+        };
+        let EdgeShape::Curve { curve, .. } = ed.shape() else {
+            return false;
+        };
+        og.fins().len() > 0
+            && og.fins().all(|fin| {
+                found.spans.iter().any(|s| {
+                    s.side == side
+                        && s.edge == edge
+                        && s.face == fin.face
+                        && ((s.t.min() <= t && t <= s.t.max())
+                            || [s.t.min(), s.t.max()]
+                                .into_iter()
+                                .any(|x| curve.point(x).distance(at) <= reach))
+                })
+            })
+    };
+    for s in &found.spans {
+        stop.check()?;
+        if !all_lain(s.side, s.edge) {
+            continue;
+        }
+        let fside = s.side.other();
+        let Some(ed) = ops.of(s.side).edge(s.edge) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = ed.shape() else {
+            continue;
+        };
+        let acc = recorded(ed.accuracy());
+        let coincidence = ops.coincidence(acc, None);
+        for end in [s.t.min(), s.t.max()] {
+            let p = curve.point(end);
+            // an end of the edge is its vertex's
+            if [interval.min(), interval.max()]
+                .into_iter()
+                .any(|x| curve.point(x).distance(p) <= coincidence)
+            {
+                continue;
+            }
+            let Near::Edges(near) =
+                boundary_near(ops, touched, fside, s.face, p, acc, None, budget, stop)?
+            else {
+                continue;
+            };
+            for (g, t2, foot, r, owed) in near {
+                if !all_lain(fside, g)
+                    || !along_all(fside, g, t2, foot, s.edge, r)
+                    || !along_all(s.side, s.edge, end, p, g, r)
+                {
+                    continue;
+                }
+                let named = found.contacts.iter().chain(&out).any(|c| {
+                    let [ma, mb] = c.members;
+                    let (mine, theirs) = match s.side {
+                        Side::A => (ma, mb),
+                        Side::B => (mb, ma),
+                    };
+                    matches!(mine.on, On::Edge { edge, .. } if edge == s.edge)
+                        && matches!(theirs.on, On::Edge { edge, .. } if edge == g)
+                        && c.mid().distance(p) <= r
+                });
+                if named {
+                    continue;
+                }
+                out.push(
+                    Contact::of(
+                        s.side,
+                        Member {
+                            on: On::Edge {
+                                edge: s.edge,
+                                t: end,
+                            },
+                            point: p,
+                        },
+                        Member {
+                            on: On::Edge { edge: g, t: t2 },
+                            point: foot,
+                        },
+                        r,
+                        false,
+                    )
+                    .owing(owed, fside, g),
+                );
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The parameters where the wire edge `e` of `side`, which no face of its body uses, meets

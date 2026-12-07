@@ -514,11 +514,10 @@ fn reach_square(outer: bool) -> f64 {
 /// outside corner every tapered end's zone lies clear of the other bead, so the tapered weld
 /// is the square one less six ends' loss ([`end_loss`]), not eight; in a square inside
 /// corner it is sound and smaller (a free end's zone there reaches into the other bead).
-/// Ignored: each bead builds, but the Boolean does not join beads with tapered (NURBS) zones
-/// yet (PF1876): `Unsupported(Nurbs)` after the foot, over the defect `LooseSpan` (a kept
-/// piece of an edge lying on the other operand's face ends at no merged point).
+/// The tapered zones' bottom faces lie in the floor beside the beads' own bottoms, so each
+/// bead's seam between them crosses the other's in the floor with no wall across it (PF1876:
+/// the stage-2 span end on the boundary names the crossing).
 #[test]
-#[ignore = "PF1876"]
 fn spans_that_reach_a_corner_shape_only_the_free_ends() {
     let spans = [(0.0, 0.4), (0.6, 1.0)];
     for outer in [true, false] {
@@ -546,7 +545,7 @@ fn a_free_tapered_end_takes_two_thirds_of_its_zone() {
 /// beads united as they are (one weld); before, refused at the vertex. The one span a quarter
 /// of the wall from each end: in a square inside corner the two square beads still overlap
 /// where both lie within `L` of both walls, `x, y` in `[4.5, 5]`, under `min(5 - x, 5 - y)`:
-/// `0.5^3 / 3`. (Tapered there: PF1876, the Boolean joining tapered zones.)
+/// `0.5^3 / 3`. Tapered, the beads are built sound and smaller (the pin's test).
 #[test]
 fn spans_short_of_a_corner_leave_free_ends_and_unite_the_beads() {
     let part = inside(90.0);
@@ -557,8 +556,8 @@ fn spans_short_of_a_corner_leave_free_ends_and_unite_the_beads() {
         square,
         2.0 * FLAT * 0.5 * WALL - fmath::powi(0.25 * WALL - L, 3).abs() / 3.0,
     );
-    // tapered: PF1876 (the Boolean joining tapered zones), in
-    // `spans_that_reach_a_corner_shape_only_the_free_ends`'s ignored test
+    let tapered = spanned(&part, &edges, &spans, [BeadEnd::Taper; 2]);
+    assert!(tapered > 0.0 && tapered < square, "{tapered} {square}");
 }
 
 /// Below 90 degrees each bead is cut at the other's wall over spans that reach the corner:
