@@ -406,53 +406,53 @@ solidcore::develop::chart::Chart::linear_map	solidcore-kernel	develop/chart.rs	6
 solidcore::develop::chart::apply	solidcore-kernel	develop/chart.rs	666	5	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
 solidcore::develop::chart::linear_bound	solidcore-kernel	develop/chart.rs	674	7	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
 solidcore::develop::chart::rational_bound	solidcore-kernel	develop/chart.rs	688	9	sheetmetal	replaced	scx_sheetmetal::Chart::follow	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
-solidcore::develop::edge::<Halt as From>::from	solidcore-kernel	develop/edge.rs	90	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::Halt::into_error	solidcore-kernel	develop/edge.rs	97	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::sure	solidcore-kernel	develop/edge.rs	107	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::inverse_root	solidcore-kernel	develop/edge.rs	113	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::bound_sum	solidcore-kernel	develop/edge.rs	119	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::upper_distance	solidcore-kernel	develop/edge.rs	126	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::rounding_floor	solidcore-kernel	develop/edge.rs	133	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::not_spline	solidcore-kernel	develop/edge.rs	138	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::zero	solidcore-kernel	develop/edge.rs	142	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::dot	solidcore-kernel	develop/edge.rs	146	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::cross	solidcore-kernel	develop/edge.rs	150	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::vdiv	solidcore-kernel	develop/edge.rs	158	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::finite3	solidcore-kernel	develop/edge.rs	166	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::cmul	solidcore-kernel	develop/edge.rs	171	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::rot	solidcore-kernel	develop/edge.rs	178	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::scale	solidcore-kernel	develop/edge.rs	183	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::mid_rad	solidcore-kernel	develop/edge.rs	189	14	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::max_abs	solidcore-kernel	develop/edge.rs	204	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::ser_from	solidcore-kernel	develop/edge.rs	212	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::derivative	solidcore-kernel	develop/edge.rs	221	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::vcoef	solidcore-kernel	develop/edge.rs	228	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::vset	solidcore-kernel	develop/edge.rs	237	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::vderivative	solidcore-kernel	develop/edge.rs	244	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::factorial	solidcore-kernel	develop/edge.rs	251	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::jets	solidcore-kernel	develop/edge.rs	279	92	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::local	solidcore-kernel	develop/edge.rs	374	21	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::Pose::at	solidcore-kernel	develop/edge.rs	399	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::Pose::turned	solidcore-kernel	develop/edge.rs	409	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::turn	solidcore-kernel	develop/edge.rs	420	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::cell_span	solidcore-kernel	develop/edge.rs	438	76	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::sliver	solidcore-kernel	develop/edge.rs	523	54	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::real_spans	solidcore-kernel	develop/edge.rs	580	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::corner	solidcore-kernel	develop/edge.rs	588	11	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::steps_of	solidcore-kernel	develop/edge.rs	623	61	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::read_pcurve	solidcore-kernel	develop/edge.rs	686	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::cut	solidcore-kernel	develop/edge.rs	717	10	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::keep	solidcore-kernel	develop/edge.rs	728	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::walk	solidcore-kernel	develop/edge.rs	750	55	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::read_edge	solidcore-kernel	develop/edge.rs	829	30	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::EdgeOn::frames	solidcore-kernel	develop/edge.rs	867	32	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::EdgeOn::develop	solidcore-kernel	develop/edge.rs	905	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::EdgeOn::develop_at	solidcore-kernel	develop/edge.rs	916	30	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::EdgeOn::develop_to	solidcore-kernel	develop/edge.rs	949	30	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::develop_edge	solidcore-kernel	develop/edge.rs	1004	11	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::holds_unit_vector	solidcore-kernel	develop/edge.rs	1028	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::FlatSpan::point	solidcore-kernel	develop/edge.rs	1061	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::edge::FlatSpan::seg	solidcore-kernel	develop/edge.rs	1076	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::edge::<Halt as From>::from	solidcore-kernel	develop/edge.rs	90	3	sheetmetal	replaced	scx_sheetmetal::spline_edge::trunc		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): errors behind a jet are typed at their call (EdgeRefusal::Enclosure, Series, NotAPiece); no blanket From
+solidcore::develop::edge::Halt::into_error	solidcore-kernel	develop/edge.rs	97	7	sheetmetal	ported	scx_sheetmetal::spline_edge::Halt::into_refusal		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): returns the typed EdgeRefusal
+solidcore::develop::edge::sure	solidcore-kernel	develop/edge.rs	107	3	sheetmetal	replaced	scx_sheetmetal::spline_edge::trunc		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): each call maps its own typed error (map_err) instead of a SolidError wrapper
+solidcore::develop::edge::inverse_root	solidcore-kernel	develop/edge.rs	113	3	sheetmetal	ported	scx_sheetmetal::spline_edge::inverse_root		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::bound_sum	solidcore-kernel	develop/edge.rs	119	5	sheetmetal	ported	scx_sheetmetal::spline_edge::bound_sum		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::upper_distance	solidcore-kernel	develop/edge.rs	126	5	sheetmetal	ported	scx_sheetmetal::spline_edge::upper_distance		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::rounding_floor	solidcore-kernel	develop/edge.rs	133	4	sheetmetal	ported	scx_sheetmetal::spline_edge::rounding_floor		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::not_spline	solidcore-kernel	develop/edge.rs	138	3	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): a NurbsCurve is valid by construction; a piece past a knot above the degree is EdgeRefusal::NotAPiece
+solidcore::develop::edge::zero	solidcore-kernel	develop/edge.rs	142	3	sheetmetal	ported	scx_sheetmetal::spline_edge::zero		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::dot	solidcore-kernel	develop/edge.rs	146	3	sheetmetal	ported	scx_sheetmetal::spline_edge::dot		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::cross	solidcore-kernel	develop/edge.rs	150	7	sheetmetal	ported	scx_sheetmetal::spline_edge::cross		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::vdiv	solidcore-kernel	develop/edge.rs	158	7	sheetmetal	replaced	scx_sheetmetal::spline_edge::jets		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): [Ivl; 3]::map of the division
+solidcore::develop::edge::finite3	solidcore-kernel	develop/edge.rs	166	3	sheetmetal	ported	scx_sheetmetal::spline_edge::finite3		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::cmul	solidcore-kernel	develop/edge.rs	171	5	sheetmetal	ported	scx_sheetmetal::spline_edge::cmul		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::rot	solidcore-kernel	develop/edge.rs	178	4	sheetmetal	ported	scx_sheetmetal::spline_edge::rot		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): the interval Trig::sin_cos (correctly rounded ends, widened) for sin_cos_certified
+solidcore::develop::edge::scale	solidcore-kernel	develop/edge.rs	183	4	sheetmetal	ported	scx_sheetmetal::spline_edge::scale		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::mid_rad	solidcore-kernel	develop/edge.rs	189	14	sheetmetal	ported	scx_sheetmetal::spline_edge::mid_rad		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::max_abs	solidcore-kernel	develop/edge.rs	204	6	sheetmetal	ported	scx_sheetmetal::spline_edge::max_abs		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::ser_from	solidcore-kernel	develop/edge.rs	212	7	sheetmetal	ported	scx_sheetmetal::spline_edge::ser_from		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::derivative	solidcore-kernel	develop/edge.rs	221	6	sheetmetal	ported	scx_sheetmetal::spline_edge::derivative		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::vcoef	solidcore-kernel	develop/edge.rs	228	8	sheetmetal	ported	scx_sheetmetal::spline_edge::vcoef		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::vset	solidcore-kernel	develop/edge.rs	237	6	sheetmetal	ported	scx_sheetmetal::spline_edge::vset		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::vderivative	solidcore-kernel	develop/edge.rs	244	6	sheetmetal	ported	scx_sheetmetal::spline_edge::vderivative		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::factorial	solidcore-kernel	develop/edge.rs	251	3	sheetmetal	ported	scx_sheetmetal::spline_edge::factorial		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::jets	solidcore-kernel	develop/edge.rs	279	92	sheetmetal	ported	scx_sheetmetal::spline_edge::jets		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): jet_on_piece and NurbsSurface::partials_over_piece about the origin; [Ivl; 3] for V3
+solidcore::develop::edge::local	solidcore-kernel	develop/edge.rs	374	21	sheetmetal	ported	scx_sheetmetal::spline_edge::local		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::Pose::at	solidcore-kernel	develop/edge.rs	399	7	sheetmetal	ported	scx_sheetmetal::spline_edge::Pose::at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::Pose::turned	solidcore-kernel	develop/edge.rs	409	6	sheetmetal	ported	scx_sheetmetal::spline_edge::Pose::turned		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::turn	solidcore-kernel	develop/edge.rs	420	8	sheetmetal	ported	scx_sheetmetal::spline_edge::turn		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): [Ivl; 3] for V3
+solidcore::develop::edge::cell_span	solidcore-kernel	develop/edge.rs	438	76	sheetmetal	ported	scx_sheetmetal::spline_edge::cell_span		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): the Hermite constant 6 |x'''| enclosed in intervals (the pin took an f64 hypot)
+solidcore::develop::edge::sliver	solidcore-kernel	develop/edge.rs	523	54	sheetmetal	ported	scx_sheetmetal::spline_edge::sliver		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::real_spans	solidcore-kernel	develop/edge.rs	580	5	sheetmetal	ported	scx_sheetmetal::spline_edge::real_spans		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::corner	solidcore-kernel	develop/edge.rs	588	11	sheetmetal	ported	scx_sheetmetal::spline_edge::corner		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::steps_of	solidcore-kernel	develop/edge.rs	623	61	sheetmetal	ported	scx_sheetmetal::spline_edge::steps_of		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::read_pcurve	solidcore-kernel	develop/edge.rs	686	29	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): takes a NurbsCurve<2>, valid by construction
+solidcore::develop::edge::cut	solidcore-kernel	develop/edge.rs	717	10	sheetmetal	ported	scx_sheetmetal::spline_edge::cut		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::keep	solidcore-kernel	develop/edge.rs	728	6	sheetmetal	ported	scx_sheetmetal::spline_edge::keep		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::walk	solidcore-kernel	develop/edge.rs	750	55	sheetmetal	ported	scx_sheetmetal::spline_edge::walk		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): no cancel check (no context at this layer; at most 2^10 spans a cell)
+solidcore::develop::edge::read_edge	solidcore-kernel	develop/edge.rs	829	30	sheetmetal	ported	scx_sheetmetal::spline_edge::read_edge		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): borrows the pcurve; typed EdgeRefusal
+solidcore::develop::edge::EdgeOn::frames	solidcore-kernel	develop/edge.rs	867	32	sheetmetal	ported	scx_sheetmetal::spline_edge::EdgeOn::frames		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::EdgeOn::develop	solidcore-kernel	develop/edge.rs	905	3	sheetmetal	ported	scx_sheetmetal::spline_edge::EdgeOn::develop		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): no kernel argument
+solidcore::develop::edge::EdgeOn::develop_at	solidcore-kernel	develop/edge.rs	916	30	sheetmetal	ported	scx_sheetmetal::spline_edge::EdgeOn::develop_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::EdgeOn::develop_to	solidcore-kernel	develop/edge.rs	949	30	sheetmetal	ported	scx_sheetmetal::spline_edge::EdgeOn::develop_to		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::develop_edge	solidcore-kernel	develop/edge.rs	1004	11	sheetmetal	ported	scx_sheetmetal::spline_edge::develop_edge		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): (&SplineFlat, depth, &NurbsCurve<2>, range, &Pose, target) -> Result<DevelopedEdge, EdgeRefusal>
+solidcore::develop::edge::holds_unit_vector	solidcore-kernel	develop/edge.rs	1028	4	sheetmetal	ported	scx_sheetmetal::spline_edge::holds_unit_vector		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::edge::FlatSpan::point	solidcore-kernel	develop/edge.rs	1061	12	sheetmetal	ported	scx_sheetmetal::spline_edge::FlatSpan::point		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): returns a Point2
+solidcore::develop::edge::FlatSpan::seg	solidcore-kernel	develop/edge.rs	1076	12	sheetmetal	replaced	scx_sheetmetal::spline_edge::FlatSpan::bezier		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): an scx_planar::Segment::Cubic
 solidcore::develop::face::along	solidcore-kernel	develop/face.rs	97	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::face::flip	solidcore-kernel	develop/face.rs	114	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::face::flip_vec	solidcore-kernel	develop/face.rs	119	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -555,17 +555,17 @@ solidcore::develop::rigid::Rigid2::curve2	solidcore-kernel	develop/rigid.rs	283	
 solidcore::develop::rigid::l1	solidcore-kernel	develop/rigid.rs	310	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Uncertainty::at	solidcore-kernel	develop/rigid.rs	336	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Uncertainty::laid	solidcore-kernel	develop/rigid.rs	356	37	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::not_spline	solidcore-kernel	develop/segment.rs	40	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::read	solidcore-kernel	develop/segment.rs	45	25	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::end	solidcore-kernel	develop/segment.rs	73	4	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::Pcurve::enclose	solidcore-kernel	develop/segment.rs	79	38	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::indicator	solidcore-kernel	develop/segment.rs	124	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::basis	solidcore-kernel	develop/segment.rs	137	42	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::apart	solidcore-kernel	develop/segment.rs	182	11	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::is_end	solidcore-kernel	develop/segment.rs	197	5	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::leave	solidcore-kernel	develop/segment.rs	206	24	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::apart_over	solidcore-kernel	develop/segment.rs	233	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::segment::segment_inside	solidcore-kernel	develop/segment.rs	271	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::segment::not_spline	solidcore-kernel	develop/segment.rs	40	3	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): a NurbsCurve has degree at least 1 and positive weights; no NotSpline case
+solidcore::develop::segment::Pcurve::read	solidcore-kernel	develop/segment.rs	45	25	sheetmetal	not-needed			ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): reads the NurbsCurve<2> directly (knots, domain, points)
+solidcore::develop::segment::Pcurve::end	solidcore-kernel	develop/segment.rs	73	4	sheetmetal	replaced	scx_nurbs::NurbsCurve::points		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): the first and last control points as stored (weights are positive)
+solidcore::develop::segment::Pcurve::enclose	solidcore-kernel	develop/segment.rs	79	38	sheetmetal	replaced	scx_sheetmetal::segment::enclose		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): scx_nurbs::NurbsCurve::jet_over::<Ivl, 1> with the side of the piece the interval lies on
+solidcore::develop::segment::indicator	solidcore-kernel	develop/segment.rs	124	9	sheetmetal	replaced	scx_nurbs::NurbsCurve::jet_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): the curve's own interval enclosure over the pieces an interval meets (the Approach side keeps an interval ending at a knot on its own piece, as the half-open indicator did)
+solidcore::develop::segment::basis	solidcore-kernel	develop/segment.rs	137	42	sheetmetal	replaced	scx_nurbs::NurbsCurve::jet_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): the curve's own interval enclosure instead of a second interval Cox-de Boor
+solidcore::develop::segment::apart	solidcore-kernel	develop/segment.rs	182	11	sheetmetal	ported	scx_sheetmetal::segment::apart		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::segment::is_end	solidcore-kernel	develop/segment.rs	197	5	sheetmetal	ported	scx_sheetmetal::segment::is_end		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::segment::leave	solidcore-kernel	develop/segment.rs	206	24	sheetmetal	ported	scx_sheetmetal::segment::leave		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::segment::apart_over	solidcore-kernel	develop/segment.rs	233	29	sheetmetal	ported	scx_sheetmetal::segment::apart_over		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): ported as written
+solidcore::develop::segment::segment_inside	solidcore-kernel	develop/segment.rs	271	17	sheetmetal	ported	scx_sheetmetal::segment::segment_inside		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 3 (12-06): takes any iterator of loop pcurves; typed SegmentCrossesLoop
 solidcore::develop::spiral::fail	solidcore-kernel	develop/spiral.rs	44	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::spiral::not_spline	solidcore-kernel	develop/spiral.rs	48	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::spiral::Cone::rho	solidcore-kernel	develop/spiral.rs	66	3	sheetmetal	replaced	scx_sheetmetal::Chart::point	JUDGED	newcalls2-3	newcalls2 slice 3 (12-06): SolidCraft's sheet flat chart (plane, roll, cone in the sheet's own parameters) is scx_sheetmetal::Chart; follow keeps a line/arc/conic/Bezier kind where the chart does, else Hermite cubics within the Aim (Followed.deviation)
