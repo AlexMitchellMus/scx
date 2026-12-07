@@ -5,7 +5,8 @@
 //! or more, [`sweep_two_rails`] for a profile along two; task `MK10b`). Segments that are one drawn
 //! curve make one wall ([`Section::with_joins`], [`section_runs`]; task `PF123`), and connectors
 //! say which points of the sections the walls join ([`Loft::with_connectors`],
-//! [`loft_connectors`]).
+//! [`loft_connectors`]). [`matched_sections`] hands the match to a caller that builds the walls
+//! itself (task PF1635).
 
 mod build;
 mod centerline;
@@ -21,6 +22,7 @@ mod handles;
 mod holes;
 mod hull;
 mod leave;
+mod matching;
 mod mixed;
 mod nurbs;
 mod pair;
@@ -52,6 +54,7 @@ pub use handles::{
 pub use holes::{HoledSection, MAX_HOLES, pair_holes};
 pub use hull::{ApexFaces, HullFaces, loft_hull, loft_hull_to_point};
 pub use leave::{LEAVE_MOST_ANGLE, LEAVE_STRENGTH_BELOW, Leave};
+pub use matching::{MatchedSection, matched_sections};
 pub use mixed::{OpenSection, SpaceSection, loft_open_space, open_space_curves};
 pub use pair::{
     Alignment, Event, MAX_CELLS, Optimality, PairError, PairRefusal, Pairing, align, align_banded,
