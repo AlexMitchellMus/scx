@@ -446,3 +446,42 @@ fn a_hole_on_an_opposite_frame_stays_straight() {
         );
     }
 }
+
+/// The bore of [`a_hole_on_an_opposite_frame_stays_straight`] with the top circle's frame
+/// turned by other than a quarter turn (PF1720): no knot of its form lies where the bottom's
+/// start pairs, so it is begun again at its point nearest that start, and the bore stays
+/// straight for any turn, either normal and either sense.
+#[test]
+fn a_hole_on_a_frame_turned_any_way_stays_straight() {
+    let want = (1600.0 - 25.0 * PI) * 20.0;
+    let on = |z: f64, normal: Vec3, x: Vec3, sense| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), normal, x).unwrap();
+        let c = Circle::new(frame, Length::from_mm(5.0), sense).unwrap();
+        vec![PatchSide::new(
+            Curve::Circle(c),
+            Extent1d::new(0.0, TAU).unwrap(),
+        )]
+    };
+    let bottom = on(0.0, Vec3::Z, Vec3::X, Sense::Reversed);
+    for degrees in [30.0_f64, 45.0, 137.0, 200.0, 311.5] {
+        let a = degrees.to_radians();
+        let x = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+        for (normal, sense) in [
+            (Vec3::Z, Sense::Reversed),
+            (-Vec3::Z, Sense::Forward),
+            (-Vec3::Z, Sense::Reversed),
+            (Vec3::Z, Sense::Forward),
+        ] {
+            let sections = [
+                vec![square_at(20.0, 0.0), bottom.clone()],
+                vec![square_at(20.0, 20.0), on(20.0, normal, x, sense)],
+            ];
+            let m = built_loops(&sections, 1);
+            let got = volume(&m.body);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{degrees} {normal:?} {sense:?}: {got} vs {want}"
+            );
+        }
+    }
+}
