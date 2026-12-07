@@ -196,7 +196,7 @@ pub(super) fn one_line(
 }
 
 /// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.
-fn screwed_line(p: &Procedural) -> Option<(&scx_surface::Screw, Point3, Vec3)> {
+pub(super) fn screwed_line(p: &Procedural) -> Option<(&scx_surface::Screw, Point3, Vec3)> {
     let Definition::Sweep(w) = p.definition() else {
         return None;
     };

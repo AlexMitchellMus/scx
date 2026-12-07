@@ -1469,14 +1469,14 @@ impl Build<'_> {
         // NURBS face each boundary piece's own from the operand (its uv is the operand's: a
         // seam's two uses stand a span apart, which no period of a bounded `u` moves). A
         // procedural face has no chart for the fitter either, so its pieces keep theirs too
-        // (BO32), a piece written as one of `a`'s on that edge's parameter (PF661).
+        // (BO32). A piece shared with one of `a`'s edges is written on that edge's parameter
+        // (PF661), on a NURBS face too: two halves of one traced cut carry the same traced
+        // edges as their nets' boundary, which no fit on the net reproduces (PF1749).
         let mut given = self.given.get(&(side, f)).cloned().unwrap_or_default();
         if matches!(view.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
             for (p, s, u) in loops.iter().flatten() {
                 if p.shared {
-                    if let Surface::Procedural(_) = view.surface() {
-                        given.extend(self.carried(p, *s, u, view.surface()));
-                    }
+                    given.extend(self.carried(p, *s, u, view.surface()));
                     continue;
                 }
                 if let UseGeom::Pcurve { curve, interval } = restricted(p, *s, u).geom {

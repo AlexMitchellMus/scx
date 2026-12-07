@@ -973,7 +973,11 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
 /// [`Procedural::cuts`]) the partials `d . S_u` and `d . S_v` ([`definition_slopes`]) and the
 /// mean-value range `d . S(m) + (d . S_u) [-hu, hu] + (d . S_v) [-hv, hv]` about the part's
 /// middle `m`, the point `S(m)` enclosed by the definition in intervals; the hull over the
-/// parts. `None` where a kind has no slopes or a value is not finite.
+/// parts. A partial whose enclosure is not finite (a generator's jet over a wide part can hold
+/// a zero tangent, so a drafted wall's turning normal has none) is whole, the other kept, and
+/// the range then whole too (the caller meets it with its own): a search can still prove the
+/// part monotone the other way, and halve the way it cannot bound (PF1689). `None` where a
+/// kind has no slopes, or neither partial is finite.
 fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
     let (cu, cv) = p.cuts(1);
     let us = parts((uv.min().x, uv.max().x), cu)?;
@@ -990,11 +994,16 @@ fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
             let (mu, mv) = (ui.mid(), vi.mid());
             let at = dot_ivl(d, p.eval(Ivl::from(mu), Ivl::from(mv), near));
             let (hu, hv) = (ivl_half(ui, mu), ivl_half(vi, mv));
-            let range = at + du * Ivl::new(-hu, hu) + dv * Ivl::new(-hv, hv);
-            if !(range.is_finite() && du.is_finite() && dv.is_finite()) {
+            if !(du.is_finite() || dv.is_finite()) {
                 return None;
             }
-            let a = Along { range, du, dv };
+            let range = at + du * Ivl::new(-hu, hu) + dv * Ivl::new(-hv, hv);
+            let whole = |x: Ivl| if x.is_finite() { x } else { Ivl::whole() };
+            let a = Along {
+                range: whole(range),
+                du: whole(du),
+                dv: whole(dv),
+            };
             out = Some(out.map_or(a, |o| o.hull(a)));
         }
     }
