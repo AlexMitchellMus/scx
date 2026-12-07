@@ -6282,7 +6282,7 @@ fn cliff_face(body: &Brep, plan: &Plan, v: VertexId, supports: [FaceId; 2]) -> O
 }
 
 /// The box of `points`.
-fn bounds(points: &[Point2]) -> Option<Extent2d> {
+pub(crate) fn bounds(points: &[Point2]) -> Option<Extent2d> {
     let (mut lo, mut hi) = (
         Point2::new(f64::INFINITY, f64::INFINITY),
         Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
@@ -6343,7 +6343,7 @@ fn round_box(surface: &Surface, rails: &[FaceRail; 2]) -> Option<Extent2d> {
 /// has no NURBS image, which the general intersector's bounds read: a rim round run nearly
 /// about its drum, its rails' box padded past the turn, had the cut at its far end refused
 /// `Unresolved` and marched. A direction already a period or longer is left as padded.
-fn padded_in_period(surface: &Surface, b: &Extent2d) -> Option<Extent2d> {
+pub(crate) fn padded_in_period(surface: &Surface, b: &Extent2d) -> Option<Extent2d> {
     let p = padded(b)?;
     let d = surface.domain();
     let within = |period: Option<f64>, raw: Extent1d, pad: Extent1d| match period {

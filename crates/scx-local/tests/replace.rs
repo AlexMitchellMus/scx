@@ -5,11 +5,11 @@
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, FaceId, PcurveWriteError};
 use scx_check::{Class, Scope};
 use scx_local::{
-    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
-    replace_faces,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
+    Replaced, replace_faces,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -911,4 +911,252 @@ fn a_net_pyramid_side_given_the_plane_through_its_edges_stays() {
     );
     assert_eq!(class(out), Class::Solid);
     close(vol(out), 1000.0 / 3.0);
+}
+
+// ---------------------------------------------------------------- PF610: a passed seam
+
+/// A cylinder of radius `r` and height `h` on `z0` about +Z, its seam ruling at the frame's x
+/// axis turned `seam` radians, centred at `c`.
+fn turned_cylinder(c: [f64; 2], z0: f64, r: f64, h: f64, seam: f64) -> Brep {
+    let f = Frame::new(
+        Point3::new(c[0], c[1], z0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(scx_num::fmath::cos(seam), scx_num::fmath::sin(seam), 0.0),
+    )
+    .unwrap();
+    scx_make::cylinder(
+        &f,
+        mm(r),
+        mm(h),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cylinder r 10, 50 high (its seam at x), notched at each of `at` degrees round the axis
+/// by a cylinder r 1.2, 10 high from z 40 through the rim.
+fn notched(at: &[f64]) -> Brep {
+    at.iter()
+        .fold(turned_cylinder([0.0; 2], 0.0, 10.0, 50.0, 0.0), |b, d| {
+            let a = d.to_radians();
+            let notch = turned_cylinder(
+                [10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a)],
+                40.0,
+                1.2,
+                10.0,
+                0.0,
+            );
+            with_cx(|cx| scx_boolean::boolean(&b, &notch, scx_boolean::BooleanOp::Subtract, cx))
+                .unwrap()
+                .body
+        })
+}
+
+/// The faces on a cylinder of radius `r` (about the +Z through any point).
+fn cylinders_of(b: &Brep, r: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// Every wall and notch wall of `b` replaced at the shell's inward offset 1 (the outer wall to
+/// r 9, each notch's to r 2.2, about their own axes).
+fn offset_walls(b: &Brep) -> Vec<(FaceId, Surface)> {
+    let mut with = Vec::new();
+    for (r, to) in [(10.0, 9.0), (1.2, 2.2)] {
+        for id in cylinders_of(b, r) {
+            let Surface::Cylinder(c) = b.face(id).unwrap().surface() else {
+                unreachable!()
+            };
+            with.push((
+                id,
+                Surface::Cylinder(Cylinder::new(*c.frame(), mm(to), Sense::Forward).unwrap()),
+            ));
+        }
+    }
+    with
+}
+
+/// The area of the overlap of two discs of radii `r1`, `r2` whose centres are `d` apart.
+fn discs_overlap(r1: f64, r2: f64, d: f64) -> f64 {
+    let a1 = scx_num::fmath::acos((d * d + r1 * r1 - r2 * r2) / (2.0 * d * r1));
+    let a2 = scx_num::fmath::acos((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2));
+    let k = ((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2)).sqrt();
+    r1 * r1 * a1 + r2 * r2 * a2 - 0.5 * k
+}
+
+/// PF610 (the pin's #23976): the replacement alone, as the shell makes it of a cylinder notched
+/// on its rim. Replacing the wall (r 10 to 9) and the notch's wall (r 1.2 to 2.2) grows the notch
+/// over 12.3 degrees of the rim, it started with 6.9. Truth: the part is the cylinder r 9 less the
+/// lens of the notch's disc r 2.2 on its axis, 10 deep.
+///
+/// A notch 20 degrees from the seam leaves the seam on the rim (the arc between them is
+/// longer than what the notch took), so the body is built to that closed form. One 9 degrees
+/// from it grows over the seam's top end: the arc between them has its ends passed, and the
+/// seam's end is named in the refusal (`SeamPassed { vertex }`) on either side of the seam.
+#[test]
+fn a_notch_grown_over_a_seams_end_names_that_end() {
+    let want = PI * 81.0 * 50.0 - 10.0 * discs_overlap(9.0, 2.2, 10.0);
+    let b = notched(&[20.0]);
+    let done = replace(&b, &offset_walls(&b)).unwrap();
+    close(vol(&done.body), want);
+    assert_eq!(class(&done.body), Class::Solid);
+    for at in [9.0, -9.0, 7.0, -11.0] {
+        let b = notched(&[at]);
+        let e = replace(&b, &offset_walls(&b)).unwrap_err();
+        let LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::SeamPassed { vertex })) = e
+        else {
+            panic!("notch at {at}: {e:?}");
+        };
+        // the seam's end on the rim: its edge is the one the wall uses twice, and the vertex
+        // is at x = 10 on the top
+        let p = b.vertex(vertex).unwrap().point();
+        assert!(
+            p.distance(Point3::new(10.0, 0.0, 50.0)) < 1e-9,
+            "notch at {at}: {p:?}"
+        );
+        assert!(
+            b.edges().any(|x| {
+                x.ends().contains(&vertex) && {
+                    let mut on = x.fins().map(|f| f.face);
+                    matches!((on.next(), on.next(), on.next()), (Some(f), Some(g), None) if f == g)
+                }
+            }),
+            "notch at {at}: the vertex is no seam's end"
+        );
+    }
+}
+
+/// PF610: where no seam helps (two notches grown into each other consume the rim between them,
+/// the pin's `Winds`), the first refusal stands wherever the seam is: not a passed seam's.
+#[test]
+fn notches_grown_into_each_other_keep_the_pcurve_defect_not_a_passed_seam() {
+    for at in [[8.0, -8.0], [8.0, -15.0], [5.0, 20.0], [100.0, 115.0]] {
+        let b = notched(&at);
+        let e = replace(&b, &offset_walls(&b)).unwrap_err();
+        assert!(
+            matches!(
+                &e,
+                LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Winds { .. }))
+            ),
+            "notches at {at:?}: {e:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- PF111: walls that touch
+
+/// The block `[-2, 2]^2 x [0, 1]` with the cylinders `pins` (centre, radius) down to z = -0.14
+/// and the boxes `ribs` (`[x0, x1, y0, y1]`) too, all united.
+fn block_on_pins(pins: &[([f64; 2], f64)], ribs: &[[f64; 4]]) -> Brep {
+    let union = |a: &Brep, b: &Brep| {
+        with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    };
+    let mut body = scx_make::block(
+        &Frame::new(
+            Point3::new(-2.0, -2.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [mm(4.0), mm(4.0), mm(1.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    for &(c, r) in pins {
+        body = union(&body, &turned_cylinder(c, -0.14, r, 0.14, 0.0));
+    }
+    for &[x0, x1, y0, y1] in ribs {
+        let rib = scx_make::block(
+            &Frame::new(
+                Point3::new(x0, y0, -0.14),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            [mm(x1 - x0), mm(y1 - y0), mm(0.14)],
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        body = union(&body, &rib);
+    }
+    body
+}
+
+/// The block's bottom, the plane face at z = 0 facing down.
+fn bottom_of(b: &Brep) -> FaceId {
+    bottom_of_at(b, 0.0)
+}
+
+/// The plane face at `z` facing down that has more than four edges.
+fn bottom_of_at(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - z).abs() < 1e-12
+                    && p.frame().z().as_vec().z.abs() > 0.5
+                    && f.uses().count() > 4
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The block's bottom replaced by the plane `z = -d` (moved out by `d`, or in for `d < 0`) over
+/// feet that touch: the block is `4 x 4 x (1 + d)` and the feet stand `0.14 - d` below it, so
+/// the volume is `16 (1 + d) + (0.14 - d) a` for the feet's footprint `a`.
+fn bottom_moved_over_touching_feet(pins: &[([f64; 2], f64)], ribs: &[[f64; 4]], a: f64) {
+    let b = block_on_pins(pins, ribs);
+    close(vol(&b), 16.0 + 0.14 * a);
+    let bottom = bottom_of(&b);
+    // the bottom's loops pass a vertex twice (a touch), and still bound a region
+    assert_eq!(scx_local::touching_loops_hold(&b, bottom), Some(true));
+    for d in [0.07, -0.05] {
+        let done =
+            replace(&b, &[(bottom, plane(-d, -1.0))]).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        close(vol(&done.body), 16.0 * (1.0 + d) + (0.14 - d) * a);
+        assert_eq!(class(&done.body), Class::Solid, "d {d}");
+        let moved = bottom_of_at(&done.body, -d);
+        assert_eq!(
+            scx_local::touching_loops_hold(&done.body, moved),
+            Some(true),
+            "d {d}"
+        );
+    }
+}
+
+/// PF111 (the pin's #25285): three pins in a row, each touching the next along a vertical edge
+/// (r 0.07, centres 0.14 apart), under a block. The bottom's loop passes the two touch
+/// vertices twice: moved out 0.07 or in 0.05 the block is `4 x 4 x (1 + d)` and the pins' union
+/// stands `0.14 - d` below it, three disks.
+#[test]
+fn a_bottom_moved_past_three_pins_touching_in_a_row_builds_to_its_closed_form() {
+    let r = 0.07;
+    bottom_moved_over_touching_feet(
+        &[([0.0, -2.0 * r], r), ([0.0, 0.0], r), ([0.0, 2.0 * r], r)],
+        &[],
+        3.0 * PI * r * r,
+    );
+}
+
+/// PF111: a pin touching a flat side (a line wall against an arc): a rib `[1, 1.4] x [-1, 1]`
+/// and a pin r 0.07 tangent to its x = 1 side at y = 0. Same moves, the feet's footprint the
+/// rib `0.4 x 2` and the disk.
+#[test]
+fn a_bottom_moved_past_a_pin_touching_a_ribs_flat_side_builds_to_its_closed_form() {
+    let r = 0.07;
+    bottom_moved_over_touching_feet(
+        &[([1.0 - r, 0.0], r)],
+        &[[1.0, 1.4, -1.0, 1.0]],
+        0.8 + PI * r * r,
+    );
 }

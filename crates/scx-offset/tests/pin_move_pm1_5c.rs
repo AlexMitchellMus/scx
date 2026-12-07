@@ -1298,3 +1298,89 @@ fn a_pad_standing_on_the_rim_round_follows_the_top_up() {
     let want = rim_rounded_volume(20.0, 62.0, 2.0) + 48.0;
     close("pad up", vol(&got), want, 1e-9);
 }
+
+/// TG42 (PF646, `blends::made_between`'s lineage rule): a 40 x 20 x 10 block whose front top
+/// edge (y = 0, z = 10) is parted by two notches (x in [18, 22] and [30, 32], through the
+/// front, down to z = 7) into three pieces; only the left piece (x 0 to 18) is rounded, r 1,
+/// so the middle (22 to 30) and right (32 to 40) pieces are sharp edges between the same top
+/// and front wall. Moving the top up 2 (the walls extend, the notches stay 3 deep from the
+/// old top, 5 from the new) makes the round again and must leave the sharp pieces sharp: the
+/// result is the block 12 high less the notches (4 x 6 and 2 x 6 in plan, 5 deep from the
+/// new top) less the round's `(1 - pi / 4)` square-minus-quarter-disc section along its 18.
+#[test]
+fn a_sharp_piece_of_a_parted_edge_stays_sharp_when_the_top_moves() {
+    let part = block([0.0; 3], [40.0, 20.0, 10.0]);
+    let part = op(
+        &part,
+        &block([18.0, -1.0, 7.0], [4.0, 7.0, 4.0]),
+        BooleanOp::Subtract,
+    );
+    let part = op(
+        &part,
+        &block([30.0, -1.0, 7.0], [2.0, 7.0, 4.0]),
+        BooleanOp::Subtract,
+    );
+    let left = edges(&part, |p| {
+        p.y.abs() < 1e-7 && (p.z - 10.0).abs() < 1e-7 && p.x < 18.0 + 1e-7
+    });
+    assert_eq!(left.len(), 1, "{left:?}");
+    let ask = BlendAsk {
+        edges: left,
+        section: Section::Circle,
+        size: Size::Radius(mm(1.0)),
+    };
+    let rounded = with_cx(|cx| blend(&part, &[ask], cx)).unwrap().done.body;
+    let got = top_moved(&rounded, 10.0, 2.0, "parted");
+    let section = 1.0 - PI / 4.0;
+    let want = 40.0 * 20.0 * 12.0 - (4.0 + 2.0) * 6.0 * 5.0 - section * 18.0;
+    close("parted", vol(&got), want, 1e-9);
+    // the sharp pieces stayed sharp: no round over the notches' neighbours, only the one
+    // cylinder face of the left piece's round
+    let rounds = got
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .count();
+    assert_eq!(rounds, 1);
+}
+
+/// The same part with a pillar (x in [24, 26], y in [0, 6], z to 13, its front flush with the
+/// block's) standing on the middle sharp piece: the moved top (z 12) meets the pillar's two
+/// walls, so the move splits the sharp piece (22 to 24 and 26 to 30) as well. Both stay
+/// sharp; the pillar's last mm above the new top adds `2 x 6 x 1`.
+#[test]
+fn a_sharp_piece_the_move_also_splits_stays_sharp() {
+    let part = block([0.0; 3], [40.0, 20.0, 10.0]);
+    let part = op(
+        &part,
+        &block([18.0, -1.0, 7.0], [4.0, 7.0, 4.0]),
+        BooleanOp::Subtract,
+    );
+    let part = op(
+        &part,
+        &block([30.0, -1.0, 7.0], [2.0, 7.0, 4.0]),
+        BooleanOp::Subtract,
+    );
+    let part = op(
+        &part,
+        &block([24.0, 0.0, 9.0], [2.0, 6.0, 4.0]),
+        BooleanOp::Union,
+    );
+    let left = edges(&part, |p| {
+        p.y.abs() < 1e-7 && (p.z - 10.0).abs() < 1e-7 && p.x < 18.0 + 1e-7
+    });
+    assert_eq!(left.len(), 1, "{left:?}");
+    let ask = BlendAsk {
+        edges: left,
+        section: Section::Circle,
+        size: Size::Radius(mm(1.0)),
+    };
+    let rounded = with_cx(|cx| blend(&part, &[ask], cx)).unwrap().done.body;
+    let got = top_moved(&rounded, 10.0, 2.0, "split");
+    let want = 40.0 * 20.0 * 12.0 - (4.0 + 2.0) * 6.0 * 5.0 - (1.0 - PI / 4.0) * 18.0 + 12.0;
+    close("split", vol(&got), want, 1e-9);
+    let rounds = got
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .count();
+    assert_eq!(rounds, 1);
+}

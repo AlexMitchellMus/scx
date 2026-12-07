@@ -37,7 +37,7 @@ use scx_num::invert::Inversion;
 use scx_num::vector3d::Point3;
 use scx_surface::{Aim, curve_curve_gap, point_curve_gap};
 
-use crate::edges::{Test, larger, on_share, share, test};
+use crate::edges::{Test, foot, larger, on_share, share, test};
 use crate::error::{StitchDefect, StitchError, too_large};
 use crate::single::find;
 
@@ -188,7 +188,7 @@ fn covered(
             match test(g, allowance, operand, at)? {
                 Test::Beyond => {}
                 Test::Open(..) => return Ok(false),
-                Test::Within(_) => match s.curve.invert(p, Some(&s.interval)) {
+                Test::Within(_) => match foot(s.curve, p, &s.interval, mine, budget, stop)? {
                     Ok(Inversion::Inside(foot)) if foot.at > lo && foot.at < hi => {
                         cuts.push(foot.at);
                     }
