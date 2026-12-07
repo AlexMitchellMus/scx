@@ -364,6 +364,30 @@ fn swept(
         (None, _) => (profile, plane),
     };
     let free = segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
+    // A region by shape laws square to the path, drawn part way along a path of lines and
+    // arcs, is carried back to the start as the plain sweep's is (KC-2, PF1804): one route
+    // (`scx_make::carry_back`) for the exact walls and the skin through corners alike.
+    let carried;
+    let (profile, plane) = match (free, profile, frame) {
+        (
+            false,
+            Carried::Region(region),
+            PathFrame::Shaped(Shape {
+                orientation: scx_make::Orientation::Perpendicular,
+                ..
+            }),
+        ) => {
+            let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
+            match scx_make::carry_back(region, plane, &p, zone)? {
+                Some(moved) => {
+                    carried = moved;
+                    (Carried::Region(&carried.0), &carried.1)
+                }
+                None => (profile, plane),
+            }
+        }
+        _ => (profile, plane),
+    };
     // Along lines and arcs, the exact sweep where it builds the walls (the plain sweep
     // anywhere, shape laws along a smooth open path); shape laws through corners or round a
     // closed path take the skin below (PF1275), decided up front.

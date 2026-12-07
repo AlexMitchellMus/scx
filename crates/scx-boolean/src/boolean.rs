@@ -57,7 +57,8 @@ pub enum NoItems {}
 ///   the other operand whose surface every vertex of the chain is proved off.
 /// - [`BooleanRefusal::TouchUndecided`] where a tangent hit of two edges lies within
 ///   coincidence of a vertex touch along the piece between them and the angle between the
-///   edges is proved nonzero at neither point (PF1229).
+///   edges is proved nonzero at neither point, the edges not parting past the hit (PF1229,
+///   PF1793).
 /// - [`BooleanRefusal::ThinnerThanResolution`] where the result would lose a solid thinner
 ///   than the resolution between two faces meeting tangentially within coincidence, or
 ///   close such a wall along a tangent line into an edge of four fins (`PF506`).

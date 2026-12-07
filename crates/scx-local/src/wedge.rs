@@ -370,10 +370,18 @@ pub(crate) fn heal_by_wedge(
 /// is new (`Origin::Free`), and no coincidence with the tool is reported.
 pub(crate) fn tool_faces_as(changes: &mut Changes, map: impl Fn(FaceId) -> Option<FaceId>) {
     let tool = scx_brep::Operand::from_raw(1);
+    operand_faces_as(changes, |op, g| if op == tool { map(g) } else { None });
+}
+
+/// [`tool_faces_as`] over several Booleans composed into one edit, each tool its own operand:
+/// a face of operand `op` that `map` names is that face of the body, every other operand
+/// entity is new.
+pub(crate) fn operand_faces_as(
+    changes: &mut Changes,
+    map: impl Fn(scx_brep::Operand, FaceId) -> Option<FaceId>,
+) {
     let map = |o: &Origin| match *o {
-        Origin::Operand(op, Entity::Face(g)) if op == tool => {
-            map(g).map_or(Origin::Free, Origin::Face)
-        }
+        Origin::Operand(op, Entity::Face(g)) => map(op, g).map_or(Origin::Free, Origin::Face),
         Origin::Operand(..) => Origin::Free,
         o => o,
     };

@@ -2041,7 +2041,7 @@ fn section(
     let taper = match (law, &blend) {
         // a curvature section of constant size: the net, every section square to the edge
         // the start's; the law only carries that size
-        // perf: a curvature r4 under a lip builds at 30.7G per op against the pin's 1.75G
+        // perf: SD135: a curvature r4 under a lip builds at 30.7G per op against the pin's 1.75G
         // (17.6x; refused before PF1753), almost all of it in NURBS enclosures (the
         // certified net and the crease Boolean), not in the rim contact's proof
         (None, Some(b)) if smooth => {

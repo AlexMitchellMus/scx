@@ -47,3 +47,7 @@ SolidCraft's `hole_tangent_inside_a_stepped_boss_cuts_exactly` turned 30 degrees
 builds it: a disc r 20, z 0 to 5, united with a boss r 10 at (10, 0), z 5 to 15, touching the
 rim from inside at one point, turned about `z`; and the same cut by a hole r 5 at (15, 0), z 6
 to 20 (PF1786).
+
+`lofted_tube_rounded_corners.txt` (`tests/nurbs.rs`) is SolidCraft's
+`perf_loft_tube_union_cylinder` tube as scx builds it: a ruled loft through six
+rounded-rectangle sections, its rounded corners NURBS faces bent one way (PF1782).

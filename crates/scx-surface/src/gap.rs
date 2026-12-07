@@ -2537,6 +2537,16 @@ pub fn curve_curve_gap(
             upper: 0.0,
         });
     }
+    // Two NURBS curves of one net shape (one knot vector and one set of weights, either way
+    // round): at each parameter both points are the same convex combination of their
+    // control points, so the gap is at most the farthest corresponding pair. Where that bracket already meets the aim (a
+    // stitch's two fits of one shared edge), it is the answer and nothing is searched.
+    if let Some(upper) = shared_net_bound(a, (lo, hi), b, b_range) {
+        let bracket = Bracket { lower: 0.0, upper };
+        if aim.met(bracket) {
+            return Ok(bracket);
+        }
+    }
     let scale = [a.point(lo), a.point(hi)]
         .iter()
         .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
@@ -2556,6 +2566,68 @@ pub fn curve_curve_gap(
         budget,
         stop,
     ))
+}
+
+/// A certified upper bound on the one-sided gap of `a` over `[lo, hi]` from `b` over
+/// `b_range`, read off the control points where both are NURBS curves of one net shape: one
+/// degree, and one knot vector and one set of weights (both polynomial, or both rational
+/// with the same positive weights), either as they stand or with `b` run backwards (its knots
+/// reflected about its domain, its weights and points reversed). At each parameter both
+/// points are then the same convex combination (the basis functions, weighted alike, are not
+/// negative and sum to one) of corresponding control points, so the farthest such pair
+/// bounds `|a(t) - b(t')|` with `t'` the corresponding parameter. Forwards `t' = t`, so
+/// `[lo, hi]` must lie within `b_range`; backwards `t'` is `t` reflected, so `b_range` must
+/// hold `b`'s whole domain. `None` for any other pair.
+fn shared_net_bound(
+    a: &Curve,
+    (lo, hi): (f64, f64),
+    b: &Curve,
+    b_range: (f64, f64),
+) -> Option<f64> {
+    let (Curve::Nurbs(a), Curve::Nurbs(b)) = (a, b) else {
+        return None;
+    };
+    if a.degree() != b.degree() || a.points().len() != b.points().len() {
+        return None;
+    }
+    let forwards =
+        a.knots() == b.knots() && a.weights() == b.weights() && b_range.0 <= lo && hi <= b_range.1;
+    let d = b.domain();
+    let ends = d.min() + d.max();
+    let backwards = a
+        .knots()
+        .iter()
+        .zip(b.knots().iter().rev())
+        .all(|(x, y)| *x == ends - *y)
+        && match (a.weights(), b.weights()) {
+            (None, None) => true,
+            (Some(x), Some(y)) => x.iter().eq(y.iter().rev()),
+            _ => false,
+        }
+        && b_range.0 <= d.min()
+        && d.max() <= b_range.1;
+    let n = b.points().len();
+    let farthest = |reversed: bool| {
+        let mut upper = 0.0_f64;
+        for (i, p) in a.points().iter().enumerate() {
+            let q = b.points().get(if reversed { n - 1 - i } else { i })?;
+            let d = |k: usize| Some(Ivl::from(*p.get(k)?) - Ivl::from(*q.get(k)?));
+            let (x, y, z) = (d(0)?, d(1)?, d(2)?);
+            let r = (x * x + y * y + z * z).sqrt();
+            if !r.is_finite() {
+                return None;
+            }
+            // The square root rounds to nearest: one step up keeps the bound.
+            upper = upper.max(round_up(r.hi));
+        }
+        Some(upper)
+    };
+    let f = if forwards { farthest(false) } else { None };
+    let r = if backwards { farthest(true) } else { None };
+    match (f, r) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, y) => x.or(y),
+    }
 }
 
 /// The largest acute angle between the unit normals of two NURBS sides along `curve` over
