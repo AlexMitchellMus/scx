@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! `CO24` (research 74) and BB2: a screw motion in `sweep_solid`. A screw whose whole advance
-//! is within the resolution is the turn; a body bounded by planes is united with its front
-//! pieces' screw prisms (the pin's prism route); any other is refused by name.
+//! is within the resolution is the turn; a body bounded by planes, spheres, cylinders, cones
+//! and tori is united with its front pieces' screw prisms (the pin's prism route) where each
+//! is one to one and its walls are read by the union; any other is refused by name.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,12 +11,15 @@
     clippy::indexing_slicing
 )]
 
+use core::f64::consts::TAU;
+
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{
-    Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block, sphere,
-    sweep_solid,
+    Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block, cone,
+    cylinder, sphere, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -176,13 +180,28 @@ fn the_bar_moved_to_the_benchs_start_and_screwed_partway_has_the_pins_volume() {
     assert!((v - pin).abs() <= 1e-6 * pin, "{v} against the pin's {pin}");
 }
 
+/// A ball's piece under a screw may be met twice by one helix (the pin's `screw_prism_embeds`
+/// refuses every sphere piece), and a cylinder tilted off the screw's axis has no plane for
+/// its characteristic (the pin's `ScrewOffAxis`): both are refused by name.
 #[test]
-fn a_curved_face_under_a_screw_is_refused_by_name() {
+fn a_ball_and_a_tilted_cylinder_under_a_screw_are_refused_by_name() {
     let at = Frame::new(Point3::new(5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let ball = sphere(&at, mm(1.0), &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
     let e = sweep(&ball, screw(1.0, 2.0)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SweepSolidError::Unsupported(SweepSolidUnsupported::ScrewCrosses { .. })
+        ),
+        "{e:?}"
+    );
+    let at = Frame::new(Point3::new(4.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let tilted = cylinder(&at, mm(0.5), mm(2.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let e = sweep(&tilted, screw(60f64.to_radians(), 6.0)).unwrap_err();
     assert!(
         matches!(
             e,
@@ -193,6 +212,120 @@ fn a_curved_face_under_a_screw_is_refused_by_name() {
     assert_eq!(e.name(), "sweep_solid_screw_face");
 }
 
+/// A cylinder standing on z = 0 about the upright line through `(x, 0)`.
+fn rod(x: f64, r: f64, h: f64) -> Brep {
+    let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    cylinder(&at, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// Asserts `body` screwed by `degrees` about z, advancing `rise` over them, has the volume
+/// `want`, built by the screw route.
+fn screwed_to(body: &Brep, degrees: f64, rise: f64, want: f64) {
+    let angle = degrees.to_radians();
+    let s = sweep(body, screw(angle, rise * TAU / angle)).unwrap();
+    assert_eq!(s.route, Route::ScrewFaces);
+    let v = volume(&s.body);
+    assert!((v - want).abs() <= 1e-8 * want, "{v} against {want}");
+}
+
+/// The refusal of a body under a screw by name.
+fn refused_face(body: &Brep, degrees: f64, rise: f64) {
+    let angle = degrees.to_radians();
+    let e = sweep(body, screw(angle, rise * TAU / angle)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SweepSolidError::Unsupported(SweepSolidUnsupported::ScrewFace { .. })
+        ),
+        "{e:?}"
+    );
+}
+
+/// A front piece with an arc beside the axis is refused up front: the union does not read
+/// the arc's screw wall yet (PF1917). The pin builds these, the truth they will be held to:
+/// helical milling of the rod at `x = 5` (radius 1, height 1, 180 degrees rising 2) is its
+/// volume plus the flux through its front faces, `pi + theta 2 h r d + rise pi r^2` =
+/// 13 pi (the pin: 40.840704496667); the half of it with `y <= 0` at 90 degrees rising 1 is
+/// `pi / 2 + theta 10 + rise pi / 2` = 6 pi (the pin: 18.849555921539); a block with a bore
+/// beside the axis at 60 degrees rising 1, the pin's 19.062967289546.
+#[test]
+fn a_body_with_an_arc_beside_the_axis_on_a_front_piece_is_refused_up_front() {
+    let body = rod(5.0, 1.0, 1.0);
+    refused_face(&body, 180.0, 2.0);
+    refused_face(&body, 180.0, -2.0);
+    let block = boxed([3.0, 7.0], [-2.0, 0.0], [-1.0, 2.0]);
+    refused_face(&boolean_of(&body, &block, BooleanOp::Intersect), 90.0, 1.0);
+    let block = boxed([4.0, 6.0], [-1.0, 1.0], [0.0, 1.0]);
+    let at = Frame::new(Point3::new(5.0, 0.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+    let bore = cylinder(&at, mm(0.5), mm(3.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    refused_face(&boolean_of(&block, &bore, BooleanOp::Subtract), 60.0, 1.0);
+}
+
+/// A rod about the axis moves along its side: the top alone leads, sweeping `rise pi r^2`
+/// beside its volume (the pin: 15.707963, 5 pi).
+#[test]
+fn a_rod_about_the_axis_screwed_has_the_flux_volume() {
+    use core::f64::consts::PI;
+    screwed_to(&rod(0.0, 1.0, 2.0), 90.0, 3.0, 5.0 * PI);
+}
+
+/// A frustum about the axis narrowing upwards leads on its top and its side, whose shadow
+/// along the axis is the base disc: `rise pi r0^2` beside its volume
+/// `pi h (r0^2 + r0 r1 + r1^2) / 3` (the pin: 3.403392041389). About 10 s: its two front
+/// pieces' walls on the top rim coincide, and the union reads them through their nets.
+#[test]
+#[ignore = "about 10 s: coincident procedural walls, CI's slow tier"]
+fn a_frustum_about_the_axis_screwed_has_the_flux_volume() {
+    use core::f64::consts::PI;
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let frustum = cone(
+        &at,
+        [mm(1.0), mm(0.5)],
+        mm(1.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    screwed_to(&frustum, 90.0, 0.5, PI * 1.75 / 3.0 + 0.5 * PI);
+}
+
+/// A torus about the axis leads on its upper half (cut on its equator), whose shadow is the
+/// ring of radii `R +- r`: `2 pi^2 R r^2 + rise 4 pi R r` (the pin: 96.916738249614).
+#[test]
+fn a_torus_about_the_axis_screwed_has_the_flux_volume() {
+    use core::f64::consts::PI;
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = torus(&at, mm(3.0), mm(1.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    screwed_to(&ring, 90.0, 1.0, 2.0 * PI * PI * 3.0 + 12.0 * PI);
+}
+
+/// More than a whole turn of a rod beside the axis shorter than its pitch is fine, but one
+/// taller than the pitch may meet a helix twice (the pin refuses 400 degrees rising 0.5).
+#[test]
+fn a_rod_screwed_past_a_whole_turn_taller_than_its_pitch_is_refused() {
+    let e = sweep(&rod(5.0, 1.0, 1.0), screw(400f64.to_radians(), 0.45)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            SweepSolidError::Unsupported(SweepSolidUnsupported::ScrewCrosses { .. })
+        ),
+        "{e:?}"
+    );
+}
+
+fn boolean_of(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
 /// The flux closed form of a box swept by a screw about z whose helices each meet it in one
 /// interval: its volume plus `angle` times the flux of the velocity per radian
 /// `t(p) = z x p + c z` (`c = pitch / 2 pi`, both signed as the motion runs) out through its
@@ -200,7 +333,7 @@ fn a_curved_face_under_a_screw_is_refused_by_name() {
 fn flux_volume(x: [f64; 2], y: [f64; 2], z: [f64; 2], angle: f64, pitch: f64) -> f64 {
     let s = angle.signum();
     // a negative angle turns about -z, advancing pitch / 2 pi per radian along -z
-    let c = s * pitch / core::f64::consts::TAU;
+    let c = s * pitch / TAU;
     let t = |p: Point3| Vec3::new(-p.y * s, p.x * s, c);
     let p = Point3::new;
     let faces: [([Point3; 4], Vec3); 6] = [

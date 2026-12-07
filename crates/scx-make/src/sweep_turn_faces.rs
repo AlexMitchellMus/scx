@@ -211,7 +211,7 @@ pub(crate) fn turn(
 }
 
 /// The plane through `at` square to the unit `normal`.
-fn plane(at: Point3, normal: Vec3) -> Result<Surface, SweepSolidError> {
+pub(crate) fn plane(at: Point3, normal: Vec3) -> Result<Surface, SweepSolidError> {
     let seed = if normal.x.abs() < 0.6 {
         Vec3::X
     } else {
@@ -225,7 +225,7 @@ fn plane(at: Point3, normal: Vec3) -> Result<Surface, SweepSolidError> {
 }
 
 /// The unit vector along `v`, or a defect.
-fn unit(v: Vec3) -> Result<Vec3, SweepSolidError> {
+pub(crate) fn unit(v: Vec3) -> Result<Vec3, SweepSolidError> {
     v.normalized()
         .map(scx_num::math::UnitVec3::as_vec)
         .ok_or(SweepSolidError::Defect {

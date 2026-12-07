@@ -3,7 +3,8 @@
 //! whose whole advance is within the resolution is the turn of the same angle; a body bounded
 //! by planes with straight edges is swept by the pin's prism route (`solidcore-ops`
 //! `swept_volume`, `solidcore::sweep::swept_volume`: `screw_characteristic`, `prism_embeds`);
-//! any other body is refused by name.
+//! a body with curved faces takes the same route through `sweep_screw_faces`; any other body
+//! is refused by name.
 //!
 //! A screw about the unit axis `a` through `o` with an advance `c = pitch / 2 pi` per radian
 //! moves a point `p` with the velocity (per radian) `t(p) = a x (p - o) + c a`. On a plane
@@ -36,7 +37,8 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeShape, EdgeUse, Face, FaceRecord, FaceSide, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::math::Affine;
@@ -46,11 +48,15 @@ use scx_surface::{Plane, Procedural, Surface, Sweep};
 
 use crate::MakeError;
 use crate::face::{Bound, face as face_on};
+use crate::sweep_envelope::front_out;
 use crate::sweep_solid::{
     PARALLEL, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept,
 };
 use crate::sweep_turn::sweep_turn;
 use crate::sweep_turn_planes::{face_frame, front_pieces, takes};
+
+/// The pin's `SMALL`: a distance against `max(|o - c|, 1)` this small is none.
+const SMALL: f64 = 1e-12;
 
 /// The screw normalized: a positive angle about the unit axis, and the advance per radian.
 #[derive(Debug, Clone, Copy)]
@@ -68,7 +74,7 @@ impl Helical {
     }
 
     /// The motion's end as a map of space: the turn by the whole angle, then the advance.
-    fn end(&self) -> Result<Affine, SweepSolidError> {
+    pub(crate) fn end(&self) -> Result<Affine, SweepSolidError> {
         let r = Affine::rotation(self.origin, self.axis, self.angle).map_err(|_| {
             SweepSolidError::Defect {
                 why: "a checked screw has no map",
@@ -102,18 +108,18 @@ pub(crate) fn sweep_screw(
         return sweep_turn(body, origin, helical.axis, helical.angle, cx);
     }
     solid(body)?;
-    if !takes(body) {
-        let face = body
-            .faces()
-            .find(|f| !takes_face(*f))
-            .ok_or(SweepSolidError::Defect {
-                why: "a body not of polygon faces has every face a polygon",
-            })?;
+    if takes(body) {
+        return planes(body, &helical, cx);
+    }
+    if let Some(face) = body
+        .faces()
+        .find(|f| !crate::sweep_screw_faces::takes_face(*f))
+    {
         return Err(SweepSolidError::Unsupported(
             SweepSolidUnsupported::ScrewFace { face: face.id() },
         ));
     }
-    planes(body, &helical, cx)
+    crate::sweep_screw_faces::screw(body, &helical, cx)
 }
 
 /// The screw checked and normalized: a negative angle is the positive one about the reversed
@@ -165,20 +171,6 @@ fn solid(body: &Brep) -> Result<(), SweepSolidError> {
     Ok(())
 }
 
-/// Whether `face` is a plane bounded by straight edges.
-fn takes_face(face: Face<'_>) -> bool {
-    matches!(face.surface(), Surface::Plane(_))
-        && face.uses().all(|u| {
-            matches!(
-                u.edge().shape(),
-                EdgeShape::Curve {
-                    curve: Curve::Line(_),
-                    ..
-                }
-            )
-        })
-}
-
 /// The outward unit normal of a planar face of a solid, and whether it is the plane's own.
 fn outward(face: Face<'_>) -> Result<(Vec3, bool), SweepSolidError> {
     let Surface::Plane(plane) = face.surface() else {
@@ -205,20 +197,7 @@ fn planes(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, SweepSolid
             }));
         }
     }
-    let turn = Extent1d::new(0.0, h.angle).ok_or(SweepSolidError::Defect {
-        why: "a checked screw has no turn",
-    })?;
-    let screw = scx_surface::Screw::new(
-        h.origin,
-        a,
-        h.per_radian * TAU,
-        turn,
-        None,
-        doc.resolution(),
-    )
-    .map_err(|e| {
-        SweepSolidError::Make(MakeError::from(scx_surface::SurfaceError::Procedural(e)))
-    })?;
+    let screw = screw_of(h, doc)?;
     let end = h.end()?;
     // The front pieces, each a face: a wholly front face itself, a cut face's pieces as sheets.
     let mut sheets: Vec<Brep> = Vec::new();
@@ -280,6 +259,8 @@ fn planes(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, SweepSolid
         // (564.8e9 against 56.2e9 partway up the rod, 1001.8e9 against 93.9e9 through it; the
         // screwed box is 0.75x); the split between the prisms and this union over the
         // procedural screw walls is not yet profiled (PF1577, ssi47).
+        // The prisms' walls over the edges' own intervals with hull-read checks (shared with
+        // curved faces) cost the box 1.05x and the bar 1.01x what the straight-edge prisms did.
         boolean_all(body, &refs, BooleanOp::Union, cx)?.body
     };
     Ok(Swept {
@@ -289,27 +270,93 @@ fn planes(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, SweepSolid
     })
 }
 
-/// The pin's `screw_prism_embeds` for a planar front piece, read at its corners (module docs).
-fn embeds(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
-    let (n, _) = outward(face)?;
+/// The screw as a procedural surface's motion: the turn by `h.angle` with its advance.
+pub(crate) fn screw_of(
+    h: &Helical,
+    doc: scx_brep::Document,
+) -> Result<scx_surface::Screw, SweepSolidError> {
+    let turn = Extent1d::new(0.0, h.angle).ok_or(SweepSolidError::Defect {
+        why: "a checked screw has no turn",
+    })?;
+    scx_surface::Screw::new(
+        h.origin,
+        h.axis,
+        h.per_radian * TAU,
+        turn,
+        None,
+        doc.resolution(),
+    )
+    .map_err(|e| SweepSolidError::Make(MakeError::from(scx_surface::SurfaceError::Procedural(e))))
+}
+
+/// Points whose hull holds `edge`, and how far each may lie from its exact place (the pin's
+/// `hull_points`, here [`Curve::hull_points`] over the edge: a conic piece's ends and tangent
+/// corners, tighter than the pin's square about the whole circle, any other curve's
+/// enclosed control points); a collapsed edge's vertex. `None` where the curve gives none.
+fn hull(edge: scx_brep::Edge<'_>, out: &mut Vec<Point3>) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        out.push(edge.start().point());
+        return Some(0.0);
+    };
+    let (points, off) = curve.hull_points(interval.min(), interval.max())?;
+    out.extend(points);
+    Some(off)
+}
+
+/// The pin's `screw_prism_embeds` for a front piece, read at the points whose hull holds its
+/// edges ([`hull`]: a plane piece lies in the hull of its boundary; a cylinder about a
+/// parallel axis is read only for its height along the axis, which its boundary bounds): a plane
+/// along the axis's normal always, one square to the axis where the turn is short of a whole
+/// one or the piece shorter along the axis than the pitch, a leaning one where the screw
+/// crosses it one way out to its reach; a cylinder about a parallel axis coaxial or short;
+/// a cone or torus coaxial; nothing else (a sphere's piece may be met twice).
+pub(crate) fn embeds(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
     let a = h.axis;
-    let (na, np) = (n.dot(a).abs(), n.cross(a).length());
-    let (mut lo, mut hi, mut reach) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    let mut points = Vec::new();
+    // `None` where an edge has no hull: refused, as nothing bounds the piece
+    let mut off = Some(0.0_f64);
     for u in face.uses() {
-        let d = u.start().point() - h.origin;
+        off = off.zip(hull(u.edge(), &mut points)).map(|(x, y)| x.max(y));
+    }
+    let (mut lo, mut hi, mut reach) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+    for p in &points {
+        let d = *p - h.origin;
         let z = d.dot(a);
         (lo, hi) = (lo.min(z), hi.max(z));
         reach = reach.max(d.cross(a).length());
     }
-    let pitch = h.per_radian.abs() * TAU;
-    let short = h.angle < TAU || hi - lo < pitch;
-    let one = if np <= PARALLEL {
-        true
-    } else if na <= PARALLEL {
-        short
-    } else {
-        h.per_radian.abs() * na > np * reach
+    // each point may lie `off` from its place per coordinate: widen by its diagonal
+    let slack = off.unwrap_or(0.0) * 3f64.sqrt();
+    let (lo, hi, reach) = (lo - slack, hi + slack, reach + slack);
+    let lead = h.per_radian.abs();
+    let short = h.angle < TAU || hi - lo < lead * TAU;
+    let plane = |n: Vec3| {
+        let (na, np) = (n.dot(a).abs(), n.cross(a).length());
+        if np <= PARALLEL {
+            true
+        } else if na <= PARALLEL {
+            short
+        } else {
+            lead * na > np * reach
+        }
     };
+    // `Some(coaxial)` for an axis parallel to the screw's
+    let about = |f: &scx_num::frame::Frame| {
+        let e = f.z().as_vec();
+        (a.cross(e).length() <= SMALL).then(|| {
+            let oc = f.origin() - h.origin;
+            (oc - a * oc.dot(a)).length() <= SMALL * oc.length().max(1.0)
+        })
+    };
+    let one = off.is_some()
+        && !points.is_empty()
+        && match face.surface() {
+            Surface::Plane(p) => plane(p.frame().z().as_vec()),
+            Surface::Cylinder(c) => about(c.frame()).is_some_and(|co| co || short),
+            Surface::Cone(c) => about(c.frame()) == Some(true),
+            Surface::Torus(t) => about(t.frame()) == Some(true),
+            _ => false,
+        };
     if one {
         Ok(())
     } else {
@@ -319,12 +366,20 @@ fn embeds(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
     }
 }
 
-/// The solid a planar front piece `face` sweeps under the screw: the face, its moved copy
-/// (`end`), and each edge's helicoidal wall, the procedural sweep of the edge by `screw`,
-/// bounded by the edge, its moved copy and the paths of its two vertices (the walls' net
-/// rows through them). [`embeds`] has proved it one to one. Each wall's loop is its uv
-/// rectangle `[0, angle] x [0, 1]`, the edge its generator over `[0, 1]`.
-fn prism(
+/// The solid a front piece `face` sweeps under the screw: the face, its moved copy (`end`),
+/// and each edge's helicoidal wall, the procedural sweep of the edge's curve over its
+/// interval by `screw`, bounded by the edge, its moved copy and the paths of its two
+/// vertices (the walls' net rows through them). [`embeds`] has proved it one to one. Each
+/// wall's loop is its uv rectangle `[0, angle] x interval`. An edge the face uses twice (a
+/// seam) sweeps inside the solid, and a collapsed one (a pole) sweeps nothing: their copies
+/// stand in the caps, with no wall.
+///
+/// Sides, read from the topology: the face lies left of its use seen from its surface's
+/// normal `N`, so the solid's outside past the edge is along `t_use x N`; the wall's front
+/// is `S_u x S_v = w x t` (`w` the motion, `t` the edge's direction), and `(w x t) . (t x N)
+/// = -(w . N) |t|^2`. The piece moves to its outside, along `N` where the face's front is
+/// outside, so the wall's front is the solid there where the use runs with the edge.
+pub(crate) fn prism(
     face: Face<'_>,
     h: &Helical,
     screw: &scx_surface::Screw,
@@ -333,7 +388,7 @@ fn prism(
 ) -> Result<Brep, SweepSolidError> {
     let doc = cx.doc;
     let defect = |why| SweepSolidError::Defect { why };
-    let (_, own) = outward(face)?;
+    let own = front_out(face);
     let mut draft = Draft::new();
     let outside = draft
         .add_shell(ShellRecord::new(RegionId::OUTSIDE))
@@ -350,33 +405,41 @@ fn prism(
         }
     };
     let turn = Extent1d::new(0.0, h.angle).ok_or_else(|| defect("a checked screw has no turn"))?;
-    let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| defect("the unit interval"))?;
     let procedural =
         |e: scx_surface::ProceduralError| MakeError::from(scx_surface::SurfaceError::Procedural(e));
-    // each vertex's near copy, far copy and path, made once
-    let mut made: Vec<(VertexId, VertexId, VertexId, scx_brep::EdgeId)> = Vec::new();
-    let mut vertex = |draft: &mut Draft, v: VertexId, p: Point3| {
-        if let Some(&(_, near, far, path)) = made.iter().find(|m| m.0 == v) {
-            return Ok::<_, SweepSolidError>((near, far, path));
+    // each vertex's near and far copies, made once, and its path once a wall needs it
+    let mut made: Vec<(VertexId, VertexId, VertexId, Option<scx_brep::EdgeId>)> = Vec::new();
+    let mut vertex = |draft: &mut Draft, v: VertexId, p: Point3, walled: bool| {
+        let i = if let Some(i) = made.iter().position(|m| m.0 == v) {
+            i
+        } else {
+            let near = draft
+                .add_vertex(VertexRecord::new(p))
+                .map_err(MakeError::from)?;
+            let far = draft
+                .add_vertex(VertexRecord::new(end.apply(p)))
+                .map_err(MakeError::from)?;
+            made.push((v, near, far, None));
+            made.len() - 1
+        };
+        let m = made
+            .get_mut(i)
+            .ok_or_else(|| defect("a made vertex is missing"))?;
+        if walled && m.3.is_none() {
+            let curve = screw.path(p).map_err(procedural)?;
+            m.3 = Some(
+                draft
+                    .add_edge(EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: Curve::Nurbs(Arc::new(curve)),
+                            interval: turn,
+                        },
+                        [m.1, m.2],
+                    ))
+                    .map_err(MakeError::from)?,
+            );
         }
-        let near = draft
-            .add_vertex(VertexRecord::new(p))
-            .map_err(MakeError::from)?;
-        let far = draft
-            .add_vertex(VertexRecord::new(end.apply(p)))
-            .map_err(MakeError::from)?;
-        let curve = screw.path(p).map_err(procedural)?;
-        let path = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: Curve::Nurbs(Arc::new(curve)),
-                    interval: turn,
-                },
-                [near, far],
-            ))
-            .map_err(MakeError::from)?;
-        made.push((v, near, far, path));
-        Ok((near, far, path))
+        Ok::<_, SweepSolidError>((m.1, m.2, m.3))
     };
     let pcurve = |edge, sense, origin: Point2, dir: Vec2, interval| {
         let line = Line2::new(origin, dir).map_err(MakeError::from)?;
@@ -389,80 +452,127 @@ fn prism(
             },
         ))
     };
+    // each edge's near and far copies, made at its first use
+    let mut copies: Vec<(scx_brep::EdgeId, scx_brep::EdgeId, scx_brep::EdgeId)> = Vec::new();
     let (mut near_loops, mut far_loops) = (Vec::new(), Vec::new());
     for lp in face.loops() {
         let (mut near_loop, mut far_loop) = (Vec::new(), Vec::new());
         for u in lp.uses() {
-            let (p, q) = (u.start().point(), u.end().point());
-            let (np_, fp, pp) = vertex(&mut draft, u.start().id(), p)?;
-            let (nq, fq, pq) = vertex(&mut draft, u.end().id(), q)?;
-            // the edge as the use runs, over [0, 1]: the wall's generator
-            let line = Line::new(p, q - p).map_err(MakeError::from)?;
+            let edge = u.edge();
+            if let Some(&(_, near, far)) = copies.iter().find(|c| c.0 == edge.id()) {
+                near_loop.push((near, u.sense()));
+                far_loop.push((far, u.sense()));
+                continue;
+            }
+            let seam = face.uses().filter(|w| w.edge().id() == edge.id()).count() > 1;
+            let [a, b] = edge.ends();
+            let (p, q) = (edge.start().point(), edge.end().point());
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                // a pole: collapsed at its vertex's copy and at that copy moved
+                let (na, fa, _) = vertex(&mut draft, a, p, false)?;
+                let near = draft
+                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [na, na]))
+                    .map_err(MakeError::from)?;
+                let far = draft
+                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [fa, fa]))
+                    .map_err(MakeError::from)?;
+                copies.push((edge.id(), near, far));
+                near_loop.push((near, u.sense()));
+                far_loop.push((far, u.sense()));
+                continue;
+            };
+            let (na, fa, pa) = vertex(&mut draft, a, p, !seam)?;
+            let (nb, fb, pb) = vertex(&mut draft, b, q, !seam)?;
             let near = draft
                 .add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
-                        curve: Curve::Line(line),
-                        interval: unit,
+                        curve: curve.clone(),
+                        interval: *interval,
                     },
-                    [np_, nq],
+                    [na, nb],
                 ))
                 .map_err(MakeError::from)?;
-            let (ep, eq) = (end.apply(p), end.apply(q));
+            let (moved, shift) = curve.transformed(end).map_err(MakeError::from)?;
+            let far_interval = shift
+                .extent(*interval)
+                .ok_or_else(|| defect("a moved edge's interval overflows"))?;
             let far = draft
                 .add_edge(EdgeGeom::new(
                     EdgeShape::Curve {
-                        curve: Curve::Line(Line::new(ep, eq - ep).map_err(MakeError::from)?),
-                        interval: unit,
+                        curve: moved,
+                        interval: far_interval,
                     },
-                    [fp, fq],
+                    [fa, fb],
                 ))
                 .map_err(MakeError::from)?;
-            near_loop.push((near, Sense::Forward));
-            far_loop.push((far, Sense::Forward));
-            let sweep = Sweep::new(&Curve::Line(line), unit, screw.clone())
-                .and_then(Procedural::new)
-                .map_err(procedural)?;
-            let surface = Surface::Procedural(Arc::new(sweep));
-            // counter-clockwise in uv: p's path, the far edge, q's path back, the edge back
+            copies.push((edge.id(), near, far));
+            near_loop.push((near, u.sense()));
+            far_loop.push((far, u.sense()));
+            let (Some(pa), Some(pb)) = (pa, pb) else {
+                continue;
+            };
+            let sweep = Sweep::new(curve, *interval, screw.clone()).map_err(procedural)?;
+            // The generator's `v`: a line's or a NURBS curve's own parameter, a conic's the
+            // quarter-arc parameter of its angle (`scx_surface::procedural`'s uv), so a conic
+            // edge's pcurve is an angle line. The moved curve at `t` is the generator's at
+            // `stretch t - by`.
+            let conic = matches!(curve, Curve::Circle(_) | Curve::Ellipse(_));
+            let (lo, hi) = (sweep.range().min(), sweep.range().max());
+            let rim = |edge, sense, at: f64, by: f64, stretch: f64, interval| {
+                let curve = if conic {
+                    if stretch != 1.0 {
+                        return Err(defect("a rigidly moved conic's parameter stretches"));
+                    }
+                    let arcs = Arcs::turn(1.0);
+                    Curve2::AngleLine(
+                        AngleLine2::new(arcs, AngleAxis::V, -by, Sense::Forward, at, 0.0)
+                            .map_err(MakeError::from)?,
+                    )
+                } else {
+                    Curve2::Line(
+                        Line2::new(Point2::new(at, -by), Vec2::new(0.0, stretch))
+                            .map_err(MakeError::from)?,
+                    )
+                };
+                Ok(EdgeUse::new(
+                    edge,
+                    sense,
+                    UseGeom::Pcurve { curve, interval },
+                ))
+            };
+            let surface =
+                Surface::Procedural(Arc::new(Procedural::new(sweep).map_err(procedural)?));
+            // counter-clockwise in uv: a's path, the far edge, b's path back, the edge back
             let uses = vec![
                 pcurve(
-                    pp,
+                    pa,
                     Sense::Forward,
-                    Point2::new(0.0, 0.0),
+                    Point2::new(0.0, lo),
                     Vec2::new(1.0, 0.0),
                     turn,
                 )?,
-                pcurve(
+                rim(
                     far,
                     Sense::Forward,
-                    Point2::new(h.angle, 0.0),
-                    Vec2::new(0.0, 1.0),
-                    unit,
+                    h.angle,
+                    shift.by(),
+                    shift.stretch(),
+                    far_interval,
                 )?,
                 pcurve(
-                    pq,
+                    pb,
                     Sense::Reversed,
-                    Point2::new(0.0, 1.0),
+                    Point2::new(0.0, hi),
                     Vec2::new(1.0, 0.0),
                     turn,
                 )?,
-                pcurve(
-                    near,
-                    Sense::Reversed,
-                    Point2::new(0.0, 0.0),
-                    Vec2::new(0.0, 1.0),
-                    unit,
-                )?,
+                rim(near, Sense::Reversed, 0.0, 0.0, 1.0, *interval)?,
             ];
-            // Each wall runs the near edge against the base cap's use of it, so the two agree
-            // on sides: the wall's front (`S_u x S_v`, its uv loop counter-clockwise) is on
-            // the side of the plane's own normal at the edge, the solid where that normal is
-            // the outward `n` (the prism lies ahead of the face). Read from the topology, not
-            // the wall's normal: on a cut edge the motion runs in the face's plane.
+            let with = u.sense() == Sense::Forward;
             draft
                 .add_face(FaceRecord::new(
                     surface,
-                    sides(!own),
+                    sides(own != with),
                     vec![LoopRecord::new(uses)],
                 ))
                 .map_err(MakeError::from)?;
@@ -470,8 +580,8 @@ fn prism(
         near_loops.push(near_loop);
         far_loops.push(far_loop);
     }
-    // The prism lies on the face's outward side `n` at the start, so the face's own copy has
-    // its outside along `-n`, the moved copy along the moved `n`.
+    // The prism lies on the face's outward side at the start, so the face's own copy has its
+    // outside behind it, the moved copy ahead.
     let base = face.surface().clone();
     let records = draft
         .exact_loops(&base, &near_loops, doc)
