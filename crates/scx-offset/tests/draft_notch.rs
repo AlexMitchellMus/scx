@@ -183,8 +183,10 @@ fn parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms() {
 /// pin refuses it (`SideMissesFace`). The right bodies need the notch's wall cut back or
 /// deleted. A round side leaning in now builds (row `PF1446`, the pin's 44645.6729051 for the
 /// frustum: the notch lies inside the old wall, so the body less the radial sweep; scx-local's
-/// `a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`), so it is
-/// left out here; leaning out, and the block either way, stay refused.
+/// `a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`), and so does
+/// the block leaning in: its notch lies wholly past the new side and comes off first (row
+/// `PF1748`, the pin's #18252 `move_onto_past`; the pin's own pass fails there and it refuses
+/// `SideMissesFace`), the drafted block's closed form. Leaning out all three stay refused.
 #[test]
 fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
     let three = 3f64.to_radians();
@@ -198,12 +200,18 @@ fn parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall() {
             .id();
         let faces = sides(&b);
         for angle in [three, -three] {
-            if kind != "block" && angle > 0.0 {
+            if angle > 0.0 {
                 let d = with_cx(|cx| {
                     scx_offset::draft_faces(&b, &faces, &neutral, UnitVec3::Z, angle, cx)
                 })
                 .unwrap();
                 assert_eq!(class(&d.body), Class::Solid, "{kind}");
+                // the block's notch is passed whole and comes off (PF1748), and so is the
+                // cylinder's: each is the drafted part
+                if kind != "frustum" {
+                    let (got, want) = (vol(&d.body), drafted(kind, angle));
+                    assert!((got - want).abs() < 1e-9 * want, "{kind}: {got} vs {want}");
+                }
                 continue;
             }
             let e =
