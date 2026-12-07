@@ -1252,7 +1252,8 @@ fn screwed(
 /// - [`Unsupported::Profile`] ([`scx_planar::PlanarError::Pinched`]) for a region with a pinch
 ///   (`Region::with_pinches`) unless the path is one straight line and the frame perpendicular
 ///   or parallel with no twist or scale, `plane` at the path's start square to it (the pin's
-///   linear sweep, the region's extrusion).
+///   linear sweep, the region's extrusion), or the frame is by shape laws along a smooth open
+///   path with no helix (the procedural walls, module `along`).
 /// - [`Refusal::Resolution`] when the profile was built at a resolution other than `doc`'s.
 /// - The plain sweep's: [`Refusal::Placement`] when `plane` is not at the path's start along
 ///   its tangent and its plane neither crosses the path (a plane that does carries the profile
@@ -1290,11 +1291,13 @@ pub fn sweep(
     let doc = cx.doc;
     cx.stop.check()?;
     check(frame, doc.resolution().zone().mm())?;
-    // A pinch (`Region::with_pinches`, PF1656) is held only along one straight line, square
-    // to it at its start: the pin's linear sweep (`ops::sweep::sweep_placed` takes any path
+    // A pinch (`Region::with_pinches`, PF1656) along one straight line, square to it at its
+    // start, is the pin's linear sweep (`ops::sweep::sweep_placed` takes any path
     // `path_as_line` reads as a line to `create_linear_sweep`), the plain sweep's
-    // (`walls::build`). A profile kept parallel with no twist or scale is that sweep there
-    // too. Any other route refuses it by name.
+    // (`walls::build`); a profile kept parallel with no twist or scale is that sweep there
+    // too. Shape laws along a smooth open path hold it on the procedural walls (module
+    // `along`, PF1946); a plain profile along any other path is refused it by its walls
+    // (`walls::build`). Rails and helices refuse it by name.
     let linear;
     let frame = if profile.pinches().is_empty() {
         frame
@@ -1308,14 +1311,19 @@ pub fn sweep(
             }) if *twist == 0.0 && *end_scale == 1.0
         );
         let zone = doc.resolution().zone().mm();
-        if !(lawless
-            && walls::straight(path, *doc).is_some()
-            && along::starts_on(plane, path, zone)?)
+        if lawless && walls::straight(path, *doc).is_some() && along::starts_on(plane, path, zone)?
         {
-            profile.unpinched()?;
+            linear = PathFrame::Shaped(Shape::PLAIN);
+            &linear
+        } else {
+            if !(matches!(frame, PathFrame::Shaped(_))
+                && smooth_open(path, doc.resolution())
+                && !helical(path))
+            {
+                profile.unpinched()?;
+            }
+            frame
         }
-        linear = PathFrame::Shaped(Shape::PLAIN);
-        &linear
     };
     let square;
     let frame = match upright_square(frame, path) {
