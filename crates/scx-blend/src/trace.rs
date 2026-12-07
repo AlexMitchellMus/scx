@@ -3213,15 +3213,12 @@ fn planes_may_fold(
         }
         Ok(Some(out))
     };
-    // `κ far` reaches 1 somewhere (crossing it, or over it from the start), and `κ near`
-    // stays under it somewhere (crossing it, or under it from the start)
+    // `κ far` reaches 1 somewhere (crossing it, or over it from the start); `κ near` staying
+    // under it somewhere (crossing it, or under it from the start) is read after the probes
     let Some(mut at) = zeros(far, budget)? else {
         return Ok(false);
     };
     if at.is_empty() && kappa(a) * far < 1.0 {
-        return Ok(false);
-    }
-    if kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
         return Ok(false);
     }
     // the centre's side where `κ far` reaches 1: at each crossing, and between crossings (and
@@ -3235,26 +3232,43 @@ fn planes_may_fold(
         .zip(marks.iter().skip(1))
         .map(|(x, y)| 0.5 * (x + y))
         .filter(|&t| kappa(t) * far >= 1.0);
-    // perf: the zero searches above and one edge read and station solve per probe, only
-    // where `κ far` reaches 1: the traced case report-peg-front-and-concave-rounds-together-r5
-    // costs 33.04G against main's 20.59G (whole case, its edge route then built as on main),
-    // report-peg-concave-round-then-front-round-r2 26.92G against 26.91G; not yet split
-    // between the searches and the solves (PF1724 slice report, SD row asked)
+    // perf: the zero searches and one edge read and station solve per probe, only where
+    // `κ far` reaches 1. Split on the traced case report-peg-front-and-concave-rounds-together-r5
+    // (SD138; whole case 25.80G on main, 38.26G with this decision before the reorder below,
+    // 25.80G with it skipped: the decision is all of the 12.46G): the zero searches are all
+    // but a fraction of a percent of it (its spline edge's `κ r` lies near 1 over a long
+    // stretch, so each search refines some 7,400-12,600 pieces), the four probes and two
+    // end solves well under a millisecond. `κ near`'s search, which can only turn a fold
+    // found into none, is asked only once a probe finds one
     let probes: Vec<f64> = at.iter().copied().chain(inside).collect();
+    let mut folds = false;
     for t in probes {
         match centre(t, budget)? {
             // `κ (x - c) · N` reaches 1 here
-            Some(x) if bend(t).dot(x - curve.point(t)) >= 1.0 => return Ok(true),
+            Some(x) if bend(t).dot(x - curve.point(t)) >= 1.0 => {
+                folds = true;
+                break;
+            }
             // no section within the link where `κ far` reaches 1: the planes may fold there
             // (the knife-tip loop of `knife_tip_loop.rs`, edge 9 at its tip); past the link
             // the section is solved from the end's point, far off, and an unsolved one is
             // not read (`rails_cross.rs`'s peg rounded at r5, edge 21 at 1.44 past its end
             // at 1, where main's edge march builds)
-            None if (link[0]..=link[1]).contains(&t) => return Ok(true),
+            None if (link[0]..=link[1]).contains(&t) => {
+                folds = true;
+                break;
+            }
             _ => {}
         }
     }
-    Ok(false)
+    // `κ near` over 1 all along (from the start, never crossing it): the planes turn back
+    // on the centre's path all along and never fold; read only where a probe found a fold,
+    // as it can only undo one (the same answer as reading it first, without its search
+    // where none is found)
+    if folds && kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
+        return Ok(false);
+    }
+    Ok(folds)
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
