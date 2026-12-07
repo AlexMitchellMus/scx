@@ -586,3 +586,115 @@ fn a_pcurve_along_a_padded_nets_side_is_held_by_its_poles() {
     assert!(moved(side.next_up()).iter().all(Option::is_some));
     assert_eq!(moved(side.next_down())[1], None);
 }
+
+// ---------------------------------------------------------------------------------------
+// TG2 (PF109): which edges take the closed form, and the composed bound on rational sheets
+// under circle and ellipse edges.
+
+fn field<'a>(n: &'a NurbsSurface<3>, pcurve: &'a Curve2, curve: &'a Curve) -> PcurveOnNurbs<'a> {
+    PcurveOnNurbs {
+        n,
+        pcurve,
+        curve,
+        net: None,
+        kept: kept_in(n, pcurve, false),
+    }
+}
+
+/// A circle, an ellipse, a line and a spline edge compose over a polynomial pcurve; a parabola or
+/// a hyperbola, a rational pcurve, and a difference past degree `MOST` do not (they go to the
+/// search).
+#[test]
+fn only_the_edges_with_a_polynomial_form_compose() {
+    let mm = Length::from_mm;
+    let frame = Frame::new(
+        Point3::new(1.0, 2.0, 0.3),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let n = net_over((3, 1), (3, 1), true);
+    let line = uv_curve(vec![[0.5, 0.5], [2.0, 1.5]]);
+    let on_line = |c: &Curve| PcurveOnCells(&field(&n, &line, c)).composes();
+    let spline = chord(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0));
+    assert!(on_line(&Curve::Circle(
+        Circle::new(frame, mm(1.0), Sense::Forward).unwrap()
+    )));
+    assert!(on_line(&Curve::Ellipse(
+        Ellipse::new(frame, mm(2.0), mm(1.0), Sense::Forward).unwrap()
+    )));
+    assert!(on_line(&spline));
+    let parabola =
+        Curve::Parabola(scx_curve::Parabola::new(frame, mm(1.0), Sense::Forward).unwrap());
+    assert!(!on_line(&parabola));
+    let hyperbola = Curve::Hyperbola(
+        scx_curve::Hyperbola::new(frame, mm(2.0), mm(1.0), Sense::Forward).unwrap(),
+    );
+    assert!(!on_line(&hyperbola));
+
+    // A rational pcurve (a quarter circle in the parameter plane as weighted poles).
+    let w = FRAC_1_SQRT_2;
+    let rational = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[1.0, 0.5], [2.0, 0.5], [2.0, 1.5]],
+            Some(vec![1.0, w, 1.0]),
+        )
+        .unwrap(),
+    ));
+    assert!(!PcurveOnCells(&field(&n, &rational, &spline)).composes());
+
+    // Degree 8 pcurve on a bicubic: 8 * 6 + 2 is past 40.
+    let high = uv_curve(
+        (0..9)
+            .map(|i| [0.3 * f64::from(i), 0.2 * f64::from(i)])
+            .collect(),
+    );
+    assert!(!PcurveOnCells(&field(&n, &high, &spline)).composes());
+    let near = uv_curve(
+        (0..7)
+            .map(|i| [0.3 * f64::from(i), 0.2 * f64::from(i)])
+            .collect(),
+    );
+    assert!(PcurveOnCells(&field(&n, &near, &spline)).composes());
+}
+
+/// Circle and ellipse edges over polynomial and rational sheets: the composed bound holds the gap
+/// at 4001 parameters and is tight (`checked`), on a seeded sweep of frames, sizes and pcurves.
+#[test]
+fn a_circle_or_ellipse_edge_on_a_rational_sheet_is_bounded() {
+    let mm = Length::from_mm;
+    let mut seq = Seq(109);
+    for case in 0..24 {
+        let rational = case % 2 == 1;
+        let n = net_over(
+            [(3, 1), (2, 1), (3, 2)][case % 3],
+            [(3, 1), (1, 1), (2, 1)][case % 3],
+            rational,
+        );
+        let normal = Vec3::new(seq.next() - 0.5, seq.next() - 0.5, 1.0);
+        let frame = Frame::new(
+            Point3::new(1.0 + 2.0 * seq.next(), 1.0 + seq.next(), 0.3 * seq.next()),
+            normal,
+            Vec3::new(1.0, 0.2 * seq.next(), 0.0),
+        )
+        .unwrap();
+        let curve = if case % 4 < 2 {
+            Curve::Circle(Circle::new(frame, mm(0.5 + seq.next()), Sense::Forward).unwrap())
+        } else {
+            Curve::Ellipse(
+                Ellipse::new(
+                    frame,
+                    mm(1.0 + seq.next()),
+                    mm(0.3 + 0.3 * seq.next()),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            )
+        };
+        let points: Vec<[f64; 2]> = (0..2 + case % 3)
+            .map(|_| [0.3 + 3.4 * seq.next(), 0.3 + 2.4 * seq.next()])
+            .collect();
+        checked(&n, &uv_curve(points), &curve, |q| q);
+    }
+}
