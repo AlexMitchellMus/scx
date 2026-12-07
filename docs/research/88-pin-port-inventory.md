@@ -51116,3 +51116,17 @@ unchanged. Cause change: a case whose fit would have failed on such an edge now 
 GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
 sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
 checked against the pin's run. pin-shape: none.
+
+
+## ssi48 port slice 1 as built (12-06): PF1685, a rod run into a round thread (WIP)
+
+Branch `area-ssi48-1`. boolean54's round thread (a circle of radius 0.4 about `(5.5, 0.5)` swept half a turn, pitch 2) with a rod whose end circle is the thread's start rim, the rod running into the thread. The pin builds union `8.718155909254792`, rod less thread `0.03290403629614607`, thread less rod `8.215501084680806` (pieces and joined, both seams). A Monte Carlo of the overlap (4e6 samples) gives `0.46971 +- 6e-5`, the pin's `0.46975`.
+
+**Cause.** The pair is the rod's cylinder against the screw wall's net, answered by `rim_curves` (`Owed::BoundaryCurve`): both walls hold the rim circle (a stretch), and touch at its two points on `y = 0.5`, where the curve the rod leaves the thread along meets it. Two curves of an intersection meet only where the surfaces touch. The march ended that curve at the rim by solving its exit on the rim, which is all intersection there, so the exit fixed no point: the Stretch node landed `1.3e-3` along the circle from the touch, the branch's certificate was `6.7e-3`, and the refit could not join the guide's turn at the touch (`SsiPair { Cylinder, Procedural, Uncertified }`).
+
+**Fix.** `scx-ssi` `March::along_node` places a Stretch node at the stretch's point where the walls touch, `March::stretch_touch`: the root of `(n_A x n_B) . C'(s)` nearest the exit within the step, bracketed on 16 parts of the step either side and halved to the resolution; no root in the window leaves the exit as solved (a route by the geometry, not a retry). The nodes now land within `4e-6` of the touches, and the trace passes. `scx-boolean` `edge_end` (PF1124) then reads the section's open end on the thread's rim: a foot on that curved NURBS edge is recorded owing `NurbsEdgeFoot` (as stage 4's other feet are) instead of refused `Nurbs { EdgeFoot }`, and the other face's rim edges through the end are read for every end, not only a band's, so the rod's coincident rim is cut at the same point (else imprint's `shared` found no matching piece, `Piece`).
+
+**Moved.** Thread less rod builds, contract-clean, `8.21550198227899` (pin `8.215501084680806`, `1.1e-7` relative). **Still refused:** union and rod less thread, `Nurbs { Imprint }` over `Loops`: the pcurve fit of draft edge 4 on the screw wall is `OffSurface` by up to `1.8e-5` (next step). The other seam pairs (rod seam aslant, thread seam at `(5.5, 0.9)` or `(5.1, 0.5)`) refuse `Unresolved` in the survey before this route; not yet looked at.
+
+**Test** (`scx-make/tests/rod_into_thread.rs`): `the_thread_less_a_rod_run_into_its_first_part_builds`. No test removed. No pin functions mapped (no ledger keys move): the pin's march ends where it steps out of the domain, clamped; this places scx's exit where the pin's lands within its tolerance.
+- sampled: `edge_end` feet on curved NURBS edges, `Owed::NurbsEdgeFoot` (existing tag, same proof owed); the pair stays `Owed::BoundaryCurve`. retries: none (the no-root case keeps the exit as solved, chosen by geometry). slow-downs: added work per Stretch node (up to 32 state evaluations plus a bisection to the resolution); not measured. solidcore bugs: none. pin-shape: none.

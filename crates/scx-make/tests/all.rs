@@ -84,6 +84,7 @@ mod revolve_open;
 mod revolve_options;
 mod revolve_runs;
 mod revolve_sheet_tp;
+mod rod_into_thread;
 mod round;
 mod screw;
 mod screw_axis;
