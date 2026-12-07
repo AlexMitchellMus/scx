@@ -58722,3 +58722,31 @@ Builder ledger-blend-39, branch `area-ledger-blend39-2`. Ledger and docs only (n
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+## ledger-ssi-8 port slice 1 as built (12-06)
+
+Builder ledger-ssi-8, branch `area-ledger-ssi8-1`. Row: the last open part of the pin's boundary start step.
+
+- `p3::SurfaceIntersector::find_boundary_start_points_under` -> ported (`scx_ssi::general::rims::rims` with
+  `rim_curves::edge_crossings_last`). The pin adds the start points that lie on a side of the other surface too
+  (its `edge_crossings`, from `use_boundary_point`) after all the others ("Add the surface-edge crossings last").
+  scx marched its starts in the order the sides found them, so where the other patch's side was read first its
+  corner start was marched first. Now the starts with `on_both` go last, each part in its order (a stable sort),
+  so a curve with a start inside the other patch is marched from there and ends at the corner on the side, as the
+  pin traces it; the corner start, where the way into both patches is read at a corner of both domains, is then
+  used already. The answer's curves are the same either way (the marched direction is the geometry's); only the
+  end the march starts from moves.
+- Checked branch by branch, already covered: point solutions (`Work::point`, poles skipped by `is_regular` as
+  the pin skips singularities); a long range (`stretch`: the deviation ratio `is_even`, the middle on no stretch
+  found, `add_boundary_curve` as `one_stretch`); a short range (`short`: from the better end unless the start is on
+  the other patch's side, moved nearer); a touch midway between the two surfaces' points (`rim_curves` `touch`),
+  kept off the stretches and the marched curves as the pin's degenerate and deferred touching points.
+- Not needed: `use_surface_edges` (only the pin's planar section turns it off, for its section plane; scx sections
+  by plane in `analytic::section_by_plane`, with no rim step); the self-intersection single cache (both sides read
+  on one cache; no other answer); `intervals` kept from surface to surface on a failed `SetMinMax` (pin residue).
+- Tests: scx-ssi `general::tests::rim_curves::a_start_on_both_patches_sides_is_marched_last` (a wall through a floor
+  whose far side is the wall's: with the floor asked first the corner start is found first and goes last; the
+  curve is the one closed-form line from (2,0,0) to (8,0,0), both orders, in place and turned). The pin has no
+  test of the order. Removed: none.
+- Cost: one stable sort of the starts per rim step (a handful of points). sampled: none (the step's answer owes
+  `BoundaryCurve` as before). retries: none. slow-downs: none measured; the added work is the sort. solidcore
+  bugs: none. pin-shape: none.
