@@ -56993,6 +56993,11 @@ Ledger only.
 
 sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
 
+## step-perf2 PF1920 as built (12-07, area step-perf2): a stopped build fails as Cancelled on every path
+
+`tp_step`-adjacent `nurbs` test `a_stop_set_during_a_build_ends_it_promptly` failed 185 of 300 local runs with `Err(Check(Cancelled))`: a stop that landed during the import check came back as the check's own cancellation, not `BuildError::Cancelled`, which `build` documents (and SolidCraft was told) for a stop on every path. The run steps already mapped a stop seen in the assembly to `Cancelled`; the check after it, and the close's stitch, did not.
+- Fix: the build boundary (`on_one_budget`, under `build`, `build_closing_gaps` and `build_as_surfaces`) turns a failure while `cx.stop` is set, or one whose kind is `Cancelled`, into `BuildError::Cancelled`. A body that built is kept. `build_as_surfaces` still returns its refusal unchanged when the stop was set before it starts.
+- Tests: the test stays strict (only `Cancelled` or a body). A loop of 300 runs of it: 0 failures (185 before). None added or removed.
 ## ledger-offset-9 port slice 3 as built (12-06)
 
 Rule LO9-3, row **PF1908** (tier P), part 1.
