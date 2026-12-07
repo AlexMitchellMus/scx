@@ -58805,3 +58805,22 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-38 port slice 2 as built (12-07, area-ledger-blend38-2): the cone wall over a ruling split in two (PF1290)
+
+A revolve of a profile whose slanted side is two collinear pieces gives two faces on one cone
+(two cone records of one apex and half-angle), an arc between them, and the ruling edge in two
+pieces. The pin builds the round and the chamfer on both pieces at the whole ruling's volume;
+scx refused them (`Rib`, from an unsettled crossing of the arc, and past the face `Leaves`).
+
+- `own_splits` (the pin's `without_splits_at_picks` / `remove_splits_of_one_surface`): two
+  analytic records `scx_surface::same_surface` calls one, with the same side out, are one
+  surface; the second face goes onto the first's surface and the two asked pieces, two records
+  of one line, join as copies (`Draft::join_curves_at`) where `join_edges_at` refuses them.
+  A round is then the whole ruling's round at r 1, 1.5 and 2 (the quadrature's volumes).
+- `leave::fence`: a smooth edge between two faces of one cone is read across a fence (a
+  parallel by the plane square to the axis, a ruling by the plane through the axis and the
+  line), so a chamfer within the face (the pin takes splits out for rounds only) settles its
+  crossing of the arc and builds at the pin's volume.
+- Not built: a chamfer on the split ruling that leaves the face (d 1.5, 2; the pin builds
+  them): `cone_wall` takes a one-link chain. Free item in the handoff.
