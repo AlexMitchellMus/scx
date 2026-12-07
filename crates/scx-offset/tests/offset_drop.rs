@@ -434,3 +434,143 @@ fn a_d_shaped_disc_rounded_all_round_drops_its_rounds() {
     assert!((got - 1322.431944463).abs() <= 1e-8 * want, "the pin's");
     assert_eq!(class(&made.body), Class::Solid);
 }
+
+/// A lens: the discs of radius 10 about (5, 0) and (-5, 0) in common, 10 high, every edge
+/// rounded by 1. Its two sides are cylinders meeting at the vertical lines x = 0,
+/// y = +-sqrt 75, so at each corner the top or bottom meets two cylinders: a junction of one
+/// plane (the pin's `edgeuse_across_collapsed_face` trims the extended edge, the top's meet
+/// with one side, where it crosses the other side).
+fn lens() -> Brep {
+    let a = with_cx(|cx| scx_make::cylinder(&at([5.0, 0.0, 0.0]), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| scx_make::cylinder(&at([-5.0, 0.0, 0.0]), mm(10.0), mm(10.0), cx))
+        .unwrap()
+        .body;
+    let l = with_cx(|cx| boolean(&a, &b, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    let edges = l
+        .edges()
+        .filter(|e| {
+            let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+            faces.len() == 2
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&l, &[ask], cx)).unwrap().done.body
+}
+
+/// The area the discs of radius `r` about centres `2 d` apart have in common.
+fn lens_area(r: f64, d: f64) -> f64 {
+    2.0 * (r * r * scx_num::fmath::acos(d / r) - d * (r * r - d * d).sqrt())
+}
+
+#[test]
+fn every_round_of_a_lens_deleted_gives_the_lens_back() {
+    // Each plane takes a new outer loop of two arcs, each side one of two arcs and two lines;
+    // every corner is a plane's circle crossing the other cylinder.
+    let b = lens();
+    let keep: BTreeSet<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
+        .filter(|f| !matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() < 5.0))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(keep.len(), 4);
+    let rounds: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    let made = with_cx(|cx| scx_local::delete_faces(&b, &rounds, cx)).unwrap();
+    let want = 10.0 * lens_area(10.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
+    assert_eq!(made.body.faces().len(), 4);
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+#[test]
+fn a_lens_rounded_all_round_drops_its_rounds() {
+    // Inward by 2 past the rounds: the cavity is the sharp lens's offset, the discs of radius
+    // 8 about the same centres, from z = 2 to 8 closed, and down through the bottom when it
+    // is open. The pin builds 896.5451956238 and 792.1549683641 (its rounded lens
+    // 1209.7158774027).
+    let b = lens();
+    let body = vol(&b);
+    assert!(
+        (body - 1209.7158774027).abs() <= 1e-8 * body,
+        "the pin's: {body}"
+    );
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 6.0 * lens_area(8.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!(
+        (got - 896.5451956238).abs() <= 1e-8 * want,
+        "the pin's: {got}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+    let made = with_cx(|cx| shell(&b, &[d_bottom(&b)], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - 8.0 * lens_area(8.0, 5.0);
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert!(
+        (got - 792.1549683641).abs() <= 1e-8 * want,
+        "the pin's: {got}"
+    );
+    assert_eq!(class(&made.body), Class::Solid);
+}
+
+/// A block 30 x 20 x 10 with a through hole 10 x 6 in its middle, the hole's top rim rounded
+/// by 1: four rounds mitred at the hole's corners, between the top's hole loop and the walls.
+fn rimmed_hole() -> Brep {
+    let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let hole = with_cx(|cx| scx_make::block(&at([10.0, 7.0, -1.0]), [10.0, 6.0, 12.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&block, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let edges = b
+        .edges()
+        .filter(|e| {
+            let [v0, v1] = e.geometry().ends;
+            [v0, v1].iter().all(|&v| {
+                let p = b.vertex(v).unwrap().point();
+                (p.z - 10.0).abs() < 1e-9 && p.x > 5.0 && p.x < 25.0 && p.y > 2.0 && p.y < 18.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect::<Vec<_>>();
+    assert_eq!(edges.len(), 4);
+    let ask = BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+#[test]
+fn a_hole_s_rounded_rim_shelled_past_its_round_is_dropped() {
+    // Inward by 2: the cavity is the sharp-rimmed body's offset, the block inset by 2 less the
+    // hole grown by 2, (26 x 16 - 14 x 10) x 6, so the shell is the rimmed block less 1656
+    // (the pin's 3736.7492598692 of its rimmed block 5392.7492598692; scx's rimmed block
+    // differs at the mitred corners, a blend matter reported apart).
+    let b = rimmed_hole();
+    let body = vol(&b);
+    let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx)).unwrap();
+    let want = body - (26.0 * 16.0 - 14.0 * 10.0) * 6.0;
+    let got = vol(&made.body);
+    assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+    assert_eq!(class(&made.body), Class::Solid);
+}
