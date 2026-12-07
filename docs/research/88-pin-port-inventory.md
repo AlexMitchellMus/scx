@@ -52799,6 +52799,15 @@ PF1745 (TG45): the #24029 pair (unit block, edges 0.005, corner 0.01; the 0.2 bl
 - retries: none (no fallback; the wider vertex is decided up front per entity). slow-downs: not measured. Added work: `Parts::of` one more pass over the face's uses; where a face has a vertex wider than its edges, one `vertex_on_edge` per such vertex per edge-face test, one point distance per vertex-face test, one face foot (and, off the face, an edge foot per rim edge) per face pair; the classifier builds two `Parts` per section side. Op-only counts against main and the pin are owed.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## surface-pf1 port slice 1 as built (12-06, surface-pf1-1): PF1762, the fit's uv walk visits a spline's knots
+
+`fit_pcurve::UvSource::new` walked a periodic chart over 64 fixed samples, the aliasing `pcurve::on_chart` had until PF1732: a helix of more than about 215 turns steps 7/8 of a turn a sample, read as 1/8 back, and the lift's band was refused. The walk (samples, and a NURBS curve's inner knots between them where a direction is periodic) is now one function, `pcurve::walk_samples`, used by `on_chart` and by `UvSource::new`; the PF1732 code moved there unchanged.
+
+- Mapping: no pin function (scx's own chart walk; the pin's CrvOnSurf unwrap is judged elsewhere). Whole.
+- Reach: no case reaches it today. A helix on a cylinder or cone takes `pcurve_of`'s exact pcurve first, and the fit of a 220-turn helix stops at its control-point cap (`Missed`, "gap of inf", 85 s) whatever the walk. The walk is tested on its own.
+- Test: `fit_pcurve::tests::the_uv_of_a_helix_of_many_turns_follows_it_round_its_cylinder` (220 and 281 turns of pitch 1.5875 at radius 8.5): the source's image is on the helix, its angle advances under half a turn a step and totals the helix's turns. Fails without the knots (checked), passes with. None removed.
+- Other fixed-sample walks (not fixed here): `fit_pcurve::InverseSource::walk` (NURBS-face fit, 64 feet, seam copy nearest the previous foot, knots used only as fit breaks, not visited by the walk); `pcurve::axis_crossing` (64 samples can step over a pole crossing; not a periodic alias).
+- sampled: none. retries: none. slow-downs: one inversion per spline knot inside the span for a periodic chart in the fit's walk, as on_chart (+0.01% on the 202-turn thread there); not measured separately (no case reaches it). solidcore bugs: none. pin-shape: none.
 ## boolean-band2 port slice 1 as built (12-06, area-boolean-band2-1): op-only costs of boolean-band1 slice 1
 
 Op-only `instructions:u`, best of 3, one pinned core: the run that builds the pair and unions it once, minus the run that only builds the pair. The pin is 303f928276's kernel `boolean_union` (every UpstreamFixes flag), unit block first. "Before" is main just before the boolean-band1 merge, "BB1-1" is main with it, "slice" is this branch.
