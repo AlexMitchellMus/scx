@@ -1660,6 +1660,9 @@ impl<'a> Assembler<'a> {
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
+            // The sign is the build's last step and may be long: a stop set before it ends
+            // the build here (the pin's check on entering `shell_volume_positive`, #25377).
+            stop.check().map_err(|_| BuildError::Cancelled)?;
             match volume_sign(&body, shell, &mut Scratch::new(), budget, stop) {
                 Ok(Sign::Positive) => {}
                 Ok(Sign::Negative) => turn.push(k),

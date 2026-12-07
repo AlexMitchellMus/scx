@@ -51623,6 +51623,39 @@ pin-shape: none.
 - Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
   at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.
 
+## PF123 slice 6 as built (2026-12-06): STEP cancel (#25377) and a region's reach (#25657)
+
+The last two queued parts of PF123 (area-pf123f-1).
+
+**#25377, STEP Cancel stops the shell orientation check.** scx already passed the stop into the
+shell volume sign, and the pin's test was ported (dd039b18f), but a stopped build could still end
+on a body decided short (a join `short` left unmade under the stop) or be built again. Now, as the
+pin does:
+- `assemble::Assembler::finish_draft` checks the stop before each shell's volume sign (the pin's
+  check on entering `shell_volume_positive`);
+- `build::run` ends with the new typed `BuildError::Cancelled` ("STEP import cancelled",
+  `step_cancelled`, kind `Cancelled`) whenever the stop is set at its end, whatever the finish gave
+  (the pin's `read_at`);
+- `build_closing_gaps` does not close a stopped build again (the pin's `read_with`), and `import`
+  starts no body after the stop: each is `Unbuilt` with `Cancelled`. `build_as_surfaces` already
+  kept a stopped refusal.
+The pin's `read_with` finer read is still not ported (ledger `partial`, as before).
+
+**#25657, a planar region's certified reach along a direction.** scx had the older pin's
+`region_inward_bound` as `scx_planar::inward_bound`, capped at 0; the pin replaced it with
+`prism::reach::region_reach_lower`, uncapped (its one caller, SolidCraft's frame bend clearance,
+caps it). The module is now `scx_planar::reach`: `reach_lower` and `reach_lower_along` (the
+pin's `projected_direction`), uncapped, refusing `ReachError::NotFinite`; one implementation. No
+scx library caller used the old names.
+
+- Tests: `tp_step::cancelling_step_import_interrupts_the_shell_volume_check` now asserts the
+  build's own `Cancelled` and its text, that `build_closing_gaps` does not rebuild, and that
+  `import` (plain and closing-gaps with refused-as-surfaces) builds nothing under a stop.
+  `inward_overlap::a_rectangle_s_bound_is_its_nearest_corner` now expects the uncapped 1;
+  `a_region_ahead_reaches_from_its_near_side` is new. #25657 has no pin tests.
+- Not portable: the pin's `CancelToken::after_polls(2)` (a stop set after a set number of polls);
+  scx's `Stop` is a flag, so the stop mid-build is tested only as set from the start (test-gaps).
+- Cost: none added to a build without a stop (one flag read per shell and per body).
 ## PF1715 as built (12-07, blend-determ1 slice 1)
 
 No order or shared-state dependence found: the rows reported as drift were stale count lines,
