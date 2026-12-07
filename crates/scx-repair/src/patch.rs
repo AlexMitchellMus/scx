@@ -48,7 +48,10 @@
 //! it is the hole above. Asked [`Continuity::G1`] on a loop that stands as a height field
 //! over its plane ([`scx_make::stands_as_height_field`], decided before filling, row PF1792)
 //! the loop takes the matched fill below with its tangent rows only (no curvature asked);
-//! elsewhere it is filled by
+//! elsewhere the pin's general fill ([`scx_make::iso_fill`], [`Fill::Iso`], row PF1910: the
+//! pin's `patch_edges_report` sends every spec but the plain G0 one to it) wherever it lays
+//! the loop out; a loop it has no layout for (fewer than three corners, not four edges) is
+//! filled by
 //! [`scx_make::n_sided_tangent`] made tangent along each side to the face across it, a plane
 //! or a cylinder ([`PatchCause::Neighbour`] otherwise), with no plane or Coons shortcut
 //! ([`Fill::Tangent`]). Asked [`Continuity::G2`] the loop is filled by the pin's
@@ -850,9 +853,10 @@ fn place(
     let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
     let zone = doc.resolution().zone();
     // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
-    // through points (row PF1797) take the matched fill; G1 elsewhere the tangent n-sided
-    // patch below. Decided before any fill. Points on a loop the matched fill cannot take are
-    // the pin's general fill where four sides meet at corners (PF1799), else refused.
+    // through points (row PF1797) take the matched fill; G1 elsewhere the pin's general fill
+    // where it lays the loop out (PF1910), else the tangent n-sided patch below. Decided
+    // before any fill. Points on a loop the matched fill cannot take are the pin's general
+    // fill where it lays the loop out (PF1799), else refused.
     // A crown (G1 or higher, `patch_loop`) takes the general fill wherever it lays the loop out.
     if continuity != Continuity::G0 || !points.is_empty() {
         if let Some(placed) = place_matched(body, t, runs, face_sides, asked, doc, budget, stop)? {
@@ -1124,11 +1128,10 @@ fn corners(sides: &[MatchSide<'_>]) -> Result<Vec<bool>, Fail> {
 ///
 /// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
 /// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
-/// fill); where it does not, through points, the pin's isoparametric fill
-/// ([`scx_make::iso_fill`], PF1799) on a loop it lays out (three or more corners, its sides
-/// running corner to corner over one edge or several, or a loop of fewer than three corners
-/// in four pieces), else `None`, for the caller's
-/// tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
+/// fill); where it does not, the pin's isoparametric fill ([`scx_make::iso_fill`], PF1799
+/// through points, PF1910 at G1 without) on a loop it lays out (three or more corners, its
+/// sides running corner to corner over one edge or several, or a loop of fewer than three
+/// corners in four pieces), else `None`, for the caller's tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
 /// `a_five_sided_window_fills_g1` holds under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
 fn place_matched(
@@ -1243,9 +1246,9 @@ fn place_matched(
         || ((!g2 || !points.is_empty())
             && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?)
     {
-        // Through points on a loop no height field takes: the pin's general fill
-        // (`fill_iso::iso_fill`, row PF1799), its layout decided here from the loop before
-        // any fill; loops with no layout here are the caller's.
+        // Through points, or at G1 (PF1910), on a loop no height field takes: the pin's
+        // general fill (`fill_iso::iso_fill`, row PF1799), its layout decided here from the
+        // loop before any fill; loops with no layout here are the caller's.
         // perf: new work where the loop was refused before; on the G1 box top the whole
         // patch_edges (fill, join, proofs) takes about 37 ms (the fill 25.5) against the
         // pin's 10.5 ms for its patch_edges_report (no stitch); on the G1 cylinder end
@@ -1253,9 +1256,12 @@ fn place_matched(
         // (PF1848), counted in instructions per call against the pin's patch_edges_report:
         // the box top 5.23e9 against 3.72e9 (1.41x), the cylinder end ring 8.42e9 against
         // 2.33e9 (3.6x; about a third of it proving the joins, which the pin does not).
-        if points.is_empty() && !crowned {
-            return Ok(None);
-        }
+        // G1 with no points on a loop no height field takes goes here too (row PF1910): the
+        // pin's `patch_edges_report` sends every spec but the plain G0 one to `general_fill`.
+        // perf: new work where the tangent n-sided patch refused (PF1910), instructions per
+        // patch_edges against the pin's patch_edges_report: box top 1.32e8 against 0.72e8
+        // (1.83x), hexagon 4.72e8 against 2.05e8 (2.31x), cylinder end ring 4.26e9 against
+        // 1.42e9 (2.99x).
         // The pin's pieces (`kernel::fill::loop_pieces`): a loop of one edge in four equal
         // pieces of its parameter, of two edges in two each.
         let per = match n {
@@ -1277,7 +1283,10 @@ fn place_matched(
         }
         let piece_corner = corners(&pieces)?;
         let Some(layout) = IsoLayout::of(&piece_corner) else {
-            // A crown has no other fill: the general fill's refusal of the layout.
+            // A crown or points have no other fill: the general fill's refusal of the layout.
+            // A plain G1 loop with no layout here (fewer than three corners, not four
+            // edges) is the caller's tangent n-sided patch, chosen from the corners before
+            // any fill (the pin refuses such a loop: `iso_fill`'s "fewer than three corners").
             if crowned {
                 return Err(Fail::Item(PatchCause::Patch {
                     edges,

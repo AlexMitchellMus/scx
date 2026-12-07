@@ -1053,20 +1053,21 @@ fn side_runs(quilt: &Quilt, n: usize, k: usize) -> Result<Vec<Run>, PatchError> 
                 quilt.patches.get(k).ok_or(defect("a patch"))?,
                 quilt.patches.get(next).ok_or(defect("a patch"))?,
             );
-            let half =
-                |kv: &KnotVector| ((station_count(kv) as f64) * 0.5).ceil().max(2.0) as usize;
+            // Each half is a whole patch side, so it takes as many stations as that side's
+            // space asks (the pin's pieces: their share of the patch side, here all of it;
+            // row PF1909, halved before).
             vec![
                 Run {
                     range: [0.0, 0.5],
                     patch: k,
                     uv: [p(0.0, 0.0), p(1.0, 0.0)],
-                    count: half(&a.ku),
+                    count: station_count(&a.ku),
                 },
                 Run {
                     range: [0.5, 1.0],
                     patch: next,
                     uv: [p(0.0, 1.0), p(0.0, 0.0)],
-                    count: half(&b.kv),
+                    count: station_count(&b.kv),
                 },
             ]
         }

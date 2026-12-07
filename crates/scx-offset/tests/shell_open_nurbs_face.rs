@@ -32,6 +32,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -152,6 +153,56 @@ fn an_inset_wall_extends_an_open_nurbs_face_past_its_patch() {
         })
     };
     assert!(at(Point3::new(9.0, 1.0, 5.0)) && at(Point3::new(9.0, 9.0, 5.0)));
+}
+
+/// The L block with the low leg's top replaced by the plane's bilinear patch over the box
+/// `[x0, 25] x [-5, 15]` at z = 5: larger than the face (`[10, 20] x [0, 10]`), so the face
+/// is not its surface's whole box.
+fn block_on_patch(x0: f64) -> (Brep, FaceId) {
+    let b = block();
+    let top = low_top(&b);
+    let face = b.face(top).unwrap();
+    let Surface::Plane(p) = face.surface() else {
+        unreachable!()
+    };
+    let f = p.frame();
+    let uv = |x: f64, y: f64| {
+        let d = Point3::new(x, y, 5.0) - f.origin();
+        Point2::new(d.dot(*f.x()), d.dot(*f.y()))
+    };
+    let over = Extent2d::hull([uv(x0, -5.0), uv(25.0, 15.0)]).unwrap();
+    let n = p.to_nurbs(&over).unwrap();
+    let b = with_cx(|cx| scx_local::replace_faces(&b, &[(top, Surface::Nurbs(Arc::new(n)))], cx))
+        .unwrap()
+        .body;
+    assert!((vol(&b) - 2000.0).abs() <= 1e-9 * 2000.0);
+    assert_eq!(class(&b), Class::Solid);
+    let open = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        .unwrap()
+        .id();
+    (b, open)
+}
+
+/// The dispatch check for the pin's mate on a face that is not its surface's whole box
+/// (`mate_lamina_edge_to_surface` lifting the extended uv trim curves, `p2.rs` 3280-3700):
+/// the pin reaches it only from the inset at a shell face, which scx's shell does through
+/// `replace_faces` (PF1904). The open face's patch runs past the face on three sides but
+/// stops at x = 10 (`x0 = 10`), so the moved wall at x = 9 meets the patch's continuation;
+/// with `x0 = 5` it meets the patch itself, past the face. Both shell to the closed form
+/// (848, above).
+#[test]
+fn an_inset_wall_meets_an_open_face_on_a_patch_wider_than_the_face() {
+    for x0 in [10.0, 5.0] {
+        let (b, open) = block_on_patch(x0);
+        let s = with_cx(|cx| shell(&b, &[open], Length::from_mm(-1.0), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{x0}: {e:?}"))
+            .body;
+        assert_eq!(class(&s), Class::Solid, "{x0}");
+        let got = vol(&s);
+        assert!((got - 848.0).abs() <= 1e-9 * 848.0, "{x0}: {got}");
+    }
 }
 
 /// A triangular prism, legs 10 along x and y and 5 high, its top on a bicubic patch over

@@ -215,7 +215,9 @@ pub struct Run {
 impl Run {
     /// The proof owed for a retry this run's trace took: [`Owed::ScxRetry`] where the
     /// centre route past an open end of a fitted spline (row `PF1144`) did not build and the
-    /// edge's own march ran instead (row `PF1616` removes it). `None` where none was.
+    /// edge's own march ran instead (row `PF1616` removes it), or where the chain was traced
+    /// again on its centre conics after its edges' trace failed (`traced_off`, RD74, PF1913). `None` where
+    /// none was.
     #[must_use]
     pub(crate) const fn retried(&self) -> Option<Owed> {
         self.retried
@@ -936,13 +938,21 @@ fn traced_off(
     };
     // where a plane square to an edge misses the ball's centre, or holds a ball whose foot is
     // beyond the arc (row `PF900`), the whole chain once more on its centre conics ([`centre`]),
-    // kept where its balls meet at the joins; else the first error
+    // kept where its balls meet at the joins; else the first error.
+    // Retry, declared (RD74, PF1913; scx's own, [`Owed::ScxRetry`] on each run it traces): the pin builds
+    // such rounds on the centre conic up front (`fillet_exact::rational::plane_section`), it
+    // never traces the edge first; removal: decide the conic spine up front
     let (again, again_off) = go(true, budget);
     let joined = again.and_then(|t| {
         centre::joined(body, chain, t.runs(), tolerance.mm(), budget).map(|ok| ok.then_some(t))
     });
     match joined {
-        Ok(Some(t)) => (Ok(t), again_off),
+        Ok(Some(mut t)) => {
+            for run in &mut t.runs {
+                run.retried = run.retried.or(Some(Owed::ScxRetry));
+            }
+            (Ok(t), again_off)
+        }
         Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => (Err(e), off),
         _ => (Err(first), off),
     }

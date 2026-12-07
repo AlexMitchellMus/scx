@@ -2133,10 +2133,11 @@ impl March<'_, '_> {
     }
 
     /// The last vertex of an arc that arrives at touch end `t` from `st` along about the unit
-    /// `d`, and its node ([`NodeKind::Crossing`], made if new: the branches through it are
-    /// joined there). An end on a periodic seam is
-    /// read on the seam's side nearer `st`, so the last span does not cross the period.
-    fn touch_vert(&mut self, st: &State, t: &TouchEnd, d: Vec3) -> Option<(Vert, usize)> {
+    /// `d`, and the state at it, whose node ([`NodeKind::Crossing`]: the branches through it
+    /// are joined there) is made once the arc ends there. An end on a
+    /// periodic seam is read on the seam's side nearer `st`, so the last span does not cross
+    /// the period.
+    fn touch_vert(&self, st: &State, t: &TouchEnd, d: Vec3) -> Option<(Vert, State)> {
         let mut uv = t.uv;
         for k in 0..2 {
             let sd = self.side(k);
@@ -2179,7 +2180,33 @@ impl March<'_, '_> {
             arrive: None,
             sided: false,
         };
-        Some((v, self.made_node(&at, NodeKind::Crossing)))
+        Some((v, at))
+    }
+
+    /// Whether a seed lies beside the last span of an arc from `st` along `d0` into touch end
+    /// `t` at its vertex `end`: nearer it than a 64th of the chord but not on it, with the
+    /// allowance a span into a node has ([`Self::seeds_at_node`], the end's `err` for the
+    /// node's), and not the end's own or `st`'s own seed ([`Self::touch_seeds`]). The span is
+    /// then off the curve by more than its bound allowed and would pass the seed, as a step's
+    /// ([`Self::seed_beside`]): a shorter step meets it first (row PF1894). The step bound at
+    /// `st` reads the curvature there alone; the span into a touch end is not a step the
+    /// corrector checks, and near the tangency the curve turns faster than at `st`.
+    fn touch_beside(&self, st: &State, d0: Vec3, t: &TouchEnd, end: &Vert) -> bool {
+        let c = Hermite::new(st.p, d0, t.point, end.t);
+        let r = NEAR * self.tol;
+        let wide = (t.point - st.p).length() / 64.0;
+        wide > r
+            && self
+                .seeds_within(&c, &st.uv, &end.uv, wide)
+                .into_iter()
+                .any(|(_, d, i)| {
+                    self.seeds.get(i).is_some_and(|s| {
+                        let x = (s.point - t.point).length();
+                        let own = x <= NEAR * t.err || (s.point - st.p).length() <= r;
+                        let off = t.err.min(t.err * t.err / x);
+                        !own && d > r + off
+                    })
+                })
     }
 
     /// The node ahead of `st` within two steps `h` along `dir`, the slot it arrives by and
@@ -2237,23 +2264,29 @@ impl March<'_, '_> {
             let dir = fr.t * sign;
             let bound = self.bound(&fr);
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
-            // A touch end ahead: halfway first, then the arc ends on it (row PF1102).
+            // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
+            // seed lies beside that last span: then halfway again, as to a node (PF1894).
             if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
                 if dist > h {
                     h = 0.5 * dist;
                 } else {
                     let d = (t.point - st.p) * (1.0 / dist);
-                    let (v, n) = self
+                    let (v, at) = self
                         .touch_vert(&st, &t, d)
                         .ok_or_else(|| stalled(st.p, h))?;
-                    self.touch_seeds(&st, dir, &t, &v)?;
-                    verts.push(v);
-                    runs.push(Run {
-                        verts,
-                        start: run_start,
-                        end: Cut::Node(n),
-                    });
-                    return Ok(runs);
+                    if self.touch_beside(&st, dir, &t, &v) {
+                        h = 0.5 * dist;
+                    } else {
+                        let n = self.made_node(&at, NodeKind::Crossing);
+                        self.touch_seeds(&st, dir, &t, &v)?;
+                        verts.push(v);
+                        runs.push(Run {
+                            verts,
+                            start: run_start,
+                            end: Cut::Node(n),
+                        });
+                        return Ok(runs);
+                    }
                 }
             }
             let ahead = self.node_ahead(&st, dir, h);
@@ -2318,9 +2351,10 @@ impl March<'_, '_> {
             // with the tangent it arrives by (row PF1102). There the surfaces' normals agree,
             // so the point has no frame of its own.
             if let Some(t) = self.touch_within(&next) {
-                let (v, n) = self
+                let (v, at) = self
                     .touch_vert(&st, &t, fr.t * sign)
                     .ok_or_else(|| stalled(next.p, h))?;
+                let n = self.made_node(&at, NodeKind::Crossing);
                 self.touch_seeds(&st, fr.t * sign, &t, &v)?;
                 verts.push(v);
                 runs.push(Run {
