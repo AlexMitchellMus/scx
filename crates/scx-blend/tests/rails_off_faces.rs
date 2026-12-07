@@ -561,3 +561,119 @@ fn a_concave_round_wholly_off_its_support_is_built_as_the_body_with_its_region()
     let v = vol(&b.done.body);
     assert!((v - expected).abs() <= 1e-8 * expected, "{v} vs {expected}");
 }
+
+/// The volume of the quarter washer between radii 9 and 10, 1 thick, inside the torus whose
+/// tube of radius `r` (1 <= r < 3.4) has its centre at radius `10 - r`, height `1 - r`: what
+/// a round of radius `r` on the outer top arc keeps where its ball is off both 1 wide faces.
+/// By Pappus, a quarter turn of the section's moment about the axis: the section is the
+/// rectangle under the tube's upper arc (it lies below z = 1 over the rectangle), from rho 9
+/// to where the arc crosses z = 0.
+fn quarter_washer_in_ball(r: f64) -> f64 {
+    let (c, h) = (10.0 - r, 1.0 - r);
+    let out = c + (r * r - h * h).sqrt();
+    let f = |s: f64| s / 2.0 * (r * r - s * s).max(0.0).sqrt() + r * r / 2.0 * fmath::asin(s / r);
+    let g = |s: f64| {
+        let q = (r * r - s * s).max(0.0);
+        -q * q.sqrt() / 3.0 + c * f(s)
+    };
+    PI / 2.0 * (h * (out * out - 81.0) / 2.0 + g(out - c) - g(9.0 - c))
+}
+
+/// PF1967: a quarter washer (between radii 9 and 10, a quarter turn, 1 thick), its outer top
+/// arc rounded wider than both its faces. The plan names one face off (the trace stops at the
+/// first foot off); the other is judged off by the pin's judge, so neither rail is asked to
+/// end on the end faces' edges and the region is turned to the end planes through the axis.
+/// The pin builds 10.231702572763442 at 1.2 and 8.01042307801801 at 1.5, and refuses from 2
+/// on, its trace's domain capped (`bug:pin-round-refuses-past-trace-domain`). scx builds
+/// the closed form at every size.
+#[test]
+fn a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus() {
+    let p = Point2::new;
+    let profile = vec![
+        Segment::line(p(9.0, 0.0), p(10.0, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(10.0, 0.0), p(0.0, 10.0), Sense::Forward),
+        Segment::line(p(0.0, 10.0), p(0.0, 9.0)),
+        Segment::arc(p(0.0, 0.0), p(0.0, 9.0), p(9.0, 0.0), Sense::Reversed),
+    ];
+    let body = prism(&profile, 1.0);
+    let s = core::f64::consts::FRAC_1_SQRT_2 * 10.0;
+    let e = edge_near(&body, Point3::new(s, s, 1.0), 1e-6);
+    let cases = [
+        (1.2, Some(10.231_702_572_763_442)),
+        (1.5, Some(8.010_423_078_018_01)),
+        (2.0, None),
+        (3.0, None),
+    ];
+    for (r, pin) in cases {
+        let expected = quarter_washer_in_ball(r);
+        if let Some(pin) = pin {
+            assert!(
+                (pin - expected).abs() <= 1e-10,
+                "r {r}: pin {pin} vs {expected}"
+            );
+        }
+        let got = round(&body, e, r).unwrap_or_else(|err| panic!("r {r}: {err:?}"));
+        let b = &got.done.body;
+        assert!(solid(b), "r {r}: not a solid");
+        let v = vol(b);
+        assert!(
+            (v - expected).abs() <= 1e-8 * expected,
+            "r {r}: {v} vs {expected}"
+        );
+    }
+}
+
+/// The area of the unit square `[0, 1]^2` inside the circle of radius `r > 1` about
+/// `(1 - r, 1 - r)`: the section a round of radius `r` on the square's corner at (1, 1)
+/// keeps where the ball's contacts lie off both 1 wide faces. Every point of the square
+/// lies below the circle's top (it touches y = 1 only at x = 1 - r), so the area is the
+/// circle's upper arc integrated from x = 0 to where it crosses y = 0.
+fn unit_square_in_ball(r: f64) -> f64 {
+    let c = 1.0 - r;
+    let x1 = c + (r * r - c * c).sqrt();
+    let f = |s: f64| s / 2.0 * (r * r - s * s).max(0.0).sqrt() + r * r / 2.0 * fmath::asin(s / r);
+    c * x1 + f(x1 - c) - f(-c)
+}
+
+/// PF1968: the bar 1 x 1 x 10, a long edge rounded wider than both its faces. The pin builds
+/// the bar inside the ball's cylinder at 1.5 and 1.9 (5.454060401859, 3.578748074771) and
+/// refuses from 2 on (`NoRoom(RailLeavesFace)`, its trace finding no point once the contact
+/// leaves the trace's grown domain): `bug:pin-round-refuses-past-trace-domain`. scx builds
+/// the same closed form at every size.
+#[test]
+fn a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain() {
+    let p = Point2::new;
+    let bar = prism(
+        &[
+            Segment::line(p(0.0, 0.0), p(1.0, 0.0)),
+            Segment::line(p(1.0, 0.0), p(1.0, 1.0)),
+            Segment::line(p(1.0, 1.0), p(0.0, 1.0)),
+            Segment::line(p(0.0, 1.0), p(0.0, 0.0)),
+        ],
+        10.0,
+    );
+    let e = edge_near(&bar, Point3::new(1.0, 1.0, 5.0), 1e-6);
+    // the pin's answers where it builds, then the sizes it refuses
+    for (r, pin) in [
+        (1.5, Some(5.454060401859)),
+        (1.9, Some(3.578748074771)),
+        (2.0, None),
+        (3.0, None),
+    ] {
+        let expected = 10.0 * unit_square_in_ball(r);
+        if let Some(pin) = pin {
+            assert!(
+                (pin - expected).abs() <= 1e-10,
+                "r {r}: pin {pin} vs {expected}"
+            );
+        }
+        let got = round(&bar, e, r).unwrap_or_else(|err| panic!("r {r}: {err:?}"));
+        let b = &got.done.body;
+        assert!(solid(b), "r {r}: not a solid");
+        let v = vol(b);
+        assert!(
+            (v - expected).abs() <= 1e-8 * expected,
+            "r {r}: {v} vs {expected}"
+        );
+    }
+}
