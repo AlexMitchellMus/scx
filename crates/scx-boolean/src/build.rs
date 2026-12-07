@@ -44,6 +44,7 @@ use scx_curve::Curve;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -908,9 +909,7 @@ fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
         return false;
     }
     let d = s.domain();
-    let apart = |x: &scx_num::domain::ParamDomain, a: f64, b: f64| {
-        x.period().is_none() && (a - b).abs() > SAME_UV
-    };
+    let apart = |x: &ParamDomain, a: f64, b: f64| x.period().is_none() && (a - b).abs() > SAME_UV;
     apart(&d.u, p.x, q.x) || apart(&d.v, p.y, q.y)
 }
 
@@ -1906,8 +1905,10 @@ const fn period(c: &Curve) -> Option<f64> {
 
 /// The interval of `curve` from `i0`'s start running on through `i1`, when `i1` starts where
 /// `i0` ends, up to a whole period and `slack` (radians or the curve's parameter) besides
-/// rounding; `None` if it does not, or if the two pass more than a period.
-fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
+/// rounding; `None` if it does not, or if the two pass more than a period. The run ends at
+/// most at the end of a curve that has one (PF1769): `i1` shifted by `shift`, a rounding of
+/// the join's own tolerance, would otherwise end a rounding past a NURBS curve's knot range.
+pub(crate) fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Extent1d> {
     let shift = i0.max() - i1.min();
     let period = period(curve);
     let fits = shift.abs() <= 1e-12 * (1.0 + i0.max().abs()) + slack
@@ -1922,6 +1923,10 @@ fn run_on(curve: &Curve, i0: Extent1d, i1: Extent1d, slack: f64) -> Option<Exten
     if period.is_some_and(|p| end - i0.min() > p * (1.0 + 1e-12)) {
         return None;
     }
+    let end = match curve.domain() {
+        ParamDomain::Bounded(d) => end.min(d.max()),
+        _ => end,
+    };
     Extent1d::new(i0.min(), end)
 }
 

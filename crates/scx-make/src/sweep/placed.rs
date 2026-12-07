@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A plain profile drawn part way along a path with a corner or round a closed one, carried
+//! A plain profile drawn part way along a path with a corner or round a closed one (or one by
+//! shape laws square to the path, PF1804, along any path of lines and arcs), carried
 //! back to the path's start (SolidCraft's `smlib_sweeps::at_path_start` with
 //! `carried_through`; kernel-crate audit KC-2).
 //!
@@ -64,6 +65,29 @@ pub fn re_origin_chain(
 ) -> Result<Option<(Polycurve, Frame)>, MakeError> {
     match shift(plane, start, zone)? {
         Some(Moved { by, plane }) => Ok(Some((moved_chain(chain, by)?, plane))),
+        None => Ok(None),
+    }
+}
+
+/// `region` drawn in `plane` part way along `path`, its plane crossing it, carried back to
+/// the path's start by the sweep's own motion inverted ([`carried_back`], KC-2), moved in the
+/// carried plane so its origin is the start; in a plane through the start, only moved in it
+/// ([`re_origin`]). `None` where nothing moves or the plane misses the path. The plain sweep
+/// and the sweep by shape laws square to the path take it alike (PF1804): the laws then run
+/// from the start, the profile as drawn being the start's section, as the pin carries it
+/// (`at_path_start` with `carried_through`).
+///
+/// # Errors
+///
+/// [`carried_back`]'s, or the region's refusal of the moved loops ([`MakeError::Refused`]).
+pub fn carry_back(
+    region: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Option<(Region, Frame)>, MakeError> {
+    match carried_back(Profile::Region(region), plane, path, zone)? {
+        Some(Moved { by, plane }) => Ok(Some((moved_region(region, by)?, plane))),
         None => Ok(None),
     }
 }

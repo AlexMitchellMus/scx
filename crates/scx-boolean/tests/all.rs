@@ -43,6 +43,7 @@ mod ops_cases;
 mod pf1241;
 mod pf1542;
 mod pf1542_lshape;
+mod pf1793;
 mod pf48_49;
 mod pf983;
 mod pm14_boolean;

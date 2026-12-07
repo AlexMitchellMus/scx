@@ -62,7 +62,7 @@ mod bridges;
 mod cornered;
 mod gap;
 mod placed;
-pub use placed::{re_origin, re_origin_chain};
+pub use placed::{carry_back, re_origin, re_origin_chain};
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
@@ -945,6 +945,17 @@ pub fn has_walls(path: &Path, frame: &PathFrame, res: Resolution) -> bool {
     }
 }
 
+/// Whether `frame` carries the profile by shape laws, square to the path (PF1804).
+fn square_laws(frame: &PathFrame) -> bool {
+    matches!(
+        frame,
+        PathFrame::Shaped(Shape {
+            orientation: Orientation::Perpendicular,
+            ..
+        })
+    )
+}
+
 fn upright_square(frame: &PathFrame, path: &Path) -> Option<PathFrame> {
     let PathFrame::Shaped(shape) = frame else {
         return None;
@@ -1215,11 +1226,10 @@ pub fn sweep(
     // `at_path_start`), decided up front; along a smooth open path too, where the pin carries
     // it from where it lies (PF1046, the pin's `sweep_along_segments`; the 12-06 ruling takes
     // SolidCraft's body).
-    let carried = if plain && !along::starts_on(plane, path, zone)? {
-        match placed::carried_back(walls::Profile::Region(profile), plane, path, zone)? {
-            Some(m) => Some((placed::moved_region(profile, m.by)?, m.plane)),
-            None => None,
-        }
+    // So too a profile by shape laws square to the path (PF1804): the profile as drawn is the
+    // start's section, as the pin carries it.
+    let carried = if (plain || square_laws(frame)) && !along::starts_on(plane, path, zone)? {
+        carry_back(profile, plane, path, zone)?
     } else {
         None
     };

@@ -5019,17 +5019,23 @@ impl<'a> Tracer<'a> {
     /// The parameter of the vanishing end along `dir` ([`TraceEnd::Vanishes`]), if that end
     /// vanishes.
     fn vanishes(&self, dir: f64) -> Option<f64> {
-        self.vanish
-            .get(usize::from(dir > 0.0))
-            .copied()
-            .flatten()
-            .map(|(t, _)| t)
+        self.vanish_at(dir).map(|(t, _)| t)
+    }
+
+    /// [`Self::vanishes`], with the end's vertex.
+    fn vanish_at(&self, dir: f64) -> Option<(f64, VertexId)> {
+        self.vanish.get(usize::from(dir > 0.0)).copied().flatten()
     }
 
     /// The closing piece from `cur` to the vanishing end along `dir`, with the end's
-    /// parameter ([`Closing`]). Each foot of the vertex is taken on its knot's own turn
-    /// ([`same_turn`]). Where `on_faces` names the open rails, each is also proved on its
-    /// face along the certified piece ([`Tracer::closing_on_faces`]).
+    /// parameter ([`Closing`]). The end's feet are those of the spine's end where it lies
+    /// within the tolerance of the vertex, else those of the vertex itself, where the
+    /// supports touch (row PF998): on a centre spine the spine's end is the last centre
+    /// marched, a step short of the end where the supports turn tangent
+    /// ([`open_centre_spine`]), 2 mm off the vertex on the peg's front round up the concave
+    /// round's end. Each foot is taken on its knot's own turn ([`same_turn`]). Where
+    /// `on_faces` names the open rails, each is also proved on its face along the certified
+    /// piece ([`Tracer::closing_on_faces`]).
     fn closing(
         &self,
         cur: &RailKnot,
@@ -5038,10 +5044,36 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Closing, TraceError> {
-        let Some(t_end) = self.vanishes(dir) else {
+        let Some((t_end, v)) = self.vanish_at(dir) else {
             return Ok(Closing::Unproved);
         };
-        let p = self.blend.spine().point(t_end);
+        let spine_end = self.blend.spine().point(t_end);
+        let p = match self.body.vertex(v).map(scx_brep::Vertex::point) {
+            Some(q) if !((q - spine_end).length() <= self.tol) => q,
+            _ => spine_end,
+        };
+        let Some(c) = self.closing_to(cur, t_end, p, budget, stop)? else {
+            return Ok(Closing::Unproved);
+        };
+        if let Some(open) = on_faces
+            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget)?
+        {
+            return Ok(Closing::OffFace(t_end, c));
+        }
+        Ok(Closing::Closed(t_end, c))
+    }
+
+    /// The closing piece from `cur` to the feet of `p` at the end's parameter `t_end`, each
+    /// foot on its knot's own turn ([`same_turn`]); `None` where a foot is not found or the
+    /// piece is not certified ([`Blend::tangent_close`]).
+    fn closing_to(
+        &self,
+        cur: &RailKnot,
+        t_end: f64,
+        p: Point3,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<TangentClose>, TraceError> {
         let x = cur.x();
         let mut end = [Point2::ORIGIN; 2];
         for (k, (s, slot)) in self.blend.supports().iter().zip(&mut end).enumerate() {
@@ -5052,18 +5084,10 @@ impl<'a> Tracer<'a> {
             );
             match s.surface().invert(p, Some(seed), None, budget, stop) {
                 Ok(f) => *slot = same_turn(f.foot().at, seed, s.surface().domain()),
-                Err(_) => return Ok(Closing::Unproved),
+                Err(_) => return Ok(None),
             }
         }
-        let Ok(c) = self.blend.tangent_close(cur, t_end, end, self.tol) else {
-            return Ok(Closing::Unproved);
-        };
-        if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget)?
-        {
-            return Ok(Closing::OffFace(t_end, c));
-        }
-        Ok(Closing::Closed(t_end, c))
+        Ok(self.blend.tangent_close(cur, t_end, end, self.tol).ok())
     }
 
     /// Whether each open rail of the closing piece `c`, from its knot's feet to the end's,
