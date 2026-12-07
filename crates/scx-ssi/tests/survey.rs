@@ -859,12 +859,13 @@ fn a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_s
     }
 }
 
-/// The same, for a patch whose height rises linearly (degree 4, rational): the fitted-form
-/// route's curve is the plane's whole width, `x` from -0.5 to 1.5, past the patch's side
-/// (`x` in `[0, 1]`), though its patch pcurve covers only `[0, 1]`: the branch's space
-/// curve is not on the patch beyond it.
+/// The same, for a patch whose height rises linearly (degree 4, rational; it lies on the
+/// plane `z = y / 2`): the fitted-form route crosses the plane along the patch's side, and
+/// the crossing is cut at the patch's ends, `x` from 0 to 1, as the pin's (row PF1818).
+/// Before, the crossing ran the plane's whole width, `x` from -0.5 to 1.5, off the patch
+/// past its ends: a point past a NURBS field side's end read as on it, and the chord
+/// between the two ends, both along the side, was not seen to cross the patch.
 #[test]
-#[ignore = "PF1818"]
 fn a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side() {
     for (k, (lo, hi, off)) in along_a_plane(4, |_, j| j as f64 / 8.0, Owed::FittedForm)
         .into_iter()

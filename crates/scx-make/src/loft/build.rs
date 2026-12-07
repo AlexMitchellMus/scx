@@ -75,7 +75,7 @@ use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Cells, Grid, Points, cap_face, finish_solid};
+use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::leave::{self, Leave};
 use super::nurbs;
 use super::rails::Crossing;
@@ -335,7 +335,9 @@ fn loft_to_point_within(
 
 /// The plain loft's body of `plan`.
 fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
-    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface)?;
+    // The skin's flat walls are their planes (the pin's `flat_walls_as_planes`, WR-782).
+    let zone = cx.doc.resolution().zone().mm();
+    let (body, faces) = plan.body(*cx.doc, &plan.plain.surface, Flat::Solid(zone))?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
@@ -542,10 +544,12 @@ impl Plan {
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
     /// an apex, the walls close on it, each by a collapsed edge, and there is no last cap.
+    /// `flat` says which walls are planes ([`Flat`]).
     pub(super) fn body(
         &self,
         doc: Document,
         skin: &NurbsSurface<3>,
+        flat: Flat,
     ) -> Result<(Brep, Written), MakeError> {
         let (Some(first), Some(last)) = (self.placed.first(), self.placed.last()) else {
             return Err(LoftError::Defect(LoftDefect::Matching).into());
@@ -567,7 +571,7 @@ impl Plan {
                 columns: [None, None],
                 inner: Vec::new(),
             },
-            flat: None,
+            flat,
         }
         .write(&mut asm)?;
         let cap = |p: &Placed, out: Vec3| Cap {
@@ -618,7 +622,7 @@ impl Plan {
                 columns: [None, None],
                 inner: Vec::new(),
             },
-            flat: None,
+            flat: Flat::Skin,
         }
         .write(&mut asm)?;
         Ok((asm.finish()?, walls, cuts))

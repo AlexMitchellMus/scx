@@ -35,9 +35,13 @@
 //! pin's `merge_knot_vectors`: knots within `PTOL` of the domain are one), and its first and
 //! last rows are their control points. As in the pin, a polynomial skin takes the rails as
 //! given ([`Skinned::through`] reports how far they miss the sections); a rational one checks
-//! each section's ends on its rails within `MODEL_TOL` and reparametrises a section whose end
-//! weight differs from its rail's by more than `WEIGHT_TOL` (a Moebius map that keeps the
-//! curve). Its strips must be tangent to the rails: in homogeneous space with two rails; with
+//! each section's ends on its rails within `MODEL_TOL` and gives them its rails' weights
+//! exactly, however small the difference (the pin since #24894): with one rail, or two whose
+//! weights are one multiple of the section's end weights, by scaling the section's
+//! homogeneous points (its curve and parameter kept); with two rails asking different
+//! multiples, by a Moebius map that keeps the curve and its domain and moves its knots
+//! ([`skin_strips_mapped`] reports them; the sections are then made compatible exactly, as
+//! they always are here). Its strips must be tangent to the rails: in homogeneous space with two rails; with
 //! one, in space, and the strip's inner line is then moved and reweighted until it is in
 //! homogeneous space too (`adjust_weight_scale`, which measures from the origin: where a
 //! rail's end tangent passes through the origin everything is first moved by the mean of the
@@ -53,6 +57,9 @@
 //! | solidcore at the pin (`nurbs::srf_adv`) | here |
 //! |---|---|
 //! | `create_skin_srf_boundary_continuity(cur, opt)`, `dir` U or V | [`skin_strips`]: the sections are the `u` rows ([`NurbsSurface::swapped`] turns it) |
+//! | `create_skin_srf_boundary_continuity_mapped` (`skin_boundary_fit` with `SkinInput::Sections`), its `KnotMap`s | [`skin_strips_mapped`], [`StripSkinned::moved_knots`] |
+//! | `skin_sweep_stations` (`SkinInput::SweepStations`: weights pruned within `WEIGHT_TOL`, end weights moved only past it) | none here: the pin's `sweep_scale` station skin, which scx's sweeps do not take (they loft the stations) |
+//! | the rail weight checked positive and finite | a rail's weights are positive by construction (`NurbsCurve`) |
 //! | `opt.der`, `opt.bnd`, `opt.cnt` | [`StripSkin::strips`] |
 //! | `adjust_deriv_srf` | the derivative read at [`Strip::side`] |
 //! | `prune_rat` (weights equal within `WEIGHT_TOL`) | weights exactly equal are taken as polynomial |
@@ -124,6 +131,17 @@ pub struct StripSkin<'a> {
     pub removal: Option<f64>,
 }
 
+/// What [`skin_strips_mapped`] makes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripSkinned {
+    /// The skin and its bound through the sections.
+    pub skinned: Skinned<3>,
+    /// For each section, its knots after the Moebius map that gave its ends the weights of
+    /// its two rails (module docs), knot for knot (the pin's `KnotMap::positional`), where
+    /// the map moved them; `None` where the section kept its parameter.
+    pub moved_knots: Vec<Option<Vec<f64>>>,
+}
+
 /// The homogeneous rows of a strip beside its side: `lo` and `hi` the lines `i0` and `i1`
 /// (module docs), the derivative across `fac (hi - lo)`.
 #[derive(Debug, Clone)]
@@ -183,8 +201,18 @@ impl Rows {
 /// rational skin [`SkinError::SectionOffRail`], [`SkinError::EndWeights`],
 /// [`SkinError::StripNotTangent`] and [`SkinError::WeightScale`];
 /// [`SkinError::StripRailC1`] for a C1 strip that does not match a rail.
-#[allow(clippy::too_many_lines)]
 pub fn skin_strips(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<Skinned<3>> {
+    skin_strips_mapped(sections, how).map(|s| s.skinned)
+}
+
+/// [`skin_strips`], with the knots of each section a rational skin reparametrised to meet
+/// its two rails (the pin's `create_skin_srf_boundary_continuity_mapped` and its `KnotMap`s).
+///
+/// # Errors
+///
+/// Those of [`skin_strips`].
+#[allow(clippy::too_many_lines)]
+pub fn skin_strips_mapped(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<StripSkinned> {
     let count = sections.len();
     let last_section = count.saturating_sub(1);
     let has_rail = how.rails.iter().any(Option::is_some);
@@ -226,6 +254,7 @@ pub fn skin_strips(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<Sk
     // A rational skin with rails: the sections on the rails, translated off the origin
     // where a rail's end tangent passes through it, the strips G1 with the rails.
     let mut shift: Option<[f64; 3]> = None;
+    let mut moved_knots: Vec<Option<Vec<f64>>> = vec![None; count];
     if rational && has_rail {
         let ts = params_of(how, count)?;
         for ((i, sec), &t) in secs.iter_mut().enumerate().zip(ts) {
@@ -233,28 +262,52 @@ pub fn skin_strips(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<Sk
             let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else {
                 return Err(super::defect("the first section"));
             };
-            let (mut wa, mut wb) = (first[3], last[3]);
-            let mut reset = false;
-            for (rail, (r, end)) in rails.iter().zip([first, last]).enumerate() {
+            // The weight of each rail where the section meets it. The section must meet its
+            // rails in homogeneous space: a Euclidean coincidence alone lets the rail's row
+            // change the section (pin #24894).
+            let mut on_rail: [Option<f64>; 2] = [None, None];
+            for ((rail, (r, end)), slot) in rails
+                .iter()
+                .zip([first, last])
+                .enumerate()
+                .zip(&mut on_rail)
+            {
                 let Some(r) = r else { continue };
                 let on = r.point(t, Approach::Below).map_err(SkinError::Rail)?;
                 let distance = rails::distance(euclid(end), euclid(on));
-                if distance > rails::MODEL_TOL {
+                if distance.is_nan() || distance > rails::MODEL_TOL {
                     return Err(SkinError::SectionOffRail {
                         section: i,
                         rail,
                         distance,
                     });
                 }
-                let w = if rail == 0 { &mut wa } else { &mut wb };
-                if (*w - on[3]).abs() > rails::WEIGHT_TOL {
-                    *w = on[3];
-                    reset = true;
-                }
+                *slot = Some(on[3]);
             }
-            if reset {
-                *sec =
-                    rails::end_weights(sec, wa, wb).ok_or(SkinError::EndWeights { section: i })?;
+            let scale = match on_rail {
+                [None, None] => continue,
+                [Some(w), None] => w / first[3],
+                [None, Some(w)] => w / last[3],
+                [Some(wa), Some(wb)] => {
+                    if wa / first[3] != wb / last[3] {
+                        let moved = rails::end_weights(sec, wa, wb)
+                            .ok_or(SkinError::EndWeights { section: i })?;
+                        if moved.knots() != sec.knots()
+                            && let Some(slot) = moved_knots.get_mut(i)
+                        {
+                            *slot = Some(moved.knots().to_vec());
+                        }
+                        *sec = moved;
+                        continue;
+                    }
+                    wa / first[3]
+                }
+            };
+            // One scale of the homogeneous points keeps the curve and its parameter.
+            if scale != 1.0 {
+                let scaled = sec.points().iter().map(|h| h.map(|x| x * scale)).collect();
+                *sec = NurbsCurve::new(sec.knot_vector().clone(), scaled, None)
+                    .map_err(SkinError::Compatible)?;
             }
         }
 
@@ -591,18 +644,24 @@ pub fn skin_strips(sections: &[NurbsCurve<3>], how: &StripSkin<'_>) -> Result<Sk
     };
     let bound = through(&surface, &rows, &v)?;
     let Some(tolerance) = how.removal else {
-        return Ok(Skinned {
-            surface,
-            through: bound,
+        return Ok(StripSkinned {
+            skinned: Skinned {
+                surface,
+                through: bound,
+            },
+            moved_knots,
         });
     };
     let keep: &[f64] = rail_knots.as_ref().map_or(&[], KnotVector::knots);
     let removed = surface
         .remove_knots(&[ParamAxis::V], [&[], keep], tolerance)
         .map_err(SkinError::Removal)?;
-    Ok(Skinned {
-        surface: removed.surface,
-        through: (bound + removed.bound) * (1.0 + gamma(1)),
+    Ok(StripSkinned {
+        skinned: Skinned {
+            surface: removed.surface,
+            through: (bound + removed.bound) * (1.0 + gamma(1)),
+        },
+        moved_knots,
     })
 }
 

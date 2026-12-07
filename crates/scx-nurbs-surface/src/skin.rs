@@ -60,7 +60,9 @@ use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 mod rails;
 mod strips;
 
-pub use strips::{Continuity, DPER, LPER, Strip, StripSkin, skin_strips};
+pub use strips::{
+    Continuity, DPER, LPER, Strip, StripSkin, StripSkinned, skin_strips, skin_strips_mapped,
+};
 
 /// The highest degree along `v` a [`Skin::Closed`] takes: its seam holds `ceil((q - 1) / 2)`
 /// derivatives at the start, at most [`MAX_END_ORDER`].

@@ -391,8 +391,9 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore, chamfer: 32608.370273345146 as it is, turned and tilted; refused (status 1001) mirrored in x or in y.
 - solidcore, round: 32610.385777676842 as it is, 32610.485429176617 mirrored in y, 1.0e-1 mm³ more. It ends that one on the wall y = -7.9. With neither side edge lying along the other's wall, its rule (`finish_nx1_end`) takes the first of the two in the order round the vertex, and its test for the squarer wall (`squarest_end_face`) is not asked.
 - A second body, the side leaning the other way: a slab whose back side leans in by 1 in 4 under its top edge, the same 4 x 4 top chamfer and an upright flush with the top edge, volume 35400.533333333. Its edge at the corner (10, 17.9, 29) is chamfered by `d`. Ended on x = 10, the volume is 35399.825902 at 0.5, 35397.703607 at 1 and 35389.214427 at 2. solidcore gives exactly these for the body mirrored in x or in y. As it is, and turned by 180° about z, it gives 35399.904567 at 0.5, 0.079 mm³ more (it ends on y = 17.9), and refuses 1 and 2 (status 1001).
+- A third body, #25137's: `chamfered_notch(4.8)` (crates/scx-blend/tests/pin_fixes_ng11.rs), whose side chamfer's lower edge at x = ∓2.4, z = 23 is rounded alone. At the notch's inner corner the side and back chamfers, the notch side and the back wall meet, and neither side edge lies along the other's end face. Ended on the back wall y = 17.6, the squarer face, the round takes `2.4 A - W` (its section `A` over the edge and one end's give-back `W`): 0.0382528 at 0.5, 0.1513189 at 1 and 0.4815016 at 1.8. It builds valid at 2 (0.5917391) and 2.1 (0.6509000). solidcore gives exactly these on the x = 2.4 side (a run of the pin on both sides). On the x = -2.4 side it ends on the back chamfer, carried on below the edge across the wall, and takes 0.0370909, 0.1420243 and 0.4272955. There its rails cross from r = 2.4 / (√5 - 1) = 1.9416, so R2 and R2.1 are refused `TooLarge` (`CornersTakeWholeEdge`), naming 1.9016408 (pin #25137, `rail_ends_cross_fit`). scx needs neither that refusal nor its fit: on the squarer wall the rails do not cross.
 - scx: the truth for both bodies in every position. It ends on the squarer wall. That rule is scx's own, not solidcore's. Two walls equally square both cut the blend.
-- Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`, `crates/scx-blend/tests/short_end.rs` (`either_side_of_an_upright_side`); research 88, "PF922 as built".
+- Evidence: `crates/scx-blend/tests/cap_on_end_face.rs`, `crates/scx-blend/tests/short_end.rs` (`either_side_of_an_upright_side`), `crates/scx-blend/tests/pin_fixes_ng11.rs` (`a_round_on_a_notch_sides_chamfered_lower_edge_ends_on_the_squarer_wall_either_side`); research 88, "PF922 as built" and "ledger-blend-1 slice 2".
 - Seen: current pin.
 
 ### `blend-end-through-a-hollow-crosses-itself`
@@ -1951,6 +1952,15 @@ Evidence: as above.
 - scx (ruled 12-07, PF1831, not built yet): the mesh is to record its coordinate accuracy (binary STL: half an f32 ulp of its largest coordinate), and the cap and flat tests and the axis votes are to use it.
 
 Evidence: scx-mesh tests/crossed.rs; research 88 "mesh-bores1 slice 1 as built" and the PF1831 slice.
+
+### `iges-knot-reduce-averages-unsupported-lines`
+
+**The pin's IGES knot correction moves a spline's joint by however far its unsupported control points lie.** `nurbs::iges::correct_dir` (`N_IgesCorrectCrvKnots`, `N_IgesCorrectSrfKnots`) reduces an interior knot of multiplicity `degree + 1 + k` to `degree` by replacing the `k + 2` control points (lines, for a surface) around it with their mean. The `k` middle ones have basis functions whose knots are all the one value: they have no support and never reach the spline. Averaging them in moves the joint by up to their distance from it, with no bound and no accuracy check.
+- The truth: the spline as written is the one its supported points define; dropping the `k` points and `k` knot copies leaves it unchanged, with a break of `degree + 1` whose two sides are the written ones.
+- The pin: by reading (no probe run), a linear curve with knots `[0, 0, 1, 1, 1, 2, 2]` and points `(0,0,0), (1,0,0), (5,1,0), (1,0,0), (1,1,0)` becomes knots `[0, 0, 1, 2, 2]` and points `(0,0,0), (7/3,1/3,0), (1,1,0)`: its joint moves to the mean of the three middle points, 1.37 from `(1, 0, 0)`, where the written curve turns.
+- scx (ruled 12-07, ledger-nurbs-surface-1 slice 3): `scx_step::geom::breaks::join` drops the unsupported lines exactly, then joins the break by PF1637's rule (the mean of the two sides within the record accuracy, its bound reported; farther apart, the typed `Multiplicity` refusal).
+
+Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exactly`, `geom::tests::rows_without_support_are_dropped_and_the_break_joins_exactly`, `a_curve_line_without_support_is_dropped`; research 88 "ledger-nurbs-surface-1 port slice 3 as built".
 
 ## Fixed in solidcore
 
