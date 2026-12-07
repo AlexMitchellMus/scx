@@ -58520,3 +58520,18 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+
+## ledger-blend-39 port slice 2 as built (12-07)
+
+Builder ledger-blend-39, branch `area-ledger-blend39-2`. Ledger and docs only (no kernel code).
+
+- `FootBlend::middle_angle` (new at the repin) -> ported, by `scx_weld::foot::faces_angle`: the root at the
+  joint's middle, each face's direction into it square to the joint (`Joint::read_support`, signed by the side),
+  and the angle as atan2 of their cross length and dot, as the pin reads it. newcalls1 slice 3 ported it under
+  `bead::between_angle`/`angle_of`; only this row was left unmapped. Tests: scx-weld `among.rs` (a throat at 90
+  degrees) and `beads.rs` (`meet_angle`, `between_angle`). Added: none. Removed: none.
+- Dropped from this slice, owned elsewhere: `edge_refusals::untraced_round_leaves_its_face` and
+  `largest_round_reaching_its_face` (#18506) are ledger-blend-24's (`area-ledger-blend-24-2`);
+  `tangent_rollover::contact_at` is ledger-blend-36's (PF1929, `area-ledger-blend36-1` maps it replaced).
+- Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none.
+  pin-shape: none.
