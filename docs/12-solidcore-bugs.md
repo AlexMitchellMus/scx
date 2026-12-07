@@ -2039,6 +2039,15 @@ Evidence: scx-blend tests/edge_contact.rs `a_round_just_past_an_l_wall_rolls_on_
 
 Evidence: scx-blend tests/edge_contact.rs `a_round_past_a_shallow_boss_rolls_on_its_rim`; research 88 "ledger-blend-5 port slice 1 as built".
 
+### `fill-pole-pick-order`
+
+**The pin's crowned general fill of a three-sided hole changes with the order the edges are picked.** `kernel` `picked_loop` starts the loop at the last edge picked, and `geom` `fill_iso` collapses the side before the loop's first corner to a pole there. A crowned pole is not symmetric about the hole, so the same hole and the same settings give a different surface by the order of the picks.
+- The truth: one hole and one set of settings give one surface; the order of the picks says only which edges.
+- The pin (303f928276, probe on the triangular prism `(0, 0), (10, 0), (0, 10)` 2 mm tall, its top removed, G1 crown 0.25, no guides): the open edges picked in record order make 297.5676665111 mm^3 (the pole at `(10, 0)`); the same picks rotated by two make 279.3433288116 (the pole at `(0, 0)`).
+- scx (PF1848, sc-fix14 slice 3): the pole is the loop's first corner, which comes from the body, not the picks; the surface is the pin's with its pole there, 279.3433288115, for every order.
+
+Evidence: scx-surfacing tests/fill.rs `a_triangle_top_crowned_at_g1_is_the_pins_pole_crowned`; research 88 "sc-fix14 port slice 3 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

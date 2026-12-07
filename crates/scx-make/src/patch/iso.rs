@@ -9,16 +9,17 @@
 // [`MatchedStationsFn`](super::StationsFn) at fractions of each side, each located on its
 // side by its point; the result is a sheet of one face per patch with each side's distance
 // certified (`span_bound`), as [`coons`](super::coons) and [`n_sided`](super::n_sided)
-// give; the energy's integrals are `basis_jet`'s exact Gauss products. Not here yet: loops
-// of three corners (the pin's pole), sides of several edges between corners, and the
-// crown.
+// give; the energy's integrals are `basis_jet`'s exact Gauss products. Not here yet: sides of
+// several edges between corners.
 //! The isoparametric fill through points (row PF1799), the pin's general fill
 //! (`fill_iso::iso_fill`): tensor patches whose boundary rows are the sides exactly, their
 //! insides least squares. The layout is chosen from the loop before any fill, as the pin's:
 //!
 //! - **One** ([`IsoLayout::One`]): four sides each starting at a corner (the loop turns by
 //!   more than [`IsoSpec::corner_turn`] there): one patch on the unit square, side 0 along
-//!   `v = 0`, 1 up `u = 1`, 2 back along `v = 1`, 3 down `u = 0`.
+//!   `v = 0`, 1 up `u = 1`, 2 back along `v = 1`, 3 down `u = 0`. Three sides each starting
+//!   at a corner have no side 3: `u = 0` collapses to the loop's first corner (a pole, as a
+//!   three-sided tensor patch must have; its face's edge there is collapsed).
 //! - **Centre** ([`IsoLayout::Centre`]): five or more sides each starting at a corner: `N`
 //!   patches about a centre. Each side is split at its middle `M_k`, a spoke runs from each
 //!   middle to the centre `C` (the mean of the middles), and patch `k` has the corners
@@ -172,7 +173,8 @@ pub struct IsoSpec<'a> {
 /// How an isoparametric fill lays its patches (module docs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsoLayout {
-    /// One patch on four sides.
+    /// One patch on four sides, or on three about a pole (its side `u = 0` collapsed to the
+    /// loop's first corner, the pin's three-sided patch).
     One,
     /// `N` patches about a centre, one per side.
     Centre,
@@ -191,7 +193,7 @@ impl IsoLayout {
     fn from_counts(sides: usize, corners: usize) -> Option<IsoLayout> {
         match (sides, corners) {
             (4, c) if c < 3 => Some(IsoLayout::Ring),
-            (4, 4) => Some(IsoLayout::One),
+            (3, 3) | (4, 4) => Some(IsoLayout::One),
             (n, c) if n >= 5 && c == n => Some(IsoLayout::Centre),
             _ => None,
         }
@@ -952,6 +954,8 @@ struct Patch {
     weights: Vec<f64>,
     net: Vec<Point3>,
     counts: [usize; 2],
+    /// The patch collapses along `u = 0` (a three-sided patch's pole).
+    pole: bool,
 }
 
 /// At fraction `t` of side `s` of the unit square, run the loop's way: (u, v), and the
@@ -1107,6 +1111,7 @@ impl Patch {
             weights,
             net: points,
             counts,
+            pole: false,
         })
     }
 
@@ -1241,16 +1246,27 @@ impl Quilt {
     }
 
     fn one(work: &[Side], extra: &[Vec<f64>; 2], degree: usize) -> Result<Quilt, PatchError> {
-        let [s0, s1, s2, s3] = work else {
-            return Err(defect("four sides"));
+        // Three sides: the side up `u = 0` collapses to the loop's first corner (a pole).
+        let (s0, s1, s2, left) = match work {
+            [s0, s1, s2, s3] => (s0, s1, s2, unit(&s3.work.reversed())?),
+            [s0, s1, s2] => {
+                let pole = *s0
+                    .work
+                    .points()
+                    .first()
+                    .ok_or(defect("a side's first point"))?;
+                (s0, s1, s2, line(pole, pole)?)
+            }
+            _ => return Err(defect("three or four sides")),
         };
         let rows = [
             s0.work.clone(),
             s1.work.clone(),
             unit(&s2.work.reversed())?,
-            unit(&s3.work.reversed())?,
+            left,
         ];
-        let patch = Patch::start(&rows, extra, degree)?;
+        let mut patch = Patch::start(&rows, extra, degree)?;
+        patch.pole = work.len() == 3;
         // The free points: the inside, numbered with the shorter direction fastest (the
         // normal equations' band narrow).
         let [cu, cv] = patch.counts;
@@ -2188,8 +2204,11 @@ fn knot_line_rows(quilt: &Quilt, angle_tol: f64) -> Result<Vec<Row>, PatchError>
                     }
                     Ok((a.dot(b) / (la * lb) >= cos).then_some(lb / la))
                 };
-                let (Some(r0), Some(r1)) = (ratio(0.0)?, ratio(1.0)?) else {
-                    continue;
+                // A three-sided patch's pole takes the other end's ratio.
+                let (r0, r1) = match [ratio(0.0)?, ratio(1.0)?] {
+                    [Some(a), Some(b)] => (a, b),
+                    [Some(a), None] | [None, Some(a)] if patch.pole && d == 1 => (a, a),
+                    _ => continue,
                 };
                 for i in 0..count {
                     let t = (i as f64 + 0.5) / count as f64;
@@ -2602,7 +2621,8 @@ fn nearest(quilt: &Quilt, p: Point3) -> (usize, [f64; 2]) {
 }
 
 /// Whether the patch folds back on itself: on a grid its normal reverses between
-/// neighbours, or vanishes inside (its corners excused) (the pin's `folds`).
+/// neighbours, or vanishes inside (its corners, and a three-sided patch's pole at `u = 0`,
+/// excused) (the pin's `folds`).
 fn folds(patch: &Patch) -> bool {
     let n = FOLD_SAMPLES;
     if patch.normal([0.5, 0.5]).is_none() {
@@ -2612,7 +2632,7 @@ fn folds(patch: &Patch) -> bool {
     for i in 0..=n {
         for j in 0..=n {
             let normal = patch.normal([i as f64 / n as f64, j as f64 / n as f64]);
-            let excused = (i == 0 || i == n) && (j == 0 || j == n);
+            let excused = (patch.pole && i == 0) || ((i == 0 || i == n) && (j == 0 || j == n));
             if normal.is_none() && !excused {
                 return true;
             }
