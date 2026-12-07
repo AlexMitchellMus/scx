@@ -145,7 +145,7 @@ pub(crate) fn offset_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
-    offset_with(surface, d, over, Apex::Carried, aim, budget, stop)
+    offset_with(surface, d, (over, None), Apex::Carried, aim, budget, stop)
 }
 
 /// What a cone face's offset assumes of the face's edges (research 80 `OF10`).
@@ -164,7 +164,7 @@ pub(crate) enum Apex {
 pub(crate) fn offset_with(
     surface: &Surface,
     d: Length,
-    over: impl FnOnce() -> Option<Extent2d>,
+    (over, regular): (impl FnOnce() -> Option<Extent2d>, Option<Extent2d>),
     apex: Apex,
     aim: f64,
     budget: &mut Budget,
@@ -205,9 +205,9 @@ pub(crate) fn offset_with(
             {
                 return Ok(made);
             }
-            defined(surface, d, over(), aim, budget, stop)
+            defined(surface, d, (over(), regular), aim, budget, stop)
         }
-        _ => defined(surface, d, over(), aim, budget, stop),
+        _ => defined(surface, d, (over(), regular), aim, budget, stop),
     }
 }
 
@@ -437,11 +437,13 @@ const fn analytic(s: &Surface) -> bool {
 // ------------------------------------------------------------------ defined
 
 /// [`Definition::Offset`](scx_surface::Definition::Offset) over the face's box clamped to the
-/// surface's domain ([`Surface::offset`]: folded into an offset's base where it can be).
+/// surface's domain ([`Surface::offset`]: folded into an offset's base where it can be);
+/// where `regular` is given (the face's own box, `over` grown by its margin), the fold check
+/// reads that box alone ([`Surface::offset_regular_on`], row `PF1908`).
 fn defined(
     surface: &Surface,
     d: Length,
-    over: Option<Extent2d>,
+    (over, regular): (Option<Extent2d>, Option<Extent2d>),
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -467,8 +469,11 @@ fn defined(
     if let Some(made) = revolved(surface, d, aim, budget, stop)? {
         return Ok(made);
     }
+    let regular = regular
+        .and_then(|b| clamped(b, &surface.domain()))
+        .unwrap_or(over);
     let (made, map) = surface
-        .offset(d, over, aim, budget, stop)
+        .offset_regular_on(d, [over, regular], aim, budget, stop)
         .map_err(|e| from_surface(e, d.mm()))?;
     Ok(SurfaceOffset::new(made, map, Route::Defined))
 }

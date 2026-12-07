@@ -662,7 +662,8 @@ pub(crate) fn meet(
     {
         return Ok(None);
     }
-    let Some(overflow) = met_ends(body, plan) else {
+    let tol = cx.doc.resolution().approx().mm();
+    let Some(overflow) = met_ends(body, plan, tol) else {
         return Ok(None);
     };
     let ready = prepare(body, plan, asks, overflow, Entry::Meet, budget, cx)?;
@@ -670,9 +671,30 @@ pub(crate) fn meet(
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
-/// ([`meet`]), as the [`Overflow::End`] of the first, or `None`.
-fn met_ends(body: &Brep, plan: &Plan) -> Option<Overflow> {
+/// ([`meet`]), as the [`Overflow::End`] of the first, or `None`. `None` too where a chain's
+/// edge is neither a line (a NURBS one proved a line within `tol`) nor a circle (row
+/// PF1906): such a chain is not the crease trim's ([`RollWhy::NotLine`]), so the route is
+/// the insert's, which builds ends apart on the face as rounds of any edge. The pin's
+/// `trim_at_creases` trims any blend's sheet; this crease trim takes only those rounds.
+fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
     if !plan.overflows().is_empty() {
+        return None;
+    }
+    let crease_shaped = |e: EdgeId| {
+        body.edge(e).is_some_and(|edge| match edge.shape() {
+            EdgeShape::Curve { curve, interval } => match curve {
+                Curve::Line(_) | Curve::Circle(_) => true,
+                Curve::Nurbs(_) => line_of(curve, *interval, tol).is_some(),
+                _ => false,
+            },
+            EdgeShape::Collapsed => false,
+        })
+    };
+    if !plan
+        .chains()
+        .iter()
+        .all(|p| p.chain().links().iter().all(|l| crease_shaped(l.edge())))
+    {
         return None;
     }
     let mut ends: Vec<(usize, VertexId, FaceId)> = Vec::new();
