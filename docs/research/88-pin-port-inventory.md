@@ -59907,3 +59907,12 @@ retries: none. slow-downs: none; the three measured ops are cheaper (table). sam
 - `solidcore_tess::mesher::pieces::enclosing_piece`: unmapped -> replaced by `scx_algo::cdt::triangulate`. Its only caller is `pieces::cut`, already replaced by CDT over the whole face (PT-tess2). CDT takes every loop as constraints and floods the inside, so no hole is assigned to a patch.
 - vertex_fans rows: not taken. `split_kept_face_pinches` is on ledger-brep-3's unmerged area-ledger-brep3-1 (PF1978, `touch::touches`); `split_moved_face_pinches` / `cut_pinched_loop` belong to ledger-brep-4.
 - tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## step-perf2 slice 5 as built (12-07, area step-perf2): a product of two bicubics sums in arrays of known size (SD157)
+
+The patches a NURBS inversion bounds are bicubic, so the products `lower_bound_sq` forms are bicubic squares. `Bernstein2::mul_within` (scx-algo bernstein.rs) now takes two bicubics through arrays of known size: each factor scaled by its binomials into 4 x 4 (`Bernstein2::bicubic`), the sums into 7 x 7, then over the product's binomials (`bicubic_product`). There are no slices and no allocation but the result. Other degrees take slice 4's loop.
+- The terms and their order are slice 4's (`self`'s row, `other`'s row, `self`'s column), so the product is the same bit for bit.
+- Results: the SD157 body's dump is byte-identical; 150 faces.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 36.2G -> 32.9G.
+- Tests: `bernstein_algebra`'s products of (3, 3) by (3, 3) and its bicubic square check the path against the per-coefficient reference. None added or removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
