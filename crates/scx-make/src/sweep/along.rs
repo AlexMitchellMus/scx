@@ -54,7 +54,7 @@
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::certified::{Bounded, Verdict, gamma};
@@ -66,7 +66,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
-use scx_planar::Segment;
+use scx_planar::{LoopId, Region, Segment, SegmentRef};
 use scx_surface::{
     Carry, Cone, Cylinder, Generator, PathMotion, Plane, Procedural, ProceduralError, Surface,
     SurfaceError, Sweep,
@@ -137,6 +137,7 @@ struct Round {
 
 /// One edge of a vertex's path along the walls: the face's `u` at its parameter `t` is
 /// `u_at_zero + per t`, over `over`.
+#[derive(Clone)]
 struct Rail {
     edge: EdgeId,
     u_at_zero: f64,
@@ -144,11 +145,21 @@ struct Rail {
     over: Extent1d,
 }
 
+/// A pinch of the region (`Region::with_pinches`): its point in the profile's plane, its
+/// vertices at the path's two ends, and its path, made by the first loop through it.
+struct Pin {
+    at: Point2,
+    ends: [VertexId; 2],
+    rail: Option<Vec<Rail>>,
+}
+
 /// A profile loop: its walls in the stored order, its vertices' points at the start and
 /// at the end (vertex `i` at the start of stored segment `i`), and where each wall goes in
 /// [`SweepFaces::walls`].
 struct Lp {
     walls: Vec<Wall>,
+    /// its vertices in the profile's plane: a pinch among them is shared with the loops there
+    at: Vec<Point2>,
     starts: Vec<Point3>,
     ends: Vec<Point3>,
     given: Vec<usize>,
@@ -233,6 +244,15 @@ pub(super) fn build(
     // each arc's axis (PF1788).
     short_pieces(profile, &lift, path, (at, placed), zone)?;
     let chain = matches!(profile, Profile::Chain(_));
+    // A region's pinches (`Region::with_pinches`, PF1656): each loop's vertex there is one
+    // vertex at each end and one path, shared by every wall through the pinch, its fins put in
+    // radial order once the faces are made (as the extrusion's uprights, `extrude::Pins`).
+    // The walls there are all procedural: no band or round wall, whose rims and paths are
+    // their own.
+    let pinched = match profile {
+        Profile::Region(r) if !r.pinches().is_empty() => Some(r),
+        _ => None,
+    };
 
     // A parallel profile's sections lie in parallel planes the path crosses one way, so no
     // two meet; one square to the path turns about an arc's axis, which it must not reach.
@@ -256,6 +276,355 @@ pub(super) fn build(
         _ => false,
     });
 
+    let Drawing {
+        loops,
+        mut hull,
+        tips,
+    } = loops_of(
+        profile,
+        &Drawn {
+            lift: &lift,
+            place: &place,
+            swing: &|v| end.apply(v),
+            x,
+            y,
+            with,
+            on_line: straight && pinched.is_none() && !(parallel || oblique),
+            zone,
+            shape,
+        },
+    )?;
+
+    if oblique {
+        without_tips(&mut hull, &tips);
+        let chain = profile.open().then(|| profile.outer());
+        crosses_one_way(path, plane, (&hull, &tips), (at, placed), (chain, res))?;
+    }
+    // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
+    // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
+    // per-piece revolutions (6.5x), the upright one 2332.5M against 813.6M (SD25); new SD row
+    // asked for the oblique case.
+    let motion = PathMotion::carried(path.clone(), carry, shape.twist, shape.end_scale, res)
+        .map_err(procedural)?;
+    let along = interval(0.0, length)?;
+    let mut asm = if chain {
+        Assembly::one_sheet(&doc)?
+    } else {
+        Assembly::new(&doc)?
+    };
+    let mut faces = Vec::with_capacity(loops.len());
+    let mut start_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
+    let mut end_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
+    // each pinch's vertices at the two ends and its path, made by the first loop through it
+    let mut pins: Vec<Pin> = Vec::new();
+    // each loop's faces in its own (the region's) segment order, for the pinches' fins
+    let mut ring_faces: Vec<Vec<FaceId>> = Vec::with_capacity(loops.len());
+    let run = Carried {
+        motion: &motion,
+        length,
+        along,
+        t0,
+        zone,
+        with,
+        shape,
+        pinched,
+    };
+    for lp in &loops {
+        let r = loop_walls(&mut asm, lp, &run, &mut pins, None)?;
+        let [rims0, rims1] = r.rims;
+        faces.push(r.faces);
+        start_rims.push(rims0);
+        end_rims.push(rims1);
+        ring_faces.push(r.ring);
+    }
+    if let Some(region) = pinched {
+        pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
+    }
+
+    let walls = vec![
+        faces
+            .into_iter()
+            .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
+            .collect(),
+    ];
+    // A chain's walls alone: no caps, its rims the sheet's free edges at the path's ends.
+    if chain {
+        return Ok(Made {
+            body: asm.finish()?,
+            faces: SweepFaces {
+                start: None,
+                end: None,
+                walls,
+                corners: Vec::new(),
+                basis: None,
+            },
+        });
+    }
+    // The caps: the start's front back along the path's way, the end's on along it. The
+    // rims run against each loop, which is clockwise seen from the start cap's front (with
+    // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
+    // from there).
+    let way = match carry {
+        _ if oblique && with => -plane.z().as_vec(),
+        _ if oblique => plane.z().as_vec(),
+        Carry::Parallel { .. } if with => -plane.z().as_vec(),
+        Carry::Parallel { .. } => plane.z().as_vec(),
+        _ => first.tangent.as_vec(),
+    };
+    // an oblique profile's caps lie in its own plane, carried
+    let cap_at = if oblique { plane.origin() } else { first.at };
+    let start_frame =
+        Frame::new(cap_at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let end_frame = Frame::new(end.place(cap_at), end.apply(way), end.apply(x))
+        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
+        if back {
+            r.iter().rev().map(|&e| (e, sense)).collect()
+        } else {
+            r.iter().map(|&e| (e, sense)).collect()
+        }
+    };
+    // A pinched region's caps are bounded by its walks (`Region::walks`): the loops meeting
+    // at a pinch are one loop of the cap through it, as the extrusion's caps are.
+    let (start_rims, end_rims) = match pinched {
+        Some(region) => (
+            walked(&region.walks(), &start_rims)?,
+            walked(&region.walks(), &end_rims)?,
+        ),
+        None => (start_rims, end_rims),
+    };
+    let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
+        .iter()
+        .map(|r| ring(r, !with, Sense::Forward))
+        .collect();
+    let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
+        .iter()
+        .map(|r| ring(r, with, Sense::Reversed))
+        .collect();
+    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
+    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: SweepFaces {
+            start: Some(start),
+            end: Some(end_cap),
+            walls,
+            corners: Vec::new(),
+            basis: None,
+        },
+    })
+}
+
+/// A pinched region translated along an open path of lines and arcs with corners (PF1961,
+/// the pin's translate `sweep_placed`): the path is cut at its corners into smooth runs, and
+/// each run's walls are the profile, moved to the run's start, carried parallel along it
+/// ([`loop_walls`]). A translated section is the profile itself, so a corner's section is
+/// exact: each run starts on the run before's end vertices and rims, one edge at each corner
+/// shared by both runs' walls, and each pinch has one path per run, shared by every wall
+/// there, its fins in the region's radial order. The caps are at the path's two ends, on the
+/// region's walks.
+///
+/// # Errors
+///
+/// [`Unsupported::HelixPiece`] for a helix; [`Refusal::Placement`] for a profile off the
+/// path's start; [`LawFault::Crossing`] where a run's tangent dips to the profile's plane or
+/// turns back across it.
+pub(super) fn build_runs(
+    region: &Region,
+    plane: &Frame,
+    path: &Path,
+    shape: &Shape,
+    doc: Document,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let mut pieces: Vec<Vec<Piece>> = vec![Vec::new()];
+    // where each run starts along the path
+    let mut run_at = vec![0.0];
+    for (i, (piece, along, corner)) in path.joints().enumerate() {
+        if matches!(piece, Piece::Helix { .. }) {
+            return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
+        }
+        if corner.is_some() && pieces.last().is_some_and(|r| !r.is_empty()) {
+            pieces.push(Vec::new());
+            run_at.push(along);
+        }
+        if let Some(run) = pieces.last_mut() {
+            run.push(*piece);
+        }
+    }
+    let runs = pieces
+        .iter()
+        .map(|p| path.alike(p, res))
+        .collect::<Result<Vec<Path>, _>>()
+        .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let ends = |run: &Path| -> Result<[Station; 2], MakeError> {
+        match *frames(run, &[Stop::At(0.0), Stop::At(1.0)])
+            .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+            .as_slice()
+        {
+            [a, b] => Ok([a, b]),
+            _ => Err(MakeError::Defect(Defect::Interval)),
+        }
+    };
+    let [first, _] = ends(runs.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
+    let offset = plane.origin().distance(first.at);
+    if offset > zone {
+        return Err(MakeError::Refused(Refusal::Placement { offset, tilt: 0.0 }));
+    }
+    // drawn facing back: the loops run clockwise seen along the path, so each wall's
+    // generator runs with its loop (as `build`'s)
+    let with = plane.z().dot(*first.tangent) < 0.0;
+    let (x, y) = (*plane.x(), *plane.y());
+    let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
+    let mut asm = Assembly::new(&doc)?;
+    let mut walls = Vec::with_capacity(runs.len());
+    let mut before: Option<Vec<Walled>> = None;
+    let mut start_rims: Vec<Vec<EdgeId>> = Vec::new();
+    let mut moved = Vec3::new(0.0, 0.0, 0.0);
+    for (run, &along) in runs.iter().zip(&run_at) {
+        let [s, e] = ends(run)?;
+        // every run crosses the profile's plane the same way, never dipping to it
+        if (plane.z().dot(*s.tangent) < 0.0) != with {
+            return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                stop: Stop::At(along / path.length()),
+            })));
+        }
+        carry(run, plane, &s, shape, res)?;
+        let (from, to) = (moved, e.at - first.at);
+        let at = |d: Vec3| move |q: Point2| lift(q) + d;
+        let Drawing { loops, .. } = loops_of(
+            Profile::Region(region),
+            &Drawn {
+                lift: &at(from),
+                place: &at(to),
+                swing: &|v| v,
+                x,
+                y,
+                with,
+                on_line: false,
+                zone,
+                shape,
+            },
+        )?;
+        let length = run.length();
+        let motion = PathMotion::carried(
+            run.clone(),
+            Carry::Parallel { normal: plane.z() },
+            0.0,
+            1.0,
+            res,
+        )
+        .map_err(procedural)?;
+        let carried = Carried {
+            motion: &motion,
+            length,
+            along: interval(0.0, length)?,
+            t0: s.tangent.as_vec(),
+            zone,
+            with,
+            shape,
+            pinched: Some(region),
+        };
+        let mut pins: Vec<Pin> = Vec::new();
+        let mut made = Vec::with_capacity(loops.len());
+        for (k, lp) in loops.iter().enumerate() {
+            let start = before.as_ref().and_then(|b| b.get(k));
+            made.push(loop_walls(&mut asm, lp, &carried, &mut pins, start)?);
+        }
+        let ring_faces: Vec<Vec<FaceId>> = made.iter().map(|w| w.ring.clone()).collect();
+        pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
+        if before.is_none() {
+            start_rims = made.iter().map(|w| w.rims[0].clone()).collect();
+        }
+        walls.push(
+            made.iter()
+                .map(|w| w.faces.iter().copied().map(crate::Wall::Face).collect())
+                .collect(),
+        );
+        before = Some(made);
+        moved = to;
+    }
+    let end_rims: Vec<Vec<EdgeId>> = before.iter().flatten().map(|w| w.rims[1].clone()).collect();
+    // the caps: the start's front back along the path's way, the end's on along it (as
+    // `build`'s for a parallel profile)
+    let way = if with {
+        -plane.z().as_vec()
+    } else {
+        plane.z().as_vec()
+    };
+    let start_frame =
+        Frame::new(first.at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let end_frame =
+        Frame::new(first.at + moved, way, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
+        if back {
+            r.iter().rev().map(|&e| (e, sense)).collect()
+        } else {
+            r.iter().map(|&e| (e, sense)).collect()
+        }
+    };
+    let start_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &start_rims)?
+        .iter()
+        .map(|r| ring(r, !with, Sense::Forward))
+        .collect();
+    let end_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &end_rims)?
+        .iter()
+        .map(|r| ring(r, with, Sense::Reversed))
+        .collect();
+    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
+    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: SweepFaces {
+            start: Some(start),
+            end: Some(end_cap),
+            walls,
+            corners: Vec::new(),
+            basis: None,
+        },
+    })
+}
+
+/// How a profile's loops are drawn at the path's two ends: its plane's points there, its
+/// directions turned to the end, and what decides a band or a round wall.
+struct Drawn<'a> {
+    lift: &'a dyn Fn(Point2) -> Point3,
+    place: &'a dyn Fn(Point2) -> Point3,
+    swing: &'a dyn Fn(Vec3) -> Vec3,
+    x: Vec3,
+    y: Vec3,
+    with: bool,
+    /// a profile square to a straight path, unpinched: an arc or circle centred on its line
+    /// may be a band or the round wall
+    on_line: bool,
+    zone: f64,
+    shape: &'a Shape,
+}
+
+/// A profile's loops as walls ([`loops_of`]).
+struct Drawing {
+    loops: Vec<Lp>,
+    /// points whose hull holds the profile as drawn
+    hull: Vec<Point3>,
+    /// an open chain's two ends
+    tips: Vec<Point3>,
+}
+
+/// Each loop of `profile` as walls between the path's two ends ([`Lp`]), with the points
+/// whose hull holds the profile as drawn and an open chain's two ends.
+fn loops_of(profile: Profile<'_>, drawn: &Drawn<'_>) -> Result<Drawing, MakeError> {
+    let Drawn {
+        lift,
+        place,
+        swing,
+        x,
+        y,
+        with,
+        on_line,
+        zone,
+        shape,
+    } = *drawn;
     let unit = interval(0.0, 1.0)?;
     let mut loops = Vec::new();
     // Points whose hull holds the profile as drawn: a line's ends, a curve's control points
@@ -307,18 +676,17 @@ pub(super) fn build(
                     let (conic, range, start) =
                         Generator::conic_arc(lift(centre), u, v, angles).map_err(procedural)?;
                     let (_, _, finish) =
-                        Generator::conic_arc(place(centre), end.apply(u), end.apply(v), angles)
+                        Generator::conic_arc(place(centre), swing(u), swing(v), angles)
                             .map_err(procedural)?;
                     // Centred on a straight path's line, square to it: a band of the turned
                     // and scaled circle's surface, when it stays short of a whole turn about
                     // the axis over the length (its uv one sheet of the surface).
-                    let axial = (straight
-                        && !(parallel || oblique)
+                    let axial = (on_line
                         && fmath::hypot(centre.x, centre.y) <= zone
                         && angle + shape.twist.abs() < TAU)
                         .then_some(Axial {
                             centres: [lift(centre), place(centre)],
-                            arms: [u, end.apply(u)],
+                            arms: [u, swing(u)],
                             turn,
                             angle,
                             sense,
@@ -345,10 +713,8 @@ pub(super) fn build(
                     let (u, v) = scx_planar::seam_axes(x, y, seam);
                     let b = v * (radius * turn.sign());
                     let a = u * radius;
-                    let round = (straight
-                        && !(parallel || oblique)
-                        && fmath::hypot(centre.x, centre.y) <= zone)
-                        .then_some(Round {
+                    let round =
+                        (on_line && fmath::hypot(centre.x, centre.y) <= zone).then_some(Round {
                             centres: [lift(centre), place(centre)],
                             radii: [radius, radius * shape.end_scale],
                             seam: u,
@@ -359,8 +725,8 @@ pub(super) fn build(
                         range: unit,
                         end: Curve::Nurbs(Arc::new(circle_nurbs(
                             place(centre),
-                            end.apply(a),
-                            end.apply(b),
+                            swing(a),
+                            swing(b),
                         )?)),
                         round,
                         conic: None,
@@ -416,12 +782,8 @@ pub(super) fn build(
         if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
             tips.extend([lift(first.start()), lift(last)]);
         }
-        let starts: Vec<Point3> = segments
-            .iter()
-            .map(Segment::start)
-            .chain(last)
-            .map(lift)
-            .collect();
+        let at: Vec<Point2> = segments.iter().map(Segment::start).chain(last).collect();
+        let starts: Vec<Point3> = at.iter().copied().map(lift).collect();
         let ends: Vec<Point3> = segments
             .iter()
             .map(Segment::start)
@@ -431,344 +793,425 @@ pub(super) fn build(
         let given = (0..n).map(|i| given(id, turned, n, i).segment).collect();
         loops.push(Lp {
             walls,
+            at,
             starts,
             ends,
             given,
             open,
         });
     }
+    Ok(Drawing { loops, hull, tips })
+}
 
-    if oblique {
-        without_tips(&mut hull, &tips);
-        let chain = profile.open().then(|| profile.outer());
-        crosses_one_way(path, plane, (&hull, &tips), (at, placed), (chain, res))?;
+/// What every loop's walls share along one smooth path: its motion, the profile's way
+/// against it, and the laws.
+struct Carried<'a> {
+    motion: &'a PathMotion,
+    length: f64,
+    /// the path's length as the walls' `u` range
+    along: Extent1d,
+    /// the path's tangent at its start
+    t0: Vec3,
+    zone: f64,
+    with: bool,
+    shape: &'a Shape,
+    pinched: Option<&'a Region>,
+}
+
+/// One loop's walls: its faces in the profile's given order, its rims at the path's two
+/// ends (in the loop's order), and its faces in the loop's own order (for a pinch's fins).
+struct Walled {
+    faces: Vec<FaceId>,
+    rims: [Vec<EdgeId>; 2],
+    ring: Vec<FaceId>,
+    /// its vertices at the path's two ends (none for the round wall)
+    ends: [Vec<VertexId>; 2],
+}
+
+/// The walls of loop `lp` along `run`'s path: its vertices at the two ends, each vertex's
+/// path, the rims and one face per segment (procedural, a band or the round wall). A pinch's
+/// vertices and path are made by the first loop through it and taken from `pins` by the
+/// others.
+fn loop_walls(
+    asm: &mut Assembly,
+    lp: &Lp,
+    run: &Carried<'_>,
+    pins: &mut Vec<Pin>,
+    start: Option<&Walled>,
+) -> Result<Walled, MakeError> {
+    let Carried {
+        motion,
+        length,
+        along,
+        t0,
+        zone,
+        with,
+        shape,
+        pinched,
+    } = *run;
+    if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
+        && let Some(r) = w.round
+    {
+        let (face, rim0, rim1) = round_wall(asm, &r, (t0, length), zone)?;
+        let mut per = vec![None; 1];
+        if let Some(slot) = per.get_mut(*g) {
+            *slot = Some(face);
+        }
+        return Ok(Walled {
+            faces: per
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or(MakeError::Defect(Defect::Interval))?,
+            rims: [vec![rim0], vec![rim1]],
+            ring: vec![face],
+            ends: [Vec::new(), Vec::new()],
+        });
     }
-    // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
-    // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
-    // per-piece revolutions (6.5x), the upright one 2332.5M against 813.6M (SD25); new SD row
-    // asked for the oblique case.
-    let motion = PathMotion::carried(path.clone(), carry, shape.twist, shape.end_scale, res)
-        .map_err(procedural)?;
-    let along = interval(0.0, length)?;
-    let mut asm = if chain {
-        Assembly::one_sheet(&doc)?
-    } else {
-        Assembly::new(&doc)?
-    };
-    let mut faces = Vec::with_capacity(loops.len());
-    let mut start_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
-    let mut end_rims: Vec<Vec<EdgeId>> = Vec::with_capacity(loops.len());
-    for lp in &loops {
-        if let ([w], [g]) = (lp.walls.as_slice(), lp.given.as_slice())
-            && let Some(r) = w.round
-        {
-            let (face, rim0, rim1) = round_wall(&mut asm, &r, (t0, length), zone)?;
-            let mut per = vec![None; 1];
-            if let Some(slot) = per.get_mut(*g) {
-                *slot = Some(face);
-            }
-            faces.push(
-                per.into_iter()
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or(MakeError::Defect(Defect::Interval))?,
-            );
-            start_rims.push(vec![rim0]);
-            end_rims.push(vec![rim1]);
+    let n = lp.walls.len();
+    // vertices: one a wall round a closed loop, one more along an open chain
+    let nv = if lp.open { n + 1 } else { n };
+    // wall `k` a band ([`Axial`]): no procedural surface, no net
+    let is_band = |k: usize| lp.walls.get(k).is_some_and(|w| w.axial.is_some());
+    let mut surfaces: Vec<Option<Arc<Procedural>>> = Vec::with_capacity(n);
+    for w in &lp.walls {
+        if w.axial.is_some() {
+            surfaces.push(None);
             continue;
         }
-        let n = lp.walls.len();
-        // vertices: one a wall round a closed loop, one more along an open chain
-        let nv = if lp.open { n + 1 } else { n };
-        // wall `k` a band ([`Axial`]): no procedural surface, no net
-        let is_band = |k: usize| lp.walls.get(k).is_some_and(|w| w.axial.is_some());
-        let mut surfaces: Vec<Option<Arc<Procedural>>> = Vec::with_capacity(n);
-        for w in &lp.walls {
-            if w.axial.is_some() {
-                surfaces.push(None);
-                continue;
-            }
-            let s = match &w.conic {
-                Some(g) => Sweep::from_generator(g, w.range, motion.clone()),
-                None => Sweep::new(&w.generator, w.range, motion.clone()),
-            }
-            .and_then(Procedural::new)
-            .map_err(procedural)?;
-            surfaces.push(Some(Arc::new(s)));
+        let s = match &w.conic {
+            Some(g) => Sweep::from_generator(g, w.range, motion.clone()),
+            None => Sweep::new(&w.generator, w.range, motion.clone()),
         }
-        let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
-        let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
-        for (a, b) in lp.starts.iter().zip(&lp.ends) {
-            v0.push(asm.vertex(*a)?);
-            v1.push(asm.vertex(*b)?);
+        .and_then(Procedural::new)
+        .map_err(procedural)?;
+        surfaces.push(Some(Arc::new(s)));
+    }
+    let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
+    let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
+    for (j, ((a, b), q)) in lp.starts.iter().zip(&lp.ends).zip(&lp.at).enumerate() {
+        let pin = pinched.is_some_and(|r| r.pinches().contains(q));
+        let [first, last] = if let Some(p) = pins.iter().find(|p| p.at == *q) {
+            p.ends
+        } else {
+            // the run before's end vertex, or a new one
+            let first = match start {
+                Some(w) => w.ends[1]
+                    .get(j)
+                    .copied()
+                    .ok_or(MakeError::Defect(Defect::Interval))?,
+                None => asm.vertex(*a)?,
+            };
+            let ends = [first, asm.vertex(*b)?];
+            if pin {
+                pins.push(Pin {
+                    at: *q,
+                    ends,
+                    rail: None,
+                });
+            }
+            ends
+        };
+        v0.push(first);
+        v1.push(last);
+    }
+    let at = |v: &[VertexId], i: usize| {
+        v.get(i % nv.max(1))
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    };
+    // Vertex `j`'s path, along the wall whose generator starts there, `j - 1` (segment
+    // `j - 1` ends at vertex `j`), or `j` for generators with the loop: the point's exact
+    // path piece by piece where the motion has one (`PathMotion::rail`), one edge per
+    // piece; otherwise one edge on the row of that wall's net. An open chain's end vertex
+    // with no wall starting there is the end of the one wall ending there.
+    let mut paths: Vec<Vec<Rail>> = Vec::with_capacity(nv);
+    for j in 0..nv {
+        let (w, from_end) = match (with, lp.open) {
+            (true, true) if j == n => (n - 1, true),
+            (false, true) if j == 0 => (0, true),
+            (true, _) => (j, false),
+            (false, _) => ((j + n - 1) % n, false),
+        };
+        // A band's vertex (bands run against the loop): its path is the row of the wall
+        // on its other side, which ends there (never a band, [`Axial`]).
+        let (w, from_end) = if is_band(w) {
+            (j % n.max(1), true)
+        } else {
+            (w, from_end)
+        };
+        // a band on either side of vertex `j`: the path runs in the band's angle
+        let before = if lp.open {
+            j.checked_sub(1)
+        } else {
+            Some((j + n - 1) % n)
+        };
+        let after = if lp.open {
+            (j < n).then_some(j)
+        } else {
+            Some(j % n)
+        };
+        let by_band = before.is_some_and(is_band) || after.is_some_and(is_band);
+        let (s, wall) = surfaces
+            .get(w)
+            .and_then(Option::as_ref)
+            .zip(lp.walls.get(w))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let v = if from_end {
+            wall.range.max()
+        } else {
+            wall.range.min()
+        };
+        let (first, last) = (at(&v0, j)?, at(&v1, j)?);
+        // a pinch's path, made once (every motion's path of the one point)
+        let pin = lp
+            .at
+            .get(j % nv.max(1))
+            .and_then(|q| pins.iter().position(|p| p.at == *q));
+        if let Some(rail) = pin.and_then(|k| pins.get(k)).and_then(|p| p.rail.clone()) {
+            paths.push(rail);
+            continue;
         }
-        let at = |v: &[VertexId], i: usize| {
-            v.get(i % nv.max(1))
+        let rail = if let Some(pieces) = motion.rail(wall.generator.point(v)) {
+            let k = pieces.len();
+            let mut out = Vec::with_capacity(k);
+            let mut from = first;
+            for (i, piece) in pieces.into_iter().enumerate() {
+                let to = if i + 1 == k {
+                    last
+                } else {
+                    asm.vertex(piece.curve.point(piece.over.max()))?
+                };
+                out.push(Rail {
+                    edge: asm.edge(piece.curve, piece.over, [from, to])?,
+                    u_at_zero: piece.u0 - piece.per * piece.over.min(),
+                    per: piece.per,
+                    over: piece.over,
+                });
+                from = to;
+            }
+            out
+        } else {
+            let row = s
+                .net()
+                .iso(ParamAxis::V, v)
+                .map_err(|e| procedural(ProceduralError::Net(e)))?;
+            if by_band && shape.twist != 0.0 {
+                // Beside a twisted band the row runs by the turn's angle, `t = |twist| u
+                // / L` (its knots scaled, the curve unchanged), so the band's pcurve is
+                // an angle line in the edge's own parameter.
+                let per = length / shape.twist.abs();
+                let row = by_angle(&row, per)?;
+                let over = row.domain();
+                vec![Rail {
+                    edge: asm.edge(Curve::Nurbs(Arc::new(row)), over, [first, last])?,
+                    u_at_zero: 0.0,
+                    per,
+                    over,
+                }]
+            } else {
+                vec![Rail {
+                    edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
+                    u_at_zero: 0.0,
+                    per: 1.0,
+                    over: along,
+                }]
+            }
+        };
+        if let Some(p) = pin.and_then(|k| pins.get_mut(k)) {
+            p.rail = Some(rail.clone());
+        }
+        paths.push(rail);
+    }
+    let mut rims0 = Vec::with_capacity(n);
+    let mut rims1 = Vec::with_capacity(n);
+    for (i, w) in lp.walls.iter().enumerate() {
+        // The generator of segment `i` runs from vertex `i + 1` to vertex `i`, or from
+        // `i` to `i + 1` with the loop.
+        let (a, b) = if with { (i, i + 1) } else { (i + 1, i) };
+        let (ends0, ends1) = ([at(&v0, a)?, at(&v0, b)?], [at(&v1, a)?, at(&v1, b)?]);
+        if let Some(ax) = &w.axial {
+            let [c0, c1] = ax.centres;
+            let [a0, a1] = ax.arms;
+            rims0.push(band_rim(asm, ax, (c0, a0, t0), ends0)?);
+            rims1.push(band_rim(asm, ax, (c1, a1, t0), ends1)?);
+            continue;
+        }
+        // the run before's end rim, or a new one
+        match start.and_then(|s| s.rims[1].get(i)) {
+            Some(&rim) => rims0.push(rim),
+            None => rims0.push(asm.edge(w.generator.clone(), w.range, ends0)?),
+        }
+        rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
+    }
+    let mut per: Vec<Option<FaceId>> = vec![None; n];
+    let mut ring = Vec::with_capacity(n);
+    for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
+        let pc = |o: Point2, d: Vec2, iv: Extent1d| -> Result<UseGeom, MakeError> {
+            Ok(UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(o, d)?),
+                interval: iv,
+            })
+        };
+        let (lo, hi) = (w.range.min(), w.range.max());
+        let get = |v: &[EdgeId], k: usize| {
+            v.get(k % n.max(1))
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))
         };
-        // Vertex `j`'s path, along the wall whose generator starts there, `j - 1` (segment
-        // `j - 1` ends at vertex `j`), or `j` for generators with the loop: the point's exact
-        // path piece by piece where the motion has one (`PathMotion::rail`), one edge per
-        // piece; otherwise one edge on the row of that wall's net. An open chain's end vertex
-        // with no wall starting there is the end of the one wall ending there.
-        let mut paths: Vec<Vec<Rail>> = Vec::with_capacity(nv);
-        for j in 0..nv {
-            let (w, from_end) = match (with, lp.open) {
-                (true, true) if j == n => (n - 1, true),
-                (false, true) if j == 0 => (0, true),
-                (true, _) => (j, false),
-                (false, _) => ((j + n - 1) % n, false),
-            };
-            // A band's vertex (bands run against the loop): its path is the row of the wall
-            // on its other side, which ends there (never a band, [`Axial`]).
-            let (w, from_end) = if is_band(w) {
-                (j % n.max(1), true)
-            } else {
-                (w, from_end)
-            };
-            // a band on either side of vertex `j`: the path runs in the band's angle
-            let before = if lp.open {
-                j.checked_sub(1)
-            } else {
-                Some((j + n - 1) % n)
-            };
-            let after = if lp.open {
-                (j < n).then_some(j)
-            } else {
-                Some(j % n)
-            };
-            let by_band = before.is_some_and(is_band) || after.is_some_and(is_band);
-            let (s, wall) = surfaces
-                .get(w)
-                .and_then(Option::as_ref)
-                .zip(lp.walls.get(w))
-                .ok_or(MakeError::Defect(Defect::Interval))?;
-            let v = if from_end {
-                wall.range.max()
-            } else {
-                wall.range.min()
-            };
-            let (first, last) = (at(&v0, j)?, at(&v1, j)?);
-            let rail = if let Some(pieces) = motion.rail(wall.generator.point(v)) {
-                let k = pieces.len();
-                let mut out = Vec::with_capacity(k);
-                let mut from = first;
-                for (i, piece) in pieces.into_iter().enumerate() {
-                    let to = if i + 1 == k {
-                        last
-                    } else {
-                        asm.vertex(piece.curve.point(piece.over.max()))?
-                    };
-                    out.push(Rail {
-                        edge: asm.edge(piece.curve, piece.over, [from, to])?,
-                        u_at_zero: piece.u0 - piece.per * piece.over.min(),
-                        per: piece.per,
-                        over: piece.over,
-                    });
-                    from = to;
-                }
-                out
-            } else {
-                let row = s
-                    .net()
-                    .iso(ParamAxis::V, v)
-                    .map_err(|e| procedural(ProceduralError::Net(e)))?;
-                if by_band && shape.twist != 0.0 {
-                    // Beside a twisted band the row runs by the turn's angle, `t = |twist| u
-                    // / L` (its knots scaled, the curve unchanged), so the band's pcurve is
-                    // an angle line in the edge's own parameter.
-                    let per = length / shape.twist.abs();
-                    let row = by_angle(&row, per)?;
-                    let over = row.domain();
-                    vec![Rail {
-                        edge: asm.edge(Curve::Nurbs(Arc::new(row)), over, [first, last])?,
-                        u_at_zero: 0.0,
-                        per,
-                        over,
-                    }]
-                } else {
-                    vec![Rail {
-                        edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
-                        u_at_zero: 0.0,
-                        per: 1.0,
-                        over: along,
-                    }]
-                }
-            };
-            paths.push(rail);
-        }
-        let mut rims0 = Vec::with_capacity(n);
-        let mut rims1 = Vec::with_capacity(n);
-        for (i, w) in lp.walls.iter().enumerate() {
-            // The generator of segment `i` runs from vertex `i + 1` to vertex `i`, or from
-            // `i` to `i + 1` with the loop.
-            let (a, b) = if with { (i, i + 1) } else { (i + 1, i) };
-            let (ends0, ends1) = ([at(&v0, a)?, at(&v0, b)?], [at(&v1, a)?, at(&v1, b)?]);
-            if let Some(ax) = &w.axial {
-                let [c0, c1] = ax.centres;
-                let [a0, a1] = ax.arms;
-                rims0.push(band_rim(&mut asm, ax, (c0, a0, t0), ends0)?);
-                rims1.push(band_rim(&mut asm, ax, (c1, a1, t0), ends1)?);
-                continue;
-            }
-            rims0.push(asm.edge(w.generator.clone(), w.range, ends0)?);
-            rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
-        }
-        let mut per: Vec<Option<FaceId>> = vec![None; n];
-        for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
-            let pc = |o: Point2, d: Vec2, iv: Extent1d| -> Result<UseGeom, MakeError> {
-                Ok(UseGeom::Pcurve {
-                    curve: Curve2::Line(Line2::new(o, d)?),
-                    interval: iv,
-                })
-            };
-            let (lo, hi) = (w.range.min(), w.range.max());
-            let get = |v: &[EdgeId], k: usize| {
-                v.get(k % n.max(1))
-                    .copied()
-                    .ok_or(MakeError::Defect(Defect::Interval))
-            };
-            let v_dir = Vec2::new(0.0, 1.0);
-            // the paths through the generator's start (at `lo`) and end (at `hi`)
-            let (p_lo, p_hi) = if with { (i, i + 1) } else { (i + 1, i) };
-            let rail = |k: usize| {
-                paths
-                    .get(k % nv.max(1))
-                    .ok_or(MakeError::Defect(Defect::Interval))
-            };
-            let along_at =
-                |r: &Rail, v: f64| pc(Point2::new(r.u_at_zero, v), Vec2::new(r.per, 0.0), r.over);
-            let mut uses = Vec::new();
-            if let Some(ax) = &w.axial {
-                let band = band(ax, (t0, length), shape.twist, zone)?;
-                let at_lo = band.phi;
-                let at_hi = at_lo + ax.turn.sign() * ax.angle;
-                let on_band = |r: &Rail, phi: f64| band.path(r, phi, shape.twist, length);
-                for r in rail(p_lo)? {
-                    uses.push(EdgeUse::new(r.edge, Sense::Forward, on_band(r, at_lo)?));
-                }
-                uses.push(EdgeUse::new(
-                    get(&rims1, i)?,
-                    Sense::Forward,
-                    band.rim(ax, at_lo + shape.twist, band.up * length)?,
-                ));
-                for r in rail(p_hi)?.iter().rev() {
-                    uses.push(EdgeUse::new(r.edge, Sense::Reversed, on_band(r, at_hi)?));
-                }
-                uses.push(EdgeUse::new(
-                    get(&rims0, i)?,
-                    Sense::Reversed,
-                    band.rim(ax, at_lo, 0.0)?,
-                ));
-                let face = asm.face_records(band.surface, vec![LoopRecord::new(uses)])?;
-                let slot = lp
-                    .given
-                    .get(i)
-                    .and_then(|&g| per.get_mut(g))
-                    .ok_or(MakeError::Defect(Defect::Interval))?;
-                *slot = Some(face);
-                continue;
-            }
-            let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
+        let v_dir = Vec2::new(0.0, 1.0);
+        // the paths through the generator's start (at `lo`) and end (at `hi`)
+        let (p_lo, p_hi) = if with { (i, i + 1) } else { (i + 1, i) };
+        let rail = |k: usize| {
+            paths
+                .get(k % nv.max(1))
+                .ok_or(MakeError::Defect(Defect::Interval))
+        };
+        let along_at =
+            |r: &Rail, v: f64| pc(Point2::new(r.u_at_zero, v), Vec2::new(r.per, 0.0), r.over);
+        let mut uses = Vec::new();
+        if let Some(ax) = &w.axial {
+            let band = band(ax, (t0, length), shape.twist, zone)?;
+            let at_lo = band.phi;
+            let at_hi = at_lo + ax.turn.sign() * ax.angle;
+            let on_band = |r: &Rail, phi: f64| band.path(r, phi, shape.twist, length);
             for r in rail(p_lo)? {
-                uses.push(EdgeUse::new(r.edge, Sense::Forward, along_at(r, lo)?));
+                uses.push(EdgeUse::new(r.edge, Sense::Forward, on_band(r, at_lo)?));
             }
             uses.push(EdgeUse::new(
                 get(&rims1, i)?,
                 Sense::Forward,
-                pc(Point2::new(length, 0.0), v_dir, w.range)?,
+                band.rim(ax, at_lo + shape.twist, band.up * length)?,
             ));
             for r in rail(p_hi)?.iter().rev() {
-                uses.push(EdgeUse::new(r.edge, Sense::Reversed, along_at(r, hi)?));
+                uses.push(EdgeUse::new(r.edge, Sense::Reversed, on_band(r, at_hi)?));
             }
             uses.push(EdgeUse::new(
                 get(&rims0, i)?,
                 Sense::Reversed,
-                pc(Point2::new(0.0, 0.0), v_dir, w.range)?,
+                band.rim(ax, at_lo, 0.0)?,
             ));
-            let face = asm.face_records(
-                Surface::Procedural(Arc::clone(s)),
-                vec![LoopRecord::new(uses)],
-            )?;
+            let face = asm.face_records(band.surface, vec![LoopRecord::new(uses)])?;
+            ring.push(face);
             let slot = lp
                 .given
                 .get(i)
                 .and_then(|&g| per.get_mut(g))
                 .ok_or(MakeError::Defect(Defect::Interval))?;
             *slot = Some(face);
+            continue;
         }
-        faces.push(
-            per.into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or(MakeError::Defect(Defect::Interval))?,
-        );
-        start_rims.push(rims0);
-        end_rims.push(rims1);
+        let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
+        for r in rail(p_lo)? {
+            uses.push(EdgeUse::new(r.edge, Sense::Forward, along_at(r, lo)?));
+        }
+        uses.push(EdgeUse::new(
+            get(&rims1, i)?,
+            Sense::Forward,
+            pc(Point2::new(length, 0.0), v_dir, w.range)?,
+        ));
+        for r in rail(p_hi)?.iter().rev() {
+            uses.push(EdgeUse::new(r.edge, Sense::Reversed, along_at(r, hi)?));
+        }
+        uses.push(EdgeUse::new(
+            get(&rims0, i)?,
+            Sense::Reversed,
+            pc(Point2::new(0.0, 0.0), v_dir, w.range)?,
+        ));
+        let face = asm.face_records(
+            Surface::Procedural(Arc::clone(s)),
+            vec![LoopRecord::new(uses)],
+        )?;
+        ring.push(face);
+        let slot = lp
+            .given
+            .get(i)
+            .and_then(|&g| per.get_mut(g))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        *slot = Some(face);
     }
-
-    let walls = vec![
-        faces
+    Ok(Walled {
+        faces: per
             .into_iter()
-            .map(|l: Vec<FaceId>| l.into_iter().map(crate::Wall::Face).collect())
-            .collect(),
-    ];
-    // A chain's walls alone: no caps, its rims the sheet's free edges at the path's ends.
-    if chain {
-        return Ok(Made {
-            body: asm.finish()?,
-            faces: SweepFaces {
-                start: None,
-                end: None,
-                walls,
-                corners: Vec::new(),
-                basis: None,
-            },
-        });
-    }
-    // The caps: the start's front back along the path's way, the end's on along it. The
-    // rims run against each loop, which is clockwise seen from the start cap's front (with
-    // it, for a parallel profile drawn facing back, whose loops are counter-clockwise seen
-    // from there).
-    let way = match carry {
-        _ if oblique && with => -plane.z().as_vec(),
-        _ if oblique => plane.z().as_vec(),
-        Carry::Parallel { .. } if with => -plane.z().as_vec(),
-        Carry::Parallel { .. } => plane.z().as_vec(),
-        _ => first.tangent.as_vec(),
-    };
-    // an oblique profile's caps lie in its own plane, carried
-    let cap_at = if oblique { plane.origin() } else { first.at };
-    let start_frame =
-        Frame::new(cap_at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let end_frame = Frame::new(end.place(cap_at), end.apply(way), end.apply(x))
-        .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
-        if back {
-            r.iter().rev().map(|&e| (e, sense)).collect()
-        } else {
-            r.iter().map(|&e| (e, sense)).collect()
-        }
-    };
-    let start_loops: Vec<Vec<(EdgeId, Sense)>> = start_rims
-        .iter()
-        .map(|r| ring(r, !with, Sense::Forward))
-        .collect();
-    let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
-        .iter()
-        .map(|r| ring(r, with, Sense::Reversed))
-        .collect();
-    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
-    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
-    Ok(Made {
-        body: asm.finish()?,
-        faces: SweepFaces {
-            start: Some(start),
-            end: Some(end_cap),
-            walls,
-            corners: Vec::new(),
-            basis: None,
-        },
+            .collect::<Option<Vec<_>>>()
+            .ok_or(MakeError::Defect(Defect::Interval))?,
+        rims: [rims0, rims1],
+        ring,
+        ends: [v0, v1],
     })
+}
+
+/// The rims along a region's walks ([`scx_planar::Region::walks`]): each step's segment's
+/// rim, `rims` each loop's in its segment order, outer loop first.
+fn walked(walks: &[Vec<SegmentRef>], rims: &[Vec<EdgeId>]) -> Result<Vec<Vec<EdgeId>>, MakeError> {
+    walks
+        .iter()
+        .map(|walk| {
+            walk.iter()
+                .map(|at| {
+                    rims.get(loop_index(at.in_loop))
+                        .and_then(|r| r.get(at.segment))
+                        .copied()
+                        .ok_or(MakeError::Defect(Defect::Interval))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A loop's place among a region's loops: the outer loop first, then the holes.
+const fn loop_index(id: LoopId) -> usize {
+    match id {
+        LoopId::Outer => 0,
+        LoopId::Hole(h) => h + 1,
+    }
+}
+
+/// Puts the fins of each pinch's path in radial order: the order of the segments round the
+/// pinch that the region certified ([`scx_planar::Region::pinch_rays`]), each segment's wall
+/// in `ring_faces` (each loop's faces in its segment order, outer loop first). A wall goes
+/// along its generator's start's path forward and its end's back; a generator runs with its
+/// segment when `with`, so a segment leaving the pinch uses the path forward then, an
+/// arriving one back, and the other way round against it. Every edge of a path runs along
+/// the path, which leaves the plane to the side its normal faces unless `with` (`with` is a
+/// profile drawn facing back): counter-clockwise about the normal is counter-clockwise about
+/// the path then, else the order is turned.
+fn pin_fins(
+    asm: &mut Assembly<'_>,
+    region: &Region,
+    pins: &[Pin],
+    ring_faces: &[Vec<FaceId>],
+    with: bool,
+) -> Result<(), MakeError> {
+    for (k, q) in region.pinches().iter().enumerate() {
+        let rail = pins
+            .iter()
+            .find(|p| p.at == *q)
+            .and_then(|p| p.rail.as_ref())
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let mut fins = region
+            .pinch_rays(k)
+            .into_iter()
+            .map(|(at, leaving)| {
+                let face = *ring_faces
+                    .get(loop_index(at.in_loop))
+                    .and_then(|r| r.get(at.segment))
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                let sense = if leaving == with {
+                    Sense::Forward
+                } else {
+                    Sense::Reversed
+                };
+                Ok(Fin { face, sense })
+            })
+            .collect::<Result<Vec<_>, MakeError>>()?;
+        if with {
+            fins.reverse();
+        }
+        for r in rail {
+            asm.set_fins(r.edge, fins.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// The wall of a whole circle centred on a straight path's line ([`Round`]), the path along

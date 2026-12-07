@@ -81,7 +81,7 @@ pt-142d8057cca9d1f2#0 built - pin=built -
 pt-14326f7703628d53#0 built - pin=built -
 pt-149636afa7a9ed14#0 built - pin=built -
 pt-149856315da7b33d#0 built - pin=built -
-pt-14c7066313c679aa#0 unsupported - pin=built BL9: blend_corner Turn
+pt-14c7066313c679aa#0 built - pin=built -
 pt-14fbd37e81025621#0 built - pin=built - differs=1e-6
 pt-1510f1766c15e496#0 built - pin=built -
 pt-157531b852e6ad41#0 built - pin=built -

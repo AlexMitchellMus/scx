@@ -209,7 +209,9 @@ pub(crate) fn roll(
         edge_turns: rules,
         ..opts.clone()
     };
-    let second = match crate::blend_with(at, core::slice::from_ref(&ask), &then, cx) {
+    // the second pass (the pin's `RollOverStep::Concave`): no single open round's seam turn
+    let pass = crate::insert::Entry::ConcaveChain;
+    let second = match crate::insert::blend_as(at, core::slice::from_ref(&ask), &then, pass, cx) {
         Ok(second) => second,
         Err(e) if passes_on(&e) => return Err(e),
         Err(e) => return Ok(Rolled::Refused(Some(Box::new(e)))),
