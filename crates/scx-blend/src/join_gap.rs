@@ -1,0 +1,738 @@
+//! Whether two blends that run on into each other at a vertex, with one sharp side edge
+//! between their other faces, share one section there (a Join) or turn (row `PF1613`; the
+//! pin's `blend_corner::classify`, its `side_edges_tangent`, and `blend_corner::join_gap`,
+//! #13911, with #16627's first-order bound `join_within_xsect_tolerance_deg`).
+//!
+//! **The rule** (the pin's `side_edges_tangent`): the side edge's faces are tangent along it
+//! within the solvers' tangency tolerance (10 degrees, `IsTangentSector` at its five sample
+//! parameters) and, at the vertex, within the join angle. The join angle is the angle below
+//! which the shared section stands within the body's intersection tolerance of the second
+//! blend: [`behind_deg`] (#16627, first order) unless the over-side model below holds, where
+//! it is the tangency tolerance (the gap is of second order there, [`overlap_gap`]).
+//!
+//! **The gap.** A Join ends both blends on the first blend's section, in the plane through
+//! the vertex `v` square to its edge. On the face the two blends share, that section's foot is
+//! `F = v + R1 b1` (`b1` the first edge's binormal into the face, `R1` the blend's reach along
+//! it, its offset off the wall). Let `t2` be the second edge's direction leaving `v` and
+//! `beta` the angle the edges make in the face (`cos beta = -t1 . t2`).
+//! - **Behind** (`b1 . t2 < 0`): `F` lies `R1 sin beta` before the second blend's end, a first
+//!   order gap: #16627's `2 size tan(a / 2)`, [`behind_deg`].
+//! - **Over** (`b1 . t2 >= 0`, proved either way round): `F` lies over the second blend, whose
+//!   rail crosses the section's line on the face at `v + lambda b1`; the gap `|R1 - lambda|` is
+//!   at most [`overlap_gap`]: with equal reaches and straight edges `R (sec beta - 1)`, second
+//!   order (at the 3.4e-3 degrees of #13911, `1.8e-9 R`).
+//!
+//! **The bound** (PROVEN under the model, the pin's module docs, carried here): in the shared
+//! plane, with `x` along `t2` and `y` along `b2`, the second rail leaves `(0, R2)` along `x`
+//! with curvature at most `kr = K2 / (1 - R2 K2)` ([`rail_curvature`], `K2` bounding the
+//! edge's curvature next to `v`). While `kr x <= 1/2` it stands within [`sagitta`]`(kr, x)`
+//! of `y = R2`. Over `0 <= x <= X = 2 R tan beta` (`tan beta <= 1/2`) the rail crosses the
+//! section's line `lambda (sin beta, cos beta)` where `lambda cos beta = R2 + d`, `|d| <=
+//! w` (`w` the sagitta plus the rail's shift off the edge's offset), so `|R1 - lambda| <=
+//! |R1 - R2 / cos beta| + sec beta w`; both orders of the blends are taken. The edge's
+//! curvature bound is needed over `1.05 X / (1 - R K)` of edge next to `v` ([`EdgeBend`]).
+//!
+//! **The model** (verified here): the ring is three edges, the two blended ones and the
+//! side edge, which is the two walls' common edge. The shared face is a plane of unit normal
+//! `n`, and each blend's other face is a wall ruled along `n`, tilted by at most `delta`
+//! ([`ruling_tilt`], at most the pin's [`MAX_TILT`]). A tilted wall stands within `h tan
+//! delta` of the upright one at depth `h <= oA + oB`, taken twice: the rail's shift `e = 2
+//! (oA + oB) tan delta`. On the walls both sections' feet lie on the walls' common ruling
+//! through `v`, `|oA1 - oA2|` apart, each wall's shift added twice (the second joint vertex).
+//!
+//! **Offsets** are the blend's own, fixed along the edge: a round's radius on both faces and
+//! a chamfer held as offsets ([`Size::at_wedge`]'s `Offsets`). The pin also takes chamfers
+//! whose two offsets are fixed once from setbacks at preparation; scx fixes those at the
+//! chain's measured wedge, which is not known before the links are made, so they take the
+//! first-order bound here (left for a later slice).
+//!
+//! **Rounding** ([`scx_num::certified`]): unit vectors carry `unit_error`, the angle's cosine
+//! and sine their certified dot and cross bounds, every bend term is rounded up from upper
+//! bounds, and the gap is compared with the budget by [`Bounded::at_most`]. The jets
+//! themselves (curve derivatives, face normals as evaluated) are taken as given, as in the
+//! pin.
+//!
+//! **Budget.** The pin's intersection tolerance is twice its zone tolerance; scx's check
+//! allows an edge's end `re + rv` off its vertex (`scx_check::gaps`: each at least the zone),
+//! so the budget is twice the body's zone, less #16627's margin for the check's own rounding.
+
+use std::collections::BTreeMap;
+
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::{
+    Bounded, above, cross_length, dot, gamma, unit, unit_error, unit_error_of,
+};
+use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_surface::Definition;
+use scx_surface::Surface;
+
+use crate::chain::{Reading, TANGENCY_TOL, curve_of, read};
+use crate::plan::BlendAsk;
+use crate::{Size, TraceError};
+
+/// The largest tilt (a sine) of a wall's rulings from the shared plane's normal the over-side
+/// bound takes: the pin's `join_gap::MAX_TILT`, a conservative cap chosen there, not derived
+/// (the shift argument holds for any tilt below a quarter turn). Walls tilted further take
+/// the first-order bound.
+pub(crate) const MAX_TILT: f64 = 1e-9;
+
+/// The pin's `IsTangentSector` sample parameters, as fractions of the edge's interval.
+const SAMPLES: [f64; 5] = [0.34, 0.78, 0.55, 0.12, 0.93];
+
+/// A bound on an edge's curvature next to the corner's vertex, and a lower bound on the
+/// length of edge from the vertex it holds over (the pin's `EdgeBend`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EdgeBend {
+    /// At least the edge's curvature over [`Self::arc`] from the vertex.
+    pub(crate) curvature: f64,
+    /// At most the length of edge, from the vertex, the bound holds over.
+    pub(crate) arc: f64,
+}
+
+/// `x` rounded up past `n` roundings, for a non-negative `x`.
+fn up(x: f64, n: usize) -> f64 {
+    x * (1.0 + gamma(n))
+}
+
+/// The angle (radians) below which two blends of offsets up to `size` may share one section
+/// within `xsect_tol` with the section behind the second blend (#16627, the pin's
+/// `join_within_xsect_tolerance_deg`): `2 atan(budget / (2 size))`, the budget shrunk by
+/// `16 eps` relative and `8 eps size` absolute for the check's rounding; never above
+/// `tangency`; `tangency` for a size that is not a positive length; 0 where the budget is not
+/// a positive length or an input is not finite.
+#[must_use]
+pub(crate) fn behind(size: f64, xsect_tol: f64, tangency: f64) -> f64 {
+    if !(size.is_finite() && xsect_tol.is_finite() && xsect_tol > 0.0) {
+        return 0.0;
+    }
+    if size <= 0.0 {
+        return tangency;
+    }
+    let eps = f64::EPSILON;
+    let budget = xsect_tol * (1.0 - 16.0 * eps) - 8.0 * eps * size;
+    if budget > 0.0 {
+        (2.0 * fmath::atan(budget / (2.0 * size))).min(tangency)
+    } else {
+        0.0
+    }
+}
+
+/// [`behind`] in degrees, as the pin states it.
+#[cfg(test)]
+fn behind_deg(size: f64, xsect_tol: f64, tangency_deg: f64) -> f64 {
+    behind(size, xsect_tol, tangency_deg.to_radians()).to_degrees()
+}
+
+/// At least the curvature of a rail offset `reach` in the plane from an edge of curvature at
+/// most `curvature`: `curvature / (1 - reach curvature)`, rounded up; `None` where `reach
+/// curvature >= 1` or an input is not finite and non-negative (the pin's `rail_curvature`).
+#[must_use]
+pub(crate) fn rail_curvature(curvature: f64, reach: f64) -> Option<f64> {
+    if !(curvature.is_finite() && reach.is_finite() && curvature >= 0.0 && reach >= 0.0) {
+        return None;
+    }
+    let rk = up(reach * curvature, 1);
+    if !above(1.0, rk) {
+        return None;
+    }
+    let lower = (1.0 - rk) * (1.0 - gamma(2));
+    Some(up(curvature / lower, 1))
+}
+
+/// At least how far a plane curve of curvature at most `curvature` stands off its tangent at
+/// abscissa `x`: `k x^2 / (1 + sqrt(1 - k^2 x^2))`, rounded up; `None` past `k x = 1/2` or for
+/// an input not finite and non-negative (the pin's `sagitta`).
+#[must_use]
+pub(crate) fn sagitta(curvature: f64, x: f64) -> Option<f64> {
+    if !(curvature.is_finite() && x.is_finite() && curvature >= 0.0 && x >= 0.0) {
+        return None;
+    }
+    let kx = up(curvature * x, 1);
+    if kx.is_nan() || kx > 0.5 {
+        return None;
+    }
+    let num = up(kx * x, 1);
+    let den = (1.0 + (1.0 - up(kx * kx, 1)).sqrt()) * (1.0 - gamma(5));
+    Some(up(num / den, 1))
+}
+
+/// The bound on the gap where the shared section lies over the second blend (module docs;
+/// the pin's `overlap_gap`): the larger `|R_i - R_j / cos beta|` plus `sec beta` times the
+/// larger [`sagitta`] over `X = 2 R tan beta`, certified for its own rounding, each reach's
+/// bound (the rail's shift) carried in. `None` where `cos beta` or a reach is not proved
+/// positive, `tan beta > 1/2`, a curvature or sagitta is refused, the band exceeds the larger
+/// reach, or an edge's bound holds over less than `1.05 X / (1 - R K)`.
+#[must_use]
+pub(crate) fn overlap_gap(
+    reaches: [Bounded; 2],
+    cos_beta: Bounded,
+    sin_beta: Bounded,
+    bends: [EdgeBend; 2],
+) -> Option<Bounded> {
+    let given = [reaches[0], reaches[1], cos_beta, sin_beta];
+    if !given
+        .iter()
+        .all(|x| x.value.is_finite() && x.bound.is_finite() && x.bound >= 0.0)
+    {
+        return None;
+    }
+    let [r1, r2] = reaches;
+    if !(r1.value - r1.bound > 0.0 && r2.value - r2.bound > 0.0 && sin_beta.value >= 0.0) {
+        return None;
+    }
+    let cos_lo = cos_beta.value - cos_beta.bound;
+    if !above(cos_lo, 0.0) {
+        return None;
+    }
+    let quotient = |r: Bounded| {
+        let q = r.value / cos_beta.value;
+        (
+            q,
+            up((r.bound + q * cos_beta.bound) / cos_lo, 3) + gamma(1) * q,
+        )
+    };
+    let (q1, e1) = quotient(r1);
+    let (q2, e2) = quotient(r2);
+    let a12 = (r1.value - q2).abs();
+    let a21 = (r2.value - q1).abs();
+    let apart = a12.max(a21);
+    let apart_bound =
+        up(r1.bound + e2 + gamma(1) * a12, 2).max(up(r2.bound + e1 + gamma(1) * a21, 2));
+    let reach_up = up((r1.value + r1.bound).max(r2.value + r2.bound), 1);
+    let tan_up = up((sin_beta.value + sin_beta.bound) / cos_lo, 2);
+    if tan_up.is_nan() || tan_up > 0.5 {
+        return None;
+    }
+    let x = up(2.0 * reach_up * tan_up, 2);
+    let mut sag = 0.0_f64;
+    for (bend, r) in bends.iter().zip([r1, r2]) {
+        let r_up = up(r.value + r.bound, 1);
+        let kr = rail_curvature(bend.curvature, r_up)?;
+        sag = sag.max(sagitta(kr, x)?);
+        let shrink = (1.0 - up(r_up * bend.curvature, 1)) * (1.0 - gamma(2));
+        if !(shrink > 0.0 && bend.arc >= up(1.05 * x / shrink, 3)) {
+            return None;
+        }
+    }
+    let band = up(sag + r1.bound.max(r2.bound), 1);
+    if band.is_nan() || band > reach_up {
+        return None;
+    }
+    let bend = up(up(1.0 / cos_lo, 1) * sag, 1);
+    let value = apart + bend;
+    let bound = apart_bound * (1.0 + gamma(1)) + gamma(1) * value;
+    value.is_finite().then_some(Bounded { value, bound })
+}
+
+/// A polynomial NURBS curve's curvature bound over its knot span at `param` (on the side
+/// toward the edge's interior) and that span's far end (the pin's `spline_curvature`):
+/// `max |C''| / min |C'|^2`, `max |C''|` at most the largest second-hodograph point and
+/// `|C'| >= min (Q_i . u)` for the first-hodograph points `Q_i` and the unit tangent `u` at
+/// the vertex. `None` for a rational curve (weights not all exactly 1), degree 0, a span not
+/// found, or a tangent along which a hodograph point does not lead.
+fn spline_curvature(
+    c: &NurbsCurve<3>,
+    param: f64,
+    at_start: bool,
+    tangent: Vec3,
+) -> Option<(f64, f64)> {
+    let p = c.degree();
+    if p == 0 {
+        return None;
+    }
+    if c.weights().is_some_and(|w| w.iter().any(|&w| w != 1.0)) {
+        return None;
+    }
+    let knots = c.knots();
+    let points = c.points();
+    let last = points.len().checked_sub(1)?;
+    let j = if at_start {
+        knots.iter().rposition(|&t| t <= param).map(|j| j.min(last))
+    } else {
+        knots.iter().rposition(|&t| t < param)
+    }?;
+    let (&lo, &hi) = (knots.get(j)?, knots.get(j + 1)?);
+    let inside = if at_start {
+        lo <= param && param < hi
+    } else {
+        lo < param && param <= hi
+    };
+    if !(inside && j >= p && j <= last) {
+        return None;
+    }
+    let point = |i: usize| points.get(i).map(|&[x, y, z]| Vec3::new(x, y, z));
+    let knot = |i: usize| knots.get(i).copied();
+    #[allow(clippy::cast_precision_loss)]
+    let pf = p as f64;
+    let mut hodo = Vec::with_capacity(p);
+    for i in (j - p)..j {
+        let (a, b, t0, t1) = (point(i)?, point(i + 1)?, knot(i + 1)?, knot(i + p + 1)?);
+        let dt = t1 - t0;
+        if !above(dt, 0.0) {
+            return None;
+        }
+        let q = (b - a) * (pf / dt);
+        hodo.push((q, gamma(4) * 2.0 * q.length()));
+    }
+    let u_len = 1.0 + 2.0 * unit_error();
+    let mut lead = f64::INFINITY;
+    for &(q, e) in &hodo {
+        let along = q.dot(tangent) - (e * u_len + gamma(3) * q.length() * u_len);
+        lead = lead.min(along);
+    }
+    let lead = lead * (1.0 - gamma(2)) / u_len;
+    if !above(lead, 0.0) {
+        return None;
+    }
+    let mut most = 0.0_f64;
+    for (n, w) in hodo.windows(2).enumerate() {
+        let i = j - p + n;
+        let (&[(qa, ea), (qb, eb)], t0, t1) = (w, knot(i + 2)?, knot(i + p + 1)?) else {
+            return None;
+        };
+        let dt = t1 - t0;
+        if !above(dt, 0.0) {
+            return None;
+        }
+        let scale = (pf - 1.0) / dt;
+        let r = (qb - qa) * scale;
+        let e = up(
+            scale * (ea + eb + gamma(1) * (qa.length() + qb.length()) * 2.0),
+            3,
+        ) + gamma(4) * 2.0 * r.length();
+        most = most.max(up(r.length(), 5) + e);
+    }
+    let far = if at_start { hi } else { lo };
+    Some((up(most / up(lead * lead, 1), 1), far))
+}
+
+/// The edge curve's [`EdgeBend`] next to its end at `param` (`at_start`: the interval's low
+/// end) within `[lo, hi]` (the pin's `edge_bend`): a line 0, a circle `1 / r`, an ellipse
+/// `a / b^2`, a polynomial NURBS curve [`spline_curvature`]; `None` for any other kind. The
+/// length it holds over is the chord to the span's far end (a chord is never longer than its
+/// arc), less its rounding: the pin's certified length lower bound, by the simplest proof.
+fn edge_bend(
+    curve: &Curve,
+    [lo, hi]: [f64; 2],
+    param: f64,
+    at_start: bool,
+    tangent: Vec3,
+) -> Option<EdgeBend> {
+    let other = if at_start { hi } else { lo };
+    let (curvature, far) = match curve {
+        Curve::Line(_) => (0.0, other),
+        Curve::Circle(c) => {
+            let r = c.radius().mm().abs();
+            if !above(r, 0.0) {
+                return None;
+            }
+            (up(1.0 / r, 1), other)
+        }
+        Curve::Ellipse(e) => {
+            let (a, b) = (e.semi_x().mm().abs(), e.semi_y().mm().abs());
+            let (big, small) = (a.max(b), a.min(b));
+            if !above(small, 0.0) {
+                return None;
+            }
+            (up(big / up(small * small, 1), 1), other)
+        }
+        Curve::Nurbs(c) => {
+            let (k, end) = spline_curvature(c, param, at_start, tangent)?;
+            (
+                k,
+                if at_start {
+                    end.min(other)
+                } else {
+                    end.max(other)
+                },
+            )
+        }
+        _ => return None,
+    };
+    if !curvature.is_finite() {
+        return None;
+    }
+    let chord = (curve.point(far) - curve.point(param)).length();
+    let arc = chord * (1.0 - gamma(6))
+        - 2.0
+            * f64::EPSILON
+            * curve
+                .point(param)
+                .to_vec()
+                .length()
+                .max(curve.point(far).to_vec().length());
+    Some(EdgeBend { curvature, arc })
+}
+
+/// The largest tilt (a sine, rounded up) of a wall's rulings from `normal`, where the wall is
+/// ruled along it (the pin's `ruling_tilt`): a plane holding `normal`, a cylinder or an
+/// extrusion along it, a NURBS net of degree 1 across with two points per rung, each rung's
+/// points of one weight and every rung proved to point the same way along `normal`. `None`
+/// otherwise or past [`MAX_TILT`]. Unlike the pin's surfaces, scx's analytic and procedural
+/// kinds evaluate from their definitions, never from a net, so only the definition is read.
+fn ruling_tilt(surface: &Surface, normal: Vec3) -> Option<f64> {
+    let ue = unit_error();
+    let along = |v: Vec3| unit(v).map(|u| cross_length(u, normal, ue, ue));
+    let tilt = match surface {
+        Surface::Plane(p) => {
+            let d = dot(p.frame().z().as_vec(), normal, ue, ue);
+            d.value.abs() + d.bound
+        }
+        Surface::Cylinder(c) => {
+            let s = along(c.frame().z().as_vec())?;
+            s.value + s.bound
+        }
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Extrusion(e) => {
+                let s = along(e.along())?;
+                s.value + s.bound
+            }
+            _ => return None,
+        },
+        Surface::Nurbs(n) => net_tilt(n, normal)?,
+        _ => return None,
+    };
+    let tilt = up(tilt, 1);
+    (tilt <= MAX_TILT).then_some(tilt)
+}
+
+/// The tilt of a NURBS net's rungs from `normal` ([`ruling_tilt`]): a net linear across v
+/// (two points per row) is read row by row, else one linear across u column by column.
+fn net_tilt(net: &scx_nurbs_surface::NurbsSurface<3>, normal: Vec3) -> Option<f64> {
+    use scx_nurbs_surface::ParamAxis;
+    let pts = net.points();
+    let w = net.weights();
+    let weight = |i: usize, j: usize| w.map_or(Some(1.0), |w| w.get(i, j).copied());
+    let rung = |a: (usize, usize), b: (usize, usize)| -> Option<(Vec3, Vec3, f64, f64)> {
+        let (&[ax, ay, az], &[bx, by, bz]) = (pts.get(a.0, a.1)?, pts.get(b.0, b.1)?);
+        Some((
+            Vec3::new(ax, ay, az),
+            Vec3::new(bx, by, bz),
+            weight(a.0, a.1)?,
+            weight(b.0, b.1)?,
+        ))
+    };
+    let (rows, cols) = (pts.nrows(), pts.ncols());
+    if cols == 2
+        && net.degree(ParamAxis::V) == 1
+        && let Some(t) = rungs_tilt((0..rows).map(|i| rung((i, 0), (i, 1))), normal)
+    {
+        return Some(t);
+    }
+    if rows == 2 && net.degree(ParamAxis::U) == 1 {
+        return rungs_tilt((0..cols).map(|j| rung((0, j), (1, j))), normal);
+    }
+    None
+}
+
+/// The tilt of rungs from `normal` where each rung's points share a weight and every rung
+/// is proved to point the same way along it, at most [`MAX_TILT`] (the pin's `rungs_tilt`).
+fn rungs_tilt(
+    rungs: impl Iterator<Item = Option<(Vec3, Vec3, f64, f64)>>,
+    normal: Vec3,
+) -> Option<f64> {
+    let ue = unit_error();
+    let mut tilt = 0.0_f64;
+    let mut side = 0.0_f64;
+    let mut seen = 0usize;
+    for r in rungs {
+        let (a, b, wa, wb) = r?;
+        seen += 1;
+        if !(wa == wb && above(wa, 0.0)) {
+            return None;
+        }
+        let d = b - a;
+        let length = d.length();
+        let du = unit(d)?;
+        let ed = unit_error_of(gamma(1) * up(length, 5), length);
+        let along = dot(du, normal, ed, ue);
+        let this = if along.value - along.bound > 0.0 {
+            1.0
+        } else if along.value + along.bound < 0.0 {
+            -1.0
+        } else {
+            return None;
+        };
+        if side != 0.0 && this != side {
+            return None;
+        }
+        side = this;
+        let sine = cross_length(du, normal, ed, ue);
+        tilt = tilt.max(sine.value + sine.bound);
+    }
+    let tilt = up(tilt, 1);
+    (seen > 0 && tilt <= MAX_TILT).then_some(tilt)
+}
+
+/// One blend's geometry at the vertex on the shared plane (the pin's `AtVertex`).
+#[derive(Clone, Copy, Debug)]
+struct AtVertex {
+    /// The edge's unit direction leaving the vertex.
+    out: Vec3,
+    /// The edge's unit binormal into the shared face there.
+    binormal: Vec3,
+    /// The reach along the shared face (the offset off the wall), with the rail's shift.
+    reach: Bounded,
+    /// The offset off the shared face.
+    down: f64,
+    /// The blend's other face, the wall.
+    wall: FaceId,
+    /// The edge's curvature bound next to the vertex.
+    bend: EdgeBend,
+}
+
+/// The parameter of edge `e`'s end at `v` and whether it is the interval's low end.
+fn end_at(body: &Brep, e: EdgeId, v: VertexId) -> Result<(f64, bool, [f64; 2]), TraceError> {
+    let (_, [lo, hi]) = curve_of(body, e)?;
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let at_start = edge.start().id() == v;
+    Ok((if at_start { lo } else { hi }, at_start, [lo, hi]))
+}
+
+/// The blend of `e`'s offsets off its faces in fin order, where they are fixed along the
+/// edge whatever the wedge (module docs), else `None`.
+fn fixed_offsets(ask: &BlendAsk, e: EdgeId, faces: [FaceId; 2], wedge: f64) -> Option<[f64; 2]> {
+    if !matches!(
+        ask.size,
+        Size::Radius(_) | Size::Chamfer(crate::size::Chamfer::Offsets { .. })
+    ) {
+        return None;
+    }
+    ask.size
+        .at_wedge(e, faces, wedge, ask.section)
+        .ok()
+        .map(|w| w.offsets)
+}
+
+/// [`AtVertex`] of blended edge `e` (asked by `ask`) on `shared`, the plane of unit normal
+/// `normal`, read as `r` at its end `v`; `None` where the model does not hold.
+fn at_vertex(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    ask: &BlendAsk,
+    shared: FaceId,
+    normal: Vec3,
+    r: &Reading,
+) -> Result<Option<AtVertex>, TraceError> {
+    let (param, at_start, ends) = end_at(body, e, v)?;
+    let (curve, _) = curve_of(body, e)?;
+    let d1 = curve
+        .jet::<1>(
+            param,
+            if at_start {
+                Approach::Above
+            } else {
+                Approach::Below
+            },
+        )
+        .d[0];
+    let Some(tangent) = unit(d1) else {
+        return Ok(None);
+    };
+    let out = if at_start { tangent } else { -tangent };
+    let Some(k) = r.faces.iter().position(|&f| f == shared) else {
+        return Ok(None);
+    };
+    let (Some(&binormal), Some(&wall)) = (r.into.get(k), r.faces.get(1 - k)) else {
+        return Ok(None);
+    };
+    let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+    let Some(offsets) = fixed_offsets(ask, e, r.faces, wedge) else {
+        return Ok(None);
+    };
+    let (Some(&o_shared), Some(&o_wall)) = (offsets.get(k), offsets.get(1 - k)) else {
+        return Ok(None);
+    };
+    let Some(face) = body.face(wall) else {
+        return Ok(None);
+    };
+    let Some(tilt) = ruling_tilt(face.surface(), normal) else {
+        return Ok(None);
+    };
+    let (o_shared, o_wall) = (o_shared.abs(), o_wall.abs());
+    let shift = up(2.0 * (o_shared + o_wall) * tilt / (1.0 - tilt), 4);
+    if !(o_shared.is_finite() && o_wall.is_finite() && shift.is_finite()) {
+        return Ok(None);
+    }
+    let Some(bend) = edge_bend(curve, ends, param, at_start, tangent) else {
+        return Ok(None);
+    };
+    Ok(Some(AtVertex {
+        out,
+        binormal,
+        reach: Bounded {
+            value: o_wall,
+            bound: shift,
+        },
+        down: o_shared,
+        wall,
+        bend,
+    }))
+}
+
+/// Whether the over-side model holds at `v` and proves both joint vertices' gaps within the
+/// budget (the pin's `join_tolerance_deg` answering the tangency tolerance): the two blended
+/// edges `blended` share one plane, both other faces are walls ruled along its normal, the
+/// side edge `side` is the walls' common edge, and the shared section lies over the other
+/// blend either way round.
+fn over_side(
+    body: &Brep,
+    v: VertexId,
+    blended: [(EdgeId, &BlendAsk); 2],
+    side: EdgeId,
+    xsect_tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let [(a, ask_a), (b, ask_b)] = blended;
+    let ra = read(body, a, end_at(body, a, v)?.0, budget, stop)?;
+    let rb = read(body, b, end_at(body, b, v)?.0, budget, stop)?;
+    let shared: Vec<FaceId> = ra
+        .faces
+        .iter()
+        .copied()
+        .filter(|f| rb.faces.contains(f))
+        .collect();
+    let &[shared] = shared.as_slice() else {
+        return Ok(false);
+    };
+    let Some(Surface::Plane(plane)) = body.face(shared).map(scx_brep::Face::surface) else {
+        return Ok(false);
+    };
+    let normal = plane.frame().z().as_vec();
+    let (Some(one), Some(two)) = (
+        at_vertex(body, a, v, ask_a, shared, normal, &ra)?,
+        at_vertex(body, b, v, ask_b, shared, normal, &rb)?,
+    ) else {
+        return Ok(false);
+    };
+    if one.wall == two.wall {
+        return Ok(false);
+    }
+    let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    if !(faces == [one.wall, two.wall] || faces == [two.wall, one.wall]) {
+        return Ok(false);
+    }
+    let ue = unit_error();
+    let over = |x: Bounded| x.value - x.bound >= 0.0;
+    if !(over(dot(one.binormal, two.out, ue, ue)) && over(dot(two.binormal, one.out, ue, ue))) {
+        return Ok(false);
+    }
+    let along = dot(one.out, two.out, ue, ue);
+    let cos_beta = Bounded {
+        value: -along.value,
+        bound: along.bound,
+    };
+    let sin_beta = cross_length(one.out, two.out, ue, ue);
+    let Some(gap) = overlap_gap(
+        [one.reach, two.reach],
+        cos_beta,
+        sin_beta,
+        [one.bend, two.bend],
+    ) else {
+        return Ok(false);
+    };
+    let eps = f64::EPSILON;
+    let reach = (one.reach.value + one.reach.bound).max(two.reach.value + two.reach.bound);
+    let room = xsect_tol * (1.0 - 16.0 * eps) - 8.0 * eps * reach;
+    let walls = (one.down - two.down).abs() + 2.0 * (one.reach.bound + two.reach.bound);
+    let wall_gap = Bounded {
+        value: walls,
+        bound: gamma(4) * walls,
+    };
+    Ok(gap.at_most(room).is_yes() && wall_gap.at_most(room).is_yes())
+}
+
+/// Whether edge `side`'s two faces meet tangentially, running on into each other, within
+/// `angle` (radians) where read as `r`: its binormals point against each other and each is
+/// square to the other face's normal within `angle` (the pin's `IsTangentSector` test at one
+/// sample, and `check_tangential_edgeuse_at_vertex`, whose normals agree there).
+fn tangent_within(r: &Reading, angle: f64) -> bool {
+    let [n0, n1] = r.n;
+    let [b0, b1] = r.into;
+    let most = fmath::sin(angle);
+    b0.dot(b1) <= 0.0 && b1.dot(n0).abs() <= most && b0.dot(n1).abs() <= most
+}
+
+/// How a joint is joined across its sharp side edge ([`joins_across`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Across {
+    /// The over-side model holds: the shared section lies over the second blend, which its
+    /// rails cross within their run (the gap is of second order, [`overlap_gap`]).
+    Over,
+    /// Within #16627's first-order angle ([`behind`]): the shared section may stand behind
+    /// the second blend's end, by at most the body's intersection tolerance, so the second
+    /// blend runs on past its vertex to reach it (the pin solves its ball on the section's
+    /// plane on its supports continued).
+    Behind,
+}
+
+/// How the two blends of `blended` (each with its ask), running on into each other at `v`
+/// with the one sharp side edge `side` between their other faces, share one section there
+/// (a Join), or `None` where they turn (module docs; the pin's `side_edges_tangent` with
+/// `join_tolerance_deg`): `side`'s faces are tangent along it within the tangency tolerance at
+/// the pin's five samples, and at `v` within the join angle, the tangency tolerance where the
+/// over-side model holds ([`Across::Over`]), else #16627's first-order bound
+/// ([`Across::Behind`]).
+///
+/// # Errors
+///
+/// The readings' [`TraceError`] causes (a spent budget, a stop, an edge that does not read).
+pub(crate) fn joins_across(
+    body: &Brep,
+    v: VertexId,
+    blended: [(EdgeId, &BlendAsk); 2],
+    side: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Across>, TraceError> {
+    let (_, [lo, hi]) = curve_of(body, side)?;
+    if body
+        .edge(side)
+        .is_some_and(|e| e.start().id() == e.end().id())
+    {
+        // a closed side edge: the pin reads no vertex angle there; scx's links skip it
+        return Ok(None);
+    }
+    for s in SAMPLES {
+        let r = read(body, side, lo + s * (hi - lo), budget, stop)?;
+        if !tangent_within(&r, TANGENCY_TOL) {
+            return Ok(None);
+        }
+    }
+    let (t, _, _) = end_at(body, side, v)?;
+    let at_v = read(body, side, t, budget, stop)?;
+    if !tangent_within(&at_v, TANGENCY_TOL) {
+        return Ok(None);
+    }
+    let size = blended
+        .iter()
+        .map(|(_, a)| a.size.scale().mm())
+        .fold(0.0_f64, f64::max);
+    let xsect_tol = 2.0 * body.resolution().zone().mm();
+    // the join angle: the tangency tolerance where the over-side model proves the gap, else
+    // #16627's first-order bound (the pin's `join_tolerance_deg`, the model tried first)
+    if over_side(body, v, blended, side, xsect_tol, budget, stop)? {
+        return Ok(Some(Across::Over));
+    }
+    Ok(tangent_within(&at_v, behind(size, xsect_tol, TANGENCY_TOL)).then_some(Across::Behind))
+}
+
+/// The asks of the two blended edges, where both have one.
+pub(crate) fn asked<'a>(
+    pair: [EdgeId; 2],
+    asks: &'a [BlendAsk],
+    ask_of: &BTreeMap<EdgeId, usize>,
+) -> Option<[(EdgeId, &'a BlendAsk); 2]> {
+    let get = |e: EdgeId| ask_of.get(&e).and_then(|&i| asks.get(i)).map(|a| (e, a));
+    Some([get(pair[0])?, get(pair[1])?])
+}
+
+#[cfg(test)]
+mod tests;

@@ -1991,14 +1991,20 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     }
 }
 
-/// Row PF1594 (#13911): `pt-63b3a26ffac56e55`, a near-straight corner of a planar loop's
-/// rounds, whose rails now trace past the B-spline wall's end. The two rounds' rails graze
-/// at the corner without a settled crossing, so the section mitre refuses at its first
-/// station; the pin builds it as a Join over the gap (`blend_corner::join_gap`), which scx
-/// does not have yet. So the corner is unsupported, naming row PF1613, not a defect. When
-/// PF1613 builds the Join, this case builds and this test changes with it.
+/// Rows PF1594, PF1613, PF1671 (#13911): `pt-63b3a26ffac56e55`, the radius-1 rounds of a
+/// planar loop of B-spline, arc and line walls, whose walls meet at sharp side edges 3.4e-3
+/// degrees apart at eight of its seventeen vertices. The pin joins the rounds across those
+/// edges (`blend_corner::join_gap`, the over side) on the first round's section
+/// (`FilletBrep::calc_join_section`); scx now plans the same Join and cuts the second round by
+/// that section's plane. The cut leaves the rail through the side edge tangent to the round
+/// net's domain side, and runs past it, where the net's box ends: the rib is not found there
+/// (`geom_rib_needs_general`), the same rank as main's refusal. Widening the box past the
+/// net's domain built this case but broke the window-rim cases (`pt-5a69`, `pt-a07a`), which
+/// main builds (12-07 ruling); the net-extension rib is row PF1671. When PF1671 lands, this
+/// case builds at the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 40dcaabf377703a9,
+/// 29354.987760308813) and this test changes with it.
 #[test]
-fn the_grazing_near_straight_corner_waits_for_the_join_over_the_gap() {
+fn the_grazing_near_straight_corner_waits_for_the_net_extension_rib() {
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
@@ -2008,7 +2014,7 @@ fn the_grazing_near_straight_corner_waits_for_the_join_over_the_gap() {
     let land = scx_run(c);
     assert_eq!(land.category(), "unsupported", "{}", land.why());
     assert!(
-        land.why().starts_with("PF1613: blend_corner_solve"),
+        land.why().contains("geom_rib_needs_general"),
         "{}",
         land.why()
     );
@@ -2047,4 +2053,23 @@ fn the_pin_opens_a_set_back_corner() {
         pin.category(),
         pin.why()
     );
+}
+
+/// Row PF1613 (12-06 ruling, truth over pin): `pt-d09793dc91925ffa`. The first span of its
+/// round's leg, from the edge's middle at the least step, was proved with a bound of 1.6e-3
+/// against the tolerance of 5e-6 and kept, and main built a body 1e-4 off the pin's volume on
+/// it. The first span of a leg is now cut by the same aim until it is proved within the
+/// tolerance, and the trace runs out (`geom_run_out`): a refusal, not a body resting on a span
+/// 300 times over the tolerance. Building it certified is row PF1661.
+#[test]
+fn the_round_whose_first_span_was_kept_over_the_tolerance_refuses() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-d09793dc91925ffa"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let land = scx_run(c);
+    assert_eq!(land.category(), "unsupported", "{}", land.why());
+    assert!(land.why().starts_with("geom_run_out"), "{}", land.why());
 }

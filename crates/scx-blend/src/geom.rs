@@ -1410,6 +1410,10 @@ enum EndAt {
     Square(VertexId, FaceId, Frame),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
     Seam(VertexId, f64),
+    /// A Join on another link's section across a sharp side edge (row `PF1613`,
+    /// [`Run::join_cut`]): the round cut by the section's plane between both rails' ends is
+    /// the rib.
+    JoinCut(VertexId, Frame),
     /// The run before a link past the chain's end (row `PF997`): the join, the end face, and
     /// the link's run, its rails on their supports continued, with the chain's end vertex.
     Lens(VertexId, FaceId, Box<(Run, VertexId)>),
@@ -2282,6 +2286,9 @@ fn ready(
                 Some(_) => Ok(EndAt::Corner(v)),
                 None => Err(GeomError::RollingBallLaw { edge: e }),
             };
+        }
+        if plain && let Some(frame) = run.join_cut(end) {
+            return Ok(EndAt::JoinCut(v, frame));
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -3239,6 +3246,17 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
                 },
+                EndAt::JoinCut(vertex, frame) => FaceEnd::Join {
+                    vertex,
+                    rib: self.square_cut(
+                        &surface,
+                        round_box(&surface, &rails),
+                        &rails,
+                        end,
+                        (rails[0].face, frame),
+                        budget,
+                    )?,
+                },
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
@@ -3455,6 +3473,7 @@ impl Ctx<'_> {
                 | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
                 | EndAt::Crest(vertex, ..)
+                | EndAt::JoinCut(vertex, _)
                 | EndAt::Lens(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
@@ -5450,6 +5469,15 @@ impl Ctx<'_> {
                     vertex,
                     rib: section(t, budget)?,
                 },
+                EndAt::JoinCut(vertex, frame) => {
+                    let f = rails[0].face;
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    FaceEnd::Join {
+                        vertex,
+                        rib: self.square_cut(&net, Some(re), &rails, end, (f, frame), budget)?,
+                    }
+                }
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
                     rib: section(t, budget)?,

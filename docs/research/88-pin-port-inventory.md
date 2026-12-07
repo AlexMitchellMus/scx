@@ -23259,6 +23259,7 @@ At 1e-6 the 4,113 pieces are 2⁻⁸ long in the parameter, which matches the cu
 Tests: `pair_zeros_truth.rs` adds `concentric_circles_are_stretches_at_a_fine_tolerance` (tol 1e-6 within 100,000 halvings, which the first-order bound ran far past). None removed. No ledger rows change: the stretch belongs to `global_curve_solve`'s `RangeOfValues`, already mapped.
 
 sampled: none. solidcore bugs: none.
+slow-downs: 1a20 1.75x (Behind run-on); 7cb8 builds at 81.8G against main's 4.86G refusal.
 
 ## curve port slice 18 as built
 
@@ -50720,3 +50721,68 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+
+## blend-split-a7 port slice 1 as built (PF1613, 12-06): the Join across a sharp side edge, finished
+
+Builds on the WIP of blend-split-a4..a6 (join_gap's over-side and behind rules, the behind
+run-on, the first-span cut, ruled 12-06/12-07). This slice fixes the two faults that kept the
+window-rim cases (`pt-1e2d`, `pt-5a69`, `pt-79c0`, `pt-a07a`) worse than main, and drops the
+net box's widening (12-07 ruling (B)).
+
+**What changed.**
+- `trace::Run::crossings`: a rail whose end at the joint is on the cut plane within its traced
+  tolerance ends there; otherwise its run is walked from the joint by its spans' ends to the
+  first change of side, which is then bisected. The window rim's edge 10 is an arch whose both
+  ends lie on the cut plane `x = 0`: the whole-run bisection took the wall rail (on the plane
+  at the joint, `g = 1.7e-16`) to the far end. The a6 note that the rail "stays in the plane
+  over its whole run" was wrong: it leaves the plane at once and comes back at the far end.
+- `chain::Chain::rolled` takes the plan's verdict (`open`): a loop of two or more edges whose
+  last edge ends where its first starts is closed only where the plan links it there. The two
+  rim arcs, joined across the side edge at one vertex and mitred at the other, were read as a
+  closed chain, so the mitre end was traced as a Join and `corner::mitre` found one face end
+  (`CornerError::Faces`, 1e2d/79c0's `blend_corner_solve`). A single closed edge stays its own
+  loop.
+- `geom::join_box` removed: the net's box is no longer widened past its `u` domain by the rails'
+  spread. Any widening (down to 1e-3 of the spread) left 5a69/a07a's plane cut unresolved
+  (`SsiError::Unresolved`); without it they build as on main. 63b3 needed the widening (its cut
+  runs past the domain side), so it goes back to unsupported (`geom_rib_needs_general`, the same
+  rank as main's); the net-extension rib is row PF1671.
+
+**Route tried and set aside: the pin's ball on the plane.** `calc_join_section` solves each
+blend's ball with its centre on the plane (`point_on_plane_solve`) on its supports continued.
+In scx that is the station whose centre crosses the plane; built as such (both rails ending at
+that station, the rib its round section, `EndAt::Join`) it broke 10 cases of the 26-case probe:
+63b3, 20fd, a41d, a746, da99 and the window rims failed `blend_rib`, and 4023, 5177, 61af, db05
+(behind) failed `blend_finish`/`blend_loop`. The second round's section at that station is not
+in the shared plane, so its rib does not meet the first round's. The plane cut of the second
+round (`EndAt::JoinCut`, a6) keeps the rib in the shared plane, as the pin's shared section is.
+
+**Mapping.** `FilletBrep::calc_join_section` -> `scx_blend::trace::join_plane` +
+`Run::cut_at`/`Run::crossings` + `geom` `EndAt::JoinCut` (partial: the rib of a cut past a net's
+domain is PF1671). pin-shape: none.
+
+**Cases (full fillets_pin_tests, against main c63ad9a43; all pin=built unless noted).**
+- Built where main refused: 20fd, 7cb8, 9575, a41d, a746, d1e3, da99 (built sampled,
+  `TraceContraction`).
+- Same as main: the window rims 1e2d, 5a69, 79c0, a07a, the behind cases, 7273, 7985, 6055,
+  ceaf, 62d2d7a4. 641e moves only in the rounding digits of its message.
+- Changed refusal, same rank: 63b3 (unsupported PF1613 -> unsupported geom_rib_needs_general,
+  PF1671), 62d2bfdb (unsupported blend_mitre -> BL16 blend_unrolled NotLine), bd13 (unsupported
+  trace_stalled -> unsupported blend_mitre), df52 (pin=refused; failed blend_corner_solve ->
+  failed blend_rib).
+- Sampled -> certified: 629037fc (`RibTrace` owe dropped). ab8f stays certified after the rebase.
+- Worse, ruled: d097 (built-MISSED -> unsupported geom_run_out, PF1661).
+- blend_replay: the window rim `#d0.002` drops its `MitreNet` owe (truth); the side-edge bulge
+  sweep's `#bulge48`, `#bulge48.05` and `#bulge48.11` now owe `RibTrace` (truth on main; the
+  rib trace's sampled band moves). Fillets corpus and t_rig unchanged.
+
+**Cost (instructions:u, whole single-case run, best of 3, against main).** Behind run-on:
+1a20 51.46M -> 89.81M (1.75x), 4023 129.8M -> 115.3M. First-span cut and trace on the newly
+built cases: 20fd 53.7G (main's refusal) -> 26.7G built; 7cb8 4.86G (main's refusal) -> 81.8G
+built (16.8x). The pin's op cost was not measured.
+
+retries: none (the crossing walk is a search for the first change of side over certified spans,
+not a retry; the first-span cut is step control on a stated bound, ruled 12-07).
+sampled: no new sites; bulge48/48.05/48.11 now owe `RibTrace`; d0.002 and 629037fc drop theirs.
+slow-downs: 1a20 1.75x (Behind run-on); 7cb8 builds at 81.8G against main's 4.86G refusal.
+solidcore bugs: none.
