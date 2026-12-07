@@ -3013,8 +3013,8 @@ fn run<R: Reach>(
 /// edge is `|c'| (κ (x - c) · N - 1)`: the family turns back on the centre's path where
 /// `κ (x - c) · N` passes 1. With the centre `d` from the edge (the middle station's) that can
 /// happen only where `κ d` reaches 1 somewhere and stays under it somewhere else; an edge of
-/// one curvature (a line, a circle) never folds. The extremes of `κ` are certified
-/// ([`Curve::least`], [`Curve::greatest`]) within `tol / d²`, so `κ d` within `tol / d`.
+/// one curvature (a line, a circle) never folds. Where `κ d` crosses 1 is certified as the
+/// zeros of `d κ - 1` ([`Curve::property_zeros`]) to `tol / d`.
 /// A route choice, not a claim: the run on either route is certified by its own march.
 fn planes_may_fold(
     curve: &Curve,
@@ -3024,7 +3024,7 @@ fn planes_may_fold(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    use scx_curve::Measure;
+    use scx_curve::Property;
     // a line's planes are parallel, a circle's curvature is the same all round (kd passes
     // one nowhere): by their definition neither folds, no search asked
     if matches!(curve, Curve::Line(_) | Curve::Circle(_)) || !(d > tol) {
@@ -3045,23 +3045,22 @@ fn planes_may_fold(
         _ => None,
     };
     let curve = continued.as_ref().unwrap_or(curve);
-    let gap = tol / (d * d);
-    // a search with no answer: out of budget or stopped, refused so; a stop of the curve, its
-    // curvature unbounded, may fold; a range or break count the search does not take leaves
-    // the edge's own route, as before this row
-    let decided = |r: Result<scx_curve::Extreme, scx_curve::PropertyError>| match r {
-        Ok(x) => Ok(Some(x.value)),
+    // `κ d` passes 1 exactly where `d κ - 1` (the curve's [`Property::Radius`] of `d`) has a
+    // zero within the run, to `tol / d` (as `κ d` is read); with no zero it stays on one side
+    // all along, and neither side folds (under 1 the planes sweep on, over it they turn back
+    // all along). A threshold, not an extreme: the curvature's greatest and least to `tol /
+    // d²` took minutes on some splines (the search refines every near-flat extreme), where
+    // the zeros are refined only where `κ d` is near 1.
+    match curve.property_zeros(over, Property::Radius(d), tol / d, budget, stop) {
+        Ok(zeros) => Ok(!zeros.is_empty()),
         Err(scx_curve::PropertyError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
-        Err(scx_curve::PropertyError::Stationary { .. }) => Ok(Some(f64::INFINITY)),
         Err(scx_curve::PropertyError::Stopped) => Err(TraceError::Stopped),
-        Err(_) => Ok(None),
-    };
-    let most = decided(curve.greatest(over, Measure::Curvature, gap, budget, stop))?;
-    if !most.is_some_and(|k| k * d >= 1.0) {
-        return Ok(false);
+        // a stop of the curve, its curvature unbounded there, may fold
+        Err(scx_curve::PropertyError::Stationary { .. }) => Ok(true),
+        // a range or break count the search does not take leaves the edge's own route, as
+        // before this row
+        Err(_) => Ok(false),
     }
-    let least = decided(curve.least(over, Measure::Curvature, gap, budget, stop))?;
-    Ok(least.is_some_and(|k| k * d < 1.0))
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
