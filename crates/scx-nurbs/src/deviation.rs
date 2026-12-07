@@ -8,6 +8,7 @@
 //! | `certified_distance` | [`distance`] |
 //! | `certified_distance_by_span`, `SpanDistance` | [`distance_by_span`], [`SpanDistance`] |
 //! | `certified_distance_floor` | [`distance_floor`] |
+//! | `certified_rational_distance_by_span`, `moved_homogeneous`, `span_points` | [`distance_by_span`]: rational curves are bounded by the rational spans below, not by the pin's homogeneous-difference form |
 //! | `interpolation_bound` | [`interpolation_bound`] |
 //! | `certified_hausdorff` | not here: FT1's row names the same-parameter distance; the Hausdorff bound has no row yet |
 //! | `norm_up` | [`norm_up`], for any dimension (the surfaces' distance in `scx-nurbs-surface` uses it too) |

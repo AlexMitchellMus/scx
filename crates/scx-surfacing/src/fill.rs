@@ -20,10 +20,14 @@
 //! The body is proved at the exit ([`crate::exit_since`]), so the patch must close the
 //! body's last hole.
 //!
+//! A crown at G1 or G2 takes the pin's general fill whatever the loop ([`scx_make::iso_fill`],
+//! PF1848), crowned along its own normals clear of the rows its sides hold; at G0 through
+//! points it is refused as the pin refuses it.
+//!
 //! What the pin's general fill does beyond that is refused by name as unsupported, the work
-//! Open in 88 PT32 as built: a crown, points to pass through on a loop that bounds no height
-//! field unless it has four sides meeting at corners (row PF1799 ports that one-patch
-//! layout), G3 and G4, and orders that differ edge to edge.
+//! Open in 88 PT32 as built: the plain crowned patch, points to pass through on a loop that
+//! bounds no height field and that the general fill's layouts do not take, G3 and G4, and
+//! orders that differ edge to edge.
 
 use core::fmt;
 
@@ -44,9 +48,9 @@ use crate::exit::{Featured, exit_since};
 /// The most edges picked, the pin's.
 pub const MAX_PICKS: usize = 10_000;
 /// The least crown, the pin's.
-pub const MIN_CROWN: f64 = -0.9;
+pub const MIN_CROWN: f64 = scx_make::MIN_CROWN;
 /// The greatest crown, the pin's.
-pub const MAX_CROWN: f64 = 3.0;
+pub const MAX_CROWN: f64 = scx_make::MAX_CROWN;
 /// The most points a patch passes through, the pin's.
 pub const MAX_FILL_POINTS: usize = scx_make::MAX_FILL_POINTS;
 
@@ -158,7 +162,9 @@ pub enum FillCause {
         /// How many.
         count: usize,
     },
-    /// A crown other than zero has no fill here yet.
+    /// A crown other than zero on the plain patch (G0 everywhere, no points: the pin's
+    /// crowned height field, `patch_edges_crowned`) has no fill here yet. A crown beside a
+    /// G1 or G2 side takes the general fill ([`scx_repair::patch_loop`], PF1848).
     Crowned {
         /// The crown.
         crown: f64,
@@ -336,7 +342,9 @@ pub fn patch_edges(
     if orders.iter().any(|&g| g != order) {
         return Err(params(FillCause::MixedOrders));
     }
-    if spec.crown != 0.0 {
+    // The plain crowned patch (G0, no points: the pin's `patch_edges_crowned`) is not built
+    // yet; a crown beside a G1 or higher side takes the general fill (PF1848).
+    if spec.crown != 0.0 && order == Continuity::G0 && spec.points.is_empty() {
         return Err(params(FillCause::Crowned { crown: spec.crown }));
     }
     let continuity = match order {
@@ -345,15 +353,16 @@ pub fn patch_edges(
         Continuity::G2 => scx_repair::Continuity::G2,
         g => return Err(params(FillCause::Order { continuity: g })),
     };
-    let patched = patch_loop(body, &picked, continuity, &spec.points, cx).map_err(|e| {
-        let count = spec.points.len();
-        let cause = if count > 0 && beyond_height_field(&e) {
-            FillCause::ThroughPoints { count }
-        } else {
-            FillCause::Patch(e)
-        };
-        fail(Stage::Make, cause)
-    })?;
+    let patched =
+        patch_loop(body, &picked, continuity, &spec.points, spec.crown, cx).map_err(|e| {
+            let count = spec.points.len();
+            let cause = if count > 0 && beyond_height_field(&e) {
+                FillCause::ThroughPoints { count }
+            } else {
+                FillCause::Patch(e)
+            };
+            fail(Stage::Make, cause)
+        })?;
     let hole = patched.holes.into_iter().next().ok_or_else(|| {
         fail(
             Stage::Make,

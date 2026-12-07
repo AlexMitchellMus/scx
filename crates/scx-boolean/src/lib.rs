@@ -68,6 +68,7 @@ mod planar;
 mod points;
 mod quadric;
 mod reading;
+mod seam_strip;
 mod section;
 mod split;
 mod split_faces;

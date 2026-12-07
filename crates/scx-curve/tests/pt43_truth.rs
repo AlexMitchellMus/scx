@@ -128,6 +128,34 @@ fn an_arc_is_within_its_sagitta_of_its_chord() {
     assert!(!near(&arc, ai, &chord, ci, sagitta * 0.99));
 }
 
+/// The pin's `Curve::piece_tube` (#19680): an arc of half-angle `h` lies within its tube,
+/// whose segment is its chord and whose radius is at least the sagitta `1 - cos h` (the
+/// arc's middle is that far from the chord) and at most the hull corner's distance
+/// `1 / cos h - cos h`, rounding aside. A segment's tube is itself; a reversed or infinite
+/// interval has none.
+#[test]
+fn an_arc_lies_in_its_piece_tube() {
+    let h: f64 = 0.4;
+    let arc = circle([0.0; 3], 1.0);
+    let ([a, b], rho) = arc.piece_tube(-h, h).unwrap();
+    assert!(a.distance(Point3::new(h.cos(), -h.sin(), 0.0)) < 1e-15);
+    assert!(b.distance(Point3::new(h.cos(), h.sin(), 0.0)) < 1e-15);
+    assert!(rho >= 1.0 - h.cos());
+    assert!(rho <= 1.0 / h.cos() - h.cos() + 1e-12);
+    let axis = b - a;
+    for i in 0..=64 {
+        let p = arc.point(-h + 2.0 * h * f64::from(i) / 64.0);
+        let s = ((p - a).dot(axis) / axis.dot(axis)).clamp(0.0, 1.0);
+        assert!(p.distance(a + axis * s) <= rho, "i {i}");
+    }
+    let seg = line([1.0, 2.0, 3.0], [4.0, 0.0, 0.0]);
+    let ([p, q], r) = seg.piece_tube(0.0, 1.0).unwrap();
+    assert_eq!((p, q), (seg.point(0.0), seg.point(1.0)));
+    assert!(r < 1e-14);
+    assert_eq!(arc.piece_tube(h, -h), None);
+    assert_eq!(arc.piece_tube(0.0, f64::INFINITY), None);
+}
+
 /// The rational quadratic quarter circle and the circle over the quarter: the same points.
 /// The radius is past the hulls' sagitta at the piece cap (`MAX_PIECES` pieces of a
 /// quarter turn, each about `h^2 / 8` from its chord).

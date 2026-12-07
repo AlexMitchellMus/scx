@@ -409,3 +409,110 @@ fn checked(b: &Brep) {
     assert!(report.list.is_empty(), "{:?}", report.list);
     assert_eq!(report.class, scx_check::Class::Solid);
 }
+
+/// A cylinder of radius `r` and height `h` standing on `(x, y, z)` along z.
+fn mill(at: [f64; 3], r: f64, h: f64) -> Brep {
+    let f = Frame::new(p(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+    scx_make::cylinder(&f, mm(r), mm(h), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// `stock` less `tool`.
+fn cut(stock: &Brep, tool: &Brep) -> Brep {
+    with_cx(|cx| scx_boolean::boolean(stock, tool, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// The pin's `an_end_mill_taken_round_a_rounded_corner` (`swept_volume_along`, its
+/// `PathPiece::Arc` slid round an arc without turning): a flat end mill slid round a rounded
+/// corner path (two sides and two quarter arcs) in a plate. The pin's arc of a body of
+/// revolution about a line along the arc's axis is its turn about the arc's centre
+/// (`slides_round_as_turned`): the two differ by a turn about the body's own line, which
+/// leaves it where it is. So here the arcs are [`Motion::Turn`] pieces. The groove is 6 wide
+/// and 3 deep along the centre line (40 straight, 2 (pi/2) 10 round) with half a disc at each
+/// end, closed form `60 60 15 - 3 (6 (40 + 10 pi) + 9 pi)`.
+#[test]
+fn an_end_mill_taken_round_a_rounded_corner() {
+    let plate = boxed([0.0, 60.0], [0.0, 60.0], [-15.0, 0.0]);
+    let tool = mill([20.0, 10.0, -3.0], 3.0, 20.0);
+    let arc = |c: [f64; 2]| Motion::Turn {
+        origin: p(c[0], c[1], 0.0),
+        axis: Vec3::Z,
+        angle: PI / 2.0,
+    };
+    let path = [
+        Motion::Translate(v(20.0, 0.0, 0.0)),
+        arc([40.0, 20.0]),
+        Motion::Translate(v(0.0, 20.0, 0.0)),
+        arc([40.0, 40.0]),
+    ];
+    let s = pieces(&tool, &path).unwrap();
+    assert_eq!(s.route, Route::Pieces);
+    let groove = cut(&plate, &s.body);
+    let want = 60.0 * 60.0 * 15.0 - 3.0 * (6.0 * (40.0 + 10.0 * PI) + 9.0 * PI);
+    close(volume(&groove), want);
+    checked(&groove);
+}
+
+/// The pin's `a_flat_end_mill_profile` (brep-bench `cnc/flat-end-mill-profile`): a flat end
+/// mill of radius 3 round a cross's outline, its corners rounded to 6 (left turns about +z,
+/// right about -z), at three depths, plunged first and lifted last. The pin's volume,
+/// 147468.74388142145, is `120 90 15 - 2 r d L` summed over the three depths' laps and the
+/// plunge (`L` the centre line's length).
+#[test]
+fn a_flat_end_mill_profile() {
+    let plate = boxed([0.0, 120.0], [0.0, 90.0], [-15.0, 0.0]);
+    let tool = mill([60.0, 10.0, 5.0], 3.0, 20.0);
+    let cross: [[f64; 2]; 12] = [
+        [45.0, 10.0],
+        [75.0, 10.0],
+        [75.0, 30.0],
+        [100.0, 30.0],
+        [100.0, 60.0],
+        [75.0, 60.0],
+        [75.0, 80.0],
+        [45.0, 80.0],
+        [45.0, 60.0],
+        [20.0, 60.0],
+        [20.0, 30.0],
+        [45.0, 30.0],
+    ];
+    let step = |a: f64, b: f64| (b - a).signum() * f64::from(u8::from(a != b));
+    let mut lap = Vec::new();
+    let mut at = [60.0, 10.0];
+    let n = cross.len();
+    for k in 1..=n {
+        let (a, w, b) = (cross[k - 1], cross[k % n], cross[(k + 1) % n]);
+        let d_in = [step(a[0], w[0]), step(a[1], w[1])];
+        let d_out = [step(w[0], b[0]), step(w[1], b[1])];
+        let t1 = [w[0] - 6.0 * d_in[0], w[1] - 6.0 * d_in[1]];
+        lap.push(Motion::Translate(v(t1[0] - at[0], t1[1] - at[1], 0.0)));
+        let left = d_in[0] * d_out[1] - d_in[1] * d_out[0] > 0.0;
+        let nrm = if left {
+            [-d_in[1], d_in[0]]
+        } else {
+            [d_in[1], -d_in[0]]
+        };
+        lap.push(Motion::Turn {
+            origin: p(t1[0] + 6.0 * nrm[0], t1[1] + 6.0 * nrm[1], 0.0),
+            axis: v(0.0, 0.0, if left { 1.0 } else { -1.0 }),
+            angle: PI / 2.0,
+        });
+        at = [w[0] + 6.0 * d_out[0], w[1] + 6.0 * d_out[1]];
+    }
+    lap.push(Motion::Translate(v(60.0 - at[0], 10.0 - at[1], 0.0)));
+    let mut path = vec![Motion::Translate(v(0.0, 0.0, -8.0))];
+    for drop in [-3.0, -3.0, 0.0] {
+        path.extend(lap.iter().copied());
+        if drop != 0.0 {
+            path.push(Motion::Translate(v(0.0, 0.0, drop)));
+        }
+    }
+    path.push(Motion::Translate(v(0.0, 0.0, 14.0)));
+    let s = pieces(&tool, &path).unwrap();
+    let profiled = cut(&plate, &s.body);
+    close(volume(&profiled), 147_468.743_881_421_45);
+    checked(&profiled);
+}

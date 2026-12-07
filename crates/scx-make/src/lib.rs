@@ -94,9 +94,9 @@ pub use nurbs_solid::{NurbsSolidFaces, NurbsSolidFault, nurbs_solid};
 pub use patch::{
     AcrossFace, CORNER_TOLERANCE, CoonsCurve, CoonsData, CoonsFaces, Corners, CurvatureJump,
     CurvedFaces, FADE_SHARE, G1_ANGLE, GordonFaces, GordonFit, HeldGordonFaces, HeldLoftFaces,
-    InnerJoin, IsoAchieved, IsoFaces, IsoLayout, IsoSpec, LoftCurvesFaces, MAX_CURVES,
-    MAX_FILL_POINTS, MAX_ISO_SPANS, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CURVES,
-    MIN_SIDES, MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation,
+    InnerJoin, IsoAchieved, IsoFaces, IsoLayout, IsoSpec, LoftCurvesFaces, MAX_CROWN, MAX_CURVES,
+    MAX_FILL_POINTS, MAX_ISO_SPANS, MAX_MATCHED_SPANS, MAX_SIDES, MAX_STRENGTH, MIN_CROWN,
+    MIN_CURVES, MIN_SIDES, MIN_STRENGTH, MatchedAcross, MatchedFill, MatchedSpec, MatchedStation,
     MatchedStationsFn, NSidedFaces, Neighbour, OuterJoin, PatchError, PatchRefusal, PatchSide,
     PatchUnsupported, TWIST_TOLERANCE, Tangency, TangentFaces, chain_side, coons, coons_bicubic,
     coons_chamfer, cross_derivative, fill_matched, fit_cross_ends, gordon, gordon_across, iso_fill,
