@@ -80,6 +80,10 @@ fn p(x: f64, y: f64) -> Point2 {
 
 /// The closed (rho, z) profile turned a full turn about the z axis.
 fn turned(segs: Vec<Segment>) -> Brep {
+    turned_by(segs, scx_make::Turn::Full)
+}
+
+fn turned_by(segs: Vec<Segment>, turn: scx_make::Turn) -> Brep {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
     let up = Frame::new(
         Point3::ORIGIN,
@@ -87,14 +91,9 @@ fn turned(segs: Vec<Segment>) -> Brep {
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
-    scx_make::revolve(
-        &region,
-        &up,
-        scx_make::Turn::Full,
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap()
-    .body
+    scx_make::revolve(&region, &up, turn, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
 }
 
 fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
@@ -728,8 +727,9 @@ fn a_chamfer_on_a_shaft_flat_deleted_gives_the_flatted_shaft() {
 
 /// `b` with its face on the cylinder of radius `r` round the whole turn given as the
 /// cylinder's exact NURBS form over the turn and `0 <= v <= h`, closed in `u` (its ends one
-/// circle), its pcurves fitted.
-fn with_nurbs_side(b: &Brep, h: f64) -> Brep {
+/// circle), its pcurves fitted. With `turn_in_v`, the form's parameters exchanged and its
+/// height reversed (the same normal): closed in `v`, its seam along `u`.
+fn with_nurbs_side(b: &Brep, h: f64, turn_in_v: bool) -> Brep {
     use scx_num::extent2d::Extent2d;
     use scx_surface::Surface;
     let f = b
@@ -741,7 +741,11 @@ fn with_nurbs_side(b: &Brep, h: f64) -> Brep {
     };
     let period = 2.0 * PI * c.radius().mm();
     let over = Extent2d::from_bounds(0.0, 0.0, period, h).unwrap();
-    let n = std::sync::Arc::new(c.to_nurbs(&over).unwrap()).with_smooth_periods();
+    let mut form = c.to_nurbs(&over).unwrap();
+    if turn_in_v {
+        form = form.swapped().reversed(scx_nurbs_surface::ParamAxis::U);
+    }
+    let n = std::sync::Arc::new(form).with_smooth_periods();
     let id = f.id();
     let doc = doc();
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -762,7 +766,7 @@ fn with_nurbs_side(b: &Brep, h: f64) -> Brep {
 fn an_open_keyway_in_a_nurbs_shaft_deleted_gives_the_shaft() {
     let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
     let b = minus(&shaft, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
-    let b = with_nurbs_side(&b, 20.0);
+    let b = with_nurbs_side(&b, 20.0, false);
     assert_eq!(class(&b), Class::Solid);
     let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
     assert_eq!(g.len(), 4);
@@ -781,9 +785,91 @@ fn an_open_keyway_in_a_nurbs_shaft_deleted_gives_the_shaft() {
 fn a_keyway_open_below_in_a_nurbs_shaft_deleted_gives_the_shaft() {
     let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
     let b = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 13.0]));
-    let b = with_nurbs_side(&b, 20.0);
+    let b = with_nurbs_side(&b, 20.0, false);
     let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 12.0]);
     assert_eq!(g.len(), 4);
     let done = healed(&b, &g, PI * 25.0 * 20.0);
     assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The NURBS shaft's keyway open through the top with the side's form closed in `v` (its
+/// parameters exchanged, the seam along `u`): the band runs along `u`, beyond the top's
+/// chain, as the pin's `extended_sides` leaves the closed `v`. The shaft again.
+#[test]
+fn an_open_keyway_in_a_nurbs_shaft_turning_in_v_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let b = with_nurbs_side(&b, 20.0, true);
+    assert_eq!(class(&b), Class::Solid);
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// A barrel: the region under the ellipse arc `x = 5 cos phi`, `z = 10 + 50/3 sin phi` from
+/// `(4, 0)` to `(4, 20)`, turned about `z`. Its side is the revolution of the ellipse arc (a
+/// procedural surface), round the whole turn; its volume `pi int x^2 dz = 440 pi`.
+fn barrel() -> Brep {
+    turned(barrel_profile())
+}
+
+fn barrel_profile() -> Vec<Segment> {
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(4.0, 0.0)),
+        Segment::Ellipse {
+            centre: p(0.0, 10.0),
+            major: scx_num::vector2d::Vec2::new(5.0, 0.0),
+            ratio: 10.0 / 3.0,
+            start: p(4.0, 0.0),
+            end: p(4.0, 20.0),
+            sense: Sense::Forward,
+        },
+        Segment::line(p(4.0, 20.0), p(0.0, 20.0)),
+        Segment::line(p(0.0, 20.0), p(0.0, 0.0)),
+    ];
+    segs
+}
+
+/// PF1239: a keyway open through the barrel's top (`-1 <= x <= 1, y <= -3, z >= 8`). Its four
+/// faces deleted, the two neighbours (the procedural side round its whole turn and the top
+/// disc) are no lens's: the pin's extended-surface rebuild extends the side (its generator
+/// continued, its turn left) and keeps the band beyond the top's chain. The barrel, `440 pi`,
+/// three faces (the pin's four: it keeps the side's seam split).
+#[test]
+fn an_open_keyway_in_a_barrel_deleted_gives_the_barrel() {
+    let whole = barrel();
+    close(vol(&whole), 440.0 * PI);
+    assert!(
+        whole
+            .faces()
+            .any(|f| matches!(f.surface(), scx_surface::Surface::Procedural(_)))
+    );
+    let b = minus(&whole, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, 440.0 * PI);
+    assert_eq!(done.body.faces().count(), 3);
+}
+
+/// PF1239: the keyway open through the top of a barrel turned only over `-2.5 <= phi <= 2.5`
+/// (its side a procedural face short of the whole turn, `5/(2 pi)` of the barrel's volume,
+/// `1100`). The side's ring is its surface extended past every side by its own extension
+/// (the generator continued, the turn widened), less the face: the pin's
+/// `ext_surface_rebuild` on a procedural neighbour. The part barrel, five faces.
+#[test]
+fn an_open_keyway_in_a_part_barrel_deleted_gives_the_part_barrel() {
+    let whole = turned_by(
+        barrel_profile(),
+        scx_make::Turn::Partial {
+            from: -2.5,
+            to: 2.5,
+        },
+    );
+    close(vol(&whole), 1100.0);
+    let b = minus(&whole, &block_at([-1.0, -10.0, 8.0], [2.0, 7.0, 20.0]));
+    let g = faces_in(&b, [-1.0, -5.0, 8.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, 1100.0);
+    assert_eq!(done.body.faces().count(), 5);
 }
