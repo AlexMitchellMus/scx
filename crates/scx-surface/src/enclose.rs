@@ -24,6 +24,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::patch::{Jet, Jet1, Patch};
+use crate::procedural::dual::D1;
 use crate::surface::Surface;
 use crate::{Definition, Generator, Motion, Procedural, Sweep, cone, sphere, torus};
 
@@ -950,11 +951,113 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
             Ivl::hull,
         )?
     };
+    // The partials are enclosed from the definition, read once in a dual number over
+    // intervals (as an offset reads its base): the mean-value form about each part's middle,
+    // met with the range above, falls as the square of the part where the net's range stops
+    // at its bound, and the partials let a search prove a part monotone (PF1689: a coil's
+    // tight box halved every cell near its extremes down to the depth cap).
+    if let Some(slopes) = definition_along(p, d, uv) {
+        return Some(Along {
+            range: meet(range, slopes.range),
+            ..slopes
+        });
+    }
     Some(Along {
         range,
         du: Ivl::whole(),
         dv: Ivl::whole(),
     })
+}
+
+/// A procedural surface's [`Along`] over `uv` from its definition: over each part (cut at
+/// [`Procedural::cuts`]) the partials `d . S_u` and `d . S_v` ([`definition_slopes`]) and the
+/// mean-value range `d . S(m) + (d . S_u) [-hu, hu] + (d . S_v) [-hv, hv]` about the part's
+/// middle `m`, the point `S(m)` enclosed by the definition in intervals; the hull over the
+/// parts. `None` where a kind has no slopes or a value is not finite.
+fn definition_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
+    let (cu, cv) = p.cuts(1);
+    let us = parts((uv.min().x, uv.max().x), cu)?;
+    let vs = parts((uv.min().y, uv.max().y), cv)?;
+    let mut out: Option<Along> = None;
+    for &(v0, v1) in &vs {
+        let vi = Ivl::new(v0, v1);
+        for &(u0, u1) in &us {
+            let ui = Ivl::new(u0, u1);
+            let near = Point2::new(u0, v0);
+            let (su, sv) = definition_slopes(p, ui, vi, near)?;
+            let du = dot_ivl(d, Point3::new(su.x, su.y, su.z));
+            let dv = dot_ivl(d, Point3::new(sv.x, sv.y, sv.z));
+            let (mu, mv) = (ui.mid(), vi.mid());
+            let at = dot_ivl(d, p.eval(Ivl::from(mu), Ivl::from(mv), near));
+            let (hu, hv) = (ivl_half(ui, mu), ivl_half(vi, mv));
+            let range = at + du * Ivl::new(-hu, hu) + dv * Ivl::new(-hv, hv);
+            if !(range.is_finite() && du.is_finite() && dv.is_finite()) {
+                return None;
+            }
+            let a = Along { range, du, dv };
+            out = Some(out.map_or(a, |o| o.hull(a)));
+        }
+    }
+    out
+}
+
+/// Enclosures of `S_u` and `S_v` over `ui x vi` (one part: within one arc of each cut) from
+/// the definition, the generator's point and derivatives over the part read from its interval
+/// jet. A screw sweep's partials are [`Screw::partials_over`](crate::Screw)'s (as
+/// `screw_normal` reads them); a drafted wall's are its line's ([`DraftWall::column_over`],
+/// a NURBS or line generator); any other kind's are its placing formula
+/// ([`Procedural::placed`]) read in [`D1`] over [`Ivl`], the generator's point carrying its
+/// derivative. (Not the definition's own evaluation in [`D1`]: a NURBS generator over several
+/// spans and a screw's turn are enclosed from their ends or control points, which pass no
+/// partials.) `None` for a drafted conic, an in-volume surface, a blend and an offset.
+fn definition_slopes(
+    p: &Procedural,
+    ui: Ivl,
+    vi: Ivl,
+    near: Point2,
+) -> Option<(Vec3<Ivl>, Vec3<Ivl>)> {
+    let zero = Ivl::from(0.0);
+    if let Definition::DraftWall(w) = p.definition() {
+        let (g, g1, g2) = match w.generator() {
+            Generator::Line { origin, direction } => {
+                let d = direction.map(Ivl::from);
+                (
+                    origin.map(Ivl::from) + d * ui,
+                    d,
+                    Vec3::new(zero, zero, zero),
+                )
+            }
+            Generator::Nurbs(n) => {
+                let (g, [g1, g2]) = n.jet_over::<Ivl, 2>(ui, Approach::Above);
+                (
+                    Point3::from_array(g),
+                    Vec3::from_array(g1),
+                    Vec3::from_array(g2),
+                )
+            }
+            Generator::Conic { .. } => return None,
+        };
+        let (g, w_line) = w.column_over(g, g1, g2);
+        let s = w.at(g, w_line, D1::v(vi));
+        return Some((s.map(|c| c.du).to_vec(), s.map(|c| c.dv).to_vec()));
+    }
+    let (g, axis) = p.generator_along()?;
+    let on_u = axis == ParamAxis::U;
+    let (pt, dp) = generator_jet(&g, if on_u { ui } else { vi });
+    if let Definition::Sweep(s) = p.definition()
+        && let Motion::Screw(m) = s.motion()
+    {
+        return Some(m.partials_over(ui, pt, dp));
+    }
+    // the generator's point, its derivative along the axis it runs in
+    let dual = |v: Ivl, dv: Ivl| D1 {
+        v,
+        du: if on_u { dv } else { zero },
+        dv: if on_u { zero } else { dv },
+    };
+    let g = Point3::new(dual(pt.x, dp.x), dual(pt.y, dp.y), dual(pt.z, dp.z));
+    let s = p.placed(D1::u(ui), D1::v(vi), g, near)?;
+    Some((s.map(|c| c.du).to_vec(), s.map(|c| c.dv).to_vec()))
 }
 
 /// Whether a range needed splitting into its period, and if it did, the joined result.
@@ -1518,6 +1621,141 @@ mod tests {
                     let m = Vec3::new(at.x.mid(), at.y.mid(), at.z.mid());
                     assert!(m.dot(unit) > 0.0, "{m:?} against {unit:?} at {q:?}");
                 }
+            }
+        }
+    }
+
+    /// `along` over each box holds `d . S` and both partials `d . S_u`, `d . S_v` at every
+    /// sample (with a relative slack for the f64 evaluation's own rounding), and returns the
+    /// range's width and the sampled values' spread.
+    fn along_holds(s: &Surface, d: Vec3, b: Extent2d) -> (f64, f64) {
+        let a = s
+            .along(d, b)
+            .unwrap_or_else(|| panic!("no along over {b:?}"));
+        let n = 12;
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for i in 0..=n {
+            for j in 0..=n {
+                let t = |x: f64, y: f64, k: usize| x + (y - x) * (k as f64 / n as f64);
+                let q = Point2::new(t(b.min().x, b.max().x, i), t(b.min().y, b.max().y, j));
+                let jet = s.jet::<1>(q, [Approach::Above; 2]);
+                let read = |i: usize, j: usize| {
+                    jet.get(i, j)
+                        .unwrap_or_else(|| panic!("no partial {i} {j}"))
+                };
+                let p = s.point(q);
+                (lo, hi) = (lo.min(d.dot(p.to_vec())), hi.max(d.dot(p.to_vec())));
+                for (x, r, what) in [
+                    (d.dot(p.to_vec()), a.range, "point"),
+                    (d.dot(read(1, 0)), a.du, "du"),
+                    (d.dot(read(0, 1)), a.dv, "dv"),
+                ] {
+                    let slack = 1e-9 * (1.0 + x.abs());
+                    assert!(
+                        r.lo - slack <= x && x <= r.hi + slack,
+                        "{what} {x} outside {r:?} at {q:?} over {b:?}"
+                    );
+                }
+            }
+        }
+        (a.range.hi - a.range.lo, hi - lo)
+    }
+
+    /// A procedural wall's slopes come from its definition (PF1689): a screw sweep, a twisted
+    /// path sweep, a cubic revolution and a drafted cubic wall. Over a box they hold the
+    /// partials, so a search can prove a box monotone, and over a small box the range is
+    /// the surface's own spread to first order, where the net's range widened by its
+    /// certified bound never falls below twice that bound.
+    #[test]
+    fn a_walls_slopes_hold_and_its_range_closes_below_the_net_bound() {
+        use crate::frames::{Path, Piece};
+        use crate::{DraftWall, PathMotion, Revolution, Screw, Sweep};
+        use scx_curve::{Circle, Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::units::Resolution;
+        use scx_nurbs::NurbsCurve;
+        let ext = |a: f64, b: f64| Extent1d::new(a, b).unwrap_or_else(|| panic!("range"));
+        let res = Resolution::new(mm(1e-3)).unwrap_or_else(|| panic!("res"));
+        // the coil: a 2 mm circle 20 mm out in XZ, about Z at pitch 8 for three turns
+        let cf = Frame::new(Point3::new(20.0, 0.0, 0.0), Vec3::Y, Vec3::X)
+            .unwrap_or_else(|| panic!("frame"));
+        let circle = Curve::Circle(
+            Circle::new(cf, mm(2.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}")),
+        );
+        let tau = core::f64::consts::TAU;
+        let screw = Screw::new(Point3::ORIGIN, Vec3::Z, 8.0, ext(0.0, 3.0 * tau), None, res)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let coil = Sweep::new(&circle, ext(0.0, tau), screw).unwrap_or_else(|e| panic!("{e}"));
+        // a square's side swept along a line with a quarter turn of twist
+        let side = Curve::Line(
+            Line::through(Point3::new(-1.0, -1.0, 0.0), Point3::new(1.0, -1.0, 0.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let path = Path::new(
+            &[Piece::Line {
+                from: Point3::ORIGIN,
+                to: Point3::new(0.0, 0.0, 10.0),
+            }],
+            res,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+        let m = PathMotion::new(path, 0.5 * core::f64::consts::PI, 1.0, res)
+            .unwrap_or_else(|e| panic!("{e}"));
+        let twisted = Sweep::new(&side, ext(0.0, 1.0), m).unwrap_or_else(|e| panic!("{e}"));
+        // a two-span cubic revolved about Z and drafted up Z
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0])
+            .unwrap_or_else(|e| panic!("{e}"));
+        let pts = vec![
+            [10.0, 0.0, 0.0],
+            [10.0, 4.0, 1.0],
+            [7.0, 9.0, 3.0],
+            [2.0, 10.0, 2.0],
+            [0.5, 10.0, 4.0],
+        ];
+        let cubic = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(k, pts, None).unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let revolved = Procedural::new(
+            Revolution::new(&cubic, ext(0.0, 1.0), Point3::ORIGIN, Vec3::Z)
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let flat = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0])
+                    .unwrap_or_else(|e| panic!("{e}")),
+                vec![
+                    [10.0, 0.0, 0.0],
+                    [10.0, 4.0, 0.0],
+                    [7.0, 9.0, 0.0],
+                    [2.0, 10.0, 0.0],
+                    [0.0, 10.0, 0.0],
+                ],
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        ));
+        let drafted = Procedural::new(
+            DraftWall::new(&flat, ext(0.0, 1.0), Vec3::Z, 0.2, ext(0.0, 3.0), res)
+                .unwrap_or_else(|e| panic!("{e}")),
+        );
+        let dirs = [Vec3::X, Vec3::Z, Vec3::new(0.3, -0.5, 0.8)];
+        let swept = [coil, twisted].map(Procedural::new);
+        for p in swept.into_iter().chain([revolved, drafted]) {
+            let p = p.unwrap_or_else(|e| panic!("{e}"));
+            let bound = p.bound();
+            let e = p.net().domain();
+            let s: Surface = p.into();
+            let (u0, v0, u1, v1) = (e.min().x, e.min().y, e.max().x, e.max().y);
+            for d in dirs {
+                along_holds(&s, d, e);
+                along_holds(&s, d, uv(u0, v0, 0.5 * (u0 + u1), 0.5 * (v0 + v1)));
+                let (hu, hv) = (1e-6 * (u1 - u0), 1e-6 * (v1 - v0));
+                let (mu, mv) = (0.37 * u0 + 0.63 * u1, 0.41 * v0 + 0.59 * v1);
+                let (w, spread) = along_holds(&s, d, uv(mu, mv, mu + hu, mv + hv));
+                assert!(
+                    w <= 1.01 * spread + 1e-12,
+                    "{w} against the spread {spread} (net bound {bound}) along {d:?}"
+                );
             }
         }
     }
