@@ -7,6 +7,7 @@
 //! is valid, and nothing later checks it again.
 
 use core::fmt;
+use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use scx_num::domain::ParamDomain;
@@ -430,6 +431,32 @@ impl<const D: usize> NurbsSurface<D> {
     #[must_use]
     pub fn weighted_points(&self) -> Option<&Net<[f64; D]>> {
         self.rational.as_ref().map(|r| &r.weighted)
+    }
+
+    /// The same surface with its weights multiplied by the power of two that brings the
+    /// largest into `[1, 2)` ([`scx_nurbs::weights_near_one`]), on the same knots and periods:
+    /// the surface itself where they are already so (or it is not rational); `None` where the
+    /// scaling is not exact.
+    #[must_use]
+    pub fn weights_near_one(&self) -> Option<Cow<'_, Self>> {
+        let Some(weights) = self.weights() else {
+            return Some(Cow::Borrowed(self));
+        };
+        match scx_nurbs::weights_near_one(weights.points())? {
+            Cow::Borrowed(_) => Some(Cow::Borrowed(self)),
+            Cow::Owned(scaled) => {
+                let mut it = scaled.into_iter();
+                let weights = weights.map(|_| it.next().unwrap_or(f64::NAN));
+                Self::new(
+                    self.u.clone(),
+                    self.v.clone(),
+                    self.points.clone(),
+                    Some(weights),
+                )
+                .ok()
+                .map(|n| Cow::Owned(n.with_periods_of(self.period)))
+            }
+        }
     }
 
     /// The same surface with the control points `points` (a net of the same shape), on the
