@@ -2585,18 +2585,8 @@ fn check(along: Extent1d, tolerance: f64, fit: NetFit) -> Result<(), NetError> {
 /// every halving of the plain middle.
 fn cuts(spine: &Curve, along: Extent1d) -> Vec<f64> {
     let (t0, t1) = (along.min(), along.max());
-    let own = match spine {
-        Curve::Nurbs(n) => {
-            let d = n.knot_vector().domain();
-            [d.min(), d.max()].map(|t| Some(t).filter(|&t| t0 < t && t < t1))
-        }
-        _ => [None; 2],
-    };
-    let [first, last] = own;
     let mut out = vec![t0];
-    out.extend(first);
-    out.extend(breaks::spine_knots(spine, t0, t1));
-    out.extend(last);
+    out.extend(breaks::net_breaks(spine, t0, t1));
     out.push(t1);
     out
 }

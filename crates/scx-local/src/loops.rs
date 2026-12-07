@@ -656,8 +656,8 @@ impl Lobes {
 }
 
 /// `seg` less the length `s` at its start and its end, where asked: `None` where it is not
-/// longer than four such lengths, or is neither a line nor of a circle. An arc with equal
-/// ends is a whole circle started there.
+/// longer than four such lengths, or is neither a line nor of a circle or an ellipse. An arc
+/// with equal ends is a whole circle started there; an ellipse arc is cut by its parameter.
 fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
     if !(start || end) {
         return Some(*seg);
@@ -698,6 +698,41 @@ fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
                     if end { turn(centre, b, -by) } else { b },
                     sense,
                 )
+            })
+        }
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            sense,
+            ..
+        } => {
+            // Cut by the parameter: `s` over the speed `|d/dφ|` at each end, a step along the
+            // ellipse within a small fraction of `s` of the length `s` while `s` is small
+            // against its curvature radius; the cut ends lie on the ellipse.
+            let (p0, sweep) = seg.ellipse_angles()?;
+            let minor = Vec2::new(-major.y, major.x) * ratio;
+            let at = |phi: f64| {
+                let (sin, cos) = fmath::sin_cos(phi);
+                (
+                    centre + major * cos + minor * sin,
+                    (minor * cos - major * sin).length(),
+                )
+            };
+            let p1 = p0 + sweep;
+            let shortest = major.length().min(minor.length());
+            let dir = sweep.signum();
+            let (_, v0) = at(p0);
+            let (_, v1) = at(p1);
+            let a = if start { p0 + dir * s / v0 } else { p0 };
+            let b = if end { p1 - dir * s / v1 } else { p1 };
+            (sweep.abs() * shortest > 4.0 * s && v0 > 0.0 && v1 > 0.0).then(|| Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                start: at(a).0,
+                end: at(b).0,
+                sense,
             })
         }
         _ => None,
@@ -1161,6 +1196,8 @@ struct Piece<'c> {
     bx: Bx,
     /// The [`RUN_DIRS`] the piece advances along in the loop's sense.
     mask: u16,
+    /// The enclosure of the pcurve's tangent over `a..b`, along the pcurve (not the use).
+    tan: Option<Vec2<Ivl>>,
 }
 
 /// The piece of `curve` over `ab`, its box lifted by `off`, scaled by `sc` ([`uv_scale`])
@@ -1181,6 +1218,7 @@ fn piece(
         j.point.x.add_ulp(Ivl::from(off.x)).mul_ulp(su),
         j.point.y.add_ulp(Ivl::from(off.y)).mul_ulp(sv),
     );
+    let tan = j.d.first().copied();
     let mut mask = j.d.first().map_or(0, |&d| {
         advance_mask(Vec2::new(d.x.mul_ulp(su), d.y.mul_ulp(sv)))
     });
@@ -1201,6 +1239,7 @@ fn piece(
             y1: p.y.hi + pad,
         },
         mask,
+        tan,
     }
 }
 
@@ -1316,11 +1355,54 @@ fn along(ring: &Ring<'_>, runs: &[Runs], i: usize, j: usize, shift: [i64; 2]) ->
     }
     let same_edge =
         shift != [0, 0] && ring.pieces.get(i).map(|p| p.edge) == ring.pieces.get(j).map(|p| p.edge);
-    if joint || same_edge {
+    if shift == [0, 0] && (one_way(ring, i, j) || one_way(ring, j, i)) {
+        Along::OneRun
+    } else if joint || same_edge {
         Along::Joint
     } else {
         Along::Far
     }
+}
+
+/// Whether the pieces of `ring` from `from` on round to `to`, every joint between them
+/// unbroken, all advance along one direction: the sum of the first's and the last's unit
+/// middle tangents, each piece's tangent enclosure strictly on its positive side. The loop
+/// then runs strictly forward along it from the one to the other, so the two meet nowhere:
+/// a sharp corner between two runs, which turns by more than the [`RUN_DIRS`] cover (about
+/// 153 degrees), read as one run (PF1998: a wall cut where the foot crosses its top rim, at
+/// a corner of 14 degrees).
+// perf: a pass over the pieces between, only for two pieces of one loop whose boxes meet
+// and that no run along RUN_DIRS covers.
+fn one_way(ring: &Ring<'_>, from: usize, to: usize) -> bool {
+    let n = ring.pieces.len();
+    if n == 0 {
+        return false;
+    }
+    // The tangent's enclosure over piece `k`, in the loop's sense.
+    let tangent = |k: usize| -> Option<(Vec2<Ivl>, f64)> {
+        let p = ring.pieces.get(k % n)?;
+        Some((p.tan?, if p.rev { -1.0 } else { 1.0 }))
+    };
+    let unit_mid = |(d, s): (Vec2<Ivl>, f64)| {
+        let v = Vec2::new(s * 0.5 * (d.x.lo + d.x.hi), s * 0.5 * (d.y.lo + d.y.hi));
+        let l = v.length();
+        (l > 0.0 && l.is_finite()).then(|| v * (1.0 / l))
+    };
+    let (Some(a), Some(b)) = (
+        tangent(from).and_then(unit_mid),
+        tangent(to).and_then(unit_mid),
+    ) else {
+        return false;
+    };
+    let w = a + b;
+    let span = (to + n - from) % n;
+    (0..=span).all(|step| {
+        let k = from + step;
+        (step == span || ring.joined.get(k % n).copied().unwrap_or(false))
+            && tangent(k).is_some_and(|(d, s)| {
+                (Ivl::from(s * w.x) * d.x + Ivl::from(s * w.y) * d.y).lo > 0.0
+            })
+    })
 }
 
 /// The largest speed of a rational quadratic quarter arc of a unit circle over a unit

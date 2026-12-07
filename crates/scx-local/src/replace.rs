@@ -302,6 +302,19 @@ pub fn replace_faces(
         }
         None => done,
     };
+    // A curved face whose one loop crosses itself (a boss's wall whose foot rises past its own
+    // top rim, PF1998) is rebuilt with the lens cut off by its walls' meet.
+    // perf: the uv loops of each curved face of one loop met again are read once more here
+    // (loops_hold reads them again below), and a face found crossing itself pays the
+    // meetings of each pair of its edges and one section.
+    let done = match crate::crossing::resolve_loops_crossing_themselves(&done.body, &touched, cx)? {
+        Some(r) => {
+            let changes = done.changes.then(r.changes, &r.body, |o| o);
+            let work = done.report.work.saturating_add(r.report.work);
+            Done::new(r.body, changes, Report::empty(work))
+        }
+        None => done,
+    };
     loops_hold(&done.body, &touched)?;
     Ok(done)
 }
@@ -1342,6 +1355,30 @@ pub(crate) fn judge_loops(
         }
     }
     Ok(())
+}
+
+/// Whether curved face `f` of one loop is found by [`judge_loops`]' reading of its uv loop to
+/// cross or touch itself: its uv segments crossing within the loop, or, where they cannot be
+/// read, their boxes near each other within it.
+pub(crate) fn uv_loop_crosses_itself(made: &Brep, f: FaceId) -> bool {
+    let Some(face) = made.face(f) else {
+        return false;
+    };
+    if matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
+        return false;
+    }
+    let zone = made.resolution().zone().mm();
+    let Some(mut loops) = uv_loops(face, zone) else {
+        return matches!(uv_boxes_apart(face, zone), BoxVerdict::NearItself);
+    };
+    if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
+        return false;
+    }
+    let outer = loops.remove(0);
+    matches!(
+        Region::new(outer, loops, made.resolution()),
+        Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b }) if a.in_loop == b.in_loop
+    )
 }
 
 /// Whether plane face `f` still bounds a region where its loops pass a vertex more than once,
