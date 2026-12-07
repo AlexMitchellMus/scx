@@ -450,3 +450,47 @@ fn a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds() {
         }
     }
 }
+
+/// Two rounds of one radius on the two top edges of a box that meet at a vertex, asked as
+/// two separate blends (their rails on the shared top face end at the corner vertex, a
+/// meeting at an end of both rails: row `LP1-NG7`, TG19), build as asked in one: no
+/// split, the box's six faces and the two rounds. The volume is closed-form: the two
+/// removed strips `A l` each less their overlap at the mitre, `r^3 (5/3 - pi/2)`.
+#[test]
+fn two_rounds_meeting_at_a_corner_split_nothing() {
+    let l = 20.0;
+    let b = boxed([0.0; 3], [l, l, l]);
+    let along_x = edges_where(&b, |p| (p.y).abs() < 1e-9 && (p.z - l).abs() < 1e-9);
+    let along_y = edges_where(&b, |p| (p.x - l).abs() < 1e-9 && (p.z - l).abs() < 1e-9);
+    assert_eq!((along_x.len(), along_y.len()), (1, 1));
+    let round = |edges: Vec<EdgeId>, r: f64| BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let r = 2.0;
+    let build = |asks: &[BlendAsk]| {
+        with_cx(|cx| blend_with(&b, asks, &BlendOptions::default(), cx))
+            .unwrap()
+            .done
+            .body
+    };
+    let a = (1.0 - PI / 4.0) * r * r;
+    let want = l * l * l - 2.0 * a * l + r * r * r * (5.0 / 3.0 - PI / 2.0);
+    let both: Vec<EdgeId> = along_x.iter().chain(&along_y).copied().collect();
+    for asks in [
+        vec![round(along_x.clone(), r), round(along_y.clone(), r)],
+        vec![round(both, r)],
+    ] {
+        let out = build(&asks);
+        assert_eq!(out.faces().count(), 8, "no rail was split");
+        // A sphere-like body: Euler's V - E + F = 2 with no vertex of a split rail.
+        let (v, e) = (out.vertices().count(), out.edges().count());
+        assert_eq!(v + 8, e + 2, "V = {v}, E = {e}");
+        assert!(
+            (vol(&out) - want).abs() < 1e-8 * want,
+            "{} vs {want}",
+            vol(&out)
+        );
+    }
+}
