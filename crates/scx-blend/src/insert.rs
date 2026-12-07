@@ -1188,13 +1188,22 @@ fn blend_asked(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     // a swept turn is a ball's: every ask a circular round, decided before anything is read
-    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer)
-    if opts.turn == crate::TurnChoice::Swept
-        && let Some(ask) = asks.iter().position(|a| {
-            a.section != scx_surface::blend::Section::Circle
-                || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
-        })
-    {
+    // (row `PF1376`, the pin's argument check; a chord has no swept turn to answer). An ask may
+    // take a swept turn where one of its edges has a swept rule ([`EdgeTurn`]) or has none
+    // while the blend's turn is swept (the pin's `any_swept` over its `EdgeEndTurns`)
+    let swept_at = |e: &EdgeId| {
+        let mut rules = opts.edge_turns.iter().filter(|t| t.edge == *e).peekable();
+        if rules.peek().is_none() {
+            opts.turn == crate::TurnChoice::Swept
+        } else {
+            rules.any(|t| t.turn == crate::TurnChoice::Swept)
+        }
+    };
+    if let Some(ask) = asks.iter().position(|a| {
+        (a.section != scx_surface::blend::Section::Circle
+            || !matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_)))
+            && a.edges.iter().any(swept_at)
+    }) {
         return Err(InsertError::Plan(PlanError::SweptNotRound { ask }));
     }
     // a straight NURBS edge with no speed at an end is the line it is, by an even parameter,
@@ -1257,7 +1266,15 @@ fn blend_asked(
         mut made,
         fills,
         removed,
-    } = blend_clean(&clean.body, &clean.asks, opts, cx)?;
+    } = blend_clean(
+        &clean.body,
+        &clean.asks,
+        &BlendOptions {
+            edge_turns: clean.turns,
+            ..opts.clone()
+        },
+        cx,
+    )?;
     for m in &mut made {
         m.ask = clean.places.get(m.ask).copied().unwrap_or(m.ask);
     }
