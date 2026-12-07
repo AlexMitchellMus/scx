@@ -248,14 +248,29 @@ fn helical_sweeps_are_refused_by_cause() {
         go(z(), helix(8.0, 3.0, &[(0.0, 0.0), (4.0, 1.0)])).unwrap_err(),
         HelixCause::Law
     );
-    // The axis across the profile's plane and through it: the disc of radius 2 at 20 wraps
-    // all round an axis through (19, 0, 0).
-    let e = sweep_helix(
+    // PF1755: the axis square to the profile's plane and through it (the disc of radius 2 at
+    // 20 round an axis through (19, 0, 0)) builds, as the pin's screw_sweep does: every copy
+    // crosses the plane one way, so the sweep is a twisted extrusion of the disc's area times
+    // the rise, 4 pi * 8 * 3.
+    let b = sweep_helix(
         &r,
         &meridian(),
         Point3::new(19.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
         &helix(8.0, 3.0, &[]),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    checked(&b.body);
+    near(volume(&b.body).abs(), 4.0 * PI * 24.0, 1e-9, "twisted disc");
+    // An axis leaning along a long strip through its middle, rising too slowly for every copy
+    // to cross the plane one way, could carry the strip back over itself and is refused.
+    let e = sweep_helix(
+        &strip(),
+        &xy(),
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 1.0),
+        &helix(6.0 * PI, 0.1, &[]),
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap_err();
@@ -1111,6 +1126,20 @@ fn square_at(c: (f64, f64), h: f64) -> Region {
     .unwrap()
 }
 
+/// The rectangle from (-20, -1) to (20, 1).
+fn strip() -> Region {
+    let corners =
+        [(-20.0, -1.0), (20.0, -1.0), (20.0, 1.0), (-20.0, 1.0)].map(|(x, y)| Point2::new(x, y));
+    Region::new(
+        (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect(),
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap()
+}
+
 /// The screw's refusal's name.
 fn fault(e: &HelixCause) -> &'static str {
     match e {
@@ -1296,13 +1325,20 @@ fn a_tilted_screw_is_refused_by_cause() {
         ),
         "law_across"
     );
-    // The axis through the profile: the disc in the plane z = 0 about Z through its centre.
+    // The axis through the profile, leaning along a long strip and rising too slowly for every
+    // copy to cross the plane one way. (PF1755: the disc in z = 0 about Z through its centre
+    // builds, a twisted extrusion; see helical_sweeps_are_refused_by_cause.)
     assert_eq!(
-        name(
-            &xy(),
-            &disc(2.0, (20.0, 0.0)),
-            Point3::new(20.0, 0.0, 0.0),
-            helix(8.0, 1.0, &[])
+        fault(
+            &sweep_helix(
+                &strip(),
+                &xy(),
+                Point3::ORIGIN,
+                Vec3::new(1.0, 0.0, 1.0),
+                &helix(6.0 * PI, 0.1, &[]),
+                &mut PlainCx::new().cx(&doc())
+            )
+            .unwrap_err()
         ),
         "around"
     );

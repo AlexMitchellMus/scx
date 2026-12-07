@@ -33,12 +33,12 @@ fn what_is_found_is_left_out_and_the_rest_stays() {
             .map(|i| place(f, [0.01 * f64::from(i), 0.0, 0.0]))
             .collect();
         let met = |r: &Extent3d| line.iter().any(|&p| r.contains_point(p, TOL));
-        let near = |p: &PiecePair, _, _: &mut Budget, _: &Stop| Ok(met(&p.region()));
+        let mut near = |p: &PiecePair, _, _: &mut Budget, _: &Stop| Ok(met(&p.region()));
         let mut left = candidates(&s, &fl);
         let before = left.pairs().to_vec();
         assert!(before.iter().any(|p| met(&p.region())));
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-        left.leave_found(&near, &mut budget, &stop).unwrap();
+        left.leave_found(&mut near, &mut budget, &stop).unwrap();
         assert!(!left.pairs().is_empty());
         assert!(left.pairs().iter().all(|p| !met(&p.region())));
         for i in 0..=100 {
@@ -51,21 +51,21 @@ fn what_is_found_is_left_out_and_the_rest_stays() {
         }
         // Nothing found: nothing changes.
         let mut same = candidates(&s, &fl);
-        same.leave_found(&|_, _, _, _| Ok(false), &mut budget, &stop)
+        same.leave_found(&mut |_, _, _, _| Ok(false), &mut budget, &stop)
             .unwrap();
         assert_eq!(same.pairs(), before);
         // The budget and the stop end it.
-        let out = candidates(&s, &fl).leave_found(&near, &mut Budget::new(1), &stop);
+        let out = candidates(&s, &fl).leave_found(&mut near, &mut Budget::new(1), &stop);
         assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
         // `met`'s own charges end it too (row PF1544): its error is the walk's.
-        let costly = |_: &PiecePair, _, budget: &mut Budget, _: &Stop| {
+        let mut costly = |_: &PiecePair, _, budget: &mut Budget, _: &Stop| {
             budget.charge(1_000)?;
             Ok(true)
         };
-        let out = candidates(&s, &fl).leave_found(&costly, &mut Budget::new(500), &stop);
+        let out = candidates(&s, &fl).leave_found(&mut costly, &mut Budget::new(500), &stop);
         assert!(matches!(out, Err(SsiError::Budget(_))), "{out:?}");
         stop.set();
-        let out = candidates(&s, &fl).leave_found(&near, &mut budget, &stop);
+        let out = candidates(&s, &fl).leave_found(&mut near, &mut budget, &stop);
         assert!(matches!(out, Err(SsiError::Stopped)), "{out:?}");
     }
 }
@@ -96,7 +96,7 @@ fn the_limits_of_a_flat_piece() {
             let mut pairs = candidates(&s, &fl);
             assert_eq!(pairs.pairs().len(), 1);
             pairs
-                .leave_found(&|_, _, _, _| Ok(true), &mut budget, &stop)
+                .leave_found(&mut |_, _, _, _| Ok(true), &mut budget, &stop)
                 .unwrap();
             assert!(pairs.pairs().is_empty());
             budget.used()
@@ -116,14 +116,14 @@ fn a_piece_is_cut_no_smaller_than_a_leaf_of_the_pin() {
     let s = sheet(f, [-1.0, 1.0], [-1.0, 1.0], 0.0, &[c, -c, c]);
     let fl = floor(f, [-2.0, 2.0], [-2.0, 2.0], 0.0);
     let least = Mutex::new([f64::INFINITY; 2]);
-    let met = |p: &PiecePair, _, _: &mut Budget, _: &Stop| {
+    let mut met = |p: &PiecePair, _, _: &mut Budget, _: &Stop| {
         let mut l = least.lock().unwrap();
         *l = [l[0].min(p.a.uv.x_length()), l[1].min(p.a.uv.y_length())];
         Ok(true)
     };
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     let mut pairs = candidates(&s, &fl);
-    pairs.leave_found(&met, &mut budget, &stop).unwrap();
+    pairs.leave_found(&mut met, &mut budget, &stop).unwrap();
     assert!(pairs.pairs().is_empty());
     let [x, y] = *least.lock().unwrap();
     // A side of 2 is cut while at least 0.002, at 0.4846 of it.

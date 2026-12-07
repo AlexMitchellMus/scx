@@ -181,3 +181,125 @@ fn a_disk_that_would_sweep_over_itself_is_refused() {
         "{got:?}"
     );
 }
+
+/// `p` turned by `k` notches (30 degrees each) about the origin.
+fn notch_turn(p: Point2, k: usize) -> Point2 {
+    #[allow(clippy::cast_precision_loss)]
+    let a = (30.0 * k as f64).to_radians();
+    let (s, c) = scx_num::fmath::sin_cos(a);
+    Point2::new(c * p.x - s * p.y, s * p.x + c * p.y)
+}
+
+/// SolidCraft's notched r 30 circle (PF1739): twelve 90 degree V notches with R2 roots, notch
+/// `k` on the ray at `90 + 30 k` degrees, its flanks the lines `y = 25 +- x` turned, its root
+/// the r 2 arc about `(0, 25 + 2 sqrt 2)` tangent to both.
+fn notched() -> Region {
+    let x_out = 0.5 * (-25.0 + (625.0_f64 + 550.0).sqrt());
+    let r2 = core::f64::consts::SQRT_2;
+    let out_r = Point2::new(x_out, 25.0 + x_out);
+    let out_l = Point2::new(-x_out, 25.0 + x_out);
+    let in_r = Point2::new(r2, 25.0 + r2);
+    let in_l = Point2::new(-r2, 25.0 + r2);
+    let root = Point2::new(0.0, 25.0 + 2.0 * r2);
+    let mut segs = Vec::new();
+    for k in 0..12 {
+        segs.push(Segment::line(notch_turn(out_r, k), notch_turn(in_r, k)));
+        segs.push(Segment::arc(
+            notch_turn(root, k),
+            notch_turn(in_r, k),
+            notch_turn(in_l, k),
+            Sense::Reversed,
+        ));
+        segs.push(Segment::line(notch_turn(in_l, k), notch_turn(out_l, k)));
+        segs.push(Segment::arc(
+            Point2::new(0.0, 0.0),
+            notch_turn(out_l, k),
+            notch_turn(out_r, (k + 1) % 12),
+            Sense::Forward,
+        ));
+    }
+    Region::new(segs, vec![], Document::default().resolution()).unwrap()
+}
+
+/// PF1755 (SolidCraft's twisted notched sweep, PF1739): the notched r 30 circle round the `z`
+/// axis through its centre, rising 15 over a 30 degree turn (pitch 180, a twelfth of a turn).
+/// The pin's `screw_sweep` builds it; it reaches all the way round the axis, which the
+/// sampled reach check refused (`Around`), but every copy rises off the plane, so no copy meets
+/// another. Cavalieri: the area times 15. 48 walls and two caps.
+#[test]
+fn a_notched_disk_round_the_axis_is_a_twisted_extrusion() {
+    let region = notched();
+    let b = make(&region, &xy(), &motion(180.0, 1.0 / 12.0));
+    assert_eq!(b.faces().count(), 50);
+    let checked = scx_check::check(
+        &b,
+        &mut PlainCx::new().cx(&Document::default()),
+        scx_check::Scope::Import,
+    )
+    .unwrap();
+    assert_eq!(checked.class, scx_check::Class::Solid, "{checked:?}");
+    // The pin's screw sweep: 38289.8597924006 (its controlled sweep 38289.8597896185).
+    let (got, want) = (volume(&b), region.area() * 15.0);
+    eprintln!("notched twist volume {got:.10}, area times 15 {want:.10}");
+    assert!(((got - want) / want).abs() < 1e-9, "{got} vs {want}");
+}
+
+/// PF1755: a disk centred on the axis, three turns at pitch 8: `pi 2^2 . 24`, whatever the
+/// turns (each copy rises off the plane).
+#[test]
+fn a_disk_round_the_axis_is_a_twisted_extrusion() {
+    let b = make(&disk([0.0, 0.0], 2.0), &xy(), &motion(8.0, 3.0));
+    assert_volume(&b, 96.0 * PI, "disk round");
+}
+
+/// PF1755: an axis at 45 degrees through a disk's centre. Every copy crosses the plane one way
+/// when the rise across it, `lambda cos 45`, outruns the turn's, `r sin 45`; then the volume
+/// is the turn times the area times the speed across the plane at the centroid (on the
+/// axis): `2 pi n . pi r^2 . lambda cos 45`, which is `n p pi r^2 cos 45`.
+#[test]
+fn a_disk_round_a_leaning_axis_sweeps_its_area_times_the_rise_across() {
+    let lean = ScrewAxis {
+        origin: Point3::ORIGIN,
+        direction: Vec3::new(1.0, 0.0, 1.0),
+    };
+    let made = screw(
+        &disk([0.0, 0.0], 2.0),
+        &xy(),
+        lean,
+        &motion(40.0, 0.75),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let want = 0.75 * 40.0 * PI * 4.0 * core::f64::consts::FRAC_1_SQRT_2;
+    assert_volume(&made.body, want, "leaning disk");
+}
+
+/// PF1755: a long strip through the point where a 45 degree axis meets its plane. Its own
+/// speed across the plane keeps one sign (`Along` holds), but turned its far ends could cross
+/// back, so the sampled reach check still decides, and it reaches round the axis: `Around`.
+#[test]
+fn a_strip_round_a_leaning_axis_that_could_turn_back_is_refused() {
+    let lean = ScrewAxis {
+        origin: Point3::ORIGIN,
+        direction: Vec3::new(1.0, 0.0, 1.0),
+    };
+    let got = screw(
+        &rectangle([-20.0, -1.0], [20.0, 1.0]),
+        &xy(),
+        lean,
+        &motion(TAU_3, 0.1),
+        &mut PlainCx::new().cx(&Document::default()),
+    );
+    assert!(
+        matches!(
+            got,
+            Err(MakeError::Refused(Refusal::Screw(
+                ScrewFault::Around { .. }
+            )))
+        ),
+        "{got:?}"
+    );
+}
+
+/// A pitch of `6 pi`: a rise of 3 per radian.
+const TAU_3: f64 = 6.0 * PI;

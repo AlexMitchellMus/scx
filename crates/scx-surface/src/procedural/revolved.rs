@@ -880,10 +880,13 @@ impl CurveFn<3> for Meridian<'_> {
 fn breaks(profile: &Profile, range: Extent1d) -> Vec<f64> {
     match &profile.shape {
         super::Shape::Nurbs(n) => n.knots().to_vec(),
+        // its ends and the quarter points between (a part arc's ends are not quarters, PF1758)
         super::Shape::Closed(super::Closed::Conic { .. }) => {
-            let k0 = (4.0 * range.min()).round() as i64;
-            let k1 = (4.0 * range.max()).round() as i64;
-            (k0..=k1).map(|k| k as f64 / 4.0).collect()
+            let (lo, hi) = (range.min(), range.max());
+            let mut out = vec![lo];
+            out.extend(super::TURN.breaks(lo, hi).unwrap_or_default());
+            out.push(hi);
+            out
         }
         super::Shape::Closed(super::Closed::Line { .. }) => Vec::new(),
     }

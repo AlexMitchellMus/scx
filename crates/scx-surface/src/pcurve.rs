@@ -1463,39 +1463,13 @@ fn on_chart(
             *s = in_window(*s, w);
         }
     }
-    // Every coordinate (unwrapped where periodic) at each parameter the walk visits. A
-    // spline's knots inside the span are visited too (PF1732): a step of many knot spans may
-    // turn by nearly a whole period and look like a short step back (a helix of 220 turns
-    // over 64 samples: steps of 7/8 of a turn read as -1/8), where its knot spans each turn
-    // as little as the spline's own pieces do.
-    let mut walk: Vec<(f64, [f64; 2])> = vec![(lo, start)];
-    let knots = match curve {
-        Curve::Nurbs(n) if periods.iter().any(Option::is_some) => n.knots(),
-        _ => &[],
-    };
-    let mut inner = knots
-        .iter()
-        .copied()
-        .filter(|&k| lo < k && k < hi)
-        .peekable();
-    for (&t, &p) in ts.iter().zip(&points).skip(1) {
-        while let Some(k) = inner.next_if(|&k| k < t) {
-            let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
-            if k > t0 {
-                step(
-                    &chart,
-                    curve,
-                    periods,
-                    (t0, at0),
-                    (k, curve.point(k)),
-                    0,
-                    &mut walk,
-                );
-            }
-        }
-        let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
-        step(&chart, curve, periods, (t0, at0), (t, p), 0, &mut walk);
-    }
+    let walk = walk_samples(
+        &chart,
+        curve,
+        periods,
+        (lo, start),
+        ts.iter().copied().zip(points).skip(1),
+    );
     let end = walk.last().map_or(start, |w| w.1);
     // The reference line: the chord between the lifted ends, moved to the middle of the
     // band the curve's lifted values span about it. The nearest lift is the curve's own
@@ -1532,6 +1506,47 @@ fn on_chart(
 
 pub(crate) fn coord(at: [f64; 2], k: usize) -> f64 {
     at.get(k).copied().unwrap_or(f64::NAN)
+}
+
+/// Every coordinate (unwrapped where periodic) at each parameter the walk visits: from
+/// `first`, through each of `samples` (a parameter and its point, in order) by [`step`]. A
+/// spline's knots inside the span are visited too (PF1732): a step of many knot spans may
+/// turn by nearly a whole period and look like a short step back (a helix of 220 turns over
+/// 64 samples: steps of 7/8 of a turn read as -1/8), where its knot spans each turn as little
+/// as the spline's own pieces do.
+pub(crate) fn walk_samples(
+    chart: &Chart,
+    curve: &Curve,
+    periods: [Option<f64>; 2],
+    first: (f64, [f64; 2]),
+    samples: impl Iterator<Item = (f64, Point3)>,
+) -> Vec<(f64, [f64; 2])> {
+    let (lo, start) = first;
+    let mut walk: Vec<(f64, [f64; 2])> = vec![first];
+    let knots = match curve {
+        Curve::Nurbs(n) if periods.iter().any(Option::is_some) => n.knots(),
+        _ => &[],
+    };
+    let mut inner = knots.iter().copied().filter(|&k| lo < k).peekable();
+    for (t, p) in samples {
+        while let Some(k) = inner.next_if(|&k| k < t) {
+            let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
+            if k > t0 {
+                step(
+                    chart,
+                    curve,
+                    periods,
+                    (t0, at0),
+                    (k, curve.point(k)),
+                    0,
+                    &mut walk,
+                );
+            }
+        }
+        let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
+        step(chart, curve, periods, (t0, at0), (t, p), 0, &mut walk);
+    }
+    walk
 }
 
 /// Walk from `(t0, at0)` to the parameter `t1` (its point `p1`): push `t1`'s coordinates,

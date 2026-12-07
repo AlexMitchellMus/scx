@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The tight box of an edge on a NURBS curve whose coordinate peaks where the curve nearly or
 //! wholly stops (81 §22, TP-curve-b). The pin's `curve/curve/turning.rs` finds such peaks by
-//! subdividing the derivative's numerator; scx's edge search (`tight.rs`) has no such step, so
-//! each case here is judged against the peak in closed form: the box reaches it (never cuts
+//! subdividing the derivative's numerator; scx's edge search (`tight.rs`) steps towards them by
+//! interval Newton on the slope within one span and halves elsewhere, so each case here is judged against the peak in closed form: the box reaches it (never cuts
 //! it) and exceeds it by at most the zone the edge is grown by.
 //!
 //! The curves crawl along x at 1e-7, run under weights from 1e-3 to 1e155, fold back on a
@@ -22,6 +22,7 @@ use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 fn nurbs(degree: usize, knots: &[f64], pts: &[[f64; 3]], w: Option<Vec<f64>>) -> Curve {
@@ -289,4 +290,59 @@ fn a_box_past_the_knots_of_two_spans_reaches_each_continued_extreme() {
         "{}",
         bx.min().z
     );
+}
+
+/// A coil's edge as the helix sweep makes it (PF1689): a rational quadratic of many arcs,
+/// here 24 arcs of 45 degrees on a circle of radius 20 about z, rising 1 in z per arc
+/// (three turns). Each side in x and y is reached at an arc's middle or end, so it is the
+/// radius; the search reads each arc's control hull once and solves for the turning point
+/// in the arcs whose hull passes it, so the whole body is boxed in under 256 cells
+/// (halving each turning point down to the tolerance took over 4096).
+#[test]
+fn a_coils_rational_edge_is_boxed_by_its_turning_points_in_a_few_cells() {
+    let (r, arcs) = (20.0, 24usize);
+    let step = std::f64::consts::FRAC_PI_4;
+    let (mut pts, mut w, mut knots) = (Vec::new(), Vec::new(), vec![0.0; 3]);
+    for i in 0..arcs {
+        let a0 = step * i as f64;
+        let am = a0 + 0.5 * step;
+        let z0 = i as f64;
+        if i == 0 {
+            pts.push([r * fmath::cos(a0), r * fmath::sin(a0), z0]);
+            w.push(1.0);
+        }
+        // The middle point of a 45 degree arc: at radius r / cos(22.5), weight cos(22.5).
+        let c = fmath::cos(0.5 * step);
+        pts.push([r / c * fmath::cos(am), r / c * fmath::sin(am), z0 + 0.5]);
+        w.push(c);
+        let a1 = a0 + step;
+        pts.push([r * fmath::cos(a1), r * fmath::sin(a1), z0 + 1.0]);
+        w.push(1.0);
+        if i + 1 < arcs {
+            knots.extend([(i + 1) as f64; 2]);
+        }
+    }
+    knots.extend([arcs as f64; 3]);
+    let c = nurbs(2, &knots, &pts, Some(w));
+    let body = wire(&c, 0.0, arcs as f64);
+    let zone = body.resolution().zone().mm();
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(1 << 8);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let bx = tight_body_box(&body, &mut cx).unwrap();
+    let (lo, hi) = (bx.min(), bx.max());
+    for (side, truth) in [
+        (hi.x, r),
+        (-lo.x, r),
+        (hi.y, r),
+        (-lo.y, r),
+        (hi.z, arcs as f64),
+        (-lo.z, 0.0),
+    ] {
+        assert!(
+            side >= truth - 1e-12 * truth && side <= truth + 3.0 * zone,
+            "side {side} against {truth} ({bx:?})"
+        );
+    }
 }
