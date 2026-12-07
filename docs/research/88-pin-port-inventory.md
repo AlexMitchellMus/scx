@@ -50318,5 +50318,5 @@ Tests: added difftest `a_concave_nxn_corner_on_a_curved_face_takes_the_pins_rout
 locally) and units `a_torus_rounds_mate_is_on_its_meridian` and `a_side_in_a_cylinders_chart_lies_on_the_cylinder`.
 None removed.
 
-sampled: none. retries: none. slow-downs: the four newly built bodies are 1.33x to 1.76x the pin's op (above);
+sampled: none. retries: none. slow-downs: SD104: the four newly built bodies are 1.33x to 1.76x the pin's op (above);
 the cause is outside this corner. solidcore bugs: none. pin-shape: none (see the deviation above).
