@@ -16,13 +16,14 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Cylinder, Plane, Sphere, Surface, Torus};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
@@ -314,7 +315,7 @@ fn a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam() {
         let t = deg.to_radians();
         let b = cylinder_side(
             Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(scx_num::fmath::cos(t), scx_num::fmath::sin(t), 0.0),
+            Vec3::new(fmath::cos(t), fmath::sin(t), 0.0),
         );
         let side = b
             .faces()
@@ -440,4 +441,127 @@ fn a_box_is_outside_a_cylinder_only_when_its_shadow_keeps_past_the_radius() {
         &corners([1.5, 0.0, 0.0], [3.0, 0.0, 1.0]),
         tol
     ));
+}
+
+/// The angle about the z axis between two points, from their parts square to it.
+fn turn_between(a: Point3, b: Point3) -> f64 {
+    let (x, y) = (Vec3::new(a.x, a.y, 0.0), Vec3::new(b.x, b.y, 0.0));
+    fmath::atan2(x.cross(y).length(), x.dot(y))
+}
+
+fn close_to(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// A cone face's ring (the pin's `analytic_extended_sides`): along each ruling by `ext` of
+/// ruling, and round the axis by `ext` of the parallel at the middle of the face's `v`, both
+/// measured on the cone; a cone's `u` is a turn over `[0, 1]`, so `ext` is not added to it.
+#[test]
+fn a_cone_face_grows_by_the_distance_along_its_rulings_and_round_its_middle_parallel() {
+    // Radius 5 at v = 0 narrowing to 3 at v = 20: k = -0.1, the apex at v = 50.
+    let cone =
+        Surface::Cone(Cone::new(upright(), mm(5.0), fmath::atan(-0.1), Sense::Forward).unwrap());
+    let uv = Extent2d::from_bounds(0.1, 8.0, 0.4, 20.0).unwrap();
+    // Short of the cap round the axis (a quarter of about 0.7 of a turn, 1.1 radians).
+    let ext = 2.0;
+    let g = super::extended::grown(&cone, uv, ext, false).unwrap();
+    let p = |u: f64, v: f64| cone.point(Point2::new(u, v));
+    // Along a ruling at each end of v.
+    close_to(p(0.1, g.y_min()).distance(p(0.1, 8.0)), ext);
+    close_to(p(0.1, g.y_max()).distance(p(0.1, 20.0)), ext);
+    // Round the parallel at the middle of v (radius 5 - 0.1 * 14 = 3.6).
+    let rho = 3.6;
+    close_to(rho * turn_between(p(g.x_min(), 14.0), p(0.1, 14.0)), ext);
+    close_to(rho * turn_between(p(0.4, 14.0), p(g.x_max(), 14.0)), ext);
+    // A whole-turn face keeps its u as it is.
+    let r = super::extended::grown(&cone, uv, ext, true).unwrap();
+    assert_eq!((r.x_min(), r.x_max()), (0.1, 0.4));
+    assert_eq!((r.y_min(), r.y_max()), (g.y_min(), g.y_max()));
+}
+
+/// Never past the apex along a ruling, and round the axis no more than a quarter of the turn
+/// the face leaves open.
+#[test]
+fn a_cone_face_grows_no_further_than_its_apex_or_a_quarter_of_its_open_turn() {
+    // Radius 1 at v = 0, k = 0.5: the apex at v = -2.
+    let c = Cone::new(upright(), mm(1.0), fmath::atan(0.5), Sense::Forward).unwrap();
+    let cone = Surface::Cone(c);
+    // u three quarter arcs, from 0 to 0.75: a quarter of the turn left open, a quarter of
+    // that each side.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 0.75, 2.0).unwrap();
+    let g = super::extended::grown(&cone, uv, 100.0, false).unwrap();
+    assert_eq!(g.y_min(), c.pole().v);
+    close_to(g.y_min(), -2.0);
+    close_to(
+        g.y_max(),
+        2.0 + 100.0 / (1.0 + c.slope() * c.slope()).sqrt(),
+    );
+    let p = |u: f64| cone.point(Point2::new(u, 1.0));
+    let quarter = 0.25 * 0.25 * core::f64::consts::TAU;
+    close_to(turn_between(p(g.x_min()), p(0.0)), quarter);
+    close_to(turn_between(p(0.75), p(g.x_max())), quarter);
+}
+
+/// A sphere's face grows along its meridians by the distance, never past a pole, and round
+/// the axis along the parallel at its middle latitude.
+#[test]
+fn a_sphere_face_grows_along_its_meridians_to_the_pole_and_round_its_middle_parallel() {
+    let ball = Surface::Sphere(Sphere::new(upright(), mm(10.0), Sense::Forward).unwrap());
+    // Latitudes of v = 0.5 (the equator) to 0.75, u a tenth of the turn.
+    let uv = Extent2d::from_bounds(0.0, 0.5, 0.1, 0.75).unwrap();
+    let g = super::extended::grown(&ball, uv, 2.0, false).unwrap();
+    let p = |u: f64, v: f64| ball.point(Point2::new(u, v));
+    // The meridian's arc below the equator: 2 of length on radius 10.
+    let lat = |v: f64| {
+        let q = p(0.0, v);
+        fmath::atan2(q.z, fmath::hypot(q.x, q.y))
+    };
+    close_to(10.0 * (lat(0.5) - lat(g.y_min())), 2.0);
+    close_to(10.0 * (lat(g.y_max()) - lat(0.75)), 2.0);
+    // Round the parallel at the middle of v.
+    let mid = 0.5 * (0.5 + 0.75);
+    let rho = 10.0 * fmath::cos(lat(mid));
+    close_to(rho * turn_between(p(g.x_min(), mid), p(0.0, mid)), 2.0);
+    // Far enough, the meridian stops at the pole.
+    let far = super::extended::grown(&ball, uv, 50.0, false).unwrap();
+    assert_eq!((far.y_min(), far.y_max()), (0.0, 1.0));
+}
+
+/// A torus's face grows round its tube by the distance on the minor circle, no more than half
+/// the tube's turn it leaves open on each side, and round the axis along the parallel at its
+/// middle.
+#[test]
+fn a_torus_face_grows_round_its_tube_and_round_its_middle_parallel() {
+    let ring = Surface::Torus(Torus::new(upright(), mm(10.0), mm(2.0), Sense::Forward).unwrap());
+    // The tube from its outer equator (v = 0) a quarter round (v = 0.25), u an eighth.
+    let uv = Extent2d::from_bounds(0.0, 0.0, 0.125, 0.25).unwrap();
+    let g = super::extended::grown(&ring, uv, 1.0, false).unwrap();
+    let p = |u: f64, v: f64| ring.point(Point2::new(u, v));
+    // The tube's angle about its centre circle, in the meridian plane of u = 0.
+    let w = |v: f64| {
+        let q = p(0.0, v);
+        fmath::atan2(q.z, q.x - 10.0)
+    };
+    close_to(2.0 * (w(0.0) - w(g.y_min())), 1.0);
+    close_to(2.0 * (w(g.y_max()) - w(0.25)), 1.0);
+    let mid = 0.125;
+    let rho = 10.0 + 2.0 * fmath::cos(w(mid));
+    close_to(rho * turn_between(p(g.x_min(), mid), p(0.0, mid)), 1.0);
+    // Far enough, each side stops at half the three quarters of the tube left open.
+    let far = super::extended::grown(&ring, uv, 100.0, false).unwrap();
+    let w_far = |v: f64| ring_angle(&ring, v);
+    close_to(
+        w_far(0.0) - w_far(far.y_min()),
+        0.375 * core::f64::consts::TAU,
+    );
+    close_to(
+        w_far(far.y_max()) - w_far(0.25),
+        0.375 * core::f64::consts::TAU,
+    );
+}
+
+/// The tube angle at `v` of a torus, continuous past its turn (its STEP `v`).
+fn ring_angle(s: &Surface, v: f64) -> f64 {
+    let Surface::Torus(t) = s else { panic!() };
+    t.to_step(Point2::new(0.0, v)).y
 }

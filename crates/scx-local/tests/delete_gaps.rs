@@ -448,8 +448,10 @@ fn two_rim_cut_lenses_deleted_in_turn_give_the_shaft() {
 
 /// brep-bench `edit/shaft-open-keyway-deleted`: a shaft (radius 5, height 20) less the box
 /// `-1 <= x <= 1, y <= -3, z >= 8`, a keyway open through the top. Its four faces deleted,
-/// the cylinder closes over it round its whole turn and the top grows back to a disc (the
-/// pin's extended-surface rebuild): the shaft, `pi 5^2 20`, with three faces.
+/// the cylinder closes over it round its whole turn and the top grows back to a disc: the
+/// shaft, `pi 5^2 20`, with three faces. The pin takes it by its extended-surface rebuild;
+/// here the two neighbours, one run each, meet along the top's rim circle and the lens closes
+/// it (`collapse` with two runs), before the extended closure is asked.
 #[test]
 fn an_open_keyway_deleted_gives_the_shaft() {
     let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
@@ -485,9 +487,9 @@ fn frustum_at(r: [f64; 2], h: f64) -> Brep {
 
 /// A frustum (radius 5 at `z = 0`, 3 at `z = 20`) less the box `-1 <= x <= 1, y <= -2,
 /// z >= 8`, a keyway open through the top. Its four faces deleted, the cone closes over it
-/// round its whole turn, running on along its rulings (the pin's extended-surface rebuild,
-/// `analytic_extended_sides` on a cone), and the top grows back to a disc: the frustum,
-/// `pi h / 3 (R^2 + R r + r^2)`, with three faces.
+/// round its whole turn and the top grows back to a disc: the frustum,
+/// `pi h / 3 (R^2 + R r + r^2)`, with three faces. The pin takes it by its extended-surface
+/// rebuild (`analytic_extended_sides` on a cone); here the lens closes it, as the shaft's.
 #[test]
 fn an_open_keyway_in_a_frustum_deleted_gives_the_frustum() {
     let cone = frustum_at([5.0, 3.0], 20.0);
@@ -509,6 +511,48 @@ fn an_open_keyway_below_in_a_frustum_deleted_gives_the_frustum() {
     assert_eq!(g.len(), 4);
     let done = healed(&b, &g, PI * 20.0 / 3.0 * (25.0 + 15.0 + 9.0));
     assert_eq!(done.body.faces().count(), 3);
+}
+
+/// The frustum of radius `5 - z / 10` over `0 <= z <= 10` (its apex at `z = 50`) with a flat
+/// through the apex, `x + 0.06 z >= 3` cut away: the flat meets the cone along two rulings,
+/// and every section is the circle of radius `rho` less its segment past a chord at
+/// `0.6 rho`, so the volume is the frustum's `pi h / 3 (R^2 + R r + r^2)` times the part of
+/// the circle left, `(pi - acos 0.6 + 0.6 * 0.8) / pi`. Also its volume.
+fn flatted_frustum() -> (Brep, f64) {
+    let cone = frustum_at([5.0, 4.0], 10.0);
+    let n = Vec3::new(1.0, 0.0, 0.06) * (1.0 / 1.0036f64.sqrt());
+    let u = Vec3::new(0.06, 0.0, -1.0) * (1.0 / 1.0036f64.sqrt());
+    let corner = Point3::new(3.0, 0.0, 0.0) - u * 50.0 - Vec3::Y * 50.0;
+    let cutter = scx_make::block(
+        &Frame::new(corner, n, u).unwrap(),
+        [mm(100.0), mm(100.0), mm(50.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let left = PI - fmath::acos(0.6) + 0.48;
+    (
+        minus(&cone, &cutter),
+        left * 10.0 / 3.0 * (25.0 + 20.0 + 16.0),
+    )
+}
+
+/// A frustum (radius 5 at `z = 0`, 4 at `z = 10`) with a flat through its apex (two
+/// rulings), and a notch `x >= 2, y >= 2, 3 <= z <= 6` cut across the flat's edge with the
+/// cone. Its four faces deleted, the gap's two neighbours, the flat and the cone short of
+/// its turn, meet along a ruling, a curve with no period, which no lens closes: the pin's
+/// extended-surface rebuild, the cone's ring grown along its rulings and round its middle
+/// parallel (`analytic_extended_sides`, `extended::grown`), cut by the flat's, closes it.
+/// The flatted frustum again, with its faces.
+#[test]
+fn a_notch_across_a_flatted_frustum_s_edge_deleted_gives_the_flatted_frustum() {
+    let (flatted, want) = flatted_frustum();
+    close(vol(&flatted), want);
+    let b = minus(&flatted, &block_at([2.0, 2.0, 3.0], [10.0, 10.0, 3.0]));
+    let g = faces_in(&b, [2.0, 2.0, 3.0], [5.0, 5.0, 6.0]);
+    assert_eq!(g.len(), 4);
+    let done = healed(&b, &g, want);
+    assert_eq!(done.body.faces().count(), flatted.faces().count());
 }
 
 /// brep-bench `edit/ball-flat-deleted`: a ball of radius 5 with everything above `z = 3` cut

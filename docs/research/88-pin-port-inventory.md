@@ -56690,6 +56690,27 @@ edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
 
 sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
 scx-surface). solidcore bugs: none. pin-shape: none.
+### ledger-ops-6 port slice 1 as built (12-06): analytic rings in the extended closure
+
+PF1239, `trim::remove_extending_neighbours` (the ops entry to the pin's `ext_surface_rebuild`), `scx_local::delete::extended`.
+
+- Dispatch, settled with a probe at each closure of `delete::close`: the shaft and frustum keyway tests (`delete_gaps::an_open_keyway_*`) never reach `extended::close`. Their two neighbours (one run each) meet along the top's rim circle, and `collapse` closes them by the lens. The pin takes them by its extended-surface rebuild. The tests' docs now say so. `extended::turned` is reached by no current test or replay case.
+- `extended::grown` (new): a face's uv box grown as the pin's `analytic_extended_sides` (`extend_side`) grows an analytic's form. Distance is measured across each side at its middle, in closed form:
+  - round the axis along the middle parallel, `ext / rho` of angle, capped at a quarter of the turn the face leaves open;
+  - a cone along its ruling, height `ext / sqrt(1 + k^2)`, capped at the apex;
+  - a sphere along its meridian, `ext / r` of latitude, capped at the pole (the domain's end exactly);
+  - a torus round its tube, `ext / r` of the minor circle, capped at half the tube's turn left open. The pin caps each side at the whole of it, so its two sides grown together lap each other, and no face here holds that.
+  - Angles are read through each kind's own uv (`to_step` / `from_step`: quarter arcs). So a cone's, sphere's or torus's `u` (a turn over `[0, 1]`) grows by its angle, not by `ext` in `u`.
+- `ring_box` / `ring` take cone, sphere and torus faces short of the turn. `turned` takes a cone, sphere or torus face round the whole turn, its band along the generator from `grown`. A torus whose seam runs along its tube is left (`None`). A cylinder ring is now sized the same way. Before, it was `ext` in `u` as if `u` were arc length.
+- Not `scx_surface::grown_by`: that is the pin's `extended_by_margin` (chord speed, half a period, no quarter cap), a different rule.
+- Left: a NURBS face round its whole turn among other neighbours (alone: `lone_turn`), and procedural faces.
+- Tests (all closed form):
+  - `scx-local delete_gaps::a_notch_across_a_flatted_frustum_s_edge_deleted_gives_the_flatted_frustum`: a frustum flatted through its apex (two rulings) with a notch across the flat's edge. Main refuses NeighbourCount 2. The branch builds the flatted frustum, volume `(pi - acos 0.6 + 0.48) h / 3 (R^2 + R r + r^2)`.
+  - `scx-local delete::tests::{a_cone_face_grows_by_the_distance_along_its_rulings_and_round_its_middle_parallel, a_cone_face_grows_no_further_than_its_apex_or_a_quarter_of_its_open_turn, a_sphere_face_grows_along_its_meridians_to_the_pole_and_round_its_middle_parallel, a_torus_face_grows_round_its_tube_and_round_its_middle_parallel}`: distances measured on the surfaces.
+  - None removed. Defeature replay unchanged.
+  - Gaps go to coord/test-gaps.md: no end-to-end sphere or torus ring case, no whole-turn cone/sphere/torus band case.
+- Cost: the replay cases that build cylinder rings, before -> after instructions:u (whole replay case, best of 3): filleted_box_4 437.24M -> 437.27M, fillet1019_4 2263.24M -> 2263.25M, cyl_on_box_w_fillet_6 220.66M -> 220.65M. The new notch case was refused before (NeighbourCount, up front) and now builds: whole test 88.3M. Not measured against the pin: no pin case.
+- sampled: none. retries: none. slow-downs: the notch case now runs the rings and their cut where it refused up front (refused -> built). solidcore bugs: none. pin-shape: none new (PS23 for the ring route).
 
 ## ledger-blend-12 port slice 3 as built (12-06, area-ledger-blend-12-3): the collapsed torus's fixed centre (pin #26026)
 
