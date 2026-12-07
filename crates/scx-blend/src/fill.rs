@@ -241,6 +241,13 @@ pub enum FillError {
         /// corner cuts the round, less the fit margin.
         reach: Length,
     },
+    /// The n-sided fill of law rounds whose rails end apart at a corner (row `PF1244`,
+    /// `law_hole`) is not proved G1 along every side within [`scx_make::G1_ANGLE`]: the
+    /// pin's `create_n_sided_patch` claims tangency it does not prove, so it is refused.
+    LawNotG1 {
+        /// The corner's vertex.
+        vertex: scx_brep::VertexId,
+    },
 }
 
 /// Which fill certificate refused asked setbacks as too short
@@ -268,7 +275,8 @@ impl FillError {
             Self::Planar(_)
             | Self::Curved(_)
             | Self::SetbackTooShort { .. }
-            | Self::SetbackUncertifiedWithinRails { .. } => ErrorKind::Refused,
+            | Self::SetbackUncertifiedWithinRails { .. }
+            | Self::LawNotG1 { .. } => ErrorKind::Refused,
             Self::BelowG2 { .. } | Self::UnlikeSections { .. } | Self::TangentOnly { .. } => {
                 ErrorKind::Unsupported
             }
@@ -292,6 +300,7 @@ impl FillError {
             Self::SetbackUncertifiedWithinRails { .. } => {
                 "setback_fill_setback_uncertified_within_rails"
             }
+            Self::LawNotG1 { .. } => "setback_fill_law_not_g1",
         }
     }
 }
@@ -343,6 +352,10 @@ impl core::fmt::Display for FillError {
                 "setback fill: no setbacks within the rounds' rail reach of {} mm (where a far \
                  corner cuts a round) keep the corner's fill no more concave than its faces",
                 reach.mm()
+            ),
+            Self::LawNotG1 { .. } => write!(
+                f,
+                "setback fill: the law rounds' corner fill is not proved tangent along every side"
             ),
         }
     }
@@ -687,6 +700,11 @@ pub(crate) fn corner_fill(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<CornerFill, FillError> {
+    // law rounds whose rails end apart on two or three faces (row `PF1244`): the pin's
+    // n-sided patch on the asked laws
+    if let Some(fill) = crate::law_hole::law_fill(body, plan, asks, corner, budget, stop)? {
+        return Ok(fill);
+    }
     if smooth_planar(body, plan, asks, corner) {
         return order2_fill(body, plan, asks, corner, opts, &mut Work { budget, stop });
     }
@@ -1460,13 +1478,28 @@ fn smooth_section(
 
 /// What lies across a section's side of the fill: an arc's round, the cylinder about the
 /// ball's centre along the edge; a chord's chamfer, its plane (row `BL14g`).
-fn section_neighbour(section: &HoleSection) -> Result<Neighbour, FillError> {
+pub(crate) fn section_neighbour(section: &HoleSection) -> Result<Neighbour, FillError> {
     match (section.form, &section.curve) {
         (SectionForm::Arc { centre, .. }, Curve::Circle(circle)) => Ok(Neighbour::Cylinder {
             origin: centre,
             axis: circle.frame().z().as_vec(),
         }),
         (SectionForm::Chord { normal, .. }, Curve::Line(_)) => Ok(Neighbour::Plane { normal }),
+        // a law round's parallel (row `PF1244`): its cone, which the parallel runs round
+        (
+            SectionForm::Cone {
+                origin,
+                axis,
+                radius,
+                slope,
+            },
+            Curve::Circle(_),
+        ) => Ok(Neighbour::Cone {
+            origin,
+            axis,
+            radius,
+            slope,
+        }),
         _ => Err(FillError::Hole(HoleError::NotCircle { edge: section.edge })),
     }
 }
@@ -1479,7 +1512,10 @@ pub(crate) const fn defect(why: &'static str) -> FillError {
 /// A spring's side of the fill and what lies across it: its face's plane; across a turn's
 /// sharp edge ([`SpringForm::Crease`], row `BL14f`) its own creased curve, and the mitre
 /// plane, so the fill's cross direction at the crease lies between the two faces (G0 there).
-fn spring_side(body: &Brep, spring: &Spring) -> Result<(PatchSide, Neighbour), FillError> {
+pub(crate) fn spring_side(
+    body: &Brep,
+    spring: &Spring,
+) -> Result<(PatchSide, Neighbour), FillError> {
     match spring.form {
         SpringForm::Crease { normal, .. } => Ok((
             PatchSide::new(spring.curve.clone(), spring.over),
@@ -1512,8 +1548,8 @@ fn spring_side(body: &Brep, spring: &Spring) -> Result<(PatchSide, Neighbour), F
     }
 }
 
-/// The spring as its Bezier over `[0, 1]` ([`Spring::controls`]): the parabola `P, X, Q`
-/// itself, or a join's cubic.
+/// The spring as its Bezier over `[0, 1]` ([`Spring::controls`], [`Spring::weights`]): the
+/// parabola `P, X, Q` itself, a join's cubic, or a law hole's rail-rail interpolant.
 fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
     let controls: Vec<[f64; 3]> = spring.controls().iter().map(|p| p.to_array()).collect();
     let degree = controls.len().saturating_sub(1);
@@ -1521,7 +1557,7 @@ fn bezier(spring: &Spring) -> Result<PatchSide, FillError> {
     knots.resize(2 * (degree + 1), 1.0);
     let knots =
         KnotVector::new(degree, knots).map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
-    let curve = NurbsCurve::new(knots, controls, None)
+    let curve = NurbsCurve::new(knots, controls, spring.weights())
         .map_err(|e| FillError::Patch(PatchError::Compatible(e)))?;
     let unit = Extent1d::new(0.0, 1.0).ok_or(FillError::Patch(PatchError::Defect {
         why: "the unit interval",

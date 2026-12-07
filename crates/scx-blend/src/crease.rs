@@ -481,7 +481,23 @@ struct Cut {
     /// At a vertex of four edges capped on one planar end face alone ([`short_face`]), the
     /// other end face where it is curved: the order of the two was read from its tangent plane
     /// at the vertex, so the region must leave it whole (checked after the Boolean, [`take`]).
+    /// Capped on a cylindrical end face ([`end_wall`]), the planar one beside it, alike.
     beside: Option<FaceId>,
+    /// At a vertex of four edges whose rails reach a cylindrical end face first ([`end_wall`],
+    /// row PF1997): the plane stands past the vertex as far as the cylinder curves away from
+    /// its tangent plane there over the section, and the region less the solid cylinder is
+    /// the round ended on that face's surface continued.
+    end_wall: Option<EndWall>,
+}
+
+/// The solid cylinder a region is cut on at a cylindrical end face ([`Cut::end_wall`]): its
+/// axis through `foot` (the end vertex's foot on it) along `axis`, `x` square to it.
+#[derive(Clone, Copy)]
+struct EndWall {
+    foot: Point3,
+    axis: Vec3,
+    x: Vec3,
+    radius: f64,
 }
 
 /// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
@@ -633,7 +649,8 @@ struct Ready {
     cuts_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
     /// The faces each region runs off across a cliff, by round (row `BL16-rest`).
     cliffs_of: Vec<[Option<FaceId>; 2]>,
-    /// The curved end faces each region must leave whole, with their vertex ([`Cut::beside`]).
+    /// The end faces beside each region's cap it must leave whole, with their vertex
+    /// ([`Cut::beside`]).
     besides_of: Vec<[Option<(FaceId, VertexId)>; 2]>,
     flats: Flats,
     tol: f64,
@@ -1533,6 +1550,7 @@ pub(crate) fn tangent_ring(
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     };
     let region = turned_region(&r, &t, &[Some(cut), None], budget, cx)
         .map_err(|cause| InsertError::Crease { chain: 0, cause })?;
@@ -1878,13 +1896,16 @@ fn section(
         };
         on.push(s);
     }
-    // a wall no closed form takes along the straight edge (a NURBS or procedural one, or a
-    // cone whose other support is not a plane): the pin's cliff side patch on the side face
-    // continued past it (`create_cliff_roll_over_side_fg`, PF1302); the round's region is
-    // the traced sheet's ([`crate::cone_wall`]), decided here from the supports' kinds
+    // a wall no closed form takes along the straight edge (a NURBS or procedural one under a
+    // round, or a cone whose other support is not a plane, under a round or a chord): the
+    // pin's cliff side patch on the side face continued past it
+    // (`create_cliff_roll_over_side_fg`, PF1302); the region is the traced sheet's
+    // ([`crate::cone_wall`], which writes a chamfer's chord as it does on a plane and a cone,
+    // PF1290, PF1996), decided here from the supports' kinds
     let other_cone = cone.filter(|&(k, _, _)| !matches!(on.get(1 - k), Some(Surface::Plane(_))));
-    if let Some(face) = traced.or_else(|| other_cone.map(|(_, f, _)| f))
-        && matches!(ask.size, Size::Radius(_))
+    if let Some(face) = traced
+        .filter(|_| matches!(ask.size, Size::Radius(_)))
+        .or_else(|| other_cone.map(|(_, f, _)| f))
     {
         return Ok(Err(RollWhy::TracedWall { face }));
     }
@@ -2769,12 +2790,15 @@ fn end_cut(
                 // meets the plane inside its own face
                 [f0, f1] if short => {
                     return short_face(body, r, v, at, [*f0, *f1], tangents, tol)
-                        .and_then(|(g, n)| {
+                        .and_then(|(g, n, flat)| {
                             let other = if g == *f0 { *f1 } else { *f0 };
                             let curved = !matches!(
                                 body.face(other).map(scx_brep::Face::surface),
                                 Some(Surface::Plane(_))
                             );
+                            if !flat {
+                                return end_wall(body, r, v, at, g, other);
+                            }
                             plane_cap(r, v, at, g, n).map(|c| Cut {
                                 beside: curved.then_some(other),
                                 ..c
@@ -2850,7 +2874,7 @@ fn end_cut(
     }
 }
 
-/// Of the two planar end faces `faces` at the straight round `r`'s end vertex `v` (at `at`; a
+/// Of the two end faces `faces` at the straight round `r`'s end vertex `v` (at `at`; a
 /// vertex of four edges, the two faces sharing an edge there), the one whose plane both
 /// rails reach first coming along the edge towards `v`, more than `tol` before the other's
 /// (row PF1436). The round then ends on that face alone: the rail that leaves onto the
@@ -2859,8 +2883,9 @@ fn end_cut(
 /// two faces share never meets the round between its rails. This is the straight-line form
 /// of the insert's short rail (row `PF820`, `geom.rs` `short`; the pin's cliff overflow,
 /// `fillet_cliff_overflow.rs`), which the crease trim meets where a boss on the far end face
-/// sends the round there (an [`Overflow::End`]). The face and its plane's normal; `None`
-/// where neither plane is reached first by both rails, or a rail runs along a plane.
+/// sends the round there (an [`Overflow::End`]). The face, its plane's normal and whether it
+/// is planar (a curved one is capped on its surface, [`end_wall`]); `None` where neither
+/// plane is reached first by both rails, or a rail runs along a plane.
 fn short_face(
     body: &Brep,
     r: &Round,
@@ -2869,10 +2894,10 @@ fn short_face(
     faces: [FaceId; 2],
     tangents: &[(FaceId, Vec3)],
     tol: f64,
-) -> Option<(FaceId, Vec3)> {
+) -> Option<(FaceId, Vec3, bool)> {
     let (d, _, _) = at_end(r, v);
     // a planar face's plane; a curved one's tangent plane at `v` ([`curved_tangents`]), which
-    // decides the order only: the round is capped on a planar face alone
+    // decides the order
     let normals = faces.map(|f| match body.face(f).map(scx_brep::Face::surface) {
         Some(Surface::Plane(p)) => Some((Vec3::from(p.frame().z()), true)),
         _ => tangents
@@ -2896,8 +2921,8 @@ fn short_face(
         first[1] &= b1 > b0 + tol;
     }
     match first {
-        [true, false] if flat0 => Some((faces[0], n0)),
-        [false, true] if flat1 => Some((faces[1], n1)),
+        [true, false] => Some((faces[0], n0, flat0)),
+        [false, true] => Some((faces[1], n1, flat1)),
         _ => None,
     }
 }
@@ -2987,6 +3012,71 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
+    })
+}
+
+/// The cut of the straight round `r` at its end vertex `v` (at `at`, a vertex of four edges)
+/// whose rails reach the curved end face `g` first ([`short_face`], row PF1997): the round
+/// ends on `g`'s surface continued, as the pin cuts a round at an open end by the end face's
+/// surface continued as itself (`cut_fillet_at_open_end` with `continued_surface`). The
+/// region is not run on past `g` ([`run_on`]): past the end face lies the rest of the body
+/// (here the upright whose end it is), which a run-on region would cut. It is cut instead by
+/// the plane square to the edge past `v` by the most the cylinder falls away from its tangent
+/// plane at `v` within the section's reach `w` of the edge, `R - sqrt(R^2 - w^2)`, so every
+/// point of the region outside the cylinder is kept, and then less the solid cylinder
+/// ([`EndWall`], in [`region`]). The other end face `other` must be left whole
+/// ([`Cut::beside`]). Only a cylinder on whose outside the edge runs to `v` (its distance from
+/// the axis growing along the edge away from `v`, so the whole straight edge stays outside
+/// it) under a straight round on plane supports is taken; another surface, a round on a
+/// wall, a section reaching past the radius or an edge from inside the cylinder is `None`
+/// (the end is crowded, as before).
+fn end_wall(
+    body: &Brep,
+    r: &Round,
+    v: VertexId,
+    at: Point3,
+    g: FaceId,
+    other: FaceId,
+) -> Option<Cut> {
+    let Some(Surface::Cylinder(c)) = body.face(g).map(scx_brep::Face::surface) else {
+        return None;
+    };
+    if r.turned.is_some() || r.taper.is_some() || r.walls.iter().any(Option::is_some) {
+        return None;
+    }
+    let (d, [fa, fb], _) = at_end(r, v);
+    let radius = c.radius().mm();
+    let axis: Vec3 = c.frame().z().into();
+    let rel = at - c.frame().origin();
+    let across = rel - axis * rel.dot(axis);
+    if across.dot(d - axis * d.dot(axis)) <= 0.0 {
+        return None;
+    }
+    // the section's parallelogram ([`region`], no wall's bulge on plane supports) lies within
+    // the sum of its sides, each a twentieth of the larger wider, of the edge
+    let (sa, sb) = (fa.length(), fb.length());
+    let w = sa + sb + 0.1 * sa.max(sb);
+    if w >= radius {
+        return None;
+    }
+    let fall = radius - (radius * radius - w * w).sqrt();
+    Some(Cut {
+        at: at - d * fall,
+        normal: d,
+        past: None,
+        cliff: None,
+        on: None,
+        gap: None,
+        crossing: None,
+        wall: None,
+        beside: Some(other),
+        end_wall: Some(EndWall {
+            foot: at - across,
+            axis,
+            x: unit(across)?,
+            radius,
+        }),
     })
 }
 
@@ -3009,6 +3099,7 @@ fn section_cut(r: &Round, v: VertexId, at: Point3) -> Cut {
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     }
 }
 
@@ -3084,6 +3175,7 @@ fn line_cap(
             crossing: None,
             wall: None,
             beside: None,
+            end_wall: None,
         });
     }
     // run on: square to the edge, past every point of the body; a circular round at a
@@ -3199,6 +3291,7 @@ fn run_on(r: &Round, body: &Brep, v: VertexId, at: Point3, g: FaceId) -> Check<C
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     })
 }
 
@@ -3291,6 +3384,7 @@ fn crease_end(
             crossing: None,
             wall: None,
             beside: None,
+            end_wall: None,
         });
     }
     None
@@ -3431,6 +3525,7 @@ fn turned_cap(
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     })
 }
 
@@ -3989,6 +4084,7 @@ fn mitre(r: &Round, o: &Round, v: VertexId, at: Point3, tol: f64) -> Check<Cut> 
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     })
 }
 
@@ -4213,6 +4309,7 @@ impl TurnWalls {
             crossing: None,
             wall: Some(o.edge),
             beside: None,
+            end_wall: None,
         }
     }
 }
@@ -4297,6 +4394,7 @@ fn uneven(o: &Round, at: Point3, w: &TurnWalls, tol: f64) -> Option<Cut> {
         crossing: None,
         wall: None,
         beside: None,
+        end_wall: None,
     })
 }
 
@@ -4357,6 +4455,7 @@ fn crossed(r: &Round, o: &Round, at: Point3, w: &TurnWalls) -> Option<Cut> {
         }),
         wall: None,
         beside: None,
+        end_wall: None,
     })
 }
 
@@ -4381,6 +4480,7 @@ fn corner_piece(
             crossing: None,
             wall: None,
             beside: None,
+            end_wall: None,
         };
         // the start cut keeps what is past it along the edge, the end cut what is before it:
         // the prism within the reach of the vertex either way
@@ -4600,9 +4700,37 @@ fn region(
     let prism = extrude(&reg, &frame, span, cx)
         .map_err(CreaseError::Make)?
         .body;
-    let w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
+    let mut w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
         .map_err(CreaseError::Boolean)?
         .body;
+    // an end on a cylindrical end face ([`end_wall`]): less the solid cylinder, as long as the
+    // region along its axis and a unit past each end
+    for e in cuts.iter().filter_map(|c| c.end_wall) {
+        let Some(b) = w.bounding_box() else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let (lo, hi) =
+            b.corners()
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                    let t = (*q - e.foot).dot(e.axis);
+                    (lo.min(t), hi.max(t))
+                });
+        let Some(frame) = Frame::new(e.foot + e.axis * (lo - 1.0), e.axis, e.x) else {
+            return Ok(Err(RollWhy::Section));
+        };
+        let solid = scx_make::cylinder(
+            &frame,
+            Length::from_mm(e.radius),
+            Length::from_mm(hi - lo + 2.0),
+            cx,
+        )
+        .map_err(CreaseError::Make)?
+        .body;
+        w = boolean(&w, &solid, BooleanOp::Subtract, cx)
+            .map_err(CreaseError::Boolean)?
+            .body;
+    }
     let round = w
         .faces()
         .find(|f| on_round(r, f.surface(), doc.resolution().approx().mm()));
@@ -5131,6 +5259,7 @@ mod tests {
             crossing: None,
             wall: None,
             beside: None,
+            end_wall: None,
         };
         let r = Round {
             chain: 0,
