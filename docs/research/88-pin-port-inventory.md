@@ -55349,3 +55349,16 @@ Tests: `cover::tests::a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_
 Cost: one distance per foot to the two pole points, sphere-on-sphere only; not measured (no case on it moves).
 
 sampled: none (the cover stays Sampled under Owed::SurfaceCover as before). retries: none. slow-downs: none measured. solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-3 port slice 3 as built (12-06)
+
+Ledger only: 16 surface rows decided against code already on main.
+
+- `surface::implicit::{AnalyticSupport::proved_about_axis, exact_form_converter}` -> not needed; `AnalyticSupport::{build, on_form}` -> replaced by `scx_surface::recognize` and the scx record's exact forms; `radius_floor` -> ported.
+- `surface::surface::assert_valid::b_spline_surface_assert_valid` -> ported (`scx_surface::health::nurbs_health`).
+- `surface::procedural_sweep::path::{span_anchor, shifted_largest}` -> not needed; `PathMotion::certify`, `PathBounds::derivative_bounds`, `Column::second_bound` -> replaced by `scx_surface::procedural::path` fit (FT7).
+- `eval::collapse::CollapseBounds::of` -> not ported (post-parity perf).
+- `eval::sphere::curve_on_sphere` and its helper `curve_coefficients` -> replaced: reached only through the BallPatch label certificate (face_surface record read, `BallPatch::is_curve_on_sphere`), which scx replaces by recognising the sphere.
+- `eval::sphere::{refine_circle, circle_gap_bound}` -> not ported: PF1389 DEFERRED 12-06 (only SolidCraft's SMLib bridge import calls them).
+
+Tests: none (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
