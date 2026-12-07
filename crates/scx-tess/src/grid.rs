@@ -37,11 +37,12 @@
 //! sixteenth of its span) has no bound: [`crate::TessUnsupported::FaceKind`], as before.
 //!
 //! **Angle.** Under an angle bound `a` each box also encloses the normal's turning rate: with
-//! `s_u`, `s_v` the scaled first partials and `n = s_u × s_v`, `|dN| <= |D(n)/|n||·|d|`, and
-//! `|D n| <= M (|s_u| + |s_v|)|d|`, so `|dN| / |d| <= τ = M tr^{3/2} / det` with
-//! `tr = |s_u|² + |s_v|²` and `det = |n|²` taken as interval lower bounds; or, each axis
-//! apart, `τ = hypot(r_u, r_v)` with `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|` (`v` alike),
-//! whichever is less ([`bend_over`]). A triangle passes
+//! `s_u`, `s_v` the scaled first partials, `G` their first fundamental form and `II` the
+//! second, Weingarten's equations give `|dN|² = (II d)ᵀ G⁻¹ (II d)`, so `|dN| / |d| <= τ_W =
+//! M / sqrt(lambda_min(G))`, `lambda_min` taken as a lower bound from the partials'
+//! enclosures ([`least_stretch`]); or, each axis apart, `τ_A = hypot(r_u, r_v)` with
+//! `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|` (`v` alike), `n = s_u × s_v`. Both are proved
+//! and neither is always the less, so `τ` is the smaller ([`bend_over`]). A triangle passes
 //! when `τ` times its longest scaled side is at most `a`: along each side the normal turns at
 //! most `a`. The lattice side is cut to `SIDE·a/τ`. On a procedural face with `delta > 0`
 //! the turn is the net's, not the exact surface's. A merged net's first partials are within
@@ -566,14 +567,42 @@ fn cross(a: [Ivl; 3], b: [Ivl; 3]) -> [Ivl; 3] {
     ]
 }
 
+/// A lower bound on the least eigenvalue of the first fundamental form `G = [[E, F], [F, H]]`
+/// of the first partials `su`, `sv` enclosed over a box, `det` a lower bound on `det G =
+/// |su x sv|²`; 0 where none is proved. The larger of two: `det` over the largest eigenvalue's
+/// upper bound (`lambda_min lambda_max = det G`), and the least eigenvalue's closed form
+/// `(E + H)/2 - sqrt(((E - H)/2)² + F²)` read at the ends that make it least.
+fn least_stretch(su: [Ivl; 3], sv: [Ivl; 3], det: f64) -> f64 {
+    let lo2 = |v: [Ivl; 3]| v.iter().map(|c| c.mig() * c.mig()).sum::<f64>();
+    let hi2 = |v: [Ivl; 3]| v.iter().map(|c| c.mag() * c.mag()).sum::<f64>();
+    let (e, h) = ((lo2(su), hi2(su)), (lo2(sv), hi2(sv)));
+    let f = (su[0] * sv[0] + su[1] * sv[1] + su[2] * sv[2]).mag();
+    // The most `|E - H| / 2` and the root's radicand may be.
+    let half = 0.5 * (e.1 - h.0).abs().max((h.1 - e.0).abs());
+    let r = sqrt(half * half + f * f) * (1.0 + 8.0 * f64::EPSILON);
+    let most = (0.5 * (e.1 + h.1) + r) * (1.0 + 8.0 * f64::EPSILON);
+    let by_det = if most > 0.0 { det / most } else { 0.0 };
+    // Each term rounded the safe way before the difference, which may cancel.
+    let closed = 0.5 * (e.0 + h.0) * (1.0 - 8.0 * f64::EPSILON) - r;
+    by_det.max(closed).max(0.0) * (1.0 - 8.0 * f64::EPSILON)
+}
+
 /// The bounds over the box `[lo, hi]` in the scaled `uv` (see [`Bend`]), or `None` where the
 /// enclosure fails, or, with `turn` asked (given the net's [`Grid::apart`]), where the normal's
 /// rate has no bound (the first partials may be parallel over the box).
 ///
-/// **The turn.** In the scaled `uv` with first fundamental form `G`, `|II(d, d)| = |N .
-/// D²S[d, d]| <= m |d|²`, so every principal curvature is at most `m / lambda_min(G)`, and
-/// `|dN| <= kappa_max |dS| <= kappa_max sqrt(lambda_max(G)) |d|`. With `lambda_max <= tr G`
-/// and `lambda_min >= det G / tr G`, `det G = |s_u x s_v|²`: `|dN| / |d| <= m tr^(3/2) / det`.
+/// **The turn.** In the scaled `uv` with first fundamental form `G = Jᵀ J`, `J = [s_u s_v]`,
+/// and second `II`, `|II(d, d)| = |N . D²S[d, d]| <= m |d|²`, so `II`, symmetric, has norm at
+/// most `m`. Weingarten's equations give `DN = -J G⁻¹ II`, so `|DN d|² = (II d)ᵀ G⁻¹ J ᵀ J
+/// G⁻¹ (II d) = (II d)ᵀ G⁻¹ (II d) <= |II d|² / lambda_min(G)`: `|dN| / |d| <= m /
+/// sqrt(lambda_min)`, `lambda_min` from below by [`least_stretch`]. (PF1784: the bound read
+/// before, `m tr^(3/2) / det`, is never under this one: twice it at least on exact partials,
+/// since `tr >= 2 sqrt(det)`, about 2.8 times on a nearly isometric `uv`, and over 1.9 times
+/// on enclosures, where [`least_stretch`]'s `det / lambda_max` term is at least `det / (1.07
+/// tr)`. Under the angle bound it set screw flanks' triangle counts, so it is dropped.)
+///
+/// **Each axis apart** (PF1782) the turn has a second proved bound, taken where it is less:
+/// see the body.
 fn bend_over(
     net: &NurbsSurface<3>,
     lo: Point2,
@@ -620,19 +649,23 @@ fn bend_over(
     let n = cross(su, sv);
     let det: f64 = n.iter().map(|c| c.mig() * c.mig()).sum();
     let (nu, nv) = (norm(su), norm(sv));
-    let tr = nu * nu + nv * nv;
-    let t = m * tr * sqrt(tr) / det * (1.0 + 16.0 * f64::EPSILON);
+    let least = least_stretch(su, sv, det);
+    let t = m / sqrt(least) * (1.0 + 16.0 * f64::EPSILON);
     // Along each axis alone (PF1782): `∂N/∂u` is `∂n/∂u` less its part along `N`, over `|n|`,
     // and `∂n/∂u = s_uu × s_v + s_u × s_uv` (`v` alike), so `|∂N/∂u| <= r_u = (|s_uu| |s_v| +
     // |s_u| |s_uv|) / |n|`. Along a side `d` the normal turns at most `r_u |d_u| + r_v |d_v| <=
-    // hypot(r_u, r_v) |d|`. On a face bent one way (a lofted tube's rounded corner) that is far
-    // under the crude rate, which charges the largest curvature to every direction and divides
-    // by `det` once more; either bounds the turn, so the smaller is taken.
+    // hypot(r_u, r_v) |d|`. On a face bent one way (a lofted tube's rounded corner) that is
+    // under Weingarten's rate, which charges the largest second partial to every direction;
+    // on a face bent both ways about evenly (a screw flank) Weingarten's is the less. Both
+    // bound the turn, so the smaller is taken. (PF1784: `m tr^(3/2) / det`, read before, is
+    // dropped: it is never under `m / sqrt(lambda_min)`, see above.)
     let [suu, suv, svv] = [most[0] / (a * a), most[1] / (a * b), most[2] / (b * b)];
-    let root = sqrt(det);
-    let along =
-        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / root * (1.0 + 16.0 * f64::EPSILON);
-    let mut turn = if det > 0.0 && t.is_finite() {
+    let along = if det > 0.0 {
+        hypot(suu * nv + nu * suv, suv * nv + nu * svv) / sqrt(det) * (1.0 + 16.0 * f64::EPSILON)
+    } else {
+        f64::INFINITY
+    };
+    let mut turn = if least > 0.0 && t.is_finite() {
         t.min(along)
     } else {
         f64::INFINITY
@@ -1829,6 +1862,51 @@ mod tests {
     use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::*;
+
+    /// PF1784: [`least_stretch`] stays under the least eigenvalue of the first fundamental
+    /// form of every pair of partials its enclosures hold, and on point enclosures it is that
+    /// eigenvalue to rounding: the turn's divisor `det / tr` it replaced was as low as half.
+    #[test]
+    fn the_least_stretch_holds_the_forms_least_eigenvalue() {
+        let point = |v: [f64; 3]| v.map(|c| Ivl::new(c, c));
+        let least = |a: [f64; 3], b: [f64; 3]| {
+            let dot = |x: [f64; 3], y: [f64; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+            let (e, f, h) = (dot(a, a), dot(a, b), dot(b, b));
+            0.5 * (e + h) - hypot(0.5 * (e - h), f)
+        };
+        let det = |a: [f64; 3], b: [f64; 3]| {
+            let n = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
+        };
+        for (a, b) in [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([1.0, 0.0, 0.2], [0.3, 1.0, -0.1]),
+            ([4.0, 0.5, 0.0], [0.2, 0.25, 1.0]),
+        ] {
+            let exact = least(a, b);
+            let got = least_stretch(point(a), point(b), det(a, b) * (1.0 - 1e-12));
+            assert!(
+                got <= exact && got >= exact * (1.0 - 1e-9),
+                "{a:?} {b:?}: {got} vs {exact}"
+            );
+            // Wider enclosures: still under each pair at their corners.
+            let wide = |v: [f64; 3]| v.map(|c| Ivl::new(c - 0.05, c + 0.05));
+            let corners = [-0.05, 0.05];
+            let mut lowest = f64::INFINITY;
+            for i in 0..64 {
+                let pick = |v: [f64; 3], k: usize| {
+                    [0, 1, 2].map(|j| v[j] + corners[(i >> (j + 3 * k)) & 1])
+                };
+                lowest = lowest.min(least(pick(a, 0), pick(b, 1)));
+            }
+            let w = least_stretch(wide(a), wide(b), 0.0);
+            assert!(w <= lowest, "{a:?} {b:?}: {w} over {lowest}");
+        }
+    }
 
     const LINE: Crease = Crease {
         axis: ParamAxis::V,
