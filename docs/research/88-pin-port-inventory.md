@@ -60333,6 +60333,16 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
 - sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 
+## step-perf2 slice 6 as built (12-07, area step-perf2): a NURBS inversion's pieces halve and bound with less copying (SD157)
+
+All in `nurbs_invert.rs`, except `Bounded::plus_scaled` (scx-algo bernstein.rs). Each change is a pure function of one piece and keeps no shared state.
+- `halved` takes a bicubic net through each line's de Casteljau levels written out (`halved_bicubic`): the same midpoints of the same points as `split_net`, so the same parts bit for bit. `split_below` halves a piece's net directly instead of copying it first.
+- `lower_bound_sq` adds each square into the running sum in place (`Bounded::plus_scaled`, `add_scaled` taking its first term: the same coefficients and error) and computes each quotient where it is read, with no vector of them.
+- `Piece::bounded` reads its four forms in one pass over the net. A bicubic square scales its one factor once (`Bernstein2::mul_within`), as the general product already did.
+- Results: the SD157 body's dump is byte-identical; 150 faces.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 32.91G -> 30.22G; scx-step tp_step 349.8G -> 346.0G; scx-surface nurbs_invert tests 8.09G -> 8.00G.
+- Tests added: `bounded_sums_taking_a_term_are_the_sums_by_reference_bit_for_bit` (bernstein_algebra). `a_net_split_in_place_is_de_casteljaus_levels_made_whole` already checks `halved` against the whole levels, bicubics included. None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-62 port slice 2 as built (12-06, area-ledger-blend62-2): the end-face mitre's G1 refusal names and side-edge reach
 
 - `end_face_mitre::classify` -> `scx_blend::end_face::not_crossing` (with `takes`, `mitre`; ported). Where the rounds' rails on T do not cross, the pin names the refusal from the blended edges at the vertex: `EndFaceMitreRailsRunOn` (tangents parallel, leaving in opposite senses: the rounds would meet in a step on F), `EndFaceMitreEdgesTurnBack` (one tangent, one sense: T closes to a cusp), else `EndFaceMitreRailsDoNotCrossAhead`. scx named all three `RailsDoNotCross`; now `EndFaceStep::RailsRunOn` and `EndFaceStep::EdgesTurnBack` are named by `crate::chain::touch` (the chain's joint test, the pin's `test_g1_continuity`) and the leaving tangents' senses, read only on that refusal. Rails crossing behind the vertex stay built (ruling 12-07 blend-43 (f)).
