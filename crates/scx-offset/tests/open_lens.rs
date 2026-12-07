@@ -32,7 +32,7 @@ use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, cos, sin};
+use scx_num::fmath::{acos, cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -196,6 +196,120 @@ fn a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
                 }
             }
             Err(e) => fails.push(format!("R {big} r {r}: {e:?}")),
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// The box and round of [`part`], with a drafted boss: a frustum from r `r0` at z = 10.5
+/// leaning in `draft` radians to z = 19.8.
+fn drafted_part(big: f64, r0: f64, draft: f64) -> Brep {
+    let r1 = r0 - 9.3 * tan(draft);
+    let b = part_without_boss(big);
+    let x = Vec3::new(cos(SEAM), sin(SEAM), 0.0);
+    let f = Frame::new(Point3::new(16.5, 0.0, 10.5), Vec3::Z, x).unwrap();
+    let boss = with_cx(|cx| scx_make::cone(&f, [mm(r0), mm(r1)], mm(9.3), cx))
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The box with its top edge at y = 7.15 rounded `big`.
+fn part_without_boss(big: f64) -> Brep {
+    let f = Frame::new(Point3::new(11.2, -7.15, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let b = with_cx(|cx| scx_make::block(&f, [23.9, 14.3, 11.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let edges = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid()].iter().all(|&t| {
+                    let p = curve.point(t);
+                    (p.z - 11.0).abs() < 1e-9 && (p.y - 7.15).abs() < 1e-9
+                })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: AskSize::Radius(mm(big)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+}
+
+/// A drafted boss (a cone column) crossing the round's edge on the open face, leaning in 3
+/// degrees or out 3 degrees: the truth as [`a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form`]'s,
+/// the boss and its column frustums (the column's wall moved in 1.1 along its normal, its
+/// radius `1.1 / cos(draft)` less at each height). R 2 r0 5.1 leaning in stays clear of the
+/// round's edge on the top (5.07 < 5.15), so no lens: it shells by the plain path.
+#[test]
+fn a_drafted_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let mut fails = Vec::new();
+    for (big, r0, degrees) in [
+        (3.3_f64, 4.3_f64, 3.0_f64),
+        (3.0, 4.5, 3.0),
+        (2.0, 5.1, 3.0),
+        (3.3, 3.9, -3.0),
+        (3.0, 4.4, -3.0),
+    ] {
+        let draft = degrees.to_radians();
+        let k = tan(draft);
+        let rz = |z: f64| r0 - (z - 10.5) * k;
+        let segment = |c: f64, r: f64| {
+            if c >= r {
+                0.0
+            } else {
+                r * r * acos(c / r) - c * (r * r - c * c).sqrt()
+            }
+        };
+        let inside = integral(10.5, 11.0, |z| {
+            let dz = z - (11.0 - big);
+            let y_max = if dz <= 0.0 {
+                7.15
+            } else {
+                (7.15 - big) + (big * big - dz * dz).max(0.0).sqrt()
+            };
+            let r = rz(z);
+            PI * r * r - segment(y_max, r)
+        });
+        let frustum =
+            |a: f64, b: f64, ra: f64, rb: f64| PI * (b - a) / 3.0 * (ra * ra + ra * rb + rb * rb);
+        let whole = 23.9 * 14.3 * 11.0 - 23.9 * (1.0 - PI / 4.0) * big * big
+            + frustum(10.5, 19.8, rz(10.5), rz(19.8))
+            - inside;
+        let b = drafted_part(big, r0, draft);
+        let got = vol(&b);
+        if rel(got, whole) >= 1e-9 {
+            fails.push(format!("R {big} r0 {r0} {degrees}: part {got} vs {whole}"));
+            continue;
+        }
+        let w = big - 1.1;
+        let main = 21.7 * (12.1 * 9.9 - (w * big - PI / 4.0 * w * w));
+        // the column's wall moved in 1.1 along its normal: its radius 1.1 / cos(draft) less
+        let ri = |z: f64| rz(z) - 1.1 / cos(draft);
+        let column = frustum(11.0, 18.7, ri(11.0), ri(18.7));
+        let want = whole - main - column;
+        let open = [top(&b)];
+        match with_cx(|cx| shell(&b, &open, mm(-1.1), Join::Extend, cx)) {
+            Ok(done) => {
+                let s = done.body;
+                let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+                    .unwrap()
+                    .class;
+                let got = vol(&s);
+                if class != Class::Solid || rel(got, want) >= 1e-9 {
+                    fails.push(format!(
+                        "R {big} r0 {r0} {degrees}: {class:?} {got} vs {want}"
+                    ));
+                }
+            }
+            Err(e) => fails.push(format!("R {big} r0 {r0} {degrees}: {e:?}")),
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
