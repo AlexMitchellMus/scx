@@ -1285,3 +1285,99 @@ fn the_pins_step_corner_split_cases_build_at_their_closed_forms() {
     assert_eq!(class(&done.body), Class::Solid);
     assert_eq!(done.body.faces().len(), 8);
 }
+
+/// PF1981: a block `20 x 20 x 10` with a boss r 5 at (14, 10) standing from z 0 to 15, its top
+/// replaced by the plane through (0, 0, 10) turned `t` about x (`z = 10 + y tan t`). Truth, the
+/// block under the plane with the boss over it: `4000 + 4000 tan t` and, over the disk, the
+/// boss above the plane, `int 2 sqrt(25 - s^2) (5 - 10 tan t - s tan t) ds` (s = y - 10) up to
+/// where the plane meets the boss top, `s0 = 5 / tan t - 10`, in closed form.
+fn boss_under_a_tilted_top(deg: f64) -> (Brep, FaceId, f64) {
+    let at = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let doc = Document::default();
+    let block = scx_make::block(
+        &at(0.0, 0.0, 0.0),
+        [mm(20.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let boss = scx_make::cylinder(
+        &at(14.0, 10.0, 0.0),
+        mm(5.0),
+        mm(15.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&block.body, &boss.body, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let top = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.bounding_box().is_some_and(|x| {
+                    (x.min().z - 10.0).abs() < 1e-3 && (x.max().z - 10.0).abs() < 1e-3
+                })
+        })
+        .unwrap()
+        .id();
+    let t = scx_num::fmath::tan(deg.to_radians());
+    let f = |s: f64| {
+        s * (25.0 - s * s).max(0.0).sqrt() + 25.0 * scx_num::fmath::asin((s / 5.0).clamp(-1.0, 1.0))
+    };
+    let g = |s: f64| {
+        let r = (25.0 - s * s).max(0.0);
+        -(2.0 / 3.0) * r * r.sqrt()
+    };
+    let s0 = (5.0 / t - 10.0).min(5.0);
+    let truth = 4000.0 + 4000.0 * t + (5.0 - 10.0 * t) * (f(s0) - f(-5.0)) - t * (g(s0) - g(-5.0));
+    (b, top, truth)
+}
+
+fn tilted_top(deg: f64) -> Surface {
+    let a = deg.to_radians();
+    let (sn, cs) = scx_num::fmath::sin_cos(a);
+    let n = Vec3::new(0.0, -sn, cs);
+    Surface::Plane(Plane::new(
+        Frame::new(Point3::new(0.0, 0.0, 10.0), n, Vec3::X).unwrap(),
+    ))
+}
+
+/// Under `tan t = 1/3` the plane stays under the boss top: the boss's wall keeps one foot
+/// curve below its top rim and the body is the truth.
+#[test]
+fn a_top_tilted_under_a_boss_top_builds_to_its_closed_form() {
+    for deg in [5.0, 15.0] {
+        let (b, top, truth) = boss_under_a_tilted_top(deg);
+        let done = replace(&b, &[(top, tilted_top(deg))]).unwrap();
+        assert_eq!(class(&done.body), Class::Solid, "{deg}");
+        let v = vol(&done.body);
+        assert!((v - truth).abs() <= 1e-9 * truth, "{deg}: {v} vs {truth}");
+    }
+}
+
+/// PF1981: at 20 degrees the plane rises past the boss top for y > 13.74, so the wall's foot
+/// curve crosses its top rim in the wall's uv: the wall would have to be cut and the boss top
+/// trimmed, a change of topology the replacement does not make. It was built as a Solid of
+/// 5562.718 against the truth's 5563.788 (wrong); now it is refused as the pin's local
+/// operation refuses it (its `resolve_crossing_loops`, `LoopsCross`): the wall is one loop
+/// (its seam used twice), so scx names it `LoopCrossesItself`.
+#[test]
+fn a_top_tilted_past_a_boss_top_is_refused_as_its_wall_s_loops_cross() {
+    let (b, top, truth) = boss_under_a_tilted_top(20.0);
+    assert!((truth - 5563.788).abs() < 1e-3, "{truth}");
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    match replace(&b, &[(top, tilted_top(20.0))]) {
+        Err(LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself {
+            face,
+        }))) => {
+            assert_eq!(face, wall);
+        }
+        other => panic!("{:?}", other.map(|d| vol(&d.body))),
+    }
+}

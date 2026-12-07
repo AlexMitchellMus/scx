@@ -287,6 +287,7 @@ const UNEQUAL: &[Case] = &[
     (((0, 2), (2, 8)), Pin::Same(2.482536985)),
     (((0, 3), (0, 6)), Pin::Same(9.475438311)),
     (((0, 3), (3, 6)), Pin::Same(12.886630433)),
+    (((0, 3), (0, 10)), Pin::Same(15.160796140)),
     (((0, 3), (3, 10)), Pin::Same(14.670328502)),
     (((0, 4), (0, 8)), Pin::OneRound(8.413041149)),
     (((0, 4), (0, 10)), Pin::Same(7.575737751)),
@@ -300,6 +301,7 @@ const UNEQUAL: &[Case] = &[
     (((0, 10), (4, 10)), Pin::Refused),
     (((1, 2), (1, 7)), Pin::Same(9.475438311)),
     (((1, 2), (2, 7)), Pin::Same(12.886630433)),
+    (((1, 2), (1, 11)), Pin::Same(15.160796140)),
     (((1, 2), (2, 11)), Pin::Same(14.670328502)),
     (((1, 3), (1, 7)), Pin::OneRound(0.270717806)),
     (((1, 3), (1, 9)), Pin::OneRound(8.413041149)),
@@ -394,13 +396,41 @@ fn a_convex_turn_that_does_not_mirror_is_cut_on_the_walls() {
     check(EQUAL, 2.0, 2.0);
 }
 
-/// Radii 2 and 1.5: the 58 turns scx builds. Five of them meet two rounds on one wall whose
+/// Radii 2 and 1.5: all 60 turns build. Seven of them meet two rounds on one wall whose
 /// cylinders are the oblique tee (row `PF1966`, `scx_ssi`'s nodal closed form; refused
-/// `SsiPair` `Unresolved` before). The other 2 stay refused at the far end's cap (`PF1965`).
+/// `SsiPair` `Unresolved` before). Two of those, `(0, 3) + (0, 10)` and `(1, 2) + (1, 11)`
+/// (row `PF1965`), met the tee in the Boolean of the second round's region run on past its
+/// far end face, which named the refusal `Cap` at that end.
 #[test]
 fn a_convex_turn_of_unequal_radii_is_cut_on_the_walls() {
-    assert_eq!(UNEQUAL.len(), 58);
+    assert_eq!(UNEQUAL.len(), 60);
     check(UNEQUAL, 2.0, 1.5);
+}
+
+/// Row `PF1965`: the two turns whose run-on region meets the oblique tee, at the pin's
+/// volume (in [`UNEQUAL`]) and sound under the full check.
+#[test]
+fn the_run_on_turns_through_the_oblique_tee_pass_the_full_check() {
+    let ps = planes();
+    let base = body();
+    let opts = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    for (a, b) in [((0, 3), (0, 10)), ((1, 2), (1, 11))] {
+        let asks = [(a, 2.0), (b, 1.5)].map(|((i, j), size)| BlendAsk {
+            edges: vec![edge_at(&base, middle(&ps, i, j))],
+            size: Size::Radius(Length::from_mm(size)),
+            section: Section::Circle,
+        });
+        let got = with_cx(|cx| blend_with(&base, &asks, &opts, cx)).unwrap();
+        let class = with_cx(|cx| {
+            scx_check::check(&got.done.body, cx, Scope::Full)
+                .unwrap()
+                .class
+        });
+        assert_eq!(class, Class::Solid, "{a:?} + {b:?}");
+    }
 }
 
 /// The pin's 13-face answers are one of the two edges rounded alone, to the digit: the
