@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Equal chamfers refused as too large name the distance that fits, on the pin's own input
-//! bodies, as its tests captured them (rows PF1979, PF1980).
+//! bodies, as its tests captured them (rows PF1979, PF1980), and are judged passing over
+//! their end faces as rounds are (rows PF1989, PF1990, PF1991).
 //!
 //! An equal chamfer of distance `d` is, in the pin and in scx alike, the chord of one constant
 //! ball between two faces: its offset `o` is the ball's radius at the wedge measured at the
@@ -227,4 +228,88 @@ fn a_chamfer_over_a_side_edge_of_the_other_convexity_names_its_distance() {
     let e = blended(&root, &[5, 6], "round", 1.5).unwrap_err();
     let (_, fits) = end_fit(&e).expect("an End's too-large refusal");
     assert!((fits - r_star).abs() < 1e-9);
+}
+
+/// The largest ball's rail meeting end face `F` on a box with a crowned top: the tile chain
+/// (record edges 22, 23, 21) is the concave edge where a boss's front wall (y = 3, its corners
+/// rounded r 1) meets the top's cylinder (axis along x, r 5). Its End at (3.29, 3.29) is on
+/// the hip into the other cylinder `F` (axis along y). Up to a ball of about 0.47 the wall
+/// rail comes down onto `F` on the corner's cylinder; past it the rail stays above `F` round
+/// the whole corner (at a chamfer of 0.5 it reaches the next wall at z 10.64, over `F`'s
+/// 9.58 there), so the blend passes over `F`. The pin refuses every larger size, round or
+/// chamfer, naming that ball less the margin: 0.46 for a round, 0.3174873 for the chamfer
+/// (its distance at the chain's middle wedge). scx built the chamfer there on an end cut that
+/// misses `F` (PF1990), and refused the round only where its rib failed to trace.
+#[test]
+fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
+    let o = opened(
+        "pin_tests/fillets/bodies/76736a981347dfb3.bodies.json.gz",
+        "b0",
+    );
+    let chain = [22, 23, 21];
+    // below the fit: the wall rail ends on the end face, on the corner's cylinder
+    let built = blended(&o, &chain, "chamfer", 0.3).expect("a chamfer under the fit");
+    assert!(solid(&built));
+    let on_f = built
+        .faces()
+        .flat_map(|f| f.uses().map(|u| u.edge()))
+        .any(|e| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [0.0, 1.0].into_iter().any(|t| {
+                let p = curve.point(interval.evaluate(t));
+                let (fx, fz) = (p.x - 5.0, p.z - 5.0);
+                let f = (fx * fx + fz * fz).sqrt() - 5.0;
+                let (cx, cy) = (p.x - 4.0, p.y - 4.0);
+                let corner = (cx * cx + cy * cy).sqrt() - 1.0;
+                p.x < 4.0 - 1e-3 && p.y < 4.0 - 1e-3 && f.abs() < 1e-6 && corner.abs() < 1e-6
+            })
+        });
+    assert!(on_f, "the wall rail ends on the end face");
+    for size in [0.38, 0.5, 1.0] {
+        let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
+        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
+        // the pin's 0.3174873, its middle station a little apart from scx's (PF1979)
+        assert!(
+            (named - 0.317_487_3).abs() < 1e-5,
+            "chamfer {size}: {named}"
+        );
+    }
+    for size in [0.6, 1.0] {
+        let e = blended(&o, &chain, "round", size).expect_err("a round over the fit");
+        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        assert_eq!(cause, "geom_passes_over_end_face", "round {size}");
+        assert!((named - 0.46).abs() < 1e-9, "round {size}: {named}");
+    }
+}
+
+/// The ridge chain (record edge 27) ends on a face its rail passes over; the pin names the
+/// chamfer's distance 0.4298892 (PF1991: scx refused it as a bare run-out), and a round so
+/// large that its rail also runs past its side edge's far end is still named by the ball that
+/// ends on the face, 0.65667, the pin's judgement replacing the side edge's (PF1989: scx named
+/// the side edge's 1.5).
+#[test]
+fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
+    let o = opened(
+        "pin_tests/fillets/bodies/e3719a18c317241a.bodies.json.gz",
+        "b0",
+    );
+    assert!(blended(&o, &[27], "chamfer", 0.42).is_ok());
+    for size in [0.5, 1.0] {
+        let e = blended(&o, &[27], "chamfer", size).expect_err("a chamfer over the fit");
+        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
+        assert!(
+            (named - 0.429_889_2).abs() < 1e-6,
+            "chamfer {size}: {named}"
+        );
+    }
+    for size in [1.0, 1.527_522] {
+        let e = blended(&o, &[27], "round", size).expect_err("a round over the fit");
+        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        assert_eq!(cause, "geom_passes_over_end_face", "round {size}");
+        assert!((named - 0.656_67).abs() < 1e-5, "round {size}: {named}");
+    }
 }
