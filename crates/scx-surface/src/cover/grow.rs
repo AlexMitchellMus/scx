@@ -19,9 +19,11 @@
 //! 2. **The drops** over the surface extended exactly to the reach ([`extend`]): a foot
 //!    may lie past the domain the surface had. Where the extension is refused (a rational
 //!    end whose continued weight is not positive) the drops are over the surface as it is.
-//! 3. **The domain**: in each direction that can grow, the old interval with the feet's (the
-//!    pin's union with the domain it had);
-//!    elsewhere the feet's.
+//! 3. **The domain**: the feet's box (the drop grid's and the boundary walk's) widened by 2%
+//!    of its length each way and cut to the reach in each direction that grows (the pin's
+//!    `expand_relative(0.02)` and intersection with its `big_domain`), then the old interval
+//!    with that (the pin's union with the domain it had); elsewhere the feet's interval as
+//!    it is (a direction that does not grow never has its domain adjusted here).
 //! 4. **The fold rule**: a domain past the old one is proved not to fold
 //!    ([`NurbsSurface::certify_no_fold`], [`Procedural::certify_no_fold`]; an analytic kind's
 //!    continuation stops at its poles and apexes, so it has none) or refused
@@ -34,6 +36,7 @@
 //! | `cover_coincident_surface_inner`: `max_analytic_domain`, the plane's growth to the other's box | [`Surface::reach`]; a plane's domain is unbounded already |
 //! | `BSplineSurface::max_analytic_domain`'s planar case (100 widths for a planar net of any degree) | not taken: a net is grown by its degrees (a plane is recognised as one before it is merged) |
 //! | `Line::max_analytic_domain` (`-1000 .. 1000` of its own parameter) | 100 lengths each way, as an extrusion's sweep |
+//! | `new_domain.expand_relative(0.02)`, cut to `big_domain` | the same, in [`Surface::covers_grown`]'s `reached` |
 //! | `update_domain = orig.union(new)`, `adjust_step_uv_domain` | [`Surface::grown_over`]: the domain and the surface extended to it |
 //! | `continuation_fold` (a sampled grid, then the certificate) | the certificate alone (step 4) |
 //!
@@ -67,6 +70,11 @@ const HIGHER_REACH: f64 = 0.5;
 /// An extrusion's sweep and a line generator's reach (the pin's
 /// `SurfOfExtrusion::max_analytic_domain`).
 const SWEEP_REACH: f64 = 100.0;
+/// How much the feet's box is widened each way, as a fraction of its length: the pin's
+/// `new_domain.expand_relative(0.02)` in `cover_coincident_surface_inner` ("since we created
+/// the new domain just by dropping points, as opposed to dropping boundary curves, we should
+/// expand it a bit").
+const FEET_MARGIN: f64 = 0.02;
 /// The scale of a closed end's gap: `1000 EFF_ZERO (1 + |p|max)` (the pin's default
 /// closure tolerance, as [`closes`]'s `Tol::Scaled`).
 const CLOSURE_UNITS: f64 = 1000.0;
@@ -79,7 +87,8 @@ pub enum GrownCover {
     Within {
         /// The largest distance found, mm.
         max: f64,
-        /// The box of the feet on the grown surface.
+        /// The box of the feet on the grown surface, widened by 2% in each direction that
+        /// grows, within the reach (step 3).
         reached: Extent2d,
         /// The domain the surface takes: in each direction that grew the old interval with
         /// the feet's, elsewhere the feet's.
@@ -260,13 +269,28 @@ impl Surface {
             extend(self, to).ok()
         });
         let on = grown.as_ref().map_or(self, |g| &g.surface);
-        let (max, reached, basis) = match on.covers(other, region, tol, budget, stop)? {
+        let (max, feet, basis) = match on.covers(other, region, tol, budget, stop)? {
             Cover::Within {
                 max,
                 reached,
                 basis,
             } => (max, reached, basis),
             c => return Ok(GrownCover::Not(c)),
+        };
+        // The feet were dropped, not the region's sides, so their box is widened a little in
+        // each direction that grows, within the reach (step 3).
+        let widened = |f: Extent1d, (to, grows): (Extent1d, bool)| {
+            grows
+                .then(|| f.expanded_relative(FEET_MARGIN)?.intersect(to))
+                .flatten()
+                .unwrap_or(f)
+        };
+        let reached = match reach {
+            Some([u, v]) => Extent2d::from_intervals(
+                widened(feet.x_interval(), u),
+                widened(feet.y_interval(), v),
+            ),
+            None => feet,
         };
         Ok(match self.grown_over(reached)? {
             Growth::Over { domain, surface } => GrownCover::Within {

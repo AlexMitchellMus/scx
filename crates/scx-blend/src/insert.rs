@@ -5060,6 +5060,14 @@ fn once(
     {
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
+            // a closed concave round at a cylinder boss's foot whose rail leaves the other
+            // face across sharp edges (pin #17016): the run's net whole round the edge,
+            // written into the faces it crosses ([`crate::crease_ring`]); decided from the
+            // plan, before the crease trim of lines between planes
+            if let Some(made) = crate::crease_ring::ring(body, plan, asks, budget, cx)? {
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+                return Ok(made);
+            }
             let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
             return Ok(made);
@@ -8643,19 +8651,7 @@ impl Insert<'_> {
     /// `gap` is what was measured, not a bound. An accuracy already recorded is kept, with
     /// the proof it owes.
     fn owe(&mut self, id: VertexId, gap: f64, owed: Owed) {
-        let basis = Basis::Sampled { owed };
-        let Some(rec) = self.draft.vertex_mut(id) else {
-            return;
-        };
-        let first = rec.accuracy.is_none();
-        let (acc, basis) = match rec.accuracy.as_deref() {
-            Some(r) => (Some(r.acc), r.basis.join(basis)),
-            None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
-        };
-        if let Some(acc) = acc {
-            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
-        }
-        if first && owed == Owed::RailEnd {
+        if owe_vertex(self.draft, id, gap, owed) && owed == Owed::RailEnd {
             self.rail_ends.push(id);
         }
     }
@@ -13411,7 +13407,7 @@ pub(crate) fn use_bound(bound: Option<f64>) -> Result<Option<Arc<Recorded>>, Unc
 }
 
 /// The record of a use proved to be within `b` of its edge.
-fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
+pub(crate) fn certified(b: f64) -> Result<Arc<Recorded>, Uncertified> {
     let length = Length::from_mm(b);
     let acc = Accuracy::new(length).ok_or(Uncertified)?;
     Ok(Arc::new(Recorded {
@@ -13765,7 +13761,7 @@ fn pole_mend(uses: &mut Vec<EdgeUse>, at: usize, domain: &UvDomain) -> Option<Po
 }
 
 /// Fits every use after `anchor` (a loop's first) to the end of the one before it.
-fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
+pub(crate) fn fit_loop(uses: &mut [EdgeUse], anchor: usize, domain: &UvDomain) -> bool {
     uses.rotate_left(anchor);
     let ok = fit_loop_on(uses, domain, |_| true);
     uses.rotate_right(anchor);
@@ -13813,7 +13809,11 @@ fn fit_loop_on(
 /// Runs `uses`, a new face's one loop on `surface`, counter-clockwise in uv (the region
 /// inside it), turning it where its certified signed area is proved negative; refused as
 /// [`InsertError::LoopSense`] (naming `face`) where the sign does not show.
-fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Result<(), InsertError> {
+pub(crate) fn turn_outer(
+    uses: &mut Vec<EdgeUse>,
+    surface: &Surface,
+    face: FaceId,
+) -> Result<(), InsertError> {
     let lp = LoopRecord::new(core::mem::take(uses));
     let outer = lp.is_outer(surface);
     *uses = lp.uses;
@@ -13828,6 +13828,24 @@ fn turn_outer(uses: &mut Vec<EdgeUse>, surface: &Surface, face: FaceId) -> Resul
         }
         None => Err(InsertError::LoopSense { face }),
     }
+}
+
+/// Records on vertex `id` that a place there rests on samples (row `PF853`), as
+/// [`Insert::owe`] says; true where the vertex had no accuracy recorded before.
+pub(crate) fn owe_vertex(draft: &mut Draft, id: VertexId, gap: f64, owed: Owed) -> bool {
+    let basis = Basis::Sampled { owed };
+    let Some(rec) = draft.vertex_mut(id) else {
+        return false;
+    };
+    let first = rec.accuracy.is_none();
+    let (acc, basis) = match rec.accuracy.as_deref() {
+        Some(r) => (Some(r.acc), r.basis.join(basis)),
+        None => (Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))), basis),
+    };
+    if let Some(acc) = acc {
+        rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
+    }
+    first
 }
 
 /// The seam edge of `face`: an edge with both of its fins on the face.
@@ -13928,7 +13946,7 @@ const CROSS_STEPS: u32 = 64;
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 #[allow(clippy::too_many_arguments)]
-fn crossing(
+pub(crate) fn crossing(
     curve: &Curve,
     interval: &Extent1d,
     r: &FaceRail,
