@@ -12,6 +12,7 @@ mod bands_past_end;
 mod bands_rolled_off;
 mod basin_walls;
 mod bend_ends;
+mod bevel_split_ends;
 mod boss_round_fit;
 mod boss_seam;
 mod bspline_ball;

@@ -59992,3 +59992,17 @@ retries: none. slow-downs: none; the three measured ops are cheaper (table). sam
   cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-57 port slice 1 as built (12-06, area-ledger-blend57-1): rounds at a bevel whose supports both bend (#19144)
+
+The branch left on `calc_rail_limited_fillet_pair` and `split_end_rail` was named "two analytic chamfers at a bevel", with no built case. The pin's built case for it is #19144's: two analytic rounds, not chamfers (`wr697_ball_corner.rs` `rounds_follow_a_three_degree_crease_in_both_supports`). A 20 mm box is cut so that its side wall and its bottom each bend by `a` at `y = +-1/2`, and the three edges on `x + z = 20` are rounded together. The two side links share no support, and each pair of side rails reaches the bend apart, so both ends of the seam between the flat round and each inclined round split. The pin cuts the deeper round's side gap by the shallow round's side face, from the side rail's crossing with the other round.
+
+- scx refused every case at classification: `Corner { kind: Join(Cliff) }` (BL12), since the two other edges at each bend are sharp creases.
+- Now a cliff join of two equal plane ball rounds with exactly two other edges, which `turn::crossed` reads as a crossed turn (each support bending across one other edge), routes to the crossed mitre (`CornerEvent::Turn(Mitre)`).
+- In the crossed mitre (row PF35), a pair of side rails apart beyond reach is no longer refused `Apart`. `corner::crossed_apart` takes the pair's inner points by the mitre ellipse's short arc. It runs the deeper round's side rail on to the shallow round's side face (`corner::deep_cut`, split out of `side_turn`, closed form on a plane), and ends each round `Rounded`, `SideCut` or the new `FaceEnd::SideCuts` (both sides cut, the mitre between).
+- Truth: the pin's volumes on the same part, probed at 303f928276, to 1e-11 at a = 3 (r 0.5, 1, 2, 3), a = 1 and a = 5 (r 2). Every result is 13 faces, 33 edges and 22 vertices, class Solid. At a = 3, r 2, in both selection orders, the eight end vertices match the pin test's closed form to 1e-9.
+- The two-chamfer pair stays refused, as the pin refuses it (ledger-blend-20).
+- Cost (a = 3, r 2, `instructions:u`, one pinned core, best of 3, the op less the part build): scx 33.4M, pin 1120.7M (`FilletBrep` round, less the load), so scx is 0.03x.
+- t_rig fillets (`SCX_RIG_ONLY=fillets`): identical to rig_count. scx-blend all pass; fillets corpus, pin fillet tests and blend replay pass.
+- tests: 2 added (`bevel_split_ends::rounds_follow_a_three_degree_crease_in_both_supports`, `bevels_of_other_bends_and_radii_are_the_pins`), none removed.
+- sampled: none new (the cylinder side face's march in `deep_cut` keeps `side_turn`'s Owed SideFaceTurn; this case's side faces are planes). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
