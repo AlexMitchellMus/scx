@@ -1031,7 +1031,7 @@ fn splice(
         run_on::Route::Cut(cut) => {
             budget.charge(1)?;
             let cut = cut.map_err(refused)?;
-            let slits = [cut.edge];
+            let slits = cut.edges.clone();
             let got = spliced(
                 ops,
                 m,
@@ -1220,9 +1220,9 @@ fn spliced(
     let one_face = one_operand_face(faces, kept);
     // A face's loops: as the draft holds them, or as the seam's run-on cuts them.
     let loops_of = |f: FaceId| -> Option<&[LoopRecord]> {
-        match cut {
-            Some(c) if c.face == f => Some(c.loops.as_slice()),
-            _ => m.draft.face(f).map(|v| v.record().loops.as_slice()),
+        match cut.and_then(|c| c.faces.get(&f)) {
+            Some(loops) => Some(loops.as_slice()),
+            None => m.draft.face(f).map(|v| v.record().loops.as_slice()),
         }
     };
     let mut lens: BTreeMap<(FaceId, usize), usize> = BTreeMap::new();
