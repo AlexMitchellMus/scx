@@ -2646,24 +2646,25 @@ fn blend_turned(
                 Err(stopped) => stopped,
             },
         ),
-        // a run-out rail past its side edge's far end, refused naming the radius of the ball
-        // whose rail reaches that end: an equal chamfer names it as its distance, as the pin
-        // does (pt-c968874193b59312)
-        Err(InsertError::Geom {
-            chain,
-            cause: GeomError::PastSideEdge { edge, face, fits },
-        }) => Err(InsertError::Geom {
-            chain,
-            cause: GeomError::PastSideEdge {
-                edge,
-                face,
-                fits: match chamfer_distance_per_radius(body, asks, edge, cx) {
-                    Ok(Some(per)) => fits * per,
-                    Ok(None) => fits,
-                    Err(stopped) => return Err(stopped),
-                },
-            },
-        }),
+        // a run-out rail past its side edge's far end, over a side edge of the other
+        // convexity, or over its end face, refused naming the radius of the ball whose rail
+        // still ends there: an equal chamfer names it as its distance, as the pin reads every
+        // radius fit of a chamfer through the chamfer's definition (its `chamfer_sized`;
+        // pt-c968874193b59312, row PF1980)
+        Err(InsertError::Geom { chain, cause }) if radius_fit(&cause).is_some() => {
+            let Some((edge, fits)) = radius_fit(&cause) else {
+                return Err(InsertError::Geom { chain, cause });
+            };
+            let named = match chamfer_distance_per_radius(body, asks, edge, cx) {
+                Ok(Some(per)) => fits * per,
+                Ok(None) => fits,
+                Err(stopped) => return Err(stopped),
+            };
+            Err(InsertError::Geom {
+                chain,
+                cause: with_fit(cause, named),
+            })
+        }
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
         Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
@@ -2695,6 +2696,32 @@ fn blend_turned(
             },
         ),
         done => done,
+    }
+}
+
+/// The edge and radius fit of an End's refusal that names the ball whose rail still ends on
+/// its side edge or end face ([`GeomError::PastSideEdge`], [`GeomError::OverflowsSideEdge`],
+/// [`GeomError::PassesOverEndFace`]); `None` for any other cause.
+fn radius_fit(cause: &GeomError) -> Option<(EdgeId, f64)> {
+    match *cause {
+        GeomError::PastSideEdge { edge, fits, .. }
+        | GeomError::OverflowsSideEdge { edge, fits, .. }
+        | GeomError::PassesOverEndFace { edge, fits, .. } => Some((edge, fits)),
+        _ => None,
+    }
+}
+
+/// `cause` naming `fits` in place of its own fit (an End's refusal of [`radius_fit`]).
+fn with_fit(cause: GeomError, fits: f64) -> GeomError {
+    match cause {
+        GeomError::PastSideEdge { edge, face, .. } => GeomError::PastSideEdge { edge, face, fits },
+        GeomError::OverflowsSideEdge { edge, face, .. } => {
+            GeomError::OverflowsSideEdge { edge, face, fits }
+        }
+        GeomError::PassesOverEndFace { edge, face, .. } => {
+            GeomError::PassesOverEndFace { edge, face, fits }
+        }
+        cause => cause,
     }
 }
 

@@ -2251,6 +2251,15 @@ Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_
 
 Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_their_closed_forms` (ledger-nurbs-1 slice 2).
 
+### `equal-chamfer-distance-held-at-one-station`
+
+**An equal chamfer of distance d holds d only at one station of an edge whose wedge varies, in solidcore and in scx alike (row PF1992, tier X).** Both make the chamfer the chord of one constant ball, whose offset is read at the middle of the edge's parameter interval (the pin's `prepare_sized_offsets`; scx's `chain::measure_chain`). The pin's own note says so: "with fixed offsets on a curved face, the sizes hold where the wedge was measured".
+- The case: pt-3f7ae0dd18cfc3ea, an r 3 boss whose top is cut 30 degrees, with a slot at x 2..2.6, chamfered on its rim. The wedge runs from 60 to 120 degrees along the rim, so the setback runs from about 1.73 to 0.59 ball radii and equals d only at the middle.
+- The truth: an equal chamfer keeps the setback d on both faces at every station, with a ball radius that varies along the edge.
+- The pin: constant offsets read at its edge's middle (200.07 degrees round the rim).
+- scx: the same definition, read at its exact ellipse's middle (200.905 degrees). For one ball the two kernels build the same chamfer: the volumes agree to 5e-11 (`scx-difftest t_chamfer_fits`). The distance each names for a fit differs only because the stations differ: 0.8266356 in scx, 0.8324581 in the pin.
+- Accepted for parity (coordinator, 12-07). The keep-d chamfer is post-parity work, PF1992.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
