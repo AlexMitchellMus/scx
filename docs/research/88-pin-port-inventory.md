@@ -60502,6 +60502,28 @@ sampled: none. retries: none. slow-downs: none on cases built before. solidcore 
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-64 port slice 1 as built (12-06, area-ledger-blend64-1, PF2005 part 1): a 3x2 corner split across BL11's passes is refused
+
+The case is ledger-blend-56's L-step on the cubic wall (bulge 0, 0.8 and 2; bulge 0 is a plane). Every edge is rounded 0.5 except the step edge `K`, which is rounded 0.3 or 1.0, and `Eu`, the wall's edge on the floor. At `V = (5, 1, 0)`, `classify` gives `ThreeTwo`: `K` is concave, the vertical edge `A` is convex and `Eu` stays sharp. The two-convex corners at `(0, 1, 5)` and `(0, 5, 0)` keep BL32's wrap (the PF1712 narrowing), so `passes` takes BL11's two passes. `K` has to go in the concave pass, because the concave ball at `(0, 1, 0)` ties it to the vertical concave edge that runs up to `(0, 1, 5)`. `A` has to go in the convex pass, because the ball at its top ties it to the riser's top edge, which ends at `(0, 1, 5)`. So no split puts `K` and `A` together.
+
+Main built the body anyway, and the result was wrong. Pass 1 cut `K`'s round flat with the wall. Pass 2 capped `A` with the plane `z = k`. That left the arc where `K`'s round meets the wall sharp, from `(5, 1, k)` to `(5, 1 + k, 0)`, on the edge that was asked to be rounded. At bulge 0, `K` 0.5, the cap face's vertices are `(5, 0.5, 0.5)`, `(5, 1, 0.5)` and `(4.5, 1, 0.5)`. The pin's one 3x2 corner rounds `A` all the way down to `Eu`'s line. The volume gap is about `A`'s removed section over the last `k` of its length (`0.0537 k`):
+
+| K | 0.0537 k | measured gap |
+|---|---|---|
+| 0.3 | 0.016 | 0.0145 |
+| 0.5 | 0.027 | 0.0266 |
+| 1.0 | 0.054 | 0.066 |
+
+At `K` 0.5 the volumes are pin 893.960352723993 and scx 893.986962923, 42 faces each. So the difference is the route, not the accuracy.
+
+Ruled 12-07 (coordinator): this is a wrong result, not a route difference. `passes` now refuses it before either pass is drawn, decided from the routes: a corner routed `ThreeTwo` in a plan that takes the two passes is refused as `CornerSolve{Mixed(ThreeTwo{SplitAcrossPasses})}` (`mixed_3x2_split_across_passes`, kind Unsupported). The off-section one-pass fallback (PT67g'a) is still checked first, and it keeps a `ThreeTwo` route as it is. The builder for (b), a second-pass 3x2 that re-trims `K`'s finished round at `V`, is the rest of PF2005.
+
+- Test: `a_three_two_corner_split_across_the_mixed_passes_is_refused`, 6 bodies (3 bulges x `K` 0.3/1.0). Each refuses by the new name. The pin's volumes (303f928276, 47 faces each) are recorded in the test: 893.800148347889, 894.794249938729, 929.899459803214, 931.005309612686, 983.856380627576, 985.128114087056.
+- `cubic_wall` is now shared with the PF1987 test, which is unchanged and passes.
+- Ledger: no pin key moves. This is dispatch, scx's two-pass route.
+- Cost: a scan of the routes once, only on the two-pass path. A refused case refuses before any pass (cheaper than main, which built both passes).
+
+sampled: none. retries: none. slow-downs: none (one scan of the routes). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-60 port slice 1 as built (12-06, area-ledger-blend60-1): law corners with rails apart (PF1244 (b))
 - what: three rolling-ball law rounds at a convex corner of planes whose rails end apart on two
   or three faces (each round ending at its parallel through the farther of its crossings) now
