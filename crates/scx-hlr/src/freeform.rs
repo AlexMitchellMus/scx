@@ -247,8 +247,22 @@ pub fn trace_silhouettes(
     let Ok(whole) = surface.to_nurbs(over) else {
         return refused(Refusal::NoForm, surface.point(over.mid()));
     };
-    let us = breaks(&whole, ParamAxis::U, over.x_min(), over.x_max());
-    let vs = breaks(&whole, ParamAxis::V, over.y_min(), over.y_max());
+    let mut us = breaks(&whole, ParamAxis::U, over.x_min(), over.x_max());
+    let mut vs = breaks(&whole, ParamAxis::V, over.y_min(), over.y_max());
+    // A rim strip thinner than the trace's floor (`over` ending a rounding past a knot) is
+    // left out, and `over` ends at the knot: its field is below its rounding everywhere.
+    let floor = accuracy.length().mm() / 64.0;
+    thin_ends(surface, &mut us, &vs, ParamAxis::U, floor);
+    thin_ends(surface, &mut vs, &us, ParamAxis::V, floor);
+    let (Some(&u_lo), Some(&u_hi), Some(&v_lo), Some(&v_hi)) =
+        (us.first(), us.last(), vs.first(), vs.last())
+    else {
+        return refused(Refusal::NoForm, surface.point(over.mid()));
+    };
+    let Some(over) = Extent2d::from_bounds(u_lo, v_lo, u_hi, v_hi) else {
+        return refused(Refusal::NoForm, surface.point(over.mid()));
+    };
+    let over = &over;
     let d = *sight;
     let mut cells = Vec::new();
     for (&u0, &u1) in us.iter().zip(us.iter().skip(1)) {
@@ -298,6 +312,105 @@ fn strip(s: &Surface, u0: f64, u1: f64) -> Option<Surface> {
     let v = n.domain().y_interval();
     let over = Extent2d::from_bounds(u0, v.min(), u1, v.max())?;
     Some(Surface::Nurbs(Arc::new(s.to_nurbs(&over).ok()?)))
+}
+
+/// Drops the first and the last strip of the breaks `cuts` along `axis` (the other
+/// direction's breaks `other` spanning it) where the surface over the strip lies within
+/// `floor` of its outer iso-curve, keeping at least one strip.
+///
+/// Such a strip comes from a face's parameter box ending a rounding past a knot: its
+/// Bézier cell is a few ulps wide, its partial across is below the net's rounding, and its
+/// field `g` is within its bound everywhere, which the trace would read as a region seen
+/// edge-on. The bound is exact where the surface has degree 1 along the strip (a ruled
+/// strip, as a thread's flank): at each `t`, the point lies on the segment between its two
+/// columns' curves, each within the hull of that column's control points, so it lies within
+/// the largest distance of a control point from its column's rim point of the rim polygon,
+/// which is the rim curve itself. Of another degree, nothing is dropped. Any silhouette in
+/// the strip then lies within `floor` (the trace's own floor, a sixty-fourth of the
+/// accuracy) of the surface's iso-curve at the rim of the face's box.
+fn thin_ends(s: &Surface, cuts: &mut Vec<f64>, other: &[f64], axis: ParamAxis, floor: f64) {
+    let (Some(&o0), Some(&o1)) = (other.first(), other.last()) else {
+        return;
+    };
+    for far in [false, true] {
+        if cuts.len() < 3 {
+            return;
+        }
+        let n = cuts.len();
+        let pair = if far {
+            cuts.get(n - 2).zip(cuts.get(n - 1))
+        } else {
+            cuts.first().zip(cuts.get(1))
+        };
+        let Some((&a, &b)) = pair else {
+            return;
+        };
+        let over = match axis {
+            ParamAxis::U => Extent2d::from_bounds(a, o0, b, o1),
+            ParamAxis::V => Extent2d::from_bounds(o0, a, o1, b),
+        };
+        let Some(over) = over else {
+            continue;
+        };
+        if thin_strip(s, &over, axis, far).is_some_and(|w| w <= floor) {
+            if far {
+                cuts.pop();
+            } else {
+                cuts.remove(0);
+            }
+        }
+    }
+}
+
+/// How far the surface over `over`, a strip across `axis`, lies at most from its rim
+/// iso-curve (the far one when `far`): the largest distance of a control point from the
+/// rim control point of its row along `axis` ([`thin_ends`]). `None` unless the surface has
+/// degree 1 along the other direction and positive weights.
+fn thin_strip(s: &Surface, over: &Extent2d, axis: ParamAxis, far: bool) -> Option<f64> {
+    let n = s.to_nurbs(over).ok()?;
+    let along = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    if n.degree(along) != 1 {
+        return None;
+    }
+    if n.weights()
+        .is_some_and(|w| w.points().iter().any(|&x| !(x > 0.0 && x.is_finite())))
+    {
+        return None;
+    }
+    let net = n.points();
+    let (rows, cols) = (net.nrows(), net.ncols());
+    let at = |i: usize, j: usize| net.get(i, j).copied();
+    let mut wide = 0.0_f64;
+    match axis {
+        // rows run along u: each column `j` against its rim row
+        ParamAxis::U => {
+            let rim = if far { rows.checked_sub(1)? } else { 0 };
+            for j in 0..cols {
+                let r = at(rim, j)?;
+                for i in 0..rows {
+                    wide = wide.max(dist(at(i, j)?, r));
+                }
+            }
+        }
+        ParamAxis::V => {
+            let rim = if far { cols.checked_sub(1)? } else { 0 };
+            for i in 0..rows {
+                let r = at(i, rim)?;
+                for j in 0..cols {
+                    wide = wide.max(dist(at(i, j)?, r));
+                }
+            }
+        }
+    }
+    wide.is_finite().then_some(wide)
+}
+
+fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let [x, y, z] = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (x * x + y * y + z * z).sqrt()
 }
 
 /// The distinct knots of `n` along `axis` strictly inside `[lo, hi]`, with the ends.
