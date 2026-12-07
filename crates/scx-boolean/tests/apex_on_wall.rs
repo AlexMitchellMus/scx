@@ -145,7 +145,7 @@ fn lens(r: f64) -> f64 {
 /// error is far below the check), and every operation is that identity with the operands'
 /// volumes.
 #[test]
-#[ignore = "PFTG19C"]
+#[ignore = "PF1824"]
 fn a_full_cone_with_its_apex_on_a_cylinders_wall_along_a_ruling_is_cut() {
     let doc = Document::default();
     let va = core::f64::consts::PI * 64.0 * 10.0;

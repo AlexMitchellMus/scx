@@ -2114,7 +2114,7 @@ fn a_section_that_overhangs_its_neighbour_builds() {
 /// this one too, as `StrengthFolds` (largest 2.99896): its cross lines are kept as given, not
 /// moved onto their crossings.
 #[test]
-#[ignore = "PFTG19B"]
+#[ignore = "PF1823"]
 fn crossing_curves_moved_onto_their_crossings_keep_moving_at_three() {
     let (a, b) = (flat(0.0, 10.0, 0.0), flat(20.0, 30.0, 0.0));
     let sides = || {
@@ -2197,7 +2197,7 @@ fn g2_with_a_tangent_strength_keeps_the_face_curvature() {
 /// network at every strength but 1 as `PastTolerance` (the fit of the cross arcs at their new
 /// end speed, bound 6.6e-5 at 0.9 up to 1.3e-3 at 3, past the zone), where the pin builds it.
 #[test]
-#[ignore = "PFTG19A"]
+#[ignore = "PF1822"]
 fn g2_with_a_tangent_strength_keeps_the_face_curvature_on_a_coons_patch() {
     let r = 10.0;
     let c = quarter(r);
@@ -2401,7 +2401,7 @@ fn known_corners_are_tangent_at_strength_one() {
 /// circular arcs as `PastTolerance` at every strength but 1 (the fit of the cross curves at
 /// their new end speed, bound 3.6e-4 at the sphere's 0.5), where the pin builds it.
 #[test]
-#[ignore = "PFTG19A"]
+#[ignore = "PF1822"]
 fn tangent_strength_at_known_corners_stays_tangent() {
     sphere_and_torus(&STRENGTHS);
 }
