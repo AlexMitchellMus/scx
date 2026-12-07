@@ -143,8 +143,8 @@ pub enum SplitUnsupported {
     /// Two tools' cuts (by index, ascending) may cross on `face`, where the crossing is not
     /// answered: no closed form or planar crossing applies, and in the face's uv a pair of
     /// ranges stays singular (a touch or a shared stretch), a cut has no pcurve in one piece
-    /// (it crosses the surface's seam or a pole, or is a closed form's curve on a procedural
-    /// face).
+    /// (it crosses the surface's seam, or is a closed form's curve on a procedural face; a
+    /// cut through a pole is parted there by the face's collapsed edge, so it is never one).
     Crossing {
         /// The tools.
         tools: [usize; 2],

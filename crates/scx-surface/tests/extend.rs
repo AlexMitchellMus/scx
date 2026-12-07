@@ -1736,3 +1736,141 @@ fn procedural_surfaces_extend_on_every_side_in_turn() {
     .unwrap();
     assert_eq!(e.sides, [SideGrown::Extended; 4]);
 }
+
+/// The revolution of `circle` over `[0, pi/2]` about z, with its face box: a quarter turn in
+/// `u` and the generator's whole range in `v`.
+fn revolved_arc(circle: scx_curve::Circle) -> (Surface, Extent2d) {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_num::extent1d::Extent1d;
+    use scx_surface::{Procedural, Revolution};
+    let rev: Surface = Procedural::new(
+        Revolution::new(
+            &scx_curve::Curve::Circle(circle),
+            Extent1d::new(0.0, FRAC_PI_2).unwrap(),
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+    .into();
+    let Surface::Procedural(p) = &rev else {
+        panic!("a revolution is procedural");
+    };
+    let v = match p.domain().v {
+        scx_num::domain::ParamDomain::Bounded(e) => e,
+        other => panic!("{other:?}"),
+    };
+    let face = Extent2d::from_intervals(Extent1d::new(0.0, 0.25).unwrap(), v);
+    (rev, face)
+}
+
+/// The angle about z from `a` to `b`, radians.
+fn turn_about_z(a: Point3, b: Point3) -> f64 {
+    fmath::atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y)
+}
+
+/// The pin's `revolution_turned_on` arm of `extended_in_turn` (ledger-surface-7): a quarter
+/// turn about z of a quarter of the circle of radius 3 about `(10, 0, 0)` in the xz plane (a
+/// torus but for its label) has its sides round the axis turned on as a torus's: each `u` side
+/// moves by the angle that is the distance along the parallel through the side's middle, the
+/// radius there times the angle (the pin's measure). Asked past a quarter of the turn the face
+/// leaves open (here three quarters), each side stops there and says so (`UpToLimit`). The
+/// turned box is on the torus. Truth: closed form (the parallel's arc length, the torus).
+#[test]
+fn a_revolved_circle_arc_turns_on_round_its_axis_as_a_torus() {
+    use core::f64::consts::PI;
+    let circle = scx_curve::Circle::new(
+        Frame::new(
+            Point3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (rev, face) = revolved_arc(circle);
+    let v_mid = face.y_interval().mid();
+    let x = rev.point(Point2::new(0.0, v_mid));
+    let radius = hypot(x.x, x.y);
+    for how in [ContinueAs::Natural, ContinueAs::Ruled] {
+        let d = 2.0;
+        let e =
+            extend_sides_over(&rev, face, how, d, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(e.sides[0], SideGrown::Extended, "{how:?}");
+        assert_eq!(e.sides[1], SideGrown::Extended, "{how:?}");
+        let at = |u: f64| e.surface.point(Point2::new(u, v_mid));
+        // on the torus over the turned box
+        for uv in grid(&Extent2d::from_intervals(
+            e.to.x_interval(),
+            face.y_interval(),
+        )) {
+            let p = e.surface.point(uv);
+            assert!(
+                (hypot(hypot(p.x, p.y) - 10.0, p.z) - 3.0).abs() <= 1e-12,
+                "{p:?}"
+            );
+        }
+        let below = turn_about_z(at(e.to.x_min()), at(face.x_min()));
+        let above = turn_about_z(at(face.x_max()), at(e.to.x_max()));
+        for turned in [below, above] {
+            assert!((radius * turned - d).abs() <= 1e-9 * d, "{how:?}: {turned}");
+        }
+        // the v sides grew as before, on the turned box
+        assert!(
+            e.to.y_min() < face.y_min() && e.to.y_max() > face.y_max(),
+            "{how:?}"
+        );
+    }
+    // past a quarter of the open three quarters of a turn: 3 pi / 8 each way
+    let e = extend_sides_over(
+        &rev,
+        face,
+        ContinueAs::Ruled,
+        1000.0,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides[0], SideGrown::UpToLimit);
+    assert_eq!(e.sides[1], SideGrown::UpToLimit);
+    let at = |u: f64| e.surface.point(Point2::new(u, v_mid));
+    let below = turn_about_z(at(e.to.x_min()), at(face.x_min()));
+    let above = turn_about_z(at(face.x_max()), at(e.to.x_max()));
+    for turned in [below, above] {
+        assert!((turned - 3.0 * PI / 8.0).abs() <= 1e-12, "{turned}");
+    }
+}
+
+/// The pin turns only a revolution that is a torus: a circle arc whose plane is tilted off the
+/// axis revolves to no torus (the pin's `lies_on` refuses its form), so its sides round the
+/// axis are left (`AroundAxis`), as any other generator's.
+#[test]
+fn a_revolved_circle_off_the_axis_plane_keeps_its_sides_round_the_axis() {
+    let circle = scx_curve::Circle::new(
+        Frame::new(
+            Point3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.5),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (rev, face) = revolved_arc(circle);
+    let e = extend_sides_over(
+        &rev,
+        face,
+        ContinueAs::Ruled,
+        2.0,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(e.sides[0], SideGrown::AroundAxis);
+    assert_eq!(e.sides[1], SideGrown::AroundAxis);
+    assert_eq!(e.to.x_interval(), face.x_interval());
+}

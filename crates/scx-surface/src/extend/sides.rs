@@ -33,9 +33,25 @@
 //! sides round its axis (`u`) are left ([`SideGrown::AroundAxis`], the pin's `AroundAxis`). A
 //! blend's spine is always its `u` here, so the pin's order of spine sides first is the order
 //! below. An offset is measured at the middle of the grown box's side, not the face's (its
-//! extension measures on the base over the box it is given). Not ported: the pin's revolution
-//! of one circle arc turned round its axis as a torus (`revolution_turned_on`); such a side is
-//! left round its axis.
+//! extension measures on the base over the box it is given).
+//!
+//! **A revolution of one circle arc** (the pin's `revolution_turned_on`, ledger-surface-7): a
+//! torus but for its label, so its sides round the axis are turned on as a torus's are
+//! ([`turned_side`]), the pin's arm before every other side. The pin reads the arc off the
+//! generator's NURBS form (`generator_is_circle`) and proves the form on the torus it reads
+//! (`lies_on`); here the generator's exact NURBS form ([`Revolution::generator_nurbs`]) is
+//! proved one circle ([`scx_curve::Curve::as_arc`]) whose plane holds the axis, within the
+//! pin's `1e-9 (1 + size)`. The turn is closed form: the face box's `u` widened by the angle
+//! that is `distance` along the parallel through the side's middle (its radius times the
+//! angle, as the pin measures it), at most a quarter of the turn the face leaves open (the
+//! pin's cap, said so: [`SideGrown::UpToLimit`]). The surface is the same revolution, which
+//! is exact past the box at any angle (the pin rebuilds a torus B-spline and proves it; there
+//! is nothing to prove here). Against the pin: the pin solves the angle by bisection on its
+//! continued net to `1e-12` of the length; here it is `distance / radius` directly. A
+//! revolution of any other generator keeps the pin's answer ([`SideGrown::AroundAxis`]),
+//! though its turn would be as exact (pin-shape: the gate is the pin's, not a limit here).
+//! An offset of such a revolution is not turned here: it goes through its own extension, as
+//! before.
 
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
@@ -45,10 +61,20 @@ use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_num::budget::{Budget, Stop};
 use scx_nurbs_surface::NurbsSurface;
 
+use core::f64::consts::TAU;
+
+use scx_curve::Curve;
+use scx_num::vector2d::Point2;
+
 use super::mirror::{Turn, natural_turn};
 use super::{ByDistance, ContinueAs, extend_by_distance_at, extend_offset_by_distance};
-use crate::procedural::Definition;
+use crate::Size;
+use crate::procedural::{Definition, Revolution, TURN};
 use crate::{Result, Surface, SurfaceError};
+
+/// The pin's relative tolerance in `generator_is_circle` (`surface/offset_surface.rs`): its
+/// spans' legs, centres and radii agree within `1e-9 (1 + size)`.
+const PIN_CIRCLE: f64 = 1e-9;
 
 /// The sides in the pin's `BoxSide::ALL` order.
 const SIDES: [Boundary; 4] = [
@@ -182,6 +208,14 @@ fn in_turn(
         if matches!(p.definition(), Definition::Offset(_)));
     let is_revolution = matches!(surface, Surface::Procedural(p)
         if matches!(p.definition(), Definition::Revolution(_)));
+    // A revolution of one circle arc: its sides round the axis turn on as a torus's.
+    let torus = match surface {
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Revolution(r) if generator_is_circle(r) => Some(r),
+            _ => None,
+        },
+        _ => None,
+    };
     // The face on the form: an offset's base runs on its own parameters.
     let form_face = if is_offset {
         let mut own = surface;
@@ -216,9 +250,17 @@ fn in_turn(
             *done = SideGrown::Collapsed;
             continue;
         }
-        // A revolution's `u` turns round its axis: those sides are left.
+        // A revolution's `u` turns round its axis: those sides are left, but for one of a
+        // circle arc's, turned on as a torus's.
         if is_revolution && is_u {
-            *done = SideGrown::AroundAxis;
+            *done = match torus {
+                Some(r) => {
+                    let (grown, to) = turned_side(surface, r, face, dom, side, distance)?;
+                    dom = to;
+                    grown
+                }
+                None => SideGrown::AroundAxis,
+            };
             continue;
         }
         // Measured at the face: the grown domain with its extent along the side cut back to
@@ -276,4 +318,91 @@ fn in_turn(
         sides,
         owed,
     })
+}
+
+/// Whether revolution `r`'s generator is an arc of one circle in a plane through the axis, so
+/// the revolution is a torus but for its label (the pin's `generator_is_circle` and the
+/// `lies_on` proof `revolution_turned_on` makes): its exact NURBS form proved within the pin's
+/// `1e-9 (1 + size)` of one circle arc ([`Curve::as_arc`]), the circle's normal square to the
+/// axis and its centre in the plane through the axis, within the same.
+fn generator_is_circle(r: &Revolution) -> bool {
+    let Some(n) = r.generator_nurbs() else {
+        return false;
+    };
+    let over = n.domain();
+    let size = n
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let tol = PIN_CIRCLE * (1.0 + size);
+    let Some((circle, _)) = Curve::Nurbs(n.into()).as_arc(over, tol) else {
+        return false;
+    };
+    let normal = circle.frame().z().as_vec();
+    let axis = r.axis().as_vec();
+    let rho = circle.radius().mm();
+    (normal.dot(axis) * rho).abs() <= tol
+        && (circle.frame().origin() - r.origin()).dot(normal).abs() <= tol
+}
+
+/// Side `side` (`u` low or high) of revolution `surface` (`r`, a circle arc's), at `dom`'s,
+/// turned on round the axis by `distance` along the parallel through the middle of the face
+/// box `face`'s side, at most a quarter of the turn `face` leaves open (module docs): what was
+/// done and the grown box. The side is [`SideGrown::Closed`] where `face` leaves no turn open,
+/// [`SideGrown::Unchanged`] where the turn rounds to no change of `u`.
+///
+/// # Errors
+///
+/// [`SurfaceError::Degenerate`] (radius) where the side's middle is on the axis (the pin's
+/// `PointOnAxis`), or its distance from the axis is not finite.
+fn turned_side(
+    surface: &Surface,
+    r: &Revolution,
+    face: Extent2d,
+    dom: Extent2d,
+    side: Boundary,
+    distance: f64,
+) -> Result<(SideGrown, Extent2d)> {
+    let low = side == Boundary::UMin;
+    let u_face = if low { face.x_min() } else { face.x_max() };
+    let x = surface.point(Point2::new(u_face, face.y_interval().mid()));
+    let w = x - r.origin();
+    let axis = r.axis().as_vec();
+    let radius = (w - axis * w.dot(axis)).length();
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err(SurfaceError::Degenerate {
+            size: Size::Radius,
+            value: radius,
+        });
+    }
+    // The turn the face leaves open (its `u` is one turn per unit); a quarter of it at most
+    // (the pin's cap, so the sheet never laps itself). A turn not proved open (NaN too) is
+    // closed.
+    let open = TAU * (1.0 - face.x_interval().length());
+    if open.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+        return Ok((SideGrown::Closed, dom));
+    }
+    let quarter = 0.25 * open;
+    let wanted = distance / radius;
+    let phi = wanted.min(quarter);
+    let u0 = if low { dom.x_min() } else { dom.x_max() };
+    let a0 = TURN.angle(u0);
+    let u1 = TURN.parameter(if low { a0 - phi } else { a0 + phi });
+    let moved = if low { u1 < u0 } else { u1 > u0 };
+    if !(moved && u1.is_finite()) {
+        return Ok((SideGrown::Unchanged, dom));
+    }
+    let (lo, hi) = if low {
+        (u1, dom.x_max())
+    } else {
+        (dom.x_min(), u1)
+    };
+    let to = Extent2d::from_bounds(lo, dom.y_min(), hi, dom.y_max()).unwrap_or(dom);
+    let grown = if wanted > quarter {
+        SideGrown::UpToLimit
+    } else {
+        SideGrown::Extended
+    };
+    Ok((grown, to))
 }

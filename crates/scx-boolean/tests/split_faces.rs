@@ -947,3 +947,64 @@ fn crossings_on_a_procedural_face() {
     each.sort_by(f64::total_cmp);
     same(&got, &each);
 }
+
+/// A ball of radius 5 about the origin, its poles on z (testkit's `made::sphere`): its face
+/// holds each pole on a collapsed edge's vertex.
+fn solid_ball(doc: Document) -> (Brep, FaceId) {
+    let m = scx_testkit::bodies::made::sphere(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        &doc,
+    )
+    .unwrap();
+    (m.body, m.faces.face)
+}
+
+#[test]
+fn crossings_through_a_pole() {
+    // The pin's `merge_curves_on_surface` splits a curve at the pole and meets each part.
+    // Here the face holds its pole on a vertex, so a tool's section through the pole ends
+    // there and the cut comes in parts either side of it, each with its pcurve: no
+    // `SplitUnsupported::Crossing`. A ball of radius 5 by a sphere tool about (4, 0, 5) of
+    // radius 4, whose circle (in the plane 4x + 5z = 25) runs through the north pole:
+    // - with an upright cylinder of radius 2 (latitude circles z = +-sqrt 21), it crosses
+    //   the upper one twice, at x = (25 - 5 sqrt 21) / 4, off the pole;
+    // - with a sphere tool about (0, 4, 5) of radius 4 (plane 4y + 5z = 25, also through the
+    //   pole) it crosses at the pole and at x = y = 200 / 66.
+    let doc = Document::default();
+    let (body, face) = solid_ball(doc);
+    let east = ball([4.0, 0.0, 5.0], 4.0);
+    let north = ball([0.0, 4.0, 5.0], 4.0);
+    let can = upright(0.0, 0.0, 2.0);
+    // Each spherical cap a plane at distance d from the centre cuts off: 2 pi r (r - d).
+    let cap = |d: f64| 2.0 * PI * 5.0 * (5.0 - d);
+    for tools in [
+        [Tool::Surface(&east), Tool::Surface(&can)],
+        [Tool::Surface(&east), Tool::Surface(&north)],
+    ] {
+        let done = cut(&body, &[face], &tools).unwrap_or_else(|e| panic!("{e:?}"));
+        covers(&body, &[face], &done);
+        let got = piece_areas(&done, face);
+        let (seq, groups, _) = in_turn(&body, &[face], &tools);
+        let mut each: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+        each.sort_by(f64::total_cmp);
+        same(&got, &each);
+    }
+    // By the cylinder and the east sphere: the south cap below z = -sqrt 21, which the east
+    // circle never reaches, is one piece in closed form.
+    let done = cut(&body, &[face], &[Tool::Surface(&east), Tool::Surface(&can)]).unwrap();
+    let got = piece_areas(&done, face);
+    let polar = cap(21.0_f64.sqrt());
+    assert!(
+        got.iter().any(|&a| (a - polar).abs() <= 1e-6 * polar),
+        "{got:?}"
+    );
+    // One sphere tool alone: the cap past 4x + 5z = 25 (in two, either side of the seam)
+    // and the rest, in closed form.
+    let done = cut(&body, &[face], &[Tool::Surface(&east)]).unwrap();
+    let d = 25.0 / 41.0_f64.sqrt();
+    let got = piece_areas(&done, face);
+    let (rest, parts) = got.split_last().unwrap();
+    close(parts.iter().sum(), cap(d));
+    close(*rest, 100.0 * PI - cap(d));
+}
