@@ -457,3 +457,66 @@ fn a_long_trace_reaches_its_cap() {
     assert!(r.bound <= 1e-3);
     assert!(sampled(&c, &r.curve, 20000) <= r.bound);
 }
+
+/// A curve of degree `p` with `2 p + 4` uniform interior knots and generic points: its knots
+/// are all needed, so only a knot inserted into it can be removed within a tiny tolerance.
+fn generic(p: usize) -> NurbsCurve<3> {
+    let m = 2 * p + 4;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend((1..=m).map(|i| i as f64 / (m + 1) as f64));
+    knots.extend(vec![1.0; p + 1]);
+    let n = knots.len() - p - 1;
+    let pts = (0..n)
+        .map(|i| {
+            let t = i as f64;
+            [
+                t + 0.3 * (1.7 * t).sin(),
+                2.0 * (0.9 * t).cos(),
+                0.5 * (0.4 * t * t).sin(),
+            ]
+        })
+        .collect();
+    NurbsCurve::new(kv(p, &knots), pts, None).unwrap()
+}
+
+/// Inline stand-ins for the pin's `remove_deriv_*` goldens on upstream `.smc` curves (36 of
+/// its 142; the curves are not in the pin repo, so the 106 inline ones are `the_pins_goldens`):
+/// curves of degree 2 to 5 with a dozen or more knots, each refined by three knots in the
+/// middle of its domain, with every pair of end derivative orders `0..=p` kept. The truth is
+/// the original: within `1e-9` the three knots (and only they) are removed and the curve
+/// comes back, its kept ends (the first and last `der + 1` points and `p + der + 1` knots, so
+/// its derivatives there) bit for bit, and the reported bound is within the tolerance.
+#[test]
+fn a_refined_curve_of_any_degree_comes_back_with_any_kept_ends() {
+    for p in 2..=5 {
+        let c = generic(p);
+        let m = c.knots().len() - 2 * (p + 1);
+        let mid = m / 2;
+        let at = |k: usize| (k as f64 + 0.5) / (m + 1) as f64;
+        let r = refined(&c, &[at(mid - 1), at(mid), at(mid + 1)]);
+        assert_eq!(r.points().len(), c.points().len() + 3, "degree {p}");
+        for kept in (0..=p).flat_map(|a| (0..=p).map(move |b| [a, b])) {
+            let what = format!("degree {p}, kept {kept:?}");
+            let q = r.remove_knots(1e-9, kept).unwrap();
+            assert_eq!(q.removed, 3, "{what}");
+            assert!(q.bound <= 1e-9, "{what}: {}", q.bound);
+            assert!(close(&q.curve, &c, 1e-9), "{what}");
+            assert!(sampled(&c, &q.curve, 1000) <= 1e-9, "{what}");
+            let (cp, qp) = (c.points(), q.curve.points());
+            let (ck, qk) = (c.knots(), q.curve.knots());
+            if kept[0] > 0 {
+                assert_eq!(cp[..=kept[0]], qp[..=kept[0]], "{what}");
+                assert_eq!(ck[..=p + kept[0]], qk[..=p + kept[0]], "{what}");
+            }
+            if kept[1] > 0 {
+                let d = kept[1];
+                assert_eq!(cp[cp.len() - d - 1..], qp[qp.len() - d - 1..], "{what}");
+                assert_eq!(
+                    ck[ck.len() - p - d - 1..],
+                    qk[qk.len() - p - d - 1..],
+                    "{what}"
+                );
+            }
+        }
+    }
+}
