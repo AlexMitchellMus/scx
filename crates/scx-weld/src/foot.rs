@@ -1825,7 +1825,9 @@ impl Joint<'_> {
                                 legs,
                                 ramp: Some(ramp),
                             };
-                            return Err(self.refusal(t, i, law, miss, budget, cx)?);
+                            let no_toe = matches!(miss, Miss::NoToe);
+                            let refused = self.refusal(t, i, law, miss, budget, cx)?;
+                            return Err(self.no_toe_room(i, no_toe, refused, plan, budget, cx)?);
                         }
                         Err(_) => {}
                     }
@@ -1838,7 +1840,14 @@ impl Joint<'_> {
                 }
                 continue;
             }
-            let s = self.station(t, LegLaw::whole(legs), near.as_ref(), None, budget, cx)?;
+            let s = match self.try_station(t, legs, near.as_ref(), None, budget, cx)? {
+                Ok(s) => s,
+                Err((i, miss)) => {
+                    let no_toe = matches!(miss, Miss::NoToe);
+                    let refused = self.refusal(t, i, LegLaw::whole(legs), miss, budget, cx)?;
+                    return Err(self.no_toe_room(i, no_toe, refused, plan, budget, cx)?);
+                }
+            };
             self.toes_on_faces(&s, legs, plan, budget, cx)?;
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);
@@ -1930,6 +1939,50 @@ impl Joint<'_> {
             }
         }
         Ok(())
+    }
+
+    /// On a joint between faces, `refused` (side `i`'s refusal at a check station, whose
+    /// foot's solve itself found no toe where `no_toe`) with the leg it names searched on the
+    /// faces too: from the leg its feet are found at down, the largest leg whose toes stay on
+    /// the face and whose strip holds ([`Joint::room_from`]), so the leg named is one a retry
+    /// passes (the pin's `toes_held` on two bodies, #25512). A "no toe" decided from a solve
+    /// that did not settle, a refusal naming no leg, and any refusal on a joint along an
+    /// edge are as they are.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Joint::room_from`].
+    fn no_toe_room(
+        &self,
+        i: usize,
+        no_toe: bool,
+        refused: BeadError,
+        plan: &Plan,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<BeadError, BeadError> {
+        if self.edge.is_some() || !no_toe {
+            return Ok(refused);
+        }
+        let BeadError::Refused(BeadRefusal::NoToe {
+            face,
+            leg,
+            at,
+            fit: Some(fit),
+        }) = refused
+        else {
+            return Ok(refused);
+        };
+        if fit.mm() <= 0.0 {
+            return Ok(refused);
+        }
+        let lo = self.room_from(i, fit.mm(), plan, budget, cx)?;
+        Ok(BeadError::Refused(BeadRefusal::NoToe {
+            face,
+            leg,
+            at,
+            fit: (lo > 0.0).then(|| Length::from_mm(lo)),
+        }))
     }
 
     /// The refusal of a toe of support `i` at the leg `leg` off its face at `at`, naming the
