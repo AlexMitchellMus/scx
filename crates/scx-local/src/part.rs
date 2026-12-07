@@ -238,12 +238,54 @@ pub(crate) fn part(
     if shared.is_empty() {
         return None;
     }
+    // A parted vertex where an edge runs on into another of the same curve between the same
+    // faces is no corner any more: the touch's other fan left it (a round's tangent edge on a
+    // shell's open face that a hole or boss touched, the pin's #17892). The two are one edge,
+    // as the body would have had without the touch, so a step across it closes at its ends.
+    for &w in split.iter().flatten() {
+        if let Some([kept, gone]) = runs_on(body, &ends, w) {
+            draft.join_edges_at(w, &BTreeSet::new()).ok()?;
+            let joined = draft.edge(kept)?.ends();
+            ends.remove(&gone);
+            ends.insert(kept, joined);
+        }
+    }
     let (body, changes) = draft.finish(cx.doc).ok()?;
     Some(Parted {
         body,
         changes,
         shared,
     })
+}
+
+/// The two edges of `ends` that end at `w`, where there are exactly two, on one curve (the
+/// curves' own `==`) and between the same faces: one edge run on through `w`
+/// ([`Draft::join_edges_at`]); `None` otherwise.
+fn runs_on(
+    body: &Brep,
+    ends: &BTreeMap<EdgeId, [VertexId; 2]>,
+    w: VertexId,
+) -> Option<[EdgeId; 2]> {
+    let at: Vec<EdgeId> = ends
+        .iter()
+        .filter(|(_, v)| v.contains(&w))
+        .map(|(&e, _)| e)
+        .collect();
+    let [a, b] = at[..] else {
+        return None;
+    };
+    let (ea, eb) = (body.edge(a)?, body.edge(b)?);
+    let curve = |e: &scx_brep::Edge<'_>| match &e.geometry().shape {
+        EdgeShape::Curve { curve, .. } => Some(curve.clone()),
+        EdgeShape::Collapsed => None,
+    };
+    let faces = |e: &scx_brep::Edge<'_>| {
+        let mut f: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+        f.sort_unstable();
+        f
+    };
+    (ends.get(&a)? != ends.get(&b)? && curve(&ea)? == curve(&eb)? && faces(&ea) == faces(&eb))
+        .then_some([a.min(b), a.max(b)])
 }
 
 /// Those of `at` that a face passes more than once, not at a seam's end: no other holds two

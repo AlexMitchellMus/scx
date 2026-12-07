@@ -50027,3 +50027,67 @@ docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug.
 
 **Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
 **Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
+
+## local-pf70 port slice 1 as built (12-06): #17892's box rounded to its hole, and the boss touching the round
+
+Row PF70 (#24678, #24440, #17892). Re-check first: #24678 is ported and passes (PF5-2,
+`pin_move_pm1_5c.rs`); #24440's seven tests are ported and pass (offset-finish2 slice 1,
+`chamfers_consumed.rs`). Left: #17892, whose r 3.5 and r 4 shells (`shell_round_to_hole.rs`,
+ignored) were refused `TopologyChanges { faces: [top, end, round] }`, and the pin's fourth test
+(a boss touching the round's tangent edge on the open face), not ported, which main also refused
+the same way (it built through the shell's bridge before SO1-3 removed it; no test held it).
+
+**What refused.** The step under the open top (`scx_local::replace::step`) closes its ends only
+on a plane side. At r 4 the hole cuts the round's tangent edge in two, each piece ending on the
+hole's cylinder: no step, so the corner at the box's end met three surfaces that leave a gap. At
+r 3.5, and for the boss, the hole's (boss's) circle touches the tangent edge at one point: the
+top face passes that vertex twice, and the tangent edge is two edges there.
+
+**Built.**
+- `step::Work::side_line`: a step end whose side is a cylinder with its axis along the wall (over
+  the step's height, within the tolerance): the edge up the end is the cylinder's ruling in the
+  wall, `sqrt(r^2 - d^2)` from the axis's foot on the old vertex's side, met with each face's new
+  plane; exact, closed form (the pin closes such an end through `step_gaps::close_loop_gap` on
+  its ruled wall). A wall missing or touching the cylinder, or an old vertex over the axis, keeps
+  the end refused.
+- `part::part` (the touch parting): a parted vertex where one edge runs on into another of the
+  same curve (the curves' own `==`) between the same faces is joined (`Draft::join_edges_at`):
+  the touch's other fan left it, so it is no corner. The tangent edge is one edge again and the
+  step runs its whole length; the hole's (boss's) circle is its own loop on the top.
+
+Mapping:
+- pin `offset_geometry_creation::is_step_across_edge` -> `scx_local::replace::step::Work::steps`
+  (partial: cylinder-side ends added; open curved rails, cones and spheres still not built)
+- pin `offset_geometry_creation::create_step_wall` -> `scx_local::replace::step::build` (partial,
+  as above; no change to the wall itself)
+- pin `step_gaps::close_loop_gap` -> `scx_local::replace::cap::build` + `step::Work::side_line`
+  (partial: a step end on a cylinder side along the wall now closed form)
+- pin `vertex_fans::split_moved_face_pinches` -> `scx_local::part::part` (partial: a parted
+  vertex left between two edges of one curve is joined)
+
+**Tests.** `shell_round_to_hole.rs`: `a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form`
+un-ignored (r 3.5 and r 4 to the pin's closed forms, 1e-9, scx_check Solid);
+`a_boss_touching_a_rounds_edge_on_the_open_face_shells_to_its_closed_form` ported (the pin's
+fourth #17892 test: 1287.730061686, closed form, Solid). The pin's crossing boss stays refused
+(`TopologyChanges`; the pin names it `TangentGapUncertified`, test-gaps line). None removed.
+
+**Routes taken (declared).** r 3.5 and the touching boss build through the replacement's
+existing refused-then-parted rerun (`replace_parting`, Owed::ScxRetry, PF1652): the shell does not
+part touches up front (`Pinches::Kept`, as the pin's shell splits none). r 4 builds through the
+shell's existing seam retry (Owed::PinRetry, RD51): its first try is refused `SeamPassed`. No new
+retry; both are recorded on the result.
+
+**Cost** (instructions:u, one pinned core, best of 3, op alone: the run with the shell less the
+run without it; scx's test build at its opt level 2, the pin's probe in release; one host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| hole r 3.5 | 5.70M refused | 1.586G built | 7.901G |
+| hole r 4 | 2.733G refused | 5.778G built | 10.726G |
+| boss touching | 6.04M refused | 75.5M built | 5.703G |
+| boss crossing (refused both) | 1.336253741G | 1.336255085G (+0.0001%) | refused |
+
+Built cases are 0.20x, 0.54x and 0.013x the pin's op. retries: none new (r 3.5 and the touching
+boss take the existing ScxRetry parted rerun, PF1652; r 4 the existing PinRetry seam retry,
+RD51). slow-downs: none measured (the refused crossing case is unchanged); corpus case-cost not
+run (batch case-cost, coordinator). sampled: none. solidcore bugs: none. pin-shape: none.
