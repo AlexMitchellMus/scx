@@ -517,3 +517,69 @@ fn a_bevel_separated_is_the_ring_it_stood_out_with() {
     assert_eq!(class(&s.stood), Class::Solid);
     assert_eq!(s.filled.faces().len(), 0);
 }
+
+/// Two cones apex out joined by a neck: the section `(0, 9.9), (1, 10), (1, 12), (0, 12.1)`
+/// turned about `z`. Each cone's slope is 10 (radius per height); and the neck's face.
+fn spindle() -> (Brep, Vec<FaceId>) {
+    let pts = [(0.0, 9.9), (1.0, 10.0), (1.0, 12.0), (0.0, 12.1)];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
+        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let neck: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            let bx = f.bounding_box().unwrap();
+            bx.min().z > 9.95 && bx.max().z < 12.05
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(neck.len(), 1);
+    (b, neck)
+}
+
+/// The pin's automatic reach (`extension_distance`: twice the largest side of the loop
+/// edges' box) binds a ring (row `TG134`, `PT39`). The rims are circles of radius 1 two
+/// apart, a box 2 across, so a neighbour may grow 4. The two cones' extensions meet at
+/// radius 11, half way, each 10.05 along its slant: past the reach, so the neck is refused
+/// naming each support with the reach it had (4) and the slant growth that is enough
+/// (`sqrt(1 + 10^2)`). Given the reach 10.06 it comes off, to the two cones meeting at
+/// their ridge: `2 pi 11^2 1.1 / 3`. (A groove in one cylinder cannot show it: the supports
+/// grow half the gap each, never past twice the rims' box.)
+#[test]
+fn the_default_reach_refuses_a_ring_whose_supports_must_grow_past_it() {
+    let (b, neck) = spindle();
+    let err = run(&b, &[Feature::extended(neck.clone())]).unwrap_err();
+    let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
+        supports,
+        ..
+    })) = &err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(supports.len(), 2, "{supports:?}");
+    for s in supports {
+        let have = s.available.unwrap().mm();
+        // the box is grown by the edges' accuracy
+        assert!((have - 4.0).abs() < 1e-3, "{s:?}");
+        assert!((s.sufficient.mm() - 101.0_f64.sqrt()).abs() < 1e-6, "{s:?}");
+    }
+    let done = run(&b, &[Feature::extended(neck).within(mm(10.06))]).unwrap();
+    close(vol(&done.body), 2.0 * PI * 121.0 * 1.1 / 3.0);
+    assert_eq!(class(&done.body), Class::Solid);
+}
