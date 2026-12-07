@@ -341,7 +341,8 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
 }
 
 /// Whether the turn at `corner` is a mitre of an analytic round and a circle-section net
-/// round on one plane support (blend-corners5 slice 2): a D boss's base where the line's
+/// round on one support (blend-corners5 slice 2; a curved one, row `PF1631`: the end round of
+/// a cone rib beside its root torus on a frustum): a D boss's base where the line's
 /// round is a cylinder and the far wall's (an ellipse's or a spline's extrusion) a net. The
 /// pin's `calc_nx2_vert_fillet_x_fillet` meets the two faces whatever they are; where their
 /// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
@@ -359,9 +360,6 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         _ => return false,
     };
     s.shared[0] == s.shared[1]
-        && body
-            .face(s.shared[0])
-            .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         && net
             .and_then(|e| run_of(plan, *e))
             .is_some_and(|r| r.blend().section() == Section::Circle)
@@ -451,6 +449,74 @@ fn reach_row(on: &Curve2, v: f64, from: f64, to: f64) -> Option<f64> {
     Some(0.5 * (lo + hi))
 }
 
+/// Where a branch from parameter `tx` (over `dom`) reaches row `v` of net box `d` on its
+/// pcurve `on`: the bisection toward whichever end lies past the row ([`reach_row`]); or,
+/// where the row is an edge of `d` (a net not widened past that rail, [`toward_end`]), the
+/// branch's end on that edge, since a branch of the box cannot pass it. The caller proves the
+/// end on both shared rails in 3D.
+fn row_crossing(on: &Curve2, v: f64, d: &Extent2d, tx: f64, dom: Extent1d) -> Option<f64> {
+    let ends = [dom.min(), dom.max()];
+    if let Some(t) = ends.into_iter().find_map(|end| reach_row(on, v, tx, end)) {
+        return Some(t);
+    }
+    let rows = d.y_interval();
+    if v != rows.min() && v != rows.max() {
+        return None;
+    }
+    let off = |t: f64| (on.point(t).y - v).abs();
+    let [a, b] = ends;
+    Some(if off(a) <= off(b) { a } else { b })
+}
+
+/// Box `d` widened along `u` past its end `k` alone, by [`beyond`]'s share `k8 / 8` of its
+/// `u` span: a net side turn's mitre lies past the large round's run end at the corner (the
+/// pin meets the rounds' whole surfaces, `calc_nx2_vert_fillet_x_fillet`), never past its
+/// far end, nor past its rails' rows, where a rational net's continued weights can turn
+/// negative (row `PF1631`); the mitre's end on the shared rail is then on the box's edge
+/// ([`row_crossing`]).
+fn toward_end(d: &Extent2d, k: usize, share: f64) -> Option<Extent2d> {
+    let u = d.x_interval();
+    let du = 0.125 * share * u.length();
+    let u = if k == 0 {
+        Extent1d::new(u.min() - du, u.max())
+    } else {
+        Extent1d::new(u.min(), u.max() + du)
+    }?;
+    Some(Extent2d::from_intervals(u, d.y_interval()))
+}
+
+/// Side rail `rail` run on past its end `k` where it is a NURBS curve: past its knots at that
+/// end by about the arc length `by`, as its end piece's polynomial (the pin meets the rounds'
+/// whole surfaces, and its side surface is continued, row `PF1631`), with its run; otherwise
+/// as it is.
+///
+/// # Errors
+///
+/// [`CornerError::Shape`] where the continued curve's weights leave the pin's limits.
+fn run_on_side(rail: &FaceRail, k: usize, by: f64) -> Result<(Curve, Extent1d), CornerError> {
+    use scx_nurbs::extend_by::{Continuation, Reach};
+    use scx_nurbs::proportion::CurveEnd;
+    let Curve::Nurbs(n) = &rail.curve else {
+        return Ok((rail.curve.clone(), rail.over));
+    };
+    let side = if k == 0 {
+        CurveEnd::Start
+    } else {
+        CurveEnd::End
+    };
+    let longer = n
+        .extended_by_length(Reach::Absolute(by), side, Continuation::Polynomial)
+        .map_err(|_| CornerError::Shape)?;
+    let e = longer.domain();
+    let over = if k == 0 {
+        Extent1d::new(e.min(), rail.over.max())
+    } else {
+        Extent1d::new(rail.over.min(), e.max())
+    }
+    .ok_or(CornerError::Shape)?;
+    Ok((Curve::Nurbs(Arc::new(longer)), over))
+}
+
 /// Face `f`'s rails as (on the support it shares with `g`, the other); `None` where it
 /// shares none, or both.
 fn pair<'f>(f: &'f BlendFace, g: &BlendFace) -> Option<(&'f FaceRail, &'f FaceRail)> {
@@ -491,15 +557,44 @@ pub(crate) fn rail_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, f64), CornerError> {
-    match rail.curve.invert_within(p, Some(&rail.over), budget, stop) {
+    let run_on;
+    let curve = match run_curve(rail)? {
+        Some(c) => {
+            run_on = c;
+            &run_on
+        }
+        None => &rail.curve,
+    };
+    match curve.invert_within(p, Some(&rail.over), budget, stop) {
         Ok(i) => {
-            let f = rail.curve.foot_within(&rail.over, p, i);
+            let f = curve.foot_within(&rail.over, p, i);
             Ok((f.at, f.distance))
         }
         Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
         Err(CurveError::Stopped) => Err(CornerError::Stopped),
         Err(_) => Err(CornerError::Shape),
     }
+}
+
+/// A NURBS rail's curve continued over its run where the run passes its knots (an exact
+/// round's rail run on past its trace, row `PF1631`), as its end pieces' polynomials
+/// ([`scx_nurbs::NurbsCurve::extended`]): its inversion keeps to the knots, so a foot past
+/// them would be the knots' end. `None` where the curve covers the run.
+///
+/// # Errors
+///
+/// [`CornerError::Shape`] where the continued curve's weights are not all positive.
+fn run_curve(rail: &FaceRail) -> Result<Option<Curve>, CornerError> {
+    let Curve::Nurbs(n) = &rail.curve else {
+        return Ok(None);
+    };
+    let d = n.domain();
+    if rail.over.min() >= d.min() && rail.over.max() <= d.max() {
+        return Ok(None);
+    }
+    n.extended(rail.over)
+        .map(|c| Some(Curve::Nurbs(Arc::new(c))))
+        .map_err(|_| CornerError::Shape)
 }
 
 /// The foot of `p` on `curve`, and its distance.
@@ -917,7 +1012,7 @@ pub(crate) fn net_side_turn(
         return Err(CornerError::Faces);
     };
     let (sa, da) = net_of(fa)?;
-    let da = beyond(&da, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
+    let da = toward_end(&da, a.2, 0.25).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let sa = widen(&sa, da).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let db = face_box(fb)
         .and_then(|d| beyond(&d, 0.375))
@@ -930,18 +1025,14 @@ pub(crate) fn net_side_turn(
         (a1, (&sb, db))
     };
     let end = |r: &FaceRail, k: usize| if k == 0 { r.over.min() } else { r.over.max() };
-    let from = end(small_side, small.2);
     let apart = CornerError::Apart { gap };
-    let (_, x, _) = first_meeting(
-        &small_side.curve,
-        small_side.over,
-        from,
-        large_on,
-        res,
-        budget,
-        stop,
-    )?
-    .ok_or(apart)?;
+    // run on over the side face continued as the pin continues it, by ten times the gap
+    // between the two side rails' ends (`adjust_concave_corner_topology`'s
+    // `extended_sides(.., 10.0 * gap_dist)`, row `PF1631`)
+    let (small_curve, small_over) = run_on_side(small_side, small.2, 10.0 * gap)?;
+    let from = end(small_side, small.2);
+    let (tx, x, _) =
+        first_meeting(&small_curve, small_over, from, large_on, res, budget, stop)?.ok_or(apart)?;
     let row_a = row(a0).ok_or(CornerError::NotNet { edge: fa.edge })?;
     let nets = Nets {
         s: [&sa, &sb],
@@ -964,18 +1055,46 @@ pub(crate) fn net_side_turn(
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
-    let low = large_side.curve.point(end(large_side, large.2));
+    let side_face = small_side.face;
+    let side_f = body.face(side_face).ok_or(CornerError::Faces)?;
+    let side = side_f.surface().clone();
+    // the small side rail meets the large round past its run, on the side surface continued:
+    // an analytic surface is its own continuation; a bounded one is not continued here
+    let runs_on = !small_side.over.contains_value(tx, 0.0);
+    if runs_on && matches!(side, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Err(CornerError::SideCutOffFace { face: side_face });
+    }
+    // where the large side rail runs past the side face's edge (traced past the plane end
+    // face, row `PF1631`), its cut ends where it crosses the side face's surface, nearest its
+    // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
+    // surface); else at its end on the sharp edge (row `PF1144`)
+    let large_end = end(large_side, large.2);
+    let past = {
+        let b = side_f.uv_box().ok_or(CornerError::Shape)?;
+        let (u, w) = (b.x_interval(), b.y_interval());
+        let (du, dw) = (0.5 * u.length(), 0.5 * w.length());
+        Extent2d::from_intervals(
+            Extent1d::new(u.min() - du, u.max() + du).ok_or(CornerError::Shape)?,
+            Extent1d::new(w.min() - dw, w.max() + dw).ok_or(CornerError::Shape)?,
+        )
+    };
+    let Some((low_t, low, _)) = first_meeting(
+        &large_side.curve,
+        large_side.over,
+        large_end,
+        (&side, past),
+        res,
+        budget,
+        stop,
+    )?
+    else {
+        return Err(apart);
+    };
     let large_surface = if large_face.exact.is_some() {
         large_face.surface.clone()
     } else {
         net_of(large_face)?.0
     };
-    let side_face = small_side.face;
-    let side = body
-        .face(side_face)
-        .ok_or(CornerError::Faces)?
-        .surface()
-        .clone();
     let m = crate::corner::side_march(&large_surface, &side, [x, low], reach, res, budget, stop)?
         .ok_or(apart)?;
     let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
@@ -1013,11 +1132,19 @@ pub(crate) fn net_side_turn(
         let exact = f.exact.is_some().then(|| f.surface.clone());
         let [r0, r1] = &mut f.rails;
         let (shared, side) = if shared_first { (r0, r1) } else { (r1, r0) };
-        // the large round's side rail keeps its end on the sharp edge
+        // the large round's side rail ends at the cut's far end, on the sharp edge or where it
+        // crosses the side face's surface
         let trims = if is_large {
-            vec![(shared, ts[0])]
-        } else {
+            vec![(shared, ts[0]), (side, low_t)]
+        } else if !runs_on {
             vec![(shared, ts[0]), (side, ts[1])]
+        } else {
+            // the small side rail meets the large round past its run, on the side surface
+            // continued (row `PF1631`): it runs on to `x` along its own curve continued (a
+            // conic's homogeneous continuation stays on it), the pin's `RailExtension` edge
+            side.curve = small_curve.clone();
+            side.over = small_over;
+            vec![(shared, ts[0]), (side, tx)]
         };
         for (rail, t) in trims {
             match &exact {
@@ -1160,10 +1287,7 @@ fn traced_mitre(
         // the crossing of the shared rails: where the branch reaches A's shared row, toward
         // whichever end lies past it
         let [on_a, _] = &branch.pcurves;
-        let Some(tc) = [dom.min(), dom.max()]
-            .into_iter()
-            .find_map(|end| reach_row(on_a, n.row_a, tx, end))
-        else {
+        let Some(tc) = row_crossing(on_a, n.row_a, &n.d[0], tx, dom) else {
             continue;
         };
         let c = curve.point(tc);
@@ -4296,5 +4420,106 @@ mod split_end_tests {
         // both on it, one on its rim: the wall's box
         let got = curved_split_end_support(&body, wall, [p(5.0, 0.0, 2.0), p(0.0, 5.0, 10.0)], tol);
         assert_eq!(got.ok(), body.face(wall).unwrap().uv_box());
+    }
+}
+
+#[cfg(test)]
+mod side_turn_tests {
+    //! Row `PF1631`: a side-face turn on a curved shared support reads its rails past their
+    //! knots and its mitre's end on the net box's edge.
+    use std::sync::Arc;
+
+    use scx_brep::FaceId;
+    use scx_curve::{Curve, Curve2, Line2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{FaceRail, rail_foot, row_crossing, run_on_side, toward_end};
+
+    /// The unit circle's quarter in z = 0 from +x to +y, as one rational quadratic span,
+    /// a rail whose run starts `before` past its first knot.
+    fn quarter(before: f64) -> FaceRail {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let n = NurbsCurve::new(knots, points, Some(vec![1.0, w, 1.0])).unwrap();
+        let line2 = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        FaceRail {
+            face: FaceId::from_raw(0),
+            curve: Curve::Nurbs(Arc::new(n)),
+            over: Extent1d::new(-before, 1.0).unwrap(),
+            on_blend: Curve2::Line(line2),
+            on_support: Curve2::Line(line2),
+            closed_form: false,
+            bound: None,
+            pole: false,
+        }
+    }
+
+    #[test]
+    fn a_rail_run_past_its_knots_has_its_foot_there() {
+        // 20 degrees below +x: on the circle continued, inside the run past its first knot
+        let p = Point3::new(
+            scx_num::fmath::cos(20.0_f64.to_radians()),
+            -scx_num::fmath::sin(20.0_f64.to_radians()),
+            0.0,
+        );
+        let rail = quarter(0.4);
+        let (t, d) = rail_foot(&rail, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(t < 0.0 && d < 1e-9, "foot {t} at {d}");
+        // a run within the knots keeps to them: the end's distance
+        let rail = quarter(0.0);
+        let (t, d) = rail_foot(&rail, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(t == 0.0 && (d - (p - Point3::new(1.0, 0.0, 0.0)).length()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_side_rail_runs_on_past_its_end_on_its_own_conic() {
+        let rail = quarter(0.0);
+        let (curve, over) = run_on_side(&rail, 0, 0.5).unwrap();
+        assert!(over.min() < 0.0 && over.max() == 1.0, "{over:?}");
+        let p = curve.point(over.min());
+        // continued by about half a unit of arc, on the unit circle still
+        assert!(
+            (scx_num::fmath::hypot(p.x, p.y) - 1.0).abs() < 1e-9 && p.z == 0.0 && p.y < -0.4,
+            "{p:?}"
+        );
+        let (_, over) = run_on_side(&rail, 1, 0.5).unwrap();
+        assert!(over.min() == 0.0 && over.max() > 1.0, "{over:?}");
+    }
+
+    #[test]
+    fn a_branch_ending_on_the_box_edge_at_the_row_ends_the_mitre_there() {
+        let d = Extent2d::from_intervals(
+            Extent1d::new(0.0, 4.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let dom = Extent1d::new(0.0, 1.0).unwrap();
+        // from v = 0.3 down to a hair above the row v = 0, the box's edge
+        let on = Curve2::Line(
+            Line2::new(Point2::new(1.0, 0.3), Vec2::new(1.0, -(0.3 - 1e-14))).unwrap(),
+        );
+        assert_eq!(row_crossing(&on, 0.0, &d, 0.0, dom), Some(1.0));
+        // a row inside the box is crossed, or not reached
+        let t = row_crossing(&on, 0.15, &d, 0.0, dom).unwrap();
+        assert!((t - 0.5).abs() < 1e-9, "{t}");
+        assert_eq!(row_crossing(&on, 0.5, &d, 0.0, dom), None);
+    }
+
+    #[test]
+    fn a_net_box_widens_toward_the_corner_alone() {
+        let d = Extent2d::from_intervals(
+            Extent1d::new(0.0, 8.0).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        );
+        let at0 = toward_end(&d, 0, 0.25).unwrap();
+        assert_eq!(at0.x_interval(), Extent1d::new(-0.25, 8.0).unwrap());
+        assert_eq!(at0.y_interval(), d.y_interval());
+        let at1 = toward_end(&d, 1, 0.25).unwrap();
+        assert_eq!(at1.x_interval(), Extent1d::new(0.0, 8.25).unwrap());
     }
 }
