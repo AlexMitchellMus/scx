@@ -44,7 +44,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{BezierPatch, Hull, Hulls, Surface};
+use scx_surface::{AlongPart, BezierPatch, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
@@ -78,6 +78,11 @@ pub struct Piece {
     /// The index of the piece's Bézier hull in its surface's [`Hulls`], when it is a whole
     /// patch of a NURBS surface.
     cell: Option<usize>,
+    /// The piece's range along a direction with the direction left out, when it has no hull
+    /// and is one NURBS part ([`Surface::along_form`]): worked out once, where a piece is
+    /// asked along its own slab axes, the other piece's and its middle normal, again for
+    /// each part a cut leaves it beside (row PF1763).
+    along: Option<AlongPart>,
 }
 
 /// A direction across a piece with the piece's own certified range along it and the
@@ -406,12 +411,16 @@ impl<'s> Candidates<'s> {
     }
 
     /// A certified range of surface `side` over `p` along `dir`: the Bézier hull of its
-    /// patch when `p` is one, else [`Surface::range_along`].
+    /// patch when `p` is one, else [`Surface::range_along`] (the same bits from the piece's
+    /// own form where it has one).
     fn range(&self, side: usize, p: &Piece, dir: Vec3) -> Option<Ivl> {
         if let (Some(h), Some(k)) = (self.hulls.get(side)?.as_ref(), p.cell)
             && let Some(hull) = h.get(k)
         {
             return Some(hull.range_along(dir));
+        }
+        if let Some(form) = &p.along {
+            return Some(form.range_along(dir));
         }
         self.surfaces.get(side)?.range_along(dir, p.uv)
     }
@@ -438,11 +447,19 @@ impl<'s> Candidates<'s> {
     ) -> Option<Piece> {
         let s = *self.surfaces.get(side)?;
         let hull = cell.and_then(|k| self.hulls.get(side)?.as_ref()?.get(k));
+        let along = match hull {
+            Some(_) => None,
+            None => s
+                .along_form(uv)
+                .as_ref()
+                .and_then(scx_surface::AlongForm::single),
+        };
         let mut piece = Piece {
             uv,
             bbox,
             slabs: [None; 2],
             cell,
+            along,
         };
         let normal = s
             .normal(uv.mid(), [Approach::Above; 2])
@@ -566,7 +583,7 @@ impl<'s> Candidates<'s> {
 /// Whether a pair is near what is found, told whether both its pieces are flat, charging
 /// its work to the budget ([`Candidates::leave_found`]).
 pub(super) type Met<'m> =
-    dyn Fn(&PiecePair, bool, &mut Budget, &Stop) -> Result<bool, SsiError> + 'm;
+    dyn FnMut(&PiecePair, bool, &mut Budget, &Stop) -> Result<bool, SsiError> + 'm;
 
 impl Candidates<'_> {
     /// Keeps the pairs, or the parts of them, that could hold a curve not found yet (row
@@ -587,17 +604,23 @@ impl Candidates<'_> {
     /// [`SsiError::Budget`] and [`SsiError::Stopped`], and any error of `met`.
     pub(super) fn leave_found(
         &mut self,
-        met: &Met<'_>,
+        met: &mut Met<'_>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), SsiError> {
         let mut kept = Vec::new();
         for pair in core::mem::take(&mut self.pairs) {
-            let mut stack = vec![pair];
-            while let Some(pair) = stack.pop() {
+            // Each pair with what is known of its pieces' flatness: a cut leaves one piece
+            // whole, and its flatness with it (row PF1763).
+            let mut stack = vec![(pair, [None; 2])];
+            while let Some((pair, known)) = stack.pop() {
                 budget.charge(1)?;
                 stop.check()?;
-                let flat = [self.is_flat(0, &pair.a), self.is_flat(1, &pair.b)];
+                let flat_of = |side: usize, p: &Piece, known: Option<bool>| match known {
+                    Some(f) => f,
+                    None => self.is_flat(side, p),
+                };
+                let flat = [flat_of(0, &pair.a, known[0]), flat_of(1, &pair.b, known[1])];
                 if !met(&pair, flat == [true; 2], budget, stop)? {
                     kept.push(pair);
                     continue;
@@ -611,7 +634,13 @@ impl Candidates<'_> {
                 let pair = PiecePair { next, ..pair };
                 let split = |side, p: &Piece| self.split_longer(side, p);
                 match self.divide(&pair, split, budget, stop) {
-                    Ok(parts) => stack.extend(parts.into_iter().rev()),
+                    Ok(parts) => stack.extend(parts.into_iter().rev().map(|c| {
+                        let known = [
+                            (c.a == pair.a).then_some(flat[0]),
+                            (c.b == pair.b).then_some(flat[1]),
+                        ];
+                        (c, known)
+                    })),
                     Err(SsiError::Unresolved { .. }) => {}
                     Err(e) => return Err(e),
                 }
