@@ -1760,3 +1760,307 @@ fn the_angle_where_two_parts_meet_is_read_at_their_joint() {
     let got = meet_angle([&rod, &plate], faces, &cx).unwrap();
     assert!(got.is_some_and(square), "{got:?}");
 }
+
+// ---- the pin's two-body corners (#15130, `foot_blend_two_bodies`; row TG109) -----------------
+//
+// The pin's nine two-body tests, as outcomes here. Already covered above: the plate on a plate
+// (`a_bead_between_two_parts_is_its_triangle_as_on_their_union`), a hole under the strip and a
+// toe in a notch (`a_hole_under_the_strip_between_the_stations_names_the_leg_that_fits`,
+// `a_toe_in_a_notch_of_the_other_part_s_face_names_the_leg_that_fits`), small legs, the sunk rod
+// and the pocket in the rod's face. Added here: the lapped plate, the rod's closed joint
+// (Pappus), the two plates butted flush, the pocket's and the cavity's floors, a joint over a
+// hole, a face leaving the joint away from the corner, a station with no toe, and parts left
+// as they were.
+//
+// Not ported: `a_face_on_a_region_the_kernel_is_unsure_of_is_refused` (a region marked unsure
+// has no scx form: a region is solid or void, `Region::is_solid`, set by the body's shells),
+// and `the_same_face_twice_is_refused` (`faces_joints_refuse_typed`'s `same_face`).
+
+/// A joint of `faces` (of `parts`) along the straight line from `a` to `b`, legs `legs_`.
+fn line_joint(
+    parts: [usize; 2],
+    faces: [FaceId; 2],
+    a: [f64; 3],
+    b: [f64; 3],
+    legs_: [f64; 2],
+) -> BeadJoint {
+    let (a, b) = (Point3::new(a[0], a[1], a[2]), Point3::new(b[0], b[1], b[2]));
+    BeadJoint::Faces {
+        parts,
+        faces,
+        legs: legs(legs_[0], legs_[1]),
+        curve: Curve::Line(scx_curve::Line::through(a, b).unwrap()),
+        interval: Extent1d::new(0.0, 1.0).unwrap(),
+    }
+}
+
+/// The one bead of `joint` on `parts`, flat.
+fn the_bead(parts: &[&Brep], joint: BeadJoint) -> Bead {
+    let mut beads = run_on(parts, &[joint]).unwrap();
+    assert_eq!(beads.len(), 1);
+    beads.remove(0)
+}
+
+/// The vertices of `b` lie within `SLACK` of the box `lo..hi` (the bead stays in its
+/// corner).
+fn in_corner(b: &Bead, lo: [f64; 3], hi: [f64; 3]) {
+    let (got_lo, got_hi) = bounds(b);
+    for i in 0..3 {
+        assert!(
+            got_lo[i] >= lo[i] - SLACK && got_hi[i] <= hi[i] + SLACK,
+            "axis {i}: {got_lo:?}..{got_hi:?} outside {lo:?}..{hi:?}"
+        );
+    }
+}
+
+/// The refusal's stable name for a call of one joint.
+fn refused_as(parts: &[&Brep], joint: BeadJoint) -> &'static str {
+    let r = run_on(parts, &[joint]);
+    let Err(BeadsError::Joints(all)) = r else {
+        panic!("{r:?}")
+    };
+    all[0].error.name()
+}
+
+/// A plate lapped on a plate: a lower 100 x 50 x 10 and an upper from y = 40, the upper's
+/// front face meeting the lower's top along y = 40, z = 10. The flat bead is the triangle of
+/// legs 6 along 100, 1800, in the corner (y from 34 to 40, z from 10 to 16). The pin's
+/// `a_plate_lapped_on_a_plate_gets_its_bead_in_the_corner`.
+#[test]
+fn a_plate_lapped_on_a_plate_gets_its_bead_in_the_corner() {
+    let lower = slab([0.0; 3], [100.0, 50.0, 10.0]);
+    let upper = slab([0.0, 40.0, 10.0], [100.0, 50.0, 10.0]);
+    let front = face_at(&upper, [0.0, 40.0, 0.0], Vec3::Y);
+    let top = face_at(&lower, [0.0, 0.0, 10.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [front, top],
+        [0.0, 40.0, 10.0],
+        [100.0, 40.0, 10.0],
+        [LEG, LEG],
+    );
+    let bead = the_bead(&[&upper, &lower], joint);
+    assert_eq!(class(&bead.done.body), Class::Solid);
+    close_to(volume(&bead.done.body), 0.5 * LEG * LEG * 100.0, 1e-9);
+    in_corner(&bead, [0.0, 34.0, 10.0], [100.0, 40.0, 16.0]);
+}
+
+/// The rod's foot is a closed joint: the bead runs round it in one piece, its volume the
+/// triangle's 18 mm^2 swept round radius 17 (Pappus). The section's hypotenuse is fitted
+/// within `SLACK` of the exact cone, so the volume is within that times the face's area
+/// (6 sqrt 2 swept round radius 18), and the integration's accuracy asked. The pin's
+/// `a_rod_standing_on_a_plate_gets_its_bead_round_its_foot`.
+#[test]
+fn a_rod_standing_on_a_plate_gets_its_bead_round_its_foot() {
+    let (rod, plate, joint) = rod_parts(10.0, None, [LEG, LEG]);
+    let bead = the_bead(&[&rod, &plate], joint);
+    assert_eq!(class(&bead.done.body), Class::Solid);
+    let tau = core::f64::consts::TAU;
+    let pappus = 18.0 * tau * 17.0;
+    let face = 6.0 * core::f64::consts::SQRT_2 * tau * 18.0;
+    let bound = SLACK * face + 1e-6 * pappus;
+    let got = volume(&bead.done.body);
+    assert!(
+        (got - pappus).abs() <= bound,
+        "{got} against {pappus}, {bound}"
+    );
+    // in the corner: radius 15 to 21 about (50, 50), z from 10 to 16
+    in_corner(&bead, [29.0, 29.0, 10.0], [71.0, 71.0, 16.0]);
+}
+
+/// Two plates butted flush, tops level: the joint lies on both tops, but no foot heads to
+/// the other face's outer side, so there is no corner for a bead. The pin's
+/// `plates_butted_flush_meet_in_no_corner`.
+#[test]
+fn plates_butted_flush_meet_in_no_corner() {
+    let a = slab([0.0; 3], [50.0, 100.0, 10.0]);
+    let b = slab([50.0, 0.0, 0.0], [50.0, 100.0, 10.0]);
+    let ta = face_at(&a, [0.0, 0.0, 10.0], Vec3::Z);
+    let tb = face_at(&b, [50.0, 0.0, 10.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [ta, tb],
+        [50.0, 0.0, 10.0],
+        [50.0, 100.0, 10.0],
+        [LEG, LEG],
+    );
+    assert_eq!(refused_as(&[&a, &b], joint), "faces_not_inside_corner");
+}
+
+/// A web 10 thick standing at x = 45 on a pocket's floor (a base 100 by 100, 10 thick, with a
+/// pocket 60 by 60, 5 deep, its floor at z = 5, x and y from 20 to 80), over the pocket's
+/// length. The floor is the cutter's face, its outer use against its surface. The bead is the
+/// triangle of legs 6 along 60, 1080, on the web's near side (x from 39 to 45, z from 5 to
+/// 11). The pin's `a_plate_standing_on_a_pocket_floor_gets_its_bead_in_the_corner`.
+#[test]
+fn a_plate_standing_on_a_pocket_floor_gets_its_bead_in_the_corner() {
+    let base = difference(
+        &slab([0.0; 3], [100.0, 100.0, 10.0]),
+        &slab([20.0, 20.0, 5.0], [60.0, 60.0, 6.0]),
+    );
+    let web = slab([45.0, 20.0, 5.0], [10.0, 60.0, 30.0]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let floor = face_at(&base, [0.0, 0.0, 5.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [side, floor],
+        [45.0, 20.0, 5.0],
+        [45.0, 80.0, 5.0],
+        [LEG, LEG],
+    );
+    let bead = the_bead(&[&web, &base], joint);
+    assert_eq!(class(&bead.done.body), Class::Solid);
+    close_to(volume(&bead.done.body), 0.5 * LEG * LEG * 60.0, 1e-9);
+    in_corner(&bead, [39.0, 20.0, 5.0], [45.0, 80.0, 11.0]);
+}
+
+/// A web on the floor of a cavity: a block 100 by 100, 50 high, with a closed cavity 60 by 60,
+/// 30 high inside it (its floor at z = 10), a web 10 thick at x = 45 over the cavity's length.
+/// The floor's outer use bounds a void that is not the outside: it has an outer side. The
+/// bead is 1080 again. The pin's
+/// `a_plate_standing_on_a_cavity_floor_gets_its_bead_in_the_corner`.
+#[test]
+fn a_plate_standing_on_a_cavity_floor_gets_its_bead_in_the_corner() {
+    let base = difference(
+        &slab([0.0; 3], [100.0, 100.0, 50.0]),
+        &slab([20.0, 20.0, 10.0], [60.0, 60.0, 30.0]),
+    );
+    assert!(
+        base.regions().any(|r| !r.is_solid()) && base.regions().count() == 3,
+        "the cavity is a void region of its own"
+    );
+    let web = slab([45.0, 20.0, 10.0], [10.0, 60.0, 20.0]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let floor = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [side, floor],
+        [45.0, 20.0, 10.0],
+        [45.0, 80.0, 10.0],
+        [LEG, LEG],
+    );
+    let bead = the_bead(&[&web, &base], joint);
+    assert_eq!(class(&bead.done.body), Class::Solid);
+    close_to(volume(&bead.done.body), 0.5 * LEG * LEG * 60.0, 1e-9);
+    in_corner(&bead, [39.0, 20.0, 10.0], [45.0, 80.0, 16.0]);
+}
+
+/// A hole under the web's foot (x from 40 to 50, y from 40 to 60): the joint crosses it, so
+/// the base's top holds neither side of the root there. The pin's
+/// `a_joint_over_a_hole_in_one_of_the_faces_is_refused`.
+#[test]
+fn a_joint_over_a_hole_in_one_of_the_faces_is_refused() {
+    let (web, base, joint) = tee_parts(
+        Some(slab([40.0, 40.0, -1.0], [10.0, 20.0, 12.0])),
+        [LEG, LEG],
+    );
+    assert_eq!(refused_as(&[&web, &base], joint), "joint_off_face");
+}
+
+/// A block hanging beside the base (x from 100 to 110, z from -40 to 10), its face at x = 100
+/// meeting the base's top along the top's edge: that face leaves the joint downward, away
+/// from the top's outer side, so the two faces meet in an outside corner, not an inside one.
+/// The pin's `a_face_leaving_the_joint_away_from_the_corner_is_refused`.
+#[test]
+fn a_face_leaving_the_joint_away_from_the_corner_is_refused() {
+    let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let hang = slab([100.0, 0.0, -40.0], [10.0, 100.0, 50.0]);
+    let face = face_at(&hang, [100.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let joint = line_joint(
+        [0, 1],
+        [face, top],
+        [100.0, 0.0, 10.0],
+        [100.0, 100.0, 10.0],
+        [LEG, LEG],
+    );
+    assert_eq!(
+        refused_as(&[&hang, &base], joint),
+        "faces_not_inside_corner"
+    );
+}
+
+/// A web only 3 high on the base, legs 6: up the web's face the toe at 6 lies past its top, so
+/// no toe is found there. Refused with the leg that fits: the web's height, 3 (the largest leg
+/// whose toe is on the face), to the pin's halving bracket and the face's tolerance; that leg
+/// builds. scx names the cause `ToeOffFace` (the pin's `NoToeAtLeg`). The pin's
+/// `a_station_with_no_toe_is_refused_with_the_leg_that_fits`.
+///
+/// Ignored: scx names 2.99414 (3 less 0.00586), not the largest leg that fits, 3 (the pin
+/// names it to within 1e-5).
+#[test]
+#[ignore = "PF1845"]
+fn a_station_with_no_toe_names_the_leg_that_fits() {
+    let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 3.0]);
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let on = |legs_: [f64; 2]| {
+        line_joint(
+            [0, 1],
+            [side, top],
+            [45.0, 0.0, 10.0],
+            [45.0, 100.0, 10.0],
+            legs_,
+        )
+    };
+    let refusal = leg_room(run_on(&[&web, &base], &[on([LEG, LEG])]));
+    let Some(fit) = refusal.largest_leg(mm(zone())) else {
+        panic!("no leg named: {refusal:?}")
+    };
+    let fit = fit.mm();
+    assert!(
+        fit >= 3.0 - bracket(3.0) - zone() && fit <= 3.0 + zone(),
+        "{fit}: {refusal:?}"
+    );
+    let bead = the_bead(&[&web, &base], on([fit, LEG]));
+    close_to(volume(&bead.done.body), 0.5 * fit * LEG * 100.0, 1e-9);
+}
+
+/// Two parts made by booleans, an L of walls (x in [0, 50], y in [0, 10] and x in [0, 10], y in
+/// [0, 50], 40 high) standing on a separate floor ([-60, 60]^2 x [-10, 0], with a stub [40,
+/// 60]^2 x [0, 5] on its top). The walls' face at y = 10 and the floor's top meet along y = 10,
+/// z = 0. Both parts keep their record bytes whether the bead is built (x from 20 to 45) or
+/// refused (the joint run on to x = 70, past the walls' end). The call takes the parts by `&`,
+/// so a change is not expressible; the bytes are the test of the pin's
+/// `parts_made_by_booleans_are_only_read_whether_the_bead_is_built_or_refused`.
+#[test]
+fn parts_made_by_booleans_are_only_read_whether_the_bead_is_built_or_refused() {
+    let walls = union(
+        &slab([0.0; 3], [50.0, 10.0, 40.0]),
+        &slab([0.0; 3], [10.0, 50.0, 40.0]),
+    );
+    let floor = union(
+        &slab([-60.0, -60.0, -10.0], [120.0, 120.0, 10.0]),
+        &slab([40.0, 40.0, 0.0], [20.0, 20.0, 5.0]),
+    );
+    let side = face_at(&walls, [30.0, 10.0, 0.0], Vec3::Y);
+    let top = face_at(&floor, [0.0, -60.0, 0.0], Vec3::Z);
+    let before = (
+        scx_record::encode(&walls).unwrap(),
+        scx_record::encode(&floor).unwrap(),
+    );
+    let built = line_joint(
+        [0, 1],
+        [side, top],
+        [20.0, 10.0, 0.0],
+        [45.0, 10.0, 0.0],
+        [LEG, LEG],
+    );
+    let bead = the_bead(&[&walls, &floor], built);
+    close_to(volume(&bead.done.body), 0.5 * LEG * LEG * 25.0, 1e-9);
+    let past = line_joint(
+        [0, 1],
+        [side, top],
+        [20.0, 10.0, 0.0],
+        [70.0, 10.0, 0.0],
+        [LEG, LEG],
+    );
+    let r = run_on(&[&walls, &floor], &[past]);
+    assert!(matches!(r, Err(BeadsError::Joints(_))), "{r:?}");
+    let after = (
+        scx_record::encode(&walls).unwrap(),
+        scx_record::encode(&floor).unwrap(),
+    );
+    assert!(before == after, "a part changed");
+}
