@@ -16,13 +16,16 @@
 //!    ends at the end of a crossing edge beside it, in one of its faces' loops, that lies on
 //!    its curve, the one nearest its far end (the shorter run).
 //! 3. Each face whose two edges at the vertex now end apart gets a straight side between
-//!    those ends, held on its new surface at sample points. The sides, run backwards, must
+//!    those ends that lies on its new surface: three probes at its quarters, then a bound on
+//!    its distance from the surface over its whole length (the pin's `chord_on_surface`,
+//!    [`side_on`]). The sides, run backwards, must
 //!    chain into one closed polygon of three or more distinct corners, on one plane within
 //!    the tolerance, twice its area more than the tolerance times its perimeter (the pin's
 //!    tests).
 //! 4. The vertex becomes the polygon's corners (it keeps the first), each side a new edge
 //!    between its face and the cap, a plane face on the polygon's Newell plane. The sides
-//!    are recorded Sampled, owed [`Owed::VertexGapCap`].
+//!    are recorded Sampled, owed [`Owed::VertexGapCap`]: each side's bound is proved, the
+//!    corners' fit to the cap plane is not.
 //!
 //! Anything else leaves the gap refused as before.
 
@@ -41,7 +44,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
-use scx_surface::{Plane, Surface};
+use scx_surface::{Aim, GapError, Plane, Short, Surface, curve_surface_gap};
 
 use super::{NewCurve, Work, absent};
 use crate::error::{LocalDefect, LocalError};
@@ -79,8 +82,14 @@ struct Passage {
     out: (EdgeId, Sense),
 }
 
-/// How far along a side its samples are read on its face.
+/// How far along a side its probes are read on its face (the pin's `chord_on_surface`: its
+/// quarters).
 const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
+
+/// The share of the tolerance at which a side's bound straddling it decides nothing finer
+/// (the pin's `step_gaps::CHORD_BOUND_FLOOR`, the floor its `chord_on_surface` asks
+/// `curve_surface_gap_bound_within` for: a hundredth of the tolerance).
+const CHORD_BOUND_FLOOR: f64 = 1.0e-2;
 
 impl Work<'_, '_> {
     /// The cap of vertex `v` (module docs) with every edge's new curve in `curves`, or
@@ -295,9 +304,21 @@ impl Work<'_, '_> {
     }
 }
 
-/// The largest distance of the straight side from `from` to `to` from surface `s` at its
-/// samples, or `None` past `tol` (the pin's `close_loop_gap` takes a straight segment where
-/// the face's surface holds one: a plane's line, a cylinder's or cone's ruling).
+/// The pin's `chord_on_surface` (`step_gaps`): whether the straight side from `from` to `to`
+/// lies on surface `s` within `tol` over its whole length, and its proved distance from it.
+/// Its three probes (its quarters) are dropped onto the surface first: one farther than
+/// `tol` rules the side out. They cannot rule it in, since a surface can meet the side at its
+/// ends and at every probe and leave it between them; the side is on the surface only where
+/// the certified gap ([`curve_surface_gap`]) over the whole side is within `tol` (the pin's
+/// `curve_surface_gap_bound_within`; on a plane, or along a cylinder's or cone's ruling, it
+/// is decided in closed form). `None` where a probe is off, or the bound is not proved within
+/// `tol` (refuted, straddling it within [`CHORD_BOUND_FLOOR`] of it, or a surface the gap has
+/// no arm for): the pin then takes the side as no straight bridge.
+///
+/// # Errors
+///
+/// [`LocalError::Stopped`] when stopped; a [`LocalDefect`] for a probe's failed solve or the
+/// budget running out.
 fn side_on(
     s: &Surface,
     from: Point3,
@@ -306,7 +327,6 @@ fn side_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<f64>, LocalError> {
-    let mut dev = 0.0_f64;
     for t in SAMPLES {
         let d = s
             .invert(from.lerp(to, t), None, None, budget, stop)
@@ -317,9 +337,29 @@ fn side_on(
         if d.is_nan() || d > tol {
             return Ok(None);
         }
-        dev = dev.max(d);
     }
-    Ok(Some(dev))
+    let Ok(line) = Line::new(from, to - from) else {
+        return Ok(None);
+    };
+    let Some(whole) = Extent1d::new(0.0, 1.0) else {
+        return Ok(None);
+    };
+    let aim = Aim::Decide {
+        allowance: tol,
+        width: CHORD_BOUND_FLOOR * tol,
+    };
+    match curve_surface_gap(&Curve::Line(line), &whole, s, aim, budget, stop) {
+        Ok(gap) => Ok((gap.exceeds(tol) == Some(false)).then_some(gap.upper())),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(x),
+            ..
+        }) => Err(scx_curve::CurveError::Exhausted(x).into()),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(LocalError::Stopped),
+        Err(_) => Ok(None),
+    }
 }
 
 /// The plane of a polygon of straight sides through `corners` in order (the pin's
@@ -525,8 +565,10 @@ mod tests {
         let (mut budget, stop) = (Budget::unlimited(), Stop::new());
         let a = Point3::new(1.0, 0.0, 0.0);
         let up = Point3::new(1.0, 0.0, 2.0);
+        // the proved bound on the ruling: zero but for its rounding, every rounding counted
+        // (2.1e-15 at slice 1, where the samples alone read 0)
         let ruling = side_on(&s, a, up, tol, &mut budget, &stop).unwrap();
-        assert!(ruling.is_some_and(|d| d <= 1.0e-15), "{ruling:?}");
+        assert!(ruling.is_some_and(|d| d <= 1.0e-14), "{ruling:?}");
         // the chord at 0.9 from the axis: its middle stands 0.1 inside the circle
         let b = Point3::new(0.9, (1.0_f64 - 0.81).sqrt(), 0.0);
         let c = Point3::new(0.9, -(1.0_f64 - 0.81).sqrt(), 0.0);
@@ -535,5 +577,88 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The surface `z = q(x)`, `q(x) = x (x - 1/4) (x - 1/2) (x - 3/4) (x - 1)`, extruded
+    /// along y over `[0, 1] x [-1, 1]`: one Bezier patch of degree 5 by 1, its control
+    /// points' heights `q`'s Bernstein coefficients `b_i = sum_(j <= i) C(i, j) / C(5, j) a_j`
+    /// (the pin's `step_gaps` test surface `quintic_extrusion`).
+    fn quintic_extrusion() -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        // q's power coefficients a_0..a_5, from its roots
+        let mut a = vec![1.0_f64];
+        for r in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let mut next = vec![0.0; a.len() + 1];
+            for (j, &c) in a.iter().enumerate() {
+                next[j + 1] += c;
+                next[j] -= r * c;
+            }
+            a = next;
+        }
+        let choose = |n: usize, k: usize| -> f64 {
+            (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
+        };
+        let mut pts = Vec::new();
+        for i in 0..=5 {
+            let b: f64 = (0..=i).map(|j| choose(i, j) / choose(5, j) * a[j]).sum();
+            for y in [-1.0, 1.0] {
+                pts.push([i as f64 / 5.0, y, b]);
+            }
+        }
+        let u = KnotVector::new(
+            5,
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        )
+        .unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Surface::from(NurbsSurface::new(u, v, Net::new(6, 2, pts).unwrap(), None).unwrap())
+    }
+
+    /// The pin's `a_chord_on_a_surface_at_its_probes_only_is_not_a_straight_bridge`
+    /// (`step_gaps`, review r4674266684): the straight side along `z = 0` from `x = 0` to
+    /// `x = 1` meets the quintic extrusion at both ends and at all three probes (its
+    /// quarters, roots of `q`), yet leaves it between them by up to about
+    /// `|q(0.1)| = 0.0035`: it is not on the surface. A side along the extrusion's ruling at
+    /// a root, and a side in a plane, are.
+    #[test]
+    fn a_side_on_a_surface_at_its_probes_only_is_no_side() {
+        let tol = 1.0e-3;
+        let surface = quintic_extrusion();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (from, to) = (Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0));
+        // every probe is on the surface: the probes alone took this side
+        for x in [0.25, 0.5, 0.75] {
+            let d = surface
+                .invert(Point3::new(x, 0.0, 0.0), None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .distance;
+            assert!(d <= 1.0e-9, "{x}: {d}");
+        }
+        assert!(
+            side_on(&surface, from, to, tol, &mut budget, &stop)
+                .unwrap()
+                .is_none()
+        );
+        let ruling = side_on(
+            &surface,
+            Point3::new(0.5, -0.5, 0.0),
+            Point3::new(0.5, 0.5, 0.0),
+            tol,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert!(ruling.is_some_and(|d| d <= tol), "{ruling:?}");
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let flat = side_on(&plane, from, to, tol, &mut budget, &stop).unwrap();
+        assert!(flat.is_some_and(|d| d <= 1.0e-15), "{flat:?}");
     }
 }
