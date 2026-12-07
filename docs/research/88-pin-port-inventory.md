@@ -59127,6 +59127,44 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+## ledger-offset-29 port slice 1 as built (12-06)
+
+The pin's step_gaps #21215 curved bridge chain (close_loop_gap's trim and bridge arms,
+plane_section_bridge, held_section, cap_vertex_gaps' chaining, widen_face_over_polygon and their
+helpers), mapped by dispatch.
+
+- Dispatch, from an instrumented pin (every solidcore-ops unit test, 748, and solidcore's offset
+  tests, 272): plane_section_bridge makes a bridge only in #21215 (t 2 and 6; at each split
+  corner the section of the flare round's offset by the tube's top plane z = 98 - t, or its side
+  plane x = t, between the two corner points), cube_with_fillet_punctured_by_chamfered_hole (the
+  bridge is bordered by an edge of another face: no polygon) and
+  a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis.
+  widen_face_over_polygon takes the polygon only in #21215; the only cap_gap_polygon made is
+  straight-sided (a_frustum_on_a_ledge_tangent_into_its_wall, PT16c). No pin test makes a cap
+  polygon with a curved side.
+- scx builds all of these through scx_local::replace::split: the curved corner split's ridge
+  edge is the section of the two ridge faces between the corners A and B (ridge_curve), which
+  is the pin's bridge, put into both faces' loops at once (the pin's trim to the gap's end, the
+  bridge, and the widened plane face). #21215 at 2: the pin's corner points and volume
+  (offset_tube_flare.rs).
+- Ported: held_section -> split::held_piece. ridge_curve took the piece nearest the corners'
+  midpoint; it now takes the one open piece holding both corners on its span: a closed piece
+  (two ways between the corners) is passed over, and two pieces through both leave the ridge
+  ambiguous, so the gap is refused as the pin refuses the bridge (LoopGapUncertified). Feet are
+  read on each piece's span (Curve::foot_within), as the pin's closest_on reads its interval.
+- Not needed: kink_at (the ridge is its own edge), GapSegment::joins, bordered_elsewhere,
+  curved_side_coincides, exactly_reversed, only (polygon chaining and matching: the split builds
+  one edge of both faces). reversed: Curve::reversed.
+- Left: cap_gap_polygon's curved arm and curved_area_vector (no pin case reaches them),
+  on_a_face_of, split_edges_at_step_corners(_in) / between_vertices.
+- Tests: split::tests::a_section_piece_through_both_corners_is_the_ridge_run_from_the_first,
+  a_closed_piece_a_second_piece_or_one_off_a_corner_is_no_ridge. The scx-offset files that reach
+  the split (offset_tube_flare, pin_fix_pf756, shell_corner_lobes, half_ball_poles, pin_fix_pf44,
+  draft_edge_flip, shell_pin_cases, pf87_shells, offset_split_corner, offset_coplanar_corner):
+  53 pass.
+- Cost: one more inversion per section piece than the nearest-piece pick (two per piece instead
+  of one per piece plus two), only where a split corner has a curved ridge face. sampled: none.
+  retries: none. solidcore bugs: none.
 
 
 ## PF1959 as built (12-06, area-pr1-salvage-1): a convex turn that does not mirror is cut on the walls (from PR #1 by `@AlexMitchellMus`)
