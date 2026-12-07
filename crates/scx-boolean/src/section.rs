@@ -15,8 +15,8 @@
 //!   sheet. A plane that both crosses the material and touches it apart from the sheet
 //!   gives the sheet with those wires and points beside it (PF1304, the pin's
 //!   `create_planar_section_curves` keeping touch points and tangent curves beside the
-//!   crossings), a piece ending at a sheet vertex in the sheet's shell; one meeting the
-//!   sheet inside an edge is [`SectionUnsupported::TouchBesideSheet`].
+//!   crossings), a piece ending at a sheet vertex in the sheet's shell; one ending inside a
+//!   sheet edge cuts the edge there, and one joining two of the sheet's shells makes them one.
 //! - **A body of solids and sheets** is sectioned as a solid, with the sheets' crossings
 //!   written beside the solids' sheet as well and its sheet faces lying in the plane joined
 //!   to it by [`scx_stitch::stitch`] (PF1304: at shared vertices, and along an edge they
@@ -76,11 +76,6 @@ pub enum SectionUnsupported {
     /// joins it to the solids' section cannot answer for them (a join it does not make yet,
     /// or an edge left open beside a partner it could not decide).
     Mixed,
-    /// The plane crosses a solid's material and also touches it (along a curve or at a
-    /// point) apart from the section's sheet, and a piece of that touch meets the sheet
-    /// inside one of its edges or joins two of its shells: the edge would need cutting there,
-    /// or the shells joining, which is not built yet.
-    TouchBesideSheet,
     /// A sheet's section is a wire: it bounds no material, so it has no regions
     /// ([`plane_section_regions`]).
     SheetRegions,
@@ -118,8 +113,7 @@ enum Kind {
 /// - [`BooleanRefusal::OtherDocument`] for a body of another resolution than `cx.doc`'s.
 /// - [`SectionUnsupported`] (as [`BooleanUnsupported::Section`]): a surface that is not a
 ///   plane, a body with no faces, a body of solids and sheets whose sheet face lies in the
-///   plane meeting the solids' section other than at its vertices, a piece beside the section's sheet that meets
-///   it inside an edge or joins two of its shells.
+///   plane where the stitch cannot join it to the solids' section.
 /// - The causes of [`combine`] for a solid and of [`intersect`](crate::intersect) for a
 ///   sheet: NURBS faces ([`BooleanUnsupported::Nurbs`]), pairs with no closed form, the
 ///   budget, the stop flag, defects.

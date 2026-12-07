@@ -569,8 +569,8 @@ pub fn k_operator<const N: usize>(
 /// `F` at a point and its columns there, as numbers ([`newton`]).
 pub type Linearised<const N: usize> = Option<([f64; N], [[f64; N]; N])>;
 
-/// A square matrix, given by columns, whose inverse has a closed form: the 2 × 2, 3 × 3
-/// and 4 × 4 matrices [`newton`] and its callers invert.
+/// A square matrix, given by columns, that [`newton`] and its callers invert: the 2 × 2,
+/// 3 × 3 and 4 × 4 in closed form, the 6 × 6 by elimination.
 pub trait Invert: Sized {
     /// The inverse (rows) of the matrix of columns `self`, `None` where it is singular
     /// in floating point.
@@ -611,6 +611,60 @@ impl Invert for [[f64; 4]; 4] {
         let inv = inverse4(&rows).ok()?;
         inv.iter().flatten().all(|x| x.is_finite()).then_some(inv)
     }
+}
+
+impl Invert for [[f64; 6]; 6] {
+    /// [`gauss_jordan`] of the transpose.
+    fn inverse_of_columns(&self) -> Option<Self> {
+        let mut rows = [[0.0_f64; 6]; 6];
+        for (jj, col) in self.iter().enumerate() {
+            for (row, &x) in rows.iter_mut().zip(col) {
+                if let Some(r) = row.get_mut(jj) {
+                    *r = x;
+                }
+            }
+        }
+        gauss_jordan(rows)
+    }
+}
+
+/// The inverse of the matrix of rows `a` by Gauss-Jordan elimination with partial pivoting,
+/// `None` where a pivot is zero or not finite, or the inverse is not finite.
+fn gauss_jordan<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    let mut inv = [[0.0_f64; N]; N];
+    for (k, row) in inv.iter_mut().enumerate() {
+        *row.get_mut(k)? = 1.0;
+    }
+    let at = |a: &[[f64; N]; N], i: usize, k: usize| a.get(i).and_then(|r| r.get(k)).copied();
+    for k in 0..N {
+        let p = (k..N).max_by(|&i, &j| {
+            let (x, y) = (at(&a, i, k).unwrap_or(0.0), at(&a, j, k).unwrap_or(0.0));
+            x.abs().total_cmp(&y.abs())
+        })?;
+        a.swap(k, p);
+        inv.swap(k, p);
+        let pivot = at(&a, k, k)?;
+        if !(pivot.is_finite() && pivot != 0.0) {
+            return None;
+        }
+        let ak = a.get(k)?.map(|x| x / pivot);
+        let ik = inv.get(k)?.map(|x| x / pivot);
+        *a.get_mut(k)? = ak;
+        *inv.get_mut(k)? = ik;
+        for i in (0..N).filter(|&i| i != k) {
+            let f = at(&a, i, k)?;
+            if f == 0.0 {
+                continue;
+            }
+            for (x, y) in a.get_mut(i)?.iter_mut().zip(ak) {
+                *x -= f * y;
+            }
+            for (x, y) in inv.get_mut(i)?.iter_mut().zip(ik) {
+                *x -= f * y;
+            }
+        }
+    }
+    inv.iter().flatten().all(|x| x.is_finite()).then_some(inv)
 }
 
 /// Newton's root of `F` from `start` (`at` gives `F` and its columns there, inverted by
@@ -1012,5 +1066,33 @@ mod tests {
         }
         // the scale-blind radius of the turn's unknown is a thousand times the scaled one
         assert!(r[0] < 1.0e-3 * plain_r[0] * 1.01, "{r:?} {plain_r:?}");
+    }
+
+    /// The 6 x 6 inverse by elimination: a matrix with a zero first pivot (so it pivots) times
+    /// its inverse is the identity to rounding, and a singular one (two equal columns) has none.
+    #[test]
+    fn a_six_by_six_is_inverted_by_elimination() {
+        let mut m = [[0.0_f64; 6]; 6];
+        for (j, col) in m.iter_mut().enumerate() {
+            for (i, x) in col.iter_mut().enumerate() {
+                *x = if i == j {
+                    4.0
+                } else {
+                    1.0 / (1.0 + i as f64 + 2.0 * j as f64)
+                };
+            }
+        }
+        m[0][0] = 0.0;
+        let inv = m.inverse_of_columns().unwrap();
+        // `inv` is rows, `m` columns: (inv m)[i][j] is row i of inv dotted with column j of m
+        for (i, row) in inv.iter().enumerate() {
+            for (j, col) in m.iter().enumerate() {
+                let x: f64 = row.iter().zip(col).map(|(a, b)| a * b).sum();
+                let want = if i == j { 1.0 } else { 0.0 };
+                assert!((x - want).abs() < 1e-14, "({i}, {j}): {x}");
+            }
+        }
+        m[5] = m[4];
+        assert!(m.inverse_of_columns().is_none());
     }
 }

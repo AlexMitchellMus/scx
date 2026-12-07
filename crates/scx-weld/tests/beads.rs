@@ -2185,3 +2185,108 @@ fn a_bead_on_a_turned_tee_is_the_bead_in_place() {
         assert!((v - triangle * LENGTH).abs() <= 1e-5, "{name}: {v}");
     }
 }
+
+/// A ball of radius 10 standing on the plate as a part of its own (its centre at (50, 50,
+/// 10), so its equator is the joint, a circle of radius 10 on the plate's top), with a pocket
+/// cut into its face just above the joint (x from 59.8 to 61, y from 48 to 52, z from 10.3 to
+/// 10.45). Up the ball the meridian from the root (60, 50, 10) is at chord `20 sin(phi / 2)`
+/// at height `10 + 10 sin phi`, so the pocket's lower edge, z = 10.3, is
+/// `20 sin(asin(0.03) / 2) = 0.30003376` from the root. A leg of 25 up the ball is past its
+/// reach (no point of it is farther than 20 from the root): "no toe". The leg its feet are
+/// found and proved at is 0.5157 (the ball without the pocket names it, and builds at it),
+/// which puts the ball's strip over the pocket: named alone it is refused again. The leg
+/// named is searched on the faces too, from it down, so it is the one whose strip holds, the
+/// pocket's lower edge to the halving's bracket, and a bead at it builds (the pin's
+/// `toes_held` on two bodies, #25512; its `a_station_with_no_toe_names_a_leg_the_faces_hold`
+/// on a web, which scx refuses as a toe off its face, below).
+#[test]
+fn no_toe_on_a_ball_names_a_leg_its_strip_holds() {
+    let edge = 20.0 * fmath::sin(0.5 * fmath::asin(0.03));
+    let mut fits = [0.0; 2];
+    for (k, pocket) in [false, true].into_iter().enumerate() {
+        let d = doc();
+        let centre = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let mut ball = scx_make::sphere(&centre, mm(10.0), &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body;
+        if pocket {
+            ball = difference(&ball, &slab([59.8, 48.0, 10.3], [1.2, 4.0, 0.15]));
+        }
+        let side = ball
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .map(scx_brep::Face::id)
+            .unwrap();
+        let plate = slab([0.0; 3], [100.0, 100.0, 10.0]);
+        let top = face_at(&plate, [0.0, 0.0, 10.0], Vec3::Z);
+        let frame = Frame::new(Point3::new(50.0, 50.0, 10.0), Vec3::Z, Vec3::X).unwrap();
+        let circle =
+            scx_curve::Circle::new(frame, mm(10.0), scx_num::frame::Sense::Forward).unwrap();
+        let on = |up: f64| BeadJoint::Faces {
+            parts: [0, 1],
+            faces: [side, top],
+            legs: legs(up, LEG),
+            curve: Curve::Circle(circle),
+            interval: Extent1d::new(0.0, core::f64::consts::TAU).unwrap(),
+        };
+        let refusal = leg_room(run_on(&[&ball, &plate], &[on(25.0)]));
+        let BeadRefusal::NoToe {
+            fit: Some(named), ..
+        } = refusal
+        else {
+            panic!("pocket {pocket}: {refusal:?}")
+        };
+        if pocket {
+            // the leg the feet alone name puts the strip over the pocket
+            assert!(run_on(&[&ball, &plate], &[on(fits[0])]).is_err());
+        }
+        fits[k] = named.mm();
+        let bead = the_bead(&[&ball, &plate], on(fits[k]));
+        assert_eq!(class(&bead.done.body), Class::Solid, "pocket {pocket}");
+    }
+    let [feet, strip] = fits;
+    assert!(feet > 0.5 && feet < 0.52, "{feet}");
+    assert!(
+        strip <= edge && strip >= edge - bracket(feet) - zone(),
+        "{strip} against {edge}"
+    );
+}
+
+/// A web only 3 high on the base with a hole through it from 1 to 2 above the base (y from
+/// 41 to 49), legs 6: up the web the toe at 6 lies past its top, so scx refuses it as a toe
+/// off its face (the pin, whose foot solve finds no toe there, as `NoToeAtLeg`), and the leg
+/// named is the strip's, not the feet's: the leg its toes hold at, 3, puts the web's strip
+/// over the hole, so it is 1 (to the hole's lower side), within the halving's bracket, the
+/// zone and the strip's margin; a bead at it builds. The pin's
+/// `a_station_with_no_toe_names_a_leg_the_faces_hold` (#25512).
+#[test]
+fn a_toe_past_a_low_web_with_a_hole_names_a_leg_the_faces_hold() {
+    let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
+    let web = difference(
+        &slab([45.0, 0.0, 10.0], [10.0, 100.0, 3.0]),
+        &slab([44.0, 41.0, 11.0], [12.0, 8.0, 1.0]),
+    );
+    let side = face_at(&web, [45.0, 0.0, 0.0], Vec3::X);
+    let top = face_at(&base, [0.0, 0.0, 10.0], Vec3::Z);
+    let on = |legs_: [f64; 2]| {
+        line_joint(
+            [0, 1],
+            [side, top],
+            [45.0, 0.0, 10.0],
+            [45.0, 100.0, 10.0],
+            legs_,
+        )
+    };
+    let refusal = leg_room(run_on(&[&web, &base], &[on([LEG, LEG])]));
+    eprintln!("WEB {refusal:?}");
+    let Some(fit) = refusal.largest_leg(mm(zone())) else {
+        panic!("no leg named: {refusal:?}")
+    };
+    let fit = fit.mm();
+    assert!(
+        fit >= 1.0 - bracket(1.0) - zone() - SLACK && fit <= 1.0,
+        "{fit}: {refusal:?}"
+    );
+    let bead = the_bead(&[&web, &base], on([fit, LEG]));
+    close_to(volume(&bead.done.body), 0.5 * fit * LEG * 100.0, 1e-9);
+}

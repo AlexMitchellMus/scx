@@ -21,7 +21,7 @@ use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_boolean::order_fins;
 use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document, Fin};
+use scx_brep::{Brep, Document, FaceSide, Fin};
 use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{
@@ -36,6 +36,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{PlanarError, region_of_curves};
+use scx_testkit::bodies::check::{Tolerance, violations};
 
 /// A piece as given, with its closed-form share of Green's area.
 #[derive(Clone)]
@@ -138,6 +139,53 @@ fn checked_solid(body: &Brep, doc: Document) -> Result<([usize; 3], f64), String
     if !check.list.is_empty() || !check.undecided.is_empty() || check.class != Class::Solid {
         return Err(format!("{check:?}"));
     }
+    radial_orders_agree(body, doc)?;
+    volume_and_counts(body)
+}
+
+/// A body on procedural walls, whose faces the checker's intersections and radial order do
+/// not take (`SsiRefused` and `RadialOrder` undecided on the path sweep's surfaces): one
+/// solid region in two shells, each face's back the solid, every edge's fins alternating in
+/// sense round it (a pinch's path has every wall through the pinch, each wedge of solid
+/// between two of them), its geometry within the resolution's approximation of its
+/// topology (testkit `violations`); then its counts and volume.
+fn closed_walls(body: &Brep, doc: Document) -> Result<([usize; 3], f64), String> {
+    if body.shells().len() != 2 {
+        return Err(format!("{} shells", body.shells().len()));
+    }
+    for e in body.edges() {
+        let fins: Vec<_> = e.fins().collect();
+        let alternate = fins.len() % 2 == 0
+            && fins
+                .iter()
+                .zip(fins.iter().cycle().skip(1))
+                .all(|(a, b)| a.sense != b.sense);
+        if !alternate {
+            return Err(format!("{:?}: fins {fins:?}", e.id()));
+        }
+    }
+    for face in body.faces() {
+        if face.shell(FaceSide::Front).region().is_solid()
+            || !face.shell(FaceSide::Back).region().is_solid()
+        {
+            return Err(format!("{:?} sides", face.id()));
+        }
+    }
+    let tol = Tolerance {
+        space: doc.resolution().approx().mm(),
+        ..Tolerance::default()
+    };
+    let bad = violations(&body.edit(), tol);
+    if !bad.is_empty() {
+        return Err(format!("{bad:?}"));
+    }
+    radial_orders_agree(body, doc)?;
+    volume_and_counts(body)
+}
+
+/// A checked body's counts and volume, once the Boolean's radial order is found to agree
+/// with the one it was made with.
+fn volume_and_counts(body: &Brep) -> Result<([usize; 3], f64), String> {
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
     let v = mass(
         body,
@@ -153,7 +201,6 @@ fn checked_solid(body: &Brep, doc: Document) -> Result<([usize; 3], f64), String
         body.edges().len(),
         body.vertices().len(),
     ];
-    radial_orders_agree(body, doc)?;
     Ok((counts, v.abs()))
 }
 
@@ -636,30 +683,229 @@ fn a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion() {
     assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// Along any other path a pinched profile is still refused by name, at the pinch: the pin
-/// builds neither its follow sweep round a corner nor along an arc (status 1001), and its
-/// translate sweeps there take the curve sweep, which a pin probe found to fill the WR-591
-/// plate's hole along an arc (docs/12 `pinched-profile-turned-loses-its-holes`).
+/// A plain (follow) sweep of a pinched profile round a corner is still refused by name, at
+/// the pinch: the pin builds neither its follow sweep round a corner nor along an arc (status
+/// 1001).
 #[test]
-fn a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch() {
+fn a_pinched_profile_followed_round_a_corner_is_refused_at_the_pinch() {
     let doc = doc();
     let (drawn, _) = frame_profile(true, true, -1.0);
     let (region, plane) = region_of(&drawn, doc);
     let at = region.pinches()[0];
     let corner = path_from(&plane, &[[0.0, 0.0, 10.0], [10.0, 0.0, 10.0]]);
-    let twisted = PathFrame::Shaped(Shape {
-        twist: FRAC_PI_2,
+    let e = sweep(
+        &region,
+        &plane,
+        &corner,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
+        "{e:?}"
+    );
+}
+
+/// The WR-591 plate's outline, counter-clockwise, through the point `(0, 3)` its hole
+/// touches.
+const WR591_OUTLINE: [[f64; 2]; 5] = [[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0], [0.0, 3.0]];
+/// The WR-591 plate's triangle hole (area 1), clockwise, from the outline's point `(0, 3)`.
+const WR591_HOLE: [[f64; 2]; 3] = [[0.0, 3.0], [2.0, 3.5], [2.0, 2.5]];
+/// A 10 x 6 plate, counter-clockwise.
+const PLATE: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]];
+/// Two triangle holes in [`PLATE`] (area 2 each), clockwise, touching at `(5, 2)`.
+const LEFT_TRIANGLE: [[f64; 2]; 3] = [[3.0, 3.0], [5.0, 4.0], [5.0, 2.0]];
+const RIGHT_TRIANGLE: [[f64; 2]; 3] = [[5.0, 2.0], [7.0, 3.0], [7.0, 1.0]];
+
+/// Closed polygons in `z = 0`, each from its first point round to it again.
+fn polygons(loops: &[&[[f64; 2]]]) -> Vec<Drawn> {
+    loops
+        .iter()
+        .flat_map(|p| {
+            (0..p.len()).map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+            })
+        })
+        .collect()
+}
+
+/// A pinched profile by shape laws along a smooth open path (PF1946): its walls on the
+/// procedural path sweep (module `along`), every wall through a pinch sharing that point's
+/// one path, its fins in the region's radial order, its caps bounded by the region's walks.
+/// The pin builds the translate sweep along an arc for two holes touching (`A 20 sin 0.5`)
+/// and adds the WR-591 plate's hole there (docs/12 `pinched-profile-turned-loses-its-holes`);
+/// scx builds both by Cavalieri: every section the profile, so the volume is `A` times the
+/// rise along the plane's normal. Kept parallel round an arc of radius 30 by 60 degrees
+/// (`A 30 sin 60`), turned both ways about the arc's axis so the profile faces along the path
+/// and back along it; twisted a quarter turn along a line (`A l`); scaled by a half along it
+/// (`A l (1 + s + s^2) / 3`). The WR-591 plate (59) and two triangles touching in a plate
+/// (56) take every case; the #24569 frame, its circles touching its sides, the arc. Each is
+/// one solid in two shells, its fins alternating round every edge and in the Boolean's
+/// radial order at each pinch's path, within the resolution's approximation of its topology,
+/// its volume within `1e-7` (the walls' nets are within the approximation of the law).
+#[test]
+fn a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes() {
+    let doc = doc();
+    let parallel = Orientation::Parallel {
+        least_crossing: 0.0,
+    };
+    let mut failed = Vec::new();
+    let frame = frame_profile(true, true, -1.0).0;
+    for (name, drawn) in [
+        ("WR-591 plate", polygons(&[&WR591_OUTLINE, &WR591_HOLE])),
+        (
+            "two triangles",
+            polygons(&[&PLATE, &LEFT_TRIANGLE, &RIGHT_TRIANGLE]),
+        ),
+        ("frame", frame.clone()),
+    ] {
+        let (region, plane) = region_of(&drawn, doc);
+        assert!(!region.pinches().is_empty(), "{name}");
+        let area = green(&drawn).abs();
+        let (o, x, y) = (plane.origin(), plane.x().as_vec(), plane.y().as_vec());
+        let arc = |axis: Vec3| {
+            Path::new(
+                &[Piece::Arc {
+                    centre: o - x * 30.0,
+                    axis: axis.normalized().unwrap(),
+                    start: o,
+                    angle: PI / 3.0,
+                }],
+                doc.resolution(),
+            )
+            .unwrap()
+        };
+        let line = path_from(&plane, &[[0.0, 0.0, 20.0]]);
+        let rise = 30.0 * fmath::sin(PI / 3.0);
+        for (how, path, shape, want) in [
+            (
+                "parallel round an arc",
+                arc(y),
+                Shape {
+                    orientation: parallel,
+                    ..Shape::PLAIN
+                },
+                area * rise,
+            ),
+            (
+                "parallel round an arc, facing back",
+                arc(y * -1.0),
+                Shape {
+                    orientation: parallel,
+                    ..Shape::PLAIN
+                },
+                area * rise,
+            ),
+            (
+                "twisted along a line",
+                line.clone(),
+                Shape {
+                    twist: FRAC_PI_2,
+                    ..Shape::PLAIN
+                },
+                area * 20.0,
+            ),
+            (
+                "scaled along a line",
+                line.clone(),
+                Shape {
+                    end_scale: 0.5,
+                    ..Shape::PLAIN
+                },
+                area * 20.0 * 1.75 / 3.0,
+            ),
+        ] {
+            // the #24569 frame's circles once, round the arc: its procedural walls' volume
+            // integrals take most of a minute a case
+            if name == "frame" && how != "parallel round an arc" {
+                continue;
+            }
+            let case = format!("{name}, {how}");
+            let frame = PathFrame::Shaped(shape);
+            let m = match sweep(&region, &plane, &path, &frame, &mut PlainCx::new().cx(&doc)) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            match closed_walls(&m.body, doc) {
+                Ok((_, v)) => {
+                    if rel(v, want) > 1e-7 {
+                        failed.push(format!("{case}: volume {v} want {want}"));
+                    }
+                }
+                Err(e) => failed.push(format!("{case}: {e}")),
+            }
+            if m.faces.start.is_none() || m.faces.end.is_none() {
+                failed.push(format!("{case}: faces {:?}", m.faces));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A pinched profile translated round corners (PF1961, the pin's translate `sweep_placed`):
+/// the path cut at its corners into runs, each run's walls the profile carried parallel along
+/// it on the procedural walls, sharing the run before's end vertices and rims, each pinch one
+/// path per run shared by every wall there. The pin builds two holes touching in a plate
+/// (56) and the WR-591 plate (59) along an L; scx builds both by Cavalieri: every section the
+/// profile, so the volume is `A` times the rise along the plane's normal, 12 here, along the
+/// path facing the profile's normal and against it. Each is one solid in two shells, its fins
+/// alternating round every edge and in the Boolean's radial order at each pinch's path, its
+/// volume within `1e-7`.
+#[test]
+fn a_pinched_profile_translated_round_corners_keeps_its_holes() {
+    let doc = doc();
+    let parallel = PathFrame::Shaped(Shape {
+        orientation: Orientation::Parallel {
+            least_crossing: 0.0,
+        },
         ..Shape::PLAIN
     });
-    let straight = path_from(&plane, &[[0.0, 0.0, 10.0]]);
-    for (path, frame) in [
-        (&corner, PathFrame::Shaped(Shape::PLAIN)),
-        (&straight, twisted),
+    let mut failed = Vec::new();
+    for (name, drawn) in [
+        ("WR-591 plate", polygons(&[&WR591_OUTLINE, &WR591_HOLE])),
+        (
+            "two triangles",
+            polygons(&[&PLATE, &LEFT_TRIANGLE, &RIGHT_TRIANGLE]),
+        ),
     ] {
-        let e = sweep(&region, &plane, path, &frame, &mut PlainCx::new().cx(&doc)).unwrap_err();
-        assert!(
-            matches!(e, MakeError::Unsupported(Unsupported::Profile(PlanarError::Pinched { at: q })) if q == at),
-            "{e:?}"
-        );
+        let (region, plane) = region_of(&drawn, doc);
+        let want = green(&drawn).abs() * 12.0;
+        for (how, along) in [
+            ("an L", [[0.0, 0.0, 6.0], [3.0, 0.0, 12.0]]),
+            ("an L, facing back", [[0.0, 0.0, -6.0], [0.0, 3.0, -12.0]]),
+        ] {
+            let case = format!("{name}, {how}");
+            let path = path_from(&plane, &along);
+            let m = match sweep(
+                &region,
+                &plane,
+                &path,
+                &parallel,
+                &mut PlainCx::new().cx(&doc),
+            ) {
+                Ok(m) => m,
+                Err(e) => {
+                    failed.push(format!("{case}: {e:?}"));
+                    continue;
+                }
+            };
+            match closed_walls(&m.body, doc) {
+                Ok((_, v)) => {
+                    if rel(v, want) > 1e-7 {
+                        failed.push(format!("{case}: volume {v} want {want}"));
+                    }
+                }
+                Err(e) => failed.push(format!("{case}: {e}")),
+            }
+            if m.faces.walls.len() != 2 {
+                failed.push(format!("{case}: runs {}", m.faces.walls.len()));
+            }
+        }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

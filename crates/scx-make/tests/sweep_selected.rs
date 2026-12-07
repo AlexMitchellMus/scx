@@ -1432,8 +1432,8 @@ fn a_curve_slid_one_way_across_its_chord_sweeps_its_extrusion() {
 }
 
 /// Not built: the quarter ellipse slid along its own chord, in the top's plane (seen along
-/// the slide the arc's ends coincide, so it turns back), and the half ellipse slid straight up (its
-/// ends' tangents lie square to its chord, so it is not proved to run strictly one way).
+/// the slide the arc's ends coincide, so it turns back; the pin refuses it too, a tangent
+/// lying along the slide, `check_curve_sweep`).
 #[test]
 fn a_curve_slid_where_it_turns_back_across_the_slide_is_named() {
     let b = quarter_ellipse_prism();
@@ -1446,16 +1446,104 @@ fn a_curve_slid_where_it_turns_back_across_the_slide_is_named() {
         )),
         SweepSolidUnsupported::SlidEdge { .. }
     ));
+}
+
+/// The pin's `edge_sweep_higher` of a curve no line along the slide meets twice, though it
+/// does not run one way across its chord: the half ellipse `(3 cos t, 2 sin t, 4)`, `t` in
+/// `[0, pi]` (a prism's rational form), slid straight up and aslant. Seen along the slide it
+/// is a convex chain of conic arcs turning once (`convex_across`), so its exact extrusion is
+/// built; its area is `int |C'(t) x v| dt` (by quadrature), the volume unchanged. Before,
+/// `SlidEdge`.
+#[test]
+fn a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion() {
     let h = half_ellipse_prism();
     let e = [top_arc(&h)];
-    assert!(matches!(
-        unsupported(run(
-            &h,
-            &edges(&e),
-            &Motion::Translate(Vec3::new(0.0, 0.0, 3.0))
-        )),
-        SweepSolidUnsupported::SlidEdge { .. }
-    ));
+    let before = face_areas(&h);
+    for v in [Vec3::new(0.0, 0.0, 3.0), Vec3::new(1.0, -1.5, 2.0)] {
+        let out = run(&h, &edges(&e), &Motion::Translate(v)).unwrap();
+        assert_eq!(out.faces().len(), h.faces().len() + 1, "{v:?}");
+        let element = |t: f64| {
+            let (s, c) = scx_num::fmath::sin_cos(t);
+            Vec3::new(-3.0 * s, 2.0 * c, 0.0).cross(v).length()
+        };
+        close(face_areas(&out), before + simpson(element, 0.0, PI, 20_000));
+        close(volume(&out), volume(&h));
+    }
+}
+
+/// An arc past a half turn (the radius 2 circle's arc above `y = -1`, `t` from `-pi/6` to
+/// `7 pi / 6`) slid aslant: no direction is crossed one way by it, but seen along the slide it
+/// is a convex arc closed by its chord, so its extrusion is built, its area
+/// `int |C'(t) x v| dt`. Before, `SlidEdge`.
+#[test]
+fn an_arc_past_a_half_turn_slid_aslant_sweeps_its_extrusion() {
+    let b = disc_cap_prism(-1.0);
+    let e = [top_circle(&b)];
+    let before = face_areas(&b);
+    let v = Vec3::new(1.0, 1.5, 2.0);
+    let out = run(&b, &edges(&e), &Motion::Translate(v)).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        Vec3::new(-2.0 * s, 2.0 * c, 0.0).cross(v).length()
+    };
+    let lo = -PI / 6.0;
+    close(
+        face_areas(&out),
+        before + simpson(element, lo, PI - lo, 20_000),
+    );
+    close(volume(&out), volume(&b));
+    assert_checked_clean(&out);
+}
+
+/// A rod: the disc of radius 2 about the origin, 4 high.
+fn rod() -> Brep {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let region = scx_planar::Region::new(
+        vec![scx_planar::Segment::circle(
+            scx_num::vector2d::Point2::new(0.0, 0.0),
+            2.0,
+            scx_num::frame::Sense::Forward,
+        )],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(4.0));
+    scx_make::prism(&[region], &frame, span, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// A whole circle slid aslant (the rod's top rim): seen along the slide it is an ellipse,
+/// a closed convex chain turning once, so it sweeps its oblique tube, closed on the rim's
+/// vertex's path (its seam). The area is `int |C'(t) x v| dt` over the whole turn, the volume
+/// unchanged. The pin builds it as its linear sweep. Before, `SlidEdge`.
+#[test]
+fn a_whole_circle_slid_aslant_sweeps_its_oblique_tube() {
+    let b = rod();
+    let top = b
+        .edges()
+        .find(|e| e.start().point().z > 3.0 && e.ends()[0] == e.ends()[1])
+        .unwrap()
+        .id();
+    let before = face_areas(&b);
+    let v = Vec3::new(1.0, 1.5, 2.0);
+    let out = run(&b, &edges(&[top]), &Motion::Translate(v)).unwrap();
+    assert_eq!(out.faces().len(), b.faces().len() + 1);
+    let element = |t: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        Vec3::new(-2.0 * s, 2.0 * c, 0.0).cross(v).length()
+    };
+    close(
+        face_areas(&out),
+        before + simpson(element, 0.0, TAU, 20_000),
+    );
+    close(volume(&out), volume(&b));
+    assert_checked_clean(&out);
 }
 
 /// A prism 4 high on the part of the disc of radius 2 about the origin that lies above the

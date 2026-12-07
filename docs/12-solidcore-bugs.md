@@ -2172,9 +2172,27 @@ Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joi
 **The pin's revolve of a profile whose loops touch at a point builds a body that passes its check but leaves the holes out of the volume, and its translate sweep of one along an arc fills the hole.** The WR-591 plate (the 10 x 6 outline and the triangle `(0, 3), (2, 3.5), (2, 2.5)` touching it at `(0, 3)`) and a 10 x 6 plate with two triangles touching each other at `(5, 2)`, revolved a whole turn by `ops::sweep::revolve` (cap on) about a line 5 off the plate, and swept by `sweep_placed`.
 - The truth (Pappus, the holes' areas and centroids in closed form): the plate about `x = -5` along y is `2 pi (600 - 19/3)` = 3730.1176773623 mm^3, about `y = -5` along x `2 pi 472` = 2965.6634649888; the two-triangle plate about `x = -5` is 3510.2061916110 and about `y = -5` 2827.4333882308. Along the arc of radius 20 through 0.5 rad (about y), translated, the plate is `59 * 20 sin 0.5` = 565.7221355530.
 - The pin (303f928276, probe): every revolve passes `check(CheckLevel::All)`, but at 3769.9111843078 (`2 pi 600`, the outline alone), 3015.9289474462 (`2 pi 480`), 3744.7784430790 and 3028.4953180606; a part turn of the same profiles is refused status 1001; the translate sweep along the arc is 584.8991570971 (`61 * 20 sin 0.5`, the hole added). A plate with the triangle clear of the outline revolves right (3723.8344920551). Along a straight line both plates sweep right (`A l`).
-- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`.
+- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the plain sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`; translated (or by any shape laws) along a smooth open path it is built on the procedural walls with its holes (PF1946), and translated round corners run by run (PF1961: along the L up 6 then on to `(3, 0, 12)` the two-triangle plate 672 = `56 12` as the pin's; the WR-591 plate 708 = `59 12`, the pin's 731.9999999999999): the plate along the arc 565.7221355530 to `1e-6`, the two-triangle plate 536.957.
 
-Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`; research 88 "ledger-surface-9 slice 1 as built".
+Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_followed_round_a_corner_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`, `a_pinched_profile_by_laws_along_a_smooth_path_keeps_its_holes`; scx-rig tests/ops.rs `a_pinched_profile_translated_along_an_arc_keeps_its_holes`; research 88 "ledger-surface-9 slice 1 as built" and "slice 2".
+
+### `ball-trimmed-block-deep-inset-refused`
+
+**The pin's solid offset of #25013's body refuses an inward offset from about 4 on, where the inset is a solid.** The 60 x 40 x 25 block `[-30, 30] x [-20, 20] x [0, 25]` intersected with the ball of radius 35.75 about `(0, 0, 12.5)`; every face moved in by `t` with the faces extended (`offset_solid(body, -t, false)`).
+- The truth: the body is convex (every edge convex), so the points at least `t` inside it are the block moved in by `t` intersected with the ball of radius `35.75 - t`: `box_ball(30 - t, 20 - t, 12.5 - t, 35.75 - t)` by z-slices, a solid until `t = 12.5` (the slab's height `25 - 2t`), nothing past it.
+- The pin (303f928276, probe): builds 3.0 (34882.124100135115, the closed form), 3.2 and 3.5; refuses 4, 4.5, 5, 5.5, 6, 9, 11, 12, 12.4 with status 1001, as it refuses 12.5 and on (empty).
+- scx: `offset_faces` (all faces, `Join::Extend`) builds 4, 6 and 12 at the closed form, Class::Solid; past 12.5, `OffsetError::NoSolid`.
+
+Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius` (row PF1947).
+
+### `pin-mitre-drops-a-round`
+
+**The pin's mitred turn of two rounds at a convex corner whose walls are not mirror images can return one round and silently drop the other.** The cube `[-20, 20]^3` intersected with the same cube turned by `Ry(23.72°) Rx(25.13°)` about the origin (12 planes, 30 edges); every two edges meeting at a turn rounded together with `Turn::Mitre`, `r = 2` on both or `r = 2, 1.5`.
+- The truth: the body less both rounds' regions. The two regions overlap at the corner only, so the removed volume lies strictly between the larger of the two rounds alone and their sum, and the body has 14 faces (12 planes, 2 cylinders).
+- The pin (303f928276, probe): 18 of the 60 equal-radius pairs and 16 of the 2/1.5 pairs build a valid body of 13 faces whose removed volume is one edge's rounded alone to the digit: the second round is dropped with no error. For example the planes (0, 2) and (0, 6) edges: the pin removes 0.481272881, the (0, 6) edge alone; the (0, 2) edge alone removes 2.175780853.
+- scx: 14 faces, both rounds, inside the bracket (2.636942484 for the example). The other 42 equal-radius pairs match the pin to 1e-6 mm^3.
+
+Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@AlexMitchellMus`).
 
 ## Fixed in solidcore
 
