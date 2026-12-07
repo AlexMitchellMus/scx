@@ -123,15 +123,21 @@ fn extruded(drawn: &[Drawn], h: f64) -> Result<([usize; 3], usize, f64), String>
         &mut PlainCx::new().cx(&doc),
     )
     .map_err(|e| format!("{e:?}"))?;
-    let body: Brep = m.body;
-    let check = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full)
+    let (counts, v) = checked_solid(&m.body, doc)?;
+    Ok((counts, one.region.pinches().len(), v))
+}
+
+/// A body's counts `[faces, edges, vertices]` and volume, where it passes the full check as
+/// one solid and the Boolean's radial order agrees with the one it was made with.
+fn checked_solid(body: &Brep, doc: Document) -> Result<([usize; 3], f64), String> {
+    let check = scx_check::check(body, &mut PlainCx::new().cx(&doc), Scope::Full)
         .map_err(|e| format!("{e:?}"))?;
     if !check.list.is_empty() || !check.undecided.is_empty() || check.class != Class::Solid {
         return Err(format!("{check:?}"));
     }
     let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
     let v = mass(
-        &body,
+        body,
         &spec,
         &mut Scratch::new(),
         &mut Budget::unlimited(),
@@ -144,8 +150,8 @@ fn extruded(drawn: &[Drawn], h: f64) -> Result<([usize; 3], usize, f64), String>
         body.edges().len(),
         body.vertices().len(),
     ];
-    radial_orders_agree(&body, doc)?;
-    Ok((counts, one.region.pinches().len(), v.abs()))
+    radial_orders_agree(body, doc)?;
+    Ok((counts, v.abs()))
 }
 
 /// The Boolean's radial order ([`scx_boolean::order_fins`]) agrees with the order the
@@ -249,6 +255,146 @@ fn a_loop_round_circles_touching_its_sides_from_inside_cuts_them_out() {
                 if counts != want_counts || pinches != circles {
                     failed.push(format!("{case}: counts {counts:?}, pinches {pinches}"));
                     continue;
+                }
+                if rel(v, want) >= 1e-9 || v.is_nan() {
+                    failed.push(format!("{case}: volume {v}, want {want}"));
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The same #24569 profile drawn as plane segments and read by `find_profiles` (the pin's
+/// sketch path, `prism::read`, PF75): the loop round each circle passes its touch point
+/// twice, so it is cut there into the frame and the circle, a hole meeting it at a pinch
+/// (#24571). The profile with the holes extrudes 20 to one solid of the region-of-curves
+/// test's volume (the pin's 58650.2606358 with both circles, 60221.0569626 with one) and
+/// counts, the circles cut out; each circle is a profile of its own. Every variant: both
+/// circles, the right, the left; either sense; the list from the frame or from a circle.
+#[test]
+fn a_frame_read_by_find_profiles_extrudes_with_its_touching_circles_cut_out() {
+    use scx_make::extrude;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Segment, find_profiles};
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::from(a), Point2::from(b));
+    let arc = |c: [f64; 2], a: [f64; 2], b: [f64; 2]| {
+        Segment::arc(
+            Point2::from(c),
+            Point2::from(a),
+            Point2::from(b),
+            Sense::Forward,
+        )
+    };
+    let (y, r) = (45.3, 5.0);
+    let slot = [
+        arc([29.15, 45.3], [35.15, 45.3], [23.15, 45.3]),
+        l([35.15, 45.3], [35.15, 20.3]),
+        arc([29.15, 20.3], [23.15, 20.3], [35.15, 20.3]),
+        l([23.15, 20.3], [23.15, 45.3]),
+    ];
+    let doc = doc();
+    let mut failed = Vec::new();
+    for (left, right) in [(true, true), (false, true), (true, false)] {
+        let want = 20.0 * green(&frame_profile(left, right, -1.0).0);
+        let pin = if left && right {
+            58650.2606358
+        } else {
+            60221.0569626
+        };
+        assert!(rel(want, pin) < 1e-10, "{want} vs the pin's {pin}");
+        let circles = usize::from(left) + usize::from(right);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for from_circle in [false, true] {
+                let mut p = vec![
+                    l([0.0, 0.0], [24.0, 0.0]),
+                    l([24.0, 0.0], [24.0, 8.0]),
+                    l([24.0, 8.0], [53.3, 8.0]),
+                    l([53.3, 8.0], [53.3, 37.3]),
+                    l([53.3, 37.3], [58.29999999999493, 37.3]),
+                ];
+                if right {
+                    p.push(l([58.29999999999493, 37.3], [58.3, y]));
+                    p.push(Segment::circle(Point2::from([58.3 - r, y]), r, sense));
+                    p.push(l([58.3, y], [58.3, 67.3]));
+                } else {
+                    p.push(l([58.29999999999493, 37.3], [58.3, 67.3]));
+                }
+                p.push(l([58.3, 67.3], [0.0, 67.3]));
+                if left {
+                    p.push(l([0.0, 67.3], [0.0, y]));
+                    p.push(Segment::circle(Point2::from([r, y]), r, sense));
+                    p.push(l([0.0, y], [0.0, 0.0]));
+                } else {
+                    p.push(l([0.0, 67.3], [0.0, 0.0]));
+                }
+                p.extend(slot.iter().copied());
+                if from_circle {
+                    p.rotate_left(if right { 6 } else { 8 });
+                }
+                let case =
+                    format!("left {left}, right {right}, {sense:?}, from circle {from_circle}");
+                let found = match find_profiles(
+                    &p,
+                    doc.resolution(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                ) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        failed.push(format!("{case}: {e}"));
+                        continue;
+                    }
+                };
+                // the frame less its holes, each circle, and the slot
+                let pinched: Vec<_> = found
+                    .profiles
+                    .iter()
+                    .filter(|q| !q.region.pinches().is_empty())
+                    .collect();
+                if found.profiles.len() != 2 + circles || pinched.len() != 1 {
+                    failed.push(format!(
+                        "{case}: {} profiles, {} pinched",
+                        found.profiles.len(),
+                        pinched.len()
+                    ));
+                    continue;
+                }
+                let region = &pinched[0].region;
+                if region.pinches().len() != circles || region.holes().len() != 1 + circles {
+                    failed.push(format!("{case}: pinches {:?}", region.pinches()));
+                    continue;
+                }
+                let span = Span::new(Length::from_mm(0.0), Length::from_mm(20.0));
+                let flat = Frame::new(
+                    Point3::ORIGIN,
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap();
+                let made = extrude(region, &flat, span, &mut PlainCx::new().cx(&doc));
+                let (counts, v) = match made
+                    .map_err(|e| format!("{e:?}"))
+                    .and_then(|m| checked_solid(&m.body, doc))
+                {
+                    Ok(x) => x,
+                    Err(e) => {
+                        failed.push(format!("{case}: {e}"));
+                        continue;
+                    }
+                };
+                // a wall per segment and two caps; round each cap an edge per segment; an
+                // upright at each segment's start, a circle's being its pinch's, shared
+                let segs = region.outer().segments().len()
+                    + region
+                        .holes()
+                        .iter()
+                        .map(|h| h.segments().len())
+                        .sum::<usize>();
+                let points = segs - circles;
+                let want_counts = [segs + 2, 2 * segs + points, 2 * points];
+                if counts != want_counts {
+                    failed.push(format!("{case}: counts {counts:?}, want {want_counts:?}"));
                 }
                 if rel(v, want) >= 1e-9 || v.is_nan() {
                     failed.push(format!("{case}: volume {v}, want {want}"));

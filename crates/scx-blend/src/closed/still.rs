@@ -261,14 +261,14 @@ pub(crate) fn held(
 
 /// A still ball's open zone, as [`open_zone`] names it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Open {
+pub(crate) struct Open {
     /// The face as wide as the ball.
-    pub(super) face: FaceId,
+    pub(crate) face: FaceId,
     /// The largest radius that fits.
-    pub(super) fits: f64,
+    pub(crate) fits: f64,
     /// Whether the face is as wide as the ball along part of the edge only (pin #2652):
     /// the radius named is the face's least there, and no lower size past an end is read.
-    pub(super) partial: bool,
+    pub(crate) partial: bool,
 }
 
 /// The pin's open zone of a still ball (`ball_zone_open_at_an_end`, row `PF952`): where the
@@ -286,19 +286,21 @@ pub(super) struct Open {
 /// The ball stands still where one face is a cylinder or torus of its radius (or proved
 /// one), and also, as the pin reads them:
 /// - on a sphere of its radius, its centre the sphere's (the pin's point offset);
-/// - on a NURBS face as wide as the ball along the whole edge by its curvature ([`focal`],
-///   pin #2652). An end is then judged on the focal curve read again at the end's own foot:
+/// - on a face of no natural quadric (a NURBS face, or a procedural one whose still ball the
+///   blend does not read itself: the pin's B-spline) as wide as the ball along the whole edge
+///   by its curvature ([`focal`], pin #2652). An end is then judged on the focal curve read again at the end's own foot:
 ///   closed where it is a point there, where its tangent is square to the edge (the plane
 ///   square to the edge holds it), or where it meets the other face's offset (the pin's
 ///   end test for a focal curve).
 ///
-/// A NURBS face as wide as the ball along part of the edge only is open whatever its ends
-/// ([`Open::partial`], pin #2652), naming the face's least radius there.
+/// Such a face as wide as the ball along part of the edge only is open whatever its ends, and
+/// whether or not the other face carries the chain on at them ([`Open::partial`], pin #2652),
+/// naming the face's least radius there.
 ///
 /// # Errors
 ///
 /// The budget's and the stop's.
-pub(super) fn open_zone(
+pub(crate) fn open_zone(
     ask: &Ask<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -468,21 +470,31 @@ fn read(
             Surface::Plane(_) | Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
         )
     };
+    // a face of no natural quadric (the pin's B-spline, #2652): a NURBS face, or a procedural
+    // one that stands for no still ball's quadric
     let nurbs = |s: &Support| matches!(s.surface(), Surface::Nurbs(_));
+    let free = |s: &Support| matches!(s.surface(), Surface::Procedural(_));
     let k = match (nurbs(s0), nurbs(s1)) {
         (false, false) => {
-            return Ok(ask
-                .blend
-                .still(rounding)
-                .map(|s| Reading::of(s, s.gap(), ask)));
+            if let Some(s) = ask.blend.still(rounding) {
+                return Ok(Some(Reading::of(s, s.gap(), ask)));
+            }
+            match (free(s0), free(s1)) {
+                (true, false) if quadric(s1) => 0,
+                (false, true) if quadric(s0) => 1,
+                _ => return Ok(None),
+            }
         }
         (true, false) if quadric(s1) => 0,
         (false, true) if quadric(s0) => 1,
         _ => return Ok(None),
     };
-    // the pole's face must carry the chain on at both ends, or the round is not built
+    // the pole's face must carry the chain on at both ends, or the round is not built; a face
+    // as wide as the ball along part of the edge only is open whatever its ends (pin #2652)
     if held && !held_on(ask, 1 - k) {
-        return Ok(None);
+        return Ok(
+            by_curvature(ask, k, budget, stop)?.filter(|r| matches!(r, Reading::Partial { .. }))
+        );
     }
     let own = if k == 0 { s0 } else { s1 };
     let (Some(&face), Some(&seed)) = (ask.faces.get(k), ask.seeds.get(k)) else {

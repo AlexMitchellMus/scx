@@ -13,7 +13,8 @@
 //!   tightest at the quarter's end, radius `b^2 / a = 3.6`, and loosest at its other end
 //!   (`a^2 / b`): a ball of 3.7 to 5 fits the face at the edge's middle and not at its end.
 //!   Before PF1292 scx judged the first station only and refused deep in the trace with no
-//!   size named (`Rail { NoBox }`); the pin names 3.59 (3.6 less its fit margin).
+//!   size named (`Rail { NoBox }`); now it names 3.59 as the pin does (3.6 less the fit
+//!   margin, by the pin's #2652 cap).
 
 #![allow(
     clippy::unwrap_used,
@@ -22,11 +23,12 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, InsertError, PlanError, Size, TraceError, blend};
+use core::f64::consts::PI;
+use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
@@ -138,8 +140,13 @@ fn a_ball_wider_than_its_pin_is_refused_naming_the_pin() {
 /// plane through the origin square to `(sin a, 0, cos a)`), a pin of radius 2 through it
 /// along z.
 fn pin_on_a_slope() -> Brep {
+    pin_on_a_slope_seamed(0.0)
+}
+
+/// [`pin_on_a_slope`] with the pin's seam turned `seam` radians about z from +X.
+fn pin_on_a_slope_seamed(seam: f64) -> Brep {
     let doc = Document::default();
-    let (sa, ca) = fmath::sin_cos(core::f64::consts::PI / 3.0);
+    let (sa, ca) = fmath::sin_cos(PI / 3.0);
     let rot = |p: [f64; 3]| Point3::new(ca * p[0] + sa * p[2], p[1], -sa * p[0] + ca * p[2]);
     let f = Frame::new(
         rot([-20.0, -20.0, -20.0]),
@@ -150,8 +157,14 @@ fn pin_on_a_slope() -> Brep {
     let slab = scx_make::block(&f, [40.0, 40.0, 20.0].map(mm), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
+    let (ss, cs) = fmath::sin_cos(seam);
     let pin = scx_make::cylinder(
-        &frame([0.0, 0.0, -30.0]),
+        &Frame::new(
+            Point3::new(0.0, 0.0, -30.0),
+            Vec3::Z,
+            Vec3::new(cs, ss, 0.0),
+        )
+        .unwrap(),
         mm(2.0),
         mm(60.0),
         &mut PlainCx::new().cx(&doc),
@@ -226,8 +239,10 @@ fn quarter() -> (Brep, EdgeId) {
 }
 
 /// A ball that fits the side at the quarter's middle but not at its end is refused naming the
-/// side's least radius of curvature, `B² / A` (the pin: 3.59, the same less its fit margin);
-/// one under it builds the pin's volume.
+/// side's least radius of curvature, `B² / A`, less the fit margin: the side is a NURBS face as
+/// wide as the ball along part of the edge only, whose least radius there caps the size named
+/// (the pin's #2652 cap in `refuse_irregular_balls`; the pin names 3.59 at r 3.7, and
+/// 3.58999999999998 at r 4 and 5); one under it builds the pin's volume.
 #[test]
 fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius() {
     let (body, e) = quarter();
@@ -235,7 +250,10 @@ fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius(
     for r in [3.7, 4.0, 5.0] {
         let (offset, fits) = too_tight(round(&body, vec![e], r));
         assert!((offset - r).abs() <= 1e-12, "{r}: {offset}");
-        assert!((fits - least).abs() <= 1e-6, "{r}: {fits} vs {least}");
+        assert!(
+            (fits - (least - FIT_MARGIN)).abs() <= 1e-6,
+            "{r}: {fits} vs {least} less the fit margin"
+        );
     }
     let v = vol(&solid(round(&body, vec![e], 3.5)));
     assert!((v - 1_477.639_193_756_356).abs() <= 1e-7 * v, "{v}");
@@ -360,4 +378,95 @@ fn both_openings_of_a_cross_hole_name_the_fold() {
     let (b, _) = x_pin(0.8);
     let off = folds_naming(&b, openings(&b, 0.8, true, true), 0.5);
     assert!((off - FIT_MARGIN - 0.308).abs() < 5e-3, "{off}");
+}
+
+/// `e` of `b` chamfered by `size`, the chord section.
+fn chamfer(b: &Brep, e: EdgeId, size: Chamfer) -> Result<Blended, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(size),
+        section: Section::Chord,
+    };
+    with_cx(|cx| blend(b, &[ask], cx))
+}
+
+/// The two faces of `e` in `b`, in its fins' order.
+fn faces_of(b: &Brep, e: EdgeId) -> [FaceId; 2] {
+    let f: Vec<FaceId> = b.edge(e).unwrap().fins().map(|f| f.face).collect();
+    [f[0], f[1]]
+}
+
+/// Unequal offsets roll no ball and are judged by their offsets alone (the pin's
+/// constant-radius solver of two radii, check 1; coord test-gaps PF1292): on the top rim of a
+/// pin of radius 1.5 at a right angle, an offset of 2 from the side is refused naming the
+/// side's radius 1.5, whichever face the first offset is from, and the same offsets the other
+/// way round (1 from the side) build; so does an equal chamfer of 1.4, while one of 2 is
+/// refused naming 1.5.
+#[test]
+fn unequal_offsets_tighter_than_the_side_name_its_radius() {
+    let c = scx_make::cylinder(
+        &frame([0.0; 3]),
+        mm(1.5),
+        mm(10.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let e = edge_at(&c, [0.0, 1.5, 10.0]);
+    let side = c
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let [f0, f1] = faces_of(&c, e);
+    let top = if f0 == side { f1 } else { f0 };
+    let offsets = |from_side: f64, from_top: f64, along: FaceId| {
+        let (first, second) = if along == side {
+            (from_side, from_top)
+        } else {
+            (from_top, from_side)
+        };
+        Chamfer::Offsets {
+            first: mm(first),
+            second: mm(second),
+            along,
+        }
+    };
+    for along in [side, top] {
+        let (offset, fits) = too_tight(chamfer(&c, e, offsets(2.0, 1.0, along)));
+        assert!((offset - 2.0).abs() <= 1e-12, "{offset}");
+        assert!((fits - 1.5).abs() <= 1e-9, "{fits}");
+        let v = vol(&solid(chamfer(&c, e, offsets(1.0, 2.0, along))));
+        assert!((v - 63.355_451_847_394_16).abs() <= 1e-9 * v, "{v}");
+    }
+    let v = vol(&solid(chamfer(&c, e, Chamfer::Equal(mm(1.4)))));
+    assert!((v - 64.323_062_384_699_84).abs() <= 1e-9 * v, "{v}");
+    let (_, fits) = too_tight(chamfer(&c, e, Chamfer::Equal(mm(2.0))));
+    assert!((fits - 1.5).abs() <= 1e-9, "{fits}");
+}
+
+/// The fold of a round at the pin on a slope lies where the rim crosses -X; with the pin's
+/// seam turned just past it either way, the scan's least station sits by the seam and the
+/// largest size that works is refined across it, round the closed rim (coord test-gaps
+/// PF1292): the same 2 as with the seam away from the fold.
+#[test]
+fn a_fold_across_a_closed_rim_s_seam_is_refined_round_it() {
+    for seam in [0.0, PI + 0.03, PI - 0.03] {
+        let b = pin_on_a_slope_seamed(seam);
+        let e = edge_at(&b, [0.0, 2.0, 0.0]);
+        match round(&b, vec![e], 2.2) {
+            Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::BallFolds { radius, fits, .. },
+                ..
+            })) => {
+                assert!((radius - 2.2).abs() <= 1e-12, "{seam}: {radius}");
+                let fits = fits.unwrap();
+                assert!(
+                    (fits - 2.0).abs() <= 1e-6,
+                    "{seam}: {fits} vs closed form 2"
+                );
+            }
+            got => panic!("{seam}: {:?}", got.map(|_| ())),
+        }
+    }
 }

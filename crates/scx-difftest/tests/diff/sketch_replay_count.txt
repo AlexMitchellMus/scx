@@ -240,30 +240,30 @@ tests.rs::a_circle_drawn_twice_is_one_hole#twin_radius_1.600000000089 match-trut
 tests.rs::a_clamped_spline_with_non_uniform_knots_evaluates_as_the_cox_de_boor_sum unsupported curve kind missing: Spline pin=built
 tests.rs::a_closed_contour_drops_its_closing_repeat_and_fits skipped-D pin internals (crate::) or seed statistics
 tests.rs::a_closed_contour_repeating_an_end_position_far_in_still_fits skipped-D pin internals (crate::) or seed statistics
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=false,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=false,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_first,reversed=true,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=false,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=false,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=-0.0000000003,reference_last,reversed=true,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=false,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=false,touching_circle match-truth 2 profiles, areas [78.539816, 221.460184]
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_first,reversed=true,touching_circle match-truth 2 profiles, areas [78.539816, 221.460184]
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=false,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=false,touching_circle match-truth 2 profiles, areas [78.539816, 221.460184]
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0,reference_last,reversed=true,touching_circle match-truth 2 profiles, areas [78.539816, 221.460184]
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_first,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_first,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_first,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_first,reversed=true,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=false,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=false,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=false,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=true,shallow_line match-truth 2 profiles, areas [0.210125, 5999.789875]
-tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=true,touching_circle unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::a_curve_meeting_a_side_on_a_projected_line_meets_both_at_once#y0=0.0000000003,reference_last,reversed=true,touching_circle unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::a_degree_nine_control_spline_stays_exact_and_closes_a_profile_exactly unsupported curve kind missing: Spline pin=built
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#level match-pin dof 4
 tests.rs::a_distance_at_its_longest_leaves_what_hangs_off_it_free#slanted match-pin dof 4
@@ -302,7 +302,7 @@ tests.rs::cancel_stops_a_solve_part_way skipped-D pin internals (seeded() or see
 tests.rs::cancelled_solve_stops_and_restores match-pin dof 2
 tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region match-truth 13 profiles, areas [0.005475, 0.005475, 0.005475, 0.005475, 0.005475, 0.005475, 0.061679, 0.061679, 0.061679, 0.061679, 0.061679, 0.061679, 3.431253]
 tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.1545 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120539, 0.120539, 0.120539, 0.120539, 0.120539, 0.120539, 3.464101]
-tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469 unsupported feature missing: a region pinched at a touch (Pinched, PF1155)
+tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region#radius_1.15469 unsupported a pinch whose curves miss by more than rounding (Pinched, PF1155 ruling 4)
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions match-truth 7 profiles, areas [0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 0.120781, 3.464102]
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0002 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120540, 0.120540, 0.120540, 0.120540, 0.120540, 0.120540, 3.464101]
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions#gap_0.0005 match-truth 13 profiles, areas [0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.120177, 0.120177, 0.120177, 0.120177, 0.120177, 0.120177, 3.464099]
@@ -465,4 +465,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel match-truth nudged off parallel, square
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes match-truth end on z=0, q to (0,4,5), r to (1,-6,3), measures 30°
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported the application's sketch record (ids, references, validation, saving), outside scx-sketch pin=app
-# totals 467, match-pin 73, match-truth 202, refused-by-name 12, skipped-D 72, unsupported 108
+# totals 467, match-pin 73, match-truth 206, refused-by-name 12, skipped-D 72, unsupported 104

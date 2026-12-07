@@ -31,7 +31,7 @@
 //! A ray that is an ellipse arc or a cubic, or one that ends before the circle, leaves the
 //! order undecided: the pinch is refused as a touch.
 
-use scx_num::certified::Verdict;
+use scx_num::certified::{Verdict, gamma};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 
@@ -411,4 +411,66 @@ pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
         }
     }
     None
+}
+
+/// Whether every piece of `pieces` that comes within `zone` of `p` passes through `p` to
+/// rounding: a touch at a pinch proved in closed form (PF1155 ruling 4, as `PF506b` reads a
+/// flush wall), so a gap above rounding but under the zone, which the arrangement decides as
+/// a touch, is refused by name where a pinch would build on it.
+///
+/// Each distance is read in closed form: a line's from its foot (or nearer end), a circle's
+/// `| |p - c| - r |`, an arc's the same where `p` lies within its turn, else its nearer end's.
+/// Rounding is [`gamma`]`(16)` of the magnitudes involved (`p`'s and the piece's coordinates
+/// and radius): the point and the distance are each a chain of fewer than eight rounded
+/// operations (a circle's seam, a foot, a hypot, a difference). An ellipse arc or a cubic
+/// within the zone of `p` (its control hull's box) is not read in closed form: `false`.
+pub(crate) fn touches_to_rounding(p: Point2, pieces: &[Segment], zone: f64) -> bool {
+    let mag = |q: Point2| q.x.abs().max(q.y.abs());
+    let d = |a: Point2, b: Point2| scx_num::fmath::hypot(b.x - a.x, b.y - a.y);
+    pieces.iter().all(|s| {
+        let (gap, scale) = match *s {
+            Segment::Line { start, end } => {
+                let (dx, dy) = (end.x - start.x, end.y - start.y);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 > 0.0 {
+                    (((p.x - start.x) * dx + (p.y - start.y) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let foot = Point2::new(start.x + t * dx, start.y + t * dy);
+                (d(foot, p), mag(start).max(mag(end)))
+            }
+            Segment::Circle { centre, radius, .. } => {
+                ((d(centre, p) - radius).abs(), mag(centre) + radius)
+            }
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let r = 0.5 * (d(centre, start) + d(centre, end));
+                let (from, to) = if sense == Sense::Forward {
+                    (start, end)
+                } else {
+                    (end, start)
+                };
+                let within =
+                    crate::boolean::turn(centre, from, p) <= crate::boolean::turn(centre, from, to);
+                let gap = if within {
+                    (d(centre, p) - r).abs()
+                } else {
+                    d(start, p).min(d(end, p))
+                };
+                (gap, mag(centre) + r)
+            }
+            Segment::Ellipse { .. }
+            | Segment::Cubic { .. }
+            | Segment::Conic { .. }
+            | Segment::Bezier(_) => {
+                return crate::bounds::segment_control_box_dist2(s, p) > zone * zone;
+            }
+        };
+        gap > zone || gap <= gamma(16) * (mag(p) + scale)
+    })
 }
