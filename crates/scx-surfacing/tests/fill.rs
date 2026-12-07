@@ -10,7 +10,15 @@
 //!   the cylinders are ten times nearer tangent and its inner joins proved G1, and asked G2
 //!   each curvature jump is bounded;
 //! - the pin's refusals of a spec out of range or picks off the loop, by name, and what has
-//!   no fill here yet refused as unsupported.
+//!   no fill here yet refused as unsupported;
+//! - patches through points (row PF1797, the pin's general fill's `points`): SolidCraft's
+//!   Form Surface box top (10 x 10 x 2) through one guide at G0, the 10 x 20 x 30 block's top
+//!   through a point, a cylinder's end through 4 and 64 guides, and the ball corner G1
+//!   through a point on the ball (the ball is a surface through it, G1 to the rounds): each
+//!   closes the body, passes within the fill's tolerance of every point (its own measure and
+//!   the face's surface's certified foot), and holds what the rim asks; a point outside the
+//!   loop, too many points, and points on a loop whose faces stand along its plane's normal
+//!   (PF1799) refused by name.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -189,7 +197,7 @@ fn the_ball_corner_at_g0_g1_and_g2() {
     let (b, _, truth) = ball_less();
     let open = open_edges(&b);
     assert_eq!(open.len(), 3);
-    let picked = |edges: &[EdgeId], c| with_cx(|cx| patch_loop(&b, edges, c, cx));
+    let picked = |edges: &[EdgeId], c| with_cx(|cx| patch_loop(&b, edges, c, &[], cx));
     // Asked G0 the hole is the n-sided patch, made with no regard to the cylinders.
     let plain = picked(&open, repair::Continuity::G0).unwrap();
     assert_eq!(plain.holes[0].fill, Fill::NSided);
@@ -361,13 +369,6 @@ fn what_has_no_fill_yet_is_unsupported_by_name() {
             ..PatchSpec::default()
         },
         FillCause::MixedOrders,
-    );
-    unsupported(
-        PatchSpec {
-            points: vec![Point3::new(5.0, 10.0, 31.0)],
-            ..PatchSpec::default()
-        },
-        FillCause::ThroughPoints { count: 1 },
     );
     unsupported(
         PatchSpec {
@@ -643,7 +644,8 @@ fn the_r5_box_corner_is_filled_g2() {
     let o = with_cx(|cx| scx_blend::blend_open(&b, &[ask], &opts, cx)).unwrap();
     assert_eq!(o.holes.len(), 1);
     let edges: Vec<EdgeId> = o.holes[0].edges.iter().map(|x| x.edge).collect();
-    let p = with_cx(|cx| patch_loop(&o.done.body, &edges, repair::Continuity::G2, cx)).unwrap();
+    let p =
+        with_cx(|cx| patch_loop(&o.done.body, &edges, repair::Continuity::G2, &[], cx)).unwrap();
     let s = &p.done.body;
     assert!(open_edges(s).is_empty());
     let h = &p.holes[0];
@@ -675,4 +677,232 @@ fn the_r5_box_corner_is_filled_g2() {
     let v = vol(s);
     eprintln!("volume {v}");
     assert!(v < 48_000.0 && v > 47_000.0, "{v}");
+}
+
+/// The distance from `p` to the surface of `face` of `b`: its certified foot.
+fn off_face(b: &Brep, face: FaceId, p: Point3) -> f64 {
+    b.face(face)
+        .unwrap()
+        .surface()
+        .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+        .foot()
+        .distance
+}
+
+/// A matched patch through `points` asked by `spec`: the body closed and proved, every
+/// point within the fill's tolerance by the fill's own measure and by the face's certified
+/// foot. The patch and its figures.
+fn through(b: &Brep, at: &[Point3], spec: &PatchSpec) -> (Brep, FaceId, repair::Matched) {
+    let p = with_cx(|cx| patch_edges(b, at, spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Matched, 1));
+    let m = p.hole.matched.unwrap();
+    eprintln!("through {} points: {m:?}", spec.points.len());
+    assert!(m.points <= m.tol && m.deviation <= m.tol, "{m:?}");
+    let face = p.featured.body.body().faces().last().unwrap().id();
+    for q in &spec.points {
+        let d = off_face(&s, face, *q);
+        assert!(d <= m.tol, "{q:?} is {d} off the patch");
+    }
+    (s, face, m)
+}
+
+/// The block `[0, w] x [0, d] x [0, h]` less its top face, and its open edges' middles.
+fn open_top(w: f64, d: f64, h: f64) -> (Brep, Vec<Point3>) {
+    let b = scx_make::block(
+        &Frame::WORLD,
+        [w, d, h].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let top = b
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z - h).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    opened(&b, &[top])
+}
+
+/// SolidCraft's Form Surface fit (repro `patch_through_points_form_surface`): a 10 x 10 x 2
+/// box less its top, its rim picked at the edges' middles, G0 through the 3 x 3 cage's
+/// middle guide moved by (0.7, -0.4, 1.0). The patch rises through the guide, so the body
+/// holds more than the box and less than the box under a slab 1 mm thick.
+#[test]
+fn a_form_surface_box_top_passes_through_its_guide() {
+    let (b, at) = open_top(10.0, 10.0, 2.0);
+    let spec = PatchSpec {
+        points: vec![Point3::new(5.7, 4.6, 3.0)],
+        ..PatchSpec::default()
+    };
+    let (s, _, _) = through(&b, &at, &spec);
+    let v = vol(&s);
+    assert!(v > 200.0 && v < 300.0, "{v}");
+    // G1 to walls standing square to the top: no height field is tangent to them; the
+    // pin's general fill there is PF1799.
+    let g1 = PatchSpec {
+        continuity: Continuity::G1,
+        ..spec
+    };
+    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &g1, cx)));
+    assert_eq!(
+        (stage, c),
+        (Stage::Make, FillCause::ThroughPoints { count: 1 })
+    );
+}
+
+/// The 10 x 20 x 30 block's top through a point 1 above its middle (G0), and the points the
+/// fill refuses: one outside the rim, and more than [`MAX_FILL_POINTS`].
+#[test]
+fn a_box_top_through_a_point_and_points_refused() {
+    let (b, at) = open_box();
+    let spec = PatchSpec {
+        points: vec![Point3::new(5.0, 10.0, 31.0)],
+        ..PatchSpec::default()
+    };
+    let (s, _, _) = through(&b, &at, &spec);
+    let v = vol(&s);
+    assert!(v > 6000.0 && v < 6200.0, "{v}");
+    let (stage, c) = cause(with_cx(|cx| {
+        patch_edges(
+            &b,
+            &at,
+            &PatchSpec {
+                points: vec![Point3::new(5.0, 10.0, 31.0), Point3::new(15.0, 10.0, 31.0)],
+                ..PatchSpec::default()
+            },
+            cx,
+        )
+    }));
+    assert_eq!(stage, Stage::Make);
+    assert!(
+        matches!(
+            c,
+            FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+                cause: scx_make::PatchError::Refused(scx_make::PatchRefusal::PointOutside(1)),
+                ..
+            })))
+        ),
+        "{c:?}"
+    );
+    let many = PatchSpec {
+        points: vec![Point3::new(5.0, 10.0, 31.0); MAX_FILL_POINTS + 1],
+        ..PatchSpec::default()
+    };
+    let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &many, cx)));
+    assert_eq!(
+        (stage, c),
+        (
+            Stage::Params,
+            FillCause::Points {
+                count: MAX_FILL_POINTS + 1
+            }
+        )
+    );
+}
+
+/// A cylinder's end (radius 10, 20 high) through guides over it: 4 on a ring of radius 5
+/// raised 1, and an 8 x 8 grid of 64 inside radius 7 on a dome `1 - (r / 8)^2`. SolidCraft's
+/// circular Form Surface cases (4 to 64 guides).
+#[test]
+fn a_cylinder_end_passes_through_4_and_64_guides() {
+    let c = scx_make::cylinder(
+        &Frame::WORLD,
+        mm(10.0),
+        mm(20.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let top = c
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => (p.frame().origin().z - 20.0).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    let (b, at) = opened(&c, &[top]);
+    let ring: Vec<Point3> = (0..4)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::FRAC_PI_2 + 0.3;
+            Point3::new(
+                5.0 * scx_num::fmath::cos(a),
+                5.0 * scx_num::fmath::sin(a),
+                21.0,
+            )
+        })
+        .collect();
+    let (s, _, _) = through(
+        &b,
+        &at,
+        &PatchSpec {
+            points: ring,
+            ..PatchSpec::default()
+        },
+    );
+    let base = core::f64::consts::PI * 100.0 * 20.0;
+    let v = vol(&s);
+    assert!(
+        v > base && v < base + core::f64::consts::PI * 100.0 * 1.5,
+        "{v}"
+    );
+    let dome: Vec<Point3> = (0..8)
+        .flat_map(|i| (0..8).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            let (x, y) = (-4.9 + 1.4 * f64::from(i), -4.9 + 1.4 * f64::from(j));
+            let r2 = x * x + y * y;
+            Point3::new(x, y, 21.0 - r2 / 64.0)
+        })
+        .collect();
+    assert_eq!(dome.len(), MAX_FILL_POINTS);
+    through(
+        &b,
+        &at,
+        &PatchSpec {
+            points: dome,
+            ..PatchSpec::default()
+        },
+    );
+}
+
+/// The ball corner G1 through the ball's own point on the corner's diagonal: the ball is a
+/// surface G1 to the rounds through it, so the fill exists; it stays within the corner cube.
+#[test]
+fn the_ball_corner_g1_through_a_point_on_the_ball() {
+    let (b, at, truth) = ball_less();
+    // The ball's centre is 3 in from the block's corner it rounds; the open edges' middles
+    // lie on the ball's three rims, so the corner they surround is the nearest block corner.
+    let mid = at
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + p.to_vec())
+        * (1.0 / 3.0);
+    let corner = Point3::new(
+        if mid.x > 15.0 { 30.0 } else { 0.0 },
+        if mid.y > 10.0 { 20.0 } else { 0.0 },
+        if mid.z > 5.0 { 10.0 } else { 0.0 },
+    );
+    let inward = Vec3::new(
+        if corner.x > 0.0 { -1.0 } else { 1.0 },
+        if corner.y > 0.0 { -1.0 } else { 1.0 },
+        if corner.z > 0.0 { -1.0 } else { 1.0 },
+    );
+    let centre = corner + inward * 3.0;
+    let on_ball = centre - inward * (3.0 / 3f64.sqrt());
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        points: vec![on_ball],
+        ..PatchSpec::default()
+    };
+    let (s, _, m) = through(&b, &at, &spec);
+    assert!(
+        m.angle <= m.angle_tol && m.curvature_tol.is_infinite(),
+        "{m:?}"
+    );
+    assert!((vol(&s) - truth).abs() < 27.0, "{} {truth}", vol(&s));
 }
