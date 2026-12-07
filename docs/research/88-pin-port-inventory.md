@@ -54914,3 +54914,15 @@ Ledger: the four unseeded rows' notes now say the plate's two gaps are fixed her
 
 - sampled: none. retries: none. slow-downs: none on cases built before. The added work runs only where scx refused before (a smooth edge at a run-on's vertex, a whole spoke on a smooth cap), except one loop check per support a BL38c whole spoke bares.
 - solidcore bugs: `unseeded-fit-names-less-than-it-builds` (new). pin-shape: none.
+
+## ledger-blend-1 slice 7 (12-07, area-ledger-blend-1-7): pin #26682 checked, two gaps (ledger only)
+
+Pin #26682 is a round pocket (radius 1, depth 0.2) wrapped onto a cylinder (radius 10 or 22) with its floor edge chamfered by the depth. The seven `curve_class::p9` touch rows came from it. They would be not-needed if scx built the case, since scx's curve meets are certified crossings, not tolerance ranges.
+
+scx does not build it yet:
+- PF1877: the floor edge blended at d = depth or 0.999 depth is refused `Rib` at the closed round's Join, chamfer and round alike (R 10 and 22). The round at 0.1 builds. The closed rails' two ends come out 4.5e-5 apart in z at the floor edge's vertex (z 7.0000223 and 6.9999777, the same x and y). That is past the insert's reach, so each rail gets two vertices, and the one seam rib cannot close the face.
+- PF1878: a chamfer of 0.1 on the same floor edge (R 10) did not return in 30 minutes.
+
+The seven p9 rows stay unmapped, with notes pointing at PF1877. No code changed.
+
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
