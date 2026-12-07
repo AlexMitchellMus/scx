@@ -1778,7 +1778,11 @@ impl PcurveField<'_> {
             return if bound.is_nan() { f64::INFINITY } else { bound };
         }
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
+        // The edge's jets met with its control hulls (row PF1602, pt-7985d500): a rational
+        // span a few ulps long (a traced row's last, after a triple knot) has a weight box
+        // reaching zero in the interval evaluator, so its point is the whole line and the
+        // piece, too short to cut, would never be bounded; the hull of positive weights is.
+        let c = self.curve.enclose_derivs_over::<2>(i);
         let natural = || {
             let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
             if natural.is_nan() {

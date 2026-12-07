@@ -108,6 +108,51 @@ pub(super) fn pair(
     }
 }
 
+/// Two cylinders whose axes are parallel within the tolerance, in `a`'s cross-section.
+pub(super) struct Parallel {
+    /// The radii, `a`'s then `b`'s.
+    pub(super) r: [f64; 2],
+    /// The tilt's reach: the farthest the axes' angle moves a point of `b`'s extent.
+    pub(super) delta: f64,
+    /// `b`'s centre in `a`'s axes.
+    pub(super) c: Point2,
+    /// How the two circles meet.
+    pub(super) meet: Option<Meet>,
+}
+
+impl Parallel {
+    /// `None` unless both are cylinders whose axes are parallel within the tolerance.
+    pub(super) fn of(ra: &Revolution, rb: &Revolution, tol: f64) -> Option<Self> {
+        let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
+            return None;
+        };
+        let (za, zb) = (ra.axes.z, rb.axes.z);
+        let dir = zb.dot(za).signum();
+        let delta = (zb - za * dir).length() * rb.reach;
+        if delta > tol {
+            return None;
+        }
+        let [x, y, _] = ra.axes.local(rb.axes.o);
+        let c = Point2::new(x, y);
+        let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta);
+        Some(Self {
+            r: [r1, r2],
+            delta,
+            c,
+            meet,
+        })
+    }
+}
+
+/// The transversal crossings among the circles' meeting points.
+pub(super) fn crossings_of(points: &[(Point2, super::Contact)]) -> Vec<Point2> {
+    points
+        .iter()
+        .filter(|(_, k)| *k == Transversal)
+        .map(|&(q, _)| q)
+        .collect()
+}
+
 /// Two cylinders whose axes are parallel within the tolerance: their lines. `None` when the
 /// pair is no such pair.
 fn parallel(
@@ -117,29 +162,20 @@ fn parallel(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Option<Closed<Intersection>> {
-    let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
-        return None;
-    };
-    let (za, zb) = (ra.axes.z, rb.axes.z);
-    let dir = zb.dot(za).signum();
-    let delta = (zb - za * dir).length() * rb.reach;
-    if delta > tol {
-        return None;
-    }
-    let [x, y, _] = ra.axes.local(rb.axes.o);
-    let c = Point2::new(x, y);
-    let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta);
+    let Parallel {
+        r: [r1, r2],
+        delta,
+        c,
+        meet,
+    } = Parallel::of(ra, rb, tol)?;
+    let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
         // Between the tolerance and its slack, or one cylinder within the tolerance but off
         // its axis by more once tilted (`coaxial` answers the coincident pair).
         return Some(Closed::General);
     };
     // Crossings under the small-angle bar are their bands (PF670, [`super::band`]).
-    let crossings: Vec<Point2> = points
-        .iter()
-        .filter(|(_, k)| *k == Transversal)
-        .map(|&(q, _)| q)
-        .collect();
+    let crossings = crossings_of(&points);
     // perf: bands are made only where the walls never part by more than twice the tolerance
     // (the exact route cannot decide them; it refused them on main): their pieces and rulings
     // add interval gap proofs there (8.1x main's op on the screws at 1.5 and 2 zones, which main

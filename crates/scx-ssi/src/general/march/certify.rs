@@ -21,7 +21,7 @@ const RESIDUAL: f64 = 1.0;
 const DISTANCE: f64 = 4.0;
 
 /// From this many splits, a span keeps the looser bound it has: the Krawczyk test's, or
-/// its distance to a node (module docs).
+/// its distance to a node (module docs), or one looser than the caller's aim.
 const NODE_DEPTH: u32 = 6;
 
 /// No span is split more often than this (the resolution stops it first on any sane
@@ -818,7 +818,21 @@ impl March<'_, '_> {
         };
         let dist = k.unwrap_or(f64::INFINITY).min(direct);
         if dist <= DISTANCE * self.tol {
-            return Verdict::Proved(Proved { on, dist });
+            let proved = Proved { on, dist };
+            // Proved to the march's own bar but looser than the caller needs (`aim`): split,
+            // keeping this bound should the split not close, and from `NODE_DEPTH` splits
+            // keep it (a bound its vertices' own errors dominate no split shrinks), as the
+            // node-side bounds below are kept (row PF1556).
+            let [oa, ob] = on;
+            let wide = self.aim.is_some_and(|aim| dist.max(oa).max(ob) > aim);
+            // perf: the aim splits add vertices (a general pair +17.6% instructions).
+            if wide && s.depth < NODE_DEPTH {
+                return Verdict::Split {
+                    conceded: Some(proved),
+                    stuck: false,
+                };
+            }
+            return Verdict::Proved(proved);
         }
         // Proved, but looser: by the test where the residual's ends dominate it (the
         // vertices' own coincidence over the conditioning by a near node, which no split
@@ -1459,7 +1473,16 @@ mod tests {
         let mut budget = scx_num::budget::Budget::unlimited();
         let stop = scx_num::budget::Stop::new();
         let pts = ridge_points(&a, &se, 0.0);
-        let mut m = March::new([&a, &b], [&se, &re], &[], tol, 1e-9, &mut budget, &stop);
+        let mut m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            tol,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
         let br = ridge_branch(&mut m, &pts);
         let kv = br.curve.knot_vector();
         let turns = turns(&br);
@@ -1499,7 +1522,16 @@ mod tests {
         let near = ridge_points(&a, &se, 1e-14);
         let within_res = ridge_points(&a, &se, 1e-11);
         let far = ridge_points(&a, &se, 1e-6);
-        let mut m = March::new([&a, &b], [&se, &re], &[], tol, res, &mut budget, &stop);
+        let mut m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            tol,
+            res,
+            None,
+            &mut budget,
+            &stop,
+        );
         // Within the rounding of the ridge: on it; within the resolution only, or past
         // it: not (moving one surface's parameter that far leaves the intersection).
         let (v_near, v_far) = (verts(&m, &near)[4], verts(&m, &far)[4]);

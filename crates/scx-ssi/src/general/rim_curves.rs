@@ -314,6 +314,7 @@ impl Pair<'_> {
             self.swap,
             true,
             &[],
+            None,
             budget,
             stop,
         )
@@ -382,6 +383,7 @@ impl Pair<'_> {
             &[],
             found.tolerance(),
             found.floor(),
+            None,
             self.swap,
             budget,
             stop,
