@@ -533,20 +533,20 @@ solidcore::develop::fold::mirror	solidcore-kernel	develop/fold.rs	47	7	sheetmeta
 solidcore::develop::fold::fold_point	solidcore-kernel	develop/fold.rs	96	13	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::fold::flat_frame	solidcore-kernel	develop/fold.rs	115	17	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::fold::fold_face	solidcore-kernel	develop/fold.rs	143	149	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::refuse	solidcore-kernel	develop/inverse.rs	70	8	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::inside	solidcore-kernel	develop/inverse.rs	81	14	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::radius	solidcore-kernel	develop/inverse.rs	96	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::mid3	solidcore-kernel	develop/inverse.rs	100	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::unit3	solidcore-kernel	develop/inverse.rs	109	11	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::step	solidcore-kernel	develop/inverse.rs	123	26	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::verify	solidcore-kernel	develop/inverse.rs	153	28	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::inverse::preimage	solidcore-kernel	develop/inverse.rs	194	71	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::parts_of	solidcore-kernel	develop/patch.rs	81	27	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::certified_parts	solidcore-kernel	develop/patch.rs	111	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::cell_patch	solidcore-kernel	develop/patch.rs	125	40	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::patch	solidcore-kernel	develop/patch.rs	173	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::tangents	solidcore-kernel	develop/patch.rs	205	47	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::patch::comb	solidcore-kernel	develop/patch.rs	254	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::inverse::refuse	solidcore-kernel	develop/inverse.rs	70	8	sheetmetal	ported	scx_sheetmetal::spline_inverse::refuse		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): InverseRefusal::Unproved here; the walk's own spline_walk::refuse
+solidcore::develop::inverse::inside	solidcore-kernel	develop/inverse.rs	81	14	sheetmetal	ported	scx_sheetmetal::spline_inverse::inside		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): over the knot vectors' ends; the pin's NotSpline is unreachable
+solidcore::develop::inverse::radius	solidcore-kernel	develop/inverse.rs	96	3	sheetmetal	replaced	scx_sheetmetal::spline_walk::radius		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): the walk's radius, one helper
+solidcore::develop::inverse::mid3	solidcore-kernel	develop/inverse.rs	100	7	sheetmetal	ported	scx_sheetmetal::spline_inverse::mid3		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::inverse::unit3	solidcore-kernel	develop/inverse.rs	109	11	sheetmetal	ported	scx_sheetmetal::spline_inverse::unit3		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::inverse::step	solidcore-kernel	develop/inverse.rs	123	26	sheetmetal	ported	scx_sheetmetal::spline_inverse::step		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::inverse::verify	solidcore-kernel	develop/inverse.rs	153	28	sheetmetal	ported	scx_sheetmetal::spline_inverse::verify		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::inverse::preimage	solidcore-kernel	develop/inverse.rs	194	71	sheetmetal	ported	scx_sheetmetal::spline_inverse::preimage		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): typed InverseRefusal; no cancel check (at most INVERSE_STEPS)
+solidcore::develop::patch::parts_of	solidcore-kernel	develop/patch.rs	81	27	sheetmetal	ported	scx_sheetmetal::spline_patch::parts_of		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): over a KnotVector (degree, point count)
+solidcore::develop::patch::certified_parts	solidcore-kernel	develop/patch.rs	111	12	sheetmetal	ported	scx_sheetmetal::spline_patch::certified_parts		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::patch::cell_patch	solidcore-kernel	develop/patch.rs	125	40	sheetmetal	ported	scx_sheetmetal::spline_patch::cell_patch		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written; the partials as [Ivl; 3] arrays
+solidcore::develop::patch::patch	solidcore-kernel	develop/patch.rs	173	29	sheetmetal	ported	scx_sheetmetal::spline_patch::patch		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): outer error is the typed NurbsSurfaceError of the enclosure
+solidcore::develop::patch::tangents	solidcore-kernel	develop/patch.rs	205	47	sheetmetal	ported	scx_sheetmetal::spline_patch::tangents		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::patch::comb	solidcore-kernel	develop/patch.rs	254	7	sheetmetal	ported	scx_sheetmetal::spline_patch::comb		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
 solidcore::develop::rigid::Rigid2::shifted	solidcore-kernel	develop/rigid.rs	84	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Rigid2::cos	solidcore-kernel	develop/rigid.rs	94	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::rigid::Rigid2::sin	solidcore-kernel	develop/rigid.rs	100	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
@@ -581,22 +581,22 @@ solidcore::develop::tangent::ruling	solidcore-kernel	develop/tangent.rs	97	79	sh
 solidcore::develop::tangent::place	solidcore-kernel	develop/tangent.rs	180	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::tangent::tangent_plane	solidcore-kernel	develop/tangent.rs	193	22	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
 solidcore::develop::tangent::tangent_cylinder	solidcore-kernel	develop/tangent.rs	225	46	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::ends	solidcore-kernel	develop/walk.rs	89	26	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::same	solidcore-kernel	develop/walk.rs	118	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::point	solidcore-kernel	develop/walk.rs	127	10	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::radius	solidcore-kernel	develop/walk.rs	138	3	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::heading	solidcore-kernel	develop/walk.rs	143	12	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::worse	solidcore-kernel	develop/walk.rs	164	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::Carry::joined	solidcore-kernel	develop/walk.rs	187	6	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::room	solidcore-kernel	develop/walk.rs	211	15	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::box_len	solidcore-kernel	develop/walk.rs	263	7	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::run_segment	solidcore-kernel	develop/walk.rs	276	29	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::carry	solidcore-kernel	develop/walk.rs	309	112	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::regular_segment	solidcore-kernel	develop/walk.rs	425	9	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::chain_at	solidcore-kernel	develop/walk.rs	437	92	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::develop_loop	solidcore-kernel	develop/walk.rs	541	20	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::settled	solidcore-kernel	develop/walk.rs	563	16	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
-solidcore::develop::walk::walk_face	solidcore-kernel	develop/walk.rs	600	94	sheetmetal	unmapped			PI-ledger	new at pin 303f928276 (repin1)
+solidcore::develop::walk::ends	solidcore-kernel	develop/walk.rs	89	26	sheetmetal	ported	scx_sheetmetal::spline_walk::ends		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): reads the NurbsCurve's homogeneous end controls; an unclamped pcurve is WalkRefusal::NotClamped (pin NotSpline)
+solidcore::develop::walk::same	solidcore-kernel	develop/walk.rs	118	7	sheetmetal	ported	scx_sheetmetal::spline_walk::same		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): error-free products by scx_num::eft::two_prod (pin mul_add)
+solidcore::develop::walk::point	solidcore-kernel	develop/walk.rs	127	10	sheetmetal	ported	scx_sheetmetal::spline_walk::point		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::radius	solidcore-kernel	develop/walk.rs	138	3	sheetmetal	ported	scx_sheetmetal::spline_walk::radius		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written (shared with the inverse)
+solidcore::develop::walk::heading	solidcore-kernel	develop/walk.rs	143	12	sheetmetal	ported	scx_sheetmetal::spline_walk::heading		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::worse	solidcore-kernel	develop/walk.rs	164	7	sheetmetal	ported	scx_sheetmetal::spline_walk::worse		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::Carry::joined	solidcore-kernel	develop/walk.rs	187	6	sheetmetal	ported	scx_sheetmetal::spline_walk::Carry::joined		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): a short level is WalkRefusal::Edge
+solidcore::develop::walk::room	solidcore-kernel	develop/walk.rs	211	15	sheetmetal	ported	scx_sheetmetal::spline_walk::room		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): a short level is the typed EdgeRefusal::NotCertified
+solidcore::develop::walk::box_len	solidcore-kernel	develop/walk.rs	263	7	sheetmetal	ported	scx_sheetmetal::spline_walk::box_len		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::run_segment	solidcore-kernel	develop/walk.rs	276	29	sheetmetal	ported	scx_sheetmetal::spline_walk::run_segment		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::carry	solidcore-kernel	develop/walk.rs	309	112	sheetmetal	ported	scx_sheetmetal::spline_walk::carry		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): connector built by NurbsCurve::new/from_homogeneous; no cancel check
+solidcore::develop::walk::regular_segment	solidcore-kernel	develop/walk.rs	425	9	sheetmetal	ported	scx_sheetmetal::spline_walk::regular_segment		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::chain_at	solidcore-kernel	develop/walk.rs	437	92	sheetmetal	ported	scx_sheetmetal::spline_walk::chain_at		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): no cancel check (bounded levels, no cx at this layer)
+solidcore::develop::walk::develop_loop	solidcore-kernel	develop/walk.rs	541	20	sheetmetal	ported	scx_sheetmetal::spline_walk::develop_loop		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): no cancel check
+solidcore::develop::walk::settled	solidcore-kernel	develop/walk.rs	563	16	sheetmetal	ported	scx_sheetmetal::spline_walk::settled		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): ported as written
+solidcore::develop::walk::walk_face	solidcore-kernel	develop/walk.rs	600	94	sheetmetal	ported	scx_sheetmetal::spline_walk::walk_face		ledger-sheetmetal-1	ledger-sheetmetal-1 slice 4 (12-06): typed WalkRefusal; Singular/PastFocal/OffSurface of a box are WalkRefusal::Unproved with the box corner
 solidcore::eval::collapse::finite_nondecreasing_knots	solidcore-kernel	eval/collapse.rs	212	3	surface	not-needed		JUDGED	PI-ledger	ledger-surface-2 slice 1 (12-06): iso_reach's guard that both knot vectors are finite and sorted; scx_nurbs::KnotVector refuses such knots when it is built, so a NurbsSurface never holds them
 solidcore::eval::collapse::iso_reach	solidcore-kernel	eval/collapse.rs	704	144	surface	replaced	scx_step::assemble::seam::nurbs_poles (NurbsSurface::boundary_collapsed) + scx_nurbs_surface::collapse::near::NurbsSurface::iso_within	JUDGED	PI-ledger	ledger-surface-2 slice 1 (12-06): iso_within with a third answer (a certified excursion) from a whole clamped boundary row; its one pin caller is STEP spline_axis_in's pole test (reach 1e-9 (1+|p|), 8 samples where the enclosure is open). scx-step decides a spline pole from the side's control row (boundary_collapsed at reach 0), no samples, so nothing in scx asks the three-way question; the plain answer is iso_within. Dispatch note for the step owners: the pin also takes a pole whose row is within 1e-9 relative but not one point to rounding
 solidcore::eval::collapse::clamped_end	solidcore-kernel	eval/collapse.rs	851	16	surface	replaced	scx_step::assemble::seam::nurbs_poles (NurbsSurface::boundary_collapsed)	JUDGED	PI-ledger	ledger-surface-2 slice 1 (12-06): iso_reach's test that a row is a clamped end (see iso_reach); scx reads the side's own control row through boundary_collapsed
