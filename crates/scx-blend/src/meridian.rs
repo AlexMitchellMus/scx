@@ -19,11 +19,16 @@
 //! - **A rail below the resolution ([`rail_below_resolution`]).** Each rail is an arc
 //!   similar to the edge, of radius `r_i` where the edge's is `R_e`, so its ends are
 //!   `C_e |r_i| / R_e` apart for the edge's chord `C_e`. A rail whose ends come within the
-//!   resolution (two of the trace's tolerances: its two end vertices would be one) without
-//!   closing to a point cannot be represented, and is refused naming the size that builds.
+//!   resolution `res` without closing to a point cannot be represented, and is refused
+//!   naming the size that builds. The resolution is two of the part's zones, the least
+//!   reach the check judges a rail's pcurve at a pole by (its edge's reach and its
+//!   pcurve's, each at least the zone, `scx_brep`'s pole rule): a cone chamfer's rail
+//!   within it of the apex runs along the apex's line (a dog-leg, row `PF1834`). The pin
+//!   takes two of its solver's approximation tolerances (`2 approx_tol_3d`, four times
+//!   its B-rep's tolerance on its rounds' edges), which is wider than its own check.
 //!   Both points move linearly with the size `t`, so `r_i(t) = R_e + t (r_i - R_e) / d`
 //!   for the asked offset `d`: the rail closes to a point at `t0 = -R_e / g` (`g` that
-//!   slope) and leaves the resolution at `r_i(t) = 2 tol R_e / C_e`. A rail at a point to
+//!   slope) and leaves the resolution at `r_i(t) = res R_e / C_e`. A rail at a point to
 //!   rounding (`|r_i| <= EFF_ZERO (1 + R_e)`: the centre on the axis, a chamfer as wide as
 //!   the round it runs round) builds as the cone's apex. A rail on the far side of the axis
 //!   (`r_i < 0`) is no blend of the edge whatever its length, named with `t0`, the largest
@@ -192,7 +197,7 @@ pub(crate) fn section(
 pub(crate) struct RailBelow {
     /// The distance between the rail's ends.
     pub(crate) chord: f64,
-    /// The resolution: two of the trace's tolerances.
+    /// The resolution: two of the part's zones (module docs).
     pub(crate) resolution: f64,
     /// The largest size on this side of the collapse whose rail is longer than the
     /// resolution (an open bound); past the axis, the size at which the rail closes.
@@ -247,7 +252,8 @@ pub(crate) fn rail_below_resolution(
     if !(edge_radius > tol && edge_chord > tol) {
         return Ok(None);
     }
-    let resolution = 2.0 * tol;
+    // two zones: the check's least pole reach, the rail edge's and its pcurve's (row PF1834)
+    let resolution = 2.0 * body.resolution().zone().mm();
     let point_zero = EFF_ZERO * (1.0 + edge_radius);
     let mut worst: Option<RailBelow> = None;
     for r in sec.rho {
@@ -433,7 +439,7 @@ mod tests {
                 (rail.chord - chord_of(rho)).abs() < 1e-9,
                 "{a} {b}: {rail:?}"
             );
-            assert_eq!(rail.resolution, 2e-4);
+            assert_eq!(rail.resolution, 2e-5);
             // at the size it names the plane's rail has closed to a point
             let rho_at = R + (want / a) * (rho - R);
             assert!(rho_at.abs() < 1e-12, "{a} {b}: {rho_at}");

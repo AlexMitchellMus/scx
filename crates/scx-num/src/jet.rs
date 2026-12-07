@@ -9,5 +9,5 @@ mod interval;
 mod surface;
 
 pub use curve::{CurveJet, CurveJet2};
-pub use interval::{Jet2, chord, norm, square, vector_bound};
+pub use interval::{Jet2, chord, norm, square, vector_bound, vector_bound_kinked};
 pub use surface::SurfaceJet;

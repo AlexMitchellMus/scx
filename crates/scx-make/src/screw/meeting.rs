@@ -517,6 +517,7 @@ impl Meeting {
             &self.frame,
             &|p| self.lift(p),
             &|p, q| axial_line(p, q, self.side, zone),
+            &|_, _, _| None,
             &|p| p.x == 0.0,
         )
     }

@@ -78,7 +78,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_down, round_up};
-use scx_num::jet::{Jet2, chord, norm, square as sq, vector_bound};
+use scx_num::jet::{Jet2, chord, norm, square as sq, vector_bound, vector_bound_kinked};
 use scx_num::ring::Ring;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
@@ -228,6 +228,17 @@ impl Aim {
             Self::Width(w) => w,
             Self::Against(a) => a,
             Self::Decide { allowance, width } => allowance.max(width),
+        }
+    }
+
+    /// The narrowest bracket the aim may need: its width, or for [`Aim::Against`] its
+    /// allowance (a bracket that wide about the allowance decides nothing). A read through a
+    /// net within `bound` is never narrower than `2 bound`, so where that is past this the
+    /// net cannot answer and a definition's own formula is read instead (row PF1756).
+    fn precision(self) -> f64 {
+        match self {
+            Self::Width(w) | Self::Decide { width: w, .. } => w,
+            Self::Against(a) => a,
         }
     }
 
@@ -1850,7 +1861,24 @@ impl PcurveField<'_> {
         };
         let cj = jets3(c.point, c.d[0], c.d[1]);
         let d = [s[0] - cj[0], s[1] - cj[1], s[2] - cj[2]];
-        let jets = vector_bound(d, (ga, gb), b - a);
+        // A formula read as one smooth piece that is C1 only to its rounding (a screw's
+        // stations): `D'` may jump by `S_u`'s jump times `|u'|` inside the piece (PF1756).
+        let kink = match self.surface {
+            Surface::Procedural(q) => {
+                let j = q.su_jump(
+                    p.point.x,
+                    p.point.y,
+                    Point2::new(p.point.x.lo, p.point.y.lo),
+                );
+                if j == 0.0 {
+                    0.0
+                } else {
+                    round_up(j * p.d[0].x.mag())
+                }
+            }
+            _ => 0.0,
+        };
+        let jets = vector_bound_kinked(d, (ga, gb), b - a, kink);
         // The direct bound is the costlier and, on a piece short enough for the jets, the
         // looser: it is taken only where it could be the smaller (BO24b).
         if jets <= self.direct_at_least((a, ga), (b, gb)) {
@@ -1938,9 +1966,11 @@ pub fn pcurve_edge_gap(
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
     // A path sweep of one smooth piece (a twisted sweep's wall): the definition's own
-    // formula, as a revolution's rim above, not its fitted net (row PF1739).
+    // formula, as a revolution's rim above, not its fitted net (row PF1739); a screw smooth
+    // across its stations the same where its net is too coarse for the ask (row PF1756),
+    // decided up front from the net's bound and the aim.
     if let Surface::Procedural(p) = surface
-        && let Some(arcs) = p.one_piece_sweep_arcs()
+        && let Some(arcs) = p.formula_arcs_for(aim.precision())
     {
         let field = PcurveField {
             surface,

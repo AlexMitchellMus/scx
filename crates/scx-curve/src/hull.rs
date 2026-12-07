@@ -428,22 +428,74 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
 /// own variation (research 80, `BL31c`); a short rational piece cut from a longer curve the
 /// same (row `PF992`: a quartic's 4th-order box 1e6 times its own over a 0.145 span). These
 /// boxes grow only with the derivative's variation over the spans met. `None` for a range
-/// that misses the domain, a weight box that is not positive, or a derivative not finite.
+/// that misses the domain, a weight box that is not positive, or a derivative not finite;
+/// [`derivatives_continued`] reads a range wholly past an end.
 pub(crate) fn derivatives<const D: usize, const K: usize>(
     curve: &NurbsCurve<D>,
     a: f64,
     b: f64,
     seed: ([Ivl; D], [Ivl; D]),
 ) -> Option<[[Ivl; D]; K]> {
+    boxes_over(curve, a, b, seed, false)
+}
+
+/// [`derivatives`], and also over a range wholly past an end of the domain, no farther past
+/// it than the domain is long: there the curve is its end piece continued, so the boxes are
+/// that piece's at the end, continued to the range (row `PF1756`: a round's spine, a screw's
+/// helical edge, read past its vertex by the trace's run-out). The domain's length is as far
+/// as a trace runs on past an end (the pin extends a blend's surface past its ends by at most
+/// the edge's parameter range to find where a rail ends, `fillet_geom/p2.rs`, the blend
+/// trace's run-on reach), so a farther range is `None` as before. Only the callers that read
+/// a curve past its ends on purpose call it.
+pub(crate) fn derivatives_continued<const D: usize, const K: usize>(
+    curve: &NurbsCurve<D>,
+    a: f64,
+    b: f64,
+    seed: ([Ivl; D], [Ivl; D]),
+) -> Option<[[Ivl; D]; K]> {
+    let (low, high) = curve.knot_vector().ends();
+    let len = high - low;
+    if low - a > len || b - high > len {
+        return None;
+    }
+    boxes_over(curve, a, b, seed, true)
+}
+
+/// [`derivatives`]' boxes; with `past`, a range wholly past an end takes the end piece's
+/// boxes continued ([`derivatives_continued`]), otherwise it is `None`.
+fn boxes_over<const D: usize, const K: usize>(
+    curve: &NurbsCurve<D>,
+    a: f64,
+    b: f64,
+    seed: ([Ivl; D], [Ivl; D]),
+    past: bool,
+) -> Option<[[Ivl; D]; K]> {
     if !(a.is_finite() && b.is_finite() && a < b) {
         return None;
     }
     let (low, high) = curve.knot_vector().ends();
-    let (x, y) = (a.max(low), b.min(high));
-    if x.is_nan() || y.is_nan() || x >= y {
+    // The part of the range in the domain; with `past`, the end the range lies wholly past
+    // (the curve there is its end piece continued, so the boxes are that piece's, continued).
+    let (x, y) = if past {
+        (a.max(low).min(high), b.min(high).max(low))
+    } else {
+        (a.max(low), b.min(high))
+    };
+    if x.is_nan() || y.is_nan() || x > y || (!past && x >= y) {
         return None;
     }
-    let over = Ivl::new(-(low - a).max(0.0), (b - high).max(0.0));
+    // How far each `t` of the range is past the domain (`t - low` below it, `t - high`
+    // above, nought inside): it rises with `t`, so the range's is its ends'.
+    let past = |t: f64| {
+        if t < low {
+            t - low
+        } else if t > high {
+            t - high
+        } else {
+            0.0
+        }
+    };
+    let over = Ivl::new(past(a), past(b));
     let mut out = [[Ivl::from(0.0); D]; K];
     match curve.weights() {
         None => {
@@ -775,7 +827,8 @@ mod tests {
 
     /// A cubic on uneven knots, one of them double: each order's box holds every sampled
     /// derivative of that order over each range (both sides of a knot), the fourth is zero,
-    /// and a rational curve or a range past the domain has none.
+    /// and past the domain, a range wholly past an end too, the boxes hold the end pieces
+    /// continued.
     #[test]
     fn the_derivative_boxes_hold_the_derivatives() {
         let kv = KnotVector::new(
@@ -824,9 +877,20 @@ mod tests {
             }
             assert!(d[3].iter().all(|x| x.lo == 0.0 && x.hi == 0.0));
         }
-        // past the ends, the end pieces continued
-        for (a, b) in [(-0.1, 0.05), (0.9, 1.2)] {
-            let d = derivatives::<2, 3>(&c, a, b, NO_SEED).unwrap();
+        // past the ends, the end pieces continued; a range wholly past an end only by
+        // `derivatives_continued`, and only within the domain's length of it (row PF1756)
+        for (a, b, wholly) in [
+            (-0.1, 0.05, false),
+            (0.9, 1.2, false),
+            (1.1, 1.5, true),
+            (-0.3, -0.1, true),
+        ] {
+            let d = if wholly {
+                assert!(derivatives::<2, 3>(&c, a, b, NO_SEED).is_none());
+                derivatives_continued::<2, 3>(&c, a, b, NO_SEED).unwrap()
+            } else {
+                derivatives::<2, 3>(&c, a, b, NO_SEED).unwrap()
+            };
             for i in 0..=200 {
                 let t = a + (b - a) * f64::from(i) / 200.0;
                 let (_, dv) = c.jet::<3>(t, Approach::Above).unwrap();
@@ -839,7 +903,6 @@ mod tests {
                 }
             }
         }
-        assert!(derivatives::<2, 2>(&c, 1.1, 1.5, NO_SEED).is_none());
         let s = core::f64::consts::FRAC_1_SQRT_2;
         let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
         let quarter = NurbsCurve::<2>::new(
@@ -848,13 +911,18 @@ mod tests {
             Some(vec![1.0, s, 1.0]),
         )
         .unwrap();
+        for (a, b) in [(2.1, 2.5), (-1.3, -0.1)] {
+            assert!(derivatives::<2, 2>(&c, a, b, NO_SEED).is_none());
+            assert!(derivatives_continued::<2, 2>(&c, a, b, NO_SEED).is_none());
+        }
         let seed = hull(&quarter, 0.2, 0.5).unwrap();
         assert!(derivatives::<2, 2>(&quarter, 0.2, 0.5, (seed.point, seed.d)).is_some());
     }
 
     /// Rational curves (row `PF992`): a quarter circle, a short quartic piece of weights
     /// near 11 (as cut from a longer arc), and a cubic of two spans. Over ranges of several
-    /// widths, inside and past the domain, each order's box holds the sampled derivatives;
+    /// widths, inside and past the domain (wholly past an end too, by
+    /// [`derivatives_continued`]), each order's box holds the sampled derivatives;
     /// and over a range a 14th of the quartic's span its 4th-order box is narrower than the
     /// interval evaluator's.
     #[test]
@@ -882,7 +950,7 @@ mod tests {
         for c in [&quarter, &quartic, &cubic] {
             let (lo, hi) = c.knot_vector().ends();
             let len = hi - lo;
-            for (m, w) in [
+            for (fa, fb) in [
                 (0.5_f64, 1.0_f64),
                 (0.3, 0.2),
                 (0.45, 0.07),
@@ -890,11 +958,20 @@ mod tests {
                 (0.42, 1e-4),
                 (0.0, 0.05),
                 (1.0, 0.04),
-            ] {
-                let a = lo + len * (m - 0.5 * w).max(-0.02);
-                let b = lo + len * (m + 0.5 * w).min(1.02);
+            ]
+            .map(|(m, w)| ((m - 0.5 * w).max(-0.02), (m + 0.5 * w).min(1.02)))
+            .into_iter()
+            // wholly past an end (row PF1756)
+            .chain([(1.005, 1.03), (-0.04, -0.01)])
+            {
+                let (a, b) = (lo + len * fa, lo + len * fb);
                 let seed = hull(c, a, b).unwrap();
-                let d = derivatives::<2, 5>(c, a, b, (seed.point, seed.d)).unwrap();
+                let seed = (seed.point, seed.d);
+                // inside the domain the two agree; wholly past it only the continued one reads
+                let plain = derivatives::<2, 5>(c, a, b, seed);
+                let d = derivatives_continued::<2, 5>(c, a, b, seed).unwrap();
+                assert_eq!(plain.is_none(), b <= lo || a >= hi);
+                assert!(plain.is_none_or(|p| p == d));
                 for i in 0..=200 {
                     let t = a + (b - a) * f64::from(i) / 200.0;
                     for side in [Approach::Above, Approach::Below] {

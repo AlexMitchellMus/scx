@@ -8,10 +8,11 @@
 //! - Short of the rounds' radius, and exactly at it (the cones' apexes on the rounds' axes),
 //!   the chamfer builds at the closed form, by the meridian section ([`scx_blend`]'s
 //!   closed-form chord).
-//! - Where the corner arcs come within the part's resolution (two of the trace's tolerances,
-//!   `1e-5` at the default; the pin's is `8e-5`, two of its approximation tolerances), the
-//!   chamfer is refused naming the largest size whose arcs the part resolves,
-//!   `5 - 1e-5 / sqrt(2)`, and that it closes to a point at 5
+//! - Where the corner arcs come within the part's resolution (two of its zones, `2e-5` at
+//!   the default: the check's least reach at the cones' apexes, which the arcs come as near
+//!   as their ends come to each other; the pin's is `8e-5`, two of its approximation
+//!   tolerances), the chamfer is refused naming the largest size whose arcs the part
+//!   resolves, `5 - 2e-5 / sqrt(2)`, and that it closes to a point at 5
 //!   (`TraceError::RailBelowResolution`).
 //! - Past the rounds' radius the R5 rounds curve tighter than the chamfer's offset: refused
 //!   naming 5 (`TraceError::TooTight`).
@@ -37,9 +38,9 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
-/// The resolution within which a rail's two end vertices are one: two of the trace's
-/// tolerances at the default.
-const RESOLUTION: f64 = 1e-5;
+/// The resolution within which a rail's two end vertices are one: two of the part's zones
+/// at the default (the check's least reach at a cone's apex, row `PF1834`).
+const RESOLUTION: f64 = 2e-5;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -149,7 +150,7 @@ fn issue_2546_chamfers_just_short_of_the_rounds_build_at_the_closed_form() {
 fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_the_limit() {
     let b = rounded_cube();
     let limit = 5.0 - RESOLUTION / SQRT_2;
-    for d in [limit + 1e-7, 4.999995, 4.999999] {
+    for d in [limit + 1e-7, 4.999986, 4.99999, 4.999995, 4.999999] {
         let err = chamfered(&b, d).unwrap_err();
         let (chord, resolution, fits, point_size) = match &err {
             InsertError::Plan(PlanError::Trace {
@@ -202,15 +203,14 @@ fn issue_2546_chamfers_past_the_rounds_radius_are_refused_naming_it() {
 }
 
 /// #2546 (`assert_builds(limit - 1e-7)`): just below the limit the chamfer builds, at the
-/// closed form, as the pin builds it. (Row `TG134`: the row's premise, a `TooLarge` naming
-/// about 4.99993, is stale: from 4.999986 up to the limit scx ends in a `Defect`, the
-/// finish's `DogLeg`, a bug, not a refusal.)
+/// closed form, as the pin builds it below its own. (Row `PF1834`: with the trace's two
+/// tolerances, `1e-5`, as the resolution, sizes from 4.999986 up to that limit built arcs
+/// within the check's reach of the cones' apexes, and the finish found a `DogLeg`.)
 #[test]
-#[ignore = "PF1834"]
 fn issue_2546_a_chamfer_just_below_the_limit_builds_at_the_closed_form() {
     let b = rounded_cube();
     let limit = 5.0 - RESOLUTION / SQRT_2;
-    for d in [4.999985, 4.999986, 4.99999, limit - 1e-6, limit - 1e-7] {
+    for d in [4.999985, limit - 1e-6, limit - 1e-7] {
         assert_builds(&b, d);
     }
 }

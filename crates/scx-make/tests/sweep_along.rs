@@ -99,7 +99,13 @@ fn assert_closed(b: &Brep) {
         assert!(!face.shell(FaceSide::Front).region().is_solid());
         assert!(face.shell(FaceSide::Back).region().is_solid());
     }
-    let bad = violations(&b.edit(), Tolerance::default());
+    // Within the resolution's approximation: a straight twisted sweep is a screw (PF1756),
+    // whose vertex paths are its net's rows, within `approx` of the walls' definition.
+    let tol = Tolerance {
+        space: doc().resolution().approx().mm(),
+        ..Tolerance::default()
+    };
+    let bad = violations(&b.edit(), tol);
     assert!(bad.is_empty(), "{bad:?}");
 }
 

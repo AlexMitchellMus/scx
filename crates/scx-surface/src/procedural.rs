@@ -1933,18 +1933,20 @@ impl Procedural {
     }
 
     /// The arcs a path sweep's uv is cut at for its own formula ([`Procedural::eval`]) where
-    /// each part is one smooth formula: its path one piece (no arcs in `u`) and its generator
-    /// a line, a conic's quarter arcs, or a NURBS curve of one span (row PF1739). `None` for
-    /// any other definition, a path of several pieces or a generator with interior knots.
+    /// each part is one smooth formula: its path one piece (no arcs in `u`), or a screw
+    /// smooth across its stations ([`Screw::smooth_across_stations`], row PF1756: a straight
+    /// twisted sweep's walls), and its generator a line, a conic's quarter arcs, or a NURBS
+    /// curve of one span (row PF1739). `None` for any other definition, a path of several
+    /// pieces, a screw with a law, or a generator with interior knots.
     pub(crate) fn one_piece_sweep_arcs(&self) -> Option<(Option<Arcs>, Option<Arcs>)> {
-        let Definition::Sweep(Sweep {
-            profile,
-            motion: Motion::Path(m),
-        }) = &self.def
-        else {
+        let Definition::Sweep(Sweep { profile, motion }) = &self.def else {
             return None;
         };
-        if !m.joints().is_empty() {
+        let smooth = match motion {
+            Motion::Path(m) => m.joints().is_empty(),
+            Motion::Screw(m) => m.smooth_across_stations(),
+        };
+        if !smooth {
             return None;
         }
         let ((u, _), (v, _)) = self.cuts(1);
@@ -1956,6 +1958,56 @@ impl Procedural {
             }
         }
         Some((u, v))
+    }
+
+    /// The arcs a pcurve's gap to this surface is read by its own formula at, asked brackets
+    /// as narrow as `fine`
+    /// ([`crate::pcurve_edge_gap`]), decided up front: a one-piece path sweep always (row
+    /// PF1739); a screw smooth across its stations only where its net is too coarse for
+    /// the ask, twice its bound past `fine` (row PF1756), since through the net a gap reads
+    /// in closed form off the control points, and by the formula only by a search. `None`
+    /// for the net.
+    pub(crate) fn formula_arcs_for(&self, fine: f64) -> Option<(Option<Arcs>, Option<Arcs>)> {
+        let arcs = self.one_piece_sweep_arcs()?;
+        (!self.is_screw_sweep() || 2.0 * self.bound() > fine).then_some(arcs)
+    }
+
+    /// Whether a pcurve's gap to this surface is read by the definition's own formula, never
+    /// through the net, whatever the pcurve, wherever the net is too coarse for the ask
+    /// ([`crate::pcurve_edge_gap`], [`Procedural::formula_arcs_for`]): a one-piece path
+    /// sweep or a screw smooth across its stations ([`Procedural::one_piece_sweep_arcs`]).
+    /// Its brackets are then not held to the net's bound (row PF1756).
+    #[must_use]
+    pub fn gap_by_definition(&self) -> bool {
+        self.one_piece_sweep_arcs().is_some()
+    }
+
+    /// Whether this is a sweep turned and pushed along a fixed axis ([`Motion::Screw`]): a
+    /// definition that runs on past its stations' ends unchanged, so a curve traced on it
+    /// may be read past its ends by its end piece continued (row PF1756).
+    #[must_use]
+    pub fn is_screw_sweep(&self) -> bool {
+        matches!(
+            &self.def,
+            Definition::Sweep(Sweep {
+                motion: Motion::Screw(_),
+                ..
+            })
+        )
+    }
+
+    /// A bound on how far `S_u` jumps at a point strictly inside the box `u` x `v` where the
+    /// definition's own formula is not C1 though [`Procedural::one_piece_sweep_arcs`] reads
+    /// it as one: a screw's stations of widths equal only to their rounding
+    /// ([`Screw::su_jump`]), nought for every other kind (row PF1756).
+    pub(crate) fn su_jump(&self, u: Ivl, v: Ivl, near: Point2) -> f64 {
+        match &self.def {
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Screw(m),
+            }) => m.su_jump(u, profile.point(v, near.y)),
+            _ => 0.0,
+        }
     }
 
     /// The arcs a box is cut at in each direction (`None`: no breaks), each arc in `per`.
@@ -2016,9 +2068,10 @@ impl Procedural {
     /// `S(u, v)` from the definition with the generator's point `g` read by the caller (at
     /// the parameter [`Procedural::generator_along`] names): a revolution's turn, an
     /// extrusion's rise and a path sweep's motion, each a formula in `T`, so a dual number
-    /// carries the partials of `u`, `v` and `g` through it. `None` for a screw sweep (its
-    /// turn is enclosed at its range's ends, which pass no partials: `Screw::partials_over`
-    /// encloses them) and the kinds with no generator.
+    /// carries the partials of `u`, `v` and `g` through it. A screw sweep's turn is its spans'
+    /// closed form (`Screw::eval`: each span `u` meets, joined with their partials), so it
+    /// places too (PF1756: a blend's stations on a twisted sweep's screw walls). `None` for
+    /// the kinds with no generator.
     pub(crate) fn placed<T: Trig>(
         &self,
         u: T,
@@ -2034,7 +2087,7 @@ impl Procedural {
             Definition::Extrusion(e) => Some(e.at(v, g)),
             Definition::Sweep(s) => match &s.motion {
                 Motion::Path(m) => Some(m.eval(u, g, Approach::Above)),
-                Motion::Screw(_) => None,
+                Motion::Screw(m) => Some(m.eval(u, g)),
             },
             Definition::DraftWall(_)
             | Definition::InVolume(_)

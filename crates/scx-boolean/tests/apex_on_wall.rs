@@ -143,9 +143,9 @@ fn lens(r: f64) -> f64 {
 /// cylinder's. The slice at height `z` is a disc of radius `5 - z` about `(8, 0)`, so the
 /// common volume is `integral of lens(5 - z)` over `[0, 5]` (Simpson, 20000 steps, whose
 /// error is far below the check), and every operation is that identity with the operands'
-/// volumes.
+/// volumes. The cone is the field path's net side, its apex row a net pole on the cylinder
+/// (PF1824): refused `Unresolved` along that row before.
 #[test]
-#[ignore = "PF1824"]
 fn a_full_cone_with_its_apex_on_a_cylinders_wall_along_a_ruling_is_cut() {
     let doc = Document::default();
     let va = core::f64::consts::PI * 64.0 * 10.0;
