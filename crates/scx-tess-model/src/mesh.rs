@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`Mesh`]: the triangles and edge polylines of a body, sharing their points.
 
-use scx_brep::{EdgeId, FaceId};
+use crate::index::{EdgeIndex, FaceIndex};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -32,11 +32,11 @@ pub struct Mesh {
     /// shared across a sharp edge still carries each face's own normal.
     pub normals: Vec<[Vec3; 3]>,
     /// Each triangle's face.
-    pub face_of: Vec<FaceId>,
+    pub face_of: Vec<FaceIndex>,
     /// Each live edge's polyline, in edge id order.
     pub edges: Vec<EdgePolyline>,
     /// Each meshed face's proved chord bound, in face id order.
-    pub chord_bound: Vec<(FaceId, Length)>,
+    pub chord_bound: Vec<(FaceIndex, Length)>,
 }
 
 impl Mesh {
@@ -48,7 +48,7 @@ impl Mesh {
     }
 
     /// Which faces have triangles, by face index, for a body of `slots` face slots
-    /// ([`scx_brep::Brep::face_slots`]); a face past `slots` is not counted.
+    /// (`Brep::face_slots` in scx-brep); a face past `slots` is not counted.
     #[must_use]
     pub fn faces_with_triangles(&self, slots: usize) -> Vec<bool> {
         let mut has = vec![false; slots];
@@ -140,7 +140,7 @@ impl Mesh {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgePolyline {
     /// The edge.
-    pub edge: EdgeId,
+    pub edge: EdgeIndex,
     /// The point indices, start vertex to end vertex in the edge's own sense; a closed edge
     /// starts and ends at the same index; a collapsed edge is its vertex twice. A straight edge
     /// another one runs back along has that one's end vertex inside it, and the two share the

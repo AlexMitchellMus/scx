@@ -20,44 +20,50 @@
 //! Display isoparm lines ([`isoparms`], the pin's `iso`): lines of constant `u` and `v` inside
 //! each face's parameter box, cut by the display mesh's triangles in `(u, v)` and drawn on them.
 //!
-//! The planar constrained Delaunay triangulation under them is public as
+//! The plan and mesh types are scx-tess-model's (PF1667), re-exported here, so a program that
+//! only draws a plan need not link this crate; faces and edges in them are indices
+//! ([`face_index`], [`face_id`]).
+//!
+//! The planar constrained Delaunay triangulation under them is scx-algo's, public here as
 //! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
 
+pub use scx_algo::cdt;
+pub use scx_tess_model::{
+    AveragedPole, ChartFault, DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, DisplayGuide, DisplayGuidePoint,
+    EdgeIndex, EdgePolyline, FaceIndex, FacePlan, Form, GuideFault, GuidedMesh, IsoLine,
+    MAX_ISOPARMS, MAX_MESH_MIN_ANGLE, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS, MAX_PLAN_POINTS,
+    MESH_MIN_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, NoForm, NodeMesh, PinchedSide,
+    PlanStats, PlanSurface, PoleNode, PoleRule, PreviewBudget, RefusedEdge, RefusedFace,
+    SHADER_AGREEMENT, ShapeLimit, SizeField, TessDefect, TessError, TessPlan, TessRefusal,
+    TessSpec, TessUnsupported, Unshaped,
+};
+
 mod boundary;
 mod cap;
-pub mod cdt;
 mod curved;
 mod edge;
-mod error;
 mod face;
 pub mod form;
 mod grid;
 mod guided;
+mod ids;
 mod iso;
-mod mesh;
 mod plan;
-mod preview;
 mod shape;
 mod spec;
 mod stats;
 mod tolerance;
 mod wire;
 
+pub(crate) use scx_tess_model::{error, mesh};
+
 pub use edge::{EdgeSamples, sample_edge};
-pub use error::{ChartFault, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 pub use face::{plan, tessellate, tessellate_faces};
-pub use form::{
-    Form, MAX_PLAN_DEGREE, MAX_PLAN_KNOTS, MAX_PLAN_POINTS, NoForm, PlanSurface, form_of,
-};
-pub use guided::{DisplayGuide, DisplayGuidePoint, GuidedMesh, mesh_with_guides};
-pub use iso::{IsoLine, MAX_ISOPARMS, isoparms};
-pub use mesh::{EdgePolyline, Mesh};
-pub use plan::{FacePlan, NodeMesh, PoleNode, PoleRule, SHADER_AGREEMENT, TessPlan, display_plan};
-pub use preview::PreviewBudget;
-pub use spec::{MAX_MESH_MIN_ANGLE, MESH_MIN_ANGLE, SizeField, TessSpec};
-pub use stats::{
-    AveragedPole, PinchedSide, PlanStats, RefusedEdge, RefusedFace, ShapeLimit, Unshaped,
-};
-pub use tolerance::{DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MIN_DISPLAY_ANGLE, MeshTolerance, extent};
+pub use form::form_of;
+pub use guided::mesh_with_guides;
+pub use ids::{edge_id, edge_index, face_id, face_index};
+pub use iso::isoparms;
+pub use plan::display_plan;
+pub use tolerance::{extent, spec_for};
 pub use wire::wireframe;

@@ -327,7 +327,7 @@ fn a_vertex_within_the_resolution_of_an_edge_it_runs_back_along_is_put_in() {
                 let mut held = 0;
                 for l in &m.edges {
                     let [first, inner @ .., last] = l.points.as_slice() else {
-                        panic!("{}: no polyline", l.edge);
+                        panic!("{:?}: no polyline", l.edge);
                     };
                     let [p, q] = [first, last].map(|i| m.positions[*i as usize]);
                     if !(p.z == 0.0 && q.z == 0.0 && (p - q).length() > 9.0) {

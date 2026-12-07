@@ -108,6 +108,96 @@ fn in_turn(lo: f64, hi: f64, around: [f64; 2]) -> Option<Vec<[f64; 2]>> {
     (h <= a1).then(|| vec![[l, h]])
 }
 
+/// The rounding of the cross-section's closed forms (the band ends' and the parting's).
+fn rounding_of(r1: f64, r2: f64, c: Point2) -> f64 {
+    gamma(8) * (r1 + r2 + c.to_vec().length())
+}
+
+/// Whether the exact crossing route resolves the pair (the coordinator's 12-06 ruling on
+/// boolean28's slice 1): it decides the material of the crescents between the crossings at
+/// a point off both walls by more than the tolerance, so only where the thinner crescent
+/// parts the walls by more than `2 tol` somewhere. Its widest parting is `|c| - |r_a - r_b|`
+/// (the centres' offset less the radii's difference), less the tilt's reach `delta` along
+/// the axes and the rounding. Where that is proved, every crossing stays plain and exact (as
+/// on main, the #24064 screws and SolidCraft #1984); otherwise every point of the thinner
+/// crescent is within the tolerance of a wall, and the band answers.
+fn resolved(r1: f64, r2: f64, c: Point2, tol: f64, delta: f64) -> bool {
+    let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding_of(r1, r2, c);
+    parting > 2.0 * tol
+}
+
+/// The two ends of the band about crossing `q` (module docs), each midway between `a`'s
+/// point at gap `+- z` and its foot on `b`, with its distance off the walls; `None` where the
+/// crossing stays plain: above the small-angle bar, or walls facing apart there (two
+/// cylinders side by side, overlapping by a hair: the touching closed forms downstream take
+/// them; PF670 scope: the band is for walls lying along each other, one inside the other).
+fn ends(
+    r1: f64,
+    r2: f64,
+    c: Point2,
+    q: Point2,
+    tol: f64,
+    rounding: f64,
+) -> Option<[(Point2, f64); 2]> {
+    let na = q.to_vec() / r1;
+    let nb = (q - c) / r2;
+    let sine = (na.x * nb.y - na.y * nb.x).abs();
+    let facing = na.x * nb.x + na.y * nb.y > 0.0;
+    if sine > SMALL_ANGLE_SINE || !facing {
+        return None;
+    }
+    let mut out = Vec::with_capacity(2);
+    for s in [1.0, -1.0] {
+        let p = meet(r1, c, r2 + s * tol, q)?;
+        let u = (p - c).normalized()?;
+        let m = c + *u * (r2 + 0.5 * s * tol);
+        let near = (m.to_vec().length() - r1)
+            .abs()
+            .max(((m - c).length() - r2).abs())
+            + rounding;
+        out.push((m, near));
+    }
+    let [e0, e1] = out[..] else { return None };
+    Some([e0, e1])
+}
+
+/// The band between ends `m0` and `m1` about the crossing `q`, in the angles `ang` gives,
+/// unwrapped about the crossing's angle: `(lo, hi)`.
+fn span(ang: &dyn Fn(Point2) -> f64, q: Point2, m0: Point2, m1: Point2) -> (f64, f64) {
+    let aq = ang(q);
+    let (x0, x1) = (aq + wrap(ang(m0) - aq), aq + wrap(ang(m1) - aq));
+    (x0.min(x1), x0.max(x1))
+}
+
+/// Whether `p`, a point of `a`'s cross-section (in `a`'s axes) on both walls, lies in a band
+/// [`bands`] makes of the same crossings: the pair is not [`resolved`], and `p`'s angle on
+/// `a` is within the band about a crossing under the bar. An edge of either wall crossing the
+/// other wall there meets it at no determined place: the walls are one surface over the band
+/// (PF670 edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2).
+pub(super) fn holds(
+    (r1, r2): (f64, f64),
+    c: Point2,
+    crossings: &[Point2],
+    tol: f64,
+    delta: f64,
+    p: Point2,
+) -> bool {
+    if resolved(r1, r2, c, tol, delta) {
+        return false;
+    }
+    let rounding = rounding_of(r1, r2, c);
+    let angle_a = |x: Point2| fmath::atan2(x.y, x.x);
+    crossings.iter().any(|&q| {
+        let Some([(m0, _), (m1, _)]) = ends(r1, r2, c, q, tol, rounding) else {
+            return false;
+        };
+        let (lo, hi) = span(&angle_a, q, m0, m1);
+        let aq = angle_a(q);
+        let x = aq + wrap(angle_a(p) - aq);
+        lo <= x && x <= hi
+    })
+}
+
 /// The bands of two cylinders whose axes are parallel within the tolerance (`delta` the
 /// tilt's reach), `crossings` the meeting points of their cross-sections (in `a`'s axes,
 /// `c` `b`'s centre there): module docs. `None` where the heights both extents share are
@@ -140,56 +230,18 @@ pub(super) fn bands(
         let l = rb.axes.local(ra.axes.point([p.x, p.y, 0.0]));
         fmath::atan2(l[1], l[0])
     };
-    // The exact crossing route decides the material of the crescents between the crossings
-    // at a point off both walls by more than the tolerance, so it resolves only where the
-    // thinner crescent parts the walls by more than `2 tol` somewhere: its widest parting is
-    // `|c| - |r_a - r_b|` (the centres' offset less the radii's difference), less the tilt's
-    // reach `delta` along the axes and the rounding. Where that is proved, every crossing stays
-    // plain and exact (as on main, the #24064 screws and SolidCraft #1984); otherwise every
-    // point of the thinner crescent is within the tolerance of a wall, and the band answers.
-    let rounding = gamma(8) * (r1 + r2 + c.to_vec().length());
-    let parting = c.to_vec().length() - (r1 - r2).abs() - delta - rounding;
-    if parting > 2.0 * tol {
+    // The exact route resolves the pair, or the band answers ([`resolved`]).
+    let rounding = rounding_of(r1, r2, c);
+    if resolved(r1, r2, c, tol, delta) {
         out.plain.extend(0..crossings.len());
         return Some(out);
     }
     for (i, &q) in crossings.iter().enumerate() {
-        let na = q.to_vec() / r1;
-        let nb = (q - c) / r2;
-        let sine = (na.x * nb.y - na.y * nb.x).abs();
-        // Walls facing apart at the crossing (two cylinders side by side, overlapping by a
-        // hair) keep their plain crossing: the touching closed forms downstream take them
-        // (PF670 scope: the band is for walls lying along each other, one inside the other).
-        let facing = na.x * nb.x + na.y * nb.y > 0.0;
-        if sine > SMALL_ANGLE_SINE || !facing {
-            out.plain.push(i);
-            continue;
-        }
-        // The two ends, each midway between `a`'s point at gap `s z` and its foot on `b`.
-        let mut ends = Vec::with_capacity(2);
-        for s in [1.0, -1.0] {
-            let Some(p) = meet(r1, c, r2 + s * tol, q) else {
-                break;
-            };
-            let u = p - c;
-            let Some(u) = u.normalized() else { break };
-            let m = c + *u * (r2 + 0.5 * s * tol);
-            let near = (m.to_vec().length() - r1)
-                .abs()
-                .max(((m - c).length() - r2).abs())
-                + rounding;
-            ends.push((m, near));
-        }
-        let [(m0, n0), (m1, n1)] = ends[..] else {
+        let Some([(m0, n0), (m1, n1)]) = ends(r1, r2, c, q, tol, rounding) else {
             out.plain.push(i);
             continue;
         };
-        // The band about the crossing on each wall, unwrapped about the crossing's angle.
-        let span_of = |ang: &dyn Fn(Point2) -> f64| {
-            let aq = ang(q);
-            let (x0, x1) = (aq + wrap(ang(m0) - aq), aq + wrap(ang(m1) - aq));
-            (x0.min(x1), x0.max(x1))
-        };
+        let span_of = |ang: &dyn Fn(Point2) -> f64| span(ang, q, m0, m1);
         let (lo, hi) = span_of(&angle_a);
         let Some(on_a) = in_turn(lo, hi, ra.around) else {
             out.plain.push(i);
