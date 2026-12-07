@@ -56175,6 +56175,22 @@ Ledger only.
 - Left: `eliminated_strip` and `edgeuse::strip_rails` belong to PF1869 (ledger-offset-5); `step_gaps` is held (PF1894); `crossing_loops` belongs to ledger-offset-8.
 - tests: none added, none removed. cost: none. sampled, retries, slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-8 slice 2 as built (12-06, area-ledger-blend-8-2): T-4583 chain round past the strip (tests + ledger)
+
+- Slice 1 addendum: `trace::centre::mitre` applies to convex seams only (`k < 1`). On a concave seam (the elbow in `tests/open_round_seam.rs`) the centre's ellipse is the larger one, and the edge's own normal planes reach it, so the edge stays the spine and the seam turns are unchanged.
+- Pin T-4583 (1ae29eb397): `tangent_rollover::rolled_end_unbuilt`, `FilletExecutive::refuse_rolled_ends_unbuilt` and both `creation_rolled_end_unbuilt` stay not-ported under PF1900. scx already matches the pin's outcomes: it builds r 14 and r 10 sqrt 2 - 0.01 as single solids, and refuses r 15, 30 and 60. The gap is that scx's refusal does not name a size (`RibNeedsGeneral`, `Unrolled`), while the pin names 10 sqrt 2 - 0.01.
+- `fit_size::ball_touching` is not-needed. #21345 split it out of `ball_through_at` without changing behaviour; scx's `fit::ball_through` holds it inline, and its other caller is not-needed (ledger-blend-1 slice 4).
+- Ledger only: session `near_free_end` and `bands_meeting_at_free_ends` are not-ported under PF1893 (ledger-ops-4; #19967, the bands-overlap half of the in-turns route). `finish::step_failed_in` is not-needed (an SMLib wrapper-chain unwind; scx errors are typed). `insertion::new_face_box` is not-needed (a per-face box cache, "a saving only"). `p3::note_corner_failure` is replaced by `InsertError::CornerSolve`.
+- Tests: `tests/chain_round_onto_missed_round.rs` (the two built sizes, the three refusals, and the sized refusal ignored under PF1900). None removed.
+- sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-8 slice 3 as built (12-06, area-ledger-blend-8-3): a closed-form rail's crossings on every turn (PF1889)
+
+- Pin #25576: a sphere cut flat, its rim notched by a cylinder of radius 0.19, every edge of the flat rounded 0.22. scx refused it at every notch turn (`CornerSolve` `Apart`, gap 0.399) in `turn::exact_side_turn` at the notch's second vertex. The cause was the notch round's closed-form run (`closed.rs`). Its rails (radius 0.41 on the flat, 0.19 on the notch's cylinder) run on past each end of the notch arc by the trace's reach, 0.66, which comes to about 10 radians in all, more than a turn. `intersect_curve` answers a reach of a turn or more on the one turn from its start, so the flat rail's crossing past the arc's far end came back a turn early (-1.84 rather than 4.44), behind the trace's start. That end found no crossing ahead and ran out at the reach's end, a turn on, so the rail ended beside the other vertex.
+- `closed::every_lap` lists each point crossing of a circle or ellipse rail on every turn within the reach, before `crossings` reads them. The nearest each way from the start is the end, as on a reach under a turn. The case builds beside the sphere's seam and turned away from it (turns 0, 20 and 45) at the pin's volume 29.823861188, and takes a cut after it.
+- Ledger: `pass_turning_seams_sound`, `side_face_across_seam` and `chain_seams::turned_placed` are not-needed. They are the pin's second pass for #25576 (turn the sphere's seam off the chain, keep the result where it checks as sound). scx builds the case in one pass. `sphere_seam_turns_off_chain` stays replaced by `seam_pieces` (ledger-blend-7), with a note that the first pass's failure was this bug.
+- Tests: `sphere_rim_beside_seam` is un-ignored. None removed.
+- sampled: none. retries: none. slow-downs: only where a conic rail's reach is a turn or more; each crossing found is then read once for each turn it falls on (on #25576, up to two more reads per crossing). solidcore bugs: none. pin-shape: none.
 
 ## misc port slice 2-2 as built (ledger-misc-2, 12-06): #26354, the clearance search halves a cell across its longer side
 
