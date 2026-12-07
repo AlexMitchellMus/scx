@@ -205,8 +205,16 @@ fn a_level_line_crosses_the_ruling_at_its_height() {
     };
     assert_eq!(contact, Contact::Crossing);
     assert!((t - 5.0).abs() <= 1e-12, "{t}");
+    // The net's `u` at the quarter turn (`theta = u` only at the stations).
+    let Surface::Procedural(q) = &s else { panic!() };
+    let Definition::Sweep(w) = q.definition() else {
+        panic!()
+    };
+    let Motion::Screw(m) = w.motion() else {
+        panic!()
+    };
     assert!(
-        (uv.x - 0.5 * PI).abs() <= 1e-12 && (uv.y - 1.5).abs() <= 1e-12,
+        (uv.x - m.param_at(0.5 * PI)).abs() <= 1e-12 && (uv.y - 1.5).abs() <= 1e-12,
         "{uv:?}"
     );
     assert!(
@@ -270,4 +278,44 @@ fn a_line_through_the_cylinder_crosses_the_wall_where_its_height_is_on_it() {
     // Outside the cylinder by more than the tolerance: no hit.
     let c = Curve::Line(Line::new(Point3::new(-5.0, 2.001, 3.5), Vec3::X).unwrap());
     assert!(hits(&c, &ce, &s, &se).is_empty());
+}
+
+#[test]
+fn a_level_line_s_hit_between_stations_has_the_net_s_u() {
+    // BB2's fine thread: the wall of the box's bottom radial edge (z = -0.7, from (8, -12) to
+    // (8, -4.5)) under the pitch-1 screw over three turns stands at z = 0.2 on the ruling turned
+    // by 0.9 turns, between two of the net's stations; the box's top outer edge (y = -12,
+    // z = 0.2) crosses it where that ruling meets y = -12,
+    // (1.1700334839339854, -12, 0.2). The face's `u` there is the net's, whose angle is
+    // `turn_at(u)`: the surface at the hit's `uv` is the hit point (read at `u = theta` it was
+    // 9e-5 off).
+    let turn = Extent1d::new(0.0, 6.0 * PI).unwrap();
+    let (s, se) = wall(
+        Point3::new(8.0, -12.0, -0.7),
+        Vec3::new(0.0, 7.5, 0.0),
+        unit(),
+        1.0,
+        turn,
+    );
+    let theta = 0.9 * 2.0 * PI;
+    let (sn, cs) = fmath::sin_cos(theta);
+    let y = (-12.0 - 8.0 * sn) / cs;
+    let truth = Point3::new(8.0 * cs - y * sn, -12.0, 0.2);
+    let c = Curve::Line(Line::new(Point3::new(-8.0, -12.0, 0.2), Vec3::X * 16.0).unwrap());
+    let h = hits(&c, &unit(), &s, &se);
+    let [CurveSurfaceHit::Point { uv, point, .. }] = h[..] else {
+        panic!("{h:?}");
+    };
+    assert!(point.distance(truth) <= 1e-12, "{point:?} {truth:?}");
+    let Surface::Procedural(q) = &s else { panic!() };
+    let Definition::Sweep(w) = q.definition() else {
+        panic!()
+    };
+    let Motion::Screw(m) = w.motion() else {
+        panic!()
+    };
+    assert!(m.stations().iter().all(|&t| (t - theta).abs() > 1e-3));
+    assert!((uv.x - m.param_at(theta)).abs() <= 1e-12, "{uv:?}");
+    let on = s.point(uv);
+    assert!(on.distance(truth) <= 1e-9, "{on:?} {truth:?}");
 }
