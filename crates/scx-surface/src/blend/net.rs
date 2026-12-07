@@ -1113,7 +1113,7 @@ type SpineSer = (Vec3<Ser>, Vec3<Ser>, Ser);
 /// series is the direction `D = C' / |t - t0|`'s ([`Blend::lead_over`]): the plane row
 /// `(o_1 - C) . D` is the same plane, read without `C'`'s rounding near the end.
 fn spine_series(blend: &Blend, ts: Ivl, side: Approach) -> SpineSer {
-    let j = station::spine_over::<K>(blend.spine(), ts, side);
+    let j = station::spine_over::<K>(blend, ts, side);
     // D and its derivatives to the same order as C''s
     let lead: Option<[Vec3<Ivl>; K]> = blend.lead_over(ts).map(|l| {
         let lj = l.over::<K>(ts, side);

@@ -2985,6 +2985,22 @@ fn a_ball_cut_flat_with_no_flat_is_left_as_read() {
     near(sheet_area(&s), 80.0 * PI);
 }
 
+/// The pin's #25090 with the ball's frame put so a pole of the sphere is the cut's vertex: the
+/// ball of radius 10 cut flat at x = 6, its sphere's axis (0.6, 0, 0.8) through the vertex
+/// (6, 0, 8) of the one-edge circle of radius 8. The flat's loop is proved the right way round
+/// as in every other frame, so the sphere face is the ball less its cap, whichever frame the
+/// file gives the sphere: volume `4/3 pi 1000 - pi 16 (30 - 4) / 3`.
+#[test]
+fn a_ball_cut_flat_with_a_pole_of_its_frame_on_the_cut_s_vertex_is_the_ball_less_its_cap() {
+    let ex = ball_cut_flat([0.6, 0.0, 0.8], true);
+    let cap = PI * 16.0 * 26.0 / 3.0;
+    let want_v = 4.0 / 3.0 * PI * 1000.0 - cap;
+    let s = try_built(&ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!((vol(&s) - want_v).abs() < 1e-6 * want_v, "{}", vol(&s));
+}
+
 /// The pin's `a_ring_cut_flat_imports_as_the_torus_less_the_cap_its_one_loop_bounds` (#25133,
 /// its `torus_ring_flat_one_loop.step`, tests/data, MIT OR Apache-2.0, a synthetic ring by the
 /// SolidCraft contributors): a torus of radii 20 and 5 about z cut flat by the plane x = 23, two

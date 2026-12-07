@@ -415,6 +415,39 @@ pub fn screw_holds_axis(
     }))
 }
 
+/// Whether [`screw`] turns `region` (in `plane`'s `x, y` plane) about an `axis` square to the
+/// plane (to the zone over the region's reach) with nothing sampled and no refusal from the region's shape: every segment a line, an
+/// arc or a circle keeping more than the resolution off the axis, read in closed form as
+/// [`screw`] reads it. With the axis square to the plane every copy crosses it one way, so
+/// these are the only checks the region meets. [`crate::sweep`] routes a straight twisted
+/// sweep to the screw on it (`PF1756`), decided up front.
+pub(crate) fn twists_exactly(region: &Region, plane: &Frame, axis: ScrewAxis) -> bool {
+    let zone = region.resolution().zone().mm();
+    let Ok(k) = axis.unit() else {
+        return false;
+    };
+    if region.unpinched().is_err() {
+        return false;
+    }
+    let loops: Vec<_> = core::iter::once(region.outer())
+        .chain(region.holes())
+        .collect();
+    let refs = |l: usize, i: usize| given_ref(region, l, i);
+    // Square within the resolution over the region: no point's distance from the axis
+    // changes by more than the zone as it turns.
+    let lean = plane.z().cross(k).length();
+    let Ok(reach) = farthest_bound(&loops, &refs, plane, axis.origin, k, zone) else {
+        return false;
+    };
+    if reach * lean > zone {
+        return false;
+    }
+    matches!(
+        clearance(&loops, &refs, plane, axis.origin, k, zone),
+        Some(Ok(()))
+    )
+}
+
 /// Segment `i` of `region`'s stored loop `l` (the outer loop, then the holes), named in the
 /// order the region was given (a loop the region turned is counted from its other end).
 fn given_ref(region: &Region, l: usize, i: usize) -> SegmentRef {
@@ -672,7 +705,7 @@ fn build(
     let walls = build.walls()?;
     let start = build.cap(false)?;
     let end = build.cap(true)?;
-    let basis = plan.cap.map(|_| Basis::Sampled {
+    let basis = plan.sampled.then_some(Basis::Sampled {
         owed: Owed::HelixTilt,
     });
     Ok(Made {
@@ -718,7 +751,8 @@ struct WallPlan {
     form: Form,
     /// The generator's start: the wall's first vertex, at angle zero.
     start: Point3,
-    /// For a line along the axis, the cylinder's radius and sense.
+    /// For a line along the axis, or an arc centred on it square to it, the cylinder's
+    /// radius and sense.
     axial: Option<(f64, Sense)>,
     /// Whether the start is on the axis: its path is a stretch of the axis.
     start_on_axis: bool,
@@ -756,6 +790,8 @@ struct Plan {
     breaks: Vec<usize>,
     /// For an axis out of the region's plane, the cap's plane at angle zero.
     cap: Option<TiltCap>,
+    /// Whether a check of an axis out of the region's plane was read at sample points.
+    sampled: bool,
     /// The resolution's zone (mm): heights on the axis this near are one.
     zone: f64,
 }
@@ -778,6 +814,8 @@ struct Across {
     radial: Vec3,
     along: bool,
     cap: TiltCap,
+    /// Whether any check was read at sample points (`Owed::HelixTilt`).
+    sampled: bool,
 }
 
 /// The checks of a screw of `loops` (in `frame`'s plane) about the tilted axis (module docs).
@@ -822,10 +860,9 @@ fn across(
     // axis through the region square to its plane is a twisted extrusion). The pin's screw
     // sweep has no such check (it builds and then reads the solid); its reach and coil checks
     // below are this module's own sampled reading and are then not needed.
-    let one_way = (lambda * k.dot(n)).abs()
-        - farthest_bound(loops, refs, frame, o, k, zone)? * n.cross(k).length()
-        > zone;
-    // The samples: each point's offset from the axis and height along it.
+    let speed = (lambda * k.dot(n)).abs()
+        - farthest_bound(loops, refs, frame, o, k, zone)? * n.cross(k).length();
+    let one_way = speed > zone;
     let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
     let split = |p: Point2| {
         let w = lift(p) - o;
@@ -839,6 +876,30 @@ fn across(
         .and_then(Vec3::normalized)
         .ok_or_else(|| refused(ScrewFault::Axis { at: refs(0, 0) }))?
         .as_vec();
+    let cap = TiltCap {
+        origin: frame.origin(),
+        x: *frame.x(),
+        normal: if along { n } else { -n },
+    };
+    // One way, the clearance from the axis read exactly too where every segment is a line, an
+    // arc or a circle (PF1756): then nothing is sampled. A point `p` of the plane is at least
+    // `|p - q| |k . n|` from the axis, `q` where the axis meets the plane, since `p - q` lies
+    // in the plane; the least `|p - q|` over a segment is read in closed form. Every point
+    // moves across the plane at least `speed` per radian, so the turn moves it at least
+    // `speed` times the turn.
+    if one_way && let Some(clear) = clearance(loops, refs, frame, o, k, zone) {
+        clear?;
+        if total * speed <= zone {
+            return Err(refused(ScrewFault::Turns { turns }));
+        }
+        return Ok(Across {
+            radial: first,
+            along,
+            cap,
+            sampled: false,
+        });
+    }
+    // The samples: each point's offset from the axis and height along it.
     let side = k.cross(first);
     let (mut th_lo, mut th_hi) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut a_lo, mut a_hi) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -876,12 +937,80 @@ fn across(
     Ok(Across {
         radial: first,
         along,
-        cap: TiltCap {
-            origin: frame.origin(),
-            x: *frame.x(),
-            normal: if along { n } else { -n },
-        },
+        cap,
+        sampled: true,
     })
+}
+
+/// Whether every segment of `loops` (in `frame`'s plane) keeps more than `zone` off the axis
+/// through `o` along the unit `k`, which crosses the plane, read in closed form: `None` where
+/// a segment is no line, arc or circle (or the axis runs along the plane), else
+/// [`ScrewFault::Axis`] at the first segment that comes within `zone`.
+fn clearance(
+    loops: &[&scx_planar::Loop],
+    refs: &impl Fn(usize, usize) -> SegmentRef,
+    frame: &Frame,
+    o: Point3,
+    k: Vec3,
+    zone: f64,
+) -> Option<Result<(), MakeError>> {
+    let n = *frame.z();
+    let kn = k.dot(n);
+    if kn == 0.0 {
+        return None;
+    }
+    let q3 = o + k * ((frame.origin() - o).dot(n) / kn) - frame.origin();
+    let q = Point2::new(q3.dot(*frame.x()), q3.dot(*frame.y()));
+    let mut out = Ok(());
+    for (l, lp) in loops.iter().enumerate() {
+        for (i, s) in lp.segments().iter().enumerate() {
+            let d = plane_distance(s, q)?;
+            if out.is_ok() && d * kn.abs() <= zone {
+                out = Err(refused(ScrewFault::Axis { at: refs(l, i) }));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The least distance from `q` to a line, arc or circle segment, in closed form; `None` for
+/// any other kind.
+fn plane_distance(s: &Segment, q: Point2) -> Option<f64> {
+    match *s {
+        Segment::Line { start, end } => {
+            let d = end - start;
+            let len2 = d.x * d.x + d.y * d.y;
+            let t = if len2 > 0.0 {
+                (((q - start).x * d.x + (q - start).y * d.y) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some(dist(q, start + d * t))
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let (first, last) = match sense {
+                Sense::Forward => (start, end),
+                Sense::Reversed => (end, start),
+            };
+            let r = 0.5 * (dist(first, centre) + dist(last, centre));
+            let a0 = fmath::atan2(first.y - centre.y, first.x - centre.x);
+            let sweep = ccw_sweep(first - centre, last - centre);
+            let towards = fmath::atan2(q.y - centre.y, q.x - centre.x);
+            let ends = dist(q, first).min(dist(q, last));
+            Some(if within(towards, a0, sweep) {
+                (dist(q, centre) - r).abs().min(ends)
+            } else {
+                ends
+            })
+        }
+        Segment::Circle { centre, radius, .. } => Some((dist(q, centre) - radius).abs()),
+        _ => None,
+    }
 }
 
 /// A bound on how far `loops` (in `frame`'s plane) reach from the axis through `o` along the
@@ -1349,12 +1478,12 @@ impl Plan {
         let refs = |l: usize, i: usize| given_ref(region, l, i);
         let total = TAU * turns;
         let lift = |p: Point2| frame.origin() + *frame.x() * p.x + *frame.y() * p.y;
-        let (origin, axis, radial, along, cap) = if let Some(t) = tilt {
+        let (origin, axis, radial, along, cap, sampled) = if let Some(t) = tilt {
             if !law.is_empty() {
                 return Err(refused(ScrewFault::LawAcross));
             }
             let a = across(&loops, &refs, frame, t, pitch, turns, zone)?;
-            (t.origin, t.axis, a.radial, a.along, Some(a.cap))
+            (t.origin, t.axis, a.radial, a.along, Some(a.cap), a.sampled)
         } else {
             // Which side of the axis the region is on, how near and far it reaches, and its
             // height along the axis.
@@ -1422,6 +1551,7 @@ impl Plan {
                 *frame.x() * side,
                 side > 0.0,
                 None,
+                false,
             )
         };
         // A line's wall is a cylinder where the line runs along the axis: in a meridian plane,
@@ -1444,6 +1574,24 @@ impl Plan {
                 (w - axis * w.dot(axis)).length()
             };
             ((d - axis * dk).length() <= zone).then(|| (0.5 * (rho(a) + rho(b)), rising(dk > 0.0)))
+        };
+        // An arc's wall is a cylinder where the arc is centred on the axis in a plane square to
+        // it (across the helix only; PF1756): the motion turns the arc along its own circle
+        // while it rises, so every point stays at the arc's radius. The cylinder's front is
+        // the sweep's, `S_u x S_v`: with `S_u = k x w + lambda k` and the arc's tangent
+        // `sigma s k x w` (`sigma` the plane's normal along the axis, `s` the arc's sense as
+        // the generator runs), that is `-lambda sigma s w`, outward where `lambda sigma s < 0`.
+        // Square to the axis within the resolution over the arc: its points' distances from
+        // the axis stay within the zone of `r` (`r` times the lean).
+        let lean = frame.z().cross(axis).length();
+        let sigma = frame.z().dot(axis).signum();
+        let lambda = pitch / TAU;
+        let round = |c: Point2, r: f64, sense: Sense| -> Option<(f64, Sense)> {
+            let w = lift(c) - origin;
+            if tilt.is_none() || r * lean > zone || (w - axis * w.dot(axis)).length() > zone {
+                return None;
+            }
+            Some((r, rising(lambda * sigma * sense.sign() < 0.0)))
         };
         let law = if law.is_empty() {
             None
@@ -1485,6 +1633,7 @@ impl Plan {
                     frame,
                     &lift,
                     &axial,
+                    &round,
                     &on,
                 )?);
                 idx.push(at.segment);
@@ -1516,6 +1665,7 @@ impl Plan {
             given,
             breaks: breaks.into_iter().collect(),
             cap,
+            sampled,
             zone,
         }))
     }
@@ -1548,7 +1698,8 @@ impl Plan {
 
 /// Segment `s`'s wall, its generator run along the loop (`along`, the `+x` side of a meridian
 /// plane) or against it; `axial` gives a line's cylinder from its ends as the generator runs,
-/// and `on` whether a point is on the axis.
+/// `round` an arc's or circle's from its centre, radius and sense, and `on` whether a point
+/// is on the axis.
 fn wall(
     s: &Segment,
     at: SegmentRef,
@@ -1556,6 +1707,7 @@ fn wall(
     frame: &Frame,
     lift: &impl Fn(Point2) -> Point3,
     axial: &impl Fn(Point2, Point2) -> Option<(f64, Sense)>,
+    round: &impl Fn(Point2, f64, Sense) -> Option<(f64, Sense)>,
     on: &impl Fn(Point2) -> bool,
 ) -> Result<WallPlan, MakeError> {
     let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
@@ -1591,7 +1743,7 @@ fn wall(
                 range: unit,
                 form: Form::Nurbs(arc),
                 start: lift(p),
-                axial: None,
+                axial: round(centre, 0.5 * (dist(p, centre) + dist(q, centre)), sense),
                 start_on_axis: on(p),
                 on_axis: false,
             })
@@ -1615,7 +1767,7 @@ fn wall(
                 range,
                 form: Form::Nurbs(circle_nurbs(o, a, b)?),
                 start: o + a,
-                axial: None,
+                axial: round(centre, radius, sense),
                 start_on_axis: false,
                 on_axis: false,
             })

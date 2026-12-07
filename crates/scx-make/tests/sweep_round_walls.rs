@@ -198,12 +198,12 @@ fn kinds(made: &Made<SweepFaces>) -> Vec<&'static str> {
 }
 
 /// PF1758: an arc of any extent keeps its closed form on the procedural walls: each arc's
-/// wall holds the conic (not a rational NURBS generator), and the twisted sweep's volume is
-/// the sector's area times the length (every section is the profile turned). The sector
-/// stands off the path's line, so its arcs turn about it and stay procedural.
+/// wall holds the conic (not a rational NURBS generator). The sector stands off the path's
+/// line, twisted and scaled to half (a sweep along the path, not a screw, PF1756), so its
+/// arcs turn about the line and stay procedural; it holds `A L (1 + k + k^2) / 3`.
 #[test]
 fn twisted_part_arcs_keep_their_conic() {
-    let made = swept(&sector_about(Point2::new(1.0, 0.5)), 0.5, 1.0);
+    let made = swept(&sector_about(Point2::new(1.0, 0.5)), 0.5, 0.5);
     for i in [1, 3] {
         let Wall::Face(f) = made.faces.walls[0][0][i] else {
             panic!("wall {i}");
@@ -220,7 +220,7 @@ fn twisted_part_arcs_keep_their_conic() {
             s.generator()
         );
     }
-    let want = sector_area() * LENGTH;
+    let want = swept_volume(sector_area(), 0.5);
     let got = volume(&made.body, 1e-9);
     assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
     checked(&made.body);
@@ -270,12 +270,24 @@ fn scaled_sector_on_the_line_has_cone_arcs() {
     }
 }
 
-/// PF1758(a): an arc whose band would wrap past a whole turn about the line over the length
-/// (its angle and the twist together a turn or more) stays procedural, as does an arc next to
-/// another arc on the line (no wall of another kind beside it to carry its vertex's path).
+/// PF1758(a): on a sweep along the path (scaled a little, so not a screw: PF1756), an arc
+/// whose band would wrap past a whole turn about the line over the length (its angle and the
+/// twist together a turn or more) stays procedural, as does an arc next to another arc on the
+/// line (no wall of another kind beside it to carry its vertex's path). Unscaled, the same
+/// sector is a screw about the line, whose arcs sweep exact cylinders at any twist.
 #[test]
 fn bands_are_decided_up_front() {
     // each arc 120 degrees, the twist 250 degrees: past a turn
+    let made = swept(
+        &sector_about(Point2::new(0.0, 0.0)),
+        250.0_f64.to_radians(),
+        0.9,
+    );
+    assert_eq!(
+        kinds(&made),
+        ["procedural", "procedural", "procedural", "procedural"]
+    );
+    checked(&made.body);
     let made = swept(
         &sector_about(Point2::new(0.0, 0.0)),
         250.0_f64.to_radians(),
@@ -283,8 +295,11 @@ fn bands_are_decided_up_front() {
     );
     assert_eq!(
         kinds(&made),
-        ["procedural", "procedural", "procedural", "procedural"]
+        ["procedural", "cylinder", "procedural", "cylinder"]
     );
+    let want = swept_volume(sector_area(), 1.0);
+    let got = volume(&made.body, 1e-9);
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
     checked(&made.body);
     // a half disc whose round side is two quarter arcs on the line
     let o = Point2::new(0.0, 0.0);
@@ -299,10 +314,10 @@ fn bands_are_decided_up_front() {
             Vec::new(),
         ),
         0.5,
-        1.0,
+        0.9,
     );
     assert_eq!(kinds(&made), ["procedural", "procedural", "procedural"]);
-    let want = PI * 9.0 / 2.0 * LENGTH;
+    let want = swept_volume(PI * 9.0 / 2.0, 0.9);
     let got = volume(&made.body, 1e-9);
     assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
 }

@@ -230,15 +230,42 @@ pub fn chord(ends: (Ivl, Ivl), d2: f64, over: Ivl, h: f64) -> f64 {
 /// turns), and the direct enclosure, the smallest.
 #[must_use]
 pub fn vector_bound<const D: usize>(d: [Jet2; D], ends: (Ivl, Ivl), h: f64) -> f64 {
+    vector_bound_kinked(d, ends, h, 0.0)
+}
+
+/// [`vector_bound`] for a `D` whose first derivative may jump, by at most `kink` in length,
+/// at points inside the piece (a screw's stations of widths equal only to their rounding,
+/// row PF1756), `d` enclosing each side's jets. Against the chord through the ends such a
+/// kink adds at most `h kink / 4` to `D` and `h |D| kink / 2` to `|D|^2`, each added to its
+/// bound; with `kink` nought this is [`vector_bound`].
+#[must_use]
+pub fn vector_bound_kinked<const D: usize>(
+    d: [Jet2; D],
+    ends: (Ivl, Ivl),
+    h: f64,
+    kink: f64,
+) -> f64 {
     let natural = norm(d.map(|j| j.f));
-    let by_d = chord(ends, norm(d.map(|j| j.d2)).mag(), natural, h);
+    let end = ends.0.mag().max(ends.1.mag());
+    // The kink's share goes on the ends' bound, which `chord` adds the curvature's to.
+    let padded = if kink > 0.0 {
+        let e = Ivl::from(round_up(end + round_up(h * kink / 4.0)));
+        (e, e)
+    } else {
+        ends
+    };
+    let by_d = chord(padded, norm(d.map(|j| j.d2)).mag(), natural, h);
     let q = d
         .into_iter()
         .map(|j| j * j)
         .reduce(|a, b| a + b)
         .unwrap_or_else(|| Jet2::lift(0.0));
-    let end = ends.0.mag().max(ends.1.mag());
     let qb = round_up(round_up(end * end) + round_up(round_up(h * h) * q.d2.mag() / 8.0));
+    let qb = if kink > 0.0 {
+        round_up(qb + round_up(round_up(h * natural.mag()) * kink / 2.0))
+    } else {
+        qb
+    };
     let by_q = round_up(qb.sqrt());
     if by_q.is_nan() { by_d } else { by_d.min(by_q) }
 }
@@ -350,5 +377,30 @@ mod tests {
         let b = vector_bound(d, (at(0.0), at(h)), h);
         let truth = 2.0 * crate::fmath::sin(h / 2.0);
         assert!(b >= truth && b <= truth * 1.05, "{b} against {truth}");
+    }
+
+    /// A first derivative that jumps inside the piece (row PF1756): `g(t) = 1 - |t| / 2` over
+    /// `[-1, 1]`, straight on each side, its ends at a half and its middle at one. The plain
+    /// chord bound misses the middle; with the slope's jump of one it is held, and tight.
+    #[test]
+    fn vector_bound_holds_a_kink() {
+        let side = |d1: f64| Jet2 {
+            f: Ivl::new(0.0, 2.0),
+            d1: Ivl::from(d1),
+            d2: Ivl::from(0.0),
+        };
+        let joined = Jet2 {
+            f: Ivl::new(0.0, 2.0),
+            d1: side(0.5).d1.hull(side(-0.5).d1),
+            d2: Ivl::from(0.0),
+        };
+        let ends = (Ivl::from(0.5), Ivl::from(0.5));
+        assert!(vector_bound([joined], ends, 2.0) < 1.0);
+        let b = vector_bound_kinked([joined], ends, 2.0, 1.0);
+        assert!((1.0..=1.0 + 1e-12).contains(&b), "{b}");
+        assert_eq!(
+            vector_bound_kinked([joined], ends, 2.0, 0.0),
+            vector_bound([joined], ends, 2.0)
+        );
     }
 }
