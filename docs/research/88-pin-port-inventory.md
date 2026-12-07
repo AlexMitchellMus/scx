@@ -49918,6 +49918,28 @@ reflection move it as the surface); scx-tess `ids` round trip. No test removed. 
 change: every scx-tess, difftest and downstream test is unchanged but for index conversions and
 `{:?}` in failure messages. sampled: none. retries: none. slow-downs: none (no work added; an
 index conversion is a field copy).
+## tess-model1 slice 2 as built (12-06): PF1668, the base-crate layer rule
+
+SolidCraft links a fixed set of scx crates outside its scx adapter (beside another kernel), so
+those crates must never gain a dependency on scx's topology, modelling or file crates, or on a
+crate outside scx. layers.txt gains a `[base]` section listing them: scx-num, scx-nurbs,
+scx-nurbs-surface, scx-algo, scx-curve, scx-surface, scx-p21, scx-interchange,
+scx-cadir-model, scx-tess-model. `cargo xtask layers` (run by `xtask lint`, so by CI) now
+refuses any dependency of a `[base]` crate (normal, build or dev) on a crate not in `[base]`,
+except a test kit as a dev-dependency (scx-testkit, which never reaches a consumer's build); an
+`[external]` crate is refused too. A `[base]` entry that is not a library, or listed twice, is
+an error. Today every base crate passes unchanged (their normal dependencies are base crates
+only; their dev-dependencies are scx-testkit only).
+
+Expected need for topology or an outside crate: none on current plans. The base crates are the
+numeric, spline, curve and surface layers below scx-brep in layers.txt; nothing planned moves
+topology into them. If a later change needs topology in one of them, the topology part is split
+into its own crate (the scx-cadir-model / scx-tess-model pattern), as the layers.txt comment says.
+
+Tests: xtask `a_base_crate_depends_on_base_crates_only` (base on base and on a dev test kit
+passes; a lower non-base library, an `[external]` crate as normal or dev dependency, a test kit
+as a normal dependency are refused; a non-library or doubled entry is an error). No pin
+function. sampled: none. retries: none. slow-downs: none (a manifest check).
 ## boolean52 slice 1 as built (12-06): PF71 re-check, #24261 and #24264
 
 **Re-check.** PF71 was built in boolean slice 6 (#24261 cradle, #24264 rim sweeps) and the
