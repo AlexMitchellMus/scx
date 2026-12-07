@@ -49709,3 +49709,35 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+
+## boolean50 slice 2 as built (12-07, PF1672): a slit joins an edge where the other side meets itself
+
+A block less an r 2 hole touching its top face along a line (the block meets itself
+there: one edge of four fins) united with an r 2 cylinder standing on that line (a plane
+tangent to two cylinders). The pin builds it at 2000 + 8 pi; main refused
+`NonManifold { at: Face }`. The cylinder's wall loses the tangent contact and is slit along
+it (BO31b), but the slit's check in `build` took an edge of exactly four fins, and here it
+has six.
+
+- `build`: a slit may also join an edge of more than four fins when the slit's face is
+  there twice and every other fin is a kept face of the other side, an even count (the
+  other side's own edge along the line). The fins' order is then the certified
+  `pinch::order_fins` in `edges`, which refuses faces it cannot tell apart. Every other
+  count still refuses as before.
+- One tie rule, kernel-wide: two leaving directions tie within the pair's spread, each
+  fin's `2 kmax rho + TIED / 2`. `scx_check::radial` already spread pairs this way. Now
+  `pinch::order_fins` uses it too (slice 1 had `kmax rho` per fin; the bound where angle
+  and bend disagree becomes `rho`, from `rho / 4`). So do the contract's `is_radial` and
+  `along`, which had a fixed `TIED` (1e-9). With axis offsets of 2.6e-8 and 1e-6 the
+  contract refused the six-fin edge `EdgeNotRadial` while `order_fins` and the full check
+  agreed.
+- Cases. Axis offsets 0, 2.6e-8 and 1e-6, both orders: all six build two solids touching
+  along one six-fin edge. scx gives 2025.1327412287185 in each. The pin gives
+  2025.1327412287183 (offset 0 and 2.6e-8, order 0; offset 1e-6, both orders) and
+  2025.1327412287185 (offset 0 and 2.6e-8, order 1). The closed form is 2025.13274122871834.
+- Tests: `ops_cases::a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it`
+  (six cases: contract, two solids, one six-fin edge, volume to 1e-10). None removed.
+  Test gap: no case reaches the kept refusal for more than four fins with a fin of the
+  slit's own side.
+- sampled: none. retries: none. slow-downs: one pass over the fins of each slit edge,
+  which already ran; not measured. pin-shape: none. solidcore bugs: none.
