@@ -27,6 +27,8 @@ use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 /// The pin's volume of the one feature at 0.4 (#25865's test).
 const PIN_04: f64 = 245.846_268_336_935;
+/// The pin's volume of the one feature at 0.5.
+const PIN_05: f64 = 245.442_112_443_979_82;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -166,7 +168,7 @@ fn chamfers_clear_of_each_other_near_free_ends_build_as_two_features_do() {
 /// The pin's case at 0.4: the bands overlap near both free ends; the pin builds the one
 /// feature in turns, as the chain then the V do here (245.846268336935).
 #[test]
-#[ignore = "PF1886: the V then the chain refused Unrolled Cap"]
+#[ignore = "PF1886: the V then the chain: the chain's rail leaves onto the V's face, refused Cap"]
 fn chamfers_overlapping_near_free_ends_build_as_two_features_do() {
     let [one, chain_v, v_chain] = three_ways(0.4);
     assert!(rel(chain_v, one) < 1e-10, "{chain_v} {one}");
@@ -201,21 +203,28 @@ fn chamfers_overlapping_near_free_ends_build_in_turns() {
 }
 
 /// The pin's case at 0.5 (past the size at which the V's bevel reaches `P`, so the V does
-/// not go first): the chain alone, then the V, give the one feature.
+/// not go first): the chain alone, then the V, give the one feature, at the pin's volume
+/// (the chain's turned end runs on past `P` through the end face there).
 #[test]
-#[ignore = "PF1886: the chain alone refused Unrolled Cap at P"]
 fn chamfers_past_p_build_chain_first() {
     let part = notched_arc_block();
     let (chain, v) = picks(&part);
     let mut all = chain.clone();
     all.push(v);
     let one = chamfer(&part, all, 0.5).unwrap().done.body;
+    assert_eq!(class(&one), Class::Solid);
     let first = chamfer(&part, chain, 0.5).unwrap().done.body;
     let two = chamfer(&first, vec![edge_at(&first, V_AT)], 0.5)
         .unwrap()
         .done
         .body;
-    assert!(rel(vol(&two), vol(&one)) < 1e-10);
+    assert!(
+        rel(vol(&two), vol(&one)) < 1e-10,
+        "{} {}",
+        vol(&two),
+        vol(&one)
+    );
+    assert!(rel(vol(&one), PIN_05) < 1e-9, "{}", vol(&one));
 }
 
 /// The pin: a chamfer whose turns would cut into each other's edges (1.2) stays refused.

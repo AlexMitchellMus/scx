@@ -41,8 +41,9 @@
 //! body's sweep being [`sweep_solid`](crate::sweep_solid). An edge that meets the turn's
 //! axis past its ends is refused, as the pin's `RotOnCurve`
 //! ([`SweepSolidRefusal::MeetsAxis`]). An edge slid other than as a line or a circle along
-//! its axis, an edge turned other than as a line or arc in a plane through the axis (or to a
-//! spindle torus), a face turned about an axis off its plane that the turn does not
+//! its axis, an edge turned whose surface of revolution is not proved sound
+//! ([`SweepSolidUnsupported::TurnedEdge`]), a face turned about an axis off its plane that the
+//! turn does not
 //! carry across it one way, or by a whole turn, a curved face turned, and a curved face slid
 //! that is not proved to cross one way, are not built yet, by name.
 
@@ -121,7 +122,8 @@ enum Move {
 ///   its axis or a curve proved to run one way across the slide,
 ///   [`SweepSolidUnsupported::TurnedEdge`] for one turned other than as a line or arc in a
 ///   plane through the axis, a skew line, or a curve proved to turn into a surface meeting
-///   each parallel once, its face's pcurves' errors
+///   each parallel once (an end on the axis a pole, left at an angle, square to the axis or
+///   along it), its face's pcurves' errors
 ///   ([`SweepSolidError::Make`]), and [`SweepSolidError::Boolean`] where its face cannot be
 ///   ordered among the others at the edge (one that meets them there to second order).
 /// - For a vertex: [`SweepSolidRefusal::OnAxis`].
@@ -805,9 +807,9 @@ fn turned_surface(
         );
     }
     let (a, b) = (rh(p), rh(q));
-    if a.0 < -zone || b.0 < -zone {
-        return Err(meets);
-    }
+    // An end past the axis in the half-plane of a meridian edge: the edge crosses the axis.
+    // (A circle off the meridian is decided below by where it lies, not by this.)
+    let past = a.0 < -zone || b.0 < -zone;
     let frame = |h: f64| {
         Frame::new(origin + axis * h, axis, radial).ok_or(SweepSolidError::Defect {
             why: "a meridian frame has parallel axes",
@@ -815,6 +817,7 @@ fn turned_surface(
     };
     let mm = Length::from_mm;
     Ok(match curve {
+        Curve::Line(_) if past => return Err(meets),
         Curve::Line(_) => {
             if (a.0 - b.0).abs() <= zone {
                 Surface::Cylinder(
@@ -838,15 +841,67 @@ fn turned_surface(
             let z = f.z().as_vec();
             let r = c.radius().mm();
             let centre = f.origin();
-            if (centre - origin).dot(across).abs() > zone
-                || z.dot(axis).abs() * r > zone
-                || z.dot(radial).abs() * r > zone
+            if z.cross(axis).length() * r <= zone {
+                // A circle square to the axis turns in its own plane: its wall is that plane
+                // (the pin's `flat_wall`, a curve turned in a plane square to the axis).
+                // Refused where the arc passes within the zone of the axis: its point nearest
+                // the axis, toward the axis from the centre, `|d - r|` from it.
+                let h = (centre - origin).dot(axis);
+                let toward = origin + axis * h - centre;
+                let d = toward.length();
+                if (d - r).abs() <= zone {
+                    let t = fmath::atan2(
+                        c.sense().sign() * toward.dot(f.y().as_vec()),
+                        toward.dot(f.x().as_vec()),
+                    );
+                    let [lo, hi] = [interval.min(), interval.max()];
+                    let at_end = [lo, hi].iter().any(|&x| {
+                        let gap = (t - x).rem_euclid(TAU);
+                        gap.min(TAU - gap) * r <= zone
+                    });
+                    if at_end || inside(t, interval, zone / r) {
+                        return Err(meets);
+                    }
+                }
+                return Ok(Surface::Plane(Plane::new(frame(h)?)));
+            }
+            if let Some(at) = axes_meet(centre, z, origin, axis, zone)
+                && ((centre - origin).dot(across).abs() > zone || z.dot(radial).abs() * r > zone)
             {
-                // An arc no plane through the axis holds: the pin's `edge_sweep_higher`
-                // turns it as any other curve (`CreateSurfOfRevolution` of its B-spline,
-                // `check_curve_sweep` refusing only a crossing inside it), so it takes the
-                // exact NURBS route of [`revolved`] (a curve off every meridian plane where
-                // [`turns_once`] proves it).
+                // The circle's own axis meets the turn's at `at`: every point of the circle
+                // is `sqrt(r^2 + |centre - at|^2)` from `at`, so it lies on the sphere about
+                // `at`, which the turn carries into itself. Its wall is that sphere (the pin's
+                // rational surface of revolution of the arc, here its exact kind). Refused
+                // where the arc passes through a pole of the sphere, on the axis.
+                let rad = (p - at).length();
+                for pole in [at + axis * rad, at - axis * rad] {
+                    let d = pole - centre;
+                    if d.dot(z).abs() <= zone && (d.length() - r).abs() <= zone {
+                        let t = fmath::atan2(
+                            c.sense().sign() * d.dot(f.y().as_vec()),
+                            d.dot(f.x().as_vec()),
+                        );
+                        let ends = [p, q].iter().any(|x| (*x - pole).length() <= zone);
+                        if ends || inside(t, interval, zone / r) {
+                            return Err(meets);
+                        }
+                    }
+                }
+                let h = (at - origin).dot(axis);
+                return Ok(Surface::Sphere(
+                    Sphere::new(frame(h)?, mm(rad), Sense::Forward).map_err(MakeError::from)?,
+                ));
+            }
+            let off_meridian = (centre - origin).dot(across).abs() > zone
+                || z.dot(axis).abs() * r > zone
+                || z.dot(radial).abs() * r > zone;
+            if !off_meridian && past {
+                return Err(meets);
+            }
+            if off_meridian {
+                // No plane through the axis holds the arc: the Revolution of its exact form
+                // where [`revolved`] proves it turns once (the pin's `wall`, the rational
+                // surface of revolution of the edge's NURBS form).
                 return revolved(
                     e,
                     curve,
@@ -903,6 +958,25 @@ fn turned_surface(
         }
         _ => return Err(off),
     })
+}
+
+/// Where the line through `c` along the unit `z` meets the line through `origin` along the
+/// unit `axis`, within the zone, at an angle to it: the point of the axis nearest the line.
+/// `None` for parallel lines or ones that pass farther apart than the zone.
+fn axes_meet(c: Point3, z: Vec3, origin: Point3, axis: Vec3, zone: f64) -> Option<Point3> {
+    let n = z.cross(axis);
+    let len = n.length();
+    if len <= crate::sweep_solid::PARALLEL {
+        return None;
+    }
+    let w = c - origin;
+    if w.dot(n).abs() / len > zone {
+        return None;
+    }
+    // origin + s axis on the line: (c - origin - s axis) x z = 0, so s = (w x z) . (axis x z)
+    // / |axis x z|^2
+    let s = w.cross(z).dot(axis.cross(z)) / (len * len);
+    Some(origin + axis * s)
 }
 
 /// The exact surface of revolution ([`Revolution`]) of a turned edge that is not a line or a
@@ -1162,15 +1236,19 @@ fn revolution_surface(
 ///
 /// - **Clear of the axis.** The control points less their part along the axis lie more than
 ///   `zone` along one direction (the sum of the unit directions of those off the axis); an
-///   end control point within `zone` of the axis is a pole instead. The curve lies in their
-///   hull, so farther than `zone` from the axis but at a pole, where its tangent, towards the
-///   next control point, leaves the axis. (A tangent touch at a pole needs a curve no plane
-///   holds, since the plane of a planar one holds the axis there; it is not built yet.)
+///   end control point within `zone` of the axis is a pole instead, and the control point
+///   next to a pole may lie within `zone` of the axis too (a tangent touch, the curve leaving
+///   the pole along the axis and turning to a spike, as [`clear_of_axis`] takes it in a
+///   meridian plane; degree two or more, so the curve leaves the axis past it). The curve lies
+///   in their hull, so farther than `zone` from the axis but next to a pole. (A tangent touch
+///   needs a curve no plane holds, since the plane of a planar one holds the axis there.)
 /// - **Its meridian image** `(distance, h)` regular and one-to-one ([`meridian::one_to_one`]):
 ///   the curve split at its knots and at certified turning points of its height or distance,
-///   each piece a graph over one of them, the pieces kept apart. At a pole the distance's
-///   square has no slope, so the height must move there (a curve leaving the pole square to
-///   the axis is not proved).
+///   each piece a graph over one of them, the pieces kept apart. The proof reads the form with
+///   each pole's control point moved onto its foot on the axis (by no more than `zone`, the
+///   resolution's, as the Revolution reads that end as its pole), so the distance's square
+///   has a double root there and a curve leaving the pole square to the axis is a graph over
+///   its distance.
 fn turns_once(
     form: &scx_nurbs::NurbsCurve<3>,
     origin: Point3,
@@ -1190,19 +1268,46 @@ fn turns_once(
     let pole =
         |i: usize| (i == 0 || i == last) && points.get(i).is_some_and(|c| flat(c).length() <= zone);
     let poles = [pole(0), pole(last)];
+    // The control point next to a pole within `zone` of the axis: a tangent touch.
+    let touch = |i: usize| {
+        form.degree() >= 2
+            && last >= 2
+            && ((i == 1 && poles[0]) || (i + 1 == last && poles[1]))
+            && points.get(i).is_some_and(|c| flat(c).length() <= zone)
+    };
     let mut sum = Vec3::ZERO;
     for (i, c) in points.iter().enumerate() {
-        if !pole(i) {
+        if !pole(i) && !touch(i) {
             sum += unit(flat(c))?;
         }
     }
     let d = unit(sum)?;
-    (points
+    if !points
         .iter()
         .enumerate()
-        .all(|(i, c)| pole(i) || flat(c).dot(d) > zone)
-        && meridian::one_to_one(form, origin, axis, zone))
-    .then_some(poles)
+        .all(|(i, c)| pole(i) || touch(i) || flat(c).dot(d) > zone)
+    {
+        return None;
+    }
+    // The pole control points on their feet on the axis, for the meridian proof.
+    let on_axis: Vec<[f64; 3]> = points
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if pole(i) {
+                (Point3::new(c[0], c[1], c[2]) - flat(c)).to_array()
+            } else {
+                *c
+            }
+        })
+        .collect();
+    let snapped = scx_nurbs::NurbsCurve::new(
+        form.knot_vector().clone(),
+        on_axis,
+        form.weights().map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    meridian::one_to_one(&snapped, origin, axis, zone, poles).then_some(poles)
 }
 
 /// Whether the height `h = d . (C - origin)` of the curve `form` (positive weights) along

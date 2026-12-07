@@ -28,6 +28,15 @@
 //! A piece where `M'` vanishes within rounding at an end or the middle (a singular point of
 //! the surface, or a curve folded onto itself) is not proved, and neither is one that
 //! cannot be halved further in the parameter's precision.
+//!
+//! **A pole.** An end of the curve on the axis (its control point on its foot there, as the
+//! caller moves it) is where the surface collapses to a point, not a singular point of the
+//! meridian image to refuse: `rho^2 = |Q|^2 / W^2` has a double root there, so the sign
+//! spline of `(rho^2)'` is zero at that end. A piece holding a pole end skips the singular
+//! test there, and its `(rho^2)'` coefficient at that end is read as that exact zero when it
+//! lies within its rounding: the others past their rounding on one side then prove `rho^2`
+//! strictly monotone inside the piece (a curve leaving the pole square to the axis, as a
+//! sphere's meridian does, its height still).
 
 use scx_num::certified::gamma;
 use scx_num::vector3d::{Point3, Vec3};
@@ -53,6 +62,8 @@ struct Meridian<'a> {
     /// `rho^2 W^2` and `W^2` (`None` for a polynomial curve), on one knot vector.
     p: NurbsCurve<1>,
     w2: Option<NurbsCurve<1>>,
+    /// The parameters of the curve's pole ends within this part.
+    poles: [Option<f64>; 2],
 }
 
 /// What one piece proves: its monotone senses and its box in `(rho, h)`.
@@ -83,12 +94,23 @@ fn restrict<const D: usize>(c: &NurbsCurve<D>, a: f64, b: f64) -> Option<NurbsCu
 }
 
 /// The senses of `d` over a piece: `up` if every coefficient is past `e` above zero, `down`
-/// if every one is past it below.
-fn senses(d: &NurbsCurve<1>, e: f64, up: u8, down: u8) -> u8 {
+/// if every one is past it below. `zero` marks the first and last coefficients that are an
+/// exact zero (a pole end's, module docs) where they lie within `e` of it; the others decide.
+fn senses(d: &NurbsCurve<1>, e: f64, up: u8, down: u8, zero: [bool; 2]) -> u8 {
     let c = d.points();
-    if c.iter().all(|x| x[0] > e) {
+    let last = c.len().saturating_sub(1);
+    let held = |i: usize, x: f64| x.abs() <= e && ((i == 0 && zero[0]) || (i == last && zero[1]));
+    let rest = || {
+        c.iter()
+            .enumerate()
+            .filter(|&(i, x)| !held(i, x[0]))
+            .map(|(_, x)| x[0])
+    };
+    if rest().next().is_none() {
+        0
+    } else if rest().all(|x| x > e) {
         up
-    } else if c.iter().all(|x| x[0] < -e) {
+    } else if rest().all(|x| x < -e) {
         down
     } else {
         0
@@ -96,7 +118,12 @@ fn senses(d: &NurbsCurve<1>, e: f64, up: u8, down: u8) -> u8 {
 }
 
 impl<'a> Meridian<'a> {
-    fn new(form: &'a NurbsCurve<3>, origin: Point3, axis: Vec3) -> Option<Self> {
+    fn new(
+        form: &'a NurbsCurve<3>,
+        origin: Point3,
+        axis: Vec3,
+        poles: [Option<f64>; 2],
+    ) -> Option<Self> {
         let count = form.points().len();
         let weights = form
             .weights()
@@ -199,6 +226,7 @@ impl<'a> Meridian<'a> {
             er,
             p,
             w2,
+            poles,
         })
     }
 
@@ -210,12 +238,17 @@ impl<'a> Meridian<'a> {
 
     /// The piece over `[a, b]`, or `None` where it holds a singular point or cannot be read.
     fn piece(&self, a: f64, b: f64) -> Option<Piece> {
-        if [a, 0.5 * (a + b), b].into_iter().any(|t| self.singular(t)) {
+        let pole = |t: f64| self.poles.contains(&Some(t));
+        if [a, 0.5 * (a + b), b]
+            .into_iter()
+            .any(|t| !pole(t) && self.singular(t))
+        {
             return None;
         }
         let dh = restrict(&self.dh, a, b)?;
         let dr = restrict(&self.dr, a, b)?;
-        let mono = senses(&dh, self.eh, H_UP, H_DOWN) | senses(&dr, self.er, R_UP, R_DOWN);
+        let mono = senses(&dh, self.eh, H_UP, H_DOWN, [false; 2])
+            | senses(&dr, self.er, R_UP, R_DOWN, [pole(a), pole(b)]);
         let form = restrict(self.form, a, b)?;
         let ao = self.axis.dot(self.origin - Point3::ORIGIN);
         let mut h = [f64::INFINITY, f64::NEG_INFINITY];
@@ -284,19 +317,28 @@ fn smooth_parts(form: &NurbsCurve<3>) -> Option<Vec<NurbsCurve<3>>> {
 }
 
 /// Whether `form` (positive weights) turned about the line through `origin` along the unit
-/// `axis` has a regular, one-to-one meridian image (module docs). `zone` is the resolution's:
+/// `axis` has a regular, one-to-one meridian image (module docs), `poles` marking its ends
+/// on the axis (start, end; their control points on their feet). `zone` is the resolution's:
 /// a piece is halved only while its box is wider than the zone, so a curve whose image comes
 /// back within the zone of itself, or turns along its parallels, is not proved after about
 /// `log2(size / zone)` halvings, each keeping only the pieces next to the trouble. The form
 /// is first cut where its derivative jumps ([`smooth_parts`]); the pieces of all the parts
 /// are then one sequence along the curve, each read on its own part's splines.
-pub(super) fn one_to_one(form: &NurbsCurve<3>, origin: Point3, axis: Vec3, zone: f64) -> bool {
+pub(super) fn one_to_one(
+    form: &NurbsCurve<3>,
+    origin: Point3,
+    axis: Vec3,
+    zone: f64,
+    poles: [bool; 2],
+) -> bool {
     let Some(parts) = smooth_parts(form) else {
         return false;
     };
+    let dom = form.domain();
+    let ends = [poles[0].then_some(dom.min()), poles[1].then_some(dom.max())];
     let Some(ms) = parts
         .iter()
-        .map(|f| Meridian::new(f, origin, axis))
+        .map(|f| Meridian::new(f, origin, axis, ends))
         .collect::<Option<Vec<_>>>()
     else {
         return false;
@@ -398,9 +440,9 @@ mod tests {
     fn a_meridian_image_turning_in_both_coordinates_is_one_to_one_short_of_its_crossing() {
         let (o, z) = (Point3::ORIGIN, Vec3::Z);
         // Its distance turns at t = 0, its height at t = +-1/sqrt 3; no crossing.
-        assert!(one_to_one(&loop_cubic(-0.9, 0.9), o, z, 1e-8));
+        assert!(one_to_one(&loop_cubic(-0.9, 0.9), o, z, 1e-8, [false; 2]));
         // Past t = +-1 the image crosses itself: not proved.
-        assert!(!one_to_one(&loop_cubic(-1.2, 1.2), o, z, 1e-8));
+        assert!(!one_to_one(&loop_cubic(-1.2, 1.2), o, z, 1e-8, [false; 2]));
     }
 
     #[test]
@@ -415,6 +457,12 @@ mod tests {
             Some(vec![1.0, w, 1.0]),
         )
         .unwrap();
-        assert!(!one_to_one(&quarter, Point3::ORIGIN, Vec3::Z, 1e-8));
+        assert!(!one_to_one(
+            &quarter,
+            Point3::ORIGIN,
+            Vec3::Z,
+            1e-8,
+            [false; 2]
+        ));
     }
 }
