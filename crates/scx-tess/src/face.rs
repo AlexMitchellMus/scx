@@ -1769,7 +1769,7 @@ fn grid_face(
         mesh,
         face,
         s,
-        grid.scale,
+        grid.mesh,
         chord,
         bound,
         &|_, _, _| false,
