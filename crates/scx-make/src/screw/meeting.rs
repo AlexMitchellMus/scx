@@ -195,11 +195,8 @@ impl Meeting {
     ) -> Result<Option<Self>, MakeError> {
         let res = region.resolution();
         let zone = res.zone().mm();
-        // A whole turn has eight spans or more.
-        let most = scx_surface::Screw::MAX_SPANS;
-        if turns * 8.0 > most as f64 {
-            return Err(refused(ScrewFault::TooFine { spans: most }));
-        }
+        // The spans of every turn together, at most so many per whole turn begun.
+        let most = scx_surface::Screw::most_spans(TAU * turns);
         let lambda = carry.lambda;
         let speed = |r: f64| fmath::hypot(r, lambda);
         // The whole turns and what is left; a last turn whose every point ends within the

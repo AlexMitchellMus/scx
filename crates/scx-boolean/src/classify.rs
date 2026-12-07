@@ -50,6 +50,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Cylinder, Plane, Surface};
 
+use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, face_foot, recorded};
@@ -243,7 +244,13 @@ pub(crate) fn classify(
                 return Err(BooleanError::Defect(BooleanDefect::Draft));
             };
             stop.check()?;
-            let coincidence = ops.coincidence(fm.accuracy(), ft.accuracy());
+            // The faces' accuracies as stage 4 read them where they meet (PF1745).
+            let (pm, pt) = (Parts::of(fm), Parts::of(ft));
+            let [acc_a, acc_b] = match side {
+                Side::A => pair_accuracy(ops, [(fm, &pm), (ft, &pt)], budget, stop)?,
+                Side::B => pair_accuracy(ops, [(ft, &pt), (fm, &pm)], budget, stop)?,
+            };
+            let coincidence = ops.coincidence(acc_a, acc_b);
             let along = Along {
                 curve: &s.curve,
                 span: s.t,
