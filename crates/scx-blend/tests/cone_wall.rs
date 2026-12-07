@@ -250,3 +250,89 @@ fn radius_two_rounds_touch_the_bottom_edge_once_and_take_the_quadrature_s_volume
         );
     }
 }
+
+/// The body less the equal chamfer `d` on the trapezoid turned `turn`, after the check
+/// passes it as a solid, or the refusal.
+fn chamfered(turn: f64, d: f64) -> Result<f64, InsertError> {
+    let doc = Document::default();
+    let (body, edge, _) = wedge_turned(doc, turn);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Chamfer(scx_blend::Chamfer::Equal(Length::from_mm(d))),
+        section: Section::Chord,
+    };
+    let done = blend(&body, &[ask], &mut cx)?.done.body;
+    let report = scx_check::check(&done, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "turn {turn} d {d}: {report:?}");
+    Ok(scx_mass::volume(
+        &done,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value)
+}
+
+/// Row PF1290: a chamfer on the cone wall's ruling, its rail leaving the cone partway over
+/// the far side edge, is the cone wall's region with the chord for its face (the pin's
+/// `trim_sheet_into` trims its sheet as a round's; scx refused it `NotPlane`). Its chord
+/// joins the feet of the ball at the chamfer's offsets, here `d tan(wedge / 2)`, the wedge a
+/// right angle all along the ruling. Each builds valid at the pin's volume (pin 303f928276,
+/// `blend` with `Blend::Chamfer`, every SolidCraft fix) within 1e-9 of it (scx takes off
+/// 2e-8 to 6e-8 less). The pin's own check
+/// fails some of these bodies (docs/12 `cone-wall-round-curves-fail-check`): those marked.
+#[test]
+fn chamfers_on_the_cone_wall_take_the_pin_s_volume() {
+    for (turn, d, pin, pin_valid) in [
+        (0.2, 1.0, 51.299_025_210_270, true),
+        (0.2, 1.5, 41.908_704_499_381, false),
+        (0.3, 0.5, 85.941_041_694_347, true),
+        (0.3, 1.5, 69.432_566_645_322, false),
+        (0.4, 0.5, 115.107_708_361_013, false),
+        (0.4, 1.0, 109.609_847_832_629, true),
+        (0.4, 1.5, 98.338_571_099_306, true),
+        (0.4, 2.0, 79.664_758_226_997, false),
+        (0.6, 1.5, 156.670_384_722_546, true),
+    ] {
+        let v = chamfered(turn, d).unwrap_or_else(|e| panic!("turn {turn} d {d}: {e:?}"));
+        assert!(
+            (v - pin).abs() < 1e-9 * pin,
+            "turn {turn} d {d} (pin valid {pin_valid}): {v} against {pin}"
+        );
+    }
+}
+
+/// A chamfer whose ball's centres fold back on the edge or at its start is refused there, as
+/// the round of the same offset is: at a right-angled wedge the chamfer 2.5's offset is 2.5,
+/// and its centres fold at the round 2.5's station (the pin builds both with 4 or 5 faces
+/// and fails its check on them).
+#[test]
+fn a_chamfer_whose_centres_fold_is_refused_where_the_round_of_its_offset_is() {
+    for d in [2.5, 3.0] {
+        let got = chamfered(0.4, d).unwrap_err();
+        let InsertError::Unrolled { why, .. } = &got else {
+            panic!("d {d}: {got:?}");
+        };
+        let RollWhy::ConeWall {
+            cause: Some(WallCause::Folds { t, .. }),
+            ..
+        } = why
+        else {
+            panic!("d {d}: {why:?}");
+        };
+        let (body, edge, _) = wedge(Document::default());
+        let EdgeShape::Curve { interval, .. } = body.edge(edge).unwrap().shape() else {
+            panic!("the ruling has a curve");
+        };
+        let station = (t - interval.min()) / (interval.max() - interval.min());
+        assert!(
+            (station - fold(d)).abs() < 1e-9,
+            "d {d}: folds at {station}, the closed form {}",
+            fold(d)
+        );
+    }
+}

@@ -52468,6 +52468,53 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - PF820's corpus edge (`short_end.rs`), leans 0.25 and 0.6, both ends, the world's frame and a turned one: rolling-ball and cross-section laws 1 to 1.5 and 1, 1.5, 1 were refused `Crossing` on main; all build, 13/30/19 like the round. A linear ball law is a cone and was already built.
 - **Test** (`scx-blend` `tests/short_end.rs`): `a_law_round_whose_rail_stops_at_the_upright_s_end`: a valid solid, no face's edges crossing, the volume taken between the constant rounds' of radius 1 and 1.5 (each exact), and a constant law's equal to the round's. Changed on purpose (`stepped_chamfers.rs`): `an_edge_between_two_surfaces_is_not_taken_for_a_split` expected the crease front's chamfer and round of 0.5 refused at the step; they now end there on the crease's two faces, the slope's net rail stopping at the first, so the test asserts sound solids (`check`, `contract`) at 0.5 and 1 with the round taking less than the chamfer (the pin's answer on that body was not had: its extrude refused the profile). The smooth front is still refused. No test removed.
 - retries: none. slow-downs: a net end on two faces now pays `exact_net` and `met_between` (one nearest point of the shared edge on the net), and where that edge is not met `short`'s certified crossings and one cut; not measured on a built case (none in the rig moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
+## blend-trim2 port slice 1 as built (12-06, area-blend-trim2-1): PF1290 chamfers on a cone wall
+
+Row PF1290 (`trim_sheet_into`, the pin trims any sheet), after blend-port1 slice 1. The pin
+trims a chamfer's sheet on a plane and a cone holding the edge as a ruling exactly as it trims a
+round's; scx took the cone wall (rows `PT17`, `PF1174`, `PF1302`) for rounds only and refused
+the chamfer `NotPlane`.
+
+**Now.** `crease::section` reads a cone along a ruling as a cone wall under a chord too, and
+`crease::cone_wall` (the closed-form check before any march) takes the ball's two offsets from
+`Size::at_wedge`, the plane's and the cone's (`folds` now takes them apart), instead of a
+round's radius. A chamfer's chord joins the feet of the ball at its offsets, as across two
+planes; the cone's tangent plane is one plane along a ruling, so the wedge and the offsets are
+the same all along the edge. With no fold the region is `scx_blend::cone_wall`'s, unchanged:
+the run's face (here the chord's) between the end stations, the strips and caps exact, one
+Boolean. A fold on the edge or at its start refuses `ConeWall` `Folds` as a round's does.
+
+- `trim_at_creases::FilletSession::trim_sheet_into -> scx_blend::crease::crease` (partial: concave chains whose section changes, where the concave foot rolling across creases is PF1545's crease ring; vertices of over three edges; a cone wall over a chain of more than one edge, or whose other support is not a plane)
+
+**Cases.** No corpus or pin-test case reaches it (the parity table has no pin=built case
+refused on a cone wall, `Concave` or `Crowded`). The case is the cone wall's wedge (the
+trapezoid (0, 0) (5, 0) (10, 10) (0, 10) turned about y) with its ruling chamfered, probed on
+the pin (303f928276, `solidcore_ops::blend::blend`, `Blend::Chamfer`, SolidCraft's fixes):
+TURN 0.2, 0.3, 0.4, 0.6, d 0.5 to 2 all build, and scx now builds every one valid, within 1e-9
+of the pin's volume (scx takes off 2e-8 to 6e-8 less). The pin's own check fails ten of the
+sixteen (docs/12 `cone-wall-round-curves-fail-check`, extended). At 0.4 d 2.5 and 3 the pin
+collapses to 4 or 5 faces, invalid; scx refuses `Folds`, as for the round of that offset.
+Also probed, unchanged and agreeing with the pin: the concave edge whose rail leaves partway
+(`overflow.rs` `a_concave_rail_leaving_partway_is_refused_as_concave`: the pin refuses r 1.5 and
+2 `RailLeavesFace`, scx r 2 `Concave`), and the concave corner edge over a pocket (`end_section.rs`: chamfer 3 and
+5, round 5 refused by both; round 3 built by both at 3989.314165294230).
+
+**Tests added.** `cone_wall.rs`: `chamfers_on_the_cone_wall_take_the_pin_s_volume` (nine
+chamfers, valid, at the pin's volume within 1e-9), and
+`a_chamfer_whose_centres_fold_is_refused_where_the_round_of_its_offset_is` (d 2.5 and 3 refused
+`Folds` at the closed-form station). No pin test covers it (the pin's tests of the cone wall
+are rounds); the pin probe's answers are the truth. None removed.
+
+**Cost.** Refused cases: none newly reached, and the closed-form check does the same work for
+a chord as for a round. Built (newly; refused `NotPlane` on main, at its cost): op only,
+instructions:u best of 3 on one core, the pin's `blend` against scx's `blend`: TURN 0.4 d 1.5
+6.91 G against 0.95 G (7.2x), TURN 0.6 d 1.5 8.02 G against 0.50 G (16.0x), over 1.5x; nearly
+all of it the region's Boolean `B \ W`, as for the cone-wall round (22x to 40x there): docs/13,
+SD8 / PF1231, `// perf:` at the Boolean in `cone_wall.rs`. sampled: none new (the run's face is the certified net the insert builds;
+strips and caps exact). retries: none (a route chosen from the supports' kinds before any
+march, as for the round). slow-downs: the built chamfers at 7.2x and 16.0x the pin's op (above,
+SD8); no corpus case reaches it; case-cost not run (per gate batch, by the coordinator). solidcore bugs:
+`cone-wall-round-curves-fail-check` (extended to chamfers). pin-shape: none.
 
 ## blend-pf5 port slice 1 as built (12-07): PF1746, the crease trim of a cross-section law
 
