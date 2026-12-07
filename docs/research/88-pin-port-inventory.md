@@ -59384,5 +59384,9 @@ refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. 
 - tests: `draft_standing::a_blocks_mitred_rounds_beside_a_boss_delete_to_the_sharp_block`
   (new, closed form). The draft cases of `a_boss_the_round_never_reaches_stays_on_the_top`
   keep their closed forms with no retry. Removed: none.
+- cost (instructions:u, one pinned core, best of 3, op alone = run less the run without the
+  op): the draft of draft_standing "block [0,0]" 34.04M on main (refused delete, then the
+  fallback) -> 23.35M (0.69x). The pin's op not measured (no pin case for this draft); the
+  added work is one vertex set per carrier, read only by the on-and-in-hull test.
 - sampled: none. retries: one scx retry removed (RD54 draft arm); none added.
 - solidcore bugs: none. pin-shape: none.
