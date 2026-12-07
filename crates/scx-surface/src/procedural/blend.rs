@@ -184,12 +184,16 @@ impl BlendSurface {
             ));
         }
         // the section's order (the pin's) and degree in t
-        let (order, section_degree) = match self.base.blend().section() {
-            Section::Chord => (0, 1),
-            Section::Circle => (1, 2),
+        let (order, section_degree, is_fair_g2) = match self.base.blend().section() {
+            Section::Chord => (0, 1, false),
+            Section::Circle => (1, 2, false),
+            Section::Smooth {
+                order: crate::blend::SmoothOrder::G2,
+                fullness: crate::blend::Fullness::Fair,
+            } => (2, 5, true),
             Section::Smooth { order, .. } => {
                 let n = order_of(order);
-                (n, 3 * n + 1)
+                (n, 3 * n + 1, false)
             }
             Section::Conic(_) => {
                 return Err(refuse("blend section past its feet, a conic one"));
@@ -197,7 +201,7 @@ impl BlendSurface {
         };
         let m = section_degree + kv.degree();
         // a Gⁿ section's thumbweight, enclosed over the face (worked out once per ask)
-        let thumbweight = if order >= 2 {
+        let thumbweight = if order >= 2 && !is_fair_g2 {
             Some(self.base.thumbweight().ok_or_else(|| {
                 refuse("blend section past its feet, a G^n one whose thumbweight is not enclosed")
             })?)
@@ -237,11 +241,15 @@ impl BlendSurface {
         for (te, extension) in grown {
             let x = (2.0 * te - t0 - t1).abs() / (t1 - t0);
             let ext = if te < t0 { [te, t0] } else { [t1, te] };
-            let w = match section_weight_range(order, [t0, t1], ext, thumbweight) {
-                Ok(w) => w,
-                Err(SectionWeight::Vanishes) => return Ok(None),
-                Err(SectionWeight::NotProved) => {
-                    return Err(SurfaceError::NotExact { workable: None });
+            let w = if is_fair_g2 {
+                (1.0, 1.0)
+            } else {
+                match section_weight_range(order, [t0, t1], ext, thumbweight) {
+                    Ok(w) => w,
+                    Err(SectionWeight::Vanishes) => return Ok(None),
+                    Err(SectionWeight::NotProved) => {
+                        return Err(SurfaceError::NotExact { workable: None });
+                    }
                 }
             };
             let g = growth(m, x, w, (v_hi, v_lo));

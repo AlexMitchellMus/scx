@@ -447,6 +447,7 @@ enum Layout {
         apart: bool,
     },
     Smooth(usize),
+    FairG2,
 }
 
 impl Layout {
@@ -457,6 +458,7 @@ impl Layout {
             Self::Arc | Self::Conic { .. } => 3,
             Self::TwoArcs => 5,
             Self::Smooth(n) => 3 * n + 2,
+            Self::FairG2 => 6,
         }
     }
 
@@ -655,7 +657,7 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
                 hom(f2, one),
             ]
         }
-        Layout::Smooth(_) => return None,
+        Layout::Smooth(_) | Layout::FairG2 => return None,
     })
 }
 
@@ -1269,6 +1271,7 @@ fn exact_controls(
 ) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
     match layout {
         Layout::Smooth(n) => smooth::controls(blend, n, sol, o, memo),
+        Layout::FairG2 => smooth::controls(blend, 2, sol, o, memo),
         _ => controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries),
     }
 }
@@ -1769,7 +1772,7 @@ fn certify(
     allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
-    if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
+    if matches!(layout, Layout::Smooth(_) | Layout::FairG2) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
     let (Some(ea), Some(eb)) = (&a.after.exact, &b.below().exact) else {
@@ -2234,6 +2237,10 @@ impl Blend {
                 k: rho.get() / (1.0 - rho.get()),
                 apart: matches!(self.size(), Size::Offsets([a, b]) if a != b),
             },
+            Section::Smooth {
+                order: super::SmoothOrder::G2,
+                fullness: super::Fullness::Fair,
+            } => Layout::FairG2,
             Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
         }
     }

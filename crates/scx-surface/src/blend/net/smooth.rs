@@ -31,10 +31,10 @@ use scx_num::vector3d::Vec3;
 use super::ser::{D1, K, Ser};
 use super::{Hom, Solved, station};
 use crate::Surface;
-use crate::blend::section::SectionMemo;
 use crate::blend::section::form::form_in;
 use crate::blend::section::tay::Tay;
-use crate::blend::{Blend, Fullness, Section};
+use crate::blend::section::{FAIR_G2_ALPHA, FAIR_G2_CURV, FAIR_G2_TWO_ALPHA, SectionMemo};
+use crate::blend::{Blend, Fullness, Section, SmoothOrder};
 
 /// The coefficients of `e` kept: `e^0` to `e^4`, what the form of order 4 takes.
 const E: usize = 5;
@@ -243,6 +243,9 @@ pub(super) fn has_series(blend: &Blend) -> bool {
             Section::Smooth {
                 fullness: Fullness::EqualArea,
                 ..
+            } | Section::Smooth {
+                order: SmoothOrder::G2,
+                fullness: Fullness::Fair,
             }
         )
 }
@@ -364,6 +367,36 @@ pub(super) fn controls(
         .all(|v| [v.x, v.y, v.z].iter().all(Ser::is_finite))
     {
         return Err(Fail::Over);
+    }
+
+    if matches!(
+        blend.section(),
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::Fair,
+        }
+    ) {
+        let a = Ser::lift(FAIR_G2_ALPHA);
+        let a2 = Ser::lift(FAIR_G2_TWO_ALPHA);
+        let k = Ser::lift(FAIR_G2_CURV);
+        let one = Ser::lift(1.0);
+        let pts = [
+            c1[0],
+            c1[0] - c1[1] * a,
+            c1[0] - c1[1] * a2 + c1[2] * k,
+            c2[0] - c2[1] * a2 + c2[2] * k,
+            c2[0] - c2[1] * a,
+            c2[0],
+        ];
+        let mut out = Vec::with_capacity(6);
+        for p in pts {
+            let h: Hom<Ser> = [p.x, p.y, p.z, one];
+            if !h.iter().all(Ser::is_finite) {
+                return Err(Fail::Over);
+            }
+            out.push(h);
+        }
+        return Ok(out);
     }
 
     let (ws, cos) = weight_series(n, sol, memo).ok_or(Fail::Over)?;

@@ -278,6 +278,8 @@ pub enum Fullness {
     EqualArea,
     /// The section's radius of curvature at its middle (parameter 1/2) is this length.
     MiddleRadius(Length),
+    /// A fair, unimodal polynomial degree-5 G2 section (closed-form, no quadrature).
+    Fair,
 }
 
 /// A conic section's shape factor, `0 < rho < 1` (`1/2` a parabola, `√2 - 1` the circle

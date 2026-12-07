@@ -305,6 +305,27 @@ fn circle(wedge: &Wedge) -> Result<NurbsCurve<3>, SectionError> {
     curve(2, knots, &points, Some(vec![1.0, h1, 1.0, h2, 1.0]))
 }
 
+/// Fair unimodal G2 polynomial quintic Bézier handle length (`3/8`, exact in IEEE 754):
+/// guarantees monotonically increasing curvature from foot to midpoint across 10°–170°.
+pub(super) const FAIR_G2_ALPHA: f64 = 0.375;
+/// `2 * FAIR_G2_ALPHA`.
+pub(super) const FAIR_G2_TWO_ALPHA: f64 = 0.75;
+/// `2.5 * FAIR_G2_ALPHA^2` (`45/128`, exact in IEEE 754) for exact 2nd-order foot jet contact:
+/// `B''(0) = 20 (P2 - 2 P1 + P0) = (5 * alpha)^2 * (2 * c_2)`.
+pub(super) const FAIR_G2_CURV: f64 = 0.351_562_5;
+
+/// Fair unimodal G2 section: a degree-5 polynomial Bézier matching both feet's 2nd-order jets.
+fn fair_g2_curve(jets: &[[Vec3; feet::JETS]; 2]) -> Result<NurbsCurve<3>, SectionError> {
+    let [c0, c1] = jets;
+    let p0 = c0[0];
+    let p1 = c0[0] - c0[1] * FAIR_G2_ALPHA;
+    let p2 = c0[0] - c0[1] * FAIR_G2_TWO_ALPHA + c0[2] * FAIR_G2_CURV;
+    let p3 = c1[0] - c1[1] * FAIR_G2_TWO_ALPHA + c1[2] * FAIR_G2_CURV;
+    let p4 = c1[0] - c1[1] * FAIR_G2_ALPHA;
+    let p5 = c1[0];
+    bezier(&[p0, p1, p2, p3, p4, p5], None)
+}
+
 /// The Gⁿ section of order `n` at weight `w` from the feet's jets.
 fn smooth_curve(
     n: usize,
@@ -402,6 +423,22 @@ fn smooth(
                 weight: Some(w),
                 proved: None,
             })
+        }
+        Fullness::Fair => {
+            if n == 2 {
+                Ok(SectionCurve {
+                    curve: fair_g2_curve(&jets)?,
+                    weight: None,
+                    proved: None,
+                })
+            } else {
+                let w = 0.4;
+                Ok(SectionCurve {
+                    curve: smooth_curve(n, w, &jets)?,
+                    weight: Some(w),
+                    proved: None,
+                })
+            }
         }
     }
 }
