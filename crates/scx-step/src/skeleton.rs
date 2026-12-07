@@ -11,7 +11,7 @@ use crate::SolidOrSheet;
 /// What a shell is to its body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellRole {
-    /// The outer shell of a solid.
+    /// The outer shell of a solid: of one of its lumps where a solid has several.
     Outer,
     /// A void of a solid (`BREP_WITH_VOIDS`).
     Void,
