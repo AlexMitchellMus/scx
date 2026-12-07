@@ -524,16 +524,43 @@ fn tilted_polygon(degrees: f64, offset: [f64; 3], corners: [[f64; 2]; 4]) -> Sec
     Section::new(frame, sides)
 }
 
-/// The pin's `matched_sections_on_turned_planes_keep_their_starts_through_the_skin`: a square
-/// on z = 0 from its corner (10, -10, 0) and a square on a plane tilted about x, wound the same
-/// way and given from the corner a quarter turn on, tilted 30 degrees above the first square
-/// and 40 degrees beside it. The pin joins each corner to the corner given in the same place;
-/// the free loft restarts the second loop at the corner nearest the first. Not ported as the
-/// pin has it: scx's loft restarts as the free loft does, so the test holds the body valid and
-/// the free loft's, and each corner of the first joined as the free loft's skin joins them (the PF123 slice 4 gap, a start kept under a default leave, is left as it is).
+/// The pin's `matched_sections_on_turned_planes_keep_their_starts_through_the_skin` (PF1814): a
+/// square on z = 0 from its corner (10, -10, 0) and a square on a plane tilted about x, wound the
+/// same way and given from the corner a quarter turn on, tilted 30 degrees above the first square
+/// and 40 degrees beside it. The pin's `loft_leaving` keeps the starts of the sections it is handed
+/// (its contract: sections the match has already paired); its test hands it these as drawn, which
+/// no match gives, and gets the corners joined 0, 1, 2, 3. scx's [`loft`] is the pin's app route:
+/// the match (`match_loft_sections`, `match_loft_section_runs` with a connector) and then the skin
+/// that keeps the match's starts. Run on the pin at 303f928276, that route joins the first square's
+/// corners to the second's 3, 0, 1, 2 (30 degrees: the corner nearest) and 0, 3, 2, 1 (40: the
+/// second loop turned round, it faces back from the step), with a default leave, a strength and the
+/// free loft alike; a connector through both squares' first corners joins 0, -, 1, 2 at 30 degrees
+/// (the match cuts both squares at a lone vertex) and changes nothing at 40. These joins, and the
+/// pin's volumes, are what this holds scx to.
 #[test]
-fn squares_on_turned_planes_start_where_the_loft_starts_them() {
-    for (degrees, offset) in [(30.0f64, [0.0, 0.0, 20.0]), (40.0, [0.0, 40.0, 6.0])] {
+fn squares_on_turned_planes_join_as_the_pins_match_and_skin_join_them() {
+    use scx_make::loft::SectionPoint;
+    // (degrees, offset, joins and volume without the connector, joins and volume with it), the
+    // pin's figures.
+    let cases = [
+        (
+            30.0f64,
+            [0.0, 0.0, 20.0],
+            [Some(3), Some(0), Some(1), Some(2)],
+            6135.110453162178,
+            [Some(0), None, Some(1), Some(2)],
+            5677.503678819661,
+        ),
+        (
+            40.0,
+            [0.0, 40.0, 6.0],
+            [Some(0), Some(3), Some(2), Some(1)],
+            4047.979631719682,
+            [Some(0), Some(3), Some(2), Some(1)],
+            4047.979631719682,
+        ),
+    ];
+    for (degrees, offset, plain, plain_vol, through, through_vol) in cases {
         let first = tilted_polygon(
             0.0,
             [0.0; 3],
@@ -544,12 +571,6 @@ fn squares_on_turned_planes_start_where_the_loft_starts_them() {
             offset,
             [[8.0, 8.0], [-8.0, 8.0], [-8.0, -8.0], [8.0, -8.0]],
         );
-        let left = leaving(&[first.clone(), second.clone()], [Leave::default(); 2])
-            .unwrap()
-            .body;
-        assert_valid(&left);
-        let was = free(&[first, second]);
-        assert_eq!(vol(&left), vol(&was), "tilted {degrees}");
         let (c, s) = (
             fmath::cos(degrees.to_radians()),
             fmath::sin(degrees.to_radians()),
@@ -558,27 +579,52 @@ fn squares_on_turned_planes_start_where_the_loft_starts_them() {
         let corners = [(10.0, -10.0), (10.0, 10.0), (-10.0, 10.0), (-10.0, -10.0)]
             .map(|(x, y)| Point3::new(x, y, 0.0));
         let given = [at(8.0, 8.0), at(-8.0, 8.0), at(-8.0, -8.0), at(8.0, -8.0)];
-        let joined = |b: &Brep, from: Point3, to: Point3| {
-            b.edges().any(|e| {
-                let (a, z) = (e.start().point(), e.end().point());
-                (a.distance(from) < 1e-6 && z.distance(to) < 1e-6)
-                    || (a.distance(to) < 1e-6 && z.distance(from) < 1e-6)
+        // For each corner of the first square, the corner of the second an edge joins it to.
+        let joins = |b: &Brep| {
+            corners.map(|from| {
+                (0..4).find(|&j| {
+                    b.edges().any(|e| {
+                        let (a, z) = (e.start().point(), e.end().point());
+                        (a.distance(from) < 1e-6 && z.distance(given[j]) < 1e-6)
+                            || (a.distance(given[j]) < 1e-6 && z.distance(from) < 1e-6)
+                    })
+                })
             })
         };
-        // The free loft's skin, not the pin's matched one (0, 1, 2, 3): beside the first
-        // square (40 degrees) it turns the second loop round, as the pin's doc says of the
-        // skin of unmatched sections; above it (30) it starts at the corner nearest.
-        let want = if degrees < 35.0 {
-            [3, 0, 1, 2]
-        } else {
-            [0, 3, 2, 1]
+        let sections = [first, second];
+        let start = SectionPoint {
+            segment: 0,
+            fraction: 0.0,
         };
-        for (i, &c0) in corners.iter().enumerate() {
-            assert!(
-                joined(&left, c0, given[want[i]]),
-                "tilted {degrees}: no edge joins corner {i} to corner {}",
-                want[i]
-            );
+        let held = [
+            LoftEnd::Leave(Leave::default()),
+            LoftEnd::Leave(leave(0.0, 1.2)),
+        ];
+        for (connectors, want, pin_vol) in [
+            (Vec::new(), plain, plain_vol),
+            (vec![vec![start; 2]], through, through_vol),
+        ] {
+            let base = Loft::new().with_connectors(connectors.clone());
+            for how in [base.clone()]
+                .into_iter()
+                .chain(held.map(|e| base.clone().with_ends(e, e)))
+            {
+                let what = format!("tilted {degrees}, {:?}, {:?}", how.ends, how.connectors);
+                let made = loft(
+                    &sections,
+                    &how,
+                    &mut PlainCx::new().cx(&Document::default()),
+                )
+                .unwrap()
+                .body;
+                assert_valid(&made);
+                assert_eq!(joins(&made), want, "{what}");
+                let v = vol(&made);
+                assert!(
+                    (v - pin_vol).abs() < 1e-9 * pin_vol,
+                    "{what}: {v} against the pin's {pin_vol}"
+                );
+            }
         }
     }
 }
