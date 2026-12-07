@@ -487,9 +487,18 @@ pub(crate) fn run(
     };
     // a ball that stands still is run along its own great circle; where its zone is open at
     // an end, refused before the march, naming the size below which it rolls (row `PF952`)
+    // or, between two cylinders of its radius whose axes meet, along one of the two great
+    // circles of its lune, the round vanishing at the lune's tip (`tip`, pin #26424)
+    let mut tip = None;
     let still = match shape {
         Some(_) => None,
-        None => still::turned(ask, &side, budget, stop)?,
+        None => match still::turned(ask, &side, budget, stop)? {
+            Some(t) => Some(t),
+            None => still::lune(ask, &side, budget, stop)?.map(|(t, end)| {
+                tip = Some(end);
+                t
+            }),
+        },
     };
     let margin = ask.body.edge(ask.edge).map_or(0.0, |e| {
         crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, e)
@@ -597,7 +606,34 @@ pub(crate) fn run(
             None => (lim, TraceEnd::RunsOut { t: lim }),
         }
     };
+    // a lune's rails run from the joined end's section to the tip on their faces, met there
+    // by the faces' own edges, which they touch: no crossing is cut
+    let tip_vertex = tip.and_then(|end| {
+        let e = ask.body.edge(ask.edge)?;
+        let v = if end == 0 { e.start() } else { e.end() };
+        Some((end, v.id()))
+    });
+    if tip.is_some() && tip_vertex.is_none() {
+        return Ok(None);
+    }
     for (j, rail) in rails3.iter().enumerate() {
+        if let Some((tip_end, vertex)) = tip_vertex {
+            for end in 0..2 {
+                let (t_end, how) = if end == tip_end {
+                    let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
+                    (lim, TraceEnd::Vanishes { vertex })
+                } else {
+                    unmet(end)
+                };
+                if let (Some(run), Some(e)) = (rails.get_mut(j), ends.get_mut(j))
+                    && let (Some(x), Some(y)) = (run.get_mut(end), e.get_mut(end))
+                {
+                    *x = t_end;
+                    *y = how;
+                }
+            }
+            continue;
+        }
         let Rail3::Curve(rail) = rail else {
             // a pole crosses no edge: it holds to the limits, as the other rail's run
             for end in 0..2 {
@@ -1409,6 +1445,27 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
         }
         _ => return None,
     })
+}
+
+/// The mirror image of a circle spine in the plane that takes its point at `t0` to `foot`,
+/// point for point by the spine's own parameter: a still ball's lune's second rail
+/// ([`still::lune`], pin #26424). A reflection turns the frame's handedness, so the image's
+/// z is the reflected z reversed. `None` for another spine, or `foot` at the spine's point.
+pub(crate) fn mirrored(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
+    let Curve::Circle(c) = spine else {
+        return None;
+    };
+    let p = spine.point(t0);
+    let m = (p - foot).normalized()?.as_vec();
+    let mid = p + (foot - p) * 0.5;
+    let turn = |v: Vec3| v - m * (2.0 * v.dot(m));
+    let f = c.frame();
+    let o = f.origin();
+    let image = mid + turn(o - mid);
+    let frame = Frame::new(image, -turn(f.z().as_vec()), turn(f.x().as_vec()))?;
+    Some(Curve::Circle(
+        Circle::new(frame, c.radius(), c.sense()).ok()?,
+    ))
 }
 
 /// The intervals over which [`coaxial`] checks its spine lies on one circle about the axis.

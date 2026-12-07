@@ -55361,6 +55361,13 @@ Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_cross
 None removed.
 
 sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+## ledger-blend-4 slice 1 as built (12-06): PF1862 equal-radius lune (pin #26424 part 3)
+
+- **Case.** Right-kite prism, top legs rounded r = 2 mitred, then the apex edge and the mitre seam rounded R = r in one call (scx-blend tests/acute_mitre_seam.rs, the pin PR's test). Both legs' offsets collapse onto their axes, which meet, so the ball stands still: the pin's fix 3 (`fillet_exact::ball_zone_state` takes two intersecting collapsed `Line` offsets as `ClosedPointBall`, `fixed_centre` by `lines_meet`). scx refused it with `Station Undecided` at the seam's middle (the station system is singular).
+- **Built.** `closed::still::lune`: where `Blend::exact` is a sphere whose centre is on both cylinders' axes, the edge lies in a plane bisecting the axes, one end is on both great circles (the tip) and the other is joined, the run goes along the great circle on support 0 (as `turned`) and the rail on support 1 is its mirror image on the same parameter (`closed::mirrored`). The tip end is `TraceEnd::Vanishes` (no crossings cut: the rails touch the faces' own edges there), so the plan's `EndKind::Vanishes` writes the collapsed rib (BL52d). The sphere is framed with its pole at the tip. `geom::analytic_rail` reads the mirrored rail; `round_section` takes a still lune's sections as the ball's arc between the rails (no station solved).
+- **Results.** 30, 45, 60, 90, 120 deg at R = r: Solid, `[10, 22, 13]` (the pin's `[10, 21, 13]` and the collapsed rib, MK2), volume equal to the closed form to 1e-9 and to the pin's (45 deg: scx 6514.447679543015, pin 6514.447679543016).
+- **Cost** (instructions:u, op only, best of 3, one core): scx 57.5M / 48.3M / 41.2M / 38.0M / 22.0M against the pin's 785M / 766M / 699M / 676M / 556M (30 / 45 / 60 / 90 / 120 deg). Main refused these cases.
+- **Left (PF1862).** 0.85r to 0.99r: `Unrolled { Off, NotLine }` (the Off route reads only lines and circles); 0.995r, 0.999r: the station next to the still ball is undecided. Those tests stay ignored.
 
 ## ledger-surface-3 port slice 2 as built (12-06)
 
