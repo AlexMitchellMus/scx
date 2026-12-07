@@ -3,7 +3,7 @@
 // (pin 08ddd4cd09), which has no upstream; with the guide loop `Source::fit` and its `FitError`
 // from solidcore-ops `form_fill/rechart.rs`.
 // Changes: the pin's `Tensor` is a `NurbsSurface<3>`; its exact restriction (`restricted`, by
-// the pin's `pcurve::segment_guide` per row) is `NurbsSurface::restrict`; its closest point
+// the pin's `pcurve::segment_guide` per row) is `NurbsSurface::restrict_direct`; its closest point
 // (`uv::project_with` from cached starts) is the certified `scx_surface::Surface::invert`,
 // charged to a `Budget`, so a projection that fails is an error where the pin dropped the
 // station from the first pass; `append_guides` returns the grown list (ops' form) where the
@@ -17,7 +17,7 @@
 //! | `point(degree, knots, count, controls, uv, components)` | [`point`] |
 //! | `Trim`, `trim`, `quarters`, `rectangle`, `inside` | [`Trim`], [`trim`], [`quarters`], [`rectangle`], private `inside` |
 //! | `atlas_domains` | [`atlas_domains`] |
-//! | `restricted` | `NurbsSurface::restrict` |
+//! | `restricted` | `NurbsSurface::restrict_direct` (direct factors, as `segment_guide`) |
 //! | `singular_corner` | [`singular_corner`] |
 //! | `Source::{new, domain, point, frame, nearest, guides, measure}`, private `stations` | [`Source`] |
 //! | `check_guide_sizes`, `append_guides` | [`check_guide_sizes`], [`append_guides`] |
@@ -772,7 +772,7 @@ mod tests {
         let original = atlas_quarter_cylinder();
         let before = original.clone();
         let crop = original
-            .restrict(&Extent2d::from_bounds(3., 0., 5., 2.).unwrap())
+            .restrict_direct(&Extent2d::from_bounds(3., 0., 5., 2.).unwrap())
             .unwrap();
         assert_eq!(crop.knots(ParamAxis::U).first(), Some(&3.));
         assert_eq!(crop.knots(ParamAxis::U).last(), Some(&5.));
@@ -798,7 +798,7 @@ mod tests {
         assert_eq!(original, before);
         assert!(
             original
-                .restrict(&Extent2d::from_bounds(1., 0., 5., 2.).unwrap())
+                .restrict_direct(&Extent2d::from_bounds(1., 0., 5., 2.).unwrap())
                 .is_err()
         );
         assert!(Extent2d::from_bounds(3., f64::NAN, 5., 2.).is_none());
