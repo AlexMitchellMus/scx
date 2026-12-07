@@ -58837,6 +58837,24 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
 - Test: `slot_in_revolved_body::rounds_at_the_pins_named_size_build_as_the_pin`. At the size the pin's #18506 refusal names, 1.438613690711697, the one-piece wall's round builds at the pin's volume 8701.369850788946 and all three wall edges at 8676.5763542222 (pin probe on the app's body), each a sound solid within 1e-9 relative. scx builds both on main. Removed: none.
 - Ledger: `edge_refusals::untraced_round_leaves_its_face` -> ported (`insert::reaching_fit` + `fit::wholly_off_face`) and `largest_round_reaching_its_face` -> ported (`fit::largest_reaching_face`), built by ledger-blend-24 slice 2. Notes only, still partial: `tangent_rollover::sections` / `is_ball_at` (the #18506 use is `fit::section_at`; the past-domain read is PF1929), `chain_seams::chain_seam_turns` / `seam_turns_for_open_round` (the #25928 delta, the sphere branch, is replaced by the one pass of ledger-blend-7/8; the open-round arm's conditions are not yet checked against the pin's overflow and roll-over steps).
 - sampled: none. retries: none. slow-downs: none (a test and the ledger only; the new test takes 36 s, as the file's other built cases). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-28 port slice 1 as built (12-06, area-ledger-offset28-1): PF1960, a round running out convex onto a face drops
+
+- Case: the spline prism (lines (0,0)-(20,0)-(20,10), the cubic over (15,16) and (5,16) to (0,10), 10 high) with only its three straight top edges rounded 1 (scx and the pin both 2621.498066838149), shelled -2. Each round of edges x = 20 and x = 0 runs out at the spline wall onto it convex (neither tangent nor concave), so `drop::collapsing` dropped nothing and `blends` refused the three rounds as a chain (Unsupported Blend{Chain}). The pin (303f928276) builds 1708.8003516571837.
+- Pin route: the executive drops every collapsing face and mates its neighbours across it (`edgeuse_across_collapsed_face`), with no tangency test. scx keeps its proof up front: `drop::collapsing` now also takes an edge convex all along at an end of a cylinder or torus round (not along a ruling) when the round has a tangent rail. Why the cavity holds: with `B'` the body without the rounds, `open_r(B') ⊆ B ⊆ B'` (the round's material lies in its supports' corner beyond its ball's centre line, where no ball of radius r inside `B'` reaches), and eroding by `t >= r` gives the same cavity for all three. A face with no tangent rail (a thin boss's wall, whose offset also collapses) is not dropped.
+- Truth: cavity = 6 x the profile inset by 2 (the cubic's parallel curve), 912.697739; scx 912.697734546 (5e-9 relative), the pin 912.6977151809. Class Solid.
+- Ledger (notes only, both stay partial for procedural neighbours): `offset_executive::p1::OffsetExecutive::edgeuse_across_collapsed_face`, `offset_geometry_creation::OffsetGeometryCreation::edgeuse_across_collapsed_face`.
+- Tests: `offset_drop::a_spline_prism_s_straight_top_edges_rounded_shelled_past_their_rounds` (closed form + pin), `drop::tests::a_thin_boss_wall_is_not_dropped_as_a_round` (the guard). `spline_prism_rounded` takes `spline_too`. Removed: none. scx-offset drop/shell filter 229/229; t_rig 7/7 (no line moved).
+- Cost (instructions:u, op only, best of 3): scx 4430.0M vs the pin 7104.4M (0.62x). The case was refused before.
+- Probe note: the LO25 pin probe picked edges by record index but called `blend` (native indices); the spline figures in PF1955 were for other edges (corrected with `blend_ordered`). Re-run for the holed-block cases: the cavities are unchanged (1656, 1702.3539967061524, 2024.7611019615306 x2); only the cyl outer+rim body changes (5662.745119800206, shell 3637.9840178386758), relevant to LO25-1's test note when it lands.
+- sampled: none. retries: none. slow-downs: none (one convex_along read per non-tangent end edge of a collapsing face, already read for concave ends). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-28 port slice 2 as built (12-06, area-ledger-offset28-2): torus lenses are parity (test + ledger)
+
+- The offset-19 leftover "empty_lens tori": scx's lens route takes spheres, cylinders, cones and NURBS faces, not a torus. Pin probes (303f928276): the cylinder r10 h20 with its top rim cut by a torus about a vertical axis, material outside (less the torus of major 19, minor 2 about (-30, 0, 20)) or inside (meeting the torus of major 30, minor 28 about (-25, 0, -6)), shelled closed. Short of the event both build the same: outside 894.4324089307388 / 1699.5714173593144 / 3061.237630309453 at d 0.5 / 1 / 2, inside 887.6376297642397 / 3039.4519720733797 / 5458.688278293337 at 0.5 / 2 / 5 (scx within 1e-9, and to the moved cylinder cut by the torus of minor rho -/+ d). Past it (outside d > 3, inside d > 5.9) the pin refuses (`OffsetRefused LoopGapUncertified`) and scx refuses `TopologyChanges`: parity, so no port; a torus lens would go beyond the pin.
+- Test: `offset_topology::a_torus_cut_rim_lens_shells_as_the_pin` (built cases to the construction and the pin; past the event the typed refusal, with the pin's refusal noted). Removed: none.
+- Ledger (notes, both stay partial): `empty_lens::lens`, `empty_lens::OffsetExecutive::eliminate_empty_lenses`.
+- Cost: no code changed. sampled: none. retries: none. slow-downs: none (a test, 1.7 s). solidcore bugs: none. pin-shape: none.
 ## ledger-ssi-8 port slice 1 as built (12-06)
 
 Builder ledger-ssi-8, branch `area-ledger-ssi8-1`. Row: the last open part of the pin's boundary start step.
@@ -59127,6 +59145,44 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+## ledger-offset-29 port slice 1 as built (12-06)
+
+The pin's step_gaps #21215 curved bridge chain (close_loop_gap's trim and bridge arms,
+plane_section_bridge, held_section, cap_vertex_gaps' chaining, widen_face_over_polygon and their
+helpers), mapped by dispatch.
+
+- Dispatch, from an instrumented pin (every solidcore-ops unit test, 748, and solidcore's offset
+  tests, 272): plane_section_bridge makes a bridge only in #21215 (t 2 and 6; at each split
+  corner the section of the flare round's offset by the tube's top plane z = 98 - t, or its side
+  plane x = t, between the two corner points), cube_with_fillet_punctured_by_chamfered_hole (the
+  bridge is bordered by an edge of another face: no polygon) and
+  a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis.
+  widen_face_over_polygon takes the polygon only in #21215; the only cap_gap_polygon made is
+  straight-sided (a_frustum_on_a_ledge_tangent_into_its_wall, PT16c). No pin test makes a cap
+  polygon with a curved side.
+- scx builds all of these through scx_local::replace::split: the curved corner split's ridge
+  edge is the section of the two ridge faces between the corners A and B (ridge_curve), which
+  is the pin's bridge, put into both faces' loops at once (the pin's trim to the gap's end, the
+  bridge, and the widened plane face). #21215 at 2: the pin's corner points and volume
+  (offset_tube_flare.rs).
+- Ported: held_section -> split::held_piece. ridge_curve took the piece nearest the corners'
+  midpoint; it now takes the one open piece holding both corners on its span: a closed piece
+  (two ways between the corners) is passed over, and two pieces through both leave the ridge
+  ambiguous, so the gap is refused as the pin refuses the bridge (LoopGapUncertified). Feet are
+  read on each piece's span (Curve::foot_within), as the pin's closest_on reads its interval.
+- Not needed: kink_at (the ridge is its own edge), GapSegment::joins, bordered_elsewhere,
+  curved_side_coincides, exactly_reversed, only (polygon chaining and matching: the split builds
+  one edge of both faces). reversed: Curve::reversed.
+- Left: cap_gap_polygon's curved arm and curved_area_vector (no pin case reaches them),
+  on_a_face_of, split_edges_at_step_corners(_in) / between_vertices.
+- Tests: split::tests::a_section_piece_through_both_corners_is_the_ridge_run_from_the_first,
+  a_closed_piece_a_second_piece_or_one_off_a_corner_is_no_ridge. The scx-offset files that reach
+  the split (offset_tube_flare, pin_fix_pf756, shell_corner_lobes, half_ball_poles, pin_fix_pf44,
+  draft_edge_flip, shell_pin_cases, pf87_shells, offset_split_corner, offset_coplanar_corner):
+  53 pass.
+- Cost: one more inversion per section piece than the nearest-piece pick (two per piece instead
+  of one per piece plus two), only where a split corner has a curved ridge face. sampled: none.
+  retries: none. solidcore bugs: none.
 
 
 ## PF1959 as built (12-06, area-pr1-salvage-1): a convex turn that does not mirror is cut on the walls (from PR #1 by `@AlexMitchellMus`)
@@ -59293,3 +59349,28 @@ Builder pr1-salvage. The route is from the outside pull request #1. Research 96 
   - slow-downs: none. The four turns of the probe (G2 and circle, Mitre and Auto) take 34.53G instructions against main's 36.81G, because the asked mitre is cheaper than the fill.
   - solidcore bugs: none.
   - pin-shape: none.
+
+## ledger-surface-9 slice 3 as built (12-07, PF1961)
+
+`p2::join_touching_loops` (still partial for revolve, screw, cavity and the region Boolean):
+the pin's translate `sweep_placed` of a pinched profile round corners is now
+`scx_make::sweep::along::build_runs`. The path is cut at its corners into smooth runs. Each
+run's walls are the profile moved to the run's start, carried parallel along it on the
+procedural walls (`loop_walls`). Each run starts on the run before's end vertices and rims, so
+a corner has one edge shared by both runs' walls, and a translated section is the profile
+itself, so the corner's section is exact. Each pinch has one path per run, shared by every
+wall there, with fins in the region's radial order (`pin_fins` per run). The caps are on the
+region's walks at the path's two ends. `scx_make::has_region_walls` sends a pinched region
+translated round corners to these walls instead of `scx_paths`'s skin, which lofts each loop's
+tube alone. Unpinched profiles stay on the skin (not compared yet).
+
+`along::build`'s loop drawing (`loops_of`) and per-loop walls (`loop_walls`) became their own
+functions for this. `build` is unchanged in behaviour.
+
+Tests: scx-make `profile_pinches::a_pinched_profile_translated_round_corners_keeps_its_holes`
+(WR-591 plate and two triangles, along an L both ways, `A 12` by Cavalieri to `1e-7`, structural
+and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_corner_keeps_its_holes`
+(the pin's probe: two triangles 672 as the pin's; the plate 708, the pin's 732).
+
+sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
+refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.

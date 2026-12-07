@@ -626,7 +626,12 @@ pub(crate) const PIN_TANGENCY_DEG: f64 = 2.0;
 ///
 /// [`BlendWhy::NoSection`] where the point does not invert onto the round, as the pin refuses
 /// (`BlendSectionNotFound`).
-fn rail_normal(body: &Brep, f: FaceId, support: FaceId, cx: &Cx<'_>) -> Result<Vec3, OffsetError> {
+pub(crate) fn rail_normal(
+    body: &Brep,
+    f: FaceId,
+    support: FaceId,
+    cx: &Cx<'_>,
+) -> Result<Vec3, OffsetError> {
     let no_section = || unsupported(f, BlendWhy::NoSection);
     let face = body.face(f).ok_or_else(no_section)?;
     let edge = face
@@ -650,7 +655,7 @@ fn rail_normal(body: &Brep, f: FaceId, support: FaceId, cx: &Cx<'_>) -> Result<V
 
 /// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a circle
 /// of a torus.
-fn rules(round: &Surface, edge: &EdgeShape) -> bool {
+pub(crate) fn rules(round: &Surface, edge: &EdgeShape) -> bool {
     match (round, edge) {
         (Surface::Cylinder(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Line(_)),
         (Surface::Torus(_), EdgeShape::Curve { curve, .. }) => matches!(curve, Curve::Circle(_)),
