@@ -1198,6 +1198,7 @@ impl<R: Rules> Cell<'_, R> {
                     );
                     !self.rules.at_floor(self.size(q) * ratio, settling.as_ref())
                 });
+                // perf: SD194, #19680's w = 0 hole builds at 2.63x the pin (refused before).
                 if settles_above_floor {
                     return Ok((Class::Split, bbox));
                 }

@@ -60803,5 +60803,5 @@ Ledger only. The six area=blend rows still partial were read against the pin and
   unchanged) is scx 10,099M vs pin 4,277M (2.36x), w = 2e-5 260M vs 177M (1.47x): the near-seam
   booleans are over the pin before this change.
 - ledger rows moved: none (scx's own field trace; no pin function changes state).
-- sampled: none. retries: none. slow-downs: w = 0 built at 2.63x the pin (SD row asked).
+- sampled: none. retries: none. slow-downs: SD194, w = 0 built at 2.63x the pin; the four refused 23570 groove cases were not measured.
 - solidcore bugs: none. pin-shape: none.
