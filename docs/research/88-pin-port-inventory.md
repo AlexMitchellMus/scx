@@ -55645,6 +55645,16 @@ pin's own comments; no new entry). pin-shape: none. Two implementations of the W
 - So the draft's #25310 truth (rounded first, boss joined after) needs the boss off while the round goes back on, as the pin's `reached_features` does (`offset_faces.rs`). That is the draft route, ledger-offset-6 / PF1841. With the boss left on, the pin's own fallback ("the move goes as without them") gives this same trimmed body.
 - Tests: `scx-offset` `tests/reblend_beside_boss.rs`, `a_rim_round_beside_a_boss_over_the_drafted_side_ends_on_the_boss_wall_carried_down` (closed-form volume, Solid, 7 faces, boss wall carried down). No pin test to port. No ledger rows moved.
 - sampled: none. retries: none. slow-downs: none (test only). solidcore bugs: none. pin-shape: none.
+## ledger-io-3 slice 1 as built (12-07, area-ledger-io3-1): assembly rows off the bulk sew target
+
+- The 41 `solidcore_step::assembly` rows that pointed at `scx_step::assemble::sew` (the stitch, a module-level mapping from 86 CD1) now each name their real scx home, or say why scx needs none. Ledger only, no code.
+- Moved: 2 ported (vertex_point, orient_shell); 21 replaced (add_edge_on, extent, swept_surface, measure_boundary_edges, merge_twin_edges, pair_slit_edges, closed, loop_order, unsupported, side_reach, disagreement, gap_samples, seam_only, reverse, natural_periods, onto_knots, periodic_edge, hyperbola_curve, finite_homogeneous, check_values, check_spline); 14 not-needed (hold_deviation, loops_extent, trim_face, uses_of, pcurve_span, natural_box, bounded_by, form_reach, pcurve_box, face_domain, pcurve_points, set_pcurve_coordinate, seating_shift, seams_at); 3 partial with real targets (finish_as_given, face_pcurves, seat_seam_trims); 1 not-ported (drop_hairpin_faces).
+- Twin edges, slit pairs and a line of four faces written as two edges all fall under one scx rule. `Assembler::add_edge` reads an edge that has the same curve, the same interval and the same two vertices as an earlier edge as a copy of that edge (PF1070). The pin uses three separate passes for these cases.
+- drop_hairpin_faces: I fed the pin's T-24 box to `Assembler` as a probe. The box has a 0.002 mm cylinder wall along one edge; the wall's two sides are one line written twice, its ends are circles at the corners, and the file states 0.01 mm. scx refused it with `NotOrientable`. The pin builds the box. Slice 2 ports the pass.
+- seat_seam_trims stays partial. `onto_seam` (PF1777) puts a use that lies a hair past its seam line onto the line. A file seam fitted a sliver inside the base period is still not put on the line. No traced scx case reaches that.
+- hold_deviation is not needed: the scx_cadir model states no deviation (no chordal deflection, no cache fit). Each carrier is read as the exact geometry it is, and every gap is certified.
+- Tests: none (ledger only). Two test-gap lines added: pair_slit_edges, and the line of four faces (pin test `a_line_of_four_faces_written_as_two_edges_keeps_the_shells_sides_however_paired`).
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
 
 ## ledger-ops-3 port slice 2 as built (12-06): exact_round's apex rows, #25865's test
 
