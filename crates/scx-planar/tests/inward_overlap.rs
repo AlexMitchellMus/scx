@@ -330,3 +330,139 @@ fn regions_overlap_thin_regions_touching_along_an_edge_share_no_area() {
     let sq = rect(p(0.0, 0.0), p(2.0, 2.0));
     assert_eq!(overlap(&sq, &sq.clone()), Ok(true));
 }
+
+// ---- TG15: a seeded sweep against the sampled least and the closed forms ----------------
+
+/// The least `(p - at) . d` over `region`'s outer loop sampled 400 times along each piece,
+/// and 0, the bound's cap.
+fn sampled_least(region: &Region, at: Point2, d: Vec2) -> f64 {
+    let mut least = 0.0_f64;
+    for seg in region.outer().segments() {
+        for i in 0..=400 {
+            let q = seg.point_at(f64::from(i) / 400.0);
+            least = least.min((q.x - at.x) * d.x + (q.y - at.y) * d.y);
+        }
+    }
+    least
+}
+
+/// TG15 (LP3-D, `inward_bound`): over seeded random regions (a convex polygon, a whole
+/// circle, a whole ellipse of two arcs, an arc closed by its chord, a cubic closed by a line,
+/// at every scale from 1e-2 to 1e3), from random points along random directions of random
+/// length: the bound never exceeds the sampled least `(p - at) . d` (it is proved, so no
+/// sample may lie below it), is at most 0, and for the polygon, the circle and the ellipse,
+/// where it is exact, lies within a few ulps (16, of the products' magnitude) below the
+/// closed form: the least vertex, `c . d - r |d|`, `c . d - sqrt((A . d)^2 + (B . d)^2)`.
+#[test]
+fn the_bound_is_sound_over_random_regions_and_exact_where_it_is_a_closed_form() {
+    use scx_num::fmath;
+    use scx_num::hash::Rng;
+    let mut rng = Rng::new(0x1AAA_BD50);
+    let mut u = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
+    let mut exact_cases = 0;
+    for trial in 0..400 {
+        let scale = fmath::powi(10.0, u(-2.0, 3.0).floor() as i32);
+        let c = p(u(-5.0, 5.0) * scale, u(-5.0, 5.0) * scale);
+        let at = p(u(-8.0, 8.0) * scale, u(-8.0, 8.0) * scale);
+        let ang = u(0.0, core::f64::consts::TAU);
+        let d = Vec2::new(u(0.1, 4.0) * fmath::cos(ang), u(0.1, 4.0) * fmath::sin(ang));
+        let dot = |q: Point2| (q.x - at.x) * d.x + (q.y - at.y) * d.y;
+        let norm = fmath::hypot(d.x, d.y);
+        // the region, and its exact least where the bound is one
+        let (region, exact) = match trial % 5 {
+            0 => {
+                // a convex polygon: angles sorted around `c`, radii within a factor of 2 of
+                // each other (convex enough to be simple: a star-shaped loop is)
+                let n = 3 + (trial / 5) % 5;
+                let pts: Vec<Point2> = (0..n)
+                    .map(|i| {
+                        let a =
+                            core::f64::consts::TAU * (f64::from(i) + u(0.1, 0.9)) / f64::from(n);
+                        let r = u(1.0, 2.0) * scale;
+                        p(c.x + r * fmath::cos(a), c.y + r * fmath::sin(a))
+                    })
+                    .collect();
+                let least = pts.iter().map(|&q| dot(q)).fold(0.0_f64, f64::min);
+                (region(poly(&pts), vec![]), Some(least))
+            }
+            1 => {
+                let r = u(0.5, 3.0) * scale;
+                (disc(c, r), Some((dot(c) - r * norm).min(0.0)))
+            }
+            2 => {
+                let m = u(1.0, 3.0) * scale;
+                let a = u(0.0, core::f64::consts::TAU);
+                let major = Vec2::new(m * fmath::cos(a), m * fmath::sin(a));
+                let ratio = u(0.1, 0.9);
+                let (e1, e2) = (
+                    p(c.x + major.x, c.y + major.y),
+                    p(c.x - major.x, c.y - major.y),
+                );
+                let b = Vec2::new(-major.y, major.x) * ratio;
+                let reach = fmath::hypot(major.x * d.x + major.y * d.y, b.x * d.x + b.y * d.y);
+                (
+                    region(
+                        vec![
+                            Segment::ellipse(c, major, ratio, [e1, e2], Sense::Forward),
+                            Segment::ellipse(c, major, ratio, [e2, e1], Sense::Forward),
+                        ],
+                        vec![],
+                    ),
+                    Some((dot(c) - reach).min(0.0)),
+                )
+            }
+            3 => {
+                // an arc of a circle of radius r from angle a0 sweeping `sweep`, closed by
+                // its chord
+                let r = u(0.5, 3.0) * scale;
+                let (a0, sweep) = (u(0.0, 6.0), u(0.3, 4.5));
+                let at_angle = |t: f64| p(c.x + r * fmath::cos(t), c.y + r * fmath::sin(t));
+                let (s, e) = (at_angle(a0), at_angle(a0 + sweep));
+                (
+                    region(
+                        vec![Segment::arc(c, s, e, Sense::Forward), Segment::line(e, s)],
+                        vec![],
+                    ),
+                    None,
+                )
+            }
+            _ => {
+                // a cubic bulging below its base line, closed by the line back
+                let len = u(1.0, 4.0) * scale;
+                let (x1, x2) = (u(0.0, 0.5) * len, u(0.5, 1.0) * len);
+                let (y1, y2) = (-u(0.1, 3.0) * scale, -u(0.1, 3.0) * scale);
+                let q = |x: f64, y: f64| p(c.x + x, c.y + y);
+                (
+                    region(
+                        vec![
+                            Segment::cubic(q(0.0, 0.0), q(x1, y1), q(x2, y2), q(len, 0.0)),
+                            Segment::line(q(len, 0.0), q(0.0, 0.0)),
+                        ],
+                        vec![],
+                    ),
+                    None,
+                )
+            }
+        };
+        let got = inward_bound(&region, at, d).unwrap();
+        let sampled = sampled_least(&region, at, d);
+        assert!(got <= 0.0, "trial {trial}: {got} is above 0");
+        assert!(
+            got <= sampled,
+            "trial {trial}: {got} is above the sampled least {sampled}"
+        );
+        if let Some(exact) = exact {
+            let magnitude = dot(c).abs() + norm * 4.0 * scale + exact.abs();
+            assert!(
+                got <= exact,
+                "trial {trial}: {got} is above the exact {exact}"
+            );
+            assert!(
+                exact - got <= 16.0 * f64::EPSILON * magnitude,
+                "trial {trial}: {got} far below the exact {exact}"
+            );
+            exact_cases += 1;
+        }
+    }
+    assert_eq!(exact_cases, 240);
+}
