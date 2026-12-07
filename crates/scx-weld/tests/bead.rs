@@ -50,7 +50,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
     Bead, BeadEnd, BeadError, BeadRefusal, BeadRun, BeadUnsupported, Crown, Joint, JointError,
-    Legs, bead, inside_corners, pair_angle,
+    Legs, Section, bead, inside_corners, pair_angle,
 };
 
 const LENGTH: f64 = 30.0;
@@ -2208,5 +2208,90 @@ fn shaped_ends_read_only_the_bead_s_two_faces() {
                 );
             }
         }
+    }
+}
+
+/// A bead sized by its throat (ops `bead::Size::Throat`, the pin's `equal_legs_for_throat`
+/// at the angle `pair_angle` reads): on solid corners of 60, 90 and 120 degrees the legs are
+/// `a / cos(α / 2)` and the bead is the triangle of those legs along the edge, its throat the
+/// one asked. The pin's `one_weld_s_beads_are_one_body_sized_by_legs_or_throat_along_spans`
+/// throat row (90 degrees, `a = LEG / sqrt 2`, the triangle `LEG² / 2` along the edge), at
+/// three angles.
+#[test]
+fn a_throat_gives_equal_legs_at_the_corner_s_angle() {
+    let throat = 4.0;
+    for alpha in [FRAC_PI_3, FRAC_PI_2, 2.0 * FRAC_PI_3] {
+        let c = corner(alpha);
+        let angle = with_cx(|cx| pair_angle(&c.body, c.edge, None, cx).unwrap());
+        let legs = Legs::for_throat(mm(throat), angle, Crown::Flat).unwrap();
+        let d = throat / fmath::cos(0.5 * alpha);
+        let Legs::Distances([d1, d2]) = legs else {
+            panic!("{alpha}: {legs:?}")
+        };
+        close(d1.mm(), d, 1e-14);
+        assert_eq!(d1, d2, "{alpha}");
+        let b = built(&c, legs, Crown::Flat);
+        let want = 0.5 * d * d * fmath::sin(alpha) * LENGTH;
+        close(volume(&b.done.body), want, 1e-9);
+        let section = Section::new(legs, angle, Crown::Flat, mm(1e-6)).unwrap();
+        close(section.throat(), throat, 1e-14);
+    }
+    // the pin's 90-degree row: a throat of LEG / sqrt 2 is the legs LEG
+    let leg = 10.0;
+    let at_square = Legs::for_throat(mm(leg / core::f64::consts::SQRT_2), FRAC_PI_2, Crown::Flat);
+    let Ok(Legs::Distances([d, _])) = at_square else {
+        panic!("{at_square:?}")
+    };
+    close(d.mm(), leg, 1e-15);
+}
+
+/// The throat read back from a section ([`Section::throat`], the pin's
+/// `BeadDefinition::throat`) is the one [`Legs::for_throat`] was asked for, flat, convex and
+/// concave (where the face dips toward the root); with unequal legs on a flat crown it is the
+/// triangle's height over the chord (3, 4 at 90 degrees: 12 / 5). A throat or a wedge out of
+/// range is refused by its value.
+#[test]
+fn the_throat_round_trips_through_every_crown_and_bad_sizes_are_named() {
+    let floor = mm(1e-6);
+    for wedge in [FRAC_PI_3, FRAC_PI_2, 2.0 * FRAC_PI_3] {
+        for crown in [Crown::Flat, Crown::Convex(mm(0.5)), Crown::Concave(mm(0.5))] {
+            let legs = Legs::for_throat(mm(4.0), wedge, crown).unwrap();
+            let section = Section::new(legs, wedge, crown, floor).unwrap();
+            close(section.throat(), 4.0, 1e-13);
+        }
+    }
+    let right = Section::new(legs(3.0, 4.0), FRAC_PI_2, Crown::Flat, floor).unwrap();
+    close(right.throat(), 2.4, 1e-15);
+    // a concave crown over unequal legs: the root's distance to the arc, against the circle
+    // through both toes (centre found from the chord's perpendicular bisector)
+    let crown = Crown::Concave(mm(0.3));
+    let s = Section::new(legs(3.0, 4.0), FRAC_PI_2, crown, floor).unwrap();
+    let (t1, t2) = ((3.0_f64, 0.0_f64), (0.0_f64, 4.0_f64));
+    let (r, _) = s.arc().unwrap();
+    let (mx, my) = (0.5 * (t1.0 + t2.0), 0.5 * (t1.1 + t2.1));
+    let half = 2.5;
+    // the centre lies on the root's side of the chord's far side: away from the root by
+    // `r - h` past the chord, along the chord's normal pointing away from the root
+    let (nx, ny) = (4.0 / 5.0, 3.0 / 5.0);
+    let off = (r * r - half * half).sqrt();
+    let (cx, cy) = (mx + nx * off, my + ny * off);
+    let want = fmath::hypot(cx, cy) - r;
+    close(s.throat(), want, 1e-12);
+    assert!(s.throat() < 2.4, "{}", s.throat());
+    for (throat, wedge) in [
+        (f64::NAN, FRAC_PI_2),
+        (0.0, FRAC_PI_2),
+        (-1.0, FRAC_PI_2),
+        (1.0, 0.0),
+        (1.0, PI),
+        (1.0, f64::INFINITY),
+    ] {
+        assert!(
+            matches!(
+                Legs::for_throat(mm(throat), wedge, Crown::Flat),
+                Err(BeadRefusal::Size { .. })
+            ),
+            "{throat} at {wedge}"
+        );
     }
 }
