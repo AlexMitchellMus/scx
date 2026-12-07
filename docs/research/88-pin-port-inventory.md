@@ -49558,3 +49558,17 @@ PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
 - Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
 - Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
 - sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
+## PF513 check19 slice 1 as built (12-06, area-check19-1): the seam cost is gone on main, no code
+
+- Re-checked on main 3791b0eb8 with PF508's unfinished `replace.rs` (1084d2d15) carried onto a scratch branch, which is what makes the offset bodies (PF508 itself stays parked, post-parity). Each PF513 body is offset with `Join::Extend` (the grown ones' round join still refuses at convexity, PF514), then given the full check (`Scope::Full`):
+
+  | body (a, b, h, d) | full check, instructions:u (one core, best of 3) | wall | verdict |
+  |---|---|---|---|
+  | elliptic-cylinder-shrunk (5, 3, 10, -1) | 3.67G | 0.13 s | Solid, nothing found, nothing undecided |
+  | elliptic-cylinder-grown (5, 3, 10, 1) | 5.96G | 0.24 s | Solid, nothing found, nothing undecided |
+  | flat-elliptic-cylinder-grown (10, 2, 10, 1) | 6.23G | 0.23 s | Solid, nothing found, nothing undecided |
+
+  On 12-03 the shrunk case cost 178.78G (op twice and a check, 12.7 s); now op twice and the check are under 23G and PF508's `an_elliptic_cylinder_shrinks_to_its_inner_parallel_prism` passes (1.6 s) with its ignore removed. The tangent pairs along the moved seams are decided by the bands beside a smooth joint (PF1579, PF1603: `band`, "Flat ends"), as check16 slice 3 found for the direct bodies. No exclusion band of a new kind is needed, so none is built (no new constant, no code).
+- PF513 can close: nothing left in scx-check. When PF508 resumes, drop its shrunk test's ignore (its reason, the gate's faces_cross, is gone); the grown tests wait on PF514 only.
+- Tests: none added (the direct-body probe is check16's `extrude_general::walls_tangent_along_smooth_seams_check_clean`; the offset bodies need PF508's replace, not on main, and a recorded body is 300 to 430 KB). Removed: none.
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
