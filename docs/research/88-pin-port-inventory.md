@@ -52885,6 +52885,30 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
 
+## local-pf1 port slice 3 as built (12-06, area-local-pf1-3): PF1748, a feature the draft passes whole
+
+- **Pin -> scx.** The pin's #18252 path in `OffsetFacesExecutive::move_onto` is ported into `scx_offset::draft_faces`:
+  - `reach::beyond_surface` -> `scx_offset::passed::beyond_surface`. Plane: the signed height over the box. Quadric: `scx_ssi` axial value over the box halved, up to 256 pieces, on its own nappe for the negative side. The implicit form's shift is added to the growth. Before the pieces, the box's corners and middle are checked: one on the material side ends it as not past, which is the answer the pieces would give.
+  - `passed_features` / `neighbours` / `outward_normal` -> `passed.rs`. Each face's proof is made lazily, as the walk from the drafted face's neighbours reaches it; the features are the same as the pin's.
+  - `move_onto_past` -> `draft::past`: `scx_local::delete_faces` on the feature, then the draft again on the rest.
+  - The blends that follow (`blends::turned_blends`, the pin's `collect`) are excluded. They are read only when some face is passed.
+  - The new surfaces come from `scx_local::draft_surfaces`, the draft's own per-face surfaces made public.
+- **Retry (RD69).** Where the feature does not come off, or the draft without it fails, the draft runs as before (the pin's own retry). The result owes `Owed::PinRetry`, and the failed attempt's owed notes are dropped.
+- **Results.**
+  - The tilted-top cylinder notch, side leaning in, now builds 11950.363 (the pin's 11950.363051616), the frustum under the top.
+  - The block notched through its rim, leaning in, now builds the drafted block's closed form. The pin refuses it (`SideMissesFace`), so this is more correct than the pin.
+  - The cylinder and frustum leaning in build as before.
+  - Cone notches and every lean-out case stay `MissesWall`, as the pin refuses them.
+  - The level-top lean-out pocket the pin builds is PF1764, not built here.
+- **Truth.** The tilted frustum's volume: the integral over the radius is exact piecewise, and the turn is summed by the trapezoid rule at 4096 points (`draft_passed.rs` `tilted_frustum`). The block's is `drafted("block")` in `draft_notch.rs`.
+- **Tests.**
+  - Added: scx-offset `draft_passed.rs` `a_notch_passed_whole_under_a_tilted_top_comes_off_and_the_rest_drafts`.
+  - Changed on purpose: `draft_notch.rs` `parts_drafted_past_a_notch_in_their_rims_are_refused_naming_its_wall`. The block leaning in builds now, and the cylinder and block leaning in are checked against their closed forms.
+  - None removed. The t_rig draft cases (57 lines) are unchanged.
+- **Cost** (instructions:u, best of 3):
+  - Drafts with nothing passed: +1.4% on `parts_drafted_beside_a_notch_inside_their_tops_are_their_closed_forms`, +1.2% on a plain side, -0.1% on three blind holes.
+  - The tilted case: the whole scx test (5 drafts, 3 bodies, volumes, checks) is 4.07G. The pin's one tilted draft with its volume and check is 29.4G.
+- sampled: none. retries: RD69 (Owed::PinRetry, the pin's). slow-downs: the passed-feature proof on every draft through scx-offset (box corners, then up to 256 pieces per face reached), measured above. solidcore bugs: none. pin-shape: none.
 ## ssi-pf4 port slice 2 as built (12-06): PF1763, exact cuts in the rim-curve route
 
 - Where (ssi-pf3 diagnosis of booleans/3604#6): the rim-curve route's `leave_found` encloses NURBS pieces again and again. A piece is asked along its own slab axes, the other piece's axes and its middle normal, and on a cut the piece left whole is asked again for each part. Each ask redid `partials_over_piece` (its jet does not depend on the direction), and `is_flat` of the whole piece ran again for every part. `met` searched every curve whole for each part, though a part is most often near the stretch that met its parent.

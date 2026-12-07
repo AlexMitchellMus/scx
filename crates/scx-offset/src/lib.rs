@@ -33,6 +33,7 @@ mod meets;
 mod moved_round;
 mod net;
 mod outline;
+mod passed;
 mod passes;
 mod planar;
 mod reach;
