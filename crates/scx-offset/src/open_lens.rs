@@ -22,6 +22,9 @@
 //! cone's `r'` is linear in the height, so its two ends decide). Any other column is asked of
 //! the intersector (`misses_step`): its offset over the column face's box against the round's
 //! offset over the round face's box (the pin's mating of `E`) and against the wall's strip.
+//! A NURBS or procedural column's offset is procedural, which the intersector has no
+//! enclosure for: it is read as its certified net, the net's bound its accuracy (the pin
+//! mates the sampled offsets it made).
 //! A column that still reaches the wall keeps the step's ends on it (`scx_local`'s step, the
 //! pin's #17892), and one that just touches it is left to that step, which refuses it as
 //! before.
@@ -35,23 +38,28 @@
 //! curve to it, as the pin's `whole_of` takes the whole curve). The rewired body is the
 //! cavity's source only; the shell is still cut from the body.
 //!
+//! A use the rewired faces have no exact pcurve for (a column edge on a NURBS column) is
+//! fitted, the others keeping theirs, and taken only where the fit is proved within D10's sum.
+//!
 //! **Not built** (left to the face-by-face offset, which refuses them as before): a round
 //! other than a cylinder along a straight tangent edge (the pin's step refuses a curved
 //! tangent edge carried past parting offsets, `gap_between`); a column the intersector cannot
-//! answer, or answers only through its own fallback, or whose offset is procedural (a NURBS
-//! column, whose offset the intersector does not read); `O`'s edges with `N2` not on one
-//! circle or ellipse (the pin's `whole_of` refuses edges on no one closed curve; a NURBS
-//! section is not read here); an outward shell.
+//! answer, or answers only through its own fallback, or whose offset has no certified net
+//! within the zone; `O`'s edges with `N2` not on one circle or ellipse (the pin's `whole_of`
+//! refuses edges on no one closed curve; a NURBS section, which the pin's offset carries as
+//! its whole closed curve, is not read here); an outward shell.
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, VertexId};
+use scx_brep::{
+    Brep, EdgeId, EdgeShape, FaceId, Given, LoopRecord, PcurveWriteError, UseGeom, VertexId,
+};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -62,6 +70,8 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 use crate::faces::offsets_by;
+use crate::net::certified_offset_net;
+use crate::spline_rim::is_spline;
 use crate::surface::{SurfaceOffset, offset_over};
 use crate::thin::outward_plane;
 
@@ -148,10 +158,21 @@ fn moved(
     // Detection only: a moved surface that is refused (a collapse) is no lens here, and the
     // offset itself names that refusal.
     let made = offsets_by(body, &asks, cx.stop, |face, along| {
-        // No box: a NURBS or procedural column's offset (which needs one) is refused here
-        // at once, no lens, since the intersector does not read the procedural offset it
-        // would make; every other kind's offset is O(1) and never reads it.
-        offset_over(face.surface(), along, || None, aim, &mut budget, cx.stop)
+        // A NURBS or procedural column's offset is made over its face's box (the pin's
+        // offset of `N2`), and read through its certified net ([`Column::of`]); every
+        // other kind's offset is O(1) and reads no box (a cone's would read its `v` range,
+        // so it is given none, as the face-by-face offset decides its apex).
+        // perf: the column's offset (fold check and fit) is made here and again by the
+        // offset itself, for each candidate `E` only (by_topology and a tangent round).
+        let spline = is_spline(face.surface());
+        offset_over(
+            face.surface(),
+            along,
+            || if spline { face.uv_box() } else { None },
+            aim,
+            &mut budget,
+            cx.stop,
+        )
     })
     .ok()?;
     let at = |i: usize| made.get(i).map(|m| m.3.clone());
@@ -369,16 +390,17 @@ fn misses_step(
     let round_box = moved_box(body, round, moved_round)?;
     let (plane, strip) = wall.strip(body)?;
     let res = body.resolution();
+    let (col, col_acc) = Column::of(&moved_col.surface, res.zone().mm(), cx)?;
     for (s, e) in [(&moved_round.surface, round_box), (&plane, strip)] {
         let mut budget = Budget::unlimited();
         // Detection only, no second try: a pair the intersector refuses is no lens, and the
         // face-by-face offset names its own refusal as before.
         let answer = scx_ssi::intersect(
-            &moved_col.surface,
+            col.surface(&moved_col.surface),
             &col_box,
             s,
             &e,
-            [Accuracy::ZERO; 2],
+            [col_acc, Accuracy::ZERO],
             res,
             res.zone(),
             &mut budget,
@@ -398,6 +420,37 @@ fn misses_step(
         }
     }
     Some(true)
+}
+
+/// How a moved column is read by the intersector: as it is, or, for a procedural offset (a
+/// NURBS or procedural column's, which the intersector has no enclosure for), as its
+/// certified net, with the net's bound as its accuracy (the pin mates the offsets it made,
+/// sampled; here the net's gap from the exact offset is proved and counted).
+enum Column {
+    Itself,
+    Net(Surface),
+}
+
+impl Column {
+    /// `moved`'s reading within `aim`, with its accuracy; `None` (no lens) where a
+    /// procedural offset has no certified net within `aim`.
+    fn of(moved: &Surface, aim: f64, cx: &Cx<'_>) -> Option<(Self, Accuracy)> {
+        let mut budget = Budget::unlimited();
+        match certified_offset_net(moved, aim, &mut budget, cx.stop).ok()? {
+            Some(net) => Some((
+                Self::Net(net.net),
+                Accuracy::new(Length::from_mm(net.bound))?,
+            )),
+            None => Some((Self::Itself, Accuracy::ZERO)),
+        }
+    }
+
+    fn surface<'a>(&'a self, moved: &'a Surface) -> &'a Surface {
+        match self {
+            Self::Itself => moved,
+            Self::Net(n) => n,
+        }
+    }
 }
 
 /// Whether cylinder `c` touches the plane through `on` normal to `n` along a line: its axis
@@ -459,18 +512,22 @@ pub(crate) fn rewired(
     }
     let tol = body.resolution().zone().mm();
     let mut draft = body.edit();
+    let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
     for lens in &found {
-        rewire(&mut draft, body, lens, tol).ok_or_else(|| {
+        changed.extend(rewire(&mut draft, body, lens, tol).ok_or_else(|| {
             OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
                 faces: vec![lens.open, lens.round, lens.column],
             })
-        })?;
+        })?);
     }
+    let mut budget = cx.budget();
     for lens in &found {
         for f in [lens.open, lens.round, lens.column] {
-            draft
-                .write_pcurves(f, cx.doc)
-                .map_err(|e| OffsetError::Defect(OffsetDefect::Pcurve(e)))?;
+            write_rewired(&mut draft, f, &changed, cx, &mut budget).ok_or_else(|| {
+                OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces: vec![lens.open, lens.round, lens.column],
+                })
+            })??;
         }
     }
     let (made, _) = draft
@@ -479,63 +536,162 @@ pub(crate) fn rewired(
     Ok(Some(made))
 }
 
-/// One lens rewired in `draft` (module docs); `None` where its shape is not one this builds.
-fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Option<()> {
-    let [a, b] = lens.ends;
-    let ([la, lb], _, _) = tangent_edges(body, lens.open, lens.round, lens.ends, tol)?;
-    // The open face's loop through the lens: its two tangent edges and the arcs with the
-    // column between them.
-    let o_face = body.face(lens.open)?;
-    let loops: Vec<LoopRecord> = o_face.record().loops.clone();
-    let (li, l) = loops
+/// Writes the pcurves of rewired face `f`: exact where every use has one. A use with none
+/// (a column edge on a NURBS column) is fitted, the uses of edges the rewiring left as they
+/// were keeping the pcurves they had (on a NURBS image of a closed surface, the seam's two
+/// uses stand at the two ends of its domain, which a fit of the seam alone cannot tell
+/// apart), and taken only where the fit is proved within D10's sum, so no edge's accuracy
+/// is raised. `None` where a fit is not so held (the lens is then not built, as a shape this
+/// does not rewire); the outer error where the pcurves cannot be written.
+fn write_rewired(
+    draft: &mut scx_brep::Draft,
+    f: FaceId,
+    changed: &BTreeSet<EdgeId>,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Option<Result<(), OffsetError>> {
+    let pcurve = |e| OffsetError::Defect(OffsetDefect::Pcurve(e));
+    match draft.write_pcurves(f, cx.doc) {
+        Err(PcurveWriteError::NeedsFit { .. }) => {}
+        done => return Some(done.map_err(pcurve)),
+    }
+    let view = draft.face(f)?;
+    let surface = view.surface().clone();
+    let loops: Vec<Vec<(EdgeId, Sense)>> = view
+        .record()
+        .loops
         .iter()
-        .enumerate()
-        .find(|(_, l)| l.uses.iter().any(|u| u.edge == la))?;
-    let n = l.uses.len();
-    let at = |e: EdgeId| l.uses.iter().position(|u| u.edge == e);
-    let (i, j) = (at(la)?, at(lb)?);
-    // The chain runs from one tangent edge to the other through arcs with the column alone.
-    let arc = |k: usize| {
-        l.uses
-            .get(k)
-            .is_some_and(|u| between(body, u.edge, lens.open, lens.column))
-    };
-    let walk = |from: usize, to: usize| -> Option<Vec<usize>> {
-        let mut out = Vec::new();
-        let mut k = (from + 1) % n;
-        while k != to {
-            if !arc(k) {
-                return None;
+        .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+        .collect();
+    let given: Vec<Given> = view
+        .record()
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .filter(|u| !changed.contains(&u.edge))
+        .filter_map(|u| match &u.geom {
+            UseGeom::Pcurve { curve, interval } => Some(Given {
+                edge: u.edge,
+                sense: u.sense,
+                pcurve: curve.clone(),
+                interval: *interval,
+                bound: u.bound.clone(),
+            }),
+            UseGeom::Point(_) => None,
+        })
+        .collect();
+    let (records, fitted) =
+        match draft.fitted_loops(&surface, &loops, &given, cx.doc, budget, cx.stop) {
+            Ok(done) => done,
+            Err(e) => return Some(Err(pcurve(e))),
+        };
+    if fitted.iter().any(|u| !u.proved || u.raise.is_some()) {
+        return None;
+    }
+    draft.edit_face(f, |rec| rec.loops = records)?;
+    Some(Ok(()))
+}
+
+/// The open face's loop through a lens: its two tangent edges `la`, `lb`, and the arcs with
+/// the column between them, all on one closed curve.
+struct Chain {
+    /// `la` and `lb`, at `A` and `B`.
+    tangent: [EdgeId; 2],
+    /// The loop's place among the open face's loops.
+    at: usize,
+    /// The loop.
+    record: LoopRecord,
+    /// The arcs' places in the loop.
+    places: Vec<usize>,
+    /// The arcs' uses, in the loop's order.
+    uses: Vec<scx_brep::EdgeUse>,
+}
+
+impl Chain {
+    /// The chain of `lens` in `body` (module docs); `None` where its arcs are not on one
+    /// circle or ellipse, the shape [`rewire`] builds. Read in closed form, before any
+    /// offset is made.
+    fn of(body: &Brep, lens: &Lens, tol: f64) -> Option<Self> {
+        let ([la, lb], _, _) = tangent_edges(body, lens.open, lens.round, lens.ends, tol)?;
+        let o_face = body.face(lens.open)?;
+        let (li, l) = o_face
+            .record()
+            .loops
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.uses.iter().any(|u| u.edge == la))?;
+        let n = l.uses.len();
+        let at = |e: EdgeId| l.uses.iter().position(|u| u.edge == e);
+        let (i, j) = (at(la)?, at(lb)?);
+        // The chain runs from one tangent edge to the other through arcs with the column
+        // alone.
+        let arc = |k: usize| {
+            l.uses
+                .get(k)
+                .is_some_and(|u| between(body, u.edge, lens.open, lens.column))
+        };
+        let walk = |from: usize, to: usize| -> Option<Vec<usize>> {
+            let mut out = Vec::new();
+            let mut k = (from + 1) % n;
+            while k != to {
+                if !arc(k) {
+                    return None;
+                }
+                out.push(k);
+                k = (k + 1) % n;
             }
-            out.push(k);
-            k = (k + 1) % n;
+            (!out.is_empty()).then_some(out)
+        };
+        let chain = walk(i, j).or_else(|| walk(j, i))?;
+        // Every edge on one closed curve: its ends and middle on the first edge's curve, a
+        // circle or an ellipse (the plane's section of a cylinder or cone about any axis).
+        let curve_of = |e: EdgeId| match &body.edge(e)?.geometry().shape {
+            EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+            EdgeShape::Collapsed => None,
+        };
+        let uses: Vec<scx_brep::EdgeUse> = chain
+            .iter()
+            .filter_map(|&k| l.uses.get(k).cloned())
+            .collect();
+        let (first, _) = curve_of(uses.first()?.edge)?;
+        if !matches!(first, Curve::Circle(_) | Curve::Ellipse(_)) {
+            return None;
         }
-        (!out.is_empty()).then_some(out)
-    };
-    let chain = walk(i, j).or_else(|| walk(j, i))?;
-    // Every edge on one closed curve: its ends and middle on the first edge's curve, a
-    // circle or an ellipse (the plane's section of a cylinder or cone about any axis).
+        // A circle's or ellipse's inversion is a closed form and never refuses.
+        for u in &uses {
+            let (c, ivl) = curve_of(u.edge)?;
+            for t in [ivl.min(), ivl.mid(), ivl.max()] {
+                if first.invert(c.point(t), None).ok()?.foot().distance > tol {
+                    return None;
+                }
+            }
+        }
+        Some(Self {
+            tangent: [la, lb],
+            at: li,
+            record: l.clone(),
+            places: chain,
+            uses,
+        })
+    }
+}
+
+/// One lens rewired in `draft` (module docs), with the two edges whose curves it changed (the
+/// line run on, the column's last edge run round); `None` where its shape is not one this
+/// builds.
+fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Option<[EdgeId; 2]> {
+    let [a, b] = lens.ends;
+    let Chain {
+        tangent: [la, lb],
+        at: li,
+        record: l,
+        places: chain,
+        uses: chain_uses,
+    } = Chain::of(body, lens, tol)?;
     let curve_of = |e: EdgeId| match &body.edge(e)?.geometry().shape {
         EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
         EdgeShape::Collapsed => None,
     };
-    let chain_uses: Vec<scx_brep::EdgeUse> = chain
-        .iter()
-        .filter_map(|&k| l.uses.get(k).cloned())
-        .collect();
-    let (first, _) = curve_of(chain_uses.first()?.edge)?;
-    if !matches!(first, Curve::Circle(_) | Curve::Ellipse(_)) {
-        return None;
-    }
-    // A circle's or ellipse's inversion is a closed form and never refuses.
-    for u in &chain_uses {
-        let (c, ivl) = curve_of(u.edge)?;
-        for t in [ivl.min(), ivl.mid(), ivl.max()] {
-            if first.invert(c.point(t), None).ok()?.foot().distance > tol {
-                return None;
-            }
-        }
-    }
 
     // The line: la runs on to lb's far end.
     let la_geom = body.edge(la)?.geometry().clone();
@@ -637,13 +793,12 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
     draft.remove_edge(e)?;
     draft.merge_edge(lb, la)?;
     draft.merge_vertex(b, a)?;
-    Some(())
+    Some([la, last])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::frame::Sense;
     use scx_surface::Cone;
 
     /// A cone column's radius runs linearly with the height along the open face's normal,
