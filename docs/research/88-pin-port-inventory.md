@@ -57358,3 +57358,38 @@ instead to the nearest touch built a body 3.7e-8 relative off the pin and was re
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 - slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
   `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
+
+## ledger-ssi-5 port slice 1 as built (12-06, area-ledger-ssi5-1): PF1894 part 2
+
+Ledger rows moved: none (a fix in scx's own PF1102 touch-end route; the pin marches from
+transverse seeds and consumes start points along each step, so nothing of the pin's maps here).
+
+- **Diagnosis.** At #21215 shelled 6 the rounds' section has survey seeds about 3e-4 apart along
+  both arms near its tangency (9.414, -80, 93.414). The march's last span into the touch end is
+  not checked by the corrector, and its step bound reads curvature at the start state only; the
+  curve bends near the node, so a span from about 0.33 out skipped the seeds in its middle. The
+  next walk from one of those seeds met an already used seed in `touch_seeds` ("curve traced
+  twice") and stalled at (9.426, -79.963, 93.402), step 0.0415; `kept()` kept the edge-16 refusal.
+- **Fix** (`general/march.rs`). `touch_beside` reads the seeds within chord/64 of that last
+  Hermite span, as `seed_beside` does for an ordinary step, with the node's hyperbola allowance
+  for seeds by the touch end. A seed beside the span halves the step again, as for a node
+  (adaptive step, not a retry). `touch_vert` now returns the state and the node is made only once
+  the arc ends there. Edge 16 now marches (8 runs).
+- **Tests.** scx-offset `offset_tube_flare::the_rounds_section_marches_through_its_tangent_crossing`
+  (the exact offset net the join fits against the tube cylinder: one crossing within 1e-4 of
+  (8+√2, -80, 92+√2), four arc ends there, every knot at radius 2 from the axis to 1e-5; main
+  refuses this pair Unresolved). The six-thick refusal test is replaced on purpose by the ignored
+  build test `a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends` (Solid, volume
+  to the erosion oracle to 1e-7, the pin's 360_745.920 to 1e-6), ignored on **PF1931**.
+- **PF1931** (tier P). With the section built, the shell reaches `join::gated`, and the gate's
+  face-crossing check (`scx_check::findings::faces_cross` -> `cross::Pair::search` -> `score` ->
+  `scx_bodyq::reads::face_uv` -> `Surface::invert` -> `nurbs_invert::invert_gapped`) runs past
+  30 CPU-min (killed at 20.6T instructions:u): `Index::seed` 39.8%, `bezier::patch_at` 30%,
+  `bezier::spans` 27.6%, `lerp` 13%; the flare offset net has 460x30 spans and each invert
+  blossoms its patches anew. The pin builds 2 and 6 with checks in 116G (5.5 s).
+- **Cost** (instructions:u, one pinned core, the new pair test): main 513.67G (refuses),
+  branch 516.98G (builds), +0.6%.
+
+sampled: none. retries: none (halving as to a node is the adaptive step). slow-downs: SD170's
+case is no longer refused; it now runs long in the gate (PF1931). solidcore bugs: none.
+pin-shape: none.
