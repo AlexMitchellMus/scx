@@ -693,6 +693,22 @@ fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
     Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(uv)
 }
 
+/// `x` less its rounding at each end (a few units in the last place of its larger end), for
+/// reading which lines of a surface a pcurve's range crosses ([`Engine::strip`]): the
+/// surface's formula on one side of a line continued a rounding past it is the surface there
+/// to within that rounding. A range no wider than twice that is its middle.
+fn unrounded(x: Ivl) -> Ivl {
+    if !x.is_finite() {
+        return x;
+    }
+    let e = 8.0 * f64::EPSILON * x.lo.abs().max(x.hi.abs()).max(1.0);
+    if x.hi - x.lo > 2.0 * e {
+        Ivl::new(x.lo + e, x.hi - e)
+    } else {
+        Ivl::from(x.mid())
+    }
+}
+
 /// `max |z - z0|` over a box.
 fn reach(b: &Extent3d, z0: f64) -> f64 {
     up((b.max().z - z0).abs().max((b.min().z - z0).abs()))
@@ -2035,10 +2051,14 @@ impl<'a> Engine<'a, '_> {
             let last = coeff(&over, n);
             Ok((g + last * get(n), sl + last * Ivl::from(n as f64) * hp))
         };
-        let (cu, cv) = (crosses(s, Dir::U, u), crosses(s, Dir::V, v));
+        // the lines the pcurve's range crosses only by its rounding are not crossed: a cell
+        // that ends on a line (a join there) has its range's rounding straddle it, and a span
+        // a rounding wide (a traced net's last step) read over the cell is not bounded
+        let (iu, iv) = (unrounded(u), unrounded(v));
+        let (cu, cv) = (crosses(s, Dir::U, iu), crosses(s, Dir::V, iv));
         let (gap, slope) = if cu || cv || coarse {
             let near = if cu || cv {
-                patches(s, u, v).map(|ps| ps.iter().map(Patch::near).collect())
+                patches(s, iu, iv).map(|ps| ps.iter().map(Patch::near).collect())
             } else {
                 Some(vec![Point2::new(u.mid(), v.mid())])
             };
