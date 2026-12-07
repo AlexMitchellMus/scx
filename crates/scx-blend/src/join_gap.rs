@@ -693,6 +693,12 @@ pub(crate) fn joins_across(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Across>, TraceError> {
+    if planar_walls(body, side)? {
+        // two planar walls meet on a straight side edge: the planar mitre exists, and the
+        // exact turn is the more concretely correct result (12-07 ruling, option (c)); the
+        // Join applies only where the walls rule it out (a curved wall, a window rim)
+        return Ok(None);
+    }
     let (_, [lo, hi]) = curve_of(body, side)?;
     if body
         .edge(side)
@@ -723,6 +729,28 @@ pub(crate) fn joins_across(
         return Ok(Some(Across::Over));
     }
     Ok(tangent_within(&at_v, behind(size, xsect_tol, TANGENCY_TOL)).then_some(Across::Behind))
+}
+
+/// Whether the two faces of `side` are both planes, so the blends turn on their exact planar
+/// mitre and never Join across it (12-07 `PF1613` ruling, option (c)). Decided up front from
+/// the faces' surfaces, before any reading: never a fallback after a failed turn.
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`] or [`TraceError::NotTwoFaces`] where `side` does not have two
+/// faces.
+fn planar_walls(body: &Brep, side: EdgeId) -> Result<bool, TraceError> {
+    let edge = body.edge(side).ok_or(TraceError::NoEdge { edge: side })?;
+    let fins: Vec<_> = edge.fins().collect();
+    let [f0, f1] = match fins.as_slice() {
+        [a, b] if a.face != b.face => [*a, *b],
+        _ => return Err(TraceError::NotTwoFaces { edge: side }),
+    };
+    let plane = |f: FaceId| {
+        body.face(f)
+            .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
+    };
+    Ok(plane(f0.face) && plane(f1.face))
 }
 
 /// The asks of the two blended edges, where both have one.
