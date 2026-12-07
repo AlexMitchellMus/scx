@@ -46,6 +46,7 @@ use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan, RailSpan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::grid::Flat;
 use super::section::Section;
 use crate::Made;
 use crate::error::MakeError;
@@ -210,7 +211,7 @@ pub(super) fn guided(
         budget,
         stop,
     )?;
-    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface)?;
+    let (body, faces) = plan.body(*cx.doc, &done.skinned.surface, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }

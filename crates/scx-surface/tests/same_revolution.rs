@@ -171,3 +171,75 @@ fn other_kinds_are_not_revolutions_here() {
     assert!(!same(&a, true, &plane, true, 1e-6));
     assert!(!same(&plane, true, &plane, true, 1e-6));
 }
+
+/// The exact net of the revolution `s` over the half turn, `u` in `[0, 1/2]` (`u` counts turns).
+fn half_net(s: &Surface) -> scx_nurbs_surface::NurbsSurface<3> {
+    let p = match s {
+        Surface::Procedural(p) => Some(p),
+        _ => None,
+    }
+    .expect("a procedural revolution");
+    p.to_nurbs(&scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 0.5, 1.0).unwrap())
+        .unwrap()
+}
+
+/// A net whose turn runs along `v` (the pin's `derive_revolution` reads `u`, then `v`) is the
+/// same revolution as the net turning along `u` it transposes, with its natural normal the
+/// other way: its outward side is the other flag.
+#[test]
+fn a_net_turning_along_v_is_read_with_its_normal_reversed() {
+    let a = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [24.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    let net = half_net(&a);
+    // The net as made, turning along `u`: the revolution's own normal.
+    let along_u = Surface::Nurbs(Arc::new(net.clone()));
+    assert!(same(&a, true, &along_u, true, 1e-6));
+    let swapped = Surface::Nurbs(Arc::new(net.swapped()));
+    assert!(same(&a, true, &swapped, false, 1e-6));
+    assert!(!same(&a, true, &swapped, true, 1e-6));
+    assert!(same(&along_u, true, &swapped, false, 1e-6));
+    // Two nets, each turning along `v`: their flags compare as they are.
+    assert!(same(&swapped, true, &swapped, true, 1e-6));
+    assert!(!same(&swapped, true, &swapped, false, 1e-6));
+    // The other half, turning along `v` too, from the -X half-plane.
+    let b = rev(
+        O,
+        Z,
+        [[-20.0, 0.0, 0.0], [-24.0, 0.0, 15.0], [-20.0, 0.0, 30.0]],
+    );
+    let other = Surface::Nurbs(Arc::new(half_net(&b).swapped()));
+    assert!(same(&swapped, false, &other, false, 1e-6));
+    assert!(same(&a, true, &other, false, 1e-6));
+    // A thicker barrel turning along `v` is another surface.
+    let thicker = rev(
+        O,
+        Z,
+        [[20.0, 0.0, 0.0], [25.0, 0.0, 15.0], [20.0, 0.0, 30.0]],
+    );
+    let fat = Surface::Nurbs(Arc::new(half_net(&thicker).swapped()));
+    assert!(!same(&swapped, true, &fat, true, 1e-6));
+    // A net turning along neither direction is no revolution: a bent sheet.
+    let sheet = Surface::Nurbs(Arc::new(
+        scx_nurbs_surface::NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            scx_nurbs_surface::Net::new(
+                2,
+                2,
+                vec![
+                    [0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0],
+                ],
+            )
+            .unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    assert!(!same(&sheet, true, &sheet, true, 1e-6));
+}

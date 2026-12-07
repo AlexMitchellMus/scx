@@ -233,7 +233,9 @@ fn plain(ex: &Exchange, id: u64, role: ShellRole) -> Result<ShellPlan> {
     })
 }
 
-/// A body's kind and shells. A solid's outer shell and voids must be closed.
+/// A body's kind and shells. A solid's outer shell and voids must be closed. A `FACETED_BREP`
+/// is a manifold solid whose faces are planar polygons (`POLY_LOOP` bounds, ISO 10303-42), read
+/// as one (the pin's `item_shells`).
 pub(crate) fn body(
     ex: &Exchange,
     id: u64,
@@ -242,7 +244,7 @@ pub(crate) fn body(
     let e = get(ex, id)?;
     let p = e.params();
     match kind {
-        BodyKind::ManifoldSolidBrep | BodyKind::BrepWithVoids => {
+        BodyKind::ManifoldSolidBrep | BodyKind::FacetedBrep | BodyKind::BrepWithVoids => {
             let mut shells =
                 vec![shell(ex, reference(id, p, 1)?, ShellRole::Outer).map_err(|x| x.within(id))?];
             if kind == BodyKind::BrepWithVoids {

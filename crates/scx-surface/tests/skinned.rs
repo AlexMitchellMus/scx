@@ -402,3 +402,54 @@ fn knot_maps_onto_the_first_domain() {
         vec![(2.0, 0.0), (3.0, 0.25), (6.0, 1.0)]
     );
 }
+
+/// A rational section the skin reparametrises to meet two rails of different weights (the
+/// pin's #24894 `two_rails_with_distinct_weights_keep_multispan_sections`): its knot map
+/// follows the Moebius map, so the inner knot `1/2` goes to `1 / (1 + e)` with
+/// `e = w_left^(-1/2)`, where the sections' ends at the rails' ends keep theirs.
+#[test]
+fn knot_maps_follow_a_section_moved_onto_its_rails_weights() {
+    let w = 0.99965;
+    let left = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[0.0, 0.0, 0.0], [1.0, 0.0, 3.0], [0.0, 0.0, 6.0]],
+        Some(vec![1.0, w, 1.0]),
+    )
+    .unwrap();
+    let right = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+        vec![[3.0, 0.0, 0.0], [3.0, 0.0, 3.0], [3.0, 0.0, 6.0]],
+        None,
+    )
+    .unwrap();
+    let ts = [0.0, 0.2, 0.65, 1.0];
+    let cs: Vec<NurbsCurve<3>> = ts
+        .iter()
+        .map(|&t| {
+            let a = left.point(t, Approach::Below).unwrap();
+            let b = right.point(t, Approach::Below).unwrap();
+            NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+                vec![a, [1.0, 0.5, b[2]], [2.0, -0.3, b[2]], b],
+                None,
+            )
+            .unwrap()
+        })
+        .collect();
+    let how = SkinnedOptions {
+        guides: Guides::Rails {
+            rails: Rails::Both(&left, &right),
+            params: &ts,
+        },
+        ..free(3)
+    };
+    let out = skinned_surface(&cs, &how).unwrap();
+    for (map, &t) in out.section_maps.iter().zip(&ts) {
+        let e = (1.0 + 2.0 * t * (1.0 - t) * (w - 1.0)).sqrt().recip();
+        assert_eq!(map.len(), 3, "{map:?}");
+        assert_eq!((map[0], map[2]), ((0.0, 0.0), (1.0, 1.0)), "{map:?}");
+        assert_eq!(map[1].0, 0.5);
+        assert!((map[1].1 - 1.0 / (1.0 + e)).abs() < 1e-12, "{t}: {map:?}");
+    }
+    assert_ne!(out.section_maps[1][1].1, 0.5);
+}

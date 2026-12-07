@@ -1963,6 +1963,15 @@ Evidence: as above.
 
 Evidence: scx-mesh tests/crossed.rs; research 88 "mesh-bores1 slice 1 as built" and the PF1831 slice.
 
+### `iges-knot-reduce-averages-unsupported-lines`
+
+**The pin's IGES knot correction moves a spline's joint by however far its unsupported control points lie.** `nurbs::iges::correct_dir` (`N_IgesCorrectCrvKnots`, `N_IgesCorrectSrfKnots`) reduces an interior knot of multiplicity `degree + 1 + k` to `degree` by replacing the `k + 2` control points (lines, for a surface) around it with their mean. The `k` middle ones have basis functions whose knots are all the one value: they have no support and never reach the spline. Averaging them in moves the joint by up to their distance from it, with no bound and no accuracy check.
+- The truth: the spline as written is the one its supported points define; dropping the `k` points and `k` knot copies leaves it unchanged, with a break of `degree + 1` whose two sides are the written ones.
+- The pin: by reading (no probe run), a linear curve with knots `[0, 0, 1, 1, 1, 2, 2]` and points `(0,0,0), (1,0,0), (5,1,0), (1,0,0), (1,1,0)` becomes knots `[0, 0, 1, 2, 2]` and points `(0,0,0), (7/3,1/3,0), (1,1,0)`: its joint moves to the mean of the three middle points, 1.37 from `(1, 0, 0)`, where the written curve turns.
+- scx (ruled 12-07, ledger-nurbs-surface-1 slice 3): `scx_step::geom::breaks::join` drops the unsupported lines exactly, then joins the break by PF1637's rule (the mean of the two sides within the record accuracy, its bound reported; farther apart, the typed `Multiplicity` refusal).
+
+Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exactly`, `geom::tests::rows_without_support_are_dropped_and_the_break_joins_exactly`, `a_curve_line_without_support_is_dropped`; research 88 "ledger-nurbs-surface-1 port slice 3 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

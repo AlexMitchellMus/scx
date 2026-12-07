@@ -1426,3 +1426,18 @@ one host (pin probe, the same ring revolved from a rational quadratic ellipse ar
   offsets the same face as a revolution of its offset generator (`SurfOfRevolution::create_offset_surface`)
   without a certificate.
 - Tried: nothing beyond the measurement; the fit is scx-surface's shared revolved offset (CO22), outside this row.
+
+### A held network at a tangent strength over circular-arc cross curves (SD150, scx-surfacing bridge, 2026-12-06)
+
+scx `area-network1-1` against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the op alone (`boundary_surface` with it run less without; the pin's `network_surface` in a probe with the same curves and a cylinder `CrossFace`, fit 1e-5, cross 1e-3).
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| quarter cylinder r10 held G2, arcs 0.6 rad, σ 0.5, 1.3 and 2 (three builds) | 161.1M | 2.071G | 12.9 |
+| two held plane edges at σ 3, cross lines moved onto their crossings (PF1823) | 48.1M | 47.0M | 0.98 |
+
+Main refused the first case (`PastTolerance`) at 2.538G, so the branch costs less than main (-18%).
+
+**Where the time goes** (perf, one run): `SpanCertificate::bound` on the cross arcs, about 64%. The curves are refitted at a strength (the placement bends), and the certificate halves each piece between the refit's nodes until the linear correspondence is within the zone: about four halvings a piece at 32 samples a span, each with a Newton foot. The fold check (`folds::check_folds`, σ 1.3 and 2, both surfaces' Bézier patches) takes about 26%. The pin fits by sampled checks and pays for neither proof.
+
+**Ideas left** (estimates): (1) give the certificate nodes along the strand's own placement inside each piece (the map is known), not only by Newton feet: it would remove most of the halvings, perhaps half the op; (2) fewer refit knots along a family whose placement stays linear (its rows are lines here), which shrinks the fold check's patch count.
