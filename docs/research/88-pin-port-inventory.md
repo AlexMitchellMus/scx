@@ -56153,3 +56153,21 @@ Dispatch: the pin reads the strip only where both surfaces have a closed-form or
 Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+### ledger-sweep-4 port slice 1 as built (12-06): bodies of revolution the revolved route declines, turned face by face
+
+- Dispatch (pin `solidcore_ops::swept_volume::swept_volume`): the pin has no revolved route; it turns every body by cutting it on its characteristics and uniting the front faces' prisms (or its envelope where `turn_meets_once` holds). scx's `sweep_revolved` refused some bodies of revolution about a parallel axis that the pin builds this way.
+- Pin probe (pin 303f928276, `swept_volume` turn about z):
+  - built: a ball and a frustum at d = 3 turned 330 and 350 degrees (Wrap), a bored v-wheel turned 5 degrees (Gap), an overhanging stem-and-head body turned 30, 60 and 350 degrees (Profile).
+  - refused: every torus case (Wrap, Gap, across the axis: `NotOneFoot`), and every body reaching across the axis other than a cylinder (OnAxis, `Status(1001)`).
+- scx: `sweep_revolved::turn` returns `Revolved::Declined(Profile | Gap | Wrap)`, decided from the section alone before anything is built (not a retry: no build has failed). `sweep_turn` sends a declined body to `sweep_turn_faces::turn` when `takes_revolution` holds (planes, spheres, cylinders, cones, some face curved); a body with a torus face keeps the revolved refusal, as the pin refuses it. AcrossAxis stays refused (the pin refuses those too; the cylinder case it builds is scx's slab route).
+- Results equal the pin's on every probe case to 1e-12 (e.g. wheel 7.650136246268, overhang 30 degrees 22.681716817657).
+- Tests (`scx-make` `tests/sweep_turn_faces.rs`), each against a per-height closed form and checked Solid:
+  - `bodies_of_revolution_turned_round_to_their_start_are_built_face_by_face`: ball and frustum at 330 degrees; area per height `pi a^2 + 2 theta d a - lens` (the start and end discs' shared lens), lens integrated by quadrature; a torus at 350 degrees still refused Wrap.
+  - `a_wheel_turned_short_of_its_bore_is_built_face_by_face`: `7 pi / 3 + 3 theta d - lens(2 d sin(theta / 2), 1)`.
+  - `an_overhanging_body_of_revolution_turned_is_built_face_by_face`: 60 degrees covers the groove, so `V(T') + theta d A(M) = 10.75 pi`; the whole turn refused `Turned` (the pin's WholeTurn).
+- Refusal classes that change: an overhanging body reaching across the axis, Profile -> Refused MeetsAxis (the pin: Status(1001)); an overhanging body's whole turn, Profile -> Turned.
+- Cost (instructions:u, one pinned core, best of 3, op with the result's volume; the pin's also its area): ball 330 scx 809M vs pin 6410M; wheel 5 degrees 699M vs 16702M; overhang 30 degrees 1676M vs 15547M; all refused on main before. Refused: overhang across the axis 5.4M on main -> 24.4M (4.5x main; refused by both, the pin after 1.29 s); torus and other across-axis cases unchanged.
+- sampled: none. retries: none (the route is decided from the section before building). solidcore bugs: none.
+- slow-downs: overhang-across-axis refusal 5.4M -> 24.4M (no corpus case); none on built cases.
+- pin-shape: none beyond slice 1's (face-by-face prism union).
