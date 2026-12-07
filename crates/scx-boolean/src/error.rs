@@ -365,6 +365,14 @@ pub enum BooleanUnsupported {
         /// The faces.
         faces: [FaceId; 2],
     },
+    /// An open section whose two ends meet within the reach (a loop, as the pin joins a run
+    /// whose end lies within `tol` of its start) that cannot be closed: its NURBS curve over
+    /// its span could not be cut out and clamped (PF1741). Never read as two stubs and
+    /// dropped. `a`'s face, then `b`'s.
+    LoopNotClosed {
+        /// The faces.
+        faces: [FaceId; 2],
+    },
     /// An edge from a pole vertex that lies within coincidence of the other operand's face
     /// (a merged point at the pole) and meets that face again beyond the pole zone, lying
     /// within coincidence of it between the two (BO32d): the edge runs along the face from
@@ -629,6 +637,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::SectionBesidePole { .. }) => {
                 "section_beside_pole"
             }
+            Self::Unsupported(BooleanUnsupported::LoopNotClosed { .. }) => "loop_not_closed",
             Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
@@ -962,6 +971,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::SectionBesidePole { faces: [a, b] }) => write!(
                 f,
                 "operand 0 {a} and operand 1 {b}: a section passing a pole within the pole zone, not through it, is not built yet"
+            ),
+            Self::Unsupported(BooleanUnsupported::LoopNotClosed { faces: [a, b] }) => write!(
+                f,
+                "operand 0 {a} and operand 1 {b}: a section whose ends meet could not be closed as a loop"
             ),
             Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
                 f,
