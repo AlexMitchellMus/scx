@@ -2466,6 +2466,81 @@ impl Pair<'_> {
         Ok(best)
     }
 
+    /// An upper bound on `sd_k` over the piece `[s0, s1]` of an intersection item, from a
+    /// plane face `k` it lies wholly outside of (row PF1931): `-L`, `L` a certified lower
+    /// bound on the distance from every point of the piece to every boundary edge of the
+    /// face. `None` where no plane face gives one.
+    ///
+    /// The argument. The piece is connected, and each of its points lies within `c` (its
+    /// curve's own bound, a third of its claim) of the face's plane: the item is an
+    /// intersection curve, on both surfaces to within its bound. On a plane the foot is the
+    /// orthogonal projection, which moves continuously along the piece, and the face's
+    /// boundary in uv is the pcurves, whose images lie within the face's accuracy `acc` of
+    /// the edges. A foot that met a pcurve would put its point within `c + acc` of an edge;
+    /// with `L > c + acc` no foot meets the boundary, so every foot lies on the side of the
+    /// region the middle's foot does. Where that side is proved outside (the certified
+    /// point-in-face test at the middle; undecided gives no bound), every point of the piece
+    /// is outside the face, its `sd_k` is minus its distance from the boundary, at most `-L`.
+    ///
+    /// `L` per edge: for a line edge, the piece's hull points ([`Curve::hull_points`])
+    /// projected on a direction `w` across the line, toward the piece's middle, in outward
+    /// interval arithmetic. Any `x` lies at least `(w.(x - o) - |w.d| |x - o| / |d|) / |w|`
+    /// from the line through `o` along `d` (the part of `w` along the line is at most
+    /// `|w.d| / |d|`), the edge is part of that line, and the hull holds the piece, so the
+    /// least over the hull points, less each point's rounding along `w`, bounds the piece.
+    /// For any other edge, the distance between the piece's box and the edge's.
+    fn outside_plane(
+        &self,
+        it: &Item<'_>,
+        (s0, s1): (f64, f64),
+        p: Point3,
+        bx: &[Ivl; 3],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, Halt> {
+        if !matches!(it.target, Target::Both) {
+            return Ok(None);
+        }
+        let mut best: Option<f64> = None;
+        let mut hull: Option<Option<(Vec<Point3>, f64)>> = None;
+        for k in 0..2 {
+            let (Some(face), Some(bounds)) = (self.faces.get(k), self.bounds.get(k)) else {
+                continue;
+            };
+            if !matches!(face.surface(), Surface::Plane(_)) || bounds.is_empty() {
+                continue;
+            }
+            let acc = face.accuracy().map_or(0.0, |a| a.length().mm());
+            let c = it.claim / 3.0;
+            let need = (Ivl::from(c) + Ivl::from(acc)).hi;
+            let mut least = f64::INFINITY;
+            for b in bounds {
+                let l = match b.curve {
+                    Curve::Line(line) => {
+                        let h = hull.get_or_insert_with(|| it.curve.hull_points(s0, s1));
+                        match h {
+                            Some((pts, err)) => line_apart(line, pts, *err),
+                            None => 0.0,
+                        }
+                    }
+                    _ => boxes_lower(bx, &b.bx),
+                };
+                least = least.min(l);
+                if least <= need {
+                    break;
+                }
+            }
+            if least <= need {
+                continue;
+            }
+            let foot = face_uv(self.body, face.id(), p, budget, stop)?;
+            if foot.side == Some(UvSide::Outside) {
+                best = Some(best.map_or(-least, |x: f64| x.min(-least)));
+            }
+        }
+        Ok(best)
+    }
+
     /// What the geometry at each shared corner proves (`corner`), found once.
     #[cold]
     fn locals(&self) -> &[Local] {
@@ -2577,6 +2652,14 @@ impl Pair<'_> {
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let beside = self.beside(it.curve, (s0, s1), near, it.claim, budget, stop)?;
             upper = upper.min(beside + it.claim);
+        }
+        // A piece wholly outside a plane face, apart from its boundary (row PF1931).
+        if self.offset == 0.0
+            && upper > self.allowed
+            && lower <= self.allowed
+            && let Some(off) = self.outside_plane(it, (s0, s1), p, &bx, budget, stop)?
+        {
+            upper = upper.min(off + it.claim);
         }
         Ok((
             lower,
@@ -2790,6 +2873,59 @@ fn box_lower(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let [gx, gy, gz] = [gap(p.x, *x), gap(p.y, *y), gap(p.z, *z)];
     let d = (gx * gx + gy * gy + gz * gz).sqrt();
     d * (1.0 - 4.0 * f64::EPSILON)
+}
+
+/// A lower bound on the distance between any point of box `a` and any point of box `b`,
+/// rounded down.
+fn boxes_lower(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
+    let gap = |x: Ivl, y: Ivl| (x.lo - y.hi).max(y.lo - x.hi).max(0.0);
+    let [gx, gy, gz] = [0, 1, 2].map(|i| match (a.get(i), b.get(i)) {
+        (Some(&x), Some(&y)) => gap(x, y),
+        _ => 0.0,
+    });
+    let d = (gx * gx + gy * gy + gz * gz).sqrt();
+    d * (1.0 - 4.0 * f64::EPSILON)
+}
+
+/// A certified lower bound on the distance from every point of the hull of `pts` (each
+/// within `err` of its exact point per coordinate) to the line `line` (module doc of
+/// [`Pair::outside_plane`]); zero where none is proved.
+fn line_apart(line: &scx_curve::Line, pts: &[Point3], err: f64) -> f64 {
+    if pts.is_empty() || !err.is_finite() {
+        return 0.0;
+    }
+    let (o, d) = (line.origin(), line.direction());
+    let n = pts.len() as f64;
+    let m = pts.iter().fold(Vec3::ZERO, |acc, q| acc + (*q - o)) * (1.0 / n);
+    // Across the line toward the middle, in floating point; its part along the line is
+    // bounded below in interval arithmetic, so `w` need not be exactly across.
+    let w = m - d * (m.dot(d) / d.dot(d));
+    let iv = |v: Vec3| [Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z)];
+    let dot = |a: [Ivl; 3], b: [Ivl; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let (wi, di) = (iv(w), iv(d));
+    let wlen = dot(wi, wi).sqrt();
+    let dlen = dot(di, di).sqrt();
+    if !(wlen.lo > 0.0 && dlen.lo > 0.0) {
+        return 0.0;
+    }
+    let along = dot(wi, di).mag() / dlen.lo;
+    let spread = err * (w.x.abs() + w.y.abs() + w.z.abs());
+    let mut least = f64::INFINITY;
+    for q in pts {
+        let rel = [
+            Ivl::from(q.x) - Ivl::from(o.x),
+            Ivl::from(q.y) - Ivl::from(o.y),
+            Ivl::from(q.z) - Ivl::from(o.z),
+        ];
+        let far = dot(rel, rel).sqrt().hi + 2.0 * err;
+        let across = dot(wi, rel).lo - spread - (Ivl::from(along) * Ivl::from(far)).hi;
+        least = least.min((Ivl::from(across) / wlen).lo);
+    }
+    if least.is_finite() && least > 0.0 {
+        least * (1.0 - 4.0 * f64::EPSILON)
+    } else {
+        0.0
+    }
 }
 
 /// An upper bound on the distance from `p` to any point of the box `bx`.
@@ -3247,5 +3383,170 @@ mod tests {
             let left = beside(&quarters(at, 0.375, 4), rim);
             assert!((length(&left) - 3.0).abs() < 1e-6, "{left:?}");
         });
+    }
+
+    /// A cubic through `pts` (clamped, one span per three controls past the first).
+    fn cubic(pts: Vec<[f64; 3]>) -> Curve {
+        let spans = pts.len() - 3;
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..spans).map(|i| i as f64 / spans as f64));
+        knots.extend([1.0; 4]);
+        let k = KnotVector::new(3, knots).unwrap();
+        Curve::Nurbs(NurbsCurve::new(k, pts, None).unwrap().into())
+    }
+
+    /// Row PF1931: a traced branch parallel to a diagonal line edge 3.5e-5 to its side over
+    /// 20 mm (the six-thick shell's plane/net pairs) is proved apart from the edge's line by
+    /// nearly that distance, where no axis-aligned box of a piece longer than about 1e-4 is.
+    #[test]
+    fn a_branch_beside_a_diagonal_line_edge_is_proved_apart_by_its_hull() {
+        let o = Point3::new(8.0, -80.0, 6.0);
+        let d = Vec3::new(-28.0, -70.0, 0.0);
+        let line = scx_curve::Line::new(o, d).unwrap();
+        let u = d * (1.0 / d.length());
+        let side = Vec3::new(u.y, -u.x, 0.0);
+        let off = 3.508_660_47e-5;
+        let at = |t: f64, h: f64| {
+            let q = o + u * t + side * h;
+            [q.x, q.y, q.z]
+        };
+        let branch = cubic((0..8).map(|i| at(-1.0 + 3.0 * f64::from(i), off)).collect());
+        let (pts, err) = branch.hull_points(0.0, 1.0).unwrap();
+        let l = line_apart(&line, &pts, err);
+        assert!(l > 0.999 * off && l <= off, "{l:e}");
+        // The whole piece's axis box reaches over the line.
+        let q = branch.enclose_over(0.0, 1.0);
+        assert!(q.x.lo < 8.0 && q.y.hi > -80.0);
+    }
+
+    /// The bound does not fire on a piece that crosses the edge's line (one control on the
+    /// far side), nor on one that touches it.
+    #[test]
+    fn a_branch_crossing_or_touching_a_line_edge_is_not_proved_apart() {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let line = scx_curve::Line::new(o, Vec3::new(1.0, 1.0, 0.0)).unwrap();
+        let crossing = cubic(vec![
+            [0.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [2.0, 1.5, 0.0],
+            [3.0, 2.0, 0.0],
+            [4.0, 3.9, 0.0],
+            [5.0, 4.5, 0.0],
+        ]);
+        let (pts, err) = crossing.hull_points(0.0, 1.0).unwrap();
+        assert_eq!(line_apart(&line, &pts, err), 0.0);
+        let touching = cubic(vec![
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [3.0, 4.0, 0.0],
+        ]);
+        let (pts, err) = touching.hull_points(0.0, 1.0).unwrap();
+        assert_eq!(line_apart(&line, &pts, err), 0.0);
+        // The same curve moved off the line by 0.5 across it is apart by at most that.
+        let moved = cubic(vec![
+            [0.0, 1.5, 0.0],
+            [1.0, 1.5, 0.0],
+            [2.0, 2.5, 0.0],
+            [3.0, 4.5, 0.0],
+        ]);
+        let (pts, err) = moved.hull_points(0.0, 1.0).unwrap();
+        let l = line_apart(&line, &pts, err);
+        assert!(l > 0.0 && l <= 0.5 / 2.0_f64.sqrt(), "{l:e}");
+    }
+
+    /// Boxes apart along two axes are at least the diagonal of their gaps apart; boxes that
+    /// meet are not proved apart.
+    #[test]
+    fn boxes_lower_is_the_gap_diagonal() {
+        let b = |a: f64, b: f64| Ivl::new(a, b);
+        let x = [b(0.0, 1.0), b(0.0, 1.0), b(0.0, 1.0)];
+        let y = [b(4.0, 5.0), b(5.0, 6.0), b(0.5, 2.0)];
+        let l = boxes_lower(&x, &y);
+        assert!(l <= 5.0 && l > 5.0 * (1.0 - 1e-15), "{l}");
+        assert_eq!(
+            boxes_lower(&x, &[b(1.0, 2.0), b(0.0, 1.0), b(0.0, 1.0)]),
+            0.0
+        );
+    }
+
+    /// Row PF1931: [`Pair::outside_plane`] on a cylinder's cap. A segment in the cap's plane
+    /// clear of the cap's rim, its middle proved outside the disc, scores at most minus its
+    /// distance from the rim's box; the same segment through the middle of the disc, proved
+    /// inside, gets no bound (only a middle proved outside does).
+    #[test]
+    fn a_piece_outside_a_plane_face_is_bounded_and_one_inside_is_not() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)));
+        let cap = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)));
+        let (Some(side), Some(cap)) = (side, cap) else {
+            panic!("a cylinder has a side and a cap")
+        };
+        let (Some(ba), Some(bb)) = (bounds(side), bounds(cap)) else {
+            panic!("both faces have edges")
+        };
+        // The rim's box: flat along the cap's normal, a square across it.
+        let Some(rim) = bb.first().map(|b| b.bx) else {
+            panic!("the cap has a rim")
+        };
+        let widths = rim.map(|i| i.hi - i.lo);
+        let Some(flat) = (0..3).min_by(|&i, &j| widths[i].total_cmp(&widths[j])) else {
+            panic!("three axes")
+        };
+        let (u, w) = ((flat + 1) % 3, (flat + 2) % 3);
+        let mid = rim.map(|i| 0.5 * (i.lo + i.hi));
+        let r = 0.5 * widths[u];
+        let at = |a: f64, b: f64| {
+            let mut q = mid;
+            q[u] += a;
+            q[w] += b;
+            q
+        };
+        let segment = |from: [f64; 3], to: [f64; 3]| {
+            let k = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve::Nurbs(NurbsCurve::new(k, vec![from, to], None).unwrap().into())
+        };
+        let allowed = 1e-5;
+        let pair = Pair {
+            body: &body,
+            faces: [side, cap],
+            bounds: [ba, bb],
+            caps: [side, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let bound = |c: &Curve| {
+            let it = Item::on(c, 0.0, 1.0);
+            let q = c.enclose_over(0.0, 1.0);
+            let bx = [q.x, q.y, q.z];
+            let m = c.point(0.5);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let Ok(got) = pair.outside_plane(&it, (0.0, 1.0), m, &bx, &mut budget, &stop) else {
+                panic!("the bound is asked")
+            };
+            got
+        };
+        // Half a radius past the rim's box, across a fifth of it.
+        let out = segment(at(1.5 * r, -0.1 * r), at(1.5 * r, 0.1 * r));
+        let Some(v) = bound(&out) else {
+            panic!("a piece outside the cap is bounded")
+        };
+        assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
+        let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
+        assert_eq!(bound(&inside), None);
     }
 }
