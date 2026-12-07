@@ -8,9 +8,11 @@
 //!   sphere's radius, `r < R` the cylinder's): the cylinder's wall passes through the
 //!   centre's far side at `p = c + R u` (`u` the unit vector from the centre towards the
 //!   axis), the surfaces are tangent there, and Viviani's curve is the case `R = 2r`;
-//! - **two cylinders with square axes** a distance `R - r` apart (`r < R`): the smaller
-//!   lies inside the larger and touches it at `p`, where the common perpendicular leaves
-//!   the larger's axis towards the smaller's (the tangent tee);
+//! - **two cylinders whose axes cross** (not parallel) a distance `R - r` apart (`r < R`):
+//!   the smaller lies inside the larger and touches it at `p`, where the common
+//!   perpendicular leaves the larger's axis towards the smaller's. Square axes are the
+//!   tangent tee; at any other angle it is the oblique tee, as two rounds of unequal radii
+//!   touching one wall meet where their lines of contact cross (row `PF1966`);
 //! - **a ring torus and a plane** touching its inner equator (radii `R > r`, the plane along
 //!   the axis and `R - r` from it): a spiric section with a node at the touch point, a figure
 //!   of eight (Bernoulli's lemniscate at `R = 2r`). A round of `r` about an arc whose wall
@@ -28,9 +30,17 @@
 //!
 //! - sphere and cylinder, `d = R - r`, `y = z x u`: `x(phi) = p - 2 r cos(phi) (cos(phi) u +
 //!   sin(phi) y + sqrt(d / r) z)`, weight one;
-//! - square cylinders, the larger's axis `a`, the smaller's `b`, `n` from the larger's axis
-//!   to the smaller's, `e = R - r`, `D(phi) = e sin^2 + R cos^2`: `x(phi) = p - (2 r
-//!   sqrt(R e) sin(phi) cos(phi) a + 2 R sqrt(r e) cos(phi) b + 2 R r cos^2(phi) n) / D(phi)`;
+//! - crossing cylinders, the larger's unit axis `a`, the smaller's `b`, `n` from the larger's
+//!   axis to the smaller's, `c = n x b`, `k = a . b`, `s = c . a` (`s^2 = 1 - k^2`), `e = R - r`:
+//!   from `p`, `Q_a(y) = |y|^2 - (y . a)^2 + 2 R y . n` and `Q_b(y) = |y|^2 - (y . b)^2 + 2 r y .
+//!   n`, so the cone is `-e |v|^2 - r (v . a)^2 + R (v . b)^2 = 0`. Cut by `v . b = 1`, `v = b +
+//!   u n + w c`, it is the ellipse `e u^2 + G (w - w_0)^2 = r R s^2 / G`, `G = e + r s^2`, `w_0 =
+//!   -r k s / G`: `u = A_u cos(phi)`, `w = w_0 + A_w sin(phi)`, `A_u = s sqrt(r R / (e G))`, `A_w =
+//!   s sqrt(r R) / G`. Then `l = -2 r u / (u^2 + w^2)` and `x(phi) = p - 2 r u (b + u n + w c) /
+//!   (u^2 + w^2)`, whose weight is never zero (`v = b` is off the cone: there it is `r s^2`).
+//!   Square axes (`k = 0`, `w_0 = 0`) give the tee's `x(phi) = p - (2 r sqrt(R e) sin(phi)
+//!   cos(phi) a + 2 R sqrt(r e) cos(phi) b + 2 R r cos^2(phi) n) / D(phi)`, `D(phi) = e sin^2 + R
+//!   cos^2`, up to the common factor and the sense of `c`;
 //! - torus and plane, `d = R - r`, `n` the plane's normal, `z` the axis, `x = z x n`, `D(phi) =
 //!   d cos^2 + R sin^2`: `x(phi) = p + (2 d sqrt(R r) cos(phi) x + 2 r sqrt(R d) sin(phi)
 //!   cos(phi) z) / D(phi)`. With `u` and `v` the offsets from `p` along `x` and `z`, the torus's
@@ -41,11 +51,13 @@
 //! angle in `[-pi/2, pi/2]`, a lobe is a rational quartic in `t` on `[-1, 1]`; its two
 //! Bezier pieces on `[-1, 0]` and `[0, 1]` have positive weights (the whole interval's do
 //! not: they vanish at its interior control points), so a lobe is one NURBS of degree four
-//! with nine control points.
+//! with nine control points. (Where a piece's weights are not all certainly positive the pair
+//! is [`Closed::General`]; the oblique tee's weight has a `sin(phi)` term, so its two ends,
+//! both the node, carry different weights.)
 //!
 //! **Certified, not toleranced.** The class is decided exactly on the input doubles
 //! ([`Expansion`]): the axis's squared distance from the centre (or between the axes) equals
-//! `(R - r)^2`, and two cylinders' axes are square. An input off the class by any rounding
+//! `(R - r)^2`, and two cylinders' axes cross. An input off the class by any rounding
 //! falls through to the next closed form or the general path, which traces it, but for the
 //! torus's near planes and cylinders near the tee (below), which state how far. The
 //! control
@@ -67,24 +79,24 @@
 //! states it ([`IntersectionCurve::near`]), and whatever keeps the curve records it. Any other
 //! plane is the next closed form's.
 //!
-//! **Cylinders near the tee.** Two cylinders whose axes stand `R - r + gap` apart and
-//! `tilt` off square (a model's radii and placements rarely sum to the bit: PF1542's
-//! `LShape_I` walls are off by `1.1e-14` and `1.3e-29` rad) cross near the node in two
+//! **Cylinders near the tee.** Two cylinders whose axes cross `R - r + gap` apart (a
+//! model's radii and placements rarely sum to the bit: PF1542's `LShape_I` walls are off by
+//! `1.1e-14`, PF1966's rounds by a rounding of their offsets) cross near the node in two
 //! branches that pass it, not through it. In the frame of the common perpendicular `n` (the
-//! larger's axis `a`, `b_0` square to both), with the smaller's point at angle `psi` from the
-//! node and `L` along its axis, both cylinders' equations in `n` and `b_0` are those of the
-//! square pair: `y^2 = R^2 - (R - r + gap + r cos psi)^2`, `y` the point's `b_0`. So turning
-//! the smaller square about `n` moves each point of the section only along `a`, by `L
-//! sin(tilt) + r (1 - cos(tilt))`, with `|L| <= (R + r sin(tilt)) / cos(tilt)`. Moving it then
+//! larger's axis `a`, the smaller's `b`, `c = n x b`, `k = a . b`, `s = c . a`), the smaller's
+//! point at angle `psi` from the node and `L` along its axis is `(R - r + gap + r cos psi) n +
+//! r sin(psi) c + L b` from the foot on `a`, and the larger's equation gives `L = (k s r
+//! sin(psi) +- |s| y) / s^2` with `y^2 = R^2 - (R - r + gap + r cos psi)^2`. Moving the smaller
 //! by `gap` along `n` puts the pair on the class, whose `y_0^2` (the same at `gap = 0`) is never
 //! negative. Where both are real at one `psi` they differ by `|gap|` across and by at most
-//! `sqrt(|y^2 - y_0^2|) <= sqrt((2 R + |gap|) |gap|)` along `b_0`. Where the section has no
-//! point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
+//! `sqrt(|y^2 - y_0^2|) / |s| <= sqrt((2 R + |gap|) |gap|) / |s|` along `b`. Where the section
+//! has no point at `psi` (`r (1 - cos psi) < gap`), `y_0` is within that same root, and the
 //! section's point at the end of that range (`y = 0`) lies within `r psi <= pi sqrt(r gap /
-//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`). So the curve
-//! stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) + sqrt(5 r |gap|) + sin(tilt) (R +
-//! r sin(tilt)) / cos(tilt) + r (1 - cos(tilt))` of the section. Each curve states it, as the
-//! torus's near planes do; the node stays an answer point.
+//! 2) <= sqrt(5 r gap)` along the circle (`1 - cos psi >= 2 psi^2 / pi^2`), and its `L` within
+//! `|k| / |s|` of that more (the `sin(psi)` term); a negative gap is the same with the two
+//! swapped. So the curve stands within `near = |gap| + sqrt((2 R + |gap|) |gap|) / |s| +
+//! sqrt(5 r |gap|) (1 + |k| / |s|)` of the section (at square axes `s = 1`, `k = 0`). Each curve
+//! states it, as the torus's near planes do; the node stays an answer point.
 //!
 //! **Clipped and oriented.** Each lobe is cut where it crosses a side of either extent (the
 //! roots of a quartic in Bernstein form per piece, [`bernstein_roots`]), and the spans whose
@@ -132,10 +144,10 @@ pub(super) fn nodal(
         (Form::Sphere { r: big }, Form::Cylinder { r }) => sphere_cylinder(ra, big, rb, r)?,
         (Form::Cylinder { r }, Form::Sphere { r: big }) => sphere_cylinder(rb, big, ra, r)?,
         (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) if r1 > r2 => {
-            return square_cylinders(ra, r1, rb, r2, clip, tol);
+            return crossing_cylinders(ra, r1, rb, r2, clip, tol);
         }
         (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) if r2 > r1 => {
-            return square_cylinders(rb, r2, ra, r1, clip, tol);
+            return crossing_cylinders(rb, r2, ra, r1, clip, tol);
         }
         _ => return None,
     };
@@ -306,7 +318,27 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     let mut below = bernstein(-1.0)?;
     below.reverse();
     let above = bernstein(1.0)?;
-    let homogeneous: Vec<[Ivl; 4]> = below.iter().chain(above.iter().skip(1)).copied().collect();
+    let mut homogeneous: Vec<[Ivl; 4]> =
+        below.iter().chain(above.iter().skip(1)).copied().collect();
+    // Both ends are the node. Where the weight has no `sin(phi)` term it is even in the angle
+    // there, so the two ends carry one exact weight. The oblique tee's do not: its second
+    // piece is reparametrised (`w_(4+j)` times `rho^j`, the same curve, the knot at 0 being of
+    // full multiplicity) so that its end weight is the first's within rounding, and the last
+    // weight's interval is widened to the first's (below), so `eta` covers the copy.
+    let even = trig.w.get(2).is_some_and(|w| w.lo == 0.0 && w.hi == 0.0);
+    if !even {
+        let ends = homogeneous.first().zip(homogeneous.last());
+        let (w0, w8) = ends.map(|(a, b)| (a[3].mid(), b[3].mid()))?;
+        let rho = Ivl::from((Ivl::from(w0) / Ivl::from(w8)).sqrt().sqrt().mid());
+        let mut f = Ivl::from(1.0);
+        for h in homogeneous.iter_mut().skip(5) {
+            f = f * rho;
+            *h = h.map(|c| c * f);
+        }
+        let first = homogeneous.first()?[3];
+        let last = homogeneous.last_mut()?;
+        last[3] = last[3].hull(first);
+    }
     let mut points = Vec::with_capacity(9);
     let mut weights = Vec::with_capacity(9);
     let (mut delta, mut eta) = (0.0_f64, 0.0_f64);
@@ -340,9 +372,9 @@ fn lobe(trig: &Trig, second: bool, flip: bool, tol: f64) -> Option<(NurbsCurve<3
     if bound.is_nan() || bound > tol / 16.0 {
         return None;
     }
-    // Both ends are the node, the same exact point with the same exact weight (the
-    // closed forms are even in the angle there): the last is the first's copy, within
-    // `delta` and `eta` of it as of its own, so the lobe is closed to the bit.
+    // Both ends are the node, the same exact point with one weight (above): the last is the
+    // first's copy, within `delta` and `eta` of it as of its own, so the lobe is closed to the
+    // bit.
     if let Some(&first) = points.first()
         && let Some(last) = points.last_mut()
     {
@@ -522,55 +554,66 @@ fn touches(axes: &Axes, [big, small]: [f64; 2], (n, p0): (Vec3, Point3)) -> bool
 /// on it before asking: the pair is that closed form's, certified to a sixteenth of the
 /// tolerance, or [`Closed::General`] where its rounding cannot be bounded so; never
 /// another closed form or the general path's trace. Either order; the senses do not
-/// matter.
+/// matter. (The oblique tee is answered the same way, but this asks for square axes.)
 #[must_use]
 pub fn tangent_tee(a: &Cylinder, b: &Cylinder) -> bool {
     let (ra, rb) = (a.radius().mm(), b.radius().mm());
     let axis = |c: &Cylinder| (c.frame().origin(), *c.frame().z());
-    if ra > rb {
-        tee([axis(a), axis(b)], ra, rb).is_some()
+    let square = |[(_, za), (_, zb)]: [(Point3, Vec3); 2]| {
+        let ae = [za.x, za.y, za.z].map(Expansion::of);
+        let be = [zb.x, zb.y, zb.z].map(Expansion::of);
+        dot_e(&ae, &be).sign() == 0
+    };
+    let axes = if ra > rb {
+        ([axis(a), axis(b)], ra, rb)
     } else {
-        tee([axis(b), axis(a)], rb, ra).is_some()
-    }
+        ([axis(b), axis(a)], rb, ra)
+    };
+    square(axes.0) && tee(axes.0, axes.1, axes.2).is_some()
 }
 
-/// Whether the axes `[(o_a, z_a), (o_b, z_b)]` of a cylinder of radius `big` and one of
-/// radius `r` are exactly square and `big - r > 0` apart, on the input doubles: `(o_b -
-/// o_a) . (z_a x z_b)` (its sign says on which side of `a`'s axis `b`'s lies), `None`
-/// off the class.
-fn tee([(oa, za), (ob, zb)]: [(Point3, Vec3); 2], big: f64, r: f64) -> Option<Expansion> {
-    let ae = [za.x, za.y, za.z].map(Expansion::of);
-    let be = [zb.x, zb.y, zb.z].map(Expansion::of);
-    if dot_e(&ae, &be).sign() != 0 {
-        return None;
-    }
-    let gap = Expansion::difference(big, r);
-    if gap.sign() <= 0 {
-        return None;
-    }
-    // (w . (a x b))^2 = (R - r)^2 |a|^2 |b|^2 (|a x b|^2 = |a|^2 |b|^2, square axes).
+/// The axes' common normal `a x b` and the triple `(o_b - o_a) . (a x b)`, exactly (its sign
+/// says on which side of `a`'s axis `b`'s lies).
+fn triple([(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> ([Expansion; 3], Expansion) {
+    let [a0, a1, a2] = [za.x, za.y, za.z].map(Expansion::of);
+    let [b0, b1, b2] = [zb.x, zb.y, zb.z].map(Expansion::of);
+    let axb = [
+        a1.mul(&b2).sub(&a2.mul(&b1)),
+        a2.mul(&b0).sub(&a0.mul(&b2)),
+        a0.mul(&b1).sub(&a1.mul(&b0)),
+    ];
     let w = [
         Expansion::difference(ob.x, oa.x),
         Expansion::difference(ob.y, oa.y),
         Expansion::difference(ob.z, oa.z),
     ];
-    let [a0, a1, a2] = &ae;
-    let [b0, b1, b2] = &be;
-    let axb = [
-        a1.mul(b2).sub(&a2.mul(b1)),
-        a2.mul(b0).sub(&a0.mul(b2)),
-        a0.mul(b1).sub(&a1.mul(b0)),
-    ];
-    let triple = dot_e(&w, &axb);
-    let lhs = triple.mul(&triple);
-    let rhs = gap.mul(&gap).mul(&dot_e(&ae, &ae)).mul(&dot_e(&be, &be));
-    (lhs.sub(&rhs).sign() == 0).then_some(triple)
+    let t = dot_e(&w, &axb);
+    (axb, t)
+}
+
+/// Whether the axes `[(o_a, z_a), (o_b, z_b)]` of a cylinder of radius `big` and one of
+/// radius `r` cross (are not parallel) exactly `big - r > 0` apart, on the input doubles:
+/// `(o_b - o_a) . (z_a x z_b)`, `None` off the class.
+fn tee(axes: [(Point3, Vec3); 2], big: f64, r: f64) -> Option<Expansion> {
+    let gap = Expansion::difference(big, r);
+    if gap.sign() <= 0 {
+        return None;
+    }
+    let (axb, t) = triple(axes);
+    let cross2 = dot_e(&axb, &axb);
+    if cross2.sign() == 0 {
+        return None;
+    }
+    // (w . (a x b))^2 = (R - r)^2 |a x b|^2.
+    let lhs = t.mul(&t);
+    let rhs = gap.mul(&gap).mul(&cross2);
+    (lhs.sub(&rhs).sign() == 0).then_some(t)
 }
 
 /// The cylinder of radius `big` (`a`'s) against the smaller one of radius `r` (`b`'s),
-/// when they are the tangent tee ([`tee`]) or the near tee ([`near_tee`]): the lobes,
-/// clipped (`None` for any other pair, `General` as [`nodal`]'s).
-fn square_cylinders(
+/// when their axes cross exactly `R - r` apart ([`tee`]) or near it ([`near_tee`]): the
+/// lobes, clipped (`None` for any other pair, `General` as [`nodal`]'s).
+fn crossing_cylinders(
     a: &Revolution,
     big: f64,
     b: &Revolution,
@@ -578,110 +621,99 @@ fn square_cylinders(
     clip: &Clip<'_>,
     tol: f64,
 ) -> Option<Closed<Intersection>> {
-    let (oa, za, ob, zb) = (a.axes.o, a.axes.z, b.axes.o, b.axes.z);
-    let (triple, near) = match tee([(oa, za), (ob, zb)], big, r) {
+    let axes = [(a.axes.o, a.axes.z), (b.axes.o, b.axes.z)];
+    let (triple, near) = match tee(axes, big, r) {
         Some(t) => (t, 0.0),
-        None => near_tee([(oa, za), (ob, zb)], big, r, tol)?,
+        None => near_tee(axes, big, r, tol)?,
     };
+    let [(oa, za), (ob, zb)] = axes;
     let one = Ivl::from(1.0);
     let unit = |v: V| scale(v, one / dot(v, v).sqrt());
     let (ah, bh) = (unit(ivv(za)), unit(ivv(zb)));
     let wv = sub(ivp(ob), ivp(oa));
-    let nn = cross(ah, bh);
     let side = if triple.sign() > 0 { 1.0 } else { -1.0 };
-    let n = unit(nn).map(|x| x.times_point(side));
-    // Near the tee, the frame of the common perpendicular: its foot on `a`'s axis, and `b`'s
-    // axis turned square about it (module docs).
-    let (foot, bh) = if near > 0.0 {
-        let k = dot(ah, bh);
-        let along = (dot(wv, ah) - dot(wv, bh) * k) / (one - k * k);
-        (add(ivp(oa), scale(ah, along)), unit(sub(bh, scale(ah, k))))
-    } else {
-        (add(ivp(oa), scale(ah, dot(wv, ah))), bh)
-    };
+    let n = unit(cross(ah, bh)).map(|x| x.times_point(side));
+    // The foot of the common perpendicular on `a`'s axis, the node `R` along it.
+    let k = dot(ah, bh);
+    let along = (dot(wv, ah) - dot(wv, bh) * k) / (one - k * k);
+    let p = add(add(ivp(oa), scale(ah, along)), scale(n, Ivl::from(big)));
+    // The cone from the node cut by `v . b = 1`: `u = A_u cos phi`, `w = w_0 + A_w sin phi`
+    // along `n` and `c` (module docs).
+    let c = cross(n, bh);
+    let s = dot(c, ah);
+    let s2 = s * s;
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let e = bi - ri;
-    let p = add(foot, scale(n, bi));
-    let two = Ivl::from(2.0);
+    let g = e + ri * s2;
+    let w0 = Ivl::from(0.0) - ri * k * s / g;
+    let rrs = ri * bi * s2;
+    let au2 = rrs / (e * g);
+    let aw2 = rrs / (g * g);
+    let (au, aw) = (au2.sqrt(), aw2.sqrt());
     let half = Ivl::from(0.5);
-    let neg = |v: V| v.map(|x| x.times_point(-1.0));
-    let zero = [Ivl::from(0.0); 3];
-    // N = D p - r sqrt(R e) sin 2phi a - 2 R sqrt(r e) cos phi b - R r (1 + cos 2phi) n,
-    // D = (R + e)/2 + (R - e)/2 cos 2phi.
-    let (d0, d2) = ((bi + e) * half, (bi - e) * half);
-    let rr = bi * ri;
-    let n_ = [
-        sub(scale(p, d0), scale(n, rr)),
-        neg(scale(bh, two * bi * (ri * e).sqrt())),
-        zero,
-        sub(scale(p, d2), scale(n, rr)),
-        neg(scale(ah, ri * (bi * e).sqrt())),
-    ];
+    let two = Ivl::from(2.0);
+    // W = u^2 + w^2, over `1, cos, sin, cos 2phi, sin 2phi`.
     let z = Ivl::from(0.0);
-    let trig = Trig {
-        n: n_,
-        w: [d0, z, z, d2, z],
-    };
+    let w = [
+        (au2 + aw2) * half + w0 * w0,
+        z,
+        two * w0 * aw,
+        (au2 - aw2) * half,
+        z,
+    ];
+    // N = W p - 2 r u (b + u n + w c).
+    let neg = |v: V| v.map(|x| x.times_point(-1.0));
+    let ru2 = ri * au2;
+    let n_ = [
+        sub(scale(p, w[0]), scale(n, ru2)),
+        neg(scale(add(bh, scale(c, w0)), two * ri * au)),
+        scale(p, w[2]),
+        sub(scale(p, w[3]), scale(n, ru2)),
+        neg(scale(c, ri * au * aw)),
+    ];
+    let trig = Trig { n: n_, w };
     Some(answer(&trig, p, clip, &[], near, tol).map_or(Closed::General, Closed::Solved))
 }
 
-/// Two cylinders whose axes stand `R - r + gap` apart and `tilt` off square, not both zero
-/// (the tee on the input doubles is [`tee`]'s): the tee's curve, made in the frame of the
-/// common perpendicular with the smaller cylinder turned square about it and moved by `gap`
-/// along it, stands within `near` of the section (module docs, "Cylinders near the tee").
-/// `Some((triple, near))` where `near`, rounded up, is within the tolerance and a
-/// [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
-fn near_tee(
-    [(oa, za), (ob, zb)]: [(Point3, Vec3); 2],
-    big: f64,
-    r: f64,
-    tol: f64,
-) -> Option<(Expansion, f64)> {
+/// Two cylinders whose axes cross `R - r + gap` apart, `gap` not zero (the tee on the input
+/// doubles is [`tee`]'s): the tee's curve, made with the smaller cylinder moved by `gap`
+/// along the common perpendicular, stands within `near` of the section (module docs,
+/// "Cylinders near the tee"). `Some((triple, near))` where `near`, rounded up, is within the
+/// tolerance and a [`SMALL`]th of `r` and `R - r`; `None` otherwise (the general path's).
+fn near_tee(axes: [(Point3, Vec3); 2], big: f64, r: f64, tol: f64) -> Option<(Expansion, f64)> {
     let inner = big - r;
     if inner <= 0.0 {
         return None;
     }
+    let [(oa, za), (ob, zb)] = axes;
     // Most pairs stand far off the class, so it is asked in plain arithmetic first: the
-    // opening is at least `sqrt(2 R |gap|)`, the tilt's share `R sin(tilt)`.
+    // opening is at least `sqrt(2 R |gap|)`.
     let (ua, ub) = (za / za.length(), zb / zb.length());
     let normal = ua.cross(ub);
     let w = ob - oa;
     let rough_gap = (w.dot(normal).abs() / normal.length() - inner).abs();
-    if !(rough_gap * big <= tol * tol && ua.dot(ub).abs() * big <= tol) {
+    let close = rough_gap * big <= tol * tol;
+    if !close {
         return None;
     }
-    let ae = [za.x, za.y, za.z].map(Expansion::of);
-    let be = [zb.x, zb.y, zb.z].map(Expansion::of);
-    let [a0, a1, a2] = &ae;
-    let [b0, b1, b2] = &be;
-    let axb = [
-        a1.mul(b2).sub(&a2.mul(b1)),
-        a2.mul(b0).sub(&a0.mul(b2)),
-        a0.mul(b1).sub(&a1.mul(b0)),
-    ];
-    let we = [
-        Expansion::difference(ob.x, oa.x),
-        Expansion::difference(ob.y, oa.y),
-        Expansion::difference(ob.z, oa.z),
-    ];
-    let triple = dot_e(&we, &axb);
-    if triple.sign() == 0 {
+    let (axb, triple) = triple(axes);
+    if triple.sign() == 0 || dot_e(&axb, &axb).sign() == 0 {
         return None;
     }
     let (av, bv, wv) = (ivv(za), ivv(zb), sub(ivp(ob), ivp(oa)));
     let cr = cross(av, bv);
-    let dist = Ivl::from(dot(wv, cr).mag()) / dot(cr, cr).sqrt();
+    let cr2 = dot(cr, cr);
+    let dist = Ivl::from(dot(wv, cr).mag()) / cr2.sqrt();
     let (bi, ri) = (Ivl::from(big), Ivl::from(r));
     let gap = Ivl::from((dist - bi + ri).mag());
-    let one = Ivl::from(1.0);
-    let sn = Ivl::from((dot(av, bv) / (dot(av, av) * dot(bv, bv)).sqrt()).mag());
-    let cs = (one - sn * sn).sqrt();
+    // `|s|` and `|k|`: the sine and cosine of the axes' angle.
+    let ab2 = dot(av, av) * dot(bv, bv);
+    let sn = Ivl::from((cr2 / ab2).sqrt().mig());
+    let cs = Ivl::from((dot(av, bv) / ab2.sqrt()).mag());
     let two = Ivl::from(2.0);
     let near = (gap
-        + ((two * bi + gap) * gap).sqrt()
-        + (Ivl::from(5.0) * ri * gap).sqrt()
-        + sn * (bi + ri * sn) / cs
-        + ri * (one - cs))
+        + ((two * bi + gap) * gap).sqrt() / sn
+        + (Ivl::from(5.0) * ri * gap).sqrt() * (Ivl::from(1.0) + cs / sn))
         .hi;
     (near.is_finite() && near <= tol && near * SMALL <= inner.min(r)).then_some((triple, near))
 }

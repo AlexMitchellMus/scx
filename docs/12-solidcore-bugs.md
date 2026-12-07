@@ -199,6 +199,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
 - [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
+- [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
+
 **Suspected**
 
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
@@ -330,7 +332,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: each round's ball at distance `t` along its edge has the asked radius `1 + t/10`. At the corner the three rounds end on the ball tangent to all three faces whose radius is also each law's at its station, `r = 1 + r/10`, so `r = 10/9`, and the corner is that ball's sphere, tangent to each cone along a parallel. Taken off: 14.8312, matched to about 1e-4 by a point quadrature of the asked laws' balls that is independent of the blend (the midpoint rule on 0.02, 0.01 and 0.005 mm cells gives 14.8149, 14.8253 and 14.8291, converging on it). For 2 to 1: `r = 20/11`, 13.5806.
 - solidcore: 13.973521539 taken (15.873364064 for 2 to 1), 10 faces. It finds the corner with each law held at its vertex value (`SmTemporaryRadiusChange`, a corner calculated as constant radius), so each round is trimmed 1 mm along its edge at radius 1. It then runs the law from 1 there to 2 at the far end: the rail at `x = 5.5` stands at radius 1.5 where the asked law gives 1.55. The corner is filled with a bicubic Coons patch (`create_corner_blend_on_faces`).
 - scx: the asked laws up to the trim and the end ball's sphere (`scx_blend::law_ball`, row PF1244). Where the end balls differ (1 to 2, 1 to 2 and 2 to 3: solidcore takes 21.668875594, its rounds ending 2 mm and 1 mm along their edges on its held radii), scx ends each round where its rail crosses its neighbour's on the asked laws (2.1212 along x and y, 1.2121 down z, closed form `2.1/0.99` and `1.2/0.99`) and fills the corner with solidcore's four-sided Coons patch on those ends (`scx_blend::law_coons`): 23.447173 taken, 10 faces, inside the bounds of a point quadrature of the asked laws with the corner zone left free (21.152 to 26.451). The corner patch itself is not unique, so only the rounds are truth here.
-- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built".
+- A constant radius beside variable laws is held the same way (ledger-blend-53, 12-06). `[1, 6]`, `[1, 6]` and a constant 2: the truth is the ball of radius 2 (`1 + t/2 = 2` at 2) and its sphere; solidcore takes 53.103340948 with a Coons patch on its held radii 1, 1, 2, scx 65.848506 (the sphere, matched by the point quadrature). `[1, 5]`, `[1, 5]`, constant 2.5: solidcore 44.634588580, scx 56.282814 (Coons on the asked laws, inside its quadrature bounds). Of 120 random three-law corners solidcore builds 39 and of 60 with one constant leg 27, every one with 3 or 4 sides; under the asked laws most of them end apart on two or three faces (five- or six-sided corners).
+- Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built", "ledger-blend-53 slice 2 as built".
 - Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
 
 ### `thin-step-shell-cavity-too-big`
@@ -1762,6 +1765,17 @@ Evidence: the pin test above and its two closed forms (current pin, `303f928276`
 
 Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain` and `a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus`; research 88, "ledger-blend-49 port slice 1 as built".
 
+### `mitre-rails-cross-behind-refused`
+
+**Two rounds of unequal radii, mitred where their edges meet at an obtuse corner, are refused when their rails cross behind the vertex along one of them, though the turn is valid.**
+
+- Input: a block whose top T has a 135 degree corner. The vertex is (0, 0, 2). Its wall W is x = 0, its wall C runs from the vertex along (1, -1)/sqrt 2, and a face F cuts the corner below it (`end_face_mitre::obtuse_block`). The top's edge along y is rounded r, the edge along C is rounded q = 0.25, and the turn is mitred.
+- Truth: on T, the first round's rail is the line x = r and the second's is (x + y)/sqrt 2 = q. They cross behind the vertex along the first rail when r > sqrt 2 q (0.354), and along the second when r < q / sqrt 2 (0.177). That crossing still lies on T, and the crease between the two rounds runs from it. Each round is a cylinder whose axis is the ball's centre line, at its radius from T and from its wall. At r = q the crease lies on the walls' bisector plane and the volume has a closed form (`taken_obtuse`).
+- Pin: by its source, refuses r 0.1 and 0.5 with `EndFaceMitreRailsDoNotCrossAhead` (`fillet_geom::p2::crossings_ahead`). This is a check on where the second-order rails cross, not a limit of the geometry.
+- scx: builds every r in 0.1, 0.25, 0.3, 0.33 and 0.5. Each result is a solid under the full check and the contract, and the volume taken grows with r. Each round is a cylinder of its radius with its axis on the ball's centre line, to 1e-9. Every edge lies on both its faces' surfaces at 17 points: to 1e-9, or for the marched crease within its recorded accuracy (largest miss 9.6e-8). At r = q = 0.25 and 0.5, the volume matches the closed form to 1e-9 of the body. Ruling 12-07: valid input never becomes a refusal, so the refusal is not ported.
+
+Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`, `equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector`). The pin's refusal is read from the current pin source (`303f928276`), not run.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -2206,6 +2220,15 @@ Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets
 - scx: 14 faces, both rounds, inside the bracket (2.636942484 for the example). The other 42 equal-radius pairs match the pin to 1e-6 mm^3.
 
 Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@AlexMitchellMus`).
+
+### `torus-end-overflow-moved-edge-refused`
+
+**The pin refuses a cliff overflow past a toroidal end face just past the cliff, and builds it a little further on.** The 10 x 20 x 30 box less the torus of radii 25 and 20 about the upright axis through (5, 56.23), centred at z = 15; its top edge x = 10, z = 30 rounded `r`. Past r = 10 the rail on the top runs off its far edge x = 0, and the round ends on the torus continued (#26204). The end face's edges with the sides x = 0 and x = 10 are spiric sections.
+- The truth: the box less the torus's cut less the round's corner section, as the cone case of `cylinder_end_overflow` (the end `y = 56.23 - sqrt(R(z)^2 - (x - 5)^2)`, `R(z) = 25 + sqrt(400 - (z - 15)^2)`), by nested Simpson: 3891.25028045 at r 6, 3681.59389756 at r 9.9, 3534.07181356 at r 12.
+- The pin (303f928276, probe): builds r 6, 9.9 and 12 at the truth (3534.0718134059 at r 12); refuses r 10.01, `CreaseTrimNotBuilt(MovedEdgeLeavesGeometry)` in `trim_at_creases`.
+- scx: builds all four at the truth to 1e-10 relative, Class::Solid.
+
+Evidence: scx-blend tests/cylinder_end_overflow.rs `an_overflow_past_a_toroidal_end_is_cut_by_the_torus_continued` (ledger-blend-50 slice 2).
 
 ## Fixed in solidcore
 

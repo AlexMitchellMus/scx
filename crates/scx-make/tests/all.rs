@@ -106,6 +106,7 @@ mod spire;
 mod spline_body;
 mod split_by_sheets;
 mod split_spline_face;
+mod stacked_spline_extrusions;
 mod sweep;
 mod sweep_along;
 mod sweep_any_curve;
