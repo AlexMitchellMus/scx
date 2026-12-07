@@ -59693,6 +59693,23 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
 
+## step-perf2 slice 3 as built (12-07, area step-perf2): a refused patch-continuation trial stops at its first worse edge (SD157)
+
+`continued_patch` (scx-step assemble/extend.rs) tries the continued patch without each end in turn, and keeps a trial only where no edge's gap grows past its bracket (half the zone). The trial searched every edge's gap before it checked any of them. It now checks each edge's gap as it is found, and stops at the first edge that is worse: the trial is refused whatever the later edges' gaps, so their searches only cost work. An accepted trial searches every edge as before. The gaps kept, and every recorded value, are the same.
+- Results: the SD157 body's dump is byte-identical; 150 faces; tp_step and the rig pass unchanged.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 45.9G -> 45.5G.
+- Tests: none added; the change refuses the same trials with fewer searches, and none removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## step-perf2 slice 4 as built (12-07, area step-perf2): a Bernstein product sums a row of the other factor at once (SD157)
+
+`Bernstein2::mul_within` (scx-algo bernstein.rs), the product behind every NURBS inversion's piece bound (`lower_bound_sq` squares each of `D_x, D_y, D_z, w`), was a fifth of the SD157 body's work. Its loops ran `self`'s coefficient, then `other`'s row, and sliced the product once per pair.
+- Change: the loops run `self`'s row, `other`'s row, then `self`'s column. Each row of `other` adds into a run of the product's row in one step, at a fixed length for rows of two to five coefficients (`accumulate::<N>`); other lengths use the same loop unfixed. A square (`a.mul(&a)`) scales its factor by its binomials once, not twice.
+- Every coefficient still sums its terms in `self`'s order (row by row, then column), so the product is the same bit for bit, as is its error bound.
+- Results: the SD157 body's dump is byte-identical; 150 faces.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 40.4G -> 36.2G (main before slice 3).
+- Tests: `bernstein_algebra` `squares_are_the_per_coefficient_products_bit_for_bit` (squares against the per-coefficient reference, rows one to eight long). The product test gains factors with rows two to five long. None removed.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-56 port slice 1 as built (12-06)
 
 Ledger only. `edge_refusals::untraced_round_leaves_its_face` -> `scx_blend::insert::reaching_fit` + `fit::wholly_off_face` (whole). Its both-sides sizing (pin edec178a46) is not built, because no case behaves differently. On cubic-Bezier strip prisms (24 cases) and the #18506 slot wall at r 2.5-12, the pin and scx main name the same size or none. Where both faces are off, the pin leaves one side unsized and names nothing, as scx does. The strip itself builds in the pin and refuses Unrolled{Off, NotLine} in scx: that is PF1986 (trim_sheet_into, not this row). Tests: none added (no code). retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
