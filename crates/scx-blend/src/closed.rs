@@ -1411,6 +1411,56 @@ pub(crate) fn rigid(spine: &Curve, foot: Point3, t0: f64) -> Option<Curve> {
     })
 }
 
+/// The intervals over which [`coaxial`] checks its spine lies on one circle about the axis.
+const COAXIAL_CHECKS: u32 = 16;
+
+/// Row `PF1631`: the coaxial copy through `foot` at `t0` of a NURBS spine `spine` that lies
+/// on a circle about the axis through `o` along the unit `z` (a circle-class round's spine
+/// stored as a rational spline, as a revolved rib's root on a frustum is): the spine scaled
+/// square to the axis about it and moved along it, so its point at `t0` lands where `foot`
+/// stands from the axis, by the spine's own parameter (its control points mapped and its
+/// weights kept, a NURBS curve's exact image under an affine map). The coaxial circle of
+/// [`rigid`], for the spine kind it does not read. `None` for any other spine, or one whose
+/// point at `t0` lies on the axis, or that strays more than `tol` from its circle about the
+/// axis (in height or radius) at [`COAXIAL_CHECKS`] + 1 stations over `over`, whose middle is
+/// `t0`. The caller still holds the copy to the traced rail, as it holds [`rigid`]'s.
+pub(crate) fn coaxial(
+    spine: &Curve,
+    (o, z): (Point3, Vec3),
+    foot: Point3,
+    (over, tol): (Extent1d, f64),
+) -> Option<Curve> {
+    let Curve::Nurbs(_) = spine else {
+        return None;
+    };
+    let split = |q: Point3| {
+        let h = (q - o).dot(z);
+        (h, (q - o - z * h).length())
+    };
+    let t0 = over.mid();
+    let ((hp, rp), (hf, rf)) = (split(spine.point(t0)), split(foot));
+    if !(rp > 0.0 && rf.is_finite()) {
+        return None;
+    }
+    // the spine lies on its circle about the axis over the run, or it is not this class's
+    let on_circle = (0..=COAXIAL_CHECKS).all(|i| {
+        let t = over.min() + over.length() * f64::from(i) / f64::from(COAXIAL_CHECKS);
+        let (h, r) = split(spine.point(t));
+        (h - hp).abs() <= tol && (r - rp).abs() <= tol
+    });
+    if !on_circle {
+        return None;
+    }
+    // p' = o + L (p - o) + (hf - hp) z, L = k I + (1 - k) z z^T scaling square to the axis
+    let k = rf / rp;
+    let col = |e: Vec3| e * k + z * ((1.0 - k) * z.dot(e));
+    let [x, y, w] = [Vec3::X, Vec3::Y, Vec3::Z].map(col);
+    let lo = x * o.x + y * o.y + w * o.z;
+    let origin = o + z * (hf - hp) - lo;
+    let map = scx_num::math::Affine::from_axes(x, y, w, origin);
+    spine.transformed(&map).ok().map(|(c, _)| c)
+}
+
 /// The most edges a face may have for its rails to be cut with every one, unboxed: boxing
 /// a surface costs about what cutting it does, so the tree pays only on a face of many.
 const FEW_EDGES: usize = 16;
@@ -1695,6 +1745,57 @@ mod tests {
     use super::*;
     use scx_brep::Document;
     use scx_testkit::bodies::made;
+
+    /// Row PF1631: a rational quadratic quarter circle of radius 28.5 about the x axis at
+    /// x = 18 (a revolved rib's root stored as a spline), copied through a foot at radius 30
+    /// and x = 19 at the arc's middle, lies on that coaxial circle at the spine's own
+    /// parameter: each point at the spine's angle, radius 30 and x = 19, to rounding. A line
+    /// spine is not this copy's ([`rigid`]'s), a spine off any circle about the axis (the arc
+    /// about a parallel axis 1 away) gets none, and a spine point on the axis has none.
+    #[test]
+    fn a_nurbs_circle_spine_is_copied_coaxially_through_the_foot() {
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let r = 28.5;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let spine = Curve::Nurbs(Arc::new(
+            NurbsCurve::<3>::new(
+                kv,
+                vec![[18.0, r, 0.0], [18.0, r, r], [18.0, 0.0, r]],
+                Some(vec![1.0, s, 1.0]),
+            )
+            .unwrap(),
+        ));
+        let axis = (Point3::ORIGIN, Vec3::X);
+        let mid = spine.point(0.5);
+        let foot = Point3::new(19.0, mid.y * 30.0 / r, mid.z * 30.0 / r);
+        let whole = (Extent1d::new(0.0, 1.0).unwrap(), 1e-9);
+        let copy = coaxial(&spine, axis, foot, whole).unwrap();
+        for k in 0..=16 {
+            let t = f64::from(k) / 16.0;
+            let (p, q) = (spine.point(t), copy.point(t));
+            assert!((q.x - 19.0).abs() < 1e-12, "{t}: x {}", q.x);
+            assert!((fmath::hypot(q.y, q.z) - 30.0).abs() < 1e-12, "{t}: radius");
+            let turn = q.y * p.z - q.z * p.y;
+            assert!(
+                turn.abs() < 1e-9 && q.y * p.y + q.z * p.z > 0.0,
+                "{t}: turned {turn}"
+            );
+        }
+        assert!((copy.point(0.5) - foot).length() < 1e-12);
+        let line = Curve::Line(Line::new(Point3::new(0.0, 1.0, 0.0), Vec3::X).unwrap());
+        assert!(coaxial(&line, axis, foot, whole).is_none());
+        let off = (Point3::new(0.0, 1.0, 0.0), Vec3::X);
+        assert!(coaxial(&spine, off, foot, whole).is_none());
+        let on_axis = Curve::Nurbs(Arc::new(
+            NurbsCurve::<3>::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ));
+        assert!(coaxial(&on_axis, axis, foot, whole).is_none());
+    }
 
     /// A foot on the edge out of a join is on the face; one a little more than the edge's
     /// bound off it is not, on either side; and at a free end, or of a run started inside
