@@ -304,7 +304,9 @@ fn corner_truth(laws: &[[f64; 2]; 3], big: f64, h: f64) -> f64 {
 /// Three rolling-ball laws at the block's corner that end on one ball (row `PF1244`, ruled
 /// 12-06: each round keeps the law as asked up to its trim): the laws `[1, 2]` meet a ball of
 /// radius `10/9` (`r(t) = 1 + t/10 = t`) and `[2, 1]` one of `20/11`, each cone touching its
-/// sphere along a parallel. A solid of the block's six faces, the three cones and the
+/// sphere along a parallel; `[1, 6], [1, 6]` beside a constant `2` meet the ball of radius 2,
+/// the constant round's cylinder touching it along a circle (the pin, holding the vertex
+/// radii 1, 1, 2, removes 53.103340948 with a Coons patch). A solid of the block's six faces, the three cones and the
 /// sphere, removing the truth ([`corner_truth`], a point quadrature of the asked laws' balls
 /// independent of the blend; its midpoint rule on cells of 0.01 mm falls short by about
 /// 4e-4 relative and converges on the blend's figure, held here to 1e-3). The pin
@@ -321,6 +323,8 @@ fn three_variable_laws_ending_on_one_ball_are_its_sphere() {
     for (laws, big) in [
         ([[1.0, 2.0]; 3], 10.0 / 9.0),
         ([[2.0, 1.0]; 3], 20.0 / 11.0),
+        // a constant radius beside two laws (its round a cylinder): `1 + t/2 = 2` at 2
+        ([[1.0, 6.0], [1.0, 6.0], [2.0, 2.0]], 2.0),
     ] {
         let (body, out) = rounded(&laws, LawRound::RollingBall);
         let out = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}")).done.body;
@@ -470,7 +474,7 @@ fn largest_seam_angle(body: &Brep) -> f64 {
 }
 
 /// Three rolling-ball laws at the block's corner whose end balls differ (row `PF1244`, ruled
-/// 12-06): `[1, 2]` along x and y, `[2, 3]` down z, each kept as asked. The down round's
+/// 12-06): first `[1, 2]` along x and y, `[2, 3]` down z, each kept as asked. The down round's
 /// rails cross the others' on the side faces at the same station (`1.2121`, depth), the
 /// others end there (`2.1212`), past their own crossing on the top face (`1.1111`), so the
 /// corner is the pin's four-sided Coons patch: the three rounds' parallel arcs and, on the
@@ -483,23 +487,39 @@ fn largest_seam_angle(body: &Brep) -> f64 {
 /// `bug:variable-law-corner-stretched-law`).
 #[test]
 fn three_variable_laws_with_end_balls_apart_meet_a_coons_corner() {
-    let laws = [[1.0, 2.0], [1.0, 2.0], [2.0, 3.0]];
-    let (body, out) = rounded(&laws, LawRound::RollingBall);
-    let out = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}")).done.body;
-    assert_eq!(class(&out), Class::Solid);
-    assert_eq!(out.faces().count(), 10);
-    let nurbs = out
-        .faces()
-        .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
-        .count();
-    assert_eq!(nurbs, 1);
-    let got = removed(&body, &out);
-    let (side, down) = (2.1 / 0.99, 1.2 / 0.99);
-    let (lower, upper) = apart_bounds(&laws, [side, side, down], 0.01);
-    let angle = largest_seam_angle(&out);
-    assert!(
-        got >= lower && got <= upper,
-        "removed {got}, bounds {lower}..{upper}"
-    );
-    assert!(angle.to_degrees() <= 1.0, "{} degrees", angle.to_degrees());
+    // (laws, each round's end station from the layout): the case above; then a constant
+    // radius beside laws (row `PF1244`: a constant law is read as its radius, its round the
+    // cone of slope 0, a cylinder), once as `K` (it ends on both crossings, 2.0 down z) and
+    // once as `A` and `B` (2.425 along y and down z). The pin removes 44.634588580 and
+    // 20.274171472 (vertex radii held).
+    for (laws, ends) in [
+        (
+            [[1.0, 2.0], [1.0, 2.0], [2.0, 3.0]],
+            [2.1 / 0.99, 2.1 / 0.99, 1.2 / 0.99],
+        ),
+        ([[1.0, 5.0], [1.0, 5.0], [2.5, 2.5]], [2.5, 2.5, 2.0]),
+        ([[2.5, 2.0], [1.5, 1.5], [1.5, 1.5]], [1.5, 2.425, 2.425]),
+    ] {
+        let (body, out) = rounded(&laws, LawRound::RollingBall);
+        let out = out.unwrap_or_else(|e| panic!("{laws:?}: {e:?}")).done.body;
+        assert_eq!(class(&out), Class::Solid, "{laws:?}");
+        assert_eq!(out.faces().count(), 10, "{laws:?}");
+        let nurbs = out
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+            .count();
+        assert_eq!(nurbs, 1, "{laws:?}");
+        let got = removed(&body, &out);
+        let (lower, upper) = apart_bounds(&laws, ends, 0.01);
+        let angle = largest_seam_angle(&out);
+        assert!(
+            got >= lower && got <= upper,
+            "{laws:?}: removed {got}, bounds {lower}..{upper}"
+        );
+        assert!(
+            angle.to_degrees() <= 1.0,
+            "{laws:?}: {} degrees",
+            angle.to_degrees()
+        );
+    }
 }
