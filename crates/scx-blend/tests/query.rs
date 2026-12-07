@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use scx_blend::edge_faces_along;
+use scx_blend::{edge_faces_along, sides_kept_along_chains};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -117,4 +117,52 @@ fn the_first_face_is_the_pins_the_one_whose_outer_loop_runs_against_the_edge() {
         edges += 1;
     }
     assert_eq!(edges, 12);
+}
+
+/// The pin's `tied_edges_sharing_a_face_keep_that_face_on_one_side` (#25844): the upright edges
+/// either side of a block's face both lean alike along `+z` (both faces vertical), and their fins
+/// give the shared face first on one and second on the other, so each on its own would take the
+/// shared face's size on one edge and the other size on the other. Kept across the face they
+/// share, both take it on the shared face; all four uprights keep the opposite faces alike.
+#[test]
+fn tied_edges_sharing_a_face_keep_that_face_on_one_side() {
+    let b = made::block(
+        &Frame::WORLD,
+        [
+            Length::from_mm(20.0),
+            Length::from_mm(10.0),
+            Length::from_mm(10.0),
+        ],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let fl = edge_at(&b, Point3::new(0.0, 0.0, 5.0));
+    let fr = edge_at(&b, Point3::new(20.0, 0.0, 5.0));
+    let br = edge_at(&b, Point3::new(20.0, 10.0, 5.0));
+    let bl = edge_at(&b, Point3::new(0.0, 10.0, 5.0));
+    let leans = |edges: &[EdgeId]| -> Vec<(EdgeId, [(FaceId, f64); 2])> {
+        edges.iter().map(|&e| (e, along(&b, e, up))).collect()
+    };
+    let shared_of = |a: [(FaceId, f64); 2], c: [(FaceId, f64); 2]| {
+        [a[0].0, a[1].0]
+            .into_iter()
+            .find(|f| *f == c[0].0 || *f == c[1].0)
+            .unwrap()
+    };
+
+    let pair = leans(&[fl, fr]);
+    let shared = shared_of(pair[0].1, pair[1].1);
+    // on its own, each edge takes its first fin's face: the shared face on one only
+    assert_ne!(pair[0].1[0].0 == shared, pair[1].1[0].0 == shared);
+    let first = sides_kept_along_chains(&b, &pair).unwrap();
+    assert_eq!(first[0] == shared, first[1] == shared, "{first:?}");
+
+    let all = leans(&[fl, fr, br, bl]);
+    let back = shared_of(all[2].1, all[3].1);
+    let first = sides_kept_along_chains(&b, &all).unwrap();
+    assert_eq!(first[0] == shared, first[1] == shared, "{first:?}");
+    assert_eq!(first[2] == back, first[3] == back, "{first:?}");
+    assert_eq!(first[0] == shared, first[2] == back, "{first:?}");
 }

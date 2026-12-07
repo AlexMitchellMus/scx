@@ -10,7 +10,12 @@
 //! across the whole face, splitting the boundary edge it crosses. Here the seam's ruling is
 //! run on from that inner vertex, away from the seam, to the first boundary edge it crosses;
 //! that edge is split there, and the piece of ruling between is a new line edge that cuts the
-//! face it crosses in two. On a sphere or a torus the ruling is the meridian circle through the
+//! face it crosses in two. Where the group's faces meet inside it (a coincidence's pieces,
+//! PF1927: a D-shaped slab's round side merged with a collar standing past its top, the
+//! collar's seam ending on the slab's top rim), the run-on crosses those edges inside on its
+//! way: each is split where it is crossed, and each face between is cut by its own piece of
+//! the run-on, as the pin's completed seam crosses the face the edges inside were deleted
+//! from. On a sphere or a torus the ruling is the meridian circle through the
 //! seam (the surface's section by the seam's half-plane through the axis), and the run-on an
 //! arc of it. The walk then joins the loops through it, and the stage that joins
 //! edges ([`super::join_edges`]) makes the seam and its run-on one edge.
@@ -32,14 +37,17 @@
 //! - the crossings of the ruling with the group's boundary edges are certified counts
 //!   ([`scx_brep::seam::crossings`]), the nearest one past the inner vertex lies strictly
 //!   inside its edge and farther than the zone from every other, and the face that edge bounds
-//!   in the group also passes the inner vertex.
+//!   in the group also passes the inner vertex. Edges inside crossed before it are counted
+//!   alike (each crossing strictly inside its edge, apart from every other), and each piece of
+//!   the run-on lies in one face of the group, a different one each, whose one loop uses the
+//!   edges at both its ends once (the inner vertex's arrival for the first).
 //!
 //! A group that is not this shape (the first three points, read from topology, the seam's
 //! line and the vertices' places) goes on to [`super::splice`]'s slits as before: a route chosen up front, not after a
 //! failure. A group of this shape whose run-on is not proved (the last point) is refused as its
 //! walk was (`Winds`), with no other route tried.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Document, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, PcurveWriteError, VertexId,
@@ -55,12 +63,13 @@ use super::{defect, inside};
 use crate::error::BooleanError;
 use crate::imprint::Imprint;
 
-/// The run-on, written into the draft: the new line `edge` and the loops of the `face` it
-/// cuts, in two, as [`super::spliced`] walks them in place of the face's own.
+/// The run-on, written into the draft: its `edges`, the edges inside it follows and its new
+/// pieces (one, or one per face it crosses where it crosses edges inside the group), and the
+/// loops of each face they cut in two, as [`super::spliced`] walks them in place of the face's
+/// own.
 pub(super) struct Cut {
-    pub(super) face: FaceId,
-    pub(super) edge: EdgeId,
-    pub(super) loops: Vec<LoopRecord>,
+    pub(super) faces: BTreeMap<FaceId, Vec<LoopRecord>>,
+    pub(super) edges: Vec<EdgeId>,
 }
 
 /// What [`plan`] found for a group.
@@ -154,16 +163,25 @@ fn phi(frame: &scx_num::frame::Frame, centre: Point3, p: Point3) -> f64 {
     scx_num::fmath::atan2(d.dot(frame.z().as_vec()), d.dot(frame.x().as_vec()))
 }
 
-/// What [`plan`] decided: the inner vertex `v`, and the boundary edge crossed at `t` by the
-/// face `face`'s loop `lp`.
+/// What [`plan`] decided: the inner vertex `v`, the edges inside `along` the ruling it follows
+/// from there to `start`, and the edges the run-on crosses in order from `start`, the last on
+/// the group's boundary.
 struct Found {
     v: VertexId,
+    start: VertexId,
+    along: Vec<EdgeId>,
+    steps: Vec<Step>,
+    ruling: Ruling,
+    frame: scx_num::frame::Frame,
+}
+
+/// One piece of the run-on: it ends where it crosses `edge` at `t`, and lies in the face
+/// `face`, whose loop `lp` it cuts in two.
+struct Step {
     edge: EdgeId,
     t: f64,
     face: FaceId,
     lp: usize,
-    ruling: Ruling,
-    frame: scx_num::frame::Frame,
 }
 
 /// What [`place`] found.
@@ -333,12 +351,54 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
         ref inner,
     } = *sh;
     let point = |w: VertexId| m.draft.vertex(w).map(scx_brep::Vertex::point);
-    // The nearest crossing past `v` of the ruling with an edge of the group's boundary;
-    // edges at the seam's ends meet the ruling there.
+    let on = |p: Point3| {
+        let d = p - frame.origin();
+        d.dot(frame.y().as_vec()).abs() <= zone && d.dot(frame.x().as_vec()) >= -zone
+    };
+    let travel = |p: Point3| ruling.travel(frame, pv, p);
+    // Edges inside that already lie along the ruling from `v` (the merge's own pieces of the
+    // seam, between two faces of the group, PF1927): the run-on follows them, each to its far
+    // end on the ruling farther along, and goes on from the last.
+    let mut along: Vec<EdgeId> = Vec::new();
+    let mut path: Vec<VertexId> = vec![v];
+    let mut start = v;
+    loop {
+        let here = travel(point(start).ok_or(false)?).ok_or(false)?;
+        let view = m.draft.vertex(start).ok_or(false)?;
+        let mut next = view.edges().filter_map(|g| {
+            let e = g.id();
+            if e == seam || !inner.contains(&e) || along.contains(&e) {
+                return None;
+            }
+            let [a, b] = g.ends();
+            let w = if a == start { b } else { a };
+            let EdgeShape::Curve { curve, interval } = g.shape()? else {
+                return None;
+            };
+            let (pw, mid) = (point(w)?, curve.point(interval.mid()));
+            (on(pw) && on(mid) && travel(pw)? > here + zone).then_some((e, w))
+        });
+        match (next.next(), next.next()) {
+            (None, _) => break,
+            (Some((e, w)), None) => {
+                along.push(e);
+                path.push(w);
+                start = w;
+            }
+            (Some(_), Some(_)) => return Err(false),
+        }
+    }
+    let from_h = path.last().and_then(|&w| travel(point(w)?)).ok_or(false)?;
+    // The crossings past `start` of the ruling with the group's edges, in order along the
+    // run; edges at the seam's ends or at a vertex of the path meet the ruling there.
     let mut hits: Vec<(f64, EdgeId, f64)> = Vec::new();
-    for &e in used.iter().filter(|e| !inner.contains(e) && **e != seam) {
+    for &e in used.iter().filter(|e| **e != seam) {
         let view = m.draft.edge(e).ok_or(false)?;
-        if view.ends().iter().any(|w| ends.contains(w)) {
+        if view
+            .ends()
+            .iter()
+            .any(|w| ends.contains(w) || path.contains(w))
+        {
             continue;
         }
         let Some(EdgeShape::Curve { curve, interval }) = view.shape() else {
@@ -348,79 +408,143 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
             let Some(h) = ruling.travel(frame, pv, curve.point(t)) else {
                 continue;
             };
-            if h > zone {
+            if h > from_h + zone {
                 hits.push((h, e, t));
             }
         }
     }
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let &(h, e, t) = hits.first().ok_or(true)?;
-    if hits.get(1).is_some_and(|n| n.0 - h <= zone) {
-        return Err(false);
-    }
-    let view = m.draft.edge(e).ok_or(false)?;
-    let c = view
-        .shape()
-        .and_then(|s| match s {
-            EdgeShape::Curve { curve, interval } if interval.min() < t && t < interval.max() => {
-                Some(curve.point(t))
-            }
-            _ => None,
-        })
-        .ok_or(false)?;
-    if view
-        .ends()
+    // Up to the first crossing of the boundary: edges inside crossed on the way (PF1927).
+    let last = hits
         .iter()
-        .any(|&w| point(w).is_none_or(|q| q.distance(c) <= zone))
+        .position(|&(_, e, _)| !inner.contains(&e))
+        .ok_or(true)?;
+    let run = hits.get(..=last).ok_or(false)?;
+    if hits
+        .windows(2)
+        .take(last + 1)
+        .any(|w| matches!(w, [a, b] if b.0 - a.0 <= zone))
     {
         return Err(false);
     }
-    // The one face of the group the crossed edge bounds, and its loop through `v`.
     let members: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let mut fins = view.fins().filter(|f| members.contains(&f.face));
-    let (Some(fin), None) = (fins.next(), fins.next()) else {
-        return Err(false);
-    };
-    // The loop that uses the crossed edge once and arrives at `v` once.
-    let lp = m
-        .draft
-        .face(fin.face)
-        .ok_or(false)?
-        .record()
-        .loops
-        .iter()
-        .position(|l| {
-            let count = |hit: &dyn Fn(&EdgeUse) -> bool| l.uses.iter().filter(|u| hit(u)).count();
-            count(&|u| u.edge == e) == 1
-                && count(&|u| {
-                    m.draft
-                        .edge(u.edge)
-                        .is_some_and(|g| g.geometry().end(u.sense) == v)
-                }) == 1
-        })
-        .ok_or(false)?;
+    let mut steps: Vec<Step> = Vec::with_capacity(run.len());
+    for (k, &(_, e, t)) in run.iter().enumerate() {
+        let view = m.draft.edge(e).ok_or(false)?;
+        let c = view
+            .shape()
+            .and_then(|s| match s {
+                EdgeShape::Curve { curve, interval }
+                    if interval.min() < t && t < interval.max() =>
+                {
+                    Some(curve.point(t))
+                }
+                _ => None,
+            })
+            .ok_or(false)?;
+        if view
+            .ends()
+            .iter()
+            .any(|&w| point(w).is_none_or(|q| q.distance(c) <= zone))
+        {
+            return Err(false);
+        }
+        // The one face of the group this piece lies in (not the one before it) and its one
+        // loop that uses the crossed edge once and arrives at `start` once (the first piece) or
+        // uses the edge crossed before once.
+        let before = k.checked_sub(1).and_then(|j| steps.get(j));
+        let from = |u: &EdgeUse| match before {
+            None => m
+                .draft
+                .edge(u.edge)
+                .is_some_and(|g| g.geometry().end(u.sense) == start),
+            Some(b) => u.edge == b.edge,
+        };
+        let mut found = view
+            .fins()
+            .filter(|f| members.contains(&f.face))
+            .filter(|f| before.is_none_or(|b| b.face != f.face))
+            .filter_map(|f| {
+                let lp = m.draft.face(f.face)?.record().loops.iter().position(|l| {
+                    l.uses.iter().filter(|u| u.edge == e).count() == 1
+                        && l.uses.iter().filter(|u| from(u)).count() == 1
+                })?;
+                Some((f.face, lp))
+            });
+        let (Some((face, lp)), None) = (found.next(), found.next()) else {
+            return Err(false);
+        };
+        // Each face is cut once, each edge split once.
+        if steps.iter().any(|s| s.face == face || s.edge == e) {
+            return Err(false);
+        }
+        steps.push(Step {
+            edge: e,
+            t,
+            face,
+            lp,
+        });
+    }
     Ok(Found {
         v,
-        edge: e,
-        t,
-        face: fin.face,
-        lp,
+        start,
+        along,
+        steps,
         ruling,
         frame: *frame,
     })
 }
 
-/// Splits the crossed edge, adds the run-on and cuts its face's loop in two at its ends.
+/// Splits the crossed edges, adds the run-on's pieces and cuts each piece's face's loop in two
+/// at its ends.
 fn write(
     m: &mut Imprint,
     f: &Found,
     doc: Document,
 ) -> Result<Result<Cut, PcurveWriteError>, BooleanError> {
-    // `place` proved `t` strictly inside the edge's curve interval, which is all a split
-    // asks of a live edge with a curve.
-    let (c, _) = m.draft.split_edge(f.edge, f.t).map_err(|_| defect())?;
     let at = |m: &Imprint, v: VertexId| m.draft.vertex(v).map(scx_brep::Vertex::point);
-    let (pc, pv) = (at(m, c).ok_or_else(defect)?, at(m, f.v).ok_or_else(defect)?);
+    let p0 = at(m, f.v).ok_or_else(defect)?;
+    // `place` proved each `t` strictly inside its edge's curve interval, and each edge
+    // crossed once, which is all a split asks of a live edge with a curve.
+    let mut stops = vec![f.start];
+    for step in &f.steps {
+        let (c, _) = m
+            .draft
+            .split_edge(step.edge, step.t)
+            .map_err(|_| defect())?;
+        stops.push(c);
+    }
+    let mut cut = Cut {
+        faces: BTreeMap::new(),
+        edges: f.along.clone(),
+    };
+    for (step, ends) in f.steps.iter().zip(stops.windows(2)) {
+        let &[v, c] = ends else {
+            return Err(defect());
+        };
+        match piece(m, f, step, p0, [v, c], doc)? {
+            Ok((edge, loops)) => {
+                cut.edges.push(edge);
+                cut.faces.insert(step.face, loops);
+            }
+            Err(e) => return Ok(Err(e)),
+        }
+    }
+    Ok(Ok(cut))
+}
+
+/// One piece of the run-on, from `c` back to `v` (`p0` the run's start), and its face's loops
+/// with the step's loop cut in two at its ends.
+fn piece(
+    m: &mut Imprint,
+    f: &Found,
+    step: &Step,
+    p0: Point3,
+    [v, c]: [VertexId; 2],
+    doc: Document,
+) -> Result<Result<(EdgeId, Vec<LoopRecord>), PcurveWriteError>, BooleanError> {
+    let at = |m: &Imprint, v: VertexId| m.draft.vertex(v).map(scx_brep::Vertex::point);
+    let (pc, pv) = (at(m, c).ok_or_else(defect)?, at(m, v).ok_or_else(defect)?);
     let shape = match f.ruling {
         Ruling::Line { .. } => EdgeShape::Curve {
             curve: Curve::Line(Line::through(pc, pv).map_err(|_| defect())?),
@@ -435,7 +559,8 @@ fn write(
             let circle = Circle::new(frame, scx_num::units::Length::from_mm(r), Sense::Forward)
                 .map_err(|_| defect())?;
             let from = -s * phi(&f.frame, centre, pc);
-            let turn = f.ruling.travel(&f.frame, pv, pc).ok_or_else(defect)? / r;
+            let travel = |p: Point3| f.ruling.travel(&f.frame, p0, p).ok_or_else(defect);
+            let turn = (travel(pc)? - travel(pv)?) / r;
             EdgeShape::Curve {
                 curve: Curve::Circle(circle),
                 interval: Extent1d::new(from, from + turn).ok_or_else(defect)?,
@@ -444,12 +569,12 @@ fn write(
     };
     let n = m
         .draft
-        .add_edge(EdgeGeom::new(shape, [c, f.v]))
+        .add_edge(EdgeGeom::new(shape, [c, v]))
         .map_err(|_| defect())?;
-    let face = m.draft.face(f.face).ok_or_else(defect)?;
+    let face = m.draft.face(step.face).ok_or_else(defect)?;
     let surface = face.surface().clone();
     let mut loops = face.record().loops.clone();
-    let lp = loops.get(f.lp).ok_or_else(defect)?;
+    let lp = loops.get(step.lp).ok_or_else(defect)?;
     let arrive = |w: VertexId| {
         let mut at = lp.uses.iter().enumerate().filter(|(_, u)| {
             m.draft
@@ -461,7 +586,7 @@ fn write(
             _ => None,
         }
     };
-    let (Some(ic), Some(iv)) = (arrive(c), arrive(f.v)) else {
+    let (Some(ic), Some(iv)) = (arrive(c), arrive(v)) else {
         return Err(defect());
     };
     let mut written = match m.draft.exact_loops(
@@ -488,10 +613,6 @@ fn write(
     a.push(down);
     let mut b = run(iv, ic);
     b.push(up);
-    loops.splice(f.lp..=f.lp, [LoopRecord::new(a), LoopRecord::new(b)]);
-    Ok(Ok(Cut {
-        face: f.face,
-        edge: n,
-        loops,
-    }))
+    loops.splice(step.lp..=step.lp, [LoopRecord::new(a), LoopRecord::new(b)]);
+    Ok(Ok((n, loops)))
 }

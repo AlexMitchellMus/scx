@@ -314,3 +314,94 @@ fn a_drafted_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_f
     }
     assert!(fails.is_empty(), "{fails:#?}");
 }
+
+/// The box and round of [`part`], with a leaning boss: a cylinder r `r` whose axis passes
+/// through (16.5, 0, 10.5) leaning `lean` radians towards +X, cut to the slab 10.5..19.8,
+/// its seam on -Y.
+fn leaning_part(big: f64, r: f64, lean: f64) -> Brep {
+    let b = part_without_boss(big);
+    let dir = Vec3::new(sin(lean), 0.0, cos(lean));
+    let base = Point3::new(16.5, 0.0, 10.5) - dir * 3.0;
+    // The seam on -Y, away from the round (a seam across E would split it).
+    let f = Frame::new(base, dir, -Vec3::Y).unwrap();
+    let rod = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(9.3 / cos(lean) + 6.0), cx))
+        .unwrap()
+        .body;
+    let s = Frame::new(Point3::new(5.0, -15.0, 10.5), Vec3::Z, Vec3::X).unwrap();
+    let slab = with_cx(|cx| scx_make::block(&s, [30.0, 30.0, 9.3].map(mm), cx))
+        .unwrap()
+        .body;
+    let boss = with_cx(|cx| boolean(&rod, &slab, BooleanOp::Intersect, cx))
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// A leaning boss (a cylinder column off the open face's normal, no closed form deciding it)
+/// crossing the round's edge on the open face: decided as the pin decides any column, by
+/// whether its offset meets the round's or the step's wall, and its edges with the top are
+/// arcs of one ellipse. Truth as [`a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form`]'s
+/// with every horizontal section of the boss and its column an ellipse, its semi-axes
+/// `r / cos(lean)` along X and `r` along Y: the areas `1 / cos(lean)` times the upright
+/// boss's at each height (the segment past the round's section is cut along X).
+#[test]
+fn a_leaning_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let mut fails = Vec::new();
+    for (big, r, degrees) in [
+        (3.3_f64, 4.3_f64, 5.0_f64),
+        (3.0, 4.5, 10.0),
+        (3.0, 4.0, -8.0),
+    ] {
+        let lean = degrees.to_radians();
+        let stretch = 1.0 / cos(lean);
+        let segment = |c: f64| {
+            if c >= r {
+                0.0
+            } else {
+                r * r * acos(c / r) - c * (r * r - c * c).sqrt()
+            }
+        };
+        let inside = stretch
+            * integral(10.5, 11.0, |z| {
+                let dz = z - (11.0 - big);
+                let y_max = if dz <= 0.0 {
+                    7.15
+                } else {
+                    (7.15 - big) + (big * big - dz * dz).max(0.0).sqrt()
+                };
+                PI * r * r - segment(y_max)
+            });
+        let whole = 23.9 * 14.3 * 11.0 - 23.9 * (1.0 - PI / 4.0) * big * big
+            + stretch * PI * r * r * 9.3
+            - inside;
+        let b = leaning_part(big, r, lean);
+        let got = vol(&b);
+        if rel(got, whole) >= 1e-9 {
+            fails.push(format!("R {big} r {r} {degrees}: part {got} vs {whole}"));
+            continue;
+        }
+        let w = big - 1.1;
+        let main = 21.7 * (12.1 * 9.9 - (w * big - PI / 4.0 * w * w));
+        let column = stretch * PI * (r - 1.1) * (r - 1.1) * (18.7 - 11.0);
+        let want = whole - main - column;
+        let open = [top(&b)];
+        match with_cx(|cx| shell(&b, &open, mm(-1.1), Join::Extend, cx)) {
+            Ok(done) => {
+                let s = done.body;
+                let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+                    .unwrap()
+                    .class;
+                let got = vol(&s);
+                if class != Class::Solid || rel(got, want) >= 1e-9 {
+                    fails.push(format!(
+                        "R {big} r {r} {degrees}: {class:?} {got} vs {want}"
+                    ));
+                }
+            }
+            Err(e) => fails.push(format!("R {big} r {r} {degrees}: {e:?}")),
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

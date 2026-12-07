@@ -338,7 +338,6 @@ fn a_rail_touching_its_far_edge_at_one_point_builds_as_the_pin() {
 }
 
 #[test]
-#[ignore = "PF1892"]
 fn a_rail_leaving_twice_beside_a_tangent_touch_builds_as_the_pin() {
     rows("finfar", &[(false, 0.99999, 1.600_197_745_314_243_7)]);
 }

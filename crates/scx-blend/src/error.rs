@@ -62,6 +62,19 @@ pub enum TraceError {
         /// The edge.
         edge: EdgeId,
     },
+    /// A round fades to nothing at `at`, the middle of the edge: the edge's faces touch there
+    /// (they continue each other or osculate, [`TraceError::Smooth`] or
+    /// [`TraceError::Osculating`]) and meet at an angle, on one side, at the edge's eighths, so
+    /// the round narrows to a point at `at` and its ball's system is singular there. The fading
+    /// round (a zero-width section, the round split there) is not built (the pin's
+    /// `TraceFailure::RoundFades`, `sector_fades`, #22694). Returned by [`crate::plan`] for a
+    /// constant round ([`crate::Size::Radius`]) in place of the middle's cause.
+    RoundFades {
+        /// The edge.
+        edge: EdgeId,
+        /// The point of the edge, at its middle, where the faces touch.
+        at: Point3,
+    },
     /// The faces fold back onto each other (a cusp, or a wedge too narrow for its feet to
     /// be placed): the side of each is decided, but no first station can be seeded in it.
     KnifeEdge {
@@ -386,6 +399,7 @@ impl TraceError {
             Self::Blend { cause } => cause.kind(),
             Self::Support { cause, .. } => cause.kind(),
             Self::Osculating { .. }
+            | Self::RoundFades { .. }
             | Self::KnifeEdge { .. }
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
@@ -444,6 +458,7 @@ impl TraceError {
             Self::NotTwoFaces { .. } => "trace_not_two_faces",
             Self::Smooth { .. } => "trace_smooth",
             Self::Osculating { .. } => "trace_osculating",
+            Self::RoundFades { .. } => "trace_round_fades",
             Self::KnifeEdge { .. } => "trace_knife_edge",
             Self::NoFoot { .. } => "trace_no_foot",
             Self::StartsOutside { .. } => "trace_starts_outside",
@@ -493,6 +508,12 @@ impl fmt::Display for TraceError {
             Self::Osculating { .. } => {
                 write!(f, "the faces osculate at the cusp of the edge")
             }
+            Self::RoundFades { at, .. } => write!(
+                f,
+                "the round fades to nothing at ({}, {}, {}), where the edge's faces touch: \
+                 a fading round is not built",
+                at.x, at.y, at.z
+            ),
             Self::KnifeEdge { .. } => {
                 write!(
                     f,

@@ -126,15 +126,24 @@ fn cylinder_and_boss() -> (Brep, f64) {
 /// The notch's sharp edge at a = t - S / 20 rounded r, for each (S, r, expected volume), each
 /// a sound solid at the issue's volume (the pin's absolute 1e-5). The notch's centre lies at
 /// a - alpha, 21 from the axis, with cos alpha = (20^2 + 21^2 - 4^2) / (2 20 21) by the cosine
-/// rule.
+/// rule. The notch is 2 deep from `top` down; the section does not depend on z, so the
+/// volumes are the same for a notch from the top and a slot below it.
 fn rounds_the_notch(cases: &[(f64, f64, f64)]) {
+    rounds_a_notch_to(0.0, cases);
+}
+
+/// [`rounds_the_notch`] with the notch's top at `top` (0, the part's top, or below it: a slot
+/// with a ceiling and a floor). Where the rail crosses the seam (S < r), the round's end on
+/// each end plane the seam crosses is split there: the seam keeps its run below (and above)
+/// the round, and the end plane takes a circle arc of the boss's from the seam to the rail.
+fn rounds_a_notch_to(top: f64, cases: &[(f64, f64, f64)]) {
     let (body, t) = cylinder_and_boss();
     let alpha = fmath::acos(825.0 / 840.0);
     for &(separation, radius, expected) in cases {
-        let case = format!("S {separation} r {radius}");
+        let case = format!("S {separation} r {radius} top {top}");
         let angle = t - separation / 20.0;
         let (s, c) = fmath::sin_cos(angle - alpha);
-        let notch = upright(21.0 * c, 21.0 * s, -2.0, 4.0, 2.0);
+        let notch = upright(21.0 * c, 21.0 * s, top - 2.0, 4.0, 2.0);
         let notched = with_cx(|cx| boolean(&body, &notch, BooleanOp::Subtract, cx))
             .unwrap_or_else(|e| panic!("{case}: the notch: {e:?}"))
             .body;
@@ -144,7 +153,7 @@ fn rounds_the_notch(cases: &[(f64, f64, f64)]) {
             "{case}: unrounded volume {before}"
         );
         let (s, c) = fmath::sin_cos(angle);
-        let e = edge_at(&notched, [20.0 * c, 20.0 * s, -1.0]);
+        let e = edge_at(&notched, [20.0 * c, 20.0 * s, top - 1.0]);
         let ask = BlendAsk {
             edges: vec![e],
             size: Size::Radius(mm(radius)),
@@ -160,6 +169,39 @@ fn rounds_the_notch(cases: &[(f64, f64, f64)]) {
             (after - expected).abs() < 1e-5,
             "{case}: rounded volume {after}, expected {expected}"
         );
+        // one face more: the round; the faces rolled off and onto both stay
+        assert_eq!(made.faces().count(), notched.faces().count() + 1, "{case}");
+        // the seam's crossing of each end plane it is cut at, a vertex of the boss's circle
+        // arc there (exact, its points on the boss)
+        if separation < radius {
+            let cy = (24.0_f64 * 24.0 - 7.0 * 7.0).sqrt();
+            let (sx, sy) = (20.0 * 7.0 / 24.0, 20.0 * cy / 24.0);
+            let planes: &[f64] = if top < 0.0 {
+                &[top, top - 2.0]
+            } else {
+                &[top - 2.0]
+            };
+            for &z in planes {
+                let at = Point3::new(sx, sy, z);
+                let arcs = made
+                    .edges()
+                    .filter(|e| {
+                        e.ends().iter().any(|v| {
+                            made.vertex(*v)
+                                .is_some_and(|v| (v.point() - at).length() < 1e-9)
+                        })
+                    })
+                    .filter(|e| match e.shape() {
+                        EdgeShape::Curve {
+                            curve: scx_curve::Curve::Circle(c),
+                            ..
+                        } => (c.radius().mm() - 4.0).abs() < 1e-12,
+                        _ => false,
+                    })
+                    .count();
+                assert_eq!(arcs, 1, "{case}: the boss's arc at the seam's cut z {z}");
+            }
+        }
     }
 }
 
@@ -171,15 +213,30 @@ fn a_notch_round_short_of_a_cylinders_tangent_seam_with_a_boss_builds() {
 }
 
 /// Pin `notch_round_crosses_tangent_boss_seam` (#25320), its cases whose rail crosses the
-/// seam. scx refuses all three (`Unrolled`, `NotStrip` on the cylinder's face): its roll-over
-/// takes a whole strip face only, where the pin splits the end cap's boundary at the seam
-/// crossing (`rolled_cap_split`).
+/// seam (row PF1871): the cylinder's face is rolled off part of the way, its seam with the
+/// boss cut where it crosses the floor (the pin's `rolled_cap_split`, `split_rolled_cap`).
 #[test]
-#[ignore = "PF1871: a rail crossing a G1 seam part-way along a face that is not a strip is refused (pin rolled_cap_split, #25320)"]
 fn a_notch_round_across_a_cylinders_tangent_seam_with_a_boss_builds() {
     rounds_the_notch(&[
         (0.2, 0.5, 25_663.549_470_859),
         (0.05, 0.5, 25_663.554_842_475),
         (0.2, 0.3, 25_663.585_996_346),
     ]);
+}
+
+/// Row PF1871 with both ends open: the notch is a slot from z -3 to -1, so the seam crosses
+/// the slot's ceiling and floor and is cut at both, keeping its runs above and below. The
+/// section does not depend on z, so the issue's volumes hold (beyond the pin's test, which
+/// cuts from the top only).
+#[test]
+fn a_slot_round_across_a_cylinders_tangent_seam_cuts_it_at_ceiling_and_floor() {
+    rounds_a_notch_to(
+        -1.0,
+        &[
+            (1.0, 0.5, 25_663.545_616_668),
+            (0.2, 0.5, 25_663.549_470_859),
+            (0.05, 0.5, 25_663.554_842_475),
+            (0.2, 0.3, 25_663.585_996_346),
+        ],
+    );
 }

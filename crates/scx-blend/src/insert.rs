@@ -103,7 +103,7 @@ use crate::crease::CreaseError;
 use crate::fill::{CornerFill, FillError, corner_fill};
 use crate::geom::chain_faces;
 use crate::keep_features::KeepError;
-use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
+use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, plan_overflow};
 use crate::rollover::cusp::Rolled;
 use crate::touch::TouchError;
 use crate::turned_back::TurnedBack;
@@ -2326,6 +2326,11 @@ fn blend_turned(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
+    // the pin's first refusal of the build (`refuse_rolled_ends_unbuilt`, T-4583), before
+    // the trace
+    if let Some(refused) = rolled_ends_unbuilt(body, asks, cx)? {
+        return Err(refused);
+    }
     match blend_once(body, asks, opts, cx) {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
@@ -2686,6 +2691,46 @@ fn faces_fit(
             };
             least.offer(e, own, fit, crate::chain::accuracy(body, edge), site);
         }
+    }
+    Ok(least.refusal())
+}
+
+/// The pin's `refuse_rolled_ends_unbuilt` (T-4583): rounds of several whose rail rolls over a
+/// smooth far edge of its face onto a face that no face at an open end of its edge meets
+/// ([`crate::rolled_end`]) have no face to end on there; the least of their limits (the
+/// largest radius whose rail stays on its face) is refused as too large, less the pin's fit
+/// margin ([`crate::plan::FIT_MARGIN`] accuracies: the bound is open, at it the rail reaches
+/// the smooth edge), at the face that rail lies past. `None` where no round is so. What the
+/// reads owe is noted on `cx`.
+fn rolled_ends_unbuilt(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let mut budget = cx.budget();
+    let tolerance = cx.doc.resolution().approx();
+    let found = match crate::rolled_end::unbuilt(body, asks, tolerance, &mut budget, cx.stop) {
+        Ok(found) => found.noted(cx),
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(cause) => return Err(InsertError::Plan(cause)),
+    };
+    let mut least = LeastFit::default();
+    for u in found {
+        let Some(edge) = body.edge(u.edge) else {
+            continue;
+        };
+        let site = FitSite {
+            face: u.face,
+            at: None,
+        };
+        least.offer(
+            u.edge,
+            u.own,
+            u.limit,
+            crate::chain::accuracy(body, edge),
+            site,
+        );
     }
     Ok(least.refusal())
 }
@@ -4956,6 +5001,16 @@ enum Pass {
 /// its axis (`to` within `approx` of the axis line through `at`); on a cone, one on a line
 /// through its apex (the apex within `approx` of the segment's line). The pcurves
 /// ([`scx_surface::pcurve_of`]) then check that the segment lies on the surface.
+/// Whether plane `pl` is square to cylinder `cy`'s axis, so that they meet on a circle (row
+/// `PF1871`): the axis leans off the plane's normal by less than the part resolves over the
+/// radius (a circle `r` across tilted by `a` is an ellipse whose long axis exceeds it by
+/// about `r a^2 / 2`, and its points move by up to `r a`).
+fn square_to_axis(cy: &scx_surface::Cylinder, pl: &scx_surface::Plane, approx: f64) -> bool {
+    let z: Vec3 = cy.frame().z().into();
+    let n: Vec3 = pl.frame().z().into();
+    z.cross(n).length() * cy.radius().mm() <= approx
+}
+
 fn ruled_through(surface: &Surface, at: Point3, to: Point3, approx: f64) -> bool {
     let d = to - at;
     match surface {
@@ -5311,6 +5366,7 @@ fn once_routed(
         body,
         plan,
         rolls: &rolls,
+        cleared: Cleared::default(),
         reach,
         res,
         caps: &caps,
@@ -6048,6 +6104,9 @@ struct Insert<'a> {
     body: &'a Brep,
     plan: &'a Plan,
     rolls: &'a OverflowPlan,
+    /// What the rolls cut before the rails were written (row `PF1871`): the far edges cut at
+    /// open ends, and the pieces consumed.
+    cleared: Cleared,
     /// How far apart two ends may be and still be one vertex.
     reach: f64,
     res: Resolution,
@@ -6352,7 +6411,7 @@ impl Insert<'_> {
         filled: &mut Vec<MadeFill>,
     ) -> Result<(), InsertError> {
         // the old edges' ends, before anything is written but the faces rolls consume
-        self.rolls.clear(self.draft)?;
+        self.cleared = self.rolls.clear(self.draft)?;
         self.drop_short_seams()?;
         let mut corners = Vec::new();
         let mut rails: Vec<Rails> = Vec::with_capacity(all.len());
@@ -6647,6 +6706,16 @@ impl Insert<'_> {
         // the other edges at the corners, back to the rails' ends, once each; a bounded side
         // edge a rail ran past is continued to it instead (row TB16)
         let mut extended: Vec<Extension> = Vec::new();
+        // an open end's cut on the far edge (row PF1871) is where the end face's edge on the
+        // face rolled off re-ends
+        for c in &self.cleared.cuts {
+            self.verts.push(NewVertex {
+                at: c.key,
+                id: c.vertex,
+                point: c.point,
+                faces: vec![c.off],
+            });
+        }
         let is_capped = |v: VertexId| capped.iter().any(|c: &(VertexId, _, _, _, _)| c.0 == v);
         for &v in &corners {
             if is_capped(v) {
@@ -6716,6 +6785,11 @@ impl Insert<'_> {
         }
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v, budget)?;
+        }
+        // each open end's new edge on the face rolled onto and the end face (row PF1871)
+        for c in self.cleared.cuts.clone() {
+            spend(budget, self.stop)?;
+            extended.push(self.open_cap(&c, budget)?);
         }
         // a pole the blended edges ran through (row PF1369) leaves its faces' loops before
         // their gaps are closed, which its stale use would split
@@ -7076,7 +7150,7 @@ impl Insert<'_> {
             }
         }
         self.continued.extend(extended.iter().map(|x| x.vertex));
-        self.rolls.sweep(self.draft);
+        self.rolls.sweep(self.draft, &self.cleared);
         Ok(())
     }
 
@@ -7437,7 +7511,7 @@ impl Insert<'_> {
                         .push((r.face(), news, [first, last], ends[0]));
                     continue;
                 }
-                let (old, against) = self.rolls.replaced(r.face(), f.edge());
+                let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
                 self.replace_use(r.face(), old, &news, against)?;
             }
             let [a, b] = pair;
@@ -7895,7 +7969,7 @@ impl Insert<'_> {
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
         // the pole rail lies on its support (row PF1702)
         self.draft.derive(id, Origin::Face(r.face()))?;
-        let (old, against) = self.rolls.replaced(r.face(), f.edge());
+        let (old, against) = self.rolls.replaced(r.face(), f.edge(), &self.cleared);
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();
         let empty = self
@@ -10756,6 +10830,98 @@ impl Insert<'_> {
             return Ok(None);
         };
         self.continuation((v, at), to, [support, across], Origin::Vertex(v), budget)
+    }
+
+    /// Row `PF1871` (the pin's `split_rolled_cap`, `fillet_corner/topology/nx1_end.rs`,
+    /// #25320): an open end's new edge from the cut on the far edge to the rail's end on the
+    /// face rolled onto, where that face and the end face meet (the cap edge's piece on the
+    /// rolled support; the end face's edge on the face rolled off, re-ended at the cut, is
+    /// the other). Its route is decided from the surfaces' kinds: a cylinder and a plane
+    /// square to its axis meet on a circle, in closed form; any other pair as
+    /// [`Self::continuation`] makes a side edge's continuation.
+    fn open_cap(&mut self, c: &OpenCut, budget: &mut Budget) -> Result<Extension, InsertError> {
+        let bad = InsertError::Rib { vertex: c.key };
+        let mut rail = self
+            .verts
+            .iter()
+            .filter(|n| n.at == c.key && n.id != c.vertex && n.faces.contains(&c.onto));
+        let (Some(r), None) = (rail.next(), rail.next()) else {
+            return Err(bad);
+        };
+        let (id, to) = (r.id, r.point);
+        let surface = |f: FaceId| self.draft.face(f).map(|x| x.record().surface.clone());
+        let (Some(ss), Some(fs)) = (surface(c.onto), surface(c.end_face)) else {
+            return Err(bad);
+        };
+        let approx = self.res.approx().mm();
+        match (&ss, &fs) {
+            (Surface::Cylinder(cy), Surface::Plane(pl)) if square_to_axis(cy, pl, approx) => {
+                let z: Vec3 = cy.frame().z().into();
+                let o = cy.frame().origin();
+                let centre = o + z * z.dot(pl.frame().origin() - o);
+                let frame = scx_num::frame::Frame::new(centre, z, cy.frame().x().into())
+                    .ok_or_else(|| bad.clone())?;
+                let circle = scx_curve::Circle::new(frame, cy.radius(), Sense::Forward)
+                    .map_err(|_| bad.clone())?;
+                let rr = cy.radius().mm();
+                let angle = |q: Point3| {
+                    let d = q - centre;
+                    let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+                    let off = (d.length() - rr).abs().max(z.dot(d).abs());
+                    (scx_num::fmath::atan2(d.dot(y), d.dot(x)), off)
+                };
+                let ((ta, da), (mut tb, db)) = (angle(c.point), angle(to));
+                if !(da <= self.reach && db <= self.reach) {
+                    return Err(bad);
+                }
+                while tb - ta > 0.5 * TAU {
+                    tb -= TAU;
+                }
+                while ta - tb > 0.5 * TAU {
+                    tb += TAU;
+                }
+                let (over, ends) = if ta < tb {
+                    (Extent1d::new(ta, tb), [c.vertex, id])
+                } else {
+                    (Extent1d::new(tb, ta), [id, c.vertex])
+                };
+                let over = over
+                    .filter(|x| x.length() > 0.0)
+                    .ok_or_else(|| bad.clone())?;
+                let curve = Curve::Circle(circle);
+                let (Ok(on_support), Ok(on_across)) = (
+                    pcurve_of(&curve, &ss, over, self.res),
+                    pcurve_of(&curve, &fs, over, self.res),
+                ) else {
+                    return Err(bad);
+                };
+                let edge = self.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve,
+                        interval: over,
+                    },
+                    ends,
+                ))?;
+                self.draft.derive(edge, Origin::Edge(c.far))?;
+                Ok(Extension {
+                    edge,
+                    vertex: c.vertex,
+                    over,
+                    support: (c.onto, on_support),
+                    across: (c.end_face, on_across),
+                    both: false,
+                })
+            }
+            _ => self
+                .continuation(
+                    (c.vertex, c.point),
+                    (id, to),
+                    [c.onto, c.end_face],
+                    Origin::Edge(c.far),
+                    budget,
+                )?
+                .ok_or(bad),
+        }
     }
 
     /// The edge from the kept vertex `v` (at `at`) to the rail's vertex `id` (at `to`) where

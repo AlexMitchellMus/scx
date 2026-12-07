@@ -976,7 +976,9 @@ impl<'a> Assembler<'a> {
         zone: f64,
         entity: u64,
         kind: GapKind,
-        mut run: impl FnMut(Aim) -> core::result::Result<Bracket, GapError>,
+        run: impl FnOnce(
+            (Aim, Aim, &dyn Fn(Bracket) -> bool),
+        ) -> core::result::Result<(Bracket, Option<Bracket>), GapError>,
     ) -> Result<Option<f64>> {
         let fail = |e: GapError| match e {
             GapError::Undecided { reached, .. } => BuildError::Undecided {
@@ -986,12 +988,12 @@ impl<'a> Assembler<'a> {
             },
             cause => BuildError::Gap { entity, cause },
         };
-        let first = run(Aim::Against(zone)).map_err(fail)?;
-        if first.exceeds(zone) == Some(false) {
-            return Ok(None);
-        }
-        let b = run(Aim::Width(0.5 * zone)).map_err(fail)?;
-        Ok(Some(b.upper().max(first.lower())))
+        // Past the zone, or undecided at it, the bracket to record, asked of the same search
+        // as the zone's question (row SD157).
+        let past = |b: Bracket| b.exceeds(zone) != Some(false);
+        let (first, then) =
+            run((Aim::Against(zone), Aim::Width(0.5 * zone), &past)).map_err(fail)?;
+        Ok(then.map(|b| b.upper().max(first.lower())))
     }
 
     /// Edge `id`'s `curve` over its interval against `surface`: the gap's upper bound past the
@@ -1007,12 +1009,11 @@ impl<'a> Assembler<'a> {
         stop: &Stop,
     ) -> Result<(Option<f64>, Option<OnSurface>)> {
         let mut proved = None;
-        let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aim| {
-            let (b, p) = OnSurface::prove(id, curve, &interval, surface, aim, budget, stop)?;
-            if p.is_some() {
-                proved = p;
-            }
-            Ok(b)
+        let g = Self::gap(zone, entity, GapKind::EdgeToFace, |aims| {
+            let (a, b, p) =
+                OnSurface::prove_then(id, curve, &interval, surface, aims, budget, stop)?;
+            proved = p;
+            Ok((a, b))
         })?;
         Ok((g, proved))
     }
@@ -1197,8 +1198,9 @@ impl<'a> Assembler<'a> {
         // The widest gap past the zone at each vertex, with the end that has it.
         let mut worst: BTreeMap<VertexId, (u64, f64, EdgeEnd)> = BTreeMap::new();
         for (v, entity, p, curve, t, end) in ends {
-            let g = Self::gap(zone, entity, GapKind::VertexToEdge, |_| {
-                vertex_curve_gap(p, &curve, t)
+            let g = Self::gap(zone, entity, GapKind::VertexToEdge, |(_, _, carry_on)| {
+                let b = vertex_curve_gap(p, &curve, t)?;
+                Ok((b, carry_on(b).then_some(b)))
             })?;
             if let Some(g) = g
                 && worst.get(&v).is_none_or(|&(_, w, _)| g > w)

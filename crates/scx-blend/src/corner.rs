@@ -4866,7 +4866,7 @@ pub(crate) fn face_at(all: &mut [Vec<BlendFace>], at: At) -> Result<&mut BlendFa
 }
 
 /// The cylinder of a face, and its axis direction toward its end `k`.
-fn axis(f: &BlendFace, k: usize) -> Result<(scx_surface::Cylinder, Vec3), CornerError> {
+pub(crate) fn axis(f: &BlendFace, k: usize) -> Result<(scx_surface::Cylinder, Vec3), CornerError> {
     let bad = CornerError::NotCylinder { edge: f.edge };
     let Some(ExactRound::Cylinder(c)) = f.exact else {
         return Err(bad);
@@ -4920,16 +4920,16 @@ fn meet(lines: &[(Point3, Vec3)]) -> Option<(Point3, f64)> {
 
 /// Where two lines meet near a corner ([`meet_two`]).
 #[derive(Debug, Clone, Copy)]
-struct Meet {
+pub(crate) struct Meet {
     /// The midpoint of the lines' closest points.
-    point: Point3,
+    pub(crate) point: Point3,
     /// The distance between those points.
-    gap: f64,
+    pub(crate) gap: f64,
     /// The sine of the angle between the lines.
-    sine: f64,
+    pub(crate) sine: f64,
     /// A bound on how far along the lines `point` may stand from the exact meet: the gap and
     /// the rounding of the inputs' scale, over the sine.
-    drift: f64,
+    pub(crate) drift: f64,
 }
 
 /// The meet of two lines `(o_i, z_i)` (unit `z_i`) near point `near` (row BL39). Each line's
@@ -4938,7 +4938,7 @@ struct Meet {
 /// squared sine, an error of order the rounding over the sine. (The normal equations of
 /// [`meet`] square that: their determinant is `2 sin² θ`, which at a near-straight turn loses
 /// the meet's place along the axes by millimetres.)
-fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<Meet> {
+pub(crate) fn meet_two(near: Point3, [(oa, za), (ob, zb)]: [(Point3, Vec3); 2]) -> Option<Meet> {
     let pa = oa + za * za.dot(near - oa);
     let pb = ob + zb * zb.dot(near - ob);
     let c = za.cross(zb);
@@ -5306,8 +5306,8 @@ fn ends_rounded(
 /// through `m` (on the axis) normal to `n`: the ellipse centred at `m`, semi-axis
 /// `r / |u.n|` along `u`'s part in the plane and `r` across; the circle of radius `r`
 /// centred at `m` where the plane is square to the axis.
-struct PlaneCut {
-    curve: Curve,
+pub(crate) struct PlaneCut {
+    pub(crate) curve: Curve,
     centre: Point3,
     j: Vec3,
     y: Vec3,
@@ -5319,7 +5319,13 @@ struct PlaneCut {
 /// there `u` has no part in the plane to turn the frame by (a part too short to normalise,
 /// with the cosine within `1e-12` of one). A longer part, however short, keeps the ellipse
 /// along it.
-fn plane_cut(m: Point3, n: Vec3, u: Vec3, r: f64, x: Vec3) -> Result<PlaneCut, CornerError> {
+pub(crate) fn plane_cut(
+    m: Point3,
+    n: Vec3,
+    u: Vec3,
+    r: f64,
+    x: Vec3,
+) -> Result<PlaneCut, CornerError> {
     let along = (u - n * u.dot(n)).normalized();
     if along.is_none() && (u.dot(n).abs() - 1.0).abs() <= 1e-12 {
         return square_cut(m, n, r, x).ok_or(CornerError::Shape);
@@ -5360,13 +5366,13 @@ fn square_cut(m: Point3, n: Vec3, r: f64, x: Vec3) -> Option<PlaneCut> {
 
 impl PlaneCut {
     /// The angle of `p` on the ellipse.
-    fn param(&self, p: Point3) -> f64 {
+    pub(crate) fn param(&self, p: Point3) -> f64 {
         let w = p - self.centre;
         fmath::atan2(w.dot(self.y) / self.r, w.dot(self.j) / self.semi)
     }
 
     /// The short arc from `p` to `q`.
-    fn arc(&self, p: Point3, q: Point3) -> Result<Extent1d, CornerError> {
+    pub(crate) fn arc(&self, p: Point3, q: Point3) -> Result<Extent1d, CornerError> {
         short_arc(self.param(p), self.param(q)).ok_or(CornerError::Shape)
     }
 }

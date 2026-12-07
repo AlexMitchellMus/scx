@@ -299,7 +299,7 @@ fn chain_on(
 
 /// The runs of `pieces` from `pu` to `pv`: on one piece through both, its arc between them,
 /// and on a closed piece the arc the other way round too, in two parts.
-fn runs(
+pub(super) fn runs(
     work: &mut Work<'_, '_>,
     pieces: &[scx_ssi::analytic::IntersectionCurve],
     pu: Point3,
