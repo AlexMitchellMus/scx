@@ -48,8 +48,8 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
-    Clearance, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece, Region,
-    Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
+    Clearance, ConicPieces, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece,
+    Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
 };
 use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -84,9 +84,49 @@ struct Ring {
     fills: Vec<Option<Fill>>,
     /// Each general segment's wall, checked, with the range of its net's top row the wall
     /// is ruled to where a closing corner cuts it (`None`: the drafted wall itself).
-    walls: Vec<Option<(Procedural, Option<Extent1d>)>>,
+    walls: Vec<Option<(Wall, Option<Extent1d>)>>,
     /// The corners for [`walls_apart_cut`].
     cuts: Vec<CornerCut>,
+}
+
+/// A wall the build drafts or rules.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one a segment, held in place while a loop is planned: no allocation needed"
+)]
+enum Wall {
+    /// A general segment's drafted wall, checked.
+    Drafted(Procedural),
+    /// An arc's rows at a closing corner (PF1722): its rational quadratic pieces at the
+    /// start and the moved arc's at the top over the same parameter ([`Build::arc_rows`]),
+    /// which the wall is ruled between (its cone is never cut).
+    Rows {
+        bottom: NurbsCurve<3>,
+        top: NurbsCurve<3>,
+    },
+}
+
+impl Wall {
+    /// The range of its rows' parameter.
+    fn along(&self) -> Extent1d {
+        match self {
+            Self::Drafted(w) => w.net().domain().x_interval(),
+            Self::Rows { bottom, .. } => bottom.domain(),
+        }
+    }
+
+    /// Its rows at the start and at the top.
+    fn rows(&self) -> Result<(NurbsCurve<3>, NurbsCurve<3>), TaperError> {
+        match self {
+            Self::Drafted(w) => {
+                let net = w.net();
+                let range = net.domain();
+                let iso = |v: f64| net.iso(ParamAxis::V, v).map_err(SurfaceError::Nurbs);
+                Ok((iso(range.min().y)?, iso(range.max().y)?))
+            }
+            Self::Rows { bottom, top } => Ok((bottom.clone(), top.clone())),
+        }
+    }
 }
 
 /// How a gap (the moved segments part at a joint) is closed.
@@ -223,10 +263,10 @@ impl Build<'_> {
     /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
     /// when the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
     /// that is neither a line nor an arc, `sm_DraftInput`):
-    /// - where the moved segments cross ([`Self::crossing`]) and both are lines or Béziers
-    ///   (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
+    /// - where the moved segments cross ([`Self::crossing`]) and both are lines, arcs or
+    ///   Béziers (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
     ///   segment to its moved curve cut at the crossing, so the two share the straight seam
-    ///   from the joint to it;
+    ///   from the joint to it (an arc's from its exact rows, [`Self::arc_rows`], PF1722);
     /// - where they part, each wall is its own and the gap is closed (whatever the two
     ///   segments are; an arc's wall is its cone, whose end ruling and tangent plane there
     ///   are as a drafted wall's, PF1692): under [`Corner::Tangent`] by the two walls'
@@ -260,7 +300,7 @@ impl Build<'_> {
             walls.push(if s.is_general() {
                 let wall = self.draft_wall(s, at(k))?;
                 Some((
-                    Procedural::new(wall).map_err(SurfaceError::Procedural)?,
+                    Wall::Drafted(Procedural::new(wall).map_err(SurfaceError::Procedural)?),
                     None,
                 ))
             } else {
@@ -299,6 +339,7 @@ impl Build<'_> {
                     matches!(
                         x,
                         Segment::Line { .. }
+                            | Segment::Arc { .. }
                             | Segment::Cubic { .. }
                             | Segment::Conic { .. }
                             | Segment::Bezier(_)
@@ -359,36 +400,45 @@ impl Build<'_> {
                 } else if !cuttable(s) || !cuttable(t) {
                     return Err(seam);
                 } else {
-                    // closing: the moved curves cross
+                    // closing: the moved curves cross; an arc's wall is ruled from its rows
+                    // (PF1722), as the pin rules every wall from its offset
+                    for (k, x) in [(j, s), (next, t)] {
+                        if let (Segment::Arc { .. }, Some(slot @ None)) = (x, walls.get_mut(k)) {
+                            *slot = Some((self.arc_rows(x)?, None));
+                        }
+                    }
                     let (top, [ua, uc]) = self
                         .crossing([s, t], [j, next], &walls, (budget, stop))?
                         .ok_or(seam)?;
                     let ascending = self.place.g > 0.0;
                     let mut end = ua;
                     let mut start = uc;
+                    // the segment's own parameter in `[0, 1]` at a row's `u`
+                    let own = |along: Extent1d, u: f64| {
+                        let f = (u - along.min()) / along.length();
+                        if ascending { f } else { 1.0 - f }
+                    };
                     if let Some(Some((w, rule))) = walls.get_mut(j) {
-                        let r = rule.get_or_insert(w.net().domain().x_interval());
+                        let along = w.along();
+                        let r = rule.get_or_insert(along);
                         *rule = if ascending {
                             Extent1d::new(r.min(), ua)
                         } else {
                             Extent1d::new(ua, r.max())
                         };
                         let _ = rule.ok_or(Defect::Interval)?;
-                        if !ascending {
-                            end = 1.0 - ua;
-                        }
+                        end = own(along, ua);
                     }
                     if let Some(Some((w, rule))) = walls.get_mut(next) {
-                        let r = rule.get_or_insert(w.net().domain().x_interval());
+                        let along = w.along();
+                        let r = rule.get_or_insert(along);
                         *rule = if ascending {
                             Extent1d::new(uc, r.max())
                         } else {
                             Extent1d::new(r.min(), uc)
                         };
                         let _ = rule.ok_or(Defect::Interval)?;
-                        if !ascending {
-                            start = 1.0 - uc;
-                        }
+                        start = own(along, uc);
                     }
                     cuts.push(CornerCut::Closing {
                         at: at(j),
@@ -494,7 +544,7 @@ impl Build<'_> {
         &self,
         [s, t]: [&Segment; 2],
         [j, next]: [usize; 2],
-        walls: &[Option<(Procedural, Option<Extent1d>)>],
+        walls: &[Option<(Wall, Option<Extent1d>)>],
         (budget, stop): (&mut Budget, &Stop),
     ) -> Result<Option<(Point2, [f64; 2])>, TaperError> {
         let ascending = self.place.g > 0.0;
@@ -515,12 +565,8 @@ impl Build<'_> {
             let Some(Some((w, _))) = walls.get(k) else {
                 return Err(defect());
             };
-            let net = w.net();
-            let dom = net.domain();
-            let row = net
-                .iso(ParamAxis::V, dom.max().y)
-                .map_err(SurfaceError::Nurbs)?;
-            let over = dom.x_interval();
+            let (_, row) = w.rows()?;
+            let over = w.along();
             // `u` runs along the loop when the span ascends
             let at_joint = if at_end == ascending {
                 over.max()
@@ -634,40 +680,12 @@ impl Build<'_> {
         }
         let lift = |p: Point2| self.place.at(p, 0.0).to_array();
         let (knots, pts, weights, top, degree) = match *s {
-            Segment::Ellipse {
-                centre,
-                major,
-                ratio,
-                ..
-            } => {
-                let (phi0, sweep) = s.ellipse_angles().ok_or_else(defect)?;
-                let minor = Vec2::new(-major.y * ratio, major.x * ratio);
-                let on = |phi: f64, scale: f64| {
-                    let (sn, cs) = fmath::sin_cos(phi);
-                    Point2::new(
-                        centre.x + scale * (major.x * cs + minor.x * sn),
-                        centre.y + scale * (major.y * cs + minor.y * sn),
-                    )
-                };
-                let n = (sweep.abs() / FRAC_PI_2).ceil().max(1.0);
-                let pieces = n as usize;
-                let step = sweep / n;
-                let w = fmath::cos(0.5 * step);
-                let mut knots = vec![0.0; 3];
-                let mut pts = vec![lift(on(phi0, 1.0))];
-                let mut weights = vec![1.0];
-                for i in 0..pieces {
-                    let a = phi0 + step * i as f64;
-                    pts.push(lift(on(a + 0.5 * step, 1.0 / w)));
-                    pts.push(lift(on(a + step, 1.0)));
-                    weights.extend([w, 1.0]);
-                    let k = (i + 1) as f64;
-                    knots.extend(if i + 1 == pieces {
-                        [k; 3].to_vec()
-                    } else {
-                        vec![k, k]
-                    });
-                }
+            Segment::Ellipse { .. } => {
+                let c = s.conic_pieces().ok_or_else(defect)?;
+                let (knots, weights) = conic_knots(&c);
+                #[allow(clippy::cast_precision_loss, reason = "at most 4 pieces")]
+                let n = c.pieces() as f64;
+                let pts = c.controls.iter().map(|&p| lift(p)).collect();
                 (knots, pts, Some(weights), n, 2)
             }
             Segment::Cubic { start, c1, c2, end } => (
@@ -705,6 +723,50 @@ impl Build<'_> {
         let c = NurbsCurve::new(k, pts, weights).map_err(CurveError::Nurbs)?;
         let range = Extent1d::new(0.0, top).ok_or(Defect::Interval)?;
         Ok((Curve::Nurbs(Arc::new(c)), range))
+    }
+
+    /// An arc's rows at a closing corner (PF1722), the pin's `ruled_surface_from_offset`
+    /// inputs for an arc (its generator and its offset, both exact): at the start, its
+    /// rational quadratic pieces ([`Segment::conic_pieces`], run backward when the span
+    /// descends, as [`Self::generator`] runs a drafted wall's); at the top, the same controls
+    /// and weights scaled about the centre by the moved radius over the radius (the moved
+    /// arc, `r - sense t h`, [`Self::radius_stays`]), the same parameter.
+    fn arc_rows(&self, s: &Segment) -> Result<Wall, TaperError> {
+        let Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } = *s
+        else {
+            return Err(defect());
+        };
+        let r = 0.5
+            * (fmath::hypot(start.x - centre.x, start.y - centre.y)
+                + fmath::hypot(end.x - centre.x, end.y - centre.y));
+        let k = (r - sense.sign() * self.slope * self.h_top) / r;
+        let g = if self.place.g > 0.0 { *s } else { s.reversed() };
+        let c = g.conic_pieces().ok_or_else(defect)?;
+        let (knots, weights) = conic_knots(&c);
+        let row = |h: f64, scale: f64| -> Result<NurbsCurve<3>, TaperError> {
+            let pts = c
+                .controls
+                .iter()
+                .map(|&q| {
+                    let m = Point2::new(
+                        centre.x + scale * (q.x - centre.x),
+                        centre.y + scale * (q.y - centre.y),
+                    );
+                    self.place.at(m, h).to_array()
+                })
+                .collect();
+            let kv = KnotVector::new(2, knots.clone()).map_err(CurveError::Nurbs)?;
+            Ok(NurbsCurve::new(kv, pts, Some(weights.clone())).map_err(CurveError::Nurbs)?)
+        };
+        Ok(Wall::Rows {
+            bottom: row(0.0, 1.0)?,
+            top: row(self.h_top, k)?,
+        })
     }
 
     /// An ellipse arc whose ends are on its axes, as the placed ellipse over its angles
@@ -999,30 +1061,48 @@ impl Build<'_> {
     /// offset reparameterised onto its generator): its seams are its straight end rulings.
     fn draft_face(
         &mut self,
-        surface: &Procedural,
+        wall: &Wall,
         rule: Option<Extent1d>,
         [b0, b1, t0, t1]: [VertexId; 4],
         [s0, s1]: [Use; 2],
     ) -> Result<(FaceId, Use, Use), TaperError> {
         let h = self.h_top;
-        let net = surface.net();
-        let range = net.domain();
-        let (u0, u1) = (range.min().x, range.max().x);
-        let along = Extent1d::new(u0, u1).ok_or(Defect::Interval)?;
-        let iso = |v: f64| net.iso(ParamAxis::V, v).map_err(SurfaceError::Nurbs);
-        let (bottom_row, top_row) = (iso(range.min().y)?, iso(range.max().y)?);
-        let (face_surface, bottom_curve, top_curve) = match rule {
-            None => (
+        let along = wall.along();
+        let (u0, u1) = (along.min(), along.max());
+        let (bottom_row, top_row) = wall.rows()?;
+        // an arc's rows are always ruled (made only at a closing corner)
+        let rule = match wall {
+            Wall::Rows { .. } => Some(rule.unwrap_or(along)),
+            Wall::Drafted(_) => rule,
+        };
+        let (face_surface, bottom_curve, top_curve) = match (wall, rule) {
+            (Wall::Drafted(surface), None) => (
                 Surface::Procedural(Arc::new(surface.clone())),
                 bottom_row,
                 top_row,
             ),
-            Some(r) => {
+            (_, Some(r)) => {
                 let cut = top_row.trimmed(r).map_err(CurveError::Nurbs)?;
                 let (ruled, lo, hi) = ruled_rows(&bottom_row, &cut, h)?;
                 (Surface::Nurbs(Arc::new(ruled)), lo, hi)
             }
+            (Wall::Rows { .. }, None) => return Err(defect()),
         };
+        // the rows' weights at each end: where a rational row is cut they differ, and the
+        // ruled surface's rulings there run nonlinearly in `v` ([`on_ruling`])
+        let end_weight = |c: &NurbsCurve<3>, last: bool| {
+            c.weights()
+                .and_then(|w| if last { w.last() } else { w.first() })
+                .copied()
+                .unwrap_or(1.0)
+        };
+        let ends = |last: bool| {
+            [
+                end_weight(&bottom_curve, last),
+                end_weight(&top_curve, last),
+            ]
+        };
+        let (w0, w1) = (ends(false), ends(true));
         let (bottom_curve, top_curve) = (
             Curve::Nurbs(Arc::new(bottom_curve)),
             Curve::Nurbs(Arc::new(top_curve)),
@@ -1039,8 +1119,10 @@ impl Build<'_> {
         let unit = Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?;
         // A seam's line runs from its lower vertex id to its higher: up when the use from
         // base to top is forward.
-        let seam = |(e, up): (EdgeId, Sense), u: f64, sense: Sense| {
-            if up == Sense::Forward {
+        let seam = |(e, up): (EdgeId, Sense), u: f64, sense: Sense, w: [f64; 2]| {
+            if w[0] != w[1] {
+                on_ruling(e, sense, u, h, up == Sense::Forward, w)
+            } else if up == Sense::Forward {
                 on_line(e, sense, Point2::new(u, 0.0), Vec2::new(0.0, h), unit)
             } else {
                 on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
@@ -1054,7 +1136,7 @@ impl Build<'_> {
                 Vec2::new(1.0, 0.0),
                 along,
             )?,
-            seam(right_seam, u1, right_seam.1)?,
+            seam(right_seam, u1, right_seam.1, w1)?,
             on_line(
                 hi,
                 Sense::Reversed,
@@ -1062,7 +1144,7 @@ impl Build<'_> {
                 Vec2::new(1.0, 0.0),
                 along,
             )?,
-            seam(left_seam, u0, left_seam.1.reversed())?,
+            seam(left_seam, u0, left_seam.1.reversed(), w0)?,
         ];
         let f = self
             .w
@@ -1079,6 +1161,57 @@ impl Build<'_> {
         };
         Ok((f, (lo, along_loop), (hi, along_loop)))
     }
+}
+
+/// A straight seam's use on a ruled face whose rows' weights at its `u` are `[w_lo, w_hi]`
+/// (unequal where a rational row is cut, PF1722): the ruling there is
+/// `((1 - v') w_lo P_lo + v' w_hi P_hi) / ((1 - v') w_lo + v' w_hi)`, `v' = v / h`, so the
+/// seam's line parameter `tau` (from its lower vertex, `up`: from the bottom) sits at
+/// `v' = tau w_lo / (tau w_lo + (1 - tau) w_hi)`: the degree-1 rational pcurve from its
+/// first end to its second, each control weighted by the other end's row weight (exact).
+fn on_ruling(
+    e: EdgeId,
+    sense: Sense,
+    u: f64,
+    h: f64,
+    up: bool,
+    [w_lo, w_hi]: [f64; 2],
+) -> Result<EdgeUse, TaperError> {
+    let (a, b, wa, wb) = if up {
+        (0.0, h, w_lo, w_hi)
+    } else {
+        (h, 0.0, w_hi, w_lo)
+    };
+    let nurbs = |e| TaperError::from(CurveError::Nurbs(e));
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).map_err(nurbs)?;
+    let c = NurbsCurve::new(kv, vec![[u, a], [u, b]], Some(vec![wb, wa])).map_err(nurbs)?;
+    Ok(EdgeUse::new(
+        e,
+        sense,
+        UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(c)),
+            interval: Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?,
+        },
+    ))
+}
+
+/// The knots and weights of [`ConicPieces`] as one rational quadratic over `[0, n]`, a
+/// knot of multiplicity 2 at each joint.
+fn conic_knots(c: &ConicPieces) -> (Vec<f64>, Vec<f64>) {
+    let n = c.pieces();
+    let mut knots = vec![0.0; 3];
+    let mut weights = vec![1.0];
+    for i in 0..n {
+        weights.extend([c.weight, 1.0]);
+        #[allow(clippy::cast_precision_loss, reason = "at most 4 pieces")]
+        let k = (i + 1) as f64;
+        knots.extend(if i + 1 == n {
+            [k; 3].to_vec()
+        } else {
+            vec![k, k]
+        });
+    }
+    (knots, weights)
 }
 
 /// The surface ruled from `bottom` to `top` (the rows of a drafted wall's net at the start

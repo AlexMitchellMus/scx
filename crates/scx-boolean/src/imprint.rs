@@ -976,7 +976,10 @@ impl Build<'_> {
     /// gap is `u`'s plus how far the two edges' curves stand apart under that map, recorded
     /// where they do. `None` where that distance is past the edge's reach and the zone
     /// (D10's sum), or the curves are neither lines nor equal.
-    fn carried(&self, p: &Piece, sense: Sense, u: &EdgeUse) -> Option<Given> {
+    ///
+    /// Two rows of screw walls of one helix (PF1684) are neither: the face's own writer
+    /// ([`Build::phased`]) writes the use there, decided from the kinds up front.
+    fn carried(&self, p: &Piece, sense: Sense, u: &EdgeUse, on: &Surface) -> Option<Given> {
         let UseGeom::Pcurve { curve: pc, .. } = &u.geom else {
             return None;
         };
@@ -984,9 +987,17 @@ impl Build<'_> {
         let EdgeShape::Curve { curve: a, interval } = &onto.shape else {
             return None;
         };
-        let EdgeShape::Curve { curve: b, .. } = &self.ops.b.edge(u.edge)?.geometry().shape else {
+        let b_edge = self.ops.b.edge(u.edge)?.geometry();
+        let EdgeShape::Curve { curve: b, .. } = &b_edge.shape else {
             return None;
         };
+        if let (Curve::Nurbs(_), Curve::Nurbs(_), Surface::Procedural(wall)) = (a, b, on)
+            && a != b
+            && a.reversed() != *b
+        {
+            let acc = [onto.accuracy.as_deref(), b_edge.accuracy.as_deref()];
+            return self.phased(p, sense, u, pc, wall, *interval, acc);
+        }
         let t = p.t?;
         let (pc, b, from) = if p.reversed {
             let t = Extent1d::new(-t.max(), -t.min())?;
@@ -1032,6 +1043,62 @@ impl Build<'_> {
             },
             interval: *interval,
             bound,
+        })
+    }
+
+    /// The pcurve on `b`'s screw wall `wall` of `b`'s piece `p` written as `a`'s edge, where
+    /// the two edges are rows of screw walls of one helix up to a phase (PF1684; two threads
+    /// on one helix, the second turned and raised): the nets are two approximations of the
+    /// one helix half a span apart, not copies, so no span-by-span bound holds. The wall's
+    /// own writer ([`scx_surface::phased_row`]) maps `a`'s edge onto it exactly from the
+    /// definitions, through a screw wall of `a`'s at that edge. The lift is the helix at the
+    /// angle `a`'s edge reads, so the gap is at most `a`'s edge's from its definition plus
+    /// `b`'s (`acc`, each at least the zone: the edges' recorded accuracies against the one
+    /// helix the faces' proven coincidence shares) plus how far the two definitions' helices
+    /// stand apart, and the use's own bound as [`Build::carried`] adds it. `None` where no
+    /// wall of `a`'s at the edge gives that map or the helices stand more than the zone apart.
+    #[allow(clippy::too_many_arguments)]
+    fn phased(
+        &self,
+        p: &Piece,
+        sense: Sense,
+        u: &EdgeUse,
+        at: &scx_curve::Curve2,
+        wall: &scx_surface::Procedural,
+        interval: Extent1d,
+        acc: [Option<&Recorded>; 2],
+    ) -> Option<Given> {
+        let ea = self.edges.iter().find_map(|(&(side, e), ps)| {
+            (side == Side::A && ps.iter().any(|q| q.edge == p.edge && !q.shared)).then_some(e)
+        })?;
+        let zone = self.doc.resolution().zone().mm();
+        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
+        let ends = reach(acc[0]) + reach(acc[1]);
+        let row = self.ops.a.edge(ea)?.uses().find_map(|ua| {
+            let UseGeom::Pcurve { curve: row, .. } = ua.geom() else {
+                return None;
+            };
+            let Surface::Procedural(from) = ua.face().surface() else {
+                return None;
+            };
+            scx_surface::phased_row(from, row, wall, at, interval, ends)
+        })?;
+        // Two helices further apart than the zone are not the one the faces share.
+        if row.apart.is_nan() || row.apart > zone {
+            return None;
+        }
+        let apart = reach(acc[0]) + reach(acc[1]) + row.apart;
+        let basis = [u.bound.as_deref(), acc[0], acc[1]]
+            .into_iter()
+            .flatten()
+            .fold(Basis::Measured, |b, r| b.join(r.basis));
+        let r = measured(reach(u.bound.as_deref()) + apart)?;
+        Some(Given {
+            edge: p.edge,
+            sense,
+            pcurve: row.pcurve,
+            interval,
+            bound: Some(Arc::new(Recorded { basis, ..*r })),
         })
     }
 
@@ -1408,7 +1475,7 @@ impl Build<'_> {
             for (p, s, u) in loops.iter().flatten() {
                 if p.shared {
                     if let Surface::Procedural(_) = view.surface() {
-                        given.extend(self.carried(p, *s, u));
+                        given.extend(self.carried(p, *s, u, view.surface()));
                     }
                     continue;
                 }

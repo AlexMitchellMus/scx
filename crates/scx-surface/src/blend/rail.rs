@@ -697,6 +697,141 @@ impl Blend {
     }
 }
 
+impl Blend {
+    /// The sampled trace's crossing of `line` on a step from `from` to `t1`, where the
+    /// line's support turns across it ([`scx_nurbs_surface::NurbsSurface::turns_across`]):
+    /// the pin's crossing station at a support's kink (`SmGnSectionFSG::Build`, #25322).
+    /// The station is placed by the secant on the piece the foot moves into, carried back
+    /// past the line, bracketed on that piece at `from` and `t1`, and is that piece's solve:
+    /// its foot is on the line to the secant's `1e-12 (1 + |k|)` (the pin's). Each piece's
+    /// knot there is sampled on its own piece ([`Blend::rail_knot_sampled`]), so the span
+    /// ending there and the one starting there each read one polynomial piece and neither
+    /// meets the kink. Nothing is proved: the joint's box is the station alone, and the
+    /// sampled net owes nothing across it (research 80 `SE1j`).
+    ///
+    /// `Ok(None)` where the line does not turn there, or the far piece's foot at `t1` is not
+    /// past it (the step does not cross).
+    ///
+    /// # Errors
+    ///
+    /// [`RailError::KnotLine`] over `[from, t1]` where a piece is not cut, the far piece's
+    /// foot at `from` is already past the line (no bracket; the pin's Defect), a station is
+    /// not solved, or the secant does not reach the line in the pin's 60 rounds (the pin's
+    /// Defect).
+    pub fn rail_joint_sampled(
+        &self,
+        line: KnotLine,
+        from: &RailKnot,
+        t1: f64,
+    ) -> Result<Option<RailJoint>, RailError> {
+        let t0 = from.t();
+        let refuse = || RailError::KnotLine {
+            t: [t0.min(t1), t0.max(t1)],
+        };
+        let i = line.index();
+        let x0 = from.x();
+        let Some(Surface::Nurbs(n)) = self.supports().get(line.support).map(Support::surface)
+        else {
+            return Ok(None);
+        };
+        if t1 == t0 || !t1.is_finite() || !n.turns_across(line.axis, line.knot, at4(x0, i ^ 1)) {
+            return Ok(None);
+        }
+        let k = line.knot;
+        let below_near = at4(x0, i) < k;
+        if at4(x0, i) == k {
+            return Ok(None);
+        }
+        let (below, above) = (
+            self.piece(line, true).ok_or_else(refuse)?,
+            self.piece(line, false).ok_or_else(refuse)?,
+        );
+        let (near, far) = if below_near {
+            (below, above)
+        } else {
+            (above, below)
+        };
+        // the far piece's foot less the knot, signed so the near side is negative
+        let side = if below_near { 1.0 } else { -1.0 };
+        let solve = |t: f64| -> Result<(Station, f64), RailError> {
+            let st = far
+                .station_from(t, from.ahead(t - t0))
+                .map_err(|_| refuse())?;
+            let g = side * (at4(station_x(&st), i) - k);
+            Ok((st, g))
+        };
+        let (_, g1) = solve(t1)?;
+        if !(g1 > 0.0) {
+            return Ok(None);
+        }
+        let (s0, g0) = solve(t0)?;
+        let (tc, st, near_knot) = if g0 < 0.0 {
+            let (tc, st) =
+                secant(&solve, [t0, t1], [g0, g1], 1.0e-12 * (1.0 + k.abs())).ok_or_else(refuse)?;
+            (tc, st, near.rail_knot_sampled(&st)?)
+        } else {
+            // the far piece's foot is past the line at `from` already (a valley to the
+            // ball): the contact passes to the far piece at `from` itself, where the pin's
+            // bracket misses; the caller keeps the join only where the two stations' balls
+            // and feet agree to its tolerance (scx-blend `Tracer::joint_sampled`)
+            (t0, s0, *from)
+        };
+        let far_knot = far.rail_knot_sampled(&st)?;
+        // the crossed unknown grows along `t` where the march runs up into the piece above
+        let dir = (t1 - t0).signum();
+        let sign = if below_near == (dir > 0.0) { 1.0 } else { -1.0 };
+        let (xn, xf) = (near_knot.x(), far_knot.x());
+        let x: [Ivl; 4] =
+            core::array::from_fn(|q| Ivl::from(at4(xn, q)).hull(Ivl::from(at4(xf, q))));
+        let net = NetJoint::new(tc, line, sign > 0.0, Ivl::from(tc), x).ok_or_else(refuse)?;
+        let end = JointEnd {
+            t: tc,
+            by: [0.0; 4],
+            index: i,
+            sign,
+        };
+        Ok(Some(RailJoint {
+            t: tc,
+            near,
+            far,
+            near_knot,
+            far_knot,
+            near_end: end,
+            far_end: end,
+            net,
+        }))
+    }
+}
+
+/// The pin's secant placing a crossing station (`SmGnSectionFSG::Build`, #25322): the
+/// parameter in `t` where `solve`'s signed distance from the line is within `1e-12 (1 +
+/// |k|)` of it, the bracket's middle where the secant leaves it, in 60 rounds at most; the
+/// station there. `None` where a solve fails or the rounds run out (the pin's Defects).
+fn secant(
+    solve: &impl Fn(f64) -> Result<(Station, f64), RailError>,
+    t: [f64; 2],
+    g: [f64; 2],
+    reach: f64,
+) -> Option<(f64, Station)> {
+    let ([mut a, mut b], [mut ga, mut gb]) = (t, g);
+    for _ in 0..60 {
+        let mut x = a - ga * (b - a) / (gb - ga);
+        if !((x - a) * (x - b) < 0.0) {
+            x = 0.5 * (a + b);
+        }
+        let (st, gx) = solve(x).ok()?;
+        if gx.abs() <= reach {
+            return Some((x, st));
+        }
+        if gx < 0.0 {
+            (a, ga) = (x, gx);
+        } else {
+            (b, gb) = (x, gx);
+        }
+    }
+    None
+}
+
 fn station_x(s: &Station) -> [f64; 4] {
     let [p, q] = s.uv();
     [p.x, p.y, q.x, q.y]

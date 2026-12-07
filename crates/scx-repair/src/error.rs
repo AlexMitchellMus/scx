@@ -162,6 +162,19 @@ pub enum PatchCause {
         /// The allowance asked.
         within: Length,
     },
+    /// A matched G2 fill ([`crate::Fill::Matched`]) leaves a hole edge farther from its
+    /// surface than the fill's own tolerance (the pin's `face_tolerance`), by the pcurve
+    /// writer's certified bound.
+    OffFill {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The edge found off.
+        edge: EdgeId,
+        /// Its certified distance from the fill (millimetres).
+        gap: f64,
+        /// The fill's tolerance (millimetres).
+        within: f64,
+    },
     /// A cap's allowance is not a finite length above zero.
     Within {
         /// The allowance asked.
@@ -183,6 +196,7 @@ impl PatchCause {
             | Self::NotOpen { .. }
             | Self::SupportFace { .. }
             | Self::OffSupport { .. }
+            | Self::OffFill { .. }
             | Self::Within { .. } => ErrorKind::Refused,
         }
     }
@@ -200,6 +214,7 @@ impl PatchCause {
             Self::Neighbour { .. } => "neighbour",
             Self::SupportFace { .. } => "support_face",
             Self::OffSupport { .. } => "off_support",
+            Self::OffFill { .. } => "off_fill",
             Self::Within { .. } => "within",
         }
     }
@@ -213,7 +228,8 @@ impl PatchCause {
             | Self::Pcurve { edges, .. }
             | Self::NotOneLoop { edges }
             | Self::Neighbour { edges, .. }
-            | Self::OffSupport { edges, .. } => edges,
+            | Self::OffSupport { edges, .. }
+            | Self::OffFill { edges, .. } => edges,
             Self::NotOpen { edge } => core::slice::from_ref(edge),
             Self::NoEdges | Self::SupportFace { .. } | Self::Within { .. } => &[],
         }
@@ -1080,6 +1096,12 @@ impl fmt::Display for PatchCause {
                 f,
                 "{edge}: {gap:e} mm off the cap's support, past the allowance {:e} mm",
                 within.mm()
+            ),
+            Self::OffFill {
+                edge, gap, within, ..
+            } => write!(
+                f,
+                "{edge}: {gap:e} mm off the matched fill, past its tolerance {within:e} mm"
             ),
             Self::Within { within } => write!(
                 f,

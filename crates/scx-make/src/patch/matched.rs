@@ -1,0 +1,904 @@
+// Written for solidcorex. Apache-2.0.
+//! The matched fill (row PF1704): a closed loop filled by one height field that meets the
+//! faces beside the loop with G1 or G2. Port of the pin's SolidCraft geometry
+//! `fill_matched::fill_matched` with the pieces of `fill.rs` it stands on (`loop_frame`,
+//! `check_projectable`, `Grid`), the fill behind the pin's G2 fillet corner
+//! (`corner_g2::corner_patch`, `fill::matched_patch`).
+//!
+//! - **The plane and grid.** The surface is `S(u, v) = o + u x + v y + h(u, v) n`, `h` a
+//!   bicubic B-spline on a uniform clamped grid over the projected loop's box (padded by a
+//!   hundredth each way), its control heights the unknowns. `o` is the fitted stations'
+//!   centroid, `n` their Newell normal turned so its largest component is positive, `x`
+//!   towards the station farthest from `o` in the plane. Its parameters are plane
+//!   coordinates, so an edge's pcurve is the edge projected onto the plane.
+//! - **The rows** at each station are linear in the heights: G0 `h = height`; G1
+//!   `h_u = -N.x / N.n`, `h_v = -N.y / N.n` (the face's unit normal `N` on `n`'s side); G2
+//!   `(a^2 h_uu + 2ab h_uv + b^2 h_vv) = kappa / N.n` along the leave direction `w`
+//!   (`a = w.x`, `b = w.y`), `kappa` the face's normal curvature along `w`. G1 rows are
+//!   weighed by a cell, G2 rows by a cell squared; the heights minimise the misfit plus
+//!   [`FAIRNESS`] times the thin-plate energy.
+//! - **Corners.** A corner station holds position only. The G2 rows fade in over
+//!   [`FADE_SHARE`] of the run from each corner (a smoothstep of the share along the loop),
+//!   since a round ending on a plane asks two curvatures there that no surface meets; G1 rows
+//!   fade likewise from a `clash` corner (tangent planes that disagree).
+//! - **Grids** of 4 to [`MAX_MATCHED_SPANS`] spans across the box's longer side are tried in
+//!   turn, the stations doubled when a grid's cells are finer than twice their step. The
+//!   first grid within `tol` of every station, within `angle_tol` of each neighbour's normal
+//!   at every G1/G2 station clear of clashing corners, and within `curvature_tol` of each G2
+//!   neighbour's normal curvature clear of the fades, is the fill. Otherwise
+//!   [`PatchUnsupported::MatchShort`] with how close the best grid came.
+//!
+//! **Sampled** (`Owed::MatchedFill`): the three checks are read at the stations (the fitted
+//! ones and the checks halfway between), as the pin reads them; nothing between stations is
+//! proved here. The caller proves what it can of the result (the edges' gaps by its pcurve
+//! writer, the joins' tangency by its enclosures).
+//!
+//! A loop that is no height field over its plane (it runs along the normal, folds back or
+//! crosses itself seen along it) or a face that stands along the normal is refused
+//! ([`PatchUnsupported::NotHeightField`], [`PatchUnsupported::StandsAlong`]).
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::ordered_solve::Band;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
+
+use super::{PatchError, PatchRefusal, PatchUnsupported, defect};
+
+/// Most spans of the height field across the box's longer side (the pin's).
+pub const MAX_MATCHED_SPANS: usize = 128;
+/// Fewest spans: the first grid tried (the pin's).
+const MIN_SPANS: usize = 4;
+/// The share of the run from a corner to the next over which what the corner cannot hold
+/// fades in (the pin's `FADE_SHARE`).
+pub const FADE_SHARE: f64 = 0.15;
+/// The pin's `fill::SMOOTHNESS`, the thin-plate weight per fitted point of its plain fill.
+const SMOOTHNESS: f64 = 1e-7;
+/// The thin-plate weight per fitted station: a thousand times the plain fill's (the pin's;
+/// weaker, the slope and curvature rows pull the surface past a plane it is G2 to).
+const FAIRNESS: f64 = 1e3 * SMOOTHNESS;
+/// A neighbour whose normal is closer than this cosine to square with the plane's stands
+/// along the plane's normal (the pin's `MIN_NORMAL_COS`).
+const MIN_NORMAL_COS: f64 = 0.05;
+/// Most loop stations (the pin's `MAX_LOOP_POINTS`).
+const MAX_LOOP_POINTS: usize = 8192;
+/// A loop step shorter than this share of its length in space, seen along the normal, runs
+/// along the normal (the pin's `MIN_STEP_SLOPE`).
+const MIN_STEP_SLOPE: f64 = 0.05;
+/// Consecutive steps closer to reversed than this cosine fold the loop (the pin's `FOLD_COS`).
+const FOLD_COS: f64 = -0.999;
+/// The thin-plate energy's terms: `(order in u, order in v, weight)`.
+const ENERGY: [(usize, usize, f64); 3] = [(2, 0, 1.0), (1, 1, 2.0), (0, 2, 1.0)];
+/// Four-point Gauss-Legendre nodes and weights on `[-1, 1]`.
+const GAUSS4: [(f64, f64); 4] = [
+    (-0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
+    (-0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
+    (0.339_981_043_584_856_3, 0.652_145_154_862_546_2),
+    (0.861_136_311_594_052_6, 0.347_854_845_137_453_8),
+];
+
+/// What the face beside a station asks of the fill.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Across {
+    /// The unit direction the face leaves the loop in, in its tangent plane, square to the
+    /// loop, away from the face: where the fill goes.
+    pub leave: Vec3,
+    /// The face's unit normal (either sign).
+    pub normal: Vec3,
+    /// G2: the face's normal curvature along `leave`, about `normal` (positive where it bends
+    /// toward `normal`). `None` for G1 only.
+    pub bend: Option<f64>,
+}
+
+/// One sample of the loop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Station {
+    /// The loop's point.
+    pub point: Point3,
+    /// G1 or G2 conditions; `None` for position only.
+    pub across: Option<Across>,
+    /// A corner of the loop: position only (two faces' conditions meet).
+    pub corner: bool,
+    /// A corner where the faces' tangent planes disagree: no surface is G1 to both.
+    pub clash: bool,
+}
+
+/// What [`fill_matched`] is asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MatchedSpec {
+    /// How far the surface may be from the loop's stations.
+    pub tol: f64,
+    /// How far (radians) its normal may turn from a G1/G2 neighbour's.
+    pub angle_tol: f64,
+    /// How far (1/length) its normal curvature across the loop may be from a G2 neighbour's,
+    /// clear of the corners' fades.
+    pub curvature_tol: f64,
+}
+
+/// The fill and what it achieved at its stations (sampled, module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchedFill {
+    /// The height field: parameters are plane coordinates along `axes` from `origin`.
+    pub surface: NurbsSurface<3>,
+    /// The plane's origin.
+    pub origin: Point3,
+    /// The plane's axes, the surface's parameter directions.
+    pub axes: [Vec3; 2],
+    /// The plane's normal, `axes[0] x axes[1]`.
+    pub normal: Vec3,
+    /// Whether the loop runs counter-clockwise about `normal`.
+    pub counter_clockwise: bool,
+    /// The largest distance along the normal from a station to the surface.
+    pub deviation: f64,
+    /// The largest angle (radians) between the surface's normal and a neighbour's at the
+    /// G1/G2 stations clear of clashing corners, and at any.
+    pub normal_deviation: f64,
+    /// As `normal_deviation`, at every G1/G2 station.
+    pub normal_deviation_all: f64,
+    /// The largest normal-curvature difference (1/length) at the G2 stations clear of the
+    /// corners' fades.
+    pub curvature_mismatch: f64,
+    /// As `curvature_mismatch`, at every G2 station.
+    pub curvature_mismatch_all: f64,
+    /// Spans each way.
+    pub spans: [usize; 2],
+    /// Stations read.
+    pub stations: usize,
+}
+
+/// The stations along side `k` at the side parameters given (each in `[0, 1]`).
+pub type StationsFn<'a> = dyn FnMut(usize, &[f64]) -> Result<Vec<Station>, PatchError> + 'a;
+
+/// Fill the closed loop of `sides` sides with one height field meeting each station's face as
+/// its `across` asks (module docs). `stations(k, ts)` samples side `k` at the parameters `ts`
+/// (0 at its start, where side `k - 1` ends, towards 1); a station at `t = 0` marked `corner`
+/// is a corner of the loop. Each grid tried is one unit of `budget`.
+///
+/// # Errors
+///
+/// [`PatchRefusal::Count`] for no side or too many; [`PatchRefusal::MatchSpec`] for a
+/// tolerance that is not positive; [`PatchRefusal::Neighbour`] for a side whose stations are
+/// not finite or not as many as asked; [`PatchUnsupported::NotHeightField`],
+/// [`PatchUnsupported::StandsAlong`] and [`PatchUnsupported::MatchShort`] (module docs);
+/// what `stations` returns; [`PatchError::Exhausted`], [`PatchError::Stopped`].
+pub fn fill_matched(
+    sides: usize,
+    stations: &mut StationsFn<'_>,
+    spec: &MatchedSpec,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<MatchedFill, PatchError> {
+    if sides == 0 || sides.saturating_mul(16) > MAX_LOOP_POINTS / 2 {
+        return Err(PatchError::Refused(PatchRefusal::Count { given: sides }));
+    }
+    let positive = |x: f64| x.is_finite() && x > 0.0;
+    if !(positive(spec.tol) && positive(spec.angle_tol) && positive(spec.curvature_tol)) {
+        return Err(PatchError::Refused(PatchRefusal::MatchSpec));
+    }
+    let mut sample = |ts: &[f64]| -> Result<Vec<Vec<Station>>, PatchError> {
+        (0..sides)
+            .map(|k| {
+                let got = stations(k, ts)?;
+                if got.len() == ts.len() && got.iter().all(finite_station) {
+                    Ok(got)
+                } else {
+                    Err(PatchError::Refused(PatchRefusal::Neighbour(k)))
+                }
+            })
+            .collect()
+    };
+    let mut per = 16usize;
+    let mut fit = sample(&(0..per).map(|i| i as f64 / per as f64).collect::<Vec<_>>())?;
+    let mut best = Shortfall::default();
+    let mut level = MIN_SPANS;
+    loop {
+        let check = sample(
+            &(0..per)
+                .map(|i| (i as f64 + 0.5) / per as f64)
+                .collect::<Vec<_>>(),
+        )?;
+        // The loop in order: fitted and checked stations alternating, side by side.
+        let mut all: Vec<(Station, bool)> = Vec::with_capacity(2 * per * sides);
+        for (f, c) in fit.iter().zip(&check) {
+            for (a, b) in f.iter().zip(c) {
+                all.push((*a, true));
+                all.push((*b, false));
+            }
+        }
+        match fit_round(&all, spec, level, budget, stop)? {
+            Round::Done(fill) => return Ok(*fill),
+            Round::Denser(s, at) => {
+                best = best.min(s);
+                level = at;
+            }
+            Round::Exhausted(s) => {
+                best = best.min(s);
+                break;
+            }
+        }
+        if all.len() * 2 > MAX_LOOP_POINTS {
+            break;
+        }
+        fit = fit
+            .iter()
+            .zip(&check)
+            .map(|(f, c)| f.iter().zip(c).flat_map(|(a, b)| [*a, *b]).collect())
+            .collect();
+        per *= 2;
+    }
+    Err(PatchError::Unsupported(PatchUnsupported::MatchShort {
+        deviation: best.deviation,
+        angle: best.angle,
+        curvature: best.curvature,
+    }))
+}
+
+fn finite_station(s: &Station) -> bool {
+    let p = s.point;
+    [p.x, p.y, p.z].iter().all(|x| x.is_finite())
+        && s.across.is_none_or(|a| {
+            finite(a.leave) && finite(a.normal) && a.bend.is_none_or(f64::is_finite)
+        })
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// How close a grid came.
+#[derive(Clone, Copy, Debug)]
+struct Shortfall {
+    deviation: f64,
+    angle: f64,
+    curvature: f64,
+}
+
+impl Default for Shortfall {
+    fn default() -> Self {
+        Self {
+            deviation: f64::INFINITY,
+            angle: f64::INFINITY,
+            curvature: f64::INFINITY,
+        }
+    }
+}
+
+impl Shortfall {
+    /// The closer of two (the pin's sum of the three).
+    fn min(self, other: Self) -> Self {
+        let worst = |s: &Self| s.deviation + s.angle + s.curvature;
+        if worst(&other) < worst(&self) {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+enum Round {
+    Done(Box<MatchedFill>),
+    /// Denser sampling is needed for the grid of this level.
+    Denser(Shortfall, usize),
+    Exhausted(Shortfall),
+}
+
+/// The plane a loop's height field stands on (module docs).
+#[derive(Clone, Copy, Debug)]
+struct LoopFrame {
+    o: Point3,
+    x: Vec3,
+    y: Vec3,
+    n: Vec3,
+    counter_clockwise: bool,
+}
+
+fn unsupported_shape() -> PatchError {
+    PatchError::Unsupported(PatchUnsupported::NotHeightField)
+}
+
+/// The pin's `loop_frame` of the loop of points `fit`.
+fn loop_frame(fit: &[Point3]) -> Result<LoopFrame, PatchError> {
+    let m = fit.len();
+    if m < 3 {
+        return Err(unsupported_shape());
+    }
+    let sum = fit
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + p.to_vec());
+    let o = Point3::new(0.0, 0.0, 0.0) + sum * (1.0 / m as f64);
+    let at = |k: usize| fit.get(k % m).copied().unwrap_or(o);
+    let area = (0..m).fold(Vec3::new(0.0, 0.0, 0.0), |a, k| {
+        a + (at(k) - o).cross(at(k + 1) - o)
+    });
+    let normal = area.normalized().ok_or_else(unsupported_shape)?.as_vec();
+    let largest = [normal.x, normal.y, normal.z]
+        .into_iter()
+        .fold(0.0f64, |a, c| if c.abs() > a.abs() { c } else { a });
+    let counter_clockwise = largest > 0.0;
+    let n = if counter_clockwise { normal } else { -normal };
+    let flat = |p: &Point3| {
+        let d = *p - o;
+        d - n * d.dot(n)
+    };
+    // Ties broken by height, then by coordinates, as the pin breaks them.
+    let key = |p: &Point3| (flat(p).length(), (*p - o).dot(n));
+    let reach = fit.iter().map(|p| key(p).0).fold(0.0, f64::max);
+    let near = 1e-9 * reach;
+    let far = fit.iter().fold(None::<&Point3>, |best, p| match best {
+        None => Some(p),
+        Some(b) => {
+            let ((db, hb), (dp, hp)) = (key(b), key(p));
+            let better = if (dp - db).abs() > near {
+                dp > db
+            } else if (hp - hb).abs() > near {
+                hp > hb
+            } else {
+                (p.x, p.y, p.z) > (b.x, b.y, b.z)
+            };
+            Some(if better { p } else { b })
+        }
+    });
+    let far = far.map(flat).ok_or_else(unsupported_shape)?;
+    let x = far.normalized().ok_or_else(unsupported_shape)?.as_vec();
+    let y = n.cross(x);
+    Ok(LoopFrame {
+        o,
+        x,
+        y,
+        n,
+        counter_clockwise,
+    })
+}
+
+/// The pin's `check_projectable`: refuse a loop that bounds no height field over its plane.
+fn check_projectable(points: &[Point3], uv: &[[f64; 2]]) -> Result<(), PatchError> {
+    let m = uv.len();
+    let q = |k: usize| uv.get(k % m).copied().unwrap_or([0.0; 2]);
+    let p = |k: usize| {
+        points
+            .get(k % m)
+            .copied()
+            .unwrap_or(Point3::new(0.0, 0.0, 0.0))
+    };
+    let step = |k: usize| {
+        let (a, b) = (q(k), q(k + 1));
+        [b[0] - a[0], b[1] - a[1]]
+    };
+    for k in 0..m {
+        let d = step(k);
+        let flat = fmath::hypot(d[0], d[1]);
+        let space = (p(k + 1) - p(k)).length();
+        if space > 0.0 && flat < MIN_STEP_SLOPE * space {
+            return Err(unsupported_shape());
+        }
+        let e = step(k + 1);
+        let fe = fmath::hypot(e[0], e[1]);
+        if flat > 0.0 && fe > 0.0 && (d[0] * e[0] + d[1] * e[1]) < FOLD_COS * flat * fe {
+            return Err(unsupported_shape());
+        }
+    }
+    // Non-adjacent segments must not meet: a sweep over the segments' u extents.
+    let mut segs: Vec<(f64, f64, usize)> = (0..m)
+        .map(|k| {
+            let (a, b) = (q(k), q(k + 1));
+            (a[0].min(b[0]), a[0].max(b[0]), k)
+        })
+        .collect();
+    segs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, &(_, hi, k)) in segs.iter().enumerate() {
+        for &(lo2, _, l) in segs.get(i + 1..).into_iter().flatten() {
+            if lo2 > hi {
+                break;
+            }
+            let adjacent = (k + 1) % m == l || (l + 1) % m == k;
+            if !adjacent && segments_meet(q(k), q(k + 1), q(l), q(l + 1)) {
+                return Err(unsupported_shape());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the closed segments `ab` and `cd` share a point.
+fn segments_meet(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> bool {
+    let orient = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let within = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        r[0] >= p[0].min(q[0])
+            && r[0] <= p[0].max(q[0])
+            && r[1] >= p[1].min(q[1])
+            && r[1] <= p[1].max(q[1])
+    };
+    let (d1, d2, d3, d4) = (
+        orient(c, d, a),
+        orient(c, d, b),
+        orient(a, b, c),
+        orient(a, b, d),
+    );
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+    {
+        return true;
+    }
+    (d1 == 0.0 && within(c, d, a))
+        || (d2 == 0.0 && within(c, d, b))
+        || (d3 == 0.0 && within(a, b, c))
+        || (d4 == 0.0 && within(a, b, d))
+}
+
+/// A bicubic height field's grid: uniform clamped knots over `[lo, hi]` each way.
+struct Grid {
+    knots: [KnotVector; 2],
+    count: [usize; 2],
+    cell: [f64; 2],
+}
+
+impl Grid {
+    fn new(spans: [usize; 2], lo: [f64; 2], hi: [f64; 2]) -> Result<Self, PatchError> {
+        let make = |(a, b, s): (f64, f64, usize)| {
+            let mut k = vec![a; 4];
+            k.extend((1..s).map(|i| a + (b - a) * i as f64 / s as f64));
+            k.extend([b; 4]);
+            KnotVector::new(3, k).map_err(|_| defect("a fill grid's knots"))
+        };
+        Ok(Self {
+            knots: [
+                make((lo[0], hi[0], spans[0]))?,
+                make((lo[1], hi[1], spans[1]))?,
+            ],
+            count: spans.map(|s| s + 3),
+            cell: [
+                (hi[0] - lo[0]) / spans[0] as f64,
+                (hi[1] - lo[1]) / spans[1] as f64,
+            ],
+        })
+    }
+
+    /// The four non-zero basis functions' `r`-th derivatives (`r <= 2`) and the first index.
+    fn basis(&self, d: usize, x: f64, r: usize) -> Option<(usize, [f64; 4])> {
+        let kv = self.knots.get(d)?;
+        let ks = kv.knots();
+        let (lo, hi) = (*ks.first()?, *ks.last()?);
+        let x = x.clamp(lo, hi);
+        let side = if x >= hi {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let b = kv.basis_derivs::<3>(x, side).ok()?;
+        let row = b.row(r)?;
+        let mut out = [0.0; 4];
+        for (o, v) in out.iter_mut().zip(row) {
+            *o = *v;
+        }
+        Some((b.first(), out))
+    }
+
+    /// The knot average of control point `i` in direction `d`.
+    fn average(&self, d: usize, i: usize) -> f64 {
+        self.knots.get(d).map_or(0.0, |k| {
+            (1..=3)
+                .map(|t| k.knots().get(i + t).copied().unwrap_or(0.0))
+                .sum::<f64>()
+                / 3.0
+        })
+    }
+
+    /// Add `lambda` times the thin-plate energy to `band` (unknowns `i` fastest): products
+    /// of one-direction Gram matrices of the basis functions' derivatives (the pin's).
+    fn add_energy(&self, band: &mut Band, lambda: f64) {
+        let [cu, cv] = self.count;
+        let gram = |d: usize, r: usize| -> Vec<f64> {
+            let c = self.count.get(d).copied().unwrap_or(0);
+            let mut g = vec![0.0; c * c];
+            let Some(k) = self.knots.get(d) else {
+                return g;
+            };
+            for w in k.knots().windows(2) {
+                let &[a, b] = w else { continue };
+                if b.partial_cmp(&a) != Some(core::cmp::Ordering::Greater) {
+                    continue;
+                }
+                for (gx, gw) in GAUSS4 {
+                    let x = 0.5 * (a + b) + 0.5 * (b - a) * gx;
+                    let Some((first, vals)) = self.basis(d, x, r) else {
+                        continue;
+                    };
+                    for (i, vi) in vals.iter().enumerate() {
+                        for (j, vj) in vals.iter().enumerate() {
+                            if let Some(slot) = g.get_mut((first + i) * c + first + j) {
+                                *slot += 0.5 * (b - a) * gw * vi * vj;
+                            }
+                        }
+                    }
+                }
+            }
+            g
+        };
+        let grams: [[Vec<f64>; 3]; 2] = [0, 1].map(|d| [0, 1, 2].map(|r| gram(d, r)));
+        let g = |d: usize, r: usize, i: usize, k: usize| {
+            let c = self.count.get(d).copied().unwrap_or(0);
+            grams
+                .get(d)
+                .and_then(|m| m.get(r))
+                .and_then(|m| m.get(i * c + k))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        for j in 0..cv {
+            for i in 0..cu {
+                for l in j.saturating_sub(3)..(j + 4).min(cv) {
+                    for k in i.saturating_sub(3)..(i + 4).min(cu) {
+                        let e: f64 = ENERGY
+                            .iter()
+                            .map(|&(ru, rv, w)| w * g(0, ru, i, k) * g(1, rv, j, l))
+                            .sum();
+                        band.add(j * cu + i, l * cu + k, lambda * e);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The surface of the net `heights` over the plane `f`: control point `(i, j)` at the
+    /// knot averages in the plane, `heights[j * count[0] + i]` along `n`.
+    fn surface(&self, heights: &[f64], f: &LoopFrame) -> Result<NurbsSurface<3>, PatchError> {
+        let [cu, cv] = self.count;
+        let mut ctrl = Vec::with_capacity(cu * cv);
+        for i in 0..cu {
+            for j in 0..cv {
+                let h = heights.get(j * cu + i).copied().unwrap_or(f64::NAN);
+                let p = f.o + f.x * self.average(0, i) + f.y * self.average(1, j) + f.n * h;
+                ctrl.push([p.x, p.y, p.z]);
+            }
+        }
+        let net = Net::new(cu, cv, ctrl).map_err(PatchError::Surface)?;
+        let [u, v] = self.knots.clone();
+        NurbsSurface::new(u, v, net, None).map_err(PatchError::Surface)
+    }
+
+    /// The height field's derivatives at `q`: `[h, h_u, h_v, h_uu, h_uv, h_vv]`.
+    fn derivatives(&self, heights: &[f64], q: [f64; 2]) -> Option<[f64; 6]> {
+        let cu = self.count[0];
+        let mut out = [0.0; 6];
+        for (slot, (ru, rv)) in out
+            .iter_mut()
+            .zip([(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)])
+        {
+            let (i0, bu) = self.basis(0, q[0], ru)?;
+            let (j0, bv) = self.basis(1, q[1], rv)?;
+            let mut s = 0.0;
+            for (b, wv) in bv.iter().enumerate() {
+                for (a, wu) in bu.iter().enumerate() {
+                    s += wu * wv * heights.get((j0 + b) * cu + i0 + a)?;
+                }
+            }
+            *slot = s;
+        }
+        out.iter().all(|x| x.is_finite()).then_some(out)
+    }
+}
+
+/// A station in the plane's terms (the pin's `Row`).
+struct Row {
+    q: [f64; 2],
+    h: f64,
+    fitted: bool,
+    /// G1: the gradient asked, and the face's unit normal on `n`'s side.
+    gradient: Option<([f64; 2], Vec3)>,
+    /// G2: the leave direction's plane components, `kappa / N.n`, and `kappa`.
+    curvature: Option<([f64; 2], f64, f64)>,
+    /// Share of the run to the nearer corner, and clashing corner (1 with none).
+    to_corner: f64,
+    to_clash: f64,
+    corner: bool,
+}
+
+/// The stations in the plane `f`'s terms, with their shares to the corners along the loop.
+fn rows(all: &[(Station, bool)], f: &LoopFrame) -> Result<Vec<Row>, PatchError> {
+    let m = all.len();
+    let mut s = vec![0.0f64; m + 1];
+    for k in 0..m {
+        let (Some((a, _)), Some((b, _))) = (all.get(k), all.get((k + 1) % m)) else {
+            return Err(defect("a fill's stations"));
+        };
+        let next = s.get(k).copied().unwrap_or(0.0) + (b.point - a.point).length();
+        if let Some(slot) = s.get_mut(k + 1) {
+            *slot = next;
+        }
+    }
+    let total = s.get(m).copied().unwrap_or(0.0);
+    if !(total > 0.0 && total.is_finite()) {
+        return Err(unsupported_shape());
+    }
+    let at = |k: usize| s.get(k).copied().unwrap_or(0.0);
+    let corners: Vec<f64> = (0..m)
+        .filter(|&k| all.get(k).is_some_and(|(st, _)| st.corner))
+        .map(at)
+        .collect();
+    let clashes: Vec<f64> = (0..m)
+        .filter(|&k| all.get(k).is_some_and(|(st, _)| st.clash))
+        .map(at)
+        .collect();
+    let share = |list: &[f64], x: f64| {
+        if list.is_empty() {
+            return 1.0;
+        }
+        let back = list
+            .iter()
+            .map(|c| (x - c).rem_euclid(total))
+            .fold(f64::INFINITY, f64::min);
+        let ahead = list
+            .iter()
+            .map(|c| (c - x).rem_euclid(total))
+            .filter(|d| *d > 0.0)
+            .fold(total, f64::min);
+        let run = back + ahead;
+        if run > 0.0 {
+            back.min(ahead) / run
+        } else {
+            0.0
+        }
+    };
+    let mut out = Vec::with_capacity(m);
+    for (k, (st, fitted)) in all.iter().enumerate() {
+        let d = st.point - f.o;
+        let q = [d.dot(f.x), d.dot(f.y)];
+        let mut gradient = None;
+        let mut curvature = None;
+        if let Some(a) = st.across {
+            let normal = a
+                .normal
+                .normalized()
+                .ok_or_else(unsupported_shape)?
+                .as_vec();
+            let side = if normal.dot(f.n) >= 0.0 { 1.0 } else { -1.0 };
+            let nn = normal * side;
+            let c = nn.dot(f.n);
+            if c.partial_cmp(&MIN_NORMAL_COS) != Some(core::cmp::Ordering::Greater) {
+                return Err(PatchError::Unsupported(PatchUnsupported::StandsAlong));
+            }
+            gradient = Some(([-nn.dot(f.x) / c, -nn.dot(f.y) / c], nn));
+            if let Some(bend) = a.bend {
+                let kappa = bend * side;
+                let w = a.leave;
+                curvature = Some(([w.dot(f.x), w.dot(f.y)], kappa / c, kappa));
+            }
+        }
+        out.push(Row {
+            q,
+            h: d.dot(f.n),
+            fitted: *fitted,
+            gradient,
+            curvature,
+            to_corner: share(&corners, at(k)),
+            to_clash: share(&clashes, at(k)),
+            corner: st.corner,
+        });
+    }
+    Ok(out)
+}
+
+/// The smoothstep `3t^2 - 2t^3` of `share / FADE_SHARE`.
+fn fade(share: f64) -> f64 {
+    let t = (share / FADE_SHARE).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// One grid's fit of the rows: the normal equations of the weighed rows and the energy.
+fn solve(grid: &Grid, rows: &[Row], cell: f64) -> Result<Vec<f64>, PatchError> {
+    let [cu, cv] = grid.count;
+    let n = cu * cv;
+    let solve_err = |_| PatchError::Unsupported(PatchUnsupported::NotHeightField);
+    let mut band = Band::new(n, 3 * cu + 3).map_err(solve_err)?;
+    let mut rhs = vec![0.0; n];
+    let add =
+        |terms: &[(usize, f64)], value: f64, weight: f64, band: &mut Band, rhs: &mut [f64]| {
+            let w2 = weight * weight;
+            for &(r, cr) in terms {
+                if let Some(slot) = rhs.get_mut(r) {
+                    *slot += w2 * cr * value;
+                }
+                for &(s, cs) in terms {
+                    band.add(r, s, w2 * cr * cs);
+                }
+            }
+        };
+    let mut fitted = 0usize;
+    for row in rows.iter().filter(|r| r.fitted) {
+        // The 16 control heights a derivative of order `r` at the station draws on, scaled.
+        let terms = |r: [usize; 2], scale: f64| -> Result<Vec<(usize, f64)>, PatchError> {
+            let (Some((i0, bu)), Some((j0, bv))) =
+                (grid.basis(0, row.q[0], r[0]), grid.basis(1, row.q[1], r[1]))
+            else {
+                return Err(defect("a loop station off the fill grid"));
+            };
+            let mut t = Vec::with_capacity(16);
+            for (b, wv) in bv.iter().enumerate() {
+                for (a, wu) in bu.iter().enumerate() {
+                    t.push(((j0 + b) * cu + i0 + a, wu * wv * scale));
+                }
+            }
+            Ok(t)
+        };
+        add(&terms([0, 0], 1.0)?, row.h, 1.0, &mut band, &mut rhs);
+        fitted += 1;
+        if row.corner {
+            continue;
+        }
+        if let Some((g, _)) = row.gradient {
+            let w = cell * fade(row.to_clash);
+            if w > 0.0 {
+                add(&terms([1, 0], 1.0)?, g[0], w, &mut band, &mut rhs);
+                add(&terms([0, 1], 1.0)?, g[1], w, &mut band, &mut rhs);
+            }
+        }
+        if let Some(([a, b], second, _)) = row.curvature {
+            let w = cell * cell * fade(row.to_corner) * fade(row.to_clash);
+            if w > 0.0 {
+                let mut sum: Vec<(usize, f64)> = Vec::with_capacity(48);
+                for (r, s) in [([2, 0], a * a), ([1, 1], 2.0 * a * b), ([0, 2], b * b)] {
+                    for (idx, v) in terms(r, s)? {
+                        match sum.iter_mut().find(|(i, _)| *i == idx) {
+                            Some(slot) => slot.1 += v,
+                            None => sum.push((idx, v)),
+                        }
+                    }
+                }
+                add(&sum, second, w, &mut band, &mut rhs);
+            }
+        }
+    }
+    let lambda = FAIRNESS * fitted as f64 / n as f64 * grid.cell[0] * grid.cell[1];
+    grid.add_energy(&mut band, lambda);
+    band.solve(rhs).map_err(solve_err)
+}
+
+/// What a fitted grid achieves at the rows: `[deviation, angle held, angle all, curvature
+/// held, curvature all]`.
+fn achieved(
+    grid: &Grid,
+    heights: &[f64],
+    rows: &[Row],
+    f: &LoopFrame,
+) -> Result<[f64; 5], PatchError> {
+    let reach = FADE_SHARE;
+    let (mut dev, mut ang, mut ang_all, mut cur, mut cur_all) =
+        (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for row in rows {
+        let Some([h, hu, hv, huu, huv, hvv]) = grid.derivatives(heights, row.q) else {
+            return Err(unsupported_shape());
+        };
+        dev = dev.max((h - row.h).abs());
+        if row.corner {
+            continue;
+        }
+        let up = (1.0 + hu * hu + hv * hv).sqrt();
+        let normal = (f.n - f.x * hu - f.y * hv) * (1.0 / up);
+        if let Some((_, nn)) = row.gradient {
+            let a = fmath::acos(normal.dot(nn).clamp(-1.0, 1.0));
+            ang_all = ang_all.max(a);
+            if row.to_clash >= reach {
+                ang = ang.max(a);
+            }
+        }
+        if let Some(([a, b], _, kappa)) = row.curvature {
+            // The second fundamental form over the first, along the surface's tangent over
+            // `(a, b)`.
+            let t = f.x * a + f.y * b + f.n * (a * hu + b * hv);
+            let ii = (a * a * huu + 2.0 * a * b * huv + b * b * hvv) / up;
+            let k = ii / t.dot(t).max(1e-300);
+            let miss = (k - kappa).abs();
+            cur_all = cur_all.max(miss);
+            if row.to_corner >= reach && row.to_clash >= reach {
+                cur = cur.max(miss);
+            }
+        }
+    }
+    Ok([dev, ang, ang_all, cur, cur_all])
+}
+
+/// One round: the grids from `level` up, on these stations.
+fn fit_round(
+    all: &[(Station, bool)],
+    spec: &MatchedSpec,
+    level: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Round, PatchError> {
+    let fitted: Vec<Point3> = all
+        .iter()
+        .filter(|(_, f)| *f)
+        .map(|(s, _)| s.point)
+        .collect();
+    let frame = loop_frame(&fitted)?;
+    let points: Vec<Point3> = all.iter().map(|(s, _)| s.point).collect();
+    let rows = rows(all, &frame)?;
+    let uv: Vec<[f64; 2]> = rows.iter().map(|r| r.q).collect();
+    check_projectable(&points, &uv)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for q in &uv {
+        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip(q) {
+            *l = l.min(*c);
+            *h = h.max(*c);
+        }
+    }
+    for (l, h) in lo.iter_mut().zip(hi.iter_mut()) {
+        let pad = 0.01 * (*h - *l);
+        *l -= pad;
+        *h += pad;
+    }
+    if !(lo[0] < hi[0]
+        && lo[1] < hi[1]
+        && (hi[0] - lo[0]).is_finite()
+        && (hi[1] - lo[1]).is_finite())
+    {
+        return Err(unsupported_shape());
+    }
+    // The fitted stations' largest step each way: a grid finer than half of it waits for
+    // denser sampling.
+    let fq: Vec<[f64; 2]> = rows.iter().filter(|r| r.fitted).map(|r| r.q).collect();
+    let mut step = [0.0f64; 2];
+    for k in 0..fq.len() {
+        let (p, q) = (
+            fq.get(k).copied().unwrap_or([0.0; 2]),
+            fq.get((k + 1) % fq.len()).copied().unwrap_or([0.0; 2]),
+        );
+        for ((s, a), b) in step.iter_mut().zip(p).zip(q) {
+            *s = s.max((b - a).abs());
+        }
+    }
+    let extent = [hi[0] - lo[0], hi[1] - lo[1]];
+    let longer = extent[0].max(extent[1]);
+    let mut best = Shortfall::default();
+    let mut level = level;
+    while level <= MAX_MATCHED_SPANS {
+        budget.charge(1).map_err(PatchError::Exhausted)?;
+        if stop.is_set() {
+            return Err(PatchError::Stopped);
+        }
+        let spans = extent.map(|e| ((e / longer * level as f64).ceil() as usize).clamp(1, level));
+        let holds = extent
+            .iter()
+            .zip(spans)
+            .zip(step)
+            .all(|((e, n), st)| e / n as f64 >= 2.0 * st);
+        if !holds && level > MIN_SPANS {
+            return Ok(Round::Denser(best, level));
+        }
+        let grid = Grid::new(spans, lo, hi)?;
+        let cell = grid.cell[0].max(grid.cell[1]);
+        let heights = solve(&grid, &rows, cell)?;
+        let [dev, ang, ang_all, cur, cur_all] = achieved(&grid, &heights, &rows, &frame)?;
+        let s = Shortfall {
+            deviation: dev,
+            angle: ang,
+            curvature: cur,
+        };
+        best = best.min(s);
+        if dev <= spec.tol && ang <= spec.angle_tol && cur <= spec.curvature_tol && holds {
+            let surface = grid.surface(&heights, &frame)?;
+            return Ok(Round::Done(Box::new(MatchedFill {
+                surface,
+                origin: frame.o,
+                axes: [frame.x, frame.y],
+                normal: frame.n,
+                counter_clockwise: frame.counter_clockwise,
+                deviation: dev,
+                normal_deviation: ang,
+                normal_deviation_all: ang_all,
+                curvature_mismatch: cur,
+                curvature_mismatch_all: cur_all,
+                spans,
+                stations: all.len(),
+            })));
+        }
+        if !holds {
+            return Ok(Round::Denser(best, level));
+        }
+        level *= 2;
+    }
+    Ok(Round::Exhausted(best))
+}

@@ -31,6 +31,12 @@
 //!   affinely as for revolutions; the bound `off` holds as there. A screw is not periodic in
 //!   `u` (a turn later is a pitch along), so only the rectangle at the same `u` is read.
 //!
+//! - **screws of one line up to a phase** ([`one_screw_by_phase`], PF1684): two sweeps by
+//!   screws on one axis line with one pitch and no law, the second's generator the first's
+//!   screwed by an angle `phi`, as two threads on one helix overlapping along it. The second
+//!   at the definition's angle `theta` is the first at `theta + phi`; each net's `u` is read
+//!   from that angle exactly, so the overlap is a rectangle in both `uv`.
+//!
 //! The overlap is a rectangle per turn of `u` that meets: where both directions overlap with
 //! width, a piece with width; where one has width and the other only touches (its gap,
 //! carried into distance along the ruling and with `off` added, within the tolerance), a
@@ -256,6 +262,158 @@ pub(super) fn one_screwed_line(
         })
         .to_vec();
     Some(Intersection::Coincident(vec![Overlap { on_a, on_b }]))
+}
+
+/// `p` screwed by the angle `phi` about the line through `o` along the unit `k`, lifted
+/// `lambda phi` along it.
+fn screwed(p: Point3, o: Point3, k: Vec3, lambda: f64, phi: f64) -> Point3 {
+    o + turned(p - o, k, phi) + k * (lambda * phi)
+}
+
+/// `v` turned through `phi` about the unit `k`.
+fn turned(v: Vec3, k: Vec3, phi: f64) -> Vec3 {
+    let along = k * v.dot(k);
+    let w = v - along;
+    let (s, c) = scx_num::fmath::sin_cos(phi);
+    along + w * c + k.cross(w) * s
+}
+
+/// The most phases a sweep of a line along the axis is read at: one per whole turn its copy
+/// is lifted by (a pitch along its own carrier).
+const MOST_PHASES: f64 = 64.0;
+
+/// Two sweeps of one line by one screw up to a phase over `ae` and `be`, within `tol` of each
+/// other (PF1684, module docs): the screws are on one axis line with one pitch and no law,
+/// and the second's generator is the first's screwed by an angle `phi`. Then the second
+/// surface at the definition's angle `theta` is the first at `theta + phi`, so the two share
+/// the rectangle of angles both turns reach, carried to each net's `u` exactly
+/// ([`scx_surface::Screw::param_at`]), and of `v` mapped affinely as for one screw.
+///
+/// `phi` is exact up to the rounding. A generator not along the axis has one foot on it (its
+/// nearest point), which the screw carries along the axis by `lambda phi`: `phi` is the feet's
+/// height apart over `lambda`. A generator along the axis is lifted along its own carrier by a
+/// whole turn, so its phases are the angle between the two generators about the axis plus
+/// every whole turn whose copy meets the first's turn: a rectangle each. `None` where they are
+/// not that pair, a carrier is off by more than `tol`, a copy only touches or comes within
+/// `tol` without width, or no rectangle has width (the general method answers those).
+pub(super) fn one_screw_by_phase(
+    x: &Procedural,
+    ae: &Extent2d,
+    y: &Procedural,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Intersection> {
+    let ((ma, ao, ad), (mb, bo, bd)) = (screwed_line(x)?, screwed_line(y)?);
+    if ma.axis() != mb.axis() || ma.pitch() != mb.pitch() {
+        return None;
+    }
+    if [ma, mb]
+        .iter()
+        .any(|m| m.law().is_some_and(|l| !l.is_nought()))
+    {
+        return None;
+    }
+    let (k, o) = (ma.axis().as_vec(), ma.origin());
+    let lambda = ma.pitch() / core::f64::consts::TAU;
+    let size = |p: Point3| (p - Point3::ORIGIN).length();
+    let big = size(o) + size(mb.origin()) + size(ao) + size(bo) + ad.length() + bd.length();
+    let eps = 32.0 * f64::EPSILON * big;
+    // One axis line: the second's origin on the first's axis to the rounding.
+    if (mb.origin() - o).cross(k).length() > eps || lambda == 0.0 || !lambda.is_finite() {
+        return None;
+    }
+    let dd = ad.dot(ad);
+    if dd.is_nan() || dd <= 0.0 {
+        return None;
+    }
+    let square = |v: Vec3| v - k * v.dot(k);
+    let (ap, bp) = (square(ad), square(bd));
+    let [v0, v1] = [be.min().y, be.max().y];
+    let span = ad.length() * (ae.max().y - ae.min().y).abs().max(1.0);
+    let phases: Vec<f64> = if ap.length() * span > eps {
+        // The feet on the axis: the nearest points of the carriers to it.
+        let foot = |p: Point3, d: Vec3, dp: Vec3| {
+            let s = -square(p - o).dot(dp) / dp.dot(dp);
+            (p + d * s - o).dot(k)
+        };
+        if bp.length() * span <= eps {
+            return None;
+        }
+        vec![(foot(bo, bd, bp) - foot(ao, ad, ap)) / lambda]
+    } else {
+        let (wa, wb) = (square(ao - o), square(bo - o));
+        if wa.length() <= eps || wb.length() <= eps {
+            return None;
+        }
+        let phi0 = scx_num::fmath::atan2(wa.cross(wb).dot(k), wa.dot(wb));
+        // Every whole turn whose copy of the second's angles meets the first's.
+        let (ta, tb) = (angles(ma, ae), angles(mb, be));
+        let tau = core::f64::consts::TAU;
+        let lo = ((ta.0 - tb.1 - phi0) / tau).floor();
+        let hi = ((ta.1 - tb.0 - phi0) / tau).ceil();
+        if !(lo.is_finite() && hi.is_finite()) || hi - lo > MOST_PHASES {
+            return None;
+        }
+        let mut out = Vec::new();
+        let mut n = lo;
+        while n <= hi {
+            out.push(phi0 + tau * n);
+            n += 1.0;
+        }
+        out
+    };
+    let (ta, tb) = (angles(ma, ae), angles(mb, be));
+    let mut out = Vec::new();
+    for phi in phases {
+        if !phi.is_finite() {
+            return None;
+        }
+        // The first's carrier screwed by `phi`, against the second's generator.
+        let (o2, d2) = (screwed(ao, o, k, lambda, phi), turned(ad, k, phi));
+        let off = off_line(bo + bd * v0, o2, d2).max(off_line(bo + bd * v1, o2, d2));
+        if off.is_nan() || off > tol {
+            return None;
+        }
+        let (shift, s) = ((bo - o2).dot(d2) / dd, bd.dot(d2) / dd);
+        if s == 0.0 || !s.is_finite() || !shift.is_finite() {
+            return None;
+        }
+        let (m0, m1) = (shift + s * v0, shift + s * v1);
+        let (w0, w1) = (ae.min().y.max(m0.min(m1)), ae.max().y.min(m0.max(m1)));
+        let (t0, t1) = (ta.0.max(tb.0 + phi), ta.1.min(tb.1 + phi));
+        if t0 < t1 && w0 < w1 {
+            let (u0, u1) = (ma.param_at(t0), ma.param_at(t1));
+            let (b0, b1) = (mb.param_at(t0 - phi), mb.param_at(t1 - phi));
+            let back = |va: f64| ((va - shift) / s).clamp(be.min().y, be.max().y);
+            let corners = [(u0, b0, w0), (u1, b1, w0), (u1, b1, w1), (u0, b0, w1)];
+            let clamp_a = |u: f64| u.clamp(ae.min().x, ae.max().x);
+            let clamp_b = |u: f64| u.clamp(be.min().x, be.max().x);
+            out.push(Overlap {
+                on_a: corners.map(|(u, _, v)| Point2::new(clamp_a(u), v)).to_vec(),
+                on_b: corners
+                    .map(|(_, u, v)| Point2::new(clamp_b(u), back(v)))
+                    .to_vec(),
+            });
+            continue;
+        }
+        // Apart in angle: a copy along the axis stands at least the chord off; apart along
+        // the ruling at one angle: the gap along it (both copies lift alike with the angle).
+        let r = square(ao - o).length();
+        let chord = |g: f64| 2.0 * r * scx_num::fmath::sin(0.5 * g.min(core::f64::consts::PI));
+        let apart = (t0 >= t1 && chord(t0 - t1) > tol) || (t0 < t1 && (w0 - w1) * dd.sqrt() > tol);
+        if !apart {
+            return None;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(Intersection::Coincident(out))
+}
+
+/// The definition's angles over `e`'s `u` on the screw `m`.
+fn angles(m: &scx_surface::Screw, e: &Extent2d) -> (f64, f64) {
+    (m.turn_at(e.min().x), m.turn_at(e.max().x))
 }
 
 /// Whether two patches of one revolution `gap` turns apart in `u` (any `v`) are more than
