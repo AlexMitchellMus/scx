@@ -2710,6 +2710,44 @@ pub(super) fn link(
                     found = exact;
                 }
             }
+            // A dip across the edge (PF1542): the curve passes into the piece across and
+            // straight back, crossing the edge twice closer together than the slack, where
+            // it touches the edge's line (its extreme there falls on a knot line). One piece
+            // holds the dip, an arc whose two ends are both on this edge; the other sees the
+            // same two crossings as the ends of two arcs. Either pairing of the two and two
+            // makes the one chain (the arcs on this side, the dip between them), so the
+            // pairing is no guess: the crossings are paired in their order along the edge,
+            // which keeps the chain from doubling back. Any other crowd stays refused.
+            if found.len() == 2 {
+                let mates: Vec<usize> = ends
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        m != i
+                            && info(m).is_some_and(|(km, (pm, sm, _))| {
+                                km.cell == ki.cell
+                                    && km.horizontal == ki.horizontal
+                                    && km.line == ki.line
+                                    && (pi.x - pm.x).abs() + (pi.y - pm.y).abs() <= si.max(sm)
+                            })
+                    })
+                    .collect();
+                let ends_of_one = |p: usize, q: usize| other.get(p).copied().flatten() == Some(q);
+                if let ([m], [j0, j1]) = (mates.as_slice(), found.as_slice())
+                    && (ends_of_one(*j0, *j1) || ends_of_one(i, *m))
+                {
+                    let place = |x: usize| info(x).map(|(_, (p, _, _))| along(p));
+                    if let (Some(a), Some(b), Some(c), Some(d)) =
+                        (place(i), place(*m), place(*j0), place(*j1))
+                        && a != b
+                        && c != d
+                    {
+                        let first = if c < d { *j0 } else { *j1 };
+                        let second = if c < d { *j1 } else { *j0 };
+                        found = vec![if a < b { first } else { second }];
+                    }
+                }
+            }
         }
         match found.as_slice() {
             [] => {}
