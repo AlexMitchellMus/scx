@@ -12,6 +12,7 @@
 //!   shelf shifted `d` inside a pocket, across the coincidence window).
 //! - #24029: a vertex near an edge's end, inside that end's wider accuracy, does not stop the
 //!   union at the edge split.
+//! - SD136 (no pin PR): a wider vertex far from the other body costs no work.
 //! - PF730 (no pin PR): a section as short as the coincidence window, from a rim of one body to
 //!   a rim of the other, runs along neither edge and is kept.
 //!
@@ -492,6 +493,54 @@ fn a_vertex_near_an_edge_end_inside_the_end_vertex_accuracy_unions() {
         assert!(near(corner) < 1e-9, "{what}");
         assert!(near([x1 + 0.9 * d, 0.3 * d, 0.0]) < 0.005, "{what}");
     }
+}
+
+/// The unit block with its edges and vertices at the accuracy 0.005 and, where `wide`, its
+/// corner at the origin at 0.01 (as #24029's).
+fn unit_with_corner(wide: bool) -> Brep {
+    let doc = Document::default();
+    let unit = blk([0.0; 3], [1.0; 3]);
+    let mut d = unit.edit();
+    let edges: Vec<_> = unit.edges().map(scx_brep::Edge::id).collect();
+    for e in edges {
+        d.edge_mut(e).unwrap().accuracy = Some(recorded(0.005));
+    }
+    let vertices: Vec<_> = unit.vertices().map(|v| (v.id(), v.point())).collect();
+    for (v, p) in vertices {
+        let acc = if wide && p.to_vec().length() < 1e-12 {
+            0.01
+        } else {
+            0.005
+        };
+        d.vertex_mut(v).unwrap().accuracy = Some(recorded(acc));
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// SD136 (PF1745 cost): a face's wider vertex is read against the other body's face only
+/// where it lies within that face's box. A 0.2 block crossing the unit block's corner
+/// (1, 1, 0) meets its floor, which holds the 0.01 corner at the origin, but nowhere near
+/// that corner, so the union with the corner wide costs the work of the union with it at
+/// 0.005, and builds the same closed form.
+#[test]
+fn a_wide_vertex_far_from_the_other_body_costs_no_work() {
+    let small = blk([0.9, 0.9, -0.1], [0.2; 3]);
+    let want = 1.0 + 0.2 * 0.2 * 0.2 - 0.1 * 0.1 * 0.1;
+    let mut work = Vec::new();
+    for wide in [false, true] {
+        let doc = Document::default();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&unit_with_corner(wide), &small, BooleanOp::Union, &mut cx)
+            .unwrap_or_else(|e| panic!("wide {wide}: {e:?}"));
+        proved(&done.body, "far corner");
+        let v = volume(&done.body);
+        assert!((v - want).abs() < 1e-9, "wide {wide}: {v} vs {want}");
+        work.push(done.report.work);
+    }
+    assert_eq!(work[0], work[1], "work with the corner at 0.005, at 0.01");
 }
 
 // ---------------------------------------------------------------------------------------
