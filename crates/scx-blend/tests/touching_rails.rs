@@ -188,12 +188,15 @@ fn loops_apart(b: &Brep) -> bool {
 fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
     let sides = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)];
     for r in [1.0, 0.5] {
-        // touching, and apart by less than a vertex's reach (the pin's overlap by as little
-        // is not built yet: research 88, LP1-NG7/NG10 as built, Open)
-        for d in [0.0, 1e-5] {
+        // touching, apart by less than a vertex's reach, and overlapping by as little (the
+        // pin's third gap, row PF575: the touch is the middle of the run within the reach)
+        for d in [0.0, 1e-5, -1e-5] {
             for (dx, dy) in sides {
-                // the boss's seam away from the touch, at it, and anywhere
-                for seam in [PI, 0.0, 0.6131] {
+                // the boss's seam away from the touch, at it, anywhere, and next to it, inside
+                // the run within the reach (the pin's turns of 1e-5; its 1e-4 and 1e-3 leave
+                // an edge from the touch to the seam vertex the full check finds overlapping
+                // the wall's rail, on main too: coord test-gaps, PF575 hand-back)
+                for seam in [PI, 0.0, 0.6131, 1e-5, -1e-5] {
                     let case = format!("r {r} d {d:e} side ({dx}, {dy}) seam {seam}");
                     let b = pocket_with_boss(dx, dy, 2.0 * r + d, r, seam);
                     let touch = Point3::new(dx * (20.0 - r), dy * (20.0 - r), 3.0);
@@ -202,8 +205,19 @@ fn a_boss_round_touching_the_pocket_floor_round_builds_on_every_side() {
                     assert_eq!(at.len(), 3, "{case}: {at:?}");
                     assert!(at.iter().all(|f| f.1 == 1), "{case}: {at:?}");
                     assert!(loops_apart(&b), "{case}");
-                    // the touch is proved the only one
-                    assert_eq!(owed(&b), [], "{case}");
+                    // the touch is proved the only one; where the bands overlap, the two
+                    // rails also cross inside the run, past the reach of the touch, so the
+                    // touch is not proved and the body owes it, there
+                    let owes = owed(&b);
+                    if d < 0.0 {
+                        assert!(
+                            matches!(&owes[..], [(Owed::RailMeetings, Some(p))]
+                                if (*p - touch).length() < 1e-5),
+                            "{case}: {owes:?}"
+                        );
+                    } else {
+                        assert_eq!(owes, [], "{case}");
+                    }
                     let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full)).unwrap();
                     assert!(report.list.is_empty(), "{case}: {report:?}");
                     // the checker's intersector does not resolve the two rounds' tangent

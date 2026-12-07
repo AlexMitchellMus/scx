@@ -50552,3 +50552,25 @@ Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
 removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
 `blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
 none. pin-shape: none.
+
+## blend-touch1 port slice 1 as built (12-06): PF575
+
+Builder blend-touch1, branch `area-blend-touch1-1`. Row PF575 (LP1-NG7's third gap): two rounds whose bands overlap by less than a vertex's reach cross twice, `2 sqrt(2 (r + 5) |d|)` apart (about 0.022 at r 1, d -1e-5), and `touch::meet` put the touch at whichever crossing its golden-section search reached, about 0.011 off the touch.
+
+**What it does.** `scx_blend::touch::run_middle` takes the meeting at the middle of the short run over which the two rails lie within the reach, each end found by bisection (HALVE, 40 steps) inside two quarter samples of the nearest point: the pin's `split_touching_rails` takes `curve_contacts`, whose one solution for a within-tolerance run lies inside it. For rails that touch or miss by less than the reach the run is even about the nearest point, so those meetings do not move; for an overlap the middle is the touch between the crossings. The same function now decides "the rails run together" (a run longer than half a sample, measured from the run's middle, not from the nearest point, which put an overlap whose crossings were a quarter sample apart down as running together).
+
+**The seam case** (why the 12-03 try was backed out). The middle is taken over a closed rail's seam, and a middle within the reach of the seam is the seam's end on the nearest point's side. The other rail's distance to a closed rail now also looks across its seam when the nearest sample is next to the seam (sample 1 or 30), not only at it: before, the run on the seam's far side was measured to the rail's clamped end, the run came out uneven and its middle fell 0.0065 mm off the seam vertex, so the floor had two faces at the touch.
+
+**Mapping.** pin `touching_rails::SessionObjects::split_touching_rails` -> `scx_blend::touch::meetings` (whole; was ported less the within-reach run, now with it: ledger note extended).
+
+**Proof.** An overlap's meeting is not proved the only one: the rails also have the two crossings in common, past the reach of the touch, so `only_touch` refuses the proof and the body owes the existing `RailMeetings` (PF853) at the touch vertex. No new Owed tag.
+
+**Tests.** `touching_rails::a_boss_round_touching_the_pocket_floor_round_builds_on_every_side` now runs the pin's `d = -1e-5` (all four sides, r 1 and 0.5, seam away, at the touch, at 0.6131, and turned 1e-5 either side of the touch, where the seam lies inside the run and the middle is carried over it): one loop through the touch, three faces there, Full check clean but for the rounds' tangent SsiRefused, contract, volume to the pin's closed form under 1e-9; the overlap cases owe RailMeetings at the touch. New unit test `touch::tests::rails_that_overlap_by_less_than_the_reach_meet_between_their_crossings` (arc and line, d 1e-5, 3e-5, 0, -1e-5, -3e-5, crest and a whole circle's seam: the meeting at the middle to 1e-9, at the circle's end for the seam). Removed: none.
+
+**Cost** (instructions:u, one pinned core, best of 3; the scx-blend test program, main's `touch.rs` against the branch's, both with the boss test at d 0 and 1e-5 only so they run the same cases): boss test (24 bodies, each with blend, Full check, contract and volume) 5610.8M -> 5811.1M (+200.3M, +3.6%, about +8.3M per blend: the run's two ends, 2 x 40 bisection steps, each a distance to the other rail by golden section); `a_full_rounds_rail_touched_at_a_point_by_a_third_round_builds` 2217.4M -> 2217.4M; `a_touch_too_flat_to_prove_is_owed_by_the_finished_body` 824.4M -> 827.2M (+0.3%). Only meetings found pay it; pairs proved apart or run together in closed form do not. A `// perf:` comment sits on `run_middle`. Not measured against the pin op (the pin's op on the 23835 cases is about 10x scx's, 88 LP1-NG7). case-cost per gate batch, by the coordinator.
+
+**Open.** The pin's seam turns of 1e-4 and 1e-3 rad off the touch (d 0, r 1, sides +-x; 6e-4 to 6e-3 along the boss's rail) build at the closed form but the full check finds the floor's edge from the touch to the seam vertex overlapping the wall's rail (`EdgesOverlap`), on main too: not this row's, filed in coord/test-gaps.md and sent to the coordinator for a row.
+
+**Checks.** scx-blend whole test program 1349/1349; t_rig (`rig_corpus_progress`, the gate against rig_count.txt) pass; clippy -D warnings, fmt.
+
+retries: none (the across-seam bracket is a route chosen from where the nearest sample lies; nothing is tried again). slow-downs: +8.3M instructions per meeting found (+3.6% on the boss test), declared above; case-cost not run (per gate batch, by the coordinator). sampled: none new; overlap meetings owe the existing RailMeetings (PF853). solidcore bugs: none. pin-shape: none.
