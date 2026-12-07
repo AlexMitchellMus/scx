@@ -8334,3 +8334,44 @@ fn a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes() {
     let want = (PI / 3.0) * (64.0 + 4.0 * (36.0 + 60.0 + 100.0)) + PI * rg * rg * 2.0;
     near(vol(&s), want);
 }
+
+/// The pin's `a_cone_band_with_two_rims_winding_alike_imports_closed` (#26381, its
+/// `cone_band_rims_same_winding.step` and `cone_band_split_rim_same_winding.step`): a capped
+/// cone band from r = 3 to r = 5, height 2, whose two rims both run +u in the cone's face (the
+/// upper one whole or as two half circles), and the same files with both bounds turned to
+/// run -u. The rim written backwards is turned (`bands::turn_cone_rim`), so each is one
+/// closed frustum of three faces: volume `98 pi / 3` and area `(34 + 16 sqrt 2) pi`.
+#[test]
+fn a_cone_band_with_two_rims_winding_alike_imports_closed() {
+    use core::f64::consts::SQRT_2;
+    for positive in [
+        include_str!("data/cone_band_rims_same_winding.step"),
+        include_str!("data/cone_band_split_rim_same_winding.step"),
+    ] {
+        let bounds: Vec<&str> = positive
+            .lines()
+            .filter(|l| l.contains("=FACE_BOUND("))
+            .take(2)
+            .collect();
+        assert_eq!(bounds.len(), 2);
+        let mut negative = positive.to_owned();
+        for b in bounds {
+            assert!(b.ends_with(",.T.);"), "{b}");
+            negative = negative.replace(b, &b.replace(",.T.);", ",.F.);"));
+        }
+        for text in [positive, negative.as_str()] {
+            let s = built(&parse(text).unwrap().exchange);
+            assert_eq!(s.kind, SolidOrSheet::Solid);
+            assert_eq!(counts(&s)[2], 3);
+            let want = 98.0 * PI / 3.0;
+            assert!(
+                (vol(&s) - want).abs() < 1e-9 * want,
+                "{} against {want}",
+                vol(&s)
+            );
+            let want = (34.0 + 16.0 * SQRT_2) * PI;
+            let got = sheet_area(&s);
+            assert!((got - want).abs() < 1e-9 * want, "{got} against {want}");
+        }
+    }
+}
