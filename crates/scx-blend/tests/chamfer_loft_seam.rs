@@ -113,3 +113,19 @@ fn every_crease_of_a_square_to_circle_loft_chamfers_alike() {
         "{all} against {off:?}"
     );
 }
+
+/// Row PF1811: each crease's chamfer checks clean at `Scope::Full` too. Each loft face beside
+/// the crease meets the chamfer along a rail whose pcurve runs slanted across the loft face's
+/// box (a tube, not a side band), at an angle closing toward the circle, where the chamfer
+/// narrows to the crease's top vertex. Before, each such pair was left undecided
+/// (`SsiRefused` `Unresolved` near z 30.4), and one check took about a minute.
+#[test]
+fn every_crease_chamfer_checks_clean_at_full_scope() {
+    let b = loft();
+    for e in creases(&b) {
+        let body = chamfered(&b, vec![e]);
+        let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
+        assert!(found.is_clean(), "{found:?}");
+        assert_eq!(found.class, scx_check::Class::Solid);
+    }
+}

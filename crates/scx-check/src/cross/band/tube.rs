@@ -519,6 +519,7 @@ impl Tube<'_> {
                 across: Vec3::new(across[0], across[1], across[2]),
                 t: (cut(lo), cut(hi)),
                 slack: 0.0,
+                uv: b,
             },
             b,
         ))
