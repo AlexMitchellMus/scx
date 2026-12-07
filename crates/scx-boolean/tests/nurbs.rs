@@ -13,10 +13,13 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions};
+use scx_boolean::{
+    BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions, section,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Contacts, Undecided};
+use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -1313,12 +1316,33 @@ fn the_plane_section_of_a_nurbs_wall_open_by_a_hair_is_the_disc() {
     let (stop, settings) = (Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let plane = Plane::new(frame([0.0, 0.0, 1.5], Z, X));
+    // Every section edge's interval lies in its curve's domain.
+    let sheet = section(&body, &Surface::Plane(plane), &mut cx)
+        .unwrap()
+        .body;
+    assert_eq!(sheet.faces().len(), 1);
+    for e in sheet.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            interval,
+        } = e.shape()
+        {
+            let d = n.domain();
+            assert!(
+                d.min() <= interval.min() && interval.max() <= d.max(),
+                "{interval:?} {d:?}"
+            );
+        }
+    }
     let got = plane_section_regions(&body, &plane, &mut cx).unwrap();
     assert_eq!(got.len(), 1);
     assert!(got[0].holes().is_empty());
     let want = PI * r * r;
     let area = got[0].area();
-    assert!((area - want).abs() <= 2.0 * PI * r * gap, "{area} vs {want}");
+    assert!(
+        (area - want).abs() <= 2.0 * PI * r * gap,
+        "{area} vs {want}"
+    );
 }
 
 /// A NURBS cylinder of radius `r` and height `h` on z (as [`curved`] makes it) whose wall's
@@ -1353,4 +1377,3 @@ fn open_by_a_hair(r: f64, h: f64, gap: f64, doc: Document) -> Brep {
         .unwrap()
         .0
 }
-
