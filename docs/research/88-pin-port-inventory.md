@@ -49678,3 +49678,30 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+
+## sweep-rail1 port slice 1 as built (2026-12-06): guide rails walked along the path (PF1099)
+
+**Scope.** `scx_make::RailGuide` (the rail law of `scx_make::sweep` and of `scx_paths::sweep_point_path`). Before, each station's plane had to meet each rail exactly once (`rail::crossing`), so a closed rail round a closed path (both rail ends in the start's plane) and a concentric rail round an arc past a half turn (the station's plane meets it again across the axis) were refused `Rail { fault: Twice }`. SolidCraft's `sweep_path::railed_stations` walks each rail: `rail_crossing` takes the first crossing at or after the station before's.
+
+**Built.**
+- `rail::crossing_start` reads each rail at the path's start and decides the walk's way once, from the geometry: from the rail's start where the rail heads along the path there, else from its end where it heads along the path that way (a rail drawn against the path, which the exact-once crossing read either way); a rail heading against the path from both ends is refused `Twice`.
+- `rail::crossing_on` gives each later station's crossing: the first one on from the station before's. A rail end in the plane is a crossing; an interior root is one where the signed distance changes sign, read halfway to the roots beside it, so a touch is walked past. A span lying in the plane (`InPlane`) or too near it (`TooNear`) refuses only where the walk reaches it before a crossing; spans behind the walk are not read.
+- `RailGuide::place(at, stop, from) -> (Placement, RailsAt)`: the walk's state is an explicit value (`RailsAt`, from `RailGuide::start`), no hidden state. `scx_make::sweep::railed` walks its stops in order; `scx_paths` walks each run's chain stations in order (one walk per run, restarted at each corner's cut rails) and reads the mitre and run placements from that one walk.
+- Lofts keep the exact-once crossing (`rail::crossing_at`), as solidcore's `loft_rails` does.
+
+**Beyond solidcore.** solidcore-sweep's `stations::rail_crossing` (the `sweep_controlled` op) also refuses a second meeting; scx sweeps now build those cases, as SolidCraft's walk does.
+
+**Mapping.**
+- SolidCraft `sweep_path::rail_crossing` (walk with `from`) -> `scx_make::sweep::rail::{crossing_start, crossing_on}` (whole; Bernstein roots on exact spans in place of a polyline walk; the pin's end tolerance `max(1e-3, 1e-6 L)` stays the resolution, as LM26 ruled).
+- SolidCraft `sweep_path::railed_stations` cursors -> `RailGuide::place`'s `RailsAt` (whole).
+- `solidcore::sweep::stations::rail_crossing` -> `scx_make::sweep::rail::crossing_at` for lofts (whole); sweeps walk (ledger note updated).
+
+**Tests.**
+- `scx-paths` `a_concentric_rail_carries_the_profile_round_an_arc`: the closed ring with a whole-circle rail now builds the whole torus, `π · 10 · 2π` to 1e-6 (was asserted refused `Twice`: changed on purpose, the gap it pinned is closed); new three-quarter arc with a concentric rail, `π · 10 · 3π/2` to 1e-6, valid solid (was refused `Twice` at the start's plane).
+- `scx-make` `sweep_laws::a_rail_touching_is_refused_and_one_crossing_twice_is_walked` (renamed from `a_rail_touching_or_crossing_twice_is_refused`): the lone station at `x = 3` where the cubic rail crosses twice now places at the walk's first crossing (was asserted `Twice`: changed on purpose); walked on to `x = 4` it meets only the touch, `Touches`.
+- `scx-make` `sweep_laws::a_rail_leg_lying_in_a_plane_past_its_crossing_is_walked_past` (new): a polyline rail whose last leg lies in the plane `x = 4` places the station there from its first leg.
+- `an_arc_rail_scales_by_its_distance_across` (a rail drawn against the path) passes unchanged through the backward walk.
+
+**Retries.** None: the walk's way is decided once at the start from the rail's heading, not on a refusal. **Slow-downs.** Per station and rail: spans behind the walk are skipped (less work); each root on the walk's way met before the crossing costs two span evaluations (de Casteljau) for its sign test; the start reads the rail a second time only for a rail drawn against the path. Not measured against the pin (no pin path-sweep harness for rails). **Sampled.** Unchanged (`Owed::PathSkin`). **Solidcore bugs.** None new.
+
+**Other `sweep::rail` refusals vs the pin (LM26 gap list).** (1) A rail touching a station's plane without crossing it: the pin's polyline walk takes it only when a rail point lies exactly on the plane; scx walks past a touch and refuses `Touches` only when nothing follows: not a gap. (2) A rail end short of the last station by more than the resolution but within the pin's `max(1e-3, 1e-6 L)`: the pin reaches it, scx refuses `Short` (LM26 ruled the resolution; open if a traced case needs it). (3) `NoCorner` / `ClosingCorner`: as the pin's `run_rails`. No other `sweep::rail` refusal the pin builds is known.

@@ -992,18 +992,34 @@ impl<'a> Walk<'a> {
         // Rails: the section each run starts from, the run before's arriving section turned
         // through the corner about its point, then carried by the run's own rails (the pin's
         // `cornered_controlled`, `at_start`); the first run starts from the profile as drawn.
-        let mut starts: Vec<Option<Placement>> = vec![None];
+        // station `i`'s run: the mitres before it (a mitre's leaving station is the next run's)
+        let run_of = |i: usize| mitres.iter().filter(|(m, ..)| *m < i).count();
+        // each station carried by its run's rails, walked in order along the run from its start
+        // (the pin's `rail_crossing` walk: each crossing at or after the station before's)
+        let mut carried: Vec<Placement> = Vec::new();
         if let Laws::Railed { guides, .. } = laws {
-            for (k, &(m, corner, _, whole)) in mitres.iter().enumerate() {
-                let c = chain.get(m).ok_or(PathSweepCause::Station)?;
+            carried.reserve(chain.len());
+            let mut walk = None;
+            for (i, c) in chain.iter().enumerate() {
+                let k = run_of(i);
                 let guide = guides.get(k).ok_or(PathSweepCause::Station)?;
-                let carried = guide.place((c.at, c.tangent), Stop::At(c.param))?;
-                let arriving = after(&carried, starts.get(k).copied().flatten().as_ref());
+                let from = match walk {
+                    Some((run, at)) if run == k => at,
+                    _ => guide.start(),
+                };
+                let (placed, at) = guide.place((c.at, c.tangent), Stop::At(c.param), from)?;
+                walk = Some((k, at));
+                carried.push(placed);
+            }
+        }
+        let mut starts: Vec<Option<Placement>> = vec![None];
+        if let Laws::Railed { .. } = laws {
+            for (k, &(m, corner, _, whole)) in mitres.iter().enumerate() {
+                let carried = carried.get(m).ok_or(PathSweepCause::Station)?;
+                let arriving = after(carried, starts.get(k).copied().flatten().as_ref());
                 starts.push(Some(about(&arriving, corner.at, |v| whole.apply(v))));
             }
         }
-        // station `i`'s run: the mitres before it (a mitre's leaving station is the next run's)
-        let run_of = |i: usize| mitres.iter().filter(|(m, ..)| *m < i).count();
         let bare = |i: usize| -> Result<Placement, PathSweepCause> {
             let c = chain.get(i).ok_or(PathSweepCause::Station)?;
             Ok(match laws {
@@ -1011,11 +1027,9 @@ impl<'a> Walk<'a> {
                     let station = place(c, c.tangent, c.normal.as_vec())?;
                     placement_at(&station, plane.z(), shape, (p0, t0), c.param)?
                 }
-                Laws::Railed { guides, .. } => {
-                    let k = run_of(i);
-                    let guide = guides.get(k).ok_or(PathSweepCause::Station)?;
-                    let carried = guide.place((c.at, c.tangent), Stop::At(c.param))?;
-                    after(&carried, starts.get(k).copied().flatten().as_ref())
+                Laws::Railed { .. } => {
+                    let carried = carried.get(i).ok_or(PathSweepCause::Station)?;
+                    after(carried, starts.get(run_of(i)).copied().flatten().as_ref())
                 }
             })
         };
