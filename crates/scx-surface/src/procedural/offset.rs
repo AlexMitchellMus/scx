@@ -104,6 +104,8 @@ pub struct Offset {
     place: Affine,
     flip: [bool; 2],
     over: Extent2d,
+    /// The box the fold check proved, within `over` ([`Offset::regular`]).
+    regular: Extent2d,
     aim: f64,
     net: Arc<NurbsSurface<3>>,
     bound: f64,
@@ -189,15 +191,59 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
-        Self::capped(base, distance, over, aim, MAX_FOLD_PIECES, budget, stop)
+        Self::capped(
+            base,
+            distance,
+            [over, over],
+            aim,
+            MAX_FOLD_PIECES,
+            budget,
+            stop,
+        )
     }
 
-    /// [`Offset::new`] with the fold check stopped at `cap` pieces: the tests reach the cap
-    /// without the time [`MAX_FOLD_PIECES`] takes in a debug build.
-    fn capped(
+    /// [`Offset::new`] with the net fitted over `over` and the fold check run over `regular`
+    /// only, the part of `over` (taken where the two meet) the offset is asked to be regular
+    /// on: a face's own box, where `over` is that box grown by its extension margin (row
+    /// `PF1908`; the pin's fold test reads the face's box, `refuse_folding_offset`). Past
+    /// `regular` the net is the definition to the bound, folded or not; [`Offset::proof`]
+    /// and [`Offset::regular`] speak of `regular` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`Offset::new`]; [`ProceduralError::Fit`] with [`ApproximateError::Domain`] also
+    /// where `regular` and `over` do not overlap with width.
+    pub fn regular_on(
         base: Surface,
         distance: Length,
         over: Extent2d,
+        regular: Extent2d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        let (a, b) = (over.min(), over.max());
+        let (c, e) = (regular.min(), regular.max());
+        let regular = Extent2d::from_bounds(a.x.max(c.x), a.y.max(c.y), b.x.min(e.x), b.y.min(e.y))
+            .ok_or(ProceduralError::Fit(ApproximateError::Domain))?;
+        Self::capped(
+            base,
+            distance,
+            [over, regular],
+            aim,
+            MAX_FOLD_PIECES,
+            budget,
+            stop,
+        )
+    }
+
+    /// [`Offset::new`] (fitted over `over`, proved regular over `regular`, within it) with
+    /// the fold check stopped at `cap` pieces: the tests reach the cap without the time
+    /// [`MAX_FOLD_PIECES`] takes in a debug build.
+    fn capped(
+        base: Surface,
+        distance: Length,
+        [over, regular]: [Extent2d; 2],
         aim: f64,
         cap: usize,
         budget: &mut Budget,
@@ -212,14 +258,17 @@ impl Offset {
         if !(aim.is_finite() && aim > 0.0) {
             return Err(ProceduralError::Fit(ApproximateError::Aim { within: aim }));
         }
-        let (lo, hi) = (over.min(), over.max());
-        if !([lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite()) && lo.x < hi.x && lo.y < hi.y) {
-            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        for b in [over, regular] {
+            let (lo, hi) = (b.min(), b.max());
+            let finite = [lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite());
+            if !(finite && lo.x < hi.x && lo.y < hi.y) {
+                return Err(ProceduralError::Fit(ApproximateError::Domain));
+            }
         }
         let base = opened(base, &over);
         let seams = smooth_seams(&base, &over);
         let poles = poles_of(&base);
-        let fold = fold(&base, &poles, d, over, cap, budget, stop)?;
+        let fold = fold(&base, &poles, d, regular, cap, budget, stop)?;
         let def = Def {
             base: &base,
             distance: d,
@@ -262,6 +311,7 @@ impl Offset {
             place: Affine::IDENTITY,
             flip: [false, false],
             over,
+            regular,
             aim,
             net: Arc::new(fit.surface),
             bound,
@@ -394,6 +444,7 @@ impl Offset {
             place,
             flip: [false, false],
             over,
+            regular: over,
             aim,
             net: Arc::new(net),
             bound,
@@ -432,6 +483,13 @@ impl Offset {
     #[must_use]
     pub const fn over(&self) -> Extent2d {
         self.over
+    }
+
+    /// The box the fold check ran over, in this surface's uv: [`Offset::over`] but for an
+    /// offset made by [`Offset::regular_on`], where it is the part asked to be regular.
+    #[must_use]
+    pub const fn regular(&self) -> Extent2d {
+        self.regular
     }
 
     /// The aim the net was fitted within.
@@ -698,21 +756,23 @@ impl Offset {
     /// flipped (the points kept, the surface's normal turned), the net reversed exactly, its
     /// box negated, the bound and the proof kept.
     pub(crate) fn reversed(&self, axis: ParamAxis) -> Self {
-        let mut flip = self.flip;
-        let (lo, hi) = (self.over.min(), self.over.max());
-        let over = match axis {
-            ParamAxis::U => {
-                flip[0] = !flip[0];
-                Extent2d::from_bounds(-hi.x, lo.y, -lo.x, hi.y)
+        let [fu, fv] = self.flip;
+        let flip = match axis {
+            ParamAxis::U => [!fu, fv],
+            ParamAxis::V => [fu, !fv],
+        };
+        let negated = |b: Extent2d| {
+            let (lo, hi) = (b.min(), b.max());
+            match axis {
+                ParamAxis::U => Extent2d::from_bounds(-hi.x, lo.y, -lo.x, hi.y),
+                ParamAxis::V => Extent2d::from_bounds(lo.x, -hi.y, hi.x, -lo.y),
             }
-            ParamAxis::V => {
-                flip[1] = !flip[1];
-                Extent2d::from_bounds(lo.x, -hi.y, hi.x, -lo.y)
-            }
+            .unwrap_or(b)
         };
         Self {
             flip,
-            over: over.unwrap_or(self.over),
+            over: negated(self.over),
+            regular: negated(self.regular),
             net: Arc::new(self.net.reversed(axis)),
             ..self.clone()
         }

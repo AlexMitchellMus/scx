@@ -348,7 +348,7 @@ impl Surface {
     /// its box holding `over`, and that box proved free of folds. `None` otherwise.
     #[must_use]
     pub fn unmoved_offset(&self, over: Extent2d) -> Option<&Offset> {
-        folded(self, over)
+        folded(self, [over, over])
     }
 
     /// The surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v`, and the
@@ -389,9 +389,37 @@ impl Surface {
             Self::Torus(s) => s.offset(d).map(|(k, m)| (Self::Torus(k), m)),
             Self::Procedural(p) => match p.definition() {
                 Definition::Revolution(r) => revolved(self, r, d, aim, budget, stop),
-                _ => defined(self, d, over, aim, budget, stop),
+                _ => defined(self, d, [over, over], aim, budget, stop),
             },
-            Self::Nurbs(_) => defined(self, d, over, aim, budget, stop),
+            Self::Nurbs(_) => defined(self, d, [over, over], aim, budget, stop),
+        }
+    }
+
+    /// [`Surface::offset`] with a NURBS or procedural (not revolution) surface's net fitted
+    /// over `over` and its fold check run over `regular` only ([`Offset::regular_on`]: a
+    /// face's own box, `over` that box grown by its extension margin; row `PF1908`). Every
+    /// other kind as [`Surface::offset`], `regular` not read. An offset of an offset is
+    /// folded into its base's where its box holds `over` and its fold check's holds
+    /// `regular`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::offset`], the fold over `regular`; [`Offset::regular_on`]'s where
+    /// `regular` misses `over`.
+    pub fn offset_regular_on(
+        &self,
+        d: Length,
+        [over, regular]: [Extent2d; 2],
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Self, UvMap), OffsetError> {
+        match self {
+            Self::Nurbs(_) => defined(self, d, [over, regular], aim, budget, stop),
+            Self::Procedural(p) if !matches!(p.definition(), Definition::Revolution(_)) => {
+                defined(self, d, [over, regular], aim, budget, stop)
+            }
+            _ => self.offset(d, over, aim, budget, stop),
         }
     }
 
@@ -429,7 +457,7 @@ fn revolved(
 fn defined(
     s: &Surface,
     d: Length,
-    over: Extent2d,
+    [over, regular]: [Extent2d; 2],
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -438,7 +466,7 @@ fn defined(
     if dd == 0.0 {
         return Ok((s.clone(), UvMap::IDENTITY));
     }
-    let (base, total) = match folded(s, over) {
+    let (base, total) = match folded(s, [over, regular]) {
         Some(o) => (o.base(), o.distance().mm() + dd),
         None => (s, dd),
     };
@@ -448,10 +476,11 @@ fn defined(
     if total == 0.0 {
         return Ok((base.clone(), UvMap::IDENTITY));
     }
-    let made = Offset::new(
+    let made = Offset::regular_on(
         base.clone(),
         Length::from_mm(total),
         over,
+        regular,
         aim,
         budget,
         stop,
@@ -462,8 +491,9 @@ fn defined(
 }
 
 /// The offset `s` is, where moving it again is moving its base by the sum over `over`: not
-/// transformed or reversed, its box holding `over`, and that box proved free of folds.
-fn folded(s: &Surface, over: Extent2d) -> Option<&Offset> {
+/// transformed or reversed, its box holding `over`, and its fold check's box, proved free of
+/// folds, holding `regular`.
+fn folded(s: &Surface, [over, regular]: [Extent2d; 2]) -> Option<&Offset> {
     let Surface::Procedural(p) = s else {
         return None;
     };
@@ -474,7 +504,10 @@ fn folded(s: &Surface, over: Extent2d) -> Option<&Offset> {
         OffsetProof::Certified => true,
         OffsetProof::Unproven { fold, .. } => fold == Fold::Clear,
     };
-    let (a, b, c, e) = (o.over().min(), o.over().max(), over.min(), over.max());
-    let holds = a.x <= c.x && a.y <= c.y && e.x <= b.x && e.y <= b.y;
+    let within = |inner: Extent2d, outer: Extent2d| {
+        let (a, b, c, e) = (outer.min(), outer.max(), inner.min(), inner.max());
+        a.x <= c.x && a.y <= c.y && e.x <= b.x && e.y <= b.y
+    };
+    let holds = within(over, o.over()) && within(regular, o.regular());
     (clear && holds && *o.place() == Affine::IDENTITY && o.flip() == [false, false]).then_some(o)
 }

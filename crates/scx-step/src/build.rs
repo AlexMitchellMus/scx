@@ -18,6 +18,7 @@ use scx_check::Scope;
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -109,11 +110,24 @@ fn built(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>, work: &mut Budget)
 /// steps before them left, so the limit bounds the build, not each step. The work done is
 /// noted on `cx.scratch` ([`scx_brep::op::Scratch::note_charged`]) for a caller that meters
 /// its own budget across builds.
-fn on_one_budget<T>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> T) -> T {
+///
+/// A build that fails once `cx.stop` is set fails as [`BuildError::Cancelled`], whichever
+/// step saw the stop and however that step reports it (the import check's own
+/// cancellation, a stitch's, a gap's): a caller is told a stop by one error on every path
+/// (PF1920).
+fn on_one_budget(
+    cx: &mut Cx<'_>,
+    f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> Result<Built>,
+) -> Result<Built> {
     let mut work = cx.budget();
     let made = f(cx, &mut work);
     cx.scratch.note_charged(work.used());
-    made
+    match made {
+        Err(e) if cx.stop.is_set() || e.kind() == ErrorKind::Cancelled => {
+            Err(BuildError::Cancelled)
+        }
+        made => made,
+    }
 }
 
 /// The faces of a solid whose doubled triangle voids reach outside it that are kept as a
@@ -276,7 +290,8 @@ fn exploded(body: &ImportedBody, mut keep: impl FnMut(&FacePlan) -> bool) -> Imp
 ///
 /// # Errors
 ///
-/// `refused`, unchanged, where `cx.stop` is set, where no face builds alone, or where the
+/// `refused`, unchanged, where `cx.stop` is set before it starts (and
+/// [`BuildError::Cancelled`] where it is set during it), where no face builds alone, or where the
 /// faces that do cannot be built together or sewn (the pin keeps the solid refused with the
 /// reason it was, never a mesh of its faces).
 // perf: under a face's or an edge's refusal every face is built alone and then each kept
