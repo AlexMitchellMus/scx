@@ -45,9 +45,11 @@
 //! other than a cylinder along a straight tangent edge (the pin's step refuses a curved
 //! tangent edge carried past parting offsets, `gap_between`); a column the intersector cannot
 //! answer, or answers only through its own fallback, or whose offset has no certified net
-//! within the zone; `O`'s edges with `N2` not on one circle or ellipse (the pin's `whole_of`
-//! refuses edges on no one closed curve; a NURBS section, which the pin's offset carries as
-//! its whole closed curve, is not read here); an outward shell.
+//! within the zone; `O`'s edges with `N2` neither on one circle or ellipse nor intervals of
+//! one closed NURBS curve (the pin's `whole_of` takes an offset edge's whole closed curve,
+//! and refuses edges on no one closed curve); an outward shell. A closed NURBS curve is
+//! begun again where the last arc starts (`round_from`), so its run round to `A` stays
+//! inside its knots.
 
 use std::collections::BTreeSet;
 
@@ -481,6 +483,31 @@ fn lenses(body: &Brep, open: &BTreeSet<FaceId>, thickness: Length, cx: &Cx<'_>) 
     found
 }
 
+/// The closed NURBS curve `n` begun at `from` and run once round by the same parameter, its
+/// knots before `from` moved on past the old end by the domain's length; and the shift an arc
+/// over `ivl` takes there (the length where it lies before `from`, else zero). Exact: a knot
+/// inserted at `from` and the two pieces joined end to start, its ends within `tol`. `from`
+/// at a domain end leaves `n` as it is.
+fn round_from(
+    n: &scx_nurbs::NurbsCurve<3>,
+    from: f64,
+    ivl: Extent1d,
+    tol: f64,
+) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
+    let over = n.domain();
+    if from <= over.min() || from >= over.max() {
+        return Some((n.clone(), 0.0));
+    }
+    let (head, tail) = n.split(from).ok()?;
+    let joined = tail.joined(&head, tol).ok()?;
+    let shift = if ivl.max() <= from {
+        over.length()
+    } else {
+        0.0
+    };
+    Some((joined, shift))
+}
+
 /// `t` moved by whole periods `turn` into `[from, from + turn)`.
 fn turn_from(t: f64, from: f64, turn: f64) -> f64 {
     let k = ((t - from) / turn).floor();
@@ -654,6 +681,23 @@ impl Chain {
             .filter_map(|&k| l.uses.get(k).cloned())
             .collect();
         let (first, _) = curve_of(uses.first()?.edge)?;
+        // A NURBS curve closed on itself, every arc an interval of that one curve: the pin's
+        // `whole_of` takes an offset edge's whole curve where it is closed.
+        if let Curve::Nurbs(n) = &first {
+            let over = n.domain();
+            let ends = [over.min(), over.max()].map(|t| first.point(t));
+            let closed = (ends[0] - ends[1]).length() <= tol;
+            let one = uses
+                .iter()
+                .all(|u| curve_of(u.edge).is_some_and(|(c, _)| c == first));
+            return (closed && one).then_some(Self {
+                tangent: [la, lb],
+                at: li,
+                record: l.clone(),
+                places: chain,
+                uses,
+            });
+        }
         if !matches!(first, Curve::Circle(_) | Curve::Ellipse(_)) {
             return None;
         }
@@ -740,9 +784,37 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
             .is_some_and(|ed| ed.geometry().ends.contains(&b))
     })?;
     let (c, ivl) = curve_of(last)?;
-    let turn = c.domain().period()?;
     let ends_last = body.edge(last)?.geometry().ends;
-    let ta = c.invert(a_point, None).ok()?.foot().at;
+    let (c, ivl, turn, ta) = if let Curve::Nurbs(n) = &c {
+        // A closed NURBS curve is begun again at the last arc's far end from B, its run
+        // round to A then inside its knots ([`round_from`]); A is the end of the arc at A.
+        let at_a = chain_uses.iter().find_map(|u| {
+            let g = body.edge(u.edge)?.geometry();
+            let EdgeShape::Curve { interval, .. } = g.shape else {
+                return None;
+            };
+            if g.ends[0] == a {
+                Some(interval.min())
+            } else if g.ends[1] == a {
+                Some(interval.max())
+            } else {
+                None
+            }
+        })?;
+        let from = if ends_last[1] == b {
+            ivl.min()
+        } else {
+            ivl.max()
+        };
+        let turn = n.domain().length();
+        let (n, shift) = round_from(n, from, ivl, tol)?;
+        let ivl = Extent1d::new(ivl.min() + shift, ivl.max() + shift)?;
+        (Curve::Nurbs(std::sync::Arc::new(n)), ivl, turn, at_a)
+    } else {
+        let turn = c.domain().period()?;
+        let ta = c.invert(a_point, None).ok()?.foot().at;
+        (c, ivl, turn, ta)
+    };
     let (new_ends, new_ivl) = if ends_last[1] == b {
         let to = turn_from(ta, ivl.max(), turn);
         ([ends_last[0], a], Extent1d::new(ivl.min(), to)?)
