@@ -58254,3 +58254,41 @@ The pin's last lobe case (#25686 `box_with_corner_cylinder_lobes_shells_unfillet
 - Cost (instructions:u, one pinned core, best of 3, op alone): asym 2.5/0.8 shell, scx 20091.4M - 271.4M = 19820M; the pin (`solidcore_ops::offset::shell`, 303f928276) 158420M - 10667M = 147753M: scx 0.13x. Before: refused.
 - sampled: none new (the knock-on test's FittedForm path existed). retries: none. slow-downs: none measured beyond the case (a saddle square that refused now splits two more levels). solidcore bugs: none. pin-shape: none.
 - Ledger: no key moves (PF1938 is a row, not a pin function).
+
+## ledger-boolean-6 slice 1 as built (12-06): PF1942, a sphere seam's run-on to the pole
+
+`build::run_on` (the pin's `complete_merged_face_seam` for a merged group whose one seam ends inside
+it) now runs a sphere's seam on to its pole where the group's boundary meets there: a ball's upper half
+(seam at +x) united with its lower quarter between the half-planes at -45 and 45 degrees, whose two
+meridian edges meet at the south pole. Before, the boundary vertex at the pole was found as the
+run-on's end, but the quarter's loop arrives at the pole twice (the meridian edge, then the collapsed
+edge that is the pole's line in uv), so no loop was proved and the group was refused `Winds`
+(Defect(Loops) to the caller). The pin's `split_at_seam` cuts the face's degenerate pole trim where
+the seam's line meets it; here `run_on::arrival` accepts a loop that arrives once along a curve and
+once along a collapsed edge at the pole, and `piece` cuts that collapsed use in two with a new
+collapsed edge at the pole, the run-on arriving between them. Each new loop passes the pole along its
+own part of the pole's line, which the exact writer places from its neighbours (its runs of collapsed
+uses).
+
+A second fix on the same route: the run-on's arc was written in a frame whose normal turned with the
+run's direction. Run upward, its circle and the seam's had opposite normals and opposite senses (the
+same circle), which the join's `one_circle` does not read as one, so the merged face kept two seam
+edges meeting at the old inner vertex. The arc is now written in the half-plane's frame turned up
+(normal x cross z, the seam circle's) either way, the sense carrying the run's direction; a downward
+run is written exactly as before.
+
+- mapping: pin topology::face::p1::complete_merged_face_seam -> scx_boolean::build::run_on::{plan,
+  arrival, piece} (partial: other periodic surfaces, revolution and NURBS, whose merged seam ends inside
+  still take slits under Owed::ScxRetry PF1251). Ledger row updated.
+- tests: tests/sphere_run_on.rs `a_merged_spheres_seam_runs_on_down_to_the_pole`,
+  `a_merged_spheres_seam_runs_on_up_to_the_pole` (both orders each: one solid, 4 faces, one sphere face
+  with one seam pole to pole, volume 5/8 of the ball to 1e-8; the pin builds both orders, 4 faces,
+  1340.4128655316454), `a_quarter_holding_its_own_seam_joins_the_upper_half` (two seams, not the shape:
+  scx builds both orders at the truth, the pin's quarter-first union is refused by its own mass, docs/12
+  `sphere-quarter-union-inside-out`). None removed.
+- cost: down-to-the-pole union, quarter first, op only (20 runs, instructions:u on one core, best of 3):
+  pin 770.1M (22409.2M - 7007.3M over 20), scx 13.1M (515.7M - 254.2M over 20), 0.017x. scx refused
+  this case before (Defect(Loops)).
+- sampled: none. retries: none new (the run-on still runs after the walk's `Winds`, inside the
+  existing Owed::ScxRetry PF1251 chain). slow-downs: none; `arrival` reads one loop's uses, as the
+  count it replaces did. solidcore bugs: `sphere-quarter-union-inside-out` (new). pin-shape: none.
