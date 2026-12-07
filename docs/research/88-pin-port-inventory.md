@@ -60051,3 +60051,53 @@ an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `Sl
   cannot be bounded"). slow-downs: two wedge searches per asked edge of an equal-chamfer ask
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
+
+
+## local port slice LOL1-2 as built (12-06, ledger-local-1): PF1981, replace_faces judges its loops
+
+- PF1981 (tier P, a wrong result): a block `20 x 20 x 10` with a boss r 5 at (14, 10), z 0..15,
+  its top replaced by the plane through (0, 0, 10) turned 20 degrees about x. The plane rises
+  past the boss top for y > 13.74, so the wall's foot curve crosses its top rim. Main's
+  `scx_local::replace_faces` judged no loops at all (only the face move's `replace_carrying`
+  and the draft did) and returned a Solid of 5562.718 with the wall's loop crossing itself;
+  the truth is 5563.788 (closed form below), and the pin's local operation refuses it
+  (`resolve_crossing_loops_of_face`, `LoopsCross`).
+- Now `replace_faces` does what the pin's local operation does after its offset faces are
+  built: `crate::crossing::resolve_crossing_loops` on the faces met again (a plane face whose
+  loops cross is rebuilt where that is built, the asked faces as the moved ones), then
+  `loops_hold` on them, plane faces in the plane and curved ones in their uv. The 20 degree
+  case is refused `LoopCrossesItself { wall }`: the wall is one loop through its seam, so the
+  pin's `LoopsCross` there is scx's self-crossing name. The offset's replacements
+  (`replace_faces_crossing`, `replace_faces_opened`) and `replace_faces_given` are unchanged:
+  their callers judge the loops themselves.
+  - pin `offset_executive::crossing_loops::resolve_crossing_loops` (offset area) is already
+    ported as `scx_local::crossing::resolve_crossing_loops`; this slice only routes
+    `replace_faces` through it, as the pin's local operation is routed. Plane crossings only
+    (curved faces' rebuild stays as before: refused, the pin's `classify_one_loop` for a
+    curved face is not ported, `crossing` module docs, "Not built yet").
+- Truth: `4000 + 4000 tan t` for the block under the plane, plus over the disk
+  `int_{-5}^{s0} 2 sqrt(25 - s^2) (5 - 10 tan t - s tan t) ds`, `s0 = min(5, 5 / tan t - 10)`,
+  in closed form. Built at 5 and 15 degrees to 1e-9 (the plane under the boss top).
+- tests: scx-local `replace::a_top_tilted_under_a_boss_top_builds_to_its_closed_form` (5, 15
+  degrees) and `replace::a_top_tilted_past_a_boss_top_is_refused_as_its_wall_s_loops_cross`
+  (20 degrees). Removed: none.
+- sampled: none. retries: none (the loop judgement runs once, after the build, as the pin's).
+  slow-downs: `replace_faces` now reads every face met again for crossing loops (the
+  `loops_hold` the face move already paid; boxes first) and runs `resolve_crossing_loops`'
+  plane test on them. Cost (instructions, the op alone, 15 degree case that builds): main
+  1.34M, branch 1.68M (+0.34M, 1.25x). The face move and draft already ran it; the offset's
+  replacements do not change.
+- solidcore bugs: none (the pin refuses where the truth needs the wall cut). pin-shape: none.
+
+## ledger-brep-3 slice 1 as built (12-06, area-ledger-brep3-1, landed by ledger-local-1 as area-ledger-local1-3 on PF1981)
+
+- `vertex_fans::sides_offset_apart`, `faces_across`, `sectors_offset_apart` -> `scx_local::replace::touch::sides_offset_apart` (ported). `find_pinch`, `loop_touches`, `pinch_sides` and `across_ids` -> `touch::touches` and `touch::across` (ported). `pinch_at` checks first whether the replaced face's touch sides' offsets part by the move, using the outward normals of the faces across each side at the vertex. Normals count as the same where |n_a - n_b| |d| is within the vertex's coincidence reach. Where the offsets do not part, the result is the new `Pinch::Together`: the touch is neither kept at the foot nor parted, and the vertex is placed as any other. Otherwise it goes to walls_meet (Kept) or Parts, as before.
+- `split_kept_face_pinches` -> ported. `kept_touch_parts` reads the pin's first touches (`touch::touches`). A vertex passed three times or more is no longer left to the refused-then-parted route. A seam's end is skipped only for one-loop pinches, as in `find_pinch`.
+- PF1978: the block 20x20x10 with a boss r5 at (15,10), tangent inside x = 20, has its top replaced by a plane turned t degrees about x.
+  - At +5, -5 and 1 degree the branch now builds the closed form 4000 + 4000 tan t + 25 pi (5 - 10 tan t): 4673.9403, 4111.4579 and 4448.8102.
+  - Main refused +-5 (LoopsUnchecked) and gave a Defect (LoopOpen) at 1. The pin refuses all three (SplitAtEdgeEnd, EdgeVanishes).
+  - Test: `pin_move_pm1_8c::a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex`.
+- 20 degrees (landed on PF1981): the plane passes over the boss top, so the wall's foot crosses its top rim; the truth (5563.788 by quadrature across the disk) needs the wall cut, and the case is refused naming the wall, as the pin refuses it (`LoopsCross`). Test: `pin_move_pm1_8c::a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall`. docs/12 `turned-top-over-tangent-boss-refused` records the pin's refusals at 1 and +-5 degrees.
+- Left: `cut_pinched_loop`'s two-lobe arm (no pin route makes such a face).
+
+sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto each face across a touch's sides (2-4 inverts per touch vertex of a replaced face) before walls_meet. Measured at landing (instructions, the op alone): 0 degrees main 12.3k, branch 12.1k; 5 degrees main 1.885M (refused), branch 1.778M (built). No slow-down seen. solidcore bugs: the pin refuses the turned top over the tangent boss (+-5: SplitAtEdgeEnd; 1: EdgeVanishes); truth is a valid solid. pin-shape: none.
