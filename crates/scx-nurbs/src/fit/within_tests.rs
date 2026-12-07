@@ -929,6 +929,63 @@ fn a_round_known_past_ranks_by_what_spans_reach() {
     assert_eq!(plugged.spans, own.spans);
 }
 
+/// FT1's hull bound, but a round with a span past the aim leaves that span unproved (bound
+/// infinite) with a sampled look below the aim standing in for what it reaches, ordered as
+/// the hull bounds are, while the spans proved within keep a reach near their bound: as
+/// FT5's pcurve gap on an edge off its face (PF1837).
+struct SeenLow<'a>(Hull<'a>);
+
+impl SpanCertificate<3> for SeenLow<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let mut out = self.0.certify(fit, spans, within, budget, stop)?;
+        let most = out.iter().fold(0.0, |m: f64, c| m.max(c.bound));
+        for c in &mut out {
+            if c.bound > within {
+                (c.lower, c.bound) = (0.25 * within * c.bound / most, f64::INFINITY);
+            } else {
+                c.lower = c.bound;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A span proved within the aim is never halved while another is not proved, however far it
+/// is known to reach: the search halves the unproved spans as the proved search does, and
+/// makes the same fits (it used to halve a proved span to the rounding, PF1837).
+#[test]
+fn a_span_proved_within_is_not_halved_while_another_is_unproved() {
+    let source = through(&analytic(Circle, 0.0, 2.0), 30);
+    let aim = FitAim {
+        within: 1e-5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let own = fit_within(&source, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mut seen = SeenLow(Hull(&source));
+    let plugged = fit_within_by(
+        &source,
+        &aim,
+        &mut seen,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!((plugged.fits, plugged.ended), (own.fits, Ended::Within));
+    assert_eq!(plugged.curve, own.curve);
+    assert_eq!(plugged.spans, own.spans);
+}
+
 /// A certificate that answers `count` bounds of `bound`, each a floor or not.
 struct Fixed {
     count: Option<usize>,

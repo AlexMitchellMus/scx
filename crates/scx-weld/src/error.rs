@@ -151,8 +151,8 @@ pub enum BeadRefusal {
         /// The face.
         face: FaceId,
     },
-    /// A joint's face has material on both sides or on neither: it has no outer side for a
-    /// bead to lie on.
+    /// A joint's face has material on both sides: it has no outer side for a bead to lie on
+    /// (a sheet's face, a void on both sides, takes its front).
     NoOuterSide {
         /// The face.
         face: FaceId,
@@ -219,6 +219,13 @@ pub enum BeadUnsupported {
     /// Legs given by an angle or a chord along a joint between faces: a joint between faces
     /// takes [`crate::Legs::Distances`], as a curved joint does.
     FacesLegs,
+    /// A mitred bead (carried past a corner's vertex, [`crate::OutsideCorner::Mitre`]) that
+    /// is built by its toes, not by the planar section: legs leaving a toe obtuse, or a joint
+    /// between faces (`edge` none). The toes' build is not carried past its joint yet.
+    CarriedAlongToes {
+        /// The edge, for an edge joint.
+        edge: Option<EdgeId>,
+    },
     /// The legs leave a toe angle at or past a right angle (the section's offsets are not
     /// both positive), kept from the pin's refusal (see the crate docs).
     ObtuseToe {
@@ -405,6 +412,7 @@ impl BeadError {
             Self::Unsupported(u) => match u {
                 BeadUnsupported::CurvedJoint { .. } => "curved_joint",
                 BeadUnsupported::FacesLegs => "faces_legs",
+                BeadUnsupported::CarriedAlongToes { .. } => "carried_along_toes",
                 BeadUnsupported::ObtuseToe { .. } => "obtuse_toe",
                 BeadUnsupported::TrimKind { .. } => "trim_kind",
                 BeadUnsupported::ArcOnSupport { .. } => "arc_on_support",
@@ -563,6 +571,10 @@ impl fmt::Display for BeadError {
                 BeadUnsupported::FacesLegs => {
                     write!(f, "a joint between faces takes its legs as distances only")
                 }
+                BeadUnsupported::CarriedAlongToes { .. } => write!(
+                    f,
+                    "a mitred bead built by its toes is not carried past its joint yet"
+                ),
                 BeadUnsupported::TrimKind { .. } => {
                     write!(f, "a trim edge of the face is of a kind not read yet")
                 }

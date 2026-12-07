@@ -11,8 +11,15 @@
 //!   more: the beads are joined as they are;
 //! - an inside corner below 90°: each bead runs into the other's wall and is cut there by a
 //!   block ([`WallCut`]); its toes inside the block count as on their face;
-//! - an outside corner: the first bead's end section turned about the floor's normal to
-//!   the second's end (a wrap-around, [`wrap`]).
+//! - an outside corner of two beads: the first bead's end section turned about the floor's
+//!   normal to the second's end (a wrap-around, [`wrap`]); mitred when asked
+//!   ([`OutsideCorner::Mitre`]), and always with more beads at the corner (an L of sheets
+//!   welded on both sides): each bead carried past the vertex and cut on the plane halfway
+//!   between the two;
+//! - two beads that share no face cross at the vertex (lapped bars): each runs through
+//!   whole and they are joined as they are;
+//! - two beads on the two sides of one wall (back to back, or one against the back of the
+//!   other's wall, a sheet welded on both sides): the wall parts them, joined as they are.
 //!
 //! Everything else is refused with its cause ([`CornerWhy`]).
 
@@ -117,6 +124,22 @@ fn square_to(dir: Vec3) -> Option<[Vec3; 2]> {
     Some([u, v])
 }
 
+/// How two beads round an outside corner meet (the pin's `OutsideCorner`): wrapped round it
+/// by default, or mitred to a sharp point. Three or more beads at an outside corner (an L of
+/// sheets welded on both sides) always meet the outside pair in a sharp point, whichever is
+/// asked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OutsideCorner {
+    /// A wrap-around about the floor's normal from the first bead's end section to the
+    /// second's.
+    #[default]
+    Wrap,
+    /// Each bead carried past the vertex and cut on the plane halfway between the two: the
+    /// beads meet in a sharp edge. Straight joints between two planes only.
+    Mitre,
+}
+
 /// Why beads meeting at a corner are not built (the pin refuses each as
 /// `BeadsMeetAtVertex`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +156,8 @@ pub enum CornerWhy {
     ShapedEnd,
     /// A bead's legs are not two distances.
     Legs,
-    /// Two joints leave the corner the same way: their beads overlap.
+    /// Two joints leave the corner the same way and their beads are not on the two sides of
+    /// one wall: they overlap.
     Overlap,
     /// Two beads do not lie on exactly one common face (the floor).
     NoFloor,
@@ -146,8 +170,9 @@ pub enum CornerWhy {
     WallNotSquare,
     /// Below 90° inside, a bead is no longer than its part behind the other's wall.
     TooShort,
-    /// Outside, more than two beads meet.
-    OutsideNotTwo,
+    /// Mitred outside, a joint is not straight between two planes (each bead is carried
+    /// past the vertex along its own line).
+    NotStraight,
     /// Outside, the floor is not a plane (its normal is the turning axis).
     FloorNotPlane,
     /// Outside, the two beads' legs differ on the floor or on the walls.
@@ -173,7 +198,7 @@ impl CornerWhy {
             Self::WallNotPlane => "wall_not_plane",
             Self::WallNotSquare => "wall_not_square",
             Self::TooShort => "too_short",
-            Self::OutsideNotTwo => "outside_not_two",
+            Self::NotStraight => "not_straight",
             Self::FloorNotPlane => "floor_not_plane",
             Self::LegsDiffer => "legs_differ",
             Self::TurnedGap => "turned_gap",
@@ -181,12 +206,15 @@ impl CornerWhy {
     }
 }
 
-/// A bead's end at a corner: its joint's index, its parts (one per support), its legs and
-/// its reading.
+/// A bead's end at a corner: its joint's index, whether it is the joint's start, its parts
+/// (one per support), its legs, whether the joint runs straight between two planes, and its
+/// reading.
 pub(crate) struct CornerEnd {
     pub joint: usize,
+    pub at_start: bool,
     pub parts: [usize; 2],
     pub legs: [f64; 2],
+    pub straight: bool,
     pub end: EndReading,
 }
 
@@ -254,28 +282,69 @@ pub(crate) struct Wrap {
     pub angle: f64,
 }
 
-/// What a corner adds: the cuts on each end's bead (by end index) and the wraps.
+/// What a corner adds: the cuts on each end's bead (by end index), the wraps, and how far
+/// each mitred end's bead is carried past the vertex (by end index).
 pub(crate) struct CornerPlan {
     pub cuts: Vec<(usize, WallCut)>,
     pub wraps: Vec<Wrap>,
+    pub carry: Vec<(usize, f64)>,
 }
 
-/// The corner at `at` of `ends` with the signed sagitta `sagitta`, read pair by pair (the
-/// module docs; the pin's `corner_beads`).
-pub(crate) fn plan(at: Point3, ends: &[CornerEnd], sagitta: f64) -> Result<CornerPlan, CornerWhy> {
+/// The corner at `at` of `ends` with the signed sagitta `sagitta`, an outside pair met as
+/// `outside` asks, read pair by pair (the module docs; the pin's `corner_beads`).
+pub(crate) fn plan(
+    at: Point3,
+    ends: &[CornerEnd],
+    sagitta: f64,
+    outside: OutsideCorner,
+) -> Result<CornerPlan, CornerWhy> {
     let mut out = CornerPlan {
         cuts: Vec::new(),
         wraps: Vec::new(),
+        carry: Vec::new(),
     };
     for a in 0..ends.len() {
         for b in (a + 1)..ends.len() {
             let (Some(ea), Some(eb)) = (ends.get(a), ends.get(b)) else {
                 continue;
             };
-            pair(at, ends.len(), [(a, ea), (b, eb)], sagitta, &mut out)?;
+            pair(
+                at,
+                ends.len(),
+                [(a, ea), (b, eb)],
+                sagitta,
+                outside,
+                &mut out,
+            )?;
         }
     }
     Ok(out)
+}
+
+/// Whether bead `b` at a corner lies against the back of bead `a`'s wall (support `wa`, a
+/// plane; `ja` its floor; the pin's `against_back_of`, T26): one of `b`'s toes runs along
+/// `a` away from the vertex, so along `a`'s wall, and `b` leaves the vertex on the wall's
+/// far side from `a`'s floor, no toe in front of it. The wall parts the two: a sheet welded
+/// on both sides. Read at the vertex, to the angle zero; `None` where a direction is
+/// missing.
+fn against_back_of(a: &CornerEnd, ja: usize, wa: usize, b: &CornerEnd) -> Option<bool> {
+    if !a.planar(wa) {
+        return Some(false);
+    }
+    let (floor, wall) = (a.toward(ja)?, a.toward(wa)?);
+    // the wall's normal, toward `a`'s floor (its front)
+    let mut n = a.end.away.cross(wall).normalized()?.as_vec();
+    if n.dot(floor) < 0.0 {
+        n = -n;
+    }
+    let feet = [b.toward(0)?, b.toward(1)?];
+    let away = a.end.away;
+    let along = feet
+        .iter()
+        .any(|f| f.cross(away).length() <= EFF_ZERO_RAD && f.dot(away) > 0.0);
+    Some(
+        along && b.end.away.dot(n) < -EFF_ZERO_RAD && feet.iter().all(|f| f.dot(n) <= EFF_ZERO_RAD),
+    )
 }
 
 /// One pair of a corner's ends.
@@ -284,24 +353,31 @@ fn pair(
     count: usize,
     [(a, ea), (b, eb)]: [(usize, &CornerEnd); 2],
     sagitta: f64,
+    outside: OutsideCorner,
     out: &mut CornerPlan,
 ) -> Result<(), CornerWhy> {
     let (away_a, away_b) = (ea.end.away, eb.end.away);
-    // two edges running on smoothly share one square end: joined as they are; leaving the
-    // corner the same way they overlap
+    // two edges running on smoothly share one square end: joined as they are (taken first:
+    // collinear pieces share both their faces)
     let sine = away_a.cross(away_b).length();
-    if sine <= EFF_ZERO_RAD {
-        return if away_a.dot(away_b) < 0.0 {
-            Ok(())
-        } else {
-            Err(CornerWhy::Overlap)
-        };
+    if sine <= EFF_ZERO_RAD && away_a.dot(away_b) < 0.0 {
+        return Ok(());
     }
     // the face both beads lie on (the floor), and each bead's other face (its wall)
     let fa = ea.faces();
     let common: Vec<_> = eb.faces().into_iter().filter(|f| fa.contains(f)).collect();
+    // beads that share no face cross at the vertex (lapped bars: one bead above the joint,
+    // one below): each runs through whole and they are joined as they are, the overlap
+    // once (the pin's T27)
+    if common.is_empty() && sine > EFF_ZERO_RAD {
+        return Ok(());
+    }
     let [face] = common[..] else {
-        return Err(CornerWhy::NoFloor);
+        return Err(if sine <= EFF_ZERO_RAD {
+            CornerWhy::Overlap
+        } else {
+            CornerWhy::NoFloor
+        });
     };
     let side_on = |e: &CornerEnd| e.faces().iter().position(|&f| f == face);
     let (Some(ja), Some(jb)) = (side_on(ea), side_on(eb)) else {
@@ -313,6 +389,25 @@ fn pair(
         return Err(CornerWhy::NoFloor);
     };
     let off = |e: &CornerEnd, j: usize, w: usize| e.off_square(j, w).unwrap_or(f64::INFINITY);
+    // two beads leaving the vertex the same way: back to back on the two sides of one wall
+    // (a sheet welded on both sides), their walls' toes along each other and their floors'
+    // toes on either side of them, joined as they are; any other such pair overlaps
+    if sine <= EFF_ZERO_RAD {
+        let one_wall = wa_dir.cross(wb_dir).length() <= EFF_ZERO_RAD && wa_dir.dot(wb_dir) > 0.0;
+        return if one_wall && wa_dir.cross(ua).dot(wa_dir.cross(ub)) < 0.0 {
+            Ok(())
+        } else {
+            Err(CornerWhy::Overlap)
+        };
+    }
+    // a bead against the back of the other's wall (a sheet welded on both sides): the wall
+    // parts them, joined as they are (the pin's T26)
+    let back = |x: &CornerEnd, j: usize, w: usize, y: &CornerEnd| {
+        against_back_of(x, j, w, y).ok_or(CornerWhy::NoFloor)
+    };
+    if back(ea, ja, wa, eb)? || back(eb, jb, wb, ea)? {
+        return Ok(());
+    }
     // inside or outside by signs: on the floor `away_b` leaves the corner at `sine` off
     // `away_a`'s line, so `away_b · ua` is that sine to the feet's accuracy
     let inside_ab = away_b.dot(ua) > 0.0;
@@ -352,10 +447,10 @@ fn pair(
         }
         return Ok(());
     }
-    // an outside corner: two beads of the same legs, a planar floor
-    if count != 2 {
-        return Err(CornerWhy::OutsideNotTwo);
-    }
+    // an outside corner: a planar floor; two beads wrapped unless a mitre is asked, more
+    // mitred (an L of sheets welded on both sides); either way two beads of the same legs
+    // (until the wrap blends one section into the other)
+    let mitre = count != 2 || outside == OutsideCorner::Mitre;
     if !(ea.planar(ja) && eb.planar(jb)) {
         return Err(CornerWhy::FloorNotPlane);
     }
@@ -381,6 +476,32 @@ fn pair(
     let receiving = eb.profile(jb);
     if !turned_gap(&turned, &receiving).is_some_and(|g| g <= FIT) {
         return Err(CornerWhy::TurnedGap);
+    }
+    if mitre {
+        // each bead carried past the vertex along its own line and kept to its cell,
+        // `(p - v)·a_i >= (p - v)·a_j` (`a` the beads' directions away from the vertex): a
+        // block behind the plane between the two cells is cut from each. Straight joints
+        // between planes only
+        if !(ea.straight && eb.straight) {
+            return Err(CornerWhy::NotStraight);
+        }
+        let cos = away_a.dot(away_b);
+        for (me, mine, other) in [(a, ea, eb), (b, eb, ea)] {
+            // a point of the section `lead` at most from the root, carried `s` past the
+            // vertex, is in its cell where `s (1 - cos) <= q·a_j`, and `q·a_j` is at most
+            // `lead sqrt(1 - cos²)` (`q` square to `a_i`): carried twice that far, and the
+            // block reaches every point carried, `carry + lead` from the vertex
+            let lead = mine.legs[0].max(mine.legs[1]) + sagitta.abs();
+            let carry = 2.0 * lead * ((1.0 + cos) / (1.0 - cos)).sqrt();
+            let n = (other.end.away - mine.end.away)
+                .normalized()
+                .ok_or(CornerWhy::Overlap)?
+                .as_vec();
+            let cut = WallCut::new(vertex, n, 2.0 * (carry + lead)).ok_or(CornerWhy::Overlap)?;
+            out.cuts.push((me, cut));
+            out.carry.push((me, carry));
+        }
+        return Ok(());
     }
     out.wraps.push(Wrap {
         end: a,

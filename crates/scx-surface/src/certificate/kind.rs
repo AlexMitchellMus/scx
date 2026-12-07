@@ -12,6 +12,7 @@ use scx_nurbs_surface::NurbsSurface;
 use scx_algo::bernstein::Bounded;
 
 use super::{EPS, Proof, defect, forms, local_net, max_ratio, sq, widen};
+use crate::balance::{Balance, scaled};
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
 use crate::error::SurfaceError;
@@ -156,7 +157,19 @@ pub(crate) fn prove(
         for (h, _) in &net {
             reach = reach.max((h[0].abs() + h[1].abs() + h[2].abs()) / h[3]);
         }
-        let mut stack = vec![(patch.lo, patch.hi, net)];
+        // A patch whose weights fall steeply is bounded in its balanced form, the same
+        // image (row `PF1835`); its pieces are then labelled by their fraction of the patch
+        // and a witness is taken back to the surface's parameters.
+        let (du, dv) = patch.degrees;
+        let balanced = Balance::of((du + 1, dv + 1), [true; 2], |i, j| {
+            net.get(i * (dv + 1) + j).map(|(h, _)| h[3])
+        })
+        .and_then(|b| balanced_net(&net, dv, b).map(|n| (b, n)));
+        let (balance, start) = match balanced {
+            Some((b, n)) => (Some(b), (Point2::new(0.0, 0.0), Point2::new(1.0, 1.0), n)),
+            None => (None, (patch.lo, patch.hi, net)),
+        };
+        let mut stack = vec![start];
         while let Some((lo, hi, net)) = stack.pop() {
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             stop.check().map_err(|_| SurfaceError::Stopped)?;
@@ -169,6 +182,7 @@ pub(crate) fn prove(
                         2 => Point2::new(lo.x, hi.y),
                         _ => hi,
                     };
+                    let at = balance.map_or(at, |b| b.param(at, patch.lo, patch.hi));
                     return Ok(Proof::Refuted {
                         at,
                         by: Length::from_mm(by),
@@ -244,6 +258,23 @@ pub(crate) fn prove(
             bound: Some(total(worst)),
         },
     })
+}
+
+/// `net` (row `i` along `u`, `dv + 1` points a row) with each coordinate and its error bound
+/// scaled by `balance` ([`crate::balance`]): the same image. `None` where a value would not
+/// scale exactly.
+fn balanced_net(net: &[Hb], dv: usize, balance: Balance) -> Option<Vec<Hb>> {
+    net.iter()
+        .enumerate()
+        .map(|(n, (h, e))| {
+            let k = balance.at(n / (dv + 1), n % (dv + 1))?;
+            let mut out = ([0.0; 4], [0.0; 4]);
+            for (o, &x) in out.0.iter_mut().zip(h).chain(out.1.iter_mut().zip(e)) {
+                *o = scaled(x, k)?;
+            }
+            Some(out)
+        })
+        .collect()
 }
 
 /// The piece's homogeneous forms in the kind's frame.

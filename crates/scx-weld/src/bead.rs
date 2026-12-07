@@ -236,7 +236,7 @@ pub fn bead(
     run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
-    bead_cut(body, joint, &[joint.edge], crown, run, &[], cx)
+    bead_cut(body, joint, &[joint.edge], crown, run, &[], [0.0; 2], cx)
 }
 
 /// Where the bead along `edges` of `body` runs: their curve, from the first one's start to
@@ -260,7 +260,11 @@ pub(crate) fn reach<'b>(body: &'b Brep, edges: &[EdgeId]) -> Option<(&'b Curve, 
 /// [`bead`] along `chain` ([`reach`]; its first edge `joint.edge`, whose faces and their
 /// senses every edge of it shares) with the blocks a neighbour's wall cuts from it
 /// afterwards at an inside corner ([`WallCut`]): a toe inside one of them counts as on its
-/// face (the pin's `toes_on_faces_except`), as the cut removes it.
+/// face (the pin's `toes_on_faces_except`), as the cut removes it. A mitred bead is carried
+/// `carry` past the chain's start and its end (the pin's `FootBlend::carried_past`): built
+/// past the joint along its line, its toes checked on the joint only (the planar section
+/// swept farther, or the toes' build along the carried line).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bead_cut(
     body: &Brep,
     joint: Joint,
@@ -268,6 +272,7 @@ pub(crate) fn bead_cut(
     crown: Crown,
     run: &BeadRun,
     cuts: &[WallCut],
+    carry: [f64; 2],
     cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let refused = |r| BeadError::Refused(r);
@@ -291,7 +296,7 @@ pub(crate) fn bead_cut(
     // Every other joint is the toes' build.
     let approx = res.approx().mm();
     let along_toes = |cx: &mut Cx<'_>| {
-        crate::foot::bead_along(body, joint, chain, crown, run, Planar::No, cuts, cx)
+        crate::foot::bead_along(body, joint, chain, crown, run, Planar::No, cuts, carry, cx)
     };
     let Some((start, _)) = curve.line_within(*interval, approx) else {
         return along_toes(cx);
@@ -392,7 +397,7 @@ pub(crate) fn bead_cut(
         Err(BeadError::Unsupported(BeadUnsupported::ObtuseToe { .. }))
             if matches!(joint.legs, Legs::Distances(_)) =>
         {
-            return crate::foot::bead_along(body, joint, chain, crown, run, Planar::No, cuts, cx);
+            return along_toes(cx);
         }
         // spans or shaped ends: the foot blend's build, the planar section's legs and its
         // refusal, which names a fit only where the spans hold their ends at it
@@ -410,6 +415,7 @@ pub(crate) fn bead_cut(
                 run,
                 Planar::Refused(e),
                 cuts,
+                carry,
                 cx,
             );
         }
@@ -420,7 +426,17 @@ pub(crate) fn bead_cut(
             legs: Legs::Distances(section.legs()),
             ..joint
         };
-        return crate::foot::bead_along(body, joint, chain, crown, run, Planar::Fits, cuts, cx);
+        return crate::foot::bead_along(
+            body,
+            joint,
+            chain,
+            crown,
+            run,
+            Planar::Fits,
+            cuts,
+            carry,
+            cx,
+        );
     }
     let legs = section.legs();
     for (side, leg) in [&first, &second].into_iter().zip(legs) {
@@ -447,7 +463,19 @@ pub(crate) fn bead_cut(
         }
     }
     cx.stop.check()?;
-    build(&section, start, along, [&first, &second], len, cx, &budget)
+    // carried past the joint along its line (a mitre): the same section, from `carry[0]`
+    // before the start to `carry[1]` past the end
+    let [before, after] = carry;
+    let from = start - along * before;
+    build(
+        &section,
+        from,
+        along,
+        [&first, &second],
+        len + before + after,
+        cx,
+        &budget,
+    )
 }
 
 /// The unit normal of `face` at the joint through `start` along the unit `along` when the
