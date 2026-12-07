@@ -49493,6 +49493,33 @@ the family's existing ratio is 1.51x. solidcore bugs: none. pin-shape: none.
   existing `knots` fallback. It is not a pin retry, and no Owed tag is needed: no sampled result. slow-downs: none
   measured (the case got cheaper). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## pcurve-fit1 port slice 1 as built (PF1648, 12-06): a gap through a procedural net ends at the net's width
+
+- Cause: `pcurve_edge_gap` reads a procedural surface that is not exactly its net through the net, each bracket
+  widened by `Procedural::bound` on both sides, so no bracket is narrower than twice the bound. The fitter's
+  `EdgeGap` asks `Aim::Decide` with a straddle width of an eighth of the aim; on area-ssi44-1's screw wall the
+  aim is zone/2 = 5e-6 and the bound 4.5e-6, so a straddling span could never end: the search refined pieces it
+  could not narrow (screw_boolean::a_step_inside_the_resolution_is_recorded_and_closed, CI cancelled at 2717 s;
+  traced to the 5th round's gap call, not the halving search).
+- Fix: `Aim::widened` (gap.rs) widens a `Width` or `Decide` aim's width by twice the bound on the net path only
+  (the definition-exact revolution rim and lift paths are untouched); the allowance is not moved, so the fit's
+  target is unchanged. A straddling span is then halved as any span not proved within, and a search that never
+  proves it ends short: `PcurveFitError::Missed` (on the repro, `Ended::NoRoom` after 55-89 fits), a typed
+  refusal. Callers that see it: scx-boolean `split_faces::pcurve_of` (crossing unanswered -> its typed Crossing),
+  `imprint_curves::uv::read` (`CutUnsupported::Pcurve`), and every other `fit_pcurve`/`spline_pcurve` caller
+  through its own `Missed` arm. On the repro with area-ssi44-1 the zone/2 fits end `Missed` and the test passes
+  in 0.67 s (main 0.57 s by another route).
+- Pin mapping: the pin has no certified gap search through a net (its pcurves are fitted and accepted by sampled
+  error under a span cap, eval/pcurve.rs `MAX_SPANS`); scx's equivalent stop is the fitter's own
+  `Cap`/`NoRoom`/`Floor`, which this makes reachable. No ledger keys move (scx-only certificate).
+- Tests: scx-surface `gap::tests::a_straddle_through_a_net_ends_at_its_bound` (screwed line wall, Decide aim a
+  quarter of the bound wide: ends straddling, width at most width + 2 bound, under 100k budget units; fails on
+  main with `Undecided{Precision}`). No pin test (scx-only). Test gap: a fitter-level test on a procedural net
+  whose bound is near half the aim (the ssi44 repro lands with area-ssi44-1/ssi45-1).
+- retries: none (diff checked: no fallback, no loosened tolerance; the allowance is unchanged). slow-downs: none
+  added; a padded-net gap with a narrow width now ends sooner than before (it searched to Precision or the
+  budget); case-cost not run (batch case-cost by the coordinator). sampled: none. solidcore bugs: none.
+  pin-shape: none.
 ## swap-gaps1 slice 3 as built (PF1639, 12-06): a space curve followed by proved cubic pieces
 
 **Row.** PF1639 (tier P, SolidCraft swap gap, gist triage PF-new-f): SolidCraft's flat layout (`feature-sheet-metal/src/flat/layout.rs` `follow`) carries outline curves under a bend into the zone as proved cubic pieces through the pin's `develop::hermite::smooth_pieces(&Curve, span)`. scx-sheetmetal had only the 2-D `rates` over a `Segment` ("the 3-D form waits for a caller").
