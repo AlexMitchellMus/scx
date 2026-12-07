@@ -352,6 +352,7 @@ fn walls(
         rule,
         Labels::PLAIN,
         cells,
+        scx_brep::op::MergeFaces::KeepOperandEdges,
         doc,
         budget,
         cx.stop,

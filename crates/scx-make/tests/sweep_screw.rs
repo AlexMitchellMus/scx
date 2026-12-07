@@ -1,15 +1,20 @@
 // Written for solidcorex. Apache-2.0.
-//! `CO24` (research 74): a screw motion in `sweep_solid`. A screw whose whole advance is within
-//! the resolution is the turn; any other is checked face by face and refused by name, the
-//! helicoidal walls last.
+//! `CO24` (research 74) and BB2: a screw motion in `sweep_solid`. A screw whose whole advance
+//! is within the resolution is the turn; a body bounded by planes is united with its front
+//! pieces' screw prisms (the pin's prism route); any other is refused by name.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::{
-    Motion, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block, sphere,
+    Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, block, sphere,
     sweep_solid,
 };
 use scx_num::budget::{Budget, Stop};
@@ -118,20 +123,29 @@ fn a_screw_that_is_not_finite_or_has_no_axis_or_angle_is_refused() {
     }
 }
 
-#[test]
-fn a_face_the_screw_leads_on_part_of_is_refused_by_name() {
-    // bbench `square-bar-screwed-through-rod`'s bar: its tip x = 4 has t . n = y, which runs
-    // from -8 to 8 across it.
+/// The pin's swept volume of the bbench bar (4 <= x <= 12, -8 <= y <= 8, -1 <= z <= 1)
+/// screwed about z at pitch 6: `solidcore-ops` `swept_volume` at the pin, a valid body.
+/// A screw about z commutes with a turn and a rise along it, so the bar's place at the
+/// screw's start (turned and lowered in bbench) leaves the volume as it is.
+fn bar_screwed(degrees: f64, pin: f64) {
+    // its tip x = 4 has t . n = y, which runs from -8 to 8 across it: cut on y = 0
     let bar = boxed([4.0, 12.0], [-8.0, 8.0], [-1.0, 1.0]);
-    let e = sweep(&bar, screw(1.0, 6.0)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::ScrewSplit { .. })
-        ),
-        "{e:?}"
-    );
-    assert_eq!(e.name(), "sweep_solid_screw_split");
+    let s = sweep(&bar, screw(degrees.to_radians(), 6.0)).unwrap();
+    assert_eq!(s.route, Route::ScrewFaces);
+    let v = volume(&s.body);
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} against the pin's {pin}");
+}
+
+#[test]
+fn the_bar_screwed_partway_up_the_rod_has_the_pins_volume() {
+    // bbench `square-bar-screwed-partway-up-rod`: from -120 to +600 degrees
+    bar_screwed(720.0, 4_550.143_336_650_328);
+}
+
+#[test]
+fn the_bar_screwed_through_the_rod_has_the_pins_volume() {
+    // bbench `square-bar-screwed-through-rod`: from -90 to +1350 degrees
+    bar_screwed(1440.0, 8_814.541_001_999_8);
 }
 
 #[test]
@@ -151,16 +165,115 @@ fn a_curved_face_under_a_screw_is_refused_by_name() {
     assert_eq!(e.name(), "sweep_solid_screw_face");
 }
 
+/// The flux closed form of a box swept by a screw about z whose helices each meet it in one
+/// interval: its volume plus `angle` times the flux of the velocity per radian
+/// `t(p) = z x p + c z` (`c = pitch / 2 pi`, both signed as the motion runs) out through its
+/// faces where `t . n > 0`, each face's polygon clipped to that side (`t . n` is affine on a face).
+fn flux_volume(x: [f64; 2], y: [f64; 2], z: [f64; 2], angle: f64, pitch: f64) -> f64 {
+    let s = angle.signum();
+    // a negative angle turns about -z, advancing pitch / 2 pi per radian along -z
+    let c = s * pitch / core::f64::consts::TAU;
+    let t = |p: Point3| Vec3::new(-p.y * s, p.x * s, c);
+    let p = Point3::new;
+    let faces: [([Point3; 4], Vec3); 6] = [
+        (
+            [
+                p(x[0], y[0], z[0]),
+                p(x[0], y[1], z[0]),
+                p(x[0], y[1], z[1]),
+                p(x[0], y[0], z[1]),
+            ],
+            -Vec3::X,
+        ),
+        (
+            [
+                p(x[1], y[0], z[0]),
+                p(x[1], y[1], z[0]),
+                p(x[1], y[1], z[1]),
+                p(x[1], y[0], z[1]),
+            ],
+            Vec3::X,
+        ),
+        (
+            [
+                p(x[0], y[0], z[0]),
+                p(x[1], y[0], z[0]),
+                p(x[1], y[0], z[1]),
+                p(x[0], y[0], z[1]),
+            ],
+            -Vec3::Y,
+        ),
+        (
+            [
+                p(x[0], y[1], z[0]),
+                p(x[1], y[1], z[0]),
+                p(x[1], y[1], z[1]),
+                p(x[0], y[1], z[1]),
+            ],
+            Vec3::Y,
+        ),
+        (
+            [
+                p(x[0], y[0], z[0]),
+                p(x[1], y[0], z[0]),
+                p(x[1], y[1], z[0]),
+                p(x[0], y[1], z[0]),
+            ],
+            -Vec3::Z,
+        ),
+        (
+            [
+                p(x[0], y[0], z[1]),
+                p(x[1], y[0], z[1]),
+                p(x[1], y[1], z[1]),
+                p(x[0], y[1], z[1]),
+            ],
+            Vec3::Z,
+        ),
+    ];
+    let mut flux = 0.0;
+    for (ring, n) in faces {
+        let f = |q: Point3| t(q).dot(n);
+        // clip the ring to f >= 0
+        let mut kept: Vec<Point3> = Vec::new();
+        for i in 0..4 {
+            let (a, b) = (ring[i], ring[(i + 1) % 4]);
+            let (fa, fb) = (f(a), f(b));
+            if fa >= 0.0 {
+                kept.push(a);
+            }
+            if (fa > 0.0 && fb < 0.0) || (fa < 0.0 && fb > 0.0) {
+                kept.push(a + (b - a) * (fa / (fa - fb)));
+            }
+        }
+        // the integral of an affine f over a polygon: its area times f at the centroid
+        for w in 1..kept.len().saturating_sub(1) {
+            let (a, b, d) = (kept[0], kept[w], kept[w + 1]);
+            let area = (b - a).cross(d - a).length() / 2.0;
+            let g = Point3::new(
+                (a.x + b.x + d.x) / 3.0,
+                (a.y + b.y + d.y) / 3.0,
+                (a.z + b.z + d.z) / 3.0,
+            );
+            flux += area * f(g);
+        }
+    }
+    (x[1] - x[0]) * (y[1] - y[0]) * (z[1] - z[0]) + angle.abs() * flux
+}
+
 #[test]
-fn a_negative_screw_is_checked_as_the_positive_one_about_the_reversed_axis() {
-    // The box's faces lead and trail as wholes either way round: refused at the walls.
-    let body = boxed([2.0, 3.0], [0.0, 1.0], [0.0, 1.0]);
+fn a_box_screwed_either_way_has_the_flux_volume() {
+    // A small box off the axis: each helix of a one-radian screw meets it in one interval,
+    // so its swept volume is the closed form, for both senses of the turn and the advance.
+    let (x, y, z) = ([2.0, 3.0], [0.0, 1.0], [0.0, 1.0]);
+    let body = boxed(x, y, z);
     for (angle, pitch) in [(1.0, 2.0), (-1.0, 2.0), (1.0, -2.0), (-1.0, -2.0)] {
-        let e = sweep(&body, screw(angle, pitch)).unwrap_err();
-        assert_eq!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::Screw),
-            "{angle} {pitch}"
+        let s = sweep(&body, screw(angle, pitch)).unwrap();
+        assert_eq!(s.route, Route::ScrewFaces);
+        let (v, truth) = (volume(&s.body), flux_volume(x, y, z, angle, pitch));
+        assert!(
+            (v - truth).abs() <= 1e-7 * truth,
+            "{angle} {pitch}: {v} against {truth}"
         );
     }
 }

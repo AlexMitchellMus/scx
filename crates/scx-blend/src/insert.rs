@@ -701,12 +701,14 @@ impl InsertError {
             | Self::AtSeam { .. }
             | Self::PastFace { .. }
             // the pin's section mitre refused where the rails graze: the pin's Join over the
-            // gap, a route not built yet (row `PF1613`)
+            // gap, a route not built yet (row `PF1613`); a side-face turn's cut off the side
+            // face, on its surface continued (row `PF1631`)
             | Self::CornerSolve {
                 cause:
                     CornerError::SectionMitre {
                         reason: crate::turn::SectionMiss::Grazes,
-                    },
+                    }
+                    | CornerError::SideCutOffFace { .. },
                 ..
             }
             // the mixed corner's unblended edge neither a line nor a conic between analytic
@@ -835,6 +837,10 @@ impl InsertError {
                     },
                 ..
             } => Some("PF1613"),
+            Self::CornerSolve {
+                cause: CornerError::SideCutOffFace { .. },
+                ..
+            } => Some("PF1631"),
             Self::TurnRefused { .. } => Some("PT8b"),
             Self::Geom {
                 cause: GeomError::NeedsFitter { .. },
@@ -6992,7 +6998,9 @@ impl Insert<'_> {
                         },
                         [v0, v1],
                     ))?;
-                    self.draft.derive(id, Origin::Edge(f.edge()))?;
+                    // a rail lies on its support, not on the edge it is made along: it names the
+                    // support, so it is no piece of the blended edge (`Origin::Edge`, row PF1702)
+                    self.draft.derive(id, Origin::Face(r.face()))?;
                     // a piece of a rail run on across its unrolled support's seam is named on
                     // the face a length back (research 80, `BL45f`)
                     // the piece's pcurve owes the gap between the unrolled copy it was
@@ -7181,7 +7189,7 @@ impl Insert<'_> {
                     .and_then(|f| f.rails().get(at.rail).map(|r| (f, r)))
                     .ok_or(InsertError::Full)
             };
-            let (fa, ra) = rail(&m.a)?;
+            let (_, ra) = rail(&m.a)?;
             let support = ra.face();
             let (split, vertex) = match (m.a.end, m.b.end) {
                 (Some(k), None) | (None, Some(k)) => {
@@ -7211,7 +7219,8 @@ impl Insert<'_> {
                 }
                 _ => {
                     let id = self.draft.add_vertex(VertexRecord::new(m.point))?;
-                    self.draft.derive(id, Origin::Edge(fa.edge()))?;
+                    // where two rails meet: on their support (row PF1702)
+                    self.draft.derive(id, Origin::Face(support))?;
                     (vec![m.a, m.b], id)
                 }
             };
@@ -7437,7 +7446,8 @@ impl Insert<'_> {
         let id = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
-        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        // the pole rail lies on its support (row PF1702)
+        self.draft.derive(id, Origin::Face(r.face()))?;
         let (old, against) = self.rolls.replaced(r.face(), f.edge());
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();
@@ -10966,7 +10976,8 @@ impl Insert<'_> {
         let id = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
-        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        // made at the vertex, as every rib there is: no piece of the edge (row PF1702)
+        self.draft.derive(id, Origin::Vertex(at))?;
         Ok(id)
     }
 

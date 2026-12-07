@@ -16,7 +16,7 @@
 )]
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
-use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
+use scx_boolean::{BooleanOp, Tool, boolean_with, split_faces};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Edge, EdgeId, EdgeShape, FaceId, Touch};
 use scx_check::{Class, Contacts, Scope};
@@ -120,7 +120,13 @@ fn blocks_sloped(
     )
     .unwrap();
     let across = extruded_on(&side, across, 30.0);
-    let cut = |a: &Brep, b: &Brep, op| with_cx(|cx| boolean(a, b, op, cx).unwrap().body);
+    let cut = |a: &Brep, b: &Brep, op| {
+        with_cx(|cx| {
+            boolean_with(a, b, op, scx_brep::op::MergeFaces::AcrossOperandEdges, cx)
+                .unwrap()
+                .body
+        })
+    };
     let high = cut(&high, &across, BooleanOp::Intersect);
     cut(&low, &high, BooleanOp::Union)
 }
@@ -590,10 +596,11 @@ fn joined() -> Brep {
     let mut narrow = lines(&[high, p(-4.9, 65.0), p(20.9, 65.0), p(20.9, 29.0), mid]);
     narrow.push(Segment::arc(CENTRE, mid, high, Sense::Forward));
     with_cx(|cx| {
-        boolean(
+        boolean_with(
             &extruded(wide, 14.0),
             &extruded(narrow, 10.0),
             BooleanOp::Union,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
             cx,
         )
         .unwrap()
@@ -853,9 +860,15 @@ fn tilted(k: f64) -> Brep {
         .collect();
     let slab = extruded_on(&side, segs, 30.0);
     with_cx(|cx| {
-        boolean(&part(), &slab, BooleanOp::Subtract, cx)
-            .unwrap()
-            .body
+        boolean_with(
+            &part(),
+            &slab,
+            BooleanOp::Subtract,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+        .unwrap()
+        .body
     })
 }
 
