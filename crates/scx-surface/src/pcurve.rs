@@ -427,12 +427,38 @@ pub fn phased_row(
     };
     let ((ma, ao, ad), (mb, bo, bd)) = (line_screw(from)?, line_screw(onto)?);
     let ((ra, sa), (rb, _)) = (iso(row)?, iso(at)?);
+    let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
+    phased_helix(&ma, qa, &mb, (qb, rb.y), (ra.x, sa), over, reach)
+}
+
+/// The exact pcurve on a wall swept by the screw `mb` of the helix that the screw `ma` gives
+/// the profile point `qa`, where that helix passes through `onto`'s profile point `qb` at the
+/// generator's `vb` ([`phased_row`] for any profile, not only lines): the edge's parameter
+/// `t` reads the first's net `u` as `u0 + su t` (`su` not zero). The pcurve is `u' =
+/// param_at'(turn_at(u) - phi)` at `v' = vb`, `phi = (qb - qa).k / lambda`, exact to the
+/// rounding, over `over` (BB2: the corner paths of one screw's walls).
+/// [`PhasedRow::apart`] is how far `qa` so carried stands from `qb`. `None` where a screw has a
+/// law, the axes are not one line to the rounding, the pitches differ or are zero, or the
+/// angles leave the second's turn by more than `reach` (mm) along the helix's circle.
+#[must_use]
+pub fn phased_helix(
+    ma: &crate::Screw,
+    qa: Point3,
+    mb: &crate::Screw,
+    (qb, vb): (Point3, f64),
+    (u0, su): (f64, f64),
+    over: Extent1d,
+    reach: f64,
+) -> Option<PhasedRow> {
+    let lawless = |m: &crate::Screw| m.law().is_none_or(crate::RadialLaw::is_nought);
+    if !(lawless(ma) && lawless(mb)) || su == 0.0 || !su.is_finite() {
+        return None;
+    }
     if ma.axis() != mb.axis() || ma.pitch() != mb.pitch() {
         return None;
     }
     let (k, o) = (ma.axis().as_vec(), ma.origin());
     let lambda = ma.pitch() / TAU;
-    let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
     let size = |p: Point3| (p - Point3::ORIGIN).length();
     let eps = 32.0 * f64::EPSILON * (size(o) + size(mb.origin()) + size(qa) + size(qb));
     if (mb.origin() - o).cross(k).length() > eps || lambda == 0.0 || !lambda.is_finite() {
@@ -447,8 +473,8 @@ pub fn phased_row(
     if !apart.is_finite() {
         return None;
     }
-    // The first's net `u` at the edge's parameter `t`: `ra.x + sa t`.
-    let ua = |t: f64| ra.x + sa * t;
+    // The first's net `u` at the edge's parameter `t`: `u0 + su t`.
+    let ua = |t: f64| u0 + su * t;
     let (lo, hi) = (
         ua(over.min()).min(ua(over.max())),
         ua(over.min()).max(ua(over.max())),
@@ -462,8 +488,8 @@ pub fn phased_row(
     } else {
         f64::NAN
     };
-    let mut map = mb.phased_map(&ma, phi, lo, hi, past)?;
-    if sa < 0.0 {
+    let mut map = mb.phased_map(ma, phi, lo, hi, past)?;
+    if su < 0.0 {
         map.reverse();
     }
     let n = map.len();
@@ -475,12 +501,12 @@ pub fn phased_row(
         } else if i + 1 == n {
             over.max()
         } else {
-            (u - ra.x) / sa
+            (u - u0) / su
         });
     }
     knots.push(over.max());
     let knots = KnotVector::new(1, knots).ok()?;
-    let points = map.iter().map(|&(_, u, _)| [u, rb.y]).collect();
+    let points = map.iter().map(|&(_, u, _)| [u, vb]).collect();
     let weights = map.iter().map(|&(_, _, w)| w).collect();
     let pcurve = Curve2::Nurbs(Arc::new(
         NurbsCurve::new(knots, points, Some(weights)).ok()?,
