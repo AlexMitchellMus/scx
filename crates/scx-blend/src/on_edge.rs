@@ -27,8 +27,13 @@
 //! **Built.** The section region `P F (arc) Q`, turned a whole turn about the axis (circle)
 //! or extruded along the edge (line), is added to the body by one Boolean union, which
 //! reaches only the kept face, the face rolled off, the face across and the strip's end
-//! faces. A plan this does not match, or a union that reaches another face, is left to the
-//! routed path (its answer unchanged).
+//! faces. A plan this does not match is left to the routed path (its answer unchanged).
+//!
+//! **Retry, declared** (RD72, scx's own, [`Owed::ScxRetry`]): a roll whose gates all passed
+//! but whose region cannot be built (the section, the sweep or the union refused, or the
+//! union reaching a face outside the reach set or an earlier round) falls back to the routed
+//! path, and the result owes [`Owed::ScxRetry`]. Removal: decide the reach up front, before
+//! the union.
 //!
 //! **Several** (the pin's `sharp` for rounds proved apart, `Apart` other than `No`, #24374):
 //! every chain of the plan off its face so, each touch read on the body asked; their regions
@@ -51,6 +56,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, Origin};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -633,6 +639,9 @@ pub(crate) fn roll(
     // 69.9M instructions over main's wrong crease trim; declared in research 88, SD row asked)
     for (chain, t, blend, _) in &rolls {
         let Some((done, changes)) = region(body, &at, t, &reach, &made, res, budget, cx)? else {
+            // Retry, declared (RD72): the decided roll's region was refused, so the routed
+            // path builds the plan instead (module docs)
+            cx.scratch.owe(Owed::ScxRetry, None);
             return Ok(None);
         };
         let ask = plan.chains().get(*chain).map_or(0, crate::Planned::ask);
@@ -652,6 +661,9 @@ pub(crate) fn roll(
                 }),
         );
         if made.len() == start {
+            // Retry, declared (RD72): the union made no round of the edge; the routed path
+            // builds the plan instead
+            cx.scratch.owe(Owed::ScxRetry, None);
             return Ok(None);
         }
         all = Some(match all {
@@ -666,6 +678,9 @@ pub(crate) fn roll(
     // a round made by an earlier region and changed by a later one is no longer the face made
     made.retain(|m| at.face(m.face).is_some());
     if made.is_empty() {
+        // Retry, declared (RD72): later unions changed every round made; the routed path
+        // builds the plan instead
+        cx.scratch.owe(Owed::ScxRetry, None);
         return Ok(None);
     }
     Ok(Some((at, changes, made, Vec::new())))
@@ -674,7 +689,8 @@ pub(crate) fn roll(
 /// Round `t`'s region added to `at` (the body built so far from `body`): the body, its
 /// changes (the round's faces owned by `t`'s edge); `None`
 /// where the region cannot be built, or the union reaches a face of `body` outside `reach` or
-/// a round already `made`, which is left to the routed path.
+/// a round already `made`, which [`roll`] leaves to the routed path owing
+/// [`Owed::ScxRetry`] (RD72).
 ///
 /// # Errors
 ///

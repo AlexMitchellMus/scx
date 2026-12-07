@@ -2020,6 +2020,7 @@ Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_c
 - scx (ledger-sweep-2 slice 3): the square slide builds on the revolved route (`square_axis`), the ring plus block on the prism route with the pin's torus characteristics, at the closed form; a lean stays refused (`TorusSlide`) as in the pin.
 
 Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
+
 ### `edge-roll-near-wall-normal-refused`
 
 **The pin refuses a concave round that rolls onto a sharp edge when the ball lies within its angle tolerance of the wall's normal, though the ball touches the floor and the edge.** The pin's `carried_rolled` (#24374) asks the ball's direction from the edge it rolls on to lie inside the edge's fan by a margin: the kernel's angle tolerance (0.5 degrees) for a lone round, the 10 degree tangency tolerance for a ball on two edges. An L wall (a 2 thick wall 10 high on a 2 thick floor, 20 long) with its inside edge rounded at 8.0001: the ball's direction from the wall's top edge is 0.14 degrees off the wall's normal, so the pin refuses (`TooLarge`, `RailLeavesFace`, naming 7.98..8.0), and builds 8.1.
