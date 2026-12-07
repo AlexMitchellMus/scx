@@ -57846,6 +57846,27 @@ volume within 1e-9 (the pin's volume to 1e-15). The pin builds both cuts.
 - The offset-of-a-revolution turn (extended_in_turn) was already built by ledger-surface-7 slice 2; surface-8's copy of it was not merged.
 - Mate dispatch: the mate on a face that is not its surface's whole box, or that sits in a multi-face sheet, is not needed. The pin reaches it only from the offset inset at a shell face (offset_geometry_creation, result ignored soft), which scx does in replace_faces (PF1904). SolidCraft calls no mate, and scx's mate_sheet_edge has no production caller. New test: scx-offset shell_open_nurbs_face::an_inset_wall_meets_an_open_face_on_a_patch_wider_than_the_face (closed form 848).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none new.
+
+## ledger-hlr-3 port slice 1 as built (12-07, area-ledger-hlr-3-1): a face extruded along the sight has no silhouette beyond its edges (PF1928)
+
+- Pin `hlr/silhouette.rs` `contour`: a freeform face's `n · d` on a 128-square chart grid. On a face extruded along the sight, `n · d` is rounding noise, so the grid gives nothing or spurious chains. A recognised cylinder seen along its axis gives none (`a.cross(d).normalized()` is `None`).
+- scx before: `freeform::trace_silhouettes` found the field within its bound over whole cells and refused the face `EdgeOn`. Every edge span the face's outline decides stayed pending: ladder 009 b27 top (faces 36-39, 107-110), ladder 024 b32 top (faces 10-28), ladder 010 b73 front (face 15). The nets are rational arcs (degree 2) extruded by exactly (0, 0, 0.3026) or along the view, equal weights along each ruling.
+- Port: `freeform::along_sight` and `sight_ruled`, run once on the face's net before any square. For rulings along `u` or along `v`, a bound `e` is formed: the largest `|π(P_km - P_k0)|` (π drops the sight's component), plus `2δ / (1 - δ)` times the spread of the projected first points (δ the largest relative difference of weights along a ruling), plus the control data's and the projection's rounding. The image of the surface lies within `e` of the curve `Σ R_k(o) π(P_k0)`, so every image point of the face lies within `2e` of the image of a boundary point at the same parameter. Where `2e` is within the trace's floor (a sixty-fourth of the accuracy), the face has no silhouette beyond its edges and none is returned, as the analytic path's cylinder along the sight. The bound is exact; no sampling.
+- A related helper, `visibility::extruded_along`, decides whether a ray lies in a translated surface (a different claim: equal translation of every ruling, with a fixed `1e-9 × size`). It is left as it is.
+- Drawings (`t_hlr::hlr_times` dumps, same tree with the check off -> on):
+  - 009 b27 top: 8 lines change, every one pending -> drawn (13.14 of parameter length to Visible). Edge 103 also loses 1.17 of Hidden that face 36 itself gave a point of its own rim (a grazing ray along the edge-on face). Pending Outline 11 -> 0. Unsupported faces 8 -> 0.
+  - 024 b32 top: 12 lines change, pending -> Visible only (26.94). Pending Outline 17 -> 0.
+  - 010 b73 front: edge 33's pending 0.85 -> Visible. Pending Outline 1 -> 0.
+  - Every other view of these three bodies: identical.
+- instructions:u (one pinned core, same tree, check off -> on):
+  - 009 b27 top 90.58G -> 43.70G; 024 b32 top 225.14G -> 144.39G; 010 b73 front 331.1M -> 170.4M.
+  - Views not changed: 009 front +0.022%, iso +0.017%; 024 front +0.011%, iso +0.007%; 010 top +0.002%, iso +0.018%; 4191 top +0.012%, front +0.020%, iso +0.012%; 2526 top +0.012%, front +0.009%, iso +0.007%. This is the net check on every freeform face of every view (one run each).
+- Tests (scx-hlr tests/freeform.rs):
+  - `a_plane_seen_along_its_rulings_has_none`: the bilinear plane along either of its net's rulings: no silhouette, decided before any square.
+  - `a_rational_extrusion_seen_along_its_rulings_has_none`: the half cylinder (rational arc, 1, 2 and 5 spans along its axis, four frames with rounding in the net) seen along its axis both ways: none. A sight a thousandth off the axis still traces the middle generator.
+  - Changed on purpose: `a_plane_seen_edge_on_is_refused` now looks along (1, 1, 0), across the net's rulings, which is still refused EdgeOn. Along (1, 0, 0) the plane is an extrusion along the sight and has none (the analytic plane's answer). No test removed.
+  - Both new tests fail without the check.
+- sampled: none. retries: none. slow-downs: the net check adds up to +0.022% on views it does not change (above); the three fixed views are faster. solidcore bugs: none. pin-shape: none.
 ## ledger-sweep-5 port slice 1 as built (12-06)
 
 PF1917 (partial): the union reads the screw walls of a curved body's level arcs in closed form.
