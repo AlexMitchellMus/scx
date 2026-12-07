@@ -211,7 +211,7 @@ impl Reading<'_> {
         let (a, z) = (p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?);
         let same = p.get(4)?.as_bool()?;
         let read = self.reader.curve(p.get(3)?.as_ref_id()?).ok()?;
-        let curve = crate::geom::curve(&read).ok()?;
+        let (curve, _) = crate::geom::edge_curve(&read).ok()?;
         let [pa, pz] = [self.vertex_at(a)?, self.vertex_at(z)?];
         let (from, to) = if same { (pa, pz) } else { (pz, pa) };
         let foot = |q: Point3, budget: &mut Budget| {

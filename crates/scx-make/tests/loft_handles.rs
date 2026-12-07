@@ -33,6 +33,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::Segment;
 
 fn level(z: f64) -> Frame {
@@ -450,4 +451,151 @@ fn a_profile_is_read_at_a_fraction_and_back() {
         );
     }
     assert_eq!(profile_fraction(&[], p2(0.0, 0.0), None), Ok(None));
+}
+
+/// A connector from the first square's first corner to the other's third pairs those two
+/// points, both ways, where the same squares with no connector pair every point with its like.
+/// The second corner still pairs with the second, the skin's own connector there.
+#[test]
+fn a_connector_pairs_the_points_it_joins() {
+    let sections = [square(0.0), square(10.0)];
+    let how = Loft::new().with_connectors(vec![vec![at(0, 0.0), at(2, 0.0)]]);
+    let doc = cx_doc();
+    let pairs = |how: &Loft, section: usize, point: SectionPoint| {
+        loft_paired_points(
+            &sections,
+            how,
+            &[],
+            section,
+            point,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let to = pairs(&how, 0, at(0, 0.0));
+    assert_eq!(to[1].segment, 2, "{to:?}");
+    assert!(to[1].fraction.abs() < 1e-9, "{to:?}");
+    let back = pairs(&how, 1, at(2, 0.0));
+    assert_eq!(back[0].segment, 0, "{back:?}");
+    assert!(back[0].fraction.abs() < 1e-9, "{back:?}");
+    // The second corner is still paired with the second (the skin's own corners).
+    let corner = pairs(&how, 0, at(1, 0.0));
+    assert_eq!(corner[1].segment, 1, "{corner:?}");
+    assert!(corner[1].fraction.abs() < 1e-6, "{corner:?}");
+    // No connector: a side's middle pairs with the middle of the same side; with it, not.
+    let plain = pairs(&Loft::new(), 0, at(0, 0.5));
+    assert_eq!(plain[1].segment, 0, "{plain:?}");
+    assert!((plain[1].fraction - 0.5).abs() < 1e-9, "{plain:?}");
+    let turned = pairs(&how, 0, at(0, 0.5));
+    assert_ne!(turned[1].segment, 0, "{turned:?}");
+}
+
+/// A straight rail from the first circle's point at 0 (50, 0) to the second's point a quarter
+/// of the way round, (0, 25) (the circles of radii 50 and 25), lies on the skin: the rail
+/// turns the circles' pairing, so it pairs those two points, and back.
+#[test]
+fn a_rail_pairs_the_points_it_runs_between() {
+    let sections = [
+        circle(0.0, 50.0).with_joins(vec![true]),
+        circle(10.0, 25.0).with_joins(vec![true]),
+    ];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let rail = NurbsCurve::new(knots, vec![[50.0, 0.0, 0.0], [0.0, 25.0, 10.0]], None).unwrap();
+    let doc = cx_doc();
+    let pairs = |rails: &[NurbsCurve<3>], section: usize, point: SectionPoint| {
+        loft_paired_points(
+            &sections,
+            &Loft::new(),
+            rails,
+            section,
+            point,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let rails = core::slice::from_ref(&rail);
+    // Without the rail the circles pair at equal fractions.
+    let plain = pairs(&[], 0, at(0, 0.0));
+    assert!(plain[1].fraction.abs() < 1e-6, "{plain:?}");
+    let pair = pairs(rails, 0, at(0, 0.0));
+    assert_eq!(pair[1].segment, 0, "{pair:?}");
+    assert!((pair[1].fraction - 0.25).abs() < 1e-6, "{pair:?}");
+    let back = pairs(rails, 1, at(0, 0.25));
+    assert!(back[0].fraction.abs() < 1e-6 || (1.0 - back[0].fraction).abs() < 1e-6);
+}
+
+/// The frame at a corner of a square, which the section's two sides meet at: the skin's
+/// tangent there is read from above (the start of the side that begins at the corner), so at
+/// the first side's start it is the side's direction +Y and the outward normal the winding's, +X;
+/// a loft of two equal squares leaves straight up at the chord, 10.
+#[test]
+fn a_frame_at_a_squares_corner_reads_the_tangent_from_above() {
+    let sections = [square(0.0), square(10.0)];
+    let [a, b] = frames(&sections, [at(0, 0.0), at(0, 0.0)]).unwrap();
+    for f in [&a, &b] {
+        assert!(near(f.tangent.as_vec(), [0.0, 1.0, 0.0], 1e-9), "{f:?}");
+        assert!(near(f.outward.unwrap().as_vec(), [1.0, 0.0, 0.0], 1e-9));
+        assert!((f.speed - 10.0).abs() < 1e-9, "{f:?}");
+    }
+    assert!(near(a.foot.to_vec(), [50.0, -50.0, 0.0], 1e-9), "{a:?}");
+    assert!(near(a.leaving.as_vec(), [0.0, 0.0, 1.0], 1e-9), "{a:?}");
+    assert!(near(b.leaving.as_vec(), [0.0, 0.0, -1.0], 1e-9), "{b:?}");
+    // The same corner as the end of the side before it: the point is one, so is the frame.
+    let [c, _] = frames(&sections, [at(3, 1.0), at(0, 0.0)]).unwrap();
+    assert!(near(c.foot.to_vec(), [50.0, -50.0, 0.0], 1e-9), "{c:?}");
+    assert!(near(c.tangent.as_vec(), [0.0, 1.0, 0.0], 1e-9), "{c:?}");
+}
+
+/// A sheet whose first section has a point out of its plane has no normal there, so no angle
+/// can be asked of it and its outward normal is none too; the sections in their planes have
+/// both (the sheet of `loft_leave`'s refusal, lifted 3 and not).
+#[test]
+fn a_twisted_sheets_end_has_no_normal() {
+    let open =
+        |at_: &[[f64; 3]]| -> Vec<PatchSide> { at_.windows(2).map(|w| line(w[0], w[1])).collect() };
+    let sheet = |lift: f64| {
+        vec![
+            open(&[
+                [0.0, 0.0, 0.0],
+                [5.0, 1.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [12.0, 2.0, lift],
+            ]),
+            open(&[
+                [0.0, 0.0, 5.0],
+                [5.0, 3.0, 5.0],
+                [10.0, 0.0, 5.0],
+                [12.0, 2.0, 5.0],
+            ]),
+            open(&[
+                [0.0, 0.0, 10.0],
+                [5.0, 1.0, 10.0],
+                [10.0, 0.0, 10.0],
+                [12.0, 2.0, 10.0],
+            ]),
+        ]
+    };
+    let doc = cx_doc();
+    let ends = |lift: f64| {
+        loft_sheet_end_frames(
+            &sheet(lift),
+            2,
+            [at(0, 0.5), at(0, 0.5)],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+    };
+    let [flat_first, flat_last] = ends(0.0);
+    assert!(flat_first.normal.is_some() && flat_first.outward.is_some());
+    assert!(flat_last.normal.is_some() && flat_last.outward.is_some());
+    let [first, last] = ends(3.0);
+    assert!(
+        first.normal.is_none() && first.outward.is_none(),
+        "{first:?}"
+    );
+    assert!(last.normal.is_some() && last.outward.is_some(), "{last:?}");
+    // The frame is otherwise the same: the skin's end is the section whatever its plane.
+    assert!(first.foot.distance(flat_first.foot) < 1e-9, "{first:?}");
 }

@@ -4498,6 +4498,121 @@ fn a_rim_written_as_two_edges_between_two_vertices_at_its_splines_seam_keeps_its
     );
 }
 
+/// Row `PF1777`, SolidCraft's `step_spline_tube_seam` (its
+/// `a_spline_tube_whose_top_vertex_is_a_hair_off_its_seam_imports_closed`,
+/// `spline_tube_top_vertex_off_seam.step`, tests/data): a tube whose side is one closed cubic
+/// B-spline surface (four Bezier quarter arcs of radius 10 about z, seam at (10, 0), linear in
+/// z), bounded by a closed spline edge at z = 0, a seam line and a closed spline edge on the
+/// tilted top plane z = 20 + 0.05 x; the top vertex is written 1e-4 mm off the seam in a file
+/// of 1e-5 mm. The top edge restarts at its vertex, so its exact pcurve runs that hair past the
+/// seam at both ends; it is put on the seam (the pin's `onto_seam`) with its certified gap,
+/// about the vertex's 1e-4 mm, recorded and raised. One closed body of three faces: with A the
+/// section's area and L its length, volume 20 A (the section's centroid is on the axis; the
+/// pin's 6284.944665), area A + A sqrt(1 + 0.05^2) + 20 L.
+#[test]
+fn a_spline_tube_whose_top_vertex_is_a_hair_off_its_seam_imports_closed() {
+    let t = include_str!("data/spline_tube_top_vertex_off_seam.step");
+    let b = built(&parse(t).unwrap().exchange);
+    assert_eq!(b.kind, SolidOrSheet::Solid);
+    assert_eq!(counts(&b)[2], 3);
+    let k = 0.552_284_749_8 * 10.0;
+    let ps: [[f64; 2]; 13] = [
+        [10.0, 0.0],
+        [10.0, k],
+        [k, 10.0],
+        [0.0, 10.0],
+        [-k, 10.0],
+        [-10.0, k],
+        [-10.0, 0.0],
+        [-10.0, -k],
+        [-k, -10.0],
+        [0.0, -10.0],
+        [k, -10.0],
+        [10.0, -k],
+        [10.0, 0.0],
+    ];
+    // Area (1/2 of the loop integral of x dy - y dx, a degree-5 polynomial per arc: the
+    // 8-point Gauss-Legendre rule is exact) and length (the same rule over 64 parts per arc).
+    let (nodes, weights) = gauss_legendre_8();
+    let (mut area, mut length) = (0.0, 0.0);
+    for arc in ps.windows(4).step_by(3) {
+        let at = |u: f64, d: bool, c: usize| {
+            let v = 1.0 - u;
+            if d {
+                3.0 * (v * v * (arc[1][c] - arc[0][c])
+                    + 2.0 * u * v * (arc[2][c] - arc[1][c])
+                    + u * u * (arc[3][c] - arc[2][c]))
+            } else {
+                v * v * v * arc[0][c]
+                    + 3.0 * u * v * v * arc[1][c]
+                    + 3.0 * u * u * v * arc[2][c]
+                    + u * u * u * arc[3][c]
+            }
+        };
+        for (x, w) in nodes.iter().zip(weights) {
+            let u = 0.5 * (x + 1.0);
+            area +=
+                0.25 * w * (at(u, false, 0) * at(u, true, 1) - at(u, false, 1) * at(u, true, 0));
+        }
+        let parts = 64;
+        for p in 0..parts {
+            for (x, w) in nodes.iter().zip(weights) {
+                let u = (p as f64 + 0.5 * (x + 1.0)) / parts as f64;
+                length += 0.5 / parts as f64 * w * fmath::hypot(at(u, true, 0), at(u, true, 1));
+            }
+        }
+    }
+    near(vol(&b), 20.0 * area);
+    assert!((vol(&b) - 6284.944665).abs() <= 1e-6, "{}", vol(&b));
+    near(
+        sheet_area(&b),
+        area + area * (1.0f64 + 0.0025).sqrt() + 20.0 * length,
+    );
+    // The top edge's use on the tube moved onto the seam, its gap the vertex's hair.
+    let moved: Vec<f64> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::OntoSeam {
+                face: 276,
+                edge: 261,
+                bound,
+            } => *bound,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 1, "{:?}", b.notes);
+    assert!(
+        moved[0] >= 1e-4 * (1.0 - 1e-6) && moved[0] <= 1.1e-4,
+        "{moved:?}"
+    );
+    assert!(
+        b.raised
+            .iter()
+            .any(|r| r.entity == 261 && r.after == moved[0])
+    );
+}
+
+/// The 8-point Gauss-Legendre nodes and weights on [-1, 1].
+fn gauss_legendre_8() -> ([f64; 8], [f64; 8]) {
+    let n = [
+        0.183_434_642_495_649_8,
+        0.525_532_409_916_329,
+        0.796_666_477_413_626_7,
+        0.960_289_856_497_536_3,
+    ];
+    let w = [
+        0.362_683_783_378_362,
+        0.313_706_645_877_887_3,
+        0.222_381_034_453_374_5,
+        0.101_228_536_290_376_3,
+    ];
+    (
+        [-n[3], -n[2], -n[1], -n[0], n[0], n[1], n[2], n[3]],
+        [w[3], w[2], w[1], w[0], w[0], w[1], w[2], w[3]],
+    )
+}
+
 /// The pin's `a_tube_whose_closed_patch_is_shorter_than_its_face_keeps_its_wall` (#25024, its
 /// `tube_patch_shorter_than_its_face.step`, tests/data): a tube from z = -0.005 to z = 10.005
 /// whose section is the square of side 20 with each corner rounded by the parabola touching its

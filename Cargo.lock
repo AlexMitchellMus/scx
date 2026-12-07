@@ -313,6 +313,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-record",
  "scx-ssi",
  "scx-surface",
  "scx-testkit",
