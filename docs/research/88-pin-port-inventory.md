@@ -55678,6 +55678,46 @@ pin's own comments; no new entry). pin-shape: none. Two implementations of the W
   - The pin's check that rounds at 0.4 stay refused (TooLarge, BandsOverlap) does not hold in scx, which builds them: a Solid, 246.26001196909294, the same as the chain rounded and then the V. The crossing is past both free ends, as with #22798's rounds in turns. Kept as `rounds_overlapping_near_free_ends_build_as_the_chain_then_the_v`; this is beyond the pin, not a refusal ported.
 - sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-offset-7 port slice 1 as built (12-06, area-ledger-offset-7): the offset of a smoothly closed net fitted closed across its seam
+
+The pin's `certified_offset` closes the offset of a base that closes on itself smoothly
+(`seam_meets`, `close_seam`, `offset/construction/sheets.rs`, #25244): the two ends' control
+points take their mean and the two end derivatives theirs, so the net is closed and tangent
+continuous across its seam. scx fitted such an offset open: `Offset::new` opens the base and
+interpolates it, so the net's two end rows were one curve (the face takes the period through
+`scx_offset::meets::closed_where_base_is`) but its partial across the cut was not one: on an
+extruded ring offset by -0.25 the normal turned by up to 2.4e-2 at the cut at aim 1e-3, 8.2e-5
+at aim 1e-6. The offset face's net then had a crease along its seam edge.
+
+- `scx_surface::SurfaceFn::seams` (default none): the directions the source closes on itself
+  smoothly across its domain's ends. `approximate`'s search closes each fit across them
+  (`close_seams`, the pin's `close_seam` for any degree) before it is certified, so the bound is
+  the closed net's.
+- `scx_surface::procedural::offset::smooth_seams`: the offset's source closes where its NURBS
+  base, opened over the whole of its domain, closes smoothly again (`with_smooth_periods`: the
+  same rule `Offset::from_net` reads periods by). A box short of the domain, or on another copy
+  of a closed base, closes nothing.
+- Mapping: `sheets::seam_meets -> scx_surface::procedural::offset::smooth_seams (whole)`;
+  `sheets::close_seam -> scx_surface::approximate::close_seams (whole)`;
+  `sheets::seam_normals_within -> replaced by NurbsSurface::with_smooth_periods`;
+  `sheets::joint_pairs -> replaced by with_smooth_periods / NurbsSurface::steps`;
+  `local_operation::offset_seam_within -> replaced by scx_offset::meets::closed_where_base_is`
+  (with scx_local::replace's SeamOpens on a surface with no period).
+- Tests: scx-surface `the_offset_of_a_smoothly_closed_net_is_fitted_closed_across_its_seam`
+  (the pin's ring and an uneven one, four distances and aims; a ring cornered at its cut is
+  not closed); scx-offset `offset_closed_net.rs` (an elliptic NURBS tube offset whole: Solid,
+  Steiner's closed form within the side's recorded accuracy times its area, the side's net
+  periodic with one point and one normal across its seam). The two closed-chamfer-support
+  tests now build their angled net by moving its second row by 1e-5 (`kinked`), since a fitted
+  net no longer meets itself at an angle; what they prove is unchanged. The pin's
+  `seam_normals_within_accepts_smooth_cylinder_and_refuses_creased_tube` is covered by the
+  cornered ring (no closing) and `with_smooth_periods`' own tests.
+- Cost (instructions:u, one core, best of 3): scx-surface
+  `an_offset_of_a_ring_from_its_net_closes_smoothly` (Offset::new of the ring plus from_net)
+  510.3M -> 576.1M (+12.9%); scx-offset `offset_closed_net` 65.895G -> 65.902G (+0.01%);
+  `approximate::` tests unchanged (2.9787G). The pin's op not measured.
+- sampled: none. retries: none. slow-downs: the ring fit +12.9% (above), cause not profiled
+  (the closing changes the fit the certificate reads). solidcore bugs: none. pin-shape: none.
 ## step-perf1 slice 1 as built (12-06, area step-perf1): NURBS inversion drops hull-closed parts before their products (SD157)
 
 The STEP body of SD157 (150 faces, closed) spent most of its instructions in `nurbs_invert`'s `Piece::new`, taking the quotient bound's Bernstein products for every half of every split. Of 3.81M halves, 2.13M were closed by the hull bound alone, so their products were never needed.
