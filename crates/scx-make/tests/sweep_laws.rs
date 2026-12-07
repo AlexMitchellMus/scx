@@ -327,9 +327,11 @@ fn a_polyline_rail_s_vertex_on_a_plane_is_one_crossing() {
 /// A cubic rail `x(s) = 18 s - 24 s^2 + 8 s^3` (control x 0, 6, 4, 2): `x - 4 = -4 (1 - 2 s)^2
 /// (1 - s / 2)`, so it touches the plane `x = 4` at `s = 1/2` without crossing (a double
 /// root; the distance is negative at both ends), and crosses `x = 3` twice (it rises to 4 and
-/// falls to 2). It meets `x = 0` once, at its start, and `x = 1` once.
+/// falls to 2). It meets `x = 0` once, at its start, and `x = 1` once. The walk from the start
+/// (the pin's `rail_crossing`) takes the first of `x = 3`'s two crossings, and walked on from
+/// there meets `x = 4` only where it touches.
 #[test]
-fn a_rail_touching_or_crossing_twice_is_refused() {
+fn a_rail_touching_is_refused_and_one_crossing_twice_is_walked() {
     let pts = [
         [0.0, 3.0, 0.0],
         [6.0, 3.0, 0.0],
@@ -341,8 +343,36 @@ fn a_rail_touching_or_crossing_twice_is_refused() {
     assert_eq!(place(&to4, Vec3::X, &rail, &stops(&[0.0, 0.25])).len(), 2);
     let e = refusal(&to4, Vec3::X, &rail, &stops(&[1.0]));
     assert_eq!(rail_fault(&e), RailFault::Touches);
-    let e = refusal(&to4, Vec3::X, &rail, &stops(&[0.75]));
-    assert_eq!(rail_fault(&e), RailFault::Twice);
+    let s = place(&to4, Vec3::X, &rail, &stops(&[0.75]));
+    assert!(near(s[0].apply(Vec3::Y), Vec3::Y, 1e-12));
+    let e = refusal(&to4, Vec3::X, &rail, &stops(&[0.75, 1.0]));
+    assert_eq!(rail_fault(&e), RailFault::Touches);
+}
+
+/// A polyline rail along `x` at `y = 3` to `x = 10`, then up and back to a last leg lying in
+/// the plane `x = 4`: the walk meets `x = 4` on the first leg and never reaches the leg lying
+/// in it (the pin's walk stops at its first crossing), so the station there places the
+/// profile unsized; a plane met exactly once would refuse the leg as lying in it.
+#[test]
+fn a_rail_leg_lying_in_a_plane_past_its_crossing_is_walked_past() {
+    let rail = bspline(
+        &[
+            [0.0, 3.0, 0.0],
+            [10.0, 3.0, 0.0],
+            [10.0, 3.0, 4.0],
+            [4.0, 3.0, 4.0],
+            [4.0, 3.0, 8.0],
+        ],
+        1,
+        &[0.25, 0.5, 0.75],
+    );
+    let s = place(&along_x(10.0), Vec3::X, &one(rail), &stops(&[0.0, 0.4]));
+    assert!(near(s[1].apply(Vec3::Y), Vec3::Y, 1e-12));
+    assert!(near_p(
+        s[1].place(p(0.0, 3.0, 0.0)),
+        p(4.0, 3.0, 0.0),
+        1e-12
+    ));
 }
 
 #[test]

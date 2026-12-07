@@ -109,7 +109,7 @@ fn sharpest(mesh: &Mesh) -> HashMap<FaceId, f64> {
         if on(t[k], t[(k + 1) % 3]) && on(t[k], t[(k + 2) % 3]) {
             continue;
         }
-        let e = out.entry(*f).or_insert(f64::INFINITY);
+        let e = out.entry(scx_tess::face_id(*f)).or_insert(f64::INFINITY);
         *e = e.min(angle);
     }
     out
@@ -121,7 +121,7 @@ fn smallest(mesh: &Mesh) -> HashMap<FaceId, f64> {
     for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
         let p = t.map(|i| mesh.positions[i as usize]);
         let angle = (0..3).map(|k| corner(p, k)).fold(f64::INFINITY, f64::min);
-        let e = out.entry(*f).or_insert(f64::INFINITY);
+        let e = out.entry(scx_tess::face_id(*f)).or_insert(f64::INFINITY);
         *e = e.min(angle);
     }
     out
@@ -187,18 +187,21 @@ fn closed_within(body: &Brep, mesh: &Mesh, chord: f64, fold_cos: f64) {
     let v = oracle::violations(&m, limits);
     assert!(v.is_empty(), "{v:?}");
     for (f, b) in &mesh.chord_bound {
-        assert!(b.mm() <= chord * (1.0 + 1e-9), "{f} bound {b:?}");
+        assert!(b.mm() <= chord * (1.0 + 1e-9), "{f:?} bound {b:?}");
     }
     let mut sides: HashMap<(u32, u32), Vec<FaceId>> = HashMap::new();
     for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
         for k in 0..3 {
             let (x, y) = (t[k], t[(k + 1) % 3]);
-            sides.entry((x.min(y), x.max(y))).or_default().push(*f);
+            sides
+                .entry((x.min(y), x.max(y)))
+                .or_default()
+                .push(scx_tess::face_id(*f));
         }
     }
     for line in &mesh.edges {
         let mut faces: Vec<FaceId> = body
-            .edge(line.edge)
+            .edge(scx_tess::edge_id(line.edge))
             .unwrap()
             .uses()
             .map(|u| u.face().id())
@@ -208,27 +211,35 @@ fn closed_within(body: &Brep, mesh: &Mesh, chord: f64, fold_cos: f64) {
         for w in line.points.windows(2).filter(|w| w[0] != w[1]) {
             let mut on = sides[&(w[0].min(w[1]), w[0].max(w[1]))].clone();
             on.sort_unstable();
-            assert_eq!(on, faces, "segment {w:?} of {}", line.edge);
+            assert_eq!(on, faces, "segment {w:?} of {:?}", line.edge);
         }
     }
 }
 
 /// Every triangle's points within its face's stated bound of the surface, in closed form.
 fn on_surfaces(body: &Brep, mesh: &Mesh) {
-    let bound: HashMap<FaceId, f64> = mesh.chord_bound.iter().map(|&(f, b)| (f, b.mm())).collect();
+    let bound: HashMap<FaceId, f64> = mesh
+        .chord_bound
+        .iter()
+        .map(|&(f, b)| (scx_tess::face_id(f), b.mm()))
+        .collect();
     let scale = 1e-9 * 100.0;
     for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
-        let surface = body.face(*f).unwrap().surface();
+        let surface = body.face(scx_tess::face_id(*f)).unwrap().surface();
         let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
         for q in [a, b, c] {
             assert!(
                 distance(surface, q) <= scale,
-                "{f}: a vertex off its surface"
+                "{f:?}: a vertex off its surface"
             );
         }
         for q in samples(a, b, c) {
             let d = distance(surface, q);
-            assert!(d <= bound[f] + scale, "{f}: {d} past {}", bound[f]);
+            assert!(
+                d <= bound[&scx_tess::face_id(*f)] + scale,
+                "{f:?}: {d} past {}",
+                bound[&scx_tess::face_id(*f)]
+            );
         }
     }
 }
@@ -271,7 +282,11 @@ fn a_planar_body_holds_the_smallest_angle() {
         let (mesh, stats) = planned(&body, &shaped(0.01, angle));
         assert!(stats.unshaped.is_empty(), "{stats:?}");
         for (f, a) in sharpest(&mesh) {
-            assert!(a >= angle * (1.0 - 1e-9), "{f}: {} degrees", a.to_degrees());
+            assert!(
+                a >= angle * (1.0 - 1e-9),
+                "{f:?}: {} degrees",
+                a.to_degrees()
+            );
         }
         closed_within(&body, &mesh, 0.01, -0.99);
         on_surfaces(&body, &mesh);
@@ -294,7 +309,7 @@ fn a_cylinder_holds_the_smallest_angle_and_the_chord() {
         for (f, a) in sharpest(&mesh) {
             assert!(
                 a >= MESH_MIN_ANGLE * (1.0 - 1e-9),
-                "{chord} {f}: {} degrees",
+                "{chord} {f:?}: {} degrees",
                 a.to_degrees()
             );
         }
@@ -320,7 +335,7 @@ fn a_sphere_keeps_its_angle_at_its_poles() {
         for (f, a) in sharpest(&mesh) {
             assert!(
                 a >= MESH_MIN_ANGLE * (1.0 - 1e-9),
-                "{chord} {f}: {} degrees",
+                "{chord} {f:?}: {} degrees",
                 a.to_degrees()
             );
         }
@@ -413,7 +428,7 @@ fn a_nurbs_face_holds_the_smallest_angle_and_the_chord() {
         for (f, a) in least {
             assert!(
                 a >= MESH_MIN_ANGLE * (1.0 - 1e-9),
-                "{chord} {f}: {} degrees",
+                "{chord} {f:?}: {} degrees",
                 a.to_degrees()
             );
         }
@@ -447,14 +462,20 @@ fn shaping_a_sliver_ends() {
     // (the pin's `smallest_angle`); a corner sharper than the angle is named as such.
     let all = smallest(&mesh);
     for u in &stats.unshaped {
-        assert!((all[&u.face] - u.angle).abs() < 1e-9, "{u:?} {all:?}");
-        let corner = all[&u.face] < sharpest(&mesh)[&u.face];
+        assert!(
+            (all[&scx_tess::face_id(u.face)] - u.angle).abs() < 1e-9,
+            "{u:?} {all:?}"
+        );
+        let corner = all[&scx_tess::face_id(u.face)] < sharpest(&mesh)[&scx_tess::face_id(u.face)];
         assert_eq!(u.limits.contains(&ShapeLimit::Corner), corner, "{u:?}");
     }
     let least = sharpest(&mesh);
     for (f, a) in &least {
-        let named = stats.unshaped.iter().any(|u| u.face == *f);
-        assert!(named || *a >= MESH_MIN_ANGLE * (1.0 - 1e-9), "{f}: {a}");
+        let named = stats
+            .unshaped
+            .iter()
+            .any(|u| u.face == scx_tess::face_index(*f));
+        assert!(named || *a >= MESH_MIN_ANGLE * (1.0 - 1e-9), "{f:?}: {a}");
     }
     // The tip's faces: its 2 degree corner stays, and near the tip the face is narrower than
     // the chord, so the edge cuts that would widen the triangles there are not asked (the pin's
@@ -517,7 +538,11 @@ fn a_half_annulus_narrower_than_the_chord_is_named_narrow() {
         .filter(|f| matches!(f.surface(), Surface::Plane(_)))
         .map(scx_brep::Face::id)
         .collect();
-    let named: Vec<FaceId> = stats.unshaped.iter().map(|u| u.face).collect();
+    let named: Vec<FaceId> = stats
+        .unshaped
+        .iter()
+        .map(|u| scx_tess::face_id(u.face))
+        .collect();
     assert_eq!(named, planes, "{:?}", stats.unshaped);
     for u in &stats.unshaped {
         assert_eq!(u.limits, [ShapeLimit::Narrow], "{u:?}");

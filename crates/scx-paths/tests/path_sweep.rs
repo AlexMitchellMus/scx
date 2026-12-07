@@ -622,9 +622,44 @@ fn a_concentric_rail_carries_the_profile_round_an_arc() {
     assert_eq!(basis, SAMPLED);
     solid(&b);
     near(volume(&b), PI * 10.0 * PI / 2.0, 1e-6, "quarter torus");
+    // Three quarters round, the rail concentric: the start's plane meets the rail at its start
+    // and again across the axis, a half turn on; the walk takes the start and walks on (the
+    // pin's `rail_crossing`), three quarters of a torus.
+    let three = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            arc_through(p3(0.0, 0.0, 0.0), p3(10.0, 0.0, 10.0), p3(20.0, 0.0, 0.0)),
+            arc_through(
+                p3(20.0, 0.0, 0.0),
+                p3(10.0 + 10.0 * s, 0.0, -10.0 * s),
+                p3(10.0, 0.0, -10.0),
+            ),
+        ])],
+    };
+    let rail = Rail::Arc {
+        centre: p3(10.0, 0.0, 0.0),
+        axis: scx_num::vector3d::UnitVec3::Y,
+        start: p3(-1.0, 0.0, 0.0),
+        angle: 1.5 * PI,
+    };
+    let (b, ..) = railed(
+        &circle(1.0),
+        &plane(Point3::ORIGIN, Vec3::Z),
+        &three,
+        &Rails::One(rail),
+        RailFit::Scale,
+    )
+    .unwrap();
+    solid(&b);
+    near(
+        volume(&b),
+        PI * 10.0 * 1.5 * PI,
+        1e-6,
+        "three quarter torus",
+    );
     // Round a whole circle, closed, the rail a whole circle too: it meets the start's plane at
-    // both its ends, which the crossing reads as twice (the pin's walks each rail on from its
-    // last crossing and builds it; a gap left open).
+    // both its ends (and across the axis); the start takes its start and the end, walked on
+    // from the station before, its end (the pin's walk, PF1099): the whole torus,
+    // `pi r^2 2 pi R` (Pappus).
     let ring = PointPath {
         pieces: vec![PathPiece::Segs(vec![
             arc_through(p3(0.0, 0.0, 0.0), p3(10.0, 0.0, 10.0), p3(20.0, 0.0, 0.0)),
@@ -637,24 +672,16 @@ fn a_concentric_rail_carries_the_profile_round_an_arc() {
         start: p3(-1.0, 0.0, 0.0),
         angle: 2.0 * PI,
     };
-    let e = railed(
+    let (b, ..) = railed(
         &circle(1.0),
         &plane(Point3::ORIGIN, Vec3::Z),
         &ring,
         &Rails::One(whole),
         RailFit::Scale,
     )
-    .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            PathSweepCause::Make(MakeError::Refused(Refusal::Law(scx_make::LawFault::Rail {
-                fault: scx_make::RailFault::Twice,
-                ..
-            })))
-        ),
-        "{e:?}"
-    );
+    .unwrap();
+    solid(&b);
+    near(volume(&b), PI * 10.0 * 2.0 * PI, 1e-6, "whole torus");
 }
 
 /// A closed drawn spline (its last fit point its first) and the profile square to it there.

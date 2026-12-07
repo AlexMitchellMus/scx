@@ -338,16 +338,28 @@ fn traced_here(
             let marched = if key(b, be) < key(a, ae) {
                 let [acc_a, acc_b] = acc;
                 let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
-                Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop)
-                    .and_then(|s| marched(b, be, a, ae, &s, true, &back, budget, stop))
+                Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop).and_then(|s| {
+                    marched(b, be, a, ae, &s, true, &back, Some(within), budget, stop)
+                })
             } else {
-                marched(a, ae, b, be, &survey, false, &ends, budget, stop)
+                marched(
+                    a,
+                    ae,
+                    b,
+                    be,
+                    &survey,
+                    false,
+                    &ends,
+                    Some(within),
+                    budget,
+                    stop,
+                )
             };
             return kept(!ends.is_empty(), marched, e);
         }
         Err(e) => return Err(e),
     }
-    marched(a, ae, b, be, &survey, swap, &[], budget, stop)
+    marched(a, ae, b, be, &survey, swap, &[], Some(within), budget, stop)
 }
 
 /// The answer of the march run where the field path refused with `e`: a cut (stop or
@@ -403,6 +415,7 @@ fn marched(
     survey: &Survey,
     swap: bool,
     touch: &[TouchEnd],
+    aim: Option<Length>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -412,7 +425,7 @@ fn marched(
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    surveyed(a, ae, b, be, survey, swap, touch, budget, stop)
+    surveyed(a, ae, b, be, survey, swap, touch, aim, budget, stop)
 }
 
 /// The survey's pairs settled, and the curves through its seeds and nodes marched.
@@ -424,10 +437,22 @@ fn surveyed(
     survey: &Survey,
     swap: bool,
     touch: &[TouchEnd],
+    aim: Option<Length>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
-    settled([a, b], [ae, be], survey, swap, false, touch, budget, stop).map(|(t, _)| t)
+    settled(
+        [a, b],
+        [ae, be],
+        survey,
+        swap,
+        false,
+        touch,
+        aim,
+        budget,
+        stop,
+    )
+    .map(|(t, _)| t)
 }
 
 /// [`surveyed`]; with `search`, the pairs the survey leaves undecided are searched from their
@@ -441,6 +466,7 @@ fn settled(
     swap: bool,
     search: bool,
     touch: &[TouchEnd],
+    aim: Option<Length>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -594,6 +620,7 @@ fn settled(
             touch,
             tol,
             floor,
+            aim,
             swap,
             budget,
             stop,

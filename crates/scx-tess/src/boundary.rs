@@ -49,6 +49,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Plane, Surface};
 
 use crate::error::{TessDefect, TessError};
+use crate::ids::{edge_id, face_id};
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
 
@@ -158,7 +159,7 @@ pub(crate) fn mendable(body: &Brep, e: &TessError) -> bool {
 pub(crate) fn faulty(e: &TessError) -> Option<FaceId> {
     match *e {
         TessError::Defect(TessDefect::Crossing { face } | TessDefect::Duplicate { face }) => {
-            Some(face)
+            Some(face_id(face))
         }
         _ => None,
     }
@@ -213,7 +214,7 @@ pub(crate) fn repair(
         cuts.dedup_by(|a, b| a.order(b) == Ordering::Equal);
         look = cuts
             .iter()
-            .filter_map(|c| body.edge(on.0.edges.get(c.line)?.edge))
+            .filter_map(|c| body.edge(edge_id(on.0.edges.get(c.line)?.edge)))
             .flat_map(|e| e.uses().map(|u| u.face().id()).collect::<Vec<_>>())
             .filter(|f| ids.binary_search(f).is_ok())
             .collect();
@@ -987,7 +988,7 @@ mod tests {
         let wire = Mesh {
             positions: at.iter().map(|p| Point3::new(p.x, p.y, 0.0)).collect(),
             edges: vec![EdgePolyline {
-                edge: EdgeId::from_raw(0),
+                edge: crate::edge_index(EdgeId::from_raw(0)),
                 points: vec![0, 1],
                 chord: Length::from_mm(0.0),
             }],

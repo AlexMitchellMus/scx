@@ -21,8 +21,8 @@
 //!   [`Corner::stretch`](crate::Corner::stretch) along `to - from` (not for a parallel
 //!   profile, which is not turned).
 //!
-//! **Rails.** The station's plane, square to the path, meets each rail once
-//! ([`crossing`](rail)). One rail: the profile turns about the path to follow the line from
+//! **Rails.** The station's plane, square to the path, is met by each rail, walked on from
+//! the station before's crossing ([`RailGuide::place`], the pin's walk). One rail: the profile turns about the path to follow the line from
 //! the path to the rail, and is sized by that line's length against the start's. Two: it
 //! moves with the first rail, turns with the line between them and is sized by their
 //! distance. [`RailFit::Scale`] sizes it evenly, [`RailFit::Stretch`] only across. Rails set
@@ -621,14 +621,24 @@ fn railed(
     };
     let first = station(Stop::At(0.0))?;
     let guide = RailGuide::new(rails, fit, (s0, first.tangent), tiny)?;
+    // the stops in order along the path, each rail walked on from the stop before's crossing
+    let mut from = guide.start();
     stops
         .iter()
         .map(|&stop| {
             let st = station(stop)?;
-            guide.place((st.at, st.tangent), stop)
+            let (placed, next) = guide.place((st.at, st.tangent), stop, from)?;
+            from = next;
+            Ok(placed)
         })
         .collect()
 }
+
+/// Where each guide rail was crossed at a station, in the rail's own parameter: a walk along
+/// the path finds each station's crossing at or after the station before's
+/// ([`RailGuide::place`]; the pin's walk).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RailsAt([Option<rail::Walked>; 2]);
 
 /// Guide rails read from a path's start (module docs): where they place the profile at a
 /// station square to the path, for a path whose stations are not [`frames`]' closed forms
@@ -647,6 +657,8 @@ pub struct RailGuide<'a> {
     /// The line across at the start, and its direction.
     d0: Vec3,
     u0: UnitVec3,
+    /// The rails' crossings at the start.
+    at0: RailsAt,
 }
 
 impl<'a> RailGuide<'a> {
@@ -665,7 +677,7 @@ impl<'a> RailGuide<'a> {
     ) -> Result<Self, MakeError> {
         check_rails(rails, tiny)?;
         let stop = Stop::At(0.0);
-        let (a0, d0) = across(rails, start, tiny, stop)?;
+        let (a0, d0, at0) = across(rails, start, tiny, stop, RailsAt([None; 2]))?;
         let u0 = match d0.normalized() {
             Some(u) if d0.length() > tiny => u,
             _ => return Err(refused(LawFault::RailsMeet { stop })),
@@ -679,7 +691,15 @@ impl<'a> RailGuide<'a> {
             a0,
             d0,
             u0,
+            at0,
         })
+    }
+
+    /// The rails' crossings at the path's start: where a walk along the path starts
+    /// ([`place`](Self::place)).
+    #[must_use]
+    pub const fn start(&self) -> RailsAt {
+        self.at0
     }
 
     /// How the rails size the profile.
@@ -700,14 +720,22 @@ impl<'a> RailGuide<'a> {
     }
 
     /// The placement at the station at `at` (its point and unit tangent), `stop` naming it in
-    /// a refusal.
+    /// a refusal, walking on from the crossings `from` at the station before (or
+    /// [`start`](Self::start)), and the rails' crossings here for the station after. Stations
+    /// are walked in order along the path, close enough that no rail crosses a station's plane
+    /// twice between one and the next (`rail::crossing_after`).
     ///
     /// # Errors
     ///
-    /// [`Refusal::Law`]: a rail not crossing the station's plane exactly once, or rails
+    /// [`Refusal::Law`]: a rail not crossing the station's plane on from `from`, or rails
     /// meeting each other or the path there.
-    pub fn place(&self, at: (Point3, UnitVec3), stop: Stop) -> Result<Placement, MakeError> {
-        let (anchor, d) = across(self.rails, at, self.tiny, stop)?;
+    pub fn place(
+        &self,
+        at: (Point3, UnitVec3),
+        stop: Stop,
+        from: RailsAt,
+    ) -> Result<(Placement, RailsAt), MakeError> {
+        let (anchor, d, here) = across(self.rails, at, self.tiny, stop, from)?;
         let ud = match d.normalized() {
             Some(u) if d.length() > self.tiny => u,
             _ => return Err(refused(LawFault::RailsMeet { stop })),
@@ -722,27 +750,35 @@ impl<'a> RailGuide<'a> {
             self.fit,
         );
         // the anchor's start lands on the anchor
-        Ok(Placement {
+        let placed = Placement {
             from: self.s0,
             at: anchor - apply(&m, self.a0 - self.s0),
             m,
-        })
+        };
+        Ok((placed, here))
     }
 }
 
 /// The anchor at the station through `at` (its point and unit tangent), and the line across
 /// from it square to the tangent: to the one rail from the path, or from the first rail to the
-/// second.
+/// second; each rail's crossing walked on from `from` (from the start, where the walk takes its
+/// way, for none), and the crossings found.
 fn across(
     rails: &Rails,
     (at, tangent): (Point3, UnitVec3),
     tiny: f64,
     stop: Stop,
-) -> Result<(Point3, Vec3), MakeError> {
+    from: RailsAt,
+) -> Result<(Point3, Vec3, RailsAt), MakeError> {
     let mut hits = Vec::with_capacity(2);
-    for (rail, r) in rails.iter().enumerate() {
-        let hit = rail::crossing(r, at, tangent, tiny)
-            .map_err(|fault| refused(LawFault::Rail { rail, stop, fault }))?;
+    let mut here = [None; 2];
+    for (((rail, r), x), from) in rails.iter().enumerate().zip(&mut here).zip(from.0) {
+        let (walked, hit) = match from {
+            None => rail::crossing_start(r, at, tangent, tiny),
+            Some(w) => rail::crossing_on(r, at, tangent, tiny, w),
+        }
+        .map_err(|fault| refused(LawFault::Rail { rail, stop, fault }))?;
+        *x = Some(walked);
         hits.push(hit);
     }
     let (anchor, v) = match *hits.as_slice() {
@@ -751,7 +787,7 @@ fn across(
         [] => (at, Vec3::ZERO),
     };
     let t = tangent.as_vec();
-    Ok((anchor, v - t * v.dot(t)))
+    Ok((anchor, v - t * v.dot(t), RailsAt(here)))
 }
 
 /// Where a skin through the sweep's stations puts them, as fractions of the path's arc

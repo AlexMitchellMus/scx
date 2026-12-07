@@ -1850,3 +1850,53 @@ fn blocks_overlapping_by_about_the_tolerance_unite_to_one_block() {
         }
     }
 }
+
+/// A plane tangent to two cylinders along one line (PF1672): a 20 x 10 x 10 block less an
+/// r 2 hole touching its top face along a line (the block meets itself there, an edge of
+/// four fins), united with an r 2 cylinder standing on that line, its axis set off along
+/// the plane by `dx` (0, the 2.6e-8 of #9216's sketch, 1e-6; within the contact
+/// tolerance), in both orders. The cylinder's slit joins the block's edge: one edge of six
+/// fins in the Boolean's certified radial order, two solids touching along it, of volume
+/// `2000 - 40 pi + 48 pi`. The pin builds each at 2025.13274122871[83|85]; main refused
+/// `NonManifold` (the slit of research 75 took four fins only).
+#[test]
+fn a_cylinder_on_a_line_where_a_block_meets_itself_unites_along_it() {
+    let want = 2000.0 + 8.0 * PI;
+    for dx in [0.0, 2.6e-8, 1e-6] {
+        let block = blk([-10.0, -5.0, -10.0], [20.0, 10.0, 10.0]);
+        let hole = cyl_on(
+            &frame([0.0, -6.0, -2.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            2.0,
+            12.0,
+        );
+        let a = go(&block, &hole, BooleanOp::Subtract);
+        one_solid_of(&a, 2000.0 - 40.0 * PI, "block less hole");
+        let above = cyl_on(
+            &frame([dx, -6.0, 2.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            2.0,
+            12.0,
+        );
+        for (order, u) in [
+            go(&a, &above, BooleanOp::Union),
+            go(&above, &a, BooleanOp::Union),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let what = format!("dx {dx} order {order}");
+            proved(&u, &what);
+            assert_eq!(solids(&u), 2, "{what}");
+            let radial: Vec<usize> = u
+                .edges()
+                .map(|e| e.fins().len())
+                .filter(|&n| n > 2)
+                .collect();
+            assert_eq!(radial, [6], "{what}");
+            let v = volume(&u);
+            assert!(
+                (v - want).abs() <= 1e-10 * want,
+                "{what}: {v}, closed form {want}"
+            );
+        }
+    }
+}

@@ -275,7 +275,11 @@ fn check(case: &Case, chord: f64) {
     assert_eq!(mesh.triangles.len(), mesh.face_of.len());
     assert_eq!(mesh.triangles.len(), mesh.normals.len());
 
-    let bound: HashMap<FaceId, f64> = mesh.chord_bound.iter().map(|&(f, b)| (f, b.mm())).collect();
+    let bound: HashMap<FaceId, f64> = mesh
+        .chord_bound
+        .iter()
+        .map(|&(f, b)| (scx_tess::face_id(f), b.mm()))
+        .collect();
     for face in case.body.faces() {
         let b = bound[&face.id()];
         assert!(b <= chord * (1.0 + 1e-9), "{name} {}: bound {b}", face.id());
@@ -284,24 +288,24 @@ fn check(case: &Case, chord: f64) {
     // face's bound, to the same.
     let scale = 1e-9 * (1.0 + Point3::ORIGIN.distance(mesh.positions[0]));
     for ((t, f), normals) in mesh.triangles.iter().zip(&mesh.face_of).zip(&mesh.normals) {
-        let face = case.body.face(*f).unwrap();
+        let face = case.body.face(scx_tess::face_id(*f)).unwrap();
         let surface = face.surface();
         let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
         for q in [a, b, c] {
             let d = distance(surface, q);
-            assert!(d <= scale, "{name} {f}: vertex {d} off");
+            assert!(d <= scale, "{name} {f:?}: vertex {d} off");
         }
-        let limit = bound[f] + scale;
+        let limit = bound[&scx_tess::face_id(*f)] + scale;
         for q in samples(a, b, c) {
             let d = distance(surface, q);
-            assert!(d <= limit, "{name} {f}: {d} past {limit}");
+            assert!(d <= limit, "{name} {f:?}: {d} past {limit}");
         }
         // The triangle faces the way its corner normals do.
         let n = (b - a).cross(c - a);
         for nk in normals {
             assert!(
                 n.dot(*nk) > 0.0,
-                "{name} {f}: a triangle against its normals {:?} {n:?} {normals:?}",
+                "{name} {f:?}: a triangle against its normals {:?} {n:?} {normals:?}",
                 [a, b, c]
             );
         }
@@ -312,11 +316,14 @@ fn check(case: &Case, chord: f64) {
     for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
         for k in 0..3 {
             let (x, y) = (t[k], t[(k + 1) % 3]);
-            sides.entry((x.min(y), x.max(y))).or_default().push(*f);
+            sides
+                .entry((x.min(y), x.max(y)))
+                .or_default()
+                .push(scx_tess::face_id(*f));
         }
     }
     for line in &mesh.edges {
-        let edge = case.body.edge(line.edge).unwrap();
+        let edge = case.body.edge(scx_tess::edge_id(line.edge)).unwrap();
         let mut faces: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
         faces.sort_unstable();
         for w in line.points.windows(2) {
@@ -328,7 +335,7 @@ fn check(case: &Case, chord: f64) {
                 .cloned()
                 .unwrap_or_default();
             on.sort_unstable();
-            assert_eq!(on, faces, "{name}: segment {w:?} of {}", line.edge);
+            assert_eq!(on, faces, "{name}: segment {w:?} of {:?}", line.edge);
         }
     }
 }
@@ -399,7 +406,10 @@ fn coarse_and_bounded_specs_hold_their_bounds() {
             // its boundary's.
             if let Some(e) = s.edge_length() {
                 let curved = mesh.triangles.iter().zip(&mesh.face_of).filter(|(_, f)| {
-                    !matches!(body.face(**f).unwrap().surface(), Surface::Plane(_))
+                    !matches!(
+                        body.face(scx_tess::face_id(**f)).unwrap().surface(),
+                        Surface::Plane(_)
+                    )
                 });
                 for (t, _) in curved {
                     let [a, b, c] = t.map(|i| mesh.positions[i as usize]);
@@ -443,7 +453,11 @@ fn one_curved_face_alone_meshes_on_the_whole_wireframe() {
     )
     .unwrap();
     assert!(!mesh.triangles.is_empty());
-    assert!(mesh.face_of.iter().all(|f| *f == wall));
+    assert!(
+        mesh.face_of
+            .iter()
+            .all(|f| *f == scx_tess::face_index(wall))
+    );
     assert_eq!(mesh.chord_bound.len(), 1);
 }
 

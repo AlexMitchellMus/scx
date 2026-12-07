@@ -2984,7 +2984,7 @@ fn pairs(
         let i = found.points.len() + added.len();
         ix.add(i, &seed.point);
         added.push(seed.point.clone());
-        beside.push(seed.span);
+        beside.extend(seed.spans.iter().copied());
     }
     let mut readings = Readings::default();
     for &(fa, fb) in &found.pairs {
@@ -3128,6 +3128,14 @@ fn pairs(
         // rulings' ends [`edge_end`] takes from the band.
         let banded = !found_here.coincident.is_empty()
             && matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_)));
+        // The ends of the bands' rulings (a band's ruling: a line the closed form placed off
+        // both walls), from which [`edge_end`] takes the stretch of a rim inside a band.
+        let rulings: Vec<Point3> = found_here
+            .curves
+            .iter()
+            .filter(|(c, _)| banded && is_ruling(c))
+            .flat_map(|(c, _)| [c.curve.point(c.span.min()), c.curve.point(c.span.max())])
+            .collect();
         let shared: Vec<SharedRegion> = found_here
             .coincident
             .into_iter()
@@ -3198,7 +3206,7 @@ fn pairs(
                 stop,
                 &mut out.sections,
                 (&found.spans, &mut beside, spreads),
-                (&mut fresh, banded),
+                (&mut fresh, &rulings),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
@@ -3565,12 +3573,12 @@ fn sections(
     stop: &Stop,
     out: &mut Vec<Section>,
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
-    (fresh, banded): (&mut Vec<EdgeEnd>, bool),
+    (fresh, rulings): (&mut Vec<EdgeEnd>, &[Point3]),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
     // band's coincident piece of two cylinders.
-    let band = banded && matches!(c.curve, Curve::Line(_)) && c.near > Length::ZERO;
+    let band = (!rulings.is_empty() && is_ruling(c)).then_some(rulings);
     let faces = [oa.face.id(), ob.face.id()];
     // Two planar faces crossing inside a coincident pair: the crossing is no feature.
     if matches!(c.curve, Curve::Line(_))
@@ -3762,7 +3770,7 @@ fn sections(
                                 };
                                 let [found, added] = points;
                                 *slot = Some(found.len() + added.len() + fresh.len());
-                                beside.push(end.span);
+                                beside.extend(end.spans.iter().copied());
                                 fresh.push(end);
                             }
                             match got {
@@ -4176,10 +4184,16 @@ struct EdgeEnd {
     /// The new merged point.
     point: Point,
     /// The edge's stretch from the point next to it on the edge to the new one, lying on the
-    /// other face.
-    span: Span,
+    /// other face: two pieces where it runs past the ends of a closed edge.
+    spans: Vec<Span>,
     /// The pair of faces whose section ended there.
     faces: [FaceId; 2],
+}
+
+/// Whether `c` is a band's ruling (PF670): a line the closed form placed off both walls,
+/// beside the band's coincident piece of two cylinders.
+fn is_ruling(c: &IntersectionCurve) -> bool {
+    matches!(c.curve, Curve::Line(_)) && c.near > Length::ZERO
 }
 
 /// Whether a kept piece of a section ends open on a boundary edge `E` of one face, where `E`
@@ -4202,17 +4216,18 @@ struct EdgeEnd {
 /// With `band`, the end is a ruling of a band the closed form answered (two parallel
 /// cylinders crossing at a small angle: `scx_ssi::analytic` band, PF670): the band is where
 /// the walls stay within the coincidence, so `E`'s stretch from a contact of the other face
-/// inside it to the ruling's end lies within it by the closed form, and is not proved again by
-/// the gap search, which reads the ruling's end, where the gap is the coincidence itself, as a
-/// tie. The stretch's middle is still checked, so a stretch through the walls' parting (to the
-/// other band's contact) is no such end.
+/// inside it, or from the foot of another of the pair's ruling ends (`band` holds them all),
+/// to the ruling's end lies within it by the closed form, and is not proved again by the gap
+/// search, which reads the ruling's end, where the gap is the coincidence itself, as a tie.
+/// The stretch's middle is still checked, so a stretch through the walls' parting (to the
+/// other band's ruling or contact) is no such end.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn edge_end(
     ops: Operands<'_>,
     ix: &Index,
     points: [&[Point]; 2],
     of: &[Of<'_>; 2],
-    (p, band): (Point3, bool),
+    (p, band): (Point3, Option<&[Point3]>),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -4246,6 +4261,13 @@ fn edge_end(
                 .and_then(|b| cuts.get(b))
                 .into_iter()
                 .chain(cuts.get(after));
+            // The stretch's other end: the merged point next to the foot on `E` that touches
+            // the other face; or, for a band's ruling, the foot on `E` of another ruling's
+            // end inside the same band (PF670 edge-level R2: `E` crosses the other wall
+            // inside the band at no determined place, so no point is made there, and the
+            // band's two ruling ends bound `E`'s stretch in it). Both ends of one band read
+            // the same stretch, whichever comes first.
+            let mut far: Vec<(f64, f64)> = Vec::new();
             for &(tn, j) in next {
                 let Some(n) = merged(points, j) else {
                     continue;
@@ -4254,37 +4276,97 @@ fn edge_end(
                 if n.at.distance(p) <= within || !touches(other, &n.on) {
                     continue;
                 }
-                let Some(over) = Extent1d::new(tn.min(foot.t), tn.max(foot.t)) else {
+                far.push((tn, within));
+            }
+            // The feet on `E` of the pair's ruling ends: where `E` enters or leaves a band.
+            let mut ruled: Vec<f64> = Vec::new();
+            for &q in band.unwrap_or(&[]) {
+                if let Some(f) = edge_foot(ed, side, q, reach, budget, stop)?
+                    .map(|f| f.certified(e, side))
+                    .transpose()?
+                    .filter(|f| f.distance <= reach)
+                {
+                    ruled.push(f.t);
+                }
+            }
+            far.extend(
+                ruled
+                    .iter()
+                    .filter(|&&t| curve.point(t).distance(p) > reach)
+                    .map(|&t| (t, reach)),
+            );
+            // A closed `E` (a rim circle) reaches the other end either way round: in a band,
+            // the way that stays inside it.
+            let (i0, i1) = (interval.min(), interval.max());
+            let closed = band.is_some() && curve.point(i0).distance(curve.point(i1)) <= reach;
+            for (tn, within) in far {
+                let (lo, hi) = (tn.min(foot.t), tn.max(foot.t));
+                let mut ways: Vec<(Vec<Extent1d>, f64)> = Vec::with_capacity(2);
+                if let Some(over) = Extent1d::new(lo, hi) {
+                    ways.push((vec![over], over.mid()));
+                }
+                if closed {
+                    let pieces: Vec<Extent1d> = [Extent1d::new(hi, i1), Extent1d::new(i0, lo)]
+                        .into_iter()
+                        .flatten()
+                        .filter(|x| x.length() > 0.0)
+                        .collect();
+                    let m = 0.5 * (hi + lo + (i1 - i0));
+                    let m = if m > i1 { m - (i1 - i0) } else { m };
+                    if !pieces.is_empty() {
+                        ways.push((pieces, m));
+                    }
+                }
+                let (end_p, end_q) = (curve.point(foot.t), curve.point(tn));
+                let mut chosen = None;
+                for (pieces, m) in ways {
+                    // A band's stretch holds no ruling end's foot but its own two: past one,
+                    // it would leave the band (the walls part there by more than the zone).
+                    let leaves = ruled.iter().any(|&t| {
+                        let x = curve.point(t);
+                        pieces.iter().any(|w| w.contains_value(t, 0.0))
+                            && x.distance(end_p) > reach
+                            && x.distance(end_q) > reach
+                    });
+                    if leaves {
+                        continue;
+                    }
+                    // A band's stretch runs inside the band, where the walls part by less
+                    // than the zone: its middle is within the reach itself, with no slack for
+                    // `n`'s gap (a stretch to the band's other ruling end, across the walls'
+                    // parting, would tie with that slack at a parting of one and a half
+                    // zones).
+                    let mid = curve.point(m);
+                    let mid_within = if band.is_some() { reach } else { within };
+                    if face_foot(other.face, other.side, mid, budget, stop)?.distance > mid_within {
+                        continue;
+                    }
+                    let proved = band.is_some()
+                        || match pieces.first().map(|over| {
+                            curve_surface_gap(
+                                curve,
+                                over,
+                                other.face.surface(),
+                                Aim::Against(within),
+                                budget,
+                                stop,
+                            )
+                        }) {
+                            Some(Ok(gap)) => gap.exceeds(within) == Some(false),
+                            Some(Err(GapError::Undecided {
+                                why: Short::Stopped,
+                                ..
+                            })) => return Err(BooleanError::Cancelled),
+                            _ => false,
+                        };
+                    if proved {
+                        chosen = Some(pieces);
+                        break;
+                    }
+                }
+                let Some(pieces) = chosen else {
                     continue;
                 };
-                // A band's stretch runs inside the band, where the walls part by less than the
-                // zone: its middle is within the reach itself, with no slack for `n`'s gap (a
-                // stretch to the band's other ruling end, across the walls' parting, would tie
-                // with that slack at a parting of one and a half zones).
-                let mid = curve.point(over.mid());
-                let mid_within = if band { reach } else { within };
-                if face_foot(other.face, other.side, mid, budget, stop)?.distance > mid_within {
-                    continue;
-                }
-                let proved = band
-                    || match curve_surface_gap(
-                        curve,
-                        &over,
-                        other.face.surface(),
-                        Aim::Against(within),
-                        budget,
-                        stop,
-                    ) {
-                        Ok(gap) => gap.exceeds(within) == Some(false),
-                        Err(GapError::Undecided {
-                            why: Short::Stopped,
-                            ..
-                        }) => return Err(BooleanError::Cancelled),
-                        Err(_) => false,
-                    };
-                if !proved {
-                    continue;
-                }
                 let at = face_foot(other.face, other.side, p, budget, stop)?;
                 let mut on: [Vec<On>; 2] = [Vec::new(), Vec::new()];
                 let mut gap = foot.distance.max(at.distance);
@@ -4298,7 +4380,7 @@ fn edge_end(
                     // foot, as stage 3 merges an edge-edge contact.
                     let rim = ix.rims.get(1 - k).and_then(|r| r.get(&other.face.id()));
                     let near = match rim {
-                        Some(r) if band => r.near(ops, p, acc),
+                        Some(r) if band.is_some() => r.near(ops, p, acc),
                         _ => Vec::new(),
                     };
                     for (oe, oreach) in near {
@@ -4333,14 +4415,17 @@ fn edge_end(
                         on,
                         tangent: false,
                     },
-                    span: Span {
-                        side,
-                        edge: e,
-                        face: other.face.id(),
-                        t: over,
-                        ranged: false,
-                        read: reach,
-                    },
+                    spans: pieces
+                        .into_iter()
+                        .map(|t| Span {
+                            side,
+                            edge: e,
+                            face: other.face.id(),
+                            t,
+                            ranged: false,
+                            read: reach,
+                        })
+                        .collect(),
                 }));
             }
         }
