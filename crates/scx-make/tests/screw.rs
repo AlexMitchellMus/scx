@@ -28,7 +28,8 @@ use scx_check::{Class, Contacts, Scope};
 
 use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_make::{
-    LawPoint, MakeError, MeetingFault, Refusal, Screw, ScrewAxis, ScrewFault, Walls, screw,
+    LawPoint, Made, MakeError, MeetingFault, Refusal, Screw, ScrewAxis, ScrewFaces, ScrewFault,
+    Walls, screw,
 };
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -901,6 +902,48 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
     );
     assert!(bad.is_empty(), "{bad:?}");
     assert_volume(&b, &plain(), 96.0 * PI, "axis apart");
+}
+
+/// TG27 (solidcore #24205, `still`): a law whose every point is 0 is as still as no law, so a
+/// section with an edge on the axis builds the same coil, not the off-axis run. The 4 x 2
+/// rectangle from the axis out (Pappus `2 pi 3 . 8 . 2 = 96 pi`), law `[(0, 0), (3, 0)]`:
+/// builds, `96 pi`, and the same faces (wall pieces per edge, caps, face count) as no law.
+#[test]
+fn a_law_of_zeros_is_still_like_no_law() {
+    let rectangle = polygon(&[[0.0, -1.0], [4.0, -1.0], [4.0, 1.0], [0.0, 1.0]]);
+    let zero: &[(f64, f64)] = &[(0.0, 0.0), (3.0, 0.0)];
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let run = |law: &[(f64, f64)]| {
+            screw(
+                &region(core::slice::from_ref(&rectangle)),
+                &plain(),
+                ScrewAxis::of(&plain()),
+                &motion(8.0, 3.0, law, walls),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap()
+        };
+        let (free, held) = (run(&[]), run(zero));
+        assert_volume(
+            &held.body,
+            &plain(),
+            96.0 * PI,
+            &format!("zero law {walls:?}"),
+        );
+        assert_eq!(
+            held.body.faces().len(),
+            free.body.faces().len(),
+            "{walls:?}"
+        );
+        let pieces = |m: &Made<ScrewFaces>| -> Vec<usize> {
+            m.faces.walls[0].iter().map(Vec::len).collect()
+        };
+        assert_eq!(pieces(&held), pieces(&free), "{walls:?}");
+        assert_eq!(held.faces.start.len(), free.faces.start.len());
+        assert_eq!(held.faces.end.len(), free.faces.end.len());
+        // The edge on the axis has no wall in either.
+        assert_eq!(pieces(&held)[3], 0, "{walls:?}");
+    }
 }
 
 /// Sections that touch the axis where scx refuses: two runs on the axis and an arc or circle
