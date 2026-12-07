@@ -852,12 +852,15 @@ impl Run<'_> {
             let (lo, hi) = (cell.min(), cell.max());
             let (w, h) = (hi.x - lo.x, hi.y - lo.y);
             let (su, sv) = (a.du.mag() * w, a.dv.mag() * h);
-            // Halve along the side whose slope moves the range most (the longer when both
-            // are unbounded).
-            let along_u = if su.is_finite() && sv.is_finite() {
-                su >= sv
-            } else {
-                w >= h
+            // Halve along the side whose slope moves the range most; along the side whose
+            // slope has no enclosure where only one has (its part is too wide for it: a
+            // drafted wall's turning normal over a wide span of its generator, PF1689); the
+            // longer when both are unbounded.
+            let along_u = match (su.is_finite(), sv.is_finite()) {
+                (true, true) => su >= sv,
+                (false, true) => true,
+                (true, false) => false,
+                (false, false) => w >= h,
             };
             let (c0, c1) = if along_u {
                 let m = 0.5 * (lo.x + hi.x);
