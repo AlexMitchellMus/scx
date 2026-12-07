@@ -8,8 +8,8 @@ use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, PcurveWriteError};
 use scx_check::{Class, Scope};
 use scx_local::{
-    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
-    replace_faces,
+    LocalCause, LocalDefect, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported,
+    Replaced, replace_faces,
 };
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -937,19 +937,22 @@ fn turned_cylinder(c: [f64; 2], z0: f64, r: f64, h: f64, seam: f64) -> Brep {
 /// The cylinder r 10, 50 high (its seam at x), notched at each of `at` degrees round the axis
 /// by a cylinder r 1.2, 10 high from z 40 through the rim.
 fn notched(at: &[f64]) -> Brep {
-    at.iter().fold(turned_cylinder([0.0; 2], 0.0, 10.0, 50.0, 0.0), |b, d| {
-        let a = d.to_radians();
-        let notch = turned_cylinder([10.0 * a.cos(), 10.0 * a.sin()], 40.0, 1.2, 10.0, 0.0);
-        with_cx(|cx| scx_boolean::boolean(&b, &notch, scx_boolean::BooleanOp::Subtract, cx))
-            .unwrap()
-            .body
-    })
+    at.iter()
+        .fold(turned_cylinder([0.0; 2], 0.0, 10.0, 50.0, 0.0), |b, d| {
+            let a = d.to_radians();
+            let notch = turned_cylinder([10.0 * a.cos(), 10.0 * a.sin()], 40.0, 1.2, 10.0, 0.0);
+            with_cx(|cx| scx_boolean::boolean(&b, &notch, scx_boolean::BooleanOp::Subtract, cx))
+                .unwrap()
+                .body
+        })
 }
 
 /// The faces on a cylinder of radius `r` (about the +Z through any point).
 fn cylinders_of(b: &Brep, r: f64) -> Vec<FaceId> {
     b.faces()
-        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9))
+        .filter(
+            |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - r).abs() < 1e-9),
+        )
         .map(|f| f.id())
         .collect()
 }
@@ -1030,8 +1033,124 @@ fn notches_grown_into_each_other_keep_the_pcurve_defect_not_a_passed_seam() {
         let b = notched(&at);
         let e = replace(&b, &offset_walls(&b)).unwrap_err();
         assert!(
-            matches!(&e, LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Winds { .. }))),
+            matches!(
+                &e,
+                LocalError::Defect(LocalDefect::Pcurves(PcurveWriteError::Winds { .. }))
+            ),
             "notches at {at:?}: {e:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------- PF111: walls that touch
+
+/// The block `[-2, 2]^2 x [0, 1]` with the cylinders `pins` (centre, radius) down to z = -0.14
+/// and the boxes `ribs` (`[x0, x1, y0, y1]`) too, all united.
+fn block_on_pins(pins: &[([f64; 2], f64)], ribs: &[[f64; 4]]) -> Brep {
+    let union = |a: &Brep, b: &Brep| {
+        with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx))
+            .unwrap()
+            .body
+    };
+    let mut body = scx_make::block(
+        &Frame::new(
+            Point3::new(-2.0, -2.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [mm(4.0), mm(4.0), mm(1.0)],
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    for &(c, r) in pins {
+        body = union(&body, &turned_cylinder(c, -0.14, r, 0.14, 0.0));
+    }
+    for &[x0, x1, y0, y1] in ribs {
+        let rib = scx_make::block(
+            &Frame::new(
+                Point3::new(x0, y0, -0.14),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            [mm(x1 - x0), mm(y1 - y0), mm(0.14)],
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        body = union(&body, &rib);
+    }
+    body
+}
+
+/// The block's bottom, the plane face at z = 0 facing down.
+fn bottom_of(b: &Brep) -> FaceId {
+    bottom_of_at(b, 0.0)
+}
+
+/// The plane face at `z` facing down that has more than four edges.
+fn bottom_of_at(b: &Brep, z: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - z).abs() < 1e-12
+                    && p.frame().z().as_vec().z.abs() > 0.5
+                    && f.uses().count() > 4
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The block's bottom replaced by the plane `z = -d` (moved out by `d`, or in for `d < 0`) over
+/// feet that touch: the block is `4 x 4 x (1 + d)` and the feet stand `0.14 - d` below it, so
+/// the volume is `16 (1 + d) + (0.14 - d) a` for the feet's footprint `a`.
+fn bottom_moved_over_touching_feet(pins: &[([f64; 2], f64)], ribs: &[[f64; 4]], a: f64) {
+    let b = block_on_pins(pins, ribs);
+    close(vol(&b), 16.0 + 0.14 * a);
+    let bottom = bottom_of(&b);
+    // the bottom's loops pass a vertex twice (a touch), and still bound a region
+    assert_eq!(scx_local::touching_loops_hold(&b, bottom), Some(true));
+    for d in [0.07, -0.05] {
+        let done =
+            replace(&b, &[(bottom, plane(-d, -1.0))]).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        close(vol(&done.body), 16.0 * (1.0 + d) + (0.14 - d) * a);
+        assert_eq!(class(&done.body), Class::Solid, "d {d}");
+        let moved = bottom_of_at(&done.body, -d);
+        assert_eq!(
+            scx_local::touching_loops_hold(&done.body, moved),
+            Some(true),
+            "d {d}"
+        );
+    }
+}
+
+/// PF111 (the pin's #25285): three pins in a row, each touching the next along a vertical edge
+/// (r 0.07, centres 0.14 apart), under a block. The bottom's loop passes the two touch
+/// vertices twice: moved out 0.07 or in 0.05 the block is `4 x 4 x (1 + d)` and the pins' union
+/// stands `0.14 - d` below it, three disks.
+#[test]
+fn a_bottom_moved_past_three_pins_touching_in_a_row_builds_to_its_closed_form() {
+    let r = 0.07;
+    bottom_moved_over_touching_feet(
+        &[([0.0, -2.0 * r], r), ([0.0, 0.0], r), ([0.0, 2.0 * r], r)],
+        &[],
+        3.0 * PI * r * r,
+    );
+}
+
+/// PF111: a pin touching a flat side (a line wall against an arc): a rib `[1, 1.4] x [-1, 1]`
+/// and a pin r 0.07 tangent to its x = 1 side at y = 0. Same moves, the feet's footprint the
+/// rib `0.4 x 2` and the disk.
+#[test]
+fn a_bottom_moved_past_a_pin_touching_a_ribs_flat_side_builds_to_its_closed_form() {
+    let r = 0.07;
+    bottom_moved_over_touching_feet(
+        &[([1.0 - r, 0.0], r)],
+        &[[1.0, 1.4, -1.0, 1.0]],
+        0.8 + PI * r * r,
+    );
 }
