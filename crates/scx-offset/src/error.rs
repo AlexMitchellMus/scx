@@ -380,6 +380,15 @@ pub enum ShellWhy {
     /// The body's faces bound more than one pair of shells (a body already hollow, or
     /// several solids).
     Shells,
+    /// An inward shell with a feature standing on an open face that crosses onto a face
+    /// tangent to it (a boss over a round's tangent edge): the cavity reaching the open face's
+    /// plane would leave the feature held only along the curve where it meets that face, not
+    /// a manifold solid (the pin's `FeatureOverhangsOpening`, #25732; `crate::overhang`).
+    /// Decided from the input before anything is offset.
+    OverhangsRound {
+        /// The vertex where the feature's foot crosses the tangent edge.
+        vertex: VertexId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).

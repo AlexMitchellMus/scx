@@ -193,6 +193,17 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    // A feature standing on an opened face that overhangs a face tangent to it would be held
+    // only along a curve: refused by name, before the offset (the pin's #25732,
+    // `crate::overhang`).
+    if t < 0.0
+        && !open.is_empty()
+        && let Some(vertex) = crate::overhang::overhang_on_opening(body, open, cx)?
+    {
+        return Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+            ShellWhy::OverhangsRound { vertex },
+        )));
+    }
     let mark = cx.scratch.owed_mark();
     // A dome in several faces opens as one (`one_dome`).
     if let Some((whole, joined)) = one_dome(body, open, cx) {
