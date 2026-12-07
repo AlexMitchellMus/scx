@@ -50696,3 +50696,19 @@ leg behind it). Tests: `general_segments::an_s_cubic_whose_legs_span_less_than_a
 `a_cubic_whose_legs_span_past_a_half_turn_is_still_refused`. None removed. sampled: none.
 retries: none. slow-downs: none (a linear pass over at most a few legs, exact arithmetic as before).
 solidcore bugs: not checked against the pin's run. pin-shape: none.
+
+## PF1708 as built (12-06)
+
+`scx_p21::product::transformation` (the reader that decides which written item is `item_1`):
+a file may write `transform_item_1` in `rep_2`'s items (a non-conformant exporter habit), and
+the reader swaps the items on that evidence. The evidence was one-sided: `transform_item_1`
+held only by `rep_2` swapped, even when `transform_item_2` was held only by `rep_2` too. With
+both items in the assembly's representation (the repro: SolidCraft's `two_instance_assembly`
+with the part's placement moved into the assembly's rep) the child was placed inverted. Now a
+swap needs evidence for it and none for the written order; where the two items' evidence
+disagrees (both in one representation) they are read as ISO writes them, item_1 -> item_2.
+Test: `scx-step products::items_both_in_the_assemblys_representation_are_read_as_written`
+(both relationship directions; failed before the fix, translation -754 for +754). The swapped
+writing tests (`the_child_sits_at_the_parent_placement_...`) are unchanged and pass. None
+removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: not checked against
+the pin's run. pin-shape: none.

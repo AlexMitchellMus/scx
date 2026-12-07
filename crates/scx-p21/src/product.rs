@@ -964,8 +964,13 @@ fn transformation(
             .get(r)
             .is_some_and(|r| r.items.iter().any(|i| i.entity == item))
     };
-    let swapped = (holds(rep_2, written_1) && !holds(rep_1, written_1))
-        || (holds(rep_1, written_2) && !holds(rep_2, written_2));
+    // Both items listed in the one representation (the assembly's, say) say nothing about the
+    // order: one item's evidence for swapping is met by the other's for the written order, so
+    // the items are read as ISO writes them, `transform_item_1` in `rep_1`.
+    let only_in = |r: usize, o: usize, item: u64| holds(r, item) && !holds(o, item);
+    let for_swap = only_in(rep_2, rep_1, written_1) || only_in(rep_1, rep_2, written_2);
+    let for_written = only_in(rep_1, rep_2, written_1) || only_in(rep_2, rep_1, written_2);
+    let swapped = for_swap && !for_written;
     let (item_1, item_2) = if swapped {
         (written_2, written_1)
     } else {
