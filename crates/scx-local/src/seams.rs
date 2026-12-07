@@ -24,6 +24,8 @@ use scx_brep::{Brep, Changes, Face, FaceId};
 use scx_num::cert::Owed;
 use scx_surface::Surface;
 
+pub(crate) mod poles;
+
 /// A body with its asked faces' seams turned clear of their loops.
 pub(crate) struct Cleared {
     /// The turned body.

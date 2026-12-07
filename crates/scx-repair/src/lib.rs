@@ -38,13 +38,14 @@ mod rebuild;
 mod repair;
 mod sew;
 mod sliver;
+mod tighten;
 
 pub use centre::centre_wide_vertices;
 pub use error::{
     CentreCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause, RepairDefect,
     RepairError, SewCause,
 };
-pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
+pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items, squeezed_into};
 pub use hold::hold_gaps;
 pub use patch::{
     Continuity, Fill, Hole, Join, Matched, Patched, patch_holes, patch_loop, patch_on_face,

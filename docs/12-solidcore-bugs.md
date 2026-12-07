@@ -153,6 +153,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`conic-evaluation-through-degrees`](#conic-evaluation-through-degrees): points on circles and ellipses lose digits as the angle grows.
 - [`bernstein-roots-inexact-and-repeated`](#bernstein-roots-inexact-and-repeated): roots of a Bernstein polynomial lose digits, repeat or come out of order.
 - [`polynomial-roots-miscounted`](#polynomial-roots-miscounted): quadratic, cubic and quartic equations get the wrong number of roots near double roots.
+- [`sin-cos-reduction-by-point-tau`](#sin-cos-reduction-by-point-tau): the certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.
 
 **Differences by choice**
 
@@ -1485,6 +1486,17 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 - scx: right; all 34 recorded failures pass.
 - Evidence: research 71 (summary and §5); research 87, QK11.
 - Seen: earlier pin. One case, #22595, has since been fixed in solidcore.
+
+### `sin-cos-reduction-by-point-tau`
+
+**The certified sine and cosine reduce by the double nearest a quarter turn as if it were exact, so an enclosure can miss the truth.**
+
+- Input: `blend::fillet_section::interval::sin_cos_certified` of the point angle `FRAC_PI_2` (the double nearest pi/2). It subtracts `quadrant * (TAU / 4)` with `TAU` the double, taken as a point interval, but the double `TAU` lies 2.449e-16 below 2 pi, so each quadrant is reduced by 6.12e-17 too little. Here the remainder is exactly 0, and the cosine comes back as the point 0.
+- Truth: the closed form. `cos(fl(pi/2)) = pi/2 - fl(pi/2) = 6.123233995736766e-17` to the digits shown, which the pin's enclosure `[0, 0]` leaves out. At larger quadrants the miss grows as `quadrant * 6.12e-17`, unless the product's outward rounding happens to cover it.
+- solidcore: the enclosure misses the truth by up to `quadrant * 6.12e-17`. It is used by the sheet-metal development (`develop/edge.rs` `Pose::at` and the edge spans, `develop/spiral.rs`), whose certified bounds are far wider, so no wrong result has been seen.
+- scx: the interval `Trig::sin_cos` (scx-num `trig.rs`) takes each end's correctly rounded sine and cosine, widened, and widens the quadrant test, so its enclosure holds the truth; scx-sheetmetal's `Pose::at` and edge spans use it.
+- Evidence: by reading at pin 303f928276 (no pin probe run); research 88 "sheetmetal slice 3".
+- Seen: pin 303f928276.
 
 ## Differences by choice
 

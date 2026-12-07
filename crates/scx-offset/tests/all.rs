@@ -11,6 +11,7 @@ mod draft_rounded_rim;
 mod draft_standing;
 mod ec1_probe;
 mod ec3_matrix;
+mod half_ball_poles;
 mod holed_plate;
 mod near_records;
 mod nurbs_revolution_route;
