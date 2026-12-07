@@ -53645,3 +53645,21 @@ retries: BL44 (Owed::ScxRetry, RD68) removed; none added. `centre_distances` ski
 retries: BL44 (Owed::ScxRetry, RD68) removed; none added. A centre not solved at a probe counts as one that may fold (route input, declared). slow-downs: per curved centre-start run, up to two zero searches (pt9) plus one edge read and station solve per probe where `κ far` reaches 1 (none where it does not); measured as above, r5's +12.45G needs an SD row (asked). sampled: none. solidcore bugs: none. pin-shape: none.
 
 **Open finding (not chased).** b27 r1.0: scx 5574.282840083, pin 5574.282822720; diff 1.74e-5 abs (3.1e-9 rel), 5.6x the round face's band (acc 4.09e-7 x area 7.512 = 3.07e-6), inside the body's band from its 4e-5 input faces (7.9e-2).
+
+## blend-pt11 slice 1 as built (12-06): PF1724 fold decision at an end with no speed; SD138 split and cut
+
+**The zero-speed hang.** `zero_speed_spine::a_curved_edge_with_no_speed_at_an_end_rounds_as_its_arc` (0.2 s on main) ran past ten minutes on pt10's tip. Profiled (perf): all of it in `Curve::property_zeros` (`Search::piece`, hull blossoms, interval products down to `product_subnormal`). At an end with no speed (row PF1246, `Lead` with `EndTurn::Finite`) the curvature `|C' x C''| / |C'|^3` is `0 / 0`; its enclosure is unbounded on every piece touching the end, and the search halved toward it into the subnormal floats. Not `bend()` and not the march: the decision's zero search.
+
+**Change.** `moving` holds the run the decision reads in from such an end by `δ = sqrt(2 tol / |D(t0)|)` (`C' = |t - t0| D`, so the edge moves `tol` over `δ`: within the kernel's tolerance of one point). Held in, the enclosures (`enclose_derivs_over`) are still loose near a knot span's end (not its start) where `C'` runs to zero: on the arc's `Still::End` run, `[0.5, 0.999]` took 1.9 s and `[0.5, 0.9994]` 8.8 s read forward, under 1 ms on the reversed curve. So a still high end's half of the run is searched on the reversed curve (`NurbsCurve::reversed`, parameter `-t`) and its zeros read back. Both are chosen up front from the spine's structure; no retry. The evaluator's asymmetry near a span's end is an scx-curve matter (follow-up row asked of the coordinator).
+
+**SD138 split.** report-peg-front-and-concave-rounds-together-r5, instructions:u, whole case, one core, best of 3 (main f04db40f2 25.80G; pt10's decision 38.26G; the same build with the decision skipped 25.80G, the route as main's): the decision is all of the +12.46G. Timed inside it: the zero searches about 1.02 s of it (far `κ` search 12,600 pieces, near 7,400, per call; the decision runs twice for edge 18), the four probes and two end solves under 0.4 ms in all. The search for `κ near`, which can only turn a fold found into none, now runs only after a probe finds one: 38.26G -> 33.84G (+31% on main, was +48%). The far search's remaining cost is its spline edge's `κ r` lying near 1 over a long stretch; not cut further without a looser search tolerance (not allowed).
+
+**Main's fillets_pin_tests_count was stale.** A bless with main's trace.rs (f04db40f2) moves pt-2e2e, pt-9e99, pt-fae4 (ScxRetry -> unowed) and pt-6e2a, pt-c7cf (RibTrace -> unowed); re-blessed in its own commit. Against that, the branch moves only pt-0949 (unsupported trace_stalled -> built, owed ScxRetry from another site), pt-3632 and pt-a284 (unsupported -> built).
+
+**Census.** t_rig `fillets/` passes against rig_count.txt (pre-rebase tip). scx-blend: see the slice report.
+
+**Tests.** Added `trace::tests::a_run_read_from_its_high_end_decides_as_read_forward` (a NURBS ellipse quarter decides the same read forward and from its high end, every probe within the run). The zero-speed arc test is the hang's guard (4.09G against main's 4.05G). None removed.
+
+retries: none added (BL44's ScxRetry was removed in pt9). slow-downs: SD138 r5 +31% (25.80G -> 33.84G), the far curvature search; the zero-speed arc test +1.1%. sampled: none. solidcore bugs: none. pin-shape: none.
+
+**Open finding (not chased).** b27 r1.0 scx 5574.282840083 vs pin 5574.282822720 (1.74e-5, 5.6x the round face's band), as pt10.
