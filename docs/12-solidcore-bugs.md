@@ -55,6 +55,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 - [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
+- [`slid-edge-self-crossing-unchecked`](#slid-edge-self-crossing-unchecked): an edge slid along a direction it crosses itself along is built as a sheet that crosses itself.
 - [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
@@ -666,6 +667,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: returns a body of one face with an area of 7e-15. Its own check finds two faults in it.
 - scx: refuses it (`LoftRefusal::Folded`).
 - Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`; research 88, "PF123 slice 1 as built".
+- Seen: current pin.
+
+### `slid-edge-self-crossing-unchecked`
+
+**An edge slid along a direction it crosses itself along is built as a sheet that crosses itself.**
+
+- Input: a wire of the cubic Bezier through the control points (0, 0, 0), (3, 3, 0), (-1, 3, 0), (2, 0, 0), slid 3 along +z (`non_manifold_sweep` with the edge selected, with and without merging).
+- Truth: the curve's `y = 9 t (1 - t)` and `x = 9 t - 21 t^2 + 14 t^3` take the same values at the two parameters with `t (1 - t) = 1/7`, `t = (1 -+ sqrt(3/7)) / 2`, both at (1, 9/7). Seen along z the curve crosses itself there, so its extrusion crosses itself along the whole ruling x = 1, y = 9/7, z in [0, 3]: no face.
+- solidcore (303f928276, probe by ledger-sweep-10): builds one face, and its own check at `CheckLevel::Level2` reports no failure. Cause: `check_curve_sweep` (`trans_sweep_geometry.rs`) asks only whether the curve's tangent lies along the slide anywhere; nothing asks whether the curve meets itself seen along the slide.
+- scx: refuses it (`SweepSolidUnsupported::SlidEdge`): a slid edge is built only where it is proved one way across its chord, a convex chain of conics, or simple span by span seen along the slide (`sweep_selected::slid_form`).
+- Evidence: `crates/scx-make/tests/sweep_selected.rs::a_wire_that_crosses_itself_seen_along_the_slide_is_named`; research 88, ledger-sweep-9 slice 2 and ledger-sweep-10 slice 1.
 - Seen: current pin.
 
 ### `loft-crosses-its-own-end`

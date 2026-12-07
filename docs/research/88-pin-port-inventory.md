@@ -60457,3 +60457,31 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+## ledger-sweep-10 slice 1 as built (12-06, area-ledger-sweep10-1): a sheet standing on a solid's edge, checked (PF1963)
+
+The pin has no face-crossing check (research 74: `FacesCross` is new), so there is no pin route to follow;
+the work is scx-check's own cost.
+
+- Cause: scx-check's contact classifier (`fold`, CK3's leaving test) and the bands beside shared edges
+  (`cross::band`) read only two-fin edges. A sheet slid off a solid's edge (`sweep_selected`) stands on an
+  edge of three fins, so the prism's wall and the sheet were neither classified nor banded, and the general
+  intersector was asked about the whole pair along their common rim. The half-ellipse NURBS wall and the sheet
+  slid straight up are one translational surface parted at that rim: 18.5M budget units, about 300 s, in one
+  ask (scx_ssi survey, roots and halving along the rim); slid aslant (a crease) about 18 s.
+- Change: `fold`, `parting` and the leaving reads take the pair's two faces and read their own fins
+  (`leavings_of`: one use of each face on the edge; a two-fin edge reads as before). How two faces leave an
+  edge is theirs alone, so a crease or a smooth joint on an edge of more fins is classified and banded as on a
+  two-fin edge, by the same proof (`band` module doc). Where the pair's fins on such an edge tie or cannot be
+  read, the edge is left to the search as before, not taken as tangent (no new undecided verdicts). Decided
+  from the geometry before anything is asked; no tolerance, budget or retry changed.
+- Cost (instructions:u, pinned core, the slid half-ellipse prism built and fully checked, minus the build
+  alone): straight up 1.488e8 after, 3.064e12 before (one run, about 300 s and 18.5M budget units);
+  aslant 1.989e8 after, 1.2475e11 before (one run; op alone 4.79e6 both). Pairs on two-fin edges are read
+  exactly as before.
+- Tests: scx-make `a_half_ellipse_slid_out_of_its_plane_sweeps_its_extrusion` now runs the full check on both
+  slides (clean); new `a_wire_that_crosses_itself_seen_along_the_slide_is_named` (the looped cubic wire slid
+  up refuses `SlidEdge`; docs/12 `slid-edge-self-crossing-unchecked`, the pin probed at 303f928276: it builds
+  the one-face self-crossing sheet and its Level2 check passes it, with and without merging). Removed: none.
+- sampled: none. retries: none. slow-downs: none measured; pairs on edges of more than two fins now run the
+  band proof before their asks (a proof per such shared edge), measured above as a net saving on the only
+  cases probed. solidcore bugs: `slid-edge-self-crossing-unchecked` (new docs/12 entry). pin-shape: none.
