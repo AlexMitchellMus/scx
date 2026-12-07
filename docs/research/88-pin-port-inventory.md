@@ -56014,3 +56014,12 @@ sampled: none. retries: none. slow-downs: no code changed; measured existing cos
 - sampled: none. retries: none. solidcore bugs: none.
 - slow-downs: none on built cases; this route is new work only on cases refused before.
 - pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
+
+## ledger-offset-6 slice 4 (12-06, area-ledger-offset-6-4): closed_thicken helpers and the edgeuse periodic hooks decided
+
+Ledger only.
+- `closed_thicken::single_closed_shell` and `orient_closed_sheet_outward` -> not needed. They exist for the pin's region swap, which turns an inward-facing closed sheet outward before its shell executive. An scx face reads its sides from region solidity, and the record reader orients a closed shell, so there is nothing to swap. scx's closed thicken is `shell` with no open face, or `offset_sheet` then `shell` (the `thicken_closed_symmetric` row, `tests/thicken_closed.rs`).
+- `closed_thicken::replace_implicit_offsets_simple` and `make_edges_exact_simple` -> not needed. They are attribute-keeping wrappers. scx builds offsets in closed form or on certified nets, its edges are exact when built, and its lineage is in `Changes`.
+- `edgeuse` `note_periodic_pending`, `take_periodic_pending` and `note_pending_periodic_mate` (#22792) -> replaced by `scx_offset::seams::clear`, as the trait's own rows already are.
+- Left: `eliminated_strip` and `edgeuse::strip_rails` belong to PF1869 (ledger-offset-5); `step_gaps` is held (PF1894); `crossing_loops` belongs to ledger-offset-8.
+- tests: none added, none removed. cost: none. sampled, retries, slow-downs: none. solidcore bugs: none. pin-shape: none.
