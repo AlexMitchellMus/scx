@@ -31,3 +31,8 @@ off straight.
 are a plate whose end is an R 21 concave arc meeting the side at a knife edge, 10 mm tall, its
 arc's top edge chamfered 0.5 and 1 (`Chamfer::Equal`, chord section): the chamfer's 45 degree
 cone runs out to the knife edge's tip. Made with scx's own extrude and blend.
+
+`sheet_turned_over_l.txt`, `sheet_turned_over_flat.txt` and `sheet_turned_over_arc.txt`
+(`tests/unmeshed.rs`) are two-face sheets (two lines at a right angle, two in line, a line then
+a quarter arc of radius 5) extruded 10 mm with scx's `extrude_sheet`, their first face turned
+over with `Draft::turn_over`: the edge between the faces has its two fins running the same way.

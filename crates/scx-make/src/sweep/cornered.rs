@@ -26,7 +26,8 @@
 //!   `joined_runs`), each meeting the next across its mitre plane.
 //!
 //! The walls are named through the cuts and the union ([`SweepFaces::walls`], by given
-//! piece); a lead's walls are not a piece's. A wall the cuts take whole is
+//! piece); a lead's walls are not a piece's: what is left of them is named by corner
+//! ([`SweepFaces::corners`], PF1706), as are an open chain's gap fills. A wall the cuts take whole is
 //! [`Unsupported::CornerWallLost`].
 //!
 //! **Sheets** (an open chain's walls, [`sweep_open`](crate::sweep_open), KC-18; SolidCraft's
@@ -59,7 +60,7 @@ use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean, boolean_all, trim};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
+use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -67,10 +68,11 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
+use scx_surface::Surface;
 
 use super::ends::{kept, taken};
 use super::gap;
-use super::walls::{self, Profile, SweepFaces, reach, renamed};
+use super::walls::{self, CornerFaces, Profile, SweepFaces, reach, renamed};
 use crate::Made;
 use crate::block::block;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
@@ -378,6 +380,75 @@ pub(super) struct Part {
     /// Walls that may be buried in another part (a bend's side, module `bent`): `None`
     /// where the part has no face for the segment or a union buried it.
     pub(super) loose: Vec<LooseWalls>,
+    /// The faces at the cut corners that are no piece's wall ([`SweepFaces::corners`]), each
+    /// with every face a cut or a union made of it.
+    pub(super) at_corners: Vec<AtCorner>,
+}
+
+/// A face at a cut corner ([`SweepFaces::corners`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AtCorner {
+    /// The corner's number ([`Stop::Corner`]).
+    corner: usize,
+    /// A lead's wall, by `(loop, segment)`, or `None` for a face on the mitre plane.
+    lead: Option<(usize, usize)>,
+    face: FaceId,
+}
+
+/// `at` with each face taken by `map` to every face made of it.
+fn descended(at: Vec<AtCorner>, map: &impl Fn(FaceId) -> Vec<FaceId>) -> Vec<AtCorner> {
+    at.into_iter()
+        .flat_map(|a| {
+            map(a.face)
+                .into_iter()
+                .map(move |face| AtCorner { face, ..a })
+        })
+        .collect()
+}
+
+/// Every face of a Boolean's left operand's face `f` in its result: `f` where it stays, the
+/// face it merged into, and each piece made of it.
+fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = changes
+        .faces
+        .merged
+        .iter()
+        .filter(|m| m.absorbed.contains(&f))
+        .map(|m| m.survivor)
+        .chain(
+            changes
+                .faces
+                .created
+                .iter()
+                .filter(|(_, os)| os.contains(Origin::Face(f)))
+                .map(|(id, _)| *id),
+        )
+        .collect();
+    if out.is_empty() && !changes.faces.removed.contains(&f) {
+        out.push(f);
+    }
+    out
+}
+
+/// Every face of a Boolean's right operand's (operand 1) face `g` in its result: each piece
+/// made of it and the face it merged into.
+fn taken_all(changes: &Changes, g: FaceId) -> Vec<FaceId> {
+    let o = Origin::Operand(Operand::from_raw(1), Entity::Face(g));
+    changes
+        .faces
+        .created
+        .iter()
+        .filter(|(_, os)| os.contains(o))
+        .map(|(id, _)| *id)
+        .chain(
+            changes
+                .faces
+                .merged
+                .iter()
+                .filter(|m| m.taken.contains(&o))
+                .map(|m| m.survivor),
+        )
+        .collect()
 }
 
 /// A path piece's index and its walls that may be buried, `[loop][segment]`.
@@ -796,6 +867,25 @@ fn swept(
                 .unwrap_or(s)
         };
         let made = walls::built(profile, &frame, &route, doc).map_err(|e| renamed(e, index))?;
+        // the leads' walls, by the corner each runs past (module docs: a lead's walls are
+        // not a piece's)
+        let mut leads = Vec::new();
+        for (m, k) in [(entry, 0), (exit, lead_in + given.len())] {
+            let (Some(m), Some(loops)) = (m, made.faces.walls.get(k)) else {
+                continue;
+            };
+            for (l, segs) in loops.iter().enumerate() {
+                for (g, w) in segs.iter().enumerate() {
+                    for face in faces_of(w) {
+                        leads.push(AtCorner {
+                            corner: m.corner,
+                            lead: Some((l, g)),
+                            face,
+                        });
+                    }
+                }
+            }
+        }
         let walls: Vec<PieceWalls> = made
             .faces
             .walls
@@ -810,12 +900,14 @@ fn swept(
             continue;
         };
         let mut boxes = Vec::with_capacity(2);
+        let cut_corners: Vec<Mitre> = entry.into_iter().chain(exit).collect();
         if let Some(m) = entry {
             boxes.push(section(start).cutter(&m, false, -t0.as_vec(), pre, arc(head))?);
         }
         if let Some(m) = exit {
             boxes.push(section(end).cutter(&m, true, t1.as_vec(), post, arc(tail))?);
         }
+        let mut mitres = Vec::new();
         let (body, map_changes) = match profile {
             Profile::Region(_) => {
                 let mut blocks = Vec::with_capacity(boxes.len());
@@ -825,6 +917,17 @@ fn swept(
                 let rest: Vec<&Brep> = blocks.iter().collect();
                 let done =
                     boolean_all(&made.body, &rest, BooleanOp::Subtract, cx).map_err(joined)?;
+                // what the boxes leave on the run: its faces on the mitre planes
+                for (face, os) in &done.changes.faces.created {
+                    if os.iter().any(|o| matches!(o, Origin::Operand(..))) {
+                        let corner = on_mitre(&done.body, *face, &cut_corners)?;
+                        mitres.push(AtCorner {
+                            corner,
+                            lead: None,
+                            face: *face,
+                        });
+                    }
+                }
                 (done.body, vec![done.changes])
             }
             Profile::Chain(chain) => {
@@ -882,8 +985,18 @@ fn swept(
             }
             at
         };
+        let map_all = |f: FaceId| {
+            let mut at = vec![f];
+            for ch in &map_changes {
+                at = at.into_iter().flat_map(|g| kept_all(ch, g)).collect();
+            }
+            at
+        };
+        let mut at_corners = descended(leads, &map_all);
+        at_corners.extend(mitres);
         parts.push(Part {
             loose: Vec::new(),
+            at_corners,
             walls: carried(walls, &map)?,
             start: if run.entry.is_none() {
                 made.faces.start.and_then(map)
@@ -941,7 +1054,7 @@ fn swept(
                         part.body = body;
                     }
                 }
-                gaps.extend(filled.faces);
+                gaps.extend(filled.faces.into_iter().map(|g| (m.corner, g)));
             }
             // perf: a general (cubic, Bézier, ellipse) chain crossing the mitre plane next to an
             // arc: the stitch's `tightened` gap search (curve_curve_gap to 1e-9) on the arriving
@@ -953,12 +1066,22 @@ fn swept(
             // the leaving run's lead): the bent chain tilted 0.1, up then a quarter facing back,
             // 35.1G instructions against the app's 81M (430x, the stitch 2.4 s of it; the app
             // sews over the gap), its mirror 29.2G (both refused before); SD87 for
-            parts.extend(gaps.into_iter().map(|body| Part {
-                body,
-                walls: Vec::new(),
-                start: None,
-                end: None,
-                loose: Vec::new(),
+            parts.extend(gaps.into_iter().map(|(corner, body)| {
+                Part {
+                    at_corners: body
+                        .faces()
+                        .map(|f| AtCorner {
+                            corner,
+                            lead: None,
+                            face: f.id(),
+                        })
+                        .collect(),
+                    body,
+                    walls: Vec::new(),
+                    start: None,
+                    end: None,
+                    loose: Vec::new(),
+                }
             }));
             sewn(parts, cx)?
         }
@@ -978,15 +1101,107 @@ fn swept(
             }))
         })
         .collect::<Result<Vec<_>, MakeError>>()?;
+    // each cut corner by the piece leaving it
+    let leaving_piece: BTreeMap<usize, usize> = runs(&c)
+        .iter()
+        .filter_map(|r| Some((r.entry?.corner, *r.pieces.first()?)))
+        .collect();
+    let caps = [whole.start, whole.end];
+    let corners = corner_faces(&whole.body, &whole.at_corners, caps, &walls, &leaving_piece);
     Ok(Made {
         body: whole.body,
         faces: SweepFaces {
             start: whole.start,
             end: whole.end,
             walls,
+            corners,
             basis: None,
         },
     })
+}
+
+/// The faces of a [`Wall`].
+fn faces_of(w: &Wall) -> Vec<FaceId> {
+    match *w {
+        Wall::Face(f) => vec![f],
+        Wall::Split { before, after } => vec![before, after],
+        Wall::OnAxis | Wall::Buried => Vec::new(),
+    }
+}
+
+/// The corner of `cuts` on whose mitre plane the face `face` of `body`, made of a cutter box,
+/// lies: the one whose plane is nearest the face's plane when the run is cut at both ends (a
+/// box leaves faces on its mitre plane only).
+fn on_mitre(body: &Brep, face: FaceId, cuts: &[Mitre]) -> Result<usize, MakeError> {
+    let absent = || {
+        MakeError::Defect(Defect::Absent(Absent {
+            entity: Entity::Face(face),
+        }))
+    };
+    // a box's faces are planes, and a Boolean keeps a face's surface
+    let origin = match body.face(face).ok_or_else(absent)?.surface() {
+        Surface::Plane(p) => p.frame().origin(),
+        _ => return Err(MakeError::Defect(Defect::PlaneFrame)),
+    };
+    let mut best: Option<(f64, usize)> = None;
+    for m in cuts {
+        let (n, ..) = m.frame()?;
+        let d = (origin - m.at).dot(n).abs();
+        if best.is_none_or(|(b, _)| d < b) {
+            best = Some((d, m.corner));
+        }
+    }
+    best.map(|(_, c)| c)
+        .ok_or(MakeError::Defect(Defect::Interval))
+}
+
+/// [`SweepFaces::corners`] from the faces at the corners of the united or sewn `body`: each
+/// face of it no piece's wall and no cap, by the piece leaving its corner.
+fn corner_faces(
+    body: &Brep,
+    at: &[AtCorner],
+    caps: [Option<FaceId>; 2],
+    walls: &[Vec<Vec<Wall>>],
+    leaving_piece: &BTreeMap<usize, usize>,
+) -> Vec<CornerFaces> {
+    let named: Vec<FaceId> = walls
+        .iter()
+        .flatten()
+        .flatten()
+        .flat_map(faces_of)
+        .chain(caps.into_iter().flatten())
+        .collect();
+    let mut by: BTreeMap<usize, CornerFaces> = BTreeMap::new();
+    let mut seen: Vec<FaceId> = Vec::new();
+    for a in at {
+        if named.contains(&a.face) || seen.contains(&a.face) || body.face(a.face).is_none() {
+            continue;
+        }
+        seen.push(a.face);
+        let piece = leaving_piece.get(&a.corner).copied().unwrap_or(0);
+        let c = by.entry(piece).or_insert_with(|| CornerFaces {
+            piece,
+            leads: Vec::new(),
+            mitre: Vec::new(),
+        });
+        match a.lead {
+            Some((l, g)) => {
+                if c.leads.len() <= l {
+                    c.leads.resize(l + 1, Vec::new());
+                }
+                if let Some(segs) = c.leads.get_mut(l) {
+                    if segs.len() <= g {
+                        segs.resize(g + 1, Vec::new());
+                    }
+                    if let Some(faces) = segs.get_mut(g) {
+                        faces.push(a.face);
+                    }
+                }
+            }
+            None => c.mitre.push(a.face),
+        }
+    }
+    by.into_values().collect()
 }
 
 /// A point of a run's own walls, clear of its mitres: the chain's first segment's middle
@@ -1078,6 +1293,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     let changes = &done.done.changes;
     let body = &done.done.body;
     let mut walls = Vec::new();
+    let mut at_corners = Vec::new();
     for (k, p) in parts.into_iter().enumerate() {
         let map = |f: FaceId| {
             if k == 0 {
@@ -1087,6 +1303,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
             }
         };
         walls.extend(carried(p.walls, &map)?);
+        at_corners.extend(descended(p.at_corners, &|f| map(f).into_iter().collect()));
     }
     Ok(Part {
         body: done.done.body,
@@ -1094,6 +1311,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
         start: None,
         end: None,
         loose: Vec::new(),
+        at_corners,
     })
 }
 
@@ -1107,9 +1325,12 @@ pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError
     walls.extend(carried(b.walls, &right)?);
     let mut loose = loosely(a.loose, &left);
     loose.extend(loosely(b.loose, &right));
+    let mut at_corners = descended(a.at_corners, &|f| kept_all(changes, f));
+    at_corners.extend(descended(b.at_corners, &|g| taken_all(changes, g)));
     Ok(Part {
         walls,
         loose,
+        at_corners,
         // the start cap is the first run's, the end cap the last's: one side holds each
         start: match a.start {
             Some(f) => left(f),
