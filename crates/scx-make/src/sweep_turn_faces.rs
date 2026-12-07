@@ -264,7 +264,7 @@ fn characteristic(face: Face<'_>, c: Point3, k: Vec3) -> Result<Vec<Surface>, Sw
             *s.frame(),
             Profile::Cone {
                 r0: s.radius().mm(),
-                t: s.slope(),
+                t: crate::sweep_envelope::slope_up(s),
             },
         ),
         Surface::Torus(s) => (

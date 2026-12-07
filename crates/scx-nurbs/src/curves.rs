@@ -213,13 +213,18 @@ impl<const D: usize> CompatibleCurves<D> {
     /// Every curve with the knot `u` inserted `times` times: [`NurbsCurve::insert_knot`] of
     /// each, with the same conditions and errors.
     pub fn insert_knot(&self, u: f64, times: usize) -> Result<Self> {
+        self.insert_knot_with(u, times, Factors::Complement)
+    }
+
+    /// [`CompatibleCurves::insert_knot`] with the factors `factors`.
+    fn insert_knot_with(&self, u: f64, times: usize, factors: Factors) -> Result<Self> {
         let multiplicity = self.knots.check_insertion(u, times)?;
         if times == 0 {
             return Ok(self.clone());
         }
         let knots = self.knots.inserted(u, times)?;
         let plan = Insertion {
-            factors: Factors::Complement,
+            factors,
             knots: self.knots.knots(),
             degree: self.degree(),
             span: self.knots.span_of(u, Approach::Above),
@@ -271,10 +276,26 @@ impl<const D: usize> CompatibleCurves<D> {
     /// The pieces of every curve below and above `u`: [`NurbsCurve::split`] of each, with
     /// the same conditions and errors.
     pub fn split(&self, u: f64) -> Result<(Self, Self)> {
+        self.split_with(u, Factors::Complement)
+    }
+
+    /// [`CompatibleCurves::split`] inserting with the direct factors: [`NurbsCurve::split`]
+    /// as [`NurbsCurve::trimmed_direct`] cuts (the pin's `eval::pcurve::insert_guide_knot`,
+    /// which its guide restriction `segment_guide` cuts each row of a chart with, PF1828).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`CompatibleCurves::split`].
+    pub fn split_direct(&self, u: f64) -> Result<(Self, Self)> {
+        self.split_with(u, Factors::Direct)
+    }
+
+    /// [`CompatibleCurves::split`] inserting with the factors `factors`.
+    fn split_with(&self, u: f64, factors: Factors) -> Result<(Self, Self)> {
         self.knots.check_inside(u)?;
         let p = self.degree();
         let missing = p.saturating_sub(self.knots.multiplicity(u));
-        let full = self.insert_knot(u, missing)?;
+        let full = self.insert_knot_with(u, missing, factors)?;
         let knots = full.knots.knots();
         let first = knots.partition_point(|&k| k < u);
         let after = knots.partition_point(|&k| k <= u);
