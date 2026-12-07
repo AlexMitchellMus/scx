@@ -349,7 +349,7 @@ pub(crate) enum Splitter {
 }
 
 /// A silhouette's parameter at a point, and the point's distance from it.
-fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
+pub(crate) fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
     match curve {
         SilhouetteCurve::Line(l) => {
             let dir = l.direction();
@@ -444,7 +444,14 @@ impl Run<'_, '_> {
         let (accuracy, rims) = (*accuracy, &state.rims);
         let candidates = match surface {
             Surface::Plane(_) => Vec::new(),
-            Surface::Torus(t) => contour::candidates(id, t, view, rims)?,
+            Surface::Torus(t) => {
+                let mut crossed = contour::Crossed::new();
+                for rim in rims.iter().filter(|r| matches!(r.curve, Curve::Nurbs(_))) {
+                    let c = contour::nurbs_edge::crossings(rim, t, view, self.budget, self.stop)?;
+                    crossed.insert(rim.edge, c);
+                }
+                contour::candidates(id, t, view, rims, &crossed)?
+            }
             s => match ruled_or_round(id, s, view, fbox)? {
                 Some(c) => c,
                 // A NURBS surface `recognize` left as one, or a kind added later.

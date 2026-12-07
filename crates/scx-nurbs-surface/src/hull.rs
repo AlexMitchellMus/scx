@@ -204,29 +204,50 @@ pub(crate) struct Kept {
     lines: [Vec<f64>; 2],
     /// Each rectangle's hull, `u` spans outer: `None` inside where it has none.
     cells: Vec<OnceLock<Option<Arc<Hull>>>>,
+    /// Each rectangle's Bézier patch, `u` spans outer, blossomed alone on first use
+    /// ([`patch_at`]): `None` inside where [`patches`] leaves it out (PF1931).
+    patches: Vec<OnceLock<Option<Arc<Patch>>>>,
     whole: OnceLock<Option<Arc<Hulls>>>,
 }
 
 impl Kept {
     fn new(n: &NurbsSurface<3>) -> Option<Self> {
         let [(su, us), (sv, vs)] = span_grid(n)?;
-        let cells = (0..su.len() * sv.len()).map(|_| OnceLock::new()).collect();
+        let count = su.len() * sv.len();
+        let cells = (0..count).map(|_| OnceLock::new()).collect();
+        let patches = (0..count).map(|_| OnceLock::new()).collect();
         Some(Self {
             spans: [su, sv],
             lines: [us, vs],
             cells,
+            patches,
             whole: OnceLock::new(),
         })
     }
 
-    /// The hull of rectangle `(iu, iv)`, blossomed alone on first use ([`patch_at`], bit for
-    /// bit [`patches`]'s).
+    /// The Bézier patch of rectangle `k` (`u` spans outer), blossomed alone on first use
+    /// ([`patch_at`], bit for bit [`patches`]'s) and kept.
+    fn patch(&self, n: &NurbsSurface<3>, k: usize) -> Option<Arc<Patch>> {
+        let [su, sv] = &self.spans;
+        let (iu, iv) = (k.checked_div(sv.len())?, k.checked_rem(sv.len())?);
+        self.patches
+            .get(k)?
+            .get_or_init(|| patch_at(n, *su.get(iu)?, *sv.get(iv)?).map(Arc::new))
+            .clone()
+    }
+
+    /// The hull of rectangle `(iu, iv)`, built on first use from its patch: the kept one
+    /// where [`Kept::patch`] already holds it, else blossomed alone and not kept (bit for bit
+    /// the same), so a caller that reads only hulls keeps no patch.
     fn cell(&self, n: &NurbsSurface<3>, iu: usize, iv: usize) -> Option<Arc<Hull>> {
         let [su, sv] = &self.spans;
         let k = iu * sv.len() + iv;
         self.cells
             .get(k)?
             .get_or_init(|| {
+                if let Some(kept) = self.patches.get(k).and_then(OnceLock::get) {
+                    return Hull::of(kept.as_deref()?, 0.0).map(Arc::new);
+                }
                 let p = patch_at(n, *su.get(iu)?, *sv.get(iv)?)?;
                 Hull::of(&p, 0.0).map(Arc::new)
             })
@@ -299,6 +320,18 @@ impl NurbsSurface<3> {
     #[must_use]
     pub fn hulls_over(&self, uv: &Extent2d) -> Option<Hulls> {
         self.kept_hulls()?.over(self, uv)
+    }
+
+    /// The Bézier patch at position `at` of the surface's patches in order (`u` span outer,
+    /// as [`NurbsSurface::patch_tree`]'s [`patches`](crate::patch_tree::PatchTree::patches)
+    /// lists them), blossomed alone on first use ([`patch_at`], bit for bit [`patches`]'s)
+    /// and kept: every later call, on this surface or a clone made after the first call,
+    /// shares it. `None` past the patches or where [`patches`] leaves the patch out. For a
+    /// caller that reads the same patches for many queries (the nearest-point search over a
+    /// net of thousands of patches, asked once for every point of a face check: PF1931).
+    #[must_use]
+    pub fn kept_patch(&self, at: usize) -> Option<Arc<Patch>> {
+        self.kept_hulls()?.patch(self, at)
     }
 
     /// A clone of the surface that shares the hulls it keeps (the grid is set up here first

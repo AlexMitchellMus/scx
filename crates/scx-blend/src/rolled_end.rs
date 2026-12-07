@@ -13,10 +13,8 @@
 //! [`crate::tangent_roll::off_whole_length`], the pin's `sides_wholly_off`).
 //!
 //! The pin asks this of a round of several that its closed form did not decide: one not apart
-//! from the others (`round_apart`), or apart on faces its closed form does not decide. scx
-//! takes a round apart where no other asked edge has a vertex of its edge (the first of
-//! `round_apart`'s tests; its tests of other rounds' vertices on the faces beside it are not
-//! ported), and the closed form as deciding where the two faces are prismatic along one
+//! from the others (`round_apart`, [`apart`]), or apart on faces its closed form does not
+//! decide. scx takes the closed form as deciding where the two faces are prismatic along one
 //! direction ([`crate::tangent_roll::prismatic_direction`], the pin's
 //! `tangent_rollover_supports`' lone-straight sections).
 
@@ -58,7 +56,11 @@ pub(crate) fn unbuilt(
     stop: &Stop,
 ) -> Result<Retried<Vec<Unbuilt>>, PlanError> {
     let mut out = Retried::clean(Vec::new());
-    let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.iter().copied()).collect();
+    let asked: Vec<(EdgeId, &BlendAsk)> = asks
+        .iter()
+        .flat_map(|a| a.edges.iter().map(move |&e| (e, a)))
+        .collect();
+    let edges: Vec<EdgeId> = asked.iter().map(|&(e, _)| e).collect();
     if edges.len() < 2 {
         return Ok(out);
     }
@@ -77,7 +79,7 @@ pub(crate) fn unbuilt(
                     .iter()
                     .any(|&o| o != e && ends_of(o).is_some_and(|x| x.contains(&v)))
             };
-            let found = edge_unbuilt(body, e, own, tolerance, &shared, budget, stop)?;
+            let found = edge_unbuilt(body, e, own, tolerance, &asked, &shared, budget, stop)?;
             if let Some(found) = found.owing(&mut out.retried) {
                 out.value.push(found);
             }
@@ -86,12 +88,15 @@ pub(crate) fn unbuilt(
     Ok(out)
 }
 
-/// [`unbuilt`] of edge `e` rounded `own`; `shared` says which vertices another asked edge has.
+/// [`unbuilt`] of edge `e` rounded `own`; `asked` is every asked edge with its ask, and
+/// `shared` says which vertices another asked edge has.
+#[allow(clippy::too_many_arguments)]
 fn edge_unbuilt(
     body: &Brep,
     e: EdgeId,
     own: f64,
     tolerance: Length,
+    asked: &[(EdgeId, &BlendAsk)],
     shared: &dyn Fn(VertexId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -105,14 +110,19 @@ fn edge_unbuilt(
         return none;
     };
     let ends = [edge.start().id(), edge.end().id()];
-    // apart, where the closed form decides: the pin does not ask (module docs)
-    if !ends.iter().any(|&v| shared(v)) {
-        let (Some(a), Some(b)) = (body.face(f0), body.face(f1)) else {
-            return none;
-        };
-        if crate::tangent_roll::prismatic_direction(a.surface(), b.surface()).is_some() {
-            return none;
-        }
+    let mut retried: Option<Owed> = None;
+    // apart, where the closed form decides: the pin does not ask (module docs). The faces are
+    // read first: the apart test is the costlier
+    let (Some(a), Some(b)) = (body.face(f0), body.face(f1)) else {
+        return none;
+    };
+    if crate::tangent_roll::prismatic_direction(a.surface(), b.surface()).is_some()
+        && apart(body, e, [f0, f1], own, asked, tolerance, budget, stop)?.owing(&mut retried)
+    {
+        return Ok(Retried {
+            value: None,
+            retried,
+        });
     }
     // the open ends: a vertex no other asked edge has, with a face beside the round's own two
     let mut open: Vec<(Vec<FaceId>, Vec<FaceId>)> = Vec::new();
@@ -131,11 +141,13 @@ fn edge_unbuilt(
         }
     }
     if open.is_empty() {
-        return none;
+        return Ok(Retried {
+            value: None,
+            retried,
+        });
     }
     // the sides whose face has a smooth far edge onto a face that no end face meets, from the
     // topology and the far edges' tangency before any section is solved
-    let mut retried: Option<Owed> = None;
     let mut sides_unbuilt = [false; 2];
     for (slot, &face) in sides_unbuilt.iter_mut().zip(&faces) {
         let Some(f) = body.face(face) else {
@@ -237,6 +249,176 @@ fn edge_unbuilt(
         }),
         retried,
     })
+}
+
+/// The pin's `round_apart`: whether the round on edge `e` (its faces `faces`, rounded `own`)
+/// of a blend of several (`asked`: every asked edge with its ask) is apart from the others.
+/// No other asked edge has a vertex on `e`, nor on a face beside it that has a smooth far
+/// edge `T` (a side it may roll off). On a face beyond `T` (one it may roll onto) another
+/// asked edge may have a vertex only where its round touches that face as a face of its
+/// own, away from `T`: it has no vertex at `T`'s ends, where this round's rolled rail ends,
+/// and its own closed-form decision ([`rolls_over`]) does not roll it over `T`. Nothing of
+/// another round then lies at the round's ends or on the face it may roll off.
+///
+/// A tangency read that fails finds no smooth edge, as the pin's `probe` of
+/// `test_manifold_tangent_rollover` (its own swallow, [`Owed::PinRetry`]). A collapsed edge
+/// is a point that no ball rolls over, as in [`edge_unbuilt`].
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+#[allow(clippy::too_many_arguments)]
+fn apart(
+    body: &Brep,
+    e: EdgeId,
+    faces: [FaceId; 2],
+    own: f64,
+    asked: &[(EdgeId, &BlendAsk)],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let ends_of = |x: EdgeId| body.edge(x).map(|x| [x.start().id(), x.end().id()]);
+    let others: Vec<(EdgeId, &BlendAsk, [VertexId; 2])> = asked
+        .iter()
+        .filter(|&&(o, _)| o != e)
+        .filter_map(|&(o, ask)| ends_of(o).map(|v| (o, ask, v)))
+        .collect();
+    let met = |on: &[VertexId]| {
+        others
+            .iter()
+            .any(|(_, _, v)| v.iter().any(|v| on.contains(v)))
+    };
+    let Some(own_ends) = ends_of(e) else {
+        return Ok(Retried::clean(false));
+    };
+    if met(&own_ends) {
+        return Ok(Retried::clean(false));
+    }
+    let mut retried: Option<Owed> = None;
+    let not_apart = |retried| {
+        Ok(Retried {
+            value: false,
+            retried,
+        })
+    };
+    for face in faces {
+        let Some(f) = body.face(face) else {
+            continue;
+        };
+        for x in f.uses().map(|u| u.edge().id()) {
+            let Some(xe) = body.edge(x) else {
+                continue;
+            };
+            if x == e || matches!(xe.shape(), EdgeShape::Collapsed) {
+                continue;
+            }
+            let smooth =
+                probe(character(body, x, own, budget, stop).map(|c| c == Character::Smooth))?;
+            if !smooth.owing(&mut retried) {
+                continue;
+            }
+            let t_ends = [xe.start().id(), xe.end().id()];
+            let mut seen: Vec<FaceId> = Vec::new();
+            for g in xe.fins().map(|fin| fin.face) {
+                if seen.contains(&g) {
+                    continue;
+                }
+                seen.push(g);
+                let on_face = face_vertices(body, g);
+                if g == face {
+                    // the face it may roll off: no other round's vertex on it
+                    if met(&on_face) {
+                        return not_apart(retried);
+                    }
+                    continue;
+                }
+                // the face it may roll onto: another round there touches it as its own face,
+                // away from T, and does not roll over T
+                for &(o, ask, v) in &others {
+                    if !v.iter().any(|v| on_face.contains(v)) {
+                        continue;
+                    }
+                    if v.iter().any(|v| t_ends.contains(v))
+                        || rolls_over(body, o, ask, x, tolerance, budget, stop)?.owing(&mut retried)
+                    {
+                        return not_apart(retried);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Retried {
+        value: true,
+        retried,
+    })
+}
+
+/// Whether the round `ask` on edge `o` rolls over the far edge `far` by its closed-form
+/// decision (the pin's `decided` in `round_apart`, from `tangent_rollover_supports`): its
+/// sides that roll over ([`crate::tangent_roll::decide`]) where its two faces are prismatic
+/// along one direction; elsewhere, for a round [`crate::tangent_roll::decide`] does not roll
+/// (a law's), and where the decision is refused, it is taken as a round that may roll
+/// anywhere, as the pin takes a decision that is `None` or fails (a refused one is the pin's
+/// own swallow, [`Owed::PinRetry`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn rolls_over(
+    body: &Brep,
+    o: EdgeId,
+    ask: &BlendAsk,
+    far: EdgeId,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Retried<bool>, PlanError> {
+    let anywhere = Ok(Retried::clean(true));
+    let rolls = matches!(ask.size, Size::Radius(_)) && ask.section == Section::Circle
+        || matches!(ask.size, Size::Chamfer(_)) && ask.section == Section::Chord;
+    if !rolls {
+        return anywhere;
+    }
+    let Some(edge) = body.edge(o) else {
+        return anywhere;
+    };
+    let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    let &[a, b] = faces.as_slice() else {
+        return anywhere;
+    };
+    let (Some(a), Some(b)) = (body.face(a), body.face(b)) else {
+        return anywhere;
+    };
+    if crate::tangent_roll::prismatic_direction(a.surface(), b.surface()).is_none() {
+        return anywhere;
+    }
+    match crate::tangent_roll::decide(body, o, &ask.size, ask.section, tolerance, budget, stop) {
+        Ok(d) => Ok(Retried {
+            value: d.rolled.iter().any(|r| r.far == far),
+            retried: d.retried,
+        }),
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => Err(e),
+        Err(_) => Ok(Retried {
+            value: true,
+            retried: Some(Owed::PinRetry),
+        }),
+    }
+}
+
+/// The vertices of face `f`'s loops, each once.
+fn face_vertices(body: &Brep, f: FaceId) -> Vec<VertexId> {
+    let mut out: Vec<VertexId> = Vec::new();
+    if let Some(face) = body.face(f) {
+        for x in face.uses().filter_map(|u| body.edge(u.edge().id())) {
+            for v in [x.start().id(), x.end().id()] {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The faces around vertex `v`, each once.

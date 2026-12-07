@@ -1674,3 +1674,42 @@ fn a_pinched_plate_sweeps_along_a_line_as_the_pin_s_linear_sweep() {
     ]);
     assert!(go("sweep", &sweep("follow", &corner), &[]).is_err());
 }
+
+/// The WR-591 plate and two triangles touching at a point, translated (kept parallel) along
+/// an arc of radius 20 by half a radian about y, which leaves the plate's plane against its
+/// normal (PF1946): every section is the profile in a plane `z = c`, so the volume is the
+/// area times the rise, `A 20 sin 0.5` (Cavalieri). The pin builds the two triangles so,
+/// `56 20 sin 0.5`, and fills the plate's hole, 584.8991570971 against `59 20 sin 0.5` (docs/12
+/// `pinched-profile-turned-loses-its-holes`).
+#[test]
+fn a_pinched_profile_translated_along_an_arc_keeps_its_holes() {
+    let pts = |p: &[[f64; 2]]| -> Vec<String> {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+            })
+            .collect()
+    };
+    let mut plate = pts(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0], [0.0, 3.0]]);
+    plate.extend(pts(&[[0.0, 3.0], [2.0, 3.5], [2.0, 2.5]]));
+    let mut two = pts(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]]);
+    two.extend(pts(&[[3.0, 3.0], [5.0, 2.0], [5.0, 4.0]]));
+    two.extend(pts(&[[5.0, 2.0], [7.0, 1.0], [7.0, 3.0]]));
+    let path = list(&[arc_json(
+        [-20.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        20.0,
+        0.0,
+        0.5,
+    )]);
+    let rise = 20.0 * scx_num::fmath::sin(0.5);
+    for (profile, area) in [(&plate, 59.0), (&two, 56.0)] {
+        let params = format!(
+            r#"{{"cap": true, "frame": "translate", "path": {path}, "profile": {}}}"#,
+            list(profile)
+        );
+        close(volume(&go("sweep", &params, &[]).unwrap()), area * rise);
+    }
+}
