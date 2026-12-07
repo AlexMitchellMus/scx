@@ -27,6 +27,7 @@ mod gordon_truth;
 mod helix_ball_ends;
 mod insert_tangent_floor;
 mod inward_finish;
+mod iso_fill;
 mod loft;
 mod loft_back;
 mod loft_bulge_box;

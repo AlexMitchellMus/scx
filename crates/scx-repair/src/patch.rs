@@ -74,8 +74,10 @@
 //! fill's plane ([`scx_make::fill_matched`]); the fill must pass within its tolerance of
 //! every point, else a typed refusal. The pin fills such loops by its general fill
 //! (`fill_iso`), a patch on a development; a height field takes the same loops when they
-//! bound one over their plane, and refuses the rest (`NotHeightField`, `StandsAlong`: the
-//! general fill there is PF1799).
+//! bound one over their plane. A loop that bounds none, of four sides meeting at corners,
+//! takes the pin's general fill itself at G0 or G1 ([`scx_make::iso_fill`], its one-patch
+//! layout, row PF1799), decided from the loop before any fill; other such loops are
+//! refused (`NotHeightField`, `StandsAlong`: the pin's other layouts are not ported).
 //!
 //! **A cap on a support** ([`patch_on_face`], the pin's `patch_edges_on_face` and
 //! `supported_cap_chain`, SolidCraft's matched Forms cap, row KC-19). The one loop picked is
@@ -106,8 +108,9 @@ use scx_brep::{
 };
 use scx_curve::{Chart, ChartKind, Curve, Curve2, OnChart};
 use scx_make::{
-    CurvatureJump, InnerJoin, MatchedAcross, MatchedSpec, MatchedStation, Neighbour, PatchError,
-    PatchSide, Tangency, coons, fill_matched, n_sided, n_sided_tangent, stands_as_height_field,
+    CurvatureJump, InnerJoin, IsoSpec, MatchedAcross, MatchedSpec, MatchedStation, Neighbour,
+    PatchError, PatchSide, Tangency, coons, fill_matched, iso_fill, n_sided, n_sided_tangent,
+    stands_as_height_field,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -240,6 +243,9 @@ pub enum Fill {
     /// [`scx_make::fill_matched`]), G1 on a height field asked [`Continuity::G1`], or at any
     /// continuity through points ([`patch_loop`]); what it achieved is [`Hole::matched`].
     Matched,
+    /// The pin's isoparametric fill of four sides ([`scx_make::iso_fill`]), through points
+    /// at G0 or G1 on a loop no height field takes ([`patch_loop`], row PF1799).
+    Iso,
 }
 
 /// An edge between two faces and their tangent planes across it.
@@ -788,7 +794,7 @@ fn place(
     // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
     // through points (row PF1797) take the matched fill; G1 elsewhere the tangent n-sided
     // patch below. Decided before any fill. Points on a loop the matched fill cannot take are
-    // refused (the pin's general fill there is PF1799).
+    // the pin's general fill where four sides meet at corners (PF1799), else refused.
     if continuity != Continuity::G0 || !points.is_empty() {
         if let Some(placed) = place_matched(
             body, t, runs, face_sides, continuity, points, doc, budget, stop,
@@ -997,10 +1003,10 @@ impl MatchSide<'_> {
 ///
 /// Short of G2 (G1 asked, row PF1792, or G0 through points), only where the loop stands as a
 /// height field over its plane ([`scx_make::stands_as_height_field`], decided before the
-/// fill); `None` where it does not, for the caller's tangent n-sided patch or refusal. The
-/// pin's G1 is its isoparametric fill (`fill_iso::iso_fill`, not ported, PF1799); on a
-/// height field this fill meets the pin's angle (its `a_five_sided_window_fills_g1` holds
-/// under 0.1 degree).
+/// fill); where it does not, through points on four sides meeting at corners, the pin's
+/// isoparametric fill ([`scx_make::iso_fill`], PF1799), else `None`, for the caller's
+/// tangent n-sided patch or refusal. On a height field this fill meets the pin's angle (its
+/// `a_five_sided_window_fills_g1` holds under 0.1 degree).
 #[allow(clippy::too_many_arguments)]
 fn place_matched(
     body: &Brep,
@@ -1136,7 +1142,50 @@ fn place_matched(
     // perf: short of G2 a loop's first round of stations is read once more for this
     // decision (PF1792)
     if !g2 && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))? {
-        return Ok(None);
+        // Through points on a loop no height field takes: the pin's general fill
+        // (`fill_iso::iso_fill`, row PF1799) where it is four sides each a corner, decided
+        // here from the loop before any fill; other loops are the caller's.
+        // perf: new work where the loop was refused before; on the G1 box top the whole
+        // patch_edges (fill, join, proofs) takes about 37 ms against the pin's 10.5 ms for
+        // its fill alone (patch_edges_report, no stitch).
+        if points.is_empty() || n != 4 || !corner.iter().all(|c| *c) {
+            return Ok(None);
+        }
+        let mut four = Vec::with_capacity(4);
+        for side in &sides {
+            four.push(PatchSide::new(side.curve.clone(), side.interval));
+        }
+        let four = <&[PatchSide; 4]>::try_from(four.as_slice()).map_err(|_| defect())?;
+        let spec = IsoSpec {
+            tol,
+            angle_tol: PATCH_ANGLE_TOL_DEG.to_radians(),
+            points,
+        };
+        let made = PlainCx::metered(budget, &doc, stop, |cx| {
+            iso_fill(four, &mut stations, &spec, cx)
+        })
+        .map_err(|e| failed(e, edges.clone()))?;
+        let faces = join_in(
+            body,
+            t,
+            &Sheet {
+                runs,
+                brep: made.body,
+                inner: &[],
+                face_sides,
+            },
+            doc,
+            budget,
+            stop,
+        )?;
+        return Ok(Some(Placed {
+            fill: Fill::Iso,
+            faces: faces.0,
+            inner: faces.1,
+            jumps: Vec::new(),
+            raised: Vec::new(),
+            matched: None,
+        }));
     }
     let fill = fill_matched(n, &mut stations, &spec, budget, stop)
         .map_err(|e| failed(e, edges.clone()))?;
