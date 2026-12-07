@@ -58551,3 +58551,9 @@ curves cut at each other's ends inside them, a shared piece one edge (`pin_curve
   that such a fin is `SectionUnsupported::Mixed` (now built, covered by the new test). The corner case
   there is unchanged (2 faces, one shell, 7 vertices).
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- layers (ruling 12-07, finished by ledger-boolean-7): scx-stitch now sits below scx-boolean in
+  layers.txt and drops its dev-dependency on scx-boolean. Its Boolean-built truth tests moved to
+  scx-boolean tests/stitched_back.rs with the same assertions: `exploded_boolean_results_are_the_same_solid`
+  whole, and the union body of `permuted_sheets_give_the_same_bits_for_every_recipe` as
+  `permuted_sheets_of_a_boolean_union_give_the_same_bits` (the seven testkit recipes stay in scx-stitch).
+  Moved, not removed.
