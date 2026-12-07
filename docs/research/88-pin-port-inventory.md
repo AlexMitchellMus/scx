@@ -53445,3 +53445,37 @@ Triangle counts and plan wall time, chord 0.1 and 0.01 at 20 degrees: main 71707
 - Tests: `edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn` (chord and angle held; at most 6 segments a span, where the basis form asked 14) and `grid::tests::the_least_stretch_holds_the_forms_least_eigenvalue`. The scx-tess suite passes unchanged (chord, angle and truth checks).
 - PF1798 (wall round just past a face end) is closed by design (12-07): `bug: wall-round-just-past-face-end-carried` in docs/12.
 - `t_fillets::deviation::a_round_with_a_sharp_tip_is_shaped_to_an_end` reblessed: at chord 0.005 of the diagonal one face is left narrow (face 3, sharpest 0.0652 rad) where main left two (0.11 and 0.1863). The rails beside the tip take fewer points, so the sliver beside the tip is thinner. It is still named narrow, closed and without a fold. The pin's sharpest there is 0.117 rad.
+
+## tess-aniso1 slice 1 as built (12-06): PF1784 on main, with PF1782's axis bound kept
+
+sc-fix9's slice 1 (above) rebased onto main, which had meanwhile taken sc-fix3's PF1782 bound (`grid::bend_over` also bounds the turn each axis apart). Both bounds stay, and the smaller is taken.
+
+- **Bounds kept.** Weingarten's `m / sqrt(lambda_min(G))` and PF1782's `hypot(r_u, r_v)` with `r_u = (|s_uu| |s_v| + |s_u| |s_uv|) / |n|`. Neither is always the less: on a one-way bend (the lofted tube's rounded corners) the axis bound is, on a screw flank Weingarten's.
+- **Bound dropped.** The crude `m tr^(3/2) / det`. It is never under Weingarten's: twice it at least on exact partials, and over 1.9 times on enclosures, since `least_stretch`'s `det / lambda_max` term is at least `det / (1.07 tr)`.
+- **Edges.** sc-fix9's centred enclosures and `|C' x C''| / |C'|^2` turn rate, unchanged.
+- Triangle counts at chord 0.1 under 20 degrees (SolidCraft's repro bodies), main 5a734fca8 against this branch:
+
+| body | main | branch | sc-fix9 alone (base 191b32bb5) |
+|---|---|---|---|
+| thread run-out band | 73,176 | 31,330 | 31,330 |
+| M10 union | 41,164 | 17,496 | 17,496 |
+| G2 rounded boss plate | 36,146 | 35,706 | 23,832 |
+| twisted notched sweep, filleted | 60,708 | 54,804 | 66,820 |
+| G1 five-sided window | 24,258 | 23,064 | 25,696 |
+| loft tube joined to a cylinder | 61,026 | 60,064 | 57,914 |
+| G2 corner box, patched | 23,358 | 23,032 | 23,032 |
+| issue 851 arc blend | 662 | 606 | 606 |
+| screwed disc groove cut | 944 | 488 | 488 |
+| railed helical skin | 1,314, one face refused | 4,924, whole | 4,924, whole |
+| square-to-circle loft | 1,255, one face refused | 4,100, whole | 4,100, whole |
+| coil wire (one face refused on both) | 572 | 536 | 582 |
+| stitched sheet (faces refused on both) | 617 | 191 | not run |
+
+- Lofted tube record (`tests/nurbs.rs` `a_lofted_tubes_rounded_corners_are_not_over_meshed`, chord extent x 1e-3): main 34,288, branch 33,584; the pin 2,420. Per face: the rounded corners 6,260 to 9,353, the flat sides 506 to 606.
+- **Why the G2 rounded plate is above sc-fix9 alone.** Its one procedural blend face is a single knot span. The axis bound is less over the whole span, so the span is cut into fewer cells: 39 x 12, against 61 x 19 with Weingarten's alone. The larger cells' own bounds are looser: the median turn is 2.20 against 1.77. Every bound is smaller on each box, but the cells are sized from the span's bound.
+  - Cutting a span again where a cell's bound is far above the bound at its middle does help that face: 9,890 triangles.
+  - But it cuts other faces' cells below the lattice side, and the lattice rounds every cell up to a whole point. The G2 corner box went to 240,656.
+  - Left for PF1805, where the lattice and the cells are reworked per direction.
+- Tests: no new test. sc-fix9's `grid::tests::the_least_stretch_holds_the_forms_least_eigenvalue` and `edge::tests::a_circle_of_short_rational_arcs_under_an_angle_is_counted_near_its_turn`, and sc-fix3's `nurbs::a_lofted_tubes_rounded_corners_are_not_over_meshed`, all pass. No test was removed.
+- t_rig, `SCX_RIG_ONLY=tessellation`: all 25 lines as blessed. The rig builds the bodies and does not mesh them.
+- sampled: none. retries: none. slow-downs: none measured. Plan wall times at chord 0.1 are equal or lower than main's on every body above (e.g. run-out band 0.47 s to 0.25 s). solidcore bugs: none new. pin-shape: none.
