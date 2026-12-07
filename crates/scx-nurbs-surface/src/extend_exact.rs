@@ -64,6 +64,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::fma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::math::EFF_ZERO_PARAM;
 use scx_num::tol::scaled_zero;
 use scx_nurbs::bezier::product_matrix;
@@ -1347,4 +1348,172 @@ fn product_knots(knots: &[f64], joints: &[(f64, usize)], q: usize) -> Made<Vec<f
     }
     out.extend(core::iter::repeat_n(hi, 2 * q + 1));
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------------------
+// Natural round an ellipse: where the continuation closes a full turn (solidcore#3481).
+
+impl SideRows {
+    /// The extension step at which [`ExactContinuity::Natural`] closes a full turn on one of
+    /// the side's edge rows (the first and the last row, the surface's own edges where the
+    /// net is clamped across), the shorter of the two ([`row_turn`]); `Some(0)` where a row
+    /// has turned a full turn already. Natural keeps each row on its last span's conic, and
+    /// an ellipse closes: past the turn the sheet runs over its own start. `None` where
+    /// neither row reaches one: rows that are not rational quadratics, a net not clamped
+    /// across, a turn not proved or past the continuation's reach. The pin's
+    /// `Local::natural_turn`.
+    ///
+    /// # Errors
+    ///
+    /// A defect for rows [`Self::of`] did not make; a row's Bezier pieces refused.
+    pub fn natural_turn(&self) -> Result<Option<f64>> {
+        let l = &self.local;
+        let (Some(&lo), Some(&hi)) = (l.across.first(), l.across.last()) else {
+            return Ok(None);
+        };
+        let copies = |t: f64| l.across.iter().filter(|&&x| x == t).count();
+        if !l.rational || l.p != 2 || copies(lo) != l.q + 1 || copies(hi) != l.q + 1 {
+            return Ok(None);
+        }
+        let h = l.end()? - l.before_end(0)?;
+        let mut turn: Option<f64> = None;
+        for row in [l.rows.first(), l.rows.last()].into_iter().flatten() {
+            let pieces = bezier_pieces(row, &l.knots, l.p).map_err(|r| r.at(self.side))?;
+            if let Some(e) = row_turn(&pieces, h) {
+                turn = Some(turn.map_or(e, |t| t.min(e)));
+            }
+        }
+        Ok(turn)
+    }
+}
+
+/// The extension step, over a last span of knot length `h`, at which the Natural
+/// continuation of a rational quadratic row, in Bezier pieces `pts` ([`bezier_pieces`]),
+/// has turned with the row a full turn on the last piece's conic: `Some(0)` where the row
+/// already has (to the rounding of its turn); `None` where that is not proved: the conic not
+/// an ellipse, a piece of the row not one arc of it turning the same way (to the rounding of
+/// the map below: a spiral, a row that only meets it, a cusp), or the turn past the
+/// continuation's reach. The pin's `surface::extend::row_turn`, with its rounding bounds.
+///
+/// The affine map of the conic's plane taking the last piece's points to `(c, -s)`,
+/// `(1 / c, 0)` and `(c, s)`, `c = cos a = w1 / sqrt(w0 w2)` its normalised middle weight,
+/// takes the conic to the unit circle, where its turn is an angle. A piece is on that circle
+/// when its image is a circle's arc: its ends on it, its middle point where their tangents
+/// meet and its normalised middle weight the cosine of half the angle between its ends; its
+/// weights positive, it turns that angle the short way, and the row's turn is the sum. The
+/// map is made on differences of the row's points, so its rounding bound grows with their
+/// distance from the origin only linearly.
+///
+/// On the last piece's own parameter `t`, the normalised piece's ratio is
+/// `rho = sqrt(w2 / w0) t / (1 - t)` and its angle from its middle `phi`,
+/// `tan(phi / 2) = tan(a / 2) (rho - 1) / (rho + 1)`: `rho = (T cos x + sin x) / (T cos x -
+/// sin x)` with `T = tan(a / 2)`, `x = phi / 2`, which runs from minus infinity (at
+/// `phi = a`, the piece's end) up to 0 over `phi` in `(a, 2 pi - a)`. The continuation, `t`
+/// past 1, takes `rho` from minus infinity up to `-sqrt(w2 / w0)` (at `t` infinite, never
+/// past it): it reaches the angle `a + 2 pi - turn` where that `rho` is below it.
+fn row_turn(pts: &[H], h: f64) -> Option<f64> {
+    type V = [f64; 3];
+    let minus = |a: V, b: V| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let len = |a: V| dot(a, a).sqrt();
+    let n = pts.len();
+    let [a0, a1, a2] = [
+        *pts.get(n.checked_sub(3)?)?,
+        *pts.get(n.checked_sub(2)?)?,
+        *pts.get(n.checked_sub(1)?)?,
+    ];
+    let euclid = |x: &H| (x[3] > 0.0).then(|| [x[0] / x[3], x[1] / x[3], x[2] / x[3]]);
+    let c = a1[3] / (a0[3] * a2[3]).sqrt();
+    // an arc of a parabola or a hyperbola, or a weight not positive: the conic never closes
+    if !(c > 0.0 && c < 1.0) {
+        return None;
+    }
+    let (half, s) = (fmath::acos(c), (1.0 - c * c).sqrt());
+    // the frame's own rounding: `c` from three weights, `s` from `1 - c c`
+    let dc = gamma(4) * c;
+    let ds = (gamma(4) + 2.0 * c * dc) / s;
+    let o = euclid(&a0)?;
+    let (u, v) = (minus(euclid(&a1)?, o), minus(euclid(&a2)?, o));
+    let (uu, uv, vv) = (dot(u, u), dot(u, v), dot(v, v));
+    let gram = uu * vv - uv * uv;
+    // each point's coordinates from its homogeneous ones, and each difference: at most
+    // `gamma_3` of the row's largest coordinate apart from the exact ones
+    let size = pts.iter().filter_map(euclid).fold(0.0_f64, |m, x| {
+        m.max(x[0].abs()).max(x[1].abs()).max(x[2].abs())
+    });
+    let d_in = gamma(3) * size;
+    // each point mapped, with a bound on its distance from the exact image: the
+    // differences', every dot product's (`e1`), the Cramer numerators' and the Gram
+    // determinant's (`eta`), the quotients', and the frame's
+    let map = |x: &H| -> Option<([f64; 2], f64)> {
+        let d = minus(euclid(x)?, o);
+        let l = len(u).max(len(v)).max(len(d));
+        let e1 = 4.0 * d_in * l + 3.0 * d_in * d_in + gamma(3) * l * l;
+        let eta = 4.0 * l * l * e1 + 2.0 * e1 * e1 + 2.0 * gamma(3) * l * l * l * l;
+        (gram > eta).then_some(())?;
+        let (du, dv) = (dot(d, u), dot(d, v));
+        let (a, b) = ((du * vv - dv * uv) / gram, (dv * uu - du * uv) / gram);
+        let ab = eta * (1.0 + a.abs() + b.abs()) / (gram - eta) + gamma(2) * (a.abs() + b.abs());
+        // on the conic's plane, to that rounding
+        let off = len([
+            d[0] - u[0] * a - v[0] * b,
+            d[1] - u[1] * a - v[1] * b,
+            d[2] - u[2] * a - v[2] * b,
+        ]);
+        let plane = 2.0 * d_in * (1.0 + a.abs() + b.abs())
+            + ab * (len(u) + len(v))
+            + gamma(4) * (len(d) + a.abs() * len(u) + b.abs() * len(v));
+        if !(ab < 1.0 && off <= plane) {
+            return None;
+        }
+        let q = [c + a * (1.0 / c - c), s * (2.0 * b + a - 1.0)];
+        let err = ab * ((1.0 / c - c).abs() + 3.0 * s)
+            + dc * (1.0 + a.abs() * (1.0 / (c * c) + 1.0))
+            + ds * (2.0 * b + a - 1.0).abs()
+            + gamma(4) * (q[0].abs() + q[1].abs() + a.abs() / c);
+        Some((q, err))
+    };
+    // `p . q` (or `p x q`) and how far it may be from the exact images' (their rounding and
+    // its own)
+    let err = |(p, ep): ([f64; 2], f64), (q, eq): ([f64; 2], f64)| {
+        let (np, nq) = (p[0].abs() + p[1].abs(), q[0].abs() + q[1].abs());
+        ep * nq + eq * np + ep * eq + gamma(4) * (np * nq + 1.0)
+    };
+    let dot2 =
+        |x: ([f64; 2], f64), y: ([f64; 2], f64)| (x.0[0] * y.0[0] + x.0[1] * y.0[1], err(x, y));
+    let (mut turn, mut turn_err) = (0.0, 0.0);
+    for piece in pts.windows(3).step_by(2) {
+        let [p0, p1, p2] = [*piece.first()?, *piece.get(1)?, *piece.get(2)?];
+        let [w0, w1, w2] = [p0[3], p1[3], p2[3]];
+        let [x0, x1, x2] = [map(&p0)?, map(&p1)?, map(&p2)?];
+        // on the unit circle: its ends on it, its middle point where their tangents meet
+        // (`x . q = 1`), its normalised middle weight the cosine of half its angle
+        let (k, cos) = (w1 / (w0 * w2).sqrt(), dot2(x0, x2));
+        let on = [dot2(x0, x0), dot2(x2, x2), dot2(x1, x0), dot2(x1, x2)];
+        let on_circle = w0 > 0.0
+            && w1 > 0.0
+            && w2 > 0.0
+            && on.iter().all(|&(at, e)| (at - 1.0).abs() <= e)
+            && (k * k - 0.5 * (1.0 + cos.0)).abs() <= gamma(16) * k * k + 0.5 * cos.1;
+        on_circle.then_some(())?;
+        // its weights positive, the arc the short way between its ends, the way the last
+        // piece turns (a piece turning back, at a cusp, is no turn)
+        let (p, q) = (x0.0, x2.0);
+        let sin = (p[0] * q[1] - p[1] * q[0], err(x0, x2));
+        (sin.0 > sin.1).then_some(())?;
+        turn += fmath::atan2(sin.0, cos.0);
+        turn_err += sin.1 + cos.1 + gamma(4) * core::f64::consts::PI;
+    }
+    let room = 2.0 * core::f64::consts::PI - turn;
+    if room <= turn_err + gamma(pts.len()) * turn {
+        return Some(0.0);
+    }
+    let x = 0.5 * (half + room);
+    let (sx, cx) = fmath::sin_cos(x);
+    let t_half = fmath::tan(0.5 * half);
+    let rho = (t_half * cx + sx) / (t_half * cx - sx);
+    let r = rho / (a2[3] / a0[3]).sqrt();
+    // at or past `t` infinite (r = -1): beyond the continuation's reach
+    (r < -1.0).then_some(())?;
+    Some(-h / (1.0 + r))
 }

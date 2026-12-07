@@ -1380,6 +1380,22 @@ fn moved_piece(face: Face<'_>, step: Move, s: f64, cx: &Cx<'_>) -> Result<Brep, 
     moved_patch(&[(face, s)], step, cx)
 }
 
+/// The solid the face `face` of a body cut on its characteristics sweeps slid by `v`, moving
+/// to its front where `s` is positive: [`moved_piece`] under the slide, for the whole-body
+/// slide's leading faces (`sweep_envelope`'s prism route, the pin's `assemble` of one front
+/// face). The caller has cut the face so that `v . n` keeps one sign over it, zero only on
+/// its cut edges: a line along `v` then meets a plane or a quadric face at most once (as
+/// [`slid_across`] argues; a line along the cut edge touches the face there), so the piece
+/// is one to one (the pin's `prism_embeds` for a plane, cylinder, cone or sphere).
+pub(crate) fn slid_piece(
+    face: Face<'_>,
+    v: Vec3,
+    s: f64,
+    cx: &Cx<'_>,
+) -> Result<Brep, SweepSolidError> {
+    moved_piece(face, Move::Slide(v), s, cx)
+}
+
 /// [`moved_piece`] of a patch of faces of one body, each with its own `s`: an edge two of the
 /// faces share is swept inside the patch's solid (its copies and paths, no wall), so walls
 /// stand only on the patch's boundary. One face is [`moved_piece`] itself. Under a turn the

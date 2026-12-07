@@ -49,6 +49,16 @@
 //!   answer less `eps`, so the foot is the global nearest over the floating point `uv`s to
 //!   `eps`: [`GAP_REL`] of the control net's diagonal (the box of every control point)
 //!   plus the first incumbent's distance.
+//! - **Rounding.** A piece's coefficients carry their blossoming's, shift's and halvings'
+//!   rounding ([`Piece::rounding`]), which no halving takes off, so a piece's bound sits up
+//!   to about that far below its true least distance however small the piece. A piece still
+//!   open whose bound lies within `eps` plus twice its rounding of the incumbent is not
+//!   halved: it is closed, and how far its bound lies below the incumbent widens the gap the
+//!   search certifies ([`invert_gapped`]). Halving such a piece would keep every piece around
+//!   the foot open down to the ulp (row PF1836: a bicubic net 356 mm from the origin, a gap
+//!   of 3.1e-12 under a rounding of 3.4e-12, and pieces kept by the million). The twice is
+//!   for the spread of the piece's coefficients, which halves with each halving: once it is
+//!   under the rounding the piece closes. The certified gap is exact whatever closes a piece.
 //! - **Newton** on `|S - q|^2 / 2`, projected onto the domain, with a Gauss-Newton step
 //!   where the Hessian is not positive and a gradient step where that is singular; a step
 //!   is kept only when it lowers the distance (halved up to [`HALVINGS`] times), so it never
@@ -83,10 +93,6 @@ use crate::invert::{self, Closest, Inversion, Periods};
 /// The certified gap, relative to the size of the problem: the foot is within
 /// `GAP_REL * (diagonal + distance)` of the true nearest distance.
 pub(crate) const GAP_REL: f64 = 1e-12;
-
-/// The coordinate rounding floor of the gap, in ulps of the largest coordinate in play (the
-/// patches' boxes and the query): the bounds' own error is a few of these.
-const NOISE: f64 = 32.0 * f64::EPSILON;
 
 /// The most steps of one Newton run.
 const NEWTON_STEPS: u32 = 40;
@@ -129,24 +135,37 @@ pub(crate) fn invert(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Inversion<Point2>, SurfaceError> {
+    invert_gapped(n, p, near, domain, budget, stop).map(|(inv, _)| inv)
+}
+
+/// [`invert`], and the gap the search certified: no point of `n` is nearer to `p` than the
+/// search's foot less it (infinite where `p` is not finite). It is `eps` but where a piece
+/// was closed at its rounding ([`Piece::rounding`]).
+pub(crate) fn invert_gapped(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    near: Option<Point2>,
+    domain: Option<&Extent2d>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Inversion<Point2>, f64), SurfaceError> {
     stop.check().map_err(|_| SurfaceError::Stopped)?;
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         let nan = Point2::new(f64::NAN, f64::NAN);
         let point = Point3::new(f64::NAN, f64::NAN, f64::NAN);
-        return Ok(Inversion::Outside(invert::foot(p, nan, point)));
+        return Ok((
+            Inversion::Outside(invert::foot(p, nan, point)),
+            f64::INFINITY,
+        ));
     }
-    let uv = nearest(n, p, near, budget, stop)?;
+    let (uv, gap) = nearest(n, p, near, budget, stop)?;
     let point_at = |uv: Point2| {
         let s = n.point(uv.to_array(), ABOVE).unwrap_or([f64::NAN; 3]);
         invert::foot(p, uv, Point3::new(s[0], s[1], s[2]))
     };
     let foot = point_at(uv);
-    Ok(invert::invert(
-        Closest::One(foot),
-        Periods::NONE,
-        domain,
-        point_at,
-    ))
+    let inv = invert::invert(Closest::One(foot), Periods::NONE, domain, point_at);
+    Ok((inv, gap))
 }
 
 /// A point of `n` near `p`, found by Newton from `start` alone (no search): its `uv` and
@@ -169,6 +188,7 @@ pub(crate) fn local_foot(
         best_sq: f64::INFINITY,
         best_uv: start,
         eps: 0.0,
+        slack: 0.0,
         stop,
         seq: 0,
     };
@@ -230,14 +250,15 @@ pub(crate) fn farther_than(
     Ok(Some(true))
 }
 
-/// The `uv` of the nearest point of `n` to `p` (finite).
+/// The `uv` of the nearest point of `n` to `p` (finite), and the gap the search certified
+/// ([`invert_gapped`]).
 fn nearest(
     n: &NurbsSurface<3>,
     p: Point3,
     near: Option<Point2>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Point2, Halt> {
+) -> Result<(Point2, f64), Halt> {
     stop.check().map_err(|_| Halt::Stopped)?;
     let tree = n.patch_tree();
     let mut index = Index::new(n, tree, p);
@@ -248,6 +269,7 @@ fn nearest(
         best_sq: f64::INFINITY,
         best_uv: n.domain().min(),
         eps: 0.0,
+        slack: 0.0,
         stop,
         seq: 0,
     };
@@ -266,20 +288,16 @@ fn nearest(
     let Some(root) = tree.nodes().first() else {
         return Err(Halt::Defect("the surface has no patch"));
     };
-    // The gap is relative to the problem's size, but never below the rounding of the
-    // coordinates the bounds are built from: `D = w P - q w` is taken at `|w P|` ulps, so a
-    // surface 1e4 from the origin cannot certify a gap of 1e-12 and would refine to the ulp.
+    // The gap is relative to the problem's size; where the bounds' own rounding is larger
+    // (a surface far from the origin), a piece closes at it and widens the gap (`slack`).
     let (lo, hi) = (root.bounds.bbox.lo, root.bounds.bbox.hi);
     let diagonal = Vec3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
-    let scale = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], p.x, p.y, p.z]
-        .iter()
-        .fold(0.0_f64, |m, c| m.max(c.abs()));
-    search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
+    search.eps = GAP_REL * (diagonal + search.best_sq.sqrt());
     index.search(&mut search, 0, budget)?;
     // Polish the place: the search fixed the distance, Newton fixes the `uv`.
     let best = search.best_uv;
     search.newton(best, budget)?;
-    Ok(search.best_uv)
+    Ok((search.best_uv, search.eps.max(search.slack)))
 }
 
 // ---------------------------------------------------------------- the Bezier patches
@@ -406,6 +424,25 @@ impl Piece {
         };
         piece.lb_sq = quotient.max(piece.hull_bound_sq());
         Ok(piece)
+    }
+
+    /// The most a coefficient's rounding moves its Euclidean `S - q`: the largest
+    /// `(|e_x| + |e_y| + |e_z| + 4 eps |D_k|) / (w_k - e_w)` over the coefficients (the
+    /// coefficient errors and the hull bound's own rounding, over the least weight they
+    /// allow), rounded up; infinite where a weight is not certainly positive. No halving takes
+    /// it off: a piece's bound may sit this far under its true least distance however small.
+    fn rounding(&self) -> f64 {
+        let mut most = 0.0_f64;
+        for (h, e) in &self.net {
+            let size = h[0].abs() + h[1].abs() + h[2].abs();
+            let num = up(e[0] + e[1] + e[2] + 4.0 * f64::EPSILON * size);
+            let den = (h[3] - e[3]) * (1.0 - 2.0 * f64::EPSILON);
+            if den.is_nan() || den <= 0.0 {
+                return f64::INFINITY;
+            }
+            most = most.max(up(num / den));
+        }
+        most
     }
 
     /// The Euclidean `S - q` of coefficient `k`, `D_k / w_k`.
@@ -921,6 +958,9 @@ struct Search<'a> {
     best_uv: Point2,
     /// The certified gap.
     eps: f64,
+    /// The most a piece closed at its rounding ([`Piece::rounding`]) may hold a point nearer
+    /// than the incumbent: the certified gap is the larger of this and `eps`.
+    slack: f64,
     stop: &'a Stop,
     seq: u64,
 }
@@ -1087,6 +1127,16 @@ impl Search<'_> {
                 }
             }
             if !self.open(piece.lb_sq) {
+                continue;
+            }
+            // Within `eps` and twice its rounding of the incumbent: no halving would close
+            // it, so it is closed here and widens the certified gap (the two square roots
+            // rounded, each under `eps / 2` of the incumbent).
+            let best = self.best_sq.sqrt();
+            let short = up(best - piece.lb_sq.sqrt() + f64::EPSILON * best);
+            let rounding = piece.rounding();
+            if rounding.is_finite() && short <= self.eps + 2.0 * rounding {
+                self.slack = self.slack.max(short);
                 continue;
             }
             for child in piece.split()? {

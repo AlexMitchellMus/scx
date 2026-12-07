@@ -9,6 +9,9 @@
 //!   radius or more. The dome's inset collapses, so it stays solid.
 //! - #23084 (solidcraft#23056): a ruled loft of two closed splines thickened 3, cut across
 //!   the seams by a box and by two planes: each part sound, the parts adding up to the whole.
+//! - #22788 (the pin's `dome_void`): the dome shelled from half its radius up to it keeps its
+//!   inset ball as a void of its own; at half its radius the two voids would touch, refused
+//!   by name.
 //! - #23017 (solidcraft#21299): a box drafted 1 degree, its slanted edges rounded 4 and its
 //!   top loop 2, shelled 1.5 open at the bottom, against the pin's analytic volume.
 
@@ -36,7 +39,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, Thicken, shell, thicken};
+use scx_offset::{Join, OffsetError, Thicken, shell, thicken};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -176,6 +179,40 @@ fn a_dome_on_a_flat_face_shelled_by_its_radius_stays_solid() {
         let got = shelled(&case, &body, &[], -w);
         assert_eq!(class(&got), Class::Solid, "{case}");
         close(&case, vol(&got), want, 1e-9);
+    }
+}
+
+/// #22788 (the pin's `a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own`):
+/// the dome of [`a_dome_on_a_flat_face_shelled_by_its_radius_stays_solid`] shelled closed from
+/// half its radius up to it. The dome's inset ball, radius `4 - w` about (0, 0, 25), misses the
+/// top's inset, the plane `w` below it, and is a void of its own; the dome is solid over the
+/// block's void. V = block + dome - (60 - 2w)(40 - 2w)(25 - 2w) - (4/3) pi (4 - w)^3. At exactly
+/// half the radius the ball's bottom, z = 23, touches the void's ceiling at one point.
+#[test]
+fn a_dome_inset_by_half_its_radius_or_more_keeps_its_ball_as_a_void_of_its_own() {
+    let part = || {
+        op(
+            &block([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &ball([0.0, 0.0, 25.0], 4.0),
+            BooleanOp::Union,
+        )
+    };
+    for w in [2.4, 3.0, 3.9] {
+        let case = format!("wall {w}");
+        let void = (60.0 - 2.0 * w) * (40.0 - 2.0 * w) * (25.0 - 2.0 * w);
+        let r = 4.0 - w;
+        let want = 60_000.0 + dome() - void - 4.0 / 3.0 * PI * r * r * r;
+        let got = shelled(&case, &part(), &[], -w);
+        assert_eq!(class(&got), Class::Solid, "{case}");
+        close(&case, vol(&got), want, 1e-9);
+    }
+    // At half the radius the two voids would touch at (0, 0, 23): refused by name, before any
+    // offset.
+    match with_cx(|cx| shell(&part(), &[], mm(-2.0), Join::Extend, cx)) {
+        Err(OffsetError::VoidsTouch { at, .. }) => {
+            assert!(at.distance(Point3::new(0.0, 0.0, 23.0)) <= 1e-12, "{at:?}");
+        }
+        other => panic!("wall 2: {:?}", other.map(|d| vol(&d.body))),
     }
 }
 
