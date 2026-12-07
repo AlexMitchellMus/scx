@@ -30,9 +30,13 @@
 //!    within the coincidence. Sections that
 //!    are one stretch (the same ends, and points along each on the other) are one cut,
 //!    made by every tool on it; sections that share only part of a stretch are refused
-//!    ([`SplitRefusal::ToolsOverlap`]); a uv meet that stays singular (a touch or a shared
-//!    stretch off a plane) or a cut with no pcurve in one piece waits
-//!    ([`SplitUnsupported::Crossing`]). A procedural face's cuts are met in uv the same way,
+//!    ([`SplitRefusal::ToolsOverlap`]). Off a plane, two circles or two lines are decided in
+//!    space first, from their curves (the pin's `merge_curves_on_surface` classifies a curve
+//!    against the face's others in 3D): one circle or one line is a shared stretch (arcs of it
+//!    that only meet end to end meet at their ends), and two circles that touch meet at the
+//!    touch, each tangent to the line where their planes meet. A uv meet that stays singular
+//!    for any other pair (a touch or a shared stretch of ellipses or NURBS curves) or a cut
+//!    with no pcurve in one piece waits ([`SplitUnsupported::Crossing`]). A procedural face's cuts are met in uv the same way,
 //!    by their traced pcurves (PF1454). Two circles touching on a planar face meet at their
 //!    touch, a closed form, and stage 5 orders the tangent pairs there by curvature (PF1453).
 //! 3. **What cuts nothing.** A section with an end inside the face that no other section
@@ -635,6 +639,90 @@ fn same_stretch(
     Ok(true)
 }
 
+/// Whether two arcs of one circle share more than their ends: an end of one strictly inside
+/// the other (within `coin` of it, not of its ends), or a middle of one on the other. Two
+/// arcs that overlap in part hold an end of one inside the other; one inside the other, or
+/// both the same, hold a middle on the other.
+fn arcs_overlap(
+    c: &Cut,
+    d: &Cut,
+    coin: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    for (x, y) in [(c, d), (d, c)] {
+        let y_ends = [y.curve.point(y.t.min()), y.curve.point(y.t.max())];
+        let mid = x.curve.point(0.5 * (x.t.min() + x.t.max()));
+        if on_cut(y, mid, coin, budget, stop)? {
+            return Ok(true);
+        }
+        for s in [x.t.min(), x.t.max()] {
+            let p = x.curve.point(s);
+            if y_ends.iter().all(|e| e.distance(p) > coin) && on_cut(y, p, coin, budget, stop)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the line cuts `c` (on line `a`) and `d` (on `b`) lie on one line to within
+/// `zone`: each cut's ends within it of the other's line, so the whole of each cut is.
+fn one_line(c: &Cut, a: &scx_curve::Line, d: &Cut, b: &scx_curve::Line, zone: f64) -> bool {
+    let off = |l: &scx_curve::Line, p: Point3| {
+        let dir = l.direction();
+        (p - l.origin()).cross(dir).length() / dir.length()
+    };
+    [(c, b), (d, a)].iter().all(|&(x, l)| {
+        [x.t.min(), x.t.max()]
+            .iter()
+            .all(|&s| off(l, x.curve.point(s)) <= zone)
+    })
+}
+
+/// Whether circles `a` and `b` are one circle to within `zone`: the same centre and radius,
+/// and planes whose tilt moves the rim no more than it.
+fn one_circle(a: &scx_curve::Circle, b: &scx_curve::Circle, zone: f64) -> bool {
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let tilt = a
+        .frame()
+        .z()
+        .as_vec()
+        .cross(b.frame().z().as_vec())
+        .length();
+    a.frame().origin().distance(b.frame().origin()) <= zone
+        && (ra - rb).abs() <= zone
+        && tilt * ra.max(rb) <= zone
+}
+
+/// Where two circles in their own planes touch: each tangent, within `zone`, to the line
+/// where their planes meet, at one point of it, within `zone`; `None` where they cross, miss
+/// or are one circle. Two circles meet only on that line, and a circle tangent to it meets it
+/// once, so a touch is their one meeting. Circles in one plane (planes parallel within `zone`
+/// over the circles, and as near) are [`touch`]'s.
+fn touch_apart(a: &scx_curve::Circle, b: &scx_curve::Circle, zone: f64) -> Option<Point3> {
+    let (oa, ob) = (a.frame().origin(), b.frame().origin());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let (na, nb) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let line = na.cross(nb);
+    let s = line.length();
+    if s * ra.max(rb) <= zone {
+        return if (ob - oa).dot(na).abs() <= zone {
+            touch(a, b, zone)
+        } else {
+            None
+        };
+    }
+    let u = line * (1.0 / s);
+    // A point on both planes: x0 = (da (nb x line) + db (line x na)) / |line|^2.
+    let (da, db) = (na.dot(oa - Point3::ORIGIN), nb.dot(ob - Point3::ORIGIN));
+    let x0 = Point3::ORIGIN + (nb.cross(line) * da + line.cross(na) * db) * (1.0 / (s * s));
+    let foot = |o: Point3| x0 + u * (o - x0).dot(u);
+    let (pa, pb) = (foot(oa), foot(ob));
+    let tangent = (pa.distance(oa) - ra).abs() <= zone && (pb.distance(ob) - rb).abs() <= zone;
+    (tangent && pa.distance(pb) <= zone).then(|| pa + (pb - pa) * 0.5)
+}
+
 /// Whether the cut runs a whole turn with no point on it.
 fn whole(c: &Cut) -> bool {
     c.ends.is_none() && c.t.length() >= FULL_TURN
@@ -722,16 +810,35 @@ fn crossed(
                 // (PF1453): the crossings would find it singular. Each cut is parted there, as
                 // the pin's merge parts a circle where the next one reaches it, and stage 5
                 // orders the two tangent pairs at that vertex by their curvatures.
+                //
+                // Off a plane, two circles are decided in space first, from their planes
+                // (the pin's `merge_curves_on_surface` classifies a curve against the face's
+                // others in 3D, never in uv): one circle, or one line, is a shared stretch,
+                // and two circles that touch meet at the touch, where their pcurves' meet in
+                // uv stays singular.
+                let zone = cx.doc.resolution().zone().mm();
                 let touching = match (frame, &c.curve, &d.curve) {
-                    (Some(_), Curve::Circle(a), Curve::Circle(b)) => {
-                        touch(a, b, cx.doc.resolution().zone().mm())
-                    }
+                    (Some(_), Curve::Circle(a), Curve::Circle(b)) => touch(a, b, zone),
+                    (None, Curve::Circle(a), Curve::Circle(b)) => touch_apart(a, b, zone),
                     _ => None,
+                };
+                let one = match (frame, &c.curve, &d.curve) {
+                    (None, Curve::Circle(a), Curve::Circle(b)) => one_circle(a, b, zone),
+                    (None, Curve::Line(a), Curve::Line(b)) => one_line(c, a, d, b, zone),
+                    _ => false,
                 };
                 // The route from the kinds: a touch of two circles on a planar face, a closed
                 // form where one tool is a plane, the certified planar crossings of lines and
                 // circles on a planar face, else the cuts' pcurves met in the face's uv.
                 let meet = match touching {
+                    _ if one => {
+                        if arcs_overlap(c, d, coin, budget, cx.stop)? {
+                            Meet::Along
+                        } else {
+                            // Arcs of one circle end to end: they meet at their shared ends.
+                            Meet::At(Vec::new())
+                        }
+                    }
                     Some(p) => {
                         let on = on_cut(c, p, coin, budget, cx.stop)?
                             && on_cut(d, p, coin, budget, cx.stop)?;

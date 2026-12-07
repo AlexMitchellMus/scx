@@ -57642,3 +57642,20 @@ pin-shape: none.
 - The offset-of-a-revolution turn (extended_in_turn) was already built by ledger-surface-7 slice 2; surface-8's copy of it was not merged.
 - Mate dispatch: the mate on a face that is not its surface's whole box, or that sits in a multi-face sheet, is not needed. The pin reaches it only from the offset inset at a shell face (offset_geometry_creation, result ignored soft), which scx does in replace_faces (PF1904). SolidCraft calls no mate, and scx's mate_sheet_edge has no production caller. New test: scx-offset shell_open_nurbs_face::an_inset_wall_meets_an_open_face_on_a_patch_wider_than_the_face (closed form 848).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none new.
+## ledger-ops-8 slice 3 as built (12-06, area-ledger-ops-8-3): split cuts that touch or share a stretch off a plane
+
+- `solidcore_ops::split::cut_face` (partial; ops-6 left this). Two tools' cuts on a curved face whose meet in uv stays singular were `SplitUnsupported::Crossing`. The pin, in `merge_curves_on_surface`, classifies each curve against the face's others in 3D, never in uv. `scx_boolean::split_faces::crossed` now decides circle pairs and line pairs off a plane in space first, from the geometry (a route chosen up front, not a retry):
+  - **One circle** (`one_circle`: the same centre and radius within the zone, and the planes' tilt moves the rim by no more than the zone) or **one line** (`one_line`: each cut's ends within the zone of the other's line).
+    - Arcs that share more than their ends (`arcs_overlap`) are `Meet::Along`, and go to `same_stretch` as a plane's shared stretch does: twins make one edge of both tools, and a partly shared stretch is `ToolsOverlap`.
+    - Arcs of one circle that only meet end to end meet at their shared ends.
+  - **Touching circles** (`touch_apart`). Two circles meet only on the line where their planes meet. Each must be tangent to that line, within the zone, at one point of it within the zone; that point is their one meeting. Circles in one plane go to the planar `touch` (PF1453).
+- Left (still `Crossing`): a singular uv pair of ellipse or NURBS cuts. An exact decision for those needs a conic-conic or curve-curve contact solve, so the row stays partial.
+- Tests (`scx-boolean` `split_faces::`):
+  - `circles_on_a_ball_shared_or_touching_off_a_plane`, a ball of radius 5:
+    - a sphere tool and a cylinder tool sharing the circle x = 3: caps of 20 pi and a band of 60 pi, the shared circle one edge of both tools;
+    - two sphere tools whose circles touch at (3, 4, 0): two caps of 20 pi and the rest of 60 pi, with a vertex at the touch, as one tool at a time gives it.
+  - `line_cuts_of_two_curved_tools_on_one_ruling_are_one_edge`: two upright cylinder tools through the same two rulings of a rod. Each line is one edge of both tools, and the pieces are the one tool's.
+  - On main all three were `Crossing`. The line case was checked again with its arm turned off.
+- Rig: `SCX_RIG_ONLY=split`, 19 cases, the lines identical to `rig_count.txt`.
+- Cost: an O(1) closed form per circle or line pair on a curved face, ahead of the uv meet. Not measured: no corpus case is known to reach it. Batch case-cost runs per gate.
+- sampled: none. `same_stretch` is the existing three-point check; for lines and circles the ends and three points decide the curve exactly. retries: none (the route is chosen from the curve kinds up front). slow-downs: not measured (see Cost). solidcore bugs: none. pin-shape: none.
