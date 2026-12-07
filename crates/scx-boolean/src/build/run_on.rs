@@ -29,9 +29,6 @@
 //!   centre and radius within the zone of the meridian's);
 //! - exactly one end of the seam is inside the group: every other edge there is an edge
 //!   inside ([`super::inside`]);
-//! - no boundary vertex but the seam's ends lies on the ruling (within the zone of its plane,
-//!   not behind the axis; a sphere's pole is one): a run-on that ends at a vertex, or passes
-//!   one, is not ported yet;
 //! - on a sphere, a crossing lies before the pole the run-on goes towards (past it the
 //!   meridian leaves the half-plane): one that meets the pole first is not ported yet;
 //! - the crossings of the ruling with the group's boundary edges are certified counts
@@ -41,10 +38,15 @@
 //!   alike (each crossing strictly inside its edge, apart from every other), and each piece of
 //!   the run-on lies in one face of the group, a different one each, whose one loop uses the
 //!   edges at both its ends once (the inner vertex's arrival for the first).
+//!   A vertex of the group's boundary on the ruling (within the zone of its plane, not behind
+//!   the axis) met before any boundary crossing ends the run-on there, splitting no edge, its
+//!   last piece in the one face whose loop arrives at the vertex and the piece's start once
+//!   (a crossing within the zone of the vertex is not proved); edges inside followed along the
+//!   ruling to such a vertex are the whole run-on.
 //!
-//! A group that is not this shape (the first three points, read from topology, the seam's
-//! line and the vertices' places) goes on to [`super::splice`]'s slits as before: a route chosen up front, not after a
-//! failure. A group of this shape whose run-on is not proved (the last point) is refused as its
+//! A group that is not this shape (the first two points, read from topology and the seam's
+//! line, or a sphere's run meeting its pole first) goes on to [`super::splice`]'s slits as
+//! before: a route chosen up front, not after a failure. A group of this shape whose run-on is not proved (the last point) is refused as its
 //! walk was (`Winds`), with no other route tried.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,8 +173,17 @@ struct Found {
     start: VertexId,
     along: Vec<EdgeId>,
     steps: Vec<Step>,
+    corner: Option<Corner>,
     ruling: Ruling,
     frame: scx_num::frame::Frame,
+}
+
+/// The run-on's last piece where it ends at a vertex of the group's boundary `at`, splitting
+/// no edge: it lies in the face `face`, whose loop `lp` it cuts in two.
+struct Corner {
+    at: VertexId,
+    face: FaceId,
+    lp: usize,
 }
 
 /// One piece of the run-on: it ends where it crosses `edge` at `t`, and lies in the face
@@ -186,7 +197,7 @@ struct Step {
 
 /// What [`place`] found.
 enum Placed {
-    Found(Found),
+    Found(Box<Found>),
     /// On a sphere, no crossing before the pole the run-on goes towards: not the shape.
     Pole,
     /// The run-on is not proved.
@@ -300,21 +311,6 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<S
             dir: if (pv - far).dot(up) > 0.0 { up } else { -up },
         },
     };
-    // A boundary vertex on the ruling (within the zone of its plane, not behind the axis):
-    // the run-on may end there, splitting no edge, or pass it; not ported yet, so slits as
-    // before. Read from the vertices' places, before anything is counted.
-    let side = |p: Point3| (p - frame.origin()).dot(frame.x().as_vec());
-    let on_ruling = used
-        .iter()
-        .filter(|e| !inner.contains(e) && **e != seam)
-        .filter_map(|&e| m.draft.edge(e))
-        .flat_map(scx_brep::Edge::ends)
-        .filter(|w| !ends.contains(w))
-        .filter_map(point)
-        .any(|p| off(p) <= zone && side(p) >= -zone);
-    if on_ruling {
-        return None;
-    }
     Some(Shape {
         seam,
         ends,
@@ -331,7 +327,7 @@ fn shape(m: &Imprint, faces: &[FaceId], survivor: FaceId, zone: f64) -> Option<S
 fn place(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Placed {
     let pole = matches!(sh.ruling, Ruling::Arc { limit, .. } if limit < TAU);
     match proved(m, faces, sh, zone) {
-        Ok(found) => Placed::Found(found),
+        Ok(found) => Placed::Found(Box::new(found)),
         Err(true) if pole => Placed::Pole,
         Err(_) => Placed::Unproved,
     }
@@ -388,7 +384,42 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
             (Some(_), Some(_)) => return Err(false),
         }
     }
+    // Followed to a vertex of the group's boundary: the edges inside are the whole run-on.
+    let rim = |w: VertexId| {
+        m.draft.vertex(w).is_some_and(|x| {
+            x.edges()
+                .any(|g| used.contains(&g.id()) && !inner.contains(&g.id()) && g.id() != seam)
+        })
+    };
+    if start != v && rim(start) {
+        return Ok(Found {
+            v,
+            start,
+            along,
+            steps: Vec::new(),
+            corner: None,
+            ruling,
+            frame: *frame,
+        });
+    }
     let from_h = path.last().and_then(|&w| travel(point(w)?)).ok_or(false)?;
+    // The nearest vertex of the group's boundary on the ruling past `start`: the run-on ends
+    // there if it meets it first, splitting no edge, as the pin's completed seam ends at it.
+    let mut corner: Option<(f64, VertexId)> = None;
+    for &e in used.iter().filter(|e| !inner.contains(e) && **e != seam) {
+        for w in m.draft.edge(e).ok_or(false)?.ends() {
+            if ends.contains(&w) || path.contains(&w) {
+                continue;
+            }
+            let pw = point(w).ok_or(false)?;
+            let Some(h) = travel(pw).filter(|_| on(pw)) else {
+                continue;
+            };
+            if h > from_h + zone && corner.is_none_or(|(c, _)| h < c) {
+                corner = Some((h, w));
+            }
+        }
+    }
     // The crossings past `start` of the ruling with the group's edges, in order along the
     // run; edges at the seam's ends or at a vertex of the path meet the ruling there.
     let mut hits: Vec<(f64, EdgeId, f64)> = Vec::new();
@@ -397,7 +428,7 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
         if view
             .ends()
             .iter()
-            .any(|w| ends.contains(w) || path.contains(w))
+            .any(|w| ends.contains(w) || path.contains(w) || corner.is_some_and(|c| c.1 == *w))
         {
             continue;
         }
@@ -415,15 +446,29 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
     }
     hits.sort_by(|a, b| a.0.total_cmp(&b.0));
     // Up to the first crossing of the boundary: edges inside crossed on the way (PF1927).
-    let last = hits
-        .iter()
-        .position(|&(_, e, _)| !inner.contains(&e))
-        .ok_or(true)?;
-    let run = hits.get(..=last).ok_or(false)?;
+    let boundary = hits.iter().position(|&(_, e, _)| !inner.contains(&e));
+    // The vertex first (an edge crossed within the zone of it is not proved), or the edge.
+    let at_corner = match (corner, boundary.and_then(|i| hits.get(i))) {
+        (Some((c, _)), Some(&(h, _, _))) if (h - c).abs() <= zone => return Err(false),
+        (Some((c, w)), Some(&(h, _, _))) => (c < h).then_some((c, w)),
+        (Some(cw), None) => Some(cw),
+        (None, _) => None,
+    };
+    let (run, end) = if let Some((c, w)) = at_corner {
+        let n = hits.iter().take_while(|x| x.0 < c).count();
+        if hits.get(n).is_some_and(|x| x.0 - c <= zone) {
+            return Err(false);
+        }
+        (hits.get(..n).ok_or(false)?, Some((c, w)))
+    } else {
+        let last = boundary.ok_or(true)?;
+        (hits.get(..=last).ok_or(false)?, None)
+    };
     if hits
         .windows(2)
-        .take(last + 1)
+        .take(run.len())
         .any(|w| matches!(w, [a, b] if b.0 - a.0 <= zone))
+        || end.is_some_and(|(c, _)| run.last().is_some_and(|x| c - x.0 <= zone))
     {
         return Err(false);
     }
@@ -485,11 +530,51 @@ fn proved(m: &Imprint, faces: &[FaceId], sh: &Shape, zone: f64) -> Result<Found,
             lp,
         });
     }
+    // The last piece, to the corner: in the one face of the group (not the one before it)
+    // whose one loop arrives at the corner once and at the piece's start once.
+    let corner = match end {
+        None => None,
+        Some((_, w)) => {
+            let before = steps.last();
+            let at = |u: &EdgeUse, x: VertexId| {
+                m.draft
+                    .edge(u.edge)
+                    .is_some_and(|g| g.geometry().end(u.sense) == x)
+            };
+            let from = |u: &EdgeUse| match before {
+                None => at(u, start),
+                Some(b) => u.edge == b.edge,
+            };
+            let near: BTreeSet<FaceId> = m
+                .draft
+                .vertex(w)
+                .ok_or(false)?
+                .edges()
+                .flat_map(|g| g.fins().map(|f| f.face).collect::<Vec<_>>())
+                .filter(|f| members.contains(f) && before.is_none_or(|b| b.face != *f))
+                .collect();
+            let mut found = near.into_iter().filter_map(|f| {
+                let lp = m.draft.face(f)?.record().loops.iter().position(|l| {
+                    l.uses.iter().filter(|u| at(u, w)).count() == 1
+                        && l.uses.iter().filter(|u| from(u)).count() == 1
+                })?;
+                Some((f, lp))
+            });
+            let (Some((face, lp)), None) = (found.next(), found.next()) else {
+                return Err(false);
+            };
+            if steps.iter().any(|s| s.face == face) {
+                return Err(false);
+            }
+            Some(Corner { at: w, face, lp })
+        }
+    };
     Ok(Found {
         v,
         start,
         along,
         steps,
+        corner,
         ruling,
         frame: *frame,
     })
@@ -518,14 +603,19 @@ fn write(
         faces: BTreeMap::new(),
         edges: f.along.clone(),
     };
-    for (step, ends) in f.steps.iter().zip(stops.windows(2)) {
+    let mut pieces: Vec<(FaceId, usize)> = f.steps.iter().map(|s| (s.face, s.lp)).collect();
+    if let Some(corner) = &f.corner {
+        stops.push(corner.at);
+        pieces.push((corner.face, corner.lp));
+    }
+    for (&(face, lp), ends) in pieces.iter().zip(stops.windows(2)) {
         let &[v, c] = ends else {
             return Err(defect());
         };
-        match piece(m, f, step, p0, [v, c], doc)? {
+        match piece(m, f, (face, lp), p0, [v, c], doc)? {
             Ok((edge, loops)) => {
                 cut.edges.push(edge);
-                cut.faces.insert(step.face, loops);
+                cut.faces.insert(face, loops);
             }
             Err(e) => return Ok(Err(e)),
         }
@@ -533,12 +623,12 @@ fn write(
     Ok(Ok(cut))
 }
 
-/// One piece of the run-on, from `c` back to `v` (`p0` the run's start), and its face's loops
-/// with the step's loop cut in two at its ends.
+/// One piece of the run-on, from `c` back to `v` (`p0` the run's start), and the loops of the
+/// face `on` with its loop `lp` cut in two at the piece's ends.
 fn piece(
     m: &mut Imprint,
     f: &Found,
-    step: &Step,
+    (on, lp): (FaceId, usize),
     p0: Point3,
     [v, c]: [VertexId; 2],
     doc: Document,
@@ -571,10 +661,11 @@ fn piece(
         .draft
         .add_edge(EdgeGeom::new(shape, [c, v]))
         .map_err(|_| defect())?;
-    let face = m.draft.face(step.face).ok_or_else(defect)?;
+    let face = m.draft.face(on).ok_or_else(defect)?;
     let surface = face.surface().clone();
     let mut loops = face.record().loops.clone();
-    let lp = loops.get(step.lp).ok_or_else(defect)?;
+    let at_lp = lp;
+    let lp = loops.get(at_lp).ok_or_else(defect)?;
     let arrive = |w: VertexId| {
         let mut at = lp.uses.iter().enumerate().filter(|(_, u)| {
             m.draft
@@ -613,6 +704,6 @@ fn piece(
     a.push(down);
     let mut b = run(iv, ic);
     b.push(up);
-    loops.splice(step.lp..=step.lp, [LoopRecord::new(a), LoopRecord::new(b)]);
+    loops.splice(at_lp..=at_lp, [LoopRecord::new(a), LoopRecord::new(b)]);
     Ok(Ok((n, loops)))
 }
