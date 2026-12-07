@@ -312,6 +312,63 @@ fn a_nurbs_curve_bowing_over_a_plane_is_its_height() {
     );
 }
 
+/// Two fits of one shared edge (PF1773): NURBS curves of one net shape, the same way round
+/// or backwards, answer from their control points with no search (no budget). The copy is
+/// lifted off the curve's plane, so the gap is exactly the lift.
+#[test]
+fn nurbs_curves_of_one_net_are_bounded_by_their_points() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    let f = tilted();
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0];
+    let xy = [(0.0, 0.0), (0.4, 1.0), (0.8, -1.0), (1.2, 1.0), (1.6, 0.0)];
+    let weights = vec![1.0, 0.7, 1.3, 0.9, 1.0];
+    let curve = |lift: f64, backwards: bool, weights: &[f64]| {
+        let mut pts: Vec<[f64; 3]> = xy
+            .iter()
+            .map(|&(x, y)| {
+                let p = at(&f, x, y, lift);
+                [p.x, p.y, p.z]
+            })
+            .collect();
+        let mut w = weights.to_vec();
+        if backwards {
+            pts.reverse();
+            w.reverse();
+        }
+        let n = NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), pts, Some(w));
+        Curve::Nurbs(Arc::new(n.unwrap()))
+    };
+    let free = |a: &Curve, b: &Curve, aim: Aim| {
+        curve_curve_gap(
+            a,
+            &over(0.0, 1.0),
+            b,
+            &over(0.0, 1.0),
+            aim,
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+    };
+    let a = curve(0.0, false, &weights);
+    for backwards in [false, true] {
+        // within the width: the bracket [0, lift] is the answer
+        let lift = 4e-10;
+        let b = curve(lift, backwards, &weights);
+        holds(free(&a, &b, Aim::Width(W)).unwrap(), lift);
+        holds(free(&b, &a, Aim::Width(W)).unwrap(), lift);
+        // decided against an allowance it is within
+        let b = curve(3e-6, backwards, &weights);
+        let r = free(&a, &b, Aim::Against(1e-5)).unwrap();
+        assert_eq!(r.exceeds(1e-5), Some(false), "{r:?}");
+        assert!((r.upper() - 3e-6).abs() <= 1e-12, "{r:?}");
+        // wider than the width: the search answers, to the width
+        holds(ccgap(&a, over(0.0, 1.0), &b, over(0.0, 1.0)), 3e-6);
+    }
+    // Other weights: not one net shape, so a search (which has no budget here).
+    let b = curve(4e-10, false, &[1.0, 0.8, 1.3, 0.9, 1.0]);
+    assert!(free(&a, &b, Aim::Width(W)).is_err());
+}
+
 // NURBS surfaces (77 FT4).
 
 fn nurbs_of(s: &Surface, uv: (f64, f64, f64, f64)) -> Surface {

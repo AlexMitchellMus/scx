@@ -873,6 +873,7 @@ dependencies = [
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-record",
  "scx-surface",
  "scx-testkit",
 ]
