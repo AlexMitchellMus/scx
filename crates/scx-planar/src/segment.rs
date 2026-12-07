@@ -658,8 +658,8 @@ impl Segment {
     pub fn exact_form(&self, zone: f64) -> Self {
         match *self {
             Self::Cubic { start, c1, c2, end } => {
-                let bound = straight_bound([start, c1, c2, end], zone);
-                cubic_line(start, [c1, c2], end, [zone, bound])
+                let bound = straight_bound(&[start, c1, c2, end], zone);
+                controls_line(&[start, c1, c2, end], [zone, bound])
                     .map_or(*self, |()| Self::line(start, end))
             }
             Self::Ellipse {
@@ -692,10 +692,29 @@ impl Segment {
     #[must_use]
     pub fn read_line(&self, zone: f64) -> Self {
         match *self {
-            Self::Cubic { start, c1, c2, end } => cubic_line(start, [c1, c2], end, [zone, zone])
-                .map_or(*self, |()| Self::line(start, end)),
+            Self::Cubic { start, c1, c2, end } => {
+                controls_line(&[start, c1, c2, end], [zone, zone])
+                    .map_or(*self, |()| Self::line(start, end))
+            }
             _ => *self,
         }
+    }
+
+    /// Whether it is a straight line to rounding: a line, or a cubic or polynomial Bézier
+    /// that lies within its straight bound of its chord running one way (as
+    /// [`Segment::exact_form`] reads a cubic: [`STRAIGHT_ULPS`] units in the last place of its
+    /// largest coordinate, never more than a thousandth of `zone`), its chord longer than
+    /// `zone`. The pin's `p.is_line(16, straight_bound(p, tol))` in
+    /// `p3::sweeps::joined_free_form` (#26596). Any other kind is not.
+    #[must_use]
+    pub fn is_straight(&self, zone: f64) -> bool {
+        let controls: &[Point2] = match self {
+            Self::Line { .. } => return true,
+            Self::Cubic { start, c1, c2, end } => &[*start, *c1, *c2, *end],
+            Self::Bezier(b) => b.controls(),
+            _ => return false,
+        };
+        controls_line(controls, [zone, straight_bound(controls, zone)]).is_some()
     }
 
     /// Every coordinate it holds, a circle's radius, an ellipse's ratio and a held conic's
@@ -805,25 +824,29 @@ pub const STRAIGHT_ULPS: f64 = 128.0;
 /// line ([`Segment::exact_form`]): [`STRAIGHT_ULPS`] units in the last place of its largest
 /// coordinate (at least 1), never more than a thousandth of `zone`. The pin's
 /// `p3::sweeps::straight_bound` (#26596), its body tolerance here the zone.
-fn straight_bound(points: [Point2; 4], zone: f64) -> f64 {
+fn straight_bound(points: &[Point2], zone: f64) -> f64 {
     let size = points
         .iter()
         .fold(1.0_f64, |m, q| m.max(q.x.abs()).max(q.y.abs()));
     (STRAIGHT_ULPS * f64::EPSILON * size).min(zone * 1e-3)
 }
 
-/// Whether the cubic from `a` through `inner` to `b` is the line from `a` to `b` within
-/// `bound`: its chord longer than `zone`, and the curve on the line within `bound` running
-/// one way, by [`scx_curve::Curve::line_within`] (the one line test of a curve: every control
-/// point within `bound` of the chord, their positions along it never falling back by more).
-fn cubic_line(a: Point2, inner: [Point2; 2], b: Point2, [zone, bound]: [f64; 2]) -> Option<()> {
+/// Whether the polynomial Bézier over `controls` (at least two) is the line from its first
+/// control to its last within `bound`: its chord longer than `zone`, and the curve on the
+/// line within `bound` running one way, by [`scx_curve::Curve::line_within`] (the one line
+/// test of a curve: every control point within `bound` of the chord, their positions along
+/// it never falling back by more).
+fn controls_line(controls: &[Point2], [zone, bound]: [f64; 2]) -> Option<()> {
+    let (&a, &b) = (controls.first()?, controls.last()?);
     let length = a.distance(b);
     if !(length.is_finite() && length > zone && bound > 0.0) {
         return None;
     }
-    let lift = |p: Point2| [p.x, p.y, 0.0];
-    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).ok()?;
-    let points = vec![lift(a), lift(inner[0]), lift(inner[1]), lift(b)];
+    let degree = controls.len().checked_sub(1).filter(|&d| d >= 1)?;
+    let mut knots = vec![0.0; degree + 1];
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
+    let knots = KnotVector::new(degree, knots).ok()?;
+    let points = controls.iter().map(|p| [p.x, p.y, 0.0]).collect();
     let nurbs = NurbsCurve::new(knots, points, None).ok()?;
     let over = nurbs.domain();
     Curve::Nurbs(Arc::new(nurbs))

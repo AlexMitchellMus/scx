@@ -43,7 +43,9 @@
 //! reach (neighbours on a chain, a corner's rails) meets there and is not searched for a
 //! touch. Otherwise the nearest pair is refined by golden-section
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
-//! a meeting is a point where the two lie within the reach. One meeting per pair is taken, so
+//! a meeting is a point where the two lie within the reach, placed at the middle of the short
+//! run over which they do ([`run_middle`], row `PF575`): rails whose bands overlap by less than the
+//! reach cross twice in it and meet between. One meeting per pair is taken, so
 //! a touch inside two rails that also share an end is not found (row `PF785`).
 //!
 //! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
@@ -75,6 +77,10 @@ const SAMPLES: usize = 32;
 /// Golden-section steps for each refinement: the bracket shrinks to 0.618^60 of a sample
 /// spacing, below rounding.
 const STEPS: usize = 60;
+
+/// Bisection steps for the point crossed at, for the last point with a foot, and for each end
+/// of a run within the reach: the bracket halves to 2^-40 of a sample, below rounding.
+const HALVE: usize = 40;
 
 /// One rail of a meeting: its chain, face and rail (0 or 1), the parameter on its curve,
 /// and the end (0 or 1) the meeting is at, if it is at one.
@@ -653,8 +659,6 @@ fn crosses(
     /// Golden-section steps for a least offset: the bracket closes to 1e-5 of a sample, and
     /// the offset, level there, to 1e-10 of its change over one.
     const LEAST: usize = 24;
-    /// Bisection steps for the point crossed at, and for the last point with a foot.
-    const HALVE: usize = 40;
     let window = a.spacing + b.spacing + reach;
     let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
     let at = |t: f64, l: usize| offset(b, on, closed, param(b.over, l), a.curve.point(t));
@@ -780,11 +784,12 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
         (lo, hi)
     };
     let (alo, ahi) = bracket(a, k);
-    // a closed rail's nearest sample at its seam: the other side of the seam is near too
+    // a closed rail's nearest sample at or next to its seam: the other side of the seam is
+    // near too (next to it, for the run about the touch, [`run_middle`])
     let closed = (b.curve.point(b.over.min()) - b.curve.point(b.over.max())).length() <= reach;
     let across = match l {
-        0 if closed => Some(bracket(b, SAMPLES - 1)),
-        _ if closed && l == SAMPLES - 1 => Some(bracket(b, 0)),
+        0 | 1 if closed => Some(bracket(b, SAMPLES - 1)),
+        _ if closed && l >= SAMPLES - 2 => Some(bracket(b, 0)),
         _ => None,
     };
     let near = bracket(b, l);
@@ -804,16 +809,12 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
         return (None, false);
     }
     let gap = |t: f64| on_b(a.curve.point(t)).1;
-    // a stretch where the rails run together is not a point: a quarter sample on either
-    // side they still lie within the reach
+    // a stretch where the rails run together is not a point: they lie within the reach a
+    // quarter sample on from the middle of the run about the nearest point
     let step = a.over.length() / ((SAMPLES - 1) as f64) / 4.0;
-    let (lo, hi) = (ta - step, ta + step);
-    if [lo, hi]
-        .into_iter()
-        .any(|t| a.over.contains_value(t, 0.0) && gap(t) <= reach)
-    {
+    let Some(ta) = run_middle(a, ta, step, reach, gap) else {
         return (None, true);
-    }
+    };
     let pa = a.curve.point(ta);
     let (tb, _) = on_b(pa);
     let pb = b.curve.point(tb);
@@ -842,6 +843,95 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
         along: false,
     };
     (Some(met), true)
+}
+
+/// One side of the run about a nearest point ([`run_middle`]).
+enum Side {
+    /// The run's end, by the rail's parameter (a closed rail's carried over its seam).
+    End(f64),
+    /// The run reaches the end of an open rail.
+    Open,
+    /// Still within the reach two quarter samples on: the rails run together.
+    Along,
+}
+
+/// The middle of the run about `ta` over which rail `a` lies within `reach` of the other rail
+/// (`gap`): the pin's meeting where the two come within the reach on one short run (its
+/// `curve_contacts` places one solution inside the run; row `PF575`). Rails that touch, or
+/// miss by less than the reach, are nearest at its middle where the run is even about the
+/// touch; rails whose bands overlap by less than the reach cross twice inside it, and its
+/// middle is the touch between, not either crossing. A closed rail's run is followed over its
+/// seam, and a middle within the reach of the seam is the seam's end on `ta`'s side, so a
+/// touch at the seam stays at it. Where the run reaches an end of an open rail (a meeting at
+/// that end), `ta` is kept and the other side alone is judged.
+///
+/// `None` where the rails run together: the run is longer than half a sample (`step` a
+/// quarter of one), each end found by bisection within two quarter samples of `ta`.
+// perf: up to 2 x HALVE + 2 more distances to the other rail per meeting found (PF575)
+fn run_middle(
+    a: &Sampled<'_>,
+    ta: f64,
+    step: f64,
+    reach: f64,
+    gap: impl Fn(f64) -> f64,
+) -> Option<f64> {
+    let (lo, hi) = (a.over.min(), a.over.max());
+    let closed = (a.curve.point(lo) - a.curve.point(hi)).length() <= reach;
+    // the parameter on the rail, a closed one's carried over its seam
+    let on = |t: f64| {
+        if !closed {
+            Some(t).filter(|t| (lo..=hi).contains(t))
+        } else if t < lo {
+            Some(t + (hi - lo))
+        } else if t > hi {
+            Some(t - (hi - lo))
+        } else {
+            Some(t)
+        }
+    };
+    let within = |t: f64| on(t).is_some_and(|u| gap(u) <= reach);
+    let side = |sign: f64| {
+        let far = ta + sign * 2.0 * step;
+        let outer = match on(far) {
+            Some(_) if within(far) => return Side::Along,
+            Some(_) => far,
+            None => {
+                let end = if sign < 0.0 { lo } else { hi };
+                if gap(end) <= reach {
+                    return Side::Open;
+                }
+                end
+            }
+        };
+        let (mut inner, mut outer) = (ta, outer);
+        for _ in 0..HALVE {
+            let mid = 0.5 * (inner + outer);
+            if within(mid) {
+                inner = mid;
+            } else {
+                outer = mid;
+            }
+        }
+        Side::End(0.5 * (inner + outer))
+    };
+    match (side(-1.0), side(1.0)) {
+        (Side::Along, _) | (_, Side::Along) => None,
+        (Side::End(first), Side::End(last)) => {
+            if last - first >= 2.0 * step {
+                return None;
+            }
+            let mid = on(0.5 * (first + last))?;
+            let seam = a.curve.point(lo);
+            if closed && (a.curve.point(mid) - seam).length() <= reach {
+                return Some(if ta - lo <= hi - ta { lo } else { hi });
+            }
+            Some(mid)
+        }
+        (Side::End(end), Side::Open) | (Side::Open, Side::End(end)) => {
+            ((end - ta).abs() < step).then_some(ta)
+        }
+        (Side::Open, Side::Open) => Some(ta),
+    }
 }
 
 #[cfg(test)]
@@ -942,6 +1032,32 @@ mod tests {
             assert!(both(&a, &to(k * REACH)).unwrap().is_some(), "{k}");
         }
         assert!(both(&a, &to(20.0 * REACH)).unwrap().is_none());
+    }
+
+    /// The pin's third gap (row `PF575`): an arc of radius 10 and a straight rail `d` inside
+    /// its crest overlap by less than the reach and cross twice, `2 sqrt(20 d)` apart. They
+    /// meet at the middle of the run within the reach, between the crossings, where rails that
+    /// touch or miss by as little meet too. A whole circle's seam at that place stays the
+    /// meeting, at its end.
+    #[test]
+    fn rails_that_overlap_by_less_than_the_reach_meet_between_their_crossings() {
+        let pi = core::f64::consts::PI;
+        for d in [1e-5, 3e-5, 0.0, -1e-5, -3e-5] {
+            // each with a sample at the touch, where the search brackets it
+            let straight = |x: f64| line(p(x, -3.0), p(x, 3.2));
+            for (case, a, b) in [
+                ("crest", arc(0.0, -0.3, 0.32), straight(10.0 - d)),
+                ("seam", arc(0.0, -pi, pi), straight(-10.0 + d)),
+            ] {
+                let met = both(&a, &b).unwrap().unwrap();
+                let x: f64 = if case == "crest" { 10.0 } else { -10.0 };
+                let want = p(x - x.signum() * 0.5 * d, 0.0);
+                assert!((met.point - want).length() < 1e-9, "{case} {d}: {met:?}");
+                let ends = [met.a.end, met.b.end];
+                let seam = ends.iter().filter(|e| e.is_some()).count();
+                assert_eq!(seam, usize::from(case == "seam"), "{case} {d}: {met:?}");
+            }
+        }
     }
 
     #[test]
