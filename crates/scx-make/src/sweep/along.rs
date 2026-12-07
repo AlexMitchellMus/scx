@@ -36,6 +36,11 @@
 //!   A profile vertex's path is the net's row through it on the wall whose generator starts
 //!   there: on that wall exactly the net's, on the wall ending there within both nets'
 //!   bounds of it, since both are within their bound of the one definition curve.
+//! - **Bands** (PF1758): on a straight path, an arc centred on the path's line with a wall of
+//!   another kind beside it at both ends is turned onto its own circle by the twist and grown
+//!   about its centre by the end scale, so its wall is a band of an exact cylinder or cone
+//!   ([`Axial`]), decided up front; its rims are circle arcs, its vertices' paths the rows of
+//!   the walls beside it, run by the twist's angle so the band's pcurves are angle lines.
 //! - **Caps** are the profile at each end, in the planes square to the path there.
 //! - **A chain** ([`Profile::Chain`], [`sweep_open`](crate::sweep_open), KC-18 item 2) has
 //!   its walls alone, as one sheet with no caps: an open chain's run has one more vertex than
@@ -46,11 +51,12 @@
 //! which carries no bound between them, and refuses an arc with an end scale ("ledger
 //! path-scaled"); this build carries the law itself.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
-use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Line, Line2};
 use scx_num::certified::{Bounded, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -58,6 +64,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_planar::Segment;
 use scx_surface::{
@@ -85,6 +92,29 @@ struct Wall {
     /// For an arc: the conic the wall's sweep holds in closed form (PF1758), `generator`
     /// being its exact NURBS image in the same parameter (for the rims and the hull).
     conic: Option<Generator>,
+    /// For an arc centred on a straight path's line: its wall exactly ([`Axial`], PF1758),
+    /// once both its vertices have a wall of another kind beside it.
+    axial: Option<Axial>,
+}
+
+/// An arc of the profile centred on a straight path's line, the profile square to it
+/// (PF1758, generalising [`Round`] from whole circles to arcs): the twist turns it about its
+/// own centre and the end scale grows it about that centre, so its wall is exactly a band of
+/// a cylinder, or of a cone under an end scale, between its two vertices' paths (helices
+/// under a twist, the band's [`AngleLine2`]s), its rims arcs of circles. The band is decided
+/// up front, from the path, the profile and the law: no wall is fitted for it.
+#[derive(Clone, Copy)]
+struct Axial {
+    /// The arc's centre at the start and at the end.
+    centres: [Point3; 2],
+    /// From the centre to the generator's start, at the start and at the end.
+    arms: [Vec3; 2],
+    /// The generator's way round the path's way.
+    turn: Sense,
+    /// The arc's angle.
+    angle: f64,
+    /// The segment's own sense: forward for the counter-clockwise outer loop, as [`Round`]'s.
+    sense: Sense,
 }
 
 /// A whole circle of the profile centred on a straight path's line, the profile square to it
@@ -245,6 +275,7 @@ pub(super) fn build(
                         end: Curve::Line(Line::new(place(a), place(b) - place(a))?),
                         round: None,
                         conic: None,
+                        axial: None,
                     }
                 }
                 Segment::Arc {
@@ -277,12 +308,27 @@ pub(super) fn build(
                     let (_, _, finish) =
                         Generator::conic_arc(place(centre), end.apply(u), end.apply(v), angles)
                             .map_err(procedural)?;
+                    // Centred on a straight path's line, square to it: a band of the turned
+                    // and scaled circle's surface, when it stays short of a whole turn about
+                    // the axis over the length (its uv one sheet of the surface).
+                    let axial = (straight
+                        && !(parallel || oblique)
+                        && fmath::hypot(centre.x, centre.y) <= zone
+                        && angle + shape.twist.abs() < TAU)
+                        .then_some(Axial {
+                            centres: [lift(centre), place(centre)],
+                            arms: [u, end.apply(u)],
+                            turn,
+                            angle,
+                            sense,
+                        });
                     Wall {
                         generator: Curve::Nurbs(Arc::new(start)),
                         range,
                         end: Curve::Nurbs(Arc::new(finish)),
                         round: None,
                         conic: Some(conic),
+                        axial,
                     }
                 }
                 Segment::Circle {
@@ -317,6 +363,7 @@ pub(super) fn build(
                         )?)),
                         round,
                         conic: None,
+                        axial: None,
                     }
                 }
                 // An ellipse arc, a cubic, a hyperbola arc or a Bézier: its exact NURBS form,
@@ -336,6 +383,7 @@ pub(super) fn build(
                         )?)),
                         round: None,
                         conic: None,
+                        axial: None,
                     }
                 }
             };
@@ -347,8 +395,22 @@ pub(super) fn build(
             }
             walls.push(wall);
         }
-        // an open chain's last vertex: its last segment's end
+        // A band takes its vertices' paths from the walls beside it, which must be of another
+        // kind (an open chain's end vertex has none): else the arc's wall is procedural.
         let open = profile.open();
+        let candidate: Vec<bool> = walls.iter().map(|w| w.axial.is_some()).collect();
+        let beside = |k: usize| candidate.get(k).is_some_and(|&c| !c);
+        for (i, w) in walls.iter_mut().enumerate() {
+            let kept = if open {
+                i.checked_sub(1).is_some_and(beside) && beside(i + 1)
+            } else {
+                n > 1 && beside((i + n - 1) % n) && beside((i + 1) % n)
+            };
+            if !kept {
+                w.axial = None;
+            }
+        }
+        // an open chain's last vertex: its last segment's end
         let last = segments.last().filter(|_| open).map(Segment::end);
         if let (true, Some(first), Some(last)) = (open, segments.first(), last) {
             tips.extend([lift(first.start()), lift(last)]);
@@ -416,15 +478,21 @@ pub(super) fn build(
         let n = lp.walls.len();
         // vertices: one a wall round a closed loop, one more along an open chain
         let nv = if lp.open { n + 1 } else { n };
-        let mut surfaces = Vec::with_capacity(n);
+        // wall `k` a band ([`Axial`]): no procedural surface, no net
+        let is_band = |k: usize| lp.walls.get(k).is_some_and(|w| w.axial.is_some());
+        let mut surfaces: Vec<Option<Arc<Procedural>>> = Vec::with_capacity(n);
         for w in &lp.walls {
+            if w.axial.is_some() {
+                surfaces.push(None);
+                continue;
+            }
             let s = match &w.conic {
                 Some(g) => Sweep::from_generator(g, w.range, motion.clone()),
                 None => Sweep::new(&w.generator, w.range, motion.clone()),
             }
             .and_then(Procedural::new)
             .map_err(procedural)?;
-            surfaces.push(Arc::new(s));
+            surfaces.push(Some(Arc::new(s)));
         }
         let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
         let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
@@ -450,8 +518,28 @@ pub(super) fn build(
                 (true, _) => (j, false),
                 (false, _) => ((j + n - 1) % n, false),
             };
+            // A band's vertex (bands run against the loop): its path is the row of the wall
+            // on its other side, which ends there (never a band, [`Axial`]).
+            let (w, from_end) = if is_band(w) {
+                (j % n.max(1), true)
+            } else {
+                (w, from_end)
+            };
+            // a band on either side of vertex `j`: the path runs in the band's angle
+            let before = if lp.open {
+                j.checked_sub(1)
+            } else {
+                Some((j + n - 1) % n)
+            };
+            let after = if lp.open {
+                (j < n).then_some(j)
+            } else {
+                Some(j % n)
+            };
+            let by_band = before.is_some_and(is_band) || after.is_some_and(is_band);
             let (s, wall) = surfaces
                 .get(w)
+                .and_then(Option::as_ref)
                 .zip(lp.walls.get(w))
                 .ok_or(MakeError::Defect(Defect::Interval))?;
             let v = if from_end {
@@ -484,12 +572,27 @@ pub(super) fn build(
                     .net()
                     .iso(ParamAxis::V, v)
                     .map_err(|e| procedural(ProceduralError::Net(e)))?;
-                vec![Rail {
-                    edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
-                    u_at_zero: 0.0,
-                    per: 1.0,
-                    over: along,
-                }]
+                if by_band && shape.twist != 0.0 {
+                    // Beside a twisted band the row runs by the turn's angle, `t = |twist| u
+                    // / L` (its knots scaled, the curve unchanged), so the band's pcurve is
+                    // an angle line in the edge's own parameter.
+                    let per = length / shape.twist.abs();
+                    let row = by_angle(&row, per)?;
+                    let over = row.domain();
+                    vec![Rail {
+                        edge: asm.edge(Curve::Nurbs(Arc::new(row)), over, [first, last])?,
+                        u_at_zero: 0.0,
+                        per,
+                        over,
+                    }]
+                } else {
+                    vec![Rail {
+                        edge: asm.edge(Curve::Nurbs(Arc::new(row)), along, [first, last])?,
+                        u_at_zero: 0.0,
+                        per: 1.0,
+                        over: along,
+                    }]
+                }
             };
             paths.push(rail);
         }
@@ -499,8 +602,16 @@ pub(super) fn build(
             // The generator of segment `i` runs from vertex `i + 1` to vertex `i`, or from
             // `i` to `i + 1` with the loop.
             let (a, b) = if with { (i, i + 1) } else { (i + 1, i) };
-            rims0.push(asm.edge(w.generator.clone(), w.range, [at(&v0, a)?, at(&v0, b)?])?);
-            rims1.push(asm.edge(w.end.clone(), w.range, [at(&v1, a)?, at(&v1, b)?])?);
+            let (ends0, ends1) = ([at(&v0, a)?, at(&v0, b)?], [at(&v1, a)?, at(&v1, b)?]);
+            if let Some(ax) = &w.axial {
+                let [c0, c1] = ax.centres;
+                let [a0, a1] = ax.arms;
+                rims0.push(band_rim(&mut asm, ax, (c0, a0, t0), ends0)?);
+                rims1.push(band_rim(&mut asm, ax, (c1, a1, t0), ends1)?);
+                continue;
+            }
+            rims0.push(asm.edge(w.generator.clone(), w.range, ends0)?);
+            rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
         }
         let mut per: Vec<Option<FaceId>> = vec![None; n];
         for (i, (w, s)) in lp.walls.iter().zip(&surfaces).enumerate() {
@@ -527,6 +638,37 @@ pub(super) fn build(
             let along_at =
                 |r: &Rail, v: f64| pc(Point2::new(r.u_at_zero, v), Vec2::new(r.per, 0.0), r.over);
             let mut uses = Vec::new();
+            if let Some(ax) = &w.axial {
+                let band = band(ax, (t0, length), shape.twist, zone)?;
+                let at_lo = band.phi;
+                let at_hi = at_lo + ax.turn.sign() * ax.angle;
+                let on_band = |r: &Rail, phi: f64| band.path(r, phi, shape.twist, length);
+                for r in rail(p_lo)? {
+                    uses.push(EdgeUse::new(r.edge, Sense::Forward, on_band(r, at_lo)?));
+                }
+                uses.push(EdgeUse::new(
+                    get(&rims1, i)?,
+                    Sense::Forward,
+                    band.rim(ax, at_lo + shape.twist, band.up * length)?,
+                ));
+                for r in rail(p_hi)?.iter().rev() {
+                    uses.push(EdgeUse::new(r.edge, Sense::Reversed, on_band(r, at_hi)?));
+                }
+                uses.push(EdgeUse::new(
+                    get(&rims0, i)?,
+                    Sense::Reversed,
+                    band.rim(ax, at_lo, 0.0)?,
+                ));
+                let face = asm.face_records(band.surface, vec![LoopRecord::new(uses)])?;
+                let slot = lp
+                    .given
+                    .get(i)
+                    .and_then(|&g| per.get_mut(g))
+                    .ok_or(MakeError::Defect(Defect::Interval))?;
+                *slot = Some(face);
+                continue;
+            }
+            let s = s.as_ref().ok_or(MakeError::Defect(Defect::Interval))?;
             for r in rail(p_lo)? {
                 uses.push(EdgeUse::new(r.edge, Sense::Forward, along_at(r, lo)?));
             }
@@ -668,6 +810,129 @@ fn round_wall(
     ];
     let face = asm.face(surface, &[uses])?;
     Ok((face, rim0, rim1))
+}
+
+/// A band's surface ([`Axial`]) and how its pcurves read it.
+struct Band {
+    surface: Surface,
+    /// Its angle direction's arcs (the surface's `u`).
+    arcs: Arcs,
+    /// The angle of the generator's start at the path's start, about the surface's frame.
+    phi: f64,
+    /// The surface's `v` per unit of the path's length: its sense's sign.
+    up: f64,
+}
+
+impl Band {
+    /// The pcurve of a vertex's path `r` on the band, the vertex at angle `phi` at the start.
+    /// Under a twist `w` the path is a helix (a conical one under an end scale), its angle
+    /// `phi + w u / L` and its height `u`; its rail runs by the angle (`per = L / |w|`, from
+    /// `u = 0`), so it is the angle line `phi + sign(w) t`. Without a twist it is the line at
+    /// `phi`'s `u`, its height `u_at_zero + per t`.
+    fn path(&self, r: &Rail, phi: f64, twist: f64, length: f64) -> Result<UseGeom, MakeError> {
+        let curve = if twist == 0.0 {
+            Curve2::Line(Line2::new(
+                Point2::new(self.arcs.parameter(phi), self.up * r.u_at_zero),
+                Vec2::new(0.0, self.up * r.per),
+            )?)
+        } else {
+            let way = if twist > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Curve2::AngleLine(AngleLine2::new(
+                self.arcs,
+                AngleAxis::U,
+                phi + twist * r.u_at_zero / length,
+                way,
+                self.up * r.u_at_zero,
+                self.up * r.per,
+            )?)
+        };
+        Ok(UseGeom::Pcurve {
+            curve,
+            interval: r.over,
+        })
+    }
+
+    /// The pcurve of a rim of `ax` at height `v`, its start at angle `phi`: the angle line
+    /// over the arc's angle, the rim circle's own parameter ([`band_rim`]).
+    fn rim(&self, ax: &Axial, phi: f64, v: f64) -> Result<UseGeom, MakeError> {
+        Ok(UseGeom::Pcurve {
+            curve: Curve2::AngleLine(AngleLine2::new(
+                self.arcs,
+                AngleAxis::U,
+                phi,
+                ax.turn,
+                v,
+                0.0,
+            )?),
+            interval: interval(0.0, ax.angle)?,
+        })
+    }
+}
+
+/// The band of `ax` along the unit `t` for `length` under `twist` ([`Axial`]), `zone` the
+/// resolution's: a cylinder, or a cone under an end scale, about the arc's centre's line,
+/// sensed as [`round_wall`]'s. Its frame's `x` stands opposite the middle of the angles the
+/// band takes over the length, so they lie inside one turn of its `u` and away from the seam.
+fn band(ax: &Axial, (t, length): (Vec3, f64), twist: f64, zone: f64) -> Result<Band, MakeError> {
+    let [c0, _] = ax.centres;
+    let [a0, a1] = ax.arms;
+    let (r0, r1) = (a0.length(), a1.length());
+    let start = Frame::new(c0, t, a0).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    // the angles from the start's arm: the arc's, and the twist's on top
+    let swept = ax.turn.sign() * ax.angle;
+    let lo = swept.min(0.0) + twist.min(0.0);
+    let hi = swept.max(0.0) + twist.max(0.0);
+    let mid = 0.5 * (lo + hi);
+    let (s, c) = fmath::sin_cos(mid);
+    let x = -(*start.x() * c + *start.y() * s);
+    let frame = Frame::new(c0, t, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let (surface, arcs) = if (r1 - r0).abs() <= zone {
+        let cylinder = Cylinder::new(frame, Length::from_mm(r0), ax.sense)?;
+        (Surface::Cylinder(cylinder), cylinder.arcs())
+    } else {
+        // the cone's height runs along its axis times its sense (as the walls')
+        let half_angle = fmath::atan((r1 - r0) / (ax.sense.sign() * length));
+        let cone = Cone::new(frame, Length::from_mm(r0), half_angle, ax.sense)?;
+        (Surface::Cone(cone), Cone::arcs())
+    };
+    Ok(Band {
+        surface,
+        arcs,
+        phi: PI - mid,
+        up: ax.sense.sign(),
+    })
+}
+
+/// A rim of the band `ax`: the arc about `c` from the generator's start at `c + arm` round
+/// the unit `t` the generator's way over its angle (the circle's own parameter), between
+/// `ends`.
+fn band_rim(
+    asm: &mut Assembly<'_>,
+    ax: &Axial,
+    (c, arm, t): (Point3, Vec3, Vec3),
+    ends: [VertexId; 2],
+) -> Result<EdgeId, MakeError> {
+    let frame = Frame::new(c, t, arm).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let circle = Circle::new(frame, Length::from_mm(arm.length()), ax.turn)?;
+    asm.edge(Curve::Circle(circle), interval(0.0, ax.angle)?, ends)
+}
+
+/// `row` (a net's row over the path's length `u`) run by `t = u / per`: its knots scaled,
+/// its points and weights kept, so it is the same curve.
+fn by_angle(row: &NurbsCurve<3>, per: f64) -> Result<NurbsCurve<3>, MakeError> {
+    let knots = row.knots().iter().map(|&k| k / per).collect();
+    let net = |e| MakeError::Defect(Defect::Curve(scx_curve::CurveError::Nurbs(e)));
+    let kv = KnotVector::new(row.degree(), knots).map_err(net)?;
+    NurbsCurve::new(
+        kv,
+        row.points().to_vec(),
+        row.weights().map(<[f64]>::to_vec),
+    )
+    .map_err(net)
 }
 
 /// Whether `plane` is at the path's start (its first station `first`) along its tangent, within

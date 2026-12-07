@@ -159,16 +159,14 @@ fn polar(r: f64, deg: f64) -> Point2 {
     Point2::new(r * c, r * s)
 }
 
-/// An annulus sector from 10 to 130 degrees between radii 2 and 5: two arcs of a third of a
-/// turn (not whole quarter arcs) and two radial lines.
-fn sector() -> Region {
-    let (a, b, c, d) = (
-        polar(2.0, 10.0),
-        polar(5.0, 10.0),
-        polar(5.0, 130.0),
-        polar(2.0, 130.0),
-    );
-    let o = Point2::new(0.0, 0.0);
+/// An annulus sector from 10 to 130 degrees between radii 2 and 5 about `o`: two arcs of a
+/// third of a turn (not whole quarter arcs) and two radial lines.
+fn sector_about(o: Point2) -> Region {
+    let at = |r: f64, deg: f64| {
+        let p = polar(r, deg);
+        Point2::new(o.x + p.x, o.y + p.y)
+    };
+    let (a, b, c, d) = (at(2.0, 10.0), at(5.0, 10.0), at(5.0, 130.0), at(2.0, 130.0));
     region(
         vec![
             Segment::line(a, b),
@@ -180,12 +178,32 @@ fn sector() -> Region {
     )
 }
 
+/// The sector's area.
+fn sector_area() -> f64 {
+    (120.0_f64.to_radians() / 2.0) * (25.0 - 4.0)
+}
+
+/// The volume of a profile of area `area` swept `LENGTH` under an end scale `k` (any twist):
+/// each section is the profile turned and scaled by `1 + (k - 1) a / L`, so the volume is
+/// `area L (1 + k + k^2) / 3`.
+fn swept_volume(area: f64, k: f64) -> f64 {
+    area * LENGTH * (1.0 + k + k * k) / 3.0
+}
+
+/// The surface kind of each of loop 0's walls.
+fn kinds(made: &Made<SweepFaces>) -> Vec<&'static str> {
+    (0..made.faces.walls[0][0].len())
+        .map(|i| kind(made, 0, i))
+        .collect()
+}
+
 /// PF1758: an arc of any extent keeps its closed form on the procedural walls: each arc's
 /// wall holds the conic (not a rational NURBS generator), and the twisted sweep's volume is
-/// the sector's area times the length (every section is the profile turned).
+/// the sector's area times the length (every section is the profile turned). The sector
+/// stands off the path's line, so its arcs turn about it and stay procedural.
 #[test]
 fn twisted_part_arcs_keep_their_conic() {
-    let made = swept(&sector(), 0.5, 1.0);
+    let made = swept(&sector_about(Point2::new(1.0, 0.5)), 0.5, 1.0);
     for i in [1, 3] {
         let Wall::Face(f) = made.faces.walls[0][0][i] else {
             panic!("wall {i}");
@@ -202,8 +220,163 @@ fn twisted_part_arcs_keep_their_conic() {
             s.generator()
         );
     }
-    let want = (120.0_f64.to_radians() / 2.0) * (25.0 - 4.0) * LENGTH;
+    let want = sector_area() * LENGTH;
     let got = volume(&made.body, 1e-9);
     assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+    checked(&made.body);
+}
+
+/// PF1758(a): arcs centred on the path's line turn onto their own circles, so under a twist
+/// their walls are bands of exact cylinders between helices (both ways round), and the
+/// lines' walls stay procedural. Every section is the sector turned: its area times the
+/// length.
+#[test]
+fn twisted_sector_on_the_line_has_cylinder_arcs() {
+    for twist in [0.5, -0.5, 2.0] {
+        let made = swept(&sector_about(Point2::new(0.0, 0.0)), twist, 1.0);
+        assert_eq!(
+            kinds(&made),
+            ["procedural", "cylinder", "procedural", "cylinder"],
+            "twist {twist}"
+        );
+        let want = swept_volume(sector_area(), 1.0);
+        let got = volume(&made.body, 1e-9);
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "twist {twist}: {got} vs {want}"
+        );
+        checked(&made.body);
+    }
+}
+
+/// PF1758(a): under an end scale the arcs' walls are cones, twisted or not; the volume is the
+/// scaled sections' integral.
+#[test]
+fn scaled_sector_on_the_line_has_cone_arcs() {
+    for (twist, k) in [(0.7, 1.5), (0.0, 0.6)] {
+        let made = swept(&sector_about(Point2::new(0.0, 0.0)), twist, k);
+        assert_eq!(
+            kinds(&made),
+            ["procedural", "cone", "procedural", "cone"],
+            "twist {twist} scale {k}"
+        );
+        let want = swept_volume(sector_area(), k);
+        let got = volume(&made.body, 1e-9);
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "twist {twist} scale {k}: {got} vs {want}"
+        );
+        checked(&made.body);
+    }
+}
+
+/// PF1758(a): an arc whose band would wrap past a whole turn about the line over the length
+/// (its angle and the twist together a turn or more) stays procedural, as does an arc next to
+/// another arc on the line (no wall of another kind beside it to carry its vertex's path).
+#[test]
+fn bands_are_decided_up_front() {
+    // each arc 120 degrees, the twist 250 degrees: past a turn
+    let made = swept(
+        &sector_about(Point2::new(0.0, 0.0)),
+        250.0_f64.to_radians(),
+        1.0,
+    );
+    assert_eq!(
+        kinds(&made),
+        ["procedural", "procedural", "procedural", "procedural"]
+    );
+    checked(&made.body);
+    // a half disc whose round side is two quarter arcs on the line
+    let o = Point2::new(0.0, 0.0);
+    let (a, b, c) = (polar(3.0, 0.0), polar(3.0, 90.0), polar(3.0, 180.0));
+    let made = swept(
+        &region(
+            vec![
+                Segment::arc(o, a, b, Sense::Forward),
+                Segment::arc(o, b, c, Sense::Forward),
+                Segment::line(c, a),
+            ],
+            Vec::new(),
+        ),
+        0.5,
+        1.0,
+    );
+    assert_eq!(kinds(&made), ["procedural", "procedural", "procedural"]);
+    let want = PI * 9.0 / 2.0 * LENGTH;
+    let got = volume(&made.body, 1e-9);
+    assert!((got - want).abs() <= 1e-6 * want, "{got} vs {want}");
+}
+
+/// The notched r 30 circle of PF1739: notch k on the ray at 90 + 30 k degrees, its flanks the
+/// lines `y = 25 +- x` (turned), its root the r 2 arc about `(0, 25 + 2 sqrt 2)` tangent to
+/// both; between notches arcs of the r 30 circle about the origin.
+fn notched() -> Region {
+    use core::f64::consts::SQRT_2;
+    let turn = |p: Point2, k: usize| {
+        #[allow(clippy::cast_precision_loss)]
+        let (s, c) = scx_num::fmath::sin_cos((30.0 * k as f64).to_radians());
+        Point2::new(c * p.x - s * p.y, s * p.x + c * p.y)
+    };
+    let x_out = 0.5 * (-25.0 + (625.0_f64 + 550.0).sqrt());
+    let out_r = Point2::new(x_out, 25.0 + x_out);
+    let out_l = Point2::new(-x_out, 25.0 + x_out);
+    let in_r = Point2::new(SQRT_2, 25.0 + SQRT_2);
+    let in_l = Point2::new(-SQRT_2, 25.0 + SQRT_2);
+    let root = Point2::new(0.0, 25.0 + 2.0 * SQRT_2);
+    let o = Point2::new(0.0, 0.0);
+    let mut segs = Vec::new();
+    for k in 0..12 {
+        segs.push(Segment::line(turn(out_r, k), turn(in_r, k)));
+        segs.push(Segment::arc(
+            turn(root, k),
+            turn(in_r, k),
+            turn(in_l, k),
+            Sense::Reversed,
+        ));
+        segs.push(Segment::line(turn(in_l, k), turn(out_l, k)));
+        segs.push(Segment::arc(
+            o,
+            turn(out_l, k),
+            turn(out_r, (k + 1) % 12),
+            Sense::Forward,
+        ));
+    }
+    region(segs, Vec::new())
+}
+
+/// PF1739's sweep (15 mm up z, twisted 30 degrees): the twelve r 30 arcs are cylinders, the
+/// flanks and the roots procedural; the volume is the one the all-procedural sweep had
+/// (38289.859792401, the profile's area times the length).
+#[test]
+fn the_notched_twisted_sweep_has_cylinder_arcs() {
+    let path = Path::new(
+        &[Piece::Line {
+            from: Point3::ORIGIN,
+            to: Point3::new(0.0, 0.0, 15.0),
+        }],
+        doc().resolution(),
+    )
+    .unwrap();
+    let frame = PathFrame::Shaped(Shape {
+        orientation: Orientation::Perpendicular,
+        twist: 30.0_f64.to_radians(),
+        end_scale: 1.0,
+    });
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let made = sweep(
+        &notched(),
+        &at,
+        &path,
+        &frame,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    for (i, k) in kinds(&made).iter().enumerate() {
+        let want = if i % 4 == 3 { "cylinder" } else { "procedural" };
+        assert_eq!(*k, want, "wall {i}");
+    }
+    let got = volume(&made.body, 1e-12);
+    let want = 38_289.859_792_401;
+    assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
     checked(&made.body);
 }
