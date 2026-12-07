@@ -144,6 +144,7 @@ mod relations;
 mod removal_far_faces;
 mod removal_reach;
 mod remove_nurbs;
+mod rib_top_round;
 mod rim_full_width;
 mod rim_near_axis;
 mod ring_end;

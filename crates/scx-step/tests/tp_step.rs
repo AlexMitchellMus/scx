@@ -7084,3 +7084,338 @@ fn an_edge_with_no_curve_whose_faces_do_not_meet_is_refused_with_its_cause() {
         "{e}"
     );
 }
+
+/// A 40 x 30 x 10 mm block with a pocket `depth` deep over x 10..30, y 10..20, its corners
+/// rounded at `round` (0 for sharp), written as some writers write a step they find too shallow
+/// to matter: the pocket's side walls left out, its floor (the plane z = 10 - depth) bounded by
+/// the edges of the top's hole themselves, which lie in z = 10 (the pin's
+/// `pocket_without_walls`).
+fn pocket_without_walls(depth: f64, round: f64) -> Exchange {
+    use std::f64::consts::FRAC_PI_2;
+    let mut w = W::default();
+    let (x0, x1, y0, y1, h) = (10.0, 30.0, 10.0, 20.0, 10.0);
+    let corners = [
+        ([x1 - round, y0 + round], -FRAC_PI_2),
+        ([x1 - round, y1 - round], 0.0),
+        ([x0 + round, y1 - round], FRAC_PI_2),
+        ([x0 + round, y0 + round], PI),
+    ];
+    let at = |c: [f64; 2], a: f64| {
+        [
+            c[0] + round * fmath::cos(a),
+            c[1] + round * fmath::sin(a),
+            h,
+        ]
+    };
+    let mut points = Vec::new();
+    for (c, a) in corners {
+        points.push(at(c, a));
+        if round > 0.0 {
+            points.push(at(c, a + FRAC_PI_2));
+        }
+    }
+    let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
+    let n = vs.len();
+    let mut rim = Vec::new();
+    for k in 0..n {
+        let (a, b) = (vs[k], vs[(k + 1) % n]);
+        let e = if round > 0.0 && k % 2 == 0 {
+            let (c, _) = corners[k / 2];
+            let circle = w.circle([c[0], c[1], h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], round);
+            w.add(format!("EDGE_CURVE('',#{},#{},#{circle},.T.)", a.0, b.0))
+        } else {
+            w.line_edge(a, b, true)
+        };
+        rim.push(e);
+    }
+    let mut faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [40.0, 30.0, h],
+        BoxStyle::default(),
+        &mut |w, sign| {
+            if sign < 0.0 {
+                return Vec::new();
+            }
+            let oes: Vec<u64> = rim.iter().rev().map(|&e| w.oe(e, false)).collect();
+            vec![w.bound(&oes, false, true)]
+        },
+    );
+    let oes: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let floor = w.plane([x0, y0, h - depth], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(w.face(&[bound], floor, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('pocket',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// The walls a file's floor gets back: the [`Note::WallsRebuilt`] walls, summed.
+fn walls_rebuilt(b: &Built) -> usize {
+    b.notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::WallsRebuilt { walls, .. } => Some(*walls),
+            _ => None,
+        })
+        .sum()
+}
+
+/// A shallow step whose walls the file leaves out, its floor bounded by the edges of the face
+/// above it 0.1 mm or more off the floor, past what any raise covers in a 40 mm block (the
+/// body's size over 1000): the floor was refused. The walls are built again along the floor's
+/// normal, so the solid is closed with exact geometry (nothing raised) and passes the check;
+/// its volume is the formula's, by the divergence theorem V = sum z n_z dA (the walls are
+/// vertical: they add nothing whether written or not): 40 * 30 * 10 - depth * A, A the pocket's
+/// area, 20 * 10 - (4 - pi) round^2 with its corners rounded (the pin's
+/// `a_pocket_whose_side_walls_the_file_leaves_out_gets_them_back`). The pin reads the 0.1 mm
+/// pocket with its floor's edges raised to 0.15 mm, under its own largest tolerance; here it
+/// gets its walls as the deeper ones do.
+#[test]
+fn a_pocket_whose_side_walls_the_file_leaves_out_gets_them_back() {
+    for (depth, round, walls) in [
+        (0.5, 0.0, 4),
+        (2.0, 0.0, 4),
+        (0.5, 2.0, 8),
+        (1.0, 3.0, 8),
+        (0.1, 0.0, 4),
+    ] {
+        let case = format!("depth {depth}, corners {round}");
+        let b = built(&pocket_without_walls(depth, round));
+        let rim = if round > 0.0 { 8 } else { 4 };
+        assert_eq!(walls_rebuilt(&b), walls, "{case}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{case}: {:?}", b.raised);
+        // One region and its two shells; the block's 6 faces, the floor and its walls; the
+        // block's 12 edges, the rim, its copy on the floor and a rise at each moved vertex.
+        assert_eq!(
+            counts(&b),
+            [2, 2, 7 + walls, 12 + 3 * rim, 8 + 2 * rim],
+            "{case}"
+        );
+        let expected = 40.0 * 30.0 * 10.0 - depth * (200.0 - (4.0 - PI) * round * round);
+        near(vol(&b), expected);
+    }
+}
+
+/// A step deeper than the walls built again (5 mm at most, the pin's `MAX_WALL_HEIGHT`) is no
+/// wall left out: its floor keeps the refusal (the pin's
+/// `a_floor_further_off_than_a_shallow_step_keeps_its_refusal`).
+#[test]
+fn a_floor_further_off_than_a_shallow_step_keeps_its_refusal() {
+    let e = try_built(&pocket_without_walls(6.0, 0.0)).unwrap_err();
+    assert!(matches!(e, BuildError::GapPastBody { .. }), "{e}");
+}
+
+/// The block of [`pocket_without_walls`] with a round pocket of radius 5 about (20, 15), `depth`
+/// deep, its wall left out: the floor's one edge is the top's closed circle.
+fn round_pocket_without_wall(depth: f64) -> Exchange {
+    let mut w = W::default();
+    let h = 10.0;
+    let v = w.vertex([25.0, 15.0, h]);
+    let circle = w.circle([20.0, 15.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 5.0);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)"));
+    let mut faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [40.0, 30.0, h],
+        BoxStyle::default(),
+        &mut |w, sign| {
+            if sign < 0.0 {
+                return Vec::new();
+            }
+            let oe = w.oe(rim, false);
+            vec![w.bound(&[oe], false, true)]
+        },
+    );
+    let oe = w.oe(rim, true);
+    let bound = w.bound(&[oe], true, true);
+    let floor = w.plane([20.0, 15.0, h - depth], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    faces.push(w.face(&[bound], floor, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('round pocket',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// A round pocket whose wall the file leaves out gets it back as a band of the cylinder about
+/// the floor's normal through its rim: one closed solid of 8 faces, 40 * 30 * 10 - depth * 25 pi
+/// (the pin's `a_round_pocket_whose_wall_the_file_leaves_out_gets_it_back`).
+#[test]
+fn a_round_pocket_whose_wall_the_file_leaves_out_gets_it_back() {
+    for depth in [0.5, 3.0] {
+        let b = built(&round_pocket_without_wall(depth));
+        assert_eq!(walls_rebuilt(&b), 1, "{depth}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{depth}: {:?}", b.raised);
+        assert_eq!(counts(&b)[..3], [2, 2, 8], "{depth}");
+        near(vol(&b), 12000.0 - depth * 25.0 * PI);
+    }
+}
+
+/// A rod of radius 10 about z from z = 0 to 30 with a flat `depth` deep cut in it from z = 10 to
+/// 20 (the plane x = depth - 10), its two end walls (each a circular segment in z = 10 and
+/// z = 20) left out: the flat is bounded by the rod's lines along it and by the rod's own arcs
+/// at its ends, which lie up to `depth` off it (the pin's `flat_without_end_walls`).
+fn flat_without_end_walls(depth: f64) -> Exchange {
+    let mut w = W::default();
+    let (r, l) = (10.0, 30.0);
+    let (x, c) = (r - depth, (r * r - (r - depth) * (r - depth)).sqrt());
+    let circle = |w: &mut W, z: f64| w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    // The rims, each one closed edge from (r, 0) round counter-clockwise about +z.
+    let rims: Vec<u64> = [0.0, l]
+        .into_iter()
+        .map(|z| {
+            let v = w.vertex([r, 0.0, z]);
+            let k = circle(&mut w, z);
+            w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+        })
+        .collect();
+    // The window, about the angle pi: A (y c, z 10), B (c, 20), C (-c, 20), D (-c, 10).
+    let corner = |y: f64, z: f64| [-x, y, z];
+    let [a, bb, cc, d] = [
+        corner(c, 10.0),
+        corner(c, 20.0),
+        corner(-c, 20.0),
+        corner(-c, 10.0),
+    ]
+    .map(|p| (w.vertex(p), p));
+    let ab = w.line_edge(a, bb, true);
+    let cd = w.line_edge(cc, d, true);
+    let k20 = circle(&mut w, 20.0);
+    let bc = w.add(format!("EDGE_CURVE('',#{},#{},#{k20},.T.)", bb.0, cc.0));
+    let k10 = circle(&mut w, 10.0);
+    let ad = w.add(format!("EDGE_CURVE('',#{},#{},#{k10},.T.)", a.0, d.0));
+    let mut faces = Vec::new();
+    for (k, z) in [0.0, l].into_iter().enumerate() {
+        let plane = w.plane([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let oe = w.oe(rims[k], k == 1);
+        let bound = w.bound(&[oe], true, true);
+        faces.push(w.face(&[bound], plane, k == 1));
+    }
+    let rod = {
+        let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)))
+    };
+    let (bottom, top) = (w.oe(rims[0], true), w.oe(rims[1], false));
+    let window = [
+        w.oe(ab, true),
+        w.oe(bc, true),
+        w.oe(cd, true),
+        w.oe(ad, false),
+    ];
+    let bounds = [
+        w.bound(&[bottom], true, true),
+        w.bound(&[top], false, true),
+        w.bound(&window, false, true),
+    ];
+    faces.push(w.face(&bounds, rod, true));
+    let flat = w.plane([-x, 0.0, 15.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]);
+    let around = [
+        w.oe(ab, false),
+        w.oe(ad, true),
+        w.oe(cd, false),
+        w.oe(bc, false),
+    ];
+    let bound = w.bound(&around, true, true);
+    faces.push(w.face(&[bound], flat, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('flat',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// A flat cut in a rod of radius 10, its two end walls (circular segments) left out so the
+/// flat is bounded by the rod's arcs, which lie up to `depth` off it: the flat was refused.
+/// Each end wall is built again in the arc's own plane, between the arc and its chord on the
+/// flat. Volume: the rod, pi r^2 30, less the flat's 10 mm of circular segment of height d,
+/// r^2 acos((r - d) / r) - (r - d) sqrt(2 r d - d^2) (the pin's
+/// `a_flat_on_a_rod_whose_end_walls_the_file_leaves_out_gets_them_back`).
+#[test]
+fn a_flat_on_a_rod_whose_end_walls_the_file_leaves_out_gets_them_back() {
+    for depth in [0.5, 1.5] {
+        let b = built(&flat_without_end_walls(depth));
+        assert_eq!(walls_rebuilt(&b), 2, "{depth}: {:?}", b.notes);
+        assert!(b.raised.is_empty(), "{depth}: {:?}", b.raised);
+        assert_eq!(counts(&b)[..3], [2, 2, 6], "{depth}");
+        let r: f64 = 10.0;
+        let segment = r * r * fmath::acos((r - depth) / r)
+            - (r - depth) * (2.0 * r * depth - depth * depth).sqrt();
+        near(vol(&b), PI * r * r * 30.0 - 10.0 * segment);
+    }
+}
+
+/// A full-turn circle edge of radius `r` at height `z` about the z axis, its one vertex at the
+/// end of `x` (a unit vector in the plane).
+fn ring_about_z(w: &mut W, r: f64, z: f64, x: V) -> u64 {
+    let v = w.vertex([r * x[0], r * x[1], z]);
+    let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], x, r);
+    w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+}
+
+/// A grooved shaft (r 10, z 0..20, its groove r 6 over z 8..12) whose two lands are written as
+/// one cylinder face of four full-turn circle loops, out of order, the top rim's vertex a half
+/// turn round from the others (the pin's
+/// `a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes`, #25900).
+fn grooved_shaft_lands_in_one_face() -> Exchange {
+    let mut w = W::default();
+    let (r, rg) = (10.0, 6.0);
+    let x = [1.0, 0.0, 0.0];
+    let e0 = ring_about_z(&mut w, r, 0.0, x);
+    let e1 = ring_about_z(&mut w, r, 8.0, x);
+    let e2 = ring_about_z(&mut w, r, 12.0, x);
+    let e3 = ring_about_z(&mut w, r, 20.0, [-1.0, 0.0, 0.0]);
+    let g0 = ring_about_z(&mut w, rg, 8.0, x);
+    let g1 = ring_about_z(&mut w, rg, 12.0, x);
+    let up = [0.0, 0.0, 1.0];
+    let plane = |w: &mut W, z: f64| w.plane([0.0, 0.0, z], up, x);
+    let cylinder = |w: &mut W, r: f64| {
+        let a = w.axis([0.0; 3], up, x);
+        w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)))
+    };
+    let mut faces = Vec::new();
+    // Each bound runs counter-clockwise about the face's outward normal.
+    let disc = |w: &mut W, z: f64, e: u64, top: bool| {
+        let s = plane(w, z);
+        let oe = w.oe(e, top);
+        let bound = w.bound(&[oe], true, true);
+        w.face(&[bound], s, top)
+    };
+    faces.push(disc(&mut w, 0.0, e0, false));
+    faces.push(disc(&mut w, 20.0, e3, true));
+    // The groove's shoulders: z 8 facing up, z 12 facing down.
+    for (z, rim, inner, upward) in [(8.0, e1, g0, true), (12.0, e2, g1, false)] {
+        let s = plane(&mut w, z);
+        let (o, i) = (w.oe(rim, upward), w.oe(inner, !upward));
+        let (bo, bi) = (w.bound(&[o], true, true), w.bound(&[i], false, true));
+        faces.push(w.face(&[bo, bi], s, upward));
+    }
+    let floor = cylinder(&mut w, rg);
+    let (lo, hi) = (w.oe(g0, true), w.oe(g1, false));
+    let (blo, bhi) = (w.bound(&[lo], false, true), w.bound(&[hi], false, true));
+    faces.push(w.face(&[blo, bhi], floor, true));
+    let lands = cylinder(&mut w, r);
+    let mut bounds = Vec::new();
+    for (e, o) in [(e2, true), (e0, true), (e3, false), (e1, false)] {
+        let oe = w.oe(e, o);
+        bounds.push(w.bound(&[oe], false, true));
+    }
+    faces.push(w.face(&bounds, lands, true));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('grooved shaft',#{shell})"));
+    w.file_in(&[solid], 1e-6, false)
+}
+
+/// The two lands written as one face are one face each: seven faces, the face's key on both,
+/// noted, and the shaft's volume pi (r^2 (h - g) + rg^2 g) = 1744 pi.
+#[test]
+fn a_grooved_shaft_with_two_lands_in_one_cylinder_face_splits_and_closes() {
+    let b = built(&grooved_shaft_lands_in_one_face());
+    let split: Vec<usize> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::BandsSplit { bands, .. } => Some(*bands),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(split, [2], "{:?}", b.notes);
+    assert_eq!(counts(&b)[..3], [2, 2, 7]);
+    near(vol(&b), 1744.0 * PI);
+}
