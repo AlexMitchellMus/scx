@@ -59,11 +59,21 @@ pub(super) fn close(
             return Err(DeleteUnsupported::Surface { face: r.face }.into());
         }
     }
-    // At most one vertex inside a run: where a neighbour's own seam meets the gap.
-    let inner: Vec<_> = runs
-        .iter()
-        .flat_map(|r| r.bounds.iter().skip(1).map(move |b| (r.face, b.from)))
-        .collect();
+    // At most one vertex inside a run: where a neighbour's own seam meets the gap. A vertex
+    // whose every edge borders a deleted face (a deleted face's own seam ending on the run,
+    // PF1764's pocket wall) goes with the gap and holds nothing.
+    let mut inner = Vec::new();
+    for r in runs {
+        for b in r.bounds.iter().skip(1) {
+            let vx = body.vertex(b.from).ok_or_else(|| absent(b.from.into()))?;
+            if vx
+                .edges()
+                .any(|e| !e.fins().any(|f| gone.contains(&f.face)))
+            {
+                inner.push((r.face, b.from));
+            }
+        }
+    }
     if inner.len() > 1 {
         return Ok(None);
     }

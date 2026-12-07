@@ -101,6 +101,7 @@ use crate::replace::{
 use crate::roof::roof_draft;
 
 mod contract;
+mod covered;
 mod wall;
 
 #[cfg(test)]
@@ -342,6 +343,14 @@ pub fn draft_faces(
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {
         return contract::build(body, &c, cx);
+    }
+    // A recess through a drafted face's rim that the draft leans out past closes into a
+    // pocket: the draft made without it, the pocket cut after (`covered`).
+    let recesses = covered::choose(body, &with);
+    if !recesses.is_empty() {
+        return covered::build(body, &recesses, faces, cx, |b, cx| {
+            draft_faces(b, faces, neutral, pull, angle, cx)
+        });
     }
     // Smooth edges between a drafted wall and a drafted wall or plane have no transverse
     // section: given (`wall`).

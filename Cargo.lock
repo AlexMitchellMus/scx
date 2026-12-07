@@ -775,6 +775,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-record",
  "scx-stitch",
  "scx-surface",
  "scx-testkit",
@@ -873,6 +874,7 @@ dependencies = [
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-record",
  "scx-surface",
  "scx-testkit",
 ]
