@@ -3105,7 +3105,8 @@ fn planes_may_fold(
     // before this row; out of budget or stopped is refused so
     let start = curve.jet::<2>(over.min(), Approach::Above);
     let [d1, d2] = start.d;
-    let kappa = d1.cross(d2).length() / d1.length().powi(3);
+    let speed = d1.length();
+    let kappa = d1.cross(d2).length() / (speed * speed * speed);
     // whether `κ r` crosses 1 within the run; `None` where the search takes no answer
     let mut crosses = |r: f64| -> Result<Option<bool>, TraceError> {
         match curve.property_zeros(over, Property::Radius(r), tol / r, budget, stop) {
