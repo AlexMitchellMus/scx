@@ -58967,3 +58967,12 @@ The FootBlend group's re-pin deltas (repin1 put 14 `foot_blend` rows back to `pa
 - Tests: edge_contact.rs `a_round_past_a_rib_on_a_drum_rolls_on_its_top_edge_keeping_the_drum` (the drum r 10, the rib x 9..11, y -1..1; r 1.5, 2 and 3 against the closed form: the triangle P F Q less the drum's segment over P F and the ball's over F Q, times 20, to 1e-9; one cylinder face). The pin builds the same values: 5.8679025358, 8.0121664767, 10.9790436772. Removed: none.
 - Cost (instructions:u, one pinned core, best of 3, op alone): drum r 2 was refused (Geom OverflowsSideEdge) at 224.0M before; it now builds at 79.7M, against the pin's 524.7M (0.15x). Drum r 1 (built before and now, no roll): 3.98M -> 3.99M (+4K, +0.1%; this chain is not off its face, so not traced to a cause). `an_l_bracket_past_both_faces_is_refused`: 5.482M either way.
 - sampled: none. retries: none (`takes` is decided up front, before the trace; nothing is built). slow-downs: a chain that is off a plane face and goes the PF1160 route now first reads the edge roll's closed-form gates (measured +0.1% on drum r 1; not measured on a PF1160 case). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-50 port slice 1 as built (12-06)
+
+Ledger and test only (no kernel code).
+
+- `fillet_standard_solver::p2::within_closed_turn` -> not needed. The pin narrows its rail-end solve on an offset continued as itself to the offset's closed turn (not upstream, #13538 there), so a rail end is not found by another turn's parameters. scx's station solves the rolling-ball system on the faces' own surfaces, with no extension to leave. Proof: the pin's own test `a_round_along_a_chamfered_rounded_outline_builds` is ported as scx-blend `chamfered_rounded_outline` (a 60 x 90 x 15.8 block with R 7 upright corners, its top chamfered 5 all round, the chamfer's foot rounded R 5 as one chain): Solid, volume at the closed form to 1e-9 relative.
+- `fillet_law::FilletLaw::bspline_elliptical` -> not needed. Its only production caller is `FilletCorner::make_variable_radius_fillet_with` (`analytic_corner_surface`'s fallback at a rail-rail-interpolation corner), an old fillet corner class not ported by ruling (04 row 112). The closed form for a later port is kept in the row's note.
+- tests: 1 added (`chamfered_rounded_outline::a_round_along_a_chamfered_rounded_outline_builds`, pin test ported), none removed.
+- sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.

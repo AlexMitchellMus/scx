@@ -36,6 +36,7 @@ mod chamfer_patch;
 mod chamfer_sides_chain;
 mod chamfer_spline_notch;
 mod chamfer_turn;
+mod chamfered_rounded_outline;
 mod chamfers_meet_near_free_ends;
 mod cliff;
 mod cliff_joins;
