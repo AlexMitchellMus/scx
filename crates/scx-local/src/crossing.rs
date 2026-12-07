@@ -189,6 +189,21 @@ pub(crate) fn draft_loop_crosses_itself(
     Ok(!self_crossings(face, res, budget, stop, true)?.is_empty())
 }
 
+/// How many times two edges of curved face `face`'s first loop cross, as
+/// [`draft_loop_crosses_itself`] finds them, every crossing counted.
+///
+/// # Errors
+///
+/// As [`draft_loop_crosses_itself`].
+pub(crate) fn draft_loop_crossings(
+    face: Face<'_, Drafting<'_>>,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<usize, LocalError> {
+    Ok(self_crossings(face, res, budget, stop, false)?.len())
+}
+
 /// Where two edges of curved face `face`'s first loop cross, as
 /// [`draft_loop_crosses_itself`] finds them: each crossing's point (on the first edge's curve)
 /// and both edges with their parameters there; only the first found when `first`. Empty for
