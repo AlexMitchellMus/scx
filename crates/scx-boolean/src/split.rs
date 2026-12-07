@@ -141,10 +141,9 @@ pub enum SplitUnsupported {
     /// surface whose whole domain's boundary meets itself other than as a closed surface's.
     Surface(SurfaceKind),
     /// Two tools' cuts (by index, ascending) may cross on `face`, where the crossing is not
-    /// answered: no closed form or planar crossing applies, and in the face's uv a pair of
-    /// ranges stays singular (a touch or a shared stretch), a cut has no pcurve in one piece
-    /// (it crosses the surface's seam, or is a closed form's curve on a procedural face; a
-    /// cut through a pole is parted there by the face's collapsed edge, so it is never one).
+    /// answered: no closed form or planar crossing applies, and met in space the cuts run
+    /// together over a stretch not proved to keep each within the coincidence of the other,
+    /// or the intersection does not take a cut's range or weights.
     Crossing {
         /// The tools.
         tools: [usize; 2],

@@ -41,7 +41,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_testkit::bodies::check::{Tolerance, violations};
@@ -308,4 +308,188 @@ fn a_tight_helix_and_a_cornered_one_are_refused() {
         e,
         MakeError::Unsupported(Unsupported::HelixPiece { piece: 1 })
     );
+}
+
+/// The area enclosed by `point` over `s` in `[0, 1]` (closed by the profile's other
+/// segments): Green's `int x dy`, Gauss-Legendre over 400 panels of 5 points (exact for a
+/// polynomial up to degree 9; a rational's error far below the test's `1e-9`). Independent of
+/// the kernel: the curve's own formula, evaluated here.
+fn green(point: impl Fn(f64) -> (f64, f64, f64, f64)) -> f64 {
+    let nodes = [
+        (0.0, 128.0 / 225.0),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let n = 400;
+    let h = 1.0 / f64::from(n);
+    let mut sum = 0.0;
+    for k in 0..n {
+        let mid = (f64::from(k) + 0.5) * h;
+        for (x, w) in nodes {
+            let (px, _, _, dy) = point(mid + 0.5 * h * x);
+            sum += w * 0.5 * h * px * dy;
+        }
+    }
+    sum
+}
+
+/// `int x dy` along the straight segment from `a` to `b`.
+fn green_line(a: Point2, b: Point2) -> f64 {
+    0.5 * (a.x + b.x) * (b.y - a.y)
+}
+
+/// The Bezier of `c` (weights `w`) at `s` and its derivative: `(x, y, dx/ds, dy/ds)`.
+fn bezier_at(c: &[Point2], w: &[f64], s: f64) -> (f64, f64, f64, f64) {
+    let n = c.len() - 1;
+    let binom =
+        |k: usize| -> f64 { (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64) };
+    let pow = |x: f64, e: usize| (0..e).fold(1.0, |acc, _| acc * x);
+    let b = |k: usize, t: f64| binom(k) * pow(t, k) * pow(1.0 - t, n - k);
+    let at = |t: f64| {
+        let (mut x, mut y, mut d) = (0.0, 0.0, 0.0);
+        for (k, (q, wk)) in c.iter().zip(w).enumerate() {
+            let bk = b(k, t) * wk;
+            x += bk * q.x;
+            y += bk * q.y;
+            d += bk;
+        }
+        (x / d, y / d)
+    };
+    let e = 1e-6;
+    let ((x0, y0), (x1, y1), (x, y)) = (at(s - e), at(s + e), at(s));
+    // the derivative by a central difference (error `e^2` times the third derivative, below
+    // `1e-11` here)
+    (x, y, (x1 - x0) / (2.0 * e), (y1 - y0) / (2.0 * e))
+}
+
+/// One straight rail from `(4, 0, 0)` at slope `0.1` scales the section by `s(z)` along 10 up
+/// z: the volume `A L (1 + k + k^2) / 3`, `k = 5 / 4`, `A` the profile's area by Green.
+fn scaled_volume(segments: Vec<Segment>, area: f64) {
+    let frame = railed(p(4.0, 0.0, 0.0), p(5.0, 0.0, L), RailFit::Scale);
+    let r = region(segments, Vec::new());
+    let made = sweep(&r, &base(), &up(L), &frame, &mut PlainCx::new().cx(&doc())).unwrap();
+    assert_closed(&made.body);
+    let k = 1.25;
+    assert_rel(
+        measure(&made.body).volume,
+        area * L * (1.0 + k + k * k) / 3.0,
+        1e-9,
+        "scaled curved profile",
+    );
+    assert_eq!(made.faces.basis, SKIN);
+    assert_eq!(
+        made.faces.walls[0][0].len(),
+        r.outer().segments().len(),
+        "a wall per profile segment"
+    );
+}
+
+/// The pin's controlled sweep takes any profile curve's affine image (`build`: each
+/// curve's `affine_image` at every station); scx carried only lines, arcs and circles. A
+/// D of a cubic Bezier closed by a line, scaled by a diverging rail.
+#[test]
+fn a_cubic_profile_is_scaled_by_a_rail() {
+    let q = Point2::new;
+    let c = [q(1.0, 0.0), q(0.8, 1.5), q(-0.6, 1.5), q(-1.0, 0.0)];
+    let segments = vec![
+        Segment::cubic(c[0], c[1], c[2], c[3]),
+        Segment::line(c[3], c[0]),
+    ];
+    let area = green(|s| bezier_at(&c, &[1.0; 4], s)) + green_line(c[3], c[0]);
+    scaled_volume(segments, area);
+}
+
+/// A hyperbola's arc (a held conic, weight 2) and a quartic Bezier closed by lines, each
+/// scaled by the diverging rail: their images keep their weights and are exact.
+#[test]
+fn conic_and_quartic_profiles_are_scaled_by_a_rail() {
+    let q = Point2::new;
+    let (a, apex, b) = (q(1.0, 0.0), q(0.0, 2.0), q(-1.0, 0.0));
+    let conic = vec![
+        Segment::rational(a, apex, b, 2.0).unwrap(),
+        Segment::line(b, a),
+    ];
+    let area = green(|s| bezier_at(&[a, apex, b], &[1.0, 2.0, 1.0], s)) + green_line(b, a);
+    scaled_volume(conic, area);
+    let c = [
+        q(1.0, 0.0),
+        q(0.9, 1.0),
+        q(0.2, 1.8),
+        q(-0.7, 1.2),
+        q(-1.0, 0.0),
+    ];
+    let quartic = vec![Segment::bezier(&c).unwrap(), Segment::line(c[4], c[0])];
+    let area = green(|s| bezier_at(&c, &[1.0; 5], s)) + green_line(c[4], c[0]);
+    scaled_volume(quartic, area);
+}
+
+/// A half ellipse (semi-axes 2 along x, 1 along y) closed by its diameter, stretched across
+/// only by a rail at slope `0.1` from `(4, 0, 0)`: x scales by `s(z) = 1 + 0.1 z / 4`, the
+/// area `pi s` linear in z, the volume `pi L (1 + k) / 2`. The image of the ellipse arc under
+/// the stretch is an ellipse arc (its principal axes found anew where the stretch is not
+/// along them).
+#[test]
+fn a_stretching_rail_carries_an_ellipse_arc() {
+    let q = Point2::new;
+    let half = |major: Vec2, ratio: f64| {
+        let (a, b) = (q(major.x, major.y), q(-major.x, -major.y));
+        vec![
+            Segment::ellipse(q(0.0, 0.0), major, ratio, [a, b], Sense::Forward),
+            Segment::line(b, a),
+        ]
+    };
+    let frame = railed(p(4.0, 0.0, 0.0), p(5.0, 0.0, L), RailFit::Stretch);
+    let k = 1.25;
+    // along the stretch's axes, then turned 30 degrees off them (same ellipse, same area)
+    let (c, s) = (fmath::cos(PI / 6.0), fmath::sin(PI / 6.0));
+    for major in [Vec2::new(2.0, 0.0), Vec2::new(2.0 * c, 2.0 * s)] {
+        let r = region(half(major, 0.5), Vec::new());
+        let made = sweep(&r, &base(), &up(L), &frame, &mut PlainCx::new().cx(&doc())).unwrap();
+        assert_closed(&made.body);
+        assert_rel(
+            measure(&made.body).volume,
+            PI * L * (1.0 + k) / 2.0,
+            1e-9,
+            "stretched half ellipse",
+        );
+        assert_eq!(made.faces.basis, SKIN);
+    }
+}
+
+/// A profile of two cubics, each the other turned a half turn about the origin (so the
+/// centroid is the origin), along one and a half turns of the helix of radius 10 rising
+/// `5 / 2 pi` per radian: the volume is the area times the helix's length (Pappus), held to
+/// `1e-9` as the disc's (the skin owes its bound between the stations).
+#[test]
+fn a_cubic_profile_along_a_helix_has_pappus_s_volume() {
+    let (a, b, angle) = (10.0, 5.0 / TAU, 1.5 * TAU);
+    let (h, plane) = helix(a, b, angle);
+    let q = Point2::new;
+    let c = [q(1.0, 0.0), q(0.8, 1.5), q(-0.6, 1.5), q(-1.0, 0.0)];
+    let turned: Vec<Point2> = c.iter().map(|p| q(-p.x, -p.y)).collect();
+    let segments = vec![
+        Segment::cubic(c[0], c[1], c[2], c[3]),
+        Segment::cubic(turned[0], turned[1], turned[2], turned[3]),
+    ];
+    let area = 2.0 * green(|s| bezier_at(&c, &[1.0; 4], s));
+    let r = region(segments, Vec::new());
+    let made = sweep(
+        &r,
+        &plane,
+        &h,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    let length = angle * fmath::hypot(a, b);
+    assert_rel(
+        measure(&made.body).volume,
+        area * length,
+        1e-9,
+        "helical cubic sweep",
+    );
+    assert_eq!(made.faces.basis, SKIN);
 }

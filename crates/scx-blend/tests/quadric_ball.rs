@@ -305,7 +305,9 @@ fn d_prism(big: f64, a: f64, h: f64, r: f64) -> Case {
             r,
         ),
         within: 1e-10,
-        sampled: None,
+        // two rounds' rails on one support read at the band test's samples (row PF1940),
+        // where the plan's chains part them (the picks' order): the balls are unchanged
+        sampled: Some((Owed::RailBand, 1e-10)),
         marched: None,
         counts: (14, 24, 12),
         balls: [yc, -yc]
@@ -507,7 +509,9 @@ fn drum() -> Case {
         r,
         volume: drum_volume(),
         within: 1e-10,
-        sampled: None,
+        // two rounds' rails on one support read at the band test's samples (row PF1940),
+        // where the plan's chains part them (the picks' order): the balls are unchanged
+        sampled: Some((Owed::RailBand, 1e-10)),
         marched: None,
         counts: (20, 36, 18),
         balls: [1.0, -1.0]

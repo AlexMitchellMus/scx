@@ -1401,10 +1401,10 @@ fn a_side_of_two_edges_crowned_is_refused_as_the_pins() {
                 c,
                 FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
                     cause: scx_make::PatchError::Unsupported(
-                        scx_make::PatchUnsupported::CrownCreases { angle }
+                        scx_make::PatchUnsupported::Creased { .. }
                     ),
                     ..
-                }))) if angle > G1_ANGLE
+                })))
             ),
             "{c:?}"
         );

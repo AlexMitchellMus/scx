@@ -83,6 +83,7 @@ mod carry_on;
 mod chain;
 mod cliff;
 mod closed;
+mod closed_turn;
 mod cone_wall;
 mod corner;
 mod crease;

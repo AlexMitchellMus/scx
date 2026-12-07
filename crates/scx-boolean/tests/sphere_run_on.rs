@@ -192,3 +192,125 @@ fn a_merged_sphere_bands_seam_runs_on_across_it() {
         want,
     );
 }
+
+/// The quarter of the ball (seam at -x, off the piece) between the half-planes at -45 and 45
+/// degrees about its upright, below z = 10 (`up` false) or above it: its two meridian edges
+/// meet at the pole.
+fn wedge(up: bool) -> Brep {
+    wedge_of(&ball(-1.0), up)
+}
+
+/// [`wedge`] of the ball `b`.
+fn wedge_of(b: &Brep, up: bool) -> Brep {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let mm = Length::from_mm;
+    let corner = made::block(
+        &Frame::new(
+            Point3::new(40.0, 8.0, if up { 10.0 } else { 0.0 }),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(s, -s, 0.0),
+        )
+        .unwrap(),
+        [mm(20.0), mm(20.0), mm(10.0)],
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    op(b, &corner, BooleanOp::Intersect)
+}
+
+/// The quarter (`wedge(up)`) united, in both orders, with the other half of the ball whole
+/// (seam at +x): the half's seam runs on from the parallel along the +x meridian to the
+/// quarter's pole, where the quarter's meridians meet. One solid with one sphere face whose
+/// one seam runs pole to pole, `faces` faces and the volume of five quarters of a half ball.
+/// The pin builds both orders alike (4 faces, volume 1340.41286553164).
+fn to_the_pole(up: bool) {
+    let r = 8.0f64;
+    let half = 2.0 / 3.0 * PI * r * r * r;
+    let want = half * 1.25;
+    let quarter = wedge(up);
+    let q = volume(&quarter);
+    assert!((q - half / 4.0).abs() < 1e-8 * half, "{q}");
+    let other = op(
+        &ball(1.0),
+        &block(
+            [20.0, -12.0, if up { 0.0 } else { 10.0 }],
+            [40.0, 40.0, 10.0],
+        ),
+        BooleanOp::Intersect,
+    );
+    for first in [true, false] {
+        let body = if first {
+            op(&quarter, &other, BooleanOp::Union)
+        } else {
+            op(&other, &quarter, BooleanOp::Union)
+        };
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "first {first}: {report:?}");
+        assert_eq!(body.faces().count(), 4, "first {first}");
+        let balls: Vec<_> = body
+            .faces()
+            .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .collect();
+        assert_eq!(balls.len(), 1, "first {first}: one sphere face");
+        let s = seams(&body);
+        let [e] = s.as_slice() else {
+            panic!("first {first}: one seam: {s:?}");
+        };
+        let e = body.edge(*e).unwrap();
+        let (a, b) = (e.start().point(), e.end().point());
+        let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+        assert!(
+            lo.distance(Point3::new(40.0, 8.0, 2.0)) < 1e-9
+                && hi.distance(Point3::new(40.0, 8.0, 18.0)) < 1e-9,
+            "first {first}: {lo:?} {hi:?}"
+        );
+        let got = volume(&body);
+        assert!(
+            (got - want).abs() < 1e-8 * want,
+            "first {first}: {got} {want}"
+        );
+    }
+}
+
+#[test]
+fn a_merged_spheres_seam_runs_on_down_to_the_pole() {
+    to_the_pole(false);
+}
+
+#[test]
+fn a_merged_spheres_seam_runs_on_up_to_the_pole() {
+    to_the_pole(true);
+}
+
+/// The quarter cut from the ball turned the other way (its seam at +x, inside the quarter,
+/// from the pole up to the parallel) and the upper half with its seam at -x: two seams, so
+/// not the run-on's shape (the merge keeps both). One solid of five quarters of a half
+/// ball, both orders. The pin gives the quarter-first union a body its mass refuses as of
+/// no positive volume (docs/12 `sphere-quarter-union-inside-out`).
+#[test]
+fn a_quarter_holding_its_own_seam_joins_the_upper_half() {
+    let r = 8.0f64;
+    let want = 2.0 / 3.0 * PI * r * r * r * 1.25;
+    let quarter = wedge_of(&ball(1.0), false);
+    let top = op(
+        &ball(-1.0),
+        &block([20.0, -12.0, 10.0], [40.0, 40.0, 10.0]),
+        BooleanOp::Intersect,
+    );
+    for first in [true, false] {
+        let body = if first {
+            op(&quarter, &top, BooleanOp::Union)
+        } else {
+            op(&top, &quarter, BooleanOp::Union)
+        };
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Import)).unwrap();
+        assert_eq!(report.class, Class::Solid, "first {first}: {report:?}");
+        assert_eq!(body.faces().count(), 4, "first {first}");
+        let got = volume(&body);
+        assert!(
+            (got - want).abs() < 1e-8 * want,
+            "first {first}: {got} {want}"
+        );
+    }
+}

@@ -785,3 +785,107 @@ fn a_rational_extrusion_seen_along_its_rulings_has_none() {
         }
     }
 }
+
+/// Two spans of a thread flank (drawing 009 b27, face 105, PF1935): degree (2, 1), rational
+/// arcs along `u` joined at the double knot `u = K[1]` with a turn of about 1e-4 in the net,
+/// so the face is only C0 there. Rows of `(point at v = 0, point at v = 1, weight)`.
+const FLANK_KNOTS: [f64; 3] = [4.649557127312894, 4.775220833456485, 4.900884539600077];
+const FLANK_ROWS: [([f64; 3], [f64; 3], f64); 5] = [
+    (
+        [4.737480618957411, -0.2980570167623233, 11.62205127018922],
+        [5.622629342784617, -0.3537458541919041, 11.109999999999998],
+        1.0,
+    ),
+    (
+        [4.751789515147109, -4.765020263159825e-15, 11.63705127018922],
+        [5.640441883650939, -4.5095584467172115e-15, 11.125],
+        0.9980267284282716,
+    ),
+    (
+        [4.728629131719139, 0.297500128388018, 11.65205127018922],
+        [5.613777855546345, 0.35318896581759923, 11.14],
+        1.0,
+    ),
+    (
+        [4.705503784737937, 0.5944433684017449, 11.66705127018922],
+        [5.587148863888516, 0.7058210432609072, 11.155],
+        0.9980267284282716,
+    ),
+    (
+        [4.6453439315689025, 0.8861467477608703, 11.682051270189222],
+        [5.516533331259136, 1.052335013816451, 11.17],
+        1.0,
+    ),
+];
+
+/// The flank's rows `rows` with the knots `knots` along `u` (each interior one double).
+fn flank(rows: &[([f64; 3], [f64; 3], f64)], knots: &[f64]) -> (Surface, Extent2d) {
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for (a, b, w) in rows {
+        points.extend([*a, *b]);
+        weights.extend([*w, *w]);
+    }
+    let (first, last) = (knots[0], knots[knots.len() - 1]);
+    let mut ku = vec![first; 3];
+    for k in &knots[1..knots.len() - 1] {
+        ku.extend([*k, *k]);
+    }
+    ku.extend([last; 3]);
+    let n = NurbsSurface::new(
+        KnotVector::new(2, ku).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(rows.len(), 2, points).unwrap(),
+        Some(Net::new(rows.len(), 2, weights).unwrap()),
+    )
+    .unwrap();
+    let over = Extent2d::from_bounds(first, 0.0, last, 1.0).unwrap();
+    (Surface::Nurbs(Arc::new(n)), over)
+}
+
+/// The `v` in `[0, 1]` where `n · d` of the span `s` changes sign along its rim `u = u0`,
+/// by bisection of the surface's own normal (one root there).
+fn rim_root(s: &Surface, u0: f64, d: Vec3) -> f64 {
+    let f = |v: f64| normal_dot(s, Point2::new(u0, v), d);
+    let (mut a, mut b) = (0.0, 1.0);
+    assert_ne!(f(a).signum(), f(b).signum());
+    for _ in 0..200 {
+        let m = 0.5 * (a + b);
+        if f(m).signum() == f(a).signum() {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    0.5 * (a + b)
+}
+
+/// PF1935: seen from the front (along +y), the flank's silhouette meets its crease at
+/// `u = K[1]` from each side at places 0.01 apart in `v` (about 0.01 mm), and between them
+/// the two sides' normals lie either side of the plane normal to the sight: that stretch of
+/// the crease is a fold, part of the silhouette. Every accuracy traces one curve through
+/// both meeting points (each found on its own span, a surface of one span, as truth); before,
+/// an accuracy finer than the gap refused the face Unresolved.
+#[test]
+fn a_silhouette_meeting_a_crease_runs_along_its_fold() {
+    let d = v(0.0, 1.0, 0.0);
+    let (s, over) = flank(&FLANK_ROWS, &FLANK_KNOTS);
+    let (left, _) = flank(&FLANK_ROWS[..3], &FLANK_KNOTS[..2]);
+    let (right, _) = flank(&FLANK_ROWS[2..], &FLANK_KNOTS[1..]);
+    let k = FLANK_KNOTS[1];
+    let (va, vb) = (rim_root(&left, k, d), rim_root(&right, k, d));
+    assert!((vb - va - 0.01).abs() < 1e-6, "{va} {vb}");
+    let (qa, qb) = (s.point(Point2::new(k, va)), s.point(Point2::new(k, vb)));
+    for a in [1e-2, 1e-3, 1e-4, 1e-5] {
+        let got = trace(&s, &over, d, a);
+        assert_eq!(got.len(), 1, "{a}: {got:?}");
+        let dev = got[0].deviation().mm();
+        assert!(dev <= a, "{a}: {dev}");
+        for q in [qa, qb] {
+            assert!(
+                to_polyline(&got[0], q) <= a,
+                "{a}: {}",
+                to_polyline(&got[0], q)
+            );
+        }
+    }
+}

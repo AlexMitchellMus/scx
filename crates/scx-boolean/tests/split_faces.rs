@@ -1119,3 +1119,207 @@ fn line_cuts_of_two_curved_tools_on_one_ruling_are_one_edge() {
         close(mid_of(&done, *e).x, 2.5);
     }
 }
+
+/// A cylinder tool of radius `r` whose axis runs through `(x, y, 10)` along
+/// `(lean_x, 0, 1)`: it meets the plane z = 10 in an ellipse about `(x, y)`, with half axes
+/// `r sqrt(1 + lean_x^2)` along x and `r` along y. Two tools leaning opposite ways are mirror
+/// images in that plane, so their ellipses are one.
+fn leaning(x: f64, y: f64, lean_x: f64, r: f64) -> Surface {
+    Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([x, y, 10.0], [lean_x, 0.0, 1.0]),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    )
+}
+
+/// Two tools whose ellipses on a plane are one ellipse, or touch (the pin's
+/// `merge_curves_on_surface` classifies each curve against the face's others in 3D, with its
+/// general curve-curve intersection: a shared stretch is one edge, a touch a vertex). Their
+/// pcurves' meet in uv stays singular, and an ellipse has no planar atom; on main both were
+/// `SplitUnsupported::Crossing`. The top z = 10 of the box [-10, 10]^2 x [0, 10]:
+/// - cylinders of radius 2 through (0, 0, 10) leaning along (+-1, 0, 1): both meet the top in
+///   the ellipse of half axes 2 sqrt 2 and 2, one edge made by both tools; the pieces are the
+///   ellipse, 4 pi sqrt 2, and the rest;
+/// - cylinders of radius 1.5 leaning along (1, 0, 1) through (0, +-1.5, 10): ellipses of half
+///   axes 1.5 sqrt 2 and 1.5 that touch at the origin, a vertex of both cuts; three pieces.
+#[test]
+fn ellipses_on_a_plane_shared_or_touching() {
+    let doc = Document::default();
+    let body = cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 10.0], doc);
+    let top = face_at(&body, 2, 10.0);
+    let s2 = 2.0_f64.sqrt();
+    // Shared: one ellipse, one edge of both tools.
+    let (a, b) = (leaning(0.0, 0.0, 1.0, 2.0), leaning(0.0, 0.0, -1.0, 2.0));
+    let tools = [Tool::Surface(&a), Tool::Surface(&b)];
+    let done = cut(&body, &[top], &tools).unwrap_or_else(|e| panic!("{e:?}"));
+    covers(&body, &[top], &done);
+    let inner = 4.0 * PI * s2;
+    same(&piece_areas(&done, top), want(&mut [inner, 400.0 - inner]));
+    let cuts = made(&done);
+    assert!(!cuts.is_empty(), "{cuts:?}");
+    assert!(cuts.iter().all(|(_, t)| t == &[1, 2]), "{cuts:?}");
+    // Touching at the origin: a vertex of both cuts there.
+    let (a, b) = (leaning(0.0, 1.5, 1.0, 1.5), leaning(0.0, -1.5, 1.0, 1.5));
+    let tools = [Tool::Surface(&a), Tool::Surface(&b)];
+    let done = cut(&body, &[top], &tools).unwrap_or_else(|e| panic!("{e:?}"));
+    covers(&body, &[top], &done);
+    let each = 2.25 * PI * s2;
+    same(
+        &piece_areas(&done, top),
+        want(&mut [each, each, 400.0 - 2.0 * each]),
+    );
+    let touch = Point3::new(0.0, 0.0, 10.0);
+    assert!(
+        done.body
+            .vertices()
+            .any(|v| v.point().distance(touch) <= 1e-9),
+        "a vertex at the touch"
+    );
+    // As one tool at a time gives it.
+    let (seq, groups, _) = in_turn(&body, &[top], &tools);
+    let mut g: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+    g.sort_by(f64::total_cmp);
+    same(&piece_areas(&done, top), &g);
+}
+
+/// The owed notes `split_faces` leaves, and its answer.
+fn cut_owing(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>]) -> (Res, Vec<scx_num::cert::Owed>) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mark = cx.scratch.owed_mark();
+    let r = split_faces(body, faces, tools, &mut cx);
+    let owed = cx
+        .scratch
+        .take_owed(mark)
+        .into_iter()
+        .map(|o| o.owed)
+        .collect();
+    (r, owed)
+}
+
+/// Two sphere tools whose NURBS sections of a rod's side (radius 5, z 0 to 10) touch: about
+/// (10, 0, 5) of radius sqrt 65 and (20, 0, 5) of radius sqrt 305, meeting the side where
+/// x = 3 + (z - 5)^2 / 20 and x = 3 + (z - 5)^2 / 40, which touch at (3, +-4, 5). The pin's
+/// `merge_curves_on_surface` meets them with its search (`global_curve_intersect`), as
+/// `Curve::meetings` finds the touches here without a proof for two NURBS curves: the
+/// answer owes `SplitMeetingsUnproved`. On main the pair was `SplitUnsupported::Crossing`.
+/// The pin makes 7 faces of the side: the first sphere's band (two faces, either side of the
+/// seam), the four pieces between the sections, pinched at the touches, and the rest; the
+/// areas add to the side's, and those of each tool alone are the regions they part.
+#[test]
+fn nurbs_sections_touching_on_a_rod() {
+    let doc = Document::default();
+    let body = rod(doc);
+    let side = body
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let (a, b) = (
+        ball([10.0, 0.0, 5.0], 65.0_f64.sqrt()),
+        ball([20.0, 0.0, 5.0], 305.0_f64.sqrt()),
+    );
+    let tools = [Tool::Surface(&a), Tool::Surface(&b)];
+    let (done, owed) = cut_owing(&body, &[side], &tools);
+    let done = done.unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(owed, vec![scx_num::cert::Owed::SplitMeetingsUnproved]);
+    covers(&body, &[side], &done);
+    let got = piece_areas(&done, side);
+    assert_eq!(got.len(), 7, "{got:?}");
+    let alone = |t: &Surface| piece_areas(&cut(&body, &[side], &[Tool::Surface(t)]).unwrap(), side);
+    let (pa, pb) = (alone(&a), alone(&b));
+    // Each alone: its band in two faces and the rest.
+    let band = |p: &[f64]| p[0] + p[1];
+    // The first band's two faces are pieces of both; the four between add to the bands'
+    // difference, the rest is the second's rest.
+    let mut lenses = got.clone();
+    for w in [pa[0], pa[1], pb[2]] {
+        let k = lenses
+            .iter()
+            .position(|g| (g - w).abs() <= 1e-6 * w)
+            .unwrap_or_else(|| panic!("{w} in {got:?}"));
+        lenses.remove(k);
+    }
+    close(lenses.iter().sum(), band(&pb) - band(&pa));
+    // Both sides alike, and each side's two pieces either side of the touch alike.
+    for w in lenses.windows(2) {
+        close(w[0], w[1]);
+    }
+    // A vertex at each touch.
+    for y in [4.0, -4.0] {
+        let touch = Point3::new(3.0, y, 5.0);
+        assert!(
+            done.body
+                .vertices()
+                .any(|v| v.point().distance(touch) <= 1e-6),
+            "a vertex at {touch:?}"
+        );
+    }
+}
+
+/// A circle cut round a rod's side, across its seam, crossed by two line cuts either side of
+/// the seam: a sphere tool about (0, 0, 5) of radius sqrt 34 meets the side (radius 5, z 0 to
+/// 10) in the circles z = 2 and z = 8, and an upright cylinder tool about (5, 0) of radius 1
+/// in the rulings at angle +-t, t = atan2(sqrt 0.99, 4.9). A whole circle on the side has no
+/// pcurve in one piece, so the pair was `SplitUnsupported::Crossing` met in uv; met in space
+/// (the pin's `global_curve_intersect`) each line crosses each circle once. The side parts
+/// into the three bands (heights 2, 6, 2), each into the strip between the rulings (2 t wide)
+/// and the rest; a piece across the seam may come as two faces, so each region's area is
+/// summed against its closed form.
+#[test]
+fn a_circle_across_the_seam_crossed_by_rulings() {
+    let doc = Document::default();
+    let body = rod(doc);
+    let side = body
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let (s, c) = (
+        ball([0.0, 0.0, 5.0], 34.0_f64.sqrt()),
+        upright(5.0, 0.0, 1.0),
+    );
+    let tools = [Tool::Surface(&s), Tool::Surface(&c)];
+    let (done, owed) = cut_owing(&body, &[side], &tools);
+    let done = done.unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(owed.is_empty(), "{owed:?}");
+    covers(&body, &[side], &done);
+    let t = scx_num::fmath::atan2(0.99_f64.sqrt(), 4.9);
+    // Each piece by the band and side of the rulings its middle lies in.
+    let mut regions: BTreeMap<(i32, bool), f64> = BTreeMap::new();
+    for p in pieces(&done, side) {
+        let f = done.body.face(p).unwrap();
+        let uv = f.record().uv_extent().unwrap();
+        let mid = f.surface().point(scx_num::vector2d::Point2::new(
+            0.5 * (uv.x_interval().min() + uv.x_interval().max()),
+            0.5 * (uv.y_interval().min() + uv.y_interval().max()),
+        ));
+        let band = if mid.z < 2.0 {
+            0
+        } else if mid.z < 8.0 {
+            1
+        } else {
+            2
+        };
+        let strip = scx_num::fmath::atan2(mid.y, mid.x).abs() < t;
+        *regions.entry((band, strip)).or_default() += area(&done.body, p);
+    }
+    assert_eq!(regions.len(), 6, "{regions:?}");
+    for ((band, strip), got) in regions {
+        let h = if band == 1 { 6.0 } else { 2.0 };
+        let turn = if strip { 2.0 * t } else { 2.0 * PI - 2.0 * t };
+        close(got, 5.0 * turn * h);
+    }
+    // A vertex at each of the four crossings.
+    for (y, z) in [(1.0, 2.0), (1.0, 8.0), (-1.0, 2.0), (-1.0, 8.0)] {
+        let at = Point3::new(4.9, y * 0.99_f64.sqrt(), z);
+        assert!(
+            done.body.vertices().any(|v| v.point().distance(at) <= 1e-6),
+            "a vertex at {at:?}"
+        );
+    }
+}

@@ -26,8 +26,9 @@
 //!   reasonable time (CO31), and rails have no closed-form motion (each station's rail
 //!   crossing is a root).
 //!
-//! Profile segments: lines, arcs and circles (their images circles or ellipse arcs); any
-//! other kind is [`Unsupported::Segment`].
+//! Profile segments: lines, arcs and circles (their images circles or ellipse arcs),
+//! ellipse arcs (ellipse arcs), and cubic, conic and higher Beziers (the Beziers of their
+//! controls' images, weights kept), as the pin takes any profile curve's affine image.
 
 use std::sync::Arc;
 
@@ -35,7 +36,7 @@ use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
-use scx_curve::{Circle, Curve, CurveError};
+use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -56,7 +57,7 @@ use crate::revolve::Wall;
 /// Why a loop was not carried onto a section ([`mapped`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MapFault {
-    /// Segment `i` is of a kind other than a line, an arc or a circle.
+    /// Segment `i` is of a kind with no image here, or its image is not a segment.
     Segment(usize),
     /// A circle's frame or the section's is degenerate.
     Frame,
@@ -163,6 +164,47 @@ pub fn mapped(segments: &[Segment], map: &Affine) -> Result<Vec<Segment>, MapFau
                     sense,
                 });
             }
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } => {
+                // the ellipse's image, its ends carried as points (the segment holds no
+                // parameters): exact, as an arc's
+                let frame = Frame::new(
+                    flat(centre),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(major.x, major.y, 0.0),
+                )
+                .ok_or(MapFault::Frame)?;
+                let a = major.length();
+                let ellipse =
+                    Ellipse::new(frame, Length::from_mm(a), Length::from_mm(a * ratio), sense)
+                        .map_err(MapFault::Curve)?;
+                let (im, _) = ellipse.transformed(map).map_err(MapFault::Curve)?;
+                out.push(arc(i, &Curve::Ellipse(im), p(start), p(end))?);
+            }
+            // a polynomial or rational Bezier's image is the Bezier of its controls'
+            // images, its weights kept: exact under any affine map (the pin's
+            // `affine_image` of the profile's B-spline)
+            Segment::Cubic { start, c1, c2, end } => {
+                out.push(Segment::cubic(p(start), p(c1), p(c2), p(end)));
+            }
+            Segment::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => out.push(
+                Segment::rational(p(start), p(apex), p(end), weight).ok_or(MapFault::Segment(i))?,
+            ),
+            Segment::Bezier(ref b) => {
+                let controls: Vec<Point2> = b.controls().iter().map(|&q| p(q)).collect();
+                out.push(Segment::bezier(&controls).ok_or(MapFault::Segment(i))?);
+            }
             _ => return Err(MapFault::Segment(i)),
         }
     }
@@ -233,7 +275,7 @@ pub fn halves_chain(chain: &Polycurve, res: Resolution) -> Result<Polycurve, Pla
 ///
 /// # Errors
 ///
-/// [`Unsupported::Segment`] for a profile segment other than a line, an arc or a circle;
+/// [`Unsupported::Segment`] for a profile segment of a kind [`mapped`] does not carry;
 /// the loft's refusals ([`MakeError::Loft`]); [`Unsupported::SkinHole`] when a hole's tube
 /// is not cut from the outer one; a [`Defect`] for a degenerate section or a face the cut
 /// did not keep as one.

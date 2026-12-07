@@ -67,12 +67,16 @@
 //!
 //! A cylinder, cone, sphere or torus face round the whole turn, its one loop crossing the
 //! seam, has the turn closed already: its ring runs on along the generator only, a band
-//! beyond the side of the face the gap is on ([`turned`]). A sphere face round the whole turn alone on a gap of one
+//! beyond the side of the face the gap is on ([`turned`]). A NURBS face round its whole turn
+//! in `u` among other neighbours likewise: its surface extended past its open sides, the
+//! closed turn left ([`extend_sides`]), the band beyond the gap's side made on that extended
+//! surface (PF1239; the pin's `extended_sides` then `manifold_xor`). Such a neighbour is no
+//! lens's ([`super::lens`] passes it here). A sphere face round the whole turn alone on a gap of one
 //! closed edge (a ball's flat) runs on to its pole ([`pole`]), from `close`'s one-neighbour
 //! arm.
 //!
-//! Not yet: the rings of procedural faces; a NURBS face round its whole turn among other
-//! neighbours (alone, [`lone_turn`]); a whole-turn cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
+//! Not yet: the rings of procedural faces; a NURBS face round its whole turn in `v` (its
+//! seam along `u`), or alone ([`lone_turn`]: refused as the pin's open piece); a whole-turn cylinder alone on its gap, or a whole-turn face with others on its surface; neighbours on
 //! one surface that touch; a disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -663,9 +667,10 @@ fn lies_on(work: &mut Work<'_, '_>, s: &Side, r: &Ring, tol: f64) -> Result<bool
 
 /// Face `f`'s region in its surface's uv, where the face is one whose ring this closure
 /// builds (step 1): on a plane, on a cylinder, cone, sphere or torus short of the whole turn,
-/// round the whole turn of a cylinder, cone, sphere or torus with its one loop crossing the
-/// seam ([`turned`]), each of its edges a curve, or on a NURBS surface. `None` for other kinds
-/// (procedural faces wait), a collapsed edge, or a region whose extent is not found.
+/// round the whole turn of a cylinder, cone, sphere, torus or NURBS surface with its one loop
+/// crossing the seam ([`turned`]), each of its edges a curve, or on a NURBS surface. `None`
+/// for other kinds (procedural faces wait), a collapsed edge, or a region whose extent is not
+/// found.
 fn ring_box(body: &Brep, f: FaceId) -> Result<Option<Extent2d>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     // A face round its surface's whole turn, its loop crossing the seam (`turned`).
@@ -1141,8 +1146,13 @@ pub(super) fn extension(body: &Brep, c: &[Bound]) -> Result<f64, LocalError> {
 /// kept piece (step 3), so it alone is built: the surface over the whole turn from the
 /// seam's end at that chain out to the face grown along its generator ([`grown`]: `ext`,
 /// capped at an apex or a pole), the band's edge at the seam's end replaced by that chain
-/// copied in reverse, closing at the band's own vertex there. `None` where both chains or
-/// neither hold the gap, or where the seam runs along the turn (a torus face round its tube).
+/// copied in reverse, closing at the band's own vertex there. A NURBS face's surface is
+/// first extended past its open sides by `ext`, tangent continuous, its closed turn left (the
+/// pin's `extended_sides`, [`extend_sides`]), and the band runs out to that extension's end;
+/// the band face is made on the extension's exact piece over it and then takes the whole
+/// extension, so the chain's pcurves stand as the body holds them. `None` where both chains or
+/// neither hold the gap, where the seam runs along the turn (a torus face round its tube), or
+/// where a NURBS surface is not closed in `u` (its seam along `u`).
 fn turned(
     body: &Brep,
     (f, flip): (FaceId, bool),
@@ -1151,14 +1161,37 @@ fn turned(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Ring>, LocalError> {
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
-    let surface = face.surface().clone();
+    // The surface the band lies on and the face's region grown along its open direction: an
+    // analytic kind's along its generator alone, capped at an apex or a pole (`grown`, the
+    // pin's `analytic_extended_sides`); a NURBS surface extended past its open sides, tangent
+    // continuous, its closed direction left (the pin's `extended_sides` on the B-spline,
+    // [`extend_sides`]), its whole extended domain (`ExtendedSides::to`).
+    let (surface, along) = match face.surface() {
+        Surface::Nurbs(_) => {
+            let ex = extend_sides(face.surface(), ContinueAs::Tangent, ext)?;
+            for o in ex.owed {
+                cx.scratch.owe(o, Some(Entity::Face(f)));
+            }
+            // Round the turn in `u` only: closed at both `u` sides, as the pin's
+            // `extended_sides` leaves them.
+            if ex.sides[..2] != [SideGrown::Closed; 2] {
+                return Ok(None);
+            }
+            let Surface::Nurbs(n) = ex.surface else {
+                return Err(LocalDefect::Boundary.into());
+            };
+            // Periodic in `u` where its ends join smoothly, as a face made on it is.
+            (Surface::Nurbs(n.with_smooth_periods()), ex.to)
+        }
+        s => {
+            let Some(along) = grown(s, uv, ext, true) else {
+                return Ok(None);
+            };
+            (s.clone(), along)
+        }
+    };
     let domain = surface.domain();
     let ParamDomain::Periodic { period, base, .. } = domain.u else {
-        return Ok(None);
-    };
-    // The face's region grown along its generator alone, capped at an apex or a pole
-    // (`grown`, the pin's rule).
-    let Some(along) = grown(&surface, uv, ext, true) else {
         return Ok(None);
     };
     let lp = face.record().loops.first().ok_or(LocalDefect::Boundary)?;
@@ -1198,10 +1231,25 @@ fn turned(
     } else {
         (along.y_min(), vx)
     };
-    let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
-        .ok_or(LocalDefect::NoBox)?;
-    let made = scx_make::face(&surface, &Trim::Box(band), cx)
-        .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+    // A NURBS band is made on the extended surface's piece over it (exact, by knot insertion,
+    // its parameters kept), which is closed round the turn over its whole domain and so made
+    // seamed ([`scx_make::face`]); the face then takes the whole extended surface, on which
+    // the copied chain's pcurves stand (they may run below the band's own side, where the
+    // gap's neighbours dip into it).
+    let made = if let Surface::Nurbs(net) = &surface {
+        let band = Extent2d::from_intervals(
+            net.domain().x_interval(),
+            Extent1d::new(lo, hi).ok_or(LocalDefect::NoBox)?,
+        );
+        let piece = Surface::Nurbs(Arc::new(surface.to_nurbs(&band)?));
+        scx_make::face(&piece, &Trim::Box(band), cx)
+            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?
+    } else {
+        let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
+            .ok_or(LocalDefect::NoBox)?;
+        scx_make::face(&surface, &Trim::Box(band), cx)
+            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?
+    };
     let seam_edge = body.edge(su.edge).ok_or_else(|| absent(su.edge.into()))?;
     let x = seam_edge.geometry().end(su.sense);
     let xv = body.vertex(x).ok_or_else(|| absent(x.into()))?;
@@ -1245,6 +1293,9 @@ fn turned(
         .edit_face(made.faces, |r| {
             if let Some(l) = r.loops.first_mut() {
                 l.uses.splice(k..=k, uses);
+            }
+            if matches!(surface, Surface::Nurbs(_)) {
+                r.surface = surface.clone();
             }
         })
         .ok_or(LocalDefect::Boundary)?;

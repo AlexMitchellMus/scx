@@ -20,10 +20,12 @@
 //! **Differences from the pin.** A vertex is split only where its edges, joined through the
 //! faces they share, fall into two groups or more. A face that touches itself at the vertex
 //! (its loop passing it in two fans) joins them into one group, and that vertex is left as
-//! it is; the pin's split cuts it. The pin also splits the far ends of the edges that continue
-//! a picked edge across a seam's vertex (`parameters_runs_on_across_seams`, added to the
-//! edge list before the split). Here only the asked edges' ends are split: scx's seam
-//! continuation is read later, in the plan.
+//! it is; the pin's split cuts it.
+//!
+//! **Seam run-ons.** As the pin, the edges that continue an asked edge across a seam's vertex
+//! (`parameters_runs_on_across_seams`, added to the edge list before the split; scx's
+//! `insert::runs_on_across_seams`) have their ends split too, so a run-on's far end where the
+//! body touches itself is split as an asked edge's is.
 
 use std::collections::BTreeSet;
 
@@ -59,6 +61,12 @@ pub(crate) fn split(
 ) -> Result<Option<Split>, InsertError> {
     let mut done: BTreeSet<VertexId> = BTreeSet::new();
     let mut out: Option<Split> = None;
+    // (#2864) the edges an asked edge runs on into across a seam's vertex, whose far ends
+    // the pin splits too: it adds them to the edge list before its split
+    // perf: the seam walk runs here and again before the plan (SD46's walk, topology, knot
+    // reads and one tangent test per end of each asked edge)
+    let ran = crate::insert::runs_on_across_seams(body, asks)?;
+    let asks = ran.as_deref().unwrap_or(asks);
     for &e in asks.iter().flat_map(|a| &a.edges) {
         let ends = match body.edge(e) {
             Some(edge) => edge.geometry().ends,

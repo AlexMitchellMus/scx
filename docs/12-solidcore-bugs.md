@@ -69,6 +69,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-on-closed-rim-invalid`](#law-round-on-closed-rim-invalid): a varying radius law round on a cylinder's closed rim gives a body that fails solidcore's own check and is far too small.
 - [`fillet1019-feature-body-volume-low`](#fillet1019-feature-body-volume-low): the feature body of `fillet1019`'s three rounds (and of its top round alone) is 4.1e-7 (1.4e-6) too small, though the base matches.
 - [`sheet-sweep-mitre-past-line-end`](#sheet-sweep-mitre-past-line-end): an open sheet sweep whose corner's mitre plane passes the far end of the next line inside the section gives an unsewn sheet, though its walls turn inside out there.
+- [`pinched-profile-turned-loses-its-holes`](#pinched-profile-turned-loses-its-holes): a revolve of a profile whose loops touch at a point passes its check but leaves the holes out; its translate sweep along an arc fills them.
 
 **Wrong intersections, projections and sections**
 
@@ -131,6 +132,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
+- [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
+- [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
 
 **Solver, boxes and queries**
 
@@ -164,6 +167,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coil-overlapping-itself`](#coil-overlapping-itself): a coil whose turns overlap.
 - [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
+- [`curved-end-cap-own-face`](#curved-end-cap-own-face): a blend's end cap on a curved end face is a face of its own on the same surface.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
 - [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
 - [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
@@ -360,6 +364,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: right, or refuses (`AngleNotHeld`, `AlongCurved`) where the angle cannot be held along the edge.
 - Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
 - Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
+
+### `shell-notch-wall-ends-at-step`
+
+**Shelling a rounded rim cut by a notch, open at the top, leaves the wall beside the notch thinner than asked under the opening.**
+
+- Input: a cylinder of radius 1.5 and height 4, its top rim rounded 0.3, less the notch `|x| <= 0.18, 1.32 <= y <= 1.68, z >= 2.5`, shelled 0.15 inward with the top open and extended joins (#26798, solidcraft #26773).
+- Truth: 6.35172185512 (closed form by z slices, the pin's own test's hand value, recomputed in scx's test). The cavity is the intersection of the faces' insets: the notch's back wall inset `y <= 1.17` runs on through the step from the round's inset (radius 1.2, z 3.85) up to the opening.
+- solidcore: 6.3501179371. Its merge ends the back wall's inset at z = 3.85, so the sliver `y > 1.17, r < 1.2, 3.85 <= z <= 4` (0.00160392) stays in the cavity, and the wall there is under 0.15 thick. Its own test takes either value.
+- scx: right (6.351721855122, to 1e-12), through the feature split (the rounded cup's inset less the notch grown by the wall).
+- Evidence: `crates/scx-offset/tests/crossing_lenses.rs`, `a_notch_through_a_round_under_the_open_top_shells_to_its_closed_form`.
+- Seen: current pin.
 
 ### `shell-of-hollow-body-fills-its-void`
 
@@ -1330,6 +1345,28 @@ Evidence: research 88, "check10 slice 1 as built" (PF1532). Current pin.
 
 Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-4 port slice 1 as built".
 
+### `curve-check-end-pair-reads-start-pair`
+
+**The curve check's test 4 (coincident last control points) reads the first pair, so it never fails on its own.**
+
+- Input: a B-spline curve, not degenerate, whose last two control points coincide and whose first two do not (`BSplineCurve::assert_valid_with`, test 4, "coincident end control points").
+- Truth: the curve's speed at its end is `p / (t_n+p - t_n) |P_n - P_n-1|` (clamped end), zero when the last pair coincides: the curve has no tangent at its end, the fault test 4 names, as test 3 names it at the start.
+- solidcore: tests the end pair to enter the test, then tests and reports the start pair's distance (`ok = !is_zero_to_tol(start_cpt_dist, ...)`, with the start pair's values; the port keeps it, "upstream tests and reports the start pair's values here"). With the start pair apart, test 4 passes; the end is still caught later by test 14 (the radius below the tolerance at the end), unless that end is a tangent end.
+- scx: test 4 reads the end pair, with the same tangent-end rule as test 3 (`ShapeTest::EndPoles`, `crates/scx-curve/src/shape_check.rs`); accepted 12-06 (nurbs port slice 2).
+- Evidence: by reading `nurbs/b_spline_curve/p3.rs` (`assert_valid_with`, "check for end ControlPoint coincidence"); `crates/scx-curve/tests/shape_check.rs`, `coincident_end_points_fail_tests_3_and_4`.
+- Seen: current pin, by reading.
+
+### `line-bezier-box-from-its-ends`
+
+**The box of one straight Bezier span is the box of its two ends, though the span can run past them.**
+
+- Input: `BSplineCurve::calculate_bounding_box` (`CalculateBoundingBox`) on a curve of one Bezier span that `is_line` takes for a line, whose control points run past its end points along the line. `is_line` reads four samples, at thirds of the span: evenly spaced along the line, the tangents parallel to it in either sense. A quadratic or cubic that passes is `t` itself and stays between its ends; a quartic need not. Example: the quartic Bezier on `0, 7/4, -2, 9/4, 1` along x, `x(t) = t - 27 t (t - 1/3) (t - 2/3) (t - 1)`.
+- Truth: the example is `0, 1/3, 2/3, 1` at the thirds, so `is_line` takes it, but it runs out to x = 1.22140 near t = 0.9024 (the root of `x'(t)` there), past its end at x = 1, so the box of its ends does not hold it.
+- solidcore: returns the box of the points at the interval's ends; `assert_valid_with` sizes its tolerances (tests 11, 12, 14) from that box's diagonal.
+- scx: sizes them from the control points' box (one span of degree 2 or 3: its two halves' control points, as the pin's non-line case), which holds the curve (`crates/scx-curve/src/shape_check.rs` `box_diagonal`, `crates/scx-curve/src/cubic.rs`). Equal to the pin's for every quadratic or cubic line and wherever a span's control points lie between its ends.
+- Evidence: by reading `nurbs/b_spline_curve/p2.rs` (`calculate_bounding_box_onto`, "if line then recompute from start,end"); the closed form above.
+- Seen: current pin, by reading.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1559,6 +1596,15 @@ Neither answer is wrong, or the two were not asked the same thing.
 ### `blend-end-on-squarer-wall`
 
 **A round under an overhanging block ends on one plane at each end, but not on the same one.** The box `[-50, 50] x [-25, 25] x [0, 10]` stands under a block that flares out from its top outline by 52° (#23767). One edge between the two is rounded by 2. Its ends are between the box's end, square to the edge, and the block's slanted end. solidcore takes the first of the two in the order round the vertex: the box's end at one end of the edge and the slanted one, extended, at the other. scx takes the squarer, the box's end, at both, so its solid does not depend on that order. Both are one plane at each end. A long edge gives 121397.037385 in scx and 121397.023878 in solidcore, a short one 121390.247989 and 121390.234482, the two long edges 121410.616178 and 121410.589164, and a chamfer of 2 on a long edge 121541.060743 and 121540.543880 (PF1374). Each is the closed form for its own ends. Where the order makes a body and its mirror image differ, it is a bug: [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex). Evidence: `crates/scx-blend/tests/pf21_e3_overhang.rs`; research 88, "PF922 as built". Current pin.
+
+### `curved-end-cap-own-face`
+
+**A blend's end cap on a curved end face is a face of its own, on the end face's own surface.** The fillets case `report-chamfer-slanted-side-into-upright-corner` with its upright's side `x = 10` made the cylinder of radius `R` about the line `x = 10 - R, z = 29` along y (touching `x = 10` along the chamfer's top edge); its slanted edge chamfered 1, which ends where four edges meet at `(10, 17.9, 29)` and closes on the cylinder (`finish_nx1_end`, `squarest_end_face`).
+- The truth: the cap lies on the cylinder, so the cylinder's face and the cap are one smooth surface, and the edge between them bounds nothing. Both bodies take off the same volume.
+- The pin (303f928276, probe): at `R` 40, 50 and 100 it takes off 2.832529801, 2.831978171 and 2.830861594, with 13, 14 and 14 faces. The cap is a separate face on a cone of half-angle 0 with the cylinder's frame and radius, across a spline edge from the cylinder's face. On the plane upright of the case the pin merges the cap into the plane's face.
+- scx: the same volumes within 4e-10, one face and one edge fewer: the cap is part of the cylinder's face, as on a plane end face. Class::Solid.
+
+Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright_closes_on_its_cylinder_as_the_pin` (row PF1291). Current pin.
 
 ### `variable-round-law`
 
@@ -2103,6 +2149,33 @@ Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_fac
 
 Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile` (row PF1934).
 
+### `screw-bored-block-volume`
+
+**The pin's screw sweep of a block bored beside the axis is 3.4e-6 over the swept volume.** The block 4 <= x <= 6, -1 <= y <= 1, 0 <= z <= 1 with a bore of radius 0.5 about the upright line through (5, 0), screwed 60 degrees about z rising 1 (`swept_volume`, `Motion::Screw`).
+- The truth: on each cylinder of radius `rho` about the axis the body is a set of angles times the height [0, 1], and its sweep is that set moved along the helix's slope, whose area is piecewise linear in the angle, so exact between its breaks. Integrated over `rho` by tanh-sinh quadrature (breaks at 4, 4.5, sqrt 17, 5.5, 6, sqrt 37): 19.0629638783374, stable to 3e-14 between levels. The same integration gives helical milling of a rod 13 pi to 2e-15.
+- The pin (303f928276, probe): 19.062967289546, valid. Its rod (13 pi) is right to 1e-14, so the gap is the bore's walls (the pin reads its screw walls through BSpline nets).
+- scx: 19.06296387833843, 1e-14 from the truth.
+
+Evidence: scx-make tests/sweep_screw.rs `a_block_bored_beside_the_axis_screwed_has_its_swept_volume` (row PF1939).
+
+### `sphere-quarter-union-inside-out`
+
+**The pin's union of a ball's lower quarter with the same ball's upper half, quarter first, gives a body its own mass refuses.** The ball of radius 8 about (40, 8, 10) (`make_sphere` at the origin, not turned, then moved); its lower quarter is its intersection with the box 20 x 20 x 10 turned -45 degrees about z with its corner at (40, 8, 0) (the wedge between the half-planes at -45 and 45 degrees, z below 10); the upper half is the same ball turned by pi about z intersected with the box from (20, -12, 10) of size 40 x 40 x 10. The quarter's sphere face holds its seam.
+- The truth: five quarters of a half ball, 2/3 pi 8^3 x 1.25 = 1340.41286553164 mm^3, one solid.
+- The pin (303f928276, probe): the union quarter first answers a body (4 faces, 8 edges, 6 vertices) whose `mass_properties` refuses it ("nonpositive mass or volume"); the other order builds 1340.4128655316454. With the quarter cut from the turned ball (its seam off the quarter) both orders build the truth.
+- scx: both orders build one solid of 4 faces and the truth's volume.
+
+Evidence: scx-boolean tests/sphere_run_on.rs `a_quarter_holding_its_own_seam_joins_the_upper_half` (row PF1942).
+
+### `pinched-profile-turned-loses-its-holes`
+
+**The pin's revolve of a profile whose loops touch at a point builds a body that passes its check but leaves the holes out of the volume, and its translate sweep of one along an arc fills the hole.** The WR-591 plate (the 10 x 6 outline and the triangle `(0, 3), (2, 3.5), (2, 2.5)` touching it at `(0, 3)`) and a 10 x 6 plate with two triangles touching each other at `(5, 2)`, revolved a whole turn by `ops::sweep::revolve` (cap on) about a line 5 off the plate, and swept by `sweep_placed`.
+- The truth (Pappus, the holes' areas and centroids in closed form): the plate about `x = -5` along y is `2 pi (600 - 19/3)` = 3730.1176773623 mm^3, about `y = -5` along x `2 pi 472` = 2965.6634649888; the two-triangle plate about `x = -5` is 3510.2061916110 and about `y = -5` 2827.4333882308. Along the arc of radius 20 through 0.5 rad (about y), translated, the plate is `59 * 20 sin 0.5` = 565.7221355530.
+- The pin (303f928276, probe): every revolve passes `check(CheckLevel::All)`, but at 3769.9111843078 (`2 pi 600`, the outline alone), 3015.9289474462 (`2 pi 480`), 3744.7784430790 and 3028.4953180606; a part turn of the same profiles is refused status 1001; the translate sweep along the arc is 584.8991570971 (`61 * 20 sin 0.5`, the hole added). A plate with the triangle clear of the outline revolves right (3723.8344920551). Along a straight line both plates sweep right (`A l`).
+- scx: a pinched region is refused by name, `PlanarError::Pinched` at the pinch, by revolve and by the sweep off a straight line; along one straight line the sweep is the extrusion, at `A l`.
+
+Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`, `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch`, `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`; research 88 "ledger-surface-9 slice 1 as built".
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
@@ -2130,3 +2203,10 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+
+### `edge-roll-curved-end-refused`
+
+**The pin refuses a concave round that rolls on a sharp top edge when its strip ends on a cone or a sphere, though it builds the same round ending on cylinders.** A ring `13 <= rho <= 14` with drafted walls (cones `rho = 14 - z/5`, `rho = 13 + z/5`) and a radial tab 1 high on its top, the tab's foot edge rounded 1.02, 1.25 or 2; and a rib 2 wide, 1 high on a plate, both cut to the ball of radius 10, its foot edge rounded 1.25 or 2. The pin refuses all five (`TooLarge`, `RailLeavesFace`, naming 0.99; probe at 303f928276).
+- The truth: the ball rolls from the floor onto the tab's or rib's top edge, as with cylinder ends. The round adds the section `P F Q` less the ball's segment, and each line along the edge crosses the body between the end surfaces: drafted ring 0.2028187763, 0.2765622427, 0.4475091301; ball 6.1037269359, 9.9610568802 (quadrature over the arc, closed form along the edge).
+- The pin: refused.
+- scx: builds each round at the truth to 1e-9 (edge_contact tests, ledger-blend-34 slice 1). Main refused them too (`Unrolled`, `Concave`).

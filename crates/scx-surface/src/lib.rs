@@ -189,8 +189,8 @@ pub use geodesic_offset::{
     GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side, geodesic_offset,
 };
 pub use health::{
-    Flaw, Health, creased_at, flat_corners, net_turns_back, nurbs_health, procedural_health,
-    step_has_direction, step_turns_back,
+    Flaw, Health, crease, creased_at, flat_corners, net_turns_back, nurbs_health,
+    procedural_health, step_has_direction, step_turns_back,
 };
 pub use hull::{BezierPatch, Hull, Hulls};
 pub use intersect::{
@@ -210,11 +210,12 @@ pub use pcurve::{
 };
 pub use plane::Plane;
 pub use procedural::{
-    BlendSurface, Carry, Definition, DraftWall, Extrusion, Fold, Generator, InVolume,
+    BlendSurface, Carry, Definition, DraftWall, Extrusion, FaceRegion, Fold, Generator, InVolume,
     MAX_DRAFT_PIECES, MAX_FOLD_PIECES, MAX_REVOLVED_PIECES, MAX_SUPPORT_SPANS, Motion, NetProof,
-    Offset, OffsetProof, OffsetWritten, PathMotion, Procedural, ProceduralError, REVOLVED_PLANE,
-    REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution, RevolvedError, RevolvedOffset, Screw,
-    Sweep, collapses_everywhere, offset_revolved, revolution_axis, same_revolution,
+    Offset, OffsetProof, OffsetWritten, PathMotion, Place, Procedural, ProceduralError,
+    REVOLVED_PLANE, REVOLVED_RECOGNISED, RadialLaw, RailPiece, Revolution, RevolvedError,
+    RevolvedOffset, Screw, Sweep, WholeBox, collapses_everywhere, offset_revolved, revolution_axis,
+    same_revolution,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as};
