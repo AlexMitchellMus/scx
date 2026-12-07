@@ -33,8 +33,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
-    BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, Weld, beads, between_angle,
-    meet_angle,
+    BeadJoint, BeadRun, BeadsError, CornerWhy, Crown, FaceJoint, Legs, OutsideCorner, Weld,
+    beads_with, between_angle, meet_angle,
 };
 
 const L: f64 = 6.0;
@@ -152,6 +152,16 @@ fn crown(h: f64) -> Crown {
 
 /// The welds of `joints` on `parts` at crown `h`, every part's bytes unchanged.
 fn welds(parts: &[Brep], joints: &[BeadJoint], h: f64) -> Result<Vec<Weld>, BeadsError> {
+    welds_as(parts, joints, h, OutsideCorner::default())
+}
+
+/// [`welds`] with an outside pair met as `outside` asks.
+fn welds_as(
+    parts: &[Brep],
+    joints: &[BeadJoint],
+    h: f64,
+    outside: OutsideCorner,
+) -> Result<Vec<Weld>, BeadsError> {
     let before: Vec<Vec<u8>> = parts
         .iter()
         .map(|p| scx_record::encode(p).unwrap())
@@ -162,7 +172,7 @@ fn welds(parts: &[Brep], joints: &[BeadJoint], h: f64) -> Result<Vec<Weld>, Bead
     let stop = Stop::new();
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let refs: Vec<&Brep> = parts.iter().collect();
-    let r = beads(&refs, joints, crown(h), &BeadRun::whole(), &mut cx);
+    let r = beads_with(&refs, joints, crown(h), &BeadRun::whole(), outside, &mut cx);
     let after: Vec<Vec<u8>> = parts
         .iter()
         .map(|p| scx_record::encode(p).unwrap())
@@ -322,4 +332,134 @@ fn a_weld_between_two_parts_sized_by_its_throat_takes_the_legs_of_their_angle() 
     let want = L * L / 2.0 * 45.0;
     let v = volume(w.body());
     assert!((v - want).abs() <= 1e-8 * want, "{v} {want}");
+}
+
+/// Pin T31 `two_beads_round_a_post_on_a_plate_wrap_by_default_and_mitre_when_asked`: two
+/// beads round the outside corner of a post on a plate, two parts, wrapped round it by
+/// default and mitred to a sharp point when asked; sound, both parts unchanged. Flat, the
+/// volume is the closed form: the beads along the post's 30 mm faces and the wrap (the
+/// section turned a quarter, Pappus) or the mitre (`L³ / 6` past the corner per bead).
+/// Mitred, convex and concave beads build too. A crowned wrap is the ignored
+/// `beads_wrap_round_outside_corners_at_any_angle`'s open gap, so it is not asked here.
+#[test]
+fn two_beads_round_a_post_on_a_plate_wrap_by_default_and_mitre_when_asked() {
+    let parts = vec![
+        block([-40.0, -40.0, -6.0], [80.0, 80.0, 6.0]),
+        block([-15.0, -15.0, 0.0], [30.0, 30.0, 50.0]),
+    ];
+    let top = face_at(&parts[PLATE], [0.0, 0.0, 0.0], Vec3::Z);
+    let back = face_at(&parts[POST], [0.0, 15.0, 0.0], Vec3::Y);
+    let side = face_at(&parts[POST], [15.0, 0.0, 0.0], Vec3::X);
+    let joints = vec![
+        joint(
+            [POST, PLATE],
+            [back, top],
+            line([-15.0, 15.0, 0.0], [15.0, 15.0, 0.0]),
+        ),
+        joint(
+            [POST, PLATE],
+            [side, top],
+            line([15.0, 15.0, 0.0], [15.0, -15.0, 0.0]),
+        ),
+    ];
+    let flat = L * L / 2.0;
+    for (outside, hs) in [
+        (OutsideCorner::Wrap, &[0.0][..]),
+        (OutsideCorner::Mitre, &[0.0, 1.0, -0.5][..]),
+    ] {
+        for &h in hs {
+            let ws = welds_as(&parts, &joints, h, outside)
+                .unwrap_or_else(|e| panic!("{outside:?} h {h}: {e:?}"));
+            let [w] = &ws[..] else {
+                panic!("{outside:?} h {h}: {} welds", ws.len())
+            };
+            assert_eq!(&w.joints()[..], &[0, 1], "{outside:?} h {h}");
+            assert_eq!(class(w.body()), Class::Solid, "{outside:?} h {h}");
+            let v = volume(w.body());
+            if h == 0.0 {
+                let at_corner = match outside {
+                    OutsideCorner::Mitre => L * L * L / 3.0,
+                    _ => flat * (L / 3.0) * core::f64::consts::FRAC_PI_2,
+                };
+                let want = 2.0 * flat * 30.0 + at_corner;
+                assert!((v - want).abs() < 1e-6 * want, "{outside:?} {v} {want}");
+            } else {
+                assert!(v > 0.0, "{outside:?} h {h}");
+            }
+        }
+    }
+}
+
+/// An L of sheets standing on the plate: the faces `y = 0` (x from -25 to 0) and `x = 0`
+/// (y from 0 to 25), 30 high, cut from a box; with `turned` the same sheet turned over (the
+/// pin's `l_of_sheets`).
+fn l_sheet(turned: bool) -> Brep {
+    let d = doc();
+    let b = block([-25.0, 0.0, 0.0], [25.0, 25.0, 30.0]);
+    let keep = [
+        face_at(&b, [-12.0, 0.0, 0.0], Vec3::Y),
+        face_at(&b, [0.0, 12.0, 0.0], Vec3::X),
+    ];
+    let others: Vec<FaceId> = b
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !keep.contains(f))
+        .collect();
+    let mut body = scx_local::remove_faces(&b, &others, &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .done
+        .body;
+    if turned {
+        let mut e = body.edit();
+        e.reverse_sheet(&d).unwrap();
+        body = e.finish(&d).unwrap().0;
+    }
+    body
+}
+
+/// Pin T26 `an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside` (Q285 C):
+/// an L of sheets on a plate welded on both sides, four beads at the L's corner (a part per
+/// side: the sheet and its turned copy). The inside pair is joined as it is (90 degrees); the
+/// outside pair is mitred to a sharp point, each bead carried past the corner and cut on the
+/// plane between the two; beads on the two sides of one sheet touch along it. Sound, every
+/// part unchanged; flat, the volume is the closed form `4 · 25 · L² / 2`: the inside pair's
+/// overlap at the corner (`L³ / 3`) is what the mitre adds.
+#[test]
+fn an_l_of_sheets_welded_on_both_sides_mitres_outside_and_joins_inside() {
+    let parts = vec![
+        block([-40.0, -40.0, -6.0], [80.0, 80.0, 6.0]),
+        l_sheet(false),
+        l_sheet(true),
+    ];
+    let top = face_at(&parts[PLATE], [0.0, 0.0, 0.0], Vec3::Z);
+    let mut joints = Vec::new();
+    for side in [1, 2] {
+        let a = face_at(&parts[side], [-12.0, 0.0, 0.0], Vec3::Y);
+        let b = face_at(&parts[side], [0.0, 12.0, 0.0], Vec3::X);
+        joints.push(joint(
+            [side, PLATE],
+            [a, top],
+            line([-25.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        ));
+        joints.push(joint(
+            [side, PLATE],
+            [b, top],
+            line([0.0, 25.0, 0.0], [0.0, 0.0, 0.0]),
+        ));
+    }
+    for h in [0.0, 1.0, -0.5] {
+        let ws = welds(&parts, &joints, h).unwrap_or_else(|e| panic!("h {h}: {e:?}"));
+        let [w] = &ws[..] else {
+            panic!("h {h}: {} welds", ws.len())
+        };
+        assert_eq!(&w.joints()[..], &[0, 1, 2, 3], "h {h}");
+        assert_eq!(class(w.body()), Class::Solid, "h {h}");
+        let v = volume(w.body());
+        if h == 0.0 {
+            let want = 4.0 * 25.0 * L * L / 2.0;
+            assert!((v - want).abs() < 1e-6 * want, "{v} {want}");
+        } else {
+            assert!(v > 0.0, "h {h}");
+        }
+    }
 }

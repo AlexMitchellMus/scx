@@ -16,7 +16,10 @@
 //! [`crate::corner`]): two joints that run on share one square end; an inside corner at 90°
 //! or more is joined as it is; below 90° each bead is cut at the other's wall, its toes
 //! behind that wall counting as on their face; an outside corner is closed by the first
-//! bead's end section turned about the floor's normal to the second's. The beads of a
+//! bead's end section turned about the floor's normal to the second's, or mitred
+//! ([`beads_with`], [`OutsideCorner::Mitre`], and always with more than two beads there);
+//! beads that share no face cross, and beads on the two sides of one wall are joined as
+//! they are. The beads of a
 //! corner group (joints linked through corners) are joined into one body by
 //! `scx_boolean`, one [`Weld`]; a joint that meets no other is a [`Weld`] of its own bead.
 //! A corner none of these builds is refused as [`BeadsError::Corner`] with its cause.
@@ -34,7 +37,7 @@ use scx_planar::PlanarError;
 use std::borrow::Cow;
 
 use crate::bead::{Bead, Joint, NoItems, bead_cut};
-use crate::corner::{self, CornerEnd, CornerWhy, WallCut};
+use crate::corner::{self, CornerEnd, CornerWhy, OutsideCorner, WallCut};
 use crate::error::{BeadError, JointFailure};
 use crate::run::{BeadEnd, BeadRun};
 use crate::section::{Crown, Legs};
@@ -100,8 +103,26 @@ impl BeadJoint {
         ])
     }
 
+    /// Whether its curve (along `chain` for an edge) is a line within the approximation
+    /// tolerance `approx`, as the planar bead reads it.
+    fn straight(&self, parts: &[&Brep], chain: &[EdgeId], approx: f64) -> bool {
+        let (curve, interval) = match self {
+            Self::Edge { part, .. } => {
+                match parts.get(*part).and_then(|b| crate::bead::reach(b, chain)) {
+                    Some((curve, interval, _)) => (curve, interval),
+                    None => return false,
+                }
+            }
+            Self::Faces {
+                curve, interval, ..
+            } => (curve, *interval),
+        };
+        curve.line_within(interval, approx).is_some()
+    }
+
     /// Its bead, along `chain` for an edge ([`crate::bead::reach`]), toes inside `cuts`
-    /// counting as on their faces.
+    /// counting as on their faces, carried `carry` past its start and its end (a mitre).
+    #[allow(clippy::too_many_arguments)]
     fn bead(
         &self,
         parts: &[&Brep],
@@ -109,11 +130,12 @@ impl BeadJoint {
         crown: Crown,
         run: &BeadRun,
         cuts: &[WallCut],
+        carry: [f64; 2],
         cx: &mut Cx<'_>,
     ) -> Result<Bead, BeadError> {
         match self {
             Self::Edge { part, joint } => match parts.get(*part) {
-                Some(body) => bead_cut(body, *joint, chain, crown, run, cuts, cx),
+                Some(body) => bead_cut(body, *joint, chain, crown, run, cuts, carry, cx),
                 None => Err(BeadError::Defect(crate::error::BeadDefect::Frame)),
             },
             Self::Faces {
@@ -132,6 +154,7 @@ impl BeadJoint {
                     crown,
                     run,
                     cuts,
+                    carry,
                     cx,
                 ),
                 _ => Err(BeadError::Defect(crate::error::BeadDefect::Frame)),
@@ -430,6 +453,27 @@ pub fn beads(
     run: &BeadRun,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
+    beads_with(parts, joints, crown, run, OutsideCorner::default(), cx)
+}
+
+/// [`beads`] with two beads round an outside corner meeting as `outside` asks (the pin's
+/// `beads_among_with` and `bead_body_with`): wrapped, or mitred to a sharp point, each bead
+/// carried past the vertex along its own line and cut on the plane halfway between the two.
+/// Three or more beads at an outside corner are mitred whichever is asked.
+///
+/// # Errors
+///
+/// Those of [`beads`]; mitred, [`CornerWhy::NotStraight`] for a joint not straight between
+/// two planes, and a bead built by its toes (legs leaving a toe obtuse, a joint between
+/// faces) refused [`crate::BeadUnsupported::CarriedAlongToes`].
+pub fn beads_with(
+    parts: &[&Brep],
+    joints: &[BeadJoint],
+    crown: Crown,
+    run: &BeadRun,
+    outside: OutsideCorner,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<Weld>, BeadsError> {
     if joints.is_empty() {
         return Err(BeadsError::NoJoints);
     }
@@ -454,7 +498,7 @@ pub fn beads(
         return Err(BeadsError::TwiceListed { part, edge });
     }
     let units = units(parts, joints);
-    built(parts, &units, crown, run, cx)
+    built(parts, &units, crown, run, outside, cx)
         .map(|welds| over_welds(welds, &units))
         .map_err(|e| over_error(e, &units))
 }
@@ -465,8 +509,10 @@ fn built(
     units: &[Unit],
     crown: Crown,
     run: &BeadRun,
+    outside: OutsideCorner,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Weld>, BeadsError> {
+    let approx = cx.doc.resolution().approx().mm();
     let corners = corners(parts, units)?;
     let sagitta = match crown {
         Crown::Flat => 0.0,
@@ -476,6 +522,8 @@ fn built(
     // every corner read and planned before any bead is built: its cuts on each bead and
     // its wraps, with the ends the wraps turn
     let mut cuts: Vec<Vec<WallCut>> = vec![Vec::new(); units.len()];
+    // per unit, how far its bead is carried past its start and its end (a mitre)
+    let mut carried: Vec<[f64; 2]> = vec![[0.0; 2]; units.len()];
     let mut failed: Vec<JointFailure> = Vec::new();
     let mut refused: Option<(Point3, Vec<usize>, CornerWhy)> = None;
     let mut planned: Vec<(Point3, Vec<CornerEnd>, Vec<corner::Wrap>)> = Vec::new();
@@ -505,8 +553,10 @@ fn built(
             match joint.end(parts, &unit.edges, crown, at_start, cx) {
                 Ok(end) => ends.push(CornerEnd {
                     joint: j,
+                    at_start,
                     parts: joint.parts(),
                     legs,
+                    straight: end.planar == [true; 2] && joint.straight(parts, &unit.edges, approx),
                     end,
                 }),
                 Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
@@ -520,11 +570,20 @@ fn built(
         let why = match why {
             Some(w) => Some(w),
             None if ends.len() != c.ends.len() => continue,
-            None => match corner::plan(c.at, &ends, sagitta) {
+            None => match corner::plan(c.at, &ends, sagitta, outside) {
                 Ok(plan) => {
                     for (e, cut) in plan.cuts {
                         if let Some(list) = ends.get(e).and_then(|e| cuts.get_mut(e.joint)) {
                             list.push(cut);
+                        }
+                    }
+                    for (e, by) in plan.carry {
+                        let Some(end) = ends.get(e) else { continue };
+                        if let Some(side) = carried
+                            .get_mut(end.joint)
+                            .and_then(|c| c.get_mut(usize::from(!end.at_start)))
+                        {
+                            *side = side.max(by);
                         }
                     }
                     planned.push((c.at, ends, plan.wraps));
@@ -550,7 +609,11 @@ fn built(
             continue;
         }
         let mine = cuts.get(i).map_or(&[][..], Vec::as_slice);
-        match unit.joint.bead(parts, &unit.edges, crown, run, mine, cx) {
+        let carry = carried.get(i).copied().unwrap_or_default();
+        match unit
+            .joint
+            .bead(parts, &unit.edges, crown, run, mine, carry, cx)
+        {
             Ok(b) => made.push(Some(b)),
             Err(BeadError::Stopped) => return Err(BeadsError::Stopped),
             Err(error) => {

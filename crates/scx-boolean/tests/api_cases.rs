@@ -169,7 +169,7 @@ fn holds(body: &Brep, want: f64, rel: f64, abs: f64, what: &str) {
 // Quadrature: the reference for a ball cut by two planes.
 
 /// `f` over `[a, b]` by tanh-sinh quadrature at step `h` (endpoint singularities included).
-fn tanh_sinh(f: &impl Fn(f64) -> f64, a: f64, b: f64, h: f64) -> f64 {
+pub(crate) fn tanh_sinh(f: &impl Fn(f64) -> f64, a: f64, b: f64, h: f64) -> f64 {
     let (mid, half) = ((a + b) / 2.0, (b - a) / 2.0);
     let mut sum = 0.0;
     for k in 0..10_000 {

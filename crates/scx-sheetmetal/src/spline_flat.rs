@@ -155,7 +155,7 @@ const fn zero() -> Ivl {
     clippy::cast_precision_loss,
     reason = "degrees and indices, exact below 2^53"
 )]
-const fn as_f64(n: usize) -> f64 {
+pub(crate) const fn as_f64(n: usize) -> f64 {
     n as f64
 }
 
