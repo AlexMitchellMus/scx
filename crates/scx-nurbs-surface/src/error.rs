@@ -17,6 +17,7 @@
 //! | `counts_are_valid`: `SurfaceDefinition` (`n + p + 1 != r`, `m + q + 1 != s`) | [`NetCause::Count`] |
 //! | `counts_are_valid`: `DegreeTooHigh` (above 17) | `scx_nurbs::NurbsError::Degree` (above 31) when the knot vector is built |
 //! | `weights_are_valid`: `Weight` (outside `[1e-3, 100]`) | [`WeightCause::NotPositive`] (not positive and finite; any positive scale is a surface) |
+//! | none: a weight zero by the domain fails late, in the enclosures | [`NurbsSurfaceError::WeightZero`] where [`NurbsSurface::check_weight_zeros`](crate::NurbsSurface::check_weight_zeros) proves one within a double's step of a patch corner along a side (PF1810) |
 //! | `KnotVector::validate`: `Knots`, `KnotsDecrease` | `scx_nurbs::NurbsError` when the knot vector is built; [`NurbsSurfaceError::BadKnots`] for a break |
 //! | none: non-finite points and weights pass | [`NetCause::NotFinite`], [`NetCause::WeightedNotFinite`], [`WeightCause::NotPositive`] |
 //! | `Surface::eval`, `Surface::derivs`: the errors of `KnotVector::basis_eval` (a parameter outside the domain, a knot difference below `1e-24`) | [`NurbsSurfaceError::Basis`] over `NurbsError::ParameterNotFinite`, `Degenerate` or `DerivativeOrder`; outside the domain the end pieces continue |
@@ -74,6 +75,17 @@ pub enum NurbsSurfaceError {
         /// The direction.
         axis: ParamAxis,
         /// Why.
+        cause: NurbsError,
+    },
+    /// A zero of the weights is proved within one step of doubles of the domain along
+    /// `axis` ([`NurbsSurface::check_weight_zeros`](crate::NurbsSurface::check_weight_zeros),
+    /// PF1810): no certified enclosure of the surface can settle there. A context frame
+    /// over [`NurbsError::WeightZeroNearDomain`] (the parameter along `axis`), whose kind
+    /// (`Unsupported`) it takes.
+    WeightZero {
+        /// The direction.
+        axis: ParamAxis,
+        /// The zero.
         cause: NurbsError,
     },
     /// The evaluation at `uv` is not finite: a value overflowed (far outside the domain, or
@@ -804,9 +816,10 @@ impl NurbsSurfaceError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::BadKnots { cause, .. } | Self::Basis { cause, .. } | Self::Edit { cause, .. } => {
-                cause.kind()
-            }
+            Self::BadKnots { cause, .. }
+            | Self::Basis { cause, .. }
+            | Self::Edit { cause, .. }
+            | Self::WeightZero { cause, .. } => cause.kind(),
             Self::BadNet(_)
             | Self::BadWeights(_)
             | Self::Degenerate { .. }
@@ -834,6 +847,7 @@ impl NurbsSurfaceError {
             Self::BadKnots { .. } => "knots_break_surface",
             Self::BadWeights(c) => c.name(),
             Self::Basis { .. } => "basis_unevaluable",
+            Self::WeightZero { .. } => "weight_zero_near_domain",
             Self::Degenerate { .. } => "evaluation_not_finite",
             Self::NotClosed { .. } => "not_closed",
             Self::SeamCrease { .. } => "seam_crease",
@@ -884,6 +898,12 @@ impl fmt::Display for NurbsSurfaceError {
             Self::BadKnots { axis, .. } => write!(f, "the {axis} knots cannot carry a surface"),
             Self::BadWeights(c) => c.fmt(f),
             Self::Basis { axis, .. } => write!(f, "the {axis} basis cannot be evaluated"),
+            Self::WeightZero { axis, .. } => {
+                write!(
+                    f,
+                    "a zero of the weights lies too close to the {axis} domain"
+                )
+            }
             Self::Degenerate { uv: [u, v] } => {
                 write!(f, "the surface is not finite at ({u}, {v})")
             }
@@ -972,9 +992,10 @@ impl fmt::Display for WeightCause {
 impl std::error::Error for NurbsSurfaceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::BadKnots { cause, .. } | Self::Basis { cause, .. } | Self::Edit { cause, .. } => {
-                Some(cause)
-            }
+            Self::BadKnots { cause, .. }
+            | Self::Basis { cause, .. }
+            | Self::Edit { cause, .. }
+            | Self::WeightZero { cause, .. } => Some(cause),
             Self::Deviation { cause, .. } => Some(cause),
             Self::BadNet(_)
             | Self::Tolerance { .. }
@@ -1045,6 +1066,14 @@ mod tests {
                 axis: ParamAxis::V,
                 cause: NurbsError::ParameterNotFinite {
                     parameter: f64::NAN,
+                },
+            },
+            NurbsSurfaceError::WeightZero {
+                axis: ParamAxis::U,
+                cause: NurbsError::WeightZeroNearDomain {
+                    at: 20.0,
+                    distance: 1e-15,
+                    step: 3.6e-15,
                 },
             },
             NurbsSurfaceError::Degenerate { uv: [0.5, 1e300] },
@@ -1228,6 +1257,7 @@ mod tests {
                 }
                 NurbsSurfaceError::Overflow(_)
                 | NurbsSurfaceError::Deviation { .. }
+                | NurbsSurfaceError::WeightZero { .. }
                 | NurbsSurfaceError::Extension {
                     cause: ExtendCause::Correction | ExtendCause::TooDeep,
                     ..
@@ -1248,7 +1278,8 @@ mod tests {
             assert_eq!(e.kind(), expected, "{e:?}");
             match e {
                 NurbsSurfaceError::BadKnots { cause, .. }
-                | NurbsSurfaceError::Edit { cause, .. } => {
+                | NurbsSurfaceError::Edit { cause, .. }
+                | NurbsSurfaceError::WeightZero { cause, .. } => {
                     assert!(!text.contains(&cause.to_string()));
                     assert_eq!(e.source().map(ToString::to_string), Some(cause.to_string()));
                 }

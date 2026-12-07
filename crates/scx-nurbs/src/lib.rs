@@ -85,7 +85,7 @@ mod shape;
 pub mod span_tree;
 pub mod step;
 mod trim;
-mod weight_zeros;
+pub mod weight_zeros;
 pub mod zone_trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
