@@ -101,7 +101,7 @@ fn area_on(mesh: &Mesh, face: FaceId) -> f64 {
     mesh.triangles
         .iter()
         .zip(&mesh.face_of)
-        .filter(|&(_, &f)| f == face)
+        .filter(|&(_, &f)| f == scx_tess::face_index(face))
         .map(|(&t, _)| tri_area(mesh, t))
         .sum()
 }
@@ -362,7 +362,7 @@ fn the_turning_bound_holds_at_the_corners_of_every_curved_triangle() {
             let mut worst = 0.0_f64;
             let mut count = 0;
             for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
-                let surface = body.face(*f).unwrap().surface();
+                let surface = body.face(scx_tess::face_id(*f)).unwrap().surface();
                 if matches!(surface, Surface::Plane(_)) {
                     continue;
                 }
@@ -382,7 +382,7 @@ fn the_turning_bound_holds_at_the_corners_of_every_curved_triangle() {
             let free = mesh_of(body, &spec(0.5));
             let mut free_worst = 0.0_f64;
             for (t, f) in free.triangles.iter().zip(&free.face_of) {
-                let surface = body.face(*f).unwrap().surface();
+                let surface = body.face(scx_tess::face_id(*f)).unwrap().surface();
                 if matches!(surface, Surface::Plane(_)) {
                     continue;
                 }
@@ -562,7 +562,7 @@ fn a_placed_body_meshes_like_the_original_moved() {
             let per_face = |m: &Mesh| {
                 let mut c: HashMap<FaceId, usize> = HashMap::new();
                 for f in &m.face_of {
-                    *c.entry(*f).or_default() += 1;
+                    *c.entry(scx_tess::face_id(*f)).or_default() += 1;
                 }
                 let mut v: Vec<(FaceId, usize)> = c.into_iter().collect();
                 v.sort();
@@ -725,7 +725,7 @@ fn a_ball_with_a_round_hole_meshes_closed_along_its_seam() {
         let gap = oracle::volume_gap(&adapt(&mesh), volume, oracle::chord_bound(chord, area));
         assert!(gap.holds(), "{chord}: {gap:?}");
         for &(face, bound) in &mesh.chord_bound {
-            assert!(bound.mm() <= chord * (1.0 + 1e-9), "{face}");
+            assert!(bound.mm() <= chord * (1.0 + 1e-9), "{face:?}");
         }
     }
 }

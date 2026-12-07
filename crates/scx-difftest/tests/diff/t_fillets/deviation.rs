@@ -82,7 +82,9 @@ fn off_segment(p: Point3, a: Point3, b: Point3) -> f64 {
 fn edges_off(b: &Brep, m: &Mesh) -> f64 {
     let mut most = 0.0_f64;
     for l in &m.edges {
-        let EdgeShape::Curve { curve, interval } = b.edge(l.edge).unwrap().shape() else {
+        let EdgeShape::Curve { curve, interval } =
+            b.edge(scx_tess::edge_id(l.edge)).unwrap().shape()
+        else {
             continue;
         };
         let line: Vec<Point3> = l.points.iter().map(|&i| m.positions[i as usize]).collect();
@@ -192,7 +194,7 @@ fn triangles_off(b: &Brep, m: &Mesh, chord: f64) -> f64 {
             .map(|q| (q, patch.point(q)))
             .collect();
         let mine = m.triangles.iter().zip(&m.face_of);
-        for (t, _) in mine.filter(|(_, of)| **of == f.id()) {
+        for (t, _) in mine.filter(|(_, of)| **of == scx_tess::face_index(f.id())) {
             let [p0, p1, p2] = t.map(|i| m.positions[i as usize] - Point3::ORIGIN);
             let at = |[a, b, c]: [f64; 3]| {
                 Point3::ORIGIN + (p0 * a + p1 * b + p2 * c) * (1.0 / (a + b + c))

@@ -32,7 +32,9 @@ fn lines(b: &Brep, chord: f64, u: usize, v: usize) -> Vec<IsoLine> {
 }
 
 fn on_face(all: &[IsoLine], face: FaceId) -> Vec<&IsoLine> {
-    all.iter().filter(|l| l.face == face).collect()
+    all.iter()
+        .filter(|l| l.face == scx_tess::face_index(face))
+        .collect()
 }
 
 /// A box's lines lie on its faces at their parameters, and end on its edges: a line of

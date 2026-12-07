@@ -267,6 +267,45 @@ impl Overlap {
     }
 }
 
+/// Whether `p`, a point on both surfaces, lies in a band of two nested parallel cylinders
+/// crossing at a small angle (PF670 R2, [`band`]): there the walls are one surface to within
+/// the band's bound, so a curve of either crossing the other there meets it at no determined
+/// place (edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2). The one
+/// decision `intersect` makes its bands by. `false` for every other pair.
+#[must_use]
+pub fn in_band(
+    (a, ae): (&Surface, &Extent2d),
+    (b, be): (&Surface, &Extent2d),
+    p: Point3,
+    tol: Length,
+) -> bool {
+    let tol = tol.mm();
+    let (Some(ra), Some(rb)) = (
+        coaxial::Revolution::of(a, ae),
+        coaxial::Revolution::of(b, be),
+    ) else {
+        return false;
+    };
+    let Some(quadric::Parallel {
+        r,
+        delta,
+        c,
+        meet: Some(coaxial::Meet::Points(points)),
+    }) = quadric::Parallel::of(&ra, &rb, tol)
+    else {
+        return false;
+    };
+    let [x, y, _] = ra.axes.local(p);
+    band::holds(
+        (r[0], r[1]),
+        c,
+        &quadric::crossings_of(&points),
+        tol,
+        delta,
+        Point2::new(x, y),
+    )
+}
+
 /// The centroid of a polygon's vertices.
 #[must_use]
 pub fn centroid(poly: &[Point2]) -> Option<Point2> {
@@ -395,10 +434,11 @@ pub fn intersect(
                 Closed::Solved(Intersection::Coincident(o))
             })
         }
-        // Twin walls (row PF1560): two patches of one procedural record, or revolutions of
-        // one line about one axis, are one surface with one `u` ([`twin`]).
+        // Twin walls (rows PF1560, PF1577): two patches of one procedural record, or revolutions
+        // or screws (one screw) of one line, are one surface with one `u` ([`twin`]).
         (Surface::Procedural(x), Surface::Procedural(y)) => twin::equal(x, ae, y, be)
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {

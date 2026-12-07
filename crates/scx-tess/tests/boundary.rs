@@ -60,13 +60,13 @@ fn no_sample_is_its_edges_own_end_vertex() {
     for line in &m.edges {
         let at = |i: &u32| m.positions[*i as usize];
         let [first, inner @ .., last] = line.points.as_slice() else {
-            panic!("{}: no polyline", line.edge);
+            panic!("{:?}: no polyline", line.edge);
         };
         for p in inner {
             let d = (at(p) - at(first))
                 .length()
                 .min((at(p) - at(last)).length());
-            assert!(d > zone, "{}: a sample {d} from its end", line.edge);
+            assert!(d > zone, "{:?}: a sample {d} from its end", line.edge);
         }
     }
 }
@@ -79,7 +79,7 @@ fn by_face(m: &Mesh) -> BTreeMap<FaceId, Vec<[[u64; 3]; 3]>> {
             let p = m.positions[i as usize];
             [p.x, p.y, p.z].map(f64::to_bits)
         });
-        out.entry(*f).or_default().push(at);
+        out.entry(scx_tess::face_id(*f)).or_default().push(at);
     }
     out
 }
@@ -120,7 +120,7 @@ fn edges_touching_with_no_vertex_for_both_are_refused() {
     let touched = |e: &TessError| match e {
         TessError::Defect(TessDefect::Duplicate { face }) => {
             assert!(matches!(
-                b.face(*face).unwrap().surface(),
+                b.face(scx_tess::face_id(*face)).unwrap().surface(),
                 Surface::Plane(_)
             ));
             assert_eq!(e.name(), "duplicate");
@@ -153,7 +153,7 @@ fn a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow() {
         panic!("{:?}", stats.unshaped);
     };
     assert_eq!(narrow.limits, [ShapeLimit::Narrow]);
-    let face = b.face(narrow.face).unwrap();
+    let face = b.face(scx_tess::face_id(narrow.face)).unwrap();
     assert!(matches!(face.surface(), Surface::Plane(_)));
     // The face's triangles tile it: its area within the chord over its boundary.
     let at = |i: u32| m.positions[i as usize];
@@ -198,7 +198,7 @@ fn a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow() {
     // No triangle of a plane face has its three corners on one straight edge.
     for line in &m.edges {
         let straight = matches!(
-            b.edge(line.edge).unwrap().shape(),
+            b.edge(scx_tess::edge_id(line.edge)).unwrap().shape(),
             EdgeShape::Curve {
                 curve: Curve::Line(_),
                 ..
@@ -208,10 +208,13 @@ fn a_sliver_where_a_rail_touches_a_straight_edge_is_left_narrow() {
             continue;
         }
         for (t, f) in m.triangles.iter().zip(&m.face_of) {
-            let plane = matches!(b.face(*f).unwrap().surface(), Surface::Plane(_));
+            let plane = matches!(
+                b.face(scx_tess::face_id(*f)).unwrap().surface(),
+                Surface::Plane(_)
+            );
             assert!(
                 !plane || !t.iter().all(|i| line.points.contains(i)),
-                "{f}: {t:?} on {}",
+                "{f:?}: {t:?} on {:?}",
                 line.edge
             );
         }
@@ -229,7 +232,10 @@ fn unfolded(b: &Brep, spec: &TessSpec) {
     let m = mesh(b, spec).unwrap();
     assert_eq!(violations(&m), vec![]);
     for (face, bound) in &m.chord_bound {
-        assert!(bound.mm() <= spec.chord().mm() * 1.01, "{face}: {bound:?}");
+        assert!(
+            bound.mm() <= spec.chord().mm() * 1.01,
+            "{face:?}: {bound:?}"
+        );
     }
 }
 

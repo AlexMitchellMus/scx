@@ -136,14 +136,18 @@ fn a_nurbs_top_meshes_closed_within_the_chord() {
         for (f, b) in &mesh.chord_bound {
             assert!(
                 b.mm() <= chord * (1.0 + 1e-9),
-                "chord {chord}: {f} bound {b:?}"
+                "chord {chord}: {f:?} bound {b:?}"
             );
         }
         assert!(
-            mesh.face_of.contains(&top),
+            mesh.face_of.contains(&scx_tess::face_index(top)),
             "chord {chord}: the NURBS face has triangles"
         );
-        let on_top = mesh.face_of.iter().filter(|f| **f == top).count();
+        let on_top = mesh
+            .face_of
+            .iter()
+            .filter(|f| **f == scx_tess::face_index(top))
+            .count();
         assert!(on_top >= 2, "chord {chord}: {on_top} triangles");
     }
 }
@@ -195,7 +199,7 @@ fn turn_on(body: &Brep, top: FaceId, mesh: &Mesh, chord: f64) -> f64 {
     let v = oracle::violations(&m, oracle::Limits::default());
     assert!(v.is_empty(), "{v:?}");
     for (f, b) in &mesh.chord_bound {
-        assert!(b.mm() <= chord * (1.0 + 1e-9), "{f} bound {b:?}");
+        assert!(b.mm() <= chord * (1.0 + 1e-9), "{f:?} bound {b:?}");
     }
     let surface = body.face(top).unwrap().surface();
     let uv_of = top_uv(top);
@@ -211,7 +215,7 @@ fn turn_on(body: &Brep, top: FaceId, mesh: &Mesh, chord: f64) -> f64 {
     let mut worst = 0.0_f64;
     let mut seen = std::collections::BTreeSet::new();
     for (k, t) in mesh.triangles.iter().enumerate() {
-        if mesh.face_of[k] != top {
+        if mesh.face_of[k] != scx_tess::face_index(top) {
             continue;
         }
         // A corner within rounding of a knot line is on it (the mesher puts it there).
@@ -275,7 +279,12 @@ fn turn_on(body: &Brep, top: FaceId, mesh: &Mesh, chord: f64) -> f64 {
 fn an_angle_bound_holds_on_a_nurbs_face() {
     let (body, top) = bumped_with(&V1, &CV1);
     let unbounded = mesh_of(&body, &spec(0.01)).unwrap();
-    let on = |m: &Mesh| m.face_of.iter().filter(|f| **f == top).count();
+    let on = |m: &Mesh| {
+        m.face_of
+            .iter()
+            .filter(|f| **f == scx_tess::face_index(top))
+            .count()
+    };
     for a in [0.3, 0.1] {
         let mesh = mesh_of(&body, &spec(0.01).with_angle(a).unwrap()).unwrap();
         let worst = turn_on(&body, top, &mesh, 0.01);
@@ -311,7 +320,7 @@ fn an_angle_bound_holds_on_both_sides_of_a_crease() {
         );
         let mut on_line = 0;
         for (t, f) in mesh.triangles.iter().zip(&mesh.face_of) {
-            if *f != top {
+            if *f != scx_tess::face_index(top) {
                 continue;
             }
             let v = t.map(|c| uv_of(mesh.positions[c as usize]).y - k);
@@ -407,7 +416,10 @@ fn angle_bound_at_sphere_poles(spread: f64) {
         let v = oracle::violations(&m, oracle::Limits::default());
         assert!(v.is_empty(), "angle {a}: {v:?}");
         for (f, b) in &mesh.chord_bound {
-            assert!(b.mm() <= 0.01 * (1.0 + 1e-9), "angle {a}: {f} bound {b:?}");
+            assert!(
+                b.mm() <= 0.01 * (1.0 + 1e-9),
+                "angle {a}: {f:?} bound {b:?}"
+            );
         }
         // On a sphere the normal along a side turns at least the angle between its ends'
         // true normals; every mesh normal is the true one, the poles' too (their limit).

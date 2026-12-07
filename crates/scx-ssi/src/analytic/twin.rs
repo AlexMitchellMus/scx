@@ -22,6 +22,15 @@
 //!   surfaces over the extents are within `off` of each other; the pair is taken only where
 //!   `off` is within the tolerance, else it is left to the general method.
 //!
+//! - **screws of one line** ([`one_screwed_line`], PF1577): two sweeps by one screw (the
+//!   motions' records equal) whose generators are lines on one carrier, as the walls two
+//!   neighbouring screw prisms stand on the edge their pieces share, each from its own
+//!   piece's edge (the generators may run opposite ways). At one net `u` both rows are the
+//!   same rigid map of the generators (a turn, a lift and the law's offset along one
+//!   direction, the net's arcs the same for both), so `u` is the same on both and `v` maps
+//!   affinely as for revolutions; the bound `off` holds as there. A screw is not periodic in
+//!   `u` (a turn later is a pitch along), so only the rectangle at the same `u` is read.
+//!
 //! The overlap is a rectangle per turn of `u` that meets: where both directions overlap with
 //! width, a piece with width; where one has width and the other only touches (its gap,
 //! carried into distance along the ruling and with `off` added, within the tolerance), a
@@ -33,7 +42,7 @@ use std::sync::Arc;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Definition, Generator, Procedural, Revolution};
+use scx_surface::{Definition, Generator, Motion, Procedural, Revolution};
 
 use super::overlap::one_net;
 use super::{Intersection, Overlap};
@@ -178,6 +187,75 @@ pub(super) fn one_line(
         return None;
     }
     Some(Intersection::Coincident(out))
+}
+
+/// A sweep of a line by a screw: the screw, the generator's carrier `o + t d`.
+fn screwed_line(p: &Procedural) -> Option<(&scx_surface::Screw, Point3, Vec3)> {
+    let Definition::Sweep(w) = p.definition() else {
+        return None;
+    };
+    let Motion::Screw(m) = w.motion() else {
+        return None;
+    };
+    let Generator::Line { origin, direction } = w.generator() else {
+        return None;
+    };
+    Some((m, origin, direction))
+}
+
+/// Two sweeps of one line by one screw over `ae` and `be`, within `tol` of each other
+/// (module docs): their common rectangle of `u` and of `v` mapped onto the first's, a piece of
+/// no width where one direction only touches. `None` where they are not that pair, the
+/// second's generator is off the first's carrier by more than `tol`, or the patches neither
+/// overlap nor touch (the general method answers those).
+pub(super) fn one_screwed_line(
+    x: &Procedural,
+    ae: &Extent2d,
+    y: &Procedural,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Intersection> {
+    let ((ma, ao, ad), (mb, bo, bd)) = (screwed_line(x)?, screwed_line(y)?);
+    if ma != mb {
+        return None;
+    }
+    let dd = ad.dot(ad);
+    if dd.is_nan() || dd <= 0.0 {
+        return None;
+    }
+    let [v0, v1] = [be.min().y, be.max().y];
+    let off = off_line(bo + bd * v0, ao, ad).max(off_line(bo + bd * v1, ao, ad));
+    if off.is_nan() || off > tol {
+        return None;
+    }
+    // v_a = shift + s v_b along the shared carrier
+    let (shift, s) = ((bo - ao).dot(ad) / dd, bd.dot(ad) / dd);
+    if s == 0.0 || !s.is_finite() || !shift.is_finite() {
+        return None;
+    }
+    let (m0, m1) = (shift + s * v0, shift + s * v1);
+    let (c0, c1) = (m0.min(m1), m0.max(m1));
+    let (u0, u1) = (ae.min().x.max(be.min().x), ae.max().x.min(be.max().x));
+    let (w0, w1) = (ae.min().y.max(c0), ae.max().y.min(c1));
+    if !(u0 < u1 && w0 < w1) {
+        // Apart along the ruling, or meeting only along a row or across `u`, with no
+        // width: the patches share at most a boundary (the pieces of one split edge meet
+        // end to end along a helix row, a curve and not an overlap), which the general
+        // method answers.
+        return None;
+    }
+    let back = |va: f64| (va - shift) / s;
+    let corners = [(u0, w0), (u1, w0), (u1, w1), (u0, w1)];
+    let on_a = corners.map(|(u, v)| Point2::new(u, v)).to_vec();
+    let on_b = corners
+        .map(|(u, v)| {
+            Point2::new(
+                u.clamp(be.min().x, be.max().x),
+                back(v).clamp(be.min().y, be.max().y),
+            )
+        })
+        .to_vec();
+    Some(Intersection::Coincident(vec![Overlap { on_a, on_b }]))
 }
 
 /// Whether two patches of one revolution `gap` turns apart in `u` (any `v`) are more than
