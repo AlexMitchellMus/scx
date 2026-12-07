@@ -55677,6 +55677,17 @@ pin's own comments; no new entry). pin-shape: none. Two implementations of the W
   - `chamfers_overlapping_near_free_ends_build_as_two_features_do` (0.4, ignored PF1885) and `chamfers_past_p_build_chain_first` (0.5, ignored PF1886) record the gaps.
   - The pin's check that rounds at 0.4 stay refused (TooLarge, BandsOverlap) does not hold in scx, which builds them: a Solid, 246.26001196909294, the same as the chain rounded and then the V. The crossing is past both free ends, as with #22798's rounds in turns. Kept as `rounds_overlapping_near_free_ends_build_as_the_chain_then_the_v`; this is beyond the pin, not a refusal ported.
 - sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-weld-2 port slice 2 as built (12-07, area-ledger-weld2-2): flat B-spline walls at an outside corner (CornerEnd::flat)
+
+- `weld_bead::CornerEnd::flat` (its surface's `is_planar` within the weld's tolerance, in `wrap_piece`) -> `scx_weld::foot::flat_within_fit`, read into `EndReading::flat`, and asked by `corner::pair` (whole). Where a wall leans out past the fit, the part's corner is cut from the wrap behind both walls' planes. Each wall must then be flat: a plane, or a NURBS face that `scx_surface::recognize`'s certificate proves within the fit of a plane over the face's uv box. Any other surface is refused as `CornerWhy::WallNotPlane`, as before. The pin reads the pseudo box of the B-spline's whole net. scx proves the face alone, which is what the cut stands on, and no sampled answer is taken.
+- Tests:
+  - corner.rs unit test `a_wall_leaning_out_wraps_when_flat_within_the_fit_though_not_a_plane`: the dispatch on synthetic ends.
+  - corners.rs `a_leaning_wall_written_as_nurbs_is_flat_only_within_the_fit`: the wall written as its plane's NURBS image, its middle net point lifted 0.1 mm (the face 0.025 off, past the fit). This one is refused; lifted 0.01 or 0 it is not.
+  - corners.rs `a_leaning_wall_written_as_nurbs_wraps_as_its_plane`: the square corner's closed form to the lean.
+- Un-ignored: `a_wall_leaning_out_past_the_fit_wraps_with_the_corner_cut` (was PF1858). The cut wrap is now joined on main. PF1858 still holds the two different-legs wraps.
+- None removed. sampled: none. retries: none. slow-downs: one `recognize` per NURBS support per corner end (planes and other kinds are free); not measured, as there is no weld rig case. solidcore bugs: none. pin-shape: none.
+- Ledger rows checked branch by branch and moved, with no code change: `weld_bead::frame`, `weld_bead::bead_body`, `weld_bead::beads_together`, `weld_bead::beads_among`, `weld_bead::planar_and_foot` and `weld_bead::corner_beads` are now ported (targets and branch lists are in their notes). `foot_blend::FootBlend::toe_normals_clear_except` is ported as `scx_weld::foot::Joint::toe_normals_clear`, which skips corner cuts with `Joint::excused`.
 ## ledger-blend-5 port slice 1 as built (12-06, area-ledger-blend-5): #24374/#24737 edge contact, several rounds and a coaxial wall (PF1865)
 
 The pin's edge contact (a concave round wider than the face it rolls off rolls on that face's sharp convex far edge, #24403, with #24374/#24737's widening) was in scx as `scx_blend::on_edge` (row LP1-NG2) for one chain only, its face off a plane. The pin's #24374 tests show what it builds past that; this slice ports them and widens `on_edge` to match.
