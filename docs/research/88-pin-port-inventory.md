@@ -59847,6 +59847,28 @@ The last route had no test with records that differ. `scx-make` `tests/stacked_s
 **Tests.** Added `stacked_spline_extrusions::spline_extrusions_stacked_along_their_direction_share_their_walls` (12 Booleans, 8.7 s in the test profile). Removed: none. Pin not run on it: the truth is closed form.
 
 retries: none. slow-downs: none (no code changed). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-11 port slice 2 as built (12-06): PF1973
+
+**One cap code.** `scx_make::sweep::along::build` and `build_runs` each built the two caps with the same ~20 lines (the ring closure, the region's walks for a pinched profile, both cap faces). Both now call `along::caps`, given the two cap frames, the two ends' rims and the pinched region if any.
+
+**Translated round corners, any region, on the exact walls.** A region kept parallel (no twist, no end scale) along an open path of lines and arcs with corners took the skin (`scx_paths::sweep_point_path`'s loft through stations, Sampled `Owed::PathSkin`) unless it was pinched (PF1961). `scx_make::has_region_walls` and `scx_make::sweep` now route every such region to `along::build_runs`: run by run on the procedural walls, each run starting on the run before's end. A translated section is the profile itself, so the corner needs no mitre and the walls are exact. `build_runs` reads `pinched` only where the region has pinches (fins and walks only then). `has_region_walls` loses its unused region argument (one caller, `scx_paths`). The pin's own route here is its curve sweep with `translational_sweep` (the path joined into one B-spline, skinned): scx is exact where the pin samples.
+
+**Truth.** Cavalieri: every section is the profile, so the volume is its area times the rise along the profile's normal.
+
+| case (op alone, `instructions:u`, one core, best of 3) | skin (main) | build_runs | volume |
+|---|---|---|---|
+| square 2x2 along an L (0,0,6), (3,0,12) | 16.8 M | 5.2 M | 48, exact |
+| ring r 3, bore 1, along (2,0,5), (2,3,9) | 174.3 G | 27.9 G | 72 pi, 2.5e-16 |
+| circle r 1 along a line then a quarter arc | 86.2 G | 28.7 G | 12 pi, exact |
+
+Every case is cheaper (0.31x, 0.16x, 0.33x), so the skin is kept for none. The arc case's cost is the arc walls' certified net fit (SD25, existing). The pin's op was not measured.
+
+**Reach.** No rig case sweeps translated round corners: the one `translate` sweep (`sweeps/1269-sweep-parallel-orientation-oblique-cylinder`) is one line. t_rig with `SCX_RIG_ONLY=sweeps/` lands every row as `rig_count.txt` records.
+
+**Tests.** Added scx-make `profile_pinches::a_pinched_profile_translated_along_a_line_then_round_a_corner_onto_an_arc` (the WR-591 plate and two triangles along a line then a quarter arc, facing and against the normal: two runs, `A x 12` within 1e-7; the line-to-arc corner case build_runs had no test of) and scx-paths `path_sweep::a_region_translated_round_corners_is_the_exact_sweep` (a square along an L, a square with a square hole round two corners, a square along a line onto an arc: exact route, one valid solid, Cavalieri within 1e-9). Removed: none.
+
+retries: none. slow-downs: none; the three measured ops are cheaper (table). sampled: none new; the route removes `Owed::PathSkin` from these sweeps. solidcore bugs: none. pin-shape: none (build_runs is scx's run-by-run design; the pin skins).
 ## ledger-misc-5 port slice 1 as built (12-06, area-ledger-misc5-1): ledger only
 
 - `topology::face::p1::complete_merged_face_seam`: stays partial; the note now says why the left arms have no scx case. Revolution arm: not needed. A procedural face (the pin's `SurfOfRevolution`) of one operand never merges with a face of the other in `scx_boolean::build`'s merge (both merge arms exclude `Surface::Procedural`, BO32), so no merged group on a revolution exists. NURBS arm: two operands' NURBS faces merge only on equal records, so both use one seam line, and a face that covers that line has its own seam edge on it; the merged seam runs on through it. A seam end inside the group then needs two faces of one operand on the same net meeting along its seam line (an operand face split at its own seam). No corpus, rig or pin-built case has that shape (ledger-boolean-7's census); it still takes slits (`Owed::ScxRetry`, PF1251).
