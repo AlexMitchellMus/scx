@@ -57047,3 +57047,20 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
   - spline dome bounded by its rim: 471.442M -> 471.446M.
   - Work added: `pole_owed` reads the sides again for each seam or meridian edge built on a NURBS face (one `iso_reach` per side).
 - sampled: `scx-step/src/assemble/seam.rs` `pole_of_side`, `Owed::SplinePoleSampled`; no corpus case is known to land on it. retries: none (the eighths are the pin's one route where the certified read is open, not a second try after a refusal). slow-downs: the figures above, all under 0.04%. solidcore bugs: none. pin-shape: none.
+
+## ledger-io-5 slice 2 as built (12-06, area-ledger-io5-2): straight splines and straight edges off their vertices (#26236)
+
+- Pin: `topology::straight_spline`, `map_line`, `open_or_closed`'s straight branch and `Builder::edge`'s segment between vertices (#26236).
+- `scx_step::assemble::straight_spline` (whole) is the line through a B-spline's ends where every weight is positive and every control lies within the allowance of that line. The pin uses the file's uncertainty; scx uses the allowance, which is the uncertainty or the zone.
+- In `Assembler::add_edge`:
+  - **Both feet at one end.** Two vertices whose feet on an open straight spline are one end (both past it) are read on its line. The edge is the piece between their feet. Before, this was `Degenerate`.
+  - **Both vertices far off.** A line or straight spline whose two vertices both lie far off it becomes the segment between them, with `Note::SegmentBetweenVertices`. "Far" is the pin's rule: `VERTEX_GAP_MARGIN` (1.5) times the gap past 1 mm, its `MAX_TOLERANCE`.
+- **Departure (coordinator 12-07, accepted).** The pin applies the segment rule when one vertex is far off. scx needs both, because a curve through one of its vertices names the other as the one written off. That vertex is raised and noted. Case: `tp_step::a_vertex_far_off_its_edges_is_raised_and_noted_not_refused` (corner 0 written 5 mm off its lines). The pin refuses it, at 1 mm. With the pin's one-vertex rule, scx would refuse it too (`step_gap_past_body`).
+- Mapping: `straight_spline` -> `assemble::straight_spline` (whole); `map_line` -> `Assembler::add_edge` (whole); `open_or_closed`, `map_edge`, `Builder::edge` and `Assembly::new` (the count, now a `Note`): their #26236 deltas are ported, and each row moves partial -> ported.
+- Tests: `tp_step::a_straight_spline_edge_whose_vertices_lie_off_it_is_read_on_its_line` ports the pin's `a_straight_spline_edge_whose_vertices_lie_off_it_is_the_segment_between_them`. A 40 x 25 x 12 block at 1e-5 mm has its edge written as a straight cubic spline 0.75 mm off, over each of the pin's eight spans. Each builds one solid with 6 faces, volume 12000, and the note. On main, every span was refused: `step_gap_past_body` for the spans along the edge, `Degenerate` for the spans past one end. A spline that bows 0.5 mm, with both vertices past one end, stays `Degenerate`, as in the pin. The pin's bowed [0, 1] refusal ("a vertex lies 0.75 off") is not asserted: scx raises there instead (12-05 ruling, departure item 2).
+- Costs (`instructions:u`, one pinned core, best of 3, test alone, slice 1 tip -> branch):
+  - `analytic::two_vertices_at_one_point_are_not_joined` (a box of lines): 9.312M -> 9.317M (+0.06%).
+  - closed spline dome: 1051.997M -> 1051.999M.
+  - spline ellipsoid slit: 6933.105M -> 6933.110M.
+  - Work added: two curve points per open edge. The straightness scan runs only where both vertices are far.
+- sampled: none. retries: none (each branch is decided up front from the feet and the gaps). slow-downs: those above, at most +0.06%. solidcore bugs: none (the one-far-vertex refusal is the pin's 1 mm SMLib cap, recorded as a departure, not a new docs/12 entry). pin-shape: none.
