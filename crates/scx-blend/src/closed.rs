@@ -863,7 +863,8 @@ fn traced_on(
         return Ok(None);
     };
     let pc = Curve2::Nurbs(Arc::new(fit));
-    match pcurve_edge_gap(surface, &pc, rail, &over, Aim::Against(tol), budget, stop) {
+    // a straddle within [`scx_surface::NEAR`] of `tol` is not proved (PF1895)
+    match pcurve_edge_gap(surface, &pc, rail, &over, Aim::near(tol), budget, stop) {
         Ok(b) if b.exceeds(tol) == Some(false) => Ok(Some(pc)),
         Err(GapError::Undecided {
             why: Short::Exhausted(e),
