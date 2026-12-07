@@ -46,16 +46,25 @@
 //! straight edge, along which the ball's section moves rigidly and every station is the same
 //! regular one: such a blend is not scanned (`// perf:` below).
 //!
-//! Not yet the pin's: the dip pass for a wedge that narrows between stations (`dip_pass`), and
-//! the cap of a ball's limit by a face as wide as the ball along part of the edge
-//! (`refuse_irregular_balls`, #2652): scx names the face's own least radius of curvature,
-//! where the pin takes the fit margin off it.
+//! A ball is then judged where the wedge between its faces dips along the edge (the pin's
+//! `dip_pass`, #3459, [`dip_pass`]): a cross hole's opening at its thin wall, where the ball
+//! can fold over a stretch narrower than the stations' spacing, and past the radius where its
+//! contacts' offsets touch no section is found there at all, so the stations see nothing. The
+//! dips are found from the faces' normals on the edge alone, at the same 32 stations; at each
+//! dip's least wedge the ball's largest regular radius is climbed to and bisected
+//! ([`dip_limit`]). A section moved rigidly along the edge, or one on two planes, keeps one
+//! wedge and has no dip.
+//!
+//! Not yet the pin's: the cap of a ball's limit by a face as wide as the ball along part of
+//! the edge (`refuse_irregular_balls`, #2652): scx names the face's own least radius of
+//! curvature, where the pin takes the fit margin off it.
 
 use scx_brep::EdgeShape;
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 #[cfg(doc)]
 use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::math::EFF_ZERO;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -63,7 +72,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Blend, Section, Size, Station};
 use scx_surface::{Surface, SurfaceError};
 
-use super::{FOCAL, Tracer, curvature_toward, round_of};
+use super::{ABOVE, FOCAL, Tracer, curvature_toward, round_of};
 use crate::TraceError;
 
 /// The pin's `STEPS`: the stations of the scan along the edge.
@@ -127,6 +136,16 @@ pub(super) enum Irregular {
     /// The ball of radius `radius` folds over itself; a radius below `fits` fits (`None`:
     /// no smaller ball is regular there either).
     Folds { radius: f64, fits: Option<f64> },
+}
+
+impl Irregular {
+    /// The size that works (0: none).
+    fn works(&self) -> f64 {
+        match *self {
+            Self::NotEnclosed { fits, .. } => fits,
+            Self::Folds { fits, .. } => fits.unwrap_or(0.0),
+        }
+    }
 }
 
 /// The station `s` of `blend` judged (the pin's `judge_ball_at`); `rolls` for one constant
@@ -264,10 +283,10 @@ fn moves_rigidly(tracer: &Tracer<'_>) -> bool {
     })
 }
 
-/// The ball (`rolls`) or offsets of `tracer`'s blend judged along its edge (module docs):
-/// `None` where every station is regular or unjudged, else what the worst station names.
-/// `seeds` start the station nearest the edge's middle `tm`; each next one starts from the
-/// last found.
+/// The ball or offsets of `tracer`'s blend judged along its edge (the pin's
+/// `ball_is_regular`: the scan, then for a ball the dip pass; module docs): `None` where every
+/// station is regular or unjudged, else what the worst station names. `seeds` start the
+/// station nearest the edge's middle `tm`; each next one starts from the last found.
 ///
 /// # Errors
 ///
@@ -279,6 +298,23 @@ pub(super) fn irregular(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Irregular>, TraceError> {
+    let Some(rolls) = judged_as(tracer) else {
+        return Ok(None);
+    };
+    // a section moved rigidly along the edge keeps its faces' wedge: no dip (below)
+    let rigid = moves_rigidly(tracer);
+    let first = scan(tracer, rolls, rigid, tm, seeds, budget, stop)?;
+    if !rolls || rigid {
+        return Ok(first);
+    }
+    dip_pass(tracer, first, budget, stop)
+}
+
+/// How `tracer`'s blend is judged: `Some(true)` for one ball, `Some(false)` for offsets
+/// alone, `None` not judged (module docs). Two planes, which meet in a straight edge along
+/// which the section moves rigidly and every station is the same regular one, are not judged
+/// (`// perf:` below).
+fn judged_as(tracer: &Tracer<'_>) -> Option<bool> {
     let blend = &tracer.blend;
     // one ball rolls where its radius is constant and its section is its circle (the pin's
     // `rolls_a_ball`); unequal offsets (the pin's constant-radius solver of two radii) roll
@@ -287,18 +323,39 @@ pub(super) fn irregular(
     let rolls = match blend.size() {
         Size::Constant(_) if blend.section() == Section::Circle => true,
         Size::Offsets(_) => false,
-        _ => return Ok(None),
+        _ => return None,
     };
     // perf: two planes meet in a straight edge; the section moves rigidly along it and every
-    // station is the same regular one (the pin scans it all the same: 32 station solves and
-    // their progress series per blend, row PF1292)
+    // station is the same regular one, and their wedge is the same all along it (the pin
+    // scans it all the same: 32 station solves and their progress series per blend, and the
+    // dip pass's 32 wedges, row PF1292)
     if blend
         .supports()
         .iter()
         .all(|s| matches!(s.surface(), Surface::Plane(_)))
     {
-        return Ok(None);
+        return None;
     }
+    Some(rolls)
+}
+
+/// The pin's `ball_is_regular_scan` (module docs): the ball (`rolls`) or offsets of
+/// `tracer`'s blend judged at the scan's stations; `rigid` where its section moves rigidly
+/// along the edge ([`moves_rigidly`]).
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn scan(
+    tracer: &Tracer<'_>,
+    rolls: bool,
+    rigid: bool,
+    tm: f64,
+    seeds: [Point2; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Irregular>, TraceError> {
+    let blend = &tracer.blend;
     // the trace's own first station: where none is found the march refuses it as before
     // (a ball wider than a face by its definition, else the station), and the scan has
     // nothing to add
@@ -308,7 +365,7 @@ pub(super) fn irregular(
     };
     // perf: a section moved rigidly along the edge is the same at every station, so the
     // first station judges them all (the pin scans its 32 stations all the same)
-    if moves_rigidly(tracer) {
+    if rigid {
         let at = judge(blend, &first, rolls, tracer.tol);
         let works = if at.regular() {
             return Ok(None);
@@ -571,9 +628,7 @@ fn refine(
     if !(length > 0.0) {
         return Ok(f64::INFINITY);
     }
-    let closed = tracer.body.edge(tracer.edge).is_some_and(|e| {
-        e.start().id() == e.end().id() && matches!(e.shape(), EdgeShape::Curve { .. })
-    });
+    let closed = edge_closed(tracer);
     let wrap = |t: f64| -> f64 {
         if !closed {
             return t.clamp(lo_t, hi_t);
@@ -628,4 +683,447 @@ fn refine(
     }
     let least = f1.min(f2);
     Ok(if least > 0.0 { least } else { f64::INFINITY })
+}
+
+/// Whether `tracer`'s edge is closed: one vertex at both its ends, on a curve.
+fn edge_closed(tracer: &Tracer<'_>) -> bool {
+    tracer.body.edge(tracer.edge).is_some_and(|e| {
+        e.start().id() == e.end().id() && matches!(e.shape(), EdgeShape::Curve { .. })
+    })
+}
+
+/// The pin's `DIP_DEPTH`: the least depth in degrees of a wedge's dip below the nearer of its
+/// neighbouring peaks along the edge for it to be judged (#3459); a shallower one varies as
+/// slowly as the scan's stations resolve.
+const DIP_DEPTH: f64 = 1.0;
+
+/// The pin's `DIP_STEPS`: the golden-section steps that locate a dip's least wedge, and those
+/// of its least limit.
+const DIP_STEPS: usize = 25;
+
+/// The pin's `QUICK`: the quick pass's radii, as factors on the ball's, each a step of the
+/// climb below the last (`0.8 = 1 / CLIMB`).
+const QUICK: [f64; 3] = [1.0, 0.8, 0.64];
+
+/// The pin's `CLIMB`: the climb's step up, as a factor on the radius.
+const CLIMB: f64 = 1.25;
+
+/// The pin's `CLIMB_STEPS`: the climb's steps up at most (from `r / 64` by [`CLIMB`] past `r`
+/// takes 19).
+const CLIMB_STEPS: usize = 24;
+
+/// The pin's `HALVINGS`: the climb's halvings down from the ball's radius (`r / 2` to
+/// `r / 64`).
+const HALVINGS: usize = 6;
+
+/// The pin's `DIP_BISECTIONS`: the bisections between the last regular radius and the first
+/// that is not.
+const DIP_BISECTIONS: usize = 24;
+
+/// The pin's `1.0e-3` of `dip_pass`: a dip's limit replaces the scan's size that works only
+/// where it is less by more than this share of it.
+const DIP_LESS: f64 = 1e-3;
+
+/// The supports' unit normals at the edge's `t`, each toward the ball (the pin's
+/// `face_normals_at`): the edge's point dropped on each support (Newton started at the
+/// support's rail there). `None` where a drop finds no foot or a support has no normal there.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn face_normals_at(
+    tracer: &Tracer<'_>,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Vec3; 2]>, TraceError> {
+    let blend = &tracer.blend;
+    let p = blend.spine().point(t);
+    let mut normals = [Vec3::ZERO; 2];
+    for (s, normal) in blend.supports().iter().zip(&mut normals) {
+        budget.charge(1)?;
+        let uv = match s
+            .surface()
+            .invert(p, Some(s.rail().point(t)), None, budget, stop)
+        {
+            Ok(f) => f.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let Some(n) = s.surface().normal(uv, ABOVE) else {
+            return Ok(None);
+        };
+        *normal = n.as_vec() * s.side().sign();
+    }
+    Ok(Some(normals))
+}
+
+/// The wedge between the supports at the edge's `t`, in degrees: 180 less the angle between
+/// their normals toward the ball (the pin's `wedge_at`). `None` where [`face_normals_at`] has
+/// none.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn wedge_at(
+    tracer: &Tracer<'_>,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    let Some([n0, n1]) = face_normals_at(tracer, t, budget, stop)? else {
+        return Ok(None);
+    };
+    let cos = n0.dot(n1).clamp(-1.0, 1.0);
+    Ok(Some(180.0 - fmath::acos(cos).to_degrees()))
+}
+
+/// A section of a constant ball tried at a station by the dip pass (the pin's `DipTrial`).
+struct DipTrial {
+    /// Found and judged [`Check::Regular`].
+    good: bool,
+    /// Found and judged not regular (a fold, or a face curving tighter than the ball): the
+    /// station judged.
+    judged_not: Option<Judged>,
+    /// The ball's centre, where a section is found.
+    centre: Option<Point3>,
+}
+
+/// The ball of radius `radius` tried at the edge's `t` (the pin's `dip_trial`): its section,
+/// Newton started at the edge's point dropped on each support, or at `near` on a support where
+/// it drops to no foot; `near` becomes this section where it is good. scx's station lies in the
+/// plane square to the edge at `t` by construction, which the pin checks of its section.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn dip_trial(
+    tracer: &Tracer<'_>,
+    t: f64,
+    radius: f64,
+    near: &mut [Point2; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<DipTrial, TraceError> {
+    let mut trial = DipTrial {
+        good: false,
+        judged_not: None,
+        centre: None,
+    };
+    budget.charge(1)?;
+    let blend = &tracer.blend;
+    let Ok(ball) = Blend::new(
+        blend.supports().clone(),
+        blend.spine().clone(),
+        Size::Constant(Length::from_mm(radius)),
+        blend.section(),
+    ) else {
+        return Ok(trial);
+    };
+    let Some(s) = section_at(&ball, t, *near, budget, stop)? else {
+        return Ok(trial);
+    };
+    let at = judge(&ball, &s, true, tracer.tol);
+    trial.centre = Some(s.centre());
+    match at.check {
+        Check::Regular => {
+            trial.good = true;
+            *near = s.uv();
+        }
+        Check::Regressive | Check::NotEnclosed => trial.judged_not = Some(at),
+        Check::Unjudged => {}
+    }
+    Ok(trial)
+}
+
+/// The dip pass's limit at the edge's `t`, where the wedge is `wedge` degrees, for the ball of
+/// radius `r` (the pin's `dip_limit`): `None` where the ball is fine there or nothing is
+/// proved; else the largest radius below `r` whose section is regular there, with the station
+/// judged just above it.
+///
+/// A quick pass at `r`, `0.8 r` and `0.64 r`, each section regular and its centre moving no
+/// more than `3 dr / sin(wedge / 2)` from the one before: fine (in a straight wedge the centre
+/// runs along the bisector, `dr / sin(wedge / 2)`; the pin's 3 is slack for the faces'
+/// curvature). Otherwise a climb from below: the radius halved until a section is regular, then
+/// stepped up by [`CLIMB`] (with the same centre test, which catches a solve onto another
+/// branch) to the first that is not regular, then bisected [`DIP_BISECTIONS`] times. Inside the
+/// bisection a section is judged only by being regular; one whose centre moves more than a whole
+/// step's limit has jumped to another branch and proves nothing. The limit stands only where
+/// the trial just above it was judged: no section found is never proof.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn dip_limit(
+    tracer: &Tracer<'_>,
+    t: f64,
+    wedge: f64,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, Judged)>, TraceError> {
+    let half = fmath::sin(0.5 * wedge.to_radians());
+    if !(half > EFF_ZERO) {
+        return Ok(None);
+    }
+    let step_limit = |from: f64, to: f64| 3.0 * (from - to).abs() / half;
+    let moved = |a: Point3, b: Option<Point3>| b.map_or(f64::INFINITY, |b| a.distance(b));
+    let [s0, s1] = tracer.blend.supports();
+    let rails = [s0.rail().point(t), s1.rail().point(t)];
+    let mut near = rails;
+    let mut last: Option<(Point3, f64)> = None;
+    let mut fine = true;
+    for factor in QUICK {
+        stop.check()?;
+        let radius = r * factor;
+        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        let steady = last
+            .is_none_or(|(centre, from)| moved(centre, trial.centre) <= step_limit(from, radius));
+        let (true, true, Some(centre)) = (trial.good, steady, trial.centre) else {
+            fine = false;
+            break;
+        };
+        last = Some((centre, radius));
+    }
+    if fine {
+        return Ok(None);
+    }
+    let mut near = rails;
+    let mut lo = 0.0;
+    let mut centre = None;
+    let mut radius = 0.5 * r;
+    for _ in 0..HALVINGS {
+        stop.check()?;
+        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        if trial.good {
+            lo = radius;
+            centre = trial.centre;
+            break;
+        }
+        radius *= 0.5;
+    }
+    let Some(mut centre) = centre.filter(|_| lo > 0.0) else {
+        return Ok(None);
+    };
+    let mut hi = None;
+    for _ in 0..CLIMB_STEPS {
+        stop.check()?;
+        let radius = r.min(lo * CLIMB);
+        let trial = dip_trial(tracer, t, radius, &mut near, budget, stop)?;
+        match trial.centre {
+            Some(c) if trial.good && centre.distance(c) <= step_limit(lo, radius) => {
+                if radius >= r {
+                    return Ok(None); // regular up to the ball's radius
+                }
+                lo = radius;
+                centre = c;
+            }
+            _ => {
+                hi = Some((radius, trial.judged_not));
+                break;
+            }
+        }
+    }
+    let Some((mut hi, mut above)) = hi else {
+        return Ok(None);
+    };
+    for _ in 0..DIP_BISECTIONS {
+        stop.check()?;
+        let mid = 0.5 * (lo + hi);
+        let trial = dip_trial(tracer, t, mid, &mut near, budget, stop)?;
+        match trial.centre {
+            Some(c) if trial.good => {
+                if centre.distance(c) > step_limit(lo, lo * CLIMB) {
+                    return Ok(None); // another branch
+                }
+                lo = mid;
+                centre = c;
+            }
+            _ => {
+                hi = mid;
+                above = trial.judged_not;
+            }
+        }
+    }
+    Ok(above.filter(|_| lo < r).map(|at| (lo, at)))
+}
+
+/// The dip pass (the pin's `dip_pass`, #3459): where the wedge between the faces dips along the
+/// edge (a cross hole's opening at its thin wall), the rolling ball of radius `r` can fold over
+/// a stretch narrower than the scan's step, and past the radius where its two contacts' offsets
+/// touch no section is found in the plane there at all, so the scan sees nothing. At each dip's
+/// least wedge, located from the faces' normals on the edge alone ([`wedge_at`], [`dips`]),
+/// [`dip_limit`] judges the ball; the least limit along the edge within a station of it is the
+/// radius that works.
+///
+/// `first` is the scan's answer; it stands unless a dip's limit is less than its size that
+/// works by more than [`DIP_LESS`] of it, or the scan found every station regular. Decided from
+/// the geometry: nothing here is retried.
+///
+/// # Errors
+///
+/// The budget's and the stop's.
+fn dip_pass(
+    tracer: &Tracer<'_>,
+    first: Option<Irregular>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Irregular>, TraceError> {
+    let Size::Constant(r) = tracer.blend.size() else {
+        return Ok(first);
+    };
+    let r = r.mm();
+    // a rail continued past its face has no face normal there (the pin's rolled edge)
+    if !(r > EFF_ZERO) || tracer.past != [false; 2] {
+        return Ok(first);
+    }
+    let [ta, tb] = tracer.edge_t;
+    let (lo_t, hi_t) = (ta.min(tb), ta.max(tb));
+    let length = hi_t - lo_t;
+    if !(length > 0.0) {
+        return Ok(first);
+    }
+    let closed = edge_closed(tracer);
+    let t_at = |j: usize| lo_t + length * (j as f64 + 0.5) / STEPS as f64;
+    let mut wedges = Vec::with_capacity(STEPS);
+    for j in 0..STEPS {
+        stop.check()?;
+        let Some(w) = wedge_at(tracer, t_at(j), budget, stop)? else {
+            return Ok(first);
+        };
+        wedges.push(w);
+    }
+    let step = length / STEPS as f64;
+    let wrap = |t: f64| {
+        if closed {
+            lo_t + (t - lo_t).rem_euclid(length)
+        } else {
+            t.clamp(lo_t, hi_t)
+        }
+    };
+    let mut result = first;
+    for j in dips(&wedges, closed) {
+        let (t_w, least) = golden_least(
+            t_at(j) - step,
+            t_at(j) + step,
+            |t, budget| Ok(wedge_at(tracer, wrap(t), budget, stop)?.unwrap_or(f64::INFINITY)),
+            budget,
+            stop,
+        )?;
+        let t_w = wrap(t_w);
+        let Some((works, above)) = dip_limit(tracer, t_w, least, r, budget, stop)? else {
+            continue;
+        };
+        let (lo, hi) = if closed {
+            (t_w - step, t_w + step)
+        } else {
+            ((t_w - step).max(lo_t), (t_w + step).min(hi_t))
+        };
+        let (_, near_least) = golden_least(
+            lo,
+            hi,
+            |t, budget| {
+                let t = wrap(t);
+                let Some(w) = wedge_at(tracer, t, budget, stop)? else {
+                    return Ok(r);
+                };
+                Ok(dip_limit(tracer, t, w, r, budget, stop)?.map_or(r, |(lo, _)| lo))
+            },
+            budget,
+            stop,
+        )?;
+        let works = works.min(near_least);
+        if result
+            .as_ref()
+            .is_none_or(|got| works < got.works() * (1.0 - DIP_LESS))
+        {
+            result = Some(named(&Judged { radius: r, ..above }, works));
+        }
+    }
+    Ok(result)
+}
+
+/// The least of `f` over `[a, b]` by [`DIP_STEPS`] golden-section steps: where, and its value
+/// (the pin's `golden_least`).
+///
+/// # Errors
+///
+/// `f`'s, and the stop's.
+fn golden_least(
+    a: f64,
+    b: f64,
+    mut f: impl FnMut(f64, &mut Budget) -> Result<f64, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(f64, f64), TraceError> {
+    let golden = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let (mut da, mut db) = (a, b);
+    let mut x1 = db - golden * (db - da);
+    let mut x2 = da + golden * (db - da);
+    let mut f1 = f(x1, budget)?;
+    let mut f2 = f(x2, budget)?;
+    for _ in 0..DIP_STEPS {
+        stop.check()?;
+        if f1 < f2 {
+            db = x2;
+            x2 = x1;
+            f2 = f1;
+            x1 = db - golden * (db - da);
+            f1 = f(x1, budget)?;
+        } else {
+            da = x1;
+            x1 = x2;
+            f1 = f2;
+            x2 = da + golden * (db - da);
+            f2 = f(x2, budget)?;
+        }
+    }
+    Ok(if f1 < f2 { (x1, f1) } else { (x2, f2) })
+}
+
+/// The stations of a dip in `wedges` (the scan's stations' wedges along an edge, `closed` or
+/// not; the pin's `dips`): a local least (across the ends of a closed edge; an open edge's
+/// interior only; of two equal stations the later) at least [`DIP_DEPTH`] below the nearer of
+/// the peaks either side.
+fn dips(wedges: &[f64], closed: bool) -> Vec<usize> {
+    let n = wedges.len();
+    // the station after (`up`) or before `j`, across a closed edge's ends
+    let next = |j: usize, up: bool| -> Option<usize> {
+        if up {
+            if j + 1 < n {
+                Some(j + 1)
+            } else {
+                closed.then_some(0)
+            }
+        } else if j > 0 {
+            Some(j - 1)
+        } else if closed {
+            n.checked_sub(1)
+        } else {
+            None
+        }
+    };
+    let wedge = |j: Option<usize>| j.and_then(|j| wedges.get(j)).copied();
+    // the peak reached climbing from `j` one way, within one lap
+    let peak = |j: usize, up: bool| -> f64 {
+        let (mut i, mut most) = (j, wedge(Some(j)).unwrap_or(f64::INFINITY));
+        for _ in 0..n {
+            match next(i, up).and_then(|k| wedge(Some(k)).map(|v| (k, v))) {
+                Some((k, v)) if v >= most => (i, most) = (k, v),
+                _ => break,
+            }
+        }
+        most
+    };
+    (0..n)
+        .filter(|&j| {
+            let (Some(here), Some(before), Some(after)) =
+                (wedge(Some(j)), wedge(next(j, false)), wedge(next(j, true)))
+            else {
+                return false;
+            };
+            here <= before && here < after && peak(j, false).min(peak(j, true)) - here >= DIP_DEPTH
+        })
+        .collect()
 }

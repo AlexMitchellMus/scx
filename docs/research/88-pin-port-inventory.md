@@ -49595,6 +49595,53 @@ PF1577 (tier S, BB2), the screwed bar cases. Branch area-ssi46-1.
 - Tests: `screw_plane_tests::a_quartic_crossing_a_side_at_a_shallow_angle_is_cut_back_to_it` (fails on main: the closed form gave `None`). None removed. scx-ssi 398 pass; scx-make screw/thread/sweep/knurl 340 pass; t_rig screw cases unchanged (1 built truth, 4 unsupported #4).
 - Pin mapping: none (beyond the pin, whose SMLib general intersector reads the pair on the net). No ledger keys.
 - sampled: none. retries: none (the new test decides the cut up front; the general way on its failure is the existing route choice, not a retry). slow-downs: not measured; the added sign test runs only on bits that formerly went the general way, and no main case reaches it (screw rig cases unchanged). pin-shape: none. solidcore bugs: none.
+## blend-ball2 port slice 1 as built (12-06, area-blend-ball2-1): PF1292, the dip pass (pin #3459)
+
+**What.** The pin's `ball_is_regular` is whole: the scan (`scx_blend::trace::ball_regular::scan`,
+split out of `irregular`), then for a constant ball the pin's `dip_pass` (#3459). The faces'
+wedge (180 less the angle between their normals toward the ball, the edge point dropped on each
+support from its rail) is read at the scan's 32 stations (`wedge_at`, `face_normals_at`); each
+dip (`dips`: a local least at least 1 degree below the nearer peak, across a closed edge's ends)
+has its least wedge found by 25 golden-section steps (`golden_least`), and there `dip_limit`
+judges the ball: a quick pass at r, 0.8 r, 0.64 r (regular, the centre moving no more than
+`3 dr / sin(wedge / 2)`), else halvings from r/2, a climb by 1.25 and 24 bisections, a centre
+jump past a step's limit proving nothing, the limit standing only where the trial just above it
+was judged. The least limit within a station of the dip replaces the scan's size where it is
+less by more than the pin's 1e-3 share (or the scan passed). scx's station lies in the plane
+square to the edge by construction (the pin checks its section's centre against that plane); the
+pin's set/reset of the solver's radius is a trial `Blend`. A rail continued past its face skips
+the pass (the pin's rolled edge has no face normal). Two planes and a section moved rigidly keep
+one wedge: no pass.
+
+**Cases.** The pin's X-pin (#3459, `blend_seam_band.rs`): rounds past the off-centre fold (0.34
+to 1) and the centred fold (0.7 to 1.2) name the fold, one size at every size asked (0.3178 and
+0.6728: the pin's 0.308 and 0.6628437646717337 plus its fit margin); scx main refused 0.36 to
+1.2 deep in the trace with no size (`Rail { Order }`, `Stalled`), as the pin's main gave a bare
+1001. Pin-test rows pt-053f3c996fecb966 and pt-4af65457f7922955 (`a_refused_round_beside_the_pins_seam...`)
+move unsupported -> refused `BallFolds` naming 0.6543571595102549 (the pin: 0.6443571595102549,
+its fit margin off). Blessed with them: 16654 drum rim under a box / a tube r4 `built sampled
+RibTrace` -> `built` and 2893 two-distance top refusal's 9.999999999999998 -> 10; both are given
+by main's code too (checked on 448a5eb6e): the count file had drifted, not this slice.
+
+**Tests.** Ported: `rounds_past_an_off_centre_cross_holes_fold_name_the_fold`,
+`rounds_past_a_centred_cross_holes_fold_name_the_fold`, `both_openings_of_a_cross_hole_name_the_fold`
+(scx-blend tests/ball_regular.rs; scx's seams are its own, the hole's turned to -X as the pin's).
+
+**Cost** (instructions:u, best of 3, one core, op = test less its setup). Built: X-pin 0.8 r 0.3
+17.143e9 -> 17.155e9 (+0.07 %); X-pin 0 r 0.6 16.228e9 -> 16.240e9 (+0.07 %); elliptic quarter
+r 3.5 12.260e9 -> 12.264e9 (+0.03 %); slope r 1.8 9.387e9 -> 9.392e9 (+0.05 %). Refused: X-pin
+0.8 r 0.5 282.5e9 -> 1.35e9, r 1 298.8e9 -> 1.35e9, X-pin 0 r 1 324.6e9 -> 3.09e9 (main refused
+deep in the trace; now at the dip); elliptic r 5 8.392e9 -> 8.397e9 (+0.05 %); slope r 2.2
+5.376e9 -> 5.533e9 (+2.9 %: the pass's wedges and dip limits after the scan's fold). Pin op not
+measured for the X-pin (no captured pin case); SD97 (refusing through the scan 5x the pin) is
+unchanged by the pass.
+
+retries: none (the pass's seeds are chosen up front: the rails' points, then the last good
+section; no refusal is retried). slow-downs: the pass's 32 wedge reads (two inverts each) on
+every rolled blend not on two planes and not rigid, +0.03 to +0.07 % of the op on the built
+cases measured; slope r 2.2 refusal +2.9 % over main. sampled: the dip's refusals owe what the
+scan's do (`TooTight` -> `Owed::BallNotEnclosed`, `BallFolds` -> `Owed::BallsFold`), read in f64
+at stations as the pin reads them. solidcore bugs: none. pin-shape: none.
 ## boolean50 slice 1 as built (12-06, PF1670): tangent fins tie at the body's resolution
 
 `scx_boolean::order_fins` (`pinch::radial`) was right in design and wrong in one threshold.
