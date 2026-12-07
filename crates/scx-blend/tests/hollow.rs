@@ -251,3 +251,84 @@ fn a_stepped_hollow_refuses_past_its_thinner_wall() {
     near(broken(&bl, &[r(vec![edge_at(&bl, TOP)], 6.5)]), fit);
     run(&bl, &[r(vec![edge_at(&bl, TOP)], 5.9)]).unwrap();
 }
+
+/// A stadium prism: straight sides `60` long, end arcs of radius `ro`, from `z0` up `h`.
+fn stadium(ro: f64, z0: f64, h: f64) -> Brep {
+    use scx_num::frame::Sense;
+    use scx_num::vector2d::Point2;
+    let doc = Document::default();
+    let p = Point2::new;
+    let region = made::Region::new(
+        vec![
+            made::Segment::line(p(0.0, -ro), p(60.0, -ro)),
+            made::Segment::arc(p(60.0, 0.0), p(60.0, -ro), p(60.0, ro), Sense::Forward),
+            made::Segment::line(p(60.0, ro), p(0.0, ro)),
+            made::Segment::arc(p(0.0, 0.0), p(0.0, ro), p(0.0, -ro), Sense::Forward),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    made::extrude(
+        &region,
+        &frame(0.0, 0.0, z0),
+        made::Span::new(mm(0.0), mm(h)),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// A stadium hollow behind a 2 mm wall (`BL40`, #21937): the outer stadium (radius 20, 42
+/// tall) less the open stadium cavity of radius 18 that stops 2 below its top. The outer
+/// top rim is a chain of two lines and two arcs. The round's centre runs out of the rim in
+/// the meridian plane, the same on the lines and on the arcs (the cavity is coaxial with
+/// the end arcs), so the box's fit `4 + 2 sqrt 2` holds: 7 breaks through, 5 builds. The
+/// volume of the build is by Pappus: the stadium less the cavity less, on the lines, the
+/// section `A = (1 - pi/4) r^2` over `120`, and, on the arcs, over a full turn at the
+/// section's centroid `x r` in from the wall, `x = (10 - 3 pi) / (3 (4 - pi))`.
+#[test]
+fn a_stadium_hollow_behind_a_2_mm_wall_refuses_at_7_and_builds_at_5() {
+    use core::f64::consts::PI;
+    let part = minus(&stadium(20.0, 0.0, 42.0), &stadium(18.0, -1.0, 41.0));
+    let rim: Vec<EdgeId> = part
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=8).all(|i| {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 8.0;
+                (curve.point(t).z - 42.0).abs() < 1e-9
+            }),
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(rim.len(), 4);
+    let e = run(&part, &[r(rim.clone(), 7.0)]).expect_err("built");
+    assert_eq!(e.name(), "blend_breaks_through", "{e}");
+    let InsertError::BreaksThrough(t) = e else {
+        unreachable!()
+    };
+    let Breaker::Round { edge, ask } = t.by() else {
+        panic!("{t:?}")
+    };
+    assert!(rim.contains(&edge) && ask == 0);
+    assert!(t.depth().mm() > 0.0);
+    // The pin's own bound on the radius, below which the wall holds.
+    if let Some(fit) = t.fit() {
+        assert!(
+            (fit.mm() - (4.0 + 2.0 * 2f64.sqrt())).abs() < 1e-9,
+            "{fit:?}"
+        );
+    }
+    let s = 5.0;
+    let out = run(&part, &[r(rim, s)]).unwrap();
+    let (a, x) = (area(s), (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI)));
+    let solid = 42.0 * (60.0 * 40.0 + PI * 400.0);
+    let cavity = 40.0 * (60.0 * 36.0 + PI * 324.0);
+    let want = solid - cavity - a * 120.0 - a * 2.0 * PI * (20.0 - x * s);
+    assert!(
+        (vol(&out) - want).abs() < 1e-8 * want,
+        "{} vs {want}",
+        vol(&out)
+    );
+}

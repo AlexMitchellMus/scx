@@ -147,6 +147,25 @@ pub enum SegmentKind {
     Bezier,
 }
 
+/// An arc's or an ellipse arc's rational quadratic pieces ([`Segment::conic_pieces`]): `2n + 1`
+/// controls along the segment, piece `k` the conic of `controls[2k..=2k + 2]` with weights
+/// `1, weight, 1`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConicPieces {
+    /// The controls: the ends and joints on the curve, each middle one off it.
+    pub controls: Vec<Point2>,
+    /// The middle weight of every piece.
+    pub weight: f64,
+}
+
+impl ConicPieces {
+    /// How many pieces.
+    #[must_use]
+    pub fn pieces(&self) -> usize {
+        self.controls.len() / 2
+    }
+}
+
 impl SegmentKind {
     /// The stable name.
     #[must_use]
@@ -431,6 +450,69 @@ impl Segment {
             }
             _ => None,
         }
+    }
+
+    /// An arc's or an ellipse arc's rational quadratic pieces, the one rule a taper's rows
+    /// and its certificate read: `n = ceil(|sweep| / (π/2))` pieces (at least one) of equal
+    /// sweep, each at most a quarter turn of the parameter, so every middle weight
+    /// `cos(sweep / 2n)` is at least `cos(π/4)`. Piece `k` runs from the point at `φ0 + k step`
+    /// through the point at its middle angle pushed out by `1 / w` to the point at
+    /// `φ0 + (k + 1) step` (an arc read as the ellipse of major axis `(r, 0)`, ratio 1, `r` its
+    /// two ends' mean radius). The controls run along the segment; `None` for any other kind.
+    #[must_use]
+    pub fn conic_pieces(&self) -> Option<ConicPieces> {
+        let (centre, major, ratio, phi0, sweep) = match *self {
+            Self::Ellipse {
+                centre,
+                major,
+                ratio,
+                ..
+            } => {
+                let (phi0, sweep) = self.ellipse_angles()?;
+                (centre, major, ratio, phi0, sweep)
+            }
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let r = 0.5
+                    * (scx_num::fmath::hypot(start.x - centre.x, start.y - centre.y)
+                        + scx_num::fmath::hypot(end.x - centre.x, end.y - centre.y));
+                let major = Vec2::new(r, 0.0);
+                let p0 = crate::general::ellipse_phi(centre, major, 1.0, start);
+                let p1 = crate::general::ellipse_phi(centre, major, 1.0, end);
+                (centre, major, 1.0, p0, crate::general::sweep(p0, p1, sense))
+            }
+            _ => return None,
+        };
+        let minor = Vec2::new(-major.y * ratio, major.x * ratio);
+        let on = |phi: f64, scale: f64| {
+            let (sn, cs) = scx_num::fmath::sin_cos(phi);
+            Point2::new(
+                centre.x + scale * (major.x * cs + minor.x * sn),
+                centre.y + scale * (major.y * cs + minor.y * sn),
+            )
+        };
+        let n = (sweep.abs() / core::f64::consts::FRAC_PI_2).ceil().max(1.0);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "n is 1 to 4: a sweep is at most a whole turn"
+        )]
+        let pieces = n as usize;
+        let step = sweep / n;
+        let weight = scx_num::fmath::cos(0.5 * step);
+        let mut controls = Vec::with_capacity(2 * pieces + 1);
+        controls.push(on(phi0, 1.0));
+        for i in 0..pieces {
+            #[allow(clippy::cast_precision_loss, reason = "i is at most 3")]
+            let a = phi0 + step * i as f64;
+            controls.push(on(a + 0.5 * step, 1.0 / weight));
+            controls.push(on(a + step, 1.0));
+        }
+        Some(ConicPieces { controls, weight })
     }
 
     /// Where it starts: a circle's seam.
