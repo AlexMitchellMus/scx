@@ -423,6 +423,24 @@ pub enum Note {
         /// The pairs of long edges made one (none for a face of short edges alone).
         pairs: usize,
     },
+    /// The void encloses no volume: its faces all lie on planes and its bounds within the
+    /// body's allowance of one plane (a flat sheet written on both sides, as mesh converters
+    /// write a cavity of no thickness). It bounds no material and is left out (the pin's
+    /// `drop_flat_voids`, #15018).
+    FlatVoidLeftOut {
+        /// The void's shell.
+        shell: u64,
+    },
+    /// The solid's voids are triangles each written twice, and some reach outside its outer
+    /// shell, so they bound no cavity: the body is a sheet of the outer shell's triangles and
+    /// one copy of each of the outside voids' triangles, each a face on edges and vertices of
+    /// its own (the file does not say how they join; the pin's `exterior_void_facets`).
+    ExteriorVoidsKept {
+        /// The body.
+        body: u64,
+        /// The faces kept.
+        faces: usize,
+    },
     /// The body's solid was refused and it is a sheet of the faces that build alone, sewn
     /// ([`build_as_surfaces`](crate::build_as_surfaces)); [`Built::surfaces`] holds the
     /// refusal and the faces left out.

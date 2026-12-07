@@ -65,6 +65,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
+use super::grid::Flat;
 use super::section::{Section, middle};
 use super::slab::skinned;
 use crate::Made;
@@ -239,7 +240,7 @@ fn loft_centerline_within(
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let s = skin_along(sections, centerline, cx, budget)?;
-    let (body, faces) = s.plan.body(*cx.doc, &s.surface)?;
+    let (body, faces) = s.plan.body(*cx.doc, &s.surface, Flat::Skin)?;
     if let Some(owed) = faces.cuts.owed {
         cx.scratch.owe(owed, None);
     }
