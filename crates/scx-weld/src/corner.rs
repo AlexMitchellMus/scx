@@ -330,8 +330,9 @@ pub enum CornerWhy {
     Mixed,
     /// Below 90° inside, a wall is neither a plane nor the outside of a cylinder (each bead
     /// is cut at the other's wall: its plane, or the cylinder itself); or
-    /// wrapped outside with a wall leaning out over its bead, a wall is not a plane (the
-    /// part's corner is cut from the wrap behind both walls' planes).
+    /// wrapped outside with a wall leaning out over its bead, a wall is not flat within the
+    /// weld's fit, a plane or a surface proved within it of one (the part's corner is cut
+    /// from the wrap behind both walls' planes).
     WallNotPlane,
     /// Below 90° inside or mitred outside, a wall is not square to the floor at the corner
     /// to the weld's fit (the cut's block and the mitre are sized for a square wall).
@@ -394,6 +395,12 @@ impl CornerEnd {
     /// Whether side `i`'s face is a plane (false past the two sides).
     fn planar(&self, i: usize) -> bool {
         self.end.planar.get(i).copied().unwrap_or(false)
+    }
+
+    /// Whether side `i`'s face is flat within the weld's fit: a plane, or a NURBS surface
+    /// proved within it of one (the pin's `CornerEnd::flat`; false past the two sides).
+    fn flat(&self, i: usize) -> bool {
+        self.end.flat.get(i).copied().unwrap_or(false)
     }
 
     /// Side `i`'s leg.
@@ -703,12 +710,13 @@ fn pair(
         };
         // a wall leaning back puts the section behind the axis; one leaning out turns into
         // the part's corner, which is cut from the piece behind both walls' planes, so both
-        // must then be planes
+        // must then be flat: planes, or surfaces proved within the fit of one (an upright
+        // wall made as a B-spline too)
         if sa.0 < -FIT || sb.0 < -FIT {
             return Err(CornerWhy::LeansAway);
         }
         let over = sa.0 > FIT || sb.0 > FIT;
-        if over && !(ea.planar(wa) && eb.planar(wb)) {
+        if over && !(ea.flat(wa) && eb.flat(wb)) {
             return Err(CornerWhy::WallNotPlane);
         }
         let lead = ea.legs[0].max(ea.legs[1]).max(eb.legs[0]).max(eb.legs[1]) + sagitta.abs();
@@ -1011,8 +1019,10 @@ fn circumcentre(a: Point2, b: Point2, c: Point2) -> Option<Point2> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
-    use super::{Profile, Rod, WallCut, turned_gap};
-    use crate::foot::FIT;
+    use super::{CornerEnd, CornerWhy, Profile, Rod, WallCut, plan, turned_gap};
+    use crate::OutsideCorner;
+    use crate::foot::{EndReading, FIT};
+    use scx_brep::FaceId;
     use scx_num::vector3d::{Point3, Vec3};
 
     fn profile(points: &[Point3], weights: &[f64]) -> Profile {
@@ -1125,5 +1135,70 @@ mod tests {
             .span_of(Point3::new(-0.5, 0.0, -5.0), Vec3::new(0.0, 0.0, 1.0), 0.0)
             .unwrap();
         assert_eq!([a, b], [4.0, 6.0]);
+    }
+
+    /// The end at the origin of a flat bead of legs `l` along `away` on the floor `z = 0`
+    /// (face 0), outside the part's square corner: its floor toe along `out`, its wall (face
+    /// `wall`) toe `l` up and `lean` out over the bead along `out`. `flat` says whether the
+    /// wall is read flat within the fit; it is a plane only with `plane`.
+    fn end(away: Vec3, out: Vec3, wall: u32, lean: f64, plane: bool, flat: bool) -> CornerEnd {
+        let l = 5.0;
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let feet = [o + out * l, o + Vec3::new(0.0, 0.0, l) + out * lean];
+        CornerEnd {
+            joint: wall as usize,
+            at_start: true,
+            parts: [0, 0],
+            legs: [l, l],
+            straight: true,
+            end: EndReading {
+                root: o,
+                away,
+                feet,
+                root_normals: [Vec3::new(0.0, 0.0, 1.0), -out],
+                faces: [FaceId::from_raw(0), FaceId::from_raw(wall)],
+                planar: [true, plane],
+                flat: [true, flat],
+                rods: [None, None],
+                length: 25.0,
+                rows: feet.iter().map(|p| [p.x, p.y, p.z, 1.0]).collect(),
+            },
+        }
+    }
+
+    /// The pin's `wrap_piece` under `CornerEnd::flat`: round a square outside corner (the
+    /// part in `x, y >= 0`, beads along `+x` and `+y` outside its walls) a wall leaning out
+    /// past the fit is cut behind both walls' planes, so each wall must be flat. A wall that
+    /// is a B-spline proved flat within the fit wraps as a plane does, its corner cut; one
+    /// not proved flat is refused as `WallNotPlane`. Leaning within the fit no wall is
+    /// asked, and leaning away is refused first.
+    #[test]
+    fn a_wall_leaning_out_wraps_when_flat_within_the_fit_though_not_a_plane() {
+        let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let corner = |lean: f64, plane: bool, flat: bool| {
+            let ends = [
+                end(x, -y, 1, lean, plane, flat),
+                end(y, -x, 2, 0.0, true, true),
+            ];
+            plan(Point3::new(0.0, 0.0, 0.0), &ends, 0.0, OutsideCorner::Wrap)
+        };
+        let lean = 4.0 * FIT;
+        for (plane, flat) in [(true, true), (false, true)] {
+            let p = corner(lean, plane, flat).unwrap_or_else(|why| panic!("{why:?}"));
+            let [w] = &p.wraps[..] else {
+                panic!("{} wraps", p.wraps.len())
+            };
+            assert!(w.corner.is_some() && w.lean.is_some(), "cut and told");
+        }
+        assert!(matches!(
+            corner(lean, false, false),
+            Err(CornerWhy::WallNotPlane)
+        ));
+        let p = corner(0.5 * FIT, false, false).unwrap_or_else(|why| panic!("{why:?}"));
+        assert!(p.wraps.first().is_some_and(|w| w.corner.is_none()));
+        assert!(matches!(
+            corner(-lean, false, true),
+            Err(CornerWhy::LeansAway)
+        ));
     }
 }

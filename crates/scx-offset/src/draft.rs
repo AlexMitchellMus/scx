@@ -30,17 +30,17 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, FaceId};
-use scx_local::{DeleteRefusal, DraftRefusal, Drafted, LocalError, LocalRefusal};
+use scx_local::{DeleteRefusal, Drafted, LocalError, LocalRefusal};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
 use scx_surface::Plane;
 
-use crate::blends::turned_blends;
 use crate::blends::turned_with_blends;
+use crate::blends::{turned_blends, turned_rounds};
 use crate::error::OffsetError;
 use crate::passed::passed_features;
-use crate::standing::{holding, over_round, refused, without};
+use crate::standing::{holding, over_round, reached, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
 /// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs).
@@ -103,26 +103,26 @@ fn drafted(
         return without(body, &on.ok_or_else(refuse)?, Length::ZERO, cx, follow)?
             .ok_or_else(refuse);
     }
+    if let Some(done) = reached_off(body, faces, (neutral, pull, angle), cx, &follow)? {
+        return Ok(done);
+    }
     let e = match follow(body, cx) {
         Err(e) => e,
         done => return done,
     };
-    // The refusals a foot on a round's flat causes: the round's deletion extends the flat past
-    // it, the side drafted sharp passes it, the round made again runs into it.
-    let face = match &e {
-        OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
-            DeleteRefusal::PatchIntersectsFace { face },
-        ))) => Some(*face),
-        OffsetError::Local(LocalError::Refused(LocalRefusal::Draft(
-            DraftRefusal::BreaksThrough { hole, .. },
-        ))) => Some(*hole),
-        OffsetError::Reblend(_) => None,
-        _ => return Err(e),
+    // scx's own retry (RD54, narrowed; removal at PF1879), kept only for the round deletion's
+    // false positive: a boss the round never reaches (the pin's `round_reaches` clears it,
+    // so nothing comes off up front), named by the deletion of a block's mitred rounds as
+    // `PatchIntersectsFace` where the pin's deletion builds. The draft is made again without
+    // what stands on the round's flat, owing `Owed::ScxRetry`.
+    let OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+        DeleteRefusal::PatchIntersectsFace { face },
+    ))) = &e
+    else {
+        return Err(e);
     };
-    match holding(body, &asked, face) {
+    match holding(body, &asked, Some(*face)) {
         Some(on) if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) => Err(e),
-        // scx's own retry (RD54, PF1221): the draft made again without the round owes
-        // `Owed::ScxRetry`. Removal: find the round's flat under a foot up front.
         Some(on) => match without(body, &on, Length::ZERO, cx, follow) {
             Ok(Some(done)) => {
                 cx.scratch.owe(Owed::ScxRetry, None);
@@ -133,6 +133,51 @@ fn drafted(
             Ok(None) | Err(_) => Err(e),
         },
         None => Err(e),
+    }
+}
+
+/// [`drafted`] with what stands on a plane beside a following round, where the round made
+/// again beside its face's new surface reaches it ([`crate::standing::reached`], the pin's
+/// #25310 `reached_features`), taken off first and put back after; `None` where nothing is
+/// reached, or where a drafted cylinder closes below the plane (the draft's own refusal,
+/// [`Standing::closed_below`](crate::standing::Standing::closed_below)). Where it does not
+/// come off, or the draft without it fails, `None` too, owing [`Owed::PinRetry`] (the pin's
+/// own retry, `move_onto`: "the move goes as without them"): the caller drafts as before.
+fn reached_off(
+    body: &Brep,
+    faces: &[FaceId],
+    (neutral, pull, angle): (&Plane, UnitVec3, f64),
+    cx: &mut Cx<'_>,
+    follow: &impl Fn(&Brep, &mut Cx<'_>) -> Result<Done<Drafted>, OffsetError>,
+) -> Result<Option<Done<Drafted>>, OffsetError> {
+    // Input the draft refuses is refused by the draft itself.
+    let Ok(onto) = scx_local::draft_surfaces(body, faces, neutral, pull, angle) else {
+        return Ok(None);
+    };
+    // The pin reads nothing reached where the blends cannot be read.
+    let blends = match turned_rounds(body, faces, cx) {
+        Ok(b) => b,
+        Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    let asked: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let Some(on) = reached(body, &asked, &blends, &onto) else {
+        return Ok(None);
+    };
+    if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) {
+        return Ok(None);
+    }
+    let mark = cx.scratch.owed_mark();
+    match without(body, &on, Length::ZERO, cx, follow) {
+        Ok(Some(done)) => Ok(Some(done)),
+        Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
+        // Not taken off, or the draft without it failed: the draft as before, the pin's own
+        // retry (RD71).
+        Ok(None) | Err(_) => {
+            drop(cx.scratch.take_owed(mark));
+            cx.scratch.owe(Owed::PinRetry, None);
+            Ok(None)
+        }
     }
 }
 

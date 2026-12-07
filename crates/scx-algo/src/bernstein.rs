@@ -83,6 +83,7 @@ use scx_num::certified::gamma;
 use scx_num::error::Invalid;
 use scx_num::vector3d::Vec3;
 use scx_num::{NumError, Result};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 /// The operation the refusals report (solidcore's `offset::construction::bernstein`).
@@ -154,6 +155,18 @@ pub fn binomial(n: usize, k: usize) -> f64 {
         None => pascal_wide().get(n - common.len()),
     };
     row.and_then(|r| r.get(k)).copied().unwrap_or(0.0)
+}
+
+/// Row `n` of Pascal's triangle, `C(n, k)` for `k = 0..=n`, as [`binomial`] gives each: read
+/// once by a loop over the row, not looked up per term (row SD157). Empty past the table.
+fn binomials(n: usize) -> &'static [f64] {
+    let common = pascal();
+    match common.get(n) {
+        Some(row) => row,
+        None => pascal_wide()
+            .get(n - common.len())
+            .map_or(&[][..], Vec::as_slice),
+    }
 }
 
 /// The operations a polynomial and a bounded polynomial share, so [`Poly3`] serves both.
@@ -364,15 +377,12 @@ impl Bernstein2 {
         // the same products in the same order as scaling at every use, so the same bits
         // (into one allocation of the known size: collected from a flattened iterator it
         // grew by reallocation, about a sixth of the product's work, SD48)
+        // (each binomial row read once, the same values as `binomial`)
         let scaled = |f: &Self| -> Vec<f64> {
+            let (bu, bv) = (binomials(f.du), binomials(f.dv));
             let mut out = Vec::with_capacity(f.c.len());
-            for (i, r) in f.rows().enumerate() {
-                let bi = binomial(f.du, i);
-                out.extend(
-                    r.iter()
-                        .enumerate()
-                        .map(|(j, &x)| x * bi * binomial(f.dv, j)),
-                );
+            for (r, &bi) in f.rows().zip(bu) {
+                out.extend(r.iter().zip(bv).map(|(&x, &bj)| x * bi * bj));
             }
             out
         };
@@ -391,9 +401,10 @@ impl Bernstein2 {
                 }
             }
         }
-        for (i, row) in out.chunks_mut(dv + 1).enumerate() {
-            for (j, slot) in row.iter_mut().enumerate() {
-                *slot /= binomial(du, i) * binomial(dv, j);
+        let (bu, bv) = (binomials(du), binomials(dv));
+        for (row, &bi) in out.chunks_mut(dv + 1).zip(bu) {
+            for (slot, &bj) in row.iter_mut().zip(bv) {
+                *slot /= bi * bj;
             }
         }
         Self::new_within(du, dv, out, bound)
@@ -443,10 +454,19 @@ impl Bernstein2 {
     /// Those of [`Self::elevate_wide`].
     pub fn add_scaled(&self, other: &Self, x: f64) -> Result<Self> {
         let (du, dv) = (self.du.max(other.du), self.dv.max(other.dv));
-        let a = self.elevate_wide(du, dv)?;
-        let o = other.elevate_wide(du, dv)?;
+        let (a, o) = (self.raised(du, dv)?, other.raised(du, dv)?);
         let c = a.c.iter().zip(&o.c).map(|(p, q)| p + x * q).collect();
         Self::new_wide(du, dv, c)
+    }
+
+    /// [`Self::elevate_wide`], read as it is where already in degrees `(du, dv)` (the
+    /// elevation is then a copy; row SD157).
+    fn raised(&self, du: usize, dv: usize) -> Result<Cow<'_, Self>> {
+        if (self.du, self.dv) == (du, dv) {
+            Ok(Cow::Borrowed(self))
+        } else {
+            self.elevate_wide(du, dv).map(Cow::Owned)
+        }
     }
 
     /// `self + other`.

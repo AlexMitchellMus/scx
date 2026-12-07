@@ -54,6 +54,7 @@ mod cusp_chain;
 mod cut_bar_chamfer;
 mod cylinder_cliff;
 mod delete_chamfer;
+mod edge_contact;
 mod edge_turns;
 mod ellipse_rim;
 mod end;

@@ -84,6 +84,35 @@ fn products_are_the_per_coefficient_products_bit_for_bit() {
     }
 }
 
+/// A sum (`add_scaled`) is each coefficient `p + x q` of its terms raised to the larger
+/// degrees, bit for bit, whether both terms are already in them (read as they are, row
+/// SD157) or one is raised first.
+#[test]
+fn sums_are_the_raised_terms_summed_bit_for_bit() {
+    let mut rng = Lcg(157);
+    for ((p, q), (r, s)) in [
+        ((3, 3), (3, 3)),
+        ((6, 6), (6, 6)),
+        ((2, 5), (4, 1)),
+        ((0, 0), (3, 2)),
+    ] {
+        let (a, b) = (rng.poly(p, q), rng.poly(r, s));
+        let x = rng.next();
+        let (du, dv) = (p.max(r), q.max(s));
+        let (ra, rb) = (
+            a.elevate_wide(du, dv).unwrap(),
+            b.elevate_wide(du, dv).unwrap(),
+        );
+        let c = ra
+            .coefficients()
+            .iter()
+            .zip(rb.coefficients())
+            .map(|(u, v)| u + x * v);
+        let want = Bernstein2::new_wide(du, dv, c.collect()).unwrap();
+        same_bits(&a.add_scaled(&b, x).unwrap(), &want);
+    }
+}
+
 /// A 3 x 3 determinant at a point is the determinant of the values there.
 /// Wide products (the setback fill's normal-field certificate) are the same arithmetic past
 /// the common guard: refused by `mul`, the per-coefficient product by `mul_wide`, bit for bit,

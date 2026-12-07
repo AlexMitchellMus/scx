@@ -48,6 +48,7 @@ use scx_num::budget::{Budget, Exhausted};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::EFF_ZERO_RAD;
@@ -311,8 +312,10 @@ impl BeadArc {
 
 /// A bead's end where it meets others at a corner ([`crate::corner`]): the joint's point
 /// there and its unit direction away from it, the toes, each support's unit natural normal
-/// at the point, the faces, which supports are planes, the joint's length and the end's
-/// section rows (homogeneous, from the first support's toe to the second's).
+/// at the point, the faces, which supports are planes, which are flat within [`FIT`] (a
+/// plane, or a NURBS surface proved within it of one: the pin's `CornerEnd::flat`), the
+/// joint's length and the end's section rows (homogeneous, from the first support's toe to
+/// the second's).
 pub(crate) struct EndReading {
     pub root: Point3,
     pub away: Vec3,
@@ -320,9 +323,53 @@ pub(crate) struct EndReading {
     pub root_normals: [Vec3; 2],
     pub faces: [FaceId; 2],
     pub planar: [bool; 2],
+    pub flat: [bool; 2],
     pub rods: [Option<Rod>; 2],
     pub length: f64,
     pub rows: Vec<[f64; 4]>,
+}
+
+/// Whether `sup`'s face is flat within [`FIT`] (the pin's `CornerEnd::flat`, its surface's
+/// `is_planar` within the weld's tolerance): a plane is; a NURBS surface is where
+/// [`scx_surface::recognize`]'s certificate proves it within the fit of a plane over the
+/// face's uv box (clipped to the surface's domain); any other surface is not. The pin
+/// reads the B-spline's whole net's box; the face alone is what the corner's cut stands on.
+///
+/// # Errors
+///
+/// [`BeadError::Exhausted`] and [`BeadError::Stopped`] from the certificate.
+fn flat_within_fit(sup: &Support<'_>, budget: &mut Budget, cx: &Cx<'_>) -> Result<bool, BeadError> {
+    match sup.surface {
+        Surface::Plane(_) => return Ok(true),
+        Surface::Nurbs(_) => {}
+        _ => return Ok(false),
+    }
+    let Some(face) = sup.body.face(sup.face) else {
+        return Ok(false);
+    };
+    let dom = sup.surface.domain();
+    let clip = |lo: f64, hi: f64, d: ParamDomain| match d {
+        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+        _ => (lo, hi),
+    };
+    let over = face.uv_box().and_then(|b| {
+        let (u0, u1) = clip(b.x_min(), b.x_max(), dom.u);
+        let (v0, v1) = clip(b.y_min(), b.y_max(), dom.v);
+        Extent2d::from_bounds(u0, v0, u1, v1)
+    });
+    let (Some(over), Some(acc)) = (over, Accuracy::new(Length::from_mm(FIT))) else {
+        return Ok(false);
+    };
+    match scx_surface::recognize(sup.surface, &over, acc, budget, cx.stop) {
+        Ok(Some(scx_surface::Recognized {
+            surface: Surface::Plane(_),
+            deviation,
+            ..
+        })) => Ok(deviation <= acc.length()),
+        Err(scx_surface::SurfaceError::Exhausted(e)) => Err(BeadError::Exhausted(e)),
+        Err(scx_surface::SurfaceError::Stopped) => Err(BeadError::Stopped),
+        Ok(_) | Err(_) => Ok(false),
+    }
 }
 
 /// The end of the bead along `asked.edge` of `body` at its start or end, at `crown`
@@ -2102,6 +2149,12 @@ impl Joint<'_> {
         for ((n, sup), &uv) in root_normals.iter_mut().zip(&self.supports).zip(&s.root_uv) {
             *n = normal_at(sup.surface, uv).ok_or(BeadError::Defect(BeadDefect::Station))?;
         }
+        // perf: a NURBS support's face is read for a plane once per corner end (the
+        // certificate's work); a plane is flat as it is, any other kind is not
+        let mut flat = [false; 2];
+        for (f, sup) in flat.iter_mut().zip(&self.supports) {
+            *f = flat_within_fit(sup, budget, cx)?;
+        }
         Ok(EndReading {
             root: s.root,
             away: if at_start { s.tangent } else { -s.tangent },
@@ -2112,6 +2165,7 @@ impl Joint<'_> {
                 .supports
                 .each_ref()
                 .map(|s| matches!(s.surface, Surface::Plane(_))),
+            flat,
             rods: self.supports.each_ref().map(|s| Rod::of(s.surface)),
             length: run::length(self.curve, &self.breaks, self.lo, self.hi),
             rows,
