@@ -75,6 +75,7 @@ mod shell_gist_1207;
 mod shell_holes_through_rim;
 mod shell_keeps_splits;
 mod shell_open_features;
+mod shell_open_nurbs_face;
 mod shell_open_smooth;
 mod shell_periodic_seam;
 mod shell_pin_cases;

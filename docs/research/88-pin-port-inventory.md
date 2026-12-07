@@ -56427,3 +56427,37 @@ extended to meet); the pin instead mates the rails' offsets in its executive
 module; `repin_shells::a_closed_shell_thicker_than_the_chamfers_round_a_top_has_a_plain_cavity`
 is no longer ignored and builds to its closed form. The tangent-sector check on the rails is the
 strip-to-neighbour normal angle within `scx_local::TANGENT_ANGLE` (planes only).
+
+## ledger-offset-9 port slice 2 as built (12-06)
+
+Rule LO9-2. Ledger rows moved: 6, one row annotated (offset area; closed_thicken and the
+edgeuse periodic adapters were moved by ledger-offset-6 before this slice).
+
+- **PF1904 (dispatch), closed as replaced.** The pin mates the inset at a shell (open) face
+  onto that face's surface (`mate_lamina_edge_to_surface`, `offset_geometry_creation` ~8439/8460).
+  scx leaves the open face unmoved and `scx_local::replace_faces` extends it, a NURBS face by its
+  ruled continuation, to the moved walls: one implementation. Tests:
+  `offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_two_thick_open_at_both_ends` (planar
+  open ends) and the new `shell_open_nurbs_face::an_inset_wall_extends_an_open_nurbs_face_past_its_patch`
+  (an L block whose open low top is a bilinear patch; the tall leg's wall moved to x = 9 meets the
+  open top's plane past the patch; closed form 848, the cavity's ceiling on the extended NURBS).
+  Row `brep_mate_lamina_edge_to_surface` gains its target.
+- **#22792 periodic mates.** `root_at_mated_end` replaced by `scx_offset::shell::shell` (no
+  pending mate in scx; split-sphere tests in `repin_shells.rs`). The edgeuse adapters were moved
+  by ledger-offset-6 first.
+- **Crossing weighing.** `passes_through` and `dips_past` replaced by `scx_local::replace_faces`:
+  scx trims no extended edge against an extended surface; sections are certified and a tangent
+  contact is a proved touch end (PF1102). Nothing sampled.
+- **sheets.** `joint_meets` replaced by the knot-line reading (`joints`/`kinks`) and the fit's
+  per-cell bound; `interpolate` replaced by `scx_surface::approximate`. `certify_regular_on`
+  stays partial: **PF1908** (tier P), found here. scx proves an offset NURBS face's fold over the
+  box grown by the extension margin, past the base's domain, where the continuation may bend
+  tighter than anything on the face. A triangular prism whose top patch dips only past the face
+  (least radius 2.42 over the patch's domain) is refused at a wall of 2 (room 0.46) where the pin
+  builds (`shell_open_nurbs_face::a_shell_under_a_patch_whose_continuation_folds_builds`,
+  ignored; walls 0.5 and 1 build to the closed form). Fix: a fold box apart from the fit box
+  (LO9-3); the face-region proof of #20961 (`TrimmedFace`) after.
+- The `Offset` module docs now say the fold's named radius is sampled (`Owed::FoldWall`, LO9-1).
+
+sampled: none new. retries: none. slow-downs: none (tests and ledger; one doc line in
+scx-surface). solidcore bugs: none. pin-shape: none.
