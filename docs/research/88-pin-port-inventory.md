@@ -50182,3 +50182,16 @@ PF977 and PF782: both tests pass on main with the rule off (checked 12-06), so t
 Tests: new unit test `general::zeros::tests::a_dip_is_paired_only_where_its_crossings_are_told_apart` (the torii numbers are told apart; A's and the fin's same-bits pair are not). pf1542, PF977's sixth placement and PF782's test are carried from boolean23.
 
 retries: none (`told_apart` decides up front from the ports; nothing is tried again). slow-downs: none; the check runs only on crowds `link` would refuse. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## boolean55 port slice 1 as built (12-07, area-boolean55-1): PF605 steps 2-4 checked, the drill's ties locked
+
+**Finding.** PF605's steps 2 to 4 (boolean11 slice 1's **Left**) are already met on main 5eef75b6e, by PF1179's one coincidence reach (boolean38/40/41/44, 91142affa): every boolean site, the plane pair's closed form (`geom.rs` `closed_form`), `Imprint::met` and the edge-face intersector's events (`contact.rs` hands `scx_surface::intersect_curve_ranged` a resolution of the pair's reach) read the tolerance plus the rounding of copies at the case's size.
+- Step 2, the stray vertex at the tie: `zone_apart::a_step_by_about_the_zone_keeps_no_vertex_inside_a_straight_run` passes with no `stray` allowance (removed in 91142affa); every tie row, upright and turned, all four orders, builds joined (11/24/16) or apart (13/30/20), never 12/27/18. The stepped boss's union in a turned frame at one zone (the pin's last untraced tie) is among those rows.
+- Step 3: the six pin rows (`two_pins_a_zone_apart_join_a_plate`, no open row) and the drill at the ties, below.
+- Step 4: `Event::new`'s `tol` is the caller's resolution, which the boolean sets to the pair's reach (plus a net's bound for a procedural face); no separate change is due.
+
+**Test added.** `zone_apart::a_drill_a_zone_past_a_cut_balls_seam_vertex_cuts_it`: `ops_cases`' drill grazing the cut ball's seam vertex, its wall 1 zone past the vertex and 1 +- 1e-12, 1e-11, 1e-10, 1e-9 zones, upright and turned, ball first (cut, union, common) and drill first (cut): 72 rows, each one solid that meets the contract with the closed-form volume (1e-7 relative, Simpson over the lens). These are the PF605/PF786 tie rows (`Loops` at 1 and 1 + 1e-12, `Piece` at 1 + 1e-11 / 1 + 1e-10 turned, 12-04); all build. The pin builds the ball-first rows clean and the drill-first rows invalid (`bug:grazing-drill-first-invalid`). No test removed.
+
+**PF605** can close: every case its row names builds as the pin does (shelf at 1e-5 upright and turned, the six pin rows, the drill with the ball first, the stepped boss turned at one zone).
+
+sampled: none. retries: none (test only). slow-downs: none in kernel code (test only); the new test runs 2.7 s. solidcore bugs: none new.
