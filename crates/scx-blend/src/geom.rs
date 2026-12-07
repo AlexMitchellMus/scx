@@ -1410,6 +1410,10 @@ enum EndAt {
     Square(VertexId, FaceId, Frame),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
     Seam(VertexId, f64),
+    /// A Join on another link's section across a sharp side edge (row `PF1613`,
+    /// [`Run::join_cut`]): the round cut by the section's plane between both rails' ends is
+    /// the rib.
+    JoinCut(VertexId, Frame),
     /// The run before a link past the chain's end (row `PF997`): the join, the end face, and
     /// the link's run, its rails on their supports continued, with the chain's end vertex.
     Lens(VertexId, FaceId, Box<(Run, VertexId)>),
@@ -2282,6 +2286,9 @@ fn ready(
                 Some(_) => Ok(EndAt::Corner(v)),
                 None => Err(GeomError::RollingBallLaw { edge: e }),
             };
+        }
+        if plain && let Some(frame) = run.join_cut(end) {
+            return Ok(EndAt::JoinCut(v, frame));
         }
         match (a, b) {
             (TraceEnd::Join { vertex }, TraceEnd::Join { .. }) => {
@@ -3239,6 +3246,17 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
                 },
+                EndAt::JoinCut(vertex, frame) => FaceEnd::Join {
+                    vertex,
+                    rib: self.square_cut(
+                        &surface,
+                        round_box(&surface, &rails),
+                        &rails,
+                        end,
+                        (rails[0].face, frame),
+                        budget,
+                    )?,
+                },
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
@@ -3455,6 +3473,7 @@ impl Ctx<'_> {
                 | EndAt::Square(vertex, ..)
                 | EndAt::Spoke(vertex, ..)
                 | EndAt::Crest(vertex, ..)
+                | EndAt::JoinCut(vertex, _)
                 | EndAt::Lens(vertex, ..) => {
                     return Err(GeomError::PoleEnd { edge: e, vertex });
                 }
@@ -5450,6 +5469,21 @@ impl Ctx<'_> {
                     vertex,
                     rib: section(t, budget)?,
                 },
+                EndAt::JoinCut(vertex, frame) => {
+                    let f = rails[0].face;
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let (net, re) = exact_net(&surface).ok_or(general)?;
+                    // the cut on the net continued past its `u` side (row PF1671): the same
+                    // surface on the net's domain, its end pieces run on over the box widened
+                    // by the rails' spread, so the intersector meets a cut that grazes that side
+                    // on a surface, not on the net read past its knots
+                    let wide = join_box(re, &rails, end).ok_or(general)?;
+                    let net = scx_surface::extend(&net, wide)
+                        .map_err(|_| general)?
+                        .surface;
+                    let rib = self.square_cut(&net, Some(wide), &rails, end, (f, frame), budget)?;
+                    FaceEnd::Join { vertex, rib }
+                }
                 EndAt::Seam(vertex, t) => FaceEnd::Seam {
                     vertex,
                     rib: section(t, budget)?,
@@ -6258,6 +6292,29 @@ fn bounds(points: &[Point2]) -> Option<Extent2d> {
         hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
     }
     Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
+}
+
+/// The net's box `re` (its `u` the spine parameter) for the cut of a Join on another link's
+/// section across a sharp side edge (rows `PF1613`, `PF1671`, [`EndAt::JoinCut`]): widened at
+/// its end `end` by the spread of the rails' ends along the spine. One rail ends at the box's
+/// side, where the section's plane holds the side edge; the cut leaves that rail tangent to the
+/// side edge, so it grazes the box's side there. The net is continued over the widened box
+/// ([`scx_surface::extend`], unchanged on its domain): over the net alone, read past its knots,
+/// the plane cut of the window rims (`pt-5a69`, `pt-a07a`) is unresolved.
+fn join_box(re: Extent2d, rails: &[FaceRail; 2], end: usize) -> Option<Extent2d> {
+    let at = |r: &FaceRail| {
+        let o = r.over();
+        if end == 0 { o.min() } else { o.max() }
+    };
+    let [a, b] = rails.each_ref().map(at);
+    let spread = (a - b).abs();
+    let (x, y) = (re.x_interval(), re.y_interval());
+    let (lo, hi) = if end == 0 {
+        (x.min() - spread, x.max())
+    } else {
+        (x.min(), x.max() + spread)
+    };
+    Extent2d::from_bounds(lo, y.min(), hi, y.max())
 }
 
 /// `b` widened by [`PAD`] of each side (and a little where a side has no width).

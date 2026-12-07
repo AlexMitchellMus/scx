@@ -91,3 +91,23 @@ fn a_chamfer_running_out_at_a_knife_edge_is_drawn_whole() {
         }
     }
 }
+
+/// Two-face sheets, an L, a flat and a line then an arc, extruded 10 mm, with the first face
+/// turned over (`Draft::turn_over`, the pin's `turn_over_listed`): the fins of the edge between
+/// the faces run the same way, and so do the faces' triangles along it. That is the sheet as
+/// it is, not a crack (PF1698): every face is drawn.
+#[test]
+fn a_sheet_turned_over_on_one_face_is_drawn_whole() {
+    for text in [
+        include_str!("data/sheet_turned_over_l.txt"),
+        include_str!("data/sheet_turned_over_flat.txt"),
+        include_str!("data/sheet_turned_over_arc.txt"),
+    ] {
+        let b = body(text);
+        for chord in [0.05, 1e-3] {
+            let p = display(&b, chord);
+            accounted(&b, &p);
+            assert!(p.is_whole(), "chord {chord}: {:?}", p.unmeshed);
+        }
+    }
+}

@@ -60,6 +60,7 @@ mod pin_move_pm1_8c_d;
 mod relations;
 mod shell_cut_ball;
 mod shell_drilled_tip;
+mod shell_gist_1207;
 mod shell_holes_through_rim;
 mod shell_keeps_splits;
 mod shell_open_features;
