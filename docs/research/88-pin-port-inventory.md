@@ -50552,3 +50552,14 @@ Tests: added `t_booleans::a_boolean_without_its_op_or_two_inputs_is_bad_data`,
 removed. sampled: none. retries: none. slow-downs: none (test drivers and the rig's mapping;
 `blend_setback_open` now also removes the fills, work the app's call asks). solidcore bugs:
 none. pin-shape: none.
+
+
+## blend-pt5 slice 2 as built (12-06): PF1602, a periodic NURBS support unrolled for a rail's run-on
+
+**Cause (pt-72731fcb, pt-7985d500).** Edge 13's round runs on before its start (t from -0.30), and its rail on support face 4 crosses that NURBS surface's v=0 domain end, where the net has a period. A station's point evaluation wraps across the period, but a rail span's `Patch` is homed on one knot span, and `in_piece` treats only interior knots as piece bounds. So past the end the span was enclosed on the first piece's polynomial continued: a sheet off the surface. The traced rail differed from certified stations in v only, by 1.3e-4 at v=-0.0075 (growing quadratically), and lay 0.37 mm from the net row at the run's start. The row was right; the rail was wrong, and was refused `geom_rail_off`.
+
+**Fix.** trace.rs unrolls a NURBS support with a period along its exactly closed axis (`unroll::unrolled`), as it already did for a face whose own seam the rails cross (BL45f). The domain end becomes a knot line, and the march crosses it with a RailJoint. `Owed::TraceAtSeam` is still owed only for a seam the rails must cross (`by_period` flag). The mixed 3x2 corner's `UnblendedNotLine` refusal is now classed Unsupported: it is a route not built yet (the pin builds over a curved unblended edge), as PF1613's grazing mitre is.
+
+**Result.** 72731fcb and 7985d500 move from rail_off to the mixed corner at v8 (unsupported, blend_corner_solve). pt-629037fc builds certified at the pin's volume; before, it was built sampled, owed RibTrace. Fillets pin work over 1088 built calls: +0.014%.
+
+**Tests.** t_fillets `a_rail_run_on_across_a_periodic_net_s_end_stays_on_it`, and the count file (3 lines). retries: none. slow-downs: none. sampled: none new (one fewer). solidcore bugs: none. pin-shape: none.

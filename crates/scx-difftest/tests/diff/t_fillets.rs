@@ -1964,6 +1964,33 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
     );
 }
 
+/// Row PF1602 (BPT5-2): `pt-72731fcb88060fbd` and `pt-7985d5007c939fb5`, whose round on
+/// edge 13 runs on before its start across the domain's end of a NURBS support with a period.
+/// The rail spans were enclosed on the first piece's polynomial continued past that end, a
+/// sheet off the surface (0.37 mm from the net row at the run's start), so the rail was
+/// refused as off its support (`geom_rail_off`). The support is now unrolled across its
+/// period, the end a knot line the march crosses, and the rail lies on the surface. Both now
+/// reach the mixed corner at v8, whose unblended edge is not a line: the pin's corner over a
+/// curved edge is not built yet, so they are unsupported there, not refused at the rail.
+#[test]
+fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for key in ["pt-72731fcb88060fbd", "pt-7985d5007c939fb5"] {
+        let cs = calls_in(&dir, |n| n.contains(key));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let land = scx_run(c);
+        assert_eq!(land.category(), "unsupported", "{key}: {}", land.why());
+        assert!(
+            land.why().contains("blend_corner_solve"),
+            "{key}: {}",
+            land.why()
+        );
+    }
+}
+
 /// Row PF1594 (#13911): `pt-63b3a26ffac56e55`, a near-straight corner of a planar loop's
 /// rounds, whose rails now trace past the B-spline wall's end. The two rounds' rails graze
 /// at the corner without a settled crossing, so the section mitre refuses at its first

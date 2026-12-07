@@ -2093,6 +2093,8 @@ fn run<R: Reach>(
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces);
     let mut unrolled = [None; 2];
+    // unrolled for its period alone, not a seam the rails must cross (row PF1602)
+    let mut by_period = [false; 2];
     let mut swapped = [None; 2];
     let mut on_round = false;
     for (k, face_id) in reading.faces.iter().enumerate() {
@@ -2150,15 +2152,21 @@ fn run<R: Reach>(
                 // rounded up: the sum is widened by its own rounding
                 *g = Some((gap + copy) * (1.0 + f64::EPSILON));
             }
-        } else if seam_face == Some(*face_id)
-            && let Surface::Nurbs(n) = s
+        } else if let Surface::Nurbs(n) = s
             && let Some((axis, l)) = unroll::closed_axis(n)
+            // the face's own seam, or a net with a period there: its rail may run on across
+            // the domain's end, where each piece's polynomial continued is not the surface
+            // (row PF1602, pt-72731fcb); unrolled, the end is a knot line the march crosses
+            && (seam_face == Some(*face_id) || n.period(axis).is_some())
             && let Some(u) = unroll::unrolled(n, axis, l)
         {
             surface = Surface::Nurbs(Arc::new(u));
             own = false;
             if let Some(slot) = unrolled.get_mut(k) {
                 *slot = Some((axis, l));
+            }
+            if let Some(p) = by_period.get_mut(k) {
+                *p = seam_face != Some(*face_id);
             }
         }
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
@@ -2247,7 +2255,10 @@ fn run<R: Reach>(
         sampled: if on_round {
             Some(Owed::TraceOnRound)
         } else {
-            (unrolled.iter().any(Option::is_some)
+            (unrolled
+                .iter()
+                .zip(&by_period)
+                .any(|(u, p)| u.is_some() && !p)
                 || reading.faces.iter().any(|&f| laps_cut(body, e, f)))
             .then_some(Owed::TraceAtSeam)
         },
