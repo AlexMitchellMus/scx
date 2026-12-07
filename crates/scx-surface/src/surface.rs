@@ -44,6 +44,7 @@ use crate::common::{AxesAt, check_lengths};
 use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
+use crate::procedural::WallLine;
 use crate::to_nurbs::restrict;
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
@@ -173,7 +174,8 @@ impl<'a, const D: usize> SurfaceJets<'a, D> {
 
     /// The jets along the iso-`u` line at `u`, on the arc `side` picks there: for a run of
     /// samples at one `u` (a quadrature's inner integral). A turned kind (cylinder, cone,
-    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample;
+    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample, and a
+    /// drafted wall reads its generator at `u` once;
     /// [`IsoU::jet`] is [`Self::jet`] bit for bit.
     pub fn iso_u(&mut self, u: f64, side: Approach) -> IsoU<'_, 'a, D> {
         let turn = match &self.0 {
@@ -187,11 +189,16 @@ impl<'a, const D: usize> SurfaceJets<'a, D> {
             }
             _ => None,
         };
+        let line = match &self.0 {
+            JetsOf::Other(Surface::Procedural(p)) => p.wall_line::<D>(u, side),
+            _ => None,
+        };
         IsoU {
             jets: self,
             u,
             side,
             turn,
+            line,
         }
     }
 }
@@ -204,6 +211,8 @@ pub struct IsoU<'j, 'a, const D: usize> {
     side: Approach,
     /// A turned kind's axes at `u`.
     turn: Option<AxesAt<D>>,
+    /// A drafted wall's line at `u`: its generator read once, not per sample.
+    line: Option<WallLine>,
 }
 
 impl<const D: usize> IsoU<'_, '_, D> {
@@ -217,6 +226,12 @@ impl<const D: usize> IsoU<'_, '_, D> {
             (JetsOf::Other(Surface::Cone(k)), Some(a)) => k.jet_on(a, uv),
             (JetsOf::Other(Surface::Sphere(k)), Some(a)) => k.jet_on(a, uv, sides),
             (JetsOf::Other(Surface::Torus(k)), Some(a)) => k.jet_on(a, uv, sides),
+            (JetsOf::Other(Surface::Procedural(p)), _) => match &self.line {
+                Some(line) => p
+                    .jet_on_line(line, v)
+                    .unwrap_or_else(|| self.jets.jet(uv, sides)),
+                None => self.jets.jet(uv, sides),
+            },
             _ => self.jets.jet(uv, sides),
         }
     }

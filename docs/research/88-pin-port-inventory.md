@@ -51073,6 +51073,28 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+## PF1689 mass-perf1 slice 1 as built (12-06)
+
+SolidCraft's slow `scx_mass::mass` on a tapered extrude of cubics (a smooth loop of 4 cubics, r10, 5 degrees, height 10: four `DraftWall` faces) had two causes, neither in the integrator's step control:
+
+- **The memo key rebuilt each wall.** `memo::integrate` keys a face by its bits, written by the record format's writers. A `DraftWall`'s record writer proves the face reads back by building the wall again (`scx_record::draft::reads_back`: `DraftWall::from_generator` and `Procedural::new`, the certified net fit), about 0.6 s per wall. A key needs the bits, not that proof: `memo::wall` writes the wall's own fields as it holds them (generator kind and data, range, direction, slope, heights, aim, placement), then its net and the net's bound, behind a leading byte that tells the two forms apart. Other kinds still key by their record.
+- **Every sample read the generator.** `Procedural::jet` read a `DraftWall` through `DraftWall::eval` over truncated series, about 90% of it the generator's NURBS evaluation in a dual of series, once per sample. The wall is `S(u, v) = g(u) + v w(u)`, so `DraftWall::eval` is now `DraftWall::column` (the generator point `g` and the rise `w` at `u`) composed with `DraftWall::at` (`g + w v`, placed); `SurfaceJets::iso_u` reads the column once per iso-`u` line (`WallLine`), as it already builds a turned kind's axes once. `Procedural::jet` reads its wall through the same `WallLine`, so the line's jets are the surface's to the bit (test `an_iso_u_line_reads_the_jet_bit_for_bit`).
+
+Results are unchanged to the bit (the volume 2875.5955384182266 at 1e-6, 1e-8 and 1e-12, before and after). The pin integrates its fitted B-spline net (`sm_DraftWall` walls), 2875.5955925077083; the two differ by 1.9e-8 relative, within both accuracies asked.
+
+Costs (instructions:u, one pinned core, one host, the mass call alone):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| taper of 4 cubics, mass at 1e-6 | 78.7e9 (4.36 s) | 1.70e9 (0.12 s) | 0.095e9 (0.004 s) |
+| same, mass at 1e-12 (pin clamps to 1e-8: 0.098e9) | 255e9 (17.7 s) | 12.8e9 (0.95 s) | n/a |
+
+The branch is still about 18x the pin at 1e-6; the rest is the integration on the definition (the pin integrates its net), left for the next slice.
+
+- tests: added `an_iso_u_line_reads_the_jet_bit_for_bit` (scx-surface draft tests), `a_drafted_wall_is_keyed_by_its_fields` (scx-mass memo); none removed. No pin test covers mass cost.
+- sampled: none. retries: none. solidcore bugs: none.
+- slow-downs: none added; measured above (mass 46x fewer instructions at 1e-6, 20x at 1e-12).
+- pin-shape: none.
 
 ## ssi47 slice 1 as built (12-06): PF1577 rest, screw bars and the screwed box
 
