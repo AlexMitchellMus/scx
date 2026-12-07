@@ -57191,6 +57191,15 @@ Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `spli
 
 sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-22 port slice 1 as built (12-06)
+
+Unmapped blend rows new at the re-pin, not held by another builder (4 rows, 43 loc), all mapped:
+
+- `fillet_intersector::inward_rail_tangent` (#24894) -> replaced by `scx_surface::blend::rail::RailSpan`. The pin zeroes the normal part of a sampled Hermite handle that points out of an open B-spline support at a rail end on its boundary. scx's rail spans are the Hermite of the exact feet with the derivative enclosed (`RailKnot`) and a certified bound to the exact foot, which lies on the support: there is no uncertified excursion to clamp, and a clamped handle would leave the enclosure.
+- `FilletSolverOps::rail_base_surface` and the constant-radius solver's (#24894) -> replaced (accessors for the clamp; scx's `Support` carries its surface).
+- `blend_setback::convexity::SectorPatch::free_run` (#26895, layout only) -> replaced by `scx_blend::planar_fill::sector::SectorRows` (same coefficients, same row order; the contiguous run is a speed layout, post-parity).
+
+Dispatch: the pin's #24894 cases (`stubs4-degenerate-brepForFillet2-e5-r0.5`, `-e7-r0.5`) were converted once with the pin into `crates/scx-difftest/tests/data/blend-inputs/brepForFillet2.json.gz` (record plus the pin's face and edge order). The pin builds both (removed volume 0.182911 and 1.430097). scx refuses both in the trace mid-edge (`Rail Order` at t 0.50654 on e5, `Rail NoSeries` over [0.5, 0.5058] on e7), so the rail end the clamp works on is never reached: PF1924 (P). Tests `t_blend_inputs`: the converted body's volume, today's typed refusal, and the two pin tests ported as ignored (PF1924), asserting Solid, contract, the pin's counts and its removed volume within 1e-4. The pin's skin radius check reads its solver's internals and is not portable.
 ## step-perf1 slice 2 as built (12-07, area step-perf1): a gap searched to a width certifies each point to an eighth of it (SD157)
 
 A curve's gap from a NURBS surface (`curve_surface_gap`, field `CurveToNurbs`) is bracketed from points' nearest-point searches (`nurbs_invert`), each certified to its relative eps (`GAP_REL` of the net's diagonal). A search aimed at a width `w` needs each point's distance only to within part of `w`.
