@@ -366,9 +366,12 @@ fn a_blend_that_ends_where_its_cylinder_is_split_runs_on_over_the_split() {
                     out.vertices().count(),
                 ];
                 assert_eq!(counts, [16 + 1, 38 + 2, 24 + 1], "{shown}");
-                // the round within 3e-7 as before; the chamfer within what the kernel claims
+                // the round within what its faces claim (the resolution times the area the
+                // blend made, as in the test below); the chamfer within what the kernel
+                // claims of its faces and edges
                 let (v, off) = if is_round {
-                    (vol(&out), 3e-7)
+                    let zone = out.resolution().zone().mm();
+                    (vol(&out), zone * super::roll_on::new_area(&body, &out))
                 } else {
                     vol_within_claim(&out, &body, map.affine.apply(TURN))
                 };
@@ -582,9 +585,13 @@ fn chamfers_on_one_cove_whose_rails_reach_the_step_apart_meet_on_a_seam_and_a_cu
                 out.vertices().count(),
             ];
             assert_eq!(counts, [17, 41, 26], "{shown}");
-            let v = vol(&out);
+            // within what the kernel claims of the faces and edges the blend made
+            let (v, off) = vol_within_claim(&out, &body, map.affine.apply(TURN));
             for truth in truths {
-                assert!((v - truth).abs() <= 1e-7, "{shown}: {v} against {truth}");
+                assert!(
+                    (v - truth).abs() <= off,
+                    "{shown}: {v} against {truth}, {off:e}"
+                );
             }
             let seam = out
                 .edges()
