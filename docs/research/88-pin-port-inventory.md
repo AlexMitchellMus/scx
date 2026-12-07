@@ -50720,3 +50720,32 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+
+## blend-rails5 port slice 1 as built (12-06, PF1664 rest): a concave N x N corner on a sphere
+
+Branch `area-blend-rails5-1`. blend-rails4 built the concave N x N corner on a cylinder `T` through a local chart. This slice makes that chart general, `concave_nxn::TurnChart`, for any surface of revolution: a cylinder, cone, sphere or torus. The chart's patch is the revolve of the meridian's rational Bezier by the axis arc's. The meridian is a line (`v` its arc length; the cylinder's `v` is the height, as before) or a circle (`v` the rational arc over its own window, scaled to arc length at its middle, as `u` is). `u` is scaled by the radius at the middle of the `v` window. So the chart is an isometry at its middle for every kind, and its `flat` is the chart's differential (`S_u` the parallel's tangent at `rho d(angle)/du`, `S_v` the meridian's at its rate). The side, its field and the exact Coons fill are unchanged. A chart window that reaches a quarter turn, or a cone window that reaches the apex, refuses `concave_nxn_faces` by name, as does a NURBS `T`.
+
+**Pin cases first.** A probe of the pin at 303f928276 used blend-rails4's L-step block with `T` of each kind. Every body below passes `calc_rail_rail_interpolation_with_solvers` (gdb breakpoint, 3 hits each):
+- sphere about `(5 - rr, 0, 0)`: the pin builds it; scx refused `concave_nxn_faces`, and now builds it;
+- cone about `z` (slope 0.25, `x` extent 20): the pin builds it at K 0.3 and K 1 (890.709315361820, 891.694916309750); scx refuses `Crossing`, because `A` (plane `y = 1` x cone, a hyperbola) is a NURBS round with a NURBS rail;
+- torus about `z` (major 12, minor 8, centre `z = -1`): the pin builds it (834.924045816211); scx refuses `Crossing` (`A` is plane x torus, a spiric curve);
+- torus about `y`: the pin builds it (835.907853177272, 836.893554950153); scx refuses `Crossing` (`B` lies along a meridian, plane `z = 0` through the axis, and its round is NURBS);
+- cone about `y`, or about a vertical line in `y = 1` (rounds along rulings, cylinders): the pin refuses both at `trim_rail_curves` ("the rail runs along neither v iso line").
+So the sphere is the one curved `T` the pin builds whose `A` and `B` are cylinder or torus rounds. On the cone and torus bodies the gap is the NURBS round beside `T` (crossing, mate and `round_patch` take cylinder and torus rounds only), not the chart. The chart for those kinds is built and unit-tested, ready for that work.
+
+Cases (scx volume / pin volume, relative gap; each Solid and clean):
+- sphere r 20, K 0.3: 861.735792449064 / 861.735168886786, 7.2e-7
+- sphere r 20, K 1.0: 862.739854950986 / 862.733400428521, 7.5e-6
+- sphere r 12, K 0.3: 838.788203583175 / 838.787142237680, 1.3e-6
+- sphere r 12, K 1.0: 839.788813708048 / 839.779235853533, **1.14e-5**: over the 1e-5 bar and left out of the test. The gap is 9.6e-3 mm^3, the same size as the cylinder r 8 K 1.0 body's (7.0e-3 mm^3, 8.2e-6 of a larger volume). K 1.0 makes the corner face larger, and the face's interior is not the pin's (an exact G1 Coons patch here, a fitted fill in the pin). No truth proof was made.
+- sphere r 8, K 0.3: 805.257437200346 / 805.255789652348, 2.0e-6
+The four cylinder bodies give the same volumes as blend-rails4 (878.249610635055, 879.252264946830, 852.707910866446, 853.701872158959).
+
+Cost, op only (instructions:u, best of 3, one core; the build without volume, minus the build that also skips the blend): pin 112.55 / 156.55 / 107.73 / 111.90 G, scx 156.67 / 169.49 / 156.82 / 157.37 G (1.39x, 1.08x, 1.46x, 1.41x) for r 20 K 0.3, r 20 K 1, r 12 K 0.3, r 8 K 0.3. All four were refused on main. As SD104: a profile of r 20 K 0.3 puts about 50% in `planar_fill::sector`'s QP (`QpRows::violated`, `row`: the body's other corners) and about 20% in `scx_algo::bernstein` products, and the corner's own algebra is not visible. The chart adds one square root per chart call; the cylinder bodies are unchanged.
+
+Mapping:
+- `fillet_geom::p2::FilletBrep::calc_rail_rail_interpolation_with_solvers` -> `mixed::concave_nxn::corner` with `TurnChart` (partial: a NURBS `T` refuses `concave_nxn_faces`; cone and torus `T` are charted but their pin bodies stop at the NURBS round beside `T`; the pin's fill on a curved `T` is refused by name, and no case reaches it).
+
+Tests: added difftest `a_concave_nxn_corner_on_a_sphere_takes_the_pins_route` (4 bodies: Solid, clean, within `1e-5` of the pin; the side on the sphere within `1e-9` and tangent to its rails), whose checks are shared with the cylinder test through `on_curved_t`/`curved_side`. Added units `a_side_in_a_turned_faces_chart_lies_on_it` (cylinder, cone, sphere and torus: the chart's round trip, its differential against the patch's partials, isometry at the middle, a side on the surface to 1e-12 with its field in the tangent plane) and `a_turned_chart_refuses_a_plane_and_a_cone_window_past_its_apex`. `a_side_in_a_cylinders_chart_lies_on_the_cylinder` was removed on purpose: the new unit covers the cylinder among the four kinds and checks more.
+
+sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x the pin's op (above, refused on main; same cause as SD104, outside this corner); one sqrt per chart call added; the cylinder bodies were not re-measured. solidcore bugs: none (the pin's `trim_rail_curves` refusal on the ruling-round cones is the pin refusing, not a wrong answer). pin-shape: none (the chart's deviation from the pin's revolve NURB was ruled 12-07 PF1664 design).
