@@ -53584,3 +53584,55 @@ sc-fix9's slice 1 (above) rebased onto main, which had meanwhile taken sc-fix3's
 - Also seen, not changed here: at `Scope::Full` each of the four chamfered bodies has two undecided `SsiRefused` pairs (each loft face beside the crease against the chamfer face, `Unresolved` near z 30.4, where the chamfer narrows towards the circle). The same on all four creases; the check's, not the chamfer's.
 - Cost: no added work on any path that built before: `closed_wrap` runs only where the foot lies off the edge's interval on a bounded closed curve (two to four curve points).
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## SD139 mass-perf1 (12-07) slice 1 as built: the coil wire's seam windows read inside their cells
+
+Branch area-mass-perf1-1 (SD139, parity debt: scx-mass spent 1.67x the pin's instructions on the coil wire below its end plane at 1e-8).
+
+**Where the work went.** Of 905,000 trim-window evaluations at 1e-8, 865,000 were in two windows, one per seam pcurve. The seam pcurves are fitted, and each has a knot put on the period line, rounding 4.4e-14 short of it. In the span before that knot the pcurve runs over the line, up to 1.7e-7 past it, and comes back at the knot. Both samples of that span lie on the line's near side, so neither scx's span-by-span sign-change search nor the pin's `trim_curve_breaks` (4(p+1) samples a span) sees a crossing. The window keeps the stretch over the line. Its samples near the knot sit at the line's rounding, and the surface is read on either side of the period line, where the closed net's partials do not match. The integrand jumps there at the rounding's scale, so halving ran to depth 48.
+
+**What changed (scx-mass only).**
+- `breaks::excursions`: finds where a trim leaves one side of a line and comes back between two samples on that side. A pair is a candidate when:
+  - its nearer sample is closer to the line than the pair's own change;
+  - the trim's slope there, read from inside the pair, heads for the line and reaches it within the pair.
+
+  The probe starts at twice the distance the slope gives and doubles up to the pair's middle. Where a probe lies over the line, each half is bisected as `crossings` bisects. Both seam windows now split at both crossings.
+- `face::Cell`: each trim window is read in the cell between the `u` break lines it runs in. A sample within its own rounding (`point_rounding`) of a cell line is read from the cell's side (`Approach::Below` by the upper line, `Above` by the lower), and never across the line.
+  - A sample inside the cell keeps its place, so the integrand stays smooth along the window.
+  - A sample past the line is read on the line. That is the same point within the rounding the sample's error already carries.
+  - A sample exactly on the upper line reads from above, as the band cells' ends read it. Reading it from below failed `thicken_off_iso::a_hill_trimmed_on_a_diagonal_thickens_out_and_in` with StepControl on the first CI run; that hill has band lines 4e-16 from its knot lines.
+  - On a closed surface this keeps a sample a rounding below the period line on its own copy of the net.
+- No tolerance, budget or retry changes. No change outside scx-mass.
+
+**Pin mapping.**
+- pin properties.rs `trim_curve_breaks` -> scx `breaks::crossing_samples` + `crossings` + `excursions`. This is a partial port. The excursion search is scx-only, and the pin misses these crossings too. It costs a search, never accuracy.
+- pin `trim_integrand` side choice -> `face::Cell::read`. This is a replacement: the pin reads at `u` as it lands.
+
+**Cost** (instructions:u, one core, dev profile; op = run less the record read).
+
+| case | before | after | pin |
+|---|---|---|---|
+| below_end_plane 1e-4 | 213.7M | 216.3M | (not measured) |
+| below_end_plane 1e-8 | 3863.1M | 766.5M | 2439M |
+| control 1e-4 | 195.8M | 197.8M | (not measured) |
+| control 1e-8 | 718.3M | 651.5M | 4093M |
+
+So the below case at 1e-8 drops from 1.58x the pin to 0.31x. The run totals were 248.9M/251.5M, 3898.3M/801.7M, 218.9M/220.9M and 741.4M/674.6M; the read-only runs are 35.2M (below) and 23.1M (control). Volumes are unchanged to the bit at 1e-8: below 67.718551617624726 (pin 67.71855119426486, rel 6.25e-9 as before), control 81.175063578843009.
+
+Budget evaluations on the below case at 1e-8: 1,072,948 before, 207,976 after.
+
+Other scx-mass tests (the test program without coil_wire, one thread): 437.56G before, 438.28G after (+0.16%). The +0.72G is mostly:
+- `bands::a_trim_of_tiny_spans_measures_as_one_of_few`: +434M (+2.9%). The excursion pass runs over its 131,073-sample trims and finds nothing there.
+- `bands::a_long_faces_work_grows_with_its_spans`: +166M (+0.8%).
+- `spans::a_body_of_many_faces_costs_the_same_per_face`: +22M (+3.7%).
+
+Each of these is the candidate filter's pass over every sample pair, plus one pcurve point a window for its cell. The coil_wire tests went from 11.06G to 4.70G.
+
+**Tests.**
+- scx-mass `breaks::tests::a_trim_over_a_line_and_back_between_samples_is_split_at_both_crossings`: an excursion `crossings` misses, with a flat stretch at the rounding before the knot that the first probe falls into.
+- `face::tests::a_sample_by_its_cells_line_is_read_from_inside_the_cell`.
+- `coil_wire::the_coil_wire_off_its_surface_measures_the_wire_below_its_end` now also holds the 1e-8 run to 300,000 evaluations. Before this slice it took 1,073,000.
+
+No test removed.
+
+- sampled: none. retries: none. slow-downs: the excursion pass adds up to 2.9% on many-span trims (above), and 0.5-0.9% on the coil wires at 1e-4 (more windows at a loose accuracy). solidcore bugs: none (the pin's `trim_curve_breaks` misses the same excursion; that costs bisections, not accuracy). pin-shape: none.
