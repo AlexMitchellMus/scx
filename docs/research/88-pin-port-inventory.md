@@ -57137,6 +57137,18 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-18 port slice 1 as built (12-06): a shoulder round rolls over a flat ring (PF1919, pin #26154)
+
+The pin's #26154 (#26081): a stepped shaft (a cylinder of radius 2.095 standing on one of 4.49475), its inner (concave) shoulder rounded 1.8, then its outer (convex) shoulder rounded `r2`. The inner round leaves a flat ring 0.59975 wide; past that the outer round's ball rolls off the ring onto the inner round's torus. The pin builds r2 0.59, 0.6, 0.61, 0.7 and 1.0 at the Pappus volume; scx built 0.59 and refused the rest `Unrolled { Off, Rollover }` (the crease route, which does not roll over).
+
+- **Cause 1, tangent_roll.** `plane_turned_off` (the whole-turn proof of a side rolling off a plane square to a revolved pair's axis) holds each edge of the face by its distances from the axis. A circle's were `(max(d - r, 0), d + r)` for `d` its centre's distance from the axis, so a circle about the axis read `0..r`, and a foot inside the ring's outer rim was always "near" that rim: the proof gave up and the sampled sections (`off_all_along`) answered not off. The circle's points lie `|d - r|..d + r` from the axis. With that, the foot is proved off the ring all round and `carried` rolls the side onto the torus.
+- **Cause 2, overflow.** A rolled-over closed rim consumes its band whole (row PF1272, `At::band`), which took only a cylinder band. `band` now also takes a flat ring: a plane square to the rim's axis through the rim, bounded by the rim and one coaxial circle of another radius in that plane (and at most a seam line). The BL36 closed form (`At::rim`, a rim rolled off a cylinder band onto a plane) still takes only a cylinder and refuses a plane band `NotPlane` as before.
+- **Mapping.**
+  - `tangent_rollover::rail_within_face -> scx_blend::leave::leave + trace::Tracer::cell_side` (ported; #26154's annulus change is cell_side, ledger-blend-10 slice 3, and its case now builds).
+  - `fillet_custom_solver::unique_surface_foot -> not needed`: scx's station proves each foot in its own box on one branch and reads a periodic support's parameter in its own arcs, so no seam image comes back twice.
+  - `fillet_corner::topology::join::rolled_sides`: stays replaced; #26154's single closed blend is the closed rim rolled over its band whole.
+- **Tests.** `tests/shoulder_onto_torus.rs`: the pin's `closed_circular_shoulder_round_rolls_over_narrow_annulus_onto_torus` (and SolidCraft's `revolved_shaft_shoulder_round_rolls_over_narrow_annulus_onto_torus`, its r2 0.6), each r2 a Solid at the pin test's closed form to 1e-9 relative (the pin holds 1e-6 absolute). The pin's `unique_surface_foot_collapses_periodic_seam_feet_only` is not portable (no such function). None removed.
+- sampled: none new (the side is now proved where it was sampled). retries: none. solidcore bugs: none. pin-shape: none.
 
 ## ledger-ops-6 slice 3 (12-07): PF1918, a hyperbola edge in a plane face's region check
 
