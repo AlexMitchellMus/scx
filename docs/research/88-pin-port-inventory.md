@@ -51782,6 +51782,13 @@ Each of the five pin PRs was read with its tests and run in scx. Each fix patche
 
 sampled: none added (PF1731's 2 findings are scx-check's existing `Owed::TrimShape` readings on the cut). retries: none. slow-downs: none (no kernel change). solidcore bugs: none.
 
+## area spine-skin1 port slice 1 as built (12-06, area-spine-skin1-1): PF1733, the spine skin's held derivative per skin parameter
+
+- pin `nurbs::srf_adv::p1::create_skin_spine` -> `scx_surface::spine_skin::skin_along_spine` (whole; already ported in R10K5). The pin holds the spine's `C'(t)` times the column's control distance over the spine distance (`NL_ALLDER` at every profile, `NL_ENDDER` at the ends): a derivative per spine parameter, while the skin's parameter is chord length on the profiles' control net. scx now multiplies by the station map's slope `dt/dv` (spine parameter steps over skin parameter steps, over the same neighbours as the distances, wrapped the same way on a closed set; one-sided at the open ends), so the held derivative is per skin parameter (new helper `steps`). Differs from the pin on purpose: `bug:spine-skin-derivative-per-spine-parameter` (docs/12, current pin by reading).
+- Effect on the TG8 torus (17 rational circles round a half circle of radius 3, degree 3): All 1.9e-5 -> 5.2e-6 on a spine over `[0, 1]`, 2.46e-3 -> 5.2e-6 on `[0, 0.5]`, 5.2e-6 on `[0, 4]`; Ends 1.7e-4 -> 6.0e-5 on all three. A spine running against the profiles' order has its derivative turned with it (negative `dt`).
+- Callers: `skinned::skinned_surface` with `Guides::Spine` (Ends) is the only caller; no op, loft or sweep in scx calls it today (no rig arm, no count file reaches it). The `skinned` integration tests (8) pass unchanged.
+- Tests: `spine_skin::tests::the_held_derivative_does_not_depend_on_the_spines_parameter_scale` un-ignored (TG8), now All under 1e-5 and Ends under 1e-4 on `[0, 1]`, `[0, 0.5]`, `[0, 4]`; the measured figures in `rational_profiles_placed_round_a_circle_spine_skin_a_torus`'s comment updated. None removed.
+- sampled: none added. retries: none. slow-downs: per profile two subtractions and one division per column more (O(k n)); measured: the TG8 torus test (None, Ends and All skins) 8,401,628 -> 8,403,401 instructions:u (+0.02%), best of 3, one pinned core. solidcore bugs: `spine-skin-derivative-per-spine-parameter`. pin-shape: none.
 ### PF1713 as built (12-06): screw walls with no construction splits (screw-faces1 slice 1)
 
 **Row.** PF1713 (tier S, follows PF1686): scx_make::screw emitted same-surface faces split per
