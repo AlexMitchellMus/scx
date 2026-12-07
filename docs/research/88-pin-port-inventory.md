@@ -60457,3 +60457,55 @@ sampled: none. retries: none. slow-downs: none past 2x (1.44x the pin's op). sol
 - sampled: none. retries: none. slow-downs: none added (a list of at most two more cut points
   read per joint; no new march or solve). Not measured: no corpus case changes route.
 - solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-38 port slice 1 as built (12-06, area-ledger-offset38-1): step walls over NURBS rails
+
+Area offset. Step walls across NURBS edges between two faces of one plane (PF2003).
+
+- Cases: a 40 x 30 x 10 block imprinted (Edges) with a closed C1 cubic blob (four spans, area
+  109.45) extruded from z = 5 to 15, one B-spline wall (`scx_make::extrude_joined`). About
+  (20, 15) the top is split by the closed curve (one vertex); about (36, 15) the blob runs out
+  past the side x = 40 and the top is split by an open arc of it. The blob's piece of the top,
+  or the rest, moved up or down 2. Main refused all eight `TopologyChanges`. The pin (probe on
+  its ops `offset_faces`) builds all eight: closed 12218.9 / 11781.1 (blob), 14181.1 / 9818.9
+  (rest), 8 faces; open 12195.056972058 / 11804.943027942 (blob piece), 14204.943027942 /
+  9795.056972058 (rest), 9 faces. scx builds the same eight at the closed form `12000 + A d`
+  (A by Green's theorem over the spans, 3-point Gauss exact for the degree-5 integrand; the open
+  piece clipped at x = 4 local, closed by the chord) to 1e-9, class Solid, the pin's face counts.
+- Route, decided up front: the pin's own wall shape, not option (a)'s procedural extrusion with
+  a periodic NURBS generator nor (b)'s ring split at two seams. The pin's `create_step_wall` is
+  `create_ruled_surface` between the two trimmed rails; for rails one carried along the normal
+  that net is exactly the cylinder over the curve. scx builds it with `scx_make::ruled_net`
+  (now public; the same net scx_make's extrusions use for a joined spline wall), the rails its
+  side rows to the bit, so the rims' pcurves are its iso lines (`nurbs_iso`) and the seam's or
+  ends' its straight iso (`affine_iso`), with no new pcurve code. A closed pair's net carries
+  the period proved from the rails' closure (`with_smooth_periods`), so one face with one seam
+  edge: the pin's topology (8 faces), exact. (b) would add a face the pin does not have; (a)
+  would need new periodic-domain and pcurve code in scx-surface for the same point set.
+- Mapping:
+  - `offset_geometry_creation::is_step_across_edge -> scx_local::replace::step::Work::ring_step`
+    / `ring_on_planes_ruled` (closed) and `Work::straight` (open, `Wall::Slid` along the normal)
+    (partial: NURBS edges in the faces' plane by their control hull, the new normal the old over
+    the hull's reach (`hull_on`); left: steps between faces of one curved surface other than the
+    cylinder/torus circles, and the notch corners below).
+  - `offset_geometry_creation::create_step_wall -> scx_local::replace::step::ruled_wall` (via
+    `build_ring`'s `RingWall::Ruled` and `arc_wall`; open rails are the edge's interval of the
+    curve, `nurbs_rails`, the pin's trimmed NURBS curve) (partial: walls over rails on curved
+    faces other than the conic rings). The pin's rail reversal test is not needed: both rails
+    are carried copies of one curve, run as the edge ran. Its `MakeNonRational` is not needed:
+    the net keeps the rails' own weights.
+- Cost (op only, instructions:u, one pinned core, best of 3), scx vs the pin's `offset_faces`:
+  closed blob up/down 13M/13M vs 342M/415M, rest 14M/14M vs 774M/1051M; open blob piece up/down
+  1259M/1885M vs 606M/656M (2.08x, 2.87x), rest 1885M/1260M vs 1032M/1325M (1.83x, 0.95x).
+  About half of the open cases is the offset gate's faces_cross over the NURBS wall: SD193,
+  docs/13, `// perf:` at `ruled_wall`.
+- Tests: `offset_step_walls::a_step_across_a_closed_nurbs_curve_on_a_plane_is_built` (from
+  ledger-offset-35's patch) and `a_step_across_an_open_nurbs_arc_on_a_plane_is_built` (4 cases
+  each, closed form, Solid, faces). The pin has no test of NURBS rails (its step-wall tests rail
+  lines and rational arcs only). Removed: none.
+- sampled: none. retries: none. slow-downs: SD193 (above). solidcore bugs: none. pin-shape: none.
+- Found, next slice: a rectangle imprinted across the block's side (a notch: box [10, 45] x
+  [10, 20] x [5, 15]) — the pin builds all eight moves of its four imprinted pieces (top piece
+  12600 / 11400, top rest 13800 / 10200, side piece 12100 / 11900, side rest 12500 / 11500, 11
+  faces); scx refuses all eight `TopologyChanges`. The blob at (36, 15)'s side pieces are the same
+  family (pin builds three of four).
