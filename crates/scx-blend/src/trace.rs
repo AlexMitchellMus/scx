@@ -3979,6 +3979,17 @@ struct Last {
     bound: f64,
 }
 
+/// What a sampled march's step does at a knot line ([`Tracer::joint_sampled`]).
+enum Sampled<'a> {
+    /// It meets none its support turns across: the step as asked.
+    Uncrossed,
+    /// It crosses one, but the span to the crossing passes the tolerance: the step ends
+    /// here, before the line.
+    Before(f64),
+    /// It crossed one: the tracer on the far piece.
+    Crossed(Box<Tracer<'a>>),
+}
+
 impl Last {
     /// The span `s`, its step of `asked` where `cut_short`.
     fn of(s: &RailSpan, asked: f64, cut_short: bool) -> Self {
@@ -4448,9 +4459,11 @@ impl<'a> Tracer<'a> {
     /// The span between two knots, in increasing parameter.
     fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
         let (a, b) = if a.t() < b.t() { (a, b) } else { (b, a) };
+        // a sampled trace's joint (`Tracer::joint_sampled`) proves nothing: its spans stay
+        // sampled
         match &self.entry {
-            Some(j) if a.t() == j.t || b.t() == j.t => self.blend.rail_span_at(a, b, j),
             _ if self.sampled() => self.blend.rail_span_sampled(a, b),
+            Some(j) if a.t() == j.t || b.t() == j.t => self.blend.rail_span_at(a, b, j),
             _ => self.blend.rail_span(a, b),
         }
     }
@@ -5253,6 +5266,33 @@ impl<'a> Tracer<'a> {
                 )?;
                 continue;
             }
+            // a sampled step across a line its support turns across meets it at the pin's
+            // crossing station (#25322): the span before ends on the line on the near
+            // piece, and the march goes on on the far piece
+            let t1 = if here.sampled() {
+                match here.joint_sampled(
+                    &mut cur,
+                    &mut leg,
+                    &mut h_prev,
+                    open,
+                    t1,
+                    dir,
+                    budget,
+                    stop,
+                )? {
+                    Sampled::Crossed(far) => {
+                        here = *far;
+                        continue;
+                    }
+                    Sampled::Before(t) => t,
+                    Sampled::Uncrossed => t1,
+                }
+            } else {
+                t1
+            };
+            // a hop leaves `h_prev` as the near span set it (or as it was, in a valley, where
+            // no span is pushed): the far piece's first span is a first span of the leg only
+            // while no span of the leg sized a step yet, as `knot_aimed` defines it (PF1613)
             let next = here.knot_from(&cur, t1, h_prev.is_none(), budget);
             let (knot, span) = match next {
                 Ok(x) => x,
@@ -5540,6 +5580,102 @@ impl<'a> Tracer<'a> {
         leg.reached = joint.t;
         *cur = joint.far_knot;
         Ok(Some(self.on(joint.far, joint.far_end)))
+    }
+
+    /// A sampled march's step from `cur` towards `t1` across a knot line its support turns
+    /// across ([`Blend::rail_joint_sampled`], the pin's crossing station at a support's
+    /// kink, #25322): the near piece's span to the station pushed onto `leg`, `cur` moved to
+    /// the far piece's knot there, and the tracer on the far piece returned. Where that span's
+    /// sampled deviation passes the tolerance, the step instead ends halfway to the station,
+    /// before the line, as a sampled span over it is halved. [`Sampled::Uncrossed`] where the
+    /// step meets no such line, or the near span leaves an open rail's face (the march meets
+    /// the exit on this piece).
+    #[allow(clippy::too_many_arguments)]
+    fn joint_sampled(
+        &self,
+        cur: &mut RailKnot,
+        leg: &mut Leg,
+        h_prev: &mut Option<Last>,
+        open: [bool; 2],
+        t1: f64,
+        dir: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Sampled<'a>, TraceError> {
+        let Some(line) = self
+            .blend
+            .crossed_line(cur.station().uv(), cur.ahead(t1 - cur.t()))
+        else {
+            return Ok(Sampled::Uncrossed);
+        };
+        let rail = |cause| TraceError::Rail {
+            edge: self.edge,
+            cause,
+        };
+        budget.charge(8)?;
+        let Some(joint) = self.blend.rail_joint_sampled(line, cur, t1).map_err(rail)? else {
+            return Ok(Sampled::Uncrossed);
+        };
+        if joint.t == cur.t() {
+            // A valley: the far piece's foot is past the line at `cur` already, so the contact
+            // passes to the far piece at `cur` itself, with no span on the near piece. That is
+            // right where one ball touches both pieces there: the two stations' centres, and
+            // their feet on the other support, agree. The foot on the line's support then
+            // jumps across the valley, as the true contact does, and the envelope between the
+            // two arcs is a strip of that ball, within `jump^2 / (8 r)` of their chord. The
+            // join stands only where all three are within the tolerance traced to; past it,
+            // the pin's Defect, typed.
+            let (a, b) = (cur.station(), joint.far_knot.station());
+            let (s, [fa, fb]) = (line.support, [a.feet(), b.feet()]);
+            let (Some(pa), Some(pb), Some(qa), Some(qb)) =
+                (fa.get(s), fb.get(s), fa.get(s ^ 1), fb.get(s ^ 1))
+            else {
+                return Err(rail(RailError::KnotLine {
+                    t: [joint.t, joint.t],
+                }));
+            };
+            let jump = pa.distance(*pb);
+            let gap = a
+                .centre()
+                .distance(b.centre())
+                .max(qa.distance(*qb))
+                .max(jump * jump / (8.0 * a.radius().abs()));
+            if !(gap <= self.tol) {
+                return Err(rail(RailError::KnotLine {
+                    t: [joint.t, joint.t],
+                }));
+            }
+        } else {
+            let near = self.on(joint.near.clone(), joint.near_end);
+            budget.charge(2)?;
+            let span = near.span(cur, &joint.near_knot).map_err(rail)?;
+            if worst(&span) > self.tol {
+                return Ok(Sampled::Before(0.5 * (cur.t() + joint.t)));
+            }
+            for (j, o) in open.iter().enumerate() {
+                if *o
+                    && near
+                        .exit(j, cur, &joint.near_knot, &span, dir, budget, stop)?
+                        .is_some()
+                {
+                    return Ok(Sampled::Uncrossed);
+                }
+            }
+            *h_prev = Some(Last::of(&span, (joint.t - cur.t()).abs(), false));
+            leg.spans.push(span);
+        }
+        if self.folds(&joint.far_knot) {
+            return Err(TraceError::Folds {
+                edge: self.edge,
+                t: joint.t,
+            });
+        }
+        leg.joints.push(joint.net);
+        leg.reached = joint.t;
+        *cur = joint.far_knot;
+        Ok(Sampled::Crossed(Box::new(
+            self.on(joint.far, joint.far_end),
+        )))
     }
 
     /// The end of a step from `t0` towards `t1` where a knot of the spine is near: the way to

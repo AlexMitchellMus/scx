@@ -116,6 +116,16 @@ impl<T: Ring> Ring for D1<T> {
             dv: T::lift(0.0),
         }
     }
+
+    /// The values joined and padded as `T` pads them, the partials joined: a constant
+    /// enclosed in `D1<Ivl>` is as wide as in `Ivl`.
+    fn join_padded(self, other: Self, pad: f64) -> Self {
+        Self {
+            v: self.v.join_padded(other.v, pad),
+            du: self.du.join_padded(other.du, 0.0),
+            dv: self.dv.join_padded(other.dv, 0.0),
+        }
+    }
 }
 
 /// The value's range is the dual's: a piecewise evaluator picks its pieces by it and clips
@@ -189,6 +199,12 @@ impl<T: Trig> Trig for D1<T> {
         }
     }
 
+    /// `atan(x)' = x' / (1 + x^2)`, the value `T`'s own `atan`.
+    fn atan(self) -> Self {
+        let one = T::lift(1.0);
+        self.chain(self.v.atan(), one / (one + self.v.sqr()))
+    }
+
     /// `theta' = (x y' - y x') / (x^2 + y^2)`.
     fn atan2(y: Self, x: Self) -> Self {
         let r2 = x.v.sqr() + y.v.sqr();
@@ -207,6 +223,54 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * (1.0 + b.abs())
+    }
+
+    /// `atan` carries its partials (PF1728): `x' / (1 + x^2)` in `D1<f64>`, the second
+    /// partial `-2 x x'^2 / (1 + x^2)^2` in `D1<D1<f64>>`, and in `D1<Ivl>` over an
+    /// interval an enclosure of the slope at its points, not the zero of lifted ends.
+    #[test]
+    fn atan_carries_its_partials() {
+        for x in [-3.0, -0.4, 0.0, 0.7, 12.0] {
+            let a = D1::u(x).atan();
+            assert_eq!(a.v.to_bits(), scx_num::fmath::atan(x).to_bits());
+            assert!(
+                close(a.du, 1.0 / (1.0 + x * x)) && a.dv == 0.0,
+                "{x}: {a:?}"
+            );
+            let one = D1::lift(1.0);
+            let b = D1 {
+                v: D1::u(x),
+                du: one,
+                dv: D1::lift(0.0),
+            }
+            .atan();
+            let w = 1.0 + x * x;
+            assert!(close(b.du.du, -2.0 * x / (w * w)), "{x}: {b:?}");
+        }
+        let (lo, hi) = (0.2, 1.4);
+        let a = D1::u(Ivl::new(lo, hi)).atan();
+        for k in 0..=16 {
+            let x = (lo + (hi - lo) * f64::from(k) / 16.0).min(hi);
+            let d = 1.0 / (1.0 + x * x);
+            assert!(a.du.lo <= d && d <= a.du.hi, "{x}: {:?}", a.du);
+            let v = scx_num::fmath::atan(x);
+            assert!(a.v.lo <= v && v <= a.v.hi, "{x}: {:?}", a.v);
+        }
+    }
+
+    /// A constant padded in `D1<Ivl>` is as wide as in `Ivl` (the screw's `2 pi`).
+    #[test]
+    fn join_padded_pads_the_value() {
+        let t = core::f64::consts::TAU;
+        let d = D1::<Ivl>::lift(t).join_padded(D1::lift(t), t * f64::EPSILON);
+        assert_eq!(
+            d.v,
+            Ivl::from(t).join_padded(Ivl::from(t), t * f64::EPSILON)
+        );
+        assert!(d.v.lo < t && t < d.v.hi);
+        for z in [d.du, d.dv] {
+            assert!(z.lo <= 0.0 && 0.0 <= z.hi && z.hi - z.lo <= 1e-290, "{z:?}");
+        }
     }
 
     #[test]

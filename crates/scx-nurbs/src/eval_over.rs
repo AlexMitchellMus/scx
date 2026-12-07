@@ -304,6 +304,11 @@ impl<const D: usize> NurbsCurve<D> {
     /// each span lies in its own `p + 1` points, by the convex hull property). `None` for a
     /// rational curve, `K` above one, or a step of no length (a break in the curve).
     ///
+    /// Only for a ring that holds an interval as one value ([`Ranged::from_ivl`]): a hull of
+    /// control points is a constant, so a ring carrying derivatives of the parameter (a dual
+    /// number, a jet) would lose them; such a ring reads the run piece by piece, its own
+    /// arithmetic carrying them.
+    ///
     /// In [`Ivl`](scx_num::interval::Ivl) a long run is read from the curve's
     /// [`RunTree`](crate::run_tree::RunTree), the same boxes bit for bit.
     fn run_hull<T: Ranged, const K: usize>(
@@ -314,14 +319,13 @@ impl<const D: usize> NurbsCurve<D> {
         if K > 1 || self.weights().is_some() {
             return None;
         }
+        T::from_ivl(scx_num::interval::Ivl::from(0.0))?;
         let first = s0.checked_sub(self.degree())?;
-        if T::from_ivl(scx_num::interval::Ivl::from(0.0)).is_some()
-            && let Some((p, d1)) = match self.run_boxes(s0, s1) {
-                crate::run_tree::Run::Boxes(b) => Some(b),
-                crate::run_tree::Run::Gap => return None,
-                crate::run_tree::Run::Unread => None,
-            }
-        {
+        if let Some((p, d1)) = match self.run_boxes(s0, s1) {
+            crate::run_tree::Run::Boxes(b) => Some(b),
+            crate::run_tree::Run::Gap => return None,
+            crate::run_tree::Run::Unread => None,
+        } {
             let mut point = [T::undefined(); D];
             for (x, b) in point.iter_mut().zip(p) {
                 *x = T::from_ivl(b)?;
@@ -1023,6 +1027,56 @@ mod tests {
     /// `t = 1`, past `2^53` from degree 19 and past a `usize` from degree 21. An interval's are
     /// enclosed (as tight as the basis values' own rounding), an `f64`'s (the jet's and the
     /// derivatives') the nearest double.
+    /// A ring carrying the parameter's derivative ([`Jet2`]) over an interval holding two or
+    /// more whole spans is read piece by piece, not as the hull of the control points (a
+    /// constant, its derivative zero): the value's slope encloses `C'` at every sampled
+    /// point, and is not zero. PF1728.
+    ///
+    /// [`Jet2`]: scx_num::jet::Jet2
+    #[test]
+    fn a_jet_over_whole_spans_keeps_its_derivative() {
+        use scx_num::jet::Jet2;
+        let k = KnotVector::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0, 1.0, 1.0],
+        )
+        .unwrap();
+        let pts = vec![
+            [2.0, 0.0],
+            [2.6, 0.4],
+            [3.1, 1.1],
+            [2.4, 1.9],
+            [2.9, 2.6],
+            [2.2, 3.4],
+            [2.5, 4.0],
+        ];
+        let c = NurbsCurve::new(k, pts, None).unwrap();
+        let (a, b) = (0.1, 0.9);
+        let p = c.point_over(Jet2::variable(Ivl::new(a, b)), Approach::Above);
+        let (q, [d]) = c.jet_over::<Jet2, 1>(Jet2::variable(Ivl::new(a, b)), Approach::Above);
+        for i in 0..=64 {
+            let t = (a + (b - a) * f64::from(i) / 64.0).min(b);
+            let (x, [dx]) = c.jet::<1>(t, Approach::Above).unwrap();
+            for k in 0..2 {
+                assert!(p[k].f.lo <= x[k] && x[k] <= p[k].f.hi, "{t}: {:?}", p[k]);
+                assert!(
+                    p[k].d1.lo <= dx[k] && dx[k] <= p[k].d1.hi,
+                    "{t}: {:?}",
+                    p[k]
+                );
+                assert!(
+                    q[k].d1.lo <= dx[k] && dx[k] <= q[k].d1.hi,
+                    "{t}: {:?}",
+                    q[k]
+                );
+                assert!(d[k].f.lo <= dx[k] && dx[k] <= d[k].f.hi, "{t}: {:?}", d[k]);
+            }
+        }
+        for j in p.iter().chain(&q).chain(&d) {
+            assert!(j.d1.hi - j.d1.lo > 1e-3, "{j:?}: a constant");
+        }
+    }
+
     #[test]
     fn falling_factorials_are_enclosed_to_max_degree() {
         for p in [3, 18, 19, 20, 21, 25, crate::MAX_DEGREE] {

@@ -1121,7 +1121,14 @@ fn knot(knots: &[f64], i: isize) -> f64 {
 /// row `s2` only after writing it. `work_contents_never_reach_the_bases` checks every
 /// degree to 12 with the tables filled with NaN and with finite junk. The scale `p! / (p - kk)!` is the pin's double while that is exact (below 2^53,
 /// every degree the pin allows); past it, the exact integer rounded one ulp outward.
-fn ders_basis(knots: &[f64], k: usize, p: usize, x: Ivl, ders: &mut [Ivl], work: &mut [Ivl]) {
+pub(crate) fn ders_basis(
+    knots: &[f64],
+    k: usize,
+    p: usize,
+    x: Ivl,
+    ders: &mut [Ivl],
+    work: &mut [Ivl],
+) {
     let r1 = work.len();
     let w = p + 1;
     let (ndu, rest) = work.split_at_mut((w * w).min(r1));

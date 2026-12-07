@@ -46,7 +46,9 @@ pub use error::{
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use hold::hold_gaps;
-pub use patch::{Continuity, Fill, Hole, Join, Patched, patch_holes, patch_loop, patch_on_face};
+pub use patch::{
+    Continuity, Fill, Hole, Join, Matched, Patched, patch_holes, patch_loop, patch_on_face,
+};
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
 pub use repair::{Step, StepCause, repair};
 pub use sew::sew;

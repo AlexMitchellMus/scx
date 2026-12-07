@@ -1861,6 +1861,52 @@ impl Procedural {
         self.eval_at::<T, Top>(u, v, near)
     }
 
+    /// The generator and the direction it runs in (`u` for an extrusion, `v` for a
+    /// revolution and a sweep), for a kind that places a point of it by a formula
+    /// ([`Procedural::placed`]); `None` for a drafted wall, an in-volume surface, a blend and
+    /// an offset.
+    pub(crate) fn generator_along(&self) -> Option<(Generator, ParamAxis)> {
+        match &self.def {
+            Definition::Revolution(r) => Some((r.profile.generator(), ParamAxis::V)),
+            Definition::Extrusion(e) => Some((e.profile.generator(), ParamAxis::U)),
+            Definition::Sweep(s) => Some((s.profile.generator(), ParamAxis::V)),
+            Definition::DraftWall(_)
+            | Definition::InVolume(_)
+            | Definition::Blend(_)
+            | Definition::Offset(_) => None,
+        }
+    }
+
+    /// `S(u, v)` from the definition with the generator's point `g` read by the caller (at
+    /// the parameter [`Procedural::generator_along`] names): a revolution's turn, an
+    /// extrusion's rise and a path sweep's motion, each a formula in `T`, so a dual number
+    /// carries the partials of `u`, `v` and `g` through it. `None` for a screw sweep (its
+    /// turn is enclosed at its range's ends, which pass no partials: `Screw::partials_over`
+    /// encloses them) and the kinds with no generator.
+    pub(crate) fn placed<T: Trig>(
+        &self,
+        u: T,
+        v: T,
+        g: Point3<T>,
+        near: Point2,
+    ) -> Option<Point3<T>> {
+        match &self.def {
+            Definition::Revolution(r) => {
+                let (c, s) = TURN.cos_sin(u, TURN.piece(near.x, Approach::Above));
+                Some(r.at(c, s, g))
+            }
+            Definition::Extrusion(e) => Some(e.at(v, g)),
+            Definition::Sweep(s) => match &s.motion {
+                Motion::Path(m) => Some(m.eval(u, g, Approach::Above)),
+                Motion::Screw(_) => None,
+            },
+            Definition::DraftWall(_)
+            | Definition::InVolume(_)
+            | Definition::Blend(_)
+            | Definition::Offset(_) => None,
+        }
+    }
+
     /// [`Procedural::eval`] with the offsets a chain of bases may still hold bounded by `N`
     /// (the `base` module's nesting docs).
     pub(crate) fn eval_at<T: Trig, N: Depth>(&self, u: T, v: T, near: Point2) -> Point3<T> {
