@@ -690,7 +690,8 @@ pub enum GeomError {
         edge: EdgeId,
         /// The end face.
         face: FaceId,
-        /// The radius below which the rail reaches the side edge, mm.
+        /// The size below which the rail reaches the side edge, mm: a round's radius, an
+        /// equal chamfer's distance (named so by [`crate::insert`]).
         fits: f64,
     },
     /// A concave round's run-out rail crosses no point of its support's side edge on end
@@ -964,7 +965,7 @@ impl fmt::Display for GeomError {
             Self::PastSideEdge { fits, .. } => write!(
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
-                 onto the faces beyond: a radius below {fits:e} mm fits"
+                 onto the faces beyond: a size below {fits:e} mm fits"
             ),
             Self::OverflowsSideEdge { fits, .. } => write!(
                 f,

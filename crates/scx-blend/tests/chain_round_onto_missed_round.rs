@@ -202,3 +202,43 @@ fn rounds_apart_by_vertex_but_on_the_strip_are_refused_naming_the_size_that_buil
         }
     }
 }
+
+/// The top's edge x = 0 alone, rounded `r`: its rail on the side wall runs on past the strip's
+/// end at y = 90 to the wall's rim, the 90 round's arc, at `y = 90 - sqrt(180 r - r^2)`, 13 to
+/// 48 past an edge 10 long; the round is cut there by the 90 round's surface (PF1957). The
+/// pin builds each size (the pin probe's volumes, which `(1 - pi / 4) r^2` over the edge's 10
+/// plus a quadrature of the corner past the strip under the 90 round's surface matches to 2e-4).
+#[test]
+fn the_top_edge_round_runs_on_down_the_side_wall_to_the_rim() {
+    let b = part();
+    let left = edge_at(&b, [0.0, 95.0, 100.0]);
+    for (r, pin) in [
+        (1.0, 1187286.3909517785),
+        (5.0, 1187167.7805861540),
+        (9.0, 1186819.9374920567),
+        (14.0, 1185979.7663908040),
+        (30.0, 1179465.9627335849),
+    ] {
+        let c = rounded(&b, vec![left], r).unwrap_or_else(|e| panic!("r {r}: {e}"));
+        let class = with_cx(|cx| scx_check::check(&c, cx, Scope::Full).unwrap().class);
+        assert_eq!(class, Class::Solid, "r {r}");
+        let v = vol(&c);
+        assert!(
+            (v - pin).abs() <= 1e-6,
+            "r {r}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// The pair at 14, both on the strip: the pin builds it (the pin probe), and so does scx now
+/// its x = 0 round runs on to the rim.
+#[test]
+fn rounds_apart_by_vertex_but_on_the_strip_build_at_14() {
+    let b = part();
+    let c = rounded(&b, top_and_left(&b), 14.0).unwrap();
+    let class = with_cx(|cx| scx_check::check(&c, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid);
+    let v = vol(&c);
+    let pin = 1184127.1505890898;
+    assert!((v - pin).abs() <= 1e-6, "{v} against the pin's {pin}");
+}
