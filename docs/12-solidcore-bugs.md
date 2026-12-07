@@ -197,6 +197,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
 - [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 - [`wall-round-just-past-face-end-carried`](#wall-round-just-past-face-end-carried): a round whose ball would touch a face just past its end: the pin carries the face on (within its 0.5 degree angle tolerance) and cuts the round off at the end, scx rolls the ball on the end.
+- [`pin-round-refuses-past-trace-domain`](#pin-round-refuses-past-trace-domain): a round wider than both its faces is refused in solidcore once the ball's contact leaves the trace's capped domain; scx builds the body it builds below that size.
 
 **Suspected**
 
@@ -1748,6 +1749,18 @@ Evidence: a probe of the current pin on the input above (12-06); `crates/scx-mak
 - scx: rolls the ball on the end at every `e > 0` (90 degrees, `c` 10.01: 430.06151 added; 120 degrees: 323.15372), and matches the pin's `wall_round_on_the_tops_end` closed form to 1e-12 at `c` 12. The carry-on is SolidCraft policy and stays in SolidCraft (12-06 SWAP-ADAPTER ruling, PF1520); row `PF1798` closed by design (12-07).
 
 Evidence: the pin test above and its two closed forms (current pin, `303f928276`, `crates/kernel/src/blend.rs`); scx runs on the same bodies, and both closed forms re-derived independently (12-07).
+
+### `pin-round-refuses-past-trace-domain`
+
+**A round wider than both its faces: solidcore builds it while the ball's contacts lie within its trace's grown domain and refuses it from there on, though the geometry does not change; scx builds every size.**
+
+- Input: the bar 1 x 1 x 10 (`create_linear_sweep` of the unit square, 10 along z), one long edge, at (1, 1), rounded `r`. Both faces are 1 wide, so from `r` 1 on each contact lies off its face.
+- Truth: the round's section is the square less what lies outside the ball's circle, centre `(1 - r, 1 - r)`, radius `r`, so the body is 10 times the area of the square inside that circle (the pin's own answer at `r` 1.5 and 1.9). Integrated in closed form along x: 5.4540604019, 3.5787480748, 3.1514674363 and 0.2889860953 at `r` 1.5, 1.9, 2 and 3.
+- Pin (303f928276, probe): builds 5.454060401859 at 1.5 and 3.578748074771 at 1.9. From 2 on (2, 2.1, 2.2, 2.5, 3) it refuses `NoRoom(RailLeavesFace)` (`edge_refusals::untraced_round_leaves_its_face`), caused by `fillet_solver::p4` `NoTracePoints`. The trace runs only on the base surfaces' natural domains, grown by `surface_extension_factor` (0.5) times their size plus the fork's WR-609 reach (`setup_offset_extension`, `trace_reach::reaching_extension`). Once the contact `(1, 1 - r)` leaves that grown domain, no section is found. The cap, not the geometry, makes it refuse.
+- scx: builds a valid solid at the closed form at every size (3.151467436277 at 2 and 0.288986095348 at 3). Row `PF1968` closed as scx-better (12-07).
+- The same on a quarter washer (radii 9 to 10, a quarter turn, 1 thick), its outer top arc rounded `r`. The truth is the washer inside the ball's torus, by Pappus: 10.2317025728, 8.0104230780, 4.5865547223 and 0.4121825522 at `r` 1.2, 1.5, 2 and 3. The pin builds 10.231702572763442 and 8.01042307801801 at 1.2 and 1.5, and refuses at 2 and 3. scx builds all four at the truth (row `PF1967`).
+
+Evidence: scx-blend tests/rails_off_faces.rs `a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain` and `a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus`; research 88, "ledger-blend-49 port slice 1 as built".
 
 ## Suspected
 

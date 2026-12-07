@@ -59334,7 +59334,38 @@ the LB37-2 port).
   a pair with an inside sample beside the edge on the face refuses at the first, so the added
   queries are on samples off the face only.
 - solidcore bugs: none. pin-shape: none.
+## ledger-surface-10 port slice 1 as built (12-06)
 
+**The cover's boundary walk and domain margin** (the rest of the pin's `Surface::cover_coincident_surface_inner`).
+
+- **Boundary walk.** After the 6 x 6 grid the pin walks each side of the covered region with 15 points (`NUM_BDRY_SAMPLES`, odd so each side's middle, often its extreme, is one), corners left off, each side from its first corner's foot (bottom left to right, right side up, top right to left, left side down), each drop seeded by the last. `Surface::covers` now does the same (`COVER_BOUNDARY_SAMPLES`); the feet join `Cover::Within::reached`, and a foot past the tolerance refuses as any drop does. The grid alone misses a side's extreme between samples, so the domain the merged surface takes could miss part of a face's edges.
+- **Domain margin.** The pin widens the feet's box by 2% of its length each way (`expand_relative(0.02)`, "since we created the new domain just by dropping points ... expand it a bit") and cuts it to its search domain (`big_domain`). `Surface::covers_grown` does the same in each direction that grows, cut to the reach (`FEET_MARGIN`); a direction that does not grow keeps the feet's interval (its domain is never adjusted here).
+- **Not taken, on purpose.** The bilinear shortcut (both surfaces bilinear: done after the corners) is truth only when the four feet are the corners of a uv rectangle on this surface; the grid is kept, the more concretely correct test. `check_seam_drop` and the seam-crossing refusal of the walk (WR-599 `across_wrapped_seams`) are not needed: the foot is the global nearest point, and a periodic direction's domain is never adjusted in scx.
+
+**Mapping.** `solidcore::surface::surface::p3::Surface::cover_coincident_surface_inner` -> `scx_surface::cover::Surface::covers` + `scx_surface::cover::grow::Surface::covers_grown` (whole; partial -> ported).
+
+**Tests.** `cover::tests::the_boundary_walk_reaches_a_side_extreme_the_grid_misses` (a biquadratic region in z = 0 whose bottom side bulges to y = -0.2 at its middle; the grid's nearest samples give -0.192, the walk the closed form -0.2). `cover::grow::tests` `a_sheet_grows_over_a_smooth_continuation_and_no_further` (domain to 1.406 = 1.4 + 0.02 x 0.3) and `an_extrusion_grows_along_its_sweep` (to 5.02) take the pin's margin. None removed.
+
+**Reach.** `Surface::covers` is reached only through `covers_grown`: `scx_bodyq::face_covers*` (one-surface growth) and `scx_stitch::merge_faces`. No corpus or rig op calls either (the rig's `merge_faces` is `Draft::heal`), so no count row can move.
+
+**Cost** (`instructions:u`, one core, best of 3, the test alone). `scx-stitch` `two_stacked_nurbs_bars_are_proved_one_surface_by_growing_the_lower_wall`: main 1,263.4 M, here 548.7 M (0.43x; the cause of the drop was not traced: the walk and margin change the domain the surface is grown to, and the later steps on it). `two_boxes_merge_into_one_box` (planes, no cover): 35.563 M both. Work added: a successful cover drops up to 89 points where it dropped 37 (the walk's 52).
+
+retries: none. slow-downs: up to 52 more drops per successful cover (the walk, the pin's own); the one measured case got cheaper overall. sampled: no new site (Owed::SurfaceCover, as before). solidcore bugs: none. pin-shape: none.
+
+## PF1971 as built (12-06, area-pr1-salvage-2): an asked mitre of two G2 rounds is a mitre (from PR #1 by `@AlexMitchellMus`)
+
+Builder pr1-salvage. The route is from the outside pull request #1. Research 96 records the whole PR as judged.
+
+- **The gap.** `classify` sent every turn of two smooth-section rounds to a setback fill (`SetbackWhy::Section`), even when `TurnChoice::Mitre` was asked. On the 40 block's top turn, G2 `r = 2`, main built a fill of 12 faces removing 72.610346321, with a G1 seam (PF1969).
+- **The route.** An explicit Mitre at a mitre turn, with both rounds smooth, no setback asked at the vertex, every other edge sharp, and side rails meeting at one point (`turn::closes`), is built by the existing `turn::net_mitre`. It is one arm before the Section setback, decided up front. `Auto` keeps its fill.
+- **Truth.** The mitre removes `2 A (40 - s)` in closed form. `A` is the section's area, equal to the circle's for `EqualArea`. `s` is the centroid's distance from the wall, read from the single round. The result is 67.913292240 to 1e-9, and the circle's is 67.905624994, the pin's. The four rails are proved G2. The pin refuses the G2 turn (`Blend::Curvature`, `Turn::Mitre` or `Auto`: `NotSolid`).
+- **Tests.** scx-blend `tests/g2_turn_mitre.rs`: `a_circle_mitre_is_the_closed_form`, `a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails`, `a_g2_turn_left_to_auto_keeps_its_fill`. Removed: none.
+- **Report lines.**
+  - sampled: none new. `net_mitre`'s march after the intersector declines is the existing `Owed::ScxRetry` (RD48).
+  - retries: none new.
+  - slow-downs: none. The four turns of the probe (G2 and circle, Mitre and Auto) take 34.53G instructions against main's 36.81G, because the asked mitre is cheaper than the fill.
+  - solidcore bugs: none.
+  - pin-shape: none.
 
 ## ledger-surface-9 slice 3 as built (12-07, PF1961)
 
@@ -59390,3 +59421,11 @@ refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. 
   added work is one vertex set per carrier, read only by the on-and-in-hull test.
 - sampled: none. retries: one scx retry removed (RD54 draft arm); none added.
 - solidcore bugs: none. pin-shape: none.
+## ledger-blend-49 port slice 1 as built (12-06, area-ledger-blend49-1): rounds wider than both faces (PF1968, PF1967)
+
+- PF1968 (the bar 1 x 1 x 10, a long edge rounded 3): not a wrong result. scx's 0.288986095348 is the closed form, the bar inside the ball's cylinder about (1 - r, 1 - r): the pin's own answer at 1.5 and 1.9 (5.454060401859, 3.578748074771). The pin refuses from r 2 on, NoRoom(RailLeavesFace) caused by `fillet_solver::p4` NoTracePoints. Its trace runs only on the supports' natural domains grown by `surface_extension_factor` (0.5) times their size plus the fork's WR-609 reach, so it finds no section once the contact leaves them. The cap, not the geometry, makes the pin refuse: `bug:pin-round-refuses-past-trace-domain` (docs/12). No code change. PF1968 is closed as scx-better.
+- PF1967 (a quarter washer, radii 9 to 10, a quarter turn, 1 thick; its outer top arc rounded 1.5): scx refused Unrolled{Off, Cap}. The plan names one face of an Off chain: the trace stops at the first foot off (`TraceError::StartsOutside`, `trace::feet_off`). `crease::turned_cap` skipped only that foot, and asked the other one to cross the end plane through the axis on an end edge. The pin classifies each rail alone. Now `crease::turned_off` decides, for a turned round only and before its end cuts, whether the ball is off each face: the face the plan names, and the other judged by the pin's own judge `fit::wholly_off_face` (#18506, `untraced_round_leaves_its_face`). `Round::off` carries the answer, which `turned_cap` and `strayed` read in place of `off_face`. Pin mapping: `fillet_solver::p5` rail classification (each rail judged alone) -> `scx_blend::crease::turned_off` (partial: turned rounds only; a straight round's other rail runs on, `line_cap`).
+- Tests (scx-blend tests/rails_off_faces.rs): `a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_domain` (r 1.5, 1.9, 2 and 3 against the closed form; the pin's 1.5 and 1.9 equal it to 1e-10) and `a_quarter_washer_s_arc_rounded_wider_than_both_faces_keeps_it_inside_the_torus` (r 1.2, 1.5, 2 and 3 against the Pappus closed form; the pin's 1.2 and 1.5 equal it to 1e-10; the pin refuses 2 and 3, same docs/12 slug). Removed: none (ledger-blend-46's throwaway `explore_lb46_both_off` was never on main).
+- Cost (instructions:u, one pinned core, best of 3, op alone): the washer at 1.5 was refused (Cap) and now builds at 37.0M, against the pin's 1060.0M (0.03x); at 1.2 38.1M against the pin's 1143.6M. Washer r 0.5 (no Off chain) does not reach `turned_off`.
+- LB46 slice 2 (the pin's edec178a46 both-sides sizing in `insert::reaching_fit`) is not in this slice. It stays on branch area-ledger-blend46-2 because no case reaches its NotLine arm: the bar and the washer now build, and a tube cut by a slanted slab refuses Rollover. The ledger row `untraced_round_leaves_its_face` goes back to partial.
+- sampled: none new (`wholly_off_face` is the pin's existing sampled judge, already in use by `reaching_fit`). retries: none; `turned_off` is decided once per turned round, before any end cut or region is built. slow-downs: a turned round whose chain is Off on one face now runs the judge (seven section solves) once; not measured separately on a case that built before (none found in the turned/crease/notch test files, 221 tests). Corpus case-cost not run: batch case-cost by the coordinator. solidcore bugs: `pin-round-refuses-past-trace-domain` (new). pin-shape: none.
