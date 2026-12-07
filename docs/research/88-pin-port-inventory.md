@@ -52469,6 +52469,43 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - **Test** (`scx-blend` `tests/short_end.rs`): `a_law_round_whose_rail_stops_at_the_upright_s_end`: a valid solid, no face's edges crossing, the volume taken between the constant rounds' of radius 1 and 1.5 (each exact), and a constant law's equal to the round's. Changed on purpose (`stepped_chamfers.rs`): `an_edge_between_two_surfaces_is_not_taken_for_a_split` expected the crease front's chamfer and round of 0.5 refused at the step; they now end there on the crease's two faces, the slope's net rail stopping at the first, so the test asserts sound solids (`check`, `contract`) at 0.5 and 1 with the round taking less than the chamfer (the pin's answer on that body was not had: its extrude refused the profile). The smooth front is still refused. No test removed.
 - retries: none. slow-downs: a net end on two faces now pays `exact_net` and `met_between` (one nearest point of the shared edge on the net), and where that edge is not met `short`'s certified crossings and one cut; not measured on a built case (none in the rig moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
 
+## PF1732 as built (12-06, screw-spans1 port slice 1): a screw's spans bounded per turn
+- Pin: solidcore-sweep `sweep::screw` bounds a screw sweep's spans at `MAX_STATIONS` (12 000) in all, at its
+  caller's tolerance (SolidCraft asks a ten-thousandth of the pitch, so about 16 spans a turn), and its turns at
+  `MAX_TURNS` (1500, the stations over eight). scx holds the walls within the resolution's `approx`, which takes
+  about 43-59 spans a turn, so the pin's total stopped scx near 220 turns; the pin's #23576 lead screw
+  (`issue_22577_a_lead_screw_coil_of_281_turns_decides_positive_volume`: 281 turns, pitch 1.5875, V 1.2 wide at
+  r 8.5, point at 7.2) was refused `Screw(TooFine { spans: 12001 })`.
+- Ruled (a): the bound is per whole turn begun. `scx_surface::procedural::screw::MAX_SPANS_PER_TURN` (12 000, the
+  pin's number) and `Screw::most_spans(width)` = 12 000 x ceil(turns), at least one turn's; `Screw::new`,
+  `Screw::stationed` (read back) and the station choice use it, and so does the meeting layout
+  (`screw::meeting`, which had refused past 1500 turns at eight spans a turn). A screw of one turn or less keeps
+  the pin's 12 000. `scx_make::Screw::MAX_TURNS` stays the pin's 1500, now its own constant. The net's
+  4 000 000-point cap is unchanged.
+- Also fixed: `scx_surface::pcurve::on_chart`'s walk visits a spline's knots inside the span. Over its 64
+  samples alone, a screw crest helix of 220 turns or more on its cylinder took steps of 7/8 of a turn that read
+  as -1/8, so the lift's band refused it and the exact writer gave `Defect(Pcurve(NeedsFit))`. That is a Defect
+  on main for any screw of more than about 215 turns (TooFine hid it past about 220).
+- Result: the 281-turn lead screw builds. Its volume is Pappus's to 1e-9: scx 11108.998348729 (closed form);
+  the pin's `brep_volume` gives 11108.998348729 (-4.7e-11 off Pappus). scx's checker (Full) finds a solid with no
+  findings.
+- Cost (instructions:u, one core, best of 3, op alone; pin at its test tolerance 1e-4 of the pitch, release;
+  scx dev profile): scx 14.83G, pin 150.44G (0.10x). Main refused early (TooFine).
+- Moved to a Defect: a synthetic far profile (1 x 1 square at r 1e4, pitch 2, 1400 or 281 turns; 200 and 600
+  turns build) was refused TooFine on main. Its walls now build and finish's orientation check leaves it
+  undecided (`check/orient.rs` `curved_flux` cuts a long net's inner integral into about 1248 panels whatever its
+  turns, and the two rules disagree by up to 50%). Row PF1750; test
+  `screw::a_far_profile_of_1400_turns_builds_or_is_refused_by_name` (ignored, PF1750).
+- Tests: `screw::a_lead_screw_coil_of_281_turns_builds` (replaces `a_lead_screw_coil_of_281_turns_is_refused_too_fine`,
+  removed on purpose: it pinned the refusal this row lifts); `screw::refusals`' far case is now a per-turn TooFine
+  (pitch 1e9 x 1 turn refuses at 12 001 spans, 1e8 x 2 at 24 001); `pcurve::tests::a_helix_of_many_turns_lifts_onto_its_cylinder`.
+  Pin tests: #23576's 281-turn test ported (volume and validity; the pin's enclosure sign is not an scx API);
+  `issue_22577_more_turns_than_the_spans_hold_are_refused_by_the_spans` not portable as is (its 1000 turns at the
+  pin's tolerance; scx's per-turn bound refuses by pitch, covered by `refusals`), past-turns refusal already
+  covered (`refusals`, `direct_calls`).
+- sampled: none. retries: none. slow-downs: on_chart walks a spline's knots on a periodic chart (one inversion per
+  knot inside the span): the 202-turn thread (built on main) 83.29G -> 83.30G instructions:u (+0.01%; pin 96.0G);
+  the rest by batch case-cost. solidcore bugs: none. pin-shape: none.
 ## boolean-band1 port slice 1 as built (12-06, area-boolean-band1-1): PF1745 part, a face's wider vertex
 
 PF1745 (TG45): the #24029 pair (unit block, edges 0.005, corner 0.01; the 0.2 block turned as there) with the small block's corner lowered by `h`. The pin (303f928276, kernel `boolean_union` and `boolean_union_constrained`, either operand first, every UpstreamFixes flag) builds every `h` from 0.002 to 0.012; from 0.0045 up its volume is the test's clipping oracle to 1e-10 with 12 faces, 30 edges, 20 vertices (a real crossing), at 0.004 and under it merges (within 1.1e-6). scx answered `Defect` from 0.0045 to 0.01.
