@@ -15,6 +15,7 @@ mod boss_seam;
 mod bspline_ball;
 mod cap_at_cliff;
 mod cap_on_end_face;
+mod capped_tube_crease;
 mod carried;
 mod carry_on;
 mod centre_conic;

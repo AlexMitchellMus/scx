@@ -11,8 +11,8 @@ mod common;
 use common::fixtures::*;
 use scx_import_sc::record::blend::*;
 use scx_import_sc::record::{
-    BlendWhy, Brep, Curve, Edge, Loop, MAX_DEPTH, MAX_ITEMS, OrientedFace, Region, Shell, Site,
-    StructureCause as C, Surface, Table, Vertex,
+    BlendWhy, Brep, Curve, Edge, Loop, MAX_DEPTH, MAX_ITEMS, MAX_SPLINE_CONTROLS, OrientedFace,
+    Region, Shell, Site, StructureCause as C, Surface, Table, Vertex,
 };
 use scx_num::error::ErrorKind;
 
@@ -379,6 +379,22 @@ fn spline_domains_weights_and_nesting_are_bounded() {
     );
     // Too few knots for two points, and a degree past the points.
     assert_eq!(one_curve(&spline(vec![0., 1.])), Err(C::SplineShape));
+    // #25446: up to MAX_SPLINE_CONTROLS points per direction (the pin's 131072, was 4096).
+    let line_of = |n: usize| {
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(|i| i as f64));
+        knots.push((n - 1) as f64);
+        Curve::Spline {
+            knots,
+            points: (0..n).map(|i| [i as f64, 0.0, 0.0]).collect(),
+        }
+    };
+    one_curve(&line_of(4097)).unwrap();
+    one_curve(&line_of(MAX_SPLINE_CONTROLS)).unwrap();
+    assert_eq!(
+        one_curve(&line_of(MAX_SPLINE_CONTROLS + 1)),
+        Err(C::SplineShape)
+    );
     // A knot repeated past degree + 1: degree 1 allows two copies.
     let c = Curve::Spline {
         knots: vec![0., 0., 0., 1., 1.],

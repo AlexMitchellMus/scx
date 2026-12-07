@@ -1739,6 +1739,10 @@ fn borders(
         let (Some(fin), None) = (fins.next(), fins.next()) else {
             continue;
         };
+        // A three-sided patch's pole (the general fill's collapsed edge) borders no run.
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            continue;
+        }
         let [p, q] = e.ends();
         let run = match (
             corner.get(&p),
