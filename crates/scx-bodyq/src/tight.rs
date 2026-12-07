@@ -892,7 +892,10 @@ impl Run<'_> {
                     match cap {
                         Some(c) if c <= seen + tol => seen.max(c),
                         _ => {
-                            let side = self.interior_max(face, uv, axis, sign, seen, tol)?;
+                            // A value the face or the body so far reaches: the edges' and
+                            // the floor (which is at most the body's reached side).
+                            let lower = floor.map_or(reached, |f| reached.max(f));
+                            let side = self.interior_max(face, uv, axis, sign, seen, lower, tol)?;
                             reached = reached.max(side.inner);
                             side.outer
                         }
@@ -922,6 +925,7 @@ impl Run<'_> {
         axis: usize,
         sign: f64,
         mut best: f64,
+        lower: f64,
         tol: f64,
     ) -> Res<Side> {
         let surf = |()| BodyqError::Defect(BodyqDefect::Surface { face: face.id() });
@@ -933,7 +937,7 @@ impl Run<'_> {
         let mut reached = f64::NEG_INFINITY;
         // A cell taken whole adds its middle's value to `reached` where the region proved
         // the cell inside the face (the test the search makes anyway).
-        let mut reach = |cell: Extent2d, inside: bool| {
+        let reach = |reached: &mut f64, cell: Extent2d, inside: bool| {
             if inside {
                 let (lo, hi) = (cell.min(), cell.max());
                 let q = face
@@ -941,7 +945,7 @@ impl Run<'_> {
                     .point(Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)));
                 let v = sign * pick(q.x, q.y, q.z, axis);
                 if v.is_finite() {
-                    reached = reached.max(v);
+                    *reached = reached.max(v);
                 }
             }
         };
@@ -1017,12 +1021,18 @@ impl Run<'_> {
             };
             let (Some(c0), Some(c1)) = (c0, c1) else {
                 best = best.max(a.range.hi);
-                reach(cell, inside);
+                reach(&mut reached, cell, inside);
                 continue;
             };
-            if a.range.hi - a.range.lo <= tol || depth >= MAX_DEPTH {
+            // A cell no more than the tolerance above a value reached (the boundary's, the
+            // body's so far, or a cell's inside the face) can raise the side by no more than
+            // the tolerance past what is reached: taken whole, as a narrow cell is.
+            if a.range.hi - a.range.lo <= tol
+                || a.range.hi <= lower.max(reached) + tol
+                || depth >= MAX_DEPTH
+            {
                 best = best.max(a.range.hi);
-                reach(cell, inside);
+                reach(&mut reached, cell, inside);
                 continue;
             }
             stack.push((c1, depth + 1));

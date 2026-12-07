@@ -241,6 +241,32 @@ fn a_corner_round_whose_rail_ends_just_past_w_builds() {
     }
 }
 
+/// The pin's `a_corner_round_whose_rail_meets_the_top_next_to_w_builds_where_the_rounds_meet`
+/// asked of the loops rule alone (`scx_check::loops_cross`, row `PF776`, the pin's #21270). Next
+/// to W the corner round's rail and the side's lobe under the foot round END at R, 3.9e-8 apart:
+/// the rounds meet there, they do not cross. The meeting is the joint of the edges that end at
+/// that vertex, however far it lies off the vertex within its accuracy, so no crossing and
+/// nothing undecided is found. The closed form of the volume holds too (the input's plus
+/// `5 r4^2 (1 - pi/4)`), so the body asked is the pin's.
+#[test]
+fn a_corner_round_whose_rail_meets_the_top_next_to_w_has_no_crossing_loops() {
+    for past in [5e-6, 1e-4, 1e-3, 1e-2] {
+        let r4 = CORNER_ROUND_REACHES_W + past;
+        let b = arm_boss_foot();
+        let before = vol(&b);
+        let got = round("next to W", &b, edge_at(&b, [-36.0, -65.0, 2.5]), r4);
+        let found = with_cx(|cx| scx_check::loops_cross(&got, cx)).unwrap();
+        assert!(
+            found.list.is_empty() && found.undecided.is_empty(),
+            "past {past}: {:?} {:?}",
+            found.list,
+            found.undecided
+        );
+        let want = before + 5.0 * r4 * r4 * (1.0 - PI / 4.0);
+        assert!((vol(&got) - want).abs() < 1e-6, "past {past}");
+    }
+}
+
 /// The input with the box `[at, at + (7, 1, 1)]` cut out of it, through the side.
 fn arm_boss_foot_less(at: [f64; 3]) -> Brep {
     let b = arm_boss_foot();

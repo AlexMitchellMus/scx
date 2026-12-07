@@ -161,11 +161,14 @@ fn a_cubic_wall_meeting_a_rim_at_a_knot_builds_to_its_closed_form() {
     judged(&[0.5, 0.2, 0.1, 0.05], &[0.0, 5e-14, -5e-14]);
 }
 
-/// The row's angles, 0.01 and 0.001 rad, with the same three crossings at the knot: all
-/// four ops refuse `Defect(Seeds)` on the block's top face (as does 0.03 rad and under at
-/// the knot, and 0.025 rad away from it: the crossing angle, not the knot, is the cause).
+/// PF1743: under the pin's 2 degrees (0.0349 rad) stage 4 labels the wall's section with
+/// the block's left face tangent, though it crosses: read as a tangency (one side for both)
+/// the face's piece below the knot took the outside, against the rest of its component,
+/// and every op was `Defect(Seeds)`. The sides are now read as a crossing wherever a sample
+/// shows the surfaces clearly crossing (`scx_bodyq::sides_along`). The pin builds every
+/// angle from 0.05 to 0.001 rad in all four ops at the closed form: here 0.03, 0.025, 0.01
+/// and 0.001 rad, at the knot and a hair either side of it.
 #[test]
-#[ignore = "PF1743"]
-fn a_cubic_wall_meeting_a_rim_at_0_01_and_0_001_rad_builds_to_its_closed_form() {
-    judged(&[0.01, 0.001], &[0.0, 5e-14, -5e-14]);
+fn a_cubic_wall_meeting_a_rim_under_two_degrees_builds_to_its_closed_form() {
+    judged(&[0.03, 0.025, 0.01, 0.001], &[0.0, 5e-14, -5e-14]);
 }
