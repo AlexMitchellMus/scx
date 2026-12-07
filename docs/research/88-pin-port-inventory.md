@@ -57220,3 +57220,28 @@ Ledger slice. No code changed.
   - scx has one budget mechanism: `volume_sign` takes the build's `Budget` and `Stop` and stops with a typed refusal when it is spent. An up-front estimate would be a second, guessed budget.
   - If a case shows the budget spent where the pin refused fast, it gets an SD row.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## ledger-boolean-5 slice 1 as built (12-06)
+
+PF1892: the full roll-over fin at r=0.99999 (scx-blend tests/full_roll_over.rs) built no body: the crease
+Boolean gave Defect Trace on face 11. The round's rail line x=0.99999 at z=5 crosses the far rim circle
+(radius 10 about (-9,0)) at y=+-0.0141, 0.028 apart, the circle within the coincidence of the round between
+them. Stage 2 reads each operand's edge against the other's face as one tangent touch, so one section
+curve's open end at y=+0.0141 had no point of its own and `spread_end` spread it onto the touch 0.028 away;
+two cut ends then met at one vertex with geometry apart and the face walk revisited a half-edge.
+
+Fix (scx-boolean faceface.rs, `spread_end` + new `meets_again`): an open end that lies on an edge of each
+side through the merged point is where those two edges meet again, not the dip's crossing with a third
+surface; `spread_end` leaves it, and `edge_end` gives it a point of its own (the PF1124 route). Spreading
+instead to the nearest touch built a body 3.7e-8 relative off the pin and was rejected. No tolerance raised.
+
+- tests: scx-blend full_roll_over a_rail_leaving_twice_beside_a_tangent_touch_builds_as_the_pin un-ignored
+  (matches the pin's volume within 1e-9); scx-boolean tests/rail_twice.rs (fin minus the r=0.99999 round
+  tool, volume taken off against a Gauss-Legendre quadrature of the closed-form corner area, 1e-9 relative).
+  None removed.
+- cost: finfar round r=0.99999, op plus one volume: pin ~3,604M instructions, scx ~376.5M (~0.10x); main
+  refused the case.
+- ledger: process_full_roll_over (blend) note updated; stays partial for PF1891.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
+  `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
