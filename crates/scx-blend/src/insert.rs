@@ -333,6 +333,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// An asked closed edge meeting itself at an angle was not split in two before the blend
+    /// (row `PF1930`, the pin's closed Turn and its `need_split`).
+    ClosedTurn {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: scx_local::LocalError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -738,7 +746,9 @@ impl InsertError {
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
-            Self::Flatten { cause, .. } | Self::Fans { cause, .. } => cause.kind(),
+            Self::Flatten { cause, .. }
+            | Self::Fans { cause, .. }
+            | Self::ClosedTurn { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -765,6 +775,7 @@ impl InsertError {
             Self::Kept { .. } => "blend_kept_feature",
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
+            Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -976,6 +987,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
             ),
+            Self::ClosedTurn { cause, .. } => write!(
+                f,
+                "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
+            ),
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -1150,6 +1165,13 @@ pub fn blend_with(
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mark = cx.scratch.owed_mark();
+    // an asked closed edge meeting itself at an angle, split in two first (row `PF1930`, the
+    // pin's closed Turn): its two halves turn at its vertex as two rounds at a side edge
+    let closed = crate::closed_turn::split(body, asks, cx)?;
+    let (body, asks) = match &closed {
+        None => (body, asks),
+        Some(s) => (&s.body, s.asks.as_slice()),
+    };
     // an asked edge's end where the body touches itself, split by its fans first and joined
     // again after (row `PF1564`, the pin's `SplitBlendedVertexFans`)
     let split = crate::blended_fans::split(body, asks, cx)?;
@@ -1184,6 +1206,10 @@ pub fn blend_with(
         }
         refused => refused,
     }
+    .map(|done| match &closed {
+        Some(s) => crate::closed_turn::join(s, done),
+        None => done,
+    })
 }
 
 /// [`blend_with`], its corner refusals as the blend gives them.

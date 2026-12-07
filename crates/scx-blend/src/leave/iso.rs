@@ -66,7 +66,7 @@ pub(super) fn iso(
 
 /// The parameter and value that `curve` holds constant, where it is a line of constant `u`
 /// or `v` exactly.
-fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
+pub(super) fn iso_of(curve: &Curve2) -> Option<(usize, f64)> {
     match curve {
         Curve2::Line(l) => {
             let (o, d) = (l.origin(), l.direction());

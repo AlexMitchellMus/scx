@@ -531,6 +531,55 @@ fn pair<'f>(f: &'f BlendFace, g: &BlendFace) -> Option<(&'f FaceRail, &'f FaceRa
     }
 }
 
+/// [`pair`] at the turn at vertex `v`: where both of `f`'s rails lie on faces `g` has a rail
+/// on too, the closed Turn (row `PF1930`, pin #2349: one closed edge meeting itself at an
+/// angle, split in two, so both halves run between the same two supports), the rail beside
+/// the turn's sharp edge is the one on the face of the seam at `v` ([`seam_face_at`]). The
+/// pin's closed Turn reads that seam's edge use as the corner's side edge and the other
+/// support as the face the round meets itself on (`SmFilletNx1ClosedCorner::MakeCornerTopology`).
+fn pair_at<'f>(
+    body: &Brep,
+    v: VertexId,
+    f: &'f BlendFace,
+    g: &BlendFace,
+) -> Option<(&'f FaceRail, &'f FaceRail)> {
+    if let Some(p) = pair(f, g) {
+        return Some(p);
+    }
+    let [r0, r1] = &f.rails;
+    let on = |r: &FaceRail| g.rails.iter().any(|q| q.face == r.face);
+    if r0.face == r1.face || !on(r0) || !on(r1) {
+        return None;
+    }
+    let side = seam_face_at(body, v)?;
+    if r1.face == side {
+        Some((r0, r1))
+    } else if r0.face == side {
+        Some((r1, r0))
+    } else {
+        None
+    }
+}
+
+/// The face of the seam edge at vertex `v` (an edge with both its fins on one face), where
+/// the vertex's seams lie on exactly one face; `None` otherwise.
+fn seam_face_at(body: &Brep, v: VertexId) -> Option<FaceId> {
+    let mut found = None;
+    for e in body.edges() {
+        if e.start().id() != v && e.end().id() != v {
+            continue;
+        }
+        let mut fins = e.fins().map(|fin| fin.face);
+        let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
+            continue;
+        };
+        if x == y && found.replace(x).is_some_and(|seen| seen != x) {
+            return None;
+        }
+    }
+    found
+}
+
 /// Whether the faces at `a` and `b` lie on no one support face (a stepped turn's pair,
 /// [`stepped`]: two of their supports on one surface at most, row `PF528`).
 pub(crate) fn share_no_support(
@@ -821,10 +870,11 @@ pub(crate) fn net_mitre(
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sa, da) = net_of(fa)?;
     // each face's rails as (shared support, beside the sharp edge)
-    let (Some((a0, a1)), Some((b0, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+    let (Some((a0, a1)), Some((b0, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
+    else {
         return Err(CornerError::Faces);
     };
-    let [xa, xb] = side_ends(all, [a, b])?;
+    let [xa, xb] = side_ends(body, v, all, [a, b])?;
     let gap = (xa - xb).length();
     if !(gap <= reach) {
         return Err(CornerError::Apart { gap });
@@ -872,7 +922,7 @@ pub(crate) fn net_mitre(
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
-        g.rails.iter().any(|q| q.face == r0.face)
+        pair_at(body, v, f, g).is_some_and(|(shared, _)| core::ptr::eq(shared, r0))
     };
     let (fa, fb) = (face(all, a)?, face(all, b)?);
     let (sh_a, sh_b) = (first(fa, fb), first(fb, fa));
@@ -917,17 +967,20 @@ pub(crate) fn net_mitre(
 }
 
 /// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
-/// (each face's rail not on the support the two share).
+/// at vertex `v` (each face's rail not on the support the two share, [`pair_at`]).
 ///
 /// # Errors
 ///
 /// [`CornerError::Faces`] where a face is missing or the two share no one support.
 pub(crate) fn side_ends(
+    body: &Brep,
+    v: VertexId,
     all: &[Vec<BlendFace>],
     [a, b]: [At; 2],
 ) -> Result<[Point3; 2], CornerError> {
     let (fa, fb) = (face(all, a)?, face(all, b)?);
-    let (Some((_, a1)), Some((_, b1))) = (pair(fa, fb), pair(fb, fa)) else {
+    let (Some((_, a1)), Some((_, b1))) = (pair_at(body, v, fa, fb), pair_at(body, v, fb, fa))
+    else {
         return Err(CornerError::Faces);
     };
     let end = |r: &FaceRail, k: usize| {
@@ -1003,7 +1056,7 @@ pub(crate) fn net_side_turn(
         [a, b]
     };
     let vertex = body.vertex(v).ok_or(CornerError::Faces)?.point();
-    let [xa, xb] = side_ends(all, [a, b])?;
+    let [xa, xb] = side_ends(body, v, all, [a, b])?;
     let gap = (xa - xb).length();
     // the large round: its side rail's end on the sharp edge the farther from the vertex
     // (the pin's `pnt_l`)
@@ -3235,7 +3288,7 @@ fn exact_side_turn(
     // part within it, as where the right order has no cut at all
     let first = ordered(deep, shallow)?;
     let thin = match &first {
-        Some(turn) if matches!(turn.cut, Cut::Marched) => side_ends(all, [deep, shallow])
+        Some(turn) if matches!(turn.cut, Cut::Marched) => side_ends(body, v, all, [deep, shallow])
             .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach)),
         _ => false,
     };
