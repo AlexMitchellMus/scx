@@ -26,7 +26,9 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, Size, TurnChoice, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Blended, InsertError, SetBack, Size, TurnChoice, blend_with,
+};
 use scx_bodyq::{ContinuityTolerances, Order, continuity};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -182,9 +184,54 @@ fn a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails() {
     assert_eq!(rails, 4);
 }
 
-/// `TurnChoice::Auto` keeps its setback fill (unchanged by the row).
+/// `TurnChoice::Auto` at a turn of G2 rounds is the mitre too (PF1969): the swept turn takes
+/// no smooth section and the setback fill there is tangent only, so Auto builds the same
+/// mitre, no fill, to the bit. It was the n-sided setback fill (removing 72.610346321 with 4
+/// fill faces), G1 at a seam with a curvature jump of 3.35/mm under a G2 ask.
 #[test]
-fn a_g2_turn_left_to_auto_keeps_its_fill() {
-    let got = run(&block(), &[ALONG_X, ALONG_Y], G2, TurnChoice::Auto);
-    assert_eq!(got.fills.len(), 1);
+fn a_g2_turn_left_to_auto_is_the_mitre() {
+    let (asked, _) = mitre_removes(G2);
+    let b = block();
+    let (v0, _) = moments(&b);
+    let got = run(&b, &[ALONG_X, ALONG_Y], G2, TurnChoice::Auto);
+    assert!(got.fills.is_empty());
+    assert_eq!(got.done.body.faces().count(), 8);
+    let removed = v0 - moments(&got.done.body).0;
+    assert!((removed - asked).abs() < 1e-12, "{removed} {asked}");
+}
+
+/// A setback asked at a turn of G2 rounds has no route that keeps their order (the mitre
+/// sets nothing back, and the fill is tangent only): refused, naming the setback corner, as
+/// the pin refuses it (`CornerRefused`, probe at 303f928276), never filled G1 (PF1969).
+#[test]
+fn a_setback_asked_at_a_g2_turn_is_refused() {
+    let b = block();
+    let x = edge_at(&b, ALONG_X);
+    let y = edge_at(&b, ALONG_Y);
+    let asks: Vec<BlendAsk> = [x, y]
+        .map(|e| BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(Length::from_mm(R)),
+            section: G2,
+        })
+        .to_vec();
+    for turn in [TurnChoice::Mitre, TurnChoice::Auto] {
+        let opts = BlendOptions {
+            turn,
+            setbacks: vec![SetBack {
+                edge: x,
+                vertex: None,
+                distance: Length::from_mm(3.0),
+            }],
+            ..BlendOptions::default()
+        };
+        let doc = Document::with_resolution(b.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let err = blend_with(&b, &asks, &opts, &mut cx).unwrap_err();
+        assert!(
+            matches!(err, InsertError::ViaSetback { .. }),
+            "{turn:?}: {err:?}"
+        );
+    }
 }
