@@ -60,7 +60,9 @@ pub enum Place {
 
 /// A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise;
 /// no two segments cross or come within the resolution away from a shared joint, and no
-/// hole lies in another.
+/// hole lies in another. A region built by [`Region::with_pinches`] may have loops that
+/// meet at single points, its [`pinches`](Region::pinches); one built by [`Region::new`]
+/// has none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Region {
     outer: Loop,
@@ -68,6 +70,9 @@ pub struct Region {
     resolution: Resolution,
     outer_reversed: bool,
     holes_reversed: Vec<bool>,
+    pinches: Vec<Point2>,
+    /// Per pinch, the rays of the region's loops (as oriented) counter-clockwise round it.
+    rays: Vec<Vec<crate::pinch::Ray>>,
 }
 
 /// A loop being checked: its id and its segments, and whether it is an open chain (no joint
@@ -127,7 +132,7 @@ impl Polycurve {
         exact_forms(&mut l, r);
         check_degenerate(&l, r)?;
         let loops = [l];
-        check_contacts(&loops, r)?;
+        check_contacts(&loops, r, &[])?;
         let [l] = loops;
         Ok(Self {
             segments: l.segments,
@@ -193,6 +198,43 @@ impl Region {
         holes: Vec<Vec<Segment>>,
         res: Resolution,
     ) -> Result<Self, PlanarError> {
+        Self::build(outer, holes, res, false)
+    }
+
+    /// [`Region::new`], where loops may also meet at pinches (PF1656): a hole touching the
+    /// outer loop, or another hole, at one point. A pinch is a point exactly where a segment
+    /// of each of two or more loops starts, each loop passing it once (the pin's
+    /// `join_touching_loops`, WR-405, joins such a hole into the loop it touches; here the
+    /// loops stay apart and the point is recorded, [`Region::pinches`]).
+    ///
+    /// The checks are [`Region::new`]'s, with these differences ([`crate::pinch`]):
+    ///
+    /// - at step 4 two segments of different loops that both end at a pinch share it as a
+    ///   joint, so they are proved apart everywhere past the joint's reach, as neighbours in a
+    ///   loop are; every other pair is checked as before, so the pinch is the loops' only
+    ///   contact. Then the loops' rays at each pinch are proved not to interleave round it
+    ///   ([`PlanarError::Crossing`] where they are proved to, [`PlanarError::Touching`] where
+    ///   the order is not decided: a ray that is an ellipse arc or a cubic, or one shorter
+    ///   than the joint's reach);
+    /// - at step 5 a loop is placed by a point of it that is not a pinch.
+    ///
+    /// # Errors
+    ///
+    /// As [`Region::new`].
+    pub fn with_pinches(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+    ) -> Result<Self, PlanarError> {
+        Self::build(outer, holes, res, true)
+    }
+
+    fn build(
+        outer: Vec<Segment>,
+        holes: Vec<Vec<Segment>>,
+        res: Resolution,
+        pinched: bool,
+    ) -> Result<Self, PlanarError> {
         let mut loops: Vec<Pending> = core::iter::once(Pending {
             id: LoopId::Outer,
             segments: outer,
@@ -215,8 +257,38 @@ impl Region {
         for l in &loops {
             check_degenerate(l, r)?;
         }
-        check_contacts(&loops, r)?;
-        check_nesting(&loops)?;
+        let pinches = if pinched {
+            let segs: Vec<&[Segment]> = loops.iter().map(|l| l.segments.as_slice()).collect();
+            crate::pinch::points(&segs)
+        } else {
+            Vec::new()
+        };
+        check_contacts(&loops, r, &pinches)?;
+        if !pinches.is_empty() {
+            let segs: Vec<(LoopId, &[Segment])> = loops
+                .iter()
+                .map(|l| (l.id, l.segments.as_slice()))
+                .collect();
+            crate::pinch::check_wedges(&segs, &pinches, r)?;
+            let plain: Vec<&[Segment]> = segs.iter().map(|(_, l)| *l).collect();
+            if let Some(at) = crate::pinch::ring(&plain, &pinches) {
+                // loops touching in a ring cut the region in two: no one face
+                let through = |l: &Pending| {
+                    l.segments
+                        .iter()
+                        .position(|s| s.start() == at)
+                        .map(|segment| SegmentRef {
+                            in_loop: l.id,
+                            segment,
+                        })
+                };
+                let mut refs = loops.iter().filter_map(through);
+                if let (Some(a), Some(b)) = (refs.next(), refs.next()) {
+                    return Err(PlanarError::Touching { a, b });
+                }
+            }
+        }
+        check_nesting(&loops, &pinches)?;
         let mut out = loops.into_iter().map(|l| {
             let ccw = orientation(&l.segments).ok_or(PlanarError::Undecided { in_loop: l.id })?;
             Ok((l, ccw))
@@ -232,12 +304,24 @@ impl Region {
             holes.push(oriented(h.segments, !ccw));
             holes_reversed.push(ccw);
         }
+        let outer = oriented(outer.segments, outer_ccw);
+        let mut rays = Vec::with_capacity(pinches.len());
+        if !pinches.is_empty() {
+            let all: Vec<&[Segment]> = core::iter::once(outer.segments.as_slice())
+                .chain(holes.iter().map(|h| h.segments.as_slice()))
+                .collect();
+            for &p in &pinches {
+                rays.push(crate::pinch::order(&all, p, r)?);
+            }
+        }
         Ok(Self {
-            outer: oriented(outer.segments, outer_ccw),
+            outer,
             holes,
             resolution: res,
             outer_reversed,
             holes_reversed,
+            pinches,
+            rays,
         })
     }
 
@@ -253,6 +337,120 @@ impl Region {
             resolution: res,
             outer_reversed: false,
             holes_reversed: Vec::new(),
+            pinches: Vec::new(),
+            rays: Vec::new(),
+        }
+    }
+
+    /// The points where loops meet ([`Region::with_pinches`]), in `(x, y)` order: each
+    /// exactly where a segment of every loop through it starts. Empty for a region built by
+    /// [`Region::new`].
+    #[must_use]
+    pub fn pinches(&self) -> &[Point2] {
+        &self.pinches
+    }
+
+    /// The segments at pinch `k` (an index into [`Region::pinches`]), counter-clockwise
+    /// round it as certified when the region was built, each with whether it leaves the
+    /// pinch (starts there) or arrives (ends there). Empty past the last pinch.
+    #[must_use]
+    pub fn pinch_rays(&self, k: usize) -> Vec<(SegmentRef, bool)> {
+        let id = |l: usize| {
+            if l == 0 {
+                LoopId::Outer
+            } else {
+                LoopId::Hole(l - 1)
+            }
+        };
+        self.rays.get(k).map_or_else(Vec::new, |rays| {
+            rays.iter()
+                .map(|r| {
+                    (
+                        SegmentRef {
+                            in_loop: id(r.in_loop),
+                            segment: r.segment,
+                        },
+                        r.leaving,
+                    )
+                })
+                .collect()
+        })
+    }
+
+    /// The region's boundary as the walks a face of it is bounded by: each loop on its own
+    /// where it touches no other, and the loops that meet at pinches as one walk through each
+    /// pinch once per loop there, the outer loop's walk first (the B-rep's form: a face's
+    /// loops share no vertex, `scx_brep`'s `VertexOnTwoLoops`, as ISO 10303-42's bounds do
+    /// not). Each step is a segment of a loop, in the region's orientation; at a pinch the
+    /// walk takes the ray next clockwise from the one it arrived by, so the region stays on
+    /// its left. A region with no pinch has one walk per loop, its segments in order.
+    #[must_use]
+    pub fn walks(&self) -> Vec<Vec<SegmentRef>> {
+        let loops: Vec<&[Segment]> = core::iter::once(self.outer.segments.as_slice())
+            .chain(self.holes.iter().map(|h| h.segments.as_slice()))
+            .collect();
+        let id = |l: usize| {
+            if l == 0 {
+                LoopId::Outer
+            } else {
+                LoopId::Hole(l - 1)
+            }
+        };
+        let mut used: Vec<Vec<bool>> = loops.iter().map(|l| vec![false; l.len()]).collect();
+        let mut walks = Vec::new();
+        for (l, segs) in loops.iter().enumerate() {
+            if segs.is_empty() || used.get(l).and_then(|u| u.first()).copied().unwrap_or(true) {
+                continue;
+            }
+            let start = (l, 0usize);
+            let mut cur = start;
+            let mut walk = Vec::new();
+            // every segment once: the walk ends back at its start
+            let total: usize = loops.iter().map(|l| l.len()).sum();
+            for _ in 0..total {
+                if let Some(u) = used.get_mut(cur.0).and_then(|u| u.get_mut(cur.1)) {
+                    *u = true;
+                }
+                walk.push(SegmentRef {
+                    in_loop: id(cur.0),
+                    segment: cur.1,
+                });
+                let n = loops.get(cur.0).map_or(1, |l| l.len().max(1));
+                let end = loops
+                    .get(cur.0)
+                    .and_then(|l| l.get(cur.1))
+                    .map(Segment::end);
+                let at = end.and_then(|e| self.pinches.iter().position(|&p| p == e));
+                let next = at
+                    .and_then(|k| self.rays.get(k))
+                    .and_then(|rays| {
+                        let i = rays
+                            .iter()
+                            .position(|r| !r.leaving && r.in_loop == cur.0 && r.segment == cur.1)?;
+                        let r = rays.get((i + rays.len() - 1) % rays.len())?;
+                        r.leaving.then_some((r.in_loop, r.segment))
+                    })
+                    .unwrap_or((cur.0, (cur.1 + 1) % n));
+                if next == start {
+                    break;
+                }
+                cur = next;
+            }
+            walks.push(walk);
+        }
+        walks
+    }
+
+    /// The region, when it has no pinch: for an operation that holds each loop apart from
+    /// the others.
+    ///
+    /// # Errors
+    ///
+    /// [`PlanarError::Pinched`] naming its first pinch.
+    pub fn unpinched(&self) -> Result<&Self, PlanarError> {
+        match self.pinches.first() {
+            None => Ok(self),
+            Some(&at) => Err(PlanarError::Pinched { at }),
         }
     }
 
@@ -504,7 +702,7 @@ pub fn touching_pairs(
     for l in &loops {
         check_degenerate(l, r)?;
     }
-    let mut touching: Vec<(SegmentRef, SegmentRef)> = contacts(&loops, r)
+    let mut touching: Vec<(SegmentRef, SegmentRef)> = contacts(&loops, r, &[])
         .into_iter()
         .filter(|&(c, _, _)| c == Contact::Touching)
         .map(|(_, a, b)| (a, b))
@@ -514,7 +712,11 @@ pub fn touching_pairs(
 }
 
 /// Every pair of segments not proved apart, with its contact, the lesser reference first.
-fn contacts(loops: &[Pending], res: f64) -> Vec<(Contact, SegmentRef, SegmentRef)> {
+fn contacts(
+    loops: &[Pending],
+    res: f64,
+    pinches: &[Point2],
+) -> Vec<(Contact, SegmentRef, SegmentRef)> {
     // Every segment, flattened, with its reference, its shape and its box.
     let mut refs = Vec::new();
     let mut shapes = Vec::new();
@@ -539,7 +741,7 @@ fn contacts(loops: &[Pending], res: f64) -> Vec<(Contact, SegmentRef, SegmentRef
         else {
             continue;
         };
-        let joints = shared_joints(ra, ga, rb, gb, loops);
+        let joints = shared_joints(ra, ga, rb, gb, loops, pinches);
         let c = contact(sa, sb, &joints, res);
         if c == Contact::Apart {
             continue;
@@ -578,9 +780,9 @@ fn sliver(l: &Pending, res: f64) -> bool {
     greater(gap2, Iv::exact(res).sq()) != Verdict::Yes
 }
 
-fn check_contacts(loops: &[Pending], res: f64) -> Result<(), PlanarError> {
+fn check_contacts(loops: &[Pending], res: f64, pinches: &[Point2]) -> Result<(), PlanarError> {
     let mut worst: Option<(Contact, SegmentRef, SegmentRef)> = None;
-    for (c, a, b) in contacts(loops, res) {
+    for (c, a, b) in contacts(loops, res, pinches) {
         let better = match worst {
             None => true,
             Some((wc, wa, wb)) => c > wc || (c == wc && (a, b) < (wa, wb)),
@@ -597,16 +799,21 @@ fn check_contacts(loops: &[Pending], res: f64) -> Result<(), PlanarError> {
 }
 
 /// The joints two segments share as neighbours in one loop: `a`'s end where `b` starts, or
-/// `b`'s end where `a` starts (both, in a loop of two).
+/// `b`'s end where `a` starts (both, in a loop of two); for segments of two loops, the
+/// pinches both end at.
 fn shared_joints(
     ra: SegmentRef,
     ga: &Segment,
     rb: SegmentRef,
     gb: &Segment,
     loops: &[Pending],
+    pinches: &[Point2],
 ) -> Vec<Point2> {
     if ra.in_loop != rb.in_loop {
-        return Vec::new();
+        if pinches.is_empty() {
+            return Vec::new();
+        }
+        return crate::pinch::shared(pinches, ga, gb);
     }
     let Some(l) = loops.iter().find(|l| l.id == ra.in_loop) else {
         return Vec::new();
@@ -624,11 +831,23 @@ fn shared_joints(
     joints
 }
 
-fn check_nesting(loops: &[Pending]) -> Result<(), PlanarError> {
+fn check_nesting(loops: &[Pending], pinches: &[Point2]) -> Result<(), PlanarError> {
     let Some((outer, holes)) = loops.split_first() else {
         return Ok(());
     };
-    let vertex = |l: &Pending| l.segments.first().map(Segment::start);
+    // A point of the loop: its first vertex, or where that is a pinch (on another loop),
+    // the first vertex that is none, else its first segment's middle (a circle's).
+    let vertex = |l: &Pending| {
+        let first = l.segments.first()?;
+        if pinches.is_empty() || !pinches.contains(&first.start()) {
+            return Some(first.start());
+        }
+        l.segments
+            .iter()
+            .map(Segment::start)
+            .find(|p| !pinches.contains(p))
+            .or_else(|| Some(first.point_at(0.5)))
+    };
     for (i, h) in holes.iter().enumerate() {
         let Some(p) = vertex(h) else { continue };
         let w = winding(&outer.segments, p).ok_or(PlanarError::Undecided {

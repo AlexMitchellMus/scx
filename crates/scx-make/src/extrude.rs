@@ -24,7 +24,7 @@ use core::f64::consts::{FRAC_PI_2, TAU};
 use scx_brep::op::Cx;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Document, EdgeId, EdgeUse, FaceId, LoopRecord, UseGeom, VertexId};
+use scx_brep::{Brep, Document, EdgeId, EdgeUse, FaceId, Fin, LoopRecord, UseGeom, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -236,6 +236,7 @@ pub fn extrude_sheet_joined(
         [lo, hi],
         &at,
         profile.closed(),
+        &mut Pins::none(),
     )?;
     Ok(Made {
         body: asm.finish()?,
@@ -251,12 +252,23 @@ pub(crate) fn extrude_walls(
     [lo, hi]: [f64; 2],
     doc: Document,
 ) -> Result<Brep, MakeError> {
+    // the walls alone are a sheet whose loops' walls would meet at a pinch's upright
+    region.unpinched()?;
     let place = Place::of(frame);
     let mut asm = Assembly::one_sheet(&doc)?;
     for (l, turned, in_loop) in loops_of(region) {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
-        ring(&mut asm, &place, l.segments(), &[], [lo, hi], &at, true)?;
+        ring(
+            &mut asm,
+            &place,
+            l.segments(),
+            &[],
+            [lo, hi],
+            &at,
+            true,
+            &mut Pins::none(),
+        )?;
     }
     asm.finish()
 }
@@ -325,11 +337,21 @@ pub(crate) fn extrude_into(
 ) -> Result<ExtrudeFaces, MakeError> {
     let mut rings = Vec::with_capacity(1 + region.holes().len());
     let mut walls = Vec::with_capacity(1 + region.holes().len());
+    let mut pins = Pins::of(region.pinches());
     for (k, (l, turned, in_loop)) in loops_of(region).enumerate() {
         let n = l.segments().len();
         let at = |i: usize| given(in_loop, turned, n, i);
         let joined = joins_in_loop(joins.get(k).map_or(&[], Vec::as_slice), turned, n);
-        let ring = ring(asm, place, l.segments(), &joined, [lo, hi], &at, true)?;
+        let ring = ring(
+            asm,
+            place,
+            l.segments(),
+            &joined,
+            [lo, hi],
+            &at,
+            true,
+            &mut pins,
+        )?;
         let mut as_given = ring.walls.clone();
         if turned {
             as_given.reverse();
@@ -339,27 +361,168 @@ pub(crate) fn extrude_into(
     }
     let top_frame = Frame::new(place.at(Point2::new(0.0, 0.0), hi), place.z, place.x)
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let top_loops: Vec<Vec<(EdgeId, Sense)>> = rings.iter().map(|r| r.top.clone()).collect();
+    let top_loops: Vec<Vec<(EdgeId, Sense)>> = if region.pinches().is_empty() {
+        rings.iter().map(|r| r.top.clone()).collect()
+    } else {
+        walked(&region.walks(), &rings, |r| &r.top)?
+    };
     let top = asm.face(Surface::Plane(Plane::new(top_frame)), &top_loops)?;
     let bottom_frame = Frame::new(place.at(Point2::new(0.0, 0.0), lo), place.z * -1.0, place.x)
         .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
-    let bottom_loops: Vec<Vec<(EdgeId, Sense)>> = rings
-        .iter()
-        .map(|r| {
-            r.bottom
-                .iter()
-                .rev()
-                .map(|&(e, s)| (e, s.reversed()))
-                .collect()
-        })
-        .collect();
+    let bottom_loops: Vec<Vec<(EdgeId, Sense)>> = if region.pinches().is_empty() {
+        rings.iter().map(|r| r.bottom.clone()).collect()
+    } else {
+        walked(&region.walks(), &rings, |r| &r.bottom)?
+    }
+    .into_iter()
+    .map(|l| l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect())
+    .collect();
     let bottom = asm.face(Surface::Plane(Plane::new(bottom_frame)), &bottom_loops)?;
+    pins.order(asm, region, &rings, [lo, hi])?;
     let (start, end) = if ascending {
         (bottom, top)
     } else {
         (top, bottom)
     };
     Ok(ExtrudeFaces { start, end, walls })
+}
+
+/// A cap's loops along the region's walks ([`Region::walks`]): each step's run's rim edge
+/// (`rims` of its loop's ring), a run once however many of its segments the walk takes.
+fn walked(
+    walks: &[Vec<SegmentRef>],
+    rings: &[Ring],
+    rims: impl Fn(&Ring) -> &Vec<(EdgeId, Sense)>,
+) -> Result<Vec<Vec<(EdgeId, Sense)>>, MakeError> {
+    let loop_index = |id: LoopId| match id {
+        LoopId::Outer => 0,
+        LoopId::Hole(h) => h + 1,
+    };
+    let mut out = Vec::with_capacity(walks.len());
+    for walk in walks {
+        let mut steps: Vec<(usize, usize)> = Vec::with_capacity(walk.len());
+        for at in walk {
+            let k = loop_index(at.in_loop);
+            let ring = rings.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
+            let run = *ring
+                .run_of
+                .get(at.segment)
+                .ok_or(MakeError::Defect(Defect::Interval))?;
+            if steps.last() != Some(&(k, run)) {
+                steps.push((k, run));
+            }
+        }
+        // a run that wraps past the walk's start
+        if steps.len() > 1 && steps.first() == steps.last() {
+            steps.pop();
+        }
+        let uses = steps
+            .iter()
+            .map(|&(k, run)| {
+                rings
+                    .get(k)
+                    .and_then(|r| rims(r).get(run).copied())
+                    .ok_or(MakeError::Defect(Defect::Interval))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        out.push(uses);
+    }
+    Ok(out)
+}
+
+/// The vertices at a region's pinches (`Region::with_pinches`, PF1656), shared by every
+/// loop through each: one vertex at each height, so the loops' uprights there are one
+/// straight edge ([`Assembly::line`] makes it once) that every wall through the pinch uses,
+/// its fins put in radial order once the faces are made. A region with no pinch has none,
+/// and the rings make their vertices as before.
+pub(crate) struct Pins {
+    at: Vec<(Point2, [Option<VertexId>; 2])>,
+}
+
+impl Pins {
+    /// No pinches.
+    pub(crate) const fn none() -> Self {
+        Self { at: Vec::new() }
+    }
+
+    /// The pinches `at`, no vertex made yet.
+    pub(crate) fn of(at: &[Point2]) -> Self {
+        Self {
+            at: at.iter().map(|&p| (p, [None, None])).collect(),
+        }
+    }
+
+    /// Whether `p` is a pinch.
+    fn is(&self, p: Point2) -> bool {
+        self.at.iter().any(|(q, _)| *q == p)
+    }
+
+    /// The vertex at `p` at height `z` (`high` the upper one): the pinch's, made the first
+    /// time, where `p` is a pinch; else a new one.
+    fn vertex(
+        &mut self,
+        asm: &mut Assembly<'_>,
+        place: &Place,
+        p: Point2,
+        z: f64,
+        high: bool,
+    ) -> Result<VertexId, MakeError> {
+        let Some((_, made)) = self.at.iter_mut().find(|(q, _)| *q == p) else {
+            return asm.vertex(place.at(p, z));
+        };
+        let slot = made
+            .get_mut(usize::from(high))
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        if let Some(v) = *slot {
+            return Ok(v);
+        }
+        let v = asm.vertex(place.at(p, z))?;
+        *slot = Some(v);
+        Ok(v)
+    }
+
+    /// Puts the fins of each pinch's upright in radial order: the order of the segments
+    /// round the pinch that the region certified ([`Region::pinch_rays`]), each segment's
+    /// wall in its ring (`rings`, outer loop first). A wall goes up the upright at its
+    /// segment's end and down it at its start, so a segment arriving at the pinch uses the
+    /// upright in the sense it runs from the low vertex to the high one, a leaving one the
+    /// other. Counter-clockwise about the plane's normal is counter-clockwise about the
+    /// upright when that runs up; else the order is turned.
+    fn order(
+        &self,
+        asm: &mut Assembly<'_>,
+        region: &Region,
+        rings: &[Ring],
+        [lo, hi]: [f64; 2],
+    ) -> Result<(), MakeError> {
+        for (k, (_, made)) in self.at.iter().enumerate() {
+            let [Some(low), Some(high)] = *made else {
+                return Err(MakeError::Defect(Defect::Interval));
+            };
+            let (edge, up) = asm.line(low, high)?;
+            let mut fins = region
+                .pinch_rays(k)
+                .into_iter()
+                .map(|(at, leaving)| {
+                    let l = match at.in_loop {
+                        LoopId::Outer => 0,
+                        LoopId::Hole(h) => h + 1,
+                    };
+                    let face = *rings
+                        .get(l)
+                        .and_then(|r| r.walls.get(at.segment))
+                        .ok_or(MakeError::Defect(Defect::Interval))?;
+                    let sense = if leaving { up.reversed() } else { up };
+                    Ok(Fin { face, sense })
+                })
+                .collect::<Result<Vec<_>, MakeError>>()?;
+            if (up == Sense::Forward) != (hi > lo) {
+                fins.reverse();
+            }
+            asm.set_fins(edge, fins)?;
+        }
+        Ok(())
+    }
 }
 
 /// Where a point of the region lands in space.
@@ -404,6 +567,8 @@ struct Ring {
     bottom: Vec<(EdgeId, Sense)>,
     top: Vec<(EdgeId, Sense)>,
     walls: Vec<FaceId>,
+    /// The run of each segment, by its index in `bottom` and `top`.
+    run_of: Vec<usize>,
 }
 
 /// The ring of one loop: a vertex at each height at the start of each run of segments
@@ -411,7 +576,9 @@ struct Ring {
 /// each vertex, and each run's wall; the walls come back one per segment, a run's segments
 /// each with its wall. An open chain (`closed` false) has no joint from its last segment to
 /// its first: its first segment starts a run, and its last segment's end has its own
-/// vertices and upright, so its rims are paths, not loops.
+/// vertices and upright, so its rims are paths, not loops. A vertex at one of `pins` is
+/// the pinch's, shared with the other loops through it.
+#[allow(clippy::too_many_arguments)]
 fn ring(
     asm: &mut Assembly<'_>,
     place: &Place,
@@ -420,20 +587,35 @@ fn ring(
     [lo, hi]: [f64; 2],
     at: &dyn Fn(usize) -> SegmentRef,
     closed: bool,
+    pins: &mut Pins,
 ) -> Result<Ring, MakeError> {
     let mut joins = joins.to_vec();
     if !closed && let Some(first) = joins.first_mut() {
         *first = false;
     }
+    // a pinch's vertex starts a run: its upright is shared with the other loops there
+    for (j, s) in joins.iter_mut().zip(segments) {
+        if pins.is(s.start()) {
+            *j = false;
+        }
+    }
     let runs = runs_of(&joins, segments.len());
+    let mut run_of = vec![0; segments.len()];
+    for (r, run) in runs.iter().enumerate() {
+        for &i in run {
+            if let Some(slot) = run_of.get_mut(i) {
+                *slot = r;
+            }
+        }
+    }
     let n = runs.len();
     let segment = |i: usize| segments.get(i).ok_or(MakeError::Defect(Defect::Interval));
     let mut low = Vec::with_capacity(n + 1);
     let mut high = Vec::with_capacity(n + 1);
     for run in &runs {
         let first = segment(*run.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
-        low.push(asm.vertex(place.at(first.start(), lo))?);
-        high.push(asm.vertex(place.at(first.start(), hi))?);
+        low.push(pins.vertex(asm, place, first.start(), lo, false)?);
+        high.push(pins.vertex(asm, place, first.start(), hi, true)?);
     }
     if !closed {
         let last = segments.last().ok_or(MakeError::Defect(Defect::Interval))?;
@@ -533,7 +715,12 @@ fn ring(
         .into_iter()
         .collect::<Option<Vec<FaceId>>>()
         .ok_or(MakeError::Defect(Defect::Interval))?;
-    Ok(Ring { bottom, top, walls })
+    Ok(Ring {
+        bottom,
+        top,
+        walls,
+        run_of,
+    })
 }
 
 /// The run `run` of `segments` as the one B-spline its pieces are, at `lo` and at `hi`: the
