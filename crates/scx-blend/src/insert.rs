@@ -2867,6 +2867,36 @@ enum FitScope {
         /// The edge whose ball folds.
         folds: EdgeId,
     },
+    /// Every rail of every asked edge on the faces it was asked on, no roll-over read: the
+    /// pin's check at the blend's setup, before its roll-overs are decided
+    /// (`check_conic_room`).
+    Asked,
+}
+
+/// The pin's `check_conic_room` (`session/two_offsets.rs`, #15243): the largest size of
+/// `ask` at edge `e` whose rails stay on the faces asked (no roll-over read, as at the pin's
+/// setup: [`FitScope::Asked`]), in the ask's [`Size::scale`](crate::Size::scale), with the face
+/// and boundary point where it is least; `None` where no boundary point bounds it. Sampled,
+/// as every fit ([`crate::FIT_BASIS`]). Its caller refuses an ask past it.
+///
+/// # Errors
+///
+/// [`crate::TraceError::Exhausted`] and [`crate::TraceError::Stopped`]: the fit's search fails
+/// by nothing else ([`crate::fit::largest_size_on_its_faces`]).
+pub(crate) fn room_on_asked_faces(
+    body: &Brep,
+    e: EdgeId,
+    ask: &BlendAsk,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(f64, FitSite)>, crate::TraceError> {
+    let tolerance = body.resolution().approx();
+    match edge_fit(body, e, ask, tolerance, FitScope::Asked, budget, stop) {
+        Ok(fit) => Ok(fit.map(|(fit, _, site)| (fit, site))),
+        Err(InsertError::Exhausted(x)) => Err(crate::TraceError::Exhausted(x)),
+        // the search's only other failure is a stop (`largest_size_on_its_faces`, `edge_ball`)
+        Err(_) => Err(crate::TraceError::Stopped),
+    }
 }
 
 /// [`faces_fit`] of one edge of `ask`: the bound and the ask's own size, both in the ask's
@@ -2930,6 +2960,8 @@ fn edge_fit(
     let decided = match scope {
         // the plan found this edge's ball folding off the face, not rolling
         FitScope::OnFace { folds, .. } if folds == e => crate::tangent_roll::Decided::default(),
+        // at the setup no roll-over is decided yet
+        FitScope::Asked => crate::tangent_roll::Decided::default(),
         _ => match crate::tangent_roll::decide(
             body,
             e,
@@ -2987,7 +3019,7 @@ fn edge_fit(
     }
     let only = match scope {
         FitScope::OnFace { face, .. } => Some(face),
-        FitScope::All | FitScope::Rolled => None,
+        FitScope::All | FitScope::Rolled | FitScope::Asked => None,
     };
     let Some((fit, site)) = crate::fit::largest_size_on_its_faces(
         body,

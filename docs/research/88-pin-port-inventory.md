@@ -57220,3 +57220,49 @@ Ledger slice. No code changed.
   - scx has one budget mechanism: `volume_sign` takes the build's `Budget` and `Stop` and stops with a typed refusal when it is spent. An up-front estimate would be a second, guessed budget.
   - If a case shows the budget spent where the pin refused fast, it gets an SD row.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+## ledger-blend-16 port slice 1 as built (12-06, area-ledger-blend-16): check_conic_room, two_offsets and fit_size rows
+
+The pin's `check_conic_room` (`session/two_offsets.rs`, #15243 via #26150) is ported in
+`scx_blend::two_distance_conic`: each edge's ask is sized on the faces it is asked on
+(`insert::room_on_asked_faces`, `FitScope::Asked`: no roll-over read, as at the pin's setup) and
+refused `SizeError::ConicNoRoom { edge, face, fits }` where the fit is below the size asked:
+the offsets scaled together for unequal setbacks (`FitKind::Scale`, the pin's asked 1.0), the
+ball's radius for equal ones (`FitKind::Radius`, the pin's `rolls_a_ball` on the equal-offset
+solver). No margin, as the pin. It is read before `ConicNotStraight`, as the pin's setup runs
+before its exact conic is built. Main refused the unequal block cases already (`Unrolled
+{ Off, Section }`), untyped; it built `[10, 10]` on the 21 x 13 x 9 block as a round
+overflowing the 9-high side face, which the pin refuses; that case is now refused naming 9.
+Each refusal matches the pin (probe on 303f928276: `[5, 10]`, `[10, 5]` flipped, `[4, 9.2]` and
+`[10, 10]` are `RailLeavesFace`; `[8.9, 8.9]` and `[14, 2]` build, volumes 2236.0180507952555
+and 2378.8849314766717, as scx). The half cylinder's straight edge, which the scx test read as
+`ConicNotStraight`, is `RailLeavesFace` in the pin (the flat face's far edge lies on the curved
+side too, so nothing fits) and `ConicNoRoom` now; `ConicNotStraight` is tested on a quarter
+cylinder's straight edge, which the pin refuses at its fillet surface ("Fillet Surface
+Computation Failure"). Open: on a cylinder sliced 5 off its axis (the plane face's far edge
+also lies on the cylinder) scx's fit finds the degenerate ball of size ~0 at that far edge
+(`ball_through` at a boundary point lying on both surfaces) and refuses `ConicNoRoom` where
+the pin's room check passes and the pin refuses at its fillet surface; both refuse, only the
+cause differs. Planar wedges (the only faces straight in section) cannot meet that case.
+
+Ledger rows closed by reading (no code): `prepare_two_offsets`, `prepare_sized_offsets`,
+`prepare_chamfers_along` (#26150 moved the chamfer route into `prepare_sized_offsets`; LA1's
+audit covers it), `fit_size::ball_through_at`, `fit_size::bands_meet_at` and
+`creation_bands_meet` (their repin1 change, #25660 / #21345, is only the past-an-end branch,
+not-needed since ledger-blend-1 slice 4).
+
+The keep-features rows (`keep_features_on`, `keep_features_steps`, `keep_features_in_bands`,
+885 loc together) are closed against `scx_blend::keep_features` (`ahead`, `blend_kept`): every
+branch has its home there from the blend-session slices, and the one item the earlier notes
+left, a boss reaching below its support's plane, is where the pin is wrong (it builds the round
+and loses the boss, docs/12 `kept-boss-below-support-plane-lost`); scx refuses it `Consumed`.
+
+- Tests: `two_distance_conic.rs::two_distance_fillet_past_a_face_has_no_room` (closed form:
+  the side face's height 9 bounds the side setback; the cases are the pin probe's). No pin test
+  exists for the check. Changed on purpose: `two_distance_fillet_refuses_faces_not_straight_in_section`
+  now expects `ConicNoRoom` on the half cylinder (the pin's answer) and reads `ConicNotStraight`
+  on a quarter cylinder; the block test's last `[5, 10]` refusal is any error (it is
+  `ConicNoRoom` now, `Unrolled` before). None removed.
+- retries: none (the helper maps the fit's stop to `TraceError::Stopped`; it fails by nothing
+  else). slow-downs: one fit search per two-distance edge (32 stations + bisection on each
+  boundary edge of the two faces), not yet measured (handed back before the count; owed in the next slice). sampled: the fit is `FIT_BASIS`
+  (`Owed::FitSize`), now also read by `two_distance_conic`; no new site. solidcore bugs: none.

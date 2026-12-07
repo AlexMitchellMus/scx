@@ -27,6 +27,14 @@
 //! Equal setbacks `d` are the round of radius `d tan(a/2)` across the wedge `a` (the conic
 //! is then the ball's arc): asked as that round, whose closed form (a cylinder or torus) the
 //! round's own classes build.
+//!
+//! **Room.** Each edge's rails must stay on the faces they are asked on: where the largest
+//! size whose rails do (the offsets scaled together, or the ball's radius for equal setbacks)
+//! is less than the size asked, the edge is refused [`SizeError::ConicNoRoom`] at the face,
+//! before the blend can overflow or roll over (the pin's `check_conic_room`,
+//! `session/two_offsets.rs`, #15243, which sizes the rails at its setup, before any
+//! roll-over is decided). It is read before the faces' class, as the pin's setup precedes its
+//! exact conic's.
 
 use core::f64::consts::PI;
 
@@ -50,9 +58,11 @@ use crate::{BlendAsk, Chamfer, Size, SizeError, TraceError, sides_kept_along_cha
 /// # Errors
 ///
 /// [`TraceError::Size`] with [`SizeError::NotPositive`] for a distance not finite and above
-/// zero, [`SizeError::ConicNotStraight`] for an edge whose faces are not two planes or a plane
+/// zero, [`SizeError::ConicNoRoom`] for setbacks that put a rail off its face,
+/// [`SizeError::ConicNotStraight`] for an edge whose faces are not two planes or a plane
 /// and a cylinder meeting in a circle, and [`SizeError::NoWedge`] for faces tangent or folded
-/// flat there; those of [`crate::edge_faces_along`] and [`sides_kept_along_chains`].
+/// flat there; those of [`crate::edge_faces_along`] and [`sides_kept_along_chains`];
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`].
 pub fn two_distance_conic(
     body: &Brep,
     edges: &[EdgeId],
@@ -83,9 +93,6 @@ pub fn two_distance_conic(
                 return Err(size_err(SizeError::NotPositive { size: l }));
             }
         }
-        if !straight_in_section(body, e, [f0, f1])? {
-            return Err(size_err(SizeError::ConicNotStraight { edge: e }));
-        }
         // the wedge between the faces: their outward normals turn by `pi - wedge`
         let cos = n0.dot(n1).clamp(-1.0, 1.0);
         let wedge = PI - fmath::acos(cos);
@@ -115,11 +122,27 @@ pub fn two_distance_conic(
             // exact revolved-conic class
             (Size::Chamfer(chamfer), Section::Conic(rho))
         };
-        asks.push(BlendAsk {
+        let ask = BlendAsk {
             edges: vec![e],
             size,
             section,
-        });
+        };
+        // the rails stay on their faces (module docs, the pin's `check_conic_room`): refused
+        // only below the size asked, with no margin, as the pin does
+        let own = ask.size.scale();
+        if let Some((fits, site)) = crate::insert::room_on_asked_faces(body, e, &ask, budget, stop)?
+            && fits < own.mm()
+        {
+            return Err(size_err(SizeError::ConicNoRoom {
+                edge: e,
+                face: site.face,
+                fits: Length::from_mm(fits),
+            }));
+        }
+        if !straight_in_section(body, e, [f0, f1])? {
+            return Err(size_err(SizeError::ConicNotStraight { edge: e }));
+        }
+        asks.push(ask);
     }
     Ok(asks)
 }
