@@ -27,6 +27,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -86,7 +87,6 @@ struct OnOffset<'a> {
     shift: [f64; 2],
     over: Extent1d,
     breaks: Vec<f64>,
-    near: Point2,
     /// The surface's bounded `u` and `v` ranges, the uv held in (`None` along a period or an
     /// open end).
     held: [Option<(f64, f64)>; 2],
@@ -114,7 +114,14 @@ impl CurveFn<3> for OnOffset<'_> {
             _ => x,
         };
         let (u, v) = (hold(u, self.held[0]), hold(v, self.held[1]));
-        let q = self.surface.eval(u, v, self.near);
+        // Each reading on the arcs its own middle is on (row `PF1147`): the breaks hold every
+        // place the uv crosses from one arc to the next ([`cut_breaks`]), so an enclosure
+        // between two breaks is on one arc in each direction, the one its middle picks.
+        let mid = |x: T| {
+            let (a, b) = x.ends();
+            0.5 * (a + b)
+        };
+        let q = self.surface.eval(u, v, Point2::new(mid(u), mid(v)));
         [q.x, q.y, q.z]
     }
 }
@@ -151,7 +158,7 @@ pub(super) fn image(
         _ => return Err(Rail::NotProcedural),
     };
     let moved = mapped(pcurve, map).ok_or(Rail::Unmapped)?;
-    let breaks = match pcurve {
+    let mut breaks: Vec<f64> = match pcurve {
         Curve2::Nurbs(n) => n
             .knots()
             .iter()
@@ -160,6 +167,15 @@ pub(super) fn image(
             .collect(),
         _ => Vec::new(),
     };
+    breaks.extend(cut_breaks(
+        &moved,
+        over,
+        procedural.near_arcs(),
+        budget,
+        stop,
+    )?);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup();
     let source = OnOffset {
         surface: procedural,
         pcurve,
@@ -167,7 +183,6 @@ pub(super) fn image(
         shift: map.offset(),
         over,
         breaks,
-        near: map.apply(pcurve.point(over.mid())),
         held: {
             let d = surface.domain();
             [d.u, d.v].map(|p| match p {
@@ -208,6 +223,79 @@ pub(super) fn image(
             basis: Basis::Certified(cert),
         })),
     })
+}
+
+/// The parameters in `over` where `moved`, the uv the rail is read at, passes from one of the
+/// surface's `arcs` to the next in either direction ([`Procedural::near_arcs`]), each found
+/// to the last bits of the parameter by halving: a piece whose uv enclosure holds no break
+/// strictly inside is on one arc; one that does is halved until it is a few units in the
+/// last place wide, its middle the break. A touch of a break without a crossing is a break
+/// too, which costs the fit a knot and nothing else. Every piece read is one unit of the
+/// budget (row `PF1147`).
+///
+/// # Errors
+///
+/// [`Rail::Fit`] over the budget and the stop flag.
+fn cut_breaks(
+    moved: &Curve2,
+    over: Extent1d,
+    arcs: [Option<scx_curve::arcs::Arcs>; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, Rail> {
+    let mut out = Vec::new();
+    if arcs == [None, None] {
+        return Ok(out);
+    }
+    let mut todo = vec![(over.min(), over.max())];
+    while let Some((a, b)) = todo.pop() {
+        stop.check().map_err(|e| Rail::Fit(e.into()))?;
+        budget.charge(1).map_err(|e| Rail::Fit(e.into()))?;
+        let p = moved.point_over(Ivl::new(a, b));
+        let inside = [p.x, p.y].iter().zip(arcs).any(|(x, arcs)| {
+            let (lo, hi) = (x.lo, x.hi);
+            arcs.is_some_and(|arcs| arcs.breaks(lo, hi).is_none_or(|b| !b.is_empty()))
+        });
+        if !inside {
+            continue;
+        }
+        let m = 0.5 * (a + b);
+        if b - a <= tiny(a, b) {
+            out.push(m);
+        } else {
+            todo.push((m, b));
+            todo.push((a, m));
+        }
+    }
+    // The enclosures are rounded outwards, so a piece that only ends on a break is found to
+    // hold it too: the pieces found at one break are one break, and one at an end of
+    // `over` is none.
+    out.sort_by(f64::total_cmp);
+    let mut breaks: Vec<f64> = Vec::new();
+    let mut group: Option<(f64, f64)> = None;
+    for t in out.into_iter().chain([f64::INFINITY]) {
+        match group {
+            Some((lo, hi)) if t - hi <= 4.0 * tiny(hi, t.min(over.max())) => {
+                group = Some((lo, t));
+            }
+            _ => {
+                if let Some((lo, hi)) = group {
+                    let m = 0.5 * (lo + hi);
+                    let near_end = |e: f64| (m - e).abs() <= 4.0 * tiny(m, e);
+                    if !(near_end(over.min()) || near_end(over.max())) {
+                        breaks.push(m);
+                    }
+                }
+                group = Some((t, t));
+            }
+        }
+    }
+    Ok(breaks)
+}
+
+/// A few units in the last place of the larger of `a` and `b` (of 1 at least).
+fn tiny(a: f64, b: f64) -> f64 {
+    4.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)
 }
 
 #[cfg(test)]
@@ -283,5 +371,39 @@ mod tests {
             run(&revolved(), &UvMap::shifting(0.0, 0.1), &circle).err(),
             Some(Rail::Unmapped)
         );
+    }
+
+    /// PF1147: a rail once round a revolution reads each point on its own quarter arc. The
+    /// rail's fit is within its bound of the surface's point at every parameter, on all four
+    /// arcs (one fixed `near` read three of them on the wrong arc's formula), and the
+    /// rail's breaks hold the three quarter turns inside.
+    #[test]
+    fn a_rail_once_round_a_revolution_is_on_it_at_every_quarter() {
+        let s = revolved();
+        let p = across(0.5);
+        let made = run(&s, &UvMap::IDENTITY, &p).unwrap();
+        let bound = made.recorded.as_ref().unwrap().acc.length().mm();
+        assert!(bound <= 1e-6, "{bound}");
+        for i in 0..=64 {
+            let t = f64::from(i) / 64.0;
+            let want = s.point(Point2::new(t, 0.5));
+            let got = made.curve.point(t);
+            assert!(want.distance(got) <= bound, "t {t}: {}", want.distance(got));
+        }
+        let Surface::Procedural(q) = &s else {
+            unreachable!()
+        };
+        let cuts = cut_breaks(
+            &p,
+            unit(),
+            q.near_arcs(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(cuts.len(), 3, "{cuts:?}");
+        for (c, want) in cuts.iter().zip([0.25, 0.5, 0.75]) {
+            assert!((c - want).abs() <= 1e-15, "{c}");
+        }
     }
 }
