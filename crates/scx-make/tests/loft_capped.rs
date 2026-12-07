@@ -409,3 +409,40 @@ fn a_square_to_a_circle_of_quarter_arcs_skins_each_arc_as_one_span() {
     // between the circle's cylinder and the square's prism
     assert!(volumes[0] > PI * 100.0 * 20.0 && volumes[0] < 400.0 * 20.0);
 }
+
+/// A hole circle given on a plane facing the other way (PF1705, SolidCraft 12-07): a square of
+/// half-width 20 with a bore of radius 5, lofted straight up 20, the top's circle the bottom's
+/// curve set on a frame whose normal is -z (either x axis, either sense). The bore stays
+/// straight, so the solid is the prism `(1600 - 25 pi) 20`; a quarter-turned pairing twists the
+/// bore into a ruled hyperboloid and grows the solid.
+#[test]
+fn a_hole_on_an_opposite_frame_stays_straight() {
+    let want = (1600.0 - 25.0 * PI) * 20.0;
+    let on = |z: f64, normal: Vec3, x: Vec3, sense| {
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), normal, x).unwrap();
+        let c = Circle::new(frame, Length::from_mm(5.0), sense).unwrap();
+        vec![PatchSide::new(
+            Curve::Circle(c),
+            Extent1d::new(0.0, TAU).unwrap(),
+        )]
+    };
+    let bottom = on(0.0, Vec3::Z, Vec3::X, Sense::Reversed);
+    for (normal, x, sense) in [
+        (Vec3::Z, Vec3::X, Sense::Reversed),
+        (-Vec3::Z, Vec3::X, Sense::Forward),
+        (-Vec3::Z, Vec3::Y, Sense::Forward),
+        (-Vec3::Z, Vec3::X, Sense::Reversed),
+        (Vec3::Z, Vec3::Y, Sense::Forward),
+    ] {
+        let sections = [
+            vec![square_at(20.0, 0.0), bottom.clone()],
+            vec![square_at(20.0, 20.0), on(20.0, normal, x, sense)],
+        ];
+        let m = built_loops(&sections, 1);
+        let got = volume(&m.body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{normal:?} {x:?} {sense:?}: {got} vs {want}"
+        );
+    }
+}

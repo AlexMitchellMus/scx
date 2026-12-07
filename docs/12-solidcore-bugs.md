@@ -1874,6 +1874,15 @@ Evidence: the pin's source at the current pin, read with `create_canonical`'s kn
 
 Evidence: pin probe (blend-rails2), `FilletSession::prepare_per_edge_constant_radius` with `Linear` on `K`: `box_diff_cyl`'s body with the groove's end arcs chamfered 0.05 to 1.5 over the other edges rounded 0.1, and an L-shaped step (`[-5, 5]^3` less `[0, 6]^3`) with its step edge chamfered 0.3 and 1.0 over 0.5 rounds: all refuse at `calc_corner_edge_geom`. The same bodies with `K` rounded build (953.650086638743 for the groove at 1.0; 868.590427536917 for the step at 0.3 over 0.5).
 
+### `loft-circle-seam-twists`
+
+**The pin's loft pairs a one-curve closed section by where its curve was begun, so a circle on a frame turned a quarter about the loft gives a twisted wall.** `create_skin_from_faces_traced` (`p3/construct.rs`) moves a section's start (`align_section_loop`) only where its plane turns from the one before or faces back; on parallel sections it keeps the caller's pairing "byte for byte". A section that is one closed curve (a circle) has no joint, so its start is only the circle's reference direction. The pin's `loft` with a square of half-width 20 holding a bore of radius 5, lofted straight up 20, the bottom circle on axis -z from +x and the top one on axis -z (or +z) from +y, gives 30952.802448803406 for the prism's 30429.2036732051: the bore is a ruled hyperboloid a quarter turn twisted. The same call with the top circle from +x gives 30429.203673205106.
+- The truth: the two circles are the same bore's ends; a circle's start carries no pairing, and the straight bore is the solid asked for.
+- scx (row `PF1705`, make-sc1 slice 1): `scx_make::loft` starts a section that is one curve at its knot nearest the section before on parallel sections too (sections with joints keep the caller's pairing, as the pin does); and the nearness is read at the same fraction of each curve's domain, as the pin's `align_section_loop` reads it (scx compared raw parameters, so a turned-round circle on its negated domain was also started a quarter turn off). `scx-make loft_capped::a_hole_on_an_opposite_frame_stays_straight` holds five frames of the top circle at the prism's volume.
+- Not covered: a circle whose reference is turned by other than a quarter turn has no knot at the right place, so its wall keeps that part of the twist (both kernels).
+
+Evidence: pin probe (make-sc1) of solidcore-ops `loft` with `Curve::Arc` sections at the current pin (research 88, "make-sc1 slice 1 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
