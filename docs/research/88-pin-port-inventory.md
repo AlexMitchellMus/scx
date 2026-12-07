@@ -56205,6 +56205,41 @@ Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_prov
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 
+## ledger-surface-6 port slice 2 as built (12-06)
+
+Ledger and one test: the procedural blend definition rows the repin left partial or unmapped (`surface/procedural_blend.rs`, `exact.rs`, `convert.rs`, `offset.rs`). The repin's changes there are four: #25564 (a chamfer's signed offsets), #17875/#25389 (a chamfer round a circle keeps its definition, to the cone's apex), "Certify geometry" off (#26512, #26622) and #24991/#25578 (a moved offset face proved only when read).
+
+- `ProceduralBlend::create` -> ported (`Blend::new`'s signed `Size::Offsets` with `Section::Chord`, PF1864); `convert::to_record_at` -> ported (scx-record writes the signed offsets as asked).
+- `exact::chord_sizes_match` -> replaced by `exact::Analysis::chord` (the chord oriented by the wedge's corner; the signed offsets are the definition, nothing derived is stored beside them). `ExactRound::chord`, `ExactRound::recertify` -> replaced (the circle chord is `exact::circle_chord` and `scx_blend::closed::{chord, apex}`, on main; scx has no uncertified mode, and builds exact rounds on their analytic surface, never a net to recertify).
+- `exact::own_chord`, `ExactRound::circle_chord_distance` -> not needed: they read a circle-class chamfer's traced net back as its cone or plane and measure it from the class's; scx's face is that surface.
+- `convert::definition_surface` -> replaced (its repin changes are the fast read, PF1433 deferred, and the proof memo, not needed: scx proves on read). `convert::proved_offset` -> replaced by `Offset::transformed` (a move carries the bound, no proof) and `Offset::from_written` (the reader's proof). `convert::adopt_unchecked_offset` -> not needed (fast mode, PF1433).
+- `offset::exact_offset` -> replaced by `Blend::offset` through `scx_offset::blends` (the round made again on the moved supports, as ledger-blend-6 decided `canal_of_radius`).
+- `ExactRound::create` stays partial with a new note: the Conic, ConicPair and NodalQuartic classes are PF929 (post-parity, ruled EXACT RATIONAL ROUNDS 12-06).
+- Not decided here: `chamfer::ChamferDefinition::holds` (partial; its fit-size question was routed to main by ledger-surface-4).
+
+Tests: scx-record `a_chamfer_of_signed_offsets_keeps_its_signs` (the pin's `a_chamfer_with_a_zero_normal_offset_round_trips` and `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`: signed, zero and negative-zero offsets read back to the bit). Not portable: the pin's half that edits the stored distances and expects a refusal (scx stores no distances beside the signed offsets), and `a_chamfer_record_retains_which_side_of_each_foot_its_centre_lies_on` (the same check on the exact round's record). The #17875 body tests are on main (pole_rim, delete_chamfer). None removed.
+
+sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-6 port slice 3 as built (12-06)
+
+Ledger only, 5 rows (593 pin loc):
+
+- `GnSectionFsg::build` (section.rs, 574 loc) partial -> ported
+  (`scx_surface::blend::section::area::certified`). The repin's only change to it (#25564,
+  the chamfer's signed lengths passed into the definition) is `Blend::new`'s signed
+  `Size::Offsets` with `Section::Chord` (PF1864); slice 2's scx-record test keeps the signs.
+- `Surface::certified_hull` and `BSplineSurface::piece_points` unmapped -> replaced
+  (`scx_surface::hull::Surface::hulls_over`). Their one pin caller, the validation's
+  `surface_cell_hull`, is already replaced by `scx_check::tube` over `Surface::box_over`,
+  which boxes the analytic kinds directly instead of making a NURB first.
+- `Surface::polar_memo` and `ContinuityMemo::polar` not-ported -> replaced: accessors of
+  `PolarMemo`, whose own rows are replaced by scx-surface's certified boxes.
+
+What stays open in this area's share, all deferred by earlier rulings: `eval::sphere`
+`refine_circle` and `circle_gap_bound` (PF1389), `eval::collapse::CollapseBounds::of` and
+the `certified_line` net memo (post-parity perf), `ExactRound::create` (PF929, the rational
+exact rounds) and `ChamferDefinition::holds` (PF1897, ledger-blend-11).
 ## ledger-offset-5 port slice 1 as built (12-06)
 
 Offset area, pin files `offset_executive/p2.rs`, `p1.rs`, `reach.rs` (rows new at the re-pin
