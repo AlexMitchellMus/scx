@@ -52985,6 +52985,34 @@ No pin function (the pin fits its blend net through stations; this is scx's cert
 - Cost (whole difftest run for the one case, release, one pinned core, instructions:u): booleans/1140#6 main 462.7G -> 70.2G, still built sampled (owed NurbsEdgeFoot). The pin's figure on record is 41.0G (PF1010, not measured again), so scx is 1.71x the pin on that figure; the rest is PF1010.
 - Tests: `general::loops::tests::an_edge_along_a_coincident_stretch_is_undecided_at_its_first_floor_box` (new: a line of a ruled sheet along the same sheet, touch None within 64 boxes; 33 now, 55 halving by image width). PF1256 part 2 tests green: survey `the_steinmetz_pair_on_symmetric_extents_crosses_at_both_nodes`, split_nurbs `a_nurbs_face_by_a_nurbs_tube_tangent_at_a_crossing_and_a_plane`; scx-ssi's test program passes whole (420); t_rig passes locally. None removed.
 - retries: none. slow-downs: none measured (1140 is 6.6x cheaper); no work added. sampled: none. solidcore bugs: none. pin-shape: none (the pin has no edge-touch solve).
+## PF1689 mass-perf3 slice 1 as built (12-06): the edges' turning points
+
+mass-perf2 left the screw's tight box spending most of its time on its four helix edges. Each is a rational quadratic of 323 arcs, and `curve_max` searched it from the whole interval by halving: `hull_scan`, which reads each span's control hull once, took only polynomial B-splines, and in the cells that held a turning point the search halved one bit at a time down to the tolerance. The pin solves for those points (`curve::curve::turning::add_turning_points`, the roots of `C' . e`). Two changes in `scx-bodyq/src/tight.rs`:
+
+- **`hull_scan` reads rational spans too.** A rational span lies in its control points' hull, since `NurbsCurve` holds its weights positive. So only the arcs whose hull top passes the best known value by more than the tolerance are searched.
+- **Interval Newton on the slope** (`turning_step`). In a cell of one span (no knot inside, so `g = C' . e` is smooth) whose slope encloses 0 and whose range is wider than the tolerance, the enclosure of `g' = C'' . e` is read over the cell:
+  - Rising: the cell holds no largest value of its own, so it is dropped as a monotone cell is.
+  - Falling: the one zero lies in `m - g(m) / g'(cell)`. An empty meet with the cell drops it. A meet at most half the cell replaces it: the coordinate rises up to the meet and falls after it, so the cell's largest is inside the meet.
+  - Anything else (a knot inside, `g'` holding 0, a wider meet) halves as before.
+
+  The step is certified, with outward-rounded intervals, and converges quadratically.
+
+The boxes are as tight or tighter: the coil's sides were up to 4.7e-9 past the closed form plus the pad, and are now within 1.7e-11. The screw's were within 4.4e-9, and are now within 3.7e-12. The taper is unchanged.
+
+`tight_body_box` alone, release, one pinned performance core of one host. Figures are `instructions:u` per call: 10 calls, less the same run with none, best of 3. Pin times are mass-perf1's (`SmBrep::CalculateTightBoundingBox`, another host):
+
+| case | main | branch | branch time | pin |
+|---|---|---|---|---|
+| coil (2 mm circle 20 out, pitch 8, 3 turns) | 0.664e9 | 0.331e9 | 0.014 s | 0.0044 s |
+| square-section screw (pitch 4, 5 turns) | 2.283e9 | 0.936e9 | 0.035 s | 0.013 s |
+| tapered extrude of four cubics (5 deg) | 0.601e9 | 0.600e9 | 0.020 s | 0.0004 s |
+
+With hull_scan alone, the coil was 0.342e9 and the screw 1.034e9. The edges now take about 1 of 17.7 ms on the coil, 6.4 of 41 ms on the screw and 0.2 of 20 ms on the taper. What remains is the faces' interior search (`interior_max`), which halves cells in two parameters down to the tolerance around each interior extreme.
+
+- mapping: `curve::curve::turning::Curve::add_turning_points` -> `scx_bodyq::tight::turning_step` (replaced: certified interval Newton on the slope within one span; the pin isolates the roots by Bezier subdivision of the derivative's numerator). The tight box's other curve uses are unchanged.
+- tests: added `tight_turning_tp::a_coils_rational_edge_is_boxed_by_its_turning_points_in_a_few_cells`. It is a three-turn coil-like rational quadratic of 24 arcs, boxed to its closed form under a budget of 256 cells, where main needed over 4096. None removed. The pin's turning.rs tests (peaks where the curve nearly stops, heavy weights, unclamped curves, two-ulp spans) are already covered by the other `tight_turning_tp` cases, which pass unchanged.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: none. A cell about to be halved first reads `C''` over it and `C'` at its middle; on every case above that costs less than the halvings it saves.
 
 ## PF1754 as built (12-06, planar-pf1 slice 1): a closed section cut at its start keeps to its domain
 - pin `solidcore::prism::section::plane_section_regions` -> `scx_boolean::section::plane_section_regions` (whole; this slice closes the gap PF1741 left on a NURBS wall open by a hair). Ledger note added.
