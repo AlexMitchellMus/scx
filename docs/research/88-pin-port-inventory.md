@@ -54746,3 +54746,12 @@ Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_build
   - scx-step `nurbs::a_stop_set_during_a_build_ends_it_promptly`.
   - None removed.
 - sampled: none. retries: none. slow-downs: none added (closing a piece only ends searches sooner; the rounding is read only for a piece about to be halved); case-cost left to the batch. solidcore bugs: none. pin-shape: none (the pin's inversion is not certified).
+
+## step-hang1 slice 2 as built (12-06, area-step-hang1-2): PF1836, an edge past a spline patch's end within the stated uncertainty
+
+- The case of slice 1, once its searches end, was refused `step_edge_past_patch`. The pin builds it closed. The face is a three-sided bicubic patch; one of its edges is an ellipse whose feet run about 1.6e-3 of the parameter past the patch's end (within the pin's `MAX_EXTENSION` of the end span), and which lies up to about 2e-3 mm off the patch even continued. The file states 0.01 mm.
+- The pin (`assembly/extend.rs`, `extended`) continues the patch to the box of the face's pcurves and lets the edge's tolerance take the gap. scx (`Assembler::continued_patch`) kept a continuation only where every off edge was then within the zone, so this edge, brought nearer but not within the zone, was refused.
+- Now an edge counts as on the continued patch within the allowance (the stated uncertainty, never below the zone), as everywhere else in the gap pass. `continued_patch` returns each off edge's gap on the continued patch, and the gap pass keeps it as that edge's gap (recorded as its accuracy) instead of clearing it. Dropping an end keeps the smaller patch only where no edge's gap grows past its bracket (half the zone). `PastPatch` is refused only where the whole continuation still leaves an edge past the allowance.
+- On the case: built closed, 150 faces, in about 21 s and 20 MB peak (the pin: 2.8 s, 61 MB). The time is the gap pass's and pcurve fit's nearest-point searches and Bernstein products, a slow-down against the pin to row separately.
+- Tests: scx-step `analytic::an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch` (arcs 2e-3 mm off the tube running past the patch's start: built and continued at 0.01 mm stated, refused `PastPatch` at 1e-7 mm; it fails on slice 1). None removed.
+- sampled: none. retries: none. slow-downs: none added by this slice (the continuation's gaps were already proved; they are kept, not recomputed); the case's 7x against the pin is the existing search cost, for an SD row. solidcore bugs: none. pin-shape: none.

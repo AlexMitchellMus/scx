@@ -1035,7 +1035,7 @@ impl<'a> Assembler<'a> {
                 }
                 r => r?,
             };
-            if let Some(s) = continued {
+            if let Some((s, gaps)) = continued {
                 if let Some(f) = self.faces.get_mut(fi) {
                     f.surface = s;
                     // The source's pcurves are in the surface's uv as given.
@@ -1044,10 +1044,11 @@ impl<'a> Assembler<'a> {
                 self.notes.push(Note::PatchContinued {
                     face: self.faces.get(fi).map_or(0, |f| f.entity),
                 });
+                // Each edge that was off keeps its gap on the continued patch.
                 for ((_, id, ..), per) in edges.iter().zip(found.iter_mut()) {
-                    if list.iter().any(|o| o.1 == *id) {
+                    if let Some(k) = list.iter().position(|o| o.1 == *id) {
                         for slot in per.iter_mut().filter(|x| x.0 == fi) {
-                            slot.1 = None;
+                            slot.1 = gaps.get(k).copied().flatten();
                         }
                     }
                 }
