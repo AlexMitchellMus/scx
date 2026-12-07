@@ -995,3 +995,35 @@ fn a_curved_end_face_at_the_short_end() {
         vol(&out)
     );
 }
+
+/// Row PF1984: the back leaning in (lean -0.25, drop 4), its edge rounded 1. The round ends on
+/// the upright's end plane `x = 10`, the wall squarer to the edge, and takes the prism between
+/// `x = 10` and `x = 14` (0.814222323155). The pin ends it on the upright's back `y = 17.9`
+/// instead, carried down below the top (`bug:blend-end-wall-by-order-round-the-vertex`): it
+/// takes 0.714570823 (pin probe, 303f928276) and leaves the round's part across that plane
+/// standing, a square edge along the chamfer from the corner to (13.416, 17.9, 25.584).
+///
+/// The upright's back bowed out or in (radius 50 or 200, row LB54) is the same body at and
+/// below the top, and its tangent plane at the corner is `y = 17.9`: the round ends on
+/// `x = 10` the same, beside the curved back (`free_cap::walls`). The free cap square to the
+/// edge took 0.836426536 there before. The pin takes 0.721486513 bowed out at radius 50, and
+/// refuses it bowed in (`ExecutiveStepFailed`).
+#[test]
+fn a_back_leaning_in_ends_its_round_on_the_squarer_wall() {
+    for at in [At::world(), At::turned()] {
+        for (variant, r) in [(0, 0.0), (1, 50.0), (1, 200.0), (3, 50.0), (3, 200.0)] {
+            let what = format!("lean -0.25 variant {variant} radius {r}");
+            let b = if variant == 0 {
+                at.body([-0.25, 0.25], 4.0)
+            } else {
+                at.curved([-0.25, 0.25], 4.0, variant, r)
+            };
+            let e = at.edge(&b, [-0.25, 0.25], 4.0, 1, 1.0);
+            let out = blended(&b, &[e], 1.0, true).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_eq!(counts(&out), [13, 30, 19], "{what}");
+            let removed = at.section(-0.25, 4.0, 1.0, true) * at.length(-0.25, 4.0);
+            assert!((removed - 0.814_222_323_155).abs() < 1e-9, "{removed}");
+            assert_solid(&out, vol(&b) - removed, &what);
+        }
+    }
+}
