@@ -205,7 +205,7 @@ fn characteristic_one(surface: &Surface, d: Vec3) -> Option<Surface> {
         Surface::Cone(k) => {
             // the axis the radius grows along, and the slope by which it grows
             let z = k.frame().z().as_vec();
-            let t = k.slope();
+            let t = slope_up(k);
             let dz = d.dot(z);
             let perp = d - z * dz;
             let p = perp.length();
@@ -372,6 +372,13 @@ fn outward(face: Face<'_>, p: Point3, cx: &Cx<'_>) -> Result<Option<Vec3>, Sweep
     }))
 }
 
+/// The cone's slope up its frame's `z`: the radius grows by this per unit of height along
+/// `frame.z`. The surface's `v` runs along `z` times its sense, so a reversed cone's stored
+/// slope is the opposite (`Cone::point`: `O + (r + k v) D + v s z`).
+pub(crate) fn slope_up(k: &scx_surface::Cone) -> f64 {
+    k.slope() * k.sense().sign()
+}
+
 /// The pin's `bulges_out`: a face of `surface` with the material inside it, its outward
 /// normal at `p` being `n`: a plane, or a cylinder, cone or sphere with the material inside.
 fn bulges_out(surface: &Surface, p: Point3, n: Vec3) -> bool {
@@ -388,7 +395,7 @@ fn bulges_out(surface: &Surface, p: Point3, n: Vec3) -> bool {
             let z = k.frame().z().as_vec();
             let r = p - k.frame().origin();
             let radial = r - z * r.dot(z);
-            n.dot(radial - z * (k.slope() * radial.length())) > 0.0
+            n.dot(radial - z * (slope_up(k) * radial.length())) > 0.0
         }
         _ => false,
     }
@@ -411,7 +418,7 @@ fn edge_turn_constant(curve: &Curve, surfaces: [&Surface; 2]) -> bool {
                 Surface::Cylinder(c) => d.cross(c.frame().z().as_vec()).length() <= UNIT,
                 Surface::Cone(k) => {
                     let z = k.frame().z().as_vec();
-                    let apex = k.frame().origin() - z * (k.radius().mm() / k.slope());
+                    let apex = k.frame().origin() - z * (k.radius().mm() / slope_up(k));
                     let off = apex - start;
                     off.cross(d).length() <= UNIT * (1.0 + off.length())
                 }
@@ -766,5 +773,69 @@ mod tests {
         assert!(!edge_convex(Vec3::Z, -Vec3::Y, -Vec3::X, true));
         // tangent faces are convex
         assert!(edge_convex(Vec3::Z, Vec3::Z, Vec3::X, true));
+    }
+
+    /// A cone's characteristic under a slide holds its silhouette: the plane through the
+    /// apex and the two rulings where the normal is square to the slide, for either sense
+    /// and either sign of the half-angle (a reversed cone's `v` runs down its frame's `z`;
+    /// the mirrored frustum of the sweep relations cut a reversed cone in two hyperbolas
+    /// with a plane through the point the apex would be if it were not).
+    #[test]
+    fn a_cones_characteristic_holds_its_silhouette_in_either_sense() {
+        use scx_num::units::Length;
+        use scx_num::vector2d::Point2;
+        use scx_surface::Cone;
+        let frame = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.2, -0.3, 1.0),
+            Vec3::new(1.0, 0.0, -0.2),
+        )
+        .unwrap();
+        let d = Vec3::new(3.0, -1.0, 2.0).normalized().unwrap().as_vec();
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for half in [0.38, -0.38] {
+                let k = Cone::new(frame, Length::from_mm(4.0), half, sense).unwrap();
+                let Some(Surface::Plane(cut)) = characteristic_one(&Surface::Cone(k), d) else {
+                    panic!("no plane for {sense:?} {half}");
+                };
+                let n = cut.frame().z().as_vec();
+                let off = |p: Point3| n.dot(p - cut.frame().origin());
+                assert!(
+                    off(k.pole().point).abs() < 1e-9,
+                    "{sense:?} {half}: apex off"
+                );
+                // the silhouette at two heights: the roots in u of normal . d, by bisection
+                let mut found = 0;
+                for v in [-2.0, 1.5] {
+                    let g = |u: f64| k.normal(Point2::new(u, v)).unwrap().as_vec().dot(d);
+                    let steps = 720;
+                    for i in 0..steps {
+                        let (mut a, mut b) = (
+                            f64::from(i) / f64::from(steps),
+                            f64::from(i + 1) / f64::from(steps),
+                        );
+                        if g(a).signum() == g(b).signum() {
+                            continue;
+                        }
+                        for _ in 0..60 {
+                            let m = 0.5 * (a + b);
+                            if g(a).signum() == g(m).signum() {
+                                a = m;
+                            } else {
+                                b = m;
+                            }
+                        }
+                        let p = k.point(Point2::new(a, v));
+                        assert!(
+                            off(p).abs() < 1e-9,
+                            "{sense:?} {half}: silhouette off by {}",
+                            off(p)
+                        );
+                        found += 1;
+                    }
+                }
+                assert_eq!(found, 4, "{sense:?} {half}");
+            }
+        }
     }
 }

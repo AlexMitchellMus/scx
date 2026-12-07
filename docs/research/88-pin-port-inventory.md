@@ -59618,6 +59618,32 @@ Area offset (successor of ledger-offset-27). Step walls over a closed ellipse.
 - Cost (instructions:u, one pinned core, best of 3, op alone): the washer at 1.5 was refused (Cap) and now builds at 37.0M, against the pin's 1060.0M (0.03x); at 1.2 38.1M against the pin's 1143.6M. Washer r 0.5 (no Off chain) does not reach `turned_off`.
 - LB46 slice 2 (the pin's edec178a46 both-sides sizing in `insert::reaching_fit`) is not in this slice. It stays on branch area-ledger-blend46-2 because no case reaches its NotLine arm: the bar and the washer now build, and a tube cut by a slanted slab refuses Rollover. The ledger row `untraced_round_leaves_its_face` goes back to partial.
 - sampled: none new (`wholly_off_face` is the pin's existing sampled judge, already in use by `reaching_fit`). retries: none; `turned_off` is decided once per turned round, before any end cut or region is built. slow-downs: a turned round whose chain is Off on one face now runs the judge (seven section solves) once; not measured separately on a case that built before (none found in the turned/crease/notch test files, 221 tests). Corpus case-cost not run: batch case-cost by the coordinator. solidcore bugs: `pin-round-refuses-past-trace-domain` (new). pin-shape: none.
+
+## ledger-sweep-9 slice 1 as built (12-06, area-ledger-sweep9-1): a reversed cone's characteristic
+
+LSW8-1 as first built (the procedural extrusion past a quarter turn) made the sweep relations'
+`frustum across` build (refused `NeedsFit` before), and its mirrored copy then refused. The cause was not
+the route: the mirror carries the frustum's cone to a reversed one (negative half-angle, `Sense::Reversed`),
+and three slide routes in scx-make read the cone's stored slope as its slope up the frame's `z`. A cone's `v`
+runs along `z` times its sense (`Cone::point`: `O + (r + k v) D + v s z`), so for a reversed cone they put
+the apex on the wrong side. `sweep_envelope::characteristic_one` then cut the cone with a plane through that
+point, in two hyperbolas instead of the two silhouette rulings, and the slid hyperbola had no exact pcurve on
+its NURBS sheet. (c1031a600 moved the extrusion's threshold to a half turn, which put `frustum across` back
+to refused in all four maps.)
+
+- `sweep_envelope::slope_up`: the slope up the frame's `z`, `k * s`; used by `characteristic_one`,
+  `bulges_out`, `edge_turn_constant` (sweep_envelope), `Quadric::of` (sweep_solid) and the turn route's
+  `Profile::Cone` (sweep_turn_faces), each of which works in the frame's `z`.
+- Then the extrusion's threshold back to a quarter turn (a second commit): with the cone fixed,
+  `frustum across` builds in all four maps and every relation holds (64 held, 0 broken, 8 not judged, was
+  60/0/12). LSW8-1's t_rig check with the quarter-turn rule: booleans and sweeps lines identical to main
+  9e699699d.
+- Mapping: none moved (a fix to ported code: the pin's `characteristic`, `bulges_out`, `edge_turn_constant`).
+- Tests: unit test `sweep_envelope::tests::a_cones_characteristic_holds_its_silhouette_in_either_sense`
+  (both senses, both half-angle signs: the plane holds `Cone::pole` and the silhouette points, found as the
+  roots of `n . d` by bisection at two heights; fails on the old slope); relations
+  `a_sweep_of_a_moved_body_is_the_moved_sweep` now judges and holds `frustum across` in all four maps.
+- sampled: none. retries: none. slow-downs: none (one multiply). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-53 slice 2 as built (12-06): PF1244, a constant radius beside variable laws at a corner
 
 - `solidcore::blend::fillet_corner::p3::FilletCorner::create_corner_patch_default -> scx_blend::law_ball::solve, scx_blend::law_coons::solve (partial: five- and six-sided corners left)`.
