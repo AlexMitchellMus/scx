@@ -58750,3 +58750,39 @@ Builder ledger-ssi-8, branch `area-ledger-ssi8-1`. Row: the last open part of th
 - Cost: one stable sort of the starts per rim step (a handful of points). sampled: none (the step's answer owes
   `BoundaryCurve` as before). retries: none. slow-downs: none measured; the added work is the sort. solidcore
   bugs: none. pin-shape: none.
+
+## ledger-ssi-8 port slice 2 as built (12-06)
+
+Builder ledger-ssi-8, branch `area-ledger-ssi8-2` (on slice 1). Row: the boundary plane test's shared stretch on rims
+of different knots (coordinator ruling 12-07: option (a), exact common basis; no fit; refuse typed otherwise).
+
+- `p2::SurfaceIntersector::do_boundary_plane_test` -> `scx_ssi::general::plane::one_curve` (partial: unproved meetings
+  left, as before). The pin trims the first rim to the stretch whatever the second's parameters and leaves the second
+  pcurve to its later drop. scx answered a shared stretch only for rims on one knot vector. Now, for rims on different
+  knots:
+  - the second rim's domain is mapped affinely onto the first's (`scx_nurbs::mapped_parameter`), and only where every
+    knot's image is exact (`maps_exactly`: `(k' - a)(d - c) = (k - c)(b - a)` by `two_sum`/`two_prod`), so the mapped
+    rim is the same curve;
+  - each rim is cut into Bezier pieces at every knot either has (Boehm's insertion up to its degree), and the lower
+    degree's pieces are raised by `bezier::elevate` (not `NurbsCurve::elevate`, whose knot removal is bounded only by
+    `ELEVATION_ERROR` = 1e-7 of the largest coordinate, wider than the bar on unit cases);
+  - piece by piece the distance is the points' and weights' differences (`apart`, `reweighed`), plus each rim's
+    rounding (`Pieces`: `gamma(16 L + 4) M` for `L` insertion levels, then `(1 + gamma(3))` carried and
+    `gamma(2 (p + t) + 8) M` for the raise, rational points moved as `moved`, the formula `cut` already used, now
+    shared). The answer stands where the total is within a quarter of the coincidence; the second pcurve is the
+    second rim's iso line at the mapped parameter.
+  - Otherwise `NotOneCurve::Map` (no exact map), `Basis` (unclamped, an insertion or raise refused) or `Apart`, and
+    the pair goes on to the survey as before.
+  - Rims on one knot vector take the old path unchanged (bits unchanged).
+- Tests (scx-ssi `general::tests::plane`): `rims_of_one_curve_on_different_knots_are_one_rim` (the arch
+  `y = 0.3 (1 - x^2)` refined at 1/2, raised to degree 3, over [0, 2], over [5, 6], refined over [0, 4]; one branch,
+  both orders, each point on the closed form to 1e-14, pcurves on the rims to 1e-14, bound within a quarter of the
+  zone); `rims_on_different_knots_that_are_not_one_curve_are_refused` (knot 0.3 over [0, 3] onto 0.1 over [0, 1]:
+  `Map`; another parabola raised a degree: `Apart` and no branch; the five same-curve pairs: gap at most 1e-14). The
+  pin has no test of this branch. Removed: none.
+- Corpus: no known case reaches it (booleans/1140's were on one knot vector, answered by slice 2 of ledger-ssi-7);
+  local t_rig in the slice report.
+- Cost: only pairs whose rims differ in knots and share a proved stretch do the extra work (insertions and raises of
+  two rims, O(n p) each); those pairs went to the survey before, which costs more. Not measured on a corpus case: none
+  reaches it. sampled: none. retries: none. slow-downs: none measured (the added work above). solidcore bugs: none.
+  pin-shape: none.
