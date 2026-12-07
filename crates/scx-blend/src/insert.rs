@@ -2577,6 +2577,20 @@ fn blend_turned(
             Ok(None) => e,
             Err(stopped) => stopped,
         }),
+        // a round wholly off one of its faces whose links the analytic roll does not take
+        // (the pin's `untraced_round_leaves_its_face` after its trace finds no point, #18506):
+        // refused as too large where the largest ball still reaching that face across its side
+        // edges names a size, else as it is
+        Err(e @ InsertError::Unrolled { .. }) if wholly_off(&e).is_some() => {
+            let Some((face, edge)) = wholly_off(&e) else {
+                return Err(e);
+            };
+            Err(match reaching_fit(body, asks, face, edge, cx) {
+                Ok(Some(refused)) => refused,
+                Ok(None) => e,
+                Err(stopped) => stopped,
+            })
+        }
         Err(e @ InsertError::Unrolled { .. }) if leaves(&e) => Err(
             match corners_fit(body, asks, &shared_vertices(body, asks), cx) {
                 Ok(Some(refused)) => refused,
@@ -2851,6 +2865,77 @@ impl LeastFit {
 /// Whether `e` is a rail that leaves its face before the run's end ([`Overflow::Leaves`]).
 fn leaves(e: &InsertError) -> bool {
     matches!(e, InsertError::Unrolled { overflow, .. } if matches!(**overflow, Overflow::Leaves { .. }))
+}
+
+/// The face and edge of a round wholly off that face ([`Overflow::Off`]) whose links the
+/// analytic roll does not take ([`RollWhy::NotLine`]).
+fn wholly_off(e: &InsertError) -> Option<(FaceId, EdgeId)> {
+    match e {
+        InsertError::Unrolled {
+            overflow,
+            why: RollWhy::NotLine { .. },
+        } => match **overflow {
+            Overflow::Off { face, edge, .. } => Some((face, edge)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The pin's sizing of `untraced_round_leaves_its_face` (#18506): the round of `asks` on
+/// `edge`, a constant ball wholly off `face`, sized by the largest ball that still reaches
+/// that face across its side edges ([`crate::fit::largest_reaching_face`]); where the round
+/// is past that by more than its edge's accuracy, the refusal [`InsertError::TooLarge`] naming
+/// it less the pin's fit margin ([`crate::plan::FIT_MARGIN`] accuracies), at the face and side
+/// edge point. Only where the ball's contact is off that face at every section judged
+/// between the edge's ends ([`crate::fit::wholly_off_face`], the pin's judge), and only where
+/// at the size named it is not (scx's check; the pin names it regardless). `None` where
+/// it is not a constant round, `face` is not one of its ball's, its contact is on that face
+/// at some section, or no ball reaches the face.
+fn reaching_fit(
+    body: &Brep,
+    asks: &[BlendAsk],
+    face: FaceId,
+    edge: EdgeId,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
+        return Ok(None);
+    };
+    let crate::Size::Radius(r) = &ask.size else {
+        return Ok(None);
+    };
+    let own = r.mm();
+    let mut budget = cx.budget();
+    let Some((ball, _)) = edge_ball(body, edge, own, &mut budget, cx.stop)? else {
+        return Ok(None);
+    };
+    let (Some(rail), Some(blended)) = (ball.faces.iter().position(|f| *f == face), body.edge(edge))
+    else {
+        return Ok(None);
+    };
+    let accuracy = crate::chain::accuracy(body, blended);
+    // the pin's judge: off that face at every section between the edge's ends
+    if !crate::fit::wholly_off_face(body, &ball, rail, own, accuracy, &mut budget, cx.stop)? {
+        return Ok(None);
+    }
+    let Some((fit, site)) =
+        crate::fit::largest_reaching_face(body, edge, &ball, rail, own, &mut budget, cx.stop)?
+    else {
+        return Ok(None);
+    };
+    // a size the round is still wholly off the face at is no fit (beyond the pin, which names
+    // it: past a slanted slot the ball reaching a side edge still has its contact off the face
+    // all along, `chain_beside_a_window`)
+    let named = fit - crate::plan::FIT_MARGIN * accuracy;
+    if named > 0.0
+        && crate::fit::wholly_off_face(body, &ball, rail, named, accuracy, &mut budget, cx.stop)?
+    {
+        return Ok(None);
+    }
+    let mut least = LeastFit::default();
+    least.offer(edge, own, fit, accuracy, site);
+    Ok(least.refusal())
 }
 
 /// The vertices two edges of `asks` share: where two asked rounds meet at a corner.

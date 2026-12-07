@@ -568,7 +568,7 @@ fn answer(
                 if reversed || over[0] != over[1] {
                     return Ok(None);
                 }
-                let Some(b) = branch(p, [&ca, &cb], over[0], swap) else {
+                let Some(b) = branch(p, [&ca, &cb], over[0], tol, swap) else {
                     return Ok(None);
                 };
                 out.branches.push(b);
@@ -579,19 +579,26 @@ fn answer(
 }
 
 /// The stretch `over` that the rims `c` of `p` share as a branch along the first, in the
-/// caller's order when `swap`; `None` where the rims are not one curve on one parameter (the
-/// same knots and weights), so that the second's pcurve is not that parameter.
+/// caller's order when `swap`; `None` where the rims are not on one basis (the same knots,
+/// both rational or both not), so that the second's pcurve is not that parameter. Weights a
+/// rounding apart (a circle's `sqrt(2) / 2` rounded on each side, `booleans/1140`) are one
+/// basis to within [`reweighed`], when that is within a quarter of `tol`.
 fn branch(
     p: [&Patch<'_>; 2],
     c: [&NurbsCurve<3>; 2],
     over: Extent1d,
+    tol: f64,
     swap: bool,
 ) -> Option<Branch> {
     let [ca, cb] = c;
-    if ca.knot_vector() != cb.knot_vector() || ca.weights() != cb.weights() {
+    if ca.knot_vector() != cb.knot_vector() {
         return None;
     }
-    // The rims' distance, by the partition of unity of their common basis.
+    // The weights' share held to the strips' bar (a quarter of the coincidence), so that the
+    // rims are one curve on one parameter to within it.
+    let reweighed = reweighed(ca, cb).filter(|&r| r <= 0.25 * tol)?;
+    // The rims' distance, by the partition of unity of their common basis: the points'
+    // differences, and the weights' (`reweighed`).
     let diff = ca
         .points()
         .iter()
@@ -605,6 +612,7 @@ fn branch(
             Ivl::from(d.hi.max(v.norm().hi))
         })
         .hi;
+    let diff = (Ivl::from(diff) + Ivl::from(reweighed)).hi;
     let round = |q: &Patch<'_>| {
         let size =
             q.n.points()
@@ -639,4 +647,47 @@ fn branch(
             on_surface: if swap { [on1, on0] } else { [on0, on1] },
         },
     })
+}
+
+/// A bound on how far the second rim `b` moves from the first `a` at each parameter for its
+/// weights alone, when both are on one knot vector: `0` where the weights are the same (or
+/// neither is rational), `None` where only one is rational or the weights are far apart.
+///
+/// With `b`'s weights `v_i = w_i (1 + e_i)`, `|e_i| <= e < 1`, its rational basis is
+/// `R'_i = R_i (1 + e_i) / (1 + sum_j R_j e_j)`, so `sum_i |R'_i - R_i| <= 2 e / (1 - e)`.
+/// Both bases sum to one, so `sum_i (R'_i - R_i) P_i = sum_i (R'_i - R_i) (P_i - X)` for any
+/// `X`: with `X` the middle of `a`'s control points' box, at most `2 e / (1 - e)` times that
+/// box's half diagonal. The points' own differences are the caller's (`sum_i R'_i (Q_i - P_i)`).
+fn reweighed(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<f64> {
+    let (wa, wb) = match (a.weights(), b.weights()) {
+        (None, None) => return Some(0.0),
+        (Some(x), Some(y)) if x == y => return Some(0.0),
+        (Some(x), Some(y)) if x.len() == y.len() => (x, y),
+        _ => return None,
+    };
+    let e = wa.iter().zip(wb).try_fold(0.0_f64, |m, (&w, &v)| {
+        (w > 0.0 && v > 0.0).then(|| m.max(((Ivl::from(v) - Ivl::from(w)) / Ivl::from(w)).mag()))
+    })?;
+    if e.is_nan() || e >= 1.0 {
+        return None;
+    }
+    let pts = a.points();
+    let (lo, hi) = pts.iter().fold(
+        ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+        |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1]), lo[2].min(p[2])],
+                [hi[0].max(p[0]), hi[1].max(p[1]), hi[2].max(p[2])],
+            )
+        },
+    );
+    let half = Vec3::new(
+        (Ivl::from(hi[0]) - Ivl::from(lo[0])) / Ivl::from(2.0),
+        (Ivl::from(hi[1]) - Ivl::from(lo[1])) / Ivl::from(2.0),
+        (Ivl::from(hi[2]) - Ivl::from(lo[2])) / Ivl::from(2.0),
+    )
+    .norm();
+    let share = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
+    let r = (share * half).hi;
+    r.is_finite().then_some(r)
 }

@@ -50,7 +50,11 @@
 //! surface's. The step makes the sag at most half the accuracy. A curve is the union of the
 //! arcs, linked through their crossings within a cell and by place across cells; its
 //! `deviation` is the largest vertex distance plus the sag, both ways (the silhouette
-//! between two vertices is a graph over the chord).
+//! between two vertices is a graph over the chord). Where the face is only C0 across a
+//! knot line (a crease, as a thread flank's arcs joined with a small turn), the two sides'
+//! crossings of that line may lie apart, the normal turning through the plane normal to the
+//! sight across the crease between them: that stretch of the line is a fold, part of the
+//! silhouette, and the curve runs along it (PF1935, `scx-ssi`'s `zeros::crease`).
 //!
 //! **Extrusions along the sight.** Before any square, the net is checked for an extrusion
 //! along `d` (PF1928): every ruling of a degree direction (the control points of a fixed
