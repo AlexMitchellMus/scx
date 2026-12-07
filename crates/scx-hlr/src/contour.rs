@@ -34,12 +34,17 @@
 //! θ = φd ± acos(q),   q = −da h / (|dρ| (ρc − R))
 //! ```
 //!
-//! (on one branch only, but both are split: an extra split changes nothing). A boundary edge
-//! of any other shape is named ([`Undecided::TorusEdge`]).
+//! (on one branch only, but both are split: an extra split changes nothing). A NURBS
+//! boundary edge (a torus cut by a plane or another surface) is crossed where the torus's
+//! implicit gradient along it is square to the view, found by halving its Bernstein form
+//! ([`nurbs_edge`]), and every candidate is split at those points too. A boundary edge of any
+//! other shape is named ([`Undecided::TorusEdge`]).
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::FaceId;
+use std::collections::BTreeMap;
+
+use scx_brep::{EdgeId, FaceId};
 use scx_curve::{Circle, Curve};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -48,9 +53,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Torus;
 
 use crate::error::HlrError;
-use crate::silhouette::{Candidate, Rim, SilhouetteCurve, Splitter, Undecided, whole_turn};
+use crate::silhouette::{Candidate, Rim, SilhouetteCurve, Splitter, Undecided, locate, whole_turn};
 use crate::tolerance::PARALLEL;
 use crate::view::{View, place_point, place_vec};
+
+pub(crate) mod nurbs_edge;
 
 /// Which branch of a torus's contour: the sign `σ` of its normal `σ (−da ρ̂ + k a) / s`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -166,13 +173,30 @@ enum Kind {
     Meridian(f64),
     /// The parallel at this height and radius.
     Parallel { h: f64, rho: f64 },
+    /// A NURBS edge, with the points near which the contour crosses it
+    /// ([`nurbs_edge::crossings`]).
+    Points(Vec<Point3>),
 }
 
 /// The kind of `rim` on the torus `(f, major, minor)`, within its `near`.
-fn kind(rim: &Rim<'_>, f: &Frame, major: f64, minor: f64) -> Result<Kind, Undecided> {
+fn kind(
+    rim: &Rim<'_>,
+    f: &Frame,
+    major: f64,
+    minor: f64,
+    crossed: &Crossed,
+) -> Result<Kind, Undecided> {
     let c = match rim.curve {
         Curve::Circle(c) => c,
-        Curve::Nurbs(_) => return Err(Undecided::NurbsEdge { edge: rim.edge }),
+        Curve::Nurbs(_) => {
+            return match crossed.get(&rim.edge) {
+                Some(Ok(t)) => Ok(Kind::Points(
+                    t.iter().map(|&t| rim.curve.point(t)).collect(),
+                )),
+                Some(Err(why)) => Err(*why),
+                None => Err(Undecided::NurbsEdge { edge: rim.edge }),
+            };
+        }
         _ => return Err(Undecided::TorusEdge { edge: rim.edge }),
     };
     let near = rim.near;
@@ -209,20 +233,33 @@ pub(crate) fn candidates(
     torus: &Torus,
     view: &View,
     rims: &[Rim<'_>],
+    crossed: &Crossed,
 ) -> Result<Vec<Candidate>, HlrError> {
     let f = torus.frame();
     let (major, minor) = (torus.major().mm(), torus.minor().mm());
     let d = *view.d();
     let (d1, d2, da) = (d.dot(*f.x()), d.dot(*f.y()), d.dot(*f.z()));
     let m = fmath::hypot(d1, d2);
-    let kinds: Result<Vec<Kind>, Undecided> =
-        rims.iter().map(|r| kind(r, f, major, minor)).collect();
+    let kinds: Result<Vec<Kind>, Undecided> = rims
+        .iter()
+        .map(|r| kind(r, f, major, minor, crossed))
+        .collect();
+    let points: Vec<Point3> = kinds
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|k| match k {
+            Kind::Points(p) => p.as_slice(),
+            _ => &[],
+        })
+        .copied()
+        .collect();
     let meridians = |kinds: &[Kind]| -> Vec<f64> {
         kinds
             .iter()
             .filter_map(|k| match k {
                 Kind::Meridian(t) => Some(*t),
-                Kind::Parallel { .. } => None,
+                Kind::Parallel { .. } | Kind::Points(_) => None,
             })
             .collect()
     };
@@ -252,7 +289,7 @@ pub(crate) fn candidates(
         if major > minor {
             out.push(circle(frame_at(o, e1, a)?, major - minor, splits)?);
         }
-        return Ok(out);
+        return Ok(with_points(out, &points));
     }
     if da == 0.0 {
         // Across the axis: the top and bottom circles, parametrised by θ, and the two
@@ -266,7 +303,7 @@ pub(crate) fn candidates(
             ks.iter()
                 .filter_map(|k| match k {
                     Kind::Parallel { h, rho } => Some(fmath::atan2(*h, rho - major)),
-                    Kind::Meridian(_) => None,
+                    Kind::Meridian(_) | Kind::Points(_) => None,
                 })
                 .collect::<Vec<_>>()
         });
@@ -274,13 +311,14 @@ pub(crate) fn candidates(
             let frame = frame_at(o + rho * major, rho, rho.cross(a))?;
             out.push(circle(frame, minor, parallels.clone())?);
         }
-        return Ok(out);
+        return Ok(with_points(out, &points));
     }
     let phi = fmath::atan2(d2, d1);
     let splits = kinds.map(|ks| {
         let mut s = Vec::new();
         for k in &ks {
             match *k {
+                Kind::Points(_) => {}
                 Kind::Meridian(t) => s.push(t),
                 Kind::Parallel { h, rho } => {
                     let q = -da * h / (m * (rho - major));
@@ -308,7 +346,22 @@ pub(crate) fn candidates(
             splitter: Splitter::Found(splits.clone()),
         });
     }
-    Ok(out)
+    Ok(with_points(out, &points))
+}
+
+/// Each NURBS boundary edge's crossings with the contour, by edge
+/// ([`nurbs_edge::crossings`]): its parameters, or why they are not decided.
+pub(crate) type Crossed = BTreeMap<EdgeId, Result<Vec<f64>, Undecided>>;
+
+/// `out` with each candidate split at its parameters of `points` too (the NURBS edges'
+/// crossings): an extra split changes nothing, so every candidate takes all of them.
+fn with_points(mut out: Vec<Candidate>, points: &[Point3]) -> Vec<Candidate> {
+    for c in &mut out {
+        if let Splitter::Found(Ok(s)) = &mut c.splitter {
+            s.extend(points.iter().map(|&q| locate(&c.curve, q).0));
+        }
+    }
+    out
 }
 
 /// Planes that cut the boundary edge `rim` of a torus face wherever the face's normal is
@@ -340,7 +393,9 @@ pub(crate) fn edge_planes(
     let (o, a) = (f.origin(), *f.z());
     let m = fmath::hypot(d1, d2);
     let mut out = Vec::new();
-    match kind(rim, f, major, minor)? {
+    match kind(rim, f, major, minor, &Crossed::new())? {
+        // Taken by the caller from [`nurbs_edge::crossings`].
+        Kind::Points(_) => {}
         Kind::Meridian(theta) => {
             let rho_d = fmath::cos(theta) * d1 + fmath::sin(theta) * d2;
             if fmath::hypot(rho_d, da) > PARALLEL {
