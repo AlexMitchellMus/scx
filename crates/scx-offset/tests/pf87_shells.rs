@@ -339,11 +339,11 @@ fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
 /// which have no closed form, so the volume is checked by inclusion and exclusion against
 /// the shell and the block's intersection, the block's own volume exact.
 ///
-/// Refused today past that: the block's side plane `y = 12.5` holds the long wall's whole top
-/// side and its ruling where the arc passes `y = 12.5`; the two branches cross on the patch's
-/// side, and the plane-NURBS intersection is unresolved there, row PF1859.
+/// The block's side plane `y = 12.5` holds the long wall's whole top side and its ruling
+/// where the arc passes `y = 12.5`, the plane tangent to the wall where they meet on the
+/// patch's side: the side is a rim run and the ruling is traced as the quotient's zero set
+/// off it (PF1859).
 #[test]
-#[ignore = "PF1859"]
 fn a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds() {
     let b = loft3495();
     let shell = &shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
