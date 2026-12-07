@@ -57981,3 +57981,10 @@ Test, ledger and docs only (no CI; clippy and fmt run locally).
 - #25389 (#17875), fillet_exact::keep_definition: a cylinder rim chamfered 5 is the exact cone band (tests/rim_chamfer_apex.rs). Chamfered by its radius it is refused (PF1937, ignored).
 - calc_edge_on_tangent_seam: the line and conic arm is Insert::reend (row moved to ported).
 - sampled: none. retries: none. slow-downs: none (tests only). solidcore bugs: spline-prism-top-rim-volume. pin-shape: none.
+
+## ledger-blend-28 port slice 2 as built (12-06, area-ledger-blend-28-2): the ball corner beside a spline face (PF1933)
+
+- The pin's `classify_ball` takes no NURBS face, so its three equal rounds at a vertex beside a spline wall make a 3x3 corner. `analytic_corner_surface` fits a sphere through the three arcs (`create_sphere_from_arcs`); the arcs lie on the one ball, so that sphere is exact. In scx, `corner::quadric_ball` now takes one free face (NURBS or procedural). The centre is the free face's foot moved by the radius along its normal, lying on the other two faces' offsets: Newton in the foot's (u, v) from the vertex's parameters, proved alone by Krawczyk over the surface's enclosed jets (`Faces::ball_beside`). The corner is the exact sphere. Two or three free faces are not taken.
+- Test: scx-blend tests/spline_prism_rim.rs `a_spline_prism_with_every_edge_rounded_is_the_shrunk_prism_grown_by_the_ball`. Truth: the eroded profile (area, perimeter) between heights 1 and 9 grown by the unit ball, 2599.4943393498; the pin gives the same value. scx matches it to 1e-10 relative and has 8 sphere corners. That body also reaches the offset NURBS-neighbour junction when shelled (left to the offset builders).
+- Cost: the all-edge round is 10.09G instructions:u in scx against the pin's 10.89G (before: refused). The free face adds one bounded inversion and a 2x2 Newton plus Krawczyk per corner.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
