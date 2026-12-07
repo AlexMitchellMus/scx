@@ -1347,3 +1347,22 @@ coordinator).
   the gaps of the edges on the wall. The slice's own additions (the stretch node's bisection to the last bit,
   `sweep_rims`) add 0.04% (thread less rod: 20.744G before them, 20.752G after).
 - Tried: nothing beyond the measurement.
+
+Found on 2026-12-06 (offset-spheroid1 slice 1, PF1737). **Refused cases that now build, slower than solidcore.** A
+bore of radius 3 through a spheroid (semi-axes 5 and 4), grown with rounded joins (`offset_faces(.., Join::Round)`
+on both faces; the pin's `offset_solid(.., round)`). Op alone, one core, instructions:u, best of 3, both kernels on
+one host (pin probe, the same ring revolved from a rational quadratic ellipse arc). Main refused it
+(`offset_unsupported_kind`, 1.9M). Follow-up: an SD row (asked of the coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| grown 1 | 2.31G | 29.91G | 12.9 | SD row asked |
+| grown 2 | 2.35G | 32.16G | 13.7 | SD row asked |
+| grown 2.9 | 4.20G | 39.98G | 9.5 | SD row asked |
+
+- Where the time goes (grown 1, stage timers, one run): the spheroid face's offset, the certified fit of its offset
+  meridian (`scx_surface::offset_revolved`, interval products and `Bernstein2::mul_within`), about 40-70% of the
+  op; the rolling-ball tubes on the offset net about 15%; the executive's gate on the result about 30%. The pin
+  offsets the same face as a revolution of its offset generator (`SurfOfRevolution::create_offset_surface`)
+  without a certificate.
+- Tried: nothing beyond the measurement; the fit is scx-surface's shared revolved offset (CO22), outside this row.
