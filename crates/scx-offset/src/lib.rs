@@ -18,6 +18,7 @@
 
 mod apex;
 mod blends;
+mod by_shell;
 mod closes;
 mod consumed;
 mod draft;
@@ -51,6 +52,7 @@ mod smooth;
 mod spline_rim;
 mod standing;
 mod stations;
+mod strip;
 mod surface;
 mod sweep;
 mod terms;

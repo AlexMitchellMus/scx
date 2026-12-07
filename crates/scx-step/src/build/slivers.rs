@@ -23,6 +23,7 @@ use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
 use scx_surface::{Aim, curve_curve_gap};
 
 use super::Reading;
@@ -43,6 +44,10 @@ struct FileFace {
     surface: u64,
     kind: String,
     loops: Vec<Vec<Use>>,
+    /// Each of `loops`' `FACE_BOUND` orientations, in the same order.
+    loop_senses: Vec<bool>,
+    /// The face's `same_sense`: its normal is its surface's (true) or turned.
+    same_sense: bool,
     points: bool,
 }
 
@@ -83,19 +88,24 @@ fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
         }) else {
             continue;
         };
+        let Some(same_sense) = fp.get(3).and_then(scx_p21::Param::as_bool) else {
+            continue;
+        };
         let mut face = FileFace {
             entity: plan.entity,
             surface: plan.surface,
             kind: plan.surface_kind.clone(),
             loops: Vec::new(),
+            loop_senses: Vec::new(),
+            same_sense,
             points: false,
         };
         for bid in list(fp, 1) {
-            let Some(lid) = ex.get(bid).and_then(|be| {
-                be.record("FACE_OUTER_BOUND")
-                    .or_else(|| be.record("FACE_BOUND"))?
-                    .get(1)?
-                    .as_ref_id()
+            let Some((lid, sense)) = ex.get(bid).and_then(|be| {
+                let bp = be
+                    .record("FACE_OUTER_BOUND")
+                    .or_else(|| be.record("FACE_BOUND"))?;
+                Some((bp.get(1)?.as_ref_id()?, bp.get(2)?.as_bool()?))
             }) else {
                 continue 'faces;
             };
@@ -122,6 +132,7 @@ fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
                 uses.push(u);
             }
             face.loops.push(uses);
+            face.loop_senses.push(sense);
         }
         out.push(face);
     }
@@ -411,6 +422,14 @@ impl Reading<'_> {
             if !(within(&ca, &ia, &cb, &ib, budget) && within(&cb, &ib, &ca, &ia, budget)) {
                 return None;
             }
+            // On a closed surface the loop bounds the strip or all the rest of the surface
+            // round it, as its sense says: the rest is no sliver.
+            if CLOSED_KINDS.contains(&face.kind.as_str()) {
+                let (_, forward) = long.iter().find(|(x, _)| *x == a)?;
+                if self.bounds_the_rest(face, a, *forward, b, budget, stop) == Some(true) {
+                    return None;
+                }
+            }
             let ([ka, _], [kb, _]) = (self.ends_of(a)?, self.ends_of(b)?);
             pairs.push(Pair {
                 kept: a,
@@ -424,6 +443,79 @@ impl Reading<'_> {
             joined,
             pairs,
         })
+    }
+}
+
+/// The surfaces a face of one loop may cover all of but what lies between its edges: with no
+/// edge of their own (no boundary), a loop on them parts two faces, and either may be the one
+/// the file means (#25731: a sphere's or a torus's outside round a lens).
+const CLOSED_KINDS: [&str; 3] = [
+    "SPHERICAL_SURFACE",
+    "TOROIDAL_SURFACE",
+    "DEGENERATE_TOROIDAL_SURFACE",
+];
+
+/// The ulps of the largest coordinate a point read off a curve, and the foot of another curve
+/// found from it, keep to ([`Curve::invert_within`]'s few dozen; its polish stops there): an
+/// offset no larger than this many has no sign here.
+const SIDE_ULPS: f64 = 64.0;
+
+impl Reading<'_> {
+    /// Whether `face` (one loop) lies off the strip between its paired edges `a` and `b`, all
+    /// the rest of its closed surface round them: at the middle of `a`, the face's side of the
+    /// loop (left of its run, seen against the face's normal, ISO 10303-42) points away from
+    /// `b`. `None` where that is not read here or the offset to `b` there is within rounding
+    /// of the points (then the face is taken as before).
+    fn bounds_the_rest(
+        &mut self,
+        face: &FileFace,
+        a: u64,
+        forward: bool,
+        b: u64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<bool> {
+        let same = self.ex.get(a)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
+        let (curve, [s, t]) = self.edge_feet(a, budget, stop)?;
+        // The curve runs from the edge's start to its end where `same`; the loop runs the
+        // edge's way where `forward`, and its bound's where the bound's sense is true.
+        let along = (same == forward) == *face.loop_senses.first()?;
+        let jet = curve.jet::<1>(0.5 * (s + t), Approach::Above);
+        let (m, run) = (jet.point, if along { jet.d[0] } else { -jet.d[0] });
+        let read = self.reader.surface(face.surface).ok()?;
+        let (basis, turned) = crate::geom::untrimmed(&read);
+        let mut rec = crate::geom::Recognize {
+            accuracy: scx_num::units::Accuracy::ZERO,
+            budget,
+            stop,
+        };
+        let (surf, _) = crate::geom::surface(basis, &mut rec).ok()?;
+        let uv = surf
+            .invert(m, None, None, budget, stop)
+            .ok()?
+            .into_foot()
+            .at;
+        let normal = surf.normal(uv, [Approach::Above; 2])?;
+        let up = face.same_sense != turned;
+        let left = if up {
+            normal.cross(run)
+        } else {
+            run.cross(*normal)
+        };
+        let (cb, [sb, tb]) = self.edge_feet(b, budget, stop)?;
+        let over = Extent1d::new(sb.min(tb), sb.max(tb))?;
+        let q = match cb.invert_within(m, Some(&over), budget, stop).ok()? {
+            scx_num::invert::Inversion::Inside(f) => cb.point(f.at),
+            scx_num::invert::Inversion::Outside(_) => return None,
+        };
+        let (len, dir) = left.length_and_unit()?;
+        let side = dir.dot(q - m);
+        let scale = [m, q]
+            .iter()
+            .flat_map(|p| [p.x, p.y, p.z])
+            .fold(0.0_f64, |x, c| x.max(c.abs()));
+        let err = SIDE_ULPS * f64::EPSILON * scale;
+        (len > 0.0 && side.abs() > err).then_some(side < 0.0)
     }
 }
 

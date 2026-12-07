@@ -203,7 +203,7 @@ fn the_fold_is_refused_at_the_least_radius() {
     let kept = wall(&g, ext(0.0, TAU), t, 0.95 * least / t).unwrap();
     assert_eq!(draft(&kept).fold(), Fold::Clear);
     match wall(&g, ext(0.0, TAU), t, 1.05 * least / t) {
-        Err(ProceduralError::SelfIntersecting { at, radius }) => {
+        Err(ProceduralError::SelfIntersecting { at, radius, .. }) => {
             assert!((least..=1.05 * least).contains(&radius), "{radius}");
             // at a major vertex: u = 0 or a half turn
             let off = at.x.min((at.x - 0.5).abs()).min((1.0 - at.x).abs());

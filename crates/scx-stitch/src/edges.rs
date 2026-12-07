@@ -270,6 +270,10 @@ impl Build<'_> {
                 let EdgeShape::Curve { curve, interval } = &e.geometry().shape else {
                     continue;
                 };
+                // An edge the own pass squeezed away is no longer in the draft.
+                if self.own && self.draft.edge(e.id()).is_none() {
+                    continue;
+                }
                 let at = Entity::Edge(e.id());
                 let bx = e
                     .bounding_box()
