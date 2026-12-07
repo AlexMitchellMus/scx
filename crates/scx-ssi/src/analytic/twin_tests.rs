@@ -325,3 +325,99 @@ fn screws_of_one_line_by_another_screw_are_not_phased_twins() {
         Closed::Solved(Intersection::Coincident(_))
     ));
 }
+
+/// The pitch-2 screw sweep about `z` over half a turn of the arc of the circle of radius 1
+/// about `(5, 0, 1)`, square to `z`, over the angles `from..to`, and its whole extent.
+fn level_arc_wall(from: f64, to: f64) -> (Surface, Extent2d) {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = scx_surface::Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        2.0,
+        Extent1d::new(0.0, core::f64::consts::PI).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let (u0, u1) = (m.param_at(0.0), m.param_at(core::f64::consts::PI));
+    let frame = scx_num::frame::Frame::new(Point3::new(5.0, 0.0, 1.0), Vec3::Z, Vec3::X).unwrap();
+    let circle =
+        scx_curve::Circle::new(frame, Length::from_mm(1.0), scx_num::frame::Sense::Forward)
+            .unwrap();
+    let sweep =
+        scx_surface::Sweep::new(&Curve::Circle(circle), Extent1d::new(from, to).unwrap(), m)
+            .unwrap();
+    let range = sweep.range();
+    let e = Extent2d::from_bounds(u0, range.min(), u1, range.max()).unwrap();
+    (
+        Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap())),
+        e,
+    )
+}
+
+/// PF1939: the two halves of a level rim split where a characteristic cut meets it (helical
+/// milling of a rod beside the axis) stand walls of one circle by one screw. They touch end
+/// to end at both cut points, so the closed form gives two rows of no width, one across the
+/// circle's whole turn, each corner one point on both; overlapping arcs share a rectangle;
+/// arcs a quarter apart do not meet (left to the general method).
+#[test]
+fn screws_of_arcs_of_one_level_circle_touch_along_their_shared_ends() {
+    use core::f64::consts::PI;
+    let (a, ae) = level_arc_wall(-PI / 2.0, PI / 2.0);
+    let (b, be) = level_arc_wall(PI / 2.0, 3.0 * PI / 2.0);
+    for (x, xe, y, ye) in [(&a, &ae, &b, &be), (&b, &be, &a, &ae)] {
+        let ps = pieces(ask(x, xe, y, ye));
+        assert_eq!(ps.len(), 2, "{ps:?}");
+        for p in &ps {
+            assert!(p.on_a.iter().all(|q| q.y == p.on_a[0].y), "{p:?}");
+        }
+        one_place(x, y, &ps);
+    }
+    let (c, ce) = level_arc_wall(0.0, PI);
+    let ps = pieces(ask(&a, &ae, &c, &ce));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    assert!(ps[0].on_a.iter().all(|q| q.y >= ae.min().y));
+    one_place(&a, &c, &ps);
+    let (d, de) = level_arc_wall(0.0, PI / 4.0);
+    let (f, fe) = level_arc_wall(PI / 2.0, 3.0 * PI / 4.0);
+    assert!(!matches!(
+        ask(&d, &de, &f, &fe),
+        Closed::Solved(Intersection::Coincident(_))
+    ));
+}
+
+/// PF1939: the two pieces of one level line split where it touches the cylinder of its
+/// distance from the axis (a bored block's top edge) stand walls of one record but for their
+/// ranges: one row of no width at the split, each corner one point on both. Pieces of other
+/// records meeting end to end stay the general method's
+/// ([`screws_of_pieces_meeting_end_to_end_are_not_twins`]).
+#[test]
+fn screws_of_pieces_of_one_level_line_touch_along_the_split() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let m = scx_surface::Screw::new(
+        Point3::ORIGIN,
+        Vec3::Z,
+        6.0,
+        Extent1d::new(0.0, core::f64::consts::PI / 3.0).unwrap(),
+        None,
+        res,
+    )
+    .unwrap();
+    let (u0, u1) = (m.param_at(0.0), m.param_at(core::f64::consts::PI / 3.0));
+    let line =
+        Curve::Line(Line::new(Point3::new(6.0, -1.0, 1.0), Vec3::new(0.0, 2.0, 0.0)).unwrap());
+    let piece = |v0: f64, v1: f64| {
+        let sweep =
+            scx_surface::Sweep::new(&line, Extent1d::new(v0, v1).unwrap(), m.clone()).unwrap();
+        (
+            Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap())),
+            Extent2d::from_bounds(u0, v0, u1, v1).unwrap(),
+        )
+    };
+    let ((a, ae), (b, be)) = (piece(0.0, 0.5), piece(0.5, 1.0));
+    let ps = pieces(ask(&a, &ae, &b, &be));
+    assert_eq!(ps.len(), 1, "{ps:?}");
+    assert!(ps[0].on_a.iter().all(|q| q.y == 0.5));
+    assert!(ps[0].on_b.iter().all(|q| q.y == 0.5));
+    one_place(&a, &b, &ps);
+}
