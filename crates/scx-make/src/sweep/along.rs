@@ -79,7 +79,7 @@ use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{given, segment_nurbs};
 use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::screw::{ccw_sweep, circle_nurbs};
-use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length};
+use crate::sweep::walls::{Profile, Run, SweepFaces, farthest, rail_length, reach};
 
 /// One wall: its generator (running against the loop), the generator's range, and the
 /// generator placed at the path's end over the same range.
@@ -228,8 +228,9 @@ pub(super) fn build(
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     let place = |q: Point2| end.place(lift(q));
 
-    // The profile at its largest stays off every arc's axis: a twist turns it, so its
-    // farthest point is the reach in every direction.
+    // The profile at its largest stays off every arc's axis (`clear_of_axes`): under a
+    // twist its farthest point is the reach in every direction; untwisted, its reach towards
+    // each arc's axis (PF1788).
     short_pieces(profile, &lift, path, (at, placed), zone)?;
     let chain = matches!(profile, Profile::Chain(_));
 
@@ -238,7 +239,7 @@ pub(super) fn build(
     let outer = profile.outer();
     clear_of_axes(
         path,
-        farthest(outer) * shape.end_scale.max(1.0),
+        &Reach::of(shape, outer, &lift, (at, placed), zone),
         !(parallel || oblique),
         zone,
     )?;
@@ -1193,11 +1194,116 @@ pub(super) fn carry(
     })
 }
 
+/// How far a profile standing square to the path reaches towards an arc piece's axis
+/// ([`clear_of_axes`]).
+pub(super) enum Reach<'a> {
+    /// Its farthest point at its largest, in every direction: a twist (or a frame not
+    /// carried by the rotation-minimising rule) turns it about the path, so any point may
+    /// come to face the axis.
+    Every(f64),
+    /// An untwisted profile carried by the rotation-minimising frame (PF1788): along an arc
+    /// piece the frame turns with the tangent about the arc's axis, so the direction towards
+    /// the axis stands still in the profile and only the reach along it counts. The outer
+    /// loop `outer` drawn in the plane put in space by `lift`, its placements at the stations
+    /// `at` (every piece's ends among them, as [`short_pieces`] reads them); `every` is the
+    /// all-direction reach, for helix pieces (the frame turns against the principal normal
+    /// there).
+    Towards {
+        outer: &'a [Segment],
+        lift: &'a dyn Fn(Point2) -> Point3,
+        stations: (&'a [f64], &'a [Placement]),
+        every: f64,
+        zone: f64,
+    },
+}
+
+impl Reach<'_> {
+    /// The reach the profile carried by `shape` makes along a path: [`Reach::Towards`] for
+    /// the untwisted perpendicular carry, else [`Reach::Every`] of `outer`'s farthest point
+    /// at the largest scale.
+    pub(super) fn of<'a>(
+        shape: &Shape,
+        outer: &'a [Segment],
+        lift: &'a dyn Fn(Point2) -> Point3,
+        stations: (&'a [f64], &'a [Placement]),
+        zone: f64,
+    ) -> Reach<'a> {
+        let every = farthest(outer) * shape.end_scale.max(1.0);
+        if shape.twist == 0.0 && shape.orientation == Orientation::Perpendicular {
+            Reach::Towards {
+                outer,
+                lift,
+                stations,
+                every,
+                zone,
+            }
+        } else {
+            Reach::Every(every)
+        }
+    }
+
+    /// The most the profile reaches towards the axis of the arc piece over `[f0, f1]` of the
+    /// path, `centre` on its axis `axis`: over the placements at the stations inside it
+    /// (with a constant direction towards the axis in the profile and a scale linear in the
+    /// fraction, the reach along it is linear between stations, so its most is at one).
+    ///
+    /// A path point on the axis has no direction towards it: the reach in every direction
+    /// (its radius is then nil, which refuses anyway).
+    ///
+    /// # Errors
+    ///
+    /// [`Defect::Interval`] when no station lies on the piece.
+    fn towards_arc(
+        &self,
+        (f0, f1): (f64, f64),
+        centre: Point3,
+        axis: Vec3,
+    ) -> Result<f64, MakeError> {
+        let Reach::Towards {
+            outer,
+            lift,
+            stations: (at, placed),
+            zone,
+            ..
+        } = *self
+        else {
+            return Ok(self.every());
+        };
+        let o = lift(Point2::new(0.0, 0.0));
+        let (x, y) = (
+            lift(Point2::new(1.0, 0.0)) - o,
+            lift(Point2::new(0.0, 1.0)) - o,
+        );
+        let mut most = f64::MIN;
+        for (_, pl) in at.iter().zip(placed).filter(|&(&f, _)| f >= f0 && f <= f1) {
+            // the unit direction from the path's point towards the arc's axis
+            let w = centre - pl.at;
+            let Some(n) = (w - axis * axis.dot(w)).normalized() else {
+                return Ok(self.every());
+            };
+            let n = n.as_vec();
+            let d = (pl.apply(x).dot(n), pl.apply(y).dot(n));
+            most = most.max(pl.apply(o - pl.from).dot(n) + reach(outer, d, zone));
+        }
+        if most == f64::MIN {
+            return Err(MakeError::Defect(Defect::Interval));
+        }
+        Ok(most)
+    }
+
+    const fn every(&self) -> f64 {
+        match *self {
+            Reach::Every(r) | Reach::Towards { every: r, .. } => r,
+        }
+    }
+}
+
 /// Every arc piece turns less than a whole turn; and, for a profile standing `square` to the
-/// path, of `largest` reach about it at its largest, every arc piece's radius and every helix
-/// piece's radius of curvature (`(a^2 + b^2) / a`, `a` its radius and `b` its rise per
-/// radian, constant along it) exceed that reach by more than `zone`: a section square to the
-/// path turns about the centre of curvature, which it must not reach, or the walls fold.
+/// path, every arc piece's radius exceeds the profile's reach towards its axis
+/// ([`Reach`]), and every helix piece's radius of curvature (`(a^2 + b^2) / a`, `a` its
+/// radius and `b` its rise per radian, constant along it) its reach in every direction, by
+/// more than `zone`: a section square to the path turns about the centre of curvature,
+/// which it must not reach, or the walls fold.
 ///
 /// # Errors
 ///
@@ -1205,12 +1311,14 @@ pub(super) fn carry(
 /// [`Refusal::ArcTurn`].
 pub(super) fn clear_of_axes(
     path: &Path,
-    largest: f64,
+    largest: &Reach<'_>,
     square: bool,
     zone: f64,
 ) -> Result<(), MakeError> {
-    for (i, (piece, ..)) in path.joints().enumerate() {
-        let (radius, turn) = match *piece {
+    let ends: Vec<f64> = path.joints().map(|(_, f, _)| f).chain([1.0]).collect();
+    for (i, (piece, f0, _)) in path.joints().enumerate() {
+        let f1 = ends.get(i + 1).copied().unwrap_or(1.0);
+        let (radius, turn, reach) = match *piece {
             Piece::Arc {
                 centre,
                 axis,
@@ -1218,9 +1326,15 @@ pub(super) fn clear_of_axes(
                 angle,
             } => {
                 let d = start - centre;
+                let reach = if square {
+                    largest.towards_arc((f0, f1), centre, axis.as_vec())?
+                } else {
+                    0.0
+                };
                 (
                     (d - axis.as_vec() * axis.as_vec().dot(d)).length(),
                     Some(angle),
+                    reach,
                 )
             }
             Piece::Helix {
@@ -1232,15 +1346,15 @@ pub(super) fn clear_of_axes(
             } => {
                 let d = start - centre;
                 let a = (d - axis.as_vec() * axis.as_vec().dot(d)).length();
-                ((a * a + rise * rise) / a, None)
+                ((a * a + rise * rise) / a, None, largest.every())
             }
             Piece::Line { .. } => continue,
         };
-        if square && ((radius - largest).is_nan() || radius - largest <= zone) {
+        if square && ((radius - reach).is_nan() || radius - reach <= zone) {
             return Err(MakeError::Refused(Refusal::TightArc {
                 piece: i,
                 radius,
-                reach: largest,
+                reach,
             }));
         }
         if let Some(angle) = turn
