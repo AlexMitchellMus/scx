@@ -1425,6 +1425,34 @@ impl<'a> Search<'a> {
         Some(k)
     }
 
+    /// The box holding the foot in `y` of every `t` in `ts`, where that foot is already
+    /// proved to be the only one in `y` for a `t` range holding `ts` ([`Self::feet`]'s
+    /// pieces): the box [`Self::foot_tight`] proves in Krawczyk's image of `y` met with `y`;
+    /// `None` where it proves none, and the piece is cut as before. The image holds every
+    /// root in `y` whether or not it lies inside `y`, so with the foot's uniqueness proved
+    /// over the wider range the meet holds the foot where [`Self::foot_over`] leaves the test
+    /// open. Without it a foot near `y`'s side leaves the image a hair past that side at
+    /// every `t`, and cutting `t` cannot close the proof (PF1936: the image `1.3e-5` past `y`
+    /// down to `t` at its rounding). Refinement, not a retry (rf2 ruling, 12-05): 1. the same
+    /// certified Krawczyk test, with no looser terms; 2. one image, then one
+    /// [`Self::foot_tight`]; 3. the box never leaves `y`.
+    fn foot_known(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+        let o = self.origin(ts.mid());
+        let m = y.map(Ivl::mid);
+        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
+        let c = mids(&cm).inverse_of_columns()?;
+        let (_, cols) = self.foot_system(job, y, ts, o)?;
+        let (cx, _) = contraction(&c, &rows(&cols));
+        let image = k_operator(&m, &c, &gm, &cx, &y);
+        if !meets(&image, &y) {
+            return None;
+        }
+        let [iu, iv] = image;
+        let [yu, yv] = y;
+        let k = [meet(iu, yu), meet(iv, yv)];
+        self.foot_tight(job, k, ts)
+    }
+
     /// A tight box about the foot in `y` of the point at `t`, from `hint`.
     ///
     /// Three boxes, in a fixed order, each holding the foot the caller proved in `y`: the box
@@ -1906,7 +1934,10 @@ impl<'a> Search<'a> {
         let mut stack = vec![(t0, y)];
         while let Some((t, y)) = stack.pop() {
             self.tick(budget)?;
-            let Some(k) = self.foot_tight(job, y, t) else {
+            let Some(k) = self
+                .foot_tight(job, y, t)
+                .or_else(|| self.foot_known(job, y, t))
+            else {
                 // proved over `t0`, so over `t`: the operator's own looseness
                 let [lo, hi] = halves(t).ok_or_else(|| Halt::Undecided(t.mid()))?;
                 stack.push((hi, y));
