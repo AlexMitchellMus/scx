@@ -29,6 +29,7 @@ fn spec(points: &[Point3]) -> MatchedSpec<'_> {
         angle_tol: ANGLE,
         curvature_tol: f64::INFINITY,
         points,
+        crown: 0.0,
     }
 }
 
@@ -59,6 +60,7 @@ fn l_stations(g1: bool) -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStatio
                     leave: inward,
                     normal: Vec3::new(0.0, 0.0, 1.0),
                     bend: None,
+                    jet: None,
                 }),
                 corner: s == 0.0,
                 clash: false,
@@ -190,4 +192,75 @@ fn hostile_specs_and_points_are_refused() {
         refused(&spec(&out)),
         PatchError::Refused(PatchRefusal::PointOutside(1))
     );
+}
+
+/// The hexagon of radius 10 lifted onto the dome `z = 3 - 0.02 (x^2 + y^2)`: G0 stations.
+fn dome_stations() -> impl FnMut(usize, &[f64]) -> Result<Vec<MatchedStation>, PatchError> {
+    let hex: Vec<[f64; 2]> = (0..6)
+        .map(|k| f64::from(k) * core::f64::consts::TAU / 6.0)
+        .map(|a| [10.0 * fmath::cos(a), 10.0 * fmath::sin(a)])
+        .collect();
+    move |k, ts| {
+        let (a, b) = (hex[k], hex[(k + 1) % 6]);
+        Ok(ts
+            .iter()
+            .map(|&s| {
+                let (x, y) = (a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s);
+                MatchedStation {
+                    point: Point3::new(x, y, 3.0 - 0.02 * (x * x + y * y)),
+                    across: None,
+                    corner: s == 0.0,
+                    clash: false,
+                }
+            })
+            .collect())
+    }
+}
+
+/// The pin's `a_crown_fills_the_middle_of_a_patch_and_leaves_its_loop_alone` (row PF1848):
+/// positions only and no points is the pin's plain fill (`fill::fill_loop`), its net the
+/// pin's (16 x 14 spans on the hexagon's dome at 2e-5); a crown leaves that fit as it is,
+/// raises the domain's middle by `crown` times the domain's diagonal (the bubble is 1 there)
+/// and lowers it as much for `-crown`, and the loop's stations stay where they were.
+#[test]
+fn a_crown_fills_the_middle_of_a_patch_and_leaves_its_loop_alone() {
+    let with = |crown| MatchedSpec {
+        tol: 2e-5,
+        crown,
+        ..spec(&[])
+    };
+    let plain = run(6, &mut dome_stations(), &with(0.0)).unwrap();
+    assert_eq!((plain.crowned, plain.spans), (0, [16, 14]));
+    let dom = plain.surface.domain();
+    let (lo, hi) = (dom.min(), dom.max());
+    let mid = [0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)];
+    let size = fmath::hypot(hi.x - lo.x, hi.y - lo.y);
+    let at = |f: &MatchedFill| {
+        let p = f.surface.point(mid, [Approach::Above; 2]).unwrap();
+        Vec3::new(p[0], p[1], p[2]).dot(plain.normal)
+    };
+    for crown in [0.25, -0.25] {
+        let full = run(6, &mut dome_stations(), &with(crown)).unwrap();
+        assert!(full.crowned > 0, "the crown needs room inside the loop");
+        assert_eq!(
+            full.deviation, plain.deviation,
+            "the crown must not touch the fit"
+        );
+        let bump = at(&full) - at(&plain);
+        assert!(
+            (bump - crown * size).abs() < 1e-9 * size,
+            "crown {crown}: the middle moved {bump}, not {}",
+            crown * size
+        );
+        let mut stations = dome_stations();
+        for k in 0..6 {
+            for s in stations(k, &[0.0, 0.3, 0.7]).unwrap() {
+                let off = |f: &MatchedFill| (over(f, s.point) - s.point).length();
+                assert!(
+                    off(&full) <= off(&plain) + 1e-9,
+                    "the crowned fill left the loop"
+                );
+            }
+        }
+    }
 }

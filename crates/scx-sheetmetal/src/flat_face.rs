@@ -1,0 +1,1827 @@
+// Written for solidcorex. Apache-2.0.
+//! A face developed: its loops' pcurves laid flat by its chart (the exact class,
+//! [`develop_face`]), or walked on a B-spline surface certified flat (the certified class,
+//! [`develop_certified_face`]); and two images of one edge proved one curve ([`same_image`])
+//! (ported from the pin's `develop/face.rs`).
+//!
+//! Each pcurve is decided from its data. On a plane the flat is the parameters, so every
+//! pcurve is its own image. On a cylinder a straight pcurve along `u` or `v` is a line, and on
+//! a cone one along `u` an arc about the flat's origin and one along `v` a line through it.
+//! Any other pcurve on a cylinder or a cone is certified Hermite spans within `target`,
+//! developed on the surface's exact NURBS image (the same uv) from the chart's point and
+//! heading at its start. The pin's cylinder parameter is its angle, under which its chart is
+//! linear and maps every pcurve exactly; scx's is the arcs parameter (the angle is `2 atan` of
+//! a linear `tau`), under which only the iso lines are lines and no exact image of another
+//! pcurve exists, so those are spans, each within `target` of the exact image (ruling for
+//! slice 8).
+//!
+//! | pin (`develop/face.rs`) | here |
+//! |---|---|
+//! | `FlatEdge::{Seg { seg: Seg2, ends }, Curve, Spans}` | [`FlatEdge::{Line, Arc, Curve, Spans}`](FlatEdge): only lines and arcs are the exact class, so `Seg2`'s other kinds are unrepresentable |
+//! | `FlatFace` | [`FlatFace`] |
+//! | `along` | [`along`], through [`NurbsCurve::reversed`] (knots negated, exact) |
+//! | `FlatEdge::{ends, bound, moved, mirrored}` | the same; `moved` refuses [`FaceRefusal`] |
+//! | `FlatFace::{moved, mirrored, bound}` | the same |
+//! | `develop_face`, `flat_edge`, `straight`, `closed` | [`develop_face`] and private helpers; the chart's `segment` is `iso_segment` here, its `point_bound` [`FaceChart::point_bound`] |
+//! | `develop_certified_face` | [`develop_certified_face`], refusing with [`WalkRefusal`] |
+//! | `same_image` and `reversed_edge`, `end_samples`, `over_disc`, `arcs_agree`, `arc_against_line`, `control_samples`, `compare`, `dist_to_segment`, `same_knots`, `against_line` | [`same_image`] and private helpers of the same names; `is_line` is a match |
+//! | `flip`, `flip_vec`, `grow`, `control_growth`, `grow_vector`, `mirror_seg`, `mirror_curve`, `flat_ends`, `clamped` | private helpers; `flat_ends` is [`FlatEdge::ends`], `clamped` is [`KnotVector::is_clamped`](scx_nurbs::KnotVector::is_clamped) |
+//! | `spiral::develop_cone_edge` (a cone's non-iso pcurve as Hermite spans) | `straight_spans` for a straight pcurve on a cylinder or a cone, in closed form over the arcs angle (PF1873); any other pcurve through `spline_edge` |
+//! | `no_image`, `apart` (`SolidError` builders) | [`FaceRefusal::NoExactImage`], [`FaceRefusal::ImagesApart`] |
+//!
+//! An arc here is its centre, its two end points and its sense (scx-planar's arc), not the
+//! pin's radius and angles: its moved rounding is that of the three points it stores, and
+//! [`same_image`] reads its radius, start angle and signed sweep from them, its data error
+//! `(3 + pi)` times its end bound (see `arc_data_bound`). It sweeps less than a turn, so the
+//! pin's arc of extra turns has no counterpart.
+//!
+//! References: M. P. do Carmo, *Differential Geometry of Curves and Surfaces* (1976), §4-2;
+//! D. Fuchs and S. Tabachnikov, *More on paperfolding*, Amer. Math. Monthly 106 (1999);
+//! N. J. Higham, *Accuracy and Stability of Numerical Algorithms* (2002), §3.1 (`γ_n`).
+
+use core::fmt;
+
+use scx_num::certified::gamma;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
+use scx_num::motion2::Rigid2;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_nurbs::NurbsCurve;
+use scx_planar::Segment;
+
+use crate::face_chart::{ChartRefusal, FaceChart, Kind};
+use crate::spline_edge::{EdgeRefusal, FlatSpan, Pose, read_edge, turn};
+use crate::spline_flat::{FlatRefusal, SplineFlat, certify_flat};
+use crate::spline_walk::{WalkRefusal, walk_face};
+use crate::uncertainty::{Uncertainty, l1, moved_pcurve};
+
+/// A flat edge: a line or an arc of the exact class, a pcurve's image by a linear chart, or
+/// Hermite spans of the certified class. Each exact kind carries the proved bound of its two
+/// ends' rounding, `[start, end]`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlatEdge {
+    /// A line.
+    Line {
+        /// Its start.
+        start: Point2,
+        /// Its end.
+        end: Point2,
+        /// The bound of each end's rounding, `[start, end]`.
+        ends: [f64; 2],
+    },
+    /// A circular arc from `start` to `end` about `centre`, counter-clockwise for
+    /// [`Sense::Forward`].
+    Arc {
+        /// Its centre.
+        centre: Point2,
+        /// Its start.
+        start: Point2,
+        /// Its end.
+        end: Point2,
+        /// Its turning sense.
+        sense: Sense,
+        /// The bound of each end's rounding, `[start, end]`; each also bounds the centre's.
+        ends: [f64; 2],
+    },
+    /// The image of a pcurve by a linear chart.
+    Curve {
+        /// The image curve.
+        curve: NurbsCurve<2>,
+        /// The bound of each end's rounding, `[start, end]`.
+        ends: [f64; 2],
+        /// The largest bound of any control point's rounding.
+        points: f64,
+    },
+    /// Cubic Hermite spans of the certified class, each within its own `bound` of the
+    /// developed edge; `bound` the largest.
+    Spans {
+        /// The spans in parameter order.
+        spans: Vec<FlatSpan>,
+        /// The largest span bound.
+        bound: f64,
+    },
+}
+
+/// A developed face: for each loop, its edges' images in order, in the flat frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatFace {
+    /// The loops, in the face's order.
+    pub loops: Vec<Vec<FlatEdge>>,
+}
+
+/// Why a face is not developed, or a flat edge or face not moved or without ends.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FaceRefusal {
+    /// An edge has no ends: a curve on unclamped knots, or spans with none.
+    NoExactImage,
+    /// A moved control point overflows.
+    NotFinite,
+    /// A face with no loop, or a loop with no edge.
+    NoLoops,
+    /// Loop `index` does not close in the flat: an edge's end lies `gap` from the next
+    /// edge's start, past the two ends' bounds.
+    LoopOpen {
+        /// The loop.
+        index: usize,
+        /// The gap.
+        gap: f64,
+    },
+    /// The chart refuses a point (a cone's apex, a point behind it).
+    Chart(ChartRefusal),
+    /// The surface has no exact NURBS image over the pcurve's box (a pcurve past a turn).
+    NoNurbsImage,
+    /// The surface's NURBS image over the pcurve's box is not certified flat.
+    NotFlat(FlatRefusal),
+    /// The pcurve's spans refuse ([`read_edge`] and its development).
+    Edge(EdgeRefusal),
+    /// Two images of one edge lie `gap` apart at a compared point, past the `allowed` of
+    /// their bounds, the faces' placement uncertainties and the rounding.
+    ImagesApart {
+        /// The gap.
+        gap: f64,
+        /// What the bounds allow.
+        allowed: f64,
+    },
+}
+
+impl fmt::Display for FaceRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoExactImage => f.write_str("a flat edge has no exact ends"),
+            Self::NotFinite => f.write_str("a moved flat edge is not finite"),
+            Self::NoLoops => f.write_str("a face with no loop, or a loop with no edge"),
+            Self::LoopOpen { index, gap } => {
+                write!(f, "loop {index} does not close in the flat (gap {gap})")
+            }
+            Self::Chart(c) => write!(f, "the chart refuses: {c}"),
+            Self::NoNurbsImage => f.write_str("the surface has no NURBS image over the pcurve"),
+            Self::NotFlat(r) => write!(f, "the surface is not certified flat: {r}"),
+            Self::Edge(e) => write!(f, "the edge's spans refuse: {e}"),
+            Self::ImagesApart { gap, allowed } => {
+                write!(f, "two images of one edge lie {gap} apart, past {allowed}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FaceRefusal {}
+
+impl From<ChartRefusal> for FaceRefusal {
+    fn from(r: ChartRefusal) -> Self {
+        Self::Chart(r)
+    }
+}
+
+/// The pcurve run with its loop: itself for a forward use; for a backward one its controls
+/// reversed and its knots negated in reverse order, each exact.
+#[must_use]
+pub fn along(c: &NurbsCurve<2>, forward: bool) -> NurbsCurve<2> {
+    if forward { c.clone() } else { c.reversed() }
+}
+
+/// The reflection `(x, y) -> (x, -y)` of a point.
+fn flip(p: Point2) -> Point2 {
+    Point2::new(p.x, -p.y)
+}
+
+/// The reflection of a vector.
+fn flip_vec(v: Vec2) -> Vec2 {
+    Vec2::new(v.x, -v.y)
+}
+
+/// The rounding a point gains under a rigid motion: two products, a sum and the shift per
+/// coordinate.
+fn grow(m: &Rigid2, p: Point2) -> f64 {
+    let s = m.shift();
+    gamma(4) * (p.x.abs() + p.y.abs() + s.x.abs() + s.y.abs())
+}
+
+/// The largest rounding a rigid motion adds to a control point of `c`; a rational one's also
+/// carries the division by its weight.
+fn control_growth(m: &Rigid2, c: &NurbsCurve<2>) -> f64 {
+    let rational = c.weights().is_some();
+    c.points()
+        .iter()
+        .map(|&[x, y]| {
+            let p = Point2::new(x, y);
+            let own = if rational {
+                gamma(1) * l1(m.point(p))
+            } else {
+                0.0
+            };
+            grow(m, p) + own
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The rounding a rigid motion adds to the rate `d`, `gamma(4)` of its components' sizes.
+fn grow_vector(d: Vec2) -> f64 {
+    gamma(4) * (d.x.abs() + d.y.abs())
+}
+
+/// The end control points of a curve on clamped knots.
+fn curve_ends(c: &NurbsCurve<2>) -> Option<[Point2; 2]> {
+    if !c.knot_vector().is_clamped() {
+        return None;
+    }
+    match (c.points().first(), c.points().last()) {
+        (Some(&[x0, y0]), Some(&[x1, y1])) => Some([Point2::new(x0, y0), Point2::new(x1, y1)]),
+        _ => None,
+    }
+}
+
+impl FlatEdge {
+    /// The two ends' images and their proved rounding bounds.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceRefusal::NoExactImage`] for a curve on unclamped knots or spans with none.
+    pub fn ends(&self) -> Result<([Point2; 2], [f64; 2]), FaceRefusal> {
+        match self {
+            Self::Line { start, end, ends }
+            | Self::Arc {
+                start, end, ends, ..
+            } => Ok(([*start, *end], *ends)),
+            Self::Curve { curve, ends, .. } => curve_ends(curve)
+                .map(|p| (p, *ends))
+                .ok_or(FaceRefusal::NoExactImage),
+            Self::Spans { spans, bound } => match (spans.first(), spans.last()) {
+                (Some(first), Some(last)) => Ok(([first.p[0], last.p[1]], [*bound, *bound])),
+                _ => Err(FaceRefusal::NoExactImage),
+            },
+        }
+    }
+
+    /// The largest proved rounding bound of the edge's ends, or its largest span bound.
+    #[must_use]
+    pub fn bound(&self) -> f64 {
+        match self {
+            Self::Line { ends: [a, b], .. }
+            | Self::Arc { ends: [a, b], .. }
+            | Self::Curve { ends: [a, b], .. } => a.max(*b),
+            Self::Spans { bound, .. } => *bound,
+        }
+    }
+
+    /// The line or arc as a planar segment; `None` for a curve or spans.
+    #[must_use]
+    pub fn segment(&self) -> Option<Segment> {
+        match *self {
+            Self::Line { start, end, .. } => Some(Segment::Line { start, end }),
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+                ..
+            } => Some(Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            }),
+            Self::Curve { .. } | Self::Spans { .. } => None,
+        }
+    }
+
+    /// The edge carried by a rigid motion, its ends' bounds grown by the rounding the motion
+    /// adds.
+    ///
+    /// # Errors
+    ///
+    /// [`FaceRefusal::NoExactImage`] for an edge with no ends ([`FlatEdge::ends`]);
+    /// [`FaceRefusal::NotFinite`] where a moved control point overflows.
+    pub fn moved(&self, m: &Rigid2) -> Result<Self, FaceRefusal> {
+        let ([a, b], [ea, eb]) = self.ends()?;
+        Ok(match self {
+            Self::Line { start, end, .. } => Self::Line {
+                start: m.point(*start),
+                end: m.point(*end),
+                ends: [ea + grow(m, a), eb + grow(m, b)],
+            },
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+                ..
+            } => {
+                let c = grow(m, *centre);
+                Self::Arc {
+                    centre: m.point(*centre),
+                    start: m.point(*start),
+                    end: m.point(*end),
+                    sense: *sense,
+                    ends: [ea + grow(m, a).max(c), eb + grow(m, b).max(c)],
+                }
+            }
+            Self::Curve { curve, points, .. } => Self::Curve {
+                curve: moved_pcurve(m, curve).ok_or(FaceRefusal::NotFinite)?,
+                ends: [ea + grow(m, a), eb + grow(m, b)],
+                points: points + control_growth(m, curve),
+            },
+            Self::Spans { spans, .. } => {
+                let spans: Vec<FlatSpan> = spans
+                    .iter()
+                    .map(|sp| {
+                        let FlatSpan {
+                            t,
+                            p: [p0, p1],
+                            d: [d0, d1],
+                            bound,
+                        } = *sp;
+                        FlatSpan {
+                            t,
+                            p: [m.point(p0), m.point(p1)],
+                            d: [m.vector(d0), m.vector(d1)],
+                            bound: bound
+                                + grow(m, p0).max(grow(m, p1))
+                                + (t[1] - t[0]) * grow_vector(d0).max(grow_vector(d1)),
+                        }
+                    })
+                    .collect();
+                let bound = spans.iter().map(|s| s.bound).fold(0.0, f64::max);
+                Self::Spans { spans, bound }
+            }
+        })
+    }
+
+    /// The edge's image under the reflection `(x, y) -> (x, -y)`: an arc turns the other way,
+    /// a curve's knots are kept; bounds and parameters kept (negation is exact).
+    #[must_use]
+    pub fn mirrored(&self) -> Self {
+        match self {
+            Self::Line { start, end, ends } => Self::Line {
+                start: flip(*start),
+                end: flip(*end),
+                ends: *ends,
+            },
+            Self::Arc {
+                centre,
+                start,
+                end,
+                sense,
+                ends,
+            } => Self::Arc {
+                centre: flip(*centre),
+                start: flip(*start),
+                end: flip(*end),
+                sense: sense.reversed(),
+                ends: *ends,
+            },
+            Self::Curve {
+                curve,
+                ends,
+                points,
+            } => Self::Curve {
+                curve: mirror_curve(curve),
+                ends: *ends,
+                points: *points,
+            },
+            Self::Spans { spans, bound } => Self::Spans {
+                spans: spans
+                    .iter()
+                    .map(|sp| FlatSpan {
+                        t: sp.t,
+                        p: sp.p.map(flip),
+                        d: sp.d.map(flip_vec),
+                        bound: sp.bound,
+                    })
+                    .collect(),
+                bound: *bound,
+            },
+        }
+    }
+}
+
+/// A pcurve under the reflection `(u, v) -> (u, -v)`, controls (and weighted controls) negated
+/// in v; the knots and weights kept. Negation is exact, so the curve stays valid.
+fn mirror_curve(c: &NurbsCurve<2>) -> NurbsCurve<2> {
+    let kv = c.knot_vector().clone();
+    let flipped = |ps: &[[f64; 2]]| ps.iter().map(|&[x, y]| [x, -y]).collect::<Vec<_>>();
+    let mirrored = match (c.weighted_points(), c.weights()) {
+        (Some(wp), Some(w)) => NurbsCurve::from_homogeneous(kv, flipped(wp), w.to_vec()),
+        _ => NurbsCurve::new(kv, flipped(c.points()), None),
+    };
+    // The knots, the counts and the weights are the valid curve's own and every control is
+    // finite (negated), so the construction cannot refuse; keep the curve if it ever did.
+    mirrored.unwrap_or_else(|_| c.clone())
+}
+
+impl FlatFace {
+    /// The face carried by a rigid motion, edge by edge; loops and their order kept.
+    ///
+    /// # Errors
+    ///
+    /// As [`FlatEdge::moved`].
+    pub fn moved(&self, m: &Rigid2) -> Result<Self, FaceRefusal> {
+        Ok(Self {
+            loops: self
+                .loops
+                .iter()
+                .map(|lp| lp.iter().map(|e| e.moved(m)).collect::<Result<Vec<_>, _>>())
+                .collect::<Result<Vec<_>, _>>()?,
+        })
+    }
+
+    /// The face's image under the reflection `(x, y) -> (x, -y)`, edge by edge.
+    #[must_use]
+    pub fn mirrored(&self) -> Self {
+        Self {
+            loops: self
+                .loops
+                .iter()
+                .map(|lp| lp.iter().map(FlatEdge::mirrored).collect())
+                .collect(),
+        }
+    }
+
+    /// The largest rounding bound over every edge; `0` for a face with no edge.
+    #[must_use]
+    pub fn bound(&self) -> f64 {
+        self.loops
+            .iter()
+            .flatten()
+            .map(FlatEdge::bound)
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Every loop of a face on `flat`, a B-spline surface certified to lie flat, developed at
+/// `depth` (the certified class): each edge as spans within `target`, walked from the first
+/// loop's first edge, whose start is the flat's origin and whose heading is `+x`.
+///
+/// # Errors
+///
+/// The walk's refusals ([`walk_face`]).
+pub fn develop_certified_face(
+    flat: &SplineFlat<'_>,
+    depth: f64,
+    loops: &[Vec<NurbsCurve<2>>],
+    target: f64,
+) -> Result<FlatFace, WalkRefusal> {
+    let start = Pose {
+        point: [Ivl::from(0.0), Ivl::from(0.0)],
+        direction: [Ivl::from(1.0), Ivl::from(0.0)],
+    };
+    let walked = walk_face(flat, depth, loops, &start, target)?;
+    Ok(FlatFace {
+        loops: walked
+            .loops
+            .into_iter()
+            .map(|l| {
+                l.edges
+                    .into_iter()
+                    .map(|e| FlatEdge::Spans {
+                        spans: e.spans,
+                        bound: e.bound,
+                    })
+                    .collect()
+            })
+            .collect(),
+    })
+}
+
+/// Every loop of a face developed by its chart. Each pcurve is decided from its data: on a
+/// plane every pcurve is its own image (the flat is the parameters), a straight one a line;
+/// on a cylinder a straight pcurve along `u` or `v` is a line, and on a cone one along `u` an
+/// arc about the flat's origin and one along `v` a line through it; any other pcurve on a
+/// cylinder or a cone develops as certified Hermite spans within `target`, through
+/// [`read_edge`] on the surface's exact NURBS image over the pcurve's box (the same uv), from
+/// the chart's point and heading at its start. Each loop must close in the flat.
+///
+/// The pin's cylinder chart is linear in its angle parameter, so it maps any pcurve exactly;
+/// scx's cylinder parameter is the arcs parameter, under which only the two iso directions
+/// are lines, so the others are spans here, each within `target` of the exact image.
+///
+/// # Errors
+/// [`FaceRefusal::NoLoops`]; [`FaceRefusal::Chart`] for a point the chart refuses;
+/// [`FaceRefusal::NoExactImage`] for a curved pcurve on unclamped knots;
+/// [`FaceRefusal::NoNurbsImage`], [`FaceRefusal::NotFlat`] and [`FaceRefusal::Edge`] for a
+/// pcurve whose spans are not had; [`FaceRefusal::LoopOpen`].
+pub fn develop_face(
+    chart: &FaceChart,
+    loops: &[Vec<NurbsCurve<2>>],
+    target: f64,
+) -> Result<FlatFace, FaceRefusal> {
+    if loops.is_empty() || loops.iter().any(Vec::is_empty) {
+        return Err(FaceRefusal::NoLoops);
+    }
+    let loops = loops
+        .iter()
+        .map(|lp| {
+            lp.iter()
+                .map(|c| flat_edge(chart, c, target))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, lp) in loops.iter().enumerate() {
+        closed(index, lp)?;
+    }
+    Ok(FlatFace { loops })
+}
+
+/// The flat image of one pcurve ([`develop_face`]).
+fn flat_edge(chart: &FaceChart, c: &NurbsCurve<2>, target: f64) -> Result<FlatEdge, FaceRefusal> {
+    if let Some([a, b]) = straight(c)
+        && let Some(edge) = iso_segment(chart, a, b)?
+    {
+        return Ok(edge);
+    }
+    if chart.kind() != Kind::Plane
+        && let Some(ends) = straight(c)
+    {
+        return straight_spans(chart, c, ends, target);
+    }
+    if chart.kind() == Kind::Plane {
+        curve_ends(c).ok_or(FaceRefusal::NoExactImage)?;
+        return Ok(FlatEdge::Curve {
+            curve: c.clone(),
+            ends: [0.0, 0.0],
+            points: 0.0,
+        });
+    }
+    spans(chart, c, target)
+}
+
+/// The two ends of a straight parameter segment, a degree-1 curve with two control points;
+/// `None` for any other pcurve.
+fn straight(c: &NurbsCurve<2>) -> Option<[Point2; 2]> {
+    match c.points() {
+        [[x0, y0], [x1, y1]] if c.knot_vector().degree() == 1 && c.weights().is_none() => {
+            Some([Point2::new(*x0, *y0), Point2::new(*x1, *y1)])
+        }
+        _ => None,
+    }
+}
+
+/// The exact image of the parameter segment `a`-`b` where the chart keeps it one: any line
+/// on a plane, an iso line on a cylinder, a ruling (one `u`) or a parallel (one `v`) on a
+/// cone; `None` otherwise. A parallel's arc runs short of a full turn (a full one is spans).
+fn iso_segment(chart: &FaceChart, a: Point2, b: Point2) -> Result<Option<FlatEdge>, FaceRefusal> {
+    let kind = chart.kind();
+    let line = |chart: &FaceChart| -> Result<FlatEdge, ChartRefusal> {
+        Ok(FlatEdge::Line {
+            start: chart.point(a)?,
+            end: chart.point(b)?,
+            ends: [chart.point_bound(a)?, chart.point_bound(b)?],
+        })
+    };
+    let edge = match kind {
+        Kind::Plane => Some(line(chart)?),
+        Kind::Cylinder if a.x == b.x || a.y == b.y => Some(line(chart)?),
+        Kind::Cone if a.x == b.x => Some(line(chart)?),
+        Kind::Cone if a.y == b.y => {
+            let arcs = scx_surface::Cone::arcs();
+            let sweep = arcs.angle(b.x) - arcs.angle(a.x);
+            let (start, end) = (chart.point(a)?, chart.point(b)?);
+            // A sweep within its rounding of a full turn or past it has no arc of two ends.
+            if sweep.abs() >= core::f64::consts::TAU * (1.0 - gamma(8)) || start == end {
+                None
+            } else {
+                // The flat angle is -sin(half-angle) times the arcs angle, so the arc turns
+                // counter-clockwise where that product grows.
+                let turning = -chart_sin(chart) * sweep;
+                Some(FlatEdge::Arc {
+                    centre: Point2::new(0.0, 0.0),
+                    start,
+                    end,
+                    sense: if turning > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                    ends: [chart.point_bound(a)?, chart.point_bound(b)?],
+                })
+            }
+        }
+        Kind::Cylinder | Kind::Cone => None,
+    };
+    Ok(edge)
+}
+
+/// `sin` of a cone chart's half-angle; 0 off a cone.
+fn chart_sin(chart: &FaceChart) -> f64 {
+    match chart.surface() {
+        scx_surface::Surface::Cone(c) => scx_num::fmath::sin(c.half_angle()),
+        _ => 0.0,
+    }
+}
+
+/// The most spans one straight pcurve is cut into before its development is refused.
+const MAX_STRAIGHT_SPANS: usize = 1 << 14;
+
+/// A straight pcurve on a cylinder or a cone developed as cubic Hermite spans in closed form
+/// (PF1873; the pin's `spiral::develop_cone_edge`, there on a cone whose `u` is its angle).
+/// The image's fourth derivative is bounded over the whole segment
+/// ([`FaceChart::straight_bounds`]), so the span length that meets `target` is read off the
+/// Hermite remainder `h^4 / 384 max|F^(4)|` (Birkhoff and Priver 1967); the segment is cut at
+/// the arcs' breaks (where the angle is `C1` only) and evenly between them. Each span's
+/// bound is the remainder, its ends' rounding (the larger point bound, the rates' bounds
+/// times `4 h / 27`, the parameter's rounding through the chart's Lipschitz constants) and
+/// the cubic's own evaluation; a span past `target` halves the step, up to
+/// `MAX_STRAIGHT_SPANS`.
+fn straight_spans(
+    chart: &FaceChart,
+    c: &NurbsCurve<2>,
+    [a, b]: [Point2; 2],
+    target: f64,
+) -> Result<FlatEdge, FaceRefusal> {
+    let domain = c.domain();
+    let (t0, t1) = (domain.min(), domain.max());
+    let len = t1 - t0;
+    if !(len.is_finite() && len > 0.0 && target > 0.0) {
+        return Err(FaceRefusal::NotFinite);
+    }
+    let duv = [(b.x - a.x) / len, (b.y - a.y) / len];
+    let [fourth, lu, lv] = chart
+        .straight_bounds(a, b, duv)
+        .ok_or(FaceRefusal::NoExactImage)?;
+    let uv = |t: f64| {
+        let s = ((t - t0) / len).clamp(0.0, 1.0);
+        Point2::new(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s)
+    };
+    // The parameter point's rounding (a division, a difference, a product and a sum each
+    // way), carried by the chart's Lipschitz constants.
+    let uv_rounding = gamma(5) * (lu * (a.x.abs() + b.x.abs()) + lv * (a.y.abs() + b.y.abs()));
+    // The cuts: the arcs' breaks in u, mapped to t, between the ends.
+    let mut cuts = vec![t0];
+    if a.x != b.x {
+        let (lo, hi) = (a.x.min(b.x), a.x.max(b.x));
+        let breaks = chart
+            .arcs()
+            .and_then(|arcs| arcs.breaks(lo, hi))
+            .ok_or(FaceRefusal::NotFinite)?;
+        let mut ts: Vec<f64> = breaks
+            .iter()
+            .map(|&u| t0 + (u - a.x) / (b.x - a.x) * len)
+            .filter(|&t| t > t0 && t < t1)
+            .collect();
+        ts.sort_by(f64::total_cmp);
+        cuts.extend(ts);
+    }
+    cuts.push(t1);
+    let pieces: Vec<[f64; 2]> = cuts
+        .iter()
+        .zip(cuts.iter().skip(1))
+        .map(|(&p, &q)| [p, q])
+        .collect();
+    // The first step count from the remainder with half the target.
+    let steps_for = |h: f64| -> f64 {
+        if fourth > 0.0 {
+            (h * scx_num::fmath::powf(fourth / (384.0 * 0.5 * target), 0.25))
+                .ceil()
+                .max(1.0)
+        } else {
+            1.0
+        }
+    };
+    let mut scale = 1usize;
+    loop {
+        let mut spans = Vec::new();
+        let mut worst = 0.0_f64;
+        for &[p0, p1] in &pieces {
+            let n = steps_for(p1 - p0) * scale as f64;
+            if n.is_nan() || n > MAX_STRAIGHT_SPANS as f64 {
+                return Err(FaceRefusal::Edge(EdgeRefusal::NotCertified {
+                    t: [p0, p1],
+                    bound: worst,
+                    target,
+                }));
+            }
+            let n = n as usize;
+            let node = |i: usize| {
+                if i == n {
+                    p1
+                } else {
+                    p0 + (p1 - p0) * (i as f64 / n as f64)
+                }
+            };
+            let at = |t: f64| -> Result<(Point2, f64, Vec2, f64), FaceRefusal> {
+                let q = uv(t);
+                let p = chart.point(q)?;
+                let pb = chart.point_bound(q)? + uv_rounding;
+                let (d, db) = chart.rate(q, duv)?.ok_or(FaceRefusal::NoExactImage)?;
+                Ok((p, pb, d, db))
+            };
+            let mut prev = at(node(0))?;
+            for i in 1..=n {
+                let (ta, tb) = (node(i - 1), node(i));
+                let next = at(tb)?;
+                let h = tb - ta;
+                let (pa, pba, da, dba) = prev;
+                let (pb, pbb, db, dbb) = next;
+                let remainder = h * h * h * h / 384.0 * fourth;
+                let size = l1(pa) + l1(pb) + h * (l1(da.to_point()) + l1(db.to_point()));
+                let bound =
+                    (remainder + pba.max(pbb) + 4.0 / 27.0 * h * (dba + dbb) + gamma(16) * size)
+                        * (1.0 + gamma(4));
+                worst = worst.max(bound);
+                spans.push(FlatSpan {
+                    t: [ta, tb],
+                    p: [pa, pb],
+                    d: [da, db],
+                    bound,
+                });
+                prev = next;
+            }
+        }
+        if worst <= target {
+            return Ok(FlatEdge::Spans {
+                spans,
+                bound: worst,
+            });
+        }
+        scale *= 2;
+    }
+}
+
+/// A pcurve on a cylinder or a cone developed as certified Hermite spans within `target`.
+fn spans(chart: &FaceChart, c: &NurbsCurve<2>, target: f64) -> Result<FlatEdge, FaceRefusal> {
+    let [start, _] = curve_ends(c).ok_or(FaceRefusal::NoExactImage)?;
+    let domain = c.domain();
+    let range = [domain.min(), domain.max()];
+    // The pcurve lies in its controls' box (positive weights); the box is widened a little
+    // so the pcurve's ends lie inside the image's domain, not on its edges (a box flat in
+    // one direction has no image), which only adds surface the pcurve does not reach.
+    let hull = Extent2d::hull(c.points().iter().map(|&[x, y]| Point2::new(x, y)))
+        .ok_or(FaceRefusal::NotFinite)?;
+    let pad = |lo: f64, hi: f64| {
+        let d = 1e-6 * (1.0 + lo.abs().max(hi.abs()) + (hi - lo));
+        [lo - d, hi + d]
+    };
+    let [v0, v1] = pad(hull.y_min(), hull.y_max());
+    // A pcurve of a whole turn has no room for the widening in u: its image is over the box.
+    let image = |[u0, u1]: [f64; 2]| {
+        let over = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        chart.surface().to_nurbs(&over).ok().map(|s| (s, [u0, u1]))
+    };
+    let (surface, [u0, u1]) = image(pad(hull.x_min(), hull.x_max()))
+        .or_else(|| image([hull.x_min(), hull.x_max()]))
+        .ok_or(FaceRefusal::NoNurbsImage)?;
+    let flat = certify_flat(&surface, [[u0, u1], [v0, v1]]).map_err(FaceRefusal::NotFlat)?;
+    let on = read_edge(&flat, chart.depth(), c, range).map_err(FaceRefusal::Edge)?;
+    let [first, _] = on.frames().map_err(FaceRefusal::Edge)?;
+    let (ruling, flat_ruling) = chart.ruling(start).ok_or(FaceRefusal::NoExactImage)?;
+    let p = chart.point(start).map_err(FaceRefusal::Chart)?;
+    let r = chart.point_bound(start).map_err(FaceRefusal::Chart)?;
+    let widen = |x: f64| Ivl::from(x) + Ivl::new(-r, r);
+    let pose = Pose {
+        point: [widen(p.x), widen(p.y)],
+        direction: flat_ruling,
+    }
+    .turned(turn(ruling, first.tangent, first.normal));
+    let developed = on.develop(&pose, target).map_err(FaceRefusal::Edge)?;
+    Ok(FlatEdge::Spans {
+        spans: developed.spans,
+        bound: developed.bound,
+    })
+}
+
+/// A point of an image and the proved bound of its own rounding.
+type Sample = (Point2, f64);
+
+fn apart(gap: f64, allowed: f64) -> FaceRefusal {
+    FaceRefusal::ImagesApart { gap, allowed }
+}
+
+/// The edge run the other way, bit for bit (negation is exact, so no rounding is added).
+fn reversed_edge(e: &FlatEdge) -> FlatEdge {
+    match e {
+        FlatEdge::Line {
+            start,
+            end,
+            ends: [a, b],
+        } => FlatEdge::Line {
+            start: *end,
+            end: *start,
+            ends: [*b, *a],
+        },
+        FlatEdge::Arc {
+            centre,
+            start,
+            end,
+            sense,
+            ends: [a, b],
+        } => FlatEdge::Arc {
+            centre: *centre,
+            start: *end,
+            end: *start,
+            sense: sense.reversed(),
+            ends: [*b, *a],
+        },
+        FlatEdge::Curve {
+            curve,
+            ends: [a, b],
+            points,
+        } => FlatEdge::Curve {
+            curve: along(curve, false),
+            ends: [*b, *a],
+            points: *points,
+        },
+        FlatEdge::Spans { spans, bound } => FlatEdge::Spans {
+            spans: spans
+                .iter()
+                .rev()
+                .map(|sp| FlatSpan {
+                    t: [-sp.t[1], -sp.t[0]],
+                    p: [sp.p[1], sp.p[0]],
+                    d: [-sp.d[1], -sp.d[0]],
+                    bound: sp.bound,
+                })
+                .collect(),
+            bound: *bound,
+        },
+    }
+}
+
+/// The two ends of an image with their bounds.
+fn end_samples(e: &FlatEdge) -> Result<Vec<Sample>, FaceRefusal> {
+    let ([a, b], [ea, eb]) = e.ends()?;
+    Ok(vec![(a, ea), (b, eb)])
+}
+
+/// The most a placement uncertainty moves any point of the disc about `centre` of `radius`.
+fn over_disc(u: &Uncertainty, centre: Point2, radius: f64) -> f64 {
+    // The lever's product with the radius and the sum.
+    u.at(centre) + u.lever * radius * (1.0 + gamma(2))
+}
+
+/// An arc's radius (its start's distance from its centre), its start angle and its signed
+/// sweep (in `(0, 2 pi]`, negative for a clockwise arc; an arc whose ends coincide is a
+/// whole turn), and its data bound: the larger end bound, which also bounds the centre's.
+struct ArcData {
+    centre: Point2,
+    radius: f64,
+    start: f64,
+    sweep: f64,
+    bound: f64,
+    /// The l1 sizes of the three points, for the rounding of the angles.
+    size: f64,
+}
+
+fn arc_data(e: &FlatEdge) -> Option<ArcData> {
+    let FlatEdge::Arc {
+        centre,
+        start,
+        end,
+        sense,
+        ends,
+    } = e
+    else {
+        return None;
+    };
+    let (a, b) = (*start - *centre, *end - *centre);
+    let start_angle = scx_num::fmath::atan2(a.y, a.x);
+    let end_angle = scx_num::fmath::atan2(b.y, b.x);
+    let tau = core::f64::consts::TAU;
+    let ccw = (end_angle - start_angle).rem_euclid(tau);
+    let ccw = if ccw == 0.0 { tau } else { ccw };
+    let sweep = match sense {
+        Sense::Forward => ccw,
+        Sense::Reversed => ccw - tau,
+    };
+    Some(ArcData {
+        centre: *centre,
+        radius: a.length(),
+        start: start_angle,
+        sweep: if sweep == 0.0 { -tau } else { sweep },
+        bound: ends[0].max(ends[1]),
+        size: l1(*centre) + l1(*start) + l1(*end),
+    })
+}
+
+/// How far an arc's points may move with its data: the centre within `bound`, the radius
+/// (the start's distance) within `2 bound`, and the start and end angles times the radius
+/// within `(pi / 2) 2 bound` (a chord of `2 bound` at most, `|e(a) - e(b)| >= (2 / pi) |a - b|`
+/// for `|a - b| <= pi`): `(3 + pi) bound`.
+fn arc_data_bound(d: &ArcData) -> f64 {
+    (3.0 + core::f64::consts::PI) * d.bound
+}
+
+/// Two arcs one curve: at one parameter `s` in [0, 1] their points are
+/// `ca + ra e(θa(s))` and `cb + rb e(θb(s))`, at most `|Δc| + |Δr| + rb |Δθ(s)|` apart
+/// (`|e(α) − e(β)| ≤ |α − β|`), with `Δθ` linear in `s`, so largest at an end. The start
+/// angles are compared modulo a turn. scx's arc is its centre, ends and sense, so its radius,
+/// start angle and signed sweep are read from them ([`arc_data`]), and its data error is
+/// [`arc_data_bound`] where the pin's (radius and angles stored) is its larger end bound.
+fn arcs_agree(
+    a: &FlatEdge,
+    ua: &Uncertainty,
+    b: &FlatEdge,
+    ub: &Uncertainty,
+) -> Result<(), FaceRefusal> {
+    let (Some(da), Some(db)) = (arc_data(a), arc_data(b)) else {
+        return Err(FaceRefusal::NoExactImage);
+    };
+    let turn = core::f64::consts::TAU;
+    let k = ((da.start - db.start) / turn).round();
+    let d0 = da.start - db.start - k * turn;
+    let d1 = d0 + (da.sweep - db.sweep);
+    let gap = (da.centre - db.centre).length()
+        + (da.radius - db.radius).abs()
+        + db.radius * d0.abs().max(d1.abs());
+    // The centres' difference and length (three), the radii's (two differences, a length and
+    // a difference), the correctly rounded atan2 of rounded differences (relative to each
+    // radius, its points' sizes), and the angles' sums, the turn's division, product and
+    // difference, the sum and the product.
+    let atan = |d: &ArcData| gamma(3) * d.size / d.radius;
+    let rounding = gamma(3) * (l1(da.centre) + l1(db.centre))
+        + gamma(4) * (da.radius + db.radius)
+        + db.radius * (atan(&da) + atan(&db))
+        + gamma(8)
+            * db.radius
+            * (da.start.abs()
+                + db.start.abs()
+                + da.sweep.abs()
+                + db.sweep.abs()
+                + (k * turn).abs())
+        + gamma(3) * gap;
+    let allowed = arc_data_bound(&da)
+        + arc_data_bound(&db)
+        + over_disc(ua, da.centre, da.radius)
+        + over_disc(ub, db.centre, db.radius)
+        + rounding;
+    if gap <= allowed {
+        Ok(())
+    } else {
+        Err(apart(gap, allowed))
+    }
+}
+
+/// An arc and a line one curve: the ends matched, and the arc within its sagitta
+/// `2 r sin²(sweep/4)` of its chord (a minor arc; a major one lies within `2r`), which the
+/// arc's data error (the chord's ends and its points each move, [`arc_data_bound`] twice) must
+/// cover, since the true curve is the line.
+fn arc_against_line(
+    arc: &FlatEdge,
+    ua: &Uncertainty,
+    line: &FlatEdge,
+    ul: &Uncertainty,
+) -> Result<(), FaceRefusal> {
+    let d = arc_data(arc).ok_or(FaceRefusal::NoExactImage)?;
+    let sagitta = if d.sweep.abs() <= core::f64::consts::PI {
+        let s = scx_num::fmath::sin(d.sweep / 4.0);
+        2.0 * d.radius * s * s
+    } else {
+        2.0 * d.radius
+    };
+    compare(&end_samples(arc)?, ua, &end_samples(line)?, ul)?;
+    // The quarter, the sine, its square, the two products, and the sweep's own rounding
+    // (atan2 of rounded differences) carried by the radius.
+    let allowed =
+        2.0 * arc_data_bound(&d) + gamma(6) * sagitta + gamma(3) * d.size * (1.0 + gamma(1));
+    if sagitta <= allowed {
+        Ok(())
+    } else {
+        Err(apart(sagitta, allowed))
+    }
+}
+
+/// The control points of a curve or the Bézier points of spans, each with its bound.
+fn control_samples(e: &FlatEdge) -> Result<Vec<Sample>, FaceRefusal> {
+    match e {
+        FlatEdge::Curve {
+            curve,
+            points: bound,
+            ..
+        } => {
+            let rational = curve.weights().is_some();
+            Ok(curve
+                .points()
+                .iter()
+                .map(|&[x, y]| {
+                    let p = Point2::new(x, y);
+                    // A rational curve's point is its weighted point divided by its weight.
+                    let own = if rational { gamma(1) * l1(p) } else { 0.0 };
+                    (p, *bound + own)
+                })
+                .collect())
+        }
+        FlatEdge::Spans { spans, .. } => {
+            let mut out = Vec::with_capacity(4 * spans.len());
+            for sp in spans {
+                let Segment::Cubic { start, c1, c2, end } = sp.bezier() else {
+                    return Err(FaceRefusal::NoExactImage);
+                };
+                let h = (sp.t[1] - sp.t[0]).abs();
+                // The difference, the division by 3, the product and the sum.
+                let hull = |p: Point2, d: Vec2| gamma(4) * (l1(p) + (d.x.abs() + d.y.abs()) * h);
+                out.push((start, sp.bound));
+                out.push((c1, sp.bound + hull(start, sp.d[0])));
+                out.push((c2, sp.bound + hull(end, sp.d[1])));
+                out.push((end, sp.bound));
+            }
+            Ok(out)
+        }
+        FlatEdge::Line { .. } | FlatEdge::Arc { .. } => Err(FaceRefusal::NoExactImage),
+    }
+}
+
+/// The samples of `a` against those of `b`, pairwise: each within both bounds, both placement
+/// uncertainties and the difference's rounding.
+fn compare(
+    a: &[Sample],
+    ua: &Uncertainty,
+    b: &[Sample],
+    ub: &Uncertainty,
+) -> Result<(), FaceRefusal> {
+    if a.len() != b.len() {
+        return Err(FaceRefusal::NoExactImage);
+    }
+    for (&(p, ep), &(q, eq)) in a.iter().zip(b) {
+        let gap = (p - q).length();
+        let allowed = ep + eq + ua.at(p) + ub.at(q) + gamma(3) * (l1(p) + l1(q));
+        if gap.is_nan() || allowed.is_nan() || gap > allowed {
+            return Err(apart(gap, allowed));
+        }
+    }
+    Ok(())
+}
+
+/// The distance of `q` from the segment `[a, b]`, and the segment's point nearest it.
+fn dist_to_segment(q: Point2, a: Point2, b: Point2) -> (f64, Point2) {
+    let d = b - a;
+    let l2 = d.dot(d);
+    if l2.is_nan() || l2 <= 0.0 {
+        return ((q - a).length(), a);
+    }
+    let s = ((q - a).dot(d) / l2).clamp(0.0, 1.0);
+    let foot = a + d * s;
+    ((q - foot).length(), foot)
+}
+
+/// Two curves lie on one knot vector (to the bit), with as many controls and, rational, equal
+/// positive weights.
+fn same_knots(a: &NurbsCurve<2>, b: &NurbsCurve<2>) -> Result<(), FaceRefusal> {
+    let bits = |k: &[f64]| k.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let weights = match (a.weights(), b.weights()) {
+        (None, None) => true,
+        (Some(wa), Some(wb)) => {
+            wa.len() == wb.len()
+                && wa
+                    .iter()
+                    .zip(wb)
+                    .all(|(x, y)| x.to_bits() == y.to_bits() && *x > 0.0)
+        }
+        _ => false,
+    };
+    let same = a.knot_vector().degree() == b.knot_vector().degree()
+        && bits(a.knots()) == bits(b.knots())
+        && a.points().len() == b.points().len()
+        && weights;
+    if same {
+        Ok(())
+    } else {
+        Err(FaceRefusal::NoExactImage)
+    }
+}
+
+/// A curve's or spans' control points against a line: every one within the allowance of the
+/// segment, and the ends matched.
+fn against_line(
+    c: &FlatEdge,
+    uc: &Uncertainty,
+    line: &FlatEdge,
+    ul: &Uncertainty,
+) -> Result<(), FaceRefusal> {
+    compare(&end_samples(c)?, uc, &end_samples(line)?, ul)?;
+    let ([a, b], [ea, eb]) = line.ends()?;
+    let line_bound = ea.max(eb);
+    for (q, own) in control_samples(c)? {
+        let (gap, foot) = dist_to_segment(q, a, b);
+        // The projection's five roundings, the foot's two and the distance's two.
+        let allowed =
+            own + line_bound + uc.at(q) + ul.at(foot) + gamma(9) * (l1(q) + 2.0 * (l1(a) + l1(b)));
+        if gap.is_nan() || allowed.is_nan() || gap > allowed {
+            return Err(apart(gap, allowed));
+        }
+    }
+    Ok(())
+}
+
+/// Proves two images of one edge one curve where they lie: `b` runs along `a`, or against it
+/// when `reversed`; `ua` and `ub` are the placement uncertainties of the faces they belong to.
+/// By the kinds of the two images:
+/// - line against line: the two ends (the difference of two segments is largest at an end);
+/// - arc against arc: their data, centre, radius and angles (see `arcs_agree`);
+/// - arc against line: the ends, and the arc's sagitta within the arc's own data error;
+/// - curve against curve on one knot vector (equal positive weights if rational): the control
+///   points pairwise, whose largest distance bounds the curves';
+/// - spans against spans on the same parameter ranges: their Bézier points pairwise;
+/// - curve or spans against a line: every control point within the allowance of the
+///   segment (the curve lies in the hull of its control points), and the ends matched.
+///
+/// Two developable faces lie edge to edge along a shared edge only where its geodesic
+/// curvature agrees on both (D. Fuchs and S. Tabachnikov, *More on paperfolding*, Amer. Math.
+/// Monthly 106 (1999)); images that differ there are the faces' disagreeing.
+///
+/// # Errors
+/// [`FaceRefusal::NoExactImage`] for any other pair, curves on different knots or weights, or
+/// an unclamped curve; [`FaceRefusal::ImagesApart`] at the first compared point past what the
+/// bounds, the uncertainties and the rounding allow.
+pub fn same_image(
+    a: &FlatEdge,
+    ua: &Uncertainty,
+    b: &FlatEdge,
+    ub: &Uncertainty,
+    reversed: bool,
+) -> Result<(), FaceRefusal> {
+    let b = if reversed {
+        reversed_edge(b)
+    } else {
+        b.clone()
+    };
+    match (a, &b) {
+        (FlatEdge::Line { .. }, FlatEdge::Line { .. }) => {
+            compare(&end_samples(a)?, ua, &end_samples(&b)?, ub)
+        }
+        (FlatEdge::Arc { .. }, FlatEdge::Arc { .. }) => arcs_agree(a, ua, &b, ub),
+        (FlatEdge::Arc { .. }, line @ FlatEdge::Line { .. }) => arc_against_line(a, ua, line, ub),
+        (line @ FlatEdge::Line { .. }, FlatEdge::Arc { .. }) => arc_against_line(&b, ub, line, ua),
+        (FlatEdge::Curve { curve: ca, .. }, FlatEdge::Curve { curve: cb, .. }) => {
+            same_knots(ca, cb)?;
+            compare(&end_samples(a)?, ua, &end_samples(&b)?, ub)?;
+            compare(&control_samples(a)?, ua, &control_samples(&b)?, ub)
+        }
+        (FlatEdge::Spans { spans: sa, .. }, FlatEdge::Spans { spans: sb, .. }) => {
+            let same = sa.len() == sb.len()
+                && sa.iter().zip(sb).all(|(x, y)| {
+                    x.t[0].to_bits() == y.t[0].to_bits() && x.t[1].to_bits() == y.t[1].to_bits()
+                });
+            if !same {
+                return Err(FaceRefusal::NoExactImage);
+            }
+            compare(&control_samples(a)?, ua, &control_samples(&b)?, ub)
+        }
+        (FlatEdge::Curve { .. } | FlatEdge::Spans { .. }, line @ FlatEdge::Line { .. }) => {
+            against_line(a, ua, line, ub)
+        }
+        (line @ FlatEdge::Line { .. }, FlatEdge::Curve { .. } | FlatEdge::Spans { .. }) => {
+            against_line(&b, ub, line, ua)
+        }
+        _ => Err(FaceRefusal::NoExactImage),
+    }
+}
+
+/// The loop closes in the flat: each edge's end is the next edge's start (the last edge's to
+/// the first's) within the two ends' bounds.
+fn closed(index: usize, lp: &[FlatEdge]) -> Result<(), FaceRefusal> {
+    let ends = lp
+        .iter()
+        .map(FlatEdge::ends)
+        .collect::<Result<Vec<_>, _>>()?;
+    for (([_, end], [_, eb]), ([start, _], [sb, _])) in ends.iter().zip(ends.iter().cycle().skip(1))
+    {
+        let gap = (*end - *start).length();
+        if gap.is_nan() || gap > eb + sb {
+            return Err(FaceRefusal::LoopOpen { index, gap });
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::f64::consts::{FRAC_PI_2, PI};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_nurbs::{Approach, KnotVector};
+    use scx_surface::{Cone, Cylinder, Plane, Surface};
+
+    fn cyl(radius: f64, sense: Sense) -> Surface {
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(radius), sense).unwrap())
+    }
+
+    fn cone(radius: f64, half_angle: f64) -> Surface {
+        Surface::Cone(
+            Cone::new(
+                Frame::WORLD,
+                Length::from_mm(radius),
+                half_angle,
+                Sense::Forward,
+            )
+            .unwrap(),
+        )
+    }
+
+    fn seg(a: [f64; 2], b: [f64; 2]) -> NurbsCurve<2> {
+        line_curve(a, b)
+    }
+
+    /// The loop of a parameter rectangle, counter-clockwise.
+    fn rect(u0: f64, u1: f64, v0: f64, v1: f64) -> Vec<NurbsCurve<2>> {
+        vec![
+            seg([u0, v0], [u1, v0]),
+            seg([u1, v0], [u1, v1]),
+            seg([u1, v1], [u0, v1]),
+            seg([u0, v1], [u0, v0]),
+        ]
+    }
+
+    fn near(p: Point2, q: [f64; 2], within: f64) -> bool {
+        (p - Point2::new(q[0], q[1])).length() <= within
+    }
+
+    fn gap_of(r: Result<(), FaceRefusal>) -> f64 {
+        match r {
+            Err(FaceRefusal::ImagesApart { gap, .. }) => gap,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn arc_edge(
+        centre: [f64; 2],
+        start: [f64; 2],
+        end: [f64; 2],
+        sense: Sense,
+        e: f64,
+    ) -> FlatEdge {
+        FlatEdge::Arc {
+            centre: Point2::new(centre[0], centre[1]),
+            start: Point2::new(start[0], start[1]),
+            end: Point2::new(end[0], end[1]),
+            sense,
+            ends: [e, e],
+        }
+    }
+
+    fn line_edge(a: [f64; 2], b: [f64; 2], e: f64) -> FlatEdge {
+        FlatEdge::Line {
+            start: Point2::new(a[0], a[1]),
+            end: Point2::new(b[0], b[1]),
+            ends: [e, e],
+        }
+    }
+
+    // The pin's images_with_one_chord_are_one_curve_only_as_one_arc: on the chord (0,0)-(2,0)
+    // the half circle above is 1 from the line and 2 pi from the half circle below (in angle
+    // times radius); run back it is itself.
+    #[test]
+    fn images_with_one_chord_are_one_curve_only_as_one_arc() {
+        let n = &Uncertainty::NONE;
+        let line = line_edge([0.0, 0.0], [2.0, 0.0], 1e-15);
+        let over = arc_edge([1.0, 0.0], [0.0, 0.0], [2.0, 0.0], Sense::Reversed, 1e-15);
+        let under = arc_edge([1.0, 0.0], [0.0, 0.0], [2.0, 0.0], Sense::Forward, 1e-15);
+        let back = arc_edge([1.0, 0.0], [2.0, 0.0], [0.0, 0.0], Sense::Forward, 1e-15);
+        assert!((gap_of(same_image(&line, n, &over, n, false)) - 1.0).abs() <= 1e-12);
+        assert!((gap_of(same_image(&over, n, &under, n, false)) - 2.0 * PI).abs() <= 1e-12);
+        same_image(&over, n, &back, n, true).unwrap();
+        same_image(&line, n, &line, n, false).unwrap();
+        let shifted = line_edge([0.0, 0.0], [2.0, 1e-3], 1e-15);
+        assert!(gap_of(same_image(&line, n, &shifted, n, false)) >= 1e-3);
+        let curve = FlatEdge::Curve {
+            curve: line_curve([0.0, 0.0], [2.0, 0.0]),
+            ends: [0.0, 0.0],
+            points: 0.0,
+        };
+        same_image(&line, n, &curve, n, false).unwrap();
+        same_image(&curve, n, &line, n, false).unwrap();
+        assert_eq!(
+            same_image(&over, n, &curve, n, false),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+
+    // The pin's curves_on_one_knot_vector_are_one_curve_by_their_control_points.
+    #[test]
+    fn curves_on_one_knot_vector_are_one_curve_by_their_control_points() {
+        let n = &Uncertainty::NONE;
+        let make = |end: f64, mid: f64| FlatEdge::Curve {
+            curve: NurbsCurve::new(
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, end, end, end, end]).unwrap(),
+                vec![[0.0, 0.0], [1.0, 1.0 + mid], [2.0, -1.0], [3.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+            ends: [1e-15; 2],
+            points: 1e-15,
+        };
+        let a = make(1.0, 0.0);
+        same_image(&a, n, &a, n, false).unwrap();
+        assert!((gap_of(same_image(&a, n, &make(1.0, 1e-3), n, false)) - 1e-3).abs() <= 1e-12);
+        same_image(&a, n, &reversed_edge(&a), n, true).unwrap();
+        assert_eq!(
+            same_image(&a, n, &make(2.0, 0.0), n, false),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+
+    // The pin's spans_on_one_node_set_are_one_curve_by_their_hull.
+    #[test]
+    fn spans_on_one_node_set_are_one_curve_by_their_hull() {
+        let n = &Uncertainty::NONE;
+        let one = Vec2::new(1.0, 0.0);
+        let spans = |t: [[f64; 2]; 2], d0: Vec2| FlatEdge::Spans {
+            spans: vec![
+                FlatSpan {
+                    t: t[0],
+                    p: [Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)],
+                    d: [d0, one],
+                    bound: 1e-12,
+                },
+                FlatSpan {
+                    t: t[1],
+                    p: [Point2::new(1.0, 0.0), Point2::new(2.0, 0.0)],
+                    d: [one, one],
+                    bound: 1e-12,
+                },
+            ],
+            bound: 1e-12,
+        };
+        let a = spans([[0.0, 1.0], [1.0, 2.0]], one);
+        let line = line_edge([0.0, 0.0], [2.0, 0.0], 0.0);
+        same_image(&a, n, &a, n, false).unwrap();
+        same_image(&a, n, &reversed_edge(&a), n, true).unwrap();
+        same_image(&a, n, &line, n, false).unwrap();
+        same_image(&line, n, &a, n, false).unwrap();
+        let bent = spans([[0.0, 1.0], [1.0, 2.0]], Vec2::new(1.0, 0.3));
+        assert!((gap_of(same_image(&bent, n, &line, n, false)) - 0.1).abs() <= 1e-12);
+        assert_eq!(
+            same_image(&a, n, &spans([[0.0, 0.5], [0.5, 2.0]], one), n, false),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+
+    // The pin's an_unclamped_spline_against_a_line_is_refused.
+    #[test]
+    fn an_unclamped_spline_against_a_line_is_refused() {
+        let n = &Uncertainty::NONE;
+        let line = line_edge([0.0, 0.0], [3.0, 0.0], 0.0);
+        let uniform = FlatEdge::Curve {
+            curve: NurbsCurve::new(
+                KnotVector::new(3, (0..8).map(f64::from).collect()).unwrap(),
+                vec![[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+            ends: [0.0; 2],
+            points: 0.0,
+        };
+        assert_eq!(
+            same_image(&uniform, n, &line, n, false),
+            Err(FaceRefusal::NoExactImage)
+        );
+        assert_eq!(uniform.ends(), Err(FaceRefusal::NoExactImage));
+        assert_eq!(
+            uniform.moved(&Rigid2::IDENTITY),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+
+    // The pin's an_arc_against_a_line_meets_each_allowance_on_its_own: an arc on its line's
+    // ends whose sagitta passes twice its data bound is apart.
+    #[test]
+    fn an_arc_against_a_line_meets_each_allowance_on_its_own() {
+        let n = &Uncertainty::NONE;
+        let (e, sagitta) = (1e-4, 3e-3);
+        let radius = (1.0 + sagitta * sagitta) / (2.0 * sagitta);
+        let below = radius - sagitta;
+        let arc = arc_edge([1.0, -below], [0.0, 0.0], [2.0, 0.0], Sense::Reversed, e);
+        let line = line_edge([0.0, 0.0], [2.0, 0.0], e);
+        let gap = gap_of(same_image(&arc, n, &line, n, false));
+        assert!((gap - sagitta).abs() <= 1e-9, "{gap}");
+        // Within twice its data bound it is the line.
+        let loose = arc_edge([1.0, -below], [0.0, 0.0], [2.0, 0.0], Sense::Reversed, 1e-3);
+        same_image(
+            &loose,
+            n,
+            &line_edge([0.0, 0.0], [2.0, 0.0], 1e-3),
+            n,
+            false,
+        )
+        .unwrap();
+    }
+
+    // The pin's arcs_are_compared_by_their_data: the two ways round between one pair of ends
+    // differ by a whole turn of angle. (The pin's arc of two more turns has no scx arc: an arc
+    // is its centre, ends and sense, so it sweeps less than a turn.)
+    #[test]
+    fn arcs_are_compared_by_their_data() {
+        let n = &Uncertainty::NONE;
+        let (c, s) = (
+            scx_num::fmath::cos(0.75 * PI),
+            scx_num::fmath::sin(0.75 * PI),
+        );
+        let a = arc_edge([0.0, 0.0], [-c, -s], [c, s], Sense::Forward, 1e-9);
+        let a = match a {
+            FlatEdge::Arc {
+                centre,
+                start,
+                sense,
+                ends,
+                ..
+            } => FlatEdge::Arc {
+                centre,
+                start,
+                end: Point2::new(c, -s),
+                sense,
+                ends,
+            },
+            other => other,
+        };
+        let b = match &a {
+            FlatEdge::Arc {
+                centre,
+                start,
+                end,
+                ends,
+                ..
+            } => FlatEdge::Arc {
+                centre: *centre,
+                start: *start,
+                end: *end,
+                sense: Sense::Reversed,
+                ends: *ends,
+            },
+            other => other.clone(),
+        };
+        assert!((gap_of(same_image(&a, n, &b, n, false)) - 2.0 * PI).abs() <= 1e-12);
+        same_image(&a, n, &a, n, false).unwrap();
+    }
+
+    // The pin's a_cylinders_rectangle_lies_flat_as_its_unrolled_rectangle: a quarter of a
+    // cylinder of radius 10 unrolls to the rectangle 5 pi by 5, and at depth 1 to 5.5 pi by 5
+    // (the pin checks the area; here the corners, each within its bound).
+    #[test]
+    fn a_cylinders_rectangle_lies_flat_as_its_unrolled_rectangle() {
+        let s = cyl(10.0, Sense::Forward);
+        let Surface::Cylinder(c) = &s else {
+            unreachable!()
+        };
+        let u1 = c.arcs().parameter(FRAC_PI_2);
+        for (depth, width) in [(0.0, 5.0 * PI), (1.0, 5.5 * PI)] {
+            let chart = FaceChart::of(&s, depth).unwrap();
+            let flat = develop_face(&chart, &[rect(0.0, u1, 0.0, 5.0)], 1e-6).unwrap();
+            let [edges] = flat.loops.as_slice() else {
+                panic!("not one loop");
+            };
+            let want = [[0.0, 0.0], [width, 0.0], [width, 5.0], [0.0, 5.0]];
+            for (e, w) in edges.iter().zip(want) {
+                assert!(matches!(e, FlatEdge::Line { .. }), "{e:?}");
+                let ([a, _], [ea, _]) = e.ends().unwrap();
+                assert!(near(a, w, ea + 1e-13 * width), "{a:?} vs {w:?}");
+            }
+        }
+    }
+
+    // The pin's a_cones_band_lies_flat_as_a_sector_of_an_annulus: two parallels are arcs about
+    // the flat's origin at the radii (r + v tan a) / sin a, two rulings lines, and the sector
+    // spans pi/2 sin a.
+    #[test]
+    fn a_cones_band_lies_flat_as_a_sector_of_an_annulus() {
+        let chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
+        let u1 = Cone::arcs().parameter(FRAC_PI_2);
+        let flat = develop_face(&chart, &[rect(0.0, u1, 0.0, 2.0)], 1e-6).unwrap();
+        let edges = &flat.loops[0];
+        let arcs: Vec<bool> = edges
+            .iter()
+            .map(|e| matches!(e, FlatEdge::Arc { .. }))
+            .collect();
+        assert_eq!(arcs, vec![true, false, true, false]);
+        let sin = scx_num::fmath::sin(0.4);
+        let rho0 = 1.0 / sin;
+        let rho1 = (1.0 + 2.0 * scx_num::fmath::tan(0.4)) / sin;
+        let ([a, b], [ea, eb]) = edges[0].ends().unwrap();
+        assert!((a.to_vec().length() - rho0).abs() <= ea + 1e-13);
+        assert!((b.to_vec().length() - rho0).abs() <= eb + 1e-13);
+        let turned = scx_num::fmath::atan2(b.y, b.x) - scx_num::fmath::atan2(a.y, a.x);
+        assert!((turned + FRAC_PI_2 * sin).abs() <= 1e-13, "{turned}");
+        let FlatEdge::Arc { sense, .. } = edges[0] else {
+            unreachable!()
+        };
+        assert_eq!(sense, Sense::Reversed);
+        let ([c, _], [ec, _]) = edges[2].ends().unwrap();
+        assert!((c.to_vec().length() - rho1).abs() <= ec + 1e-13);
+    }
+
+    // The pin's a_cones_band_at_inexact_parameters_closes_in_the_flat.
+    #[test]
+    fn a_cones_band_at_inexact_parameters_closes_in_the_flat() {
+        let chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
+        let flat = develop_face(&chart, &[rect(0.1, 0.9, 0.2, 0.8)], 1e-6).unwrap();
+        assert_eq!(flat.loops.len(), 1);
+    }
+
+    // The pin's a_ruling_to_the_apex_ends_at_the_flat_origin: a ruling to the apex ends at the
+    // flat's origin exactly; a depth past the apex is refused.
+    #[test]
+    fn a_ruling_to_the_apex_ends_at_the_flat_origin() {
+        let s = cone(0.0, 0.4);
+        let chart = FaceChart::of(&s, 0.0).unwrap();
+        let flat = develop_face(
+            &chart,
+            &[vec![
+                seg([0.3, 2.0], [0.3, 0.0]),
+                seg([0.3, 0.0], [0.3, 2.0]),
+            ]],
+            1e-6,
+        )
+        .unwrap();
+        let ([_, b], _) = flat.loops[0][0].ends().unwrap();
+        assert_eq!(b, Point2::new(0.0, 0.0));
+        let past = FaceChart::of(&s, -0.1).unwrap();
+        assert!(matches!(
+            develop_face(&past, &[vec![seg([0.3, 2.0], [0.3, 0.0])]], 1e-6),
+            Err(FaceRefusal::Chart(ChartRefusal::PastApex { .. }))
+        ));
+    }
+
+    // The pin's a_planes_spline_edge_maps_by_its_controls: a plane's flat is its parameters, so
+    // a quadratic edge is itself and a straight one a line.
+    #[test]
+    fn a_planes_spline_edge_maps_by_its_controls() {
+        let chart = FaceChart::of(&Surface::Plane(Plane::new(Frame::WORLD)), 0.0).unwrap();
+        let spline = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]],
+            None,
+        )
+        .unwrap();
+        let flat = develop_face(
+            &chart,
+            &[vec![spline.clone(), seg([2.0, 0.0], [0.0, 0.0])]],
+            1e-6,
+        )
+        .unwrap();
+        let [e0, e1] = flat.loops[0].as_slice() else {
+            panic!("not two edges");
+        };
+        assert_eq!(
+            e0,
+            &FlatEdge::Curve {
+                curve: spline,
+                ends: [0.0, 0.0],
+                points: 0.0
+            }
+        );
+        assert_eq!(
+            e1,
+            &FlatEdge::Line {
+                start: Point2::new(2.0, 0.0),
+                end: Point2::new(0.0, 0.0),
+                ends: [0.0, 0.0]
+            }
+        );
+    }
+
+    // The pin's a_cones_face_with_a_spiral_edge_lies_flat: the parallel is an arc, the ruling a
+    // line, and the spiral's spans start at the line's end and end at the arc's start.
+    #[test]
+    fn a_cones_face_with_a_spiral_edge_lies_flat() {
+        let chart = FaceChart::of(&cone(1.0, 0.4), 0.0).unwrap();
+        // The pin's u is the angle in radians; scx's is the arcs parameter of that angle.
+        let u = Cone::arcs().parameter(1.0);
+        let boundary = vec![
+            seg([0.0, 0.0], [u, 0.0]),
+            seg([u, 0.0], [u, 1.0]),
+            seg([u, 1.0], [0.0, 0.0]),
+        ];
+        let flat = develop_face(&chart, &[boundary], 1e-6).unwrap();
+        let [arc, line, spans @ FlatEdge::Spans { bound, .. }] = flat.loops[0].as_slice() else {
+            panic!("not an arc, a line and spans: {:?}", flat.loops);
+        };
+        assert!(matches!(arc, FlatEdge::Arc { .. }));
+        assert!(*bound <= 1e-6);
+        let ([s0, s1], _) = spans.ends().unwrap();
+        let ([a0, _], [ea, _]) = arc.ends().unwrap();
+        let ([_, l1], [_, el]) = line.ends().unwrap();
+        assert!((s0 - l1).length() <= bound + el);
+        assert!((s1 - a0).length() <= bound + ea);
+        // Every span within its bound of the closed form at its ends and middle.
+        let FlatEdge::Spans { spans: parts, .. } = spans else {
+            unreachable!()
+        };
+        let spiral = seg([u, 1.0], [0.0, 0.0]);
+        for sp in parts {
+            for t in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
+                let [pu, pv] = spiral.point(t, Approach::Above).unwrap();
+                let q = Point2::new(pu, pv);
+                let want = chart.point(q).unwrap();
+                let slack = sp.bound + chart.point_bound(q).unwrap() + 1e-12;
+                assert!((sp.point(t) - want).length() <= slack, "at {t}");
+            }
+        }
+    }
+
+    // The pin's a_face_with_no_boundary_is_refused_no_loop and _empty_loop.
+    #[test]
+    fn a_face_with_no_boundary_is_refused() {
+        let chart = FaceChart::of(&cyl(10.0, Sense::Forward), 0.0).unwrap();
+        assert_eq!(develop_face(&chart, &[], 1e-6), Err(FaceRefusal::NoLoops));
+        assert_eq!(
+            develop_face(&chart, &[rect(0.0, 1.0, 0.0, 5.0), vec![]], 1e-6),
+            Err(FaceRefusal::NoLoops)
+        );
+    }
+
+    // The pin's a_cylinders_band_round_its_seam_is_refused_open: one parallel round the seam is
+    // a line of the turn's length in the flat, whose end is not its start.
+    #[test]
+    fn a_cylinders_band_round_its_seam_is_refused_open() {
+        let s = cyl(10.0, Sense::Forward);
+        let Surface::Cylinder(c) = &s else {
+            unreachable!()
+        };
+        let period = c.arcs().length();
+        let chart = FaceChart::of(&s, 0.0).unwrap();
+        let seam = vec![
+            vec![seg([0.0, 0.0], [period, 0.0])],
+            vec![seg([period, 5.0], [0.0, 5.0])],
+        ];
+        assert!(matches!(
+            develop_face(&chart, &seam, 1e-6),
+            Err(FaceRefusal::LoopOpen { index: 0, .. })
+        ));
+    }
+
+    // Closed form (ruling for slice 8): a sloped pcurve on a cylinder of radius 10, at depth 0
+    // and 1 and both senses, develops as spans each within its bound of the exact image
+    // (rho angle(u(t)), v(t)), rho = r + sense depth; the bound within target. No pcurve in
+    // scx's arcs uv is an exact helix (the angle is 2 atan of a linear tau), so the exact
+    // image here is the closed form, checked at every span's ends and middle.
+    #[test]
+    fn a_sloped_pcurve_on_a_cylinder_develops_within_target_of_its_closed_form() {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for depth in [0.0, 1.0] {
+                let s = cyl(10.0, sense);
+                let Surface::Cylinder(c) = &s else {
+                    unreachable!()
+                };
+                let arcs = c.arcs();
+                let rho = 10.0 + sense.sign() * depth;
+                let (a, b) = ([0.3, 0.5], [arcs.parameter(2.5), 4.0]);
+                let chart = FaceChart::of(&s, depth).unwrap();
+                // A straight pcurve (the closed-form spans, PF1873) and a quadratic one (the
+                // spans through spline_edge on the NURBS image).
+                let quad = NurbsCurve::new(
+                    KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                    vec![a, [0.5 * (a[0] + b[0]), 3.5], b],
+                    None,
+                )
+                .unwrap();
+                for pc in [seg(a, b), quad] {
+                    let FlatEdge::Spans { spans, bound } = flat_edge(&chart, &pc, 1e-6).unwrap()
+                    else {
+                        panic!("a sloped pcurve on a cylinder is spans");
+                    };
+                    assert!(bound <= 1e-6);
+                    for sp in &spans {
+                        for t in [sp.t[0], 0.5 * (sp.t[0] + sp.t[1]), sp.t[1]] {
+                            let [u, v] = pc.point(t, Approach::Above).unwrap();
+                            let want = [rho * arcs.angle(u), v];
+                            let slack =
+                                sp.bound + chart.point_bound(Point2::new(u, v)).unwrap() + 1e-12;
+                            assert!(near(sp.point(t), want, slack), "{sense:?} {depth} at {t}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn line_curve(a: [f64; 2], b: [f64; 2]) -> NurbsCurve<2> {
+        NurbsCurve::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            vec![a, b],
+            None,
+        )
+        .unwrap()
+    }
+
+    fn quarter_turn_shift() -> Rigid2 {
+        Rigid2::new(FRAC_PI_2, Vec2::new(10.0, -3.0)).unwrap()
+    }
+
+    // The pin's a_backward_use_runs_its_pcurve_the_other_way: a backward use reverses the
+    // controls and negates the knots; a forward one keeps the curve; twice back is the curve.
+    #[test]
+    fn a_backward_use_runs_its_pcurve_the_other_way() {
+        let c = NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0], [1.0, 2.0], [2.0, 0.5], [3.0, 1.0]],
+            None,
+        )
+        .unwrap();
+        assert_eq!(along(&c, true), c);
+        let back = along(&c, false);
+        assert_eq!(
+            back.points(),
+            &[[3.0, 1.0], [2.0, 0.5], [1.0, 2.0], [0.0, 0.0]]
+        );
+        assert_eq!(back.knots(), &[-1.0, -1.0, -1.0, -0.5, 0.0, 0.0, 0.0]);
+        assert_eq!(along(&back, false), c);
+    }
+
+    // The pin's a_flat_edge_moves_with_its_ends: a line, an arc and a curve keep their ends'
+    // images under the motion, and the bounds grow by at least the motion's rounding.
+    #[test]
+    fn a_flat_edge_moves_with_its_ends() {
+        let m = quarter_turn_shift();
+        let line = FlatEdge::Line {
+            start: Point2::new(1.0, 0.0),
+            end: Point2::new(4.0, 2.0),
+            ends: [1e-15, 2e-15],
+        };
+        let arc = FlatEdge::Arc {
+            centre: Point2::new(0.0, 0.0),
+            start: Point2::new(2.0, 0.0),
+            end: Point2::new(0.0, 2.0),
+            sense: Sense::Forward,
+            ends: [0.0, 0.0],
+        };
+        let curve = FlatEdge::Curve {
+            curve: line_curve([1.0, 1.0], [5.0, -2.0]),
+            ends: [0.0, 0.0],
+            points: 0.0,
+        };
+        for e in [line, arc, curve] {
+            let ([a, b], [ea, eb]) = e.ends().unwrap();
+            let moved = e.moved(&m).unwrap();
+            let ([ma, mb], [fa, fb]) = moved.ends().unwrap();
+            let near = |p: Point2, q: Point2| (p - q).length() <= 1e-13;
+            assert!(near(ma, m.point(a)) && near(mb, m.point(b)));
+            assert!(fa >= ea + grow(&m, a) && fb >= eb + grow(&m, b));
+            assert!(moved.bound() >= e.bound());
+        }
+    }
+
+    // The pin's a_moved_span_bound_carries_the_rate_rounding: a span's moved bound carries the
+    // rounding of both its ends and its rates over its parameter length.
+    #[test]
+    fn a_moved_span_bound_carries_the_rate_rounding() {
+        let m = quarter_turn_shift();
+        let span = FlatSpan {
+            t: [0.0, 2.0],
+            p: [Point2::new(0.0, 0.0), Point2::new(3.0, 0.0)],
+            d: [Vec2::new(1.5, 0.0), Vec2::new(1.5, 0.0)],
+            bound: 1e-9,
+        };
+        let e = FlatEdge::Spans {
+            spans: vec![span],
+            bound: 1e-9,
+        };
+        let FlatEdge::Spans { spans, bound } = e.moved(&m).unwrap() else {
+            panic!("spans stay spans");
+        };
+        let want =
+            1e-9 + grow(&m, span.p[0]).max(grow(&m, span.p[1])) + 2.0 * grow_vector(span.d[0]);
+        assert_eq!(spans[0].bound, want);
+        assert_eq!(bound, want);
+    }
+
+    // A mirror twice is the edge back, bit for bit, and turns an arc the other way.
+    #[test]
+    fn a_mirror_twice_is_the_edge() {
+        let arc = FlatEdge::Arc {
+            centre: Point2::new(1.0, 1.0),
+            start: Point2::new(3.0, 1.0),
+            end: Point2::new(1.0, 3.0),
+            sense: Sense::Forward,
+            ends: [1e-15, 1e-15],
+        };
+        let FlatEdge::Arc { sense, end, .. } = arc.mirrored() else {
+            panic!("an arc stays an arc");
+        };
+        assert_eq!(sense, Sense::Reversed);
+        assert_eq!(end, Point2::new(1.0, -3.0));
+        assert_eq!(arc.mirrored().mirrored(), arc);
+        let curve = FlatEdge::Curve {
+            curve: line_curve([1.0, 1.0], [5.0, -2.0]),
+            ends: [0.0, 0.0],
+            points: 0.0,
+        };
+        assert_eq!(curve.mirrored().mirrored(), curve);
+        let face = FlatFace {
+            loops: vec![vec![arc, curve]],
+        };
+        assert_eq!(face.mirrored().mirrored(), face);
+        assert_eq!(face.bound(), 1e-15);
+    }
+
+    // An edge with no ends refuses to move: spans with none, a curve on unclamped knots.
+    #[test]
+    fn an_edge_with_no_ends_is_refused() {
+        let empty = FlatEdge::Spans {
+            spans: Vec::new(),
+            bound: 0.0,
+        };
+        assert_eq!(empty.ends(), Err(FaceRefusal::NoExactImage));
+        let open = FlatEdge::Curve {
+            curve: NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 1.0, 2.0, 3.0]).unwrap(),
+                vec![[0.0, 0.0], [1.0, 1.0]],
+                None,
+            )
+            .unwrap(),
+            ends: [0.0, 0.0],
+            points: 0.0,
+        };
+        assert_eq!(
+            open.moved(&quarter_turn_shift()),
+            Err(FaceRefusal::NoExactImage)
+        );
+    }
+}

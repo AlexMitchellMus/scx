@@ -407,6 +407,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
 - Seen: current pin.
 
+### `unseeded-fit-names-less-than-it-builds`
+
+**A lone round of a plate's side top edge past the plate's thickness is built at one size and refused at a larger one, the refusal naming a size below the one it built.**
+
+- Input: pin #10843's plate (`crates/scx-blend/tests/overflow_first.rs`, `rounded_plate(1.1)`): a 60 x 40 plate 1.1 thick with corner arcs of radius 8. The front side's top edge alone (y = -20) is rounded `r`.
+- Truth: the round runs on straight past both smooth vertices into the corners' cylinders and is cut at the plate's bottom. It takes the round's section at each y times the plate's length along x there: 14.732229049 at 1.2, 17.304625293 at 1.3 (a quadrature, `front_run_on`).
+- solidcore: builds 1.2 (14.732229049). Refuses 1.3 `TooLarge` 1.09 (no `why`), a size below the 1.2 it builds.
+- scx: builds both to the quadrature within 1e-8, and on to 2.
+- Evidence: `a_plate_s_side_or_arc_alone_at_or_past_its_thickness_builds`; research 88, "ledger-blend-1 slice 6".
+- Seen: current pin.
+
 ### `blend-end-through-a-hollow-crosses-itself`
 
 **A chamfer that ends across a closed hollow leaves the hollow whole, so the body crosses itself.**
@@ -1991,6 +2002,15 @@ Evidence: scx-step `geom::breaks::tests::lines_without_support_are_dropped_exact
 - scx (row `PF1835`, step-reweight1 slice 1): builds the solid as the cylinder for every `R` from `1e2` to `1e17` (the file's number limit stops `1e20`), volume `250 pi`, recognition levelling the weights exactly (powers of two) first. `scx-step analytic::a_reweighted_cylinder_is_built_as_the_cylinder`.
 
 Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 slice 1 as built".
+
+### `fill-crown-spoke-kink`
+
+**The pin's crowned general fill kinks across the spokes between its patches.** `geom` `fill_iso::crowned` moves each control point clear of the held rows along its own patch's normal at its Greville abscissae, a shared point once. Across a spoke (between a ring patch and its neighbour or the inner patch, or between two patches about a centre) the rows beside the shared one move along different normals by different bumps, so the patches no longer meet tangent there. The pin measures it again (`measure`) but checks only the points, so the kink is returned at any continuity asked, only reported in `PatchReport::normal_deviation_deg`.
+- The truth: a G1 fill's patches meet tangent across their own joins (the uncrowned fill holds them within the angle tolerance, 0.05 degree).
+- The pin (303f928276, probe on the 20 mm cylinder's end, its rim in the ring layout, no guides): G1 crown 0.25 reports 14.55 degrees, crown -0.25 60.78 degrees; G2 crown 0.25 24.08 degrees, -0.25 94.65 (129.59 at any station). The walls are held. The one-patch box top has no spokes and no kink (0.037 degree).
+- scx (PF1848, sc-fix14 slice 1): the pin's crown as written, for parity; the spoke joins' proved angles (`Hole::inner`) are the pin's within a few hundredths of a radian (0.250, 1.056, 0.421, 2.474 rad), so the kink is reported, not hidden. A crown that moves the rows beside a spoke together (one normal per spoke) is post-parity work.
+
+Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_crowned`; research 88 "sc-fix14 port slice 1 as built".
 
 ## Fixed in solidcore
 

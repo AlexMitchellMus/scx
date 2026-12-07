@@ -82,10 +82,14 @@ mod contour;
 mod corner_tail;
 mod cross;
 mod develop;
+mod face_chart;
+mod flat_face;
 mod fold;
+mod folded;
 pub mod hermite;
 mod holes;
 mod joint;
+mod laid;
 mod meet;
 mod outline;
 mod perforation;
@@ -106,6 +110,7 @@ mod spline_walk;
 mod surface;
 #[cfg(test)]
 mod test_surfaces;
+mod uncertainty;
 
 pub use bead::{
     ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
@@ -125,12 +130,18 @@ pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
+pub use face_chart::{ChartRefusal, FaceChart};
+pub use flat_face::{
+    FaceRefusal, FlatEdge, FlatFace, along, develop_certified_face, develop_face, same_image,
+};
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
+pub use folded::{FoldRefusal, FoldedEdge, FoldedFace, flat_frame, fold_face, fold_point};
 pub use holes::{Circle, same_circle};
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
 };
+pub use laid::{AxisSide, Laid, TangentRefusal, tangent_cylinder, tangent_plane};
 pub use meet::{
     MeetRefusal, Overrun, SharedEdges, overlap_across, shared_edge_ways, zone_middle, zones_cross,
 };
@@ -157,3 +168,4 @@ pub use spline_inverse::{INVERSE_STEPS, InverseRefusal, Preimage, preimage};
 pub use spline_patch::Unproved;
 pub use spline_walk::{Stand, WalkRefusal, WalkedFace, WalkedLoop, walk_face};
 pub use surface::{Material, Panel, Surface};
+pub use uncertainty::{LaidRefusal, Uncertainty, moved_pcurve};

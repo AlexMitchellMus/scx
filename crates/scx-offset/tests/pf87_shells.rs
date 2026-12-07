@@ -333,12 +333,17 @@ fn a_circle_to_rectangle_loft_shells_open_at_both_ends() {
 /// the answer: one valid solid holding the shell and part of the block (less than all of it:
 /// the block overlaps the wall).
 ///
-/// Refused today, before any intersection is traced: the block's top edge runs along the
-/// outer wall's straight top boundary, which is not of degree 1, and on past the patch's
-/// corner, so the edge-face test cuts along it to its piece cap and is undecided
-/// (`Unsupported(Nurbs { site: EdgeSurface })`), row PF1856.
+/// The block's top edge runs along the outer wall's straight top side, of degree 2, and on
+/// past the patch's corner: the edge-face test reads the overlap from the side's control
+/// points before any search (PF1856). The cavity is bounded by the walls' inner offsets,
+/// which have no closed form, so the volume is checked by inclusion and exclusion against
+/// the shell and the block's intersection, the block's own volume exact.
+///
+/// Refused today past that: the block's side plane `y = 12.5` holds the long wall's whole top
+/// side and its ruling where the arc passes `y = 12.5`; the two branches cross on the patch's
+/// side, and the plane-NURBS intersection is unresolved there, row PF1859.
 #[test]
-#[ignore = "PF1856"]
+#[ignore = "PF1859"]
 fn a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds() {
     let b = loft3495();
     let shell = &shelled(&b, &[top(&b, 0.0), top(&b, 100.0)], -2.0);
@@ -350,10 +355,13 @@ fn a_block_joined_across_a_shelled_circle_to_rectangle_loft_builds() {
     let found = with_cx(|cx| scx_check::check(&joined, cx, Scope::Import)).unwrap();
     assert_eq!(found.class, Class::Solid);
     let (v, s) = (vol(&joined, 1e-9), vol(shell, 1e-9));
-    assert!(
-        v > s && v < s + 70.0 * 25.0 * 29.5,
-        "{v} against the shell's {s}"
-    );
+    let b = 70.0 * 25.0 * 29.5;
+    assert!(v > s && v < s + b, "{v} against the shell's {s}");
+    let tool = block([-70.0, -12.5, 70.5], [70.0, 25.0, 29.5]);
+    near(vol(&tool, 1e-12), b, 1e-12);
+    let common = vol(&op(shell, &tool, BooleanOp::Intersect), 1e-9);
+    assert!(common > 0.0 && common < b, "{common}");
+    near(v + common, s + b, 1e-8);
 }
 
 /// The volume of [`holed_round`] by Simpson's rule over the hole's sections across `y`, split

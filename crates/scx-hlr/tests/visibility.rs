@@ -843,3 +843,48 @@ fn a_rim_whose_seam_is_just_off_its_fold_has_no_sub_nanometre_span() {
     }
     assert_eq!(rims, 2);
 }
+
+/// PF1857 (the pin's grouping of curves lying on each other, #26050): equal cylinders
+/// stacked on one axis and seen along it put all their rims on one circle. The rims are one
+/// group and are not crossed with each other; the drawing is decided all the same: the top
+/// rim of the top cylinder is seen, and every other rim is hidden by the cylinders above it
+/// or lies under the seen rim. Seen a little off the axis the rims part, and every span
+/// agrees with the stack's truth.
+#[test]
+fn stacked_equal_cylinders_seen_along_their_axis_draw_one_seen_circle() {
+    let doc = Document::default();
+    let c = cylinder(&Frame::WORLD, mm(2.0), mm(2.0), &doc)
+        .unwrap()
+        .body;
+    let zs = [0.0, 3.0, 6.0];
+    let bodies: Vec<(&Brep, Frame)> = zs.iter().map(|z| (&c, at(p(0.0, 0.0, *z)))).collect();
+    let d = draw(&bodies, &view(v(0.0, 0.0, -1.0), v(1.0, 0.0, 0.0)));
+    assert_eq!(d.exhausted, None);
+    let mut seen = 0.0;
+    for line in &d.lines {
+        for s in &line.spans {
+            assert!(
+                matches!(
+                    s.visibility,
+                    Visibility::Visible | Visibility::Hidden { .. }
+                ),
+                "{:?}: {:?}",
+                line.source,
+                s.visibility
+            );
+            if s.visibility == Visibility::Visible {
+                let q = point(&bodies, line, s.t.mid());
+                assert!((q.z - 8.0).abs() < 1e-9, "{:?} seen at {q:?}", line.source);
+                seen += s.t.length();
+            }
+        }
+    }
+    assert!(seen > 0.0, "{d:#?}");
+    let tilt = v(0.05, 0.02, -1.0);
+    let sight = tilt / tilt.length();
+    let d = draw(&bodies, &view(tilt, v(1.0, 0.0, 0.0)));
+    agrees(&bodies, &d, sight, |q| {
+        zs.iter()
+            .any(|z| cylinder_hides(q, sight, [0.0, 0.0], 2.0, [*z, *z + 2.0]))
+    });
+}
