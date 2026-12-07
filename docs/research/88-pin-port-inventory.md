@@ -56964,3 +56964,4 @@ through both ends, and the replacement refuses the gap (`GapDoesNotClose`, read 
   `scx_local::crossing::resolve_face`'s junction; `edgeuse::strip_rails` replaced by
   `scx_offset::strip` (the strip is deleted before the offset). The same file pair in
   `offset_geometry_creation` (`strip_rails`, `collapsed_rail`) is ledger-offset-9's.
+- pin-shape: none.
