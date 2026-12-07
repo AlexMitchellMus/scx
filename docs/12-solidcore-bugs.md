@@ -2185,6 +2185,15 @@ Evidence: scx-make tests/profile_pinches.rs `a_revolve_refuses_a_pinched_region`
 
 Evidence: scx-offset tests/shell_pin_cases.rs `a_block_rounded_by_a_ball_offsets_inward_to_nothing_past_its_inradius` (row PF1947).
 
+### `pin-mitre-drops-a-round`
+
+**The pin's mitred turn of two rounds at a convex corner whose walls are not mirror images can return one round and silently drop the other.** The cube `[-20, 20]^3` intersected with the same cube turned by `Ry(23.72°) Rx(25.13°)` about the origin (12 planes, 30 edges); every two edges meeting at a turn rounded together with `Turn::Mitre`, `r = 2` on both or `r = 2, 1.5`.
+- The truth: the body less both rounds' regions. The two regions overlap at the corner only, so the removed volume lies strictly between the larger of the two rounds alone and their sum, and the body has 14 faces (12 planes, 2 cylinders).
+- The pin (303f928276, probe): 18 of the 60 equal-radius pairs and 16 of the 2/1.5 pairs build a valid body of 13 faces whose removed volume is one edge's rounded alone to the digit: the second round is dropped with no error. For example the planes (0, 2) and (0, 6) edges: the pin removes 0.481272881, the (0, 6) edge alone; the (0, 2) edge alone removes 2.175780853.
+- scx: 14 faces, both rounds, inside the bracket (2.636942484 for the example). The other 42 equal-radius pairs match the pin to 1e-6 mm^3.
+
+Evidence: scx-blend tests/convex_turn_walls.rs (row PF1959, from PR #1 by `@AlexMitchellMus`).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
