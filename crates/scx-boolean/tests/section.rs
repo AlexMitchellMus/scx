@@ -165,9 +165,14 @@ fn same(got: &[f64], want: &[f64]) {
 /// class `Sheet`.
 #[track_caller]
 fn is_sheet(body: &Brep, doc: Document) {
+    assert!(body.edges().all(|e| e.fins().len() == 1));
+    is_joined_sheet(body, doc);
+}
+
+/// `body` checks as a sheet, its edges open or between two of its faces.
+fn is_joined_sheet(body: &Brep, doc: Document) {
     assert!(body.faces().len() > 0);
     assert!(body.regions().all(|r| !r.is_solid()));
-    assert!(body.edges().all(|e| e.fins().len() == 1));
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let class = scx_check::check(body, &mut cx, Scope::Import)
@@ -854,23 +859,120 @@ fn a_body_of_a_solid_and_a_sheet_is_sectioned_as_both() {
     assert_eq!(joined.shells().count(), 1);
     assert_eq!(joined.vertices().len(), 7);
     is_sheet(&joined, doc);
+}
 
-    // A fin in the top plane whose edge runs along the box's top edge, its corners inside
-    // that edge: the join would cut the edge, which is not built.
-    let along = with_fin(
+/// Every edge of `body` a straight piece lying on one of the segments `pin` (the pin's
+/// section curves, ends as the probe printed them), and each segment covered end to end once
+/// by the edges lying on it: the edges are the pin's curve set, cut where another curve's end
+/// falls inside one, a piece two curves share one edge.
+fn pin_curves(body: &Brep, pin: &[[[f64; 2]; 2]], z: f64) {
+    let p = |q: [f64; 2]| Point3::new(q[0], q[1], z);
+    let on = |s: &[[f64; 2]; 2], x: Point3| {
+        let (a, b) = (p(s[0]), p(s[1]));
+        let d = b - a;
+        let t = (x - a).dot(d) / d.length_squared();
+        (-1e-12..=1.0 + 1e-12).contains(&t) && (a + d * t).distance(x) < 1e-12
+    };
+    let mut covered = vec![0.0; pin.len()];
+    for e in body.edges() {
+        let (a, b) = (e.start().point(), e.end().point());
+        let mut any = false;
+        for (s, c) in pin.iter().zip(&mut covered) {
+            if on(s, a) && on(s, b) {
+                *c += a.distance(b);
+                any = true;
+            }
+        }
+        assert!(any, "edge {a:?} {b:?} on no pin curve");
+    }
+    for (s, c) in pin.iter().zip(covered) {
+        near(c, p(s[0]).distance(p(s[1])), 1e-12);
+    }
+}
+
+/// The box's top square, the pin's first four curves in every case below.
+const TOP: [[[f64; 2]; 2]; 4] = [
+    [[0.0, 0.0], [0.0, 1.0]],
+    [[0.0, 0.0], [1.0, 0.0]],
+    [[1.0, 0.0], [1.0, 1.0]],
+    [[0.0, 1.0], [1.0, 1.0]],
+];
+
+/// A body of a solid and a sheet whose sheet lies in the plane meeting the solid's section
+/// along an edge (PF1304, the pin's `create_planar_section_curves`, probed 12-06): a unit
+/// box and a fin x 1..2 in its top plane, `y` its span. The section is one sheet of the top
+/// face and the fin joined where the fin's edge runs along the box's top edge x = 1, that
+/// edge cut at the fin's corners inside it (and the fin's at the box's), and its curves are
+/// the pin's (`fin` the pin's curves after the top square's: the fin's edge lying whole on
+/// the box's is not among them).
+fn fin_along(y: [f64; 2], fin: &[[[f64; 2]; 2]], faces: usize, edges: usize) {
+    let doc = Document::default();
+    let b = with_fin(
         &[&[
-            [1.0, 0.25, 1.0],
-            [2.0, 0.25, 1.0],
-            [2.0, 0.75, 1.0],
-            [1.0, 0.75, 1.0],
+            [1.0, y[0], 1.0],
+            [2.0, y[0], 1.0],
+            [2.0, y[1], 1.0],
+            [1.0, y[1], 1.0],
         ]],
         doc,
     );
+    let s = cut(&b, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc);
+    is_joined_sheet(&s, doc);
+    // The joined edge is one, between the top's face and the fin's.
     assert_eq!(
-        run(&along, &plane([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), doc).err(),
-        Some(BooleanError::Unsupported(BooleanUnsupported::Section(
-            SectionUnsupported::Mixed
-        )))
+        s.edges().filter(|e| e.fins().len() == 2).count(),
+        1,
+        "{y:?}"
+    );
+    assert_eq!(s.faces().len(), faces, "{y:?}");
+    assert_eq!(s.edges().len(), edges, "{y:?}");
+    assert_eq!(s.shells().count(), 1, "{y:?}");
+    near(area(&s), 1.0 + (y[1] - y[0]), 1e-12);
+    assert!(wire_lengths(&s).is_empty());
+    let pin: Vec<_> = TOP.iter().chain(fin).copied().collect();
+    pin_curves(&s, &pin, 1.0);
+}
+
+#[test]
+fn a_fin_along_the_solid_s_section_in_the_plane_joins_it() {
+    // Corners inside the box's edge: the pin keeps 7 curves (the fin's edge on the box's
+    // is dropped); the box's edge is cut in three, its middle the fin's.
+    fin_along(
+        [0.25, 0.75],
+        &[
+            [[1.0, 0.25], [2.0, 0.25]],
+            [[2.0, 0.25], [2.0, 0.75]],
+            [[1.0, 0.75], [2.0, 0.75]],
+        ],
+        2,
+        9,
+    );
+    // (Along the whole edge, the pin's 7 curves, is not a body here: the box's edge would
+    // hold three faces of two shells.)
+    // Longer than the edge, past both its ends: the pin keeps the fin's edge too (8 curves,
+    // the box's lying on it), so the fin's edge is cut at the box's corners.
+    fin_along(
+        [-0.5, 1.5],
+        &[
+            [[1.0, -0.5], [1.0, 1.5]],
+            [[1.0, -0.5], [2.0, -0.5]],
+            [[2.0, -0.5], [2.0, 1.5]],
+            [[1.0, 1.5], [2.0, 1.5]],
+        ],
+        2,
+        9,
+    );
+    // One corner inside the box's edge, past its other end: 8 curves.
+    fin_along(
+        [0.5, 1.5],
+        &[
+            [[1.0, 0.5], [1.0, 1.5]],
+            [[1.0, 0.5], [2.0, 0.5]],
+            [[2.0, 0.5], [2.0, 1.5]],
+            [[1.0, 1.5], [2.0, 1.5]],
+        ],
+        2,
+        9,
     );
 }
 

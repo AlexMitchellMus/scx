@@ -58509,3 +58509,45 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+
+## ledger-boolean-6 slice 2 as built (12-06): PF1304 Mixed, sheet faces in the plane joined by the stitch
+
+A body of solids and sheets whose sheet face lies in the plane while the plane crosses the solids was
+answered only where that face met the solids' section at shared vertices (`beside_in_plane`, a copy of
+the faces into the solids' sheet); a face whose corner fell inside the section's edge, or whose edge ran
+along one, was `SectionUnsupported::Mixed`. Coordinator ruling 12-07 (rulings-1207.md, option a):
+scx-boolean takes a normal dependency on scx-stitch, and the Mixed path joins the two sheets with
+`scx_stitch::stitch(&[solids' sheet, in-plane faces], Want::Sheets)` (`section::joined_in_plane`,
+replacing `beside_in_plane`, one implementation of the join). The stitch makes a vertex of either within
+coincidence of the other's one vertex, cuts an edge at the other's vertex inside it, and joins edges with
+the same ends within coincidence into one edge of a face of each. Its result is reshelled by
+`keep_faces` (each connected piece, across an edge or at a vertex, one shell), as the copy did, so a
+fin sharing only a corner is still one shell of 7 vertices. Lineage: the section sheet's changes, then
+the stitch's (its operand 1, the in-plane faces, renumbered operand 0: they keep the body's ids), then
+the reshell's. `Mixed` now means only that the stitch cannot answer (an unbuilt join, or an edge left
+open beside an undecided partner, `report.left` non-empty).
+
+Pin probe (303f928276, box (0..1)^3 and a `create_plane` fin x 1..2 merged in, plane z = 1): the pin's
+`create_planar_section_curves` answers the top square and the fin's curves, dropping a curve lying whole
+on one found before it (the fin's edge on the box's edge, corners inside it: 7 curves) and keeping one
+that overlaps past it (fin longer than the edge, or one corner past its end: 8). scx's edges are those
+curves cut at each other's ends inside them, a shared piece one edge (`pin_curves` in the test).
+
+- mapping: pin topology::brep::planar_section::create_planar_section_curves -> scx_boolean::section::
+  joined_in_plane (+ scx_stitch::stitch). Ledger row updated; still partial: TouchBesideSheet (a touch
+  piece beside the sheet meeting it inside an edge or joining two of its shells) is left.
+- dependency: no cycle (scx-stitch's normal dependencies are algo, bodyq, brep, curve, mass, num,
+  nurbs, surface and theirs, all already scx-boolean's; scx-boolean stays a dev-dependency of
+  scx-stitch). clippy --workspace --all-targets (difftest included) clean. Build-time cost: scx-stitch
+  now builds before scx-boolean, adding its own compile (5.3 to 9.4 s wall, dev profile, 8 jobs, no
+  sccache, on a loaded box) to scx-boolean's critical path; no new third-party crates.
+- cost (op only, instructions:u, 50 runs, best of 3): fin with corners inside the box's edge, refused
+  before: scx 4.04M, pin 180.9M. Fin sharing a corner, built before: scx 3.22M -> 3.42M (+6%,
+  declared `// perf:` at joined_in_plane), pin 179.6M.
+- tests: tests/section.rs `a_fin_along_the_solid_s_section_in_the_plane_joins_it` (corners inside the
+  box's edge, longer than it, one corner past its end: one sheet, 2 faces, one joined edge, the pin's
+  curve set; the whole-edge case is not an scx body, the edge would hold three faces of two shells).
+  Removed on purpose: the `along` assertion in `a_body_of_a_solid_and_a_sheet_is_sectioned_as_both`
+  that such a fin is `SectionUnsupported::Mixed` (now built, covered by the new test). The corner case
+  there is unchanged (2 faces, one shell, 7 vertices).
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.

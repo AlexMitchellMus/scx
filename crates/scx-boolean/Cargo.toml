@@ -20,6 +20,9 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
 scx-ssi = { path = "../scx-ssi" }
+# A section of solids and sheets joins the sheets lying in the plane to the solids' sheet
+# (PF1304): scx-stitch cuts and joins their edges.
+scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
