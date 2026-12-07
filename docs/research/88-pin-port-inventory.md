@@ -58397,3 +58397,11 @@ drawn off the path's start is moved in its plane without losing them.
 - sampled: none. retries: none. slow-downs: a refused pinched sweep now reads the frame, joins the path's
   collinear lines and reads one station before it refuses (a few microseconds; not measured); a built one was
   refused before. solidcore bugs: `pinched-profile-turned-loses-its-holes` (new). pin-shape: none.
+
+## ledger-offset-23 port slice 1 as built (12-07, area-ledger-offset23-1): split_moved_face_pinches mapped (ledger only)
+
+- `p2::OffsetExecutive::split_moved_face_pinches` (the executive's wrapper) -> ported: the move per vertex is the foot on the moved face's new surface (`scx_local::replace::pinch_at`), `walls_meet` is `pinch_at`'s `Kept` (#24992, `Work::kept_pinch`), the kept-face split is `kept_touch_parts`. The pin's "a drop that finds nothing reads as no move, which keeps the vertex" is a failing default, not needed: scx's invert gives a foot on the whole surface or a typed refusal. Its `nearest_on` -> replaced by `Surface::invert`'s foot in `pinch_at`.
+- `vertex_fans::sides_offset_apart` and `faces_across` -> replaced by `pinch_at`. scx reads the walls at the foot on the new surface, which decides the parting exactly; the pin's normal screen is the same test to first order. They differ only where normals match and the walls miss the foot (a move that is no pure lift beside tangent walls): the pin keeps one vertex for two meets and refuses later (ledger-brep-2's probe, SplitAtEdgeEnd at +-5 degrees), scx parts. Truth over pin; no pin-built case changes.
+- Left: `cut_pinched_loop`'s two-lobe arm (brep row, not reached: no pin route makes a face of two lobes meeting at a point; scx's `part::Ring::write` would take the widest piece as outer and `judge_loops` refuse the face, where the pin leaves the pinch).
+- Tests: none (ledger only; the cases are pin_move_pm1_8c.rs, offset replay issue25285-*, as before). Removed: none.
+- sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
