@@ -19,7 +19,7 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document};
 use scx_make::MakeError;
 use scx_make::loft::{
     Guides, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, MAX_WIRES, RailNode, Section, Wire,
@@ -493,7 +493,6 @@ fn similar_sections_on_a_straight_rail_are_the_frustum() {
     let cert = &m.faces.certificate;
     assert_eq!(cert.wires, 2);
     assert_eq!(cert.spans.len(), 1);
-    assert!(cert.raised.is_empty());
     let SpanBound::Bounded(b) = cert.spans[0].bound else {
         panic!("unbounded");
     };
@@ -535,11 +534,12 @@ fn outside(p: [f64; 3]) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
-// The certificate's bound is above an exact sample on every span: a rail bowed out from the
-// frustum's corner line, with stations that are the skin's own rows, is never met; on every
-// span of the last round each bound is at least the rail's distance from the frustum at
-// every sampled parameter (a convex body's distance is at least that to each face's plane),
-// the loop stops at the wire cap, and the walls the rail runs by are raised to the bound.
+// The certificate's bound is above an exact sample: a rail bowed out from the frustum's
+// corner line, with stations that are the skin's own rows, is never met, so the loop runs to
+// the wire cap and refuses the loft (the pin's `RailPastStationCap`, PF1775; changed on
+// purpose from a raise of the walls it runs by), the bound it reached at least the rail's
+// distance from the frustum at every sampled parameter (a convex body's distance is at least
+// that to each face's plane), and above the tolerance.
 #[test]
 fn the_bound_is_above_the_rails_distance_on_every_span() {
     let bowed = rail(vec![
@@ -548,43 +548,33 @@ fn the_bound_is_above_the_rails_distance_on_every_span() {
         [-10.0, -10.0, 10.0],
     ]);
     let tol = 1e-3;
-    let m = guided(vec![bowed.clone()], tol);
-    assert_valid(&m.body);
-    let cert = &m.faces.certificate;
-    assert_eq!(cert.wires, MAX_WIRES);
-    assert_eq!(cert.spans.len(), MAX_WIRES - 1);
-    let mut worst = 0.0_f64;
-    for s in &cert.spans {
-        let SpanBound::Bounded(b) = s.bound else {
-            panic!("unbounded span {:?}", s.wires);
-        };
-        let (t0, t1) = (s.nodes[0].t, s.nodes[1].t);
-        for i in 0..=8 {
-            let t = t0 + (t1 - t0) * f64::from(i) / 8.0;
-            let d = outside(bowed.point(t, Approach::Above).unwrap());
-            assert!(
-                b.mm() >= d,
-                "span {:?}: bound {} below {d}",
-                s.wires,
-                b.mm()
-            );
-            worst = worst.max(d);
-        }
-    }
-    assert!(worst > tol, "the bowed rail is off the frustum");
-    // The rail runs along u = 0, the seam: the first wall and the last are raised.
-    let raised: Vec<_> = cert.raised.iter().map(|r| r.entity).collect();
-    assert_eq!(
-        raised,
-        vec![
-            Entity::Face(m.faces.walls[0]),
-            Entity::Face(m.faces.walls[3])
-        ]
+    let e = loft_guided(
+        &similar(),
+        &Loft::new(),
+        &Corners {
+            rails: vec![bowed.clone()],
+        },
+        Accuracy::new(Length::from_mm(tol)).unwrap(),
+        &mut PlainCx::new().cx(&Document::default()),
     );
-    for r in &cert.raised {
-        assert!(r.after.length().mm() > r.before.length().mm());
-        assert!(r.after.length().mm() >= worst * (1.0 - 1e-12));
-    }
+    let Err(MakeError::Loft(LoftError::Refused(LoftRefusal::RailPastStationCap {
+        asked,
+        reached,
+        wires,
+    }))) = e
+    else {
+        panic!("not refused at the cap: {e:?}");
+    };
+    assert_eq!(asked, tol);
+    assert_eq!(wires, MAX_WIRES);
+    let worst = (0..=256)
+        .map(|i| outside(bowed.point(f64::from(i) / 256.0, Approach::Above).unwrap()))
+        .fold(0.0_f64, f64::max);
+    assert!(worst > tol, "the bowed rail is off the frustum");
+    assert!(
+        reached >= worst,
+        "bound {reached} below the rail's distance {worst}"
+    );
 }
 
 #[test]

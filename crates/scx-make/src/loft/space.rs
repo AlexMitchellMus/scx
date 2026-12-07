@@ -70,15 +70,13 @@ use scx_nurbs_surface::fit::{Edge, grid_parameters};
 use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, ParamAxis};
 
-use scx_brep::op::Raise;
-use scx_brep::{Document, Entity, FaceId};
-use scx_num::units::Length;
+use scx_brep::{Document, FaceId};
 use scx_nurbs_surface::NurbsSurface;
 
 use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Grid, Points, cap_face, finish_solid};
-use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds, unproved};
+use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{Anchor, MAX_RAILS, Parts, Railed, middle};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
@@ -132,9 +130,9 @@ pub fn loft_rails_space(
     let made =
         held(sections, rails, fit, tolerance, ends, cx, &mut budget).and_then(|(done, shape)| {
             if let Shape::Closed(caps) = shape {
-                tube(done, tolerance, caps, doc)
+                tube(done, caps, doc)
             } else {
-                let Made { body, faces } = sheet(done, tolerance, doc)?;
+                let Made { body, faces } = sheet(done, doc)?;
                 Ok(Made {
                     body,
                     faces: SpaceLoft {
@@ -197,14 +195,9 @@ enum Shape {
 
 /// The walls of `done`'s skin closed round its sections, cut at the middle of its `u`, with
 /// the plane `caps` on its first and last rows if given (a solid, as the closed planar
-/// loft's [`Plan::body`](super::build::Plan::body)), and a [`Raise`] per wall to the worst
-/// bound of a span still unproved within `tolerance`.
-fn tube(
-    done: Rounds,
-    tolerance: Accuracy,
-    caps: Option<[Cap; 2]>,
-    doc: Document,
-) -> Result<Made<SpaceLoft>, MakeError> {
+/// loft's [`Plan::body`](super::build::Plan::body)); every span is proved within the
+/// tolerance.
+fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<SpaceLoft>, MakeError> {
     let skin = &done.skinned.surface;
     let dom = skin.domain();
     let us = [dom.x_min(), 0.5 * (dom.x_min() + dom.x_max()), dom.x_max()];
@@ -235,22 +228,6 @@ fn tube(
         None => None,
     };
     let body = finish_solid(asm)?;
-    // A span's bound is the whole row's: every wall takes the worst.
-    let worst = unproved(&done.spans, tolerance.length().mm())?
-        .into_iter()
-        .map(|(_, b)| b)
-        .fold(None, |w: Option<f64>, b| Some(w.map_or(b, |w| w.max(b))));
-    let raised = match worst.and_then(|b| Accuracy::new(Length::from_mm(b))) {
-        Some(after) => walls
-            .iter()
-            .map(|&f| Raise {
-                entity: Entity::Face(f),
-                before: tolerance,
-                after,
-            })
-            .collect(),
-        None => Vec::new(),
-    };
     let skin = match ends {
         Some(ends) => SpaceSkin::Solid { walls, ends },
         None => SpaceSkin::Tube(walls),
@@ -263,7 +240,6 @@ fn tube(
                 through: done.skinned.through,
                 wires: done.wires,
                 spans: done.spans,
-                raised,
             },
         },
     })

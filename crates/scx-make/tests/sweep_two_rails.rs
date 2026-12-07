@@ -182,7 +182,6 @@ fn a_curved_pair_keeps_the_profile_on_the_rails_within_the_bound() {
     let m = swept(&bezier(BUMP.to_vec()), &rails, RailFit::Scale, tol).unwrap();
     let cert = &m.faces.certificate;
     assert!(cert.wires >= 3, "{}", cert.wires);
-    assert!(cert.raised.is_empty());
     let b = bounds(&m);
     assert_eq!(b.len(), 2 * (cert.wires - 1));
     assert!(b.iter().all(|&b| b <= tol), "{b:?}");
@@ -191,6 +190,60 @@ fn a_curved_pair_keeps_the_profile_on_the_rails_within_the_bound() {
     let far = |u: f64| s.point([u, 1.0], [Approach::Above; 2]).unwrap();
     assert!(distance(far(0.0), [0.0, 20.0, 0.0]) <= 1e-9);
     assert!(distance(far(1.0), [12.0, 20.0, 0.0]) <= 1e-9);
+}
+
+/// The polyline through `points`, on chord-free parameters `0, 1, 2, ...`.
+fn polyline(points: Vec<[f64; 3]>) -> NurbsCurve<3> {
+    let n = points.len();
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(|i| i as f64));
+    knots.push((n - 1) as f64);
+    NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points, None).unwrap()
+}
+
+/// A rail along `y` from `(x, 0, 0)` to `(x, 20, 0)` zigzagging `0.2` either side in `x`,
+/// with 400 teeth: more kinks than the wire cap has spans, so no skin through the stations
+/// holds it within a micron.
+fn zigzag(x: f64) -> NurbsCurve<3> {
+    let teeth = 400;
+    let points = (0..=2 * teeth)
+        .map(|i| {
+            let side = match i {
+                0 => 0.0,
+                i if i == 2 * teeth => 0.0,
+                i if i % 2 == 1 => 0.2,
+                _ => -0.2,
+            };
+            [x + side, 20.0 * f64::from(i) / f64::from(2 * teeth), 0.0]
+        })
+        .collect();
+    polyline(points)
+}
+
+/// PF1775: a rail the skin cannot be held to within the tolerance by [`MAX_WIRES`] wires is
+/// refused by name, the pin's `RailPastStationCap` (the tolerance asked, the bound reached
+/// and the wires), never built off it with its accuracy raised.
+///
+/// [`MAX_WIRES`]: scx_make::loft::MAX_WIRES
+#[test]
+fn a_rail_not_held_by_the_wire_cap_is_refused() {
+    let rails = [
+        bezier(vec![[0.0, 0.0, 0.0], [0.0, 20.0, 0.0]]),
+        zigzag(10.0),
+    ];
+    let tol = 1e-3;
+    match swept(&bezier(BUMP.to_vec()), &rails, RailFit::Scale, tol) {
+        Err(LoftError::Refused(LoftRefusal::RailPastStationCap {
+            asked,
+            reached,
+            wires,
+        })) => {
+            assert_eq!(asked, tol);
+            assert!(reached > tol, "{reached}");
+            assert_eq!(wires, scx_make::loft::MAX_WIRES);
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }
 
 #[test]

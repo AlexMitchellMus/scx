@@ -381,6 +381,132 @@ fn cone(c: &Cone, over: &Extent2d, acc: f64) -> Recognized {
     }
 }
 
+// ---------------------------------------------------------------- a revolved line
+
+/// The cone or cylinder a procedural surface of revolution whose generator is a straight
+/// line stands for, read from its definition, with no fit (row `PF1766`): the axis is the
+/// revolution's own, and the meridian is the chord through the generator's end controls
+/// ([`crate::Revolution::generator_nurbs`]: a line's two ends, a curve's own net).
+///
+/// The deviation bound adds three parts: the generator's controls' largest distance from
+/// that chord's line (the hull holds the curve, and turning moves no point's distance from
+/// the turned line); the line's skew distance from the axis (a skew line turns to a
+/// hyperboloid whose meridian `sqrt(s^2 + x^2)` lies within `s` of the chord through its
+/// ends, the meridian being convex); and `16 eps` of the frame's size for rounding. A cone
+/// nearly a cylinder over the generator's heights is that cylinder ([`recognize`]'s closed
+/// form for a cone), adding its own bound. The normal agrees with the given surface's at the
+/// middle of `over`.
+///
+/// `None` for any other surface, a generator that is not straight within `accuracy`, one
+/// whose controls lie on both sides of the axis (the two nappes), one square to the axis (a
+/// plane, which this does not read), or where the bound is beyond `accuracy`.
+#[must_use]
+pub fn recognize_revolution(
+    surface: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+) -> Option<Recognized> {
+    let Surface::Procedural(p) = surface else {
+        return None;
+    };
+    let crate::Definition::Revolution(r) = p.definition() else {
+        return None;
+    };
+    let acc = accuracy.length().mm();
+    let g = r.generator_nurbs()?;
+    let pts: Vec<Point3> = g
+        .points()
+        .iter()
+        .map(|c| Point3::new(c[0], c[1], c[2]))
+        .collect();
+    let (&a, &b) = (pts.first()?, pts.last()?);
+    let (o, z) = (r.origin(), r.axis().as_vec());
+    let height = |q: Point3| (q - o).dot(z);
+    let radial = |q: Point3| {
+        let w = q - o;
+        w - z * w.dot(z)
+    };
+    let d = b - a;
+    let dl = d.length();
+    if !(dl > 0.0) {
+        return None;
+    }
+    // straight: every control within `straight` of the chord's line
+    let straight = pts
+        .iter()
+        .map(|&q| (q - a).cross(d).length() / dl)
+        .fold(0.0_f64, f64::max);
+    // one nappe: no control on the far side of the axis from the farther end
+    let (ra, rb) = (radial(a), radial(b));
+    let far = if rb.length() > ra.length() { rb } else { ra };
+    if pts.iter().any(|&q| radial(q).dot(far) < 0.0) {
+        return None;
+    }
+    let n = z.cross(d);
+    let skew = if n.length() > EPS * dl {
+        ((a - o).dot(n) / n.length()).abs()
+    } else {
+        0.0
+    };
+    // the end the farther from the axis gives the frame
+    let (e, other) = if rb.length() > ra.length() {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let (he, re) = (height(e), radial(e).length());
+    let (dh, dr) = (height(other) - he, radial(other).length() - re);
+    if !(dh.abs() > 0.0) {
+        return None;
+    }
+    let slope = dr / dh;
+    let (h0, h1) = pts.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), &q| {
+        let h = height(q) - he;
+        (lo.min(h), hi.max(h))
+    });
+    let origin = o + z * he;
+    let frame = Frame::new(origin, z, hint(z))?;
+    let size = origin.to_vec().max_dimension() + re + (h1 - h0);
+    let mut deviation = up(straight + skew + 16.0 * EPS * size);
+    let (built, local) = if slope == 0.0 {
+        let c = Cylinder::new(frame, Length::from_mm(re), Sense::Forward).ok()?;
+        (Surface::Cylinder(c), Local::Cylinder { r: re })
+    } else {
+        let c = Cone::new(
+            frame,
+            Length::from_mm(re),
+            fmath::atan(slope),
+            Sense::Forward,
+        )
+        .ok()?;
+        let heights = Extent2d::from_bounds(0.0, h0, 1.0, h1)?;
+        let read = cone(&c, &heights, acc);
+        deviation = up(deviation + read.deviation.mm());
+        match read.surface {
+            Surface::Cylinder(k) => {
+                let r = k.radius().mm();
+                (Surface::Cylinder(k), Local::Cylinder { r })
+            }
+            // a plane (nearly square to the axis) is not read here; the cone stands
+            _ => (
+                Surface::Cone(c),
+                Local::Cone {
+                    r: re,
+                    k: c.slope(),
+                },
+            ),
+        }
+    };
+    if !(deviation <= acc) {
+        return None;
+    }
+    let mid = over.mid();
+    Some(Recognized {
+        surface: oriented(built, &local, surface, mid),
+        deviation: Length::from_mm(deviation),
+    })
+}
+
 // ---------------------------------------------------------------- the NURBS path
 
 /// A kind's parameters in the normalised coordinates `(p - centre) / size`.

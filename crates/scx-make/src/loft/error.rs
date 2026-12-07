@@ -495,6 +495,18 @@ pub enum LoftRefusal {
         /// The section.
         section: usize,
     },
+    /// A rail held loft (guided, rails in space, two rails) with a rail span still not
+    /// proved within the tolerance at [`MAX_WIRES`](super::MAX_WIRES) wires (the pin's
+    /// `RailPastStationCap`, PF1775): the tolerance asked, the largest bound the last skin
+    /// proved, and the wires used. No tolerance is loosened and no unproved loft returned.
+    RailPastStationCap {
+        /// The tolerance asked (mm).
+        asked: f64,
+        /// The largest bound proved on any span at the cap (mm).
+        reached: f64,
+        /// The wires skinned.
+        wires: usize,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -655,6 +667,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Loops { .. }) => "loft_loops",
             Self::Refused(LoftRefusal::TooManyHoles { .. }) => "loft_too_many_holes",
             Self::Refused(LoftRefusal::HolesAmbiguous { .. }) => "loft_holes_ambiguous",
+            Self::Refused(LoftRefusal::RailPastStationCap { .. }) => "loft_rail_past_station_cap",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Segment { .. } => "loft_segment_kind",
@@ -1008,6 +1021,14 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::HolesAmbiguous { section }) => write!(
                 f,
                 "the holes of loft section {section} cannot be paired by position: each hole needs one nearest match"
+            ),
+            Self::Refused(LoftRefusal::RailPastStationCap {
+                asked,
+                reached,
+                wires,
+            }) => write!(
+                f,
+                "a rail is not held within {asked} mm by {wires} wires: the bound reached is {reached} mm"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")

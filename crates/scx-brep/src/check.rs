@@ -22,6 +22,8 @@ pub(crate) use geometry::{jumps, past_a_period};
 
 use std::collections::BTreeSet;
 
+use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Resolution;
 
@@ -328,6 +330,18 @@ fn shell_wires(t: &Tables, id: ShellId, shell: &ShellRecord) -> Result<(), Struc
     Ok(())
 }
 
+/// Whether `interval` lies inside the curve's domain, exactly: a curve with an end (a NURBS
+/// curve's knot range) is not defined past it, and `Curve::nurbs_form` refuses an extent
+/// past it by no tolerance. A periodic or unbounded domain holds every interval.
+fn within_domain(domain: ParamDomain, interval: Extent1d) -> bool {
+    match domain {
+        ParamDomain::Bounded(d) => d.min() <= interval.min() && interval.max() <= d.max(),
+        ParamDomain::AtLeast { from, .. } => from <= interval.min(),
+        ParamDomain::AtMost { to, .. } => interval.max() <= to,
+        _ => true,
+    }
+}
+
 /// One edge: a collapsed edge's ends are one vertex, the edge has a fin or is a wire, and
 /// each pair of fins meeting across a sector agrees on the shell between them.
 fn edge_structure(
@@ -338,6 +352,11 @@ fn edge_structure(
 ) -> Result<(), StructureCause> {
     if edge.shape == EdgeShape::Collapsed && edge.ends[0] != edge.ends[1] {
         return Err(StructureCause::CollapsedEnds { edge: id });
+    }
+    if let EdgeShape::Curve { curve, interval } = &edge.shape
+        && !within_domain(curve.domain(), *interval)
+    {
+        return Err(StructureCause::EdgeOutsideDomain { edge: id });
     }
     let fins = t.adjacency.get(id).map_or(&[][..], |a| &a.fins);
     if fins.is_empty() && !is_wire(id) {

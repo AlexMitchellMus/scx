@@ -305,3 +305,36 @@ fn a_box_screwed_either_way_has_the_flux_volume() {
         );
     }
 }
+
+/// bbench `fine-thread-with-sharp-crests` as its runner sets it, over `turns` turns: the box
+/// 4.5 <= x <= 12, -8 <= y <= 8, -0.45 <= z <= 0.45 turned -90 degrees about z and lowered a
+/// quarter of the pitch 1, then screwed about z. The screw walls of a face's edges meeting at
+/// a corner are nearly tangent along the corner's path (their normals are apart by about the
+/// lift's angle), so the general tracer cannot follow those pairs.
+fn fine_thread(turns: f64) -> f64 {
+    let doc = doc();
+    let bar = boxed([4.5, 12.0], [-8.0, 8.0], [-0.45, 0.45]);
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, (-90f64).to_radians()).unwrap();
+    let rise = Affine::translation(Vec3::new(0.0, 0.0, -0.25));
+    let mut d = bar.edit();
+    d.transform(&turn, &doc).unwrap();
+    let bar = d.finish(&doc).map(|(b, _)| b).unwrap();
+    let mut d = bar.edit();
+    d.transform(&rise, &doc).unwrap();
+    let bar = d.finish(&doc).map(|(b, _)| b).unwrap();
+    let s = sweep(&bar, screw((360.0 * turns).to_radians(), 1.0)).unwrap();
+    volume(&s.body)
+}
+
+/// BB2's last case: the 3-turn fine thread builds to the pin's volume (it was refused at the
+/// imprint after 1845 s). About 30 s in release (4.4x the pin's instructions), more in the
+/// test profile: a declared slow-down, so it runs in CI's slow tier.
+#[test]
+#[ignore = "about 30 s in release (BB2 slow-down): CI's slow tier"]
+fn the_fine_thread_over_three_turns_has_the_pins_volume() {
+    // The pin (its swept_volume on the same start, 1080 degrees, rise 3) builds
+    // 1960.9564199784556, valid.
+    let v = fine_thread(3.0);
+    let pin = 1_960.956_419_978_455_6;
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} against the pin's {pin}");
+}

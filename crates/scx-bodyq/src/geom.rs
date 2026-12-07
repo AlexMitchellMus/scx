@@ -158,7 +158,7 @@ pub(crate) fn segment_distance(p: Point3, d: Vec3, len: f64, q: Point3) -> (f64,
 const SPANS_PER_UNIT: u64 = 32;
 
 /// Whether `curve` over `interval` may come within `reach` of what `near` accepts: `false`
-/// only when the curve is NURBS, `interval` lies in its domain, and `near` rejects the control-point box, grown by `reach`, of every knot span the
+/// only when the curve is NURBS and `near` rejects the control-point box, grown by `reach`, of every knot span the
 /// interval meets. Such a span's piece lies in the convex hull of its control points, so it
 /// keeps more than `reach` from anything `near` accepts (a NURBS curve's weights are
 /// positive by construction). Any other curve may reach (`true`): the caller asks the exact
@@ -182,11 +182,6 @@ pub(crate) fn may_reach(
     let Curve::Nurbs(n) = curve else {
         return Ok(true);
     };
-    // Past the domain the end pieces run on outside their hulls.
-    let dom = n.domain();
-    if interval.min() < dom.min() || interval.max() > dom.max() {
-        return Ok(true);
-    }
     let (p, knots, points) = (n.degree(), n.knots(), n.points());
     let grow = round_up(reach.max(0.0));
     let mut scanned = 0_u64;
