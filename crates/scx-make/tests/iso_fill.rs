@@ -848,13 +848,18 @@ fn a_crowned_tube_end_fills_out_of_the_tube() {
     assert!(out > plain + 0.5, "{plain} {out}");
 }
 
-/// The pin's `a_crown_fills_out_to_the_side_the_neighbours_face`: the sphere window G1,
-/// crowned 0.1, rises away from the sphere's centre with the faces' normals outward, and
-/// sinks towards it given them inward.
+/// The pin's `a_crown_fills_out_to_the_side_the_neighbours_face` through its stitch's check
+/// (row PF1911): the sphere window's sides are rational arcs with a double knot at their
+/// middles, so the patch has a full knot across each direction there. Plain, the fill is
+/// G1 across them and taken. Crowned 0.1, to the neighbours' outward normals or their
+/// inward ones, the crown moves the control points either side of the knots apart and the
+/// patch creases there: refused, as the pin's check refuses its patch (its surface "Test #4
+/// Bad Surf Discontinuity", 303f928276 probe, both ways; its geometry-level fill, which the
+/// pin's test reads, makes it and leaves the refusal to the check).
 #[test]
-fn a_crown_fills_out_to_the_side_the_faces_across_face() {
+fn a_crowned_window_creases_across_its_arcs_knots_and_is_refused_as_the_pins() {
     let sides = window();
-    let middle = |crown: f64, inward: bool| {
+    let fill = |crown: f64, inward: bool| {
         let mut beside = sphere_beside(&sides, 1);
         let mut st = |k: usize, ts: &[f64]| -> Result<Vec<MatchedStation>, PatchError> {
             let mut got = beside(k, ts)?;
@@ -867,15 +872,23 @@ fn a_crown_fills_out_to_the_side_the_faces_across_face() {
             }
             Ok(got)
         };
-        let m = crowned(&sides, &mut st, &[], crown).unwrap();
-        foot_on(&m, Point3::new(R, 0.0, 0.0)).to_vec().length()
+        crowned(&sides, &mut st, &[], crown)
     };
-    let (plain, out, sunk) = (middle(0.0, false), middle(0.1, false), middle(0.1, true));
-    eprintln!("the window's middle {plain:.4} from the centre, crowned {out:.4}, inward {sunk:.4}");
-    assert!(
-        out > plain + 0.1 && sunk < plain - 0.1,
-        "{plain} {out} {sunk}"
-    );
+    let plain = fill(0.0, false).unwrap();
+    sides_on(&plain);
+    let middle = foot_on(&plain, Point3::new(R, 0.0, 0.0)).to_vec().length();
+    assert!((middle - R).abs() < 0.01, "{middle}");
+    for inward in [false, true] {
+        let e = fill(0.1, inward).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                PatchError::Unsupported(PatchUnsupported::Creased { knot, .. })
+                    if (knot - 0.5).abs() < 1e-9
+            ),
+            "{e:?}"
+        );
+    }
 }
 
 /// The pin's `a_crowned_fill_cannot_report_a_pre_crown_guide_measurement`: the square at G0

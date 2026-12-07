@@ -37,7 +37,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -673,8 +673,8 @@ fn a_round_capped_at_a_smooth_vertex_does_not_run_on_into_the_part() {
     let doc = Document::default();
     let along_x = Frame::new(
         p(0.0, 0.0, 0.0),
-        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
-        scx_num::vector3d::Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
     let region = Region::new(
@@ -1513,5 +1513,131 @@ fn a_round_ending_at_an_outward_turn_of_its_outline_matches_the_pin() {
                 before - got
             );
         }
+    }
+}
+
+/// The roof's cubic in `(y, z)` for [`roofed_bulge_block`], from `y = 21` to `y = -11`.
+const ROOF: [(f64, f64); 4] = [(21.0, 14.0), (10.0, 14.0), (0.0, 6.0), (-11.0, 10.0)];
+
+/// The floor plan's front line `y = 0` from `x` 0 to 10 running on into the quarter circle
+/// about `(10, -10)` that bulges out to `(20, -10)`, then up and back to `(0, 20)`, its walls
+/// cut by the roof `z = g(y)`, the [`ROOF`] cubic carried along `x` (a NURBS face).
+fn roofed_bulge_block() -> Brep {
+    let walls = extrude(
+        vec![
+            Segment::line(q(0.0, 0.0), q(10.0, 0.0)),
+            Segment::arc(
+                q(10.0, -10.0),
+                q(10.0, 0.0),
+                q(20.0, -10.0),
+                Sense::Reversed,
+            ),
+            Segment::line(q(20.0, -10.0), q(20.0, 20.0)),
+            Segment::line(q(20.0, 20.0), q(0.0, 20.0)),
+            Segment::line(q(0.0, 20.0), q(0.0, 0.0)),
+        ],
+        0.0,
+        30.0,
+    );
+    let doc = Document::default();
+    let r = ROOF;
+    let segs = vec![
+        Segment::line(q(-11.0, 0.0), q(21.0, 0.0)),
+        Segment::line(q(21.0, 0.0), q(r[0].0, r[0].1)),
+        Segment::cubic(
+            q(r[0].0, r[0].1),
+            q(r[1].0, r[1].1),
+            q(r[2].0, r[2].1),
+            q(r[3].0, r[3].1),
+        ),
+        Segment::line(q(r[3].0, r[3].1), q(-11.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        p(-1.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(22.0));
+    let roof = scx_make::extrude(&region, &frame, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(&walls, &roof, BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// A smooth End whose cap plane cuts a plain NURBS side face in a curve (the pin's
+/// `calc_end_cap_edges` on a NURBS face, test gap BCE3-4): [`roofed_bulge_block`]'s front top
+/// edge, the line `y = 0` under the roof, rounded alone. At `x = 0` it ends square on the
+/// left wall; at `x = 10` it runs on tangentially into the bulging arc's top edge, the End at
+/// a smooth vertex, capped on the plane `x = 10`. That plane holds the front wall's upright
+/// edge (the spoke on the front is that edge's piece) and cuts the roof, the cubic carried
+/// along `x`, in the cubic itself: the spoke on the roof is the plane's section of the NURBS
+/// face, a curve. Both ends square, the round takes `10 A(r)`, `A` the section between the
+/// front, the roof's cubic and the ball: by an independent quadrature (2e4 steps) of that
+/// area, 4943.5176442547 at `r = 1` and 4939.6415751890 at `r = 2`, from 4944.871830949728.
+/// The pin builds both, counts `[9, 20, 13]`, 4943.517644260078 and 4939.641575209888 (probe
+/// of 12-07; at `r = 3` it stops on an unported step).
+#[test]
+fn a_smooth_end_capped_across_a_nurbs_roof_matches_the_pin() {
+    let body = roofed_bulge_block();
+    let before = vol(&body);
+    assert!(
+        (before - 4944.871830949728).abs() <= 1e-9 * before,
+        "{before}"
+    );
+    let h = 9.303997115127942; // the roof's height at y = 0 (the pin's probe)
+    let e = nearest_edge(&body, p(5.0, 0.0, h));
+    let doc = Document::default();
+    for (r, pin) in [(1.0, 4943.517644260078), (2.0, 4939.641575209888)] {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let pl = plan(
+            &body,
+            &asks,
+            doc.resolution().approx(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let smooth = pl
+            .corners()
+            .iter()
+            .filter(|k| {
+                matches!(
+                    classify(&body, &pl, &asks, k, &scx_blend::BlendOptions::default()),
+                    CornerRoute::Built(CornerEvent::End(EndKind::AtSmooth { .. }))
+                )
+            })
+            .count();
+        assert_eq!(smooth, 1, "{r}");
+        let out = twice(&body, &asks);
+        let counts = [
+            out.faces().count(),
+            out.edges().count(),
+            out.vertices().count(),
+        ];
+        assert_eq!(counts, [9, 20, 13], "{r}");
+        // the cap's spoke on the roof: an edge in the plane x = 10 that bows off its chord
+        let bowed = out.edges().any(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let at = |s: f64| curve.point(interval.min() + interval.length() * s);
+                let (a, m, b) = (at(0.0), at(0.5), at(1.0));
+                let in_cap = [a, m, b].iter().all(|q| (q.x - 10.0).abs() < 1e-9);
+                let off = (m - (a + (b - a) * 0.5)).length();
+                in_cap && a.z > h - 1e-9 - r && off > 1e-3
+            }
+            EdgeShape::Collapsed => false,
+        });
+        assert!(bowed, "{r}: no curved spoke on the roof");
+        let got = vol(&out);
+        assert!((got - pin).abs() <= 1e-9 * pin, "{r}: {got} vs {pin}");
     }
 }

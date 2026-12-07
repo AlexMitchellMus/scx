@@ -31,6 +31,18 @@
 //! one of those loops. Every far rim must be convex along its whole length too; a piece that
 //! runs through to a rim convex only in part declines the split (the shell's refusal stands).
 //!
+//! **Notches** (#26798, ledger-offset-19). A notch cut across a rim leaves the body across
+//! several faces (a round and the side under it), not across one loop of one face, so the
+//! flood above never bounds it. Among the faces no pocket took, a notch is a set of two or
+//! more faces joined by edges concave along their whole length (its floor and walls), every
+//! edge it shares with the rest convex along its whole length, with something of the body
+//! left beside it. Its deletion fills it from its neighbours, so `A` holds the body, and the
+//! same identity and joins hold: the concave edges are `B`'s convex ones, the convex rim is
+//! where `A`'s moved faces meet `B`'s moved walls. A notch whose deletion refuses declines
+//! the split, as a through feature does. The pin's merge builds such a body with the notch's
+//! back wall inset ended at the round's step under the opening, a wall thinner than asked
+//! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
+//!
 //! **Where.** It is tried only where the shell's offset refuses with `TopologyChanges` and
 //! the shell's other routes declined. An open shell takes it too (row `PF1485`): its cavity
 //! opens through the open faces, so `A`'s cavity is `A`'s offset with the same faces open
@@ -202,7 +214,79 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
             }
         }
     }
+    found.extend(notches(body, &taken, cx));
     Some(found)
+}
+
+/// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
+/// two or more faces joined by edges concave along their whole length, every edge it shares
+/// with the rest of the body convex along its whole length, with something of the body left
+/// beside it. Each is a feature that leaves the body across several faces, so a deletion that
+/// refuses declines the split (as a through feature's).
+fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
+    let mut budget = Budget::unlimited();
+    // Each edge's side, asked once: `Some(true)` convex, `Some(false)` concave along its whole
+    // length; `None` for any other answer (tangent, mixed, undecided or not read), which
+    // neither joins a notch nor bounds one.
+    let mut seen: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    let mut along = |e: EdgeId| {
+        *seen.entry(e).or_insert_with(|| {
+            match convex_along(body, e, EFF_ZERO_RAD, &mut budget, cx.stop) {
+                Ok(ConvexAlong::Convex) => Some(true),
+                Ok(ConvexAlong::Concave) => Some(false),
+                _ => None,
+            }
+        })
+    };
+    let total = body.faces().len();
+    let mut done: BTreeSet<FaceId> = taken.clone();
+    let mut found = Vec::new();
+    for f in body.faces() {
+        if done.contains(&f.id()) {
+            continue;
+        }
+        // The faces reached from `f` across concave edges, and the edges they share with any
+        // other face.
+        let mut piece: BTreeSet<FaceId> = BTreeSet::from([f.id()]);
+        let mut rim: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut stack = vec![f.id()];
+        while let Some(g) = stack.pop() {
+            let Some(gf) = body.face(g) else { continue };
+            for u in gf.uses() {
+                let e = u.edge();
+                for x in e.fins() {
+                    if x.face == g || piece.contains(&x.face) {
+                        continue;
+                    }
+                    if along(e.id()) == Some(false) {
+                        piece.insert(x.face);
+                        stack.push(x.face);
+                    } else {
+                        rim.insert(e.id());
+                    }
+                }
+            }
+        }
+        done.extend(piece.iter().copied());
+        // An edge seen from outside before its far face joined is no rim edge.
+        rim.retain(|&e| {
+            body.edge(e)
+                .is_some_and(|e| e.fins().any(|x| !piece.contains(&x.face)))
+        });
+        if piece.len() < 2
+            || piece.len() >= total
+            || piece.iter().any(|g| taken.contains(g))
+            || rim.is_empty()
+            || !rim.iter().all(|&e| along(e) == Some(true))
+        {
+            continue;
+        }
+        found.push(Feature {
+            faces: piece.into_iter().collect(),
+            through: true,
+        });
+    }
+    found
 }
 
 /// The inward shell of `body` by the wall `thickness` (negative), built as the body less
