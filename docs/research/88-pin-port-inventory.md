@@ -50733,3 +50733,23 @@ retries: none (the across-seam bracket is a route chosen from where the nearest 
 **Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
 
 retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.
+## tess-drop1 slice 1 as built (12-07, area-tess-drop1-1): PF1688, no face left out unnamed
+
+- `TessPlan.unmeshed: Vec<RefusedFace>` and `TessPlan::is_whole()` (scx-tess-model): every live
+  face is in `faces` or in `unmeshed` with its refusal, the same list as `PlanStats.unmeshed`.
+  A face left out is still not an error of the plan (the rest is drawn); the plan says so
+  itself, not only the stats beside it. `mesh_with_guides`/`tessellate` were already typed
+  (they refuse the whole body).
+- Ruled bound (curved.rs `Rules::bound`, `side_fails`): the radial depth is divided by the
+  slant (`slanted`, proof in its doc): on a 45 degree cone it overstated the distance by
+  sqrt 2, so triangles within the chord were refined in a wave that ran out of rounds. The
+  least of the any-angle bound is also read where two corners' terms meet (`meets`), only when
+  the middle angle's bound fails (lazy: +0.05% on a cone frustum).
+- A cone with no rows of its own (rims within RATIO, neither at the apex, `no_cone_rows`) now
+  gets the cylinder's row fallback at its wider rim when its first triangulation fails, as the
+  cylinder did.
+- Cost (instructions, display_plan): chamfer 0.5 at 2e-4 2586M -> 179M (it was left out
+  before); same at chord 0.05 10.895M -> 10.898M; cone frustum at 1e-3 156.64M -> 156.72M.
+- Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
+  narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
+  Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
