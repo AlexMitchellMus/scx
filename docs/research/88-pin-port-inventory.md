@@ -50812,3 +50812,23 @@ sampled: none. retries: none. slow-downs: the sphere bodies are 1.08x to 1.46x t
 - Still open: chamfer 0.01 and 0.1 on the same edge at the coarse display chord (band
   narrower than its chord: rim sag past the band, centroids sliver along the rim; 0.1 a
   Duplicate on another face). They are now named in `unmeshed`, not dropped silently.
+
+## PF1696 as built (12-07)
+
+`scx_step::assemble` `Assembler::write_faces`/`records`: the 46.6 s of the PARABOLA(1.) import
+was the pcurve fit of the parabola edge, which lies 2.83 mm off its cone (its vertices 2.71 mm
+off the curve). The gaps step had already certified that edge past what a body 22 mm across
+carries as accuracy (`BuildError::GapPastBody`, PF1659), but held it until the records
+finished, so the fit ran to its cap first (its aim is the gap plus half the zone, which leaves
+no room) and then refused `Pending{PcurveFit}`. Now, where a face needs the fitter, uses the
+very edge that `GapPastBody` was certified for, and all its loops close, the held refusal is
+returned at once. Narrow on purpose: a loop that does not close (the pin's first refusal),
+a held `PastPatch`, and faces not using the held edge keep the old order and causes, so the
+analytic tests that pin the pin's order of causes are unchanged. The repro now refuses
+GapPastBody in about 7 ms. No tolerance is raised and nothing is sampled; the refusal is the
+existing certified one. Test: `scx-step parabola_off_cone` (hyperbola builds; parabola(1)
+refuses GapPastBody entity 31; focal distance 0 still Malformed). The step_replay count file is
+unchanged. Cause change: a case whose fit would have failed on such an edge now names
+GapPastBody (certified) instead of PcurveFit (a wait); both refuse. None removed.
+sampled: none. retries: none. slow-downs: none (work removed on refusal). solidcore bugs: not
+checked against the pin's run. pin-shape: none.
