@@ -57080,3 +57080,8 @@ only), `p2::opening_tube` (#25614: `refuse_closing_opening` ported, ledger-offse
 PF1867). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none.
 pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier reasons); its
 #25318 delta (`is_collapsed_rail`) is replaced by `scx_offset::strip`.
+
+## ledger-offset-12 port slice 1 as built (12-07, area-ledger-offset12-1, ledger only)
+- `offset_geometry_creation::OffsetExecutive::strip_rails` and `OffsetGeometryCreation::collapsed_rail` (#25318 / #17130, pin 3a1013522d): replaced by the strip's deletion before the offset (`scx_offset::strip`, `drop`), as `edgeuse::strip_rails` (ledger-offset-11 slice 1). scx has no mating across a collapsed face and no rail lookup.
+- Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
+- tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
