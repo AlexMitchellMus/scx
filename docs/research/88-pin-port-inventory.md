@@ -57324,6 +57324,24 @@ Test and ledger slice. No kernel code changed.
 - CI time: the two tests add about 3 s to the tests job (`tp_step` 2.5 s, 4 imports; `analytic` 0.5 s).
 - sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-17 port slice 2 as built (12-06, area-ledger-blend-17-2)
+
+- **exact_mitre_curve, far_placed arm (pin e7a52f60c5), ported.** The end-face mitre's crease
+  (`end_face::mitre`, row PF1619) was always the march of the two rounds from Q to P, sampled.
+  Where both rounds are cylinders of one radius whose axes meet and P and Q lie on both
+  cylinders and on one of their planes of symmetry, the crease is now that plane's exact
+  ellipse arc P..Q (`end_face::exact_crease`, on `corner::plane_cut`, the cut the side-edge
+  arm already used in `corner::mitre`); anything else keeps the march. The pin also asks the
+  common face to be a plane; scx does not (the ellipse is the cylinders' intersection
+  whatever T is). `corner::{axis, meet_two, plane_cut}` and `PlaneCut::{param, arc}` became
+  `pub(crate)` for it.
+- Tests: `end_face_mitre::two_rounds_at_a_cut_corner_mitre_and_end_on_the_cut_face` now also
+  checks that the crease is one ellipse on `x = y` lying on both cylinders and that nothing is
+  sampled (r 0.25 and 0.5, Mitre and Auto). Volumes unchanged against the closed form.
+- Ledger: `blend_corner::exact_mitre_curve` partial -> ported.
+
+sampled: one removed (the equal-cylinder crease was `Owed` sampled; now exact). retries: none.
+slow-downs: none (a closed form replaces a march). solidcore bugs: none. pin-shape: none.
 ## ledger-ops-8 slice 1 as built (12-06, area-ledger-ops-8-1): the io big-net volume-sign rows
 
 Ledger slice. No code changed.
@@ -57346,3 +57364,121 @@ Test: `open_lens::a_leaning_boss_crossing_a_rounds_edge_on_the_open_face_shells_
 Cost (instructions:u, one core, best of 3, the op alone: the run less the one that skips the shell): scx's shell on the two lens cases 142.6M (436.7M less 294.2M); the pin's (refusing) 11652.4M (12920.1M less 1267.6M): 0.012x. The closed-form columns take the same route as before (one clone of each moved surface more). Rig: SCX_RIG_ONLY=shell, 209 lines, identical to rig_count.txt.
 
 retries: none (the `.ok()?` in `misses_step` and `moved` are detection only: a refusal is no lens, nothing is tried again). slow-downs: none measured; work added only where a lens's topology meets a column no closed form decides (two intersector calls). sampled: none. solidcore bugs: none (the pin's refusal is named). pin-shape: none.
+## ledger-surface-7 port slice 2 as built (12-07)
+
+The offset-of-revolution arm of `extended_in_turn`, and the mate route's dispatch check.
+
+- `solidcore::surface::extend::sides::Surface::extended_in_turn` -> `scx_surface::extend::sides`
+  (`extend_sides_over`) + new `scx_surface::extend::offset_over` (whole). An offset (one level)
+  of a revolution whose generator is one circle arc in a plane through the axis has its sides
+  round the axis turned on as its base's (`turned_side` on the base's box, measured on the base
+  as the pin measures under its offsets, the same quarter-of-the-open-turn cap) and offset again
+  over the turned box once both are turned (`offset_over`, the refit `extend_offset_by_distance`
+  already makes for a grown base; one refit for the two sides); any other offset of a revolution keeps `AroundAxis`, as the pin. Before, such
+  sides grew through `extend_offset_by_distance` (the base's NURBS form continued, off the torus
+  where Ruled). `v` sides grow as before.
+- `solidcore::topology::brep::p2::mate_lamina_edge_to_surface` (replaced): the branch left
+  (non-whole-box or multi-face sheets) is not needed. The pin reaches it only from the offset
+  executive's inset at a shell face (`offset_geometry_creation` ~8439/8460); scx re-meets kept
+  neighbours by certified section in `replace_faces` (PF1904, LO9-2), and no other scx offset or
+  shell path mates a sheet edge.
+- Circle gate recorded as PS55 in docs/research/93 (scx idiom: turn any revolution exactly).
+- Tests: scx-surface `extend::an_offset_of_a_revolved_circle_arc_turns_on_round_its_axis_as_its_base`
+  (offset torus closed form, arc length on the base's parallel, quarter cap),
+  `extend::an_offset_of_a_revolution_of_no_torus_keeps_its_sides_round_the_axis`.
+- Cost (instructions:u, one core, offset by 0.5 of the quarter torus, all four sides by 2 Ruled,
+  aim 1e-2, net of building the offset): before (u sides through `extend_offset_by_distance`)
+  4969M, after 5396M (1.09x with three refits for four, the cause not profiled; the
+  result differs, on the offset torus where before it left it). The pin was not measured on it.
+## ledger-boolean-5 slice 1 as built (12-06)
+
+PF1892: the full roll-over fin at r=0.99999 (scx-blend tests/full_roll_over.rs) built no body: the crease
+Boolean gave Defect Trace on face 11. The round's rail line x=0.99999 at z=5 crosses the far rim circle
+(radius 10 about (-9,0)) at y=+-0.0141, 0.028 apart, the circle within the coincidence of the round between
+them. Stage 2 reads each operand's edge against the other's face as one tangent touch, so one section
+curve's open end at y=+0.0141 had no point of its own and `spread_end` spread it onto the touch 0.028 away;
+two cut ends then met at one vertex with geometry apart and the face walk revisited a half-edge.
+
+Fix (scx-boolean faceface.rs, `spread_end` + new `meets_again`): an open end that lies on an edge of each
+side through the merged point is where those two edges meet again, not the dip's crossing with a third
+surface; `spread_end` leaves it, and `edge_end` gives it a point of its own (the PF1124 route). Spreading
+instead to the nearest touch built a body 3.7e-8 relative off the pin and was rejected. No tolerance raised.
+
+- tests: scx-blend full_roll_over a_rail_leaving_twice_beside_a_tangent_touch_builds_as_the_pin un-ignored
+  (matches the pin's volume within 1e-9); scx-boolean tests/rail_twice.rs (fin minus the r=0.99999 round
+  tool, volume taken off against a Gauss-Legendre quadrature of the closed-form corner area, 1e-9 relative).
+  None removed.
+- cost: finfar round r=0.99999, op plus one volume: pin ~3,604M instructions, scx ~376.5M (~0.10x); main
+  refused the case.
+- ledger: process_full_roll_over (blend) note updated; stays partial for PF1891.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
+  `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
+
+## ledger-blend-17 slice 3 as built (12-06, area-ledger-blend-17-3): closed Turn located (ledger and test only)
+
+- **#2349 closed Turn, not ported: PF1930 (tier P).** A closed edge meeting itself at an angle
+  (the pin's teardrop prism: one cubic with a kink at its own vertex) is refused in the plan
+  (`Trace NotSmooth` at the tip). The pin builds it at r 0.5, 1 and 1.5 with 5 faces, its
+  side vertex at (0, 0, 10 - r). The ledger had `make_closed_turn_topology` as ported to
+  `turn::closes`, but that is the BL61 net-mitre test. The row and the four rows that
+  read the closed Turn are now not-ported.
+- Probed (wip, not merged). Opening the chain and listing the edge twice at a Turn reaches
+  `corner::mitre`, but one net cannot be met with itself (`turn::pair`, `net_mitre`).
+  Splitting the edge at its middle first (the pin's `need_split`, `scx_local::split_edge`)
+  gives an ordinary two-edge Turn. That stops in `leave`: the tip's upright is a sharp seam of
+  the wall with itself, and `leave::candidates_of` passes over any edge with both fins on one
+  face. The fix route is in PF1930: a sharp self-seam candidate read across its ruling fence
+  (`fence::ruling_normal`), then the split.
+- **WR-710 located.** `mixed_corner_rails_cross` (3x2 mixed corner whose edges leave along one
+  tangent, same sense, refused) maps to `CornerRoute::RailsCross` (`runout::rails_cross`) only
+  where one edge also runs out; it stays partial. WR-665's knife-edge refusal is
+  `fillet_solver::p5::rails_fit::is_knife_edge`, mapped ported to `leave::leaves`. The #2953
+  four-edge Mixed is `classify_mixed` with four edges, not checked further here.
+- Tests: new `closed_angle::the_teardrop_is_one_wall_and_one_closed_rim` (passes) and
+  `closed_angle::a_teardrop_rim_round_meets_itself_on_a_mitre` (ignored, PF1930; the pin's
+  closed forms).
+
+sampled: none. retries: none. slow-downs: none (no kernel code). solidcore bugs: none.
+pin-shape: none.
+## ledger-hlr-2 port slice 2 as built (12-07, area-ledger-hlr2-s2): a rim sliver of a face's box is no region seen edge-on (PF1912)
+
+- Pin `hlr/silhouette.rs` `silhouettes` -> `contour`: it contours a freeform face's `n · d` on a chart grid and refines points onto the curve. A strip a few ulps wide is never sampled, so the pin neither sees it nor refuses it.
+- scx before: `freeform::trace_silhouettes` split the face's box at every knot of its surface. Thread flanks (degree (2,1) NURBS) have a box that ends a rounding past a knot: 2.5e-14 in u on 4191 faces 57 and 60, 2e-12 on faces 161 and 162 at z 50, and on 2526 face 145. That left a sliver column of cells, whose partial across is below the net's rounding and whose field lies within its bound everywhere. `trace_zeros` read the sliver as a region seen edge-on and refused the face (`Refused(EdgeOn)`). Every edge span those flanks' outlines decide then stayed pending.
+- Port: `freeform::thin_ends` and `thin_strip`. Where the surface over the first or last strip lies within the trace's floor (a sixty-fourth of the accuracy, the size the trace already refuses to resolve below) of its rim iso-curve, the strip is left out and the box ends at the knot. At least one strip is kept.
+  - The bound is exact for a strip of degree 1 along it. At each `t` the point lies on the segment between its two columns' curves, and each of those lies within its column's control hull. So the point lies within the largest distance of a control point from its column's rim point of the rim polygon, and that polygon is the rim curve.
+  - For other degrees nothing is left out and the refusal stays.
+  - A silhouette inside the strip is not drawn. It would lie within the floor of the face box's rim iso-curve.
+- Census, every thread body (105 bodies, 315 drawings; `t_hlr::hlr_census`, SCX_HLR_ONLY=threads), main -> branch:
+
+| | main | branch |
+|---|---|---|
+| lines with a pending span | 1354 | 29 |
+| pending Outline spans | 2262 | 38 |
+| budget errors | 3 | 2 |
+
+  - The 29 left: ladder 009 b27 (15), 024 b32 (13), 010 b73 (1).
+- Drawings, span for span against slice 1, threads 1250, 1395, 2526, 3311, 4191 and 4726, top/front/iso:
+  - Unchanged except 4191 and 2526 front.
+  - 4191: every pending span is drawn (front 38.7, iso 129.1, top 27.5 of length).
+  - 4191 front: edges 3 and 358 now change from hidden to visible where face 60's and face 57's silhouettes cross them (4.72 of length). These spans were one span before, decided by one ray at its middle, because the flank's silhouette and its cut were missing.
+  - 2526 front gains face 145's hidden silhouette (0.24).
+- instructions:u (taskset, one core), slice 1 -> slice 2:
+  - 4191: top 289G -> 226G, iso 162.5G -> 157.8G, front 69.7G -> 69.3G
+  - 2526: top 109.9G -> 103.1G
+  - other views within 0.1%
+- Test (scx-hlr tests/freeform.rs): `a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on`. The twisted patch with a knot at u = 1/2 and the box 2e-14 past it, at either end, traces the line y = -k x exactly as over the box from the knot. Without the change it is refused EdgeOn. None removed.
+- sampled: none. retries: none. slow-downs: none (4191 and 2526 faster). solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-7 port slice 3 as built (12-06, area-ledger-ops7-3): PF1916 part 2, a cone's helix and a cylinder's angle wave laid flat
+
+- The pin lays these through fitted spline pcurves in its radians uv (`pcurves_within`, then `spiral::develop_cone_edge`-style spans). scx keeps each as its exact pcurve and lays its closed-form flat image as certified Hermite spans, as `straight_spans` does for a straight pcurve.
+- Now:
+  - `flat_face::UvPiece::Wave` carries an `AngleWave2` with its run; `body_flat::pcurve_form` keeps one as itself.
+  - `flat_face::angle_edge`: a cylinder's helix stays the exact line (slice 2); a cone's helix and a cylinder's angle wave go to `curve_in_angle`, which puts the angle on the chart's turn at the run's start, walks `s = |t - a|`, and takes each node's point and rate from `FaceChart::angle_jet` (the chart's closed form in the angle and the height, with rounding bounds). The fourth derivative's bound is closed form (`FaceChart::angle_fourth`: on a cylinder the height's, on a cone Leibniz over `rho(v) e^{i theta}` with `rho` affine in the height and `theta' = -sin`). The span loop is shared with `straight_spans` (`hermite_spans`, Birkhoff-Priver remainder `h^4/384 max|F''''|`, the step halved until the bound meets the target: a refinement, not a retry).
+  - An angle wave on a cone, or a run past a turn, stays `NoExactImage`.
+  - An `OnChart` pcurve is refused by name, `FlattenRefusal::OnChart` (`body_flat::use_form`), PF1923 (tier P): certify a bound on its image's fourth derivative through the chart's inverse, then lay it.
+- Mapping: `develop::flat_face` stays partial (OnChart only, PF1923); the note says so. 1 ledger row.
+- Tests (truth: the developable surfaces' isometries onto the plane, do Carmo §4-2): `flat_face::tests::a_helix_on_a_cone_lies_flat_as_its_spiral` (three runs, forward and reversed: every span within its bound of `((r0 + slope v)/sin) e^{-i sin t}` at its ends and middle, the edge's ends the spiral's), `an_angle_wave_on_a_cylinder_lies_flat_as_its_sinusoid` (three radii/depths, two runs: spans within bound of `(r_n (start + t), mean + c cos t + d sin t)`), `a_helix_past_a_turn_or_a_wave_off_a_cylinder_is_refused` (renamed from slice 2's `a_helix_off_a_cylinder_or_past_a_turn_is_refused`: its cone-helix case now builds and is tested above, so it is replaced on purpose by a cone angle wave), `body_flat::tests::a_pcurve_through_a_chart_is_refused_by_name` (OnChart refused as `OnChart`; an angle wave kept as itself). scx-sheetmetal: 251 tests pass; clippy clean.
+- Cost: only faces that were refused before reach the new code (no pin-recorded case flattens such a face); a built edge costs its spans, two closed-form chart jets per node. No existing path gains work beyond one match arm.
+- sampled: none. retries: none (the step halving is the stated refinement of `straight_spans`). slow-downs: none known. solidcore bugs: none. pin-shape: none.

@@ -39,6 +39,7 @@ mod chamfers_meet_near_free_ends;
 mod cliff;
 mod cliff_joins;
 mod cliff_section_end;
+mod closed_angle;
 mod closed_cliff;
 mod closing_on_a_seam;
 mod concave_rim_cliff;
