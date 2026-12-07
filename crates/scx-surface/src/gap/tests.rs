@@ -970,51 +970,135 @@ fn a_smooth_screw_wall_decides_past_its_net_bound() {
 /// formula, row PF1756).
 #[test]
 fn a_straddle_through_a_net_ends_at_its_bound() {
-    use crate::{Procedural, RadialLaw, Screw, Sweep};
-    let line =
-        Curve::Line(Line::through(Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 0.0)).unwrap());
-    let screw = Screw::new(
-        Point3::ORIGIN,
-        Vec3::Z,
-        2.0,
-        over(0.0, 0.5),
-        Some(RadialLaw::new(Vec3::X, vec![0.0], vec![0.0]).unwrap()),
-        Resolution::DEFAULT,
-    )
-    .unwrap();
-    let sweep = Sweep::new(&line, over(0.0, 1.0), screw).unwrap();
-    let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
-    let Surface::Procedural(q) = &s else {
-        unreachable!()
-    };
-    assert!(!q.gap_by_definition());
-    let bound = q.bound();
-    assert!(bound > 1e-9, "{bound}");
-    let form = line.nurbs_form(over(0.0, 1.0)).unwrap();
-    let g = Curve::Nurbs(form.curve.clone());
-    let o = form.curve.domain();
-    assert_eq!(o.min(), 0.0);
-    let b = q.net().domain();
-    let (lo, hi) = (b.min(), b.max());
-    let at = |s: f64| lo + (hi - lo) * s;
-    let (a, z) = (at(0.1), at(0.9));
-    let p = Curve2::Line(
-        scx_curve::Line2::new(
-            Point2::new(a.x, a.y),
-            scx_num::vector2d::Vec2::new((z.x - a.x) / o.length(), (z.y - a.y) / o.length()),
-        )
-        .unwrap(),
-    );
-    let gap =
-        |aim: Aim, budget: &mut Budget| pcurve_edge_gap(&s, &p, &g, &o, aim, budget, &Stop::new());
-    let first = gap(Aim::Width(4.0 * bound), &mut Budget::new(1_000_000)).unwrap();
-    let allowance = 0.5 * (first.lower + first.upper);
+    let w = ScrewWall::new();
+    let (bound, allowance) = (w.bound, w.allowance());
     let width = bound / 4.0;
     let mut budget = Budget::new(50_000_000);
-    let b = gap(Aim::Decide { allowance, width }, &mut budget).unwrap();
+    let b = w
+        .gap(Aim::Decide { allowance, width }, &mut budget)
+        .unwrap();
     assert_eq!(b.exceeds(allowance), None, "{b:?} vs {allowance}");
     assert!(b.width() <= width + 2.0 * bound + 1e-15, "{b:?}");
     assert!(budget.used() < 100_000, "{}", budget.used());
+}
+
+/// A screwed line's wall read through its net, the edge the line's NURBS form and a pcurve
+/// slanting across the net ([`a_straddle_through_a_net_ends_at_its_bound`]).
+struct ScrewWall {
+    s: Surface,
+    p: Curve2,
+    g: Curve,
+    o: Extent1d,
+    bound: f64,
+}
+
+impl ScrewWall {
+    fn new() -> Self {
+        use crate::{Procedural, RadialLaw, Screw, Sweep};
+        let line = Curve::Line(
+            Line::through(Point3::new(5.0, 0.0, 0.0), Point3::new(6.0, 0.0, 0.0)).unwrap(),
+        );
+        let screw = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            over(0.0, 0.5),
+            Some(RadialLaw::new(Vec3::X, vec![0.0], vec![0.0]).unwrap()),
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        let sweep = Sweep::new(&line, over(0.0, 1.0), screw).unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(sweep).unwrap()));
+        let Surface::Procedural(q) = &s else {
+            unreachable!()
+        };
+        assert!(!q.gap_by_definition());
+        let bound = q.bound();
+        assert!(bound > 1e-9, "{bound}");
+        let form = line.nurbs_form(over(0.0, 1.0)).unwrap();
+        let g = Curve::Nurbs(form.curve.clone());
+        let o = form.curve.domain();
+        assert_eq!(o.min(), 0.0);
+        let b = q.net().domain();
+        let (lo, hi) = (b.min(), b.max());
+        let at = |s: f64| lo + (hi - lo) * s;
+        let (a, z) = (at(0.1), at(0.9));
+        let p = Curve2::Line(
+            scx_curve::Line2::new(
+                Point2::new(a.x, a.y),
+                scx_num::vector2d::Vec2::new((z.x - a.x) / o.length(), (z.y - a.y) / o.length()),
+            )
+            .unwrap(),
+        );
+        Self { s, p, g, o, bound }
+    }
+
+    fn gap(&self, aim: Aim, budget: &mut Budget) -> Result<Bracket, GapError> {
+        pcurve_edge_gap(
+            &self.s,
+            &self.p,
+            &self.g,
+            &self.o,
+            aim,
+            budget,
+            &Stop::new(),
+        )
+    }
+
+    /// The middle of a bracket four bounds wide: within a bound of the net's gap, so every
+    /// bracket through the net straddles it.
+    fn allowance(&self) -> f64 {
+        let first = self
+            .gap(Aim::Width(4.0 * self.bound), &mut Budget::new(1_000_000))
+            .unwrap();
+        0.5 * (first.lower + first.upper)
+    }
+}
+
+/// Row PF1895: a gap within twice a net's bound of the allowance is never decided through the
+/// net, so [`Aim::Against`] ends only undecided: here on [`Short::Precision`], on the wrapped
+/// pocket's chamfer (row PF1878) on the budget, which scx-blend's callers may leave unlimited.
+/// [`Aim::near`] asks the same allowance at the width [`NEAR`] times it, and the search ends
+/// with a straddling bracket under an unlimited budget, at most that width plus twice the
+/// bound wide.
+#[test]
+fn a_near_aim_ends_a_straddle_through_a_net_under_an_unlimited_budget() {
+    let w = ScrewWall::new();
+    let allowance = w.allowance();
+    let against = w.gap(Aim::Against(allowance), &mut Budget::new(200_000));
+    assert!(
+        matches!(against, Err(GapError::Undecided { .. })),
+        "{against:?}"
+    );
+    let aim = Aim::near(allowance);
+    assert_eq!(
+        aim,
+        Aim::Decide {
+            allowance,
+            width: NEAR * allowance
+        }
+    );
+    let mut budget = Budget::unlimited();
+    let b = w.gap(aim, &mut budget).unwrap();
+    assert_eq!(b.exceeds(allowance), None, "{b:?} vs {allowance}");
+    assert!(
+        b.width() <= NEAR * allowance + 2.0 * w.bound + 1e-15,
+        "{b:?}"
+    );
+    assert!(budget.used() < 100_000, "{}", budget.used());
+}
+
+/// [`Aim::near`] of an allowance with no width (zero) asks [`Aim::Against`], up front.
+#[test]
+fn a_near_aim_at_zero_is_against() {
+    assert_eq!(Aim::near(0.0), Aim::Against(0.0));
+    assert_eq!(
+        Aim::near(1.0),
+        Aim::Decide {
+            allowance: 1.0,
+            width: NEAR
+        }
+    );
 }
 
 #[test]

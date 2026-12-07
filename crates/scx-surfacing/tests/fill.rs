@@ -1295,6 +1295,162 @@ fn triangle_top() -> (Brep, Vec<Point3>) {
     opened(&prism, &[top])
 }
 
+/// The 10 x 10 x 2 prism whose side on `y = 0` is two edges split at `(5, 0)`, less its top,
+/// and its open edges' middles.
+fn split_top() -> (Brep, Vec<Point3>) {
+    top_of(&[
+        Point2::new(0.0, 0.0),
+        Point2::new(5.0, 0.0),
+        Point2::new(10.0, 0.0),
+        Point2::new(10.0, 10.0),
+        Point2::new(0.0, 10.0),
+    ])
+}
+
+/// The regular hexagon of radius 10 about the origin, a corner on `+x`, its first side
+/// split at its middle (seven edges, six corners), as a prism 2 tall less its top.
+fn split_hexagon_top(at: f64) -> (Brep, Vec<Point3>) {
+    let mut c = Vec::new();
+    for k in 0..6 {
+        let a = f64::from(k) * core::f64::consts::TAU / 6.0;
+        c.push(Point2::new(
+            10.0 * scx_num::fmath::cos(a),
+            10.0 * scx_num::fmath::sin(a),
+        ));
+        if k == 0 {
+            let b = core::f64::consts::TAU / 6.0;
+            c.push(Point2::new(
+                10.0 * (1.0 - at) + 10.0 * at * scx_num::fmath::cos(b),
+                10.0 * at * scx_num::fmath::sin(b),
+            ));
+        }
+    }
+    top_of(&c)
+}
+
+/// The prism 2 tall on the polygon `c`, less its top, and its open edges' middles.
+fn top_of(c: &[Point2]) -> (Brep, Vec<Point3>) {
+    let d = Document::default();
+    let n = c.len();
+    let segs = (0..n)
+        .map(|k| Segment::line(c[k], c[(k + 1) % n]))
+        .collect();
+    let region = Region::new(segs, Vec::new(), d.resolution()).unwrap();
+    let prism = extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(2.0)), &d)
+        .unwrap()
+        .body;
+    let top = prism
+        .faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin().z - 2.0).abs() < 1e-9 && p.frame().z().as_vec().z.abs() > 0.5
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id();
+    opened(&prism, &[top])
+}
+
+/// A top whose side on `y = 0` is two edges (five edges, four corners) G1 through a guide
+/// (row PF1848): the pin's `loop_sides` chains the two edges into one side of one patch,
+/// laid on it by their lengths, so the fill is one tensor patch as on a plain box top. The
+/// pin's general fill on this case (303f928276) through `(3, 3, 3)`: 318.2500707070 mm^3,
+/// its normals within 0.0371 degrees of the walls' clear of the corners.
+#[test]
+fn a_top_with_a_side_of_two_edges_takes_one_patch() {
+    let (b, at) = split_top();
+    let guide = Point3::new(3.0, 3.0, 3.0);
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        points: vec![guide],
+        ..PatchSpec::default()
+    };
+    let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
+    let s = p.featured.body.body().clone();
+    assert!(open_edges(&s).is_empty());
+    assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 1));
+    assert_eq!(p.hole.edges.len(), 5);
+    assert!(off_face(&s, p.hole.faces[0], guide) <= 1e-5);
+    let v = vol(&s);
+    eprintln!(
+        "split top: volume {v}, joins {:e} rad",
+        worst(&p.hole.joins)
+    );
+    let pin = 318.250_070_707_0;
+    assert!((v - pin).abs() <= 1e-6 * pin, "{v} vs the pin's {pin}");
+}
+
+/// Crowned at G1 with no guide (row PF1848), a side of two edges: the crown moves the
+/// control points either side of the joint by different amounts, so the patch creases
+/// across it, refused as the pin's stitch refuses it ("a G1 or C0 discontinuity across a
+/// knot value", 303f928276). The box top's joint is inside its one patch; on the hexagon
+/// with its first side split three tenths along, inside the first patch about the centre.
+#[test]
+fn a_side_of_two_edges_crowned_is_refused_as_the_pins() {
+    for (b, at) in [split_top(), split_hexagon_top(0.3)] {
+        let spec = PatchSpec {
+            continuity: Continuity::G1,
+            crown: 0.25,
+            ..PatchSpec::default()
+        };
+        let (stage, c) = cause(with_cx(|cx| patch_edges(&b, &at, &spec, cx)));
+        assert_eq!(stage, Stage::Make);
+        assert!(
+            matches!(
+                c,
+                FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
+                    cause: scx_make::PatchError::Unsupported(
+                        scx_make::PatchUnsupported::CrownCreases { angle }
+                    ),
+                    ..
+                }))) if angle > G1_ANGLE
+            ),
+            "{c:?}"
+        );
+        assert_eq!(scx_surfacing::Caused::kind(&c), ErrorKind::Unsupported);
+    }
+}
+
+/// The hexagon top with its first side split at its middle (seven edges, six corners)
+/// crowned at G1 (row PF1848): the joint falls where the side's two patches about the
+/// centre meet, so the fill is the plain hexagon's, as the pin's is (3167.8379181598 and
+/// 3167.8379181642 mm^3 at 303f928276). scx's crowned fill about a centre stands
+/// 6.5e-5 of the volume off the pin's (3168.0435907368), on the plain hexagon too: a
+/// gap of the centred layout, not of the split side.
+#[test]
+fn a_hexagon_top_split_at_a_spoke_crowned_is_the_plain_hexagons() {
+    let corners: Vec<Point2> = (0..6)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 6.0;
+            Point2::new(10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a))
+        })
+        .collect();
+    let spec = PatchSpec {
+        continuity: Continuity::G1,
+        crown: 0.25,
+        ..PatchSpec::default()
+    };
+    let mut volumes = Vec::new();
+    for (b, at) in [top_of(&corners), split_hexagon_top(0.5)] {
+        let p = with_cx(|cx| patch_edges(&b, &at, &spec, cx)).unwrap();
+        let s = p.featured.body.body().clone();
+        assert!(open_edges(&s).is_empty());
+        assert_eq!((p.hole.fill, p.hole.faces.len()), (Fill::Iso, 6));
+        assert_eq!(p.hole.edges.len(), at.len());
+        volumes.push(vol(&s));
+    }
+    let [plain, split] = volumes[..] else {
+        unreachable!()
+    };
+    assert!((split - plain).abs() <= 1e-9 * plain, "{split} vs {plain}");
+    let pin = 3_167.837_918_159_8;
+    assert!(
+        (split - pin).abs() <= 1e-4 * pin,
+        "{split} vs the pin's {pin}"
+    );
+}
+
 /// The triangle's top crowned at G1 (row PF1848): three corners take the pin's general fill
 /// on one patch about a pole (its side `u = 0` collapsed to the first corner), crowned, one
 /// face meeting each wall G1. A crowned pole is not symmetric, so the volume turns on which

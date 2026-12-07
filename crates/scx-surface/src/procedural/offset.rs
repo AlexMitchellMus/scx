@@ -44,8 +44,10 @@
 //! enclosures, natural or centred on its middle, are both above zero is clear; a piece whose
 //! middle cannot be proved clear even as a point is refused,
 //! [`ProceduralError::SelfIntersecting`] with that middle and the least radius of curvature
-//! there on the offset's side. Past [`MAX_FOLD_PIECES`] pieces the
-//! offset is [`OffsetProof::Unproven`] at the first piece left undecided. Nothing is sampled.
+//! on the offset's side over the box, by the pin's search (`largest_wall_among`): the fold is
+//! proved, the radius it names is sampled (`Owed::FoldWall`). Past [`MAX_FOLD_PIECES`] pieces
+//! the offset is [`OffsetProof::Unproven`] at the first piece left undecided. Whether the
+//! offset folds is decided without sampling.
 //! A self-intersection that is not local (two far parts of the offset meeting) is not
 //! decided here.
 
