@@ -56967,6 +56967,28 @@ Ledger only.
   - The left part of `face_surface::planar_tensor` is the SolidCraft T-spline import's in-place face rewrite. Its call site in the app's kernel tspline.rs is already listed for the swap (DC-516, coord swap-time doc). The scx counterpart is `PlanarTensor::of`.
 
 sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-20 port slice 1 as built (12-06, area-ledger-blend-20): the constant-radius corner fill is not reached
+
+Test and ledger only.
+
+- `fillet_corner::p1::make_constant_radius_fillet_with` -> replaced by `scx_blend::corner::classify` (equal ball rounds: the exact sphere; unequal: `ViaSetback` `UnequalSizes`). Dispatch: the pin calls it only from `make_analytic_corner_surface`, when `create_sphere_from_arcs` misses on a default (N x N) corner. Its `create_corners` classifies a corner of unequal radii as its Setback, so three unequal rounds never reach it. The sections of equal ball rounds lie on one sphere exactly, which scx builds in closed form. The constant-radius fill is the pin's fallback after its own sphere fit misses, a retry scx does not need. The LA1 audit note said scx sends unequal rounds to the setback where the pin does not; both set back.
+- Pin probe (303f928276), the 10 block's corner (10, 10, 10), one radius per edge (x, y, z), `Corners::Filled`:
+
+| radii | pin faces/edges/vertices | pin volume | scx volume |
+| --- | --- | --- | --- |
+| 2, 2, 2 | 10/21/13 | 975.587013890942 | 975.587013890941 |
+| 1, 2, 3 | 15/36/23 | 970.071347237780 | 970.199456935076 |
+| 3, 2, 1 | 15/36/23 | 970.199456566134 | 970.199456568944 |
+| 2, 2, 1 | 15/36/23 | 981.299474699476 | 981.299474699480 |
+| 1, 2, 2 | 15/36/23 | 981.299474700695 | 981.299474700695 |
+| 2, 3, 4 | 15/36/23 | 940.391139885999 | 940.391139885999 |
+| 1, 1, 2 | 15/36/23 | 986.957462660250 | 987.383401985799 (suitcase torus, 10 faces, BL13) |
+
+  The pin's 1/2/3 corner depends on which edge carries the 3 (970.0713 on y or z, 970.1995 on x), where a mirror image says it cannot: `docs/12-solidcore-bugs.md` `setback-corner-depends-on-edge-order`. scx gives the x answer for every order, 3.7e-7 apart.
+- Test added: scx-blend tests/corner.rs `three_unequal_rounds_at_a_corner_set_back_alike_in_any_order` (the 3 on each edge: route, counts, volume within 1e-6 of the pin's x answer). None removed.
+
+sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: setback-corner-depends-on-edge-order. pin-shape: none.
 ## ledger-io-5 slice 1 as built (12-06, area-ledger-io5-1): the spline pole as the pin reads it (#26121), seams partials closed
 
 - Pin: `assembly::seams::spline_axis_in`'s pole and `eval::collapse::iso_reach` (#26121). `NurbsSurface::iso_reach` (scx-nurbs-surface `collapse::near`) answers `Some(true)`, `Some(false)` (a certified excursion) or `None` (open). A whole side at a clamped end, on a direction clamped at both ends, is read from its control row as written (the pin's `clamped_end` and `clamped_row_reach`). So a side whose controls are all one point is a pole whatever its weights. Of a degree-one row on strictly rising knots, a control outside the ball is an excursion. Any other piece takes `iso_within`'s Bezier hull. `seam::pole_of_side` reads the pin's seven eighths where the enclosure is open (coordinator ruling 12-07: parity, tagged). A pole found that way owes `Owed::SplinePoleSampled` (164) on the edges run to it: the seam (`add_seam`) and a slit's meridian (`slit::meridian_edge`).
