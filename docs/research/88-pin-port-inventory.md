@@ -57085,3 +57085,9 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - `offset_geometry_creation::OffsetExecutive::strip_rails` and `OffsetGeometryCreation::collapsed_rail` (#25318 / #17130, pin 3a1013522d): replaced by the strip's deletion before the offset (`scx_offset::strip`, `drop`), as `edgeuse::strip_rails` (ledger-offset-11 slice 1). scx has no mating across a collapsed face and no rail lookup.
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-20 port slice 2 as built (12-06, area-ledger-blend-20-2): two flat chamfers at a bevel refuse in both
+
+Test and ledger only. `fillet_geom::p5::calc_rail_limited_fillet_pair` and `split_end_rail` stay partial. Their one left branch is two analytic chamfers at a bevel, whose FxF ends both split. It was probed on the #23831 part with its cove flat: a plane up each block, the same 4-edge chain, 33232.638534029, 14 faces in both kernels. The pin (303f928276) refuses chamfer 0.5 and 1 (`Vertex Computation Failure`, status 1001). scx refuses `InsertError::Corner { kind: Turn }`. No built case reaches the branch yet. Test added: scx-blend tests/stepped_chamfers.rs `two_flat_chamfers_that_share_no_support_are_refused_as_the_pin`. Its part is built by `blocks_coved`, which `blocks_sloped` now calls with the cove's arc. None removed.
+
+sampled: none. retries: none. slow-downs: none (test and ledger only). solidcore bugs: none. pin-shape: none.
