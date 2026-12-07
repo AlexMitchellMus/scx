@@ -56065,6 +56065,16 @@ Area make, core, num, brep, check, bodyq and stitch (successor of ledger-misc-1)
 - sampled: none. retries: none. solidcore bugs: none.
 - slow-downs: none on built cases; this route is new work only on cases refused before.
 - pin-shape: the face-by-face prism union, as the pin does it. The scx-idiom alternative is to join the front pieces into one sheet, as `sweep_turn_planes::front_sheet` does. It would gain one boolean instead of one per front face.
+## ledger-blend-11 port slice 1 as built (12-06, area-ledger-blend11-1): PF1897, an equal chamfer's fit kind
+
+- Pin: `fit_size::largest_size_on_its_faces` sizes a constant-radius solver whose two offsets are one (`rolls_a_ball`, `EFF_ZERO (1 + r_0)`) as `FitKind::Radius` of that offset, and only unequal offsets as `FitKind::Scale`; a rolled rail is sized only for `Radius`. `chamfer_fit` reads a radius fit back as `lambda = fit / r_1` (`holds([r1, r1])`), a scale fit as `lambda`. The corner's cusp fit (`make_nx1_corner_topology`'s `fit_kind`) names 0 either way.
+- scx before: `insert::edge_fit` sized every wedge chamfer as `FitKind::Scale` of `at.offsets`. Unrolled, the two give the same size (the ball through a point at factor `lambda` of offsets `[r, r]` is the ball of radius `lambda r`), so no unrolled fit changes. Rolled, scx named no fit for an equal chamfer where the pin sizes it.
+- scx now: `edge_fit` sizes an equal-offset wedge chamfer as `FitKind::Radius` of `r_0`, the rolled ball at that radius, and names the fit times `own / r_0`. The kind is decided before the roll decision, from the edge's own faces; a chamfer the wedge reading refuses returns before `tangent_roll::decide` (less work than before).
+- Margin: unchanged. `LeastFit::offer` takes `FIT_MARGIN` accuracies off in the ask's units; the pin takes them in offset units, scaled by `d / r` (`note_open_fit`). Equal and unequal chamfers are treated alike on both sides; the difference is that factor on 1000 tolerances (exact at a square wedge). Not changed here.
+- `planar_bands`: already the pin's (`as_scale` is `chamfers && !common_ball`, equal bands named exact).
+- Pin probe (12-07, arm and boss of #16016, chamfer at C): builds 26, 36, 37, 37.39; refuses 37.5, 38, 40 with status 1001 (surface computation failure, no size). scx builds the same sizes sound and refuses 37.5 `Unrolled` (no size). No reachable refusal path routes this case to `faces_fit`, so the alignment shows in the unit test only.
+- Tests: `insert::tests::an_equal_chamfer_is_sized_as_its_ball_rolled_rails_included` (the equal chamfer's rolled fit is the round's closed form 3217/86 at x = 0; unequal offsets name none, as the pin); `boss_round_fit::an_equal_chamfer_rolled_onto_the_boss_builds_where_the_pin_does`. None removed.
+- sampled: none new (the fit is the existing `Owed::FitSize` site). retries: none. slow-downs: rolled-rail sizing (`rolls_through` per boundary station) now runs for equal wedge chamfers inside `faces_fit`, on refusal paths only; not measured (no test case reaches it; batch case-cost). solidcore bugs: none. pin-shape: none.
 
 ## ledger-offset-8 port slice 3 as built (12-06, area-ledger-offset8-3): reach rows new at the re-pin (#3480 review)
 
