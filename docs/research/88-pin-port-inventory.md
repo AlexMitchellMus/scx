@@ -57384,3 +57384,31 @@ instead to the nearest touch built a body 3.7e-8 relative off the pin and was re
 - sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
 - slow-downs: `meets_again` runs up to one `edge_foot` per edge the merged point is on, only when a
   `spread_end` candidate passes its mid test (rare path); not measured beyond this case.
+## ledger-hlr-2 port slice 2 as built (12-07, area-ledger-hlr2-s2): a rim sliver of a face's box is no region seen edge-on (PF1912)
+
+- Pin `hlr/silhouette.rs` `silhouettes` -> `contour`: it contours a freeform face's `n · d` on a chart grid and refines points onto the curve. A strip a few ulps wide is never sampled, so the pin neither sees it nor refuses it.
+- scx before: `freeform::trace_silhouettes` split the face's box at every knot of its surface. Thread flanks (degree (2,1) NURBS) have a box that ends a rounding past a knot: 2.5e-14 in u on 4191 faces 57 and 60, 2e-12 on faces 161 and 162 at z 50, and on 2526 face 145. That left a sliver column of cells, whose partial across is below the net's rounding and whose field lies within its bound everywhere. `trace_zeros` read the sliver as a region seen edge-on and refused the face (`Refused(EdgeOn)`). Every edge span those flanks' outlines decide then stayed pending.
+- Port: `freeform::thin_ends` and `thin_strip`. Where the surface over the first or last strip lies within the trace's floor (a sixty-fourth of the accuracy, the size the trace already refuses to resolve below) of its rim iso-curve, the strip is left out and the box ends at the knot. At least one strip is kept.
+  - The bound is exact for a strip of degree 1 along it. At each `t` the point lies on the segment between its two columns' curves, and each of those lies within its column's control hull. So the point lies within the largest distance of a control point from its column's rim point of the rim polygon, and that polygon is the rim curve.
+  - For other degrees nothing is left out and the refusal stays.
+  - A silhouette inside the strip is not drawn. It would lie within the floor of the face box's rim iso-curve.
+- Census, every thread body (105 bodies, 315 drawings; `t_hlr::hlr_census`, SCX_HLR_ONLY=threads), main -> branch:
+
+| | main | branch |
+|---|---|---|
+| lines with a pending span | 1354 | 29 |
+| pending Outline spans | 2262 | 38 |
+| budget errors | 3 | 2 |
+
+  - The 29 left: ladder 009 b27 (15), 024 b32 (13), 010 b73 (1).
+- Drawings, span for span against slice 1, threads 1250, 1395, 2526, 3311, 4191 and 4726, top/front/iso:
+  - Unchanged except 4191 and 2526 front.
+  - 4191: every pending span is drawn (front 38.7, iso 129.1, top 27.5 of length).
+  - 4191 front: edges 3 and 358 now change from hidden to visible where face 60's and face 57's silhouettes cross them (4.72 of length). These spans were one span before, decided by one ray at its middle, because the flank's silhouette and its cut were missing.
+  - 2526 front gains face 145's hidden silhouette (0.24).
+- instructions:u (taskset, one core), slice 1 -> slice 2:
+  - 4191: top 289G -> 226G, iso 162.5G -> 157.8G, front 69.7G -> 69.3G
+  - 2526: top 109.9G -> 103.1G
+  - other views within 0.1%
+- Test (scx-hlr tests/freeform.rs): `a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on`. The twisted patch with a knot at u = 1/2 and the box 2e-14 past it, at either end, traces the line y = -k x exactly as over the box from the knot. Without the change it is refused EdgeOn. None removed.
+- sampled: none. retries: none. slow-downs: none (4191 and 2526 faster). solidcore bugs: none. pin-shape: none.
