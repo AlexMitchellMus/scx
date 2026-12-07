@@ -23,6 +23,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
+- [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
@@ -280,6 +281,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: 312773.063434, within 2e-8 of the truth.
 - Evidence: `crates/scx-offset/tests/pin_move_pm1_8c.rs`, `a_pipe_with_a_chord_rounded_branch_shells_inward`; research 88, "PF742 as built".
 - Seen: current pin.
+
+### `round-fit-inside-rolling-ball`
+
+**A round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.**
+
+- Input: SolidCraft's fuzz `atomic_commands` seed 2, body `b27` (the pin's `tangent_rollover` tests), edge 28 (an R3 convex cylinder round about x = 3, z = 4.5 meeting a radius-10 spherical pocket about (2.5, 50, 0)) rounded r 1.0 alone (`blend_ordered`).
+- Truth: volume 5574.282840088. The balls' centres are in closed form (2 from the cylinder's axis and 11 from the sphere's centre; on the plane z = 7.5 where the ball rolls over, on z = 6.5 and 11 from the centre). The truth is solidcore's own body with each round face moved onto the true surface: the integral over the face of its distance off the true surface (Gauss-Legendre per knot span, converged to 2e-10), from no scx code.
+- solidcore: 5574.282822720 (the same at 1e-9 and 1e-12), short by 1.74e-5. Its main round is a rational spline whose sections are exact arcs but whose fit along the edge lies inside the true surface by 2.3e-6 on average over 7.5125 mm², and by up to 3.70e-5, more than the body's tolerance 2e-5. Its rolled-over piece is within 3.9e-8.
+- scx: 5574.282840083, within 5e-9 of the truth; every point of its round meshed at 0.01 lies on the true surface within the face's recorded accuracy.
+- Evidence: `crates/scx-difftest/tests/diff/t_past_end.rs`, `the_r1_round_lies_on_the_rolling_balls_and_holds_the_true_volume`; research 88, "PF1816 as built".
+- Seen: pin 303f928276.
 
 ### `equal-radius-round-end-groin`
 
