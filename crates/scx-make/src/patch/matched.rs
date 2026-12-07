@@ -22,7 +22,9 @@
 //!   since a round ending on a plane asks two curvatures there that no surface meets; G1 rows
 //!   fade likewise from a `clash` corner (tangent planes that disagree).
 //! - **Grids** of 4 to [`MAX_MATCHED_SPANS`] spans across the box's longer side are tried in
-//!   turn, the stations doubled when a grid's cells are finer than twice their step. The
+//!   turn, each next one double the last (the pin's), or for a G1 fill sized by how far the
+//!   last fell short (`next_level`, at most double: beyond the pin, SD142), the stations doubled when a grid's cells are
+//!   finer than twice their step. The
 //!   first grid within `tol` of every station, within `angle_tol` of each neighbour's normal
 //!   at every G1/G2 station clear of clashing corners, and within `curvature_tol` of each G2
 //!   neighbour's normal curvature clear of the fades, is the fill. Otherwise
@@ -868,6 +870,44 @@ fn achieved(
     Ok([dev, ang, ang_all, cur, cur_all])
 }
 
+/// The share past the predicted grid a G1 fill's next level asks: enough that a grid
+/// predicted to meet the tolerances clears them rather than landing just short and costing
+/// one more solve (the window's level 16 fell short by 19% in deviation; 16 times 1.09 times
+/// this is 20, which meets it with room). It picks a grid size only: every grid is still
+/// checked against the same tolerances.
+const LEVEL_MARGIN: f64 = 1.1;
+/// The fewest spans a next level adds: each grid moves on, so the sizing always ends.
+const LEVEL_STEP_LEAST: usize = 1;
+/// The most a next level multiplies the last by: the pin's doubling, so a grid sized by
+/// its shortfall is never denser than the pin's next one.
+const LEVEL_GROWTH_MOST: usize = 2;
+
+/// The next level after a grid of `level` spans fell short by `s`.
+///
+/// A G2 fill (a finite `curvature_tol`) doubles, the pin's rule: sized by its shortfall,
+/// the ball corner's G2 grid fell from 64 to 55 spans and its seam, measured between the
+/// stations, went past the pin's 0.05 degree (SD142).
+///
+/// A G1 fill is sized by its shortfall (beyond the pin, which doubles: SD142). The fitted
+/// heights' deviation falls about as the cell squared and the slope miss about as the cell,
+/// so the level that meets the worse of the two is `level` times its ratio to its tolerance
+/// (square-rooted for the deviation), times [`LEVEL_MARGIN`]; then at least
+/// [`LEVEL_STEP_LEAST`] more, at most [`LEVEL_GROWTH_MOST`] times `level`, and at most
+/// [`MAX_MATCHED_SPANS`] while below it (the pin's last grid is still tried). A grid that
+/// falls short again is sized again by the same rule.
+fn next_level(level: usize, s: Shortfall, spec: &MatchedSpec) -> usize {
+    if spec.curvature_tol.is_finite() {
+        return LEVEL_GROWTH_MOST * level;
+    }
+    let need = [(s.deviation / spec.tol).sqrt(), s.angle / spec.angle_tol]
+        .into_iter()
+        .fold(1.0_f64, f64::max);
+    let least = level + LEVEL_STEP_LEAST;
+    let predicted = (level as f64 * need * LEVEL_MARGIN).ceil() as usize;
+    let most = (LEVEL_GROWTH_MOST * level).min(MAX_MATCHED_SPANS.max(least));
+    predicted.clamp(least, most)
+}
+
 /// One round: the grids from `level` up, on these stations.
 fn fit_round(
     all: &[(Station, bool)],
@@ -966,7 +1006,55 @@ fn fit_round(
         if !holds {
             return Ok(Round::Denser(best, level));
         }
-        level *= 2;
+        level = next_level(level, s, spec);
     }
     Ok(Round::Exhausted(best))
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::{MAX_MATCHED_SPANS, MatchedSpec, Shortfall, next_level};
+
+    fn short(deviation: f64, angle: f64) -> Shortfall {
+        Shortfall {
+            deviation,
+            angle,
+            curvature: 0.0,
+        }
+    }
+
+    const G1: MatchedSpec = MatchedSpec {
+        tol: 1e-4,
+        angle_tol: 1e-3,
+        curvature_tol: f64::INFINITY,
+    };
+
+    /// SD142: a G2 fill doubles as the pin does, whatever its shortfall.
+    #[test]
+    fn a_g2_fill_doubles() {
+        let g2 = MatchedSpec {
+            curvature_tol: 1e-3,
+            ..G1
+        };
+        assert_eq!(next_level(16, short(1.2e-4, 0.0), &g2), 32);
+        assert_eq!(next_level(4, short(1.0, 1.0), &g2), 8);
+    }
+
+    /// SD142: a G1 fill just short (19% in deviation, the window's level 16) takes the grid
+    /// its shortfall predicts with the margin, not the pin's double; a slope miss counts as
+    /// the cell, the deviation as the cell squared.
+    #[test]
+    fn a_g1_fill_is_sized_by_its_shortfall() {
+        assert_eq!(next_level(16, short(1.19e-4, 0.0), &G1), 20);
+        assert_eq!(next_level(16, short(0.0, 1.19e-3), &G1), 21);
+        // Far short: at most the pin's double; met already (refined for a station step):
+        // the margin over it, and at least one more.
+        assert_eq!(next_level(16, short(1.0, 0.0), &G1), 32);
+        assert_eq!(next_level(16, short(f64::INFINITY, f64::NAN), &G1), 32);
+        assert_eq!(next_level(16, short(0.0, 0.0), &G1), 18);
+        assert_eq!(next_level(4, short(0.0, 0.0), &G1), 5);
+        // The pin's last grid is still tried, and never passed.
+        assert_eq!(next_level(100, short(1.0, 0.0), &G1), MAX_MATCHED_SPANS);
+        assert!(next_level(MAX_MATCHED_SPANS, short(1.0, 0.0), &G1) > MAX_MATCHED_SPANS);
+    }
 }

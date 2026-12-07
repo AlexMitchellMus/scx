@@ -16,7 +16,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::error::{RepairDefect, RepairError};
@@ -148,11 +148,55 @@ impl<'a> Side<'a> {
         Some(Vec3::from(n) * self.sign)
     }
 
-    /// The oriented normal `S_u x S_v` enclosed over the edge's `[a, b]`; `None` where it
-    /// cannot be, or where its sign against the sampled normal is not one.
-    fn normal_over(&self, a: f64, b: f64) -> Option<Vec3<Ivl>> {
+    /// The oriented normal `N = S_u x S_v` enclosed over the edge's `[a, b]`, with its
+    /// rate `dN/dt` along the edge there where the surface is `C^1` over the piece's box
+    /// (no knot line crossed below it: then `N(t)` is continuous along the edge and the
+    /// rate bounds its change, the mean-value form [`enclosed`] reads); `None` where the
+    /// normal cannot be enclosed, or where its sign against the sampled normal is not one.
+    fn normal_over(&self, a: f64, b: f64) -> Option<(Vec3<Ivl>, Option<Vec3<Ivl>>)> {
         let net = self.net.as_ref()?;
-        let uv = self.pcurve.point_over(Ivl::new(a, b));
+        let jet = self.pcurve.enclose_jet_over(a, b);
+        let uv = jet.point;
+        let d = net.domain();
+        let clamp = |x: Ivl, lo: f64, hi: f64| {
+            let (l, h) = (x.lo.max(lo), x.hi.min(hi));
+            (l <= h).then(|| Ivl::new(l, h))
+        };
+        let u = clamp(uv.x, d.min().x, d.max().x)?;
+        let v = clamp(uv.y, d.min().y, d.max().y)?;
+        let j = net.partials_over::<2>([u, v], 0, About::Middle).ok()?;
+        let at = |i: usize, k: usize| j.get(i, k).map(Vec3::from_array);
+        let (su, sv) = (at(1, 0)?, at(0, 1)?);
+        let n = su.cross(sv);
+        let s = self.normal(0.5 * (a + b))?;
+        let along = n.dot(Vec3::new(Ivl::from(s.x), Ivl::from(s.y), Ivl::from(s.z)));
+        let sign = if along.lo > 0.0 {
+            1.0
+        } else if along.hi < 0.0 {
+            -1.0
+        } else {
+            return None;
+        };
+        let sign = Ivl::from(sign);
+        // The rate where the uv box crosses no knot line below C^1: the surface's first
+        // partials, so N, are continuous over it. Chosen from the knots before anything is
+        // enclosed: not a fallback.
+        let rate = (c1_over(net, ParamAxis::U, u) && c1_over(net, ParamAxis::V, v))
+            .then(|| {
+                let (suu, suv, svv) = (at(2, 0)?, at(1, 1)?, at(0, 2)?);
+                let [du, dv] = [jet.d[0].x, jet.d[0].y];
+                let d_su = suu.map(|c| c * du) + suv.map(|c| c * dv);
+                let d_sv = suv.map(|c| c * du) + svv.map(|c| c * dv);
+                Some((d_su.cross(sv) + su.cross(d_sv)).map(|c| c * sign))
+            })
+            .flatten();
+        Some((n.map(|c| c * sign), rate))
+    }
+
+    /// The oriented normal `S_u x S_v` enclosed at the edge's `t`.
+    fn normal_at(&self, t: f64) -> Option<Vec3<Ivl>> {
+        let net = self.net.as_ref()?;
+        let uv = self.pcurve.point_over(Ivl::from(t));
         let d = net.domain();
         let clamp = |x: Ivl, lo: f64, hi: f64| {
             let (l, h) = (x.lo.max(lo), x.hi.min(hi));
@@ -163,7 +207,7 @@ impl<'a> Side<'a> {
         let j = net.partials_over::<1>([u, v], 0, About::Middle).ok()?;
         let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
         let n = Vec3::from_array(su).cross(Vec3::from_array(sv));
-        let s = self.normal(0.5 * (a + b))?;
+        let s = self.normal(t)?;
         let along = n.dot(Vec3::new(Ivl::from(s.x), Ivl::from(s.y), Ivl::from(s.z)));
         let sign = if along.lo > 0.0 {
             1.0
@@ -174,6 +218,17 @@ impl<'a> Side<'a> {
         };
         Some(n.map(|c| c * Ivl::from(sign)))
     }
+}
+
+/// Whether `net` is `C^1` across every knot line strictly inside `t` along `axis` (its
+/// degree less the knot's multiplicity at least one).
+fn c1_over(net: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> bool {
+    let kv = net.knot_vector(axis);
+    let p = net.degree(axis);
+    kv.knots()
+        .iter()
+        .filter(|&&x| t.lo < x && x < t.hi)
+        .all(|&x| p.saturating_sub(kv.multiplicity(x)) >= 1)
 }
 
 /// The box of a pcurve over `[t0, t1]`, the union of its enclosures over [`PIECES`]
@@ -197,22 +252,85 @@ fn uv_box(pcurve: &Curve2, t0: f64, t1: f64) -> Option<Extent2d> {
     Extent2d::from_corners(Point2::new(x.lo, y.lo), Point2::new(x.hi, y.hi))
 }
 
-/// A bound of the angle between any two oriented normals of the faces over the edge's
+/// A bound of the angle between the two faces' oriented normals at each `t` of the edge's
 /// `[a, b]`; `None` where the enclosures do not prove it below a right angle.
+///
+/// Two bounds of `|p x q| / (|p| |q|)`, the sine, the better taken (both hold):
+/// - over the piece, `p` and `q` each enclosed over all of it, so it also holds every
+///   turn of either face along the piece (first order in the piece's length);
+/// - where both normals' rates along the edge are enclosed (both surfaces `C^1` over the
+///   piece), the mean-value form `g(t) in g(m) + g'([a, b]) ([a, b] - m)` of
+///   `g = p x q` at the middle `m`, `g' = p' x q + p x q'`: the faces' common turn along a
+///   tangent join cancels at `m`, so it narrows as the piece's length squared.
 fn enclosed(sides: &[Side<'_>; 2], a: f64, b: f64) -> Option<f64> {
-    let p = sides[0].normal_over(a, b)?;
-    let q = sides[1].normal_over(a, b)?;
+    let (p, dp) = sides[0].normal_over(a, b)?;
+    let (q, dq) = sides[1].normal_over(a, b)?;
     if p.dot(q).lo.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return None;
     }
-    let (cross, np, nq) = (p.cross(q).norm(), p.norm(), q.norm());
+    let (np, nq) = (p.norm(), q.norm());
     let den = np * nq;
+    let cross = p.cross(q).norm();
     if !(den.lo > 0.0 && cross.is_finite()) {
         return None;
     }
-    let sine = (Ivl::new(cross.hi, cross.hi) / den).hi;
+    let mut top = cross.hi;
+    if let (Some(dp), Some(dq)) = (dp, dq) {
+        let m = 0.5 * (a + b);
+        if let (Some(pm), Some(qm)) = (sides[0].normal_at(m), sides[1].normal_at(m)) {
+            let rate = dp.cross(q) + p.cross(dq);
+            let reach = Ivl::new(a, a) - Ivl::from(m);
+            let reach = reach.hull(Ivl::new(b, b) - Ivl::from(m));
+            let g = pm.cross(qm) + rate.map(|c| c * reach);
+            let mv = g.norm();
+            if mv.is_finite() {
+                top = top.min(mv.hi);
+            }
+        }
+    }
+    let sine = (Ivl::new(top, top) / den).hi;
     if sine.partial_cmp(&1.0) != Some(Ordering::Less) {
         return None;
     }
     Some(scx_num::fmath::asin(sine) * (1.0 + 1e-12) + f64::MIN_POSITIVE)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::{Side, enclosed};
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_surface::{Cylinder, Surface};
+
+    /// SD142: two faces on one cylinder of radius 10 meet along a circle (`v = 5`, `u` the
+    /// angle). Over a piece turning 0.2 radian the two normals agree at each point: the
+    /// bound over the piece holds the turn (about 0.2), the mean-value form a hundredth of
+    /// it, narrowing as the piece's length squared, so a join on a curved wall is proved
+    /// with few pieces.
+    #[test]
+    fn a_join_along_a_turning_wall_is_bounded_by_the_normals_at_each_point() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let wall =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+        let pcurve = Curve2::Line(Line2::new(Point2::new(0.0, 5.0), Vec2::new(1.0, 0.0)).unwrap());
+        let sides = [
+            Side::new(&wall, &pcurve, 1.0, 0.0, 1.0),
+            Side::new(&wall, &pcurve, 1.0, 0.0, 1.0),
+        ];
+        let whole = enclosed(&sides, 0.4, 0.6).unwrap();
+        assert!(whole < 0.01 * 0.2, "{whole}");
+        // Second order: half the piece, about a quarter of the bound.
+        let half = enclosed(&sides, 0.45, 0.55).unwrap();
+        assert!(half < 0.3 * whole, "{half} {whole}");
+    }
 }
