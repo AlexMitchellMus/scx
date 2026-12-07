@@ -22,7 +22,7 @@ use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use scx_num::interval::Ivl;
 use scx_num::ring::Ring;
-use scx_num::trig::Ranged;
+use scx_num::trig::{Ranged, Trig};
 
 /// The coefficients held: `sigma^0` to `sigma^5`. The cubic Hermite remainder reads the
 /// fourth over a span, bounded from the ends' series and the last over the span (row
@@ -149,6 +149,18 @@ impl Ser {
     /// Every coefficient finite.
     pub(super) fn is_finite(&self) -> bool {
         self.c.iter().take(self.n).all(|x| x.is_finite())
+    }
+
+    /// The series whose derivative along `sigma` is `self` and whose constant term is `c0`:
+    /// coefficient `k + 1` is `self[k] / (k + 1)`, so it holds one coefficient more.
+    fn integral(self, c0: Ivl) -> Self {
+        let n = (self.n + 1).min(K);
+        let mut c = [zero(); K];
+        c[0] = c0;
+        for (k, x) in c.iter_mut().enumerate().take(n).skip(1) {
+            *x = self.at(k - 1) / Ivl::from(k as f64);
+        }
+        Self { c, n }
     }
 }
 
@@ -338,6 +350,71 @@ impl Div for Ser {
 impl Ring for Ser {
     fn lift(d: f64) -> Self {
         Self::constant(Ivl::from(d))
+    }
+
+    /// The constant terms joined and padded as [`Ivl`] pads them, the others hulled: a
+    /// constant padded in a series is as wide as in [`Ivl`] (the screw's `2 pi`).
+    fn join_padded(self, other: Self, pad: f64) -> Self {
+        let mut out = self.join(other);
+        out.c[0] = self.value().join_padded(other.value(), pad);
+        out
+    }
+}
+
+/// The functions of one value (row PF1757), so a procedural support's definition
+/// ([`crate::Procedural::eval`]) runs on the feet's series directly: each is its Taylor
+/// series about the constant term composed with the rest ([`Ser::compose`]), its
+/// coefficients taken over the constant term's interval, so by inclusion they hold each
+/// point's. `sin`/`cos` and `sinh`/`cosh` cycle, the root is [`Ser::sqrt`], and the angle
+/// `atan2(y, x)` is `atan2(y0, x0)` plus the integral of `(x y' - y x') / (x^2 + y^2)`.
+impl Trig for Ser {
+    fn sin_cos(self) -> (Self, Self) {
+        let (s, c) = self.value().sin_cos();
+        let (mut fs, mut fc) = ([zero(); K], [zero(); K]);
+        let mut k_fact = 1.0;
+        for (k, (fs, fc)) in fs.iter_mut().zip(&mut fc).enumerate() {
+            if k > 0 {
+                k_fact *= k as f64;
+            }
+            let (ds, dc) = match k % 4 {
+                0 => (s, c),
+                1 => (c, -s),
+                2 => (-s, -c),
+                _ => (-c, s),
+            };
+            // `k!` is exact for these orders
+            *fs = ds / Ivl::from(k_fact);
+            *fc = dc / Ivl::from(k_fact);
+        }
+        (self.compose(fs), self.compose(fc))
+    }
+
+    fn sinh_cosh(self) -> (Self, Self) {
+        let (s, c) = self.value().sinh_cosh();
+        let (mut fs, mut fc) = ([zero(); K], [zero(); K]);
+        let mut k_fact = 1.0;
+        for (k, (fs, fc)) in fs.iter_mut().zip(&mut fc).enumerate() {
+            if k > 0 {
+                k_fact *= k as f64;
+            }
+            let (ds, dc) = if k % 2 == 0 { (s, c) } else { (c, s) };
+            *fs = ds / Ivl::from(k_fact);
+            *fc = dc / Ivl::from(k_fact);
+        }
+        (self.compose(fs), self.compose(fc))
+    }
+
+    fn sqrt(self) -> Self {
+        Ser::sqrt(self)
+    }
+
+    fn atan2(y: Self, x: Self) -> Self {
+        let r2 = x.sqr() + y.sqr();
+        let slope = (x * y.derivative() - y * x.derivative()) / r2;
+        let n = x.n.min(y.n);
+        slope
+            .integral(<Ivl as Trig>::atan2(y.value(), x.value()))
+            .to_order(n)
     }
 }
 
@@ -543,6 +620,82 @@ mod tests {
         for (k, &w) in want.iter().enumerate() {
             let c = q.at(k);
             assert!(c.lo <= w && w <= c.hi, "{k}: {c:?}");
+        }
+    }
+
+    /// The series `x0 + sigma` (to every order held).
+    fn line(x0: Ivl) -> Ser {
+        Ser::of(core::array::from_fn(|k| match k {
+            0 => x0,
+            1 => Ivl::from(1.0),
+            _ => zero(),
+        }))
+    }
+
+    /// `f`'s coefficient `k` holds `want`, within `tol` wide.
+    fn holds(f: Ser, k: usize, want: f64, tol: f64) {
+        let c = f.at(k);
+        assert!(
+            c.lo <= want + 1e-15 && want - 1e-15 <= c.hi && c.hi - c.lo <= tol,
+            "{k}: {c:?} against {want}"
+        );
+    }
+
+    /// The functions of one value (row PF1757) against their closed Taylor coefficients at
+    /// a point, and over an interval each coefficient holds the points'.
+    #[test]
+    fn functions_match_closed_forms_and_enclose() {
+        let x0 = 0.3_f64;
+        let (s, c) = Trig::sin_cos(line(Ivl::from(x0)));
+        let (sh, ch) = Trig::sinh_cosh(line(Ivl::from(x0)));
+        let (sn, cs) = scx_num::fmath::sin_cos(x0);
+        let (shn, chn) = scx_num::fmath::sinh_cosh(x0);
+        let mut fact = 1.0;
+        for k in 0..K {
+            if k > 0 {
+                fact *= k as f64;
+            }
+            let (ds, dc) = match k % 4 {
+                0 => (sn, cs),
+                1 => (cs, -sn),
+                2 => (-sn, -cs),
+                _ => (-cs, sn),
+            };
+            holds(s, k, ds / fact, 1e-14);
+            holds(c, k, dc / fact, 1e-14);
+            let (dh, dch) = if k % 2 == 0 { (shn, chn) } else { (chn, shn) };
+            holds(sh, k, dh / fact, 1e-14);
+            holds(ch, k, dch / fact, 1e-14);
+        }
+        // atan2(0.5 + sigma, 1) = atan(0.5 + sigma): 1 / (1 + x^2), then -x / (1 + x^2)^2,
+        // then (3 x^2 - 1) / (3 (1 + x^2)^3)
+        let a = Ser::atan2(line(Ivl::from(0.5)), Ser::lift(1.0));
+        holds(a, 0, scx_num::fmath::atan(0.5), 1e-15);
+        holds(a, 1, 0.8, 1e-14);
+        holds(a, 2, -0.32, 1e-14);
+        holds(a, 3, -0.25 / (3.0 * 1.953_125), 1e-14);
+        assert_eq!(a.order(), K);
+        // over x0 in [0.2, 0.4]: each coefficient holds the series' at points of it
+        let wide = Ivl::new(0.2, 0.4);
+        let over = |x: Ivl| {
+            let (s, c) = Trig::sin_cos(line(x));
+            let r = Trig::sqrt(line(x) * line(x) + Ser::lift(1.0));
+            s * r + Ser::atan2(line(x), c + Ser::lift(2.0))
+        };
+        let w = over(wide);
+        for i in 0..=8 {
+            let p = over(Ivl::from(0.2 + 0.025 * f64::from(i)));
+            for k in 0..K {
+                // the point's coefficient (in its narrow enclosure, within rounding of the
+                // truth) lies in the box's
+                let (pk, wk) = (p.at(k), w.at(k));
+                let mid = 0.5 * (pk.lo + pk.hi);
+                let slack = 1e-12 * (1.0 + mid.abs());
+                assert!(
+                    pk.hi - pk.lo <= slack && wk.lo - slack <= mid && mid <= wk.hi + slack,
+                    "{i} {k}: {pk:?} {wk:?}"
+                );
+            }
         }
     }
 

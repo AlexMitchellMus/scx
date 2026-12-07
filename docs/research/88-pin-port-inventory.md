@@ -52884,6 +52884,29 @@ Fix (pin parity: `solidcore::prism::section::plane_section_regions` joins a run 
 - Tests: `scx-boolean` tests/nurbs.rs `a_cut_across_a_nurbs_wall_open_by_a_hair_keeps_the_part_below`; faceface `loop_tests` (`an_open_section_whose_ends_meet_is_a_loop`, `ends_apart_a_line_or_a_speck_stay_open`, `a_circle_short_of_its_turn_by_a_hair_is_the_whole_turn`, `a_join_scales_the_second_pieces_weights_to_the_joint`). No tests removed.
 - Cost (op-only instructions:u on one P-core, best of 3; the run minus the run that stops before the op): the whole-wall flat cut (the guard runs and does not fire) went from 10.37M on main to 9.22M, which is noise with no added cost. The flat cut on the wall open by 1e-8 went from 2.47M on main (wrong: it kept the whole cylinder) to 187.4M (built, right volume). The cost there is downstream of the guard, in interval enclosures of the NURBS wall (`Ivl::mul`, `NurbsSurface::homogeneous`/`taylor`/`piece_in`), on the loop that main dropped. Pin on the same body (the seam row of `turn_to_nurbs_plain`'s 9x2 net moved 1e-8; `plane_section_regions`, tol 1e-6): 19.78M for one region of area 12.566325 (the disc). The pin's Boolean op was not measured. scx's `plane_section_regions` on that body spends 186.1M and then refuses `PlanarEdge`: main answered `Ok(vec![])` (silent). That is a parity gap in reading the closed section edge as segments (scx-planar `edge_segment`), outside this row: PF1754.
 - sampled: none. retries: none. slow-downs: two point evaluations per open section (declared, `// perf:` at the site); the hair-open wall's cut costs 187.4M where main's wrong answer cost 2.47M (about 9.5x the pin's 19.78M section op, which is the nearest pin figure; SD128). solidcore bugs: none. pin-shape: none.
+## PF1757 as built (12-07, twist-ser1 slice 1): procedural supports in the net's one-variable series
+
+PF1739's net certificate read a procedural support (a twisted sweep's flank) by building its definition's
+two-variable Taylor series to order 6 over the feet's box (`procedural::series::Ser<Ivl, 7>`, about n^4 work) and
+composing it with the feet's series. Now `blend::net::procedural_series` runs the definition
+(`Procedural::eval`) on the feet's one-variable series directly, in `procedural::dual::D1<net::ser::Ser>` for the
+first partials, as the analytic kinds already were. `net::ser::Ser` gains the functions of one value
+(`Trig`: `sin_cos`, `sinh_cosh`, `sqrt`, `atan2` as `atan2(y0, x0)` plus the integral of
+`(x y' - y x') / (x^2 + y^2)`) and `join_padded` (the screw's padded `2 pi`), each coefficient taken over the
+constant term's interval, so by inclusion it holds every point's (the same argument as the ring's products).
+No pin function (the pin fits its blend net through stations; this is scx's certificate only).
+
+- Results: unchanged. t30 one R2 edge: 51 faces, volume 38284.334922174 (same 9 digits), Solid; R0.5:
+  38289.513439453, same; 24 edges builds as before.
+- Cost (instructions:u, one core, release, op alone = all - sweep, PF1739 probe): t30 1 edge R2 75.0G -> 32.6G
+  (2.30x faster; pin 4.06G); R0.5 34.6G -> 19.8G; 24 edges R2 1729.3G -> 789.8G (2.19x; pin 106.1G, now 7.4x
+  the pin, was 16.3x). What is left of the fillet: the procedural support in `D1<Ser>` about 40% (its NURBS
+  generator's rational de Boor half of that), `Patch::jet` station proofs in `D1<D1<Ivl>>` about 17%.
+- Tests: `blend::net::ser::tests::functions_match_closed_forms_and_enclose` (new: each function against its closed
+  Taylor coefficients, and over an interval every coefficient holds the points'); scx-blend `twisted_sweep::`
+  unchanged and passing. None removed.
+- sampled: none. retries: none. slow-downs: none (faster; untwisted and analytic supports take the same code
+  as before). solidcore bugs: none. pin-shape: none.
 
 ## ssi-pf4 port slice 1 as built (12-06): PF1535, the edge-touch solve halves toward its floor
 
