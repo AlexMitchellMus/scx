@@ -523,10 +523,12 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
 /// box of the rail's pcurve at its ends and middle, grown again by that box's size so the
 /// cap's sections and the edge run on it too ([`NurbsSurface::extended`]: every line of the
 /// net continued as its end piece's polynomial, bit for bit on its own domain), the march's
-/// continuation; `None` where that continuation's certified bound exceeds `tol` or does not
+/// continuation, a ruled direction continued as its own segments so an extruded wall stays an
+/// extrusion (row PF1999, [`NurbsSurface::extended_ruled_bounded`]); `None` where that continuation's certified bound exceeds `tol` or does not
 /// build. Any other kind continues as itself.
 ///
 /// [`NurbsSurface::extended`]: scx_nurbs_surface::NurbsSurface::extended
+/// [`NurbsSurface::extended_ruled_bounded`]: scx_nurbs_surface::NurbsSurface::extended_ruled_bounded
 fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
     let Surface::Nurbs(n) = s else {
         return Some(s.clone());
@@ -538,7 +540,7 @@ fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
         held = held.union(Extent2d::from_bounds(q.x, q.y, q.x, q.y)?);
     }
     let held = held.expanded(held.max_dimension())?;
-    let (grown, bound) = n.extended_bounded(held).ok()?;
+    let (grown, bound) = n.extended_ruled_bounded(held).ok()?;
     (bound <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
 }
 
