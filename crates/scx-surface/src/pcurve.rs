@@ -378,6 +378,30 @@ pub struct PhasedRow {
     pub apart: f64,
 }
 
+/// A sweep of a line by a screw: its screw, the line's point and direction, and its range.
+fn line_sweep(p: &Procedural) -> Option<(&crate::Screw, Point3, Vec3, Extent1d)> {
+    let Definition::Sweep(w) = p.definition() else {
+        return None;
+    };
+    let crate::Motion::Screw(m) = w.motion() else {
+        return None;
+    };
+    let Generator::Line { origin, direction } = w.generator() else {
+        return None;
+    };
+    Some((m, origin, direction, w.range()))
+}
+
+/// An iso line of a net at fixed `v` (a screw wall's row): its origin and its `u` speed.
+fn iso_row(c: &Curve2) -> Option<(Point2, f64)> {
+    match c {
+        Curve2::Line(l) if l.direction().y == 0.0 && l.direction().x != 0.0 => {
+            Some((l.origin(), l.direction().x))
+        }
+        _ => None,
+    }
+}
+
 /// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
 /// `from` (PF1684, the screw wall's own writer for a helix it shares with another sweep of
 /// the same screw up to a phase): `row` is the edge's pcurve on `from` (an iso line of the
@@ -404,31 +428,91 @@ pub fn phased_row(
     over: Extent1d,
     reach: f64,
 ) -> Option<PhasedRow> {
-    let line_screw = |p: &Procedural| {
-        let Definition::Sweep(w) = p.definition() else {
-            return None;
-        };
-        let crate::Motion::Screw(m) = w.motion() else {
-            return None;
-        };
-        let Generator::Line { origin, direction } = w.generator() else {
-            return None;
-        };
-        if m.law().is_some_and(|l| !l.is_nought()) {
-            return None;
-        }
-        Some((m.clone(), origin, direction))
-    };
-    let iso = |c: &Curve2| match c {
-        Curve2::Line(l) if l.direction().y == 0.0 && l.direction().x != 0.0 => {
-            Some((l.origin(), l.direction().x))
-        }
-        _ => None,
-    };
-    let ((ma, ao, ad), (mb, bo, bd)) = (line_screw(from)?, line_screw(onto)?);
-    let ((ra, sa), (rb, _)) = (iso(row)?, iso(at)?);
+    // A screw with a law is refused by `phased_helix`.
+    let ((ma, ao, ad, _), (mb, bo, bd, _)) = (line_sweep(from)?, line_sweep(onto)?);
+    let ((ra, sa), (rb, _)) = (iso_row(row)?, iso_row(at)?);
     let (qa, qb) = (ao + ad * ra.y, bo + bd * rb.y);
-    phased_helix(&ma, qa, &mb, (qb, rb.y), (ra.x, sa), over, reach)
+    phased_helix(ma, qa, mb, (qb, rb.y), (ra.x, sa), over, reach)
+}
+
+/// The exact pcurve on the screw wall `onto` of an edge that is a row of the screw wall
+/// `from` and lies on `onto` where no pcurve of `onto`'s names its row ([`phased_row`]
+/// reads the `v` from one): BB2's fine thread, a corner path of one prism lying inside a
+/// wall of the next, the Boolean's lying piece. Both walls sweep a line by one screw, and
+/// the screw is an isometry, so the helix of `from`'s profile point `qa` lies on `onto` only
+/// along a row: where it passes through `onto`'s generator (module docs of the helix-wall
+/// intersector). The `v` is read in closed form from the generator's lay: one square to the
+/// axis is met at the one relative angle that brings `qa` to its height; one along the axis
+/// at `qa`'s angle onto it, a whole number of turns on, each at its own height. The pcurve is
+/// then [`phased_helix`]'s through that point. `None` where the walls or `row` are not of
+/// that kind, or not exactly one such `v` in `onto`'s range (stretched to the clamp) has the
+/// carried point within `zone` (mm) of the generator; [`PhasedRow::apart`] states how far.
+#[must_use]
+pub fn row_on_wall(
+    from: &Procedural,
+    row: &Curve2,
+    onto: &Procedural,
+    over: Extent1d,
+    reach: f64,
+    zone: f64,
+) -> Option<PhasedRow> {
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_sweep(from)?, line_sweep(onto)?);
+    let (ra, sa) = iso_row(row)?;
+    let qa = ao + ad * ra.y;
+    let (o, k) = (mb.origin(), mb.axis().as_vec());
+    let lambda = mb.pitch() / TAU;
+    if !(lambda != 0.0 && lambda.is_finite()) {
+        return None;
+    }
+    let (p, g) = (qa - o, bo - o);
+    let (hp, hg) = (p.dot(k), g.dot(k));
+    let (pf, gf) = (p - k * hp, g - k * hg);
+    let rise = bd.dot(k);
+    let flat = bd - k * rise;
+    let turned = |w: Vec3, psi: f64| {
+        let (s, c) = fmath::sin_cos(psi);
+        w * c + k.cross(w) * s
+    };
+    // How far `qa`, screwed by the relative angle that brings it to `G(v)`'s height, stands
+    // from `G(v)`: `phased_helix`'s `apart`, read here to choose the row.
+    let off = |v: f64| {
+        let q = g + bd * v;
+        let psi = (q.dot(k) - hp) / lambda;
+        (turned(pf, psi) + k * (hp + lambda * psi) - q).length()
+    };
+    let (lo, hi) = (br.min(), br.max());
+    let mut rows: Vec<f64> = Vec::new();
+    if rise.abs() > flat.length() {
+        // Along the axis: `qa`'s angle onto the generator's, `psi0 + 2 pi n`, at the height
+        // `hp + lambda psi = hg + rise v`.
+        let psi0 = fmath::atan2(pf.cross(gf).dot(k), pf.dot(gf));
+        let n_at = |v: f64| ((hg + rise * v - hp) / lambda - psi0) / TAU;
+        let (a, b) = (n_at(lo), n_at(hi));
+        let (first, last) = (a.min(b).floor(), a.max(b).ceil());
+        // Four or more whole turns between the bounds hold two exact rows inside the range,
+        // which no single row answers.
+        if !(first.is_finite() && last.is_finite() && last - first <= 3.0) {
+            return None;
+        }
+        let mut n = first;
+        while n <= last {
+            let v = (hp + lambda * (psi0 + TAU * n) - hg) / rise;
+            rows.push(v.clamp(lo, hi));
+            n += 1.0;
+        }
+    } else {
+        // Square to it: the one relative angle that brings `qa` to the generator's height.
+        let dd = flat.dot(flat);
+        let psi = (hg - hp) / lambda;
+        let v = (turned(pf, psi) - gf).dot(flat) / dd;
+        rows.push(v.clamp(lo, hi));
+    }
+    rows.retain(|&v| off(v) <= zone);
+    rows.dedup_by(|x, y| (*x - *y).abs() * bd.length() <= zone);
+    let &[vb] = rows.as_slice() else {
+        return None;
+    };
+    phased_helix(ma, qa, mb, (bo + bd * vb, vb), (ra.x, sa), over, reach)
 }
 
 /// The exact pcurve on a wall swept by the screw `mb` of the helix that the screw `ma` gives
@@ -526,19 +610,7 @@ pub fn phased_helix(
 /// is neither a line nor a NURBS curve.
 #[must_use]
 pub fn twin_pcurve(from: &Procedural, pc: &Curve2, onto: &Procedural) -> Option<PhasedRow> {
-    let line_screw = |p: &Procedural| {
-        let Definition::Sweep(w) = p.definition() else {
-            return None;
-        };
-        let crate::Motion::Screw(m) = w.motion() else {
-            return None;
-        };
-        let Generator::Line { origin, direction } = w.generator() else {
-            return None;
-        };
-        Some((m.clone(), origin, direction, w.range()))
-    };
-    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_screw(from)?, line_screw(onto)?);
+    let ((ma, ao, ad, _), (mb, bo, bd, br)) = (line_sweep(from)?, line_sweep(onto)?);
     if ma != mb {
         return None;
     }
