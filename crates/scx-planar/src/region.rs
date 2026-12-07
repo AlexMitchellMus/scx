@@ -460,6 +460,21 @@ impl Region {
         &self.outer
     }
 
+    /// The region with each cubic that lies within `zone` of its chord read as that line
+    /// ([`Segment::read_line`]): the read a drafted profile takes (the pin's `prism::read`,
+    /// #23378). The ends stay, so the loops, their order and orientation and the pinches are
+    /// the region's; each segment moves by at most `zone`.
+    #[must_use]
+    pub fn lines_within(&self, zone: f64) -> Self {
+        let mut read = self.clone();
+        for l in core::iter::once(&mut read.outer).chain(read.holes.iter_mut()) {
+            for s in &mut l.segments {
+                *s = s.read_line(zone);
+            }
+        }
+        read
+    }
+
     /// The holes, clockwise, in the order given.
     #[must_use]
     pub fn holes(&self) -> &[Loop] {

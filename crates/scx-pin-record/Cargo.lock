@@ -541,7 +541,9 @@ name = "scx-sheetmetal"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-curve",
  "scx-num",
+ "scx-nurbs",
  "scx-planar",
 ]
 
@@ -638,8 +640,21 @@ dependencies = [
 name = "scx-tess"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-brep",
  "scx-curve",
+ "scx-interchange",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
+ "scx-tess-model",
+]
+
+[[package]]
+name = "scx-tess-model"
+version = "0.1.0"
+dependencies = [
  "scx-interchange",
  "scx-num",
  "scx-nurbs",

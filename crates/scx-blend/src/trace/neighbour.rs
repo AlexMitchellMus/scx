@@ -211,7 +211,6 @@ pub(super) fn on_neighbour(
             seeds,
             None,
             &start.size,
-            &start.section,
             budget,
             stop,
         )
