@@ -177,6 +177,7 @@ mod sharp_lip_chamfer;
 mod sheet_tube;
 mod short_edge_mitre;
 mod short_end;
+mod shoulder_onto_torus;
 mod side_edge_turn;
 mod size;
 mod slant_rim;

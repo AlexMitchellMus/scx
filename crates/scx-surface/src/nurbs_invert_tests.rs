@@ -122,7 +122,7 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
             let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
             let p = Point3::new(r(-0.2, 1.2), r(-0.2, 1.2), r(-0.3, 0.3));
             let mut budget = Budget::unlimited();
-            let (uv, _) = nearest(&n, p, None, &mut budget, &Stop::new()).unwrap();
+            let (uv, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
             let [x, y, z] = n.point(uv.to_array(), ABOVE).unwrap();
             let d = (Point3::new(x, y, z) - p).length();
             // A few hundred units: a handful of patches, not 16384.
@@ -130,6 +130,41 @@ fn a_query_on_16384_patches_reaches_a_handful_and_no_patch_is_nearer() {
             // Certified to the gap: nothing nearer by more than 1e-12 of the size.
             assert!(!any_nearer(&n, p, d - 1e-11), "{rational} {p:?} {d}");
         }
+    }
+}
+
+/// Row SD157: a search asked to a wider gap (as a gap bracket searched to a width asks)
+/// certifies that gap and no less: nothing of the surface is nearer than its foot less the
+/// gap, its foot is within that gap of the exact search's, and it spends no more units.
+#[test]
+fn a_query_asked_to_a_wider_gap_is_certified_to_it_in_no_more_units() {
+    for rational in [false, true] {
+        let n = many_spans(32, rational);
+        let mut rng = Rng::new(0x5d157);
+        let (mut exact_units, mut wide_units) = (0, 0);
+        for _ in 0..8 {
+            let mut r = |lo: f64, hi: f64| lo + (hi - lo) * rng.next_f64();
+            let p = Point3::new(r(-0.2, 1.2), r(-0.2, 1.2), r(-0.3, 0.3));
+            let dist = |uv: Point2| {
+                let [x, y, z] = n.point(uv.to_array(), ABOVE).unwrap();
+                (Point3::new(x, y, z) - p).length()
+            };
+            let mut budget = Budget::unlimited();
+            let (uv0, _) = nearest(&n, p, None, 0.0, &mut budget, &Stop::new()).unwrap();
+            exact_units += budget.used();
+            let wide = 1e-4;
+            let mut budget = Budget::unlimited();
+            let (uv, gap) = nearest(&n, p, None, wide, &mut budget, &Stop::new()).unwrap();
+            wide_units += budget.used();
+            assert!(gap >= wide, "{rational} {p:?}: {gap}");
+            let (d0, d) = (dist(uv0), dist(uv));
+            assert!(d <= d0 + gap, "{rational} {p:?}: {d} {d0} {gap}");
+            assert!(!any_nearer(&n, p, d - gap), "{rational} {p:?} {d}");
+        }
+        assert!(
+            wide_units <= exact_units,
+            "{rational}: {wide_units} {exact_units}"
+        );
     }
 }
 
@@ -176,7 +211,7 @@ fn a_query_just_off_a_net_far_from_the_origin_closes_its_pieces_at_their_roundin
             let s0 = at(0, 0);
             let p = Point3::new(s0.x + k * c.x, s0.y + k * c.y, s0.z + k * c.z);
             let mut budget = Budget::new(1 << 20);
-            let found = nearest(&n, p, None, &mut budget, &Stop::new());
+            let found = nearest(&n, p, None, 0.0, &mut budget, &Stop::new());
             let (found, gap) = found.unwrap_or_else(|e| panic!("{m} {uv:?}: {e:?}"));
             assert!(gap < 1e-10, "{m} {uv:?}: {gap}");
             let [x, y, z] = n.point(found.to_array(), ABOVE).unwrap();
