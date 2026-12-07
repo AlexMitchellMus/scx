@@ -23,8 +23,9 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_make::loft::{
-    Connector, Loft, LoftFaces, LoftRefusal, Section, SectionPoint, loft, loft_connectors,
-    loft_open, loft_rails, open_connectors,
+    Connector, Guides, Loft, LoftError, LoftFaces, LoftRefusal, RailNode, Section, SectionPoint,
+    Spiral, Wire, WireAt, loft, loft_connectors, loft_guided, loft_open, loft_rails, loft_spirals,
+    open_connectors,
 };
 use scx_make::{Made, MakeError, RailFit};
 use scx_mass::{RelAccuracy, area, volume};
@@ -840,4 +841,148 @@ fn connectors_of_open_sections_keep_their_order() {
         assert!(near(*a, *b));
     }
     same(other, area, 1e-12);
+}
+
+/// A guide whose one rail goes through the first corners, the stations the skin's own rows (as
+/// `loft.rs`'s).
+struct Corners {
+    rails: Vec<NurbsCurve<3>>,
+}
+
+impl Guides for Corners {
+    fn rails(&self) -> &[NurbsCurve<3>] {
+        &self.rails
+    }
+
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        let t = match wire.at {
+            WireAt::Section(k) => k as f64,
+            WireAt::Station { span, f } => span as f64 + f,
+        };
+        Ok(vec![RailNode { t, u: 0.0 }])
+    }
+
+    fn station(
+        &self,
+        _span: usize,
+        _f: f64,
+        skin: &NurbsCurve<3>,
+    ) -> Result<NurbsCurve<3>, LoftError> {
+        Ok(skin.clone())
+    }
+}
+
+/// A square and its double, 10 above, with a connector in the middle of the first side of each,
+/// held by `loft_guided` to the rail through their first corners: the loft has the walls the
+/// connector makes, as `loft` gives them, and is still the frustum, `h (A1 + A2 + sqrt(A1 A2)) / 3`.
+#[test]
+fn a_guided_loft_has_the_walls_its_connectors_make_and_is_the_frustum() {
+    let given = [plain(0.0, square(5.0)), plain(10.0, square(10.0))];
+    let connectors = [vec![on(0, 0.5), on(0, 0.5)]];
+    let rail = straight([5.0, -5.0, 0.0], [10.0, -10.0, 10.0]);
+    let guide = Corners { rails: vec![rail] };
+    // held to the resolution (the finest a guided loft takes), as `loft.rs` holds its frustum
+    let tol = Accuracy::new(Length::from_mm(
+        Document::default().resolution().zone().mm(),
+    ))
+    .unwrap();
+    let plainly = made(&given, &connectors);
+    let m = loft_guided(
+        &given,
+        &how(&connectors),
+        &guide,
+        tol,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    clean(&m.body);
+    // the side's middle is a vertex of every section, so the first side is two walls
+    assert_eq!(shown(&given, &connectors).len(), 5);
+    assert_eq!(m.faces.walls.len(), 5);
+    assert_eq!(m.body.faces().count(), plainly.body.faces().count());
+    same(
+        volume_of(&m.body),
+        10.0 * (100.0 + 400.0 + 200.0) / 3.0,
+        1e-9,
+    );
+    // Without the connector it is four walls, and the same body.
+    let alone = loft_guided(
+        &given,
+        &Loft::new(),
+        &guide,
+        tol,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    assert_eq!(alone.faces.walls.len(), 4);
+    same(volume_of(&alone.body), volume_of(&m.body), 1e-12);
+}
+
+/// The blade of `loft_spirals.rs`, the rectangle 40 x 0.4 turned a whole turn over 60 on a spiral
+/// through each corner, with a connector in the middle of each long side: the walls are one more
+/// each, and the body is the blade's closed forms (volume 40 x 0.4 x 60, area the ends and the
+/// helicoid strips).
+#[test]
+fn a_loft_on_spirals_has_the_walls_its_connectors_make_and_is_the_blade() {
+    let (a, b, h) = (20.0, 0.2, 60.0);
+    let base = [[-a, -b], [a, -b], [a, b], [-a, b]];
+    let rectangle = polygon(&base);
+    let given = [plain(0.0, rectangle.clone()), plain(h, rectangle)];
+    let spirals: Vec<Spiral> = base
+        .iter()
+        .map(|p| {
+            let (r, at) = (fmath::hypot(p[0], p[1]), fmath::atan2(p[1], p[0]));
+            Spiral {
+                axis: given[0].frame,
+                radius: [r, r],
+                angle: [at, at + TAU],
+                height: [0.0, h],
+            }
+        })
+        .collect();
+    let tol = Accuracy::new(Length::from_mm(2e-5)).unwrap();
+    let spiralled = |connectors: &[Vec<SectionPoint>]| {
+        loft_spirals(
+            &given,
+            &how(connectors),
+            &spirals,
+            RailFit::Scale,
+            tol,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+    };
+    // Volume and area of the blade: the ends and, for each half width, the helicoid strip
+    // `W(a) = h (a sqrt(1 + k^2 a^2) + asinh(k a) / k)`, `k = 2 pi / h`.
+    let k = TAU / h;
+    let w = |a: f64| h * (a * (1.0 + k * k * a * a).sqrt() + (k * a).asinh() / k);
+    let (want_volume, want_area) = (
+        2.0 * a * 2.0 * b * h,
+        2.0 * 4.0 * a * b + 2.0 * w(a) + 2.0 * w(b),
+    );
+    let sound = |m: &Made<LoftFaces>| {
+        let found = scx_check::check(
+            &m.body,
+            &mut PlainCx::new().cx(&Document::default()),
+            Scope::Import,
+        )
+        .unwrap();
+        assert!(found.is_clean(), "{found:?}");
+        let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+        let tol = RelAccuracy::new(1e-12).unwrap();
+        let got_area = area(&m.body, tol, &mut Scratch::new(), budget, stop)
+            .unwrap()
+            .value;
+        same(volume_of(&m.body), want_volume, 1e-6);
+        same(got_area, want_area, 1e-6);
+    };
+    let alone = spiralled(&[]);
+    assert_eq!(alone.faces.walls.len(), 4);
+    sound(&alone);
+    // a connector in the middle of each long side, which the rails do not cross
+    let connectors = [vec![on(0, 0.5), on(0, 0.5)], vec![on(2, 0.5), on(2, 0.5)]];
+    let m = spiralled(&connectors);
+    assert_eq!(m.faces.walls.len(), 6);
+    assert_eq!(shown(&given, &connectors).len(), 6);
+    sound(&m);
 }
