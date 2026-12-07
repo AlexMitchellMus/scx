@@ -14,7 +14,7 @@
 )]
 
 use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, boolean_with};
 use scx_brep::op::{Cx, PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
 use scx_check::{Class, Contacts, Scope};
@@ -76,12 +76,28 @@ fn part() -> Brep {
     ];
     let lines = (0..4).map(|i| Segment::line(square[i], square[(i + 1) % 4]));
     let top = extruded(lines.collect(), &Frame::WORLD, -2.0, 10.0);
-    let both = with_cx(|cx| boolean(&a, &b, BooleanOp::Union, cx))
-        .unwrap()
-        .body;
-    with_cx(|cx| boolean(&both, &top, BooleanOp::Subtract, cx))
-        .unwrap()
-        .body
+    let both = with_cx(|cx| {
+        boolean_with(
+            &a,
+            &b,
+            BooleanOp::Union,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    with_cx(|cx| {
+        boolean_with(
+            &both,
+            &top,
+            BooleanOp::Subtract,
+            scx_brep::op::MergeFaces::AcrossOperandEdges,
+            cx,
+        )
+    })
+    .unwrap()
+    .body
 }
 
 /// The edges between the two pipes on the +y side.

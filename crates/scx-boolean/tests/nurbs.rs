@@ -119,6 +119,16 @@ fn run(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<Brep, Bool
     boolean(a, b, which, &mut cx).map(|d| d.body)
 }
 
+/// [`run`], merging faces across an operand's own edges (`PF1686`).
+fn run_across(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let across = scx_brep::op::MergeFaces::AcrossOperandEdges;
+    scx_boolean::boolean_with(a, b, which, across, &mut cx).map(|d| d.body)
+}
+
 /// Holds `body` to the full contract.
 fn checked(body: &Brep) {
     let doc = Document::default();
@@ -413,7 +423,8 @@ fn slits(f: &scx_brep::Face<'_>) -> usize {
 /// its seam along `+x` or turned off every axis, each united with a block standing in its top:
 /// - the half about the seam, whose wall is two faces that meet only there, stays two;
 /// - the whole pipe with its wall split by two planes, a closed ring of pieces all on the net,
-///   becomes one wall again with the seam in its loop once each way.
+///   becomes one wall again with the seam in its loop once each way, where the merge across
+///   the operand's own edges is asked (`PF1686`); by default its pieces stay apart.
 ///
 /// The pin keeps a ring of wall pieces apart, at the seam and at the plain cuts alike. The pipe
 /// cut in two bodies and united again is refused before this (`PF935`).
@@ -471,8 +482,15 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
         ] {
             for (a, b) in [(body, &boss), (&boss, body)] {
                 let label = format!("{name} turned {turn}");
-                let got =
+                let kept =
                     run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+                assert_eq!(
+                    on_net(&kept).len(),
+                    on_net(body).len(),
+                    "{label}: kept apart"
+                );
+                let got = run_across(a, b, BooleanOp::Union, doc)
+                    .unwrap_or_else(|e| panic!("{label}: {e:?}"));
                 assert_eq!(on_net(&got), wall, "{label}");
                 assert_eq!(got.faces().count(), faces, "{label}");
                 let v = volume(&got).unwrap();

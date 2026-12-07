@@ -78,7 +78,7 @@ mod trim_dropped;
 mod wires;
 mod witness;
 
-pub use boolean::{BooleanOp, NoItems, boolean, combine, manifold};
+pub use boolean::{BooleanOp, NoItems, boolean, boolean_with, combine, combine_with, manifold};
 pub use cells::{Faces, Membership, Rule};
 pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported, NurbsSite};
 pub use given::{Fact, Incidences, boolean_given};

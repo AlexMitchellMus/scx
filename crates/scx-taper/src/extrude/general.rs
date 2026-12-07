@@ -16,8 +16,9 @@
 //! the resolution of it, and no corner rule builds anything in it. Two lines' joint
 //! moves on the meet of their moved lines. Both are straight. A gap whose corner pieces
 //! would be within the zone is closed by the one plane through the joint and the moved
-//! ends (PF19-a2). Other corners are refused by name ([`TaperUnsupported::Seam`]), but
-//! for the corner routes `plan_ring` names (PF1473). A drafted wall's edges have explicit pcurves: its
+//! ends (PF19-a2). A wider gap is closed by the walls' tangent planes or a round corner's
+//! cone (PF1473, PF1692). Other corners are refused by name ([`TaperUnsupported::Seam`]),
+//! but for the corner routes `plan_ring` names. A drafted wall's edges have explicit pcurves: its
 //! rims are its net's rows at `v = 0` and `v = h` (pcurves `v` constant, the same `u`), its
 //! seams the lines `u` constant.
 //!
@@ -78,15 +79,29 @@ struct Ring {
     /// At a gap, the meet of the two moved end tangents, where the two tangent planes'
     /// faces meet at the top.
     meets: Vec<Option<Point2>>,
-    /// At a gap whose tangent planes' edges would be within the zone (PF19-a2), `true`: the
-    /// gap is closed by the one plane through the joint and the two moved ends instead
-    /// (`chord_gap`); `meets` still holds the tangents' meet, for the certificate.
-    chords: Vec<bool>,
+    /// At a gap, how it is closed; `meets` holds the tangents' meet for every one, for the
+    /// certificate.
+    fills: Vec<Option<Fill>>,
     /// Each general segment's wall, checked, with the range of its net's top row the wall
     /// is ruled to where a closing corner cuts it (`None`: the drafted wall itself).
     walls: Vec<Option<(Procedural, Option<Extent1d>)>>,
     /// The corners for [`walls_apart_cut`].
     cuts: Vec<CornerCut>,
+}
+
+/// How a gap (the moved segments part at a joint) is closed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    /// The two walls' tangent planes at the joint, meeting along the line from the joint to
+    /// the moved end tangents' meet ([`Corner::Tangent`]).
+    Planes,
+    /// The cone with its apex at the joint through the arc of radius `|d|` about it from
+    /// one moved end to the other, tangent to both walls along their end rulings
+    /// ([`Corner::Round`]).
+    Round,
+    /// The one plane through the joint and the two moved ends, where the tangent planes'
+    /// edges would be within the zone (PF19-a2, `chord_gap`).
+    Chord,
 }
 
 /// One side of a sharp corner as its crossing reads it: its moved curve at the top, the
@@ -206,21 +221,26 @@ impl Build<'_> {
     ///
     /// A sharp corner that is not two lines meeting (PF1473) is moved as the pin's offset
     /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
-    /// when its two segments are lines or Béziers (a cubic, a hyperbola arc or a Bézier) and
-    /// the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
+    /// when the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
     /// that is neither a line nor an arc, `sm_DraftInput`):
-    /// - where the moved segments cross ([`Self::crossing`]), each wall is ruled from its
+    /// - where the moved segments cross ([`Self::crossing`]) and both are lines or Béziers
+    ///   (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
     ///   segment to its moved curve cut at the crossing, so the two share the straight seam
     ///   from the joint to it;
-    /// - where they part, under [`Corner::Tangent`], each wall is its own and the gap is
-    ///   closed by the two walls' tangent planes at the joint, meeting along the line from the
-    ///   joint to the meet of the moved end tangents (the pin's `LinearExtension` pieces ruled
-    ///   to the corner, `corner_offset`).
+    /// - where they part, each wall is its own and the gap is closed (whatever the two
+    ///   segments are; an arc's wall is its cone, whose end ruling and tangent plane there
+    ///   are as a drafted wall's, PF1692): under [`Corner::Tangent`] by the two walls'
+    ///   tangent planes at the joint, meeting along the line from the joint to the meet of
+    ///   the moved end tangents (the pin's `LinearExtension` pieces ruled to the corner,
+    ///   `corner_offset`); under [`Corner::Round`] (two lines too) by the cone with its apex
+    ///   at the joint through the arc of radius `|d|` about it, tangent to both walls along
+    ///   their end rulings (the pin's arc about the corner ruled to the corner).
     ///
     /// A gap (the moved segments part) whose corner pieces would be within the zone
     /// (`chord_gap`: the tangent planes' top edges within the zone, PF19-a2)
     /// is closed, under [`Corner::Tangent`] or [`Corner::Round`] and whatever the two
-    /// segments are, by the one plane through the joint and the two moved ends, which holds
+    /// segments are (two lines under the round rule only: under the others they meet), by
+    /// the one plane through the joint and the two moved ends, which holds
     /// both walls' end rulings (the pin's straight pieces between the moved ends where its
     /// corner curves are all shorter than its tolerance, `add_corner`, B632).
     ///
@@ -250,7 +270,7 @@ impl Build<'_> {
         let mut tops = Vec::with_capacity(n);
         let mut outs = Vec::with_capacity(n);
         let mut meets = vec![None; n];
-        let mut chords = vec![false; n];
+        let mut fills = vec![None; n];
         let mut cuts = Vec::new();
         if let [whole @ Segment::Circle { .. }] = *segs {
             // its seam
@@ -284,11 +304,14 @@ impl Build<'_> {
                             | Segment::Bezier(_)
                     )
                 };
-                let chord = if !lines && corner != Corner::Extend && cross * d < 0.0 {
-                    self.chord_gap(p, ta, tc, d)?
-                } else {
-                    None
-                };
+                let gap = cross * d < 0.0;
+                // two lines meet exactly but under the round rule
+                let chord =
+                    if (!lines || corner == Corner::Round) && corner != Corner::Extend && gap {
+                        self.chord_gap(p, ta, tc, d)?
+                    } else {
+                        None
+                    };
                 if let Some((top, out, m)) = chord {
                     // a gap whose tangent planes' edges would be within the zone (PF19-a2):
                     // closed by the plane through the joint and the two moved ends, the
@@ -299,21 +322,43 @@ impl Build<'_> {
                     if let Some(slot) = meets.get_mut(j) {
                         *slot = Some(m);
                     }
-                    if let Some(slot) = chords.get_mut(j) {
-                        *slot = true;
+                    if let Some(slot) = fills.get_mut(j) {
+                        *slot = Some(Fill::Chord);
                     }
                     // the tangent planes' gap holds the chord's: the certificate reads it
                     cuts.push(CornerCut::Gap { at: at(j), meet: m });
-                } else if lines {
-                    if corner == Corner::Round && cross * d < 0.0 {
-                        return Err(seam);
-                    }
+                } else if lines && !(corner == Corner::Round && gap) {
                     let top = meet(p, ta, tc, d).ok_or(seam)?;
                     tops.push(top);
                     outs.push(top);
-                } else if corner == Corner::Extend || !cuttable(s) || !cuttable(t) {
+                } else if corner == Corner::Extend {
                     return Err(seam);
-                } else if cross * d > 0.0 {
+                } else if gap {
+                    // a gap: closed by the two walls' tangent planes, or by the round
+                    // corner's cone (the pin's `LinearExtension` pieces or its arc about the
+                    // corner, each ruled to the corner, `corner_offset`); an arc's wall is
+                    // its cone, whose end ruling and tangent plane there are a line's
+                    let ua = left(ta).ok_or_else(defect)?;
+                    let uc = left(tc).ok_or_else(defect)?;
+                    let m = meet(p, ta, tc, d).ok_or(seam)?;
+                    tops.push(Point2::new(p.x + d * ua.x, p.y + d * ua.y));
+                    outs.push(Point2::new(p.x + d * uc.x, p.y + d * uc.y));
+                    if let Some(slot) = meets.get_mut(j) {
+                        *slot = Some(m);
+                    }
+                    if let Some(slot) = fills.get_mut(j) {
+                        *slot = Some(if corner == Corner::Round {
+                            Fill::Round
+                        } else {
+                            Fill::Planes
+                        });
+                    }
+                    // the round's arc lies in the tangent planes' gap: the certificate
+                    // reads that
+                    cuts.push(CornerCut::Gap { at: at(j), meet: m });
+                } else if !cuttable(s) || !cuttable(t) {
+                    return Err(seam);
+                } else {
                     // closing: the moved curves cross
                     let (top, [ua, uc]) = self
                         .crossing([s, t], [j, next], &walls, (budget, stop))?
@@ -352,19 +397,6 @@ impl Build<'_> {
                     });
                     tops.push(top);
                     outs.push(top);
-                } else if corner == Corner::Tangent {
-                    // a gap: closed by the two walls' tangent planes
-                    let ua = left(ta).ok_or_else(defect)?;
-                    let uc = left(tc).ok_or_else(defect)?;
-                    let m = meet(p, ta, tc, d).ok_or(seam)?;
-                    tops.push(Point2::new(p.x + d * ua.x, p.y + d * ua.y));
-                    outs.push(Point2::new(p.x + d * uc.x, p.y + d * uc.y));
-                    if let Some(slot) = meets.get_mut(j) {
-                        *slot = Some(m);
-                    }
-                    cuts.push(CornerCut::Gap { at: at(j), meet: m });
-                } else {
-                    return Err(seam);
                 }
             }
         }
@@ -420,7 +452,7 @@ impl Build<'_> {
             tops,
             outs,
             meets,
-            chords,
+            fills,
             walls,
             cuts,
         })
@@ -755,7 +787,9 @@ impl Build<'_> {
         let mut seams = Vec::with_capacity(n);
         let mut seams_out = Vec::with_capacity(n);
         let mut gaps = Vec::new();
-        let mut chords = Vec::new();
+        // gaps closed by one face: the joint and its top points, the base and the two top
+        // vertices, and the fill
+        let mut ones = Vec::new();
         for (k, s) in ring.segs.iter().enumerate() {
             let (Some(&q), Some(&o), Some(&m)) =
                 (ring.tops.get(k), ring.outs.get(k), ring.meets.get(k))
@@ -765,9 +799,10 @@ impl Build<'_> {
             let b = self.w.vertex(self.place.at(s.end(), 0.0))?;
             let t = self.w.vertex(self.place.at(q, h))?;
             let seam = self.w.line(b, t)?;
-            let (t_out, seam_out) = if ring.chords.get(k).copied().unwrap_or(false) {
+            let fill = ring.fills.get(k).copied().flatten();
+            let (t_out, seam_out) = if let Some(one @ (Fill::Chord | Fill::Round)) = fill {
                 let to = self.w.vertex(self.place.at(o, h))?;
-                chords.push((k, b, [t, to]));
+                ones.push((k, [s.end(), q, o], b, [t, to], one));
                 (to, self.w.line(b, to)?)
             } else if let Some(m) = m {
                 let to = self.w.vertex(self.place.at(o, h))?;
@@ -785,8 +820,8 @@ impl Build<'_> {
         }
         let mut faces = Vec::with_capacity(n);
         let mut bottom = Vec::with_capacity(n);
-        let mut upper = Vec::with_capacity(n + 2 * gaps.len() + chords.len());
-        let mut corners = Vec::with_capacity(2 * gaps.len() + chords.len());
+        let mut upper = Vec::with_capacity(n + 2 * gaps.len() + ones.len());
+        let mut corners = Vec::with_capacity(2 * gaps.len() + ones.len());
         for (k, (s, wall)) in ring.segs.iter().zip(ring.walls).enumerate() {
             let prev = (k + n - 1) % n;
             let (Some(&b0), Some(&b1), Some(&t0), Some(&t1), Some(&q0), Some(&q1)) = (
@@ -877,16 +912,46 @@ impl Build<'_> {
                     upper.push(rim);
                 }
             }
-            if let Some(&(_, b, [t, to])) = chords.iter().find(|c| c.0 == k) {
-                // the gap after this segment, within the zone: one plane through the joint
-                // and the two moved ends, holding both walls' end rulings
+            if let Some(&(_, [p, q, o], b, [t, to], one)) = ones.iter().find(|c| c.0 == k) {
                 let (Some(sa), Some(sc)) = (seams.get(k), seams_out.get(k)) else {
                     return Err(defect());
                 };
-                let rim = self.w.line(t, to)?;
-                let plane = self.chord_plane(b, [t, to], s.derivative_at(1.0))?;
-                let uses = vec![*sc, (rim.0, rim.1.reversed()), (sa.0, sa.1.reversed())];
-                let f = self.face(Surface::Plane(plane), uses)?;
+                let (surface, rim) = if one == Fill::Round {
+                    // the gap after this segment under the round rule: the cone with its
+                    // apex at the joint through the arc about it between the moved ends,
+                    // which holds both walls' end rulings and is tangent to both walls
+                    // along them (the pin's arc about the corner ruled to the corner)
+                    let (vq, vo) = (q - p, o - p);
+                    let sense = if vq.x * vo.y - vq.y * vo.x > 0.0 {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    let piece = PlanPiece {
+                        source: at(k),
+                        base: None,
+                        carrier: PieceCarrier::Circle {
+                            centre: p,
+                            radius: 0.0,
+                            sense,
+                        },
+                        end: None,
+                    };
+                    let arc = Segment::arc(p, q, o, sense);
+                    let rim = self.rim(&arc, h, [t, to], at(k))?;
+                    (self.wall(&piece)?.surface(), rim)
+                } else {
+                    // the gap after this segment, within the zone: one plane through the
+                    // joint and the two moved ends, holding both walls' end rulings
+                    let plane = self.chord_plane(b, [t, to], s.derivative_at(1.0))?;
+                    (Surface::Plane(plane), self.w.line(t, to)?)
+                };
+                let mut uses = vec![*sc, (rim.0, rim.1.reversed()), (sa.0, sa.1.reversed())];
+                if one == Fill::Round {
+                    // the cone's apex: a vertex with a collapsed edge
+                    uses.insert(0, (self.w.collapsed(b)?, Sense::Forward));
+                }
+                let f = self.face(surface, uses)?;
                 corners.push((at(k), f));
                 upper.push(rim);
             }

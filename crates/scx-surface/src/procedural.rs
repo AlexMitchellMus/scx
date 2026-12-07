@@ -1930,25 +1930,73 @@ impl Procedural {
             Definition::Blend(b) => b.jet::<D>(uv, side),
             Definition::Offset(o) => o.jet::<D>(uv, side),
             Definition::DraftWall(w) => {
-                let order = D.min(series::MAX);
-                let u = series::Ser::<f64>::variable(uv.x, 1.0, 0, order);
-                let v = series::Ser::<f64>::variable(uv.y, 1.0, 1, order);
-                let near = if side[0] == Approach::Below {
-                    uv.x.next_down()
-                } else {
-                    uv.x
-                };
-                let p = w.eval(u, v, near, side[0]);
-                SurfaceJet::from_fn(|i, j| {
-                    if i + j > series::MAX {
-                        return Vec3::splat(f64::NAN);
-                    }
-                    Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
-                })
+                let line = WallLine::of::<D>(w, uv.x, side[0]);
+                line.jet::<D>(w, uv.y)
             }
         }
     }
 
+    /// A drafted wall's line at `u` ([`WallLine`]), for [`Procedural::jet_on_line`]; `None`
+    /// for every other kind.
+    pub(crate) fn wall_line<const D: usize>(&self, u: f64, side: Approach) -> Option<WallLine> {
+        match &self.def {
+            Definition::DraftWall(w) => Some(WallLine::of::<D>(w, u, side)),
+            _ => None,
+        }
+    }
+
+    /// [`Procedural::jet`] at `(u, v)` from the wall's line at `u` ([`Procedural::wall_line`],
+    /// read with the same `D` and on the `u` side asked), bit for bit; `None` for a kind
+    /// with no such line.
+    pub(crate) fn jet_on_line<const D: usize>(
+        &self,
+        line: &WallLine,
+        v: f64,
+    ) -> Option<SurfaceJet<Vec3, D>> {
+        match &self.def {
+            Definition::DraftWall(w) => Some(line.jet::<D>(w, v)),
+            _ => None,
+        }
+    }
+}
+
+/// A drafted wall's line at one `u`, `S(u, v) = g + v w` ([`DraftWall::column`]) read as
+/// truncated series in `u` to the jet's order: the generator is read once per `u`, and each
+/// `v` along it costs one product and one sum. The jet from it is [`Procedural::jet`]'s, bit
+/// for bit, since that reads its wall through this too.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WallLine {
+    g: Point3<series::Ser<f64>>,
+    w: Vec3<series::Ser<f64>>,
+}
+
+impl WallLine {
+    fn of<const D: usize>(wall: &DraftWall, u: f64, side: Approach) -> Self {
+        let order = D.min(series::MAX);
+        let u_ser = series::Ser::<f64>::variable(u, 1.0, 0, order);
+        let near = if side == Approach::Below {
+            u.next_down()
+        } else {
+            u
+        };
+        let (g, w) = wall.column(u_ser, near, side);
+        Self { g, w }
+    }
+
+    fn jet<const D: usize>(&self, wall: &DraftWall, v: f64) -> SurfaceJet<Vec3, D> {
+        let order = D.min(series::MAX);
+        let v = series::Ser::<f64>::variable(v, 1.0, 1, order);
+        let p = wall.at(self.g, self.w, v);
+        SurfaceJet::from_fn(|i, j| {
+            if i + j > series::MAX {
+                return Vec3::splat(f64::NAN);
+            }
+            Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
+        })
+    }
+}
+
+impl Procedural {
     /// Whether the jet reads one profile at `v` and turns it by `u` ([`Procedural::profile_jet`]).
     #[must_use]
     pub fn has_profile_jet(&self) -> bool {

@@ -376,3 +376,56 @@ fn extension_widens_the_heights() {
     let far = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 8.0).unwrap();
     assert!(s.extended(far).is_err());
 }
+
+/// A cubic generator with an interior knot: two spans, so either side of the knot reads
+/// its own piece.
+fn two_span_cubic() -> Curve {
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [10.0, 0.0, 0.0],
+        [10.0, 4.0, 0.0],
+        [7.0, 9.0, 0.0],
+        [2.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
+}
+
+/// Along an iso-`u` line the wall's generator is read once (PF1689), and every jet read
+/// from that line is the surface's own jet at the point, to the bit: on each side of a
+/// generator knot and of the heights' ends, for a placed wall too, to the second order.
+#[test]
+fn an_iso_u_line_reads_the_jet_bit_for_bit() {
+    let s = wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap();
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        Point3::new(1.0, -3.0, 7.0),
+    );
+    let (placed, _) = s.transformed(&a).unwrap();
+    let sides = [Approach::Below, Approach::Above];
+    for p in [s, placed] {
+        let surface = crate::Surface::Procedural(Arc::new(p.clone()));
+        let mut jets = surface.jets::<2>();
+        for u in [0.0, 0.17, 0.5, 0.83, 1.0] {
+            for su in sides {
+                let mut line = jets.iso_u(u, su);
+                for v in [0.0, 0.4, 1.5, 3.0] {
+                    for sv in sides {
+                        let got = line.jet(v, sv);
+                        let want = p.jet::<2>(Point2::new(u, v), [su, sv]);
+                        for (i, j) in [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)] {
+                            let (g, w) = (got.get(i, j).unwrap(), want.get(i, j).unwrap());
+                            assert_eq!(
+                                [g.x, g.y, g.z].map(f64::to_bits),
+                                [w.x, w.y, w.z].map(f64::to_bits),
+                                "({u}, {v}) {su:?} {sv:?} ({i}, {j})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

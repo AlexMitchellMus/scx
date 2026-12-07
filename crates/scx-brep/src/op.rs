@@ -22,6 +22,20 @@ use scx_num::units::Accuracy;
 
 use crate::{Brep, Changes, Document, Entity};
 
+/// Whether an operation may merge two faces on one surface across an edge an operand already
+/// had (row `PF1686`). Faces the operation itself brought onto one surface merge either way;
+/// an operand's own edge between two of its faces (a split the user drew, an imported edge)
+/// stays unless the caller asks for it to go. The pin's Boolean likewise tests only the edges
+/// with a mate in the other operand (`boolean_post_process`, `check_all_edges` false).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum MergeFaces {
+    /// An operand's own edges stay, and so do the faces beside them.
+    #[default]
+    KeepOperandEdges,
+    /// Two faces on one surface merge across an operand's own edge too (cleaning up an import).
+    AcrossOperandEdges,
+}
+
 /// What an operation reads besides its bodies. A plain bundle: split it by its fields.
 #[allow(missing_debug_implementations)] // `dyn Trace` has no `Debug`.
 pub struct Cx<'a> {

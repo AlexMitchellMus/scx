@@ -17,7 +17,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -595,6 +595,11 @@ fn cornered_built(r: &Region, h: f64, t: f64, corner: Corner) -> (Brep, TaperFac
     let (b, f) = cornered_taper(r, h, t, corner).unwrap();
     for e in b.edges() {
         let fins: Vec<_> = e.fins().collect();
+        if matches!(e.shape(), EdgeShape::Collapsed) {
+            // a round corner's apex: one use, by the cone round it
+            assert_eq!(fins.len(), 1, "{:?}", e.id());
+            continue;
+        }
         assert_eq!(fins.len(), 2, "{:?}", e.id());
         assert_ne!(fins[0].sense, fins[1].sense, "{:?}", e.id());
     }
@@ -667,6 +672,34 @@ fn a_cubic_parting_from_a_line_at_a_corner_closes_by_tangent_planes() {
     close(
         volume(&body, Point3::new(2.5, 2.0, h / 2.0)),
         offset_volume(r.area(), len, cornered_c(), t, h),
+        REL,
+    );
+}
+
+/// PF1692: leaning out under the round rule, the profile's three sharp corners (two right
+/// angles of lines and the line meeting the cubic) part, and each gap is closed by the cone
+/// with its apex at the joint through the arc of radius `|d|` about it (the pin's arc about
+/// the corner ruled to the corner; before, refused `Seam`). Every section is then exactly
+/// the offset with rounded corners, `c = pi` (half the whole turning), so the volume is the
+/// offset integral to the net's accuracy; the three cones are faces more, listed as corners.
+#[test]
+fn leaning_out_under_the_round_rule_each_corner_is_a_cone() {
+    let r = region(cornered(), vec![]);
+    let len = 11.0 + FRAC_PI_2 + cubic_length(CORNER_CUBIC);
+    let (t, h) = (-0.2, 1.5);
+    let (body, f) = cornered_built(&r, h, t, Corner::Round);
+    assert_eq!(body.faces().len(), 11);
+    assert_eq!(f.walls[0].len(), 6);
+    assert_eq!(f.corners.len(), 3);
+    for (_, c) in &f.corners {
+        assert!(matches!(
+            body.face(*c).unwrap().surface(),
+            scx_surface::Surface::Cone(_)
+        ));
+    }
+    close(
+        volume(&body, Point3::new(2.5, 2.0, h / 2.0)),
+        offset_volume(r.area(), len, PI, t, h),
         REL,
     );
 }
@@ -872,4 +905,47 @@ fn a_kink_just_past_the_zone_closes_its_gap_by_one_plane() {
     let (body, f) = cornered_built(&region(segs, vec![]), h, t, Corner::Tangent);
     assert_eq!(body.faces().len(), 7);
     assert_eq!(f.corners.len(), 2);
+}
+
+/// PF1692: a kink between an arc and a cubic (or two cubics) past the chord's band, on the
+/// side where the moved segments part. Under the tangent rule the gap is closed by the two
+/// walls' tangent planes (an arc's wall is its cone, whose tangent plane along its end
+/// ruling holds the arc's end tangent): 7 faces, two corner faces. Under the round rule it
+/// is closed by the cone with its apex at the joint through the arc of radius `|d|` about
+/// it, tangent to both walls: 6 faces, one corner face. The pin builds these with the same
+/// faces (303f928276); before, an arc's gap and every round gap past the band were refused
+/// `Seam`. The volume is the offset integral: the corner turns `theta` (the kink), which a
+/// round corner keeps (`c = pi`) and the tangent planes' kite takes from the section moving
+/// in, `c = pi + theta/2 - tan(theta/2)`; at `theta = 0.3` it is also the pin's volume
+/// (303f928276, `solidcore_ops::sweep::extrude`, 1e-9 relative) to 1e-7.
+#[test]
+fn a_kink_past_the_band_closes_by_tangent_planes_or_a_round_cone() {
+    let zone = doc().resolution().zone().mm();
+    let (t, h) = (0.2, 2.0);
+    let d = t * h;
+    let kink_for = |gap: f64| 2.0 * fmath::asin(0.5 * gap / d);
+    let cases = [
+        (true, kink_for(2.5 * zone), Corner::Tangent, None),
+        (true, 0.3, Corner::Tangent, Some(165.6762825542724)),
+        (true, kink_for(2.5 * zone), Corner::Round, None),
+        (true, 0.3, Corner::Round, Some(165.67640364419825)),
+        (false, 0.3, Corner::Round, Some(165.00094738741402)),
+        (false, kink_for(5.0 * zone), Corner::Round, None),
+    ];
+    for (at_arc, theta, corner, pin) in cases {
+        let (segs, area, len) = kinked_d(-theta, at_arc);
+        let (body, f) = cornered_built(&region(segs, vec![]), h, t, corner);
+        let (faces, c) = if corner == Corner::Round {
+            (6, PI)
+        } else {
+            (7, PI + theta / 2.0 - fmath::tan(theta / 2.0))
+        };
+        assert_eq!(body.faces().len(), faces, "{at_arc} {theta} {corner:?}");
+        assert_eq!(f.corners.len(), faces - 5);
+        let v = volume(&body, Point3::new(-1.0, 0.0, h / 2.0));
+        close(v, offset_volume(area, len, c, t, h), REL);
+        if let Some(pin) = pin {
+            close(v, pin, REL);
+        }
+    }
 }

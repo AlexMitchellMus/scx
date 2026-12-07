@@ -205,6 +205,29 @@ impl Brep {
         self.at().edges()
     }
 
+    /// The body's own splits (`PF1686`): each edge with exactly two fins on two different
+    /// faces whose surfaces are equal (`==`, [`Draft::heal`]'s test of one surface), ascending.
+    /// A face merge would take such an edge out; an operation keeps it unless its caller
+    /// asks ([`MergeFaces`](crate::op::MergeFaces)), as it is a split the body was given
+    /// (drawn by the user, or imported).
+    #[must_use]
+    pub fn splits(&self) -> std::collections::BTreeSet<EdgeId> {
+        self.edges()
+            .filter(|e| {
+                let mut fins = e.fins();
+                let (Some(a), Some(b), None) = (fins.next(), fins.next(), fins.next()) else {
+                    return false;
+                };
+                a.face != b.face
+                    && self
+                        .face(a.face)
+                        .zip(self.face(b.face))
+                        .is_some_and(|(fa, fb)| fa.surface() == fb.surface())
+            })
+            .map(Edge::id)
+            .collect()
+    }
+
     /// The live vertices in id order.
     pub fn vertices(
         &self,
