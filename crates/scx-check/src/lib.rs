@@ -751,11 +751,14 @@ pub(crate) enum Fold {
     Tied,
 }
 
-/// The [`Fold`] of a two-fin edge, by the leaving test [`radial`] uses; `None` when a fin's
-/// leaving cannot be read (no tangent or normal at the middle, a use with no pcurve) or the
-/// edge has not two fins.
-pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
-    let (tan, fins) = leavings(edge, zone)?;
+/// The [`Fold`] of the faces `pair` along `edge`, by the leaving test [`radial`] uses, read on
+/// their two fins alone: on a two-fin edge its own fins, on an edge of more fins (a sheet
+/// standing on a solid's edge, PF1963) the one use of each face. How two faces leave an edge
+/// is theirs alone; the other fins do not move it. `None` when a fin's leaving cannot be read
+/// (no tangent or normal at the middle, a use with no pcurve) or the pair has not one use
+/// each on the edge.
+pub(crate) fn fold(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<Fold> {
+    let (tan, fins) = leavings_of(edge, pair, zone)?;
     let [a, b] = fins[..] else {
         return None;
     };
@@ -771,11 +774,11 @@ pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
     })
 }
 
-/// The angle between the two fins' leaving directions at the middle of a crease or a smooth
-/// joint (a [`Fold::Apart`]), in `(TIED, PI]`; `None` for a fold or an edge whose leaving
-/// cannot be read.
-pub(crate) fn parting(edge: Edge<'_>, zone: f64) -> Option<f64> {
-    let (tan, fins) = leavings(edge, zone)?;
+/// The angle between the faces `pair`'s leaving directions from `edge` at its middle, at a
+/// crease or a smooth joint (a [`Fold::Apart`]), in `(TIED, PI]`, read on their two fins as
+/// [`fold`] reads them; `None` for a fold or an edge whose leaving cannot be read.
+pub(crate) fn parting(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<f64> {
+    let (tan, fins) = leavings_of(edge, pair, zone)?;
     let [a, b] = fins[..] else {
         return None;
     };
@@ -787,9 +790,30 @@ pub(crate) fn parting(edge: Edge<'_>, zone: f64) -> Option<f64> {
 /// their edge to be a smooth joint ([`Fold::Apart`]): about 6 degrees.
 pub(crate) const SMOOTH: f64 = 0.1;
 
+/// The [`Leaving`]s of the faces `pair`'s fins on `edge` (module doc of [`fold`]), in the
+/// edge's order, with the unit tangent: one use of each face, or `None`.
+fn leavings_of(edge: Edge<'_>, pair: [FaceId; 2], zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
+    let [a, b] = pair;
+    let mine = |f: FaceId| edge.uses().filter(|u| u.face().id() == f).count();
+    if a == b || mine(a) != 1 || mine(b) != 1 {
+        return None;
+    }
+    let (tan, fins) = leavings_where(edge, zone, |f| f == a || f == b)?;
+    (fins.len() == 2).then_some((tan, fins))
+}
+
 /// Each fin's [`Leaving`] at the middle of `edge`'s interval, in the edge's order, with the
 /// unit tangent there; `None` where one cannot be read.
 fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
+    leavings_where(edge, zone, |_| true)
+}
+
+/// [`leavings`] of the fins whose face `keep` takes.
+fn leavings_where(
+    edge: Edge<'_>,
+    zone: f64,
+    keep: impl Fn(FaceId) -> bool,
+) -> Option<(Vec3, Vec<Leaving>)> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
@@ -799,7 +823,7 @@ fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
         .accuracy()
         .map_or(zone, |r| r.acc.length().mm().max(zone));
     let mut fins = Vec::with_capacity(edge.fins().len());
-    for u in edge.uses() {
+    for u in edge.uses().filter(|u| keep(u.face().id())) {
         let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
             return None;
         };

@@ -917,6 +917,46 @@ fn a_line_along_an_extruded_wall_lies_on_it_over_its_height() {
     }
 }
 
+/// Row PF1999: the profile of [`extruded_wall`] at a height the wall spans, as a NURBS curve,
+/// lies on the wall over all of its range, read in the cross-section before any search
+/// (`nurbs_hits::extruded::on_profile`), where the pin's coincidence check left it undecided:
+/// the top edge itself, the profile continued past both ends and cut into pieces at extra knots
+/// (as a round's continued spine is) asked over the wall's span and over a part of it, and the
+/// profile reversed.
+#[test]
+fn the_profile_of_an_extruded_wall_lies_on_it() {
+    let (s, se) = extruded_wall();
+    let at = |z: f64| {
+        scx_nurbs::NurbsCurve::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0, z], [1.0, 1.0, z], [2.0, 1.0, z], [3.0, 0.0, z]],
+            None,
+        )
+        .unwrap()
+    };
+    let on = |c: scx_nurbs::NurbsCurve<3>, ce: Extent1d| {
+        let got = hits(&Curve::Nurbs(c.into()), &ce, &s, &se);
+        match got.as_ref().map(Vec::as_slice) {
+            Ok([CurveSurfaceHit::Overlap { t }]) => assert_eq!(*t, ce),
+            other => panic!("{ce:?}: {other:?}"),
+        }
+    };
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    on(at(5.0), unit);
+    // a top edge above the top by rounding
+    on(at(5.0 + 1e-9), unit);
+    let continued = at(2.5)
+        .extended(Extent1d::new(-0.5, 1.5).unwrap())
+        .unwrap()
+        .insert_knot(0.25, 3)
+        .unwrap()
+        .insert_knot(0.5, 3)
+        .unwrap();
+    on(continued.clone(), unit);
+    on(continued, Extent1d::new(0.2, 0.7).unwrap());
+    on(at(2.0).reversed(), Extent1d::new(-1.0, 0.0).unwrap());
+}
+
 /// `PF1575`: the cubic wall of `scx-blend`'s traced-wall plate (profile (10, 0.8) -> cubic ->
 /// (0, 6), extruded along z), continued past its face as the round's trace continues it, with
 /// the face's uv box reaching v = 3 + 5.3e-14: past the net's knot at 3 by more than the
