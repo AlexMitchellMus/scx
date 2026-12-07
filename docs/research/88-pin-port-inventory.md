@@ -54880,6 +54880,18 @@ Test added: `overflow_first::a_plate_s_corner_arc_alone_past_its_thickness_build
   - New: the unit test `a_box_edge_is_convex_either_way_round`.
   - None removed. scx-make: 1163 of 1163 pass.
 - sampled: none. retries: none. slow-downs: none (new builds only). solidcore bugs: none. pin-shape: the envelope is wired only where the union routes refuse; the pin takes it for every convex slide, and `sweep_drum` duplicates it for drums.
+## ledger-sweep port slice 2 as built (12-06, area-ledger-sweep-2): the prism route of a slide
+
+- Ported: the pin's prism route for a slide. A body that `sweep_envelope::convex` does not certify is cut on its characteristics. The cut body is then united with the solid each leading face sweeps (`sweep_selected::slid_piece`, which is `moved_piece` under the slide: the pin's `assemble` of one front face). `sweep_solid` takes it where its own routes refused before (`Quadrics`, `ObliqueArc`). The new route is `Route::SlideFaces`.
+- One to one: each piece moves one way after the cut, zero only on its cut edges. So a line along `v` meets a plane or quadric piece at most once. This is the pin's `prism_embeds` for those surfaces; tori never reach this route, because `sweep_revolved` takes them first.
+- Left: a leading face with a pole (a collapsed edge, a sphere's), which the pin keeps as a vertex loop. It is refused by name (`CurvedSlide`); before, `Quadrics` refused it. `moved_patch` would need the pole carried as a lone vertex with no wall.
+- Mapping: `ops::swept_volume`, `assemble` (prism mode) and `prism_embeds` (slide arm) -> partial, as above. `face_curves` -> not needed (its edges serve the screw arm only). 4 rows moved.
+- Cost: not measured. The route builds only slides that main refused; every slide main built takes the same route as before.
+- Tests:
+  - New: `scx-make` `sweep_envelope::a_holed_plate_slid_across_its_axis_is_its_prisms_union`. It checks a short slide, which leaves the lens `D ∩ (D + v)` of the hole open, and a long one, which fills it. Both are checked against the closed form.
+  - Changed: `sweep_solid::two_spheres_are_not_swept_yet` now expects `CurvedSlide` (the pole, above) in place of `Quadrics`. It still proves that two overlapping balls are refused by name.
+  - None removed.
+- sampled: none. retries: none. slow-downs: not measured (new builds only). solidcore bugs: none. pin-shape: none.
 
 ## ledger-brep-1 port slice 2 as built (12-06, area-ledger-brep-2): repin1 sphere poles off a moved plane's rim (clear_sphere_poles)
 
