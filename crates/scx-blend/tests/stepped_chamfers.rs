@@ -470,6 +470,11 @@ fn refused_at_the_step(part: &Brep, size: Size) -> InsertError {
 /// the cove: the top and the front. Volumes: the pin's, and for the chamfer of 1 an integral
 /// computed apart from both kernels. Faces, edges and vertices: those of the smaller sizes
 /// above, and the piece past the split, its rib and the rail's knot there.
+///
+/// This is the test of the up-front run-on at a Cuts end with a face beyond (`geom.rs`
+/// `Ready::ahead`, row `PF953`): the branch fires in these blends, and with it switched off
+/// each blend is refused `EndFaces` (`Crossing` of the split's edge and the front's), which
+/// the `unwrap` below would fail on (checked by switching it off, 12-07).
 #[test]
 fn a_blend_that_runs_past_its_whole_cylinder_is_cut_by_the_top_and_the_front() {
     // the size, whether a round, and the volumes it is checked against
