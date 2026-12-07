@@ -11,9 +11,6 @@
 //! and `along_bore` back along the bore; the triangle they cut has area
 //! `along_cone along_bore sin(35) / 2` and its centroid at `rho = 4 + along_cone sin(35) / 3`,
 //! so Pappus gives the volume removed.
-//!
-//! scx does not build most rows yet (PF1864): its chamfer size refuses a non-positive offset
-//! radius (`SizeError::Folds`) though the chord's feet stay apart on their faces.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -115,7 +112,6 @@ fn cone_of(b: &Brep, e: EdgeId) -> FaceId {
 /// pin's angle rows (60, 55, 45, 30 and 15 degrees off the cone, 0.5 along it) are asked here
 /// by the distance along the bore their angle gives, `0.5 sin(theta) / sin(35 + theta)`.
 #[test]
-#[ignore = "PF1864"]
 fn an_unequal_chamfer_of_a_sharp_lip_cuts_the_triangle_of_its_feet() {
     let wedge = 35_f64.to_radians();
     let width = HEIGHT * fmath::tan(wedge);

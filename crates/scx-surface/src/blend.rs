@@ -363,10 +363,22 @@ impl Blend {
         size: Size,
         section: Section,
     ) -> Result<Self, BlendError> {
+        // a chord's offsets may be signed (row `PF1864`, the pin's #25564): the point whose
+        // feet are the rails stands outside the wedge, or on a support, while its feet stay
+        // apart on their supports; its larger offset is positive. Every other size, and a
+        // conic's offsets (whose apex is that point), stand off both supports.
+        let signed = matches!(size, Size::Offsets(_)) && section == Section::Chord;
         for l in size.lengths() {
-            if !(l.mm().is_finite() && l.mm() > 0.0) {
+            let ok = l.mm().is_finite() && (signed || l.mm() > 0.0);
+            if !ok {
                 return Err(BlendError::SizeNotPositive { size: l });
             }
+        }
+        let larger_positive = size.length().mm() > 0.0;
+        if signed && !larger_positive {
+            return Err(BlendError::SizeNotPositive {
+                size: size.length(),
+            });
         }
         // a conic between two offsets' feet is the pin's two-distance fillet (row `PF1391`):
         // tangent to each support at its foot, so it needs no ball; held setbacks keep the
