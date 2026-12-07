@@ -58469,3 +58469,44 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+
+## ledger-blend-37 slice 2 as built (12-06, area-ledger-blend37-2): the past-end band
+
+The pin's `geometry_bands_clear_other_rails` reads a sample of one round's rail against
+another round's band also past that band's own edge's end, where the round runs on to a
+face it meets (#18563, `inside_band_past_run_end`); past an end where another blended edge
+meets it, only inside the corner wedge (#21749, `inside_corner_wedge`); past free ends of
+both edges the pair is noted and refused once every pair is judged (#22798,
+`bands_crossing_past_ends`, `bands_meeting_at_free_ends`). scx's band test stopped at the
+edge's ends.
+
+- mapping: `inside_band_past_run_end` -> `scx_blend::touch::past_end_inside` (with
+  `touch::foot_on_whole`, the drop over the rail's whole domain);
+  `inside_corner_wedge` -> `scx_blend::touch::in_corner_wedge`;
+  `sample_off_face` -> `scx_blend::planar_bands::face_holds`; the crossing noting ->
+  `insert::Insert::past_end_band` (`PastEndBand::{Clear, Refused, FreeEnd}`) in
+  `bands_clear`, reported as `InsertError::BandsCross { past_ends, near_ends }`. The three
+  rows were "replaced" by the executive judgement; they are logic of their own, now ported.
+  `geometry_bands_clear_other_rails` stays partial: the rolled-off face loop, the planar
+  straight-band overlap, #18178 crossing-piece midpoints and `run_ons_along_rails` noting.
+- case: #18563's part (block `[-30,30] x [-20,20] x [0,25]` cut by the sphere r 35.75 about
+  `(0,0,12.5)`), drilled r 0.1 at `(29, 15.6)`, inside the `x = 30` top edge's r 2 band past
+  the edge's end; its rim rounded 0.05 with the edge. Pin: `NoRoom` at r 2 and r 1; each
+  alone builds. Branch: r 2 refused `BandsCross` before the build; r 1 refused where the
+  rail meets the drill. main: r 2 built, then refused `BreaksThrough` by the post-build
+  check. Drilled at `(27, 15.6)` (outside the band) both build at the pin's volume
+  59798.571959666646 to 1e-9, on main and branch.
+- tests: `tests/bands_past_end.rs` (2), touch unit tests
+  `a_rail_inside_the_bands_run_on_past_its_edges_end_is_found` and
+  `the_corner_wedge_holds_the_samples_on_the_edges_side_of_the_other_rail`;
+  `tab_ring_mitre`, `pin_move_pm1_3cbd`, `chamfers_meet_near_free_ends` pass.
+- sampled: the past-end samples are the band test's own 15 (`Owed::RailBand`, PF1940); no new
+  site.
+- retries: none. slow-downs: none measured; one more drop per sample only at a run end past
+  the band's edge's end. Costs (instructions:u, best of 3, main -> branch):
+  chamfer_offsets::both_axis 222158467 -> 222158592 (+0.0001 %); tab_ring_mitre
+  14790196316 -> 14233927445 (-3.8 %, a hole pair refused before the build).
+- solidcore bugs: none new. pin-shape: none (no setters or out-params; `PastEnd` is a plain
+  input struct).
+- inside_corner_wedge: a rail whose drop fails is skipped where the pin reports a defect; no
+  traced case reaches it.
