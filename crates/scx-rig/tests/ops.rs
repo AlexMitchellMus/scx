@@ -1713,3 +1713,36 @@ fn a_pinched_profile_translated_along_an_arc_keeps_its_holes() {
         close(volume(&go("sweep", &params, &[]).unwrap()), area * rise);
     }
 }
+
+/// The pin's translate sweep round a corner of a pinched profile (PF1961): the WR-591 plate
+/// (area 59) and two triangle holes touching in a plate (56) translated along an L, up 6 and
+/// on to `(3, 0, 12)`: every section is the profile in a plane `z = c`, so the volume is the
+/// area times the rise, `A 12` (Cavalieri). The pin builds the two triangles so (672) and
+/// the plate at 732 against 708 (docs/12 `pinched-profile-turned-loses-its-holes`).
+#[test]
+fn a_pinched_profile_translated_round_a_corner_keeps_its_holes() {
+    let pts = |p: &[[f64; 2]]| -> Vec<String> {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                line([a[0], a[1], 0.0], [b[0], b[1], 0.0])
+            })
+            .collect()
+    };
+    let mut plate = pts(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0], [0.0, 3.0]]);
+    plate.extend(pts(&[[0.0, 3.0], [2.0, 3.5], [2.0, 2.5]]));
+    let mut two = pts(&[[0.0, 0.0], [10.0, 0.0], [10.0, 6.0], [0.0, 6.0]]);
+    two.extend(pts(&[[3.0, 3.0], [5.0, 2.0], [5.0, 4.0]]));
+    two.extend(pts(&[[5.0, 2.0], [7.0, 1.0], [7.0, 3.0]]));
+    let path = list(&[
+        line([0.0, 0.0, 0.0], [0.0, 0.0, 6.0]),
+        line([0.0, 0.0, 6.0], [3.0, 0.0, 12.0]),
+    ]);
+    for (profile, area) in [(&plate, 59.0), (&two, 56.0)] {
+        let params = format!(
+            r#"{{"cap": true, "frame": "translate", "path": {path}, "profile": {}}}"#,
+            list(profile)
+        );
+        close(volume(&go("sweep", &params, &[]).unwrap()), area * 12.0);
+    }
+}
