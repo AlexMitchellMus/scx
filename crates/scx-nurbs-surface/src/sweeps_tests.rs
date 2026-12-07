@@ -285,3 +285,58 @@ fn a_net_swept_to_within_a_tolerance_names_its_axis() {
         .collect();
     assert_eq!(net(3, bent, None).extrusion_within(tol), None);
 }
+
+/// The unit circle in the `[x, z]` plane moved to centre `[cx, 0]` with radius `r`.
+fn circle_at(cx: f64, r: f64) -> NurbsCurve<2> {
+    let c = unit_circle();
+    NurbsCurve::new(
+        c.knot_vector().clone(),
+        c.points()
+            .iter()
+            .map(|[x, z]| [cx + r * x, r * z])
+            .collect(),
+        c.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_rational_profile_swung_on_a_circle_is_a_torus() {
+    // TG9: a circle of radius 1 about [3, 0] in the [x, z] plane (rational on both parameters
+    // of the swung net, weights the products), swung about z: the torus. The scale stretches the
+    // radius from the axis, so with scale s a point is on the torus of the unscaled profile
+    // once its distance from the axis is divided by s.
+    for scale in [1.0, 2.0, 0.5] {
+        let s = NurbsSurface::swung(&circle_at(3.0, 1.0), &unit_circle(), scale).unwrap();
+        assert!(s.weights().is_some());
+        for uv in grid() {
+            let [x, y, z] = s.point(uv, AT).unwrap();
+            let tube = (fmath::hypot(x, y) / scale - 3.0).hypot(z);
+            assert!((tube - 1.0).abs() < 1e-13, "{scale} {uv:?} {tube}");
+        }
+    }
+}
+
+#[test]
+fn a_rational_profile_swung_on_a_circle_is_a_sphere_with_its_angles() {
+    // TG9: a circle of radius 2 centred on the axis swung on the unit circle: every point is
+    // 2 from the origin, and the swing angle is the trajectory's own (the point's azimuth is
+    // that of `trajectory(v)`, the profile's x sign aside).
+    let profile = circle_at(0.0, 2.0);
+    let trajectory = unit_circle();
+    let s = NurbsSurface::swung(&profile, &trajectory, 1.0).unwrap();
+    for uv in grid() {
+        let [x, y, z] = s.point(uv, AT).unwrap();
+        assert!(
+            (scx_num::vector3d::sqrt(x * x + y * y + z * z) - 2.0).abs() < 1e-13,
+            "{uv:?}"
+        );
+        let [px, pz] = profile.point(uv[0], Approach::Above).unwrap();
+        let [a, b] = trajectory.point(uv[1], Approach::Above).unwrap();
+        let want = [px * a, px * b, pz];
+        assert!(
+            (x - want[0]).abs() + (y - want[1]).abs() + (z - want[2]).abs() < 1e-13,
+            "{uv:?}"
+        );
+    }
+}
