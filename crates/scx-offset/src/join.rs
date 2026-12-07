@@ -696,6 +696,12 @@ fn replaced(
                 Err(_) => OffsetError::Exhausted,
             }
         }
+        // A face's loop crossing itself on its new surface: the face parts there, a change of
+        // topology (the pin's `crossing_loops` split, #25013), which a shell builds from its
+        // regions (`crate::shell`).
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::LoopCrossesItself { face })) => {
+            unsupported(OffsetUnsupported::TopologyChanges { faces: vec![face] })
+        }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::Procedural { face } => {
                 unsupported(OffsetUnsupported::Kind { face })
