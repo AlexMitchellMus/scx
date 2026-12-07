@@ -193,3 +193,73 @@ fn a_rim_a_rounding_off_the_plane_is_still_the_rim() {
         assert_eq!(t.branches.len(), 1);
     }
 }
+
+/// A band whose rows across `v` rise in `z` by 3 a unit of `v` from `z0`, over a clip in `v`:
+/// the net reaches past the clip on both sides of the plane `z = 0`, which crosses it at
+/// `v = -z0 / 3`.
+fn long_band(z0: f64, v: (f64, f64), m: Motion) -> (Surface, Extent2d) {
+    let (s, _) = band([z0, z0 + 1.5, z0 + 3.0], 0.0, m);
+    (s, Extent2d::from_bounds(0.0, v.0, 1.0, v.1).unwrap())
+}
+
+/// Faces whose clips stop inside their nets, at the plane both cross (the `booleans/1140`
+/// pairs whose clips stop at the halving cut): each net is cut to its clip first, and the
+/// clips' sides there meet along the shared rim, as two bands' rims do. Both orders, in place
+/// and turned.
+#[test]
+fn faces_clipped_inside_their_nets_at_a_shared_plane_meet_along_it() {
+    for m in [None, Some(turned())] {
+        // z = -1 + 3 v, in the plane at v = 1/3; above it over [1/3, 1].
+        let up = long_band(-1.0, (1.0 / 3.0, 1.0), m);
+        // z = -2 + 3 v, in the plane at v = 2/3; below it over [0, 2/3].
+        let down = long_band(-2.0, (0.0, 2.0 / 3.0), m);
+        for (k, pair) in [[up.clone(), down.clone()], [down, up.clone()]]
+            .into_iter()
+            .enumerate()
+        {
+            let t = plane(&pair).expect("the plane test answers");
+            assert_eq!(t.branches.len(), 1);
+            assert!(t.touches.is_empty() && t.nodes.is_empty() && t.coincident.is_empty());
+            let b = &t.branches[0];
+            assert!(b.certificate.curve.to_surfaces().mm() <= 0.25 * zone().mm());
+            let at = if k == 0 {
+                [1.0 / 3.0, 2.0 / 3.0]
+            } else {
+                [2.0 / 3.0, 1.0 / 3.0]
+            };
+            let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
+            for j in 0..=16 {
+                let s = lo + (hi - lo) * f64::from(j) / 16.0;
+                let p = b.curve.point(s, Approach::Above).unwrap();
+                for ((side, pc), v) in pair.iter().zip(&b.pcurves).zip(at) {
+                    let uv = pc.point(s);
+                    // The pcurve's line is evaluated, so a third is held to rounding.
+                    assert!(
+                        (uv.y - v).abs() <= 4.0 * f64::EPSILON,
+                        "the pcurve leaves the clip's side at {uv:?}"
+                    );
+                    let q = side.0.point(uv);
+                    let gap = dist([q.x, q.y, q.z], p);
+                    assert!(gap < 1e-12, "pcurve {gap}");
+                }
+            }
+            // The same faces over their whole nets cross the plane: no answer.
+            let whole = pair
+                .clone()
+                .map(|(s, _)| (s, Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap()));
+            assert!(plane(&whole).is_none());
+        }
+    }
+}
+
+/// A clip cut inside the net that leaves the far rows across the plane is still left to the
+/// survey: the cut does not make a crossing patch a standing one.
+#[test]
+fn a_clip_that_still_crosses_the_plane_is_left_to_the_survey() {
+    let up = long_band(-1.0, (1.0 / 3.0, 1.0), None);
+    // z = -2 + 3 v over [0, 0.8]: past the plane at 2/3.
+    let across = long_band(-2.0, (0.0, 0.8), None);
+    for pair in [[up.clone(), across.clone()], [across, up.clone()]] {
+        assert!(plane(&pair).is_none());
+    }
+}
