@@ -58122,6 +58122,13 @@ take this route now and build as before.
   Owed::ScxRetry PF1251 chain; groups with a rim vertex on the ruling now leave the slit tries).
   slow-downs: none measured; the vertex scan is one pass over the group's boundary edges' ends.
   solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-21 port slice 1 as built (12-06, area-ledger-offset21-1): open arc step walls (PF1944)
+
+- `is_step_across_edge` / `create_step_wall` (partial, notes added): `scx_local::replace::step` now steps an open arc of a circle in the two faces' plane, both faces planes before and after (an imprinted circle crossing a block's edge). The rails are the circle carried along its axis onto each face's new plane; the wall is the exact cylinder of the circle's radius (seam opposite the arc's middle), not the pin's ruled NURBS. Each end closes as a straight step's does (three- and four-edge ends), the line up the end being the wall's ruling in the side plane on the old vertex's side of the axis (`Work::wall_ruling`, shared with the #17892 cylinder side). Both ends may lie on one side face. Mitre ends and rounds read by their tangent plane stay refused for arcs; open ellipse and NURBS edges are not built.
+- Test `offset_step_walls::a_step_across_an_open_arc_is_built`: a 40 x 30 x 10 block imprinted by an r8 cylinder at (40, 15), (40, 30) and (36, 15), the inside piece moved +-2. Closed-form volumes (half disk, quarter disk, disk less segment, times 2) to 1e-9, faces 9/10/9, class Solid; the pin's probed volumes agree to 1e-12 relative. Before: refused `TopologyChanges`. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, the offset op alone, setup subtracted): scx 7.29M / 7.31M (40,15 +-2), 8.15M / 8.21M (40,30), 7.22M / 247.3M (36,15) against the pin's 4432M / 4415M, 2393M / 2376M, 315.6M / 297.7M. The 247.3M case is mostly `scx_surface::gap` interval work in the existing output gate (0.83x the pin); not new step work.
+- sampled: none. retries: none. slow-downs: none (refusals now build; the arc check runs only on circle edges that were skipped before). solidcore bugs: none. pin-shape: none (the wall is closed form, the scx idiom; the pin's ruled NURBS wall is not ported).
 ## ledger-blend-31 slice 1 as built (12-06, area-ledger-blend-31-1): the band test at any sample (PF1940)
 
 The pin's `geometry_bands_clear_other_rails` (`session.rs`) refuses where any of fifteen samples
