@@ -97,6 +97,7 @@ mod round;
 mod screw;
 mod screw_axis;
 mod screw_boolean;
+mod seam_strip_19680;
 mod seam_turn;
 mod section_nurbs;
 mod sew;
