@@ -9,7 +9,9 @@
 //! index; the pin reads it with `Body::from_record` under every upstream fix, as the rig does.
 //!
 //! **How a call lands.** scx's outcome is one of: `built` (with the contract and the volume),
-//! `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
+//! `opened` (a `blend_setback_open`'s sheet, its set-back corners left open: the sheet's area
+//! and its hole count, compared with the pin's `Corners::Open` by area and exact hole count,
+//! row PF1674), `setback` (routed through the Setback, row `BL14d`), `unsupported` (with its row or
 //! name), `refused` (with its name), `failed` (a defect, the budget, or a panic), or `input`
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
 //! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on the case's last step
@@ -53,9 +55,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::Value as Json;
 
 use super::pin_record::tree;
-use super::t_booleans::{bucket, rel};
+use super::t_booleans::{bucket, rel, scx_area};
 use super::{boundaries, sampled};
-use scx_blend::{BlendAsk, BlendOptions, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, InsertError, OpenError};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
@@ -315,6 +317,16 @@ enum Land {
         /// The least proof the body owes, where it is Sampled (04 §1, 12-01).
         owed: Option<Owed>,
     },
+    /// A `blend_setback_open` call's sheet: the blend with its set-back corners left open
+    /// (scx's `blend_open`, the pin's `Corners::Open`), measured by its area and its holes.
+    Opened {
+        area: Result<f64, String>,
+        holes: usize,
+        /// scx's work units (none for the pin).
+        work: u64,
+        /// The least proof the sheet owes, where it is Sampled.
+        owed: Option<Owed>,
+    },
     Setback(String),
     Unsupported(String),
     Refused(String),
@@ -326,6 +338,7 @@ impl Land {
     fn category(&self) -> &'static str {
         match self {
             Self::Built { .. } => "built",
+            Self::Opened { .. } => "opened",
             Self::Setback(_) => "setback",
             Self::Unsupported(_) => "unsupported",
             Self::Refused(_) => "refused",
@@ -352,6 +365,19 @@ impl Land {
                     Ok(()) => String::new(),
                     Err(e) => format!(" contract: {e}"),
                 }
+            ),
+            Self::Opened {
+                area,
+                holes,
+                work,
+                owed,
+            } => format!(
+                "w={work}{} {} holes={holes}",
+                owed.map_or_else(String::new, |o| format!(" owed={o}")),
+                match area {
+                    Ok(a) => format!("A={a:.6}"),
+                    Err(e) => format!("A? {e}"),
+                },
             ),
             Self::Setback(w)
             | Self::Unsupported(w)
@@ -388,6 +414,8 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
             (Some(_), _) => Verdict::Missed,
             (None, _) => Verdict::None,
         },
+        // an open sheet is never a case's measured result: no volume truth judges it
+        Land::Opened { .. } if c.refusal_expected => Verdict::Missed,
         Land::Refused(_) if c.refusal_expected => Verdict::Met,
         _ => Verdict::None,
     }
@@ -398,6 +426,30 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
+    // a Sampled open sheet: sampled where its area is the pin's and its holes as many
+    if let Land::Opened {
+        area,
+        holes,
+        owed: Some(_),
+        ..
+    } = scx
+    {
+        let pin_area = match pin {
+            Land::Opened {
+                area: Ok(p),
+                holes: h,
+                ..
+            } if h == holes => Some(*p),
+            _ => None,
+        };
+        return if !c.refusal_expected
+            && sampled::passes(None, area.as_ref().ok().copied(), pin_area)
+        {
+            Verdict::Sampled
+        } else {
+            Verdict::Missed
+        };
+    }
     let Land::Built {
         volume,
         owed: Some(_),
@@ -422,10 +474,12 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
 }
 
 /// The volumes of a call both sides build, scx's first, where they differ by more than
-/// `1e-7` of the pin's and `1e-3` mm³.
+/// `1e-7` of the pin's and `1e-3` mm³; for two open sheets, their areas (by `1e-7` of the
+/// pin's and `1e-3` mm²).
 fn differs(scx: &Land, pin: &Land) -> Option<[f64; 2]> {
     match (scx, pin) {
         (Land::Built { volume: Ok(s), .. }, Land::Built { volume: Ok(p), .. })
+        | (Land::Opened { area: Ok(s), .. }, Land::Opened { area: Ok(p), .. })
             if (s - p).abs() > (1e-7 * p.abs()).max(1e-3) =>
         {
             Some([*s, *p])
@@ -434,15 +488,23 @@ fn differs(scx: &Land, pin: &Land) -> Option<[f64; 2]> {
     }
 }
 
+/// Two open sheets' hole counts, scx's first, where they differ: never accepted.
+fn holes_differ(scx: &Land, pin: &Land) -> Option<[usize; 2]> {
+    match (scx, pin) {
+        (Land::Opened { holes: s, .. }, Land::Opened { holes: p, .. }) if s != p => Some([*s, *p]),
+        _ => None,
+    }
+}
+
 /// The rank a landing holds in the count (higher is further on).
 fn rank(cat: &str, v: Verdict) -> u8 {
     match (cat, v) {
         (_, Verdict::Met) => 6,
-        ("built", Verdict::None) => 5,
-        ("built", Verdict::Sampled) => 4,
+        ("built" | "opened", Verdict::None) => 5,
+        ("built" | "opened", Verdict::Sampled) => 4,
         ("setback", _) => 4,
         ("unsupported", _) => 3,
-        ("built", Verdict::Missed) => 2,
+        ("built" | "opened", Verdict::Missed) => 2,
         ("refused", _) => 2,
         ("failed", _) => 1,
         _ => 0,
@@ -682,6 +744,9 @@ fn landed(e: &InsertError) -> Land {
 }
 
 fn scx_run(c: &Call) -> Land {
+    if c.op == "blend_setback_open" {
+        return scx_opened(c);
+    }
     let land = scx_built(c, |body, work, asks, cx, input| {
         boundaries::look(&body);
         let contract = keeps_contract(&body, input, cx)
@@ -694,6 +759,44 @@ fn scx_run(c: &Call) -> Land {
         }
     });
     land.unwrap_or_else(|l| l)
+}
+
+/// A `blend_setback_open` call as scx runs it: `scx_blend::blend_open` of the rig's asks, the
+/// sheet's area and its holes (row PF1674).
+fn scx_opened(c: &Call) -> Land {
+    let o = match open(&c.record) {
+        Ok(o) => o,
+        Err(w) => return Land::Input(w),
+    };
+    let (asks, opts) = match asks(c, &o) {
+        Ok(x) => x,
+        Err(l) => return l,
+    };
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    match scx_blend::blend_open(&o.body, &asks, &opts, &mut cx) {
+        Ok(b) => {
+            boundaries::look(&b.done.body);
+            Land::Opened {
+                area: scx_area(&b.done.body),
+                holes: b.holes.len(),
+                work: b.done.report.work,
+                owed: sampled::owed(&b.done.body),
+            }
+        }
+        Err(OpenError::Blend(e)) => landed(&e),
+        Err(e) => {
+            let why = format!("blend_open {e:?}");
+            match e.kind() {
+                ErrorKind::Unsupported => Land::Unsupported(why),
+                ErrorKind::Refused => Land::Refused(why),
+                _ => Land::Failed(why),
+            }
+        }
+    }
 }
 
 /// Whether `body` keeps the contract its input `input` held (PF1370): a solid's blend is a
@@ -849,9 +952,11 @@ fn pin_run(c: &Call) -> Land {
                 .map_err(|e| e.to_string())
             }
         }
-        // `blend_setback_open` is not one of the pin driver's ops; it is driven as
-        // `blend_setback` is
+        // `blend_setback_open` is not one of the pin driver's ops (its PORTED list: it lands
+        // unported there); the pin's API runs it as `blend_setback` with `Corners::Open`, the
+        // app's call (row PF1674)
         "blend_setback" | "blend_setback_open" => {
+            let open = c.op == "blend_setback_open";
             let kind = match kind() {
                 Ok(k) => k,
                 Err(l) => return l,
@@ -888,21 +993,31 @@ fn pin_run(c: &Call) -> Land {
                         setbacks.push(PinSetBack { vertex, distance });
                     }
                 }
-                ops::blend::blend_ordered(
+                let r = ops::blend::blend_ordered(
                     &body,
                     &order,
                     kind,
                     &u,
                     &each,
                     &setbacks,
-                    Corners::Filled,
+                    if open { Corners::Open } else { Corners::Filled },
                     PinOptions {
                         turn: Turn::Mitre,
                         ..PinOptions::default()
                     },
-                )
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+                );
+                if open {
+                    return match r {
+                        Ok(b) => Land::Opened {
+                            area: body.area(ACCURACY).map_err(|e| e.to_string()),
+                            holes: b.holes.len(),
+                            work: 0,
+                            owed: None,
+                        },
+                        Err(e) => pin_refusal(e.to_string()),
+                    };
+                }
+                r.map(|_| ()).map_err(|e| e.to_string())
             }
         }
         "chamfer_sides" => {
@@ -962,8 +1077,17 @@ fn pin_run(c: &Call) -> Land {
             work: 0,
             owed: None,
         },
-        Err(e) if e.contains("nsupported") || e.contains("not ported") => Land::Unsupported(e),
-        Err(e) => Land::Refused(e),
+        Err(e) => pin_refusal(e),
+    }
+}
+
+/// The pin's error text as a landing.
+#[cfg(scx_pin_recorder)]
+fn pin_refusal(e: String) -> Land {
+    if e.contains("nsupported") || e.contains("not ported") {
+        Land::Unsupported(e)
+    } else {
+        Land::Refused(e)
     }
 }
 
@@ -1010,6 +1134,20 @@ fn enc_land(l: &Land) -> String {
                 }
             }
         }
+        Land::Opened { area, holes, .. } => {
+            e.w("opened");
+            match area {
+                Ok(a) => {
+                    e.w("ok");
+                    e.f(*a);
+                }
+                Err(w) => {
+                    e.w("err");
+                    e.s(w);
+                }
+            }
+            e.w(&holes.to_string());
+        }
         Land::Setback(w) => word(&mut e, "setback", w),
         Land::Unsupported(w) => word(&mut e, "unsupported", w),
         Land::Refused(w) => word(&mut e, "refused", w),
@@ -1034,6 +1172,19 @@ fn dec_land(d: &mut Dec<'_>) -> Result<Land, String> {
             Land::Built {
                 volume,
                 contract,
+                work: 0,
+                owed: None,
+            }
+        }
+        "opened" => {
+            let area = match d.w()?.as_str() {
+                "ok" => Ok(d.f()?),
+                _ => Err(d.s()?),
+            };
+            let holes = d.w()?.parse().map_err(|e| format!("holes: {e}"))?;
+            Land::Opened {
+                area,
+                holes,
                 work: 0,
                 owed: None,
             }
@@ -1212,8 +1363,10 @@ fn row_line(r: &Row) -> String {
 /// The cause a count line carries: scx's name for a call it does not build, `-` for a build.
 fn cause(l: &Land) -> String {
     match l {
-        Land::Built { owed: Some(o), .. } => format!("owed={o}"),
-        Land::Built { .. } => "-".into(),
+        Land::Built { owed: Some(o), .. } | Land::Opened { owed: Some(o), .. } => {
+            format!("owed={o}")
+        }
+        Land::Built { .. } | Land::Opened { .. } => "-".into(),
         l => l.why(),
     }
 }
@@ -1604,6 +1757,12 @@ fn fillets_corpus_progress() {
             }
         ) || (r.verdict == Verdict::Missed && r.scx.category() == "built");
         let known = KNOWN.iter().any(|(k, _)| *k == r.key);
+        if let Some([s, p]) = holes_differ(&r.scx, &r.pin) {
+            fails.push(format!(
+                "{}: scx's open sheet has {s} holes, the pin's {p}",
+                r.key
+            ));
+        }
         if broken && !known {
             fails.push(format!(
                 "{}: built, breaks the contract or misses its truth: {}",
@@ -1842,4 +2001,23 @@ fn the_pin_refuses_two_sizes_for_one_edge() {
     let pins = Pins::open("fillets_pin_tests", PT_PIN_RECORD, &PIN_DRIVERS);
     let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
     assert_eq!(pin.category(), "refused", "{}", pin.why());
+}
+
+/// The oblique G2 corner opened (`blend_setback_open`, row PF1674): the pin runs the app's call
+/// with its corner left open (`Corners::Open`), a sheet with one hole, not the filled corner.
+#[test]
+fn the_pin_opens_a_set_back_corner() {
+    let cs = calls_of(|n| n == "cov-fillet-g2-oblique-three-edge-corner");
+    let c = cs
+        .iter()
+        .find(|c| c.op == "blend_setback_open")
+        .expect("the case's open setback call");
+    let pins = Pins::open("fillets", PIN_RECORD, &PIN_DRIVERS);
+    let pin = pins.answer(&pin_key(c), pin_inputs(c), dec_land);
+    assert!(
+        matches!(pin, Land::Opened { holes: 1, area: Ok(a), .. } if a > 0.0),
+        "{}: {}",
+        pin.category(),
+        pin.why()
+    );
 }

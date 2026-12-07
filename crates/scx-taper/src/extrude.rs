@@ -174,6 +174,10 @@ pub fn extrude(
     }
     let draft = Draft::new(taper.angle)
         .map_err(|_| TaperError::Refused(TaperRefusal::AngleOutOfRange { angle: taper.angle }))?;
+    // A drafted profile reads a cubic within the zone of its chord as that line, as the pin's
+    // taper does (`prism::read`, #23378, #23598).
+    let read = region.lines_within(floor.mm());
+    let region = &read;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
     if core::iter::once(region.outer())
