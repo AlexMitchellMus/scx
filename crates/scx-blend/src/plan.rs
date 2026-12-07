@@ -2055,8 +2055,21 @@ fn plan_body(
                 }
         };
         let traced = match traced {
-            Err(TraceError::StartsOutside { face, .. })
-                if past == TracePast::Off || off_plane(face) =>
+            Err(TraceError::StartsOutside { edge, face })
+                if past == TracePast::Off
+                    || (off_plane(face)
+                        // row PF1953: not a chain the edge roll takes (its far edge sharp and
+                        // convex, the ball on it): the pin decides that (`sharp`) before its
+                        // trace, and the chain stays off its face for `crate::on_edge`
+                        && !crate::on_edge::takes(
+                            body,
+                            edge,
+                            face,
+                            a,
+                            tolerance.mm(),
+                            budget,
+                            stop,
+                        )) =>
             {
                 traced_past(
                     body,
