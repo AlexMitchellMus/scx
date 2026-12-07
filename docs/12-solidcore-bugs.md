@@ -167,6 +167,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coil-overlapping-itself`](#coil-overlapping-itself): a coil whose turns overlap.
 - [`bevelled-chamfer-corner`](#bevelled-chamfer-corner): a chamfer's corner is bevelled, not mitred.
 - [`blend-end-on-squarer-wall`](#blend-end-on-squarer-wall): a round under an overhanging block ends on one plane at each end, but not on the same one.
+- [`curved-end-cap-own-face`](#curved-end-cap-own-face): a blend's end cap on a curved end face is a face of its own on the same surface.
 - [`variable-round-law`](#variable-round-law): a variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.
 - [`zero-offset-refused`](#zero-offset-refused): an offset of zero is an error in solidcore and does nothing in scx.
 - [`resolution-sized-features`](#resolution-sized-features): what happens below the resolution `c`.
@@ -1596,6 +1597,15 @@ Neither answer is wrong, or the two were not asked the same thing.
 
 **A round under an overhanging block ends on one plane at each end, but not on the same one.** The box `[-50, 50] x [-25, 25] x [0, 10]` stands under a block that flares out from its top outline by 52° (#23767). One edge between the two is rounded by 2. Its ends are between the box's end, square to the edge, and the block's slanted end. solidcore takes the first of the two in the order round the vertex: the box's end at one end of the edge and the slanted one, extended, at the other. scx takes the squarer, the box's end, at both, so its solid does not depend on that order. Both are one plane at each end. A long edge gives 121397.037385 in scx and 121397.023878 in solidcore, a short one 121390.247989 and 121390.234482, the two long edges 121410.616178 and 121410.589164, and a chamfer of 2 on a long edge 121541.060743 and 121540.543880 (PF1374). Each is the closed form for its own ends. Where the order makes a body and its mirror image differ, it is a bug: [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex). Evidence: `crates/scx-blend/tests/pf21_e3_overhang.rs`; research 88, "PF922 as built". Current pin.
 
+### `curved-end-cap-own-face`
+
+**A blend's end cap on a curved end face is a face of its own, on the end face's own surface.** The fillets case `report-chamfer-slanted-side-into-upright-corner` with its upright's side `x = 10` made the cylinder of radius `R` about the line `x = 10 - R, z = 29` along y (touching `x = 10` along the chamfer's top edge); its slanted edge chamfered 1, which ends where four edges meet at `(10, 17.9, 29)` and closes on the cylinder (`finish_nx1_end`, `squarest_end_face`).
+- The truth: the cap lies on the cylinder, so the cylinder's face and the cap are one smooth surface, and the edge between them bounds nothing. Both bodies take off the same volume.
+- The pin (303f928276, probe): at `R` 40, 50 and 100 it takes off 2.832529801, 2.831978171 and 2.830861594, with 13, 14 and 14 faces. The cap is a separate face on a cone of half-angle 0 with the cylinder's frame and radius, across a spline edge from the cylinder's face. On the plane upright of the case the pin merges the cap into the plane's face.
+- scx: the same volumes within 4e-10, one face and one edge fewer: the cap is part of the cylinder's face, as on a plane end face. Class::Solid.
+
+Evidence: scx-blend tests/curved_upright_end.rs `a_chamfer_into_a_curved_upright_closes_on_its_cylinder_as_the_pin` (row PF1291). Current pin.
+
 ### `variable-round-law`
 
 **A variable-radius round differs from the benchmark's closed form by 1.7e-5 to 9.3e-5.** The closed form defines the round by its cross-section, and solidcore rolls a ball. scx builds the cross-section round and refuses the ball (docs/04, BL56). Evidence: research 80, BL56; research 74 §79. Earlier pin.
@@ -2193,3 +2203,10 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+
+### `edge-roll-curved-end-refused`
+
+**The pin refuses a concave round that rolls on a sharp top edge when its strip ends on a cone or a sphere, though it builds the same round ending on cylinders.** A ring `13 <= rho <= 14` with drafted walls (cones `rho = 14 - z/5`, `rho = 13 + z/5`) and a radial tab 1 high on its top, the tab's foot edge rounded 1.02, 1.25 or 2; and a rib 2 wide, 1 high on a plate, both cut to the ball of radius 10, its foot edge rounded 1.25 or 2. The pin refuses all five (`TooLarge`, `RailLeavesFace`, naming 0.99; probe at 303f928276).
+- The truth: the ball rolls from the floor onto the tab's or rib's top edge, as with cylinder ends. The round adds the section `P F Q` less the ball's segment, and each line along the edge crosses the body between the end surfaces: drafted ring 0.2028187763, 0.2765622427, 0.4475091301; ball 6.1037269359, 9.9610568802 (quadrature over the arc, closed form along the edge).
+- The pin: refused.
+- scx: builds each round at the truth to 1e-9 (edge_contact tests, ledger-blend-34 slice 1). Main refused them too (`Unrolled`, `Concave`).

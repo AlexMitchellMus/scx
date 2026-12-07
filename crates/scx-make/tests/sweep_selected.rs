@@ -552,8 +552,9 @@ fn what_is_not_swept_yet_is_named() {
         unsupported(run(&b, &faces(&bottom), &whole)),
         SweepSolidUnsupported::OffMeridian { .. }
     ));
-    // A half ellipse turned about an upright line beside it: no plane through the axis
-    // holds it (its revolution is not built).
+    // A half ellipse turned about an upright line beside it: it lies in a plane square to
+    // the axis, but its distance from the axis rises and falls, so the turned copy would
+    // cross it (its wall not one to one: not built).
     let p = half_ellipse_prism();
     let e = [top_arc(&p)];
     let upright = Motion::Turn {
