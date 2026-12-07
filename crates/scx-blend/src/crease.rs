@@ -333,6 +333,15 @@ enum Taper {
 }
 
 impl Taper {
+    /// Whether the section's size varies along the edge (a radius law, not a constant-size
+    /// curvature section).
+    fn varies(&self) -> bool {
+        match *self {
+            Self::Cone { .. } => true,
+            Self::Net { law, .. } => law.varies(),
+        }
+    }
+
     /// The edge's length.
     fn len(&self) -> f64 {
         match *self {
@@ -891,9 +900,11 @@ fn cut_rounds(
             rounds.push(r);
         }
     }
-    // a law's round is taken alone and away (row `PF1092`): its region is not compared with
-    // another's, mitred, or added
-    if rounds.iter().any(|r| r.taper.is_some()) && (rounds.len() > 1 || fill) {
+    // a varying law's round is taken alone (row `PF1092`): its region is not compared with
+    // another's or mitred; any net or cone is taken away only (not added as a concave fill)
+    let has_taper = rounds.iter().any(|r| r.taper.is_some());
+    let has_varying = rounds.iter().any(|r| r.taper.is_some_and(|t| t.varies()));
+    if (has_varying && rounds.len() > 1) || (has_taper && fill) {
         return Err(refuse(RollWhy::Section));
     }
     // entered by [`meet`]'s test, the regions are taken away in the body's order of their
@@ -3942,12 +3953,41 @@ fn apart((r, rc): (&Round, &[Cut; 2]), (o, oc): (&Round, &[Cut; 2]), gap: f64) -
     })
 }
 
-/// Bounds on the heights along `n` of the prism on `r`'s section triangle between `cuts`.
+/// Bounds on the heights along `n` of the prism on `r`'s section between `cuts`.
+///
+/// For an analytic round this is the section triangle `(0, feet[0], feet[1])`; for a
+/// constant-size net ([`crate::crease_net`]) it also includes the three stand-off corners
+/// (`0.05 * size` outward from each support and behind the edge) so the hull bounds the
+/// actual subtracted solid.
 fn heights(r: &Round, cuts: &[Cut; 2], n: Vec3) -> Option<(f64, f64)> {
     let iv = |v: Vec3| v.map(Ivl::from);
     let (start, dir, up) = (iv(r.start.to_vec()), iv(r.dir), iv(n));
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for foot in [Vec3::new(0.0, 0.0, 0.0), r.feet[0], r.feet[1]] {
+    let mut corners = Vec::with_capacity(6);
+    corners.push(Vec3::new(0.0, 0.0, 0.0));
+    corners.push(r.feet[0]);
+    corners.push(r.feet[1]);
+    if let Some(Taper::Net { .. }) = r.taper {
+        let [fa, fb] = r.feet;
+        let (ua, ub) = (unit(fa)?, unit(fb)?);
+        let bis = unit(ua + ub)?;
+        let w = unit(r.dir.cross(bis))?;
+        let out = |u: Vec3, other: Vec3| {
+            let m = r.dir.cross(u);
+            if m.dot(other) < 0.0 { m } else { -m }
+        };
+        let (na, nb) = (out(ua, ub), out(ub, ua));
+        let da = if w.dot(na) > 0.0 { w } else { -w };
+        let db = -da;
+        if !(da.dot(na) > 0.0 && db.dot(nb) > 0.0) {
+            return None;
+        }
+        let e = 0.05 * fa.length().max(fb.length());
+        corners.push(fa + da * e);
+        corners.push(-bis * e);
+        corners.push(fb + db * e);
+    }
+    for foot in corners {
         let q = start + iv(foot);
         for c in cuts {
             // on along the edge from the ridge's point to the cut
