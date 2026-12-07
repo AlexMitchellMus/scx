@@ -1330,3 +1330,20 @@ Follow-up: a PF row (asked of the coordinator).
   curve's coordinates in a plane through the axis, smooth where a meridian meets it (research 88, "STEP assembly
   port slice 10 as built"). On one host: meridian and parallel 1621G -> 1.27G, void in a cube 407G -> 0.20G, the
   spike 646G -> 0.39G; all now below the pin. The two ignored tests build.
+
+Found on 2026-12-06 (ssi49 port slice 1, PF1685). **Refused cases that now build, slower than solidcore.** A rod
+whose end circle is a round thread's start rim, run into the thread (boolean54's G2). Op alone, one core,
+instructions:u, best of 3, both kernels on one host (pin probe, rod along `+y`). Follow-up: an SD row (asked of the
+coordinator).
+
+| Case | solidcore | scx | Ratio | Follow-up |
+|---|---|---|---|---|
+| union | 2.63G | 20.76G | 7.9 | SD row asked |
+| rod less thread | 2.34G | 19.41G | 8.3 | SD row asked |
+| thread less rod | 2.66G | 20.75G | 7.8 | SD row asked |
+
+- Where the time goes: interval enclosures of the screw wall's net (`NurbsSurface::homogeneous` and `taylor`,
+  `enclose::ders_basis`, interval products, `hull::blossoms`) from the cylinder x screw-wall SSI's certification and
+  the gaps of the edges on the wall. The slice's own additions (the stretch node's bisection to the last bit,
+  `sweep_rims`) add 0.04% (thread less rod: 20.744G before them, 20.752G after).
+- Tried: nothing beyond the measurement.

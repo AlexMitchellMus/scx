@@ -1889,12 +1889,7 @@ impl March<'_, '_> {
     /// along the unit `d`, with its node: within [`NEAR`] coincidences of the curve and at its
     /// own parameters on both surfaces. The node is made if new; the vertex is a node's, whose
     /// distance to the intersection is its distance to the curve, or the coincidence.
-    fn along_end(
-        &mut self,
-        e: &State,
-        d: Vec3,
-        h: f64,
-    ) -> Result<Option<(Vert, usize)>, SsiError> {
+    fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
         let Some((n, off, at)) = self.along_node(e, h)? else {
             return Ok(None);
         };
@@ -1922,11 +1917,7 @@ impl March<'_, '_> {
     /// where the normals agree ([`Self::stretch_touch`]) when one lies within the step `h`
     /// of the exit: the exit itself is solved on a rim that is all intersection there, which
     /// fixes no point of it (PF1685).
-    fn along_node(
-        &mut self,
-        e: &State,
-        h: f64,
-    ) -> Result<Option<(usize, f64, State)>, SsiError> {
+    fn along_node(&mut self, e: &State, h: f64) -> Result<Option<(usize, f64, State)>, SsiError> {
         for a in self.along {
             let f = match a
                 .curve
@@ -1964,14 +1955,12 @@ impl March<'_, '_> {
     /// surfaces touch, nearest `s0`: a root of `g(s) = (n_A x n_B) . C'(s)`, the sine of the
     /// angle between the normals about the curve (both surfaces hold the curve, so both
     /// normals are across it), bracketed by a sign change on [`TOUCH_SCAN`] steps out to
-    /// either side and halved until the bracket is within the resolution. `None` where `g`
-    /// changes sign nowhere in the window (the exit stands as solved).
-    fn stretch_touch(
-        &mut self,
-        a: &Along<'_>,
-        s0: f64,
-        h: f64,
-    ) -> Result<Option<State>, SsiError> {
+    /// either side and halved until no parameter lies between the bracket's ends. Halved only
+    /// to the resolution, the node stood up to half of it along the curve from the touch,
+    /// which a vertex the two operands share there does not record (PF1685: `4.3e-6` from a
+    /// rod's and a thread's common rim vertex, their uses that far apart in uv). `None`
+    /// where `g` changes sign nowhere in the window (the exit stands as solved).
+    fn stretch_touch(&mut self, a: &Along<'_>, s0: f64, h: f64) -> Result<Option<State>, SsiError> {
         let at = |m: &Self, s: f64| -> Option<(State, f64)> {
             let [pa, pb] = a.pcurves;
             let st = m.state([pa.point(s), pb.point(s)])?;
@@ -1995,7 +1984,9 @@ impl March<'_, '_> {
                 let s = a.over.clamp_value(s0 + dir * ds * f64::from(i));
                 self.budget.charge(1)?;
                 let Some((_, g)) = at(self, s) else { continue };
-                let Some(&(sp, gp)) = last.get(k) else { continue };
+                let Some(&(sp, gp)) = last.get(k) else {
+                    continue;
+                };
                 if g == 0.0 || (g < 0.0) != (gp < 0.0) {
                     bracket = Some(if dir < 0.0 {
                         [(s, g), (sp, gp)]
@@ -2012,7 +2003,7 @@ impl March<'_, '_> {
         let Some([(mut lo, mut glo), (mut hi, _)]) = bracket else {
             return Ok(None);
         };
-        while (a.curve.point(hi) - a.curve.point(lo)).length() > self.res {
+        loop {
             self.budget.charge(1)?;
             self.stop.check()?;
             let mid = 0.5 * (lo + hi);

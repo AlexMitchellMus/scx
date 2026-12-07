@@ -4249,8 +4249,8 @@ fn edge_end(
             // A foot on a curved NURBS edge owes `NurbsEdgeFoot` (the pin drops the end on the
             // curve and builds on it), recorded with the stage's other feet once the end is
             // made (PF1685: a rod's section ending on a round thread's start rim).
-            let Some(foot) = edge_foot(ed, side, p, reach, budget, stop)?
-                .filter(|f| f.distance <= reach)
+            let Some(foot) =
+                edge_foot(ed, side, p, reach, budget, stop)?.filter(|f| f.distance <= reach)
             else {
                 continue;
             };
@@ -4383,7 +4383,7 @@ fn edge_end(
                     // certified foot, as stage 3 merges an edge-edge contact; one on a curved
                     // NURBS edge owes `NurbsEdgeFoot`, as `E`'s does.
                     let rim = ix.rims.get(1 - k).and_then(|r| r.get(&other.face.id()));
-                    let near = rim.map(|r| r.near(ops, p, acc)).unwrap_or_default();
+                    let near = rim.map_or_else(Vec::new, |r| r.near(ops, p, acc));
                     for (oe, oreach) in near {
                         let Some(oed) = ops.of(other.side).edge(oe) else {
                             continue;
