@@ -59647,3 +59647,41 @@ Truth: the 135 degree cut corner (`obtuse_block`), with the edge on C rounded q 
 - At equal radii, r = q = 0.25 and 0.5, the volume matches the closed form (`taken_obtuse`: the bisector crease, F, and the far faces, one of them slanted) to 1e-9 of the body.
 
 No code change. Tests added: `end_face_mitre::equal_rounds_at_an_obtuse_cut_corner_mitre_on_the_bisector` and `unequal_rounds_whose_rails_cross_behind_the_vertex_build_true`. Bug entry: `mitre-rails-cross-behind-refused` (docs/12).
+
+## ledger-offset-31 port slice 2 as built (12-06)
+
+Area offset. Step walls over an open ellipse arc.
+
+- Case: slice 1's block with the leaning r5 cylinder's axis through (40, 15, 10) or (20, 30,
+  10), so the imprint is a half ellipse cut by the side x = 40 or y = 30, and the cylinder's
+  imprint runs on down the side. The half disk, or the rest of the top, moved up or down 2. Main
+  refused all eight `TopologyChanges` (an open arc step was read for circles only, and its ends
+  only where the side's fourth edge runs along the wall). The pin (probe on `local_operation`)
+  builds five as checked solids, all 9 faces: half disk up 2 12090.689964347159 at both; rest up
+  2 14309.310035652841 at both; rest down 2 at (20, 30) 9690.689964347157. It refuses the half
+  disk down 2 at both and the rest down 2 at (40, 15), `LoopsCross` Unmerged. scx builds the same
+  five at the closed form `12000 + A d` (A = 25 pi / (2 cos 30) or 1200 less it) to 1e-9, class
+  Solid, 9 faces, and refuses the same three.
+- Mapping:
+  - `offset_geometry_creation::is_step_across_edge -> scx_local::replace::step::Work::straight`
+    and `step_end`/`four_edge_end` (partial: an open ellipse arc between faces of one plane is
+    an open step, its wall `Wall::Slid` along the axis and its side lines along the axis; an end
+    whose fourth edge leaves off the wall's line, out of the strip the moved face's side piece
+    sweeps (tangent, or the bend where it leaves tangent to the line), is read as the pin reads
+    it, `leaving_end`; NURBS edges are still not steps).
+  - `offset_geometry_creation::create_step_wall -> scx_local::replace::step::arc_wall`
+    (partial: the elliptic cylinder between the rails, the procedural extrusion of the first
+    rail onto the second over both rails' intervals, exact, `slid_wall`, shared with slice 1's
+    ring wall; ruled walls over NURBS rails not built).
+- Cost (op only, instructions:u, one pinned core, best of 3), scx vs the pin's
+  `local_operation`: half disk up at (40, 15) 346.0M vs 701.2M (0.49x), at (20, 30) 246.5M vs
+  774.3M (0.32x); rest up at (40, 15) 250.8M vs 1132.1M (0.22x), at (20, 30) 251.7M vs 1305.7M
+  (0.19x); rest down at (20, 30) 2060.8M vs 1496.8M (1.38x: about 70% is the op's own result
+  check, scx_check::cross::band::tube over the elliptic wall; declared slow-down).
+- Tests: `offset_step_walls::a_step_across_an_open_ellipse_arc_is_built` (5 cases, closed form,
+  Solid, faces). Removed: none.
+- sampled: none. retries: none. slow-downs: rest down 2 at (20, 30) is 1.38x the pin, in the
+  result check's band tube (refused before, so no case got slower; every other edge takes the
+  same route as before). solidcore bugs: none.
+  pin-shape: none.
+- Left: NURBS rails (open or closed).
