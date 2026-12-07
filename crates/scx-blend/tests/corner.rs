@@ -992,3 +992,51 @@ fn the_least_setback_at_a_60_degree_prism_corner_is_the_closed_form() {
         close(vertex_least(&body, p(15.0, H, 10.0), r).unwrap(), want);
     }
 }
+
+/// Three rounds of radii 1, 2 and 3 at a block corner, the 3 on each edge in turn: no sphere takes
+/// their sections, so the corner is set back and filled, as the pin's `create_corners` classifies a
+/// corner of unequal radii its Setback (its sphere-or-constant-radius corner patch,
+/// `make_analytic_corner_surface` falling back to `make_constant_radius_fillet`, is never reached
+/// here; pin-probed: 15 faces, 36 edges and 23 vertices in all six orders). A mirror image of the
+/// block maps one order onto another, so every order leaves the same solid, as the pin's does where
+/// the 3 is on the x edge (970.199456566 to 970.199456570). The three orders here put the 3 on each
+/// edge. Where the 3 is on the y or z edge the pin leaves 970.0713472 (`docs/12-solidcore-bugs.md`,
+/// `setback-corner-depends-on-edge-order`).
+#[test]
+fn three_unequal_rounds_at_a_corner_set_back_alike_in_any_order() {
+    let pin = 970.199_456_566_134;
+    for rs in [[1.0, 2.0, 3.0], [2.0, 3.0, 1.0], [3.0, 1.0, 2.0]] {
+        let body = block();
+        let [x, y, z] = corner_edges(&body);
+        let asks = [
+            ask(vec![x], rs[0]),
+            ask(vec![y], rs[1]),
+            ask(vec![z], rs[2]),
+        ];
+        let plan = planned(&body, &asks);
+        let corner = plan
+            .corners()
+            .iter()
+            .find(|c| c.blended().len() == 3)
+            .unwrap();
+        assert_eq!(
+            classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+            CornerRoute::ViaSetback {
+                event: CornerEvent::Ball,
+                why: SetbackWhy::UnequalSizes,
+                fallback: None,
+            }
+        );
+        let got = run(&body, &asks).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        assert_eq!(
+            [out.faces().len(), out.edges().len(), out.vertices().len()],
+            [15, 36, 23],
+            "{rs:?}"
+        );
+        // the fills of the different orders are not one patch: 3.7e-7 apart at most
+        let v = vol(out);
+        assert!((v - pin).abs() < 1e-6, "{rs:?} {v}");
+    }
+}

@@ -108,6 +108,7 @@ mod cone;
 mod cover;
 mod cylinder;
 pub mod datum;
+mod distance_floor;
 mod edit;
 mod enclose;
 mod error;
