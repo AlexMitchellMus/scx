@@ -288,6 +288,12 @@ pub struct Assembler<'a> {
 struct Fit<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    /// The gap refusal ([`BuildError::GapPastBody`]) the gaps already certified for an edge
+    /// ([`Assembler::held`]): the body is refused with it whatever the records do, so a face
+    /// that uses that edge is not fitted (PF1696).
+    held: Option<BuildError>,
+    /// The file's entity of each edge, to tell whether a face uses the held edge.
+    entities: BTreeMap<EdgeId, u64>,
 }
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
@@ -836,6 +842,8 @@ impl<'a> Assembler<'a> {
             Fit {
                 budget: &mut budget,
                 stop: cx.stop,
+                held: self.held.clone(),
+                entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
             },
         )?;
         self.orient(&shells)?;
@@ -1210,7 +1218,24 @@ impl<'a> Assembler<'a> {
             };
             match written {
                 Ok(r) => return Ok(r),
-                Err(PcurveWriteError::NeedsFit { .. }) if !fitting => fitting = true,
+                // The fit is the costly step (seconds where it cannot succeed, as for an edge
+                // far off its face), and a body whose gaps already refuse it is refused
+                // whatever the fit does: it names that refusal now rather than the fit's.
+                Err(PcurveWriteError::NeedsFit { .. }) if !fitting => {
+                    if let Some(held @ BuildError::GapPastBody { entity, .. }) = &fit.held
+                        && face
+                            .loops
+                            .iter()
+                            .flatten()
+                            .any(|(e, _)| fit.entities.get(e) == Some(entity))
+                        // a loop that does not close is the pin's first refusal, named
+                        // from the records as before
+                        && face.loops.iter().all(|l| loop_closes(l, ends))
+                    {
+                        return Err(held.clone());
+                    }
+                    fitting = true;
+                }
                 Err(PcurveWriteError::PoleNeedsEdge { lp, at }) => {
                     // The vertex between use `at - 1` and use `at` of the loop as written,
                     // which is the same joint of the file's loop.
@@ -2065,4 +2090,29 @@ fn edge_in_box(e: &EdgeIn) -> Option<Extent3d> {
         Point3::new(p.x.lo, p.y.lo, p.z.lo),
         Point3::new(p.x.hi, p.y.hi, p.z.hi),
     )
+}
+
+/// Whether each use of `uses` ends at the vertex the next starts at (the last at the first's).
+fn loop_closes(uses: &[(EdgeId, Sense)], ends: &BTreeMap<EdgeId, [VertexId; 2]>) -> bool {
+    let at = |&(e, s): &(EdgeId, Sense)| {
+        ends.get(&e).map(|v| {
+            if s == Sense::Forward {
+                *v
+            } else {
+                [v[1], v[0]]
+            }
+        })
+    };
+    let Some(first) = uses.first().and_then(at) else {
+        return false;
+    };
+    let mut from = first;
+    for u in uses.iter().skip(1) {
+        let Some(next) = at(u) else { return false };
+        if from[1] != next[0] {
+            return false;
+        }
+        from = next;
+    }
+    from[1] == first[0]
 }

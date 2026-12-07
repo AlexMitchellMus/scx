@@ -709,12 +709,15 @@ impl InsertError {
                     },
                 ..
             }
-            // the mixed corner's closed form reads a straight unblended edge; the pin's
-            // corner over a curved one is a route not built yet (row PF1602)
+            // the mixed corner's unblended edge neither a line nor a conic between analytic
+            // faces (row PF1602), or its pin-shaped patch folded over a curved one (row
+            // PF1683): routes not built yet
             | Self::CornerSolve {
                 cause:
                     CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
-                        step: crate::mixed::ThreeTwoStep::UnblendedNotLine { .. },
+                        step:
+                            crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
+                            | crate::mixed::ThreeTwoStep::Folded { .. },
                     }),
                 ..
             } => ErrorKind::Unsupported,
@@ -6989,7 +6992,9 @@ impl Insert<'_> {
                         },
                         [v0, v1],
                     ))?;
-                    self.draft.derive(id, Origin::Edge(f.edge()))?;
+                    // a rail lies on its support, not on the edge it is made along: it names the
+                    // support, so it is no piece of the blended edge (`Origin::Edge`, row PF1702)
+                    self.draft.derive(id, Origin::Face(r.face()))?;
                     // a piece of a rail run on across its unrolled support's seam is named on
                     // the face a length back (research 80, `BL45f`)
                     // the piece's pcurve owes the gap between the unrolled copy it was
@@ -7178,7 +7183,7 @@ impl Insert<'_> {
                     .and_then(|f| f.rails().get(at.rail).map(|r| (f, r)))
                     .ok_or(InsertError::Full)
             };
-            let (fa, ra) = rail(&m.a)?;
+            let (_, ra) = rail(&m.a)?;
             let support = ra.face();
             let (split, vertex) = match (m.a.end, m.b.end) {
                 (Some(k), None) | (None, Some(k)) => {
@@ -7208,7 +7213,8 @@ impl Insert<'_> {
                 }
                 _ => {
                     let id = self.draft.add_vertex(VertexRecord::new(m.point))?;
-                    self.draft.derive(id, Origin::Edge(fa.edge()))?;
+                    // where two rails meet: on their support (row PF1702)
+                    self.draft.derive(id, Origin::Face(support))?;
                     (vec![m.a, m.b], id)
                 }
             };
@@ -7434,7 +7440,8 @@ impl Insert<'_> {
         let id = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
-        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        // the pole rail lies on its support (row PF1702)
+        self.draft.derive(id, Origin::Face(r.face()))?;
         let (old, against) = self.rolls.replaced(r.face(), f.edge());
         self.replace_use(r.face(), old, &[], against)?;
         let face = r.face();
@@ -9300,9 +9307,15 @@ impl Insert<'_> {
                 Err(_) => continue,
             };
             let foot = inv.foot();
-            let past = !(foot.distance <= reach && interval.contains_value(foot.at, 0.0));
+            // a closed curve's foot on the turn of the edge's interval (a conic's angle comes
+            // back in its principal turn, which an edge's interval need not be)
+            let at = curve.domain().period().map_or(foot.at, |period| {
+                let mid = 0.5 * (interval.min() + interval.max());
+                foot.at + period * ((mid - foot.at) / period).round()
+            });
+            let past = !(foot.distance <= reach && interval.contains_value(at, 0.0));
             if best.is_none_or(|b| (past, foot.distance) < (b.0, b.1)) {
-                best = Some((past, foot.distance, foot.at, n.id));
+                best = Some((past, foot.distance, at, n.id));
             }
         }
         let Some((_, d, mut s, id)) = best else {
@@ -10957,7 +10970,8 @@ impl Insert<'_> {
         let id = self
             .draft
             .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))?;
-        self.draft.derive(id, Origin::Edge(f.edge()))?;
+        // made at the vertex, as every rib there is: no piece of the edge (row PF1702)
+        self.draft.derive(id, Origin::Vertex(at))?;
         Ok(id)
     }
 

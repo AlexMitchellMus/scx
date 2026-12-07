@@ -610,7 +610,7 @@ fn exact_fill(
 /// Pieces of the cubic Hermite fit of a pin tangent field (`approximate_tangent_field`, which
 /// is adaptive). On `box_diff_cyl` r1.0 the volume moves `1e-6` relative from 4 to 16 pieces
 /// while the cost is five times, so four.
-const FIELD_PIECES: usize = 4;
+pub(crate) const FIELD_PIECES: usize = 4;
 
 /// The pin's corner fill (`corner_blend_4` before WR-547 and WR-613): the bicubically blended
 /// Coons patch of the four sides (`v = 0`, `v = 1`, `u = 0`, `u = 1`), each one's cross
