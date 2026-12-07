@@ -85,6 +85,7 @@ mod segment;
 mod segment_closest;
 mod segment_curve;
 mod segment_measure;
+mod segment_piece;
 mod sketch_projection;
 pub mod spline;
 mod stack;

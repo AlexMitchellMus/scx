@@ -49403,6 +49403,20 @@ PF745's study left five runs of a block above the start face of the 0.75-turn th
 **Tests.** `scx-make/tests/screw_boolean.rs`, `blocks_above_the_start_face_of_a_three_quarter_turn_are_united` (36 runs: x 4, 4.5, 5; y 0, 0.5, 1; both z; both orders). No test is removed.
 
 sampled: none. retries: none. slow-downs: none added (no code change). pin-shape: none. solidcore bugs: none.
+## swap-gaps1 slice 1 as built (PF1640, 12-06): whether a cubic is a piece of another
+
+**Row.** PF1640 (tier P, SolidCraft swap gap, gist triage PF-new-g): SolidCraft finds the sketch spline a trimmed profile span came from with the pin's `Seg2::cubic_contains` (`prism/profile.rs`, #21076; called through `solidcore_ops::prism::cubic_contains` from the app's `find_free_form`). scx-planar had no such test.
+
+**Built.** `scx_planar::Segment::contains_piece(&Segment) -> bool` (new module `segment_piece.rs`), the pin's method whole: false unless both are `Segment::Cubic`; the piece's ends must lie in the span's control box within the tolerance; each end of the piece proposes span parameters, the Bernstein roots (`scx_algo::bernstein::bernstein_roots`, the pin's depth 48 and 128 halvings) of the coordinate that changes fastest along the piece there (the span's box diagonal where the piece's end leg vanishes), with the span's ends 0 and 1 always added; a pair `u != v` is accepted only when the blossom gives all four controls of the restriction to `[u, v]` within the tolerance (either direction). The tolerance is the pin's: 128 roundoff units of the span's largest coordinate (at least 1), capped at 1e-9. A root search that runs out only adds candidates, each still checked by the blossom. Exact up to that roundoff tolerance; nothing sampled. scx's `bernstein_roots` reports a split-point root once (the pin's reports duplicates); duplicates only repeat a candidate, so the answer is the same.
+
+- `pin solidcore::prism::profile::Seg2::cubic_contains -> scx_planar::segment_piece::Segment::contains_piece` (whole).
+- `pin solidcore_ops::prism::cubic_contains -> scx_planar::Segment::contains_piece` (whole; the forwarder is not needed).
+
+**Tests** (`scx-planar/tests/segment_piece.rs`): ported the pin PR's two tests on the containment itself: `a_cubic_cut_by_a_sketch_crossing_keeps_its_source` as `a_trimmed_cubic_is_a_piece_of_its_span_either_way_round` (its last step, two sources making the app's lookup ambiguous, is app logic in `find_free_form`, not portable to the kernel), and `a_trim_starting_near_a_coordinate_turn_keeps_its_source_in_both_directions` as `a_trim_starting_near_a_coordinate_turn_is_found_in_both_directions`. Added `the_contract_edges` (the span itself either way, a piece from the start, a piece running past t = 1, a piece of a different cubic, a line). Removed: none.
+
+**Cost.** A new query with no scx caller yet: no op cost changes. The work per call is the pin's (two root searches of a cubic, at most 128 halvings each, and up to four blossoms per candidate pair).
+
+sampled: none. retries: none. slow-downs: none (new query, no caller). solidcore bugs: none. pin-shape: none (a Bezier of higher degree could be tested by its blossom too; the pin tests cubics only, and no caller asks).
 
 ## boolean45 port slice 1 as built (12-06, area-boolean45-1): PF1647 cusp noisy seeds, partial
 
