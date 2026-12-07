@@ -1531,10 +1531,17 @@ fn rounded_revolve_operands() -> (Brep, Brep) {
 /// chart: the cut has no finding of `scx_check`'s import scope, keeps the contract, and has
 /// the unrounded profile's volume, 15724.04351, within the pin's 1e-3.
 ///
-/// Not yet the pin's answer (PF1731): the full scope finds two sampled `TrimShape`
-/// `Sharp` trims on the cut's new edges near (-6, 11.5, -12) and its mirror, and the cut has
-/// 16 faces and 42 edges where the pin has 18 and 43 (27 vertices both). The test holds
-/// those as they are, so a change to either fails it.
+/// The slot's side edges at x = +-6 touch the tool's r 6 cylinder at their top vertices
+/// (+-6, 11.5, -12); the rounding leaves each crossing the cylinder 3e-5 below. The walls'
+/// sections end at those vertices on both sides, as the pin's do (PF1731: the +x one used to
+/// end at a vertex of its own with a 3e-5 stub edge beside it), each recording the spread.
+/// The cut has 16 faces, 41 edges and 26 vertices where the pin has 18, 43 and 27: the pin
+/// also splits the tool's cylinder and r 1 torus at their seam (a seam line, a seam circle
+/// and one vertex), which scx's periodic faces do not need.
+///
+/// Not yet the pin's answer: the full scope still finds two sampled `TrimShape` `Sharp`
+/// trims, one on each side, where each section's trim turns sharply at the crossing the
+/// rounding made. The test holds them, so a change fails it.
 #[test]
 fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
     let (part, tool) = rounded_revolve_operands();
@@ -1572,5 +1579,15 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
         .count();
     assert_eq!((sharp, full.list.len()), (2, 2), "{full:?}");
     let counts = [cut.faces().len(), cut.edges().len(), cut.vertices().len()];
-    assert_eq!(counts, [16, 42, 27]);
+    assert_eq!(counts, [16, 41, 26]);
+    // Each side's top vertex is the only vertex within 1e-4 of the touch: no stub beside it.
+    for x in [-6.0, 6.0] {
+        let top = scx_num::vector3d::Point3::new(x, 11.5, -12.0);
+        let near: Vec<f64> = cut
+            .vertices()
+            .map(|v| v.point().distance(top))
+            .filter(|&d| d < 1e-4)
+            .collect();
+        assert_eq!(near, [0.0], "x {x}");
+    }
 }
