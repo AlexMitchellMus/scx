@@ -56542,6 +56542,55 @@ module; `repin_shells::a_closed_shell_thicker_than_the_chamfers_round_a_top_has_
 is no longer ignored and builds to its closed form. The tangent-sector check on the rails is the
 strip-to-neighbour normal angle within `scx_local::TANGENT_ANGLE` (planes only).
 
+## ledger-io-4 slice 3 as built (12-06)
+
+Test-only slice: finish_as_given's repin PRs walked one at a time, and face_pcurves' #25659.
+Every new pin function in #26232 #26133 #26236 #26325 #25903 #25820 #25988 #25463 #25648 and
+#25659 is already in the ledger (ported, replaced or not-needed). #26232, #25820, #25988 and
+#25463 had their tests in scx already, and #26325 has none. The rest are ported here, each
+asserting truth: counts, a clean import check, and the closed-form volume or area.
+
+- #26133 `a_closed_circle_beside_a_quarter_line_keeps_one_edge_and_checks_cleanly` (tp_step):
+  one face, edge and vertex at the file's point, nothing raised, area `pi r^2` to 1e-10.
+- #25648 `a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face` and
+  `..._on_a_circle_off_its_cap_...` (tp_step). Only the lifted edges are raised, to exactly
+  `lift`. The volume is within the top's area times `lift`. The pin's assertion is on vertex
+  tolerance. scx records no vertex accuracy, because the check holds a vertex as a ball and an
+  edge as a tube whose distances add (scx-check gaps), so the corner is covered by design.
+- #25903 `a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes` (tp_step).
+  This is written as STEP, not on the assembler: one conical face carries a VERTEX_LOOP apex
+  and three circles. It splits into two bands (`Note::BandsSplit`), giving 6 faces, and the
+  volume is a cone plus a cylinder plus a frustum.
+- #25659 `rational_bspline_revolution_halves_are_built_on_their_one_surface` (analytic). The
+  cylinder, cone, sphere-belt and torus halves are recognised as their quadric, with deviation
+  under 1e-9. Volumes are in closed form. Difference from the pin: the parabolic barrel stays on
+  the file's exact spline halves, where the pin builds a `PlacedRevolution`. It is still clean
+  and of exact volume. Its seam edges are `Fitted` with a proved bound of 2.6e-6 mm, although
+  the profile is exactly the surface's u = 0 iso line. That bound is loose but not wrong.
+
+Not ported: the OFFSET_SURFACE part of #25659's test, `swept::map_surface` on an offset barrel.
+That is pin-internal, and scx's `a_side_on_an_offset_of_a_revolved_spline_is_built` covers the
+read.
+
+## ledger-io-4 slice 4 as built (12-06)
+
+- `solidcore_convert::blend::net`: unmapped, now replaced by
+  `scx_import_sc::build::geom::nurbs_surface`. Its only pin caller is
+  `blend_definition::offset_bound`, ported as `scx_import_sc::build::offset_bound`.
+- One gap was found and closed. A net whose rows differ in length, but whose points still fill
+  the first row's shape, was read as a different net. `offset_bound`'s net is not validated as
+  a record is, so this could happen. It is now refused with `StructureCause::RaggedNet`, as the
+  pin's `None` refuses it. Test: scx-import-sc `an_offset_bound_on_a_ragged_net_is_refused`.
+  The cost is one pass over the rows' lengths.
+- `swept::map_surface_in` and `swept::offset` are now ported, covering the #25659 delta.
+  - Quadric revolutions written as B-splines are recognised at the read.
+  - A general revolution keeps its exact file net. It is read as a revolution only where
+    faces merge, through `same_revolution` and `as_revolution` on NURBS nets.
+  - So the pin's import-time `PlacedRevolution` and its raw-basis offset fallback have no
+    scx twin.
+- `open_or_closed` stays partial. Its #26236 delta is the `straight_spline` branch, which
+  belongs to that row's owner.
+- `seat_seam_trims` stays partial: the sliver-inside-the-base-period seam, with no traced case.
 ## ledger-ssi-4 port slice 1 as built (12-06, area-ledger-ssi4-1): PF1894 part 1, the contact at its proved tangency; surface_drop_lib pole rows
 
 - **PF1894 diagnosis.** #21215 shelled 6 (`offset_tube_flare`) refuses edge 16 (the tube's and the flare's top-left round offsets) at the field path's `valley::chains` (`field::traced`), at a square 1.5e-3 along y from (9.414, -80, 93.414). There the flare's round (a cylinder along its ruling (-28, -70, 28)) has the tube's normal (the ruling's lean is square to the direction 45 degrees past the round's start), so the two offsets touch: a common tangency, its relative second fundamental form indefinite (the tube's offset r 2 against the flare's offset within 0.08 of its focal distance, height Hessians about [-0.5, 0, 0] and [-12.5, 7.07, -4.0], det about -2). `touch_end` classified it `Undecided`: its Hessians were enclosed over the node's reach (1.5e-3, the square's distance), and over that box the flare offset's chart is not proved (its least stretch is small, so the uv box is wide). Over boxes of 1e-5 and less the form is proved indefinite.
