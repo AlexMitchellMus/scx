@@ -853,9 +853,9 @@ fn a_holed_block_rounded_all_round_shelled_past_its_rounds() {
 
 /// A 30 x 20 x 10 block, its front top edge (y = 0, z = 10) rounded by a G2 smooth section
 /// of size `s` (the pin's `Blend::Curvature`), its other top edges by 1: `mode` 0 the G2
-/// round first (the pin builds it: 5883.1321266225759), 1 the rounds first, 2 in one call.
+/// round first (the pin builds it: 5883.3238673023207, record order), 1 the rounds first, 2 in one call.
 /// Shelled -2, the r1 rounds collapse beside the G2 round, a procedural neighbour of theirs
-/// (`edgeuse_across_collapsed_face`); the pin's cavity is 2473.3334963843085 (row PF2002).
+/// (`edgeuse_across_collapsed_face`); the pin's cavity is 2473.3334963843072 (row PF2002).
 fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
     let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
         .unwrap()
