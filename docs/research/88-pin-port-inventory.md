@@ -52450,3 +52450,21 @@ Row PF1749 (TG51). A tube r 10 x 40 with a NURBS wall, less and inside a crossin
 - Cost (instructions:u, one pinned core, best of 3; the two unions only: the test less a run that stops before them). Branch 95.26G for both orders; main refuses both at 96.85G (the whole test 117.94G on main, 116.35G on the branch). Pin 5.76G + 5.83G = 11.59G: scx is 8.2x the pin. Profile of the scx unions: NURBS enclosures (`scx_nurbs_surface::enclose` homogeneous/taylor/quotient, interval mul) and Bernstein products, i.e. the NURBS x NURBS face pairs of the coincident walls (the SD13 / PF1243 cost), not the carried pcurves. Left to PF1243 (next slice).
 
 retries: none. slow-downs: none added (branch op 1.6% under main's refusal); the built op is 8.2x the pin, an existing NURBS x NURBS face-pair cost (SD13 / PF1243). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## boolean-pf3 slice 2 (12-06, area-boolean-pf3-2): PF803 found fixed on main; PF1243 profiled, not built
+
+**PF803** (block 5..7 united with the half-turn square thread, thread first: 313M against the pin's 103M at the old pin). Measured again: instructions:u, one pinned core, best of 3, op only (the run less a run that makes both bodies and stops). scx at main ef3c03afc plus slice 1 (no change on this path), the pin at 303f928276 (`screw_sweep_with` Pieces walls, tolerance 1e-5, and `make_box` set on the side the thread leaves, so the two share no volume).
+
+| order | pin | scx |
+|---|---:|---:|
+| thread first | 142.7M | 68.4M (0.48x) |
+| block first | 1245.6M | 85.9M (0.07x) |
+
+Both build at `5.5 pi + 2` = 19.278759594743867 (pin and scx alike). The row's excess went with the PF745/PF800 era fixes. Close PF803 with no code.
+
+**PF1243** (NURBS x NURBS face pairs for closed tools). Profiled on slice 1's case (the union of the two halves of a cut NURBS tube, one union 2.1 to 3.5 s, 47.6G against the pin's 5.8G):
+- About half is stage 1's edge-on-face contacts (`contact::ef` -> `scx_surface::intersect_curve_ranged` -> `nurbs_hits` global search with Newton feet), about half stage 4's face pairs, a little `judge`/`runs_along`.
+- Stage 4: six NURBS x NURBS pairs go to the general intersector; none is read (`reading::Readings::intersect` answers `None`). The three costly ones (0.4 to 0.67 s each, 3 branches) are the two halves' pieces of the same r 10 wall: coincident, but `own_uv` reads a coincident pair only when at most one side is a net going half way round or more, and here both do. The other three (r 10 against r 6, 20 to 40 ms) are unequal crossing cylinders, whose closed form is a fitted quartic and so not read either.
+- So the cheap target is a coincident pair of whole-turn nets on one recognised cylinder (walk both polygons into their nets' uv, as `round_pieces` does for one side), then closed-form edge feet on a read cylinder in `contact::ef`. Both are new routes past what PF907 built; per the row they wait for parity unless a real case times out. No code in this slice.
+
+retries: none. slow-downs: none added. sampled: none. pin-shape: none. solidcore bugs: none.
