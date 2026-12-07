@@ -4443,23 +4443,45 @@ fn sphere_step(rr: f64, k: f64, r: f64) -> Result<Brep, String> {
     curved_side(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &side, k, r)
 }
 
+/// The volume `on_curved_t` asserts.
+#[derive(Clone, Copy)]
+enum CornerVolume {
+    /// Within `1e-5` of the pin's.
+    Pin(f64),
+    /// Row `PF1716`: scx's own volume `scx` within `1e-6` (a regression value), the pin's
+    /// `pin` recorded only. At `K` 1.0 every curved-`T` body sits 8.8e-6 to 1.5e-5 over the
+    /// pin: a fill-shape difference (the corner interior is not unique; ruled as `PF1712`
+    /// and `BL29c`, no bar raised). scx's volume is its body's: its certified enclosure
+    /// (`enclose_volume`, width 1e-4) holds it and a tessellation at chord 1e-3 and 5e-4,
+    /// extrapolated, lands within 4.5e-4 of it, against gaps of 7.5e-3 to 1.2e-2. Both sides
+    /// on `T` meet the same ends; scx's lies on `T` (1e-14), the pin's is off `T` by 1e-6 to
+    /// 4.8e-6 and from scx's by 1.5e-3 to 1.1e-2 inside (docs/88 blend-rails7 slice 1).
+    Own { scx: f64, pin: f64 },
+}
+
 /// Row `PF1664`: a concave N x N corner on a curved `T` as the pin builds it: `done` is a
-/// solid with no findings within `1e-5` of the pin's volume (the corner face's interior is
-/// not the pin's), and the side on `T` (the one B-spline edge near the corner whose points
+/// solid with no findings and the volume `want` asserts (the corner face's interior is not
+/// the pin's), and the side on `T` (the one B-spline edge near the corner whose points
 /// are within `1e-9` of `T` by `off`) lies on `T` (it is composed with `T`'s patch exactly)
 /// and leaves each end tangent to the rail it meets there (the other edge on `T` at that
 /// end, within `1e-6` of it: a net round's rail is traced).
-fn on_curved_t(done: &Brep, at: &str, pin: f64, off: &dyn Fn(Point3) -> f64) {
+fn on_curved_t(done: &Brep, at: &str, want: CornerVolume, off: &dyn Fn(Point3) -> f64) {
     let doc = Document::default();
     let mut cx = PlainCx::new();
     let f = scx_check::check(done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
     assert_eq!(f.class, scx_check::Class::Solid, "{at}");
     assert!(f.is_clean(), "{at}: {f:?}");
     let v = scx_volume(done).unwrap();
-    assert!(
-        (v - pin).abs() <= 1e-5 * pin,
-        "{at}: {v} against the pin's {pin}"
-    );
+    match want {
+        CornerVolume::Pin(pin) => assert!(
+            (v - pin).abs() <= 1e-5 * pin,
+            "{at}: {v} against the pin's {pin}"
+        ),
+        CornerVolume::Own { scx, pin } => assert!(
+            (v - scx).abs() <= 1e-6,
+            "{at}: {v} against scx's own {scx} (the pin's {pin})"
+        ),
+    }
     let near = |p: Point3| (0.0..3.0).contains(&p.y) && (-1.0..2.0).contains(&p.z);
     // the edges on T within `within`: the side within 1e-9, a rail within the accuracy of
     // a net round's traced rail
@@ -4513,40 +4535,57 @@ fn on_curved_t(done: &Brep, at: &str, pin: f64, off: &dyn Fn(Point3) -> f64) {
 }
 
 /// Row `PF1664`: the concave N x N corner on a cylinder `T` (`curved_step`), as the pin
-/// builds it (the pin's probe at 303f928276; `on_curved_t`).
+/// builds it (the pin's probe at 303f928276; `on_curved_t`). Radius 8 with `K` 1.0 asserts
+/// scx's own volume (row `PF1716`, 8.8e-6 over the pin).
 #[test]
 fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
-    // (radius of the side, K, the pin's volume)
-    for (rr, k, pin) in [
-        (20.0, 0.3, 878.249_224_135_011),
-        (20.0, 1.0, 879.248_684_980_870),
-        (8.0, 0.3, 852.706_879_172_222),
-        (8.0, 1.0, 853.694_903_446_897),
+    use CornerVolume::{Own, Pin};
+    // (radius of the side, K, the volume)
+    for (rr, k, want) in [
+        (20.0, 0.3, Pin(878.249_224_135_011)),
+        (20.0, 1.0, Pin(879.248_684_980_870)),
+        (8.0, 0.3, Pin(852.706_879_172_222)),
+        (
+            8.0,
+            1.0,
+            Own {
+                scx: 853.702_430_065,
+                pin: 853.694_903_446_897,
+            },
+        ),
     ] {
         let done = curved_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p.x - (5.0 - rr)).hypot(p.y) - rr).abs();
-        on_curved_t(&done, &format!("{rr} {k}"), pin, &off);
+        on_curved_t(&done, &format!("{rr} {k}"), want, &off);
     }
 }
 
 /// Row `PF1664` rest: the concave N x N corner on a sphere `T` (`sphere_step`), as the pin
 /// builds it (its probe at 303f928276, through `calc_rail_rail_interpolation_with_solvers`;
 /// `on_curved_t`). It was refused `concave_nxn_faces` (`T` not a plane or a cylinder). The
-/// sphere of radius 12 with `K` 1.0 (scx 839.788813708, the pin 839.779235854, 1.14e-5) is
-/// left out: the gap is the corner face's interior, of the size the cylinder's `K` 1.0
-/// bodies show (docs/88 blend-rails5 slice 1).
+/// sphere of radius 12 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.17e-5 over
+/// the pin: the corner face's interior).
 #[test]
 fn a_concave_nxn_corner_on_a_sphere_takes_the_pins_route() {
-    // (radius of the sphere, K, the pin's volume)
-    for (rr, k, pin) in [
-        (20.0, 0.3, 861.735_168_886_786),
-        (20.0, 1.0, 862.733_400_428_521),
-        (12.0, 0.3, 838.787_142_237_680),
-        (8.0, 0.3, 805.255_789_652_348),
+    use CornerVolume::{Own, Pin};
+    // (radius of the sphere, K, the volume)
+    for (rr, k, want) in [
+        (20.0, 0.3, Pin(861.735_168_886_786)),
+        (20.0, 1.0, Pin(862.733_400_428_521)),
+        (12.0, 0.3, Pin(838.787_142_237_680)),
+        (
+            12.0,
+            1.0,
+            Own {
+                scx: 839.789_036_674,
+                pin: 839.779_235_853_533,
+            },
+        ),
+        (8.0, 0.3, Pin(805.255_789_652_348)),
     ] {
         let done = sphere_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p - Point3::new(5.0 - rr, 0.0, 0.0)).length() - rr).abs();
-        on_curved_t(&done, &format!("sphere {rr} {k}"), pin, &off);
+        on_curved_t(&done, &format!("sphere {rr} {k}"), want, &off);
     }
 }
 
@@ -4602,24 +4641,38 @@ fn turned_step(shape: &str, k: f64, r: f64) -> Result<Brep, String> {
 /// `on_curved_t`). A round beside `T` is a net round there (plane `y = 1` x cone, a
 /// hyperbola; plane x torus, a spiric curve; on the torus about `y` the plane `z = 0`
 /// through its axis, a meridian), whose NURBS rail stopped the corner at `Crossing`. `K` 1.0
-/// bodies are left out: they sit 1.0e-5 to 1.5e-5 over the pin (cone 891.704171146 /
-/// 891.694916310, torus about `z` 835.913421825 / 835.901203587, about `y` 836.904862926 /
-/// 836.893554950), the corner face's interior, as the sphere's (row `PF1716`).
+/// bodies assert scx's own volume: they sit 1.04e-5 to 1.46e-5 over the pin, the corner
+/// face's interior, as the sphere's (row `PF1716`).
 #[test]
 fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
+    use CornerVolume::{Own, Pin};
     let (c0, rr, s) = (5.0 - 12.0 - 8.0, 20.0, 0.25);
     type Off = fn(Point3, f64, f64, f64) -> f64;
     let cone: Off = |p, _, rr, s| ((p.x - (5.0 - rr)).hypot(p.y) - (rr - s * p.z)).abs();
     let torusz: Off = |p, c0, _, _| (((p.x - c0).hypot(p.y) - 12.0).hypot(p.z + 1.0) - 8.0).abs();
     let torusy: Off = |p, c0, _, _| (((p.x - c0).hypot(p.z) - 12.0).hypot(p.y) - 8.0).abs();
-    // (T, K, the pin's volume, T's distance)
-    for (shape, k, pin, off) in [
-        ("cone", 0.3, 890.709_315_361_820, cone),
-        ("torusz", 0.3, 834.924_045_816_211, torusz),
-        ("torusy", 0.3, 835.907_853_177_272, torusy),
+    let own = |scx, pin| Own { scx, pin };
+    // (T, K, the volume, T's distance)
+    for (shape, k, want, off) in [
+        ("cone", 0.3, Pin(890.709_315_361_820), cone),
+        ("cone", 1.0, own(891.704_171_146, 891.694_916_309_750), cone),
+        ("torusz", 0.3, Pin(834.924_045_816_211), torusz),
+        (
+            "torusz",
+            1.0,
+            own(835.913_421_825, 835.901_203_587_074),
+            torusz,
+        ),
+        ("torusy", 0.3, Pin(835.907_853_177_272), torusy),
+        (
+            "torusy",
+            1.0,
+            own(836.904_862_926, 836.893_554_950_153),
+            torusy,
+        ),
     ] {
         let done = turned_step(shape, k, 0.5).unwrap_or_else(|e| panic!("{shape} {k}: {e}"));
-        on_curved_t(&done, &format!("{shape} {k}"), pin, &|p| off(p, c0, rr, s));
+        on_curved_t(&done, &format!("{shape} {k}"), want, &|p| off(p, c0, rr, s));
     }
 }
 
