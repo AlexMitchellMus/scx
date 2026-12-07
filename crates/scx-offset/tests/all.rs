@@ -4,6 +4,7 @@
 
 mod ball_pin;
 mod chamfers_consumed;
+mod crossing_lenses;
 mod crossing_loops;
 mod draft_edge_flip;
 mod draft_notch;

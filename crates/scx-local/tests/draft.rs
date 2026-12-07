@@ -885,10 +885,15 @@ fn a_draft_through_a_nurbs_walled_hole_is_refused_naming_both() {
 /// wall's section is traced; but over the hole (y <= 4, z <= 20) the side stays at
 /// x >= 40 - 0.08 (2.4 + 16) > 38, so none meets inside both faces:
 /// V = 32000 - 80 - 0.08 (0.6 * 16000 + 0.8 * 8000) = 30640. At `tan phi = 0.15` the side
-/// reaches x = 37.24 over the hole: refused, naming a wall.
+/// reaches x = 37.24 over the hole and opens it near the top: the pin refuses that
+/// (`BreaksThrough`); scx builds it since its crossing loops resolve a face that comes apart
+/// (ledger-offset-13 slice 1, #26597), the block less the side's wedge and less the hole's
+/// part on the solid's side, `32000 - 80 - 0.15 (0.6 * 16000 + 0.8 * 8000)` plus the hole's
+/// part past the side, `integral_2^4 0.06 ((0.4 + 0.09 y) / 0.12)^2 dy = 11.29 / 3` (Simpson,
+/// exact for the quadratic).
 #[test]
 fn an_oblique_draft_past_a_nurbs_walled_hole_traces_and_keeps_clear() {
-    let (body, side, walls) = square_holed(36.0, 2.0);
+    let (body, side, _) = square_holed(36.0, 2.0);
     let n = neutral([0.0; 3], [0.0, 0.6, 0.8]);
     let theta = |tan_phi: f64| fmath::asin(0.8 * fmath::sin(fmath::atan(tan_phi)));
     let done = drafted(&body, &[side], &n, up(), theta(0.08), 30640.0);
@@ -903,13 +908,14 @@ fn an_oblique_draft_past_a_nurbs_walled_hole_traces_and_keeps_clear() {
         done.report.work,
         replaced.report.work
     );
-    let DraftRefusal::BreaksThrough { face, hole: g, .. } =
-        refusal(draft(&body, &[side], &n, up(), theta(0.15)))
-    else {
-        panic!("not a break-through");
-    };
-    assert_eq!(face, side);
-    assert!(walls.contains(&g), "{g:?}");
+    drafted(
+        &body,
+        &[side],
+        &n,
+        up(),
+        theta(0.15),
+        32000.0 - 80.0 - 0.15 * (0.6 * 16000.0 + 0.8 * 8000.0) + 11.29 / 3.0,
+    );
 }
 
 /// `LO11n` truth with a NURBS top: the square-holed block of the test above with its top also

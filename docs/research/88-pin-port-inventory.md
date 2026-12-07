@@ -57380,6 +57380,44 @@ Ledger slice. No code changed.
   - scx has one budget mechanism: `volume_sign` takes the build's `Budget` and `Stop` and stops with a typed refusal when it is spent. An up-front estimate would be a second, guessed budget.
   - If a case shows the budget spent where the pin refused fast, it gets an SD row.
 - sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-13 port slice 1 as built (12-07)
+
+The pin's #26597 (solidcraft #25317) in `scx_local::crossing::resolve_face`: a chamfered hole
+near a block's corner, its chamfer moved out past the side walls.
+
+- **One stretch along several walls** (`cut_passing_walls` at 303f928276): `lens_kind` keeps
+  each stretch's walls in order; one stretch may run along several walls, contiguous, across
+  one wall (`Lens::Cut { walls: [Vec<FaceId>; 2], .. }`). A wall revisited or shared between
+  the two stretches is refused as the pin refuses it (`Unmerged`); both stretches over several
+  walls is refused too (left). `meet_along`: per pair of neighbouring walls, the junction is the
+  hit (`Work::hit`) of their shared edge, hanging into the lens, on the one wall's surface,
+  inside the edge; per wall, the leg is the one run (`chain::runs`) of the section of the one
+  wall and that wall between its ends, leaving the face on the lens's side and on both walls'
+  regions. The legs in turn are the meet (the pin's pool of meets chained by end adjacency).
+- **Cut per wall** (`cut_wall`): each side's walls are rerouted along their own legs
+  (`rerouted` returns how many meet edges a wall uses; the walls of a side together use each
+  once).
+- **A hanging seam crossed inside a piece**: the cone's seam vertex lies on the cut-off rim;
+  the meet crosses the seam inside a piece, which is parted there (`Curve::meetings`), and the
+  seam is cut at the junction as other hanging edges are.
+- **A face that comes apart** (`resolve_crossing_loops_of_face`, the pin's one face per outer
+  loop): the top face cut by two lenses (moves 1.6 and 2.0) keeps two counter-clockwise loops;
+  the first stays the face, each other a new face on the same plane (`Origin::Face`). A hole
+  goes with the one loop round it, beyond the pin, which refuses holes there
+  (`ComesApartAroundHole`, for want of `MakeFaceFromLoopOnFace`).
+- **Tests** (`scx-offset/tests/crossing_lenses.rs`, new): moves 1.6, 2.0 (two lenses on the one
+  cone) and 2.5 (one lens over the corner edge) build solids at the closed form (the block less
+  the moved hole, by radius: the disc's area within the block, 32-point Gauss on
+  `s^2`-substituted pieces split at the area's breaks), to 1e-8; moved 0.7071 the rim passes
+  9.6e-6 from both walls and is refused `WallsTouch`, as the pin refuses it.
+- **Ledger:** `cut_wall` partial -> ported; `cut_passing_walls`,
+  `resolve_crossing_loops_of_face`, `cut_at_crossings_refusing_touch` stay partial with notes
+  (left: both stretches over several walls; #26798, a one-loop face sharing an edge left to the
+  merge: the notch under a round shelled open-top is still refused `TopologyChanges`; a loop
+  crossing itself).
+- sampled: none. retries: none. slow-downs: one meeting search per hanging edge and piece of a
+  cut lens's meet (`// perf:`), only where a lens is cut. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-16 port slice 1 as built (12-06, area-ledger-blend-16): check_conic_room, two_offsets and fit_size rows
 
 The pin's `check_conic_room` (`session/two_offsets.rs`, #15243 via #26150) is ported in
