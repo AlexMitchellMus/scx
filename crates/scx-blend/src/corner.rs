@@ -552,7 +552,10 @@ pub fn classify(
         {
             via(event, SetbackWhy::SizeNotRadius)
         } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
-            && opts.turn_at(blended, v) == TurnChoice::Mitre
+            && matches!(
+                opts.turn_at(blended, v),
+                TurnChoice::Mitre | TurnChoice::Auto
+            )
             && blended
                 .iter()
                 .all(|&e| ask(e).is_some_and(|a| matches!(a.section, Section::Smooth { .. })))
@@ -567,7 +570,10 @@ pub fn classify(
             // (row `PF1971`, from PR #1 by `@AlexMitchellMus`): the two nets' rib
             // ([`crate::turn::net_mitre`]), as asked, not a setback fill. The pin refuses it
             // (`NotSolid`); the mitre is the body less both rounds' regions cut on the
-            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`).
+            // bisector, at the closed form for a box's turn (`g2_turn_mitre.rs`). Auto takes
+            // it too (PF1969): the swept turn takes no smooth section, and the setback fill
+            // at a turn is tangent only, so the mitre is the one route that keeps the
+            // rounds' order of contact; decided here, before anything is built.
             CornerRoute::Built(event)
         } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
             via(event, SetbackWhy::Section)

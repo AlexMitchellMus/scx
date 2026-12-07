@@ -60052,6 +60052,37 @@ an S-bend, a cubic with an inflection seen along the slide, or a hook stayed `Sl
   that reaches a side edge, once per ask (cached); about 92 budget units on the #13911
   chamfers. solidcore bugs: none. pin-shape: none.
 
+## ledger-blend-51 slice 3 as built (12-07, area-ledger-blend51-3): G2 rounds at a turn (PF1969)
+
+PF1969: the 40 block's two top edges that meet at a corner, rounded r 2 with the order-2 section under `TurnChoice::Auto` (the default), took the n-sided setback fill, which removed 72.610346321 with 4 fill faces and was G1 at a seam (a curvature jump of 3.35/mm, 1.53/mm on the rails). `n_sided_curvature` makes the patch tangent only and measures the jumps: no route of `setback_fill_g2` ever gave G2, and every `SmoothOrder` is G2 or more.
+
+The pin: `Blend::Curvature` 2 at that turn is refused, `NotSolid` under Mitre and Auto, `CornerRefused` with a setback of 3 or 5 asked (probe at 303f928276; `classify_setback` takes only corners whose every edge is blended).
+
+Ruling 12-07 (coordinator):
+- Auto at a turn of smooth-section rounds takes the mitre of PF1971 (`turn::net_mitre`) wherever `turn::closes` holds. This is decided in `classify` with the Mitre case, and it is not a retry: the swept turn takes no smooth section.
+- The G1 setback fill is no longer offered to Gⁿ rounds at a turn or a join. Where no G2 route is left (the mitre does not close, or a setback is asked), `corner_fill` refuses with `FillError::TangentOnly`. This is decided before any work and reported as `InsertError::ViaSetback`, as the pin refuses.
+- `setback_fill_g2` is removed.
+
+40 block, before and after:
+- Before: Auto built the fill, removing 72.610346321, G1 at a seam.
+- After: the mitre, no fill, 8 faces, the same body to 1e-12 as the asked Mitre. That is the closed form `2 A (40 - s)` of `g2_turn_mitre.rs`, with every rail proved G2.
+
+Cost (instructions:u, op minus skip): 18.39G before (fill) and 16.12G after (mitre). The pin refuses.
+
+Rig: one corner in the whole rig takes the new Auto mitre. It is in `fillets/cov-fillet-g2-corner-beside-a-cylinder#3` (vertex 3), whose result does not change: it is still refused at its corner beside the cylinder (`BelowG2`, as the pin refuses). The rig counts are unchanged.
+
+Tests:
+- Added `g2_turn_mitre::a_g2_turn_left_to_auto_is_the_mitre`, `g2_turn_mitre::a_setback_asked_at_a_g2_turn_is_refused` and `fill::tests::g2_rounds_at_a_turn_are_refused_before_any_work`.
+- Removed on purpose, because they proved behaviour of the G1-only fill, which is now gone:
+  - `g2_turn_mitre::a_g2_turn_left_to_auto_keeps_its_fill`: Auto at a G2 turn took the setback fill.
+  - `fill::tests::each_g2_side_of_a_turn_is_the_rounds_section_with_zero_curvature_at_its_feet`: the turn fill's sides were the rounds' Gⁿ sections, of zero curvature at the feet.
+  - `fill::tests::a_g2_turn_repeats_to_the_bit_and_the_budget`: the turn fill was deterministic.
+
+Ledger: the `blend_setback` rows' note now says that `setback_fill_g2` was removed.
+
+docs/12 `g2-turn-refused`.
+
+sampled: none. retries: none. slow-downs: none (the mitre is cheaper than the fill was). solidcore bugs: `g2-turn-refused` (new). pin-shape: none.
 ## ledger-blend-57 port slice 1 as built (12-06, area-ledger-blend57-1): rounds at a bevel whose supports both bend (#19144)
 
 The branch left on `calc_rail_limited_fillet_pair` and `split_end_rail` was named "two analytic chamfers at a bevel", with no built case. The pin's built case for it is #19144's: two analytic rounds, not chamfers (`wr697_ball_corner.rs` `rounds_follow_a_three_degree_crease_in_both_supports`). A 20 mm box is cut so that its side wall and its bottom each bend by `a` at `y = +-1/2`, and the three edges on `x + z = 20` are rounded together. The two side links share no support, and each pair of side rails reaches the bend apart, so both ends of the seam between the flat round and each inclined round split. The pin cuts the deeper round's side gap by the shallow round's side face, from the side rail's crossing with the other round.

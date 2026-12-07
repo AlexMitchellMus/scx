@@ -201,6 +201,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
+- [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
 
 **Suspected**
 
@@ -1788,6 +1789,17 @@ Evidence: `crates/scx-blend/tests/end_face_mitre.rs` (`unequal_rounds_whose_rail
 - scx: takes the split out for equal chamfers too where the chain is collinear pieces on one plane face beside one cone surface, decided before the build (ruling 12-07); the chamfer then meets one cone face. Same volumes to 1e-9, full check Solid at all three. Before, 1.5 and 2 were refused (the cone wall's region takes one edge).
 
 Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_ruling_build_the_whole_ruling_s`); research 88, "ledger-blend-51 slice 2 as built". Current pin.
+
+### `g2-turn-refused`
+
+**Two curvature-continuous rounds turning at a sharp edge: solidcore refuses them, with the mitre asked or left to Auto; scx builds the mitre, G2 on every rail.**
+
+- Input: the block `[-20, 20]^3` (or `[0, 40]^3`), its two top edges that meet at a corner rounded `r` 2 with the order-2 section at the equal-area fullness, the upright edge there left sharp.
+- Truth: the mitre is the block less both rounds' regions, each cut on the plane bisecting the turn, so it removes `2 A (40 - s)` (`A` the section's area, `s` its centroid's distance from the wall, both read from one round alone); the rounds' rails are G2 to the faces by the section's construction.
+- Pin (303f928276, probe): `Blend::Curvature` at 2 refuses `NotSolid` under `Turn::Mitre` and `Turn::Auto`, and `CornerRefused` with a setback of 3 or 5 asked at the corner. `Blend::Round` builds the mitre at the closed form, 67.905624994.
+- scx: builds the mitre at the closed form under Mitre (row `PF1971`) and Auto (row `PF1969`, ruling 12-07), no fill, every rail proved G2. Before PF1969, Auto took the n-sided setback fill, which is tangent only (a curvature jump of 3.35/mm at a seam under a G2 ask); a setback asked at such a turn is refused, as the pin refuses it.
+
+Evidence: `crates/scx-blend/tests/g2_turn_mitre.rs`; research 88, "ledger-blend-51 slice 3 as built".
 
 ## Suspected
 
