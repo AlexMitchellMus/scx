@@ -1977,6 +1977,20 @@ impl<'s> System<3> for Iso<'s> {
             other: self.other.near(x[1], x[2])?,
         })
     }
+
+    /// The other surface's normal at the box's middle, `S_s x S_t` (`solve` module docs,
+    /// "Apart along a combination"): along it the system is the line's distance from that
+    /// surface, which `s` and `t` move only at second order there. An edge beside a curve
+    /// of intersection a few tolerances off along its whole length is then dropped once the
+    /// box is narrow across the curve to the root of the gap over the surface's curvature,
+    /// not to the gap itself (row PF1813).
+    fn combination(&self, at: &Enclosed<3>) -> Option<[f64; 3]> {
+        let [_, s, t] = at
+            .columns
+            .map(|c| Vec3::new(c[0].mid(), c[1].mid(), c[2].mid()));
+        let n = s.cross(t);
+        (n.length_squared() > 0.0).then_some([n.x, n.y, n.z])
+    }
 }
 
 /// [`Iso`] expanded at a box's middle (the line's fixed parameter stays one point).

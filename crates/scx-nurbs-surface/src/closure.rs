@@ -33,6 +33,7 @@ use scx_algo::geom::line::line_point_distance;
 use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
@@ -434,23 +435,76 @@ pub fn closure(s: &NurbsSurface<3>, axis: ParamAxis, tol: Tol) -> Closure {
 }
 
 /// Whether the iso curves at the two ends of `axis` are one curve to within `tol`, proved:
-/// both exist (the knots of `axis` are clamped), they have the same weights, and each pair of
-/// their control points is within `tol` (`0.0`: the same, exactly). With equal weights the
-/// two curves' difference is an affine combination of the control points' differences, so
-/// the curves are within `tol` at every parameter; this is a certificate, not a sample, and
-/// a pair whose weights differ is not shown one curve even where it is (weights scaled by a
-/// constant).
+/// both exist (the knots of `axis` are clamped) and have as many control points, and either
+/// - they have the same weights and each pair of their control points is within `tol`
+///   (`0.0`: the same, exactly): the two curves' difference is then an affine combination
+///   of the control points' differences, within `tol` at every parameter; or
+/// - their weights differ ([`weights_apart_within`], row `PF1840`: an image whose end rows'
+///   weights are apart by rounding): all positive, each of the second within a relative `e
+///   < 1` of the first's, and `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|` within `tol`,
+///   in outward rounding.
+///
+/// This is a certificate, not a sample. Weights apart by more than that are not shown one
+/// curve even where they are (weights scaled by a constant).
 #[must_use]
 pub fn ends_within(s: &NurbsSurface<3>, axis: ParamAxis, tol: f64) -> bool {
     let (a0, a1) = s.knot_vector(axis).ends();
     let (Ok(x), Ok(y)) = (s.iso(axis, a0), s.iso(axis, a1)) else {
         return false;
     };
-    x.weights() == y.weights()
-        && x.points().len() == y.points().len()
-        && x.points().iter().zip(y.points()).all(|(p, q)| {
+    if x.points().len() != y.points().len() {
+        return false;
+    }
+    match (x.weights(), y.weights()) {
+        (wx, wy) if wx == wy => x.points().iter().zip(y.points()).all(|(p, q)| {
             (Vec3::from_array(*p) - Vec3::from_array(*q)).length_squared() <= tol * tol
-        })
+        }),
+        (Some(wx), Some(wy)) => weights_apart_within(x.points(), wx, y.points(), wy, tol),
+        _ => false,
+    }
+}
+
+/// Whether the rational curves on one knot vector with points `p`, weights `w` and points
+/// `q`, weights `v` are within `tol` at every parameter, their weights apart ([`ends_within`]).
+///
+/// At a parameter the curves are `C = sum a_i P_i` and `D = sum b_i Q_i`, `a_i = N_i w_i / sum
+/// N_j w_j` and `b_i` the same with `v`, both convex weights (all positive). With `v_i = w_i
+/// (1 + e_i)`, `|e_i| <= e < 1`, `b_i = a_i (1 + e_i) / (1 + E)` for `E = sum a_j e_j`, so
+/// `|a_i - b_i| = a_i |E - e_i| / (1 + E) <= a_i 2 e / (1 - e)`. As `sum (a_i - b_i) = 0`,
+/// `C - D = sum a_i (P_i - Q_i) + sum (a_i - b_i) (Q_i - Q_0)`, of length at most
+/// `max |P_i - Q_i| + 2 e / (1 - e) max |Q_i - Q_0|`. Every step is rounded outward.
+fn weights_apart_within(p: &[[f64; 3]], w: &[f64], q: &[[f64; 3]], v: &[f64], tol: f64) -> bool {
+    if w.len() != p.len() || v.len() != q.len() || p.len() != q.len() {
+        return false;
+    }
+    if !w.iter().chain(v).all(|&x| x.is_finite() && x > 0.0) {
+        return false;
+    }
+    let apart = |a: &[f64; 3], b: &[f64; 3]| {
+        let ([ax, ay, az], [bx, by, bz]) = (*a, *b);
+        let d = |s: f64, t: f64| Ivl::from(s) - Ivl::from(t);
+        let (x, y, z) = (d(ax, bx), d(ay, by), d(az, bz));
+        round_up((x * x + y * y + z * z).sqrt().hi)
+    };
+    let mut e = 0.0_f64;
+    for (&a, &b) in w.iter().zip(v) {
+        let r = (Ivl::from(b) - Ivl::from(a)) / Ivl::from(a);
+        e = e.max(r.mag());
+    }
+    if e.is_nan() || e >= 1.0 {
+        return false;
+    }
+    let Some(q0) = q.first() else {
+        return false;
+    };
+    let gap = p
+        .iter()
+        .zip(q)
+        .fold(0.0_f64, |m, (a, b)| m.max(apart(a, b)));
+    let reach = q.iter().fold(0.0_f64, |m, b| m.max(apart(b, q0)));
+    let f = Ivl::from(2.0) * Ivl::from(e) / (Ivl::from(1.0) - Ivl::from(e));
+    let bound = Ivl::from(gap) + f * Ivl::from(reach);
+    bound.is_finite() && bound.hi <= tol
 }
 
 /// The rounding scale [`NurbsSurface::with_period`] proves a closure to: `1000 EFF_ZERO (1 +
@@ -474,11 +528,18 @@ impl NurbsSurface<3> {
     /// the surface's domain is periodic there (the pin's closed-surface period, PR #19561's
     /// `is_closed` at the kernel's rounding scale).
     ///
-    /// Proved, not sampled: the knots of `axis` are clamped, the domain's length is an exact
-    /// difference, and the end iso curves are one curve to the rounding scale
-    /// `1000 EFF_ZERO (1 + |p|max)` ([`ends_within`]: equal weights, each pair of points
-    /// within it). The surface then closes across its ends to within that scale everywhere,
-    /// and what is evaluated past an end is the surface at the other end by definition.
+    /// Proved, not sampled: the knots of `axis` are clamped and the end iso curves are one
+    /// curve to the rounding scale `1000 EFF_ZERO (1 + |p|max)` ([`ends_within`]). The
+    /// surface then closes across its ends to within that scale everywhere, and what is
+    /// evaluated past an end is the surface at the other end by definition.
+    ///
+    /// The period is the domain's length as computed, `L = fl(b - a)` (row `PF1840`): exact
+    /// where the difference is, else within half an ulp of `L` of the true length by correct
+    /// rounding (a net made over a face's box may start a rounding below 0, and no float
+    /// length then takes each end to the other exactly). A parameter taken into the domain by
+    /// `k` whole periods is so off by at most `k` half ulps of `L` as a parameter: the same
+    /// order as the rounding every parameter carries, and as [`NurbsSurface::seam_moved`]
+    /// moves its seam. No point tolerance changes.
     ///
     /// # Errors
     ///
@@ -928,13 +989,14 @@ impl NurbsSurface<3> {
         self.closed_to(axis, rounding_scale(self))
     }
 
-    /// The domain's length along `axis` where the knots are clamped, that length is exact and
-    /// the two end iso curves are one to `scale`.
+    /// The domain's length `fl(b - a)` along `axis` where the knots are clamped and the two
+    /// end iso curves are one to `scale` (the period's rounding:
+    /// [`NurbsSurface::with_period`]).
     fn closed_to(&self, axis: ParamAxis, scale: f64) -> Option<f64> {
         let kv = self.knot_vector(axis);
         let (a, b) = kv.ends();
-        let (l, err) = eft::two_sum(b, -a);
-        if !(kv.is_clamped() && err == 0.0 && l.is_finite() && l > 0.0) {
+        let l = b - a;
+        if !(kv.is_clamped() && l.is_finite() && l > 0.0) {
             return None;
         }
         // The first pair of the end rows, before the end curves are taken: an open surface's
