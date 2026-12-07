@@ -187,6 +187,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-refused-above-resolution`](#strip-refused-above-resolution): a blend leaving a strip of the body 2e-5 to 7e-5 high, over the resolution, is refused in solidcore and built in scx.
 - [`one-torus-cut-twice-kept-as-two-faces`](#one-torus-cut-twice-kept-as-two-faces): two sweep cuts whose walls are pieces of one torus, meeting along a line with no crease, leave two faces in solidcore and one in scx.
 - [`loft-land-on-conic-misses-foot`](#loft-land-on-conic-misses-foot): the loft's pairing lands a point on a high-weight conic a quarter of a unit off the conic, though the point lies on it.
+- [`sub-resolution-wall-pinched-to-four-fins`](#sub-resolution-wall-pinched-to-four-fins): a cut leaving a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, a body touching itself; scx refuses it.
 
 **Suspected**
 
@@ -1609,6 +1610,18 @@ Evidence: the pin's own tests at the current pin; research 88, "blend-port1 port
 - scx's boolean leaves one face of the torus there: 8, 17, 11 after cut 2 and 7, 15, 10 after cut 3, in both orders, at the closed-form volume (cut 3 removes its tools' volumes to 1e-9 relative).
 
 Evidence: the construction above; `crates/scx-rig/tests/ops.rs`, `a_cusp_blocks_second_cut_touches_its_back_arc_at_the_cusp` and `a_cusp_swept_onto_a_coaxial_cylinder_cuts_without_noise`; research 88, "cusp1 port slice 1 as built" (row `PF1621`). Current pin.
+
+### `sub-resolution-wall-pinched-to-four-fins`
+
+**A cut that leaves a wall thinner than the resolution between two voids along a line: solidcore closes the wall into an edge of four fins, so the body touches itself there; scx refuses it (`ThinnerThanResolution`).**
+
+- Input: the pin's #24264 sweep (its `a_cut_whose_tool_corner_lies_on_a_rim_leaves_a_valid_body`). A cone wall, the profile (4, 0) (12, 8) (12, 9) (4, 1) turned a whole turn about z, less a 3 square prism standing on z, turned 45 degrees, with a corner at radius `4 + d` on the 45 degree ray, one side along the ray and the other square to it. For `d` = 1e-10, 1e-9, 1e-7, 3e-7 and 1e-6 the side square to the ray is tangent to the circle of radius `4 + d`, so it passes `d` outside the wall's bore (the cylinder r = 4).
+- Truth: between the tool's corner and the bore the wall is `d` thick at the corner line and thickens away from it, so the exact body is one manifold solid of volume `128 pi - 9` to within the lens under the rim (under 1e-7). By construction.
+- solidcore: builds each one with the volume `128 pi - 9` to 1.2e-13, and its check at Level 2 passes, but the body is not a closed manifold (`brep_is_closed_manifold` false, `brep_is_closed_touching_solids` true; 9 faces, 22 edges), the same body it builds for `d` = 0, where the corner lies on the bore. The wall is closed into an edge of four fins along the corner line. At `d` = 1e-3 it builds the manifold body (8 faces, 20 edges).
+- scx: refuses each one `ThinnerThanResolution`, under the PF506 ruling (docs/04, 12-03): a wall thinner than the resolution pinched to a tangent edge between two voids is refused, not returned as a body touching itself where the exact one is a manifold wall. A finer resolution builds it. `d` = 0 and every corner inside the rim build `128 pi - 9`, as in solidcore. The same ruling covers brep-bench `tangent/bore-a-micron-from-the-wall`.
+
+Evidence: a probe of the current pin on the input above (12-06); `crates/scx-make/tests/revolve_sheet_tp.rs`, `a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`; research 88, "boolean port slice 6 as built" and "boolean52 slice 1 as built". Seen at pin `303f928276`.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.

@@ -49709,3 +49709,29 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+
+## boolean52 slice 1 as built (12-06): PF71 re-check, #24261 and #24264
+
+**Re-check.** PF71 was built in boolean slice 6 (#24261 cradle, #24264 rim sweeps) and the
+slender wall's `TouchSpread` was closed in boolean slice 12. Every ledger key the two pin PRs
+touch is mapped: `coincident_edges::within`, `joins`, `relate_coincident_edges`, `ends`,
+`certified_line_gap` (replaced), `topology_intersector::p1::intersect_wire_lamina_edges`
+(replaced by `contact::wire_cuts`), `cone::p3::section_touching_a_rim` (replaced),
+`resolves_its_vertex` (not-needed), `BSplineCurve::trim_gap` and `trim_gap_intersection`
+(ported, `scx_curve::close_gap`), `tangent_sections::*` (ported, `scx_check::radial::sections`).
+The scx tests (`pf48_49::a_box_filling_a_trough_that_touches_the_bottom_cuts_and_intersects_either_way`,
+`revolve_sheet_tp::a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_cone_wall_at_any_slope_leaves_its_volume`,
+`a_cut_at_the_rim_of_a_steep_wall_or_a_solid_cone_is_never_an_invalid_body`) pass on main
+5c2798466.
+
+**The one difference left.** The corners 1e-10 to 1e-6 outside the rim (and, in the slope
+sweep, the one a ten-thousandth of the zone outside) are refused `ThinnerThanResolution` by the
+PF506 ruling, where the pin builds. A probe of pin 303f928276 shows what the pin builds there: the
+volume `128 pi - 9`, its Level 2 check clean, but not a closed manifold (`brep_is_closed_manifold`
+false, `brep_is_closed_touching_solids` true, 9 faces and 22 edges), the same body as for the
+corner on the rim; the exact body is a manifold wall that thin. Recorded as a difference by choice,
+docs/12 `sub-resolution-wall-pinched-to-four-fins`; the scx test names the slug. No code change.
+
+**Tests.** None added or removed (a doc comment names the slug). **Sampled:** none.
+**Retries:** none. **Slow-downs:** none (no code change). **Pin-shape:** none.
