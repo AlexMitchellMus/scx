@@ -730,6 +730,12 @@ fn a_chamfer_on_a_shaft_flat_deleted_gives_the_flatted_shaft() {
 /// circle), its pcurves fitted. With `turn_in_v`, the form's parameters exchanged and its
 /// height reversed (the same normal): closed in `v`, its seam along `u`.
 fn with_nurbs_side(b: &Brep, h: f64, turn_in_v: bool) -> Brep {
+    with_nurbs_side_from(b, h, turn_in_v, 0.0)
+}
+
+/// [`with_nurbs_side`] with the form's turn from `u0` (its seam at arc length `u0` round
+/// from the cylinder's own).
+fn with_nurbs_side_from(b: &Brep, h: f64, turn_in_v: bool, u0: f64) -> Brep {
     use scx_num::extent2d::Extent2d;
     use scx_surface::Surface;
     let f = b
@@ -740,7 +746,7 @@ fn with_nurbs_side(b: &Brep, h: f64, turn_in_v: bool) -> Brep {
         unreachable!()
     };
     let period = 2.0 * PI * c.radius().mm();
-    let over = Extent2d::from_bounds(0.0, 0.0, period, h).unwrap();
+    let over = Extent2d::from_bounds(u0, 0.0, u0 + period, h).unwrap();
     let mut form = c.to_nurbs(&over).unwrap();
     if turn_in_v {
         form = form.swapped().reversed(scx_nurbs_surface::ParamAxis::U);
@@ -872,4 +878,22 @@ fn an_open_keyway_in_a_part_barrel_deleted_gives_the_part_barrel() {
     assert_eq!(g.len(), 4);
     let done = healed(&b, &g, 1100.0);
     assert_eq!(done.body.faces().count(), 5);
+}
+
+/// PF1239: a keyway through the whole length of the NURBS shaft (`-1 <= x <= 1, y <= -3`), the
+/// side's form seamed in the keyway (its turn from the keyway's middle, a quarter turn back).
+/// Its three faces deleted, the side meets the gap on both its runs and fuses with nothing
+/// (collapse refuses `NoMeet`); the pin's extended-surface rebuild extends it once round its
+/// closed turn and the band across the keyway closes the gap. The shaft, `pi 5^2 20`, three
+/// faces, as the pin builds it (pin probe: volume 1570.796326795, valid).
+#[test]
+fn a_keyway_through_a_nurbs_shaft_deleted_gives_the_shaft() {
+    let shaft = cylinder_at([0.0; 3], 5.0, 20.0);
+    let b = minus(&shaft, &block_at([-1.0, -10.0, -1.0], [2.0, 7.0, 22.0]));
+    let b = with_nurbs_side_from(&b, 20.0, false, -2.5 * PI);
+    assert_eq!(class(&b), Class::Solid);
+    let g = faces_in(&b, [-1.0, -5.0, 0.0], [1.0, -3.0, 20.0]);
+    assert_eq!(g.len(), 3);
+    let done = healed(&b, &g, PI * 25.0 * 20.0);
+    assert_eq!(done.body.faces().count(), 3);
 }

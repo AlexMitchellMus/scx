@@ -187,3 +187,62 @@ fn an_overflow_of_a_cliff_past_a_cylindrical_end_is_cut_by_the_cylinder_continue
     let body = block_less_cylinder([40.0, 20.0, 10.0], [-25.0, 10.0], 30.0);
     rounds_to(&body, [30.0, 20.0, 10.0], 12.0, want(12.0)).unwrap();
 }
+
+/// The pin's #26204 cut for a conical end face (`cut_fillet_at_open_end` with
+/// `continued_surface`): the 10 x 20 x 30 box of the cylinder case above less an upright
+/// cone about (5, 30) from z = -1 (radius 9) to z = 31 (radius 15), its top edge x = 10,
+/// z = 30 rounded `r`. The end faces' edges with the box's sides are hyperbolas. Past r = 10
+/// the rail on the top runs off its far edge x = 0 and the round ends on the cone continued.
+/// The box less the cone's cut (`y` from `end(x, z) = 30 - sqrt(R(z)^2 - (x - 5)^2)`,
+/// `R(z) = 9 + 6 (z + 1) / 32`, to 20, where that is below 20) less the round's corner
+/// section (above `z = 30 - r + r cos t` at `x = 10 - r + r sin t`, from x = 0 past r = 10)
+/// along y from 0 to the cone. The pin builds the same volumes (5119.5545225165 at r 10.01,
+/// 4969.0346684076 at r 12, its `fillet_edges` with SolidCraft's arguments).
+#[test]
+fn an_overflow_past_a_conical_end_is_cut_by_the_cone_continued() {
+    let n = 800;
+    let radius = |z: f64| 9.0 + 6.0 * (z + 1.0) / 32.0;
+    let end_at = |x: f64, z: f64| 30.0 - (radius(z) * radius(z) - (x - 5.0) * (x - 5.0)).sqrt();
+    // the cone's cut: below 20 from the height where R(z)^2 = 100 + (x - 5)^2
+    let from = |x: f64| ((100.0 + (x - 5.0) * (x - 5.0)).sqrt() - 9.0) * 32.0 / 6.0 - 1.0;
+    let cut = simpson(
+        |x| simpson(|z| 20.0 - end_at(x, z), from(x), 30.0, n),
+        0.0,
+        10.0,
+        n,
+    );
+    let want = |r: f64| {
+        let lo = fmath::asin(((r - 10.0) / r).max(0.0));
+        let removed = simpson(
+            |t| {
+                let x = 10.0 - r + r * fmath::sin(t);
+                let z = 30.0 - r + r * fmath::cos(t);
+                simpson(|h| end_at(x, h).min(20.0), z, 30.0, n) * r * fmath::cos(t)
+            },
+            lo,
+            core::f64::consts::FRAC_PI_2,
+            n,
+        );
+        6000.0 - cut - removed
+    };
+    assert!(
+        (want(12.0) - 4_969.034_668_407_6).abs() < 1e-6,
+        "{}",
+        want(12.0)
+    );
+    let block = with_cx(|cx| scx_make::block(&frame([0.0; 3]), [mm(10.0), mm(20.0), mm(30.0)], cx))
+        .unwrap()
+        .body;
+    let cone =
+        with_cx(|cx| scx_make::cone(&frame([5.0, 30.0, -1.0]), [mm(9.0), mm(15.0)], mm(32.0), cx))
+            .unwrap()
+            .body;
+    let body = with_cx(|cx| boolean(&block, &cone, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let failed: Vec<String> = [6.0, 9.9, 10.01, 12.0]
+        .into_iter()
+        .filter_map(|r| rounds_to(&body, [10.0, 5.0, 30.0], r, want(r)).err())
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}

@@ -22,7 +22,12 @@
 //! face's material side); the ball's direction from `Q` in the fan between the two faces'
 //! outward normals; for a circle, the swept arc clear of the axis (the pin's `clip_at_fold`:
 //! a fan past the pipe's fold has no support). A line edge's strip ends on planes square to
-//! it, or on the ends below; a circle edge is closed, its faces coaxial.
+//! it, or on the ends below; a circle edge is closed, its faces coaxial. A line edge's kept
+//! face is a plane or a cylinder along the edge (row `PF1953`, the pin's prismatic pair of
+//! `tangent_rollover_supports`): the centre is then on the kept circle's offset, at `r` from
+//! `Q` ([`centre_on_circle`]), and `P F` is the kept circle's arc. The plan leaves a chain
+//! these gates take off its face for the roll ([`takes`]), as the pin decides `sharp` before
+//! its trace.
 //!
 //! **Ends** (the pin's `end_rail_on_rolled_edge_end`, its ring tab: the rail ends where the
 //! edge rolled on meets the end face, at the side edge's far end, whatever the end face's
@@ -118,6 +123,47 @@ pub(crate) fn centre_on_edge(p: Point2, k: Point2, m: Point2, q: Point2, r: f64)
     }
     let t = -dk + disc.sqrt();
     (t > 0.0 && t.is_finite()).then(|| Point2::new(b.x + k.x * t, b.y + k.y * t))
+}
+
+/// The ball's centre and foot in the section where the kept face is the circle about `a` of
+/// radius `big` (row `PF1953`: a cylinder along a line edge): the centre on that circle offset
+/// by `r` to the ball's side `m` (taken at `p`), at `r` from `q`; of the two such points the
+/// one farther along `k` from `p` (the first touch rolling in towards `p`, as
+/// [`centre_on_edge`]'s larger root), its foot on the circle ahead of `p` along `k`. `None`
+/// where the circles miss, the ball does not fit inside a concave kept face, or the foot is
+/// behind `p`.
+pub(crate) fn centre_on_circle(
+    p: Point2,
+    k: Point2,
+    m: Point2,
+    a: Point2,
+    big: f64,
+    q: Point2,
+    r: f64,
+) -> Option<(Point2, Point2)> {
+    let pa = sub(p, a);
+    let rr = if pa.x * m.x + pa.y * m.y > 0.0 {
+        big + r
+    } else {
+        big - r
+    };
+    let d = sub(q, a);
+    let dl = fmath::hypot(d.x, d.y);
+    if rr.is_nan() || rr <= 0.0 || dl.is_nan() || dl <= 0.0 || dl > rr + r || dl < (rr - r).abs() {
+        return None;
+    }
+    let along = (rr * rr - r * r + dl * dl) / (2.0 * dl);
+    let h = (rr * rr - along * along).max(0.0).sqrt();
+    let (ex, ey) = (
+        Point2::new(d.x / dl, d.y / dl),
+        Point2::new(-d.y / dl, d.x / dl),
+    );
+    let at = |s: f64| Point2::new(a.x + ex.x * along + ey.x * s, a.y + ex.y * along + ey.y * s);
+    let ahead = |x: Point2| (x.x - p.x) * k.x + (x.y - p.y) * k.y;
+    let (c0, c1) = (at(h), at(-h));
+    let c = if ahead(c0) >= ahead(c1) { c0 } else { c1 };
+    let f = Point2::new(a.x + (c.x - a.x) * big / rr, a.y + (c.y - a.y) * big / rr);
+    (ahead(f) > 0.0 && c.x.is_finite() && c.y.is_finite()).then_some((c, f))
 }
 
 /// Whether the ball's arc about `c` from `f` to `q` (the short one) reaches the axis `x = 0`
@@ -237,6 +283,9 @@ struct Touch {
     c: Point2,
     q: Point2,
     r: f64,
+    /// A kept cylinder's axis in the section (row `PF1953`): `P F` is its arc about it, not a
+    /// line.
+    kept_centre: Option<Point2>,
     kept_side: Side,
 }
 
@@ -353,6 +402,36 @@ fn straight(body: &Brep, e: EdgeId, tol: f64) -> Option<Line> {
     Line::new(o, du).ok()
 }
 
+/// The touch of `plan`'s chain `chain`, off its face along its edge `e`, on the far edge of
+/// the face it rolls off (row `PF1949`). The plan names `off`, the first face of the edge's
+/// reading whose foot is off at the edge's middle; where both feet are off there (the ring
+/// tab off the axis: the ball's foot on the ring top past the outer wall as well as its foot
+/// on the tab's end face above its top), that names the kept face as often as the face
+/// rolled off. The pin reads both sides (`sides_wholly_off`, `rails_wholly_past`: each side
+/// off at every section with a sharp convex far edge the ball is carried onto) and rolls off
+/// the side the ball is carried off, so both are read here too: `off`, then the edge's other
+/// face. Not a retry: [`touch`]'s gates are closed-form tests that build nothing (the face
+/// rolled off a plane strip, its far edge sharp and convex, the ball touching it in that
+/// edge's fan, so clear of the face rolled off), read on each side as the pin reads each
+/// side's candidates; the kept face's foot is then proved on it in [`roll`] (`OffFace`
+/// otherwise). Reading `off` first keeps every case whose gates take `off` as before.
+#[allow(clippy::too_many_arguments)]
+fn rolled_off(
+    body: &Brep,
+    plan: &Plan,
+    (chain, e, off): (usize, EdgeId, FaceId),
+    asks: &[BlendAsk],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Touch> {
+    let mut sides = vec![off];
+    sides.extend(faces_of(body, e).into_iter().filter(|f| *f != off));
+    sides
+        .into_iter()
+        .find_map(|f| touch(body, plan, (chain, e, f), asks, tol, budget, stop))
+}
+
 /// The touch of `plan`'s chain `chain` on its far edge, the chain off face `off` along its
 /// edge `e`, where the gates take it (module docs).
 #[allow(clippy::too_many_lines)]
@@ -370,6 +449,39 @@ fn touch(
         return None;
     }
     let ask = asks.get(planned.ask())?;
+    gates(body, e, off, ask, tol, budget, stop)
+}
+
+/// Whether the edge roll takes the concave one-edge chain on `e` off face `off` or the
+/// edge's other face, its gates read up front ([`rolled_off`]'s, nothing built): the plan
+/// leaves such a chain off its face ([`crate::Overflow::Off`]) for [`roll`], not traced past
+/// the face (row `PF1953`: the pin decides `sharp` before its trace).
+pub(crate) fn takes(
+    body: &Brep,
+    e: EdgeId,
+    off: FaceId,
+    ask: &BlendAsk,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let mut sides = vec![off];
+    sides.extend(faces_of(body, e).into_iter().filter(|f| *f != off));
+    sides
+        .into_iter()
+        .any(|f| gates(body, e, f, ask, tol, budget, stop).is_some())
+}
+
+/// [`touch`]'s gates for a concave one-edge chain on `e` off `off`, asked `ask`.
+fn gates(
+    body: &Brep,
+    e: EdgeId,
+    off: FaceId,
+    ask: &BlendAsk,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Touch> {
     let (Some(r), Section::Circle) = (ask.size.radius(), ask.section) else {
         return None;
     };
@@ -408,6 +520,20 @@ fn touch(
         _ => return None,
     }
     let s_kept = body.face(kept)?.surface().clone();
+    // a line edge's kept face a plane, or a cylinder along the edge (row `PF1953`: the pin's
+    // `tangent_rollover_supports` takes a cylinder parallel to the edge as a plane, the pair
+    // prismatic along it): its axis point and radius
+    let kept_axis = match (&spine, &s_kept) {
+        (Curve::Line(l), Surface::Cylinder(cy)) => {
+            let a: Vec3 = cy.frame().z().into();
+            let du = l.direction().normalized()?;
+            if a.cross(*du).length() > 1e-9 {
+                return None;
+            }
+            Some((cy.frame().origin(), cy.radius().mm()))
+        }
+        _ => None,
+    };
     let off_edges = face_edges(body, off);
     let circle = matches!(spine, Curve::Circle(_));
     let (sect, far, ends, length, cuts) = match &spine {
@@ -449,7 +575,7 @@ fn touch(
             (Sect { frame, circle }, *far, Vec::new(), 0.0, Vec::new())
         }
         Curve::Line(l) => {
-            if !matches!(s_kept, Surface::Plane(_)) {
+            if !matches!(s_kept, Surface::Plane(_)) && kept_axis.is_none() {
                 return None;
             }
             let du = l.direction().normalized()?;
@@ -559,8 +685,17 @@ fn touch(
         o2 - du * (o2 - rd.p).dot(du)
     };
     let q = sect.flat(q3);
-    let c = centre_on_edge(p, k, m, q, r)?;
-    let f = Point2::new(c.x - m.x * r, c.y - m.y * r);
+    let (c, f, kept_centre) = match kept_axis {
+        None => {
+            let c = centre_on_edge(p, k, m, q, r)?;
+            (c, Point2::new(c.x - m.x * r, c.y - m.y * r), None)
+        }
+        Some((a3, big)) => {
+            let a = sect.flat(a3);
+            let (c, f) = centre_on_circle(p, k, m, a, big, q, r)?;
+            (c, f, Some(a))
+        }
+    };
     // how far past its ends the strip is swept before an end not square to it cuts it: every
     // end's crossing bounded, decided here (module docs: **Ends**)
     let du: Vec3 = sect.frame.z().into();
@@ -601,6 +736,7 @@ fn touch(
         c,
         q,
         r,
+        kept_centre,
         kept_side: side_k,
     })
 }
@@ -748,7 +884,7 @@ pub(crate) fn roll(
     };
     let mut rolls = Vec::with_capacity(offs.len());
     for at in offs {
-        let Some(t) = touch(body, plan, at, asks, tol, budget, cx.stop) else {
+        let Some(t) = rolled_off(body, plan, at, asks, tol, budget, cx.stop) else {
             // a stop met inside the gates is the stop, not a refusal
             cx.stop.check()?;
             return Ok(None);
@@ -883,9 +1019,23 @@ fn region(
             Sense::Reversed
         }
     };
+    // P F along the kept face: a line, or a kept cylinder's short arc (row `PF1953`)
+    let kept = |a: Point2, b: Point2| match t.kept_centre {
+        None => Segment::line(a, b),
+        Some(o) => Segment::arc(
+            o,
+            a,
+            b,
+            if cross2(sub(a, o), sub(b, o)) > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            },
+        ),
+    };
     let segs = if ccw {
         vec![
-            Segment::line(t.p, t.f),
+            kept(t.p, t.f),
             Segment::arc(t.c, t.f, t.q, short(t.f, t.q)),
             Segment::line(t.q, t.p),
         ]
@@ -893,7 +1043,7 @@ fn region(
         vec![
             Segment::line(t.p, t.q),
             Segment::arc(t.c, t.q, t.f, short(t.q, t.f)),
-            Segment::line(t.f, t.p),
+            kept(t.f, t.p),
         ]
     };
     let Ok(section) = Region::new(segs, Vec::new(), res) else {
@@ -928,8 +1078,14 @@ fn region(
         .faces()
         .find(|f| match f.surface() {
             Surface::Torus(_) => t.sect.circle,
+            // the ball's: about C (a kept cylinder's arc sweeps a cylinder along it too)
             Surface::Cylinder(c) => {
-                !t.sect.circle && Vec3::from(c.frame().z()).cross(du).length() <= 1e-9
+                let za: Vec3 = c.frame().z().into();
+                let d = t.sect.lift(t.c) - c.frame().origin();
+                !t.sect.circle
+                    && za.cross(du).length() <= 1e-9
+                    && (c.radius().mm() - t.r).abs() <= res.approx().mm()
+                    && (d - za * (d.dot(za) / za.dot(za))).length() <= res.approx().mm()
             }
             _ => false,
         })
