@@ -51298,6 +51298,37 @@ Mapping:
 Tests: added difftest `a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route` (3 bodies: Solid, clean, within 1e-5 of the pin, the side on `T` within 1e-9 and tangent to its rails) with `turned_step`. `on_curved_t` now finds the rail at each end of the side as the other edge on `T` there within 1e-6 (a net round's rail is NURBS), not the one analytic edge. Removed: none.
 
 sampled: none (the meeting has a gap within the tolerance; the mate is on the rail by construction). retries: none (meetings, inversion and restrict errors are typed refusals, `Crossing`, `Mate`, `NotClosedForm`, `Trim`; no second route). slow-downs: the three bodies are 1.69x to 1.83x the pin's op (above, refused on main; SD104's cause, outside this corner); one rail inversion per net-round end and one `meetings` per NURBS crossing added; cylinder, sphere and plane bodies unchanged (no NURBS rail). solidcore bugs: none. pin-shape: none (the side on a net round is the pin's iso line; the crossing and mate are the pin's points by scx's searches).
+## blend-rails7 slice 1 as built (12-06, PF1716): K 1.0 curved-T corners, a fill-shape difference
+
+Branch `area-blend-rails7-1` (on `area-blend-rails6-1`). Test-only: no kernel change. The coordinator's 12-07 plan for PF1716: (1) check scx's own volume of each K 1.0 curved-`T` body against a fine tessellation, (2) measure the side on `T` against the pin's, (3) if both show only a fill-shape difference, assert scx's own volumes and record the pin's (as PF1712 / BL29c).
+
+Check 1, scx's volume (`scx_mass::volume` at 1e-10; its certified `enclose_volume` at width 1e-4; `scx_tess` at chord 1e-3 and 5e-4, signed mesh volume, extrapolated linearly in the chord):
+
+| body (K 1.0) | scx mass | enclosure | tess extrapolated | pin | scx - pin |
+|---|---|---|---|---|---|
+| cylinder r 8 | 853.702430065 | [853.702392611, 853.702467775] | 853.702570 | 853.694903447 | 7.5e-3 (8.8e-6) |
+| sphere r 12 | 839.789036674 | [839.788995646, 839.789077874] | 839.789485 | 839.779235854 | 9.8e-3 (1.17e-5) |
+| cone | 891.704171146 | [891.704079963, 891.704262738] | 891.704557 | 891.694916310 | 9.3e-3 (1.04e-5) |
+| torus about z | 835.913421825 | [835.913335756, 835.913508265] | 835.913772 | 835.901203587 | 1.22e-2 (1.46e-5) |
+| torus about y | 836.904862926 | [836.904775337, 836.904950727] | 836.905209 | 836.893554950 | 1.13e-2 (1.35e-5) |
+
+The enclosure holds scx's value in every body, and the tessellation lands within 1.4e-4 to 4.5e-4 of it (the extrapolation's own scatter between chord pairs is about 3e-3), against gaps of 7.5e-3 to 1.2e-2. scx's volume integration is right for scx's body: no bug.
+
+Check 2, the side on `T` (the B-spline edge from the round of `T`'s edge on `z = 0` to the round of its edge on `y = 1`; the pin's from a probe of the same body at 303f928276, sampled at 4001 points; distance point to polyline both ways):
+
+| body | length | scx off `T` | pin off `T` | max distance scx / pin |
+|---|---|---|---|---|
+| cylinder r 8 | 2.538 | 4e-15 | 2.7e-6 | 1.10e-2 |
+| sphere r 12 | 2.552 | 5e-15 | 3.9e-6 | 6.0e-3 |
+| cone | 2.499 | 7e-15 | 9.7e-7 | 1.46e-3 |
+| torus about z | 2.569 | 7e-15 | 4.8e-6 | 9.9e-3 |
+| torus about y | 2.569 | 7e-15 | 4.8e-6 | 7.2e-3 |
+
+Both sides meet the same two ends (to 1e-12) and both are tangent to the rails there (scx's checked by `on_curved_t`); they differ inside by up to 1.1e-2. scx's side is composed with `T` exactly; the pin's is an interpolated curve within its fit tolerance of `T`. The corner interior is not unique: a fill-shape difference, as PF1712 / BL29c. Neither is wrong; no docs/12 entry.
+
+Tests: `on_curved_t` takes `CornerVolume::{Pin, Own { scx, pin }}`: `Pin` keeps the 1e-5 bar against the pin, `Own` asserts scx's own volume within 1e-6 and carries the pin's for the record (no bar raised). Added K 1.0 bodies: sphere r 12 (`a_concave_nxn_corner_on_a_sphere_takes_the_pins_route`), cone, torus about z and about y (`a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route`). Cylinder r 8 K 1.0 moved from the pin bar (it passed at 8.8e-6) to `Own` (`a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route`), on purpose: same class. Removed: none.
+
+sampled: none. retries: none. slow-downs: none (test-only; four more bodies built in the difftest). solidcore bugs: none. pin-shape: none.
 
 ## make-sc1 slice 3 as built (12-07, area-make-sc1-3): PF1720, a loft circle begun where the pairing wants it
 
