@@ -318,16 +318,20 @@ fn largest_bound(b: &Brep) -> f64 {
     v.max(e).max(u)
 }
 
-/// Every vertex and edge of `after` keeps the accuracy it had in `before`.
+/// Every vertex and edge of `after` has at most the accuracy it had in `before`: the heal
+/// keeps each, except that it tightens one at or past the ratio limit (1000 zones: these
+/// bodies' `3e-6` and `2e-6` at the resolution `1e-9`) to what its geometry needs, as the
+/// pin's heal does last (`tighten_wide_tolerances`, #25309).
 fn no_accuracy_grew(before: &Brep, after: &Brep) {
-    let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
+    let zone = before.resolution().zone().mm();
+    let mm = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
     for v in after.vertices() {
         let was = before.vertex(v.id()).unwrap();
-        assert_eq!(mm(v.accuracy()), mm(was.accuracy()), "{}", v.id());
+        assert!(mm(v.accuracy()) <= mm(was.accuracy()), "{}", v.id());
     }
     for e in after.edges() {
         let was = before.edge(e.id()).unwrap();
-        assert_eq!(mm(e.accuracy()), mm(was.accuracy()), "{}", e.id());
+        assert!(mm(e.accuracy()) <= mm(was.accuracy()), "{}", e.id());
     }
 }
 
@@ -349,13 +353,25 @@ fn healed_to(b: &Brep, h: &Brep, n: (usize, usize, usize), truth: f64) {
     assert!(items(h).is_empty());
 }
 
-/// The heal of `b` gives it back: no item, nothing changed.
+/// The heal of `b` gives it back: no item, and no point or curve changed (an accuracy at
+/// or past the ratio limit may be tightened, [`no_accuracy_grew`]).
 fn given_back(b: &Brep) -> Done<HealCause> {
     assert!(items(b).is_empty(), "{:?}", items(b));
     let done = healed(b);
-    assert!(done.changes.is_empty(), "{:?}", done.changes);
-    assert_eq!(counts(&done.body), counts(b));
+    only_tightened(b, &done.body);
     done
+}
+
+/// `h` is `b` with no point or curve changed and no accuracy grown.
+fn only_tightened(b: &Brep, h: &Brep) {
+    assert_eq!(counts(h), counts(b));
+    no_accuracy_grew(b, h);
+    for v in b.vertices() {
+        assert_eq!(h.vertex(v.id()).unwrap().point(), v.point());
+    }
+    for e in b.edges() {
+        assert_eq!(h.edge(e.id()).unwrap().shape(), e.shape());
+    }
 }
 
 /// (squeezed edges, re-ended edges, collapsed faces) of a heal.
@@ -1122,7 +1138,7 @@ fn truth_or_typed(b: &Brep, n: (usize, usize, usize), truth: f64) -> &'static st
         Err(RepairError::Cause(RepairCause::Heal(c))) => {
             assert_eq!(c.kind(), ErrorKind::Refused, "{c:?}");
             let done = run_heal(b, OnItemFailure::Skip, u64::MAX).unwrap();
-            assert!(done.changes.is_empty());
+            only_tightened(b, &done.body);
             "refused"
         }
         Err(e) => panic!("{e:?}"),

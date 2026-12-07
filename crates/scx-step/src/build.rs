@@ -38,6 +38,7 @@ use crate::import::{
 use crate::skeleton::{boolean, get, reference, refs, wrong};
 use crate::{FacePlan, ImportedBody, ReadOptions, ShellPlan, SolidOrSheet, StepError, read};
 
+mod curveless;
 mod slivers;
 mod voids;
 
@@ -55,6 +56,14 @@ fn made(entity: u64, n: NotMade) -> BuildError {
 /// The file's side of a build: the exchange, its reader, and the assembly it feeds.
 struct Reading<'a> {
     ex: &'a Exchange,
+    /// The body being built.
+    body: &'a ImportedBody,
+    /// Each `EDGE_CURVE` of the body with no curve and the faces using it, made at the first
+    /// such edge ([`curveless::curveless_faces`]).
+    curveless: Option<BTreeMap<u64, Vec<[u64; 2]>>>,
+    /// What the build owes for the intersector's own fallbacks, noted on the operation when
+    /// the faces are read ([`Reading::curve_from_faces`]).
+    owed: Vec<Owed>,
     reader: Reader<'a>,
     asm: Assembler<'a>,
     /// The vertices made one and the edges collapsed ([`Reading::joins`]).
@@ -447,6 +456,9 @@ fn run(
         .collect();
     let mut b = Reading {
         ex,
+        body,
+        curveless: None,
+        owed: Vec::new(),
         reader: Reader::new(ex, body.context.units),
         asm: Assembler::new(cx.doc, body.kind, body.context.uncertainty, shells, join),
         joins: Joins::default(),
@@ -481,6 +493,9 @@ fn run(
             let f = b.face(plan, k, &mut rec)?;
             b.asm.add_face(f);
         }
+    }
+    for owed in b.owed.drain(..) {
+        cx.scratch.owe(owed, None);
     }
     let finished = b.asm.finish(cx);
     // A step that saw the stop may have decided short of its answer (a join left unmade, a
@@ -781,22 +796,34 @@ impl Reading<'_> {
         let p = e
             .record("EDGE_CURVE")
             .ok_or_else(|| wrong(e, id, "EDGE_CURVE"))?;
-        let (v1, v2, g) = (
-            reference(id, p, 1)?,
-            reference(id, p, 2)?,
-            reference(id, p, 3)?,
-        );
-        let same = boolean(id, p, 4)?;
+        let (v1, v2) = (reference(id, p, 1)?, reference(id, p, 2)?);
         let (start, end) = (self.vertex(v1)?, self.vertex(v2)?);
-        let read = self.reader.curve(g).map_err(|x| x.within(id))?;
-        // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
-        // vertices, so the line's parameter need not be the file's.
-        let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
-        // A rational spline that is exactly a circle is that circle's arc (PF1123).
         let ends = [start.point(), end.point()];
         let closed = start.id() == end.id();
-        let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
-            .unwrap_or(curve);
+        let (g, curve, same) = if matches!(p.get(3), Some(scx_p21::Param::Unset)) {
+            // Some exporters leave an edge between two faces without its curve (`$`): it is
+            // where the two faces' surfaces meet (PF1852). Its `same_sense` is the found
+            // curve's way from the start to the end.
+            if closed {
+                return Err(BuildError::Curveless {
+                    edge: id,
+                    cause: crate::import::Curveless::ClosesOnOneVertex,
+                });
+            }
+            let (curve, same) = self.curve_from_faces(id, ends, rec)?;
+            (id, curve, same)
+        } else {
+            let g = reference(id, p, 3)?;
+            let same = boolean(id, p, 4)?;
+            let read = self.reader.curve(g).map_err(|x| x.within(id))?;
+            // A two-point degree-1 B-spline is its line (PF1802); an edge is bounded by its
+            // vertices, so the line's parameter need not be the file's.
+            let (curve, _) = geom::edge_curve(&read).map_err(|n| made(g, n))?;
+            // A rational spline that is exactly a circle is that circle's arc (PF1123).
+            let curve = geom::circle::circle_edge(&curve, ends, same, closed, rec.budget, rec.stop)
+                .unwrap_or(curve);
+            (g, curve, same)
+        };
         self.asm.add_edge(
             EdgeSpec {
                 entity: id,
