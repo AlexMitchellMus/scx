@@ -204,3 +204,42 @@ fn a_rational_cylinders_seam_moves_inside_a_span_either_way_round() {
         assert_eq!(at(&moved, lo, 0.4), at(&moved, hi, 0.4), "{axis}");
     }
 }
+
+/// PF1975: the rational cylinder over `[0, 10 pi]` (a radius-5 cylinder's arc length), its
+/// seam moved onto its knot at `2.5 pi`, whose move by the period is not exact
+/// (`fl(fl(t + L) - L)` an ulp off it), and onto a `t` an ulp beside that knot: each cuts
+/// the net at the knot, its parameter the seam's (an ulp away), so the domain's length is the
+/// period (before, a split an ulp past the knot left the joined vector five knots at `t + L`,
+/// refused `Multiplicity`). The moved surface is the input's point set.
+#[test]
+fn a_seam_moved_onto_a_knot_whose_move_rounds_is_taken_at_the_knot() {
+    use core::f64::consts::PI;
+    let unit = cylinder();
+    let l = 10.0 * PI;
+    let knots: Vec<f64> = unit.knots(ParamAxis::U).iter().map(|&k| k * l).collect();
+    let (bottom, w) = circle(3.0, 0.0);
+    let (top, _) = circle(3.0, 2.0);
+    let rows: Vec<Vec<P>> = bottom.iter().zip(&top).map(|(a, b)| vec![*a, *b]).collect();
+    let ws: Vec<Vec<f64>> = w.iter().map(|&x| vec![x, x]).collect();
+    let s = surface(
+        kv(2, &knots),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        &rows,
+        Some(&ws),
+    );
+    let knot = knots[3];
+    assert_ne!((knot + l) - l, knot, "the knot's move rounds");
+    for t in [knot, knot.next_up(), knot.next_down()] {
+        let moved = s.seam_moved(ParamAxis::U, t).unwrap();
+        let (lo, hi) = moved.knot_vector(ParamAxis::U).ends();
+        assert!((lo - knot).abs() <= (knot + l) * f64::EPSILON, "{t}: {lo}");
+        assert_eq!(hi - lo, l, "{t}");
+        assert_eq!(moved.period(ParamAxis::U), Some(hi - lo), "{t}");
+        for i in 0..=40 {
+            let u = lo + f64::from(i) * (hi - lo) / 40.0;
+            let back = if u > l { u - l } else { u };
+            let (a, b) = (at(&moved, u, 0.5), at(&s, back.min(l), 0.5));
+            assert!(dist(a, b) < 1e-12, "{t} {u}: {a:?} {b:?}");
+        }
+    }
+}

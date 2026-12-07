@@ -921,7 +921,7 @@ fn plan(
         // What the heal adds lies in these boxes: its pieces' and the deleted faces'.
         let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
         if !near.is_empty() {
-            let (carriers, every) = carriers(body, cycles, &faces)?;
+            let (carriers, every) = carriers(body, cycles, &faces, gone)?;
             let mut rest = near.as_slice();
             while let Some((at, r)) = patch_meets(
                 work,
@@ -1023,6 +1023,7 @@ fn clears(
         let c = Carrier {
             surface: nf.surface().clone(),
             inside: 1.0,
+            kept: BTreeSet::new(),
         };
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for u in face.uses() {
@@ -1177,6 +1178,11 @@ struct Carrier {
     surface: Surface,
     /// `-1.0` or `1.0`: the side the deleted faces' points lie on.
     inside: f64,
+    /// The vertices of the neighbour this surface carries that no deleted face reaches: the
+    /// heal grows the neighbour only off its old face, so a face meeting the surface at one of
+    /// them meets the neighbour where it already stood, not the patch (PF1879: a boss's wall
+    /// standing on a top whose rim rounds are deleted). Empty where no face is named.
+    kept: BTreeSet<VertexId>,
 }
 
 impl Carrier {
@@ -1217,6 +1223,7 @@ fn carriers(
     body: &Brep,
     cycles: &[Vec<Bound>],
     gone: &[FaceId],
+    every_gone: &BTreeSet<FaceId>,
 ) -> Result<(Vec<Carrier>, bool), LocalError> {
     let mut pts = Vec::new();
     for &g in gone {
@@ -1228,9 +1235,19 @@ fn carriers(
     for f in seen {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         every &= is_analytic(face.surface());
+        let kept = face
+            .uses()
+            .map(scx_brep::Use::start)
+            .filter(|v| {
+                !v.edges()
+                    .any(|e| e.fins().any(|x| every_gone.contains(&x.face)))
+            })
+            .map(scx_brep::Vertex::id)
+            .collect();
         let c = Carrier {
             surface: face.surface().clone(),
             inside: 1.0,
+            kept,
         };
         let far = pts
             .iter()
@@ -1273,14 +1290,18 @@ fn patch_meets(
     for (at, &f) in near.iter().enumerate() {
         let face = body.face(f).ok_or_else(|| absent(f.into()))?;
         let pts = face_points(body, f)?;
+        let ids = face_vertex_ids(body, f)?;
         let b = held.face(face, zone).ok_or(LocalDefect::NoBox)?;
         let wide = meets.binary_search(&f).is_ok();
         for c in carriers {
             let d: Vec<f64> = pts.iter().filter_map(|p| c.dist(*p)).collect();
-            let on_in_hull = pts
-                .iter()
-                .zip(&d)
-                .any(|(p, d)| d.abs() <= tol && gaps.iter().any(|g| held.contains(g, *p, 0.0)));
+            // A vertex the face shares with the carrier's own face, away from the gap, is
+            // where the two already meet ([`Carrier::kept`]), no certificate of the patch.
+            let on_in_hull = ids.iter().zip(&pts).zip(&d).any(|((v, p), d)| {
+                d.abs() <= tol
+                    && !c.kept.contains(v)
+                    && gaps.iter().any(|g| held.contains(g, *p, 0.0))
+            });
             let both = d.iter().any(|&x| x > tol) && d.iter().any(|&x| x < -tol);
             // A face whose surface keeps out of every box the heal adds to cannot meet the
             // patch, however its vertices fall about a carrier (PF1129: a ball crossing the
@@ -1560,6 +1581,7 @@ fn misses_boxes(surface: &Surface, held: Held, boxes: &[Extent3d], tol: f64) -> 
     let own = Carrier {
         surface: surface.clone(),
         inside: 1.0,
+        kept: BTreeSet::new(),
     };
     let plane = matches!(surface, Surface::Plane(_));
     !boxes.is_empty()
@@ -1802,6 +1824,18 @@ fn face_points(body: &Brep, f: FaceId) -> Result<Vec<Point3>, LocalError> {
         for v in edge.ends() {
             out.push(body.vertex(v).ok_or_else(|| absent(v.into()))?.point());
         }
+    }
+    Ok(out)
+}
+
+/// The vertices of face `f`, in [`face_points`]' order.
+fn face_vertex_ids(body: &Brep, f: FaceId) -> Result<Vec<VertexId>, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let mut out = Vec::new();
+    for u in face.uses() {
+        let e = u.record().edge;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        out.extend(edge.ends());
     }
     Ok(out)
 }
@@ -6745,17 +6779,6 @@ fn apply(
             .map_err(LocalDefect::Full)?;
         pole_ids.push(id);
     }
-    for (face, lps) in &plan.drops {
-        draft
-            .edit_face(*face, |r| {
-                for &lp in lps.iter().rev() {
-                    if lp < r.loops.len() {
-                        r.loops.remove(lp);
-                    }
-                }
-            })
-            .ok_or_else(|| absent((*face).into()))?;
-    }
     let mut by_face: BTreeMap<FaceId, Vec<(usize, &LoopEdit)>> = BTreeMap::new();
     for ((f, lp), ed) in &plan.edits {
         by_face.entry(*f).or_default().push((*lp, ed));
@@ -6795,6 +6818,20 @@ fn apply(
                         if !ed.out.contains(&pos) {
                             l.uses.push(u);
                         }
+                    }
+                }
+            })
+            .ok_or_else(|| absent((*face).into()))?;
+    }
+    // Loops drop after the edits: both name loops by their place in the record before the
+    // delete, so a face that loses one loop (its outer loop, rebuilt) and has another edited
+    // (a hole's rim) keeps the edit on the loop it names.
+    for (face, lps) in &plan.drops {
+        draft
+            .edit_face(*face, |r| {
+                for &lp in lps.iter().rev() {
+                    if lp < r.loops.len() {
+                        r.loops.remove(lp);
                     }
                 }
             })

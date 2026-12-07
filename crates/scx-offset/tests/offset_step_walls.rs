@@ -479,3 +479,59 @@ fn a_step_across_an_open_arc_is_built() {
         }
     }
 }
+
+/// A 40 x 30 x 10 block whose top is imprinted with an r5 cylinder leaning `tilt` degrees
+/// from z towards -y, its axis through `(cx, cy, 10)`, standing from z = 5: the top split by
+/// an ellipse (semi-axes 5 along x, `5 / cos(tilt)` along y).
+fn ellipsed_block(cx: f64, cy: f64, tilt: f64) -> Brep {
+    let a = tilt.to_radians();
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [40.0, 30.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let frame = Frame::new(
+        Point3::new(cx, cy - 5.0 * a.tan(), 5.0),
+        Vec3::new(0.0, a.sin(), a.cos()),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = scx_make::cylinder(
+        &frame,
+        mm(5.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// A step across a closed ellipse on a plane (the pin's ruled wall between two trimmed
+/// ellipses): the ellipsed block's disk, or the rest of its top, moved up or down 2. The wall
+/// between the two ellipses is the elliptic cylinder over them (the first rail's procedural
+/// extrusion), its seam a new edge. The step adds or takes off the piece's area times 2: the
+/// disk `pi 5 (5 / cos 30)`, the rest `1200` less it. The pin builds each as a checked solid
+/// (probed on the pin; its imprint leaves the ellipse as two edges, so two walls and 9
+/// faces): 12181.379920348963 / 11818.620079651033 for the disk, 14218.620079651033 /
+/// 9781.379920348963 for the rest (within 1.6e-8 of the closed form, its walls ruled between
+/// NURBS rails).
+#[test]
+fn a_step_across_a_closed_ellipse_on_a_plane_is_built() {
+    let disk = PI * 25.0 / 30f64.to_radians().cos();
+    for (moves_disk, d) in [(true, 2.0), (true, -2.0), (false, 2.0), (false, -2.0)] {
+        let b = ellipsed_block(20.0, 15.0, 30.0);
+        let piece = tops(&b, 10.0)
+            .into_iter()
+            .find(|&f| (b.face(f).unwrap().uses().count() == 1) == moves_disk)
+            .unwrap();
+        let area = if moves_disk { disk } else { 1200.0 - disk };
+        let what = format!("ellipse disk {moves_disk} by {d}");
+        let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 8, &what);
+    }
+}

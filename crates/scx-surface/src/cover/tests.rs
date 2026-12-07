@@ -204,3 +204,74 @@ fn a_sphere_region_reaching_its_pole_is_covered_by_its_own_u_extent() {
         );
     }
 }
+
+/// A degree-`(du, dv)` NURBS net in `z = 0` through `points` (u-major), over [0, 1]^2, or over
+/// `[lo, hi]^2` for a degree-1 sheet.
+fn flat_net(du: usize, dv: usize, lo: f64, hi: f64, points: Vec<[f64; 3]>) -> Surface {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let knots = |d: usize| {
+        let mut k = vec![lo; d + 1];
+        k.extend(vec![hi; d + 1]);
+        KnotVector::new(d, k).unwrap()
+    };
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            knots(du),
+            knots(dv),
+            Net::new(du + 1, dv + 1, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The pin's boundary walk (`NUM_BDRY_SAMPLES`, 15 points a side so each side's middle is
+/// one): a region whose bottom side bulges to `y = -0.2` at its middle, on the plane `z = 0`
+/// parameterised by `x, y`. The 6 x 6 grid samples that side at `u = 0.4, 0.6` (`y = -0.192`)
+/// and misses the bulge; the walk reaches it, so the feet's box holds the whole side.
+#[test]
+fn the_boundary_walk_reaches_a_side_extreme_the_grid_misses() {
+    // x = u, y = v, z = 0 over [-1, 2]^2
+    let plane = flat_net(
+        1,
+        1,
+        -1.0,
+        2.0,
+        vec![
+            [-1.0, -1.0, 0.0],
+            [-1.0, 2.0, 0.0],
+            [2.0, -1.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ],
+    );
+    // biquadratic in z = 0, its v = 0 side y = -0.8 u (1 - u): -0.2 at u = 0.5
+    let bulge = flat_net(
+        2,
+        2,
+        0.0,
+        1.0,
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.5, -0.4, 0.0],
+            [0.5, 0.5, 0.0],
+            [0.5, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [1.0, 1.0, 0.0],
+        ],
+    );
+    let Cover::Within { max, reached, .. } = covers(&plane, &bulge, &region(0.0, 0.0, 1.0, 1.0))
+    else {
+        panic!("not covered");
+    };
+    assert!(max <= 1e-9, "{max}");
+    assert!((reached.y_min() + 0.2).abs() <= 1e-9, "{reached:?}");
+    assert!(
+        (reached.x_min()).abs() <= 1e-9 && (reached.x_max() - 1.0).abs() <= 1e-9,
+        "{reached:?}"
+    );
+    assert!((reached.y_max() - 1.0).abs() <= 1e-9, "{reached:?}");
+}

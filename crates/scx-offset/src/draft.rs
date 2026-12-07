@@ -30,7 +30,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report, record_owed};
 use scx_brep::{Brep, FaceId};
-use scx_local::{DeleteRefusal, Drafted, LocalError, LocalRefusal};
+use scx_local::{Drafted, LocalError};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
 use scx_num::vector3d::UnitVec3;
@@ -40,7 +40,7 @@ use crate::blends::turned_with_blends;
 use crate::blends::{turned_blends, turned_rounds};
 use crate::error::OffsetError;
 use crate::passed::passed_features;
-use crate::standing::{holding, over_round, reached, refused, without};
+use crate::standing::{over_round, reached, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
 /// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs).
@@ -106,34 +106,7 @@ fn drafted(
     if let Some(done) = reached_off(body, faces, (neutral, pull, angle), cx, &follow)? {
         return Ok(done);
     }
-    let e = match follow(body, cx) {
-        Err(e) => e,
-        done => return done,
-    };
-    // scx's own retry (RD54, narrowed; removal at PF1879), kept only for the round deletion's
-    // false positive: a boss the round never reaches (the pin's `round_reaches` clears it,
-    // so nothing comes off up front), named by the deletion of a block's mitred rounds as
-    // `PatchIntersectsFace` where the pin's deletion builds. The draft is made again without
-    // what stands on the round's flat, owing `Owed::ScxRetry`.
-    let OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
-        DeleteRefusal::PatchIntersectsFace { face },
-    ))) = &e
-    else {
-        return Err(e);
-    };
-    match holding(body, &asked, Some(*face)) {
-        Some(on) if on.closed_below(body, &asked, (neutral, pull.as_vec(), angle)) => Err(e),
-        Some(on) => match without(body, &on, Length::ZERO, cx, follow) {
-            Ok(Some(done)) => {
-                cx.scratch.owe(Owed::ScxRetry, None);
-                Ok(done)
-            }
-            Err(OffsetError::Stopped) => Err(OffsetError::Stopped),
-            // Without it the draft fails too, or it does not come off: the body's own refusal.
-            Ok(None) | Err(_) => Err(e),
-        },
-        None => Err(e),
-    }
+    follow(body, cx)
 }
 
 /// [`drafted`] with what stands on a plane beside a following round, where the round made
