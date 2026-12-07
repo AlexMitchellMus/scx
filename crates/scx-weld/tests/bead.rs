@@ -878,6 +878,63 @@ fn ball_leg_past_its_reach_names_the_leg_that_fits() {
     assert_solid(&bead.done.body);
 }
 
+/// A leg up a ball whose top is cut flat, past its cap's rim (#23874): the toe stays off the
+/// pole (a ball's toe at its pole is `NotCertified`), so the refusal is `ToeOffFace` naming
+/// the room, the leg that reaches the rim. The ball of radius [`ROD`] is cut at height
+/// `H = 3` above its equator, and the rim's nearest point to the root `(R, 0, 0)` is in the
+/// meridian plane at `(sqrt(R^2 - H^2), 0, H)`: the room is its distance,
+/// `sqrt((R - sqrt(R^2 - H^2))^2 + H^2) = 3.0352`. A leg of 8 is refused with that room; a
+/// bead at the room builds, and just past it is refused with the same room.
+#[test]
+fn a_leg_up_a_capped_ball_past_its_rim_names_the_room() {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&Frame::WORLD, mm(ROD), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let h = 3.0;
+    let cutter = scx_make::cylinder(
+        &Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap(),
+        mm(2.0 * ROD),
+        mm(ROD),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let capped = scx_boolean::boolean(&ball, &cutter, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let body = plate_with(&capped);
+    let (edge, plate) = joint_at(&body, ROD);
+    let want = fmath::hypot(ROD - (ROD * ROD - h * h).sqrt(), h);
+    let room_of = |leg: f64| {
+        let err = run(
+            &body,
+            rod_joint(edge, plate, legs(ON_PLATE, leg)),
+            Crown::Flat,
+        )
+        .unwrap_err();
+        let BeadError::Refused(BeadRefusal::ToeOffFace { room, .. }) = err else {
+            panic!("leg {leg}: {err:?}")
+        };
+        room.mm()
+    };
+    let room = room_of(8.0);
+    assert!((room - want).abs() <= 1e-5, "room {room}, rim at {want}");
+    let bead = run(
+        &body,
+        rod_joint(edge, plate, legs(ON_PLATE, room)),
+        Crown::Flat,
+    )
+    .unwrap_or_else(|e| panic!("at the room {room}: {e:?}"));
+    assert_solid(&bead.done.body);
+    assert!(volume(&bead.done.body) > 0.0);
+    assert!((room_of(room + 0.1) - room).abs() <= 1e-5);
+}
+
 #[test]
 fn rod_bead_takes_two_distances() {
     let (body, edge, plate) = rod_on_plate();

@@ -1348,13 +1348,18 @@ fn a_crown_too_large_for_a_planar_and_a_curved_bead_names_the_smaller_fit() {
 /// order along it. The pin's `tubes(branch_on_main(10, x))`, where the joint is one edge;
 /// here the union cuts it at the tubes' seams into three edges that run on.
 fn branch_on_main() -> (Brep, Vec<EdgeId>) {
+    branch_on_main_of(60.0)
+}
+
+/// [`branch_on_main`] with a branch `length` long.
+fn branch_on_main_of(length: f64) -> (Brep, Vec<EdgeId>) {
     let d = doc();
     let main = Frame::new(Point3::new(0.0, 0.0, -60.0), Vec3::Z, Vec3::X).unwrap();
     let main = scx_make::cylinder(&main, mm(20.0), mm(120.0), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     let branch = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-    let branch = scx_make::cylinder(&branch, mm(10.0), mm(60.0), &mut PlainCx::new().cx(&d))
+    let branch = scx_make::cylinder(&branch, mm(10.0), mm(length), &mut PlainCx::new().cx(&d))
         .unwrap()
         .body;
     let part = union(&main, &branch);
@@ -1759,4 +1764,41 @@ fn the_angle_where_two_parts_meet_is_read_at_their_joint() {
     };
     let got = meet_angle([&rod, &plate], faces, &cx).unwrap();
     assert!(got.is_some_and(square), "{got:?}");
+}
+
+/// A leg along the branch proved at its room (#23874). The tee's branch is 60 long, so
+/// along it a leg is stopped by the joint's curvature (`ToeFolds` past 17.3) long before the
+/// branch's end, and no branch leg reaches its room. With the branch 25 long its face ends at
+/// x = 25, and its joint runs from x = 17.3 (at the sides) to x = 20 (top and bottom), so the
+/// leg that reaches the end is least at the top, where the station's plane is the plane of
+/// the branch's axis: exactly `25 - 20 = 5`. A leg of 45 is refused as `ToeOffFace`, naming
+/// that room, on each edge of the joint; a bead at the room builds one solid, and at a
+/// hundredth more is refused with the same room.
+#[test]
+fn a_branch_leg_at_its_room_is_built() {
+    let (part, es) = branch_on_main_of(25.0);
+    let Err(BeadsError::Joints(all)) = tee_welds(&part, &es, false, 45.0) else {
+        panic!("a leg of 45 along the short branch is not refused per joint")
+    };
+    assert_eq!(all.len(), 3, "{all:?}");
+    let BeadError::Refused(BeadRefusal::ToeOffFace { face, room, .. }) = all[0].error else {
+        panic!("{all:?}")
+    };
+    assert!(all.iter().all(|f| f.error == all[0].error), "{all:?}");
+    assert_eq!(face, tube_face(&part, es[0], false));
+    let room = room.mm();
+    assert!((room - 5.0).abs() <= 1e-5, "{room}");
+    let welds = tee_welds(&part, &es, false, room).unwrap_or_else(|e| panic!("at {room}: {e:?}"));
+    let [weld] = &welds[..] else {
+        panic!("{} welds", welds.len())
+    };
+    assert_eq!(class(weld.body()), Class::Solid);
+    assert!(volume(weld.body()) > 0.0);
+    let Err(BeadsError::Joints(past)) = tee_welds(&part, &es, false, room + 0.01) else {
+        panic!("a leg a hundredth past the room is not refused")
+    };
+    let BeadError::Refused(BeadRefusal::ToeOffFace { room: again, .. }) = past[0].error else {
+        panic!("{past:?}")
+    };
+    assert!((again.mm() - room).abs() <= 1e-5, "{again:?}");
 }
