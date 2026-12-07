@@ -723,3 +723,141 @@ fn a_warm_start_at_a_saddle_of_the_distance_still_finds_the_nearest_point() {
     );
     assert!(f.at.y.abs() < 1e-6, "{f:?}");
 }
+
+// ------------------------------------------------- the pin's #22991 and #24997 drops
+
+/// The pin's helical band (#22991, `surface_point_solve/p2.rs` tests): a quadratic rail of
+/// radius 10, 100 degrees and 0.5 / 3.6 of rise a control point, moved 0.125 along the axis
+/// for the band's other edge. Its turns lie closer together than its control net's cells
+/// are wide, so a solve seeded at the nearest net cell lands on the next turn; the pin
+/// starts again from each other local minimum of the net's distance
+/// (`SurfPtGlobalSolver::nearer_net_minimum`). The certified search has no seed to lose.
+/// `along_v` puts the rail along `v` (the pin's first test), else along `u` (its transposed
+/// one).
+fn helical_band(along_v: bool) -> NurbsSurface<3> {
+    let rail: Vec<[f64; 3]> = (0..36)
+        .map(|i| {
+            let a = f64::from(i) * 100f64.to_radians();
+            let (sin, cos) = fmath::sin_cos(a);
+            [10.0 * cos, 10.0 * sin, 0.5 * a / core::f64::consts::TAU]
+        })
+        .collect();
+    let lift = |p: [f64; 3], w: f64| [p[0], p[1], p[2] + w];
+    let rail_knots: Vec<f64> = [
+        vec![0.0; 3],
+        (1..34).map(f64::from).collect(),
+        vec![34.0; 3],
+    ]
+    .concat();
+    let across = vec![0.0, 0.0, 1.0, 1.0];
+    if along_v {
+        let points = [0.0, 0.125]
+            .into_iter()
+            .flat_map(|w| rail.iter().map(move |&p| lift(p, w)))
+            .collect();
+        build((1, 2), across, rail_knots, points, None)
+    } else {
+        let points = rail
+            .iter()
+            .flat_map(|&p| [0.0, 0.125].into_iter().map(move |w| lift(p, w)))
+            .collect();
+        build((2, 1), rail_knots, across, points, None)
+    }
+}
+
+/// The pin's `a_point_on_a_helical_band_drops_onto_its_own_turn` and its transposed twin
+/// (#22991): twenty points of the band's middle line over one 3.6 span of the rail each
+/// invert onto themselves, on their own turn: the foot is the point, at its own `uv`.
+#[test]
+fn a_point_on_a_helical_band_drops_onto_its_own_turn() {
+    for along_v in [true, false] {
+        let n = helical_band(along_v);
+        for i in 0..20 {
+            let t = 15.0 + 3.6 * f64::from(i) / 19.0;
+            let uv = if along_v {
+                Point2::new(0.5, t)
+            } else {
+                Point2::new(t, 0.5)
+            };
+            let p = point(&n, uv);
+            let (f, _) = solve(&n, p, None);
+            assert!(f.distance < 1e-9, "along v {along_v}, t {t}: {f:?}");
+            // the band's turns are 0.5 apart along the axis, its width 0.125: a foot on
+            // another turn is that far from the point, so the place is the point's own
+            assert!(
+                (f.at - uv).length() < 1e-6,
+                "along v {along_v}, t {t}: {f:?} not at {uv:?}"
+            );
+        }
+    }
+}
+
+/// The outline of the pin's #24997 part: a closed clamped cubic of eight Bezier spans (its
+/// seam at (30, 0)), extruded 25 along z (`surface_point_solve/p2.rs` tests).
+fn closed_outline_extrusion() -> NurbsSurface<3> {
+    let outline: [[f64; 2]; 25] = [
+        [30.0, 0.0],
+        [30.673825483413076, 5.32064353123241],
+        [27.23978185386842, 11.828872446190253],
+        [22.7, 15.1],
+        [16.50571183334128, 19.563277609017522],
+        [8.252855916670642, 18.0],
+        [0.0, 18.0],
+        [-8.252855916670642, 18.0],
+        [-16.50571183334128, 19.563277609017522],
+        [-22.7, 15.1],
+        [-27.23978185386842, 11.828872446190253],
+        [-30.673825483413076, 5.32064353123241],
+        [-30.0, 0.0],
+        [-29.330500117178946, -5.286487834579224],
+        [-24.60570250002315, -9.400588676408523],
+        [-19.7, -13.1],
+        [-13.336278602242025, -17.898909636068662],
+        [-6.668139301121012, -22.0],
+        [0.0, -22.0],
+        [6.668139301121012, -22.0],
+        [13.336278602242025, -17.898909636068662],
+        [19.7, -13.1],
+        [24.60570250002315, -9.400588676408523],
+        [29.330500117178946, -5.286487834579224],
+        [30.0, 0.0],
+    ];
+    let inner: [f64; 7] = [
+        1.0,
+        2.3644462148286856,
+        3.7288924296573707,
+        4.72889242965737,
+        5.72247296245332,
+        7.011354564409313,
+        8.300236166365305,
+    ];
+    let u: Vec<f64> = [
+        vec![0.0; 4],
+        inner.iter().flat_map(|&x| [x; 3]).collect(),
+        vec![9.293816699161257; 4],
+    ]
+    .concat();
+    let points = outline
+        .iter()
+        .flat_map(|p| [0.0, 25.0].into_iter().map(move |z| [p[0], p[1], z]))
+        .collect();
+    build((3, 1), u, vec![0.0, 0.0, 25.0, 25.0], points, None)
+}
+
+/// The pin's `a_drop_onto_a_face_keeps_its_foot_over_a_nearer_extension_past_the_seam`
+/// (#24997): a point 0.74 inside the rim near the seam. The pin drops it over the face's
+/// domain extended past its ends, where the outline carried on past its seam curves back
+/// into the material 0.648 from the point, and keeps the face's own foot (u 9.075, 0.740 off)
+/// only because its first answer lay on the face. The surface here is the net over its own
+/// domain, which has no extension to lose the foot to: the global nearest is the face's
+/// foot, inside the domain, at the pin's distance.
+#[test]
+fn a_point_near_a_closed_outline_seam_inverts_onto_the_face_not_past_it() {
+    let n = closed_outline_extrusion();
+    let q = Point3::new(28.34122083966302, -3.011142800628438, 12.0);
+    let (f, _) = solve(&n, q, None);
+    assert!((f.distance - 0.740_083_445).abs() < 1e-6, "{f:?}");
+    assert!((f.at.x - 9.075).abs() < 1e-3, "{f:?}");
+    assert!((f.at.y - 12.0).abs() < 1e-6, "{f:?}");
+    check_foot(&n, q, &f, 30.0);
+}
