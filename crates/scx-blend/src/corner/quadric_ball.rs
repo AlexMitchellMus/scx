@@ -25,7 +25,18 @@
 //! sphere another way: its `classify_ball` takes no such face, so the vertex is its 3x3
 //! corner, whose patch between the rounds' three sections is the sphere fitted through them
 //! (`BSplineSurface::create_sphere_from_arcs`); the three arcs lie on the one ball, so the
-//! fit is this sphere. Two or three free faces are not taken.
+//! fit is this sphere.
+//!
+//! **Between two free faces**: with two free faces the unknowns are both feet's parameters,
+//! four in all: the centre is the first foot moved `r` along its face's normal, the second
+//! foot moved along its own has to reach the same point (three equations), and the centre has
+//! to lie on the third face's offset (one), Newton's root from the vertex's parameters on
+//! both faces proved alone by Krawczyk's test over both surfaces' enclosed jets. The pin's
+//! route is the same 3x3 corner as beside one free face.
+//!
+//! **Among three free faces**: the unknowns are all three feet's parameters, six in all, and
+//! the second's and the third's centres have to reach the first's (six equations), proved
+//! alike over the three surfaces' jets.
 //!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
@@ -89,7 +100,8 @@ struct Faces {
     on: [FaceId; 3],
     kinds: [Support; 3],
     by: f64,
-    free: Option<(usize, Free)>,
+    /// The free faces, by their place in `on`.
+    free: Vec<(usize, Free)>,
 }
 
 /// A face that is neither a quadric nor a torus (module docs, row `PF1933`).
@@ -131,6 +143,84 @@ fn beside<T: Trig>(
     a: &Support,
     b: &Support,
 ) -> ([T; 2], [[T; 2]; 2], Vec3<T>) {
+    let (c, cu, cv) = moved(j, sign, at, by);
+    let x = [c.x, c.y, c.z];
+    let (fa, ga) = a.form(x);
+    let (fb, gb) = b.form(x);
+    let dot = |g: [T; 3], d: Vec3<T>| g[0] * d.x + g[1] * d.y + g[2] * d.z;
+    (
+        [fa, fb],
+        [[dot(ga, cu), dot(gb, cu)], [dot(ga, cv), dot(gb, cv)]],
+        c,
+    )
+}
+
+/// The ball between two free faces at the jets `ja` and `jb` of its feet (module docs): the
+/// second foot's centre less the first's and the third face's offset form `q` at the first's,
+/// their Jacobian in `(u_a, v_a, u_b, v_b)` by columns, and the first's centre about the vertex
+/// `at`.
+fn between<T: Trig>(
+    (ja, sa): (&Jet<T>, f64),
+    (jb, sb): (&Jet<T>, f64),
+    at: Point3,
+    by: f64,
+    q: &Support,
+) -> ([T; 4], [[T; 4]; 4], Vec3<T>) {
+    let (c, cu, cv) = moved(ja, sa, at, by);
+    let (d, du, dv) = moved(jb, sb, at, by);
+    let (f, g) = q.form([c.x, c.y, c.z]);
+    let dot = |d: Vec3<T>| g[0] * d.x + g[1] * d.y + g[2] * d.z;
+    let zero = T::lift(0.0);
+    let gap = d - c;
+    (
+        [f, gap.x, gap.y, gap.z],
+        [
+            [dot(cu), zero - cu.x, zero - cu.y, zero - cu.z],
+            [dot(cv), zero - cv.x, zero - cv.y, zero - cv.z],
+            [zero, du.x, du.y, du.z],
+            [zero, dv.x, dv.y, dv.z],
+        ],
+        c,
+    )
+}
+
+/// The ball among three free faces at the jets `j` of its feet (module docs): the second's
+/// and the third's centres less the first's, their Jacobian in the six parameters by
+/// columns, and the first's centre about the vertex `at`.
+fn among<T: Trig>(j: [(&Jet<T>, f64); 3], at: Point3, by: f64) -> ([T; 6], [[T; 6]; 6], Vec3<T>) {
+    let [(ja, sa), (jb, sb), (jc, sc)] = j;
+    let (c, cu, cv) = moved(ja, sa, at, by);
+    let (d, du, dv) = moved(jb, sb, at, by);
+    let (e, eu, ev) = moved(jc, sc, at, by);
+    let zero = T::lift(0.0);
+    let (g, h) = (d - c, e - c);
+    let first = |w: Vec3<T>| {
+        [
+            zero - w.x,
+            zero - w.y,
+            zero - w.z,
+            zero - w.x,
+            zero - w.y,
+            zero - w.z,
+        ]
+    };
+    (
+        [g.x, g.y, g.z, h.x, h.y, h.z],
+        [
+            first(cu),
+            first(cv),
+            [du.x, du.y, du.z, zero, zero, zero],
+            [dv.x, dv.y, dv.z, zero, zero, zero],
+            [zero, zero, zero, eu.x, eu.y, eu.z],
+            [zero, zero, zero, ev.x, ev.y, ev.z],
+        ],
+        c,
+    )
+}
+
+/// The foot at the jet `j` moved `by` along the normal `sign S_u x S_v`, about the vertex
+/// `at`, and its partials in `u` and `v`.
+fn moved<T: Trig>(j: &Jet<T>, sign: f64, at: Point3, by: f64) -> (Vec3<T>, Vec3<T>, Vec3<T>) {
     let n = j.su.cross(j.sv);
     let nu = j.suu.cross(j.sv) + j.su.cross(j.suv);
     let nv = j.suv.cross(j.sv) + j.su.cross(j.svv);
@@ -144,15 +234,7 @@ fn beside<T: Trig>(
     let c = j.p - at + m * by_t;
     let cu = j.su + mu * by_t;
     let cv = j.sv + mv * by_t;
-    let x = [c.x, c.y, c.z];
-    let (fa, ga) = a.form(x);
-    let (fb, gb) = b.form(x);
-    let dot = |g: [T; 3], d: Vec3<T>| g[0] * d.x + g[1] * d.y + g[2] * d.z;
-    (
-        [fa, fb],
-        [[dot(ga, cu), dot(gb, cu)], [dot(ga, cv), dot(gb, cv)]],
-        c,
-    )
+    (c, cu, cv)
 }
 
 impl Faces {
@@ -187,7 +269,7 @@ impl Faces {
         }
         let on = [a, b, c];
         let at = body.vertex(corner.vertex())?.point();
-        let mut free: Option<(usize, Free)> = None;
+        let mut free: Vec<(usize, Free)> = Vec::with_capacity(3);
         let mut of = |i: usize, f: FaceId| {
             let f = body.face(f)?;
             let surface = plan.surface_of(f.id(), f.surface());
@@ -200,10 +282,7 @@ impl Faces {
             if let Some(kind) = Support::of(surface, at) {
                 return Some(if sign > 0.0 { kind } else { kind.turned() });
             }
-            // one free face (row `PF1933`), seen here by its tangent plane at the vertex
-            if free.is_some() {
-                return None;
-            }
+            // free faces (row `PF1933`), seen here by their tangent planes at the vertex
             let (mut budget, stop) = (Budget::new(FOOT_WORK), Stop::new());
             let start = surface
                 .invert(at, None, None, &mut budget, &stop)
@@ -211,7 +290,7 @@ impl Faces {
                 .into_foot()
                 .at;
             let n = surface.normal(start, ABOVE)?.as_vec() * sign;
-            free = Some((
+            free.push((
                 i,
                 Free {
                     surface: surface.clone(),
@@ -247,8 +326,12 @@ impl Faces {
 
     /// The ball's centre and its feet on the three faces, about the vertex.
     fn ball(&self) -> Option<(Vec3, [Vec3; 3])> {
-        if let Some((i, free)) = &self.free {
-            return self.ball_beside(*i, free);
+        match self.free.as_slice() {
+            [] => {}
+            [(i, free)] => return self.ball_beside(*i, free),
+            [(i, a), (k, b)] => return self.ball_between([*i, *k], [a, b]),
+            [(_, a), (_, b), (_, c)] => return self.ball_among([a, b, c]),
+            _ => return None,
         }
         let off = self.kinds.map(|k| k.offset(self.by));
         let c = match off {
@@ -307,6 +390,119 @@ impl Faces {
                 c - kind.offset(by).normal(c)? * by
             };
         }
+        Some((c, feet))
+    }
+}
+
+impl Faces {
+    /// [`Faces::ball`] between the free faces `i` (module docs): Newton's root in both
+    /// feet's parameters from the vertex's, proved alone in a box about it by Krawczyk's test
+    /// on both surfaces' pieces there.
+    fn ball_between(&self, i: [usize; 2], free: [&Free; 2]) -> Option<(Vec3, [Vec3; 3])> {
+        let third = (0..3).find(|j| !i.contains(j))?;
+        let q = self.kinds.get(third)?.offset(self.by);
+        let [a, b] = free;
+        let (at, by) = (a.at, self.by);
+        let [u, v] = a.start.to_array();
+        let [s, t] = b.start.to_array();
+        let jets = |x: [f64; 4]| {
+            let [u, v, s, t] = x;
+            Some((a.jet_at([u, v])?, b.jet_at([s, t])?))
+        };
+        let Ok(root) = newton([u, v, s, t], |x| {
+            Ok::<_, Infallible>(jets(x).map(|(ja, jb)| {
+                let (f, columns, _) = between((&ja, a.sign), (&jb, b.sign), at, by, &q);
+                (f, columns)
+            }))
+        });
+        let x = root?;
+        let (ja, jb) = jets(x)?;
+        let (_, columns, c) = between((&ja, a.sign), (&jb, b.sign), at, by, &q);
+        let inverse = columns.inverse_of_columns()?;
+        let [u, v, s, t] = x;
+        let pa = Patch::at(&a.surface, Point2::new(u, v))?;
+        let pb = Patch::at(&b.surface, Point2::new(s, t))?;
+        let over = |y: [Ivl; 4]| {
+            let [u, v, s, t] = y;
+            let (ja, jb) = (pa.jet(u, v)?, pb.jet(s, t)?);
+            Some(between((&ja, a.sign), (&jb, b.sign), at, by, &q))
+        };
+        let Ok(held) = krawczyk_region(
+            x,
+            inverse,
+            |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
+            |y| Ok(over(y).map(|v| v.1)),
+        );
+        held?;
+        let mut feet = [Vec3::new(0.0, 0.0, 0.0); 3];
+        for (k, (foot, kind)) in feet.iter_mut().zip(self.kinds).enumerate() {
+            *foot = if k == i[0] {
+                ja.p - (at - Point3::ORIGIN)
+            } else if k == i[1] {
+                jb.p - (at - Point3::ORIGIN)
+            } else {
+                // the offset's normal at the centre is the face's at the foot
+                c - kind.offset(by).normal(c)? * by
+            };
+        }
+        Some((c, feet))
+    }
+}
+
+impl Faces {
+    /// [`Faces::ball`] among three free faces, `on`'s order (module docs): Newton's root in
+    /// all three feet's parameters from the vertex's, proved alone in a box about it by
+    /// Krawczyk's test on the three surfaces' pieces there.
+    fn ball_among(&self, free: [&Free; 3]) -> Option<(Vec3, [Vec3; 3])> {
+        let (at, by) = (free[0].at, self.by);
+        let signs = free.map(|f| f.sign);
+        let [[u0, v0], [u1, v1], [u2, v2]] = free.map(|f| f.start.to_array());
+        let start = [u0, v0, u1, v1, u2, v2];
+        let jets = |x: [f64; 6]| {
+            let [u0, v0, u1, v1, u2, v2] = x;
+            let [a, b, c] = free;
+            Some([
+                a.jet_at([u0, v0])?,
+                b.jet_at([u1, v1])?,
+                c.jet_at([u2, v2])?,
+            ])
+        };
+        let of = |j: &[Jet<f64>; 3]| {
+            let [ja, jb, jc] = j;
+            among([(ja, signs[0]), (jb, signs[1]), (jc, signs[2])], at, by)
+        };
+        let Ok(root) = newton(start, |x| {
+            Ok::<_, Infallible>(jets(x).map(|j| {
+                let (f, columns, _) = of(&j);
+                (f, columns)
+            }))
+        });
+        let x = root?;
+        let j = jets(x)?;
+        let (_, columns, c) = of(&j);
+        let inverse = columns.inverse_of_columns()?;
+        let [u0, v0, u1, v1, u2, v2] = x;
+        let [a, b, cc] = free;
+        let pa = Patch::at(&a.surface, Point2::new(u0, v0))?;
+        let pb = Patch::at(&b.surface, Point2::new(u1, v1))?;
+        let pc = Patch::at(&cc.surface, Point2::new(u2, v2))?;
+        let over = |y: [Ivl; 6]| {
+            let [u0, v0, u1, v1, u2, v2] = y;
+            let (ja, jb, jc) = (pa.jet(u0, v0)?, pb.jet(u1, v1)?, pc.jet(u2, v2)?);
+            Some(among(
+                [(&ja, signs[0]), (&jb, signs[1]), (&jc, signs[2])],
+                at,
+                by,
+            ))
+        };
+        let Ok(held) = krawczyk_region(
+            x,
+            inverse,
+            |y| Ok::<_, Infallible>(over(y).map(|v| v.0)),
+            |y| Ok(over(y).map(|v| v.1)),
+        );
+        held?;
+        let feet = j.map(|j| j.p - (at - Point3::ORIGIN));
         Some((c, feet))
     }
 }
