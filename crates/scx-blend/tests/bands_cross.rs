@@ -797,3 +797,48 @@ fn the_body_of_rounds_on_two_hole_rims_whose_bands_cross_has_loops_that_cross() 
         .count();
     assert_eq!(n, 2, "{:?}", full.list);
 }
+
+/// The pin's `boss_on_disc` (`blend_crossing.rs`, #20532): a disc r 20, 10 high, with a boss
+/// r 10, 1 high, on its top and a bore r 6 through both; the boss's bottom and top rim edges,
+/// at the near side of the wall.
+fn boss_on_disc() -> (Brep, [[f64; 3]; 2]) {
+    let disc = rod([0.0; 3], 20.0, 10.0);
+    let boss = rod([0.0, 0.0, 10.0], 10.0, 1.0);
+    let joined = join(&disc, &boss, BooleanOp::Union);
+    let bore = rod([0.0; 3], 6.0, 11.0);
+    let part = join(&joined, &bore, BooleanOp::Subtract);
+    (part, [[0.0, -10.0, 10.0], [0.0, -10.0, 11.0]])
+}
+
+/// The pin's `rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused` (#20532): both
+/// rounds of the 1 high boss wall at once. Truth: the concave round of radius `r` at the wall's
+/// foot runs up the wall to height `r`, the convex one at its top down to `1 - r`, so their
+/// bands meet on the wall at r 0.5. Below that they build; from there to the wall's height
+/// they are refused naming 0.5 (at 0.999 99 each rail runs 1e-5 short of the other's edge,
+/// wholly inside the other's band, and is found so before the build, `touch::rail_in_band`;
+/// main built a body there whose volume could not be read). At the wall's height each rail
+/// lies on the other round's edge and the bands are refused as crossing; past it the foot
+/// round's rail leaves the wall. Neither is built as an open body (the pin: `NoRoom` or
+/// `TooLarge`).
+#[test]
+fn rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused() {
+    let (part, pts) = boss_on_disc();
+    let out = run(&part, &both(pts, &Ask::Round(0.5))).unwrap();
+    sound("r 0.5", &out);
+    for r in [0.6, 0.99, 0.999_99] {
+        too_large(&format!("r {r}"), &part, &both(pts, &Ask::Round(r)), 0.5);
+    }
+    for r in [1.0, 1.000_01] {
+        let got = run(&part, &both(pts, &Ask::Round(r)));
+        assert!(
+            matches!(
+                got,
+                Err(InsertError::TooLarge { .. }
+                    | InsertError::BandsCross { .. }
+                    | InsertError::Unrolled { .. })
+            ),
+            "r {r}: {:?}",
+            got.map(|b| vol(&b))
+        );
+    }
+}
