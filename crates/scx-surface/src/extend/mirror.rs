@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The distance solve of the pin's `Surface::extended_by_distance` (`surface/extend.rs`) for
-//! the constructions that are not the surface's own continuation: Tangent, Curvature and
-//! Ruled, made by [`SideRows::grown`] and [`SideRows::ruled_product`] one parameter step at a
-//! time.
+//! the constructions made by [`SideRows::grown`] and [`SideRows::ruled_product`] one
+//! parameter step at a time: Tangent, Curvature and Ruled, and Natural at the net's end (the
+//! rows' own continuation, PF1866).
 //!
 //! The extension parameter `e` is solved so that the length across the side at the middle of
 //! the face box, from the side to the extension's end, is the distance `d`: bracketed by
@@ -423,7 +423,7 @@ const fn is_high(side: Boundary) -> bool {
 }
 
 /// `n` continued past side `side` of its face box `dom` by `distance` as `how` says, a
-/// mirror or a ruled span ([`super::extend_by_distance`] for `how` other than Natural), the
+/// mirror, a ruled span or the rows' Natural continuation ([`super::extend_by_distance`]), the
 /// length across measured at the middle of `measured`'s side (`dom` but for a piece of the
 /// surface, [`super::extend_by_distance_at`]).
 ///
@@ -528,10 +528,11 @@ pub(super) fn by_distance(
         ParamAxis::U => Extent2d::from_intervals(grown_span, dom.y_interval()),
         ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown_span),
     };
-    let continuity = if how == ContinueAs::Curvature {
-        Continuity::Curvature
-    } else {
-        Continuity::Tangent
+    // Natural carries the end piece's own polynomial on past the side.
+    let continuity = match how {
+        ContinueAs::Natural => Continuity::SamePiece,
+        ContinueAs::Curvature => Continuity::Curvature,
+        ContinueAs::Tangent | ContinueAs::Ruled => Continuity::Tangent,
     };
     Ok(ByDistance {
         extended: Extended {
@@ -548,6 +549,24 @@ pub(super) fn by_distance(
         source: grown.source,
         retried: None,
     })
+}
+
+/// Whether side `side` of `n`'s face box `dom` is the end of its net, so the side's rows make
+/// its extensions ([`SideRows::of`]); `false` where the rows are not made (a side not clamped).
+pub(super) fn at_form_end(n: &NurbsSurface<3>, dom: Extent2d, side: Boundary) -> bool {
+    let Ok(end) = SideRows::of(n, side).and_then(|rows| rows.end()) else {
+        return false;
+    };
+    let span = match across_axis(side) {
+        ParamAxis::U => dom.x_interval(),
+        ParamAxis::V => dom.y_interval(),
+    };
+    let at = if is_high(side) {
+        span.max()
+    } else {
+        span.min()
+    };
+    at.partial_cmp(&end) == Some(Ordering::Equal)
 }
 
 /// Where a Natural continuation closes a full turn on the side's edge rows (the pin's

@@ -13,6 +13,7 @@
 //! | a 6 x 6 grid in serpentine order, each drop seeded by the last foot | the same ([`COVER_SAMPLES`]); the seed is the certified search's warm start, so it changes the work only |
 //! | a drop is the pin's `step_inversion_in` over the surface grown to its "max analytic domain" | the certified nearest point ([`Surface::invert`]) over the surface's own domain; a foot outside it is [`Cover::Outside`] (growing the surface to cover is Open) |
 //! | the seam check of each drop (`check_seam_drop`) | not needed: the foot is the nearest point over the whole surface, not a local solve that may stop on the far side of a seam |
+//! | a sphere covering a sphere: a drop within `tol` of a pole fixes only its `v`, its `u` the last foot's (`pole_drop`, `add_drop`, `with_pole_v`; solidcraft#20980) | the same: the feet's box takes the pole's `v` only, grown in `v` to it where other feet give it a `u` extent; every foot on a pole is [`Cover::Outside`] (no domain, as the pin refuses it) |
 //! | the boundary walk, the domain grown and the fold rule | Open: the caller takes [`Cover::Within::reached`] (the feet's box) as it is |
 //!
 //! A [`Cover::Within`] is [`Basis::Sampled`], owed [`Owed::SurfaceCover`]: the samples are
@@ -21,7 +22,7 @@
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
 use scx_num::extent2d::Extent2d;
-use scx_num::invert::Inversion;
+use scx_num::invert::{Foot, Inversion};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
@@ -86,6 +87,13 @@ impl Surface {
     ) -> Result<Cover, SurfaceError> {
         const SIDE: [Approach; 2] = [Approach::Above, Approach::Above];
         let mut reached: Option<Extent2d> = None;
+        // The `v`s of the feet on a pole (the pin's `pole_v`): a sphere covering a sphere
+        // only, as the pin's (a cap split along a meridian whose two faces reach the pole).
+        let mut pole_v: Option<(f64, f64)> = None;
+        let poles = match (self, other) {
+            (Self::Sphere(s), Self::Sphere(_)) => Some(s.poles()),
+            _ => None,
+        };
         let mut max = 0.0_f64;
         let mut guess: Option<Point2> = None;
         let mut drop = |at: Point2,
@@ -93,10 +101,26 @@ impl Surface {
                         budget: &mut Budget|
          -> Result<Option<Cover>, SurfaceError> {
             let p = other.point(at);
-            let foot = match self.invert(p, *guess, None, budget, stop)? {
+            let mut foot = match self.invert(p, *guess, None, budget, stop)? {
                 Inversion::Inside(f) => f,
                 Inversion::Outside(_) => return Ok(Some(Cover::Outside { at })),
             };
+            // A foot within `tol` of a pole (the pin's `LocationType::Pole`, within the
+            // tolerance's angle of it) is one point for every `u`: its `u` is the last
+            // foot's (the pin's `pole_drop`), and it adds only its `v` (`add_drop`).
+            let at_pole = poles.is_some_and(|ps| {
+                ps.iter()
+                    .any(|pole| (foot.point - pole.point).length() <= tol)
+            });
+            if at_pole && let Some(g) = *guess {
+                let uv = Point2::new(g.x, foot.at.y);
+                let point = self.point(uv);
+                foot = Foot {
+                    at: uv,
+                    point,
+                    distance: (p - point).length(),
+                };
+            }
             // A NaN distance is never within.
             if !foot.is_on(Length::from_mm(tol)) {
                 return Ok(Some(Cover::Apart {
@@ -105,12 +129,17 @@ impl Surface {
                 }));
             }
             max = max.max(foot.distance);
+            *guess = Some(foot.at);
+            if at_pole {
+                let v = foot.at.y;
+                pole_v = Some(pole_v.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
+                return Ok(None);
+            }
             let b = Extent2d::from_bounds(foot.at.x, foot.at.y, foot.at.x, foot.at.y);
             reached = match (reached, b) {
                 (Some(r), Some(b)) => Some(r.union(b)),
                 (r, b) => r.or(b),
             };
-            *guess = Some(foot.at);
             Ok(None)
         };
         // The middle first.
@@ -151,9 +180,21 @@ impl Surface {
                 }
             }
         }
-        let Some(reached) = reached else {
+        // Feet that all fell on a pole give no `u`, so no domain (the pin refuses them).
+        let Some(mut reached) = reached else {
             return Ok(Cover::Outside { at: mid });
         };
+        // The box grown in `v` to the poles reached (the pin's `with_pole_v`).
+        if let Some((lo, hi)) = pole_v
+            && let Some(grown) = Extent2d::from_bounds(
+                reached.x_min(),
+                reached.y_min().min(lo),
+                reached.x_max(),
+                reached.y_max().max(hi),
+            )
+        {
+            reached = grown;
+        }
         Ok(Cover::Within {
             max,
             reached,
