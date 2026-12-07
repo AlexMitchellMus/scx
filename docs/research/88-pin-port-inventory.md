@@ -55253,3 +55253,17 @@ A ledger and test slice: the swept-volume rows new at pin 303f928276 that scx al
 - Tests: pin `a_boss_standing_on_the_open_face_over_a_round_is_refused_by_name` -> scx-offset tests/overhang.rs (same name; vertex on the tangent circle on the top's plane within 1e-6). Pin unit tests `a_line_on_an_oblique_plane_is_on_it_by_its_ends` -> ported (unit test in overhang.rs); `a_pyramids_slant_edge_is_on_its_side_faces_plane` -> `a_turned_blocks_edge_is_on_an_oblique_plane_by_its_ends` (scx has no pyramid maker: a block turned 45 degrees gives an edge whose axis box is off the plane while its ends are on it). Removed: none.
 - Cost (instructions:u, one core, best of 3, op = run less the run skipping the shell): built x 13: main 141,853,076, branch 141,858,023 (+4,947, the topology search). Refused x 14: main 66.92M, branch 46.84M (the shell refuses before the offset; the remainder is the test's own volume read of the part); x 17.5999: 65.01M -> 46.05M. Pin op not measured: the built cases' route is unchanged.
 - sampled: none. retries: none (the unreadable normal is skipped as not this shape, the pin's rule; nothing is retried). slow-downs: built shells with faces open read the open planes' vertices and their faces once (+4,947 instr on x 13). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-2 port slice 3 as built (12-07, area-ledger-blend-2-3): #25320 rolled cap rows measured (PF1871), two corner rows decided
+
+- nx1_end `rolled_cap_split`, `cap_boundary_vertex_exists` and `split_rolled_cap` (#25320, a36baff44f) are not-ported, PF1871 (tier P). A notch's sharp edge beside a cylinder's G1 seam with a boss arc is rounded. Where the round's rail on the cylinder stays short of the seam (S = 1), scx builds it at the issue's volume (25663.545616668223 against 25663.545616668). Where the rail crosses the seam (S 0.2 and 0.05 with r 0.5, and S 0.2 with r 0.3), scx refuses with `Unrolled` (`NotStrip` on the cylinder's face): its roll-over (`overflow::At::strip`) takes only a whole 4-edge strip face. The pin instead splits the end cap's boundary at the seam crossing, so each piece takes its own support.
+- p3 `cap_needs_its_end_patch` is not-needed. It is the pin's refusal of a seam or wide cap whose end face failed the extension check, in place of a three-sided default patch: the renamed `seam_cap_needs_its_end_patch`, already not-needed. scx has neither the fallback nor the flag. Every End is built from its geometry (`geom::EndAt`) or refused typed, under the ruling that the old fillet corner classes are not ported (04 row 112).
+- p2 `update_split_face_with_breps_apart_from` is not-needed. It is #2811's saving, the corner's pass over the two FilletBrep `*_apart_from` rows that ledger-blend-3 slice 1 decided not-needed. scx has no post-split reclassification pass.
+
+Tests added, in scx-blend tests/notch_boss_seam.rs, the pin's `notch_round_crosses_tangent_boss_seam`, checked against the issue's Green's-theorem volumes:
+- `a_notch_round_short_of_a_cylinders_tangent_seam_with_a_boss_builds` (S 1) passes.
+- `a_notch_round_across_a_cylinders_tangent_seam_with_a_boss_builds` (the three crossing cases) is ignored as PF1871.
+
+None removed.
+
+sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
