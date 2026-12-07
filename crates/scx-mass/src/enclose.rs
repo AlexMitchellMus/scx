@@ -8,7 +8,10 @@
 //!   whatever `z0` is. Green's theorem in the face's uv, as the estimate takes it (the
 //!   `face` module): each trim piece over `t` and the span from the face's `base` to the
 //!   piece's `v(t)` over `s in [0, 1]` is a cell `Φ(t, s) = S(u(t), a + s b(t))` whose
-//!   integrand is `-(Φ_z - z0) (Φ_t x Φ_s)_z`.
+//!   integrand is `-(Φ_z - z0) (Φ_t x Φ_s)_z`. Here and below `z` is the field's axis
+//!   and `z0` its value ([`Flux`], the pin's choice): `z` itself, or across a set long
+//!   along `z` the shorter of `x` and `y`, every reader taking the coordinates in the
+//!   cyclic order that puts that axis last.
 //! - **A cell.** The integrand's Taylor polynomial of degree `n - 1` at the cell's middle,
 //!   integrated exactly, and the Lagrange remainder from the degree-`n` coefficients over
 //!   the whole cell ([`Ser`] seeded over the box), every step in [`Ivl`]. A cell over a
@@ -58,7 +61,8 @@ use scx_surface::{NetProof, Surface};
 use crate::breaks::{Dir, Extent, base_v, bracket, crossings, curve_joins, surface_breaks};
 use crate::closed;
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
-use crate::face::{fail, reference};
+use crate::face::fail;
+use crate::flux::Flux;
 use crate::kronrod::Meter;
 use crate::patch::{self, P3, PatchFail};
 use crate::rechart;
@@ -550,7 +554,7 @@ fn reduce(x: f64, period: Option<f64>) -> f64 {
 /// The weighted faces of a volume and their common `z0`.
 struct Set<'a> {
     faces: Vec<FaceData<'a>>,
-    z0: f64,
+    flux: Flux,
     /// The caps' bound, and the weighted values of the faces taken whole ([`rechart`]).
     caps: Ivl,
     /// Whether any face was taken whole.
@@ -713,8 +717,9 @@ fn unrounded(x: Ivl) -> Ivl {
 }
 
 /// `max |z - z0|` over a box.
-fn reach(b: &Extent3d, z0: f64) -> f64 {
-    up((b.max().z - z0).abs().max((b.min().z - z0).abs()))
+fn reach(b: &Extent3d, flux: Flux) -> f64 {
+    let (lo, hi) = (flux.coord(b.min()), flux.coord(b.max()));
+    up((hi - flux.at).abs().max((lo - flux.at).abs()))
 }
 
 /// The surface's point on the patch holding `near`, at series `u` and `v`.
@@ -957,13 +962,14 @@ fn spans_over(kv: &KnotVector, x: Ivl) -> Option<Vec<usize>> {
 /// its scaled differences), a rational span's by the quotient rule `S_u = (A_u - S W_u) / W`
 /// with every weight positive (`None` otherwise). Taken about the span's first control
 /// point, so the hulls grow with the span's size, not with its distance from the origin.
-fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, z0: f64) -> Option<Ivl> {
+fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, flux: Flux) -> Option<Ivl> {
     let (ku, kv) = (n.knot_vector(ParamAxis::U), n.knot_vector(ParamAxis::V));
     let (p, q) = (ku.degree(), kv.degree());
     let (i0, j0) = (i.checked_sub(p)?, j.checked_sub(q)?);
     let pts = n.points();
     let ws = n.weights();
-    let o = *pts.get(i0, j0)?;
+    // In the field's turned frame ([`Flux::turn`]).
+    let o = flux.turn(*pts.get(i0, j0)?);
     // `(P - o, w)` at a control point.
     let at = |a: usize, b: usize| -> Option<([Ivl; 3], Ivl)> {
         let pt = pts.get(a, b)?;
@@ -971,7 +977,7 @@ fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, z0: f64) -> Option<Ivl> {
             Some(ws) => *ws.get(a, b)?,
             None => 1.0,
         };
-        let ([px, py, pz], [ox, oy, oz]) = (*pt, o);
+        let ([px, py, pz], [ox, oy, oz]) = (flux.turn(*pt), o);
         let d = [(px, ox), (py, oy), (pz, oz)].map(|(p, q)| Ivl::from(p) - Ivl::from(q));
         Some((d, Ivl::from(w)))
     };
@@ -1040,7 +1046,7 @@ fn span_g(n: &NurbsSurface<3>, i: usize, j: usize, z0: f64) -> Option<Ivl> {
     let (xu, yu) = (quotient(au[0], d[0], wu), quotient(au[1], d[1], wu));
     let (xv, yv) = (quotient(av[0], d[0], wv), quotient(av[1], d[1], wv));
     let jac = xu * yv - xv * yu;
-    let h = Ivl::from(z0) - (Ivl::from(o[2]) + d[2]);
+    let h = Ivl::from(flux.at) - (Ivl::from(o[2]) + d[2]);
     let g = h * jac;
     g.is_finite().then_some(g)
 }
@@ -1164,7 +1170,7 @@ fn check_net_winding(face: Face<'_>, net_u: f64) -> Result<(), MassError> {
 fn walk_loop<'a>(
     face: Face<'a>,
     lp: Loop<'a>,
-    z0: f64,
+    flux: Flux,
     mut perimeter: Ivl,
 ) -> Result<Walked<'a>, MassError> {
     let id = face.id();
@@ -1191,7 +1197,7 @@ fn walk_loop<'a>(
             edge: a.1,
             lo: a.0.lo,
             hi: a.0.hi,
-            reach: reach(&sbox.union(ebox), z0),
+            reach: reach(&sbox.union(ebox), flux),
         });
     }
     let joins = loop_joins(&uses, periods);
@@ -1229,13 +1235,13 @@ fn walk_loop<'a>(
 }
 
 /// A face's loops as pieces ([`walk_loop`]), its strips, and its caps' perimeter.
-fn walk(face: Face<'_>, z0: f64) -> Result<(Vec<Piece<'_>>, Vec<Strip<'_>>, Ivl), MassError> {
+fn walk(face: Face<'_>, flux: Flux) -> Result<(Vec<Piece<'_>>, Vec<Strip<'_>>, Ivl), MassError> {
     let mut pieces = Vec::new();
     let mut strips = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut net_u = 0.0;
     for lp in face.loops() {
-        let w = walk_loop(face, lp, z0, perimeter)?;
+        let w = walk_loop(face, lp, flux, perimeter)?;
         pieces.extend(w.pieces);
         strips.extend(w.strips);
         perimeter = w.perimeter;
@@ -1571,7 +1577,7 @@ impl<'a> Engine<'a, '_> {
         let f = self.set.faces.get(face)?;
         let net = patch::net_of(f.face.surface())?;
         let p = f.pieces.get(piece).copied()?;
-        let (base, w, z0) = (f.base, f.weight, self.set.z0);
+        let (base, w, flux) = (f.base, f.weight, self.set.flux);
         let c = self.memo.coeffs(&p, Ivl::new(t0, t1), 1);
         let [u, v] = *c.first()?;
         let du = c.get(1)?[0];
@@ -1580,7 +1586,7 @@ impl<'a> Engine<'a, '_> {
         let g = net_range(net, u, v.hull(Ivl::from(base)), |i, j| {
             *spans
                 .entry((face, i, j))
-                .or_insert_with(|| span_g(net, i, j, z0))
+                .or_insert_with(|| span_g(net, i, j, flux))
         })?;
         let value = (Ivl::from(t1) - Ivl::from(t0)) * du * rise * g * Ivl::from(p.sign * w);
         value.is_finite().then_some(value)
@@ -1677,13 +1683,14 @@ impl<'a> Engine<'a, '_> {
         a + *s * (b - a)
     }
 
-    /// The integrand `-(Φ_z - z0)(Φ_t x Φ_s)_z` of `Φ`; with `top`, its coefficients at
-    /// its degree alone (the lower ones zero), the ones a remainder reads, bit for bit.
-    fn integrand<const L: usize>(phi: &P3<L>, z0: f64, top: bool) -> Ser<L> {
-        let [x, y, z] = phi;
+    /// The integrand `-(Φ_k - c)(Φ_t x Φ_s)_k` of `Φ` (the field along axis `k` from `c`,
+    /// read in the turned frame, [`Flux::turn`]); with `top`, its coefficients at its degree
+    /// alone (the lower ones zero), the ones a remainder reads, bit for bit.
+    fn integrand<const L: usize>(phi: &P3<L>, flux: Flux, top: bool) -> Ser<L> {
+        let [x, y, z] = flux.turn([&phi[0], &phi[1], &phi[2]]);
         let (xt, xs, yt, ys) = (x.deriv_t(), x.deriv_s(), y.deriv_t(), y.deriv_s());
         let jac = xt * ys - yt * xs;
-        let h = Ser::lift(z0) - *z;
+        let h = Ser::lift(flux.at) - *z;
         if top { h.product_top(&jac) } else { h * jac }
     }
 
@@ -1712,12 +1719,12 @@ impl<'a> Engine<'a, '_> {
         let Some(p) = f.pieces.get(piece).copied() else {
             return Ok(());
         };
-        let (fc, w, z0) = (f.face, f.weight, self.set.z0);
+        let (fc, w, flux) = (f.face, f.weight, self.set.flux);
         let (t0, t1) = (cell.t0, cell.t1);
         // A cell along a straight iso-`v` trim on a sphere, cylinder, cone or torus is the
         // integral of the integrand over a rectangle of `(u, v)`: closed form, no remainder.
         if cuts.is_empty()
-            && let Some(value) = closed_cell(&p, fc.surface(), ends, ((t0, t1), (s0, s1)), z0)
+            && let Some(value) = closed_cell(&p, fc.surface(), ends, ((t0, t1), (s0, s1)), flux)
         {
             self.charge(face, 1)?;
             cell.value = value * Ivl::from(p.sign * w);
@@ -1814,7 +1821,7 @@ impl<'a> Engine<'a, '_> {
                     continue;
                 };
                 let phi = eval(fc, &uq, &vq, q.near())?;
-                let r = Self::integrand(&phi, z0, false).at(0, 0);
+                let r = Self::integrand(&phi, flux, false).at(0, 0);
                 range = Some(range.map_or(r, |x| x.hull(r)));
                 let w = r.hi - r.lo;
                 if by_s
@@ -1822,7 +1829,7 @@ impl<'a> Engine<'a, '_> {
                     && let Some((uq, vq)) = q.clip(&ut, &vm)
                 {
                     let phi = eval(fc, &uq, &vq, q.near())?;
-                    let h = Self::integrand(&phi, z0, false).at(0, 0);
+                    let h = Self::integrand(&phi, flux, false).at(0, 0);
                     widest = Some((w, h.hi - h.lo));
                 }
             }
@@ -1863,7 +1870,7 @@ impl<'a> Engine<'a, '_> {
                 (from, to),
                 (s0, s1, sm),
                 n,
-                (near, z0),
+                (near, flux),
             )?;
             taylor = taylor + part.0;
             rem = rem + part.1;
@@ -1920,7 +1927,7 @@ impl<'a> Engine<'a, '_> {
         }
         let net = patch::net_of(f.face.surface())?;
         let p = f.pieces.get(piece).copied()?;
-        let z0 = self.set.z0;
+        let flux = self.set.flux;
         let (mut ta, mut tb) = (t0, t1);
         let mut parts = Vec::with_capacity(2);
         if let Some(b) = b0 {
@@ -1954,7 +1961,7 @@ impl<'a> Engine<'a, '_> {
             let g = net_range(net, uq, span_range(va, vb, s0, s1), |i, j| {
                 *spans
                     .entry((face, i, j))
-                    .or_insert_with(|| span_g(net, i, j, z0))
+                    .or_insert_with(|| span_g(net, i, j, flux))
             })?;
             let area = (Ivl::from(b) - Ivl::from(a)) * (Ivl::from(s1) - Ivl::from(s0));
             total = total + area * du * (vb - va) * g;
@@ -1974,7 +1981,7 @@ impl<'a> Engine<'a, '_> {
         t: (f64, f64),
         s: (f64, f64, f64),
         n: usize,
-        at: (Point2, f64),
+        at: (Point2, Flux),
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
         if n < SMALL_TOP {
             Self::series_part_in::<SMALL>(memo, piece, fc, ends, t, s, n, at)
@@ -1993,7 +2000,7 @@ impl<'a> Engine<'a, '_> {
         (t0, t1): (f64, f64),
         (s0, s1, sm): (f64, f64, f64),
         n: usize,
-        (near, z0): (Point2, f64),
+        (near, flux): (Point2, Flux),
     ) -> Result<(Ivl, Ivl, f64, f64), MassError> {
         let tm = t0 + (t1 - t0) / 2.0;
         // The Taylor part at the middle, degree n - 1.
@@ -2005,7 +2012,7 @@ impl<'a> Engine<'a, '_> {
             let (ut, vt) = (Ser::<L>::in_t(&cu, n), Ser::in_t(&cv, n));
             let sv = Ser::var_s(s, n);
             let phi = eval(fc, &ut, &Self::span_v(ends, &vt, &sv), near)?;
-            Ok(Self::integrand(&phi, z0, top))
+            Ok(Self::integrand(&phi, flux, top))
         };
         let mid = series(Ivl::from(tm), Ivl::from(sm), n, false)?;
         let over = series(Ivl::new(t0, t1), Ivl::new(s0, s1), n + 1, true)?;
@@ -2398,7 +2405,7 @@ fn closed_cell(
     surface: &Surface,
     (a, b): (End, End),
     ((t0, t1), (s0, s1)): ((f64, f64), (f64, f64)),
-    z0: f64,
+    flux: Flux,
 ) -> Option<Ivl> {
     let vc = p.level(1)?;
     let end = |e: End| match e {
@@ -2412,15 +2419,15 @@ fn closed_cell(
         // The angle itself is affine in `t` on an angle line along `u`.
         Path::Curve(Curve2::AngleLine(l)) if l.axis() == AngleAxis::U => {
             let at = |t: f64| Ivl::from(l.start()) + Ivl::from(t) * Ivl::from(l.sense().sign());
-            closed::rect_angles(surface, z0, (at(t0), at(t1)), v)?
+            closed::rect_angles(surface, flux, (at(t0), at(t1)), v)?
         }
         Path::Segment { a, d } => {
             let u_at = |t: f64| Ivl::from(a.x) + Ivl::from(t) * Ivl::from(d.x);
-            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+            closed::rect(surface, flux, (u_at(t0), u_at(t1)), v)?
         }
         Path::Curve(Curve2::Line(l)) => {
             let u_at = |t: f64| Ivl::from(l.origin().x) + Ivl::from(t) * Ivl::from(l.direction().x);
-            closed::rect(surface, z0, (u_at(t0), u_at(t1)), v)?
+            closed::rect(surface, flux, (u_at(t0), u_at(t1)), v)?
         }
         Path::Curve(_) => return None,
     };
@@ -2509,14 +2516,6 @@ fn padded(v: Ivl, pad: f64) -> Ivl {
     }
 }
 
-/// The `z0` of a set whose edges' box is `b`.
-fn set_z0(b: Option<Extent3d>) -> f64 {
-    match b {
-        Some(b) => reference(b.mid(), b.max_length()).z,
-        None => 0.0,
-    }
-}
-
 /// The sampled extents of `pieces`.
 fn extents(pieces: &[Piece<'_>]) -> Vec<Extent> {
     let of = |p: &Piece<'_>| {
@@ -2545,21 +2544,21 @@ fn caps_bound(perimeter: Ivl, reach_all: f64) -> Ivl {
 fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<Set<'a>, MassError> {
     balanced(faces)?;
     refuse_procedural(faces, nets)?;
-    let z0 = set_z0(set_box(faces)?);
+    let flux = Flux::of(set_box(faces)?);
     let mut data = Vec::new();
     let mut perimeter = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
     let mut whole = Ivl::from(0.0);
     let mut recharted = false;
     for &(f, w) in faces {
-        let (pieces, strips, per) = walk(f, z0)?;
+        let (pieces, strips, per) = walk(f, flux)?;
         perimeter = perimeter + per * Ivl::from(w.abs());
         for s in &strips {
             reach_all = reach_all.max(s.reach);
         }
         // A face the closed form takes whole: its value, and no cells. Its walk still
         // runs (its refusals stand) and its corners stay in the caps.
-        let (pieces, strips) = match rechart.then(|| rechart::value(f, z0)).flatten() {
+        let (pieces, strips) = match rechart.then(|| rechart::value(f, flux)).flatten() {
             Some(v) => {
                 whole = whole + v * Ivl::from(w);
                 recharted = true;
@@ -2581,7 +2580,7 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
     }
     Ok(Set {
         faces: data,
-        z0,
+        flux,
         caps: caps_bound(perimeter, reach_all) + whole,
         recharted,
     })
@@ -2979,14 +2978,14 @@ fn change_set<'a>(
             }
         }
     }
-    let z0 = set_z0(b);
+    let flux = Flux::of(b);
     let mut perimeter = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
     let mut walked = Vec::with_capacity(parts.len());
     for p in &parts {
         let (mut pieces, mut strips, mut per) = (Vec::new(), Vec::new(), Ivl::from(0.0));
         for &lp in &p.loops {
-            let w = walk_loop(p.face, lp, z0, per)?;
+            let w = walk_loop(p.face, lp, flux, per)?;
             pieces.extend(w.pieces);
             strips.extend(w.strips);
             per = w.perimeter;
@@ -3025,7 +3024,7 @@ fn change_set<'a>(
     }
     Ok(Some(Set {
         faces: data,
-        z0,
+        flux,
         caps: caps_bound(perimeter, reach_all),
         recharted: false,
     }))
@@ -4011,7 +4010,7 @@ mod tests {
         use std::sync::Arc;
         let b = block();
         // A face of constant `z`, clear of `z0`.
-        let z0 = -3.0;
+        let flux = Flux::z(-3.0);
         let face = body_weights(&b)
             .into_iter()
             .map(|(f, _)| f)
@@ -4060,7 +4059,7 @@ mod tests {
                     strip_joins: Vec::new(),
                     piece_brackets: Vec::new(),
                 }],
-                z0,
+                flux,
                 caps: Ivl::from(0.0),
                 recharted: false,
             },
@@ -4284,12 +4283,16 @@ mod tests {
             Some(Net::new(5, 2, wts).unwrap()),
         )
         .unwrap();
-        let z0 = 0.2;
         let side = [Approach::Above; 2];
-        let at = |u: f64, v: f64| n.point([u, v], side).unwrap();
         let d = 1e-6;
-        for (i, (lo, hi)) in [(2, (0.0, 0.5)), (4, (0.5, 1.0))] {
-            let g = span_g(&n, i, 1, z0).unwrap();
+        // The field along each axis: the points read in its turned frame.
+        for (axis, (i, (lo, hi))) in scx_num::vector3d::Axis::ALL
+            .into_iter()
+            .flat_map(|a| [(2, (0.0, 0.5)), (4, (0.5, 1.0))].map(|x| (a, x)))
+        {
+            let flux = Flux { axis, at: 0.2 };
+            let at = |u: f64, v: f64| flux.turn(n.point([u, v], side).unwrap());
+            let g = span_g(&n, i, 1, flux).unwrap();
             let pad = 1e-6 * g.mag().max(1.0);
             for a in 1..8 {
                 for b in 0..=8 {
@@ -4301,10 +4304,10 @@ mod tests {
                     let (pv, mv) = (at(u, vp), at(u, vm));
                     let su = [0, 1].map(|k| (pu[k] - mu[k]) / (2.0 * d));
                     let sv = [0, 1].map(|k| (pv[k] - mv[k]) / (vp - vm));
-                    let want = (z0 - at(u, v)[2]) * (su[0] * sv[1] - sv[0] * su[1]);
+                    let want = (flux.at - at(u, v)[2]) * (su[0] * sv[1] - sv[0] * su[1]);
                     assert!(
                         g.lo - pad <= want && want <= g.hi + pad,
-                        "span {i} at ({u}, {v}): {want} outside {g:?}"
+                        "{axis:?} span {i} at ({u}, {v}): {want} outside {g:?}"
                     );
                 }
             }
@@ -4314,13 +4317,14 @@ mod tests {
         assert_eq!(spans_over(ku, Ivl::new(0.5, 0.5)), Some(vec![2, 4]));
         assert_eq!(spans_over(ku, Ivl::new(0.1, 0.2)), Some(vec![2]));
         assert_eq!(spans_over(ku, Ivl::new(0.9, 1.0 + 1e-12)), None);
+        let flux = Flux::z(0.2);
         let both = net_range(&n, Ivl::new(0.49, 0.51), Ivl::new(0.0, 1.0), |i, j| {
-            span_g(&n, i, j, z0)
+            span_g(&n, i, j, flux)
         })
         .unwrap();
-        let one = span_g(&n, 2, 1, z0)
+        let one = span_g(&n, 2, 1, flux)
             .unwrap()
-            .hull(span_g(&n, 4, 1, z0).unwrap());
+            .hull(span_g(&n, 4, 1, flux).unwrap());
         assert_eq!((both.lo, both.hi), (one.lo, one.hi));
     }
 }
