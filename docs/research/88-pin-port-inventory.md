@@ -56045,3 +56045,12 @@ Ledger only.
 - `edgeuse` `note_periodic_pending`, `take_periodic_pending` and `note_pending_periodic_mate` (#22792) -> replaced by `scx_offset::seams::clear`, as the trait's own rows already are.
 - Left: `eliminated_strip` and `edgeuse::strip_rails` belong to PF1869 (ledger-offset-5); `step_gaps` is held (PF1894); `crossing_loops` belongs to ledger-offset-8.
 - tests: none added, none removed. cost: none. sampled, retries, slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-8 slice 2 as built (12-06, area-ledger-blend-8-2): T-4583 chain round past the strip (tests + ledger)
+
+- Slice 1 addendum: `trace::centre::mitre` applies to convex seams only (`k < 1`). On a concave seam (the elbow in `tests/open_round_seam.rs`) the centre's ellipse is the larger one, and the edge's own normal planes reach it, so the edge stays the spine and the seam turns are unchanged.
+- Pin T-4583 (1ae29eb397): `tangent_rollover::rolled_end_unbuilt`, `FilletExecutive::refuse_rolled_ends_unbuilt` and both `creation_rolled_end_unbuilt` stay not-ported under PF1900. scx already matches the pin's outcomes: it builds r 14 and r 10 sqrt 2 - 0.01 as single solids, and refuses r 15, 30 and 60. The gap is that scx's refusal does not name a size (`RibNeedsGeneral`, `Unrolled`), while the pin names 10 sqrt 2 - 0.01.
+- `fit_size::ball_touching` is not-needed. #21345 split it out of `ball_through_at` without changing behaviour; scx's `fit::ball_through` holds it inline, and its other caller is not-needed (ledger-blend-1 slice 4).
+- Ledger only: session `near_free_end` and `bands_meeting_at_free_ends` are not-ported under PF1893 (ledger-ops-4; #19967, the bands-overlap half of the in-turns route). `finish::step_failed_in` is not-needed (an SMLib wrapper-chain unwind; scx errors are typed). `insertion::new_face_box` is not-needed (a per-face box cache, "a saving only"). `p3::note_corner_failure` is replaced by `InsertError::CornerSolve`.
+- Tests: `tests/chain_round_onto_missed_round.rs` (the two built sizes, the three refusals, and the sized refusal ignored under PF1900). None removed.
+- sampled: none. retries: none. slow-downs: none (tests and ledger only). solidcore bugs: none. pin-shape: none.
