@@ -2713,7 +2713,7 @@ fn ends_past_side_fit(
 /// whose curves hold more than [`crate::chain::RUN_ON_SPANS`] knot spans: its blend would
 /// cost far past the pin's. Topology, knot reads and one tangent test per end of each asked
 /// edge.
-fn runs_on_across_seams(
+pub(crate) fn runs_on_across_seams(
     body: &Brep,
     asks: &[BlendAsk],
 ) -> Result<Option<Vec<BlendAsk>>, InsertError> {
