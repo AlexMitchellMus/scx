@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use scx_brep::{EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::{Circle, Curve};
+use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -221,6 +222,7 @@ impl Assembler<'_> {
         curve: Curve,
         interval: Extent1d,
         ends: [VertexId; 2],
+        owed: Option<Owed>,
     ) -> Result<EdgeId> {
         let id = self.draft.add_edge(EdgeGeom::new(
             EdgeShape::Curve {
@@ -236,7 +238,7 @@ impl Assembler<'_> {
             interval,
             ends,
             file: false,
-            owed: None,
+            owed,
         });
         Ok(id)
     }
@@ -352,7 +354,7 @@ impl Assembler<'_> {
                 return Ok(None);
             };
             round.push((
-                self.slit_edge(entity, curve, interval, [b, a])?,
+                self.slit_edge(entity, curve, interval, [b, a], None)?,
                 Sense::Forward,
             ));
         }
@@ -369,7 +371,7 @@ impl Assembler<'_> {
         let Some(whole) = Extent1d::new(0.0, TAU) else {
             return Ok(None);
         };
-        let second = self.slit_edge(entity, Curve::Circle(full), whole, [a, a])?;
+        let second = self.slit_edge(entity, Curve::Circle(full), whole, [a, a], None)?;
         let mut merged = round.clone();
         merged.push((second, Sense::Forward));
         merged.extend(reversed(&round));
@@ -723,7 +725,15 @@ impl Assembler<'_> {
             return Ok(None);
         };
         let w = self.draft.add_vertex(VertexRecord::new(pole.point))?;
-        Ok(Some(self.slit_edge(entity, curve, interval, [v, w])?))
+        // A pole read from samples is owed on the edge run to it.
+        let owed = super::pole_owed(surface);
+        Ok(Some(self.slit_edge(
+            entity,
+            curve,
+            interval,
+            [v, w],
+            owed,
+        )?))
     }
 
     /// The meridian arc from vertex `v` to `pole` of the sphere about `centre`, through a new
@@ -748,7 +758,13 @@ impl Assembler<'_> {
             return Ok(None);
         };
         let w = self.draft.add_vertex(VertexRecord::new(pole))?;
-        Ok(Some(self.slit_edge(entity, curve, interval, [v, w])?))
+        Ok(Some(self.slit_edge(
+            entity,
+            curve,
+            interval,
+            [v, w],
+            None,
+        )?))
     }
 
     /// Sphere `s` seated on a slit along a great circle off its meridians (the pin's

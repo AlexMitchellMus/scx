@@ -90,4 +90,5 @@ owed_kinds! {
     MatchedFill = 161, "matched", "crates/geom/src/fill_matched.rs::achieved";
     FittedSweep = 162, "fitted_sweep", "solidcore::offset::offset_executive::p2::OffsetExecutive::shell_brep";
     FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among";
+    SplinePoleSampled = 164, "spline_pole_sampled", "solidcore_step::assembly::seams::spline_axis_in";
 }

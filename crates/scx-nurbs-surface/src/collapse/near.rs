@@ -86,6 +86,18 @@ fn count(n: usize) -> f64 {
     u32::try_from(n).map_or(f64::INFINITY, f64::from)
 }
 
+/// The index across of the control row at `t` where `t` is an end of `d`'s knots with full
+/// multiplicity bordering a span of positive length (the pin's `clamped_end`).
+fn clamped_end(d: &Dir<'_>, t: f64) -> Option<usize> {
+    let at = Some(&t);
+    if d.k.first() == at && d.k.get(d.p) == at && d.k.get(d.p + 1).is_some_and(|&k| k > t) {
+        return Some(0);
+    }
+    let last = d.n.checked_sub(1)?;
+    (d.k.last() == at && d.k.get(d.n) == at && d.k.get(last).is_some_and(|&k| k < t))
+        .then_some(last)
+}
+
 fn minus<const D: usize>(a: [f64; D], b: [f64; D]) -> [f64; D] {
     let mut out = a;
     for (o, y) in out.iter_mut().zip(b) {
@@ -485,6 +497,79 @@ impl<const D: usize> NurbsSurface<D> {
             return Ok(Collapse::Neither);
         }
         self.collapse_near(uv, reach)
+    }
+
+    /// [`Self::iso_within`], but telling an open enclosure (`None`) from a certified
+    /// excursion (`Some(false)`), as the pin's `eval::collapse::iso_reach` (#26121).
+    ///
+    /// A whole side at a clamped end across (`uv`'s other parameter a clamped end, `range`
+    /// the whole of a direction clamped at both ends) is the net's own control row: no
+    /// de Boor or knot insertion is taken, so the row is enclosed from the control points as
+    /// written (the pin's `clamped_row_reach`), and a side whose controls all lie within the
+    /// reach is within it, whatever its weights. Of a degree-one row on knots that rise
+    /// strictly, every control is a point of the side, so one certified outside the ball is
+    /// an excursion: `Some(false)`. Otherwise (a row not inside, or a piece that is not a
+    /// whole clamped side) the hull of [`Self::iso_within`] answers `Some(true)` or `None`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::iso_within`].
+    pub fn iso_reach(
+        &self,
+        axis: ParamAxis,
+        uv: [f64; 2],
+        range: [f64; 2],
+        centre: [f64; D],
+        reach: f64,
+    ) -> Result<Option<bool>> {
+        let wrapped = self.wrapped(uv);
+        self.check_collapse(wrapped, reach, &[axis])?;
+        let (a, b) = (range[0].min(range[1]), range[0].max(range[1]));
+        if !(a.is_finite() && b.is_finite() && centre.iter().all(|x| x.is_finite())) {
+            return Err(refused(CollapseCause::Strip));
+        }
+        let (along, across) = (self.dir(axis), self.dir(other(axis)));
+        let t0 = wrapped.get(index(other(axis))).copied().unwrap_or(f64::NAN);
+        let row = clamped_end(&across, t0).filter(|_| {
+            (a, b) == along.range
+                && clamped_end(&along, along.range.0).is_some()
+                && clamped_end(&along, along.range.1).is_some()
+        });
+        if let Some(c) = row {
+            // A degree-one row on strictly rising knots: its controls are points of the side.
+            let vertices = along.p == 1
+                && along
+                    .k
+                    .get(along.p..=along.n)
+                    .is_some_and(|k| k.iter().zip(k.iter().skip(1)).all(|(a, b)| a < b));
+            let mut inside = true;
+            for l in 0..along.n {
+                let (i, j) = Self::at(axis, l, c);
+                if self
+                    .weights()
+                    .is_some_and(|w| w.get(i, j).is_none_or(|&w| w <= 0.0))
+                {
+                    return Ok(None);
+                }
+                let p = *self.points().get(i, j).ok_or_else(empty_span)?;
+                let d = minus(p, centre);
+                // The point as held is within half an ulp of the one written (`x / w` for a
+                // net given homogeneous), and each difference within half an ulp of its own.
+                let e = gamma(2) * (norm(&p) + norm(&d));
+                let n = norm(&d);
+                if (n * (1.0 + gamma(6)) + e).partial_cmp(&reach) != Some(Ordering::Greater) {
+                    continue;
+                }
+                inside = false;
+                if vertices && n * (1.0 - gamma(6)) - e > reach {
+                    return Ok(Some(false));
+                }
+            }
+            return Ok(inside.then_some(true));
+        }
+        Ok(self
+            .iso_within(axis, uv, range, centre, reach)?
+            .then_some(true))
     }
 
     /// Whether the piece of the iso-line along `axis` through `uv` over the parameters
