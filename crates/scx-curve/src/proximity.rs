@@ -12,6 +12,7 @@
 //! | [`Curve::proved_disjoint`] | the two curves share no point (their boxes separate) |
 //! | [`Curve::proved_apart`] | the two curves are at least a gap apart (their boxes are) |
 //! | [`Curve::tangent_cone`] | a cone that holds every tangent over a piece |
+//! | [`Curve::piece_tube`] | a segment and a radius that hold a piece |
 //! | [`Curve::crossing_reach`], [`Curve::stray_from_line`] | how far a crossing can move, and how far an edge strays from its tangent there |
 //!
 //! **A tube.** Every point of a piece of a curve lies within `rho` of the segment between
@@ -1140,6 +1141,16 @@ impl Curve {
     #[must_use]
     pub fn hull_points(&self, a: f64, b: f64) -> Option<(Vec<Point3>, f64)> {
         hull_points(self, a, b)
+    }
+
+    /// A segment and a radius that enclose the piece of this curve over `[a, b]`: every
+    /// point of the piece lies within the radius of the segment between the returned points
+    /// (module docs, "A tube"), rounding included (the pin's `Curve::piece_tube`, #19680, read
+    /// by its seam-strip proof). Returns `None` where the interval is not finite or ordered,
+    /// or the piece has no hull.
+    #[must_use]
+    pub fn piece_tube(&self, a: f64, b: f64) -> Option<([Point3; 2], f64)> {
+        tube(self, a, b).map(|t| ([t.a, t.b], t.rho))
     }
 
     /// A ball that holds the piece of this curve over `[a, b]`. Its centre is the middle of

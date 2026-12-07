@@ -220,6 +220,15 @@ pub(crate) fn room(
                 if excused.iter().any(|c| c.holds(m, strip.slack)) {
                     continue;
                 }
+            } else if let Curve::Circle(c) = curve {
+                // a circle's piece wholly inside a rod's cut (the rod's own foot) is excused
+                let r = c.radius().mm();
+                let held = |x: &WallCut| {
+                    x.holds_arc(c.frame(), [r, r * c.sense().sign()], [a, b], strip.slack)
+                };
+                if excused.iter().any(held) {
+                    continue;
+                }
             }
             let mut least = w.at(a).min(w.at(b));
             let mut most = w.at(a).max(w.at(b));

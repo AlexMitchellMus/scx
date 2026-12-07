@@ -2,7 +2,8 @@
 //! The flux integrand of a sphere, cylinder, cone or torus over a rectangle of its `(u, v)`
 //! in closed form, so the enclosure's cell over an iso-`v` trim needs no Taylor series.
 //!
-//! The enclosure's integrand is `I(u, v) = -(S_z - z0) (S_u x S_v)_z` (`enclose`), and a cell
+//! The enclosure's integrand is `I(u, v) = -(S_z - z0) (S_u x S_v)_z` (`enclose`; `z` the
+//! field's axis in its turned frame, [`Flux`]), and a cell
 //! between two constant `v` over a trim along `u` is `integral of I` over a rectangle of the
 //! surface's own `(u, v)`. For these four kinds `I` is a polynomial in `A(u) = a cos u +
 //! b sin u` times trigonometric (a cylinder's and a cone's: polynomial) functions of `v`,
@@ -27,10 +28,12 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_surface::Surface;
 
+use crate::flux::Flux;
+
 /// The integral of `-(S_z - z0)(S_u x S_v)_z` over `[u0, u1] x [v0, v1]` (oriented: negative
 /// when a range runs backwards), or `None` for a surface of another kind.
-pub(crate) fn rect(surface: &Surface, z0: f64, u: (Ivl, Ivl), v: (Ivl, Ivl)) -> Option<Ivl> {
-    let kind = Kind::of(surface, z0)?;
+pub(crate) fn rect(surface: &Surface, flux: Flux, u: (Ivl, Ivl), v: (Ivl, Ivl)) -> Option<Ivl> {
+    let kind = Kind::of(surface, flux)?;
     let phi = (kind.angle(u.0), kind.angle(u.1));
     Some(kind.rect(phi, v))
 }
@@ -39,11 +42,11 @@ pub(crate) fn rect(surface: &Surface, z0: f64, u: (Ivl, Ivl), v: (Ivl, Ivl)) -> 
 /// where the trim is one) in place of the surface's `u` there.
 pub(crate) fn rect_angles(
     surface: &Surface,
-    z0: f64,
+    flux: Flux,
     phi: (Ivl, Ivl),
     v: (Ivl, Ivl),
 ) -> Option<Ivl> {
-    Some(Kind::of(surface, z0)?.rect(phi, v))
+    Some(Kind::of(surface, flux)?.rect(phi, v))
 }
 
 /// As [`rect`] for the surface of the same kind, sizes and sense on `frame` in place of its
@@ -53,11 +56,11 @@ pub(crate) fn rect_angles(
 pub(crate) fn rect_on(
     surface: &Surface,
     frame: &Frame,
-    z0: f64,
+    flux: Flux,
     phi: (Ivl, Ivl),
     theta: (Ivl, Ivl),
 ) -> Option<Ivl> {
-    Some(Kind::on(surface, Some(frame), z0)?.rect_in(phi, theta))
+    Some(Kind::on(surface, Some(frame), flux)?.rect_in(phi, theta))
 }
 
 /// `tan(pi/8)` as `scx-curve`'s arcs hold it.
@@ -129,12 +132,12 @@ fn i(x: f64) -> Ivl {
 }
 
 impl Kind {
-    fn of(surface: &Surface, z0: f64) -> Option<Self> {
-        Self::on(surface, None, z0)
+    fn of(surface: &Surface, flux: Flux) -> Option<Self> {
+        Self::on(surface, None, flux)
     }
 
     /// As [`Kind::of`], on `frame` in place of the surface's own when given.
-    fn on(surface: &Surface, on: Option<&Frame>, z0: f64) -> Option<Self> {
+    fn on(surface: &Surface, on: Option<&Frame>, flux: Flux) -> Option<Self> {
         let (frame, sense, shape) = match surface {
             Surface::Sphere(s) => (s.frame(), s.sense(), Shape::Sphere { r: s.radius().mm() }),
             Surface::Cylinder(s) => (s.frame(), s.sense(), Shape::Cylinder { r: s.radius().mm() }),
@@ -168,13 +171,14 @@ impl Kind {
             Shape::Cone { .. } => (0.25, VAxis::Height),
             Shape::Torus { .. } => (0.25, VAxis::Turn),
         };
-        let h = i(frame.origin().z) - i(z0);
+        let pick = |v: [f64; 3]| flux.turn(v)[2];
+        let h = i(flux.coord(frame.origin())) - i(flux.at);
         Some(Self {
             shape,
             h,
-            a: i(frame.x().z),
-            b: i(frame.y().z),
-            c: i(frame.z().z) * i(det),
+            a: i(pick(frame.x().to_array())),
+            b: i(pick(frame.y().to_array())),
+            c: i(pick(frame.z().to_array())) * i(det),
             det,
             u_span,
             v,
@@ -306,16 +310,17 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
-    use scx_num::vector3d::{Point3, Vec3};
+    use scx_num::vector3d::{Axis, Point3, Vec3};
     use scx_nurbs::Approach;
     use scx_surface::{Cone, Cylinder, Sphere, Torus};
 
-    /// The integrand at `(u, v)` from the surface's own first partials.
-    fn integrand(s: &Surface, z0: f64, u: f64, v: f64) -> f64 {
+    /// The integrand at `(u, v)` from the surface's own first partials, the field along
+    /// `flux.axis`.
+    fn integrand(s: &Surface, flux: Flux, u: f64, v: f64) -> f64 {
         let j = s.jet::<1>(Point2::new(u, v), [Approach::Above; 2]);
         let (su, sv) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
         let n = su.cross(sv);
-        -(j.point().z - z0) * n.z
+        -(j.point()[flux.axis] - flux.at) * n[flux.axis]
     }
 
     /// Simpson's rule over the rectangle, cut at the surface's quarter-arc breaks (`ub`, `vb`
@@ -323,7 +328,7 @@ mod tests {
     /// each piece is smooth: `n` panels a side per piece.
     fn simpson(
         s: &Surface,
-        z0: f64,
+        flux: Flux,
         (u0, u1): (f64, f64),
         (v0, v1): (f64, f64),
         (ub, vb): (f64, f64),
@@ -342,7 +347,8 @@ mod tests {
             out
         };
         let sign = ((u1 - u0).signum()) * ((v1 - v0).signum());
-        let n = 96;
+        // 192 panels a side: at 96, the torus with the field along x misses by 2.6e-8.
+        let n = 192;
         let w = |k: usize| match k {
             0 => 1.0,
             k if k == n => 1.0,
@@ -359,7 +365,7 @@ mod tests {
                     for j in 0..=n {
                         sum += w(i)
                             * w(j)
-                            * integrand(s, z0, uw[0] + hu * i as f64, vw[0] + hv * j as f64);
+                            * integrand(s, flux, uw[0] + hu * i as f64, vw[0] + hv * j as f64);
                     }
                 }
                 total += sum * hu * hv / 9.0;
@@ -402,7 +408,8 @@ mod tests {
 
     /// The closed-form rectangle integral against Simpson's rule on the same integrand from
     /// the surface's jet, at a rotated, offset frame in both senses and several rectangles
-    /// (a ruling's rectangle, a full turn, a backwards range).
+    /// (a ruling's rectangle, a full turn, a backwards range), with the field along each
+    /// axis.
     #[test]
     fn rectangle_integrals_match_quadrature() {
         // Rectangles in each kind's own uv units, as fractions of its `u` period and `v`
@@ -413,7 +420,10 @@ mod tests {
             ((0.05, 0.4), (0.9, 0.2)),
             ((0.0, 1.0), (0.0, 1.0)),
         ];
-        for sense in [Sense::Forward, Sense::Reversed] {
+        for (sense, axis) in [Sense::Forward, Sense::Reversed]
+            .into_iter()
+            .flat_map(|s| Axis::ALL.map(|a| (s, a)))
+        {
             for (name, s) in surfaces(sense) {
                 for (u, v) in rects {
                     let (u, v) = if name == "cylinder" {
@@ -424,10 +434,10 @@ mod tests {
                     } else {
                         (u, v)
                     };
-                    let z0 = 0.37;
+                    let flux = Flux { axis, at: 0.37 };
                     let got = rect(
                         &s,
-                        z0,
+                        flux,
                         (Ivl::from(u.0), Ivl::from(u.1)),
                         (Ivl::from(v.0), Ivl::from(v.1)),
                     )
@@ -438,12 +448,12 @@ mod tests {
                         ("torus", ()) => (0.25, 0.25),
                         _ => (0.25, 0.0),
                     };
-                    let want = simpson(&s, z0, u, v, breaks);
+                    let want = simpson(&s, flux, u, v, breaks);
                     let scale = want.abs().max(1.0);
                     assert!(
                         got.lo - 1e-12 * scale <= want + 2e-8 * scale
                             && got.hi + 1e-12 * scale >= want - 2e-8 * scale,
-                        "{name} {sense:?} {u:?} {v:?}: {got:?} vs {want}"
+                        "{name} {sense:?} {axis:?} {u:?} {v:?}: {got:?} vs {want}"
                     );
                     assert!(got.hi - got.lo <= 1e-9 * scale, "{name}: {got:?}");
                 }

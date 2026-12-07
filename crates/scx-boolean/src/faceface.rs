@@ -3005,6 +3005,7 @@ fn stage(
             q.gap = q.gap.max(by);
         }
     }
+    crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());

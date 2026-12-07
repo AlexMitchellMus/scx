@@ -21,8 +21,8 @@
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
-//! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB | [`extend_by_distance`]: the length across the side at its middle met by the continued middle iso curve's arc length, then [`extend`] to that box |
-//! | its Tangent, Curvature and Ruled modes (a requested continuity, the boundary piece mirrored or a ruled span) | [`scx_nurbs_surface::SideRows::grown`] on the NURB, one side by a parameter step, with the pin's rounding bound; [`extend_by_distance`] does not take these modes yet |
+//! | `Surface::extended_by_distance` (`surface/extend.rs`), Natural mode on the NURB at its form's end | [`extend_by_distance`]: the pin's solve (module `mirror`) on [`scx_nurbs_surface::SideRows::grown`]'s Natural continuation (PF1866); off the form's end (the pin refuses it), the continued middle iso curve's arc length, then [`extend`] to that box |
+//! | its Tangent, Curvature and Ruled modes (a requested continuity, the boundary piece mirrored or a ruled span) | [`scx_nurbs_surface::SideRows::grown`] on the NURB, one side by a parameter step, with the pin's rounding bound, by the same solve |
 //! | `extended_sides` (`surface/extend.rs`) on an analytic kind's NURB | the analytic kind itself, its face domain widened |
 //! | `extended_sides` (`surface/extend/sides.rs`, `extended_in_turn`) on a B-spline | [`extend_sides`]: [`extend_by_distance_at`] side by side |
 //! | `extended_by_margin`, `shortest_across` (`offset_executive/reach.rs`) | [`extend_by_margin`]: a face's box grown by a length, asked again where the rows narrow (rows `PT80`, `PT80c`) |
@@ -475,8 +475,9 @@ pub struct ByDistance {
     /// its rounding, at most `1e-6` of it).
     pub bound: f64,
     /// A certified bound on the 3D distance of the part past the side from its construction
-    /// (the mirror, the C2 row, the line): [`scx_nurbs_surface::SideExtension::extension`].
-    /// `None` for Natural, the surface's own continuation.
+    /// (the mirror, the C2 row, the line, Natural's rows continued):
+    /// [`scx_nurbs_surface::SideExtension::extension`]. `None` for Natural off the net's end,
+    /// the surface's own continuation by [`extend`].
     pub extension: Option<f64>,
     /// A certified bound on the 3D distance of the result over the source's box from the
     /// source: 0 but for a Ruled span past its rows' reach, which writes the source in its
@@ -491,18 +492,19 @@ pub struct ByDistance {
 /// A NURBS surface continued past side `side` of its face box `dom` by `distance`, measured
 /// across the side at its middle (the pin's `Surface::extended_by_distance`), as `how` says.
 ///
-/// Natural: the box grown to the parameter where the iso curve across the side's middle, continued as
-/// its end piece's polynomial, has run `distance` from the side, and the surface
-/// [`extend`]ed to that box. The iso curve of the continued surface is the continued iso
-/// curve (both carry on the same end pieces, linear in the rows), so the length is the
-/// surface's own.
+/// Natural, where `dom`'s side is the end of the net (PF1866, the pin's route): the rows'
+/// own continuation ([`scx_nurbs_surface::SideRows::grown`], Natural) solved for the distance
+/// by the same bracket and Illinois steps as a mirror's, below. The joint is
+/// [`Continuity::SamePiece`].
 ///
-/// Against the pin: the parameter is found by [`scx_nurbs::NurbsCurve::parameter_at_length`]'s
-/// certified bisection rather than the pin's Illinois steps on the measured length, both
-/// stopping at `1e-9` of the distance ([`ACROSS_STOP`]); the trial extension doubles as the
-/// pin's bracket does, from the box's own length across. A continued weight that is not
-/// positive is refused as [`extend`] refuses it; the pin names the longest distance whose
-/// weights are, which this does not.
+/// Natural off the net's end (a face box inside the net; the pin refuses it): the box grown
+/// to the parameter where the iso curve across the side's middle, continued as its end
+/// piece's polynomial, has run `distance` from the side, and the surface [`extend`]ed to that
+/// box. The iso curve of the continued surface is the continued iso curve (both carry on the
+/// same end pieces, linear in the rows), so the length is the surface's own. The parameter is
+/// found by [`scx_nurbs::NurbsCurve::parameter_at_length`]'s certified bisection, stopping at
+/// `1e-9` of the distance ([`ACROSS_STOP`]); the trial extension doubles from the box's own
+/// length across. A continued weight that is not positive is refused as [`extend`] refuses it.
 ///
 /// Tangent, Curvature and Ruled: the pin's mirror and ruled constructions
 /// ([`scx_nurbs_surface::SideRows::grown`]) past the side, which must be the end of the net,
@@ -514,7 +516,7 @@ pub struct ByDistance {
 /// # Errors
 ///
 /// For Tangent, Curvature and Ruled: [`SurfaceError::SideNotAtFormEnd`] where `dom`'s side is
-/// not the net's end; [`SurfaceError::BelowLeastStep`] for a distance the side's least step is
+/// not the net's end. For these and Natural at the net's end: [`SurfaceError::BelowLeastStep`] for a distance the side's least step is
 /// proved past; [`SurfaceError::WeightVanishes`] and [`SurfaceError::NotExact`], each naming
 /// a distance that works where one was found; those of the construction.
 /// [`SurfaceError::NotReached`] for a distance not finite and positive, or not reached in
@@ -592,6 +594,16 @@ pub fn extend_by_distance_at(
         }
     };
     if how != ContinueAs::Natural {
+        return mirror::by_distance(n, dom, at, side, distance, how);
+    }
+    // Natural keeps each row on its last span's conic, and an ellipse closes: an ask past the
+    // turn of a side's edge row is refused, naming the length across at the turn (the pin's,
+    // solidcore#3481); where the turn is not proved the ask goes on as before.
+    mirror::natural_turn_refused(n, dom, at, side, distance)?;
+    // At the net's end, the pin's route: the same solve as a mirror's, on the rows' own
+    // continuation (`Local::extended`, Natural). Off it (a face box inside the net, which the
+    // pin refuses) the iso row across is continued instead.
+    if mirror::at_form_end(n, dom, side) {
         return mirror::by_distance(n, dom, at, side, distance, how);
     }
     let (row, span) = match across {

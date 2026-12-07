@@ -348,3 +348,36 @@ fn bounded_and_vector_forms_carry_the_same_maps() {
     assert_eq!(b.flip_v().err, b.err);
     assert_eq!(b.transpose_uv().err, b.err);
 }
+
+/// A product's coefficient read alone (`mul_coefficient`, SD48) has the bits of the whole
+/// product's, at every place and for factors of every pair of degrees; past the product's
+/// degrees it is refused.
+#[test]
+fn a_products_coefficient_alone_has_the_whole_products_bits() {
+    let mut g = Lcg(0x5d48);
+    for (p, q, r, s) in [
+        (0, 0, 3, 2),
+        (1, 1, 1, 1),
+        (3, 3, 3, 3),
+        (2, 5, 4, 1),
+        (9, 6, 3, 3),
+        (0, 4, 7, 0),
+    ] {
+        let (a, b) = (g.poly(p, q), g.poly(r, s));
+        let whole = a.mul(&b).unwrap();
+        let (du, dv) = whole.degrees();
+        for i in 0..=du {
+            for j in 0..=dv {
+                let x = a.mul_coefficient(&b, i, j).unwrap();
+                let y = whole.coefficients()[i * (dv + 1) + j];
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "({p}, {q}) x ({r}, {s}) at ({i}, {j})"
+                );
+            }
+        }
+        assert!(a.mul_coefficient(&b, du + 1, 0).is_err());
+        assert!(a.mul_coefficient(&b, 0, dv + 1).is_err());
+    }
+}

@@ -621,13 +621,22 @@ pub(crate) fn replace_open(
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
         return replace_core(body, with, &mut known, cx);
     }
-    match crate::seams::clear(body, &replaced, cx) {
-        None => replace_parting(body, with, &mut known, cx),
+    // A sphere cap whose pole a moved plane leaves is placed about its rim's axis first
+    // (the pin's `clear_sphere_poles`); the placement is kept.
+    let placed = crate::seams::poles::clear(body, with, &replaced, cx);
+    let body = placed.as_ref().map_or(body, |(b, _)| b);
+    let (done, touched) = match crate::seams::clear(body, &replaced, cx) {
+        None => replace_parting(body, with, &mut known, cx)?,
         Some(cleared) => {
             let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
-            Ok((crate::seams::back(cleared, done, cx), touched))
+            (crate::seams::back(cleared, done, cx), touched)
         }
-    }
+    };
+    let Some((_, first)) = placed else {
+        return Ok((done, touched));
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok((Done::new(done.body, changes, done.report), touched))
 }
 
 /// [`replace_open`] past its seam step. A touch of a replaced face whose walls do not meet
@@ -2749,6 +2758,14 @@ impl Work<'_, '_> {
                 _ => {}
             }
         }
+        // (solidcore#3480) Beside a sphere on its axis line a kept cylinder runs on along its
+        // rulings past its edge, as a plane does beside a curved face: its edge's run gives
+        // no hit precedence, and the tie goes to the sphere's side ([`Work::centroid`]).
+        if sphere_beside_cylinder(body, &faces, self.tol).is_some() {
+            for (_, _, _, run) in &mut cands {
+                *run = None;
+            }
+        }
         // A smooth vertex the caller gives the image of (an offset moving every face there by
         // one distance, the pin's `smooth_vertex`): every new surface passes through it, and
         // any crossing found there is a grazing one, only as near as the square root of the
@@ -2960,6 +2977,14 @@ impl Work<'_, '_> {
                 is_analytic(face.surface()) && !matches!(face.surface(), Surface::Plane(_))
             })
         };
+        // (solidcore#3480) A sphere and a cylinder on one axis line meet on two circles, one
+        // each side of their old tangent one: the cut is on the sphere's side, where the
+        // cylinder runs on along its rulings past its edge as a plane does beside a curved
+        // face, whichever of the two moved (the pin's `sphere_beside_cylinder`): a dome moved
+        // out over a pin kept where it is meets the pin's side above their old edge.
+        if let Some(sphere) = sphere_beside_cylinder(self.body, faces, self.tol) {
+            return mean(&|f| *f == sphere);
+        }
         // Curved faces that keep their surface first: the moved ones run on to meet them (a
         // cylinder moved in under a tangent dome left where it is meets the dome above their
         // old edge, not below it).
@@ -3618,6 +3643,30 @@ pub(crate) fn absent(entity: scx_brep::Entity) -> LocalError {
 
 fn gap(faces: Vec<FaceId>) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces }
+}
+
+/// The sphere face among `faces` where they are one sphere and one cylinder whose axis line
+/// holds the sphere's centre within `tol` (the pin's `sphere_beside_cylinder`, solidcore#3480,
+/// which asks it exactly of the new supports; an offset keeps both the centre and the axis
+/// line, so the old ones answer alike); `None` for any other set.
+fn sphere_beside_cylinder(body: &Brep, faces: &BTreeSet<FaceId>, tol: f64) -> Option<FaceId> {
+    let (mut sphere, mut axis, mut more) = (None, None, false);
+    for &f in faces {
+        match body.face(f)?.surface() {
+            Surface::Sphere(s) => {
+                more |= sphere.is_some();
+                sphere = Some((f, s.frame().origin()));
+            }
+            Surface::Cylinder(c) => {
+                more |= axis.is_some();
+                axis = Some(*c.frame());
+            }
+            _ => {}
+        }
+    }
+    let ((face, centre), axis) = (sphere?, axis?);
+    let off = centre - axis.origin();
+    (!more && off.cross(axis.z().as_vec()).length() <= tol).then_some(face)
 }
 
 /// The piece whose curve passes nearest `p`.

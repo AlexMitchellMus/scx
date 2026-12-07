@@ -1545,21 +1545,15 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
     assert!(b.raised.is_empty());
 }
 
-/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
-/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
-/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
-/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
-/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
-/// past the patch would refuse the body, as they refuse it in the pin.
 /// A rational surface whose weight function has a zero within a double's step of its domain is
-/// refused at once with a typed cause (PF1810): the cylinder of [`bspline_cylinder_body_w`]
-/// with `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are `1.8e-15` apart.
-/// On main it was refused as an edge lying 10 mm off its face (the surface's inversion near
-/// the crushed end), after 15 ms; from `heavy` 1e10 to 1e15 it still is, a wrong refusal of
-/// its own (the surface is the cylinder) that the check does not reach.
+/// refused at once with a typed cause (PF1810) where it is kept as the file's net: the
+/// cylinder of [`bspline_cylinder_body_w`] with a control point moved off it (so not the
+/// cylinder) and `heavy` 1e17 has the zero `1e-16` past `v = 10`, where doubles are
+/// `1.8e-15` apart. Unbumped, the same weights are the cylinder, read as it
+/// ([`a_reweighted_cylinder_is_built_as_the_cylinder`]).
 #[test]
 fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
-    let (ex, surface) = bspline_cylinder_body_w(0.0, 1e17);
+    let (ex, surface) = bspline_cylinder_body_w(0.05, 1e17);
     let e = try_built(&ex).unwrap_err();
     let BuildError::Geometry { entity, cause } = &e else {
         panic!("{e:?}")
@@ -1577,11 +1571,43 @@ fn a_rational_surface_with_a_weight_zero_by_its_domain_is_refused() {
         ),
         "{e:?}"
     );
-    // Unscaled it is the cylinder.
-    let (ex, _) = bspline_cylinder_body_w(0.0, 1.0);
-    near(vol(&built(&ex)), PI * 25.0 * 10.0);
 }
 
+/// The cylinder of [`bspline_cylinder_body_w`] reweighted along its rulings by any scale the
+/// file can write is the cylinder (row PF1835): a reweighting is a Mobius reparametrisation
+/// along v, the same surface, and recognition levels the weights exactly before it samples
+/// and proves. On main it was refused from `heavy` 1e10 to 1e15 as an edge lying 10 mm off
+/// its face (1.1 s at 1e10), and from 1e16 as a weight zero by the domain. The pin refuses
+/// the side from about 1e4 (its weights outside `[1e-3, 100]`).
+#[test]
+fn a_reweighted_cylinder_is_built_as_the_cylinder() {
+    for heavy in [1e2, 1e4, 1e6, 1e8, 1e10, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17] {
+        let (ex, surface) = bspline_cylinder_body_w(0.0, heavy);
+        let b = built(&ex);
+        assert_eq!(counts(&b), [2, 2, 3, 3, 2], "{heavy:e}");
+        near(vol(&b), PI * 25.0 * 10.0);
+        let [r] = b.recognized.as_slice() else {
+            panic!("{heavy:e}: {:?}", b.recognized)
+        };
+        assert_eq!(r.surface, surface);
+        match &r.built_on {
+            Surface::Cylinder(c) => assert!((c.radius().mm() - 5.0).abs() < 1e-9),
+            other => panic!("{heavy:e}: {other:?}"),
+        }
+        assert!(
+            (0.0..1e-12).contains(&r.deviation.mm()),
+            "{heavy:e}: {:?}",
+            r.deviation
+        );
+    }
+}
+
+/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
+/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
+/// the cylinder's whole circles, then lie off the net (a radian of the cylinder) by up to its
+/// diameter. They are fitted, as the pin fits them; the fit fails (the circle's uv jumps), and
+/// the build waits for the fitter by name. Were the fit to pass, the edges' gap and their run
+/// past the patch would refuse the body, as they refuse it in the pin.
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
@@ -1788,15 +1814,9 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     );
 }
 
-/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
-/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
-/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
-/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
-/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
-/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
-/// the square, by the closed form's quadrature.
-#[test]
-fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+/// The saddle sheet of [`an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone`]
+/// and its unevenly written side, whose pcurve the fitter fits.
+fn uneven_saddle() -> (Exchange, u64) {
     let mut w = W::default();
     let p: [V; 4] = [
         [0.0, 0.0, 0.0],
@@ -1828,7 +1848,20 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     let face = w.face(&[bound], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let b = built(&w.file(&[model]));
+    (w.file(&[model]), uneven)
+}
+
+/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
+/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
+/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
+/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
+/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
+/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
+/// the square, by the closed form's quadrature.
+#[test]
+fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+    let (ex, uneven) = uneven_saddle();
+    let b = built(&ex);
     assert_eq!(counts(&b)[2..], [1, 4, 4]);
     assert!(b.raised.is_empty(), "{:?}", b.raised);
     let fitted: Vec<_> = b
@@ -1878,6 +1911,47 @@ fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
     };
     let got = sheet_area(&b);
     assert!((got - want).abs() <= 1e-5, "{got} against {want}");
+}
+
+/// A budget that runs out in a pcurve fit is the caller's limit, refused as the fit's
+/// `Exhausted` (kind Exhausted), never as a fit that waits for the fitter (PF1837): at every
+/// budget up to the one the saddle builds under, its refusal is of kind Exhausted, and some
+/// budget runs out in the fit of its uneven side.
+#[test]
+fn a_budget_spent_in_a_pcurve_fit_is_refused_as_exhausted() {
+    let (ex, _) = uneven_saddle();
+    let r = read(&ex, &ReadOptions::default()).unwrap();
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut in_fit = 0;
+    let mut limit = 1_u64;
+    loop {
+        let settings = Settings::new().with_budget(limit);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let Err(e) = build(&ex, &r.bodies[0], &mut cx) else {
+            break;
+        };
+        assert_eq!(
+            e.kind(),
+            scx_num::error::ErrorKind::Exhausted,
+            "{limit}: {e:?}"
+        );
+        if let BuildError::Pcurve {
+            cause:
+                PcurveWriteError::Fit {
+                    cause: scx_brep::FitCause::Exhausted(_),
+                    ..
+                },
+            ..
+        } = e
+        {
+            in_fit += 1;
+        }
+        limit += 1 + limit / 64;
+        assert!(limit < 1 << 32, "not built under any budget");
+    }
+    assert!(in_fit > 0, "no budget ran out in the fit");
 }
 
 /// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of
@@ -3036,6 +3110,19 @@ fn a_vertex_written_twice_is_joined_by_close_gaps_within_the_allowance() {
 /// about x = 1 (an affine image of a rational B-spline is the rational B-spline of its
 /// points, so the surface is exactly the stretched one).
 fn stretched_rational(w: &mut W, n: &scx_nurbs_surface::NurbsSurface<3>, sx: f64) -> u64 {
+    moved_rational(w, n, |_, _, mut p| {
+        p[0] = 1.0 + (p[0] - 1.0) * sx;
+        p
+    })
+}
+
+/// `n` written as a `RATIONAL_B_SPLINE_SURFACE` with each control point (row `i` along u,
+/// column `j` along v) moved by `to`, its weight kept.
+fn moved_rational(
+    w: &mut W,
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    to: impl Fn(usize, usize, V) -> V,
+) -> u64 {
     let (rows, cols) = (n.points().nrows(), n.points().ncols());
     let mut rows_of_points = Vec::new();
     let mut rows_of_weights = Vec::new();
@@ -3043,8 +3130,7 @@ fn stretched_rational(w: &mut W, n: &scx_nurbs_surface::NurbsSurface<3>, sx: f64
         let mut pts = Vec::new();
         let mut ws = Vec::new();
         for j in 0..cols {
-            let mut p = n.points().points()[i * cols + j];
-            p[0] = 1.0 + (p[0] - 1.0) * sx;
+            let p = to(i, j, n.points().points()[i * cols + j]);
             pts.push(format!("#{}", w.pt(p)));
             ws.push(real(n.weights().unwrap().points()[i * cols + j]));
         }
@@ -3124,6 +3210,74 @@ fn a_closed_spline_dome_with_no_seam_edge_gets_a_seam_to_its_pole() {
     let owed = seams[0].accuracy().and_then(|r| r.basis.owed());
     assert_eq!(owed, Some(Owed::SeamWinding));
     near(vol(&s), 2.0 / 3.0 * PI * a * r * r);
+}
+
+/// A dome of radius 5 about `(1, 2, 0)`: the upper half sphere as its exact rational B-spline,
+/// closed round its axis, bounded by its rim circle alone (no seam edge, no `VERTEX_LOOP`),
+/// closed by the disc under it, with its top row of control points (one point, the pole)
+/// spread round the axis to a ring `spread` across, each point moved straight out from the
+/// axis in the plane of the row under it.
+fn near_pole_dome(spread: f64) -> Exchange {
+    let r = 5.0;
+    let c = [1.0, 2.0, 0.0];
+    let f = Frame::new(
+        Point3::new(c[0], c[1], c[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, Length::from_mm(r), Sense::Forward).unwrap());
+    let n = ball
+        .to_nurbs(&Extent2d::from_bounds(0.0, 0.5, 1.0, 1.0).unwrap())
+        .unwrap();
+    let cols = n.points().ncols();
+    let below: Vec<V> = (0..n.points().nrows())
+        .map(|i| n.points().points()[i * cols + cols - 2])
+        .collect();
+    let mut w = W::default();
+    let dome = moved_rational(&mut w, &n, |i, j, p| {
+        if j + 1 < cols {
+            return p;
+        }
+        let (dx, dy) = (below[i][0] - c[0], below[i][1] - c[1]);
+        let len = fmath::hypot(dx, dy);
+        [
+            p[0] + 0.5 * spread * dx / len,
+            p[1] + 0.5 * spread * dy / len,
+            p[2],
+        ]
+    });
+    let v = w.vertex([c[0] + r, c[1], c[2]]);
+    let rim = w.circle(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+    let rim = w.add(format!("EDGE_CURVE('',#{v},#{v},#{rim},.T.)"));
+    let o = w.oe(rim, true);
+    let bound = w.bound(&[o], true, true);
+    let top = w.face(&[bound], dome, true);
+    let o = w.oe(rim, false);
+    let bound = w.bound(&[o], true, true);
+    let plane = w.plane(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let base = w.face(&[bound], plane, false);
+    let shell = closed_shell(&mut w, &[base, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
+/// PF1851, the pin's `spline_axis_in` pole on a near pole: [`near_pole_dome`] with its top
+/// row a ring 1e-10 across (an exporter's rounding) builds as the exact dome does, its seam
+/// run to the pole, `2/3 pi r^3`; the pin at 303f928276 builds it too (261.7993877991495,
+/// its `poles_within` making the side one point first, as scx's reader does). A ring 1e-6
+/// across is within the zone of a point too, so the reader makes it one and the dome builds;
+/// the pin, taking only the file's uncertainty (1e-7) as its reach there, refuses it (a face
+/// round an open surface of revolution with one bound).
+#[test]
+fn a_closed_spline_dome_with_its_top_a_hair_from_a_point_gets_a_seam_to_its_pole() {
+    let want = 2.0 / 3.0 * PI * 125.0;
+    for spread in [0.0, 1e-10, 1e-6] {
+        let s = built(&near_pole_dome(spread));
+        assert_eq!(counts(&s), [2, 2, 2, 3, 2], "{spread}");
+        let v = vol(&s);
+        assert!((v - want).abs() <= 1e-9 * want, "{spread}: {v} vs {want}");
+    }
 }
 
 /// The pin's `a_band_on_a_spline_closed_in_both_parameters_keeps_its_face` (#24902): the upper
@@ -3307,6 +3461,12 @@ fn a_closed_spline_ellipsoid_slit_on_another_meridian_is_whole_and_off_every_mer
 /// the heights 2 and 8: two arcs of its ellipses and two of its straight lines, alone as a
 /// sheet.
 fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
+    elliptic_patch_off(turn, (t0, t1), 0.0, 1e-7)
+}
+
+/// [`elliptic_patch`] with the two arcs written on ellipses `off` wider in both semi-axes
+/// (off the tube by about `off` all along), in a file stating `uncertainty` (mm).
+fn elliptic_patch_off(turn: f64, (t0, t1): (f64, f64), off: f64, uncertainty: f64) -> Exchange {
     let (a, bb) = (7.5, 5.0);
     let f = Frame::new(
         Point3::new(1.0, 2.0, 0.0),
@@ -3326,7 +3486,11 @@ fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
     let [v00, v10, v11, v01] = [p00, p10, p11, p01].map(|p| w.vertex(p));
     let arc = |w: &mut W, z: f64, s: u64, e: u64| {
         let ax = w.axis([1.0, 2.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let el = w.add(format!("ELLIPSE('',#{ax},{},{})", real(a), real(bb)));
+        let el = w.add(format!(
+            "ELLIPSE('',#{ax},{},{})",
+            real(a + off),
+            real(bb + off)
+        ));
         w.add(format!("EDGE_CURVE('',#{s},#{e},#{el},.T.)"))
     };
     let bottom = arc(&mut w, 2.0, v00, v10);
@@ -3343,7 +3507,7 @@ fn elliptic_patch(turn: f64, t0: f64, t1: f64) -> Exchange {
     let face = w.face(&[bx], surface, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let item = w.add(format!("SHELL_BASED_SURFACE_MODEL('patch',(#{shell}))"));
-    w.file(&[item])
+    w.file_in(&[item], uncertainty, false)
 }
 
 /// The pin's `reseam` (`reseamed`, `gap_middle_of`): a face lying across a closed spline's
@@ -3465,6 +3629,27 @@ fn a_spline_patch_short_of_its_edges_is_continued_to_them() {
             .any(|n| matches!(n, Note::PatchContinued { .. }))
     );
     let past = try_built(&elliptic_patch(0.5, -0.1, 0.4)).unwrap_err();
+    assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
+}
+
+/// Row PF1836: a face's arcs run a little past its spline patch's start and lie 2e-3 mm off
+/// the tube all along (as a producer's ellipse beside its bicubic). In a file stating 0.01 mm
+/// the patch is continued to them and the face built, the arcs on the continued patch at their
+/// gap, as the pin continues the patch and its edge tolerance takes the gap. Stated 1e-7 mm,
+/// the continued patch still leaves them past the allowance, and the face is refused.
+#[test]
+fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continued_patch() {
+    let file = |uncertainty| elliptic_patch_off(0.5, (-0.01, 0.4), 2e-3, uncertainty);
+    let s = try_built(&file(0.01)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(s.faces.len(), 1);
+    assert!(
+        s.notes
+            .iter()
+            .any(|n| matches!(n, Note::PatchContinued { .. })),
+        "{:?}",
+        s.notes
+    );
+    let past = try_built(&file(1e-7)).unwrap_err();
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 

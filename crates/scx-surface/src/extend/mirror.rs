@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The distance solve of the pin's `Surface::extended_by_distance` (`surface/extend.rs`) for
-//! the constructions that are not the surface's own continuation: Tangent, Curvature and
-//! Ruled, made by [`SideRows::grown`] and [`SideRows::ruled_product`] one parameter step at a
-//! time.
+//! the constructions made by [`SideRows::grown`] and [`SideRows::ruled_product`] one
+//! parameter step at a time: Tangent, Curvature and Ruled, and Natural at the net's end (the
+//! rows' own continuation, PF1866).
 //!
 //! The extension parameter `e` is solved so that the length across the side at the middle of
 //! the face box, from the side to the extension's end, is the distance `d`: bracketed by
@@ -423,7 +423,7 @@ const fn is_high(side: Boundary) -> bool {
 }
 
 /// `n` continued past side `side` of its face box `dom` by `distance` as `how` says, a
-/// mirror or a ruled span ([`super::extend_by_distance`] for `how` other than Natural), the
+/// mirror, a ruled span or the rows' Natural continuation ([`super::extend_by_distance`]), the
 /// length across measured at the middle of `measured`'s side (`dom` but for a piece of the
 /// surface, [`super::extend_by_distance_at`]).
 ///
@@ -528,10 +528,11 @@ pub(super) fn by_distance(
         ParamAxis::U => Extent2d::from_intervals(grown_span, dom.y_interval()),
         ParamAxis::V => Extent2d::from_intervals(dom.x_interval(), grown_span),
     };
-    let continuity = if how == ContinueAs::Curvature {
-        Continuity::Curvature
-    } else {
-        Continuity::Tangent
+    // Natural carries the end piece's own polynomial on past the side.
+    let continuity = match how {
+        ContinueAs::Natural => Continuity::SamePiece,
+        ContinueAs::Curvature => Continuity::Curvature,
+        ContinueAs::Tangent | ContinueAs::Ruled => Continuity::Tangent,
     };
     Ok(ByDistance {
         extended: Extended {
@@ -548,6 +549,134 @@ pub(super) fn by_distance(
         source: grown.source,
         retried: None,
     })
+}
+
+/// Whether side `side` of `n`'s face box `dom` is the end of its net, so the side's rows make
+/// its extensions ([`SideRows::of`]); `false` where the rows are not made (a side not clamped).
+pub(super) fn at_form_end(n: &NurbsSurface<3>, dom: Extent2d, side: Boundary) -> bool {
+    let Ok(end) = SideRows::of(n, side).and_then(|rows| rows.end()) else {
+        return false;
+    };
+    let span = match across_axis(side) {
+        ParamAxis::U => dom.x_interval(),
+        ParamAxis::V => dom.y_interval(),
+    };
+    let at = if is_high(side) {
+        span.max()
+    } else {
+        span.min()
+    };
+    at.partial_cmp(&end) == Some(Ordering::Equal)
+}
+
+/// Where a Natural continuation closes a full turn on the side's edge rows (the pin's
+/// `Turn`, solidcore#3481).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Turn {
+    /// The source's edge row makes the turn already (the turn is within the side's least step).
+    Closed,
+    /// The length across the side at the turn, enclosed (lower, upper).
+    Across(f64, f64),
+}
+
+/// Where Natural closes a full turn on the side's edge rows of `n`
+/// ([`SideRows::natural_turn`]), the length across measured at the middle of `measured`'s
+/// side (the pin's `natural_turn_across` with `turn_across`). `None` where it is not proved:
+/// `dom`'s side is not the net's end, no edge row is one ellipse's arc, the extension there
+/// is not made or its length not measured to a converged enclosure.
+///
+/// The probe's own errors are that too, as the pin's (it decides nothing the ask did not;
+/// the pin passes on only a cancellation or an unported path, which have no counterpart
+/// here): the ask goes on as before and meets its own errors.
+pub(super) fn natural_turn(
+    n: &NurbsSurface<3>,
+    dom: Extent2d,
+    measured: Extent2d,
+    side: Boundary,
+) -> Option<Turn> {
+    let probe = || -> Result<Option<Turn>> {
+        let rows = SideRows::of(n, side)?;
+        let span = match across_axis(side) {
+            ParamAxis::U => dom.x_interval(),
+            ParamAxis::V => dom.y_interval(),
+        };
+        let at = if is_high(side) {
+            span.max()
+        } else {
+            span.min()
+        };
+        if at.partial_cmp(&rows.end()?) != Some(Ordering::Equal) {
+            return Ok(None);
+        }
+        let Some(e) = rows.natural_turn()? else {
+            return Ok(None);
+        };
+        if e < rows.least_step()? {
+            return Ok(Some(Turn::Closed));
+        }
+        let Growth::Grown(x) = rows.grown(ExactContinuity::Natural, e)? else {
+            return Ok(None);
+        };
+        let a = match x.surface.length_across_side(&measured, side, REL) {
+            Ok(a) => a,
+            Err(AcrossError::Leaves) => return Ok(None),
+            Err(e) => return Err(SurfaceError::AcrossSide(e)),
+        };
+        Ok((a.converged && a.lower > 0.0 && a.upper.is_finite())
+            .then_some(Turn::Across(a.lower, a.upper)))
+    };
+    probe().ok().flatten()
+}
+
+/// A Natural ask of `distance` past side `side` refused where it would run over a full turn
+/// of the side's edge rows (the pin's check in `extended_by_distance_at`, solidcore#3481):
+/// Natural keeps each row on its last span's conic, and an ellipse closes, so past the turn
+/// the sheet would run over its own start. Where the turn is not proved
+/// ([`natural_turn`]), the ask goes on as before.
+///
+/// # Errors
+///
+/// [`SurfaceError::BelowLeastStep`] for a distance the side's least step is proved past (no
+/// extension, as on every path); otherwise [`SurfaceError::OverATurn`], naming the length
+/// across at the turn (none where the source makes the turn already); those of the least
+/// step made and measured.
+pub(super) fn natural_turn_refused(
+    n: &NurbsSurface<3>,
+    dom: Extent2d,
+    measured: Extent2d,
+    side: Boundary,
+    distance: f64,
+) -> Result<()> {
+    let workable = match natural_turn(n, dom, measured, side) {
+        Some(Turn::Closed) => None,
+        Some(Turn::Across(lower, upper)) if distance > upper => Some(lower),
+        _ => return Ok(()),
+    };
+    let rows = SideRows::of(n, side)?;
+    let made = |e: f64| -> Result<Option<Made>> {
+        Ok(match rows.grown(ExactContinuity::Natural, e)? {
+            Growth::Grown(x) => {
+                let bound = x.extension;
+                Some((Some(*x), bound))
+            }
+            Growth::WeightNotPositive => None,
+            Growth::Unproved => Some((None, f64::INFINITY)),
+        })
+    };
+    let across = |m: &Made| -> Result<Option<Across>> {
+        let Some(x) = &m.0 else {
+            return Ok(None);
+        };
+        match x.surface.length_across_side(&measured, side, REL) {
+            Ok(b) => Ok(Some(b)),
+            Err(AcrossError::Leaves) => Ok(None),
+            Err(e) => Err(SurfaceError::AcrossSide(e)),
+        }
+    };
+    if below_least_step(&made, &across, rows.least_step()?, distance)? {
+        return Err(SurfaceError::BelowLeastStep { distance });
+    }
+    Err(SurfaceError::OverATurn { workable })
 }
 
 /// A procedural blend continued along its spine past side `side` of its face box `dom` by

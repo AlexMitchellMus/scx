@@ -376,10 +376,18 @@ fn a_torus_slid_short_of_its_hole_is_not_swept_yet() {
     );
 }
 
+/// The union of two overlapping balls (radius 2, centres 2.5 apart on x) slid along z and
+/// along y. No one quadric covers them and they are not convex (their spheres meet in a
+/// concave circle), so the pin's prism route takes them: the body cut on its characteristics
+/// and each leading half sphere's prism, the half sphere keeping its pole with no wall on it
+/// (the pin's `assemble` keeps a pole as a vertex loop). Along z the pole lies inside the
+/// leading piece; along y the cut plane runs through both poles, so they sit on its rim.
+/// Every line along either slide meets the body in one segment (both centres lie on it at
+/// the same height), so the swept solid is the body and the prism of its shadow: `V + L A`,
+/// `V` the two balls less their lens `pi (4 r + d) (2 r - d)^2 / 12` and `A` the two discs
+/// less theirs `2 r^2 acos(d / 2 r) - (d / 2) sqrt(4 r^2 - d^2)`.
 #[test]
-fn two_spheres_are_not_swept_yet() {
-    // The union of two overlapping balls: a chord between the two spheres has no one plane
-    // through its midpoint, so the quadric covering does not hold.
+fn two_spheres_slid_are_the_union_of_their_prisms() {
     let doc = doc();
     let a = sphere(&Frame::WORLD, mm(2.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -393,14 +401,18 @@ fn two_spheres_are_not_swept_yet() {
     let both = boolean_all(&a, &[&b], BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
-    let e = sweep(&both, Vec3::new(0.0, 0.0, 1.0)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            SweepSolidError::Unsupported(SweepSolidUnsupported::Quadrics { .. })
-        ),
-        "{e:?}"
-    );
+    let (r, c) = (2.0_f64, 2.5_f64);
+    let balls = 2.0 * 4.0 / 3.0 * PI * (r * r * r)
+        - PI * (4.0 * r + c) * (2.0 * r - c) * (2.0 * r - c) / 12.0;
+    let discs = 2.0 * PI * r * r
+        - (2.0 * r * r * scx_num::fmath::acos(c / (2.0 * r))
+            - 0.5 * c * (4.0 * r * r - c * c).sqrt());
+    for v in [Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 3.0, 0.0)] {
+        let s = sweep(&both, v).unwrap();
+        assert_eq!(s.route, Route::SlideFaces, "{v:?}");
+        is_solid(&s.body);
+        close(volume(&s.body), balls + v.length() * discs);
+    }
 }
 
 /// `MR1e` (research 74 §80.5): the coaxial sweeps whose union once refused with

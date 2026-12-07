@@ -226,23 +226,8 @@ fn a_box_rounded_to_its_hole_s_edge_shells_open_at_its_top_to_its_closed_form() 
     }
 }
 
-/// solidcraft#17882, seed 12's assembly: the box 11.2 <= x <= 35.1, |y| <= 7.15, 0 <= z <= 11,
-/// its top edge at y = 7.15 rounded 3.3, joined to the boss of radius 4.3 about x = 16.5,
-/// y = 0 from z = 10.5 to 19.8, which crosses that edge, shelled 1.1 inward open at the top.
-/// The pin refuses it by name (`TangentGapUncertified`); a refusal here, typed, never another
-/// body.
-#[test]
-fn a_boss_crossing_a_rounds_edge_on_the_open_face_is_refused() {
-    let b = rounded(
-        &block([11.2, -7.15, 0.0], [23.9, 14.3, 11.0]),
-        [23.15, 7.15, 11.0],
-        3.3,
-    );
-    let b = op(&b, &cylinder([16.5, 0.0, 10.5], 4.3, 9.3), BooleanOp::Union);
-    let top = flat_at(&b, 11.0);
-    let made = with_cx(|cx| shell(&b, &[top], mm(-1.1), Join::Extend, cx));
-    assert!(made.is_err(), "{:?}", made.map(|d| vol(&d.body)));
-}
+// solidcraft#17882, seed 12's assembly (a boss r 4.3 crossing the round's tangent edge, which
+// the pin refused before #24625) now builds to its closed form: `open_lens.rs`.
 
 /// solidcraft#17882 (seed 12's shape): the box 0 <= x <= 24, |y| <= 7, 0 <= z <= 11, its top edge
 /// at y = 7 rounded 3, joined to the boss of radius 4 about x = 6, y = 0 from z = 10.5 to 19.5,

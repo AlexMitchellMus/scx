@@ -98,6 +98,7 @@ mod about_axis;
 mod any_curve;
 mod approximate;
 mod axial;
+mod balance;
 pub mod blend;
 pub mod certificate;
 mod chart_check;

@@ -7,7 +7,10 @@
 //! skin's first and last rows are the rails on one knot vector, a rational section is
 //! reparametrised to its rails' weights, a G1 strip is made tangent to a single rail in
 //! homogeneous space, and the pin's refusals (no parameters, a section off its rail, a C1
-//! strip unlike its rail) are typed.
+//! strip unlike its rail) are typed. Shallow rational sections, rails and strips (weights
+//! within the pin's `WEIGHT_TOL` of each other) are kept exact (the pin's #24894 tests): a
+//! section meets one rail by a scale of its homogeneous points, two rails asking different
+//! weights by a Moebius map whose moved knots are reported.
 
 #![allow(
     missing_docs,
@@ -19,7 +22,9 @@
 )]
 
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::skin::{Continuity, SkinError, Skinned, Strip, StripSkin, skin_strips};
+use scx_nurbs_surface::skin::{
+    Continuity, SkinError, Skinned, Strip, StripSkin, StripSkinned, skin_strips, skin_strips_mapped,
+};
 use scx_nurbs_surface::{Boundary, Net, NurbsSurface, ParamAxis};
 
 type P = [f64; 3];
@@ -527,4 +532,206 @@ fn a_c1_strip_unlike_its_rail_is_refused() {
         [0.3, 0.1, 1.8],
         1e-13
     ));
+}
+
+/// The shallow weight of the pin's #24894 tests: within `WEIGHT_TOL` of 1.
+const SHALLOW: f64 = 0.99965;
+
+/// The quadratic rational arc of the pin's #24894 tests: from the origin to `(0, 0, 6)` with
+/// its middle control point `(1, 0, 3)` at weight [`SHALLOW`].
+fn shallow_rail() -> NurbsCurve<3> {
+    curve(
+        &[[0.0, 0.0, 0.0], [1.0, 0.0, 3.0], [0.0, 0.0, 6.0]],
+        Some(&[1.0, SHALLOW, 1.0]),
+    )
+}
+
+fn sub(a: P, b: P) -> P {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// Pin `srf_adv::p5` `a_skin_keeps_a_shallow_rational_section_exact` (#24894).
+#[test]
+fn a_skin_keeps_a_shallow_rational_section_exact() {
+    let cs: Vec<NurbsCurve<3>> = (0..4)
+        .map(|i| {
+            let z = f64::from(i) * 200.0;
+            curve(
+                &[[0.0, 0.0, z], [75.0, 9.0, z], [150.0, 15.0, z]],
+                Some(&[1.0, SHALLOW, 1.0]),
+            )
+        })
+        .collect();
+    let Skinned { surface, through } = skin_strips(&cs, &how(3, [None, None])).unwrap();
+    assert!(through < 1e-9, "{through}");
+    let v0 = surface.knot_vector(ParamAxis::V).ends().0;
+    for u in [0.25, 0.5, 0.75] {
+        let p = pt(&surface, [u, v0]);
+        let q = cs[0].point(u, Approach::Below).unwrap();
+        assert!(len(sub(p, q)) < 1e-9, "skin {p:?}, section {q:?}");
+    }
+}
+
+/// Pin `srf_adv::p5` `a_skin_keeps_a_shallow_rational_rail_exact` (#24894): the polynomial
+/// sections take the rail's weight by a scale, so the skin runs along the rail and through
+/// every section.
+#[test]
+fn a_skin_keeps_a_shallow_rational_rail_exact() {
+    let rail = shallow_rail();
+    let ts = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+    let cs: Vec<NurbsCurve<3>> = ts
+        .iter()
+        .map(|&t| {
+            let p = rail.point(t, Approach::Below).unwrap();
+            curve(&[p, [p[0] + 3.0, p[1], p[2]]], None)
+        })
+        .collect();
+    let skin = StripSkin {
+        params: Some(&ts),
+        rails: [Some(&rail), None],
+        ..how(3, [None, None])
+    };
+    let StripSkinned {
+        skinned: Skinned { surface, through },
+        moved_knots,
+    } = skin_strips_mapped(&cs, &skin).unwrap();
+    assert!(through < 1e-9, "{through}");
+    assert!(moved_knots.iter().all(Option::is_none), "{moved_knots:?}");
+    let p = pt(&surface, [0.0, 0.5]);
+    let q = rail.point(0.5, Approach::Below).unwrap();
+    assert!(len(sub(p, q)) < 1e-9, "skin {p:?}, rail {q:?}");
+    for (&t, c) in ts.iter().zip(&cs) {
+        for u in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let p = pt(&surface, [u, t]);
+            let q = c.point(u, Approach::Below).unwrap();
+            assert!(
+                len(sub(p, q)) < 1e-9,
+                "skin {p:?}, section {q:?} at ({u}, {t})"
+            );
+        }
+    }
+}
+
+/// Pin `srf_adv::p5` `a_skin_keeps_a_shallow_rational_derivative_strip` (#24894): at the
+/// middle of the first section the strip's cross derivative is exactly `(0, 0, (1 + w) / 2)`
+/// by the rational quotient rule, and a C1 skin leaves along it.
+#[test]
+fn a_skin_keeps_a_shallow_rational_derivative_strip() {
+    let w = SHALLOW;
+    let cs: Vec<NurbsCurve<3>> = (0..4)
+        .map(|i| {
+            let z = f64::from(i);
+            curve(&[[0.0, 0.0, z], [1.0, 0.0, z], [2.0, 0.0, z]], None)
+        })
+        .collect();
+    // Its `u = 1` side is the first section, all weights 1; on `u = 0` the middle weighs `w`.
+    let strip = NurbsSurface::new(
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        kv(2, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+        Net::new(
+            2,
+            3,
+            vec![
+                [0.0, 0.0, -1.0],
+                [1.0, 0.0, -1.0],
+                [2.0, 0.0, -1.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ],
+        )
+        .unwrap(),
+        Some(Net::new(2, 3, vec![1.0, w, 1.0, 1.0, 1.0, 1.0]).unwrap()),
+    )
+    .unwrap();
+    let s = Strip {
+        surface: &strip,
+        side: Boundary::UMax,
+        continuity: Continuity::C1,
+    };
+    let ts = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+    let skin = StripSkin {
+        params: Some(&ts),
+        ..how(3, [Some(s), None])
+    };
+    let Skinned { surface, .. } = skin_strips(&cs, &skin).unwrap();
+    let d = dv(&surface, [0.5, 0.0], ABOVE);
+    let expected = 0.5 * (1.0 + w);
+    assert!(
+        (d[2] - expected).abs() < 1e-9 && d[0].abs() < 1e-9 && d[1].abs() < 1e-9,
+        "skin derivative {d:?}, expected z {expected}"
+    );
+}
+
+/// Pin `srf_adv::p5` `two_rails_with_distinct_weights_keep_multispan_sections` (#24894): the
+/// left rail's weights differ from the right's, so each inner section is reparametrised by
+/// the Moebius map `v = s / (e + (1 - e) s)`, `e = w_left^(-1/2)`, which keeps its curve; its
+/// inner knot `1/2` moves to `1 / (1 + e)`. With one section's domain ending `5e-13` past
+/// the others too.
+#[test]
+fn two_rails_with_distinct_weights_keep_multispan_sections() {
+    let left = shallow_rail();
+    let right = curve(&[[3.0, 0.0, 0.0], [3.0, 0.0, 3.0], [3.0, 0.0, 6.0]], None);
+    let ts = [0.0, 0.2, 0.65, 1.0];
+    for same_bounds in [true, false] {
+        let sections: Vec<NurbsCurve<3>> = ts
+            .iter()
+            .enumerate()
+            .map(|(index, &t)| {
+                let end = if index == 2 && !same_bounds {
+                    1.0 + 5e-13
+                } else {
+                    1.0
+                };
+                let a = left.point(t, Approach::Below).unwrap();
+                let b = right.point(t, Approach::Below).unwrap();
+                NurbsCurve::new(
+                    kv(2, &[0.0, 0.0, 0.0, 0.5 * end, end, end, end]),
+                    vec![a, [1.0, 0.5, b[2]], [2.0, -0.3, b[2]], b],
+                    None,
+                )
+                .unwrap()
+            })
+            .collect();
+        let skin = StripSkin {
+            params: Some(&ts),
+            rails: [Some(&left), Some(&right)],
+            ..how(3, [None, None])
+        };
+        let StripSkinned {
+            skinned: Skinned { surface, .. },
+            moved_knots,
+        } = skin_strips_mapped(&sections, &skin).unwrap();
+        for t in [0.0, 0.35, 0.8, 1.0] {
+            for (u, rail) in [(0.0, &left), (1.0, &right)] {
+                let p = pt(&surface, [u, t]);
+                let q = rail.point(t, Approach::Below).unwrap();
+                assert!(
+                    len(sub(p, q)) < 1e-9,
+                    "{same_bounds} ({u}, {t}): {p:?} {q:?}"
+                );
+            }
+        }
+        for (i, (&t, source)) in ts.iter().zip(&sections).enumerate() {
+            let left_weight = 1.0 + 2.0 * t * (1.0 - t) * (SHALLOW - 1.0);
+            let e = left_weight.sqrt().recip();
+            let end = source.knot_vector().ends().1;
+            for s in [0.25, 0.5, 0.75] {
+                let v = s / (e + (1.0 - e) * s);
+                let p = pt(&surface, [v, t]);
+                let q = source.point(s * end, Approach::Below).unwrap();
+                assert!(
+                    len(sub(p, q)) < 1e-9,
+                    "{same_bounds} ({v}, {t}): {p:?} {q:?}"
+                );
+            }
+            // The ends' sections keep their parameter (their rails weigh 1 there).
+            let knots = moved_knots[i].as_deref().unwrap_or_else(|| source.knots());
+            assert_eq!(moved_knots[i].is_some(), t > 0.0 && t < 1.0, "{i}");
+            assert!(
+                (knots[3] / end - 1.0 / (1.0 + e)).abs() < 1e-12,
+                "{i}: {knots:?}"
+            );
+        }
+    }
 }

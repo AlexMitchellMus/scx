@@ -158,6 +158,68 @@ pub(crate) fn cut(
     }))
 }
 
+/// The pin's refusal of a radius law on an edge closed on itself that ends at another radius
+/// than it starts at (`FilletSession::refuse_law_ends_apart` over
+/// `blend_refusal::law_ends_apart`, before the edges are prepared). The edge's two ends are one
+/// vertex, so the round ends there twice, with a ball of the law's radius at the edge's start
+/// and one of its radius at the end; the closed round meets itself in one section only where
+/// the two balls are one within the body's intersection tolerance
+/// ([`scx_num::units::Resolution::xsect`], the pin's `xsect_tol_3d_of_brep`).
+///
+/// The balls are compared by a lower bound on how far apart their centres stand: both touch
+/// the same face at the vertex, each centre its own radius off it, and a point's distance to a
+/// face changes no faster than the point moves, so the centres stand at least `|r0 - r1|`
+/// apart whatever the angle between the faces. The bound is shrunk by the rounding of the two
+/// radii and their difference, sixteen `eps` of the larger (the pin's), so a law whose balls
+/// are one is never refused. A law the edge's map does not take, or whose radii are not finite,
+/// is left to the trace's own refusals; so is a chord-width law (the pin's laws are radii).
+///
+/// # Errors
+///
+/// [`SizeError::LawEndsApart`] in [`TraceError::Size`], naming the first such edge.
+pub(crate) fn ends_apart(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertError> {
+    let tolerance = body.resolution().xsect().mm();
+    for (i, a) in asks.iter().enumerate() {
+        let Size::Law(law) = &a.size else { continue };
+        if law.measure() != Measure::Radius {
+            continue;
+        }
+        for &e in &a.edges {
+            let Some(edge) = body.edge(e) else { continue };
+            let ends = edge.ends();
+            if ends[0] != ends[1] {
+                continue;
+            }
+            let Ok((_, [ta, tb])) = crate::chain::curve_of(body, e) else {
+                continue;
+            };
+            let Ok(on) = law.on(e, [ta, tb], ends) else {
+                continue;
+            };
+            let (start, end) = (on.at(ta), on.at(tb));
+            if !(start.is_finite() && end.is_finite()) {
+                continue;
+            }
+            let rounding = 16.0 * f64::EPSILON * start.abs().max(end.abs());
+            if (start - end).abs() - rounding >= tolerance {
+                return Err(InsertError::Plan(PlanError::Trace {
+                    ask: i,
+                    cause: TraceError::Size {
+                        edge: e,
+                        cause: SizeError::LawEndsApart {
+                            edge: e,
+                            start,
+                            end,
+                            tolerance,
+                        },
+                    },
+                }));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where a law runs to zero at an end of its chain, the round has no width at the vertex
 /// there and its rails meet on it. That is built where every other asked edge at the vertex
 /// runs to zero there too: a round of some width beside one of none is not. Decided before

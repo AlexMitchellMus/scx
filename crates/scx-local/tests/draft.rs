@@ -1144,6 +1144,25 @@ fn lens(big: f64, r: f64, d: f64) -> f64 {
 /// frustum's is the rig case's 30-digit 44645.6729051.
 #[test]
 fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
+    notched_rounds_drafted_in(0.0);
+}
+
+/// The notch of
+/// [`a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form`] turned about
+/// the axis (the pin's #18252 `OldWall::holds_edge`): the arc where the notch's wall meets the
+/// top plane then has a box whose far corner stands past the old wall, though the arc itself is
+/// inside it; the pin proves it inside from its ends (`arc_peaks_at_its_ends`). Truth: the
+/// parts are round, so the volume is the unturned one.
+#[test]
+fn a_round_side_drafted_in_past_a_turned_notch_in_its_rim_builds_to_its_closed_form() {
+    for turn in [30.0, 45.0, 60.0, 135.0] {
+        notched_rounds_drafted_in(turn * DEG);
+    }
+}
+
+/// The cylinder and the frustum notched at `turn` about the axis from +y, drafted 3 degrees
+/// in, held to their closed forms.
+fn notched_rounds_drafted_in(turn: f64) {
     let d = doc();
     let cyl = |at: Point3, r: f64, h: f64| {
         let f = Frame::new(at, Vec3::Z, Vec3::X).unwrap();
@@ -1159,7 +1178,11 @@ fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
     )
     .unwrap()
     .body;
-    let notch = cyl(Point3::new(0.0, 10.0, 40.0), 1.2, 10.0);
+    let notch = cyl(
+        Point3::new(10.0 * fmath::sin(turn), 10.0 * fmath::cos(turn), 40.0),
+        1.2,
+        10.0,
+    );
     for (part, h0, k0) in [
         (cyl(Point3::new(0.0, 0.0, 0.0), 10.0, 50.0), 10.0, 0.0),
         (frustum, 25.0, 0.3),
@@ -1195,11 +1218,12 @@ fn a_round_side_drafted_in_past_a_notch_in_its_rim_builds_to_its_closed_form() {
         if k0 > 0.0 {
             assert!((want - 44_645.672_905_1).abs() < 1e-6, "{want}");
         }
-        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG).unwrap();
+        let done = draft(&body, &sides, &floor(), up(), 3.0 * DEG)
+            .unwrap_or_else(|e| panic!("h0 {h0} turn {turn}: {e:?}"));
         let got = vol(&done.body);
         assert!(
             (got - want).abs() <= 1e-8 * want,
-            "h0 {h0}: {got} vs {want}"
+            "h0 {h0} turn {turn}: {got} vs {want}"
         );
         assert_eq!(class(&done.body), Class::Solid);
     }
@@ -1421,4 +1445,52 @@ fn a_side_drafted_past_a_cone_wall_or_under_a_tilted_top_is_refused_naming_the_w
     let body = notched_under_a_top(0.0, false);
     let sides = floor_sides(&body);
     assert!(draft(&body, &sides, &floor(), up(), 3.0 * DEG).is_ok());
+}
+
+/// The pin's `contract_complete_cone` lineage (its pairs from `rims_by_end`): the cylinder r 10,
+/// height 20, drafted 1 in 10 about its bottom (the hinge there, a cap on top) and about
+/// z = -10 (caps at both ends). On a capped end the new rim, the drafted wall meeting the end
+/// plane at the new radius, takes the old rim's place (`Origin::Edge` of it); at the hinge
+/// the old rim stays; the seam is no rim and names nothing.
+#[test]
+fn a_contracted_walls_new_rims_take_the_old_rims_place() {
+    let pin =
+        scx_make::cylinder(&plain(), mm(10.0), mm(20.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let wall = pin.faces.wall;
+    let rim_at = |z: f64| {
+        pin.body
+            .edges()
+            .find(|e| e.fins().any(|f| f.face != wall) && (e.start().point().z - z).abs() < 1e-9)
+            .unwrap()
+            .id()
+    };
+    let rims = [rim_at(0.0), rim_at(20.0)];
+    for (n, caps) in [(0.0, [false, true]), (-10.0, [true, true])] {
+        let at = neutral([0.0, 0.0, n], [0.0, 0.0, 1.0]);
+        let done = draft(&pin.body, &[wall], &at, up(), fmath::atan(0.1)).unwrap();
+        let named: Vec<_> = done
+            .changes
+            .edges
+            .created
+            .iter()
+            .filter(|(_, os)| os.iter().any(|o| matches!(o, scx_brep::Origin::Edge(_))))
+            .collect();
+        assert_eq!(named.len(), caps.iter().filter(|&&c| c).count(), "{n}");
+        for (end, (&rim, cap)) in rims.iter().zip(caps).enumerate() {
+            let z = 20.0 * end as f64;
+            if !cap {
+                assert!(done.body.edge(rim).is_some(), "the hinge rim stays");
+                continue;
+            }
+            let (new, os) = named
+                .iter()
+                .find(|(_, os)| os.contains(scx_brep::Origin::Edge(rim)))
+                .unwrap();
+            assert_eq!(os.as_slice(), [scx_brep::Origin::Edge(rim)]);
+            let p = done.body.edge(*new).unwrap().start().point();
+            let r = (p.x * p.x + p.y * p.y).sqrt();
+            assert!((p.z - z).abs() < 1e-9, "{n}: {p:?}");
+            assert!((r - (10.0 + 0.1 * n - 0.1 * z)).abs() < 1e-9, "{n}: {r}");
+        }
+    }
 }

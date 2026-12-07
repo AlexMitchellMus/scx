@@ -147,7 +147,7 @@ impl OnPlane {
 }
 
 /// The faces beside `face` and the edges they share, each edge once.
-fn beside(face: Face<'_>) -> BTreeSet<(EdgeId, FaceId)> {
+pub(crate) fn beside(face: Face<'_>) -> BTreeSet<(EdgeId, FaceId)> {
     let id = face.id();
     face.uses()
         .flat_map(|u| {
@@ -177,7 +177,7 @@ fn rounds(body: &Brep, asked: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
 }
 
 /// Whether the faces across `edge` are tangent all along it (an undecided edge is not).
-fn tangent(body: &Brep, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
+pub(crate) fn tangent(body: &Brep, edge: EdgeId, cx: &mut Cx<'_>) -> Result<bool, OffsetError> {
     let mut budget = cx.budget();
     match tangent_all_along(body, edge, TANGENT_ANGLE, &mut budget, cx.stop) {
         Ok(t) => Ok(matches!(t, Tangency::Tangent { .. })),
