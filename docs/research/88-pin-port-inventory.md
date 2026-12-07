@@ -58497,3 +58497,40 @@ Builder ledger-blend-39, branch `area-ledger-blend39-1`. Test, ledger and docs o
   has no test of the curved arm (its PR's test is the plane case, already in fillets_count). Removed: none.
 - Cost: no kernel code changed. sampled: none. retries: none. slow-downs: none (no code). solidcore bugs:
   `curved-end-cap-own-face` (difference by choice). pin-shape: none.
+## ledger-blend-36 port slice 1 as built (12-06, area-ledger-blend36-1): PF1929, a roll-on across both seams at a join (#26014/#26028)
+
+On the #26014 tangent chain beside the wide faces, the link below the r 12 rounds runs on two planes.
+Each plane ends at a smooth seam into its own r 12 round, and the next link starts on both rounds. The
+two rails cross their seams at different points, the front's first, both before the join. Before this
+slice the roll-on piece was refused, because the run and the next link share no face. The pin instead
+traces the link on its planes' surfaces past the seams: `contact_at` reads a probe contact past the
+base's domain only toward a sharp edge, and clamps it in an open direction.
+
+- plan.rs `roll_on`: when the next link shares no face with the run but its edge lies on the face the
+  rail rolls onto (`across_both`), the roll-on is chained across both seams
+  (`roll_on_chained(.., across = true, ..)`). The first piece runs on the rolled-onto round and the
+  kept face to the kept rail's own crossing. The next runs on both rounds to the join. Rolls are taken
+  in order toward their end, and a crossing already covered by a chain is skipped. If the across chain
+  is not proved, the case is refused with the same Seam refusal as before.
+- trace/roll_on.rs `march_piece(.., kept_may_leave, ..)`: with `kept_may_leave` set, the kept rail
+  may leave its face before the join. The piece then ends there, and `Marched::left` names the rail
+  that left. `chained` follows the kept rail when `across` is set.
+- insert.rs: a middle chained piece (both ends Seam) defers its rails to `free_pieces`. Seam ribs
+  are shared by their end points (`seam_shared`), so the two crossings at one join have one rib each.
+- Ledger: `tangent_rollover::contact_at` unmapped to replaced, by `trace::contact` and
+  `trace::roll_on::chained`. scx analytic supports have no uv domain, and a NURBS station keeps its
+  foot in its own net. A whole-length roll needs the contact off at every sample, so scx proposes no
+  roll on an open round's extension.
+- Tests: `tangent_chain_wide_faces::a_tangent_chain_round_beside_wide_faces_builds` is un-ignored
+  (PF1929). It gives one solid, and the removed volume equals the pin's 114.0452454863 within 1e-6
+  (scx 114.0452454855). There are 31 faces against the pin's 26, because scx has a piece per crossing
+  and the pin has one face per link. No tests were removed. The 212 roll-on, seam and tangent-rollover
+  tests in scx-blend's `all` pass.
+- Cost (instructions:u, one pinned core, best of 3, the round op alone with setup subtracted): before,
+  the op was refused (GeomError::RollOn). Now scx takes 9470M, against the pin's 2880M. The profile is
+  the blend net's interval Krawczyk station solves (`scx_num::interval::product`, `Ser`/`Jet2`
+  arithmetic), not the new march.
+- sampled: none. retries: none (a failed across chain gives the same refusal as before, not another
+  method). slow-downs: the op is 3.3x the pin's (it was refused before); a refused roll-on that reaches
+  the across route now marches its pieces before refusing. solidcore bugs: none. pin-shape: none
+  (scx builds exact ball pieces across both seams; the pin's extension trace is not ported).

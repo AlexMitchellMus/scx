@@ -6566,7 +6566,7 @@ impl Insert<'_> {
                         FaceEnd::Rounded { vertex, slot, rib } => {
                             self.shared(*vertex, Some(*slot), rib)?
                         }
-                        FaceEnd::Seam { vertex, rib } => self.shared(*vertex, SEAM_RIB, rib)?,
+                        FaceEnd::Seam { vertex, rib } => self.seam_shared(*vertex, rib)?,
                         FaceEnd::Cut { vertex, face, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
                             self.sampled(id, rib);
@@ -7566,7 +7566,11 @@ impl Insert<'_> {
                         |e: &FaceEnd| matches!(e, FaceEnd::Cut { .. } | FaceEnd::Cuts { .. });
                     // a piece onto a sliver's face (row PF1495): spliced with the sliver's
                     // rail once the far edge is re-ended
-                    if f.ends().iter().any(free) || self.rolls.sliver_onto(r.face()) {
+                    // a chained roll-on's piece before the last (row PF1929): its seam ends
+                    // at both its ends, and on the face its rolled-on rail shares with the
+                    // next piece the two rails fill one gap, end to end
+                    let chained_on = f.ends().iter().all(|e| matches!(e, FaceEnd::Seam { .. }));
+                    if f.ends().iter().any(free) || self.rolls.sliver_onto(r.face()) || chained_on {
                         self.free_pieces
                             .push((r.face(), news, [first, last], ends[0]));
                         continue;
@@ -8381,6 +8385,38 @@ impl Insert<'_> {
             return Ok(id);
         }
         let id = self.rib(vertex, rib.curve(), rib.over())?;
+        self.sampled(id, rib);
+        self.ribs.push((key, id));
+        Ok(id)
+    }
+
+    /// A roll-on's seam rib at its join `vertex` (row `BL47b`), shared as [`Insert::shared`]
+    /// shares it under [`SEAM_RIB`] by the run and its piece, but by the rib's ends too: a
+    /// roll-on across both seams at a join (row `PF1929`) has two seam ribs there, one at
+    /// each crossing, and each is shared only by the faces that end on it (its end points
+    /// within the reach of the made rib's end vertices).
+    fn seam_shared(&mut self, vertex: VertexId, rib: &Rib) -> Result<EdgeId, InsertError> {
+        let key = (vertex, SEAM_RIB);
+        let over = rib.over();
+        let ends = [rib.curve().point(over.min()), rib.curve().point(over.max())];
+        let at = |v: VertexId| self.verts.iter().find(|n| n.id == v).map(|n| n.point);
+        let made = self
+            .ribs
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .find_map(|&(_, id)| {
+                // a rib whose end vertices are not new ones here is taken as before
+                let [Some(a), Some(b)] = self.draft.edge(id)?.ends().map(at) else {
+                    return Some(id);
+                };
+                let near = |p: Point3, q: Point3| (p - q).length() <= self.reach;
+                let [p, q] = ends;
+                ((near(a, p) && near(b, q)) || (near(a, q) && near(b, p))).then_some(id)
+            });
+        if let Some(id) = made {
+            return Ok(id);
+        }
+        let id = self.rib(vertex, rib.curve(), over)?;
         self.sampled(id, rib);
         self.ribs.push((key, id));
         Ok(id)
