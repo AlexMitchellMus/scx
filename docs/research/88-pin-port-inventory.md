@@ -59335,6 +59335,20 @@ the LB37-2 port).
   queries are on samples off the face only.
 - solidcore bugs: none. pin-shape: none.
 
+## PF1971 as built (12-06, area-pr1-salvage-2): an asked mitre of two G2 rounds is a mitre (from PR #1 by `@AlexMitchellMus`)
+
+Builder pr1-salvage. The route is from the outside pull request #1. Research 96 records the whole PR as judged.
+
+- **The gap.** `classify` sent every turn of two smooth-section rounds to a setback fill (`SetbackWhy::Section`), even when `TurnChoice::Mitre` was asked. On the 40 block's top turn, G2 `r = 2`, main built a fill of 12 faces removing 72.610346321, with a G1 seam (PF1969).
+- **The route.** An explicit Mitre at a mitre turn, with both rounds smooth, no setback asked at the vertex, every other edge sharp, and side rails meeting at one point (`turn::closes`), is built by the existing `turn::net_mitre`. It is one arm before the Section setback, decided up front. `Auto` keeps its fill.
+- **Truth.** The mitre removes `2 A (40 - s)` in closed form. `A` is the section's area, equal to the circle's for `EqualArea`. `s` is the centroid's distance from the wall, read from the single round. The result is 67.913292240 to 1e-9, and the circle's is 67.905624994, the pin's. The four rails are proved G2. The pin refuses the G2 turn (`Blend::Curvature`, `Turn::Mitre` or `Auto`: `NotSolid`).
+- **Tests.** scx-blend `tests/g2_turn_mitre.rs`: `a_circle_mitre_is_the_closed_form`, `a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails`, `a_g2_turn_left_to_auto_keeps_its_fill`. Removed: none.
+- **Report lines.**
+  - sampled: none new. `net_mitre`'s march after the intersector declines is the existing `Owed::ScxRetry` (RD48).
+  - retries: none new.
+  - slow-downs: none. The four turns of the probe (G2 and circle, Mitre and Auto) take 34.53G instructions against main's 36.81G, because the asked mitre is cheaper than the fill.
+  - solidcore bugs: none.
+  - pin-shape: none.
 
 ## ledger-surface-9 slice 3 as built (12-07, PF1961)
 

@@ -79,6 +79,7 @@ mod full_roll_over;
 mod full_round;
 mod g2_corner_insert;
 mod g2_corner_truth;
+mod g2_turn_mitre;
 mod geom;
 mod hair_off_end;
 mod hole_rim;
