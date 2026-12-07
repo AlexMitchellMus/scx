@@ -52385,3 +52385,32 @@ Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` 
 - Tests: `scx-boolean` tests/nurbs.rs `a_plane_section_of_a_nurbs_wall_is_read_by_its_closed_form` un-ignored (TG16). Added `a_cut_across_a_whole_nurbs_wall_keeps_the_part_below`: a square and a slanted slab across the NURBS cylinder, volume pi r^2 z within 1e-8 and full contract. It fails on main, which keeps the whole cylinder. No tests removed.
 - Cost: op-only instructions:u (flat z = 1.5 section; best of 5; the run minus the run without the op). scx 8.31M against the pin's 20.75M (0.40x). Main gave an empty answer. Added work elsewhere: one `closes` test (O(degree)) per `carried` answer; not measured beyond that.
 - sampled: none. retries: none. slow-downs: none measured; the O(degree) closing test per carried answer is declared. solidcore bugs: none (the pin is right). pin-shape: none.
+## ssi-pf2 port slice 1 as built (2026-12-06): a torus's corner of both seams (PF1165) and pole faces in the uv imprint (PF1173)
+
+Branch `area-ssi-pf2-1`. Rows PF1165 and PF1173 (tier P); PF834 looked at, not built.
+
+**PF1165 (scx-ssi `general/march.rs`).** The analytic torus `R 3, r 1` against its bitangent plane's net (`tangent::crossing_nodes_are_traced_through`, the `field` form) was refused `Unresolved` at a node: the march from the survey's seed at `(4, 0, 0)`, the torus's `u = 0, v = 0` corner, stalled there (its step halved below the resolution). Cause: the seed's `v` was `-1.1e-17`, off the extent by rounding, so the step solved on the `u` seam was never inside. Built:
+- a seed is put on its extent (`March::clamp`) when it is registered; a seed inside is unchanged, so no other answer moves;
+- moved across one seam at a point on the surface's other seam too (within the coincidence in uv there, `uv_tol`) where the curve leaves across that one as well, the walk is moved across both at once (`March::corner_seam`), so no run of no length lies between two seam nodes. Only a surface with both seams (a torus) has such a corner.
+The pin does the same pair wrong (docs/12 `torus-seam-corner-trace-stops`: one 0.33 curve ending at `(4, 0, 0)`); scx now traces both Villarceau circles in all three forms, every point within `1e-6` of the circles.
+
+**PF1173 (scx-boolean `imprint_curves/uv.rs`).** On a face reaching a pole (a sphere's), `uv_slack` fell back to the whole uv box, so `meets` never pruned a pair, and parallel uv lines (a meridian beside the seam, a latitude beside the pole lines) stayed singular to `DEPTH`: every meridian and the latitudes off the equator's exact halving were `Cut(Undecided)`. Built: `uv_slack` answers `None` there, and `meets` then tells a pair apart by the surface's certified boxes in space (`Surface::box_over`) standing more than the coincidence apart; a singular pair whose boxes both lie within `2 coin` of a pole (`Surface::pole_lines`; one curve's point within `coin` of the pole, the other's within `coin` of that) meets at the pole, each curve's parameter being the end of its span or range nearest the pole, kept where the two points are within `coin`. A face with a finite slack is asked exactly as before. Both callers (`imprint_uv`, `split_faces::uv_meets`) take it.
+- Subdividing the sphere r 10 (`scx-local subdivide::given_knots_on_a_sphere_cut_through_its_poles`): one meridian 2 faces (1/4, 3/4 of the area), the equator 2, both 4, two meridians and the equator 6, a latitude at v 0.25 2; areas to 1e-9 of the closed forms, bodies Solid. The pin (probe, `subdivide_face_at_knots` on `create_sphere`) makes 2, 2, 4 and 6 faces.
+
+**PF834** (a knot line the field follows to rounding along part of an edge only): no case reaches it; none was found or made in this slice. Left open.
+
+**Cost** (`instructions:u`, one core, best of 3, op alone: run minus the same run skipping the op; release builds).
+
+| Case | Main | Branch | Pin |
+|---|---|---|---|
+| torus / bitangent plane net, `field` form | 8.565G refused | 8.834G built | 6.8M (incomplete: one 0.33 arc) |
+| sphere subdivide, one meridian | refused | 1.487G | 117M (12.7x) |
+| sphere subdivide, equator | refused | 0.230G | 205M (1.12x) |
+| sphere subdivide, meridian + equator | refused | 1.781G | 834M (2.13x) |
+| sphere subdivide, two meridians + equator | refused | 3.297G | 1548M (2.13x) |
+
+The torus's 8.6G is the survey and field path that main also spends before it refuses; the march this slice lets finish adds 0.27G (+3.1%). The sphere's `meets` looks at about 100 pairs per meridian; the meridians' cost is the fit and certification of their pcurves (`fit_pcurve` on the sphere of the net's NURBS iso curve, which has no closed form there), not the meets.
+
+**Tests.** Added `scx-local subdivide::given_knots_on_a_sphere_cut_through_its_poles`. Changed `scx-ssi tangent::crossing_nodes_are_traced_through`: it accepted the torus `field` form's refusal; it now requires the traced answer and checks every branch on the circles. None removed. The pin has no test for either (its sphere and torus cases are probes).
+
+retries: none (the seed clamp, the corner move and the pole meet are decided up front from the geometry). slow-downs: the torus +0.27G (+3.1%) over main's refusal; the sphere subdivisions over 1.5x the pin (one meridian 12.7x, meridian cases 2.13x), the iso line's fitted pcurve (SD row asked for). sampled: none. solidcore bugs: `torus-seam-corner-trace-stops`.

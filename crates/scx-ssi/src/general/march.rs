@@ -965,11 +965,14 @@ pub(crate) fn march(
         let at_touch = touch
             .iter()
             .any(|t| (t.point - s.point).length() <= NEAR * t.err);
-        let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
+        // A seed off its extent by rounding (a corner of a torus's two seams) is put on
+        // its edge, where the walk from it starts inside (row PF1165).
+        let uv = m.clamp(s.uv);
+        let st = m.state(uv).ok_or_else(|| stalled(s.point, 0.0))?;
         let rim = m.seed_rim(&st);
         m.seeds.push(SeedRec {
             point: s.point,
-            uv: s.uv,
+            uv,
             rim,
             used: at_touch,
         });
@@ -2397,6 +2400,12 @@ impl March<'_, '_> {
                         };
                         let mut uv = next.uv;
                         set_coord(&mut uv, k, axis, other);
+                        // At a corner of both seams (a torus's) the curve may leave across
+                        // the other seam at the same point: moved across both at once, so
+                        // no run of no length lies between two seam nodes (row PF1165).
+                        if let Some((o, x)) = self.corner_seam(&next, &nfr, sign, k, axis) {
+                            set_coord(&mut uv, k, o, x);
+                        }
                         let moved = self.state(uv).ok_or_else(|| stalled(next.p, h))?;
                         let mfr = frame(&moved).ok_or_else(|| stalled(next.p, h))?;
                         verts.push(Self::vert(&moved, &mfr, sign));
@@ -2590,6 +2599,35 @@ impl March<'_, '_> {
         let ahead = d.dot(dir) > 0.0 || (seam && travel <= self.res);
         let ok = travel <= 2.0 * h && ahead && self.inside(&e.uv);
         ok.then_some((e, Some((k, axis))))
+    }
+
+    /// Where `st`, on surface `k`'s seam across `axis`, is also on its other seam (within
+    /// the coincidence in uv there, [`Self::uv_tol`]) and the curve along `sign` times
+    /// `fr`'s tangent leaves the extent across it: that axis and the value on its far side.
+    fn corner_seam(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        k: usize,
+        axis: usize,
+    ) -> Option<(usize, f64)> {
+        let o = 1 - axis;
+        let sd = self.side(k);
+        if !sd.seam.get(o).copied().unwrap_or(false) {
+            return None;
+        }
+        let x = coord(&st.uv, k, o);
+        let v = fr.vel.get(k)?;
+        let c = sign * if o == 0 { v.x } else { v.y };
+        let near = self.uv_tol(st, k, o);
+        if (x - sd.lo(o)).abs() <= near && c < 0.0 {
+            Some((o, sd.hi(o)))
+        } else if (sd.hi(o) - x).abs() <= near && c > 0.0 {
+            Some((o, sd.lo(o)))
+        } else {
+            None
+        }
     }
 
     /// The first extent edge `uv` is exactly on: surface, axis.
