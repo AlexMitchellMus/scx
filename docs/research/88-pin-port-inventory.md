@@ -51623,6 +51623,59 @@ pin-shape: none.
 - Tests: `tests/unmeshed.rs` `narrow_chamfers_at_the_display_tolerance_are_drawn_whole`, both
   at SolidCraft's display tolerance: whole, every face accounted, the cone within the chord.
 
+## taper5 port slice 1 as built (12-07): PF1722, an arc at a closing corner
+
+Branch `area-taper5-1`. Ruling 12-07 PF1692/PF1722 option (a), the pin's route.
+- **What:** the closing side of an arc-cubic kink (the moved curves cross at the joint) was
+  refused `Seam` because an arc's wall (its cone) could not be cut. As the pin's offset
+  method builds it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`),
+  the arc's wall is now ruled from the arc to its moved arc cut at the crossing, as a
+  cubic's already was (PF1473): 5 faces, no corner face, under `Tangent` and `Round` alike.
+  The same route serves an arc meeting a line or another arc at a closing corner.
+- **Rows (exact):** `Segment::conic_pieces` (scx-planar, one rule for an arc and an ellipse
+  arc; the taper's ellipse generator now reads it too, same bits): `ceil(|sweep| / (pi/2))`
+  equal rational quadratic pieces, middle weight `cos(sweep / 2n)`. The top row is the same
+  controls and weights scaled about the centre by `(r - sense t h) / r` and lifted to `h`:
+  the moved arc over the same parameter. `scx_taper` `Wall::Rows` holds them;
+  `draft_face` rules them through `ruled_rows` (`Owed::RuledCorner`, the existing site).
+- **Seams of a cut rational row:** cutting a rational row leaves end weights that differ
+  from the other row's, so the ruling there runs nonlinearly in `v`. The seam's pcurve is
+  then the exact degree-1 rational line (`on_ruling`: each end weighted by the other row's
+  weight); rows with equal end weights keep the plain line (every earlier case unchanged).
+- **Certificate (scx-planar `walls_apart_cut`):** a `CornerCut::Closing` arc slot reads the
+  rows' own parameter, `Param::Pieces` (the same `conic_pieces`), so `Slot::top`'s affine
+  map is the ruled surface's own correspondence (`CompatibleCurves` maps the cut top row
+  affinely onto the bottom row and refines exactly). Soundness: each piece is evaluated as a
+  `Param::Bernstein` of degree 2 on its own sub-interval (`n s - k`, outward rounded and met
+  with `[0, 1]`), the enclosure the hull over the pieces; equal pieces make the curve `C1`
+  in `s`, so the mean-value form of `enclose` holds; `tangent_cone` takes each quarter
+  piece's end tangents in order (a conic arc under a half turn lies in their cone). The
+  controls are the built rows' floats, so the proof is about the faces as built. No
+  tolerance, margin or constant added. Instead of the handoff's split slots (a half
+  circle's two knots), one slot with a piecewise parameter: split slots would put the
+  ruled image of one half across the other half's parameter.
+- **Pin:** probe `taper5-pinprobe` (303f928276, `solidcore_ops::sweep::extrude`, volume at
+  1e-9): `kinked_d(+kink, arc)`, 5 faces, 9 edges, 6 vertices for kinks 6.25e-5, 1.25e-4,
+  0.05, 0.3 under `Tangent` and `Round`: 162.58546122, 162.58474351, 162.00372288,
+  158.88597617. scx: 162.58546454, 162.58474683, 162.00372650, 158.88597673 (2.0e-8,
+  2.0e-8, 2.2e-8, 3.6e-9 relative), 5 faces, Solid, every edge two opposite uses.
+- **Cost** (instructions:u, one core, best of 3, 10 extrudes, main box): closing arc-cubic
+  0.3 rad `Tangent` scx 248.13G vs pin 25.87G, `Round` 248.13G vs 25.87G (9.6x): the
+  cubics' drafted walls (SD37), as on the gap side (taper4: 16.9x); the arc's rows are two
+  small NURBS curves. Main refused these (`Seam`, at `plan_ring`). Rig taper cases
+  (`SCX_RIG_ONLY=taper`, `rig_corpus_progress`, 46 lines, one host): every line as on main;
+  868.237G on main, 868.241G on the branch (+0.0004%, noise; no rig case reaches the new
+  route).
+- **Tests:** `scx-taper` `an_arc_crossing_a_cubic_at_a_kink_is_ruled_to_the_crossing`
+  (4 kinks x 2 rules: 5 faces, no corner face, Solid, the pin's volume to 1e-7);
+  `scx-planar` `an_arcs_conic_pieces_lie_on_it_a_quarter_turn_each_at_most`. None removed.
+- sampled: none new (the ruled arc wall lands on the existing `Owed::RuledCorner` site in
+  `draft_face`). retries: none (the route is chosen up front from the joint's side and the
+  segment kinds). slow-downs: none measured beyond SD37; an arc at a closing corner whose
+  crossing is not proved now makes its rows and runs the crossing search before refusing
+  `Seam` (not measured: no such case known). solidcore bugs: none. pin-shape: the ruled
+  arc wall is the pin's shape (PF1473's: a cone cut by the neighbour's wall along their
+  certified SSI seam would be exact, `Owed::RuledCorner` paid off).
 ## PF123 slice 6 as built (2026-12-06): STEP cancel (#25377) and a region's reach (#25657)
 
 The last two queued parts of PF123 (area-pf123f-1).
