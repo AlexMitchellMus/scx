@@ -168,6 +168,18 @@ pub enum ThreeTwoStep {
         /// The patch side.
         side: usize,
     },
+    /// The corner's two rounds fall in different passes of the mixed blend (row `BL11`):
+    /// another corner of the body sends it through the concave rounds' pass and then the
+    /// convex ones', so the concave round would be built alone first, cut by the convex
+    /// round's side face, and the convex round capped at the smooth vertex it then meets,
+    /// leaving the edge asked to be rounded sharp there (an arc of the concave round) where
+    /// the pin's one 3x2 corner rounds it to `Eu`'s extension. Refused before either pass
+    /// is drawn, until a second-pass 3x2 that re-trims the finished round is built (row
+    /// `PF2005`).
+    SplitAcrossPasses {
+        /// The two blended edges, as the plan lists them.
+        edges: [EdgeId; 2],
+    },
 }
 
 impl ThreeTwoStep {
@@ -185,6 +197,7 @@ impl ThreeTwoStep {
             Self::Section { .. } => "mixed_3x2_section",
             Self::Fill { .. } => "mixed_3x2_fill",
             Self::Folded { .. } => "mixed_3x2_folded",
+            Self::SplitAcrossPasses { .. } => "mixed_3x2_split_across_passes",
         }
     }
 }
