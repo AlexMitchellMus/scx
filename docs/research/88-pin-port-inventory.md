@@ -58112,3 +58112,30 @@ take this route now and build as before.
   Owed::ScxRetry PF1251 chain; groups with a rim vertex on the ruling now leave the slit tries).
   slow-downs: none measured; the vertex scan is one pass over the group's boundary edges' ends.
   solidcore bugs: none. pin-shape: none.
+## ledger-ops-10 slice 1 as built (12-06, area-ledger-ops-10-1): ellipse and NURBS cuts that touch or share a stretch
+
+- `split::cut_face` (partial, remainder of LOP8-3) -> `scx_boolean::split_faces::crossed`. A pair of cuts with a curve other than a line or a circle (an ellipse, a NURBS section) is decided in space by `Curve::meetings`, as the pin's `merge_curves_on_surface` classifies each curve against the face's others with `global_curve_intersect` (`in_space`, `space_meets`: chosen from the kinds before any meet is looked for, never after a uv failure). A stretch proved along is `Meet::Along` (twins, or `ToolsOverlap`); points are the meets.
+- `Curve::one_touch` (scx-curve `runs.rs`, new; wired into `meetings`' one-meeting-a-place proof beside `one_run`): along the other curve, a circle's or ellipse's `G` strictly convex and at least `-eps`, or strictly concave and at most `eps`, `eps = 2 rho + rho^2` for the reach, puts the points within the reach in one interval. The pin's `conic_parts` takes only a monotone `G`, so its touch of two conics is found by search, unproved; this is a proof the pin lacks.
+- Two NURBS sections that touch are still found by the search, unproved, as the pin finds them. They are used owing `Owed::SplitMeetingsUnproved` (166, "meets"; pin method `Curve::global_curve_intersect`). A tier-L certify row is requested.
+- Pin answers (probe at 303f928276, `solidcore_ops::split::split_faces`). Box [-10,10]^2 x [0,10], top face:
+  - cylinders r2 through (0,0,10) leaning (+-1,0,1): one ellipse, 2 faces;
+  - r1.5 through (0,+-1.5,10) leaning (1,0,1): touching at the origin, 3 faces.
+  - Rod r5 h10 side, spheres (10,0,5) r^2 65 and (20,0,5) r^2 305: touching at (3,+-4,5), 7 faces. scx gives the same face counts.
+- Tests:
+  - `split_faces::ellipses_on_a_plane_shared_or_touching` (closed-form ellipse areas, against one tool at a time);
+  - `split_faces::nurbs_sections_touching_on_a_rod` (the pieces against each tool alone, a vertex at each touch, owes SplitMeetingsUnproved);
+  - `one_run_truth::two_ellipses_touching_are_one_touch`.
+  - Main refused all three cases (Crossing). No test removed.
+- Cost (instructions:u, one pinned core, best of 3; op = the run minus a run that builds the bodies only).
+  - Op against the pin's:
+    - shared ellipse: scx 23.45M vs pin 16.80M (1.40x);
+    - touching ellipses: 9.97M vs 26.78M (0.37x);
+    - NURBS touch: 845.8M vs 1198.5M (0.71x).
+  - Existing tests, main -> branch:
+    - crossings_on_a_procedural_face: 2217.5M -> 2374.7M (+7.1%). Its traced NURBS cuts now meet by `meetings` instead of uv halving.
+    - crossings_through_a_pole: 7267.14M -> 7267.40M (+0.004%).
+    - a_top_face_by_a_nurbs_patch: +0.008%.
+    - crossings_on_a_curved_face, faces_by_a_closed_nurbs_tube, one_pass_matches_one_tool_at_a_time: unchanged.
+  - t_rig split_faces cases unchanged. Corpus case-cost not run (per gate batch).
+- sampled: `split_faces.rs` `space_meets`, Owed::SplitMeetingsUnproved, only where `meetings` is not proved (the NURBS touch test; no rig case). retries: none (the space route is chosen from the curve kinds up front). slow-downs: crossings_on_a_procedural_face +7.1% (above), `// perf:` at `in_space`. solidcore bugs: none. pin-shape: none.
+- Left: a line and a circle, or a cut with no pcurve in one piece, crossing off a plane are still met in uv (a singular pair there stays Crossing).
