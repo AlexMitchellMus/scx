@@ -331,3 +331,62 @@ fn a_rim_cut_by_a_tilted_plane_is_one_planar_face_and_the_post_closes_to_its_vol
         );
     }
 }
+
+/// The pin's `a_crowned_patch_fills_its_middle_and_keeps_its_edges` (row PF1848): the
+/// regular pentagon's cup patched at G0 with no points and a crown (the pin's
+/// `patch_edges_crowned`) is one face of the height field crowned, not a plane, closing the
+/// cup to one clean solid. Crown `c` moves each control point clear of the rim along the
+/// plane's normal by `c` times the domain's diagonal times the bubble, which is 1 at the
+/// domain's middle, so the middles of the fills crowned `c` and `-c` (the same fit) lie
+/// `2 c` diagonals apart. Their volumes are the pin's (its probe, crown 0.25: 14287.6307600486;
+/// -0.25: 6717.9008921359; its plain fill, 10502.7658260922, lies halfway between them).
+#[test]
+fn a_crowned_cup_fills_its_middle_and_keeps_its_rim() {
+    let d = doc();
+    let (_, open) = cup(&regular(5, 0.3), &d);
+    let rim = open_edges(&open);
+    let fill = |crown: f64| {
+        let p = with_cx(&d, |cx| {
+            scx_repair::patch_loop(&open, &rim, scx_repair::Continuity::G0, &[], crown, cx)
+        })
+        .unwrap_or_else(|e| panic!("crown {crown}: {e:?}"));
+        let s = p.done.body.clone();
+        assert_eq!(p.holes.len(), 1);
+        let h = &p.holes[0];
+        assert_eq!(
+            (h.fill, h.faces.len(), h.edges.len()),
+            (Fill::Matched, 1, 5)
+        );
+        assert!(open_edges(&s).is_empty());
+        let findings = with_cx(&d, |cx| scx_check::check(&s, cx, Scope::Import)).unwrap();
+        assert!(findings.is_clean(), "crown {crown}: {:?}", findings.list);
+        let Surface::Nurbs(n) = s.face(h.faces[0]).unwrap().surface().clone() else {
+            panic!("crown {crown}: the crowned fill is a height field, not a plane")
+        };
+        (volume(&s), n)
+    };
+    let ((up, su), (down, sd)) = (fill(0.25), fill(-0.25));
+    let dom = su.domain();
+    assert_eq!(format!("{dom:?}"), format!("{:?}", sd.domain()));
+    let (lo, hi) = (dom.min(), dom.max());
+    let size = scx_num::fmath::hypot(hi.x - lo.x, hi.y - lo.y);
+    // The pin's net: 8 spans each way fitted, refined to 16 for the crown's room.
+    assert_eq!([su.points().nrows(), su.points().ncols()], [19, 19]);
+    let mid = [0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y)];
+    let at = |s: &scx_nurbs_surface::NurbsSurface<3>| {
+        s.point(mid, [scx_nurbs::Approach::Above; 2]).unwrap()
+    };
+    let (a, b) = (at(&su), at(&sd));
+    let apart = Vec3::new(a[0] - b[0], a[1] - b[1], a[2] - b[2]).length();
+    assert!(
+        (apart - 0.5 * size).abs() < 1e-6 * size,
+        "the middles are {apart} apart, not {}",
+        0.5 * size
+    );
+    for (got, pin) in [(up, 14_287.630_760_048_6), (down, 6_717.900_892_135_9)] {
+        assert!(
+            (got - pin).abs() < 5e-6 * pin,
+            "{got} against the pin's {pin}"
+        );
+    }
+}

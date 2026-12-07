@@ -18,7 +18,8 @@
 //!
 //! along supports 1 and 2 (the two right triangles of the edge, the point and its feet), so
 //! `r1 = (d2 - d1 cos a) / sin a` and `r2 = (d1 - d2 cos a) / sin a`. An offset that is not
-//! positive is a chamfer that folds: the chord would leave the wedge ([`SizeError::Folds`]).
+//! positive folds a conic, whose apex is that point ([`SizeError::Folds`]); a chord needs
+//! only its feet, which positive setbacks keep apart on their supports (row `PF1864`).
 //! A distance `d` along support 1 and the chamfer's angle `θ` to it set
 //! `d2 = d sin θ / sin(a + θ)` (the triangle of the edge and the two feet, by the law of
 //! sines), with `a + θ < π` ([`SizeError::AngleTooLarge`]). Equal setbacks `d` are a ball's
@@ -716,7 +717,12 @@ impl Size {
         }
         let [d1, d2] = Self::chamfer_setbacks(chamfer, edge, faces, wedge)?;
         let offsets = [(d2 - d1 * c) / s, (d1 - d2 * c) / s];
-        if !offsets.iter().all(|r| r.is_finite() && *r > 0.0) {
+        // a chord needs only its feet: both setbacks are positive (read above), so the feet
+        // lie apart, each back along its own support, and an offset at or below zero puts
+        // only the point they are the feet of outside the wedge or on a support (row
+        // `PF1864`, the pin's #25564). A conic's apex is that point: it folds.
+        let chord = section == Section::Chord && offsets.iter().any(|r| *r > 0.0);
+        if !offsets.iter().all(|r| r.is_finite() && (chord || *r > 0.0)) {
             return Err(SizeError::Folds { edge, offsets });
         }
         let [r1, r2] = offsets;

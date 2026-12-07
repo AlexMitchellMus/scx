@@ -379,12 +379,13 @@ fn picked(b: &Brep, edges: &[EdgeId], c: Continuity) -> Result<Patched, RepairEr
     with_cx(&d, |cx| patch_loop(b, edges, c, &[], 0.0, cx))
 }
 
-/// A crown out of the pin's range, or asked at G0, is refused before the loop is read (row
-/// PF1848): the pin's "a patch's crown must be between -0.9 and 3" and "not supported yet: a
-/// crown on a patch through points with no g1 or higher edge" (with no points, the pin's
-/// crowned height field, not ported yet).
+/// A crown out of the pin's range, or asked at G0 through points, is refused before the
+/// loop is read (row PF1848): the pin's "a patch's crown must be between -0.9 and 3" and
+/// "not supported yet: a crown on a patch through points with no g1 or higher edge". At G0
+/// with no points the box's planar top is its plane whatever the crown, as the pin's
+/// `patch_edges_crowned` makes it.
 #[test]
-fn a_crown_out_of_range_or_at_g0_is_refused() {
+fn a_crown_out_of_range_or_at_g0_through_points_is_refused() {
     let d = doc();
     let b = open_box(&d);
     let open = open_edges(&b);
@@ -406,17 +407,17 @@ fn a_crown_out_of_range_or_at_g0_is_refused() {
         PatchCause::Crown { .. }
     ));
     let point = [Point3::new(5.0, 5.0, 3.0)];
-    for (points, n) in [(&point[..], 1), (&[][..], 0)] {
-        let c = crowned(Continuity::G0, points, 0.5);
-        assert_eq!(
-            c,
-            PatchCause::CrownAtG0 {
-                crown: 0.5,
-                points: n
-            }
-        );
-        assert_eq!(c.kind(), scx_num::error::ErrorKind::Unsupported);
-    }
+    let c = crowned(Continuity::G0, &point, 0.5);
+    assert_eq!(
+        c,
+        PatchCause::CrownAtG0 {
+            crown: 0.5,
+            points: 1
+        }
+    );
+    assert_eq!(c.kind(), scx_num::error::ErrorKind::Unsupported);
+    let p = with_cx(&d, |cx| patch_loop(&b, &open, Continuity::G0, &[], 0.5, cx)).unwrap();
+    assert_eq!(p.holes[0].fill, Fill::Plane);
 }
 
 #[test]

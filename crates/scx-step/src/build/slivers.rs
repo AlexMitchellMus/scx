@@ -37,6 +37,9 @@ type Use = (u64, bool);
 /// bound is not one, and a face with one is never a sliver).
 struct FileFace {
     entity: u64,
+    /// Its surface entity and that entity's type.
+    surface: u64,
+    kind: String,
     loops: Vec<Vec<Use>>,
     points: bool,
 }
@@ -80,6 +83,8 @@ fn file_faces(ex: &scx_p21::Exchange, body: &ImportedBody) -> Vec<FileFace> {
         };
         let mut face = FileFace {
             entity: plan.entity,
+            surface: plan.surface,
+            kind: plan.surface_kind.clone(),
             loops: Vec::new(),
             points: false,
         };
@@ -418,4 +423,317 @@ impl Reading<'_> {
             pairs,
         })
     }
+}
+
+/// The pieces [`Reading::alongside`] cuts an edge into to match it in order with another, and
+/// the most times it halves a piece whose proof fails (the pin's `ORDER_PIECES` and
+/// `ORDER_HALVINGS`, ported as written).
+const ORDER_PIECES: usize = 16;
+const ORDER_HALVINGS: u32 = 4;
+
+/// An `EDGE_CURVE` as it runs: its curve, the interval between its vertices' feet (increasing)
+/// and whether it runs the curve's way from its first vertex.
+struct Run {
+    curve: Curve,
+    over: [f64; 2],
+    same: bool,
+}
+
+impl Run {
+    /// The parameter `k` (0 to 1) of the way along from the edge's first vertex.
+    fn at(&self, k: f64) -> f64 {
+        let [s, t] = self.over;
+        if self.same {
+            s + (t - s) * k
+        } else {
+            t - (t - s) * k
+        }
+    }
+
+    /// How far along from the edge's first vertex (0 to 1) parameter `x` is.
+    fn along(&self, x: f64) -> f64 {
+        let [s, t] = self.over;
+        if self.same {
+            (x - s) / (t - s)
+        } else {
+            (t - x) / (t - s)
+        }
+    }
+
+    /// The interval between the parameters `k` and `l` of the way along.
+    fn piece(&self, k: f64, l: f64) -> Option<Extent1d> {
+        let (a, b) = (self.at(k), self.at(l));
+        Extent1d::new(a.min(b), a.max(b))
+    }
+}
+
+impl Reading<'_> {
+    /// Leaves out each face of `body` wider than the zone that is two edges lying within twice
+    /// the file's allowance of each other ([`Self::lens`]), the two made one
+    /// ([`Note::LensDropped`]): the pin's `collapse_coincident_pairs`. Such a face is one scx
+    /// would hold (a sliver is one narrower: [`Self::slivers`]), but its two edges lie within
+    /// their reaches of each other, which the body's check finds (`EdgesWithinCoincidence`)
+    /// however the face is built, so it is no valid face: the lines it bounds are one.
+    pub(super) fn lenses(
+        &mut self,
+        body: &ImportedBody,
+        allowance: f64,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) {
+        let faces = file_faces(self.ex, body);
+        let mut uses: BTreeMap<u64, usize> = BTreeMap::new();
+        for u in faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            *uses.entry(u.0).or_default() += 1;
+        }
+        for k in 0..faces.len() {
+            let Some(c) = self.lens(&faces, k, &uses, allowance, zone, budget, stop) else {
+                continue;
+            };
+            let Some(p) = c.pairs.first() else {
+                continue;
+            };
+            self.joins.merged.insert(p.gone, (p.kept, p.against));
+            self.joins.dropped.insert(c.face);
+            self.joins.notes.push(Note::LensDropped {
+                face: c.face,
+                kept: p.kept,
+                gone: p.gone,
+            });
+        }
+    }
+
+    /// How face `k` collapses, where it is a lens: on a plane, a cylinder or a cone (where its
+    /// loop bounds only what lies between its edges), one loop of two uses of two edges
+    /// between the same two vertices, running opposite ways round it, neither made one with
+    /// another or collapsed already, each used by one other face (not the same one); the two
+    /// run alongside each other within twice `allowance` ([`alongside`]; the pin reads them
+    /// to the file's tolerance once); and the edge kept lies within `allowance` of the
+    /// surfaces of the two faces it then bounds.
+    /// Of two edges that both do, the one kept is the one nearer the two faces it then
+    /// bounds (the larger of its certified gaps to their surfaces, each to within the zone:
+    /// the pin keeps the edge its read holds to the smaller tolerance, which covers the same
+    /// gaps), then the one the loop lists first. `None` keeps the face as written.
+    #[allow(clippy::too_many_arguments)]
+    fn lens(
+        &mut self,
+        faces: &[FileFace],
+        k: usize,
+        uses: &BTreeMap<u64, usize>,
+        allowance: f64,
+        zone: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Collapse> {
+        let face = faces.get(k)?;
+        if self.joins.dropped.contains(&face.entity) || face.points {
+            return None;
+        }
+        if !matches!(
+            face.kind.as_str(),
+            "PLANE" | "CYLINDRICAL_SURFACE" | "CONICAL_SURFACE"
+        ) {
+            return None;
+        }
+        let [es] = face.loops.as_slice() else {
+            return None;
+        };
+        let &[(a, fa), (b, fb)] = es.as_slice() else {
+            return None;
+        };
+        let taken = |e: u64| {
+            self.joins.collapsed.contains(&e)
+                || self.joins.merged.contains_key(&e)
+                || self.joins.merged.values().any(|(x, _)| *x == e)
+        };
+        if a == b || taken(a) || taken(b) {
+            return None;
+        }
+        let ([a0, a1], [b0, b1]) = (self.ends_of(a)?, self.ends_of(b)?);
+        if a0 == a1 || [a0.min(a1), a0.max(a1)] != [b0.min(b1), b0.max(b1)] {
+            return None;
+        }
+        // Round the loop the two run from different vertices.
+        let from = |[s, e]: [u64; 2], forward: bool| if forward { s } else { e };
+        if from([a0, a1], fa) == from([b0, b1], fb) {
+            return None;
+        }
+        // Each longer than the allowance: its ends are further apart.
+        let (pa, pz) = (self.vertex_at(a0)?, self.vertex_at(a1)?);
+        if (pa - pz).length() <= allowance {
+            return None;
+        }
+        // Each bounds one other face, not the same one.
+        let across = |e: u64| {
+            faces
+                .iter()
+                .enumerate()
+                .position(|(gi, g)| gi != k && g.loops.iter().flatten().any(|u| u.0 == e))
+        };
+        let (ga, gb) = (across(a)?, across(b)?);
+        if uses.get(&a) != Some(&2) || uses.get(&b) != Some(&2) || ga == gb {
+            return None;
+        }
+        let against = a0 != b0;
+        let (ra, rb) = (self.run(a, budget, stop)?, self.run(b, budget, stop)?);
+        // Two edges each within the allowance of where their faces meet lie up to twice it
+        // apart, and the body's check takes two edges of one vertex pair within the sum of
+        // their reaches as one (`EdgesWithinCoincidence`): that sum is the width a lens is
+        // read to.
+        if !alongside(&ra, &rb, against, 2.0 * allowance, budget, stop) {
+            return None;
+        }
+        // Each as the one kept: how near it lies to the face across the other.
+        let mut best: Option<(f64, u64, u64)> = None;
+        for (kept, run, faces_kept, gone) in [(a, &ra, [ga, gb], b), (b, &rb, [gb, ga], a)] {
+            let mut gap = 0.0_f64;
+            for gi in faces_kept {
+                let g = faces.get(gi)?;
+                match self.gap_to_surface(run, g.surface, allowance, zone, budget, stop) {
+                    Some(d) => gap = gap.max(d),
+                    None => gap = f64::INFINITY,
+                }
+            }
+            if gap.is_finite() && best.is_none_or(|(d, _, _)| gap < d) {
+                best = Some((gap, kept, gone));
+            }
+        }
+        let (_, kept, gone) = best?;
+        Some(Collapse {
+            face: face.entity,
+            short: Vec::new(),
+            joined: Vec::new(),
+            pairs: vec![Pair {
+                kept,
+                gone,
+                against,
+            }],
+        })
+    }
+
+    /// The `EDGE_CURVE` as it runs ([`Run`]).
+    fn run(&mut self, edge: u64, budget: &mut Budget, stop: &Stop) -> Option<Run> {
+        let same = self.ex.get(edge)?.record("EDGE_CURVE")?.get(4)?.as_bool()?;
+        let (curve, [s, t]) = self.edge_feet(edge, budget, stop)?;
+        (s < t).then_some(Run {
+            curve,
+            over: [s, t],
+            same,
+        })
+    }
+
+    /// The certified upper bound, to within `width`, on how far `run` strays from the surface
+    /// entity `surface`, where that is within `allowance`; `None` otherwise or where the
+    /// surface cannot be read here.
+    fn gap_to_surface(
+        &mut self,
+        run: &Run,
+        surface: u64,
+        allowance: f64,
+        width: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<f64> {
+        let read = self.reader.surface(surface).ok()?;
+        let (basis, _) = crate::geom::untrimmed(&read);
+        let mut rec = crate::geom::Recognize {
+            accuracy: scx_num::units::Accuracy::ZERO,
+            budget,
+            stop,
+        };
+        let (surf, _) = crate::geom::surface(basis, &mut rec).ok()?;
+        let over = Extent1d::new(run.over[0], run.over[1])?;
+        let gap = scx_surface::curve_surface_gap(
+            &run.curve,
+            &over,
+            &surf,
+            Aim::Width(width),
+            budget,
+            stop,
+        )
+        .ok()?;
+        (gap.upper() <= allowance).then_some(gap.upper())
+    }
+}
+
+/// Whether `a` and `b`, between the same two vertices (`b` running from `a`'s end where
+/// `against`), run alongside each other within `tol` (the pin's `edges_alongside`): not only
+/// does each lie within `tol` of the other as a set (two halves of one small circle do), but
+/// the two are matched in order. `a` is cut into [`ORDER_PIECES`] equal pieces of its
+/// parameter; each cut's foot on `b` must lie within `tol` of it, strictly inside `b`, and
+/// strictly further along `b` than the cut before's; and each piece of `a` must be certified
+/// within `tol` of the piece of `b` between its ends' feet, both ways ([`curve_curve_gap`]).
+/// A piece whose proof fails is halved, at most [`ORDER_HALVINGS`] times, its middle matched
+/// the same way; a piece out of order or still not proved keeps the face.
+fn alongside(a: &Run, b: &Run, against: bool, tol: f64, budget: &mut Budget, stop: &Stop) -> bool {
+    let Some(b_over) = Extent1d::new(b.over[0], b.over[1]) else {
+        return false;
+    };
+    // How far along `b` from `a`'s first vertex its parameter `x` is, and back.
+    let along = |x: f64| {
+        let u = b.along(x);
+        if against { 1.0 - u } else { u }
+    };
+    let on_b = |u: f64| b.at(if against { 1.0 - u } else { u });
+    let matched = |k: f64, budget: &mut Budget| -> Option<f64> {
+        let p = a.curve.point(a.at(k));
+        let foot = match b.curve.invert_within(p, Some(&b_over), budget, stop).ok()? {
+            scx_num::invert::Inversion::Inside(f) => f,
+            scx_num::invert::Inversion::Outside(_) => return None,
+        };
+        let u = along(foot.at);
+        (foot.distance <= tol && 0.0 < u && u < 1.0).then_some(u)
+    };
+    let mut cuts: Vec<(f64, f64)> = vec![(0.0, 0.0)];
+    for i in 1..ORDER_PIECES {
+        let k = i as f64 / ORDER_PIECES as f64;
+        let Some(u) = matched(k, budget) else {
+            return false;
+        };
+        cuts.push((k, u));
+    }
+    cuts.push((1.0, 1.0));
+    if !cuts
+        .windows(2)
+        .all(|w| matches!(w, [(_, u), (_, v)] if u < v))
+    {
+        return false;
+    }
+    let mut pieces: Vec<(f64, f64, f64, f64, u32)> = cuts
+        .windows(2)
+        .filter_map(|w| match w {
+            [(k, u), (l, v)] => Some((*k, *u, *l, *v, 0)),
+            _ => None,
+        })
+        .collect();
+    while let Some((k, u, l, v, halvings)) = pieces.pop() {
+        let (Some(pa), Some(pb)) = (
+            a.piece(k, l),
+            Extent1d::new(on_b(u).min(on_b(v)), on_b(u).max(on_b(v))),
+        ) else {
+            return false;
+        };
+        let mut within = |x: &Curve, xi: &Extent1d, y: &Curve, yi: &Extent1d| {
+            curve_curve_gap(x, xi, y, yi, Aim::Against(tol), budget, stop)
+                .ok()
+                .and_then(|g| g.exceeds(tol))
+                == Some(false)
+        };
+        if within(&a.curve, &pa, &b.curve, &pb) && within(&b.curve, &pb, &a.curve, &pa) {
+            continue;
+        }
+        if halvings >= ORDER_HALVINGS {
+            return false;
+        }
+        let m = 0.5 * (k + l);
+        match matched(m, budget) {
+            Some(w) if u < w && w < v => {
+                pieces.push((k, u, m, w, halvings + 1));
+                pieces.push((m, w, l, v, halvings + 1));
+            }
+            _ => return false,
+        }
+    }
+    true
 }

@@ -399,12 +399,13 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 ### `turned-back-end-by-curve-kind`
 
-**Where a round's rail runs past its end face's edge into a lobe of its face under a smooth rising face, whether the end is cut on the end face's plane or carried across the rising face depends on the curve kind of the face's edge at the end, not on the geometry.**
+**Where a convex round's rail runs past its end face's edge into a lobe of its face under a face the end face runs on into smoothly, whether the end is cut on the end face's plane or carried across that face depends on the curve kind of the face's edge at the end, not on the geometry.**
 
-- Input: #3462's slot beside a rounded riser (`crates/scx-blend/tests/end_short_of_face.rs`): a 16 x 5 x 8 box with a 3 x 5 x 2.5 riser whose foot is rounded 2 (concave), and a slot whose wall x = -10.4505 leaves a 0.4505 strip of top before that round. The slot wall's front edge is rounded `r`. Past 0.4505 the front rail crosses the strip's front edge line past its end W = (-10, 48, 8), inside the front face's lobe under the foot round.
-- solidcore's #15767 end (`rail_passes_side_edge_end`) ends the rail there and cuts the round on the end face's plane. That is the end its test of #15767 case 2 holds as right. It applies only where it proves every edge of the face clear of the segment from W to the rail's end, and it proves only lines and B-splines. Here the front face's edge at W is the foot round's arc, a circle, so it is not proved, and the pin carries the cut across the foot round (#23834). It takes 1.717029418 at r = 1, a sliver of 2.147e-4 more. Its #3462 test holds that as right. In #15767 case 2 the same edge is a plane-torus spline, proved, and it builds the plane cut. Both are sound solids. Which one it builds turns on the curve kind alone.
-- scx proves every curve kind by interval enclosures (`scx_blend::turned_back`), so it ends on the end face's plane in both: (1 - pi/4) r^2 along the edge's height 8, 1.716814693 at r = 1. The pin's `refuse_end_short_of_its_face` refuses a case like this as too large, where its global merge cannot cut the face. scx needs no such refusal.
-- Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `a_round_whose_end_rail_runs_past_its_end_faces_edge_ends_on_the_end_faces_plane`; the pin's `blend_room.rs` #3462 test and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3".
+- Input: #3462's slot beside a rounded riser (`crates/scx-blend/tests/end_short_of_face.rs`): a 16 x 5 x 8 box with a 3 x 5 x 2.5 riser whose foot is rounded 2 (concave), and a slot whose wall x = -10.4505 leaves a 0.4505 strip of top before that round. The slot wall's front edge is rounded `r` (convex). Past 0.4505 the front rail crosses the strip's front edge line past its end W = (-10, 48, 8), inside the front face's lobe under the foot round. #23834's rib (`tests/rib_top_round.rs`) is the same end.
+- Truth: the strip and the foot round are one smooth surface at W, and a convex round takes material off up to the body's surface: its rail ends on the foot round's edge and its end is cut by the foot round and the strip in turn, taking the foot round's sliver above the round. 1.717029418 at r = 1 (the round's section (1 - pi/4) r^2 along the height 8, 1.716814693, and a sliver of 2.147e-4 by quadrature). A concave round adds material only up to the end face's plane (#15767's arm, `tests/arm_foot_corner.rs`).
+- solidcore: tries its #15767 end (`rail_passes_side_edge_end`) first, which cuts on the end face's plane. It applies only where it proves every edge of the face clear of the segment from W to the rail's end, and it proves only lines and B-splines. Here the front face's edge at W is the foot round's arc, a circle, so it is not proved, and the pin carries the cut across the foot round (#23834): the truth. Where that edge is a B-spline (a plane-torus intersection), the same convex end would be proved clear and cut on the plane instead, leaving the sliver (read from the code; no such case is recorded).
+- scx: decides by geometry (row `PF1863`, `scx_blend::turned_back::end_face_runs_on`): a convex round that is not a chamfer, whose end face runs on into the face beyond within the kernel's angle tolerance at W, carries the cut across it for every curve kind; otherwise the plane cut (`crate::turned_back`). It matches the pin on #3462 and #23834.
+- Evidence: `crates/scx-blend/tests/end_short_of_face.rs`, `crates/scx-blend/tests/rib_top_round.rs`; the pin's `blend_room.rs` #3462 and `blend.rs` #23834 tests and `tangent_rollover.rs` #15767 tests; research 88, "ledger-blend-1 slice 3" and "ledger-blend-7 slice 1".
 - Seen: current pin.
 
 ### `unseeded-fit-names-less-than-it-builds`
@@ -2011,6 +2012,14 @@ Evidence: pin probe (step-reweight1, 303f928276), research 88 "step-reweight1 sl
 - scx (PF1848, sc-fix14 slice 1): the pin's crown as written, for parity; the spoke joins' proved angles (`Hole::inner`) are the pin's within a few hundredths of a radian (0.250, 1.056, 0.421, 2.474 rad), so the kink is reported, not hidden. A crown that moves the rows beside a spoke together (one normal per spoke) is post-parity work.
 
 Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_crowned_is_the_pins_ring_crowned`; research 88 "sc-fix14 port slice 1 as built".
+
+### `torus-slide-refused-with-closed-form`
+
+**The pin refuses two slides of a torus whose swept volumes have closed forms.** `swept_volume` (`slide_characteristic`) on a ring R 3, r 1 slid square to its axis fails with status 1001 after 60.2G instructions; the same ring beside a 2 mm block slid (0, 7, 0) is refused `NotOneFoot` after 18.9G.
+- The truth: both swept volumes are unions of the ring's two end positions with the solids its characteristic curves sweep (meridian planes and the major-radius cylinder for the square slide), so the volumes have closed forms; the ring plus block gives 232.33741975.
+- scx (ledger-sweep-2 slice 3): the square slide builds on the revolved route (`square_axis`), the ring plus block on the prism route with the pin's torus characteristics, at the closed form; a lean stays refused (`TorusSlide`) as in the pin.
+
+Evidence: scx-make tests/sweep_revolved.rs `a_ring_beside_a_block_slid_square_to_its_axis_is_cut_on_its_meridians_and_rims`; research 88 "ledger-sweep-2 slice 3".
 
 ## Fixed in solidcore
 

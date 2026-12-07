@@ -154,6 +154,9 @@ struct Plan {
     within: Vec<[f64; 2]>,
     /// The shapes at each span's start and end.
     ends: [BeadEnd; 2],
+    /// Whether the joint's start, its end, is joined at a corner: a span reaching it ends
+    /// square there ([`BeadRun::squared_at`]).
+    square: [bool; 2],
 }
 
 /// A piece of a span the bead is built in, over `[a, b]` of the joint: a shaped end's zone
@@ -480,6 +483,7 @@ impl<'a> Joint<'a> {
         let plan = Plan {
             within,
             ends: plan.ends,
+            square: plan.square,
         };
         carried.build(sagitta, &plan, budget, cx)
     }
@@ -1427,6 +1431,7 @@ impl Joint<'_> {
         Plan {
             within: spans.iter().map(|s| [at(s.from()), at(s.to())]).collect(),
             ends: run.ends(),
+            square: run.square_at(),
         }
     }
 
@@ -1459,16 +1464,24 @@ impl Joint<'_> {
     }
 
     /// Span `j`'s end shapes: `plan`'s, square where it meets another across the seam
-    /// (`across`).
-    fn shapes(plan: &Plan, j: usize, across: bool) -> [BeadEnd; 2] {
+    /// (`across`) and where it reaches a joint end joined at a corner (the pin's
+    /// `FootBlend::span_shapes`). The build, the toes' laws and the ends' fit all read them
+    /// here, so they agree.
+    fn shapes(&self, plan: &Plan, j: usize, across: bool) -> [BeadEnd; 2] {
         let [start, end] = plan.ends;
+        let [square_start, square_end] = plan.square;
+        let Some(&[from, to]) = plan.within.get(j) else {
+            return plan.ends;
+        };
+        let gap = self.gap();
         [
-            if across && j == 0 {
+            if (across && j == 0) || (square_start && (from - self.lo).abs() <= gap) {
                 BeadEnd::Square
             } else {
                 start
             },
-            if across && j + 1 == plan.within.len() {
+            if (across && j + 1 == plan.within.len()) || (square_end && (to - self.hi).abs() <= gap)
+            {
                 BeadEnd::Square
             } else {
                 end
@@ -1606,7 +1619,7 @@ impl Joint<'_> {
             if self.is_ring(span) {
                 continue;
             }
-            match self.span_segments(0.0, span, Self::shapes(plan, j, across), budget, cx) {
+            match self.span_segments(0.0, span, self.shapes(plan, j, across), budget, cx) {
                 Ok(pieces) => laws.extend(pieces.into_iter().filter(|p| p.ramp.is_some())),
                 Err(BeadError::Refused(_) | BeadError::Unsupported(_)) => {}
                 Err(e) => return Err(e),
@@ -1631,7 +1644,7 @@ impl Joint<'_> {
         let across = self.meets_across_seam(&plan.within);
         for (j, &span) in plan.within.iter().enumerate() {
             if !self.is_ring(span) {
-                self.span_segments(sagitta, span, Self::shapes(plan, j, across), budget, cx)?;
+                self.span_segments(sagitta, span, self.shapes(plan, j, across), budget, cx)?;
             }
         }
         Ok(())
@@ -1865,7 +1878,7 @@ impl Joint<'_> {
             else {
                 continue;
             };
-            if Self::toe_off_face(sup, uv) && !self.excused(at, legs) {
+            if !self.excused(at, legs) && Self::toe_outside(sup, uv, at, budget, cx)? {
                 return Err(self.toe_off(i, leg, at, plan, budget, cx)?);
             }
         }
@@ -2103,6 +2116,32 @@ impl Joint<'_> {
             length: run::length(self.curve, &self.breaks, self.lo, self.hi),
             rows,
         })
+    }
+
+    /// Whether the toe `at` (at `uv` on `sup`'s surface) is off `sup`'s face: outside it at
+    /// every whole-period shift ([`Self::toe_off_face`]) and not within coincidence of one
+    /// of its edges, its boundary included as the pin's `face_holds` classifies at the zone.
+    /// A toe at a corner's end lies on the neighbouring wall's foot, the face's edge, which
+    /// the uv test alone may read a rounding error outside. The edges are read only for a
+    /// toe the uv test puts outside.
+    pub(super) fn toe_outside(
+        sup: &Support<'_>,
+        uv: Point2,
+        at: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, BeadError> {
+        if !Self::toe_off_face(sup, uv) {
+            return Ok(false);
+        }
+        let on = scx_bodyq::face_contains(sup.body, sup.face, at, budget, cx.stop).map_err(
+            |e| match e {
+                BodyqError::Exhausted { limit } => BeadError::Exhausted(Exhausted { limit }),
+                BodyqError::Cancelled => BeadError::Stopped,
+                _ => BeadError::Defect(BeadDefect::Station),
+            },
+        )?;
+        Ok(!on)
     }
 
     /// Whether the toe at `uv` lies outside `sup`'s face at every whole-period shift of a
@@ -2484,7 +2523,7 @@ impl Joint<'_> {
         let mut caps: Vec<(usize, bool)> = Vec::new();
         for (j, &span) in plan.within.iter().enumerate() {
             let ring = self.is_ring(span);
-            let shapes = Self::shapes(plan, j, across);
+            let shapes = self.shapes(plan, j, across);
             let pieces = if ring {
                 let [lo, hi] = span;
                 let at = |i: usize| lo + (hi - lo) * i as f64 / CLOSED_SEGMENTS as f64;
