@@ -1,0 +1,202 @@
+// Written for solidcorex. Apache-2.0.
+//! An inset shell's step along a round tangent to the open face, carried on past an edge
+//! whose offsets part (the pin's #24625, `offset_executive/open_lens.rs`).
+//!
+//! A box 23.9 x 14.3 x 11, its top edge at y = 7.15 rounded `big`, with a boss r `r` (seam at
+//! [`SEAM`]) standing from z = 10.5 to 19.8 at (16.5, 0), shelled -1.1 open at the top. Where
+//! the boss's wall crosses the round's tangent edge on the top, the boss's wall and the round
+//! meet along an edge E; inset by the wall their offsets part, so E has no offset, and the
+//! step from the top down to the round's inset runs on past E along the tangent line.
+//!
+//! **Truth** (the pin's test, hand-worked):
+//! - the part: the box, less the round's corner `23.9 (1 - pi/4) big^2`, plus the boss
+//!   `pi r^2 9.3`, less the boss inside the box over 10.5..11 (its disc less the segment past
+//!   the round's section at each height);
+//! - less the main cavity, the box inset by 1.1 below the open top, its round inset to
+//!   `big - 1.1`: `21.7 (12.1 9.9 - (w big - pi/4 w^2))`, `w = big - 1.1`;
+//! - less the boss's column of radius `r - 1.1` from the open top to 1.1 under the boss's top.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size as AskSize, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath::{acos, cos, sin};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, shell};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+/// Where the pin's `turned_cylinder` starts its circles, radians off +X.
+const SEAM: f64 = 0.6131;
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn rel(got: f64, want: f64) -> f64 {
+    (got - want).abs() / want.abs()
+}
+
+/// The pin's 5-point Gauss-Legendre rule in 400 pieces, smoothstepped at the ends.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let inner = (5.0 - 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0;
+    let outer = (5.0 + 2.0 * (10.0_f64 / 7.0).sqrt()).sqrt() / 3.0;
+    let w_inner = (322.0 + 13.0 * 70.0_f64.sqrt()) / 900.0;
+    let w_outer = (322.0 - 13.0 * 70.0_f64.sqrt()) / 900.0;
+    let nodes = [
+        (0.0, 128.0 / 225.0),
+        (inner, w_inner),
+        (-inner, w_inner),
+        (outer, w_outer),
+        (-outer, w_outer),
+    ];
+    let pieces = 400;
+    let h = 1.0 / f64::from(pieces);
+    let mut sum = 0.0;
+    for i in 0..pieces {
+        let mid = (f64::from(i) + 0.5) * h;
+        for (x, w) in nodes {
+            let u = mid + 0.5 * h * x;
+            let at = a + (b - a) * u * u * (3.0 - 2.0 * u);
+            sum += 0.5 * h * w * f(at) * (b - a) * 6.0 * u * (1.0 - u);
+        }
+    }
+    sum
+}
+
+/// The box with its top edge at y = 7.15 rounded `big`, and the boss r `r` joined on.
+fn part(big: f64, r: f64) -> Brep {
+    let f = Frame::new(Point3::new(11.2, -7.15, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let b = with_cx(|cx| scx_make::block(&f, [23.9, 14.3, 11.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let edges = b
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                [interval.min(), interval.mid()].iter().all(|&t| {
+                    let p = curve.point(t);
+                    (p.z - 11.0).abs() < 1e-9 && (p.y - 7.15).abs() < 1e-9
+                })
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = BlendAsk {
+        edges,
+        size: AskSize::Radius(mm(big)),
+        section: Section::Circle,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx)).unwrap().done.body;
+    let x = Vec3::new(cos(SEAM), sin(SEAM), 0.0);
+    let f = Frame::new(Point3::new(16.5, 0.0, 10.5), Vec3::Z, x).unwrap();
+    let boss = with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(9.3), cx))
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&b, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The plane face of `b` lying on z = 11 (the box's top).
+fn top(b: &Brep) -> FaceId {
+    b.faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().z.abs() > 0.5 && (p.frame().origin().z - 11.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id()
+}
+
+/// The pin's `a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form`.
+#[test]
+fn a_boss_crossing_a_rounds_edge_on_the_open_face_shells_to_its_closed_form() {
+    let mut fails = Vec::new();
+    for (big, r) in [
+        (3.3_f64, 3.7_f64),
+        (3.3, 3.85),
+        (3.3, 4.3),
+        (3.0, 4.0),
+        (3.0, 4.5),
+        (2.0, 5.1),
+    ] {
+        let segment = |c: f64| {
+            if c >= r {
+                0.0
+            } else {
+                r * r * acos(c / r) - c * (r * r - c * c).sqrt()
+            }
+        };
+        let inside = integral(10.5, 11.0, |z| {
+            let dz = z - (11.0 - big);
+            let y_max = if dz <= 0.0 {
+                7.15
+            } else {
+                (7.15 - big) + (big * big - dz * dz).max(0.0).sqrt()
+            };
+            PI * r * r - segment(y_max)
+        });
+        let whole =
+            23.9 * 14.3 * 11.0 - 23.9 * (1.0 - PI / 4.0) * big * big + PI * r * r * 9.3 - inside;
+        let b = part(big, r);
+        let got = vol(&b);
+        if rel(got, whole) >= 1e-9 {
+            fails.push(format!("R {big} r {r}: part {got} vs {whole}"));
+            continue;
+        }
+        let w = big - 1.1;
+        let main = 21.7 * (12.1 * 9.9 - (w * big - PI / 4.0 * w * w));
+        let column = PI * (r - 1.1) * (r - 1.1) * (18.7 - 11.0);
+        let want = whole - main - column;
+        let open = [top(&b)];
+        match with_cx(|cx| shell(&b, &open, mm(-1.1), Join::Extend, cx)) {
+            Ok(done) => {
+                let s = done.body;
+                let class = with_cx(|cx| scx_check::check(&s, cx, Scope::Import))
+                    .unwrap()
+                    .class;
+                let got = vol(&s);
+                if class != Class::Solid || rel(got, want) >= 1e-9 {
+                    fails.push(format!("R {big} r {r}: {class:?} {got} vs {want}"));
+                }
+            }
+            Err(e) => fails.push(format!("R {big} r {r}: {e:?}")),
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

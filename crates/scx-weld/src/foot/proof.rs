@@ -48,7 +48,9 @@ use scx_surface::Surface;
 use scx_surface::patch::{Jet, Jet1};
 use std::sync::Arc;
 
-use super::{Joint, Miss, Newton, Support, dropped, newton, normal_at, partials};
+use super::{
+    Joint, Miss, Newton, RimEdge, Support, dropped, newton, normal_at, on_rim, partials, rim_foot,
+};
 
 mod series;
 mod strip;
@@ -118,7 +120,7 @@ impl LegLaw {
     }
 
     /// Side `i`'s leg at `t` (0 for no side).
-    fn leg(&self, i: usize, t: f64) -> f64 {
+    pub(super) fn leg(&self, i: usize, t: f64) -> f64 {
         self.at(t).get(i).copied().unwrap_or(0.0)
     }
 
@@ -512,7 +514,6 @@ impl Joint<'_> {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<SegmentProof, BeadError> {
-        let legs = law.legs;
         let within = law.proved(a, b);
         let [lo, hi] = within;
         // both sides' stations first, then their pieces: a station not made is refused
@@ -521,7 +522,7 @@ impl Joint<'_> {
         for i in 0..2 {
             match self.side_pieces(i, law, lo, hi, budget, cx)? {
                 Ok(work) => works.push(work),
-                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
+                Err(miss) => return Err(self.side_refusal(i, miss, law, budget, cx)?),
             }
         }
         let mut proof = SegmentProof {
@@ -541,7 +542,7 @@ impl Joint<'_> {
                         *side = pieces;
                     }
                 }
-                Err(miss) => return Err(self.side_refusal(i, miss, legs, budget, cx)?),
+                Err(miss) => return Err(self.side_refusal(i, miss, law, budget, cx)?),
             }
         }
         self.prove_rise(a, b, budget, cx)?;
@@ -559,19 +560,20 @@ impl Joint<'_> {
         }
     }
 
-    /// The refusal of side `i`'s feet not proved for `miss`.
+    /// The refusal of side `i`'s feet not proved under the leg law `law` for `miss` (the
+    /// pin's `side_refusal`, its misses refused under the law, `law_refusal`).
     fn side_refusal(
         &self,
         i: usize,
         miss: SideMiss,
-        legs: [f64; 2],
+        law: LegLaw,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<BeadError, BeadError> {
         match miss {
-            SideMiss::Foot { t, miss } => self.refusal(t, i, legs, miss, budget, cx),
+            SideMiss::Foot { t, miss } => self.refusal(t, i, law, miss, budget, cx),
             SideMiss::Unproved { graze: Some(t), .. } => {
-                self.refusal(t, i, legs, Miss::NoToe, budget, cx)
+                self.refusal(t, i, law, Miss::NoToe, budget, cx)
             }
             SideMiss::Unproved {
                 halvings,
@@ -1339,6 +1341,23 @@ impl Joint<'_> {
             match newton(sup.surface, root, tangent, b.as_vec(), z, start, tol) {
                 Newton::Found(p, w) if ivl_gap(held, p) <= 1e-8 * size => Ok((p, w, root_uv)),
                 Newton::Found(..) | Newton::WrongSide | Newton::Singular => Err(Miss::NotProved),
+                // stopped on the rim of the support's domain, the toe past it by no more than
+                // the root is off the support ([`rim_foot`]), and within the proof's box
+                Newton::NotConverged { uv, .. } if on_rim(&sup.domain, uv) => {
+                    let edge = RimEdge {
+                        domain: &sup.domain,
+                        root,
+                        root_uv,
+                        tangent,
+                        b: b.as_vec(),
+                        z,
+                        tol,
+                    };
+                    match rim_foot(sup.surface, &edge, uv) {
+                        Some((p, w)) if ivl_gap(held, p) <= 1e-8 * size => Ok((p, w, root_uv)),
+                        _ => Err(Miss::NotProved),
+                    }
+                }
                 Newton::NotConverged { residual, step, .. } => Err(Miss::NotConverged {
                     residual,
                     step,
@@ -1659,5 +1678,80 @@ mod tests {
         assert_eq!(hi, 4.0);
         assert!((lo - 4.0 * (1.0 - (1.0 - 1.0 / 16.0_f64).sqrt())).abs() < 1e-15);
         assert!((round.at(lo)[0] - 1.25).abs() < 1e-12);
+    }
+
+    /// Pin `no_toe_in_a_tapered_end_is_decided_at_the_station_s_leg` (#26844): a foot whose
+    /// solve did not settle is "no toe" where the face's section is proved short of the leg
+    /// the law gives at the station, not the weld's. The floor is the top of a 10 by 40 slab,
+    /// so its section reaches 40 from the joint (the x axis); legs of 45. Under the whole law
+    /// the face is short at the middle; tapered from the whole section at 0 to the tip at 10,
+    /// the leg at the middle is 22.5, which the face reaches (not decided), and at 0.5 it is
+    /// 42.75, past it. The joint has no segments, so only the station asked is read (the
+    /// pin's empty list).
+    #[test]
+    fn no_toe_in_a_tapered_end_is_decided_at_the_stations_leg() {
+        use crate::run::{BeadEnd, Ramp};
+        let doc = Document::default();
+        let p = |x, y| Point2::new(x, y);
+        let r = [p(0.0, 0.0), p(10.0, 0.0), p(10.0, 40.0), p(0.0, 40.0)];
+        let outer = (0..4)
+            .map(|i| Segment::Line {
+                start: r[i],
+                end: r[(i + 1) % 4],
+            })
+            .collect();
+        let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+        let span = Span::new(Length::from_mm(-1.0), Length::ZERO);
+        let slab = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let top = slab
+            .faces()
+            .find(|f| match f.surface() {
+                Surface::Plane(pl) => {
+                    pl.frame().origin().z.abs() < 1e-12 && pl.frame().z().as_vec().z.abs() > 0.5
+                }
+                _ => false,
+            })
+            .unwrap();
+        let (curve, _, wall) = surfaces();
+        let floor = top.surface();
+        let mut j = joint(&slab, &curve, floor, &wall);
+        j.supports[0].face = top.id();
+        // the floor's face toward +y about its natural normal
+        let n = normal_at(floor, Point2::new(5.0, 0.0)).unwrap();
+        j.supports[0].side = if n.cross(Vec3::X).y > 0.0 { 1.0 } else { -1.0 };
+        j.within = Vec::new();
+        let missed = Miss::NotConverged {
+            residual: 1.0,
+            step: 1.0,
+            tolerance: 1e-9,
+        };
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut scratch = Scratch::new();
+        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mut budget = Budget::unlimited();
+        let mut no_toe = |law: LegLaw, t: f64| {
+            let (at, miss) = j.decided(t, 0, law, missed, &mut budget, &cx).unwrap();
+            assert_eq!(at, t);
+            miss == Miss::NoToe
+        };
+        let whole = LegLaw::whole([45.0; 2]);
+        assert!(no_toe(whole, 5.0), "the whole leg is past the face");
+        let taper = LegLaw {
+            legs: [45.0; 2],
+            ramp: Some(Ramp {
+                full: 0.0,
+                tip: 10.0,
+                shape: BeadEnd::Taper,
+            }),
+        };
+        assert!(!no_toe(taper, 5.0), "the face reaches the leg there");
+        assert!(no_toe(taper, 0.5), "the leg near the whole section");
+        // the tip's leg is zero: nothing decided
+        assert!(!no_toe(taper, 10.0), "no leg at the tip");
+        // under the whole law, legs the face reaches are not decided either
+        assert!(!no_toe(LegLaw::whole([30.0; 2]), 5.0));
     }
 }

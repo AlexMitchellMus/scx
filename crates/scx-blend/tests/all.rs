@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod acute_mitre_seam;
 mod arc_upright_turn;
 mod arm_foot_corner;
 mod ball_regular;
@@ -51,6 +52,7 @@ mod curved_setback;
 mod cusp_chain;
 mod cut_bar_chamfer;
 mod cylinder_cliff;
+mod delete_chamfer;
 mod edge_turns;
 mod ellipse_rim;
 mod end;
@@ -69,6 +71,7 @@ mod geom;
 mod hair_off_end;
 mod hole_rim;
 mod hole_rim_on_chamfer;
+mod hole_rims_far_apart;
 mod hollow;
 mod identify;
 mod insert;
@@ -161,6 +164,7 @@ mod setback;
 mod setback_fill;
 mod setback_insert;
 mod setback_overlap;
+mod sharp_lip_chamfer;
 mod sheet_tube;
 mod short_edge_mitre;
 mod short_end;
@@ -174,6 +178,7 @@ mod smooth_end_twice;
 mod sphere_cliff;
 mod sphere_rim_seam;
 mod spindle_round;
+mod split_disc_edge;
 mod spring_on_face;
 mod stepped_chamfers;
 mod still_ball;
@@ -183,6 +188,7 @@ mod swept_rounded_block;
 mod swept_turn;
 mod tab_ring_mitre;
 mod taken_whole;
+mod tangent_end_any_size;
 mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;

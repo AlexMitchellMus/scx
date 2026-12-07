@@ -39,7 +39,7 @@
 //! blend surface is the net. The normals over a piece are a Taylor model's range, not an
 //! interval evaluation at the piece's box.
 
-use scx_brep::{Brep, EdgeId, Entity, FaceSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceSide};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
@@ -83,12 +83,17 @@ enum Run {
 /// docs): the sweep of `c + d u`, `u` on the arc between the two faces' normals out of the
 /// body's solid where `outward`, into it otherwise.
 ///
+/// Where the arc cannot be read (the edge is not between two faces with a solid on exactly
+/// one side, or its faces' normals cannot be read) the decision runs on the curvature alone:
+/// every unit `u` has `u . k <= |k|`, so `d |k| < 1` all along proves the tube regular in
+/// every direction, whatever the faces (the pin's #25823). Nothing proves a fold there, so
+/// such an edge is [`TubeRegularity::Regular`] or [`TubeRegularity::NotCertified`].
+///
 /// # Errors
 ///
 /// [`BodyqRefusal::NoEntity`] for an edge the body does not hold, and
-/// [`BodyqRefusal::BadOption`] for a `d` that is not finite and positive; the budget's and the stop's. An edge not between two
-/// faces with a solid on exactly one side, or whose faces' normals cannot be read, is
-/// [`TubeRegularity::NotCertified`], not an error.
+/// [`BodyqRefusal::BadOption`] for a `d` that is not finite and positive; the budget's and
+/// the stop's. An edge with no curve is [`TubeRegularity::NotCertified`], not an error.
 pub fn tube_regularity(
     body: &Brep,
     edge: EdgeId,
@@ -105,13 +110,27 @@ pub fn tube_regularity(
             entity: Entity::Edge(edge),
         }));
     };
-    let Some(first) = e.fins().next() else {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
         return Ok(TubeRegularity::NotCertified);
+    };
+    // The edge alone, for the decision on its curvature (no faces are read from it).
+    let bare = Edge::across(curve, interval.min(), interval.max(), Faces::Same);
+    let curvature_only = |budget: &mut Budget| {
+        let tube = Tube {
+            edge: &bare,
+            sides: None,
+            sigma: 1.0,
+            pieces: bare.pieces(),
+        };
+        tube.decide(d, budget, stop)
+    };
+    let Some(first) = e.fins().next() else {
+        return curvature_only(budget);
     };
     // The normals are read coherent with the first face's natural normal, which points into
     // its front: out of the solid where the back is solid.
     let Some(face) = body.face(first.face) else {
-        return Ok(TubeRegularity::NotCertified);
+        return curvature_only(budget);
     };
     let solid = |side: FaceSide| {
         body.shell(face.record().side(side))
@@ -121,17 +140,17 @@ pub fn tube_regularity(
     let out = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
         (false, true) => 1.0,
         (true, false) => -1.0,
-        _ => return Ok(TubeRegularity::NotCertified),
+        _ => return curvature_only(budget),
     };
     let sigma = if outward { out } else { -out };
     let Ok(along) = Edge::of(body, edge) else {
-        return Ok(TubeRegularity::NotCertified);
+        return curvature_only(budget);
     };
     let owned: [Side<'_>; 2];
     let sides: [&Side<'_>; 2] = match &along.faces {
         Faces::Same => {
             let Some(f) = Field::natural(face.surface()) else {
-                return Ok(TubeRegularity::NotCertified);
+                return curvature_only(budget);
             };
             owned = [Side::Field(f), Side::Field(f)];
             let [a, b] = &owned;
@@ -150,29 +169,11 @@ pub fn tube_regularity(
     };
     let tube = Tube {
         edge: &along,
-        sides,
+        sides: Some(sides),
         sigma,
         pieces: pieces(&along, sides),
     };
-    let least = match tube.run(d, false, budget, stop)? {
-        Run::Regular => return Ok(TubeRegularity::Regular),
-        Run::Undecided => return Ok(TubeRegularity::NotCertified),
-        Run::Folds(least) => least,
-    };
-    // `upper = 1 / least` bounds every regular radius from above, so the first of
-    // `upper (1 - 2^-j)`, j = 8 down to 1, the decision proves regular is named.
-    let upper = 1.0 / least;
-    let mut largest = None;
-    if upper.is_finite() && upper > 0.0 {
-        for j in (1..=8u32).rev() {
-            let r = upper * (1.0 - 1.0 / f64::from(1u32 << j));
-            if r < d && matches!(tube.run(r, true, budget, stop)?, Run::Regular) {
-                largest = Some(r);
-                break;
-            }
-        }
-    }
-    Ok(TubeRegularity::Folds { largest })
+    tube.decide(d, budget, stop)
 }
 
 /// The edge's first pieces: cut at its curve's knots and its faces' pcurves'.
@@ -197,13 +198,43 @@ fn pieces(edge: &Edge<'_>, sides: [&Side<'_>; 2]) -> Vec<(f64, f64)> {
 /// One edge's tube, read for the decision.
 struct Tube<'e, 'a> {
     edge: &'e Edge<'a>,
-    sides: [&'e Side<'a>; 2],
+    /// The two faces, `None` where the arc is not read: the decision on `|k|` alone.
+    sides: Option<[&'e Side<'a>; 2]>,
     /// The normals' sign to the tube's side.
     sigma: f64,
     pieces: Vec<(f64, f64)>,
 }
 
 impl Tube<'_, '_> {
+    /// The decision at radius `d` and, where the tube folds, the largest radius proved
+    /// regular (module docs).
+    fn decide(
+        &self,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<TubeRegularity, BodyqError> {
+        let least = match self.run(d, false, budget, stop)? {
+            Run::Regular => return Ok(TubeRegularity::Regular),
+            Run::Undecided => return Ok(TubeRegularity::NotCertified),
+            Run::Folds(least) => least,
+        };
+        // `upper = 1 / least` bounds every regular radius from above, so the first of
+        // `upper (1 - 2^-j)`, j = 8 down to 1, the decision proves regular is named.
+        let upper = 1.0 / least;
+        let mut largest = None;
+        if upper.is_finite() && upper > 0.0 {
+            for j in (1..=8u32).rev() {
+                let r = upper * (1.0 - 1.0 / f64::from(1u32 << j));
+                if r < d && matches!(self.run(r, true, budget, stop)?, Run::Regular) {
+                    largest = Some(r);
+                    break;
+                }
+            }
+        }
+        Ok(TubeRegularity::Folds { largest })
+    }
+
     /// The decision at radius `d` (module docs). With `regular_only` it asks only whether
     /// the tube is proved regular, and stops at the first piece that folds or is undecided.
     fn run(
@@ -219,6 +250,12 @@ impl Tube<'_, '_> {
         let mut stack: Vec<(f64, f64, u32)> =
             self.pieces.iter().rev().map(|&(a, z)| (a, z, 0)).collect();
         while let Some((a, z, depth)) = stack.pop() {
+            // The first pieces spend the same budget as halving makes: an edge cut into more
+            // than [`MAX_TUBE_PIECES`] is undecided past it (the pin's, #25823).
+            if count == MAX_TUBE_PIECES {
+                undecided = true;
+                break;
+            }
             stop.check()?;
             budget.charge(1)?;
             count += 1;
@@ -279,8 +316,10 @@ impl Tube<'_, '_> {
             return None;
         }
         let unbounded_below = Some((f64::NEG_INFINITY, kmag.hi));
+        let Some([sa, sc]) = self.sides else {
+            return unbounded_below;
+        };
         let pd = self.edge.piece(a, z);
-        let [sa, sc] = self.sides;
         let (Some(na), Some(nc)) = (
             sa.normal_over(pd.as_ref(), a, z),
             sc.normal_over(pd.as_ref(), a, z),
@@ -316,6 +355,54 @@ impl Tube<'_, '_> {
             capped(ends_lo, ends_hi)
         } else {
             capped(ends_lo, kmag.hi)
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    //! The pin's `tube_initial_spans_spend_the_piece_budget` (#25823).
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    /// A straight line has zero curvature, so every visited span certifies at radius 1.
+    /// Exactly the budget can certify the whole line; an extra first span is left undecided,
+    /// in the sizing runs that ask only for regularity too.
+    #[test]
+    fn first_spans_spend_the_piece_budget() {
+        let line = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                None,
+            )
+            .unwrap(),
+        ));
+        let edge = Edge::across(&line, 0.0, 1.0, Faces::Same);
+        for spans in [MAX_TUBE_PIECES, MAX_TUBE_PIECES + 1] {
+            #[allow(clippy::cast_precision_loss)]
+            let cuts: Vec<f64> = (0..=spans).map(|i| i as f64 / spans as f64).collect();
+            let tube = Tube {
+                edge: &edge,
+                sides: None,
+                sigma: 1.0,
+                pieces: cuts.windows(2).map(|w| (w[0], w[1])).collect(),
+            };
+            for regular_only in [false, true] {
+                let run = tube
+                    .run(1.0, regular_only, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+                if spans == MAX_TUBE_PIECES {
+                    assert!(matches!(run, Run::Regular));
+                } else {
+                    assert!(matches!(run, Run::Undecided));
+                }
+            }
         }
     }
 }

@@ -380,3 +380,72 @@ fn a_period_along_the_side_goes_on_past_it() {
         }
     }
 }
+
+/// A wall over `quarters` quarter arcs of the unit circle in `u` (rational quadratic, one
+/// Bezier piece each, from `(1, 0)` anticlockwise) and a line in `v` (heights 0 and 1).
+fn arc_wall(quarters: usize) -> NurbsSurface<3> {
+    let c = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+    let mut knots = vec![0.0; 3];
+    let (mut pts, mut ws) = (Vec::new(), Vec::new());
+    for k in 0..quarters {
+        let [a, b] = [corners[k], corners[k + 1]];
+        let mut row = vec![(a, 1.0), ([a[0] + b[0], a[1] + b[1]], c)];
+        if k + 1 == quarters {
+            row.push((b, 1.0));
+        }
+        for (p, w) in row {
+            for z in [0.0, 1.0] {
+                pts.push([p[0], p[1], z]);
+                ws.push(w);
+            }
+        }
+        let x = (k + 1) as f64;
+        knots.extend(if k + 1 == quarters {
+            vec![x; 3]
+        } else {
+            vec![x; 2]
+        });
+    }
+    let n = pts.len() / 2;
+    NurbsSurface::new(
+        kv(2, &knots),
+        kv(1, &[0.0, 0.0, 1.0, 1.0]),
+        Net::new(n, 2, pts).unwrap(),
+        Some(Net::new(n, 2, ws).unwrap()),
+    )
+    .unwrap()
+}
+
+/// solidcore#3481, the pin's `row_turn`: Natural keeps an edge row on its last span's
+/// ellipse, and past a full turn the sheet runs over its own start. Three quarter arcs (a
+/// turn of 3π/2) are continued on the last one's circle; the step returned grows the row
+/// exactly back onto its start, `(1, 0)`, the closed form of a full turn (`tan(φ/2) = tan(π/8)
+/// (ρ - 1) / (ρ + 1)` at `φ = 3π/4`). A full circle has turned already (0); one quarter arc
+/// cannot close (Natural reaches only the point opposite the arc's middle); a polynomial net
+/// has no conic.
+#[test]
+fn natural_closes_a_full_turn_on_an_edge_rows_circle() {
+    let s = arc_wall(3);
+    let e = SideRows::of(&s, Boundary::UMax)
+        .unwrap()
+        .natural_turn()
+        .unwrap()
+        .unwrap();
+    let t = scx_num::fmath::tan(std::f64::consts::PI / 8.0);
+    let x = 3.0 * std::f64::consts::PI / 8.0;
+    let (sx, cx) = scx_num::fmath::sin_cos(x);
+    let rho = (t * cx + sx) / (t * cx - sx);
+    assert!((e - (-1.0 / (1.0 + rho))).abs() <= 1e-12, "{e}");
+    let g = grown(&s, Boundary::UMax, ExactContinuity::Natural, e);
+    for v in [0.0, 1.0] {
+        let p = g.surface.point([3.0 + e, v], BELOW).unwrap();
+        assert!(dist(p, [1.0, 0.0, v]) <= 1e-12, "{p:?}");
+    }
+    let full = SideRows::of(&arc_wall(4), Boundary::UMax).unwrap();
+    assert_eq!(full.natural_turn().unwrap(), Some(0.0));
+    let quarter = SideRows::of(&arc_wall(1), Boundary::UMax).unwrap();
+    assert_eq!(quarter.natural_turn().unwrap(), None);
+    let plain = SideRows::of(&surface(None), Boundary::UMax).unwrap();
+    assert_eq!(plain.natural_turn().unwrap(), None);
+}

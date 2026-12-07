@@ -959,6 +959,83 @@ fn on_rim(domain: &UvDomain, uv: Point2) -> bool {
     rim(uv.x, &domain.u) || rim(uv.y, &domain.v)
 }
 
+/// How far a joint's root may lie off a support and still have a toe taken on the rim of
+/// the support's domain ([`rim_foot`]): a micrometre, the pin's `FOOT_ROOT_GAP` (chosen
+/// there, not derived), far below what a weld is made or measured to and far above the
+/// rounding a moved or read-back part keeps its edge on its faces to.
+const FOOT_ROOT_GAP: f64 = 1e-6;
+
+/// What [`rim_foot`] reads of a toe's solve (the pin's `RimEdge`): the support's domain,
+/// the root and its parameters on the support, the station's unit tangent, the unit
+/// direction into the face, the leg and the solve's tolerance.
+pub(super) struct RimEdge<'a> {
+    pub(super) domain: &'a UvDomain,
+    pub(super) root: Point3,
+    pub(super) root_uv: Point2,
+    pub(super) tangent: Vec3,
+    pub(super) b: Vec3,
+    pub(super) z: f64,
+    pub(super) tol: f64,
+}
+
+/// `x` held to the bounded ends of `d`; a periodic or endless direction is left as it is
+/// (it has no rim, [`on_rim`]).
+fn held_to(x: f64, d: &ParamDomain) -> f64 {
+    match d {
+        ParamDomain::Bounded(e) => x.max(e.min()).min(e.max()),
+        ParamDomain::AtLeast { from, .. } => x.max(*from),
+        ParamDomain::AtMost { to, .. } => x.min(*to),
+        _ => x,
+    }
+}
+
+/// The toe at `uv`, where its solve stopped on the rim of the support's domain, when the
+/// toe lies past that rim by no more than the root lies off the support (the pin's
+/// `rim_foot`, #25533's follow-up): a part moved, or written and read back, holds its edge
+/// on its faces to its rounding, so a root at an end of the joint can lie past the face's
+/// end by that much, and its toe with it.
+///
+/// The point returned is the support's point at `uv` held to the domain. It is judged by
+/// how far it is from the toe the equations name: their Newton correction from that point,
+/// as a length on the support (`|S_u su + S_v sv|`), is that distance to first order. The
+/// point is the toe only where the root is within [`FOOT_ROOT_GAP`] of the support, that
+/// correction is at most twice the root's gap plus the solve's tolerance, and the point lies
+/// on the face's side; so a toe taken here is within `2 FOOT_ROOT_GAP + tol` of the
+/// equations' toe. One judgement of the stopped point, not a second solve. Inside the domain
+/// the toes stay solved to rounding: this reads only the rim.
+///
+/// Unlike the pin, a periodic or endless direction is not held to one period's box: it has
+/// no rim, and holding it would move the point.
+pub(super) fn rim_foot(
+    surface: &Surface,
+    edge: &RimEdge<'_>,
+    uv: Point2,
+) -> Option<(Point3, Point2)> {
+    let (on, _, _) = partials(surface, edge.root_uv)?;
+    let gap = on.distance(edge.root);
+    if gap.is_nan() || gap > FOOT_ROOT_GAP {
+        return None;
+    }
+    let uv = Point2::new(held_to(uv.x, &edge.domain.u), held_to(uv.y, &edge.domain.v));
+    let (p, du, dv) = partials(surface, uv)?;
+    // the equations and their Newton step at the point, as [`newton`] takes it
+    let w = p - edge.root;
+    let f1 = w.dot(edge.tangent);
+    let f2 = w.dot(w) - edge.z * edge.z;
+    let (a11, a12) = (du.dot(edge.tangent), dv.dot(edge.tangent));
+    let (a21, a22) = (2.0 * w.dot(du), 2.0 * w.dot(dv));
+    let det = a11 * a22 - a12 * a21;
+    if det.abs() <= f64::EPSILON * (a11.abs() + a12.abs()) * (a21.abs() + a22.abs()) {
+        return None;
+    }
+    let su = (f1 * a22 - f2 * a12) / det;
+    let sv = (a11 * f2 - a21 * f1) / det;
+    // how far the point is from the toe the equations name
+    let off = (du * su + dv * sv).length();
+    let near = off.is_finite() && off <= 2.0 * gap + edge.tol;
+    (near && w.dot(edge.b) > 0.0).then_some((p, uv))
+}
+
 impl Joint<'_> {
     /// The joint's point and unit tangent at `t`.
     fn root_at(&self, t: f64) -> Option<(Point3, Vec3)> {
@@ -1008,8 +1085,22 @@ impl Joint<'_> {
             match newton(s.surface, root, tangent, b, z, uv, tol) {
                 Newton::Found(p, w) => return Ok(Ok((p, w, root_uv))),
                 Newton::WrongSide | Newton::Singular => miss = Some(Miss::NoToe),
-                // stopped on the rim of the surface's domain: it ends within the leg
+                // stopped on the rim of the surface's domain: it ends within the leg, unless
+                // the toe lies past the rim by no more than the root is off the support
+                // ([`rim_foot`])
                 Newton::NotConverged { uv, .. } if on_rim(&s.domain, uv) => {
+                    let edge = RimEdge {
+                        domain: &s.domain,
+                        root,
+                        root_uv,
+                        tangent,
+                        b,
+                        z,
+                        tol,
+                    };
+                    if let Some((p, w)) = rim_foot(s.surface, &edge, uv) {
+                        return Ok(Ok((p, w, root_uv)));
+                    }
                     miss = Some(Miss::NoToe);
                 }
                 Newton::NotConverged { residual, step, .. } => {
@@ -1072,26 +1163,29 @@ impl Joint<'_> {
         Ok(Ok(s))
     }
 
-    /// The station at `t`, a miss refused.
+    /// The station at `t` with the legs the law `law` gives there, a miss refused under
+    /// that law ([`Joint::refusal`]).
     fn station(
         &self,
         t: f64,
-        legs: [f64; 2],
+        law: LegLaw,
         near: Option<&Station>,
         proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<Station, BeadError> {
-        match self.try_station(t, legs, near, proof, budget, cx)? {
+        match self.try_station(t, law.at(t), near, proof, budget, cx)? {
             Ok(s) => Ok(s),
-            Err((i, miss)) => Err(self.refusal(t, i, legs, miss, budget, cx)?),
+            Err((i, miss)) => Err(self.refusal(t, i, law, miss, budget, cx)?),
         }
     }
 
-    /// The refusal of side `i`'s miss at `t` with the legs `legs` (the pin's `refusal`): a
-    /// foot whose solve did not settle is "no toe" where the face's section is proved not to
-    /// reach the leg ([`Joint::decided`]), and a toe missing at the joint's own legs names
-    /// the leg on that side whose feet are proved ([`Joint::leg_fit`]).
+    /// The refusal of side `i`'s miss at `t` under the leg law `law` (the pin's `refusal` and
+    /// `law_refusal`): a foot whose solve did not settle is "no toe" where the face's section
+    /// is proved not to reach the law's leg at a station ([`Joint::decided`]: in a shaped
+    /// end's zone the leg there, not the weld's), and a toe missing under the joint's own
+    /// legs names the leg on that side whose feet are proved ([`Joint::leg_fit`]), the weld's
+    /// size in a zone too.
     ///
     /// # Errors
     ///
@@ -1100,19 +1194,20 @@ impl Joint<'_> {
         &self,
         t: f64,
         i: usize,
-        legs: [f64; 2],
+        law: LegLaw,
         miss: Miss,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<BeadError, BeadError> {
-        let z = legs.get(i).copied().unwrap_or(0.0);
-        let (t, miss) = self.decided(t, i, z, miss, budget, cx)?;
+        // the leg named is the weld's, in a shaped end's zone too (the pin's `miss_error`)
+        let z = law.legs.get(i).copied().unwrap_or(0.0);
+        let (t, miss) = self.decided(t, i, law, miss, budget, cx)?;
         let face = self.supports.get(i).map(|s| s.face);
         let leg = Length::from_mm(z);
         let at = self.curve.point(t);
         Ok(match (miss, face) {
             (Miss::NoToe, Some(face)) => {
-                let fit = self.leg_size(t, i, legs, budget, cx)?;
+                let fit = self.leg_size(t, i, law.legs, budget, cx)?;
                 BeadError::Refused(BeadRefusal::NoToe { face, leg, at, fit })
             }
             (
@@ -1391,7 +1486,7 @@ impl Joint<'_> {
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(f64, f64), BeadError> {
-        let s = self.station(t, self.legs(), None, None, budget, cx)?;
+        let s = self.station(t, LegLaw::whole(self.legs()), None, None, budget, cx)?;
         let [a, b] = s.feet;
         let mid = a + (b - a) * 0.5;
         let up = (mid - s.root)
@@ -1665,7 +1760,11 @@ impl Joint<'_> {
                         // left to the build, its size searched at the weld's legs (the pin's
                         // `toes_held` on two bodies)
                         Err((i, miss)) if self.edge.is_none() => {
-                            return Err(self.refusal(t, i, legs, miss, budget, cx)?);
+                            let law = LegLaw {
+                                legs,
+                                ramp: Some(ramp),
+                            };
+                            return Err(self.refusal(t, i, law, miss, budget, cx)?);
                         }
                         Err(_) => {}
                     }
@@ -1678,7 +1777,7 @@ impl Joint<'_> {
                 }
                 continue;
             }
-            let s = self.station(t, legs, near.as_ref(), None, budget, cx)?;
+            let s = self.station(t, LegLaw::whole(legs), near.as_ref(), None, budget, cx)?;
             self.toes_on_faces(&s, legs, plan, budget, cx)?;
             if bound {
                 least = least.min(self.arc_bound(&s, sagitta)?);
@@ -1972,7 +2071,15 @@ impl Joint<'_> {
         cx: &Cx<'_>,
     ) -> Result<EndReading, BeadError> {
         let t = if at_start { self.lo } else { self.hi };
-        let (rows, s) = self.section_rows(t, self.legs(), sagitta, None, None, budget, cx)?;
+        let (rows, s) = self.section_rows(
+            t,
+            LegLaw::whole(self.legs()),
+            sagitta,
+            None,
+            None,
+            budget,
+            cx,
+        )?;
         let mut root_normals = [Vec3::new(0.0, 0.0, 0.0); 2];
         for ((n, sup), &uv) in root_normals.iter_mut().zip(&self.supports).zip(&s.root_uv) {
             *n = normal_at(sup.surface, uv).ok_or(BeadError::Defect(BeadDefect::Station))?;
@@ -2109,19 +2216,20 @@ impl Joint<'_> {
         None
     }
 
-    /// The station's section rows at the legs `legs`: the chord's toes, or the arc's rows.
+    /// The station's section rows at the legs the law `law` gives at `t`: the chord's toes,
+    /// or the arc's rows.
     #[allow(clippy::too_many_arguments)]
     fn section_rows(
         &self,
         t: f64,
-        legs: [f64; 2],
+        law: LegLaw,
         sagitta: f64,
         near: Option<&Station>,
         proof: Option<&SegmentProof>,
         budget: &mut Budget,
         cx: &Cx<'_>,
     ) -> Result<(Row, Station), BeadError> {
-        let s = self.station(t, legs, near, proof, budget, cx)?;
+        let s = self.station(t, law, near, proof, budget, cx)?;
         let [a, b] = s.feet;
         if sagitta == 0.0 {
             return Ok((vec![[a.x, a.y, a.z, 1.0], [b.x, b.y, b.z, 1.0]], s));
@@ -2170,6 +2278,8 @@ impl Joint<'_> {
         let breaks = self.segment_breaks(a, b);
         let spans = breaks.len().saturating_sub(1).max(1);
         let legs = self.legs();
+        // the legs at each station: the weld's times the zone's share there
+        let law = LegLaw { legs, ramp };
         let share = |t: f64| ramp.map_or(1.0, |r| r.share(t));
         let station_of = |u: f64| ramp.map_or(u, |r| r.station_of(u));
         let across = if sagitta == 0.0 { 2 } else { 5 };
@@ -2197,8 +2307,8 @@ impl Joint<'_> {
                     solved.push(s);
                     continue;
                 }
-                let (z, h) = (legs.map(|z| z * f), sagitta * f);
-                let (row, s) = self.section_rows(t, z, h, solved.last(), proof, budget, cx)?;
+                let h = sagitta * f;
+                let (row, s) = self.section_rows(t, law, h, solved.last(), proof, budget, cx)?;
                 if ramp.is_some() {
                     self.ramp_sagitta(&s, h)?;
                 }
@@ -2240,8 +2350,8 @@ impl Joint<'_> {
                 if f == 0.0 {
                     continue;
                 }
-                let (z, h) = (legs.map(|z| z * f), sagitta * f);
-                let (row, s) = self.section_rows(t, z, h, solved.get(j), proof, budget, cx)?;
+                let h = sagitta * f;
+                let (row, s) = self.section_rows(t, law, h, solved.get(j), proof, budget, cx)?;
                 if ramp.is_some() {
                     self.ramp_sagitta(&s, h)?;
                 }
@@ -2302,7 +2412,7 @@ impl Joint<'_> {
             for k in 1..=count {
                 let share = k as f64 / count as f64;
                 let legs = self.legs().map(|z| z * share);
-                let s = self.station(t, legs, Some(full), None, budget, cx)?;
+                let s = self.station(t, LegLaw::whole(legs), Some(full), None, budget, cx)?;
                 points.push(s.feet.get(i).copied().ok_or_else(|| net.clone())?);
             }
             let mut params = Vec::with_capacity(points.len());
@@ -2467,7 +2577,7 @@ impl Joint<'_> {
                 .find(|s| s.near == c && s.proof.is_some())
                 .or_else(|| segs.iter().find(|s| s.far == c && s.proof.is_some()))
                 .and_then(proof_of);
-            let s = self.station(t, legs, near.as_ref(), proof, budget, cx)?;
+            let s = self.station(t, LegLaw::whole(legs), near.as_ref(), proof, budget, cx)?;
             points.extend([s.root, s.feet[0], s.feet[1]]);
             let mut rungs = [0_usize; 2];
             for (i, r) in rungs.iter_mut().enumerate() {
@@ -2905,4 +3015,99 @@ fn breaks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
     }
     out.push(hi);
     out
+}
+
+#[cfg(test)]
+mod rim_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use std::sync::Arc;
+
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    use super::{FOOT_ROOT_GAP, RimEdge, on_rim, rim_foot};
+
+    /// The plane z = 0 over x, y in [0, 10] as a bilinear NURBS patch (u along x, v along y),
+    /// whose domain is bounded: the rim is the patch's edge.
+    fn patch() -> Surface {
+        let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = Net::new(
+            2,
+            2,
+            vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 10.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 10.0, 0.0],
+            ],
+        )
+        .unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), points, None).unwrap()))
+    }
+
+    /// The pin's `rim_foot` (with `a_bead_on_a_turned_tee_is_the_bead_in_place`): a joint along
+    /// y whose end lies `gap` past the patch's far edge y = 10, a toe at the leg 3 along +x. The
+    /// station's plane y = 10 + gap misses the patch, so the solve stops on its rim. The rim
+    /// point (8, 10, 0) is the toe to within the gap (its correction is the gap, under twice
+    /// the gap plus the tolerance) while the root is within `FOOT_ROOT_GAP` of the patch; past
+    /// that, or on the side away from the face, it is no toe.
+    #[test]
+    fn a_toe_past_the_rim_by_the_roots_gap_is_the_rims_point() {
+        let s = patch();
+        let domain = s.domain();
+        let stopped = Point2::new(0.8, 1.0);
+        assert!(on_rim(&domain, stopped));
+        let (z, tol) = (3.0, 1e-11 * 14.0);
+        for (gap, b, want) in [
+            (3e-9, Vec3::X, true),
+            (0.9 * FOOT_ROOT_GAP, Vec3::X, true),
+            (2.0 * FOOT_ROOT_GAP, Vec3::X, false),
+            (3e-9, -Vec3::X, false),
+        ] {
+            let edge = RimEdge {
+                domain: &domain,
+                root: Point3::new(5.0, 10.0 + gap, 0.0),
+                root_uv: Point2::new(0.5, 1.0),
+                tangent: Vec3::Y,
+                b,
+                z,
+                tol,
+            };
+            let got = rim_foot(&s, &edge, Point2::new(0.8, 1.0 + 1e-3));
+            match (got, want) {
+                (Some((p, uv)), true) => {
+                    assert!(
+                        p.distance(Point3::new(8.0, 10.0, 0.0)) <= 1e-12,
+                        "{gap}: {p:?}"
+                    );
+                    assert_eq!(uv, stopped, "{gap}: held to the domain");
+                }
+                (None, false) => {}
+                other => panic!("gap {gap}, b {b:?}: {other:?}"),
+            }
+        }
+    }
+
+    /// Off the rim's tolerance: the root on the patch, the rim point on the face's side but
+    /// far from the toe (the solve stopped at u = 0.6, 1 from the root; the toe at 3, u = 0.8;
+    /// the correction 4) is no toe.
+    #[test]
+    fn a_rim_point_far_from_the_toe_is_no_toe() {
+        let s = patch();
+        let domain = s.domain();
+        let edge = RimEdge {
+            domain: &domain,
+            root: Point3::new(5.0, 10.0, 0.0),
+            root_uv: Point2::new(0.5, 1.0),
+            tangent: Vec3::Y,
+            b: Vec3::X,
+            z: 3.0,
+            tol: 1e-11 * 14.0,
+        };
+        assert_eq!(rim_foot(&s, &edge, Point2::new(0.6, 1.0)), None);
+    }
 }
