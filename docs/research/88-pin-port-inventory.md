@@ -60141,3 +60141,44 @@ shelled closed by 1 or more refuses NoRoom.
   WallTooThin).
 - Left: an axis at a slant to the circle (neither along nor square), material outside; tori;
   round or NURBS lenses whose meet is not a circle.
+
+## ledger-offset-34 port slice 3 as built (12-06, area-ledger-offset34-3): a rim notched at a slant, shelled past its lens
+
+- Case: the cylinder of radius 10 and height 20 less the cylinder of radius 4 whose axis runs
+  through `(-12, 0, 22)` along `(0, -sin 80°, cos 80°)`, at a slant to the rim's, shelled closed
+  by `d`. Main built 1 to 3 and refused `TopologyChanges` from 3.5. The pin builds every case
+  (1697.363505566107 at 1, 3623.8886096315878 at 2.5, 4119.3238566897535 at 3, eight faces;
+  4548.933926372229 at 3.5, 4917.285665005632 at 4, 5489.055527958974 at 5, 5872.3298316969285
+  at 6, seven faces). scx now builds all seven to the closed form (short of the event the moved
+  cylinder less the grown notch, built independently; past it the moved cylinder) and the pin's
+  to 1e-9, Solid. At 60° and 70° the pin itself refuses past the event (`EdgeVanishes`,
+  `LoopGapUncertified`); scx at those angles is not checked here.
+- Mapping: `empty_lens::lens -> scx_offset::lens::lens_of` and
+  `eliminate_empty_lenses -> scx_offset::lens::empty`, both still partial (tori and lenses whose
+  meet is not a circle left). The search is now `keeps_level(ring, cone, floor, tol, cx) ->
+  Kept::{Below, Clear(u), Unknown}`: it answers only whether the circle keeps above the level
+  it is asked about, so it stops at the first point found below, or once every arc's bound
+  clears, instead of bounding the least level to the resolution (slice 2's `least_level`,
+  replaced). The same Lipschitz bound (`√(1 + k²) r Δ / 2`, `k = 0` for a cylinder); an arc
+  whose bound is within `tol / 2` of its middle's level without deciding is `Unknown` (the lens
+  is then not decided up front, as before). One budget unit per arc.
+- Why no closed form: the level's turning points round the circle solve a quartic in `cos θ`
+  for a cone square to the circle and a higher-degree trigonometric polynomial at a slant; a
+  root missed or misplaced near a double root would decide the lens wrongly, where the bound
+  cannot.
+- Cost (op only, instructions:u, one pinned core, best of 3, one host): past the event scx 76M
+  at 4 and 6, the pin 9680M and 6495M (slice 2's code refused at 4 after 1029M). Short of it, at
+  3, slice 2's code 13284M, this branch 12975M, the pin 10974M (the ordinary offset of the
+  slanted notch, not the lens read). The cone case of slice 2 drops too: 2.5 1437M -> 1382M
+  (main 1426M), 3 82M -> 69M, 5 80M -> 69M.
+- Tests: `offset_topology::a_rim_notched_at_a_slant_shelled_past_its_offset_goes` (seven depths,
+  closed form, pin, Solid, faces). `lens::tests::a_circles_least_level_from_a_cone_across_it_is_bounded`
+  replaced on purpose by `a_circles_level_from_a_cone_across_it_is_bounded` (same circle and
+  cone, now also at a slant: clear 1e-4 below a 200 000-point brute force's least level, below
+  1e-4 above it, undecided at a resolution of 1e-3, a spent budget an error), since the search it
+  checked is replaced.
+- sampled: none. retries: none (the halving is a refinement by a stated bound). slow-downs: none
+  (the measured cases above all drop). solidcore bugs: none recorded (the pin's refusals at 60°
+  and 70° past the event are refusals of valid input; no catalogue entry made, for the
+  coordinator to judge). pin-shape: none.
+- Left: tori (parity); round or NURBS lenses whose meet is not a circle.
