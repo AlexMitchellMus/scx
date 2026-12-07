@@ -54323,6 +54323,46 @@ the vertex of each (`survivor_end`, `deleted_end`).
 - Ledger: 16 rows moved (8 replaced to nurbs_invert, 4 cone rows not-needed/replaced, 2 implicit not-needed, 2 implicit replaced), about 1,850 pin loc.
 - sampled: none. retries: none. slow-downs: none (tests only, no kernel code). solidcore bugs: none. pin-shape: none.
 
+## ssi-twist-perf2 slice 1 as built (12-06, area-ssi-twist-perf2-1): SD48, the twisted strip's boolean under 1.5x the pin, kept hulls typed
+
+Takes over ssi-twist-perf1's branch (area-ssi-twist-perf1-1, accepted in substance), rebased on main after SD47 (check-cross-perf1 slice 1: the general intersector reads the hulls over each ask's spans, `Surface::hulls_over`), with the kept-hulls cache made typed (coordinator ruling 12-07: no `OnceLock<Arc<dyn Any>>` with a downcast).
+
+SD48: the rig's twisted strip (ssi21, PF72) built at the pin's volumes but its boolean cost up to 2.8x the pin's. Profiled (ssi-twist-perf1): three places each did the same work again. Three changes, each giving the same bits:
+
+- **Implicit fits read a few cells first (`scx_ssi::general::algebraic::Fitter::next`).** The tangent pairs go to the pin's fitted-form step, which raises both patches' monomials a degree at a time (up to `MAX_DEGREE`) and takes a null vector from every stride-th row, about four a column, before the full rows. The strip's offset walls are fitted nets of 832 cubic cells with no form of low degree: every cell was raised at every degree to be turned down from the rows of about one cell in six. Now the strided rows are read first from the cells that hold them (`Fitter::strided`), each one degree short with the row's coefficient of the last product read alone (`scx_algo::bernstein::Bernstein2::mul_coefficient`: the same terms summed in the same order as `mul`, so the same bits); every cell is raised only where those rows give a null vector. Same rows, same answer.
+- **A NURBS surface keeps its certified hulls (`scx_nurbs_surface::NurbsSurface::hulls` / `hulls_over`).** The boolean's edge-face intersections (`nurbs_hits::intersect_core`) and the SSI surveys asked the same faces' hulls 16 to 28 times each, and each call blossomed them again. See "Typed cache" below.
+- **`Bernstein2::mul_within`** scaled each factor into a vector collected from a flattened iterator, which grew by reallocation; now one allocation of the known size, the same products in the same order.
+
+**Typed cache (the choice, analysis and adversarial pass).** `Hulls` lived in scx-surface, which depends on scx-nurbs-surface, so a cell on `NurbsSurface` could not name it (perf1 erased the type). Options:
+- (A, taken) Move the certified Bézier extraction (`bezier`: `Patch`, the error-bounded blossom steps `up`/`at`/`lerp`/`mid`, `spans`, `patches`, `patch_at`, `patches_over`) and the hulls made from it (`hull`: `Hull`, `Hulls`) down into scx-nurbs-surface, unchanged; scx-surface re-exports `Hull`/`Hulls` and its inversion and certificates import the blossom steps from there. The cell is `OnceLock<Option<Arc<hull::Kept>>>` beside the patch tree: one type, no miss path.
+- (B) A typed cell owned by scx-surface: either `Surface::Nurbs` carries an scx-surface wrapper around the net (about 900 match sites on `Surface::Nurbs(..)` change, and every maker builds the wrapper) or a side table keyed by the net's address (global mutable state, entries outliving or aliasing surfaces). Rejected: churn with no gain over (A), or shared state.
+- (C) A cache type parameter on `NurbsSurface<D, C>`: infects every user. Rejected.
+- Adversarial against (A): (1) scx-nurbs-surface's public surface grows by the blossom steps and `Patch`'s fields; they are the error-bounded extraction its patch tree already describes, documented, and scx-surface was their only reader. (2) The cell sits on `NurbsSurface<D>` for every `D` and is filled only for `D = 3`: an empty `OnceLock` on the others. (3) The hulls now outlive one call: about 0.8 KB a bicubic patch kept with the surface (a 16384-patch net about 13 MB once fully asked). (4) A whole-surface build where SD47 built one ask's spans would undo SD47 on transient surfaces: measured, it did (first cut kept a whole grid: `rig_1207_after_boss_round_asks_apart_are_not_made` 105.76G -> 121.38G; the probe showed 276 whole builds, mostly of short-lived 1948-span nets). So the kept grid is lazy per rectangle: `hulls_over` builds only the rectangles meeting its box (`patch_at`, as SD47), each kept; `hulls` fills the rest in one pass (`patches`) and makes the whole `Hulls` from the same `Arc<Hull>`s (no copy of the points; `Hulls` now holds `Arc<Hull>` cells). (5) Bits: the moved code is unchanged; `patch_at` is bit for bit `patches` (SD47's test), and a new test checks the kept route against the blossomed route over several boxes and whole. (6) scx-check's `as_asked` copies a blend face's net for each pair; it now copies with `clone_with_hulls` (the grid is set up on the face's own net first), so the pairs of one face share each rectangle's hull.
+
+Procedural surfaces are unchanged: `Surface::hulls` / `hulls_over` build their nets' hulls with the bound at each call (`Hulls::of_net`, `Hulls::of_net_over`).
+
+Cost, the boolean op alone (instructions:u, one pinned core, best of 3; the run less the same run without the op, no volume in either), scx main 86a0f33af -> branch, against the pin 303f928276 (`ssi21-pinprobe`, the same less-the-skip method):
+
+| angle | op | main | branch | pin | branch / pin |
+|---|---|---|---|---|---|
+| 89.9 | intersect | 17.90G | 9.26G | 7.46G | 1.24x |
+| 89.9 | union | 17.92G | 9.27G | 9.69G | 0.96x |
+| 90 | intersect | 9.80G | 6.78G | 7.33G | 0.92x |
+| 90 | union | 9.79G | 6.78G | 9.67G | 0.70x |
+| 60 | intersect | 9.32G | 6.56G | 10.59G | 0.62x |
+| 60 | union | 9.33G | 6.57G | 12.77G | 0.51x |
+
+(Main here already has SD47, which took 89.9 intersect from perf1's 20.93G to 17.90G.) Every SD48 case is under 1.5x the pin: SD48 is done.
+
+SD47's tests (whole test, instructions:u, one pinned core, best of 3), main 86a0f33af -> branch: `rig_1207_after_boss_round_asks_apart_are_not_made` 105.76G -> 103.99G (0.983x); `rig_1207_r0_5_blend_pairs_banded_on_their_nets` 56.45G -> 54.98G (0.974x); verdicts unchanged (the tests pass). `rig_021_blend_faces_are_asked_as_their_nets` not measured.
+
+Volumes, main and branch, bit for bit: 400.0147476479152 / 34030.13981215613 (89.9), 400.0141380195131 / 34030.14042178451 (90), 461.94393792764146 / 33968.21062187641 (60).
+
+Tests: scx-algo `bernstein_algebra::a_products_coefficient_alone_has_the_whole_products_bits`; scx-ssi `general::tests::algebraic::the_strided_rows_read_alone_are_every_cells_rows_a_stride_apart`; scx-surface `hull::tests::hulls_are_kept_and_shared_by_clones`, `hull::tests::hulls_over_from_the_kept_hulls_are_the_blossomed_ones` (new: the kept route equals the blossomed route bit for bit over four boxes and whole). perf1's `patch_tree::tests::a_derived_value_is_built_once_and_shared_by_clones` is not carried: the type-erased cell it tested is gone (on purpose). None removed from main. The rig's `a_twisted_strip_joins_and_meets_its_turned_copy` passes unchanged.
+
+No pin function ported (a speed fix of ported code): no ledger key moves.
+
+retries: none (the kept hulls are a cache; `hulls` fills unbuilt rectangles from one pass over the net, the same bits as each alone; no route depends on a failure). slow-downs: none measured (table); kept hulls hold memory with the surface (above); corpora not measured (batch case-cost). sampled: none new (the fitted form is `Owed::FittedForm` as before). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-1 slice 1 as built (12-06, area-ledger-blend-1-1): closed-edge law ends apart (pin #3452)
 
 - pin `blend_refusal::law_ends_apart` and `FilletSession::refuse_law_ends_apart` -> `scx_blend::law_split::ends_apart` (whole). A radius law on an edge closed on itself whose start and end radii stand apart by at least the body's intersection tolerance (`Resolution::xsect`, the pin's `xsect_tol_3d_of_brep`), after sixteen eps of the larger radius for rounding, is refused before the trace as `SizeError::LawEndsApart { edge, start, end, tolerance }` (in `TraceError::Size`, `InsertError::Plan`). Called in `blend_asked` beside `law_split::zero_ends`. A law the edge's map does not take, non-finite radii and chord-width laws are left to the trace (the pin's laws are radii).
