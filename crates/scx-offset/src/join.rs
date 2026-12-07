@@ -312,7 +312,13 @@ fn joined(
                 crate::standing::without(body, &on.ok_or_else(refuse)?, d, cx, extend)?
                     .ok_or_else(refuse)
             }
-            None => extend(body, cx),
+            // A move that refuses with a plain hole opening on a moved plane is made again
+            // with the holes filled first and drilled again after; that failing too, the
+            // first refusal stands (the pin's #24675 retry, `crate::holes`, Owed::PinRetry).
+            None => match extend(body, cx) {
+                Err(first) => crate::holes::without_holes(body, asks, offsetting, first, cx),
+                made => made,
+            },
         },
         Join::Round => crate::round::round(body, asks, cx),
     }

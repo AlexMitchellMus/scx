@@ -122,7 +122,9 @@ fn as_nurbs(body: &Brep, f: FaceId) -> Brep {
     );
     let image = face.surface().to_nurbs(&over).unwrap();
     let mut draft = body.clone().into_draft();
-    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    // periodic where its ends are one curve and join smoothly, as every NURBS face scx makes
+    // or reads is (`scx_make`'s face surface, the importers)
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image).with_smooth_periods());
     draft
         .finish(&Document::default())
         .map_err(|u| u.cause)
@@ -401,7 +403,6 @@ fn a_round_tangent_on_four_sides_is_read_along_its_length_and_comes_off() {
 /// The wall of the cylinder as its NURBS image (a closed surface, its seam at the piece\x27s end)
 /// under the rounded rim: the ring comes off to the sharp cylinder, volume pi r^2 h.
 #[test]
-#[ignore = "PF1827"]
 fn a_ring_beside_a_nurbs_cylinder_wall_comes_off_to_the_sharp_cylinder() {
     ring_with_nurbs_side(p(-5.0, 0.0, 2.0));
 }
