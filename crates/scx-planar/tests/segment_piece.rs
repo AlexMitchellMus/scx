@@ -4,6 +4,8 @@
 //! `a_trim_starting_near_a_coordinate_turn_keeps_its_source_in_both_directions`) read on the
 //! containment itself, plus the edges of its contract.
 
+#![allow(clippy::panic)]
+
 use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::Segment;
 
@@ -16,7 +18,10 @@ fn span() -> Segment {
 }
 
 fn part(s: &Segment, a: f64, b: f64) -> Segment {
-    s.part(a, b).expect("a proper part of a cubic")
+    let Some(piece) = s.part(a, b) else {
+        panic!("a proper part of a cubic");
+    };
+    piece
 }
 
 /// Pin `a_cubic_cut_by_a_sketch_crossing_keeps_its_source`: a trimmed span is a piece of
@@ -39,7 +44,7 @@ fn a_trimmed_cubic_is_a_piece_of_its_span_either_way_round() {
 #[test]
 fn a_trim_starting_near_a_coordinate_turn_is_found_in_both_directions() {
     let span = Segment::cubic(p(0.0, 0.0), p(1.0, 0.125), p(1.0, 0.25), p(0.0, 0.375));
-    let piece = part(&span, 0.5 + 2_f64.powi(-30), 0.875);
+    let piece = part(&span, 0.5 + 1.0 / 1_073_741_824.0 /* 2^-30 */, 0.875);
     assert!(span.contains_piece(&piece));
     assert!(span.contains_piece(&piece.reversed()));
 }

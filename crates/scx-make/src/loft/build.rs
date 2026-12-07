@@ -379,6 +379,9 @@ pub(super) struct Plan {
     pub(super) crossings: Vec<Vec<Crossing>>,
     /// Each section's given segments under each wall ([`LoftFaces::sources`]).
     pub(super) sources: Vec<Vec<Vec<usize>>>,
+    /// What the match owes for a retry it took (`Matched::retried`); the caller with the
+    /// operation's `Cx` owes it.
+    pub(super) retried: Option<Owed>,
     res: f64,
 }
 
@@ -502,6 +505,7 @@ impl Plan {
             placed,
             joins,
             crossings,
+            retried,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -532,6 +536,7 @@ impl Plan {
             apex,
             crossings,
             sources,
+            retried,
             res,
         })
     }
