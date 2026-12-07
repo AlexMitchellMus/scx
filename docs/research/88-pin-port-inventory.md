@@ -57085,3 +57085,11 @@ pin-shape: none. `p1::edgeuse_across_collapsed_face` keeps partial (its earlier 
 - `offset_geometry_creation::OffsetExecutive::strip_rails` and `OffsetGeometryCreation::collapsed_rail` (#25318 / #17130, pin 3a1013522d): replaced by the strip's deletion before the offset (`scx_offset::strip`, `drop`), as `edgeuse::strip_rails` (ledger-offset-11 slice 1). scx has no mating across a collapsed face and no rail lookup.
 - Dropped as duplicates of ledger-offset-10 slice 1 (4d22e5c1): this builder's `edge_level_range` and `holes::cylinder_of` code. Dropped as already decided by ledger-offset-11 slice 1: the `Radical` rows.
 - tests: none (ledger only). sampled: none. retries: none. slow-downs: none (ledger only). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-12 port slice 2 as built (12-07, area-ledger-offset12-2, ledger only)
+Read against the pin, branch by branch, for the offset_faces rows left partial after the re-pin.
+- `offset_faces::first_closing` -> `scx_offset::passes::first_closing`: ported. Plane and (#26099) cylinder levels, the neighbours across the moved faces' edges, the meets-staying bound. The #26575 delta is the cylinder level (swap-offset9 slice 1). scx decides the events up front (PF875).
+- `OffsetFacesExecutive::move_faces` -> `scx_offset::passes::squeezed`: replaced, as `move_by`. The pin's passes are decided up front (closing faces and landing planes deleted, one move). Dispatch: the pin's callers (`follow`'s `Move::By`, the plain-hole retry) reach it in scx through `join::extend_resolved`.
+- `OffsetFacesExecutive::move_onto` -> `scx_offset::draft::draft_faces` (was `blends::follow`): still partial. The #25783/#18252 passed feature, the #26171/#26102 exclusion of followed blends, #25310 reached features and the round's standing features are all in `draft`. Left: the pin takes off every feature standing on a plane that stays (#24990) up front; scx takes off only those over the round, and the rest through its own retry (`Owed::ScxRetry`, RD54, PF1879).
+- `OffsetFacesExecutive::offset_faces_editing`: still partial. The #25990 delta (#24675 plain-hole retry, RD70) and #22810 are in. Left: a NURBS hole wall (`holes::cylinder_of`, PF1918).
+- tests: none (ledger only). sampled: none. retries: none new (RD54, RD69, RD70, RD71 named only). slow-downs: none. solidcore bugs: none. pin-shape: none.
