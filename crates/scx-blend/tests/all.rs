@@ -159,6 +159,7 @@ mod roll_on;
 mod roll_over_certified;
 mod roll_over_narrow;
 mod roof_cap;
+mod round_fades;
 mod round_tangency;
 mod rounded_foot_volume;
 mod run_on;
