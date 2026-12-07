@@ -50468,6 +50468,43 @@ slice 2). t_rig passes locally (no line worse).
 sampled: none. retries: none. slow-downs: none measured (the bound is a fold over four points
 in place of none; the line test runs as before). pin-shape: none. solidcore bugs: none.
 
+## make-rev1 port slice 2 as built (12-07): PF1680, where a drawn curve's walls part
+
+**Pin.** `create_linear_sweep` and the rotational sweeps cut a profile curve with `split`
+(`subdivide_at_discontinuity` at C1, angle 0.5 degrees): at every joint short of C1 with
+matching curvature. `joined_free_form` (#24004, its line test changed by #26596) then joins
+back the joints that are G1 between two polynomial pieces, neither of them straight to
+rounding. So a line or an arc next to a curved piece still sweeps into its own plane or
+cylinder, a corner still parts the walls, and a fillet rail of Hermite pieces is one wall.
+
+**scx.** `extrude_joined`, `extrude_sheet_joined` and `revolve_joined` made one wall of every
+run the caller marked. Now `scx_planar::one_wall_across` decides each marked joint the pin's
+way. The tangents must meet within 0.5 degrees (the pin's `continuity_angle_tol`). Then either
+both pieces are free-form (a cubic or a polynomial Bézier, not `Segment::is_straight` to the
+slice 1 bound), or the signed curvatures agree within the pin's G2 gap, `1e-7 (1 + max |k|)`.
+Collinear lines, arcs of one circle and an ellipse's quarters stay one wall.
+`scx_make::extrude::cut_where_walls_part` applies the rule in `ring` (every extrude) and
+in `revolve`'s loop runs. The pin's parametric C1 test has no part here: scx joins a run's
+pieces at matched speed (`joined_pieces`), so the geometric test is the same test.
+
+Mapping: `p3::sweeps::joined_free_form -> scx_planar::general::one_wall_across +
+scx_make::extrude::cut_where_walls_part (whole)`.
+
+**Tests.** `scx-make tests/drawn_curve_walls.rs` ports the pin's six tests in
+`solidcore-sweep sweep/api_brep.rs`: the C1 S-curve (1 wall), the short bent piece (#26596,
+1 wall), the straight piece between curved ones (3 walls), the speed jump at a tangent joint
+(1 wall), the line and tangent arc in one rational spline (2 walls), and the triangle of
+straight cubics (3 walls, 5 faces). Two tests were changed on purpose. Their joints are now
+cut, so each was redrawn to keep what it proves.
+`extrude_runs::an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree`: the cubic now leaves
+the arc with its curvature (inner point (0, 8.8), was (0, 7)), so the arc and cubic stay one
+run. `revolve_runs::an_inner_control_point_on_the_axis_is_refused`: the two cubics now meet
+along the axis (G1), where they used to meet at a corner. scx-planar, scx-offset pf88_named
+and t_rig pass locally (no rig line worse).
+
+sampled: none. retries: none. slow-downs: not measured. The rule adds work at each marked
+joint: two derivative pairs, and for two free-form neighbours a line test of each (at most
+MAX_BEZIER_CTRL points). pin-shape: none. solidcore bugs: none.
 ## boolean54 port slice 1 as built (12-06): PF746 re-check, arc kind
 
 Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves a shared piece's pcurve onto A's edge only for two lines or two equal curves, so another shared edge of a procedural face of B (an arc or a helix on another parameter) would be `Unsupported(Pcurve)`.
@@ -50477,6 +50514,74 @@ Branch `area-boolean54-1`, test only. PF746 said `imprint::Build::carried` moves
 **Helix kind: blocked earlier.** A shared helix edge needs two threads overlapping along one helix. Thread A is the MK6 square thread, one turn. Thread B is A turned by pi or pi/2 about the axis and raised to match. scx refuses before imprint: at a half turn, stage 2's edge-on-wall test gives `Nurbs { EdgeSurface }`; at a quarter turn, the coincident screw walls give `SsiPair { Procedural, Procedural, Untraced }`. The pin builds all 24 runs (pieces and joined, union, intersection and subtraction, both orders; union `51.836` = 1.5 x 11 pi and `43.197`). Filed as PF1684, the next slice of this area. On the way: a rod entering the round thread's first part is `SsiPair { Cylinder, Procedural, Uncertified }` in scx, and the pin builds it (union `8.71816`). That is PF1685, for an SSI builder.
 
 **Test** (`scx-make/tests/screw_boolean.rs`): `a_rod_on_a_round_threads_start_face_shares_its_rim` has four seam pairs x four runs and takes 35 s locally. It passes on main as it stands. No test is removed. No ledger keys change: the pin has no `carried`, because SMLib keeps each operand's pcurves.
+## shell-tan1 port slice 1 as built (12-06, area-shell-tan1-1): PF770, #24797's chamfered hole shells
+
+**Case.** The pin's `cube_with_fillet_punctured_by_chamfered_hole_shells_closed_and_open` (#24797): a 100 block, one top edge rounded by 30, a radius 25 hole through the round at y 40 or y 45, its upper rim chamfered by 10, shelled 2 inward closed and open at the bottom. On main both chamfers build (the pin's volumes) and both shells are refused `Unsupported(Blend { NotExact })` at the chamfer's blend face.
+
+**WIP, not ready (12-07).** The widened crease route (a net beside a closed form) breaks #21215 (`offset_tube_flare`, t 2 built at the pin's volume and t 6's named refusal): edge 10, the tube's cylinder beside the flare's loft net, touch-ended, now goes to the stations, whose stations behind the touch end (run back by the extension margin) do not settle (`station` Newton, the first behind station), so the shell is refused `Join { edge 10, Crease }`. On main the replacement's trace meets it. The fix needs the behind run decided from the geometry (past a touch end a cylinder and a net may part rather than cross), not a fallback to the trace.
+
+**Route (the pin's).** The pin offsets a `ProceduralBlend` face as its net (`OffsetExecutive::get_create_extended_surface`, `replace_implicit_offsets`: the blend's net is its B-spline). scx now does the same for a chamfer (a chord section) asked itself at its supports' distance: `crate::blends` passes it to the ordinary face route and `read_nets::read` puts it on its certified net. A chamfer not asked, and a smooth round, stay `NotExact` (offset_blends' refusal is unchanged).
+
+scx parts the rim's chamfer where its rails leave the flat top for the round (13 faces against the pin's 11): two cone parts on the flat top, a blend part over the round, and two short blend parts between. Two kinds of edges between the parts needed the shell's join:
+- **Cone part beside a blend part** (edges 37, 39): a crease, about 2.4 degrees at the top rail (the top rail turns where the support changes from plane to round), tangent at the hole rail. Its offsets cross at a vanishing angle there, the same shape as PF1511's tangent-ended creases between two nets. `stations::creases` now takes a crease between a face on a net and one on a closed form (the closed form is its own exact offset; `join::replaced_on_nets` passes them, with their extension margins), met at stations as PF1511's. This is the PF1511 route widened, not a new one.
+- **Blend part beside blend part** (edges 40, 41): tangent along a ruling (moves agree to 1e-12 at every station). Their offsets touch along the moved ruling, which is no line on a non-developable net, so `smooth::moved_edges` (lines and circles only) leaves it, and the general method cannot trace a touch (`Untraced`). The pin carries such an edge as a tangent sector (`EdgeuseOffset`: the edge moved, never met). `stations::smooth_image` now carries it: where the faces' moves agree at both ends and at every station, the moved edge is interpolated by a cubic through its stations, doubling until the stations between lie within the approximation tolerance (refinement by a stated bound, not a retry), each station checked on both exact offsets; recorded Sampled, `Owed::CreaseStations` (the same proof owed: the cubic between its stations). Moves that part between the ends are left as before (no smooth edge).
+
+**Results.** y 40: both shells build, scx-check Solid, closed minus open = the bottom slab to 5.5e-6 (the pin's check). Counts (25, 67, 44) closed and (24, 64, 42) open, against the pin's (22, 56, 36) on its 11 faces: the parts' offsets are faces. A difference by choice, not a gap: scx parts the chamfer at its rails' change of support (main's chamfer already counts (13, 33, 21) against the pin's (11, 27, 17), `rim_chamfered`), and the shell follows the parted input. Closed shell volume 133626.8345. y 45: the replacement builds the closed shell in about 10 s, then the gate's faces-cross check comes back undecided after about 440 s and the shell is refused `Exhausted` (main: `NotExact` in 0.7 s). Its test stays ignored under PF1677 (tier P) with the counts it should have.
+
+**Tests.** `pf87_shells::a_chamfered_hole_40_from_a_rounded_edges_side_shells` un-ignored into the slow tier (about 60 s; the pin's test, scx's counts); `..._45_...` stays ignored (new reason); `stations::tests::a_smooth_edge_moved_alike_is_carried_onto_both_offsets` (unit: a plane and a cylinder tangent along a line, carried; parting moves left). No test is removed.
+
+**Mapping.** pin `OffsetExecutive::get_create_extended_surface` / `replace_implicit_offsets` (ProceduralBlend as its net) -> scx_offset read_nets::read + blends::found (whole for chords; smooth sections still refused). pin `EdgeuseOffset` tangent sectors on a spline edge between nets -> scx_offset stations::smooth_image (partial: an edge tangent all along). `curved_corner_split` already ported (scx_local replace split); `move_curved_edge_end` not needed for y 40 (not ported; ledger unchanged).
+
+sampled: stations.rs smooth_image, Owed::CreaseStations, #24797 y 40 edges 40 and 41 (the cubic between stations; the moved ruling has no closed form on a net, and a proof needs the nets' certified distance along it: not tried). The y 40 creases 37 and 39 land on the existing PF1511 stations site (same tag). retries: none (smooth_image's doubling refines by its stated bound and refuses where it stops improving, as station_meet's). slow-downs: #24797 y 45 refused case 0.7 s on main -> about 450 s (refused Exhausted at the gate's faces-cross check instead of NotExact at the start), not fixed: SD106, follow-up PF1677; y 40 now builds (pin op not measured). pin-shape: none. solidcore bugs: none.
+
+## shell-tan2 port slice 1 as built (12-06, area-shell-tan2-1): PF770, #24797's chamfered hole shells, finished
+
+Continues shell-tan1 slice 1 (the section above, its WIP commit rebased onto main) and clears its blocker.
+
+**The blocker.** With the crease route widened to a net beside a closed form, #21215's edge 10 (`offset_tube_flare`, the tube's round cylinder beside the flare's round loft net, its moves agreeing where both touch the side x = 100) went to the stations, and t 2 (built at the pin's volume on main) and t 6 (its named refusal) were refused `Join { edge 10, Crease }`. Probed: past the touch end the two offsets do cross (in the station plane 2.4 behind the touch point the height difference changes sign), but the run back by the extension margin goes along the edge's end tangent while both offsets curve away from it (radius 6 after the move), so the meet there lies past the flare offset's extended domain (`u` 2.66 against its least 2.7525) and its Newton start clamps; past the other end the same happens (`u` 4.31 against 4.2475), and the cubic's deviation stops falling (3.4e-3 at 64 spans each way).
+
+**Decided from the geometry.** The touch end of edge 10 is a vertex whose faces all move alike (the tube's round, the flare's round and the side are tangent there), so it goes to its image (`smooth::vertex_images`, row PF6) and every offset passes through it: the meet ends at the image, and nothing round the vertex cuts it past the touch point. The run back through the node is for the other kind of touch end, where a face round the vertex is not tangent and its offset cuts the meet past the touch point (16806: the cylinder 0.15 past it). So `stations::creases` now leaves a crease whose touch end is an image vertex to the replacement's march, where that touch end is a proved one (row PF1102), as on main. Decided up front from the vertex, not after a failed station: no retry. #24797 y 40's creases 37 and 39 (cone part beside blend part) touch at the hole's rail, where the hole's cylinder is not tangent, so they keep the stations. Doc of `creases` updated to the three cases (smooth both ends, touch at an image, touch with the meet run on).
+
+**Open (not hit by any test now).** `Far::Past`'s run past a transverse end, and the run back, go along the source crease's end tangent by the faces' extension margin, measured on the base faces; a face whose offset curves away from that tangent (an inward offset of a round) may not reach that far, and the stations then leave its extended domain. No case reaches it after this slice; if one does, the run wants bounding by both offsets' reach along it (a geometric bound, not a cut at the first failing station).
+
+**Results.** t_rig `SCX_RIG_ONLY=shell` (209 shell lines plus the 09-shells-and-offsets ladder): blessed, no line changed against rig_count.txt (16806 still built truth). scx-offset's whole test program passes (540, 18 ignored), and `offset_tube_flare` t 2 (the pin's volume, 30/78/50) and t 6 (its refusal at edge 16) as on main; `pf87_shells::a_chamfered_hole_40_from_a_rounded_edges_side_shells` (slow tier) passes in about 26 s.
+
+**Cost** (instructions:u, one pinned core, best of 3; op = the run minus the run stopped before the op): #24797 y 40 closed plus open shells, the pin 149.18 G (157.23 G - 8.04 G, `shell` with its own proof), scx 464.40 G (470.81 G - 6.40 G, `shell` with its own gate, the test's extra check left out), 3.11x the pin. y 45: refused Exhausted after about 450 s (main: NotExact at once), SD106 / PF1677 as shell-tan1 declared. #21215 t 2: edge 10 back on main's route; not measured.
+
+**Mapping.** pin `p1::OffsetExecutive::replace_implicit_offsets` (a ProceduralBlend offset as its net) -> scx_offset read_nets::read + blends::found (chord sections asked themselves; ledger note added). pin `step_gaps::OffsetExecutive::move_curved_edge_end` -> not needed for y 40 (still not-ported; ledger note added). Edge 10's touch end -> scx_offset stations::creases leaves it to scx_local replace's march (as main).
+
+**Tests.** No new test in this slice: `offset_tube_flare`'s two tests are the blocker's own cases (now passing as on main), and the 16806 rig line covers the run-through touch end. No test removed.
+
+sampled: no new site (shell-tan1's stations.rs smooth_image and the PF1511 station_meet site, both Owed::CreaseStations). retries: none (the image test is decided before any station is solved). slow-downs: #24797 y 45 refused 0.7 s -> about 450 s (SD106, PF1677, declared by shell-tan1, unchanged); #24797 y 40 built at 3.11x the pin's op (464.4 G against 149.2 G), mostly the certified offset nets' interval enclosures (`scx_nurbs_surface::enclose`, about 60% of samples); not tried further (SD110, docs/13 entry). pin-shape: none. solidcore bugs: none.
+
+## PF1541 check20 slice 1 as built (12-06, area-check20-1): crease tubes, tubes on closed surfaces
+
+**Re-measure by bucket (main aefab8891).** Same bodies as check18 (rig dump, `Scope::Full`, budget 2^24), with each side of every shared edge traced through `band_of` (local only). check18's "crease" bucket is mostly something else:
+- 23077 (x2 bodies, pairs 0x4 and 1x5 each): Sphere x NURBS creases at 90 degrees, accuracies 8e-8. The sphere side's pcurve runs through its box (0.038 off the side, band 1.9e-4 wide) on a surface closed in `u`, so it had no tube. The NURBS wall beside it is narrower (0.031 mm across) than the crease's reach, and a crease band was not cut to `WIDEST`. Pair 1x4 shares only the two vertices.
+- 16806 x4: NURBS x NURBS creases at 115 degrees. One face's accuracy on the edge is 1.01851e-5 against an allowance of 1.01852e-5, so no band route can prove the pair, through the edge or through the images. This is PF1511's crease accuracy (ruled route A, exact crease curve), not a check gap.
+- 15513 x3: smooth joints (theta about pi) of thicken nets, side bands, accuracies 5.4e-6 to 1.05e-5. This is the 4567-rim class: the image link is taken, and where `images_apart` proves the gap (3.3e-6), the gap plus the side's own accuracy is still over 1e-5. Accuracy-bound.
+- 4492 result: Cylinder x Cylinder crease at 120 degrees. Both pcurves run through their boxes (3.0 off the side) on closed cylinders.
+
+**What.** `scx-check` cross/band.rs and band/tube.rs:
+- A tube is laid at a crease as at a smooth joint. The tube's proof never reads the angle, and the Cramer bound at a crease is the side band's own.
+- On a surface closed in `u` or `v` (tube module doc, "Closed surfaces"), the region is the union of the loops' region moved by whole periods. So the tube's claim "no other boundary piece meets the segment" is also checked for every boundary piece moved by each whole period that brings its box to meet the piece's hull `H`, the edge's own pieces in `T` included. That is `lifts`: the moves are counted from the boxes, each moved box is widened by its rounding, and where `H` spans a period the piece is not banded. `contains_uv` already reads lifts for the far-side test.
+- A crease's band is cut to `WIDEST` of the box, as a smooth joint's is. The proof holds at any width, and at the cut a crease band still reaches hundreds of allowances from the other face (23077's wall).
+- No constant, tolerance or budget changed, nothing sampled, no pin function (the pin's check has no face-crossing test).
+
+**Moved (rig dump, 2^24).** 4492 result: SsiRefused x1 -> clean. 23077 and 23077-r50 results: x3 -> x2 each (1x5 proved). No other body's findings changed (1525, 15513 x3, 16806, 4567 x2 the same).
+
+**Left on 23077 (0x4 and 1x4).** Both refuse at the vertex where faces 0, 1 and 4 meet (beside the sphere's seam). The tube drops an end run of 0.52 mm there (n = 16), so the corner ball is asked, and `corner::local` returns Open: the wall meets the sphere square, so it is not a graph over the sphere's tangent plane (`meet_reach`'s height Hessian is None). The corner ball is built for near-tangent corners. A transversal-corner rule (faces crossing at an angle at V meet near V only along their shared edges) would be a new design: asked of the coordinator.
+
+**Cost** (whole `Scope::Full` check of the saved body, instructions:u, one pinned core, best of 3, budget 2^24, main -> branch):
+- 4492 result: 0.04 G -> 0.94 G (the pair refused at once on main and is now proved);
+- 23077 result: 12.17 G -> 15.92 G (1.31x); 23077-r50 result: 11.94 G -> 15.38 G (1.29x);
+- 16806 result: 202.48 G -> 229.11 G (1.13x): its plane x loft crease pairs (0x7, 0x9, decided on main too) are now asked around a tube, 0.09 s -> 0.6-0.67 s each;
+- 4567 result: 242.60 G -> 248.79 G (1.03x); 4567 input, 1525 result, 15513 out result: unchanged.
+- rig 021 (`t_rig::rig_021_blend_faces_are_asked_as_their_nets`, the round then `faces_cross`, whole test): 67.72 G -> 93.52 G (1.38x). One of its two refused blend pairs now has its crease banded by a tube and is asked as nets: still refused, `Unresolved` where it was `Procedural` (test updated to one of each; undecided count unchanged, 2).
+`// perf:` at the tube choice in `band_of`. Corpus not measured (batch case-cost).
+
+- Tests: `cross::band::tests::a_crease_on_a_closed_surface_is_banded_by_tubes` (testkit `cut_sphere`: the cut's crease on a closed sphere and on the disc gets two tubes); `cross::band::tube::tests::a_boundary_piece_a_period_away_is_lifted_onto_the_tube` (a piece beside `u = 1` is lifted onto `H` beside `u = 0`, one in the middle is not, `H` spanning a period is refused, no lift without a closed axis). scx-check's tests all pass. Changed: `t_rig::rig_021_blend_faces_are_asked_as_their_nets` expects one Procedural and one Unresolved refusal (was two Procedural). None removed.
+- retries: none (the tube is chosen from the geometry up front; a tube not proved leaves the pair asked whole, as for any unproved band). slow-downs: as in Cost (16806 1.13x, 23077 1.29-1.31x, rig 021 test 1.38x, 4567 result 1.03x, 4492 0.04 G -> 0.94 G now decided); corpus not measured (batch case-cost). sampled: none. solidcore bugs: none. pin-shape: none.
 ## blend-ball3 port slice 1 as built (12-06, area-blend-ball3-1): PF1682, an equal chamfer's ball wider than a face
 
 **Cause.** pt-b1e4915796024ddd (the pin's `open_shaft_flat_end_refusals_name_the_interior_peak_that_fits`, an equal chamfer of 2 on the open shaft's flat side edge) was `unsupported` at `trace_station`. The chamfer's offsets at its measured wedge (about 152 degrees there) are 8.124, wider than the shaft's radius of 5, so the trace's first station finds no section on the cylinder. `first_station` names a ball wider than a face by its definition (`wider_than_a_face`, the pin's `ball_wider_than_a_face_along_the_edge`) only for `Section::Circle`, so the chamfer fell through to the bare station error. The ball scan (PF1292) adds nothing there: it is seeded from that same first station.
@@ -50574,3 +50679,27 @@ Builder blend-touch1, branch `area-blend-touch1-1`. Row PF575 (LP1-NG7's third g
 **Checks.** scx-blend whole test program 1349/1349; t_rig (`rig_corpus_progress`, the gate against rig_count.txt) pass; clippy -D warnings, fmt.
 
 retries: none (the across-seam bracket is a route chosen from where the nearest sample lies; nothing is tried again). slow-downs: +8.3M instructions per meeting found (+3.6% on the boss test), declared above; case-cost not run (per gate batch, by the coordinator). sampled: none new; overlap meetings owe the existing RailMeetings (PF853). solidcore bugs: none. pin-shape: none.
+
+## blend-pt5 slice 2 as built (12-06): PF1602, a periodic NURBS support unrolled for a rail's run-on
+
+**Cause (pt-72731fcb, pt-7985d500).** Edge 13's round runs on before its start (t from -0.30), and its rail on support face 4 crosses that NURBS surface's v=0 domain end, where the net has a period. A station's point evaluation wraps across the period, but a rail span's `Patch` is homed on one knot span, and `in_piece` treats only interior knots as piece bounds. So past the end the span was enclosed on the first piece's polynomial continued: a sheet off the surface. The traced rail differed from certified stations in v only, by 1.3e-4 at v=-0.0075 (growing quadratically), and lay 0.37 mm from the net row at the run's start. The row was right; the rail was wrong, and was refused `geom_rail_off`.
+
+**Fix.** trace.rs unrolls a NURBS support with a period along its exactly closed axis (`unroll::unrolled`), as it already did for a face whose own seam the rails cross (BL45f). The domain end becomes a knot line, and the march crosses it with a RailJoint. `Owed::TraceAtSeam` is still owed only for a seam the rails must cross (`by_period` flag). The mixed 3x2 corner's `UnblendedNotLine` refusal is now classed Unsupported: it is a route not built yet (the pin builds over a curved unblended edge), as PF1613's grazing mitre is.
+
+**Result.** 72731fcb and 7985d500 move from rail_off to the mixed corner at v8 (unsupported, blend_corner_solve). pt-629037fc builds certified at the pin's volume; before, it was built sampled, owed RibTrace. Fillets pin work over 1088 built calls: +0.014%.
+
+**Tests.** t_fillets `a_rail_run_on_across_a_periodic_net_s_end_stays_on_it`, and the count file (3 lines). retries: none. slow-downs: none. sampled: none new (one fewer). solidcore bugs: none. pin-shape: none.
+
+## blend-pt6 slice 1 as built (12-06): PF1602, the period unroll narrowed to a run on that reaches the domain's end
+
+**Why.** blend-pt5 slice 2 unrolled every NURBS support with a period along its closed axis. That was too broad, and CI failed on two tests: (1) scx-blend `nurbs_support::a_rim_round_on_a_side_with_its_period_is_the_exact_torus`: the side stands for its cylinder (`rims.analytic`), but an unrolled support is no longer its own, so the stand-in was lost and the round was traced (TraceAtSeam) instead of the exact torus; (2) scx-offset `pf88_named::a_closed_shell_of_a_rounded_notched_spline_prism_names_its_refusal`: CornerSolve { v2, NotNet { edge 1 } }.
+
+**Fix.** trace.rs unrolls a support for its period only where (a) the plan does not read the face as a quadric (the analytic stand-in is kept), and (b) a rail run on past an open end of the edge may reach the domain's end: `runs_to_end` checks whether an open end of the edge lies within the run-on's reach (WR-609's reach plus the feet's setback) of the box of the net's end line along the closed axis (the domain is clamped there, so that line is the end row of control points, and the curve lies in the box of that row). A run on PT10b's `on` is taken as reaching. An end line that cannot be read is also taken as reached, so the support is unrolled (the route for a run that crosses the end). This is a route chosen up front, not a retry. A run that is not unrolled but still crosses the end is refused off its support (`geom_rail_off`), as on main: never a wrong result. pf88's prism rim: the open ends at the notch lie about 38 mm from the domain end (u=0), so the supports are not unrolled. 72731fcb's edge 13 starts at v=0.06 and runs on across v=0, so it is still unrolled. Face 4's fix stands: 72731fcb and 7985d500 still reach the mixed corner (blend_corner_solve).
+
+**turn.rs.** The NotNet in pf88 was not the corner reading the support. With every periodic support unrolled (debug forcing), `net_mitre`'s `widen` of edge 1's round net fails: `extended` in v gives weight -3.8e28. That net's u domain starts at -1.2e-16: the march crossed the unrolled joint (u=0, a knot of multiplicity p) one rounding past the start, which left a sliver span about 1e-16 long, and the rational section extended over it blows up. No case reaches it with the narrowed unroll, so no turn.rs change was made. If a case does reach it, the fix belongs in the march (no span shorter than the joint's rounding), not in turn.rs.
+
+**Kept from slice 2.** `UnblendedNotLine` is classed Unsupported. pt-629037fc stays built certified (already so on main).
+
+**Census.** pin_tests: 72731fcb and 7985d500 move rail_off -> blend_corner_solve (both unsupported). The fillets corpus count file was re-blessed on 2 lines that main already gives (neither case reaches the unroll, as a debug run showed): 15858-round-circle-loft-larger-end-rim#4 sampled TraceAtSeam -> built certified; 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 owed RibTrace -> RailEnd (both still sampled). t_rig fillets/ passes.
+
+retries: none (the `ok()` on the end line's copy reads a failure as "reached", which picks the unroll route up front; no second attempt). slow-downs: one end-row copy and its box per periodic NURBS support with an open end, per trace run. Not measured: it only narrows slice 2's unroll, which measured +0.014% over all fillets calls. sampled: none new. solidcore bugs: none. pin-shape: none.

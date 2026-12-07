@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
@@ -278,13 +278,19 @@ pub(crate) fn station_meet(
 }
 
 /// The creases of `body` the extended join meets by stations (row `PF1511`, [`station_meet`]),
-/// decided up front from the geometry: an edge between two faces that both move onto a
-/// certified net (their exact offsets in `exact`), not given already (`given`), whose moves
-/// (`alongs` times the faces' natural normals) agree at one end or both, to the zone, and part
-/// between them (else the edge is smooth, [`crate::smooth::moved_edges`]). Its meet starts at
-/// such an end, exactly at the vertex moved there; the other end is the same where the moves
-/// agree there too, else the stations run past it by the shorter of the two faces' extension
-/// margins (`margins`), and the replacement meets it with the faces round that vertex.
+/// decided up front from the geometry: an edge between two faces that move onto a certified
+/// net (their exact offsets in `exact`), or one onto a net and one onto a closed form (its own
+/// exact offset, in `closed`; row `PF770`), not given already (`given`), whose moves (`alongs`
+/// times the faces' natural normals) agree at one end or both, to the zone.
+/// - At both ends: where the moves agree all along, the edge is carried, not met
+///   ([`smooth_image`]); where they part between the ends it is left to the replacement.
+/// - At one end, the touch end: where its vertex goes to its image (`images`,
+///   [`crate::smooth::vertex_images`]: every face there moves alike), the meet ends at that
+///   image and the replacement's march meets the crease, the touch end a proved one (row
+///   `PF1102`). Else the faces round the vertex may cut the meet past the touch point, and the
+///   meet runs on through it: it is solved from that end, exactly at the vertex moved there,
+///   back through it and past the other end by the shorter of the two faces' extension margins
+///   (`margins`), and the replacement meets it with the faces round those vertices.
 ///
 /// Each crease's curve runs as the old edge does, with its record: its stations' deviation
 /// plus `bound`, the nets' gap, owing `Owed::CreaseStations`.
@@ -298,8 +304,8 @@ pub(crate) fn station_meet(
 pub(crate) fn creases(
     body: &Brep,
     alongs: &BTreeMap<FaceId, f64>,
-    exact: &BTreeMap<FaceId, Surface>,
-    margins: &BTreeMap<FaceId, f64>,
+    (exact, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
+    (margins, images): (&BTreeMap<FaceId, f64>, &BTreeMap<VertexId, Point3>),
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
     budget: &mut Budget,
@@ -323,12 +329,14 @@ pub(crate) fn creases(
         if fa == fb {
             continue;
         }
-        let (Some(xa), Some(xb), Some(&da), Some(&db)) = (
-            exact.get(&fa),
-            exact.get(&fb),
-            alongs.get(&fa),
-            alongs.get(&fb),
-        ) else {
+        // at least one face on a net: two closed forms meet in closed form
+        if !(exact.contains_key(&fa) || exact.contains_key(&fb)) {
+            continue;
+        }
+        let offset = |f: FaceId| exact.get(&f).or_else(|| closed.get(&f).copied());
+        let (Some(xa), Some(xb), Some(&da), Some(&db)) =
+            (offset(fa), offset(fb), alongs.get(&fa), alongs.get(&fb))
+        else {
             continue;
         };
         let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
@@ -348,12 +356,51 @@ pub(crate) fn creases(
         let at_hi = moves(hi, Approach::Below);
         let agreed = |m: Option<(Vec3, Vec3)>| m.filter(|&(a, b)| (a - b).length() <= tol);
         let (agree_lo, agree_hi) = (agreed(at_lo), agreed(at_hi));
+        // the moves agree at both ends: where they agree all along the faces are tangent
+        // there and their offsets touch along the edge moved, which is not met but carried
+        // ([`smooth_image`]), as `crate::smooth::moved_edges` carries a line or circle
+        if agree_lo.is_some() && agree_hi.is_some() {
+            let image = smooth_image(
+                (curve, *interval),
+                &|t: f64| moves(t, Approach::Above),
+                [xa, xb],
+                bound,
+                res,
+                budget,
+                stop,
+            )?;
+            match image {
+                Smooth::Parts => {}
+                Smooth::Image(made) => {
+                    out.insert(edge.id(), made);
+                }
+                Smooth::Refused => {
+                    return Err(OffsetError::Unsupported(
+                        crate::error::OffsetUnsupported::Join {
+                            edge: Some(edge.id()),
+                            why: crate::error::JoinWhy::Crease,
+                        },
+                    ));
+                }
+            }
+            continue;
+        }
         // exactly one end where the moves agree: there the offsets touch, and the meet runs
         // on through that point to the faces round the vertex
-        if agree_lo.is_some() == agree_hi.is_some() {
+        if agree_lo.is_none() && agree_hi.is_none() {
             continue;
         }
         let [va, vb] = edge.ends();
+        // A touch end whose vertex goes to its image ([`crate::smooth::vertex_images`], row
+        // `PF6`: every face there moves alike, so every offset passes through the image) is
+        // the end of the meet, met there by the replacement's march as a proved touch end (row
+        // `PF1102`). The stations are for a touch end the faces round it cut past the touch
+        // point (16806: 0.15 past it), where the meet runs on through the node, which the march
+        // does not (#21215 edge 10, the tube's round beside the flare's, touches at an image).
+        let touch = if agree_lo.is_some() { va } else { vb };
+        if images.contains_key(&touch) {
+            continue;
+        }
         let point = |v| body.vertex(v).map(scx_brep::Vertex::point);
         let (Some(pa0), Some(pb0)) = (point(va), point(vb)) else {
             continue;
@@ -409,6 +456,112 @@ pub(crate) fn creases(
         out.insert(edge.id(), made);
     }
     Ok(out)
+}
+
+/// What [`smooth_image`] makes of an edge whose faces' moves agree at both ends.
+enum Smooth {
+    /// The moves part between the ends: no smooth edge (left to the replacement's meet).
+    Parts,
+    /// The edge moved, a cubic through its stations, with its record.
+    Image(Stations),
+    /// The cubic does not come within the approximation tolerance of the stations.
+    Refused,
+}
+
+/// A smooth edge `(curve, interval)` between two faces on certified nets, or one on a net and
+/// one on a closed form, moved by the offset (row `PF770`, #24797's chamfer pieces on the
+/// rounded edge, two nets tangent along a ruling). `moves(t)` is each face's move at the
+/// edge's parameter `t` (its distance times its natural normal there); where they agree to the
+/// zone at every station, the faces are tangent along the edge, their exact offsets `[sa, sb]`
+/// touch along `curve(t) + move(t)`, and a meet of the two would be a touch the general
+/// method cannot trace. The pin carries such an edge as a tangent sector (`EdgeuseOffset`,
+/// the edge moved, never met), as [`crate::smooth::moved_edges`] does where the moved edge is
+/// a line or a circle; here it is a cubic interpolated through the moved stations. The
+/// stations double until the moved edge at each span's middle lies within the approximation
+/// tolerance of the cubic (a refinement by that stated bound, as [`station_meet`]'s, not a
+/// retry: it stops, refused, where a doubling no longer lowers the deviation). Between
+/// stations the cubic is sampled: recorded `Owed::CreaseStations` (the same proof owed as a
+/// crease's stations: that the cubic lies within its record of both faces between them) with
+/// its largest deviation plus `bound`, the nets' gap. Each station is checked on both exact
+/// offsets to the approximation tolerance.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
+/// [`OffsetDefect::NotFinite`] where the cubic deviates by no finite distance (PF1549).
+fn smooth_image(
+    (curve, interval): (&Curve, Extent1d),
+    moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
+    [sa, sb]: [&Surface; 2],
+    bound: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Smooth, OffsetError> {
+    let tol = res.zone().mm();
+    let within = res.approx().mm();
+    let (lo, hi) = (interval.min(), interval.max());
+    // the edge moved at `t`, where both faces move it alike
+    let moved = |t: f64| -> Option<Point3> {
+        let (a, b) = moves(t)?;
+        ((a - b).length() <= tol).then(|| curve.point(t) + (a + b) * 0.5)
+    };
+    let on = |p: Point3, budget: &mut Budget| {
+        [sa, sb].iter().all(|s| {
+            s.invert(p, None, None, budget, stop)
+                .is_ok_and(|i| i.foot().distance <= within)
+        })
+    };
+    let mut n: usize = 2;
+    let mut last = f64::INFINITY;
+    loop {
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        // `2 n` spans: even stations are the fit's, odd ones check its spans
+        let steps = 2 * n;
+        let mut points: Vec<(f64, Point3)> = Vec::with_capacity(steps + 1);
+        for k in 0..=steps {
+            budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+            let t = lo + (hi - lo) * (k as f64) / (steps as f64);
+            let Some(p) = moved(t) else {
+                return Ok(Smooth::Parts);
+            };
+            points.push((t, p));
+        }
+        let fit: Vec<[f64; 3]> = points
+            .iter()
+            .step_by(2)
+            .map(|(_, p)| [p.x, p.y, p.z])
+            .collect();
+        let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
+        let fixed = scx_nurbs::fit::End::Point;
+        let Ok(spline) =
+            scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &fixed, &fixed)
+        else {
+            return Ok(Smooth::Refused);
+        };
+        let Ok(c) = spline.into_curve() else {
+            return Ok(Smooth::Refused);
+        };
+        let c = Curve::Nurbs(Arc::new(c));
+        let dev = points
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|(t, p)| (c.point(*t) - *p).length())
+            .fold(0.0_f64, f64::max);
+        if dev <= within {
+            if !points.iter().all(|&(_, p)| on(p, budget)) {
+                return Ok(Smooth::Refused);
+            }
+            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
+            return Ok(Smooth::Image(Stations { curve: c, record }));
+        }
+        if dev >= last {
+            return Ok(Smooth::Refused);
+        }
+        last = dev;
+        n *= 2;
+    }
 }
 
 /// The record of a sampled curve that deviates `dev_mm` from its samples, owed `owed`.
@@ -501,5 +654,82 @@ mod tests {
                 owed: Owed::TracedSpan
             }
         ));
+    }
+
+    /// A plane and a cylinder tangent along the y axis (a round's side), both moved up by 0.5:
+    /// the moved edge is carried, not met. Their offsets touch along the line `z = 0.5`, and
+    /// the image is the cubic through the moved stations, recorded Sampled owing
+    /// `Owed::CreaseStations`; where the moves part, the edge is no smooth one.
+    #[test]
+    fn a_smooth_edge_moved_alike_is_carried_onto_both_offsets() {
+        let up = Vec3::new(0.0, 0.0, 0.5);
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.5),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let round = Surface::Cylinder(
+            scx_surface::Cylinder::new(
+                Frame::new(
+                    Point3::new(0.0, 0.0, 1.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                Length::from_mm(0.5),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let source =
+            Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let span = Extent1d::new(0.0, 4.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let alike = |_: f64| Some((up, up));
+        let made = smooth_image(
+            (&source, span),
+            &alike,
+            [&plane, &round],
+            0.0,
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let Smooth::Image(made) = made else {
+            panic!("not carried");
+        };
+        assert_eq!(
+            made.record.basis,
+            Basis::Sampled {
+                owed: Owed::CreaseStations
+            }
+        );
+        for i in 0..=8 {
+            let t = 4.0 * f64::from(i) / 8.0;
+            let p = made.curve.point(t);
+            assert!(
+                (p - Point3::new(0.0, t, 0.5)).length() <= 1e-9,
+                "{t}: {p:?}"
+            );
+        }
+        // moves that part between the ends: no smooth edge
+        let parting = |t: f64| Some((up, up * (1.0 + t * (4.0 - t))));
+        let made = smooth_image(
+            (&source, span),
+            &parting,
+            [&plane, &round],
+            0.0,
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        assert!(matches!(made, Smooth::Parts));
     }
 }

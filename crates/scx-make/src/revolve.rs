@@ -684,6 +684,7 @@ impl Plan {
             {
                 *first = false;
             }
+            crate::extrude::cut_where_walls_part(&mut joined, lp, zone);
             for item in curve_runs(runs, &joined, lp, profile.open) {
                 let run = match item {
                     Item::Arcs(run) => run,

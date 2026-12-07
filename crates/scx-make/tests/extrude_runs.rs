@@ -245,12 +245,16 @@ fn a_hole_the_region_turns_keeps_its_runs_by_the_given_numbers() {
 
 #[test]
 fn an_arc_and_a_cubic_of_one_run_join_at_the_higher_degree() {
-    // A quarter arc from (10, 5) to (5, 10) about (5, 5) carried on by a cubic to (0, 5).
+    // A quarter arc from (10, 5) to (5, 10) about (5, 5) carried on by a cubic to (0, 5),
+    // leaving with the arc's tangent and curvature 1/5 (G2): next to an arc a drawn curve's
+    // wall goes on only where the curvature does too (`scx_planar::one_wall_across`, the
+    // pin's `joined_free_form`). The cubic's inner point was (0, 7), a curvature jump, before
+    // PF1680 (changed on purpose: that joint now parts the walls).
     let segs = vec![
         Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
         Segment::line(p(10.0, 0.0), p(10.0, 5.0)),
         Segment::arc(p(5.0, 5.0), p(10.0, 5.0), p(5.0, 10.0), Sense::Forward),
-        Segment::cubic(p(5.0, 10.0), p(3.0, 10.0), p(0.0, 7.0), p(0.0, 5.0)),
+        Segment::cubic(p(5.0, 10.0), p(3.0, 10.0), p(0.0, 8.8), p(0.0, 5.0)),
         Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
     ];
     let r = region(segs.clone(), vec![]);

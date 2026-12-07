@@ -49,7 +49,7 @@
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
 15858-chamfer-spline-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
-15858-round-circle-loft-larger-end-rim#4 built sampled pin=built owed=TraceAtSeam
+15858-round-circle-loft-larger-end-rim#4 built - pin=built -
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4 built sampled pin=built owed=TraceAtSeam
 15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4 built sampled pin=built owed=TraceAtSeam
 15858-round-spline-loft-equal-sections-rim#4 built sampled pin=built owed=TraceAtSeam
@@ -57,7 +57,7 @@
 15934-round-cylinder-wall-edge-across-the-cylinders-split#5 built truth pin=built -
 16019-chamfer-1-on-the-top-rim-of-a-cylinder-r125#3 built truth pin=built -
 16019-fillet-1-on-the-top-rim-of-a-cylinder-r50#3 built truth pin=built -
-16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RibTrace
+16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 built sampled pin=built owed=RailEnd
 16654-fillet-drum-rim-under-a-box-standing-across-it-r4#12 built - pin=built -
 16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#12 built - pin=built -
 16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 built - pin=built -
