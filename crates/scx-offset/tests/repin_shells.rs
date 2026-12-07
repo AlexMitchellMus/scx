@@ -211,7 +211,6 @@ fn a_shell_thicker_than_a_chamfer_drops_the_chamfer_from_its_cavity() {
 /// the plain block's, 26 x 16 x 6 (6 faces, 12 edges, 8 vertices), inside the outside's 10,
 /// 20 and 12.
 #[test]
-#[ignore = "PF1869"]
 fn a_closed_shell_thicker_than_the_chamfers_round_a_top_has_a_plain_cavity() {
     let b = block([0.0; 3], [30.0, 20.0, 10.0]);
     let picked = vec![

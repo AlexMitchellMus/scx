@@ -17,7 +17,7 @@ use scx_num::fmath::asin;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, shell};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, shell};
 
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
@@ -150,10 +150,26 @@ fn a_block_rounded_by_a_ball_shells_to_its_inset() {
 /// #25013 past 0.7917: the inset sides meet again across the ball's band at mid-height, so
 /// each corner's band of the inset comes apart in two and the sides meet along a new edge
 /// between them. The pin builds both (its `crossing_loops` split of a loop that crosses
-/// itself and `p1::inverted_cell_faces`); scx refuses with a finish defect today.
+/// itself and `p1::inverted_cell_faces`). Here the replacement finds the band's loop crossing
+/// itself (PF1888) and the offset refuses it as a change of topology, which the shell builds
+/// from its regions: each corner's band two triangles of the inset ball.
 #[test]
-#[ignore = "PF1888: a band whose inset loop crosses itself"]
 fn a_block_rounded_by_a_ball_shells_past_its_band() {
+    let b = block_in_ball(35.75);
+    for t in [0.8, 2.4, 3.0] {
+        let asks: Vec<_> = b.faces().map(|f| (f.id(), mm(-t))).collect();
+        let r = with_cx(|cx| scx_offset::offset_faces(&b, &asks, Join::Extend, cx));
+        assert!(
+            matches!(
+                r,
+                Err(OffsetError::Unsupported(
+                    OffsetUnsupported::TopologyChanges { .. }
+                ))
+            ),
+            "wall {t}: {:?}",
+            r.map(|_| ())
+        );
+    }
     for t in [2.4, 3.0] {
         shells_to_its_inset(t);
     }
