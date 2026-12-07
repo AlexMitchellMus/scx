@@ -33,6 +33,7 @@ mod margin;
 mod meets;
 mod moved_round;
 mod net;
+mod open_lens;
 mod outline;
 mod passed;
 mod passes;

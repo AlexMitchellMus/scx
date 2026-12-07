@@ -62,6 +62,7 @@ mod sphere;
 mod spline_body;
 mod sweep;
 mod sweep_drum;
+mod sweep_envelope;
 mod sweep_general;
 mod sweep_revolved;
 mod sweep_screw;
