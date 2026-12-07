@@ -319,16 +319,18 @@ pub(crate) fn sides_on(
         let kg = lg.second(wg);
         let b = 0.5 * (kf * lf.n.dot(lg.n) - kg);
         let curvature = kf.abs() + kg.abs();
+        // The point lies within `c` of both surfaces, which turns each normal by up to its
+        // curvature times `c`: past that, and parting by more than `c` before meeting again,
+        // the surfaces cross.
+        let clear = a.abs() > curvature * c && a * a > 4.0 * b.abs() * c;
         match along.contact {
-            Contact::Transversal => {
-                // The point lies within `c` of both surfaces, which turns each normal by up
-                // to its curvature times `c`.
-                let clear = a.abs() > curvature * c && a * a > 4.0 * b.abs() * c;
-                if clear {
-                    let left = side_of(a > 0.0);
-                    return Ok(Some([left, left.other()]));
-                }
+            // PF1743: a piece stage 4 labels tangent (a crossing within the pin's 2 degrees)
+            // that clearly crosses at the sample is read as the crossing it is.
+            Contact::Transversal | Contact::Tangent if clear => {
+                let left = side_of(a > 0.0);
+                return Ok(Some([left, left.other()]));
             }
+            Contact::Transversal => {}
             Contact::Tangent => {
                 if b.abs() > ROUNDING * curvature {
                     let both = side_of(b > 0.0);

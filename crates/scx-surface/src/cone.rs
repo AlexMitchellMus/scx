@@ -85,6 +85,13 @@ impl Cone {
         })
     }
 
+    /// The angle direction: `u` is these arcs' parameter of the angle about the axis, a
+    /// turn over `[0, 1]`.
+    #[must_use]
+    pub const fn arcs() -> Arcs {
+        U
+    }
+
     /// The frame.
     #[must_use]
     pub const fn frame(&self) -> &Frame {

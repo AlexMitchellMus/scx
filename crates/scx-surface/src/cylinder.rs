@@ -72,7 +72,9 @@ impl Cylinder {
         2.0 * PI * self.radius
     }
 
-    pub(crate) fn arcs(&self) -> Arcs {
+    /// The angle direction: `u` is these arcs' parameter of the angle about the axis.
+    #[must_use]
+    pub fn arcs(&self) -> Arcs {
         Arcs::turn(self.period())
     }
 
