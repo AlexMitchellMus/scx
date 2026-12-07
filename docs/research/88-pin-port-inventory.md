@@ -58667,6 +58667,10 @@ reviewed again at pin 303f928276, now that `contact_at` is replaced (ledger-blen
   #26159, #26637, the torus shoulder) has a mapped scx home. #26637's `rolled_end_unbuilt` stays
   partial (PF1900, ledger-blend-43). So `FilletSession::roll_over_tangent_edges` stays partial only
   for that call.
+- `fillet_exact::keep_definition` -> replaced: scx builds an exact class's face on the exact surface
+  itself (`closed::*`), so there is no net to keep a definition on or re-certify; the definition is the
+  MadeFace's. Its last open item, the rim chamfered to the cone apex (PF1937), is built since LB35-1
+  (`rim_chamfer_apex.rs` is no longer ignored).
 - Tests: none added, none removed. The behaviours are covered by `tangent_chain_wide_faces.rs` (#26014,
   the #26028 case), `tangent_rollover.rs` (`a_round_rolls_over_both_strips_at_once_inside_both_rims`),
   `edge_contact.rs` and `slot_in_revolved_body.rs`.
