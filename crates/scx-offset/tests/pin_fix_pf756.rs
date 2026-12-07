@@ -214,3 +214,40 @@ fn a_frustum_notched_on_its_rim_shells_alike_at_every_angle_round_its_axis() {
     ];
     shells_to_its_closed_forms(0.6131, &seam, 1e-10);
 }
+
+/// PF756 (TG52): the work of a whole shell, not one gap. The frustum notched at 35 and at 180
+/// degrees with its seams 0.6131 off +X took minutes before (every span of the many-span edge
+/// paid at every point of an arc); under a budget of `LIMIT` units for each sub-step of the
+/// shell, which the settings carry, both are built, and the volume is the closed form's.
+/// Nothing yet reports the work the gate charged (no op sums its sub-steps' budgets), so the
+/// bound is the limit each step is allowed.
+#[test]
+fn a_notched_frustum_shells_within_a_counted_budget() {
+    const LIMIT: u64 = 1_000_000;
+    let (want, _) = closed_forms();
+    for at in [35.0, 180.0] {
+        let body = notched_frustum(at, 0.6131);
+        let is_top = |f: &Surface| matches!(f, Surface::Plane(p) if (p.frame().origin().z - 50.0).abs() < 1e-9);
+        let top: FaceId = body.faces().find(|f| is_top(f.surface())).unwrap().id();
+        let settings = Settings::new().with_budget(LIMIT);
+        let done = with_cx(&settings, |cx| {
+            shell(&body, &[top], mm(-1.0), Join::Extend, cx)
+        })
+        .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+        .body;
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let got = volume(
+            &done,
+            RelAccuracy::new(COARSE).unwrap(),
+            &mut scratch,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (got - want).abs() <= 10.0 * COARSE * want,
+            "{at}: {got} {want}"
+        );
+    }
+}
