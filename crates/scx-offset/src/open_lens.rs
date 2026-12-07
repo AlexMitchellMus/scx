@@ -4,36 +4,44 @@
 //!
 //! **The event.** An open plane face `O`, a round `N1` (a cylinder) tangent to it along a
 //! straight edge (the shell steps down from `O` to `N1`'s offset along it), and a column `N2`
-//! (a cylinder or cone whose axis is along `O`'s normal: a boss or hole, drafted or not) that crosses that tangent
-//! edge and meets `N1` along an edge `E` whose two ends `A`, `B` are where `O`, `N1` and `N2`
-//! meet, and only they. The step's wall is the plane through the tangent line along `O`'s
-//! normal. Moved in, `N2`'s cylinder can miss that wall: `E` has no offset, the step runs on
+//! (any surface: a boss or hole, drafted, leaning or not) that crosses that tangent edge and
+//! meets `N1` along an edge `E` whose two ends `A`, `B` are where `O`, `N1` and `N2` meet, and
+//! only they. The step's wall is the plane through the tangent line along `O`'s normal. Moved
+//! in, `N2` can miss the round's offset and that wall: `E` has no offset, the step runs on
 //! past `E` along the tangent line, and `O`'s edges with `N2` close on themselves, a loop of
 //! their own (`O`'s offset has a loop more than `O` has). This is the "loops touch or cross"
 //! event of an offset at an opening.
 //!
 //! **How it is decided.** The pin finds `E` from the topology (`open_lens`) and decides it
 //! from its mating (its offsets were not mated, or both trim ends were drops). Here it is
-//! decided up front in closed form, before anything is offset: the moved column's radius
-//! `r'` against the distance `d` of its axis from the wall plane; `E` parts where
-//! `|d| > r'` by more than the resolution over the wall's height, from the open plane down to
-//! the round's offset (a cone's `r'` is linear in the height, so its two ends decide). A column that still reaches the wall keeps the
-//! step's ends on it (`scx_local`'s step, the pin's #17892), and one that just touches it is
-//! left to that step, which refuses it as before.
+//! decided up front, before anything is offset, by the same question asked of the moved
+//! surfaces: does `N2`'s offset meet `N1`'s, or the step's wall? A cylinder or cone along
+//! `O`'s normal is answered in closed form: the moved column's radius `r'` against the
+//! distance `d` of its axis from the wall plane; `E` parts where `|d| > r'` by more than the
+//! resolution over the wall's height, from the open plane down to the round's offset (a
+//! cone's `r'` is linear in the height, so its two ends decide). Any other column is asked of
+//! the intersector (`misses_step`): its offset over the column face's box against the round's
+//! offset over the round face's box (the pin's mating of `E`) and against the wall's strip.
+//! A column that still reaches the wall keeps the step's ends on it (`scx_local`'s step, the
+//! pin's #17892), and one that just touches it is left to that step, which refuses it as
+//! before.
 //!
 //! **What is built.** The pin rebuilds `O`'s, `N1`'s and `N2`'s offsets from their loops'
 //! curves with the tangent line carried across `E` (`rebuild_around_open_lens`). Here the
 //! cavity's source is rewired the same way before the offset ([`rewired`]), so the
 //! replacement and its step see the offset's topology: `E` goes, the two tangent edges become
 //! one line from end to end (the step's edge, `O`'s and `N1`'s), and `O`'s edges with `N2`
-//! become a closed loop of `O` (`B` merged into `A`, the last arc run on round the circle to
-//! it). The rewired body is the cavity's source only; the shell is still cut from the body.
+//! become a closed loop of `O` (`B` merged into `A`, the last edge run on round its closed
+//! curve to it, as the pin's `whole_of` takes the whole curve). The rewired body is the
+//! cavity's source only; the shell is still cut from the body.
 //!
 //! **Not built** (left to the face-by-face offset, which refuses them as before): a round
-//! other than a cylinder along a straight tangent edge (the pin's `carried_to_plane` takes
-//! straight edges only), a column other than a cylinder or cone (no closed form decides it
-//! here), a cone whose apex lies within the wall's height,
-//! `O`'s edges with `N2` not arcs of one circle, an outward shell.
+//! other than a cylinder along a straight tangent edge (the pin's step refuses a curved
+//! tangent edge carried past parting offsets, `gap_between`); a column the intersector cannot
+//! answer, or answers only through its own fallback, or whose offset is procedural (a NURBS
+//! column, whose offset the intersector does not read); `O`'s edges with `N2` not on one
+//! circle or ellipse (the pin's `whole_of` refuses edges on no one closed curve; a NURBS
+//! section is not read here); an outward shell.
 
 use std::collections::BTreeSet;
 
@@ -42,14 +50,19 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, LoopRecord, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
 use scx_num::extent1d::Extent1d;
-use scx_num::fmath::atan2;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::units::Accuracy;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Surface};
+use scx_ssi::Answer;
+use scx_ssi::analytic::Intersection;
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 use crate::faces::offsets_by;
-use crate::surface::offset_over;
+use crate::surface::{SurfaceOffset, offset_over};
 use crate::thin::outward_plane;
 
 /// One open lens (module docs).
@@ -122,19 +135,26 @@ fn by_topology(body: &Brep, e: EdgeId, open: &BTreeSet<FaceId>) -> Option<(FaceI
 }
 
 /// The moved surfaces of `faces` of `body`, each by `thickness` away from its material, in
-/// that order; `None` where an offset is refused.
-fn moved(body: &Brep, faces: [FaceId; 2], thickness: Length, cx: &Cx<'_>) -> Option<[Surface; 2]> {
+/// that order, with their maps from the source's uv; `None` where an offset is refused.
+fn moved(
+    body: &Brep,
+    faces: [FaceId; 2],
+    thickness: Length,
+    cx: &Cx<'_>,
+) -> Option<[SurfaceOffset; 2]> {
     let asks = faces.map(|f| (f, thickness));
     let aim = body.resolution().zone().mm();
     let mut budget = Budget::unlimited();
     // Detection only: a moved surface that is refused (a collapse) is no lens here, and the
     // offset itself names that refusal.
     let made = offsets_by(body, &asks, cx.stop, |face, along| {
-        // O(1): a cylinder's or cone's offset never reads the box.
+        // No box: a NURBS or procedural column's offset (which needs one) is refused here
+        // at once, no lens, since the intersector does not read the procedural offset it
+        // would make; every other kind's offset is O(1) and never reads it.
         offset_over(face.surface(), along, || None, aim, &mut budget, cx.stop)
     })
     .ok()?;
-    let at = |i: usize| made.get(i).map(|m| m.3.surface.clone());
+    let at = |i: usize| made.get(i).map(|m| m.3.clone());
     Some([at(0)?, at(1)?])
 }
 
@@ -241,26 +261,143 @@ fn parting(
             && matches!(body.face(r).map(scx_brep::Face::surface), Some(Surface::Cylinder(c))
                 if tangent_to(c, on, out, tol))
     })?;
-    let (_, at, dir) = tangent_edges(body, o, round, ends, tol)?;
-    let col = body.face(column)?.surface();
-    if !matches!(col, Surface::Cylinder(_) | Surface::Cone(_)) {
-        return None;
-    }
-    let [_, moved] = moved(body, [round, column], thickness, cx)?;
+    let ([la, lb], at, dir) = tangent_edges(body, o, round, ends, tol)?;
+    let [moved_round, moved_col] = moved(body, [round, column], thickness, cx)?;
     // The step's wall: the plane through the tangent line along the open face's normal, from
-    // the open plane down to the round's offset, `|thickness|` below it. The moved column
-    // misses it where its radius at both heights stays short of the axis's distance from
-    // the wall (a cone's radius runs linearly between them; a cylinder's is one).
+    // the open plane down to the round's offset, `|thickness|` below it.
     let w = *out.cross(dir).normalized()?;
     let t = thickness.mm().abs();
-    let (radii, d) = column_radii(&moved, (on, out), [0.0, -t], (at, w), tol)?;
-    radii.iter().all(|r| d.abs() > r + tol).then_some(Lens {
+    // A cylinder or cone along the open face's normal is decided in closed form: the moved
+    // column misses the wall where its radius at both heights stays short of the axis's
+    // distance from the wall (a cone's radius runs linearly between them; a cylinder's is
+    // one). Any other column is decided as the pin decides every one, by whether its offset
+    // meets the round's ([`misses_step`]).
+    let parts = if let Some((radii, d)) =
+        column_radii(&moved_col.surface, (on, out), [0.0, -t], (at, w), tol)
+    {
+        radii.iter().all(|r| d.abs() > r + tol)
+    } else {
+        let wall = Wall {
+            at,
+            dir,
+            normal: w,
+            out,
+            depth: t,
+            edges: [la, lb],
+        };
+        misses_step(body, [round, column], [&moved_round, &moved_col], &wall, cx)?
+    };
+    parts.then_some(Lens {
         edge: e,
         open: o,
         round,
         column,
         ends,
     })
+}
+
+/// The step's wall of a lens: the plane through the tangent line (through `at` along unit
+/// `dir`) normal to `normal`, from the open plane (outward normal `out`) down `depth`, along
+/// the two tangent edges `edges`.
+struct Wall {
+    at: Point3,
+    dir: Vec3,
+    normal: Vec3,
+    out: Vec3,
+    depth: f64,
+    edges: [EdgeId; 2],
+}
+
+impl Wall {
+    /// The wall as a plane and the piece of it the step covers: `u` along the tangent line
+    /// over the two tangent edges' ends, `v` from the open plane down `depth`.
+    fn strip(&self, body: &Brep) -> Option<(Surface, Extent2d)> {
+        let frame = Frame::new(self.at, self.normal, self.dir)?;
+        let down = frame.y().as_vec().dot(self.out);
+        if down == 0.0 {
+            return None;
+        }
+        let mut us = Vec::with_capacity(4);
+        for e in self.edges {
+            for v in body.edge(e)?.geometry().ends {
+                us.push((body.vertex(v)?.point() - self.at).dot(self.dir));
+            }
+        }
+        let (lo, hi) = us
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &u| {
+                (lo.min(u), hi.max(u))
+            });
+        // `v` at the depth: the frame's `y` runs against the outward normal.
+        let v = -self.depth / down;
+        let ext = Extent2d::from_bounds(lo, v.min(0.0), hi, v.max(0.0))?;
+        Some((Surface::Plane(Plane::new(frame)), ext))
+    }
+}
+
+/// The box of face `f` of `body` in its moved surface's uv: its own box under `moved`'s map.
+fn moved_box(body: &Brep, f: FaceId, moved: &SurfaceOffset) -> Option<Extent2d> {
+    let b = body.face(f)?.uv_box()?;
+    let (lo, hi) = (b.min(), b.max());
+    Extent2d::hull(
+        [
+            Point2::new(lo.x, lo.y),
+            Point2::new(hi.x, lo.y),
+            Point2::new(lo.x, hi.y),
+            Point2::new(hi.x, hi.y),
+        ]
+        .map(|p| moved.map.apply(p)),
+    )
+}
+
+/// Whether the moved column of a lens misses its step (the pin's `note_open_lenses` for a
+/// column no closed form decides here): its offset over the column face's box meets neither
+/// the round's offset over the round face's box (E's offsets are not mated) nor the step's
+/// wall (the step runs on uncut along the tangent line). A touch is a meeting: it is left to
+/// the step, which refuses it as before. `None` (no lens: the face-by-face offset refuses as
+/// before) where a box cannot be read, or where the intersector cannot answer a pair or
+/// answers it only through its own fallback (`Traced::owed`): the lens is decided from a
+/// direct answer or not at all.
+fn misses_step(
+    body: &Brep,
+    [round, column]: [FaceId; 2],
+    [moved_round, moved_col]: [&SurfaceOffset; 2],
+    wall: &Wall,
+    cx: &Cx<'_>,
+) -> Option<bool> {
+    let col_box = moved_box(body, column, moved_col)?;
+    let round_box = moved_box(body, round, moved_round)?;
+    let (plane, strip) = wall.strip(body)?;
+    let res = body.resolution();
+    for (s, e) in [(&moved_round.surface, round_box), (&plane, strip)] {
+        let mut budget = Budget::unlimited();
+        // Detection only, no second try: a pair the intersector refuses is no lens, and the
+        // face-by-face offset names its own refusal as before.
+        let answer = scx_ssi::intersect(
+            &moved_col.surface,
+            &col_box,
+            s,
+            &e,
+            [Accuracy::ZERO; 2],
+            res,
+            res.zone(),
+            &mut budget,
+            cx.stop,
+        )
+        .ok()?;
+        let meets = match answer {
+            Answer::Closed(Intersection::Empty) => false,
+            Answer::Closed(_) => true,
+            Answer::Traced(t) if t.owed.is_none() => {
+                !(t.branches.is_empty() && t.touches.is_empty() && t.coincident.is_empty())
+            }
+            Answer::Traced(_) => return None,
+        };
+        if meets {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// Whether cylinder `c` touches the plane through `on` normal to `n` along a line: its axis
@@ -291,19 +428,8 @@ fn lenses(body: &Brep, open: &BTreeSet<FaceId>, thickness: Length, cx: &Cx<'_>) 
     found
 }
 
-/// The angle of `p` on the circle of `frame`'s x and y axes, `sign` its sense's.
-fn angle_on(c: &scx_curve::Circle, p: Point3) -> f64 {
-    let f = c.frame();
-    let v = p - f.origin();
-    atan2(
-        v.dot(f.y().as_vec()) * c.sense().sign(),
-        v.dot(f.x().as_vec()),
-    )
-}
-
-/// `t` moved by whole turns into `[from, from + 2 pi)`.
-fn turn_from(t: f64, from: f64) -> f64 {
-    let turn = core::f64::consts::TAU;
+/// `t` moved by whole periods `turn` into `[from, from + turn)`.
+fn turn_from(t: f64, from: f64, turn: f64) -> f64 {
     let k = ((t - from) / turn).floor();
     t - k * turn
 }
@@ -387,25 +513,27 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
         (!out.is_empty()).then_some(out)
     };
     let chain = walk(i, j).or_else(|| walk(j, i))?;
-    // Every arc on one circle.
-    let circle_of = |e: EdgeId| match &body.edge(e)?.geometry().shape {
-        EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            interval,
-        } => Some((*c, *interval)),
-        _ => None,
+    // Every edge on one closed curve: its ends and middle on the first edge's curve, a
+    // circle or an ellipse (the plane's section of a cylinder or cone about any axis).
+    let curve_of = |e: EdgeId| match &body.edge(e)?.geometry().shape {
+        EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+        EdgeShape::Collapsed => None,
     };
     let chain_uses: Vec<scx_brep::EdgeUse> = chain
         .iter()
         .filter_map(|&k| l.uses.get(k).cloned())
         .collect();
-    let first = circle_of(chain_uses.first()?.edge)?.0;
+    let (first, _) = curve_of(chain_uses.first()?.edge)?;
+    if !matches!(first, Curve::Circle(_) | Curve::Ellipse(_)) {
+        return None;
+    }
+    // A circle's or ellipse's inversion is a closed form and never refuses.
     for u in &chain_uses {
-        let c = circle_of(u.edge)?.0;
-        if (c.frame().origin() - first.frame().origin()).length() > tol
-            || (c.radius().mm() - first.radius().mm()).abs() > tol
-        {
-            return None;
+        let (c, ivl) = curve_of(u.edge)?;
+        for t in [ivl.min(), ivl.mid(), ivl.max()] {
+            if first.invert(c.point(t), None).ok()?.foot().distance > tol {
+                return None;
+            }
         }
     }
 
@@ -449,28 +577,29 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
         };
     }
 
-    // The arc reaching B runs on round the circle to A, and B goes.
+    // The arc reaching B runs on round its closed curve to A, and B goes.
     let a_point = body.vertex(a)?.point();
     let last = chain_uses.iter().map(|u| u.edge).find(|&e| {
         body.edge(e)
             .is_some_and(|ed| ed.geometry().ends.contains(&b))
     })?;
-    let (c, ivl) = circle_of(last)?;
+    let (c, ivl) = curve_of(last)?;
+    let turn = c.domain().period()?;
     let ends_last = body.edge(last)?.geometry().ends;
-    let ta = angle_on(&c, a_point);
+    let ta = c.invert(a_point, None).ok()?.foot().at;
     let (new_ends, new_ivl) = if ends_last[1] == b {
-        let to = turn_from(ta, ivl.max());
+        let to = turn_from(ta, ivl.max(), turn);
         ([ends_last[0], a], Extent1d::new(ivl.min(), to)?)
     } else {
         // Run backwards from the start: the last whole turn below it.
-        let to = turn_from(ta, ivl.min()) - core::f64::consts::TAU;
+        let to = turn_from(ta, ivl.min(), turn) - turn;
         ([a, ends_last[1]], Extent1d::new(to, ivl.max())?)
     };
     {
         let g = draft.edge_mut(last)?;
         g.ends = new_ends;
         g.shape = EdgeShape::Curve {
-            curve: Curve::Circle(c),
+            curve: c,
             interval: new_ivl,
         };
     }
@@ -514,7 +643,7 @@ fn rewire(draft: &mut scx_brep::Draft, body: &Brep, lens: &Lens, tol: f64) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scx_num::frame::{Frame, Sense};
+    use scx_num::frame::Sense;
     use scx_surface::Cone;
 
     /// A cone column's radius runs linearly with the height along the open face's normal,
