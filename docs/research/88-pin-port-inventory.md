@@ -55113,6 +55113,18 @@ Ledger: the four unseeded rows' notes now say the plate's two gaps are fixed her
 
 - sampled: none. retries: none. slow-downs: none on cases built before. The added work runs only where scx refused before (a smooth edge at a run-on's vertex, a whole spoke on a smooth cap), except one loop check per support a BL38c whole spoke bares.
 - solidcore bugs: `unseeded-fit-names-less-than-it-builds` (new). pin-shape: none.
+
+## ledger-blend-1 slice 7 (12-07, area-ledger-blend-1-7): pin #26682 checked, two gaps (ledger only)
+
+Pin #26682 is a round pocket (radius 1, depth 0.2) wrapped onto a cylinder (radius 10 or 22) with its floor edge chamfered by the depth. The seven `curve_class::p9` touch rows came from it. They would be not-needed if scx built the case, since scx's curve meets are certified crossings, not tolerance ranges.
+
+scx does not build it yet:
+- PF1877: the floor edge blended at d = depth or 0.999 depth is refused `Rib` at the closed round's Join, chamfer and round alike (R 10 and 22). The round at 0.1 builds. The closed rails' two ends come out 4.5e-5 apart in z at the floor edge's vertex (z 7.0000223 and 6.9999777, the same x and y). That is past the insert's reach, so each rail gets two vertices, and the one seam rib cannot close the face.
+- PF1878: a chamfer of 0.1 on the same floor edge (R 10) did not return in 30 minutes.
+
+The seven p9 rows stay unmapped, with notes pointing at PF1877. No code changed.
+
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
 ## ledger-offset-3 port slice 1 as built (12-06, area-ledger-offset3-1): a dome's inset ball touching the cavity (#22788); wall_room's repin1 split
 
 - `offset::thin_features::dome_void` -> `scx_offset::thin::voids_touch` (partial). The pin decides up front, in `shell_brep` before an inward closed shell, whether a dome (a sphere face holding its material inside, standing only on planes, radius past the wall) keeps its inset ball as a void of its own, and refuses by name (`ShellVoidsTouch`) where that ball touches a plane's inset at one point. scx's offset already built the void of its own at the closed form (the pin takes the dome off, shells, joins it back and cuts the ball; scx's offset of the sphere face is that ball), and refused the touch later, as `Local(Replace(ClosesBand))`. The touch is now refused by name before any offset, `OffsetError::VoidsTouch { face, at }` (Refused, `offset_voids_touch`). Partial: the pin proves every other face at least `r` from the centre by a certified face distance (`face_distance_lower_bound`); scx reads each face's box, a weaker certificate, so a face whose box comes nearer declines the decision and the shell goes on as before.
