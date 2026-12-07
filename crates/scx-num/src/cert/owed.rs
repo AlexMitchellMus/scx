@@ -92,4 +92,5 @@ owed_kinds! {
     FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among";
     SplinePoleSampled = 164, "spline_pole_sampled", "solidcore_step::assembly::seams::spline_axis_in";
     RailBand = 165, "band", "solidcore::blend::fillet_executive::session::<SessionObjects as SolverGeometryAccess>::geometry_bands_clear_other_rails";
+    SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect";
 }

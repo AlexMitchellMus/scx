@@ -2138,6 +2138,15 @@ Evidence: scx-blend tests/two_distance_conic.rs `two_distance_fillet_refuses_fac
 
 Evidence: scx-blend tests/spline_prism_rim.rs `a_spline_prism_s_top_rim_round_takes_off_the_eroded_profile` (row PF1934).
 
+### `screw-bored-block-volume`
+
+**The pin's screw sweep of a block bored beside the axis is 3.4e-6 over the swept volume.** The block 4 <= x <= 6, -1 <= y <= 1, 0 <= z <= 1 with a bore of radius 0.5 about the upright line through (5, 0), screwed 60 degrees about z rising 1 (`swept_volume`, `Motion::Screw`).
+- The truth: on each cylinder of radius `rho` about the axis the body is a set of angles times the height [0, 1], and its sweep is that set moved along the helix's slope, whose area is piecewise linear in the angle, so exact between its breaks. Integrated over `rho` by tanh-sinh quadrature (breaks at 4, 4.5, sqrt 17, 5.5, 6, sqrt 37): 19.0629638783374, stable to 3e-14 between levels. The same integration gives helical milling of a rod 13 pi to 2e-15.
+- The pin (303f928276, probe): 19.062967289546, valid. Its rod (13 pi) is right to 1e-14, so the gap is the bore's walls (the pin reads its screw walls through BSpline nets).
+- scx: 19.06296387833843, 1e-14 from the truth.
+
+Evidence: scx-make tests/sweep_screw.rs `a_block_bored_beside_the_axis_screwed_has_its_swept_volume` (row PF1939).
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

@@ -1076,7 +1076,7 @@ fn trace_links(
                     *slot = w;
                 }
             }
-            r = ask.run::<Whole>(first, on, budget)?;
+            r = ask.run_from::<Whole>(first, true, on, budget)?;
         }
         *off |= off_own(body, &r);
         asked.push((m, first, joins, beside, on));
@@ -1214,7 +1214,8 @@ fn trace_links(
                 Some((k, l)) => across_of(k, l, joins),
                 None => [false; 2],
             };
-            *r = ask_of(r.edge(), m, joins, beside, across).run::<Whole>(first, on, budget)?;
+            *r = ask_of(r.edge(), m, joins, beside, across)
+                .run_from::<Whole>(first, true, on, budget)?;
             *off |= off_own(body, r);
         }
     }
@@ -1506,12 +1507,25 @@ impl LinkAsk<'_, '_> {
         on: [Option<f64>; 2],
         budget: &mut Budget,
     ) -> Result<R::Out, TraceError> {
+        self.run_from::<R>(first, false, on, budget)
+    }
+
+    /// [`Self::run`], marched from a join `first` where `from_join` and the link runs on
+    /// there into a link on the same two faces ([`split_on_its_faces`], row PF1906).
+    fn run_from<R: Reach>(
+        &self,
+        first: Option<f64>,
+        from_join: bool,
+        on: [Option<f64>; 2],
+        budget: &mut Budget,
+    ) -> Result<R::Out, TraceError> {
         run::<R>(
             self.body,
             self.rims,
             self.e,
             self.m,
             first,
+            from_join,
             self.joins,
             self.beside,
             &self.size,
@@ -1555,7 +1569,13 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
         Err(outside @ TraceError::StartsOutside { face, .. })
             if n > 1 && !split_at_join(ask.body, face, ask.joins) =>
         {
+            // row PF1906: a join is a start only where no station before it marched
+            let mut marched = false;
             for t in starts(tv, ask.joins) {
+                let at_join = t == tv[0] || t == tv[1];
+                if at_join && marched {
+                    continue;
+                }
                 budget.charge(1)?;
                 // the trace before started the link here, and ran it on already
                 if let Some(r) = same(Some(t)) {
@@ -1565,7 +1585,7 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                         before: true,
                     });
                 }
-                match ask.run::<R>(Some(t), [None; 2], budget) {
+                match ask.run_from::<R>(Some(t), at_join, [None; 2], budget) {
                     Ok(out) => {
                         return Ok(Started {
                             first: Some(t),
@@ -1574,9 +1594,11 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
                         });
                     }
                     Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    // a station off its faces is no start
+                    Err(TraceError::StartsOutside { .. }) => {}
                     // a station that does not trace from there is no start: the link
                     // stays off its faces, as from its middle
-                    Err(_) => {}
+                    Err(_) => marched = true,
                 }
             }
             Err(outside)
@@ -1929,6 +1951,31 @@ fn split_at_join(body: &Brep, f: FaceId, joins: [Option<VertexId>; 2]) -> bool {
     })
 }
 
+/// Whether edge `e` runs on smoothly at its vertex `v` into another edge on the same two
+/// faces (row PF1906): one edge split at a seam of its faces, as a wall's edge on a revolved
+/// body is at the body's seam.
+///
+/// # Errors
+///
+/// Those of reading the two edges' run at `v` ([`crate::chain::runs_on`]).
+fn split_on_its_faces(body: &Brep, e: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    let faces = |x: scx_brep::Edge<'_>| {
+        let mut f: Vec<FaceId> = x.fins().map(|g| g.face).collect();
+        f.sort_unstable();
+        f
+    };
+    let (Some(edge), Some(vx)) = (body.edge(e), body.vertex(v)) else {
+        return Ok(false);
+    };
+    let own = faces(edge);
+    for x in vx.edges() {
+        if x.id() != e && faces(x) == own && crate::chain::runs_on(body, e, x.id(), v)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The first stations a link's run is tried from where its middle's feet are off its faces
 /// (row `PT15e`): a quarter of the edge in from each joined end, the start's join first.
 /// Nearer an end a station stalls the march for little gain: an eighth in cost
@@ -2166,6 +2213,7 @@ fn run<R: Reach>(
     e: EdgeId,
     m: crate::chain::Measured,
     first: Option<f64>,
+    from_join: bool,
     joins: [Option<VertexId>; 2],
     beside: [Option<EdgeId>; 2],
     asked: &Size,
@@ -2188,6 +2236,13 @@ fn run<R: Reach>(
     // round can be the closed form ([`closed`])
     let spine = curve.as_line().map(Curve::Line);
     let curve = spine.as_ref().unwrap_or(curve);
+    // a join on a periodic face's seam (row PF1906: half of a wall's U-shaped edge, split at
+    // a spindle's seam, whose ball there touches the spindle on the seam) reads its feet on
+    // either side of it: they are taken on the link's own side, nearest its middle's
+    let join_near = match (&m.reading, first) {
+        (Ok(mid), Some(_)) if from_join => Some(mid.uv),
+        _ => None,
+    };
     // the first station: the edge's middle, read once per chain, or a station `first` off
     // it (row `PT15e`), read there
     let (tm, reading) = match first {
@@ -2362,6 +2417,20 @@ fn run<R: Reach>(
             })?
             .foot()
             .at;
+        let seed = match join_near.and_then(|n| n.get(k).copied()) {
+            Some(mid) => {
+                let d = s.domain();
+                let unwrap = |x: f64, near: f64, period: Option<f64>| match period {
+                    Some(q) if q > 0.0 => x - ((x - near) / q).round() * q,
+                    _ => x,
+                };
+                Point2::new(
+                    unwrap(seed.x, mid.x, d.u.period()),
+                    unwrap(seed.y, mid.y, d.v.period()),
+                )
+            }
+            None => seed,
+        };
         if let (Some(slot), Some(n)) = (seeds.get_mut(k), nears.get_mut(k)) {
             *slot = seed;
             *n = near;
@@ -2511,10 +2580,17 @@ fn run<R: Reach>(
 
     let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
     // an open spine that turns back on itself (an arc past half a turn) is continued no
-    // further than where its ends' tangent lines meet: past that it holds points twice
+    // further than where its ends' tangent lines meet: past that it holds points twice. A
+    // link joined at an end is not the whole spine: its joined end is no end of the chain's,
+    // and the link's own ends' tangents say nothing of where the chain closes (row PF1906:
+    // half of a wall's U-shaped edge, split at a seam, stopped a hair past its open end)
     let low = curve.jet::<1>(ta, Approach::Above);
     let high = curve.jet::<1>(tb, Approach::Below);
-    let closing = closing_extension((low.point, low.d[0]), (high.point, high.d[0]));
+    let closing = if joins.iter().any(Option::is_some) {
+        None
+    } else {
+        closing_extension((low.point, low.d[0]), (high.point, high.d[0]))
+    };
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
     let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
@@ -2709,8 +2785,14 @@ fn run<R: Reach>(
         }
     }
     // a march is not started at a join: chamfers that another way builds trace from there
-    // as far as a station that is not proved (research 88, `PF901` group 14)
-    if from.is_some() {
+    // as far as a station that is not proved (research 88, `PF901` group 14). Row PF1906:
+    // but where [`started`] found no station off the join with both feet on their faces and
+    // marched from none, a link split from the next at a seam of its faces (the two links on
+    // the same two faces, running on smoothly) is marched from the join; there the edge
+    // runs on unbroken, and the pin traces the chain as one from its end section
+    if let Some(v) = from
+        && !(from_join && split_on_its_faces(body, e, v)?)
+    {
         let [face, _] = reading.faces;
         return Err(TraceError::StartsOutside { edge: e, face });
     }
@@ -5807,6 +5889,14 @@ impl<'a> Tracer<'a> {
                 }
             }
             if here.folds(&knot) {
+                // past the edge's end the trace runs out where its sections fold on the
+                // spine continued, as where a step there is refused (row PF1906: with the
+                // continued spine's tight series the march past an end reaches such a fold,
+                // #14846's middle edge at r 1.9 past its start); the folded span is not kept
+                if !here.inside_edge(knot.t()) {
+                    leg.out = !here.approach(&cur, dir, &mut leg, budget, stop)?;
+                    break;
+                }
                 return Err(TraceError::Folds {
                     edge: here.edge,
                     t: knot.t(),
