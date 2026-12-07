@@ -59083,3 +59083,29 @@ the LB37-2 port).
   a pair with an inside sample beside the edge on the face refuses at the first, so the added
   queries are on samples off the face only.
 - solidcore bugs: none. pin-shape: none.
+
+
+## ledger-surface-9 slice 3 as built (12-07, PF1961)
+
+`p2::join_touching_loops` (still partial for revolve, screw, cavity and the region Boolean):
+the pin's translate `sweep_placed` of a pinched profile round corners is now
+`scx_make::sweep::along::build_runs`. The path is cut at its corners into smooth runs. Each
+run's walls are the profile moved to the run's start, carried parallel along it on the
+procedural walls (`loop_walls`). Each run starts on the run before's end vertices and rims, so
+a corner has one edge shared by both runs' walls, and a translated section is the profile
+itself, so the corner's section is exact. Each pinch has one path per run, shared by every
+wall there, with fins in the region's radial order (`pin_fins` per run). The caps are on the
+region's walks at the path's two ends. `scx_make::has_region_walls` sends a pinched region
+translated round corners to these walls instead of `scx_paths`'s skin, which lofts each loop's
+tube alone. Unpinched profiles stay on the skin (not compared yet).
+
+`along::build`'s loop drawing (`loops_of`) and per-loop walls (`loop_walls`) became their own
+functions for this. `build` is unchanged in behaviour.
+
+Tests: scx-make `profile_pinches::a_pinched_profile_translated_round_corners_keeps_its_holes`
+(WR-591 plate and two triangles, along an L both ways, `A 12` by Cavalieri to `1e-7`, structural
+and radial-order checks) and scx-rig `ops::a_pinched_profile_translated_round_a_corner_keeps_its_holes`
+(the pin's probe: two triangles 672 as the pin's; the plate 708, the pin's 732).
+
+sampled: none. retries: none. slow-downs: none (unpinched routes unchanged; pinched was
+refused). solidcore bugs: `pinched-profile-turned-loses-its-holes` gains the L. pin-shape: none.

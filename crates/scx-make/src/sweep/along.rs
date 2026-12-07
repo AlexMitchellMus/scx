@@ -330,7 +330,7 @@ pub(super) fn build(
         pinched,
     };
     for lp in &loops {
-        let r = loop_walls(&mut asm, lp, &run, &mut pins)?;
+        let r = loop_walls(&mut asm, lp, &run, &mut pins, None)?;
         let [rims0, rims1] = r.rims;
         faces.push(r.faces);
         start_rims.push(rims0);
@@ -398,6 +398,177 @@ pub(super) fn build(
         .map(|r| ring(r, !with, Sense::Forward))
         .collect();
     let end_loops: Vec<Vec<(EdgeId, Sense)>> = end_rims
+        .iter()
+        .map(|r| ring(r, with, Sense::Reversed))
+        .collect();
+    let start = asm.face(Surface::Plane(Plane::new(start_frame)), &start_loops)?;
+    let end_cap = asm.face(Surface::Plane(Plane::new(end_frame)), &end_loops)?;
+    Ok(Made {
+        body: asm.finish()?,
+        faces: SweepFaces {
+            start: Some(start),
+            end: Some(end_cap),
+            walls,
+            corners: Vec::new(),
+            basis: None,
+        },
+    })
+}
+
+/// A pinched region translated along an open path of lines and arcs with corners (PF1961,
+/// the pin's translate `sweep_placed`): the path is cut at its corners into smooth runs, and
+/// each run's walls are the profile, moved to the run's start, carried parallel along it
+/// ([`loop_walls`]). A translated section is the profile itself, so a corner's section is
+/// exact: each run starts on the run before's end vertices and rims, one edge at each corner
+/// shared by both runs' walls, and each pinch has one path per run, shared by every wall
+/// there, its fins in the region's radial order. The caps are at the path's two ends, on the
+/// region's walks.
+///
+/// # Errors
+///
+/// [`Unsupported::HelixPiece`] for a helix; [`Refusal::Placement`] for a profile off the
+/// path's start; [`LawFault::Crossing`] where a run's tangent dips to the profile's plane or
+/// turns back across it.
+pub(super) fn build_runs(
+    region: &Region,
+    plane: &Frame,
+    path: &Path,
+    shape: &Shape,
+    doc: Document,
+) -> Result<Made<SweepFaces>, MakeError> {
+    let res = doc.resolution();
+    let zone = res.zone().mm();
+    let mut pieces: Vec<Vec<Piece>> = vec![Vec::new()];
+    // where each run starts along the path
+    let mut run_at = vec![0.0];
+    for (i, (piece, along, corner)) in path.joints().enumerate() {
+        if matches!(piece, Piece::Helix { .. }) {
+            return Err(MakeError::Unsupported(Unsupported::HelixPiece { piece: i }));
+        }
+        if corner.is_some() && pieces.last().is_some_and(|r| !r.is_empty()) {
+            pieces.push(Vec::new());
+            run_at.push(along);
+        }
+        if let Some(run) = pieces.last_mut() {
+            run.push(*piece);
+        }
+    }
+    let runs = pieces
+        .iter()
+        .map(|p| path.alike(p, res))
+        .collect::<Result<Vec<Path>, _>>()
+        .map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let ends = |run: &Path| -> Result<[Station; 2], MakeError> {
+        match *frames(run, &[Stop::At(0.0), Stop::At(1.0)])
+            .map_err(|e| MakeError::Defect(Defect::Station(e)))?
+            .as_slice()
+        {
+            [a, b] => Ok([a, b]),
+            _ => Err(MakeError::Defect(Defect::Interval)),
+        }
+    };
+    let [first, _] = ends(runs.first().ok_or(MakeError::Defect(Defect::Interval))?)?;
+    let offset = plane.origin().distance(first.at);
+    if offset > zone {
+        return Err(MakeError::Refused(Refusal::Placement { offset, tilt: 0.0 }));
+    }
+    // drawn facing back: the loops run clockwise seen along the path, so each wall's
+    // generator runs with its loop (as `build`'s)
+    let with = plane.z().dot(*first.tangent) < 0.0;
+    let (x, y) = (*plane.x(), *plane.y());
+    let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
+    let mut asm = Assembly::new(&doc)?;
+    let mut walls = Vec::with_capacity(runs.len());
+    let mut before: Option<Vec<Walled>> = None;
+    let mut start_rims: Vec<Vec<EdgeId>> = Vec::new();
+    let mut moved = Vec3::new(0.0, 0.0, 0.0);
+    for (run, &along) in runs.iter().zip(&run_at) {
+        let [s, e] = ends(run)?;
+        // every run crosses the profile's plane the same way, never dipping to it
+        if (plane.z().dot(*s.tangent) < 0.0) != with {
+            return Err(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+                stop: Stop::At(along / path.length()),
+            })));
+        }
+        carry(run, plane, &s, shape, res)?;
+        let (from, to) = (moved, e.at - first.at);
+        let at = |d: Vec3| move |q: Point2| lift(q) + d;
+        let Drawing { loops, .. } = loops_of(
+            Profile::Region(region),
+            &Drawn {
+                lift: &at(from),
+                place: &at(to),
+                swing: &|v| v,
+                x,
+                y,
+                with,
+                on_line: false,
+                zone,
+                shape,
+            },
+        )?;
+        let length = run.length();
+        let motion = PathMotion::carried(
+            run.clone(),
+            Carry::Parallel { normal: plane.z() },
+            0.0,
+            1.0,
+            res,
+        )
+        .map_err(procedural)?;
+        let carried = Carried {
+            motion: &motion,
+            length,
+            along: interval(0.0, length)?,
+            t0: s.tangent.as_vec(),
+            zone,
+            with,
+            shape,
+            pinched: Some(region),
+        };
+        let mut pins: Vec<Pin> = Vec::new();
+        let mut made = Vec::with_capacity(loops.len());
+        for (k, lp) in loops.iter().enumerate() {
+            let start = before.as_ref().and_then(|b| b.get(k));
+            made.push(loop_walls(&mut asm, lp, &carried, &mut pins, start)?);
+        }
+        let ring_faces: Vec<Vec<FaceId>> = made.iter().map(|w| w.ring.clone()).collect();
+        pin_fins(&mut asm, region, &pins, &ring_faces, with)?;
+        if before.is_none() {
+            start_rims = made.iter().map(|w| w.rims[0].clone()).collect();
+        }
+        walls.push(
+            made.iter()
+                .map(|w| w.faces.iter().copied().map(crate::Wall::Face).collect())
+                .collect(),
+        );
+        before = Some(made);
+        moved = to;
+    }
+    let end_rims: Vec<Vec<EdgeId>> = before.iter().flatten().map(|w| w.rims[1].clone()).collect();
+    // the caps: the start's front back along the path's way, the end's on along it (as
+    // `build`'s for a parallel profile)
+    let way = if with {
+        -plane.z().as_vec()
+    } else {
+        plane.z().as_vec()
+    };
+    let start_frame =
+        Frame::new(first.at, way * -1.0, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let end_frame =
+        Frame::new(first.at + moved, way, x).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+    let ring = |r: &Vec<EdgeId>, back: bool, sense: Sense| -> Vec<(EdgeId, Sense)> {
+        if back {
+            r.iter().rev().map(|&e| (e, sense)).collect()
+        } else {
+            r.iter().map(|&e| (e, sense)).collect()
+        }
+    };
+    let start_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &start_rims)?
+        .iter()
+        .map(|r| ring(r, !with, Sense::Forward))
+        .collect();
+    let end_loops: Vec<Vec<(EdgeId, Sense)>> = walked(&region.walks(), &end_rims)?
         .iter()
         .map(|r| ring(r, with, Sense::Reversed))
         .collect();
@@ -653,6 +824,8 @@ struct Walled {
     faces: Vec<FaceId>,
     rims: [Vec<EdgeId>; 2],
     ring: Vec<FaceId>,
+    /// its vertices at the path's two ends (none for the round wall)
+    ends: [Vec<VertexId>; 2],
 }
 
 /// The walls of loop `lp` along `run`'s path: its vertices at the two ends, each vertex's
@@ -664,6 +837,7 @@ fn loop_walls(
     lp: &Lp,
     run: &Carried<'_>,
     pins: &mut Vec<Pin>,
+    start: Option<&Walled>,
 ) -> Result<Walled, MakeError> {
     let Carried {
         motion,
@@ -690,6 +864,7 @@ fn loop_walls(
                 .ok_or(MakeError::Defect(Defect::Interval))?,
             rims: [vec![rim0], vec![rim1]],
             ring: vec![face],
+            ends: [Vec::new(), Vec::new()],
         });
     }
     let n = lp.walls.len();
@@ -713,12 +888,20 @@ fn loop_walls(
     }
     let mut v0: Vec<VertexId> = Vec::with_capacity(nv);
     let mut v1: Vec<VertexId> = Vec::with_capacity(nv);
-    for ((a, b), q) in lp.starts.iter().zip(&lp.ends).zip(&lp.at) {
+    for (j, ((a, b), q)) in lp.starts.iter().zip(&lp.ends).zip(&lp.at).enumerate() {
         let pin = pinched.is_some_and(|r| r.pinches().contains(q));
         let [first, last] = if let Some(p) = pins.iter().find(|p| p.at == *q) {
             p.ends
         } else {
-            let ends = [asm.vertex(*a)?, asm.vertex(*b)?];
+            // the run before's end vertex, or a new one
+            let first = match start {
+                Some(w) => w.ends[1]
+                    .get(j)
+                    .copied()
+                    .ok_or(MakeError::Defect(Defect::Interval))?,
+                None => asm.vertex(*a)?,
+            };
+            let ends = [first, asm.vertex(*b)?];
             if pin {
                 pins.push(Pin {
                     at: *q,
@@ -853,7 +1036,11 @@ fn loop_walls(
             rims1.push(band_rim(asm, ax, (c1, a1, t0), ends1)?);
             continue;
         }
-        rims0.push(asm.edge(w.generator.clone(), w.range, ends0)?);
+        // the run before's end rim, or a new one
+        match start.and_then(|s| s.rims[1].get(i)) {
+            Some(&rim) => rims0.push(rim),
+            None => rims0.push(asm.edge(w.generator.clone(), w.range, ends0)?),
+        }
         rims1.push(asm.edge(w.end.clone(), w.range, ends1)?);
     }
     let mut per: Vec<Option<FaceId>> = vec![None; n];
@@ -949,6 +1136,7 @@ fn loop_walls(
             .ok_or(MakeError::Defect(Defect::Interval))?,
         rims: [rims0, rims1],
         ring,
+        ends: [v0, v1],
     })
 }
 
