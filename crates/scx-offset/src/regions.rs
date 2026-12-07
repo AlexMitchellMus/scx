@@ -53,8 +53,8 @@
 use scx_boolean::{BooleanOp, section};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Changes, EdgeId, Entity, Face, FaceId, FaceSide, Origin, RegionId, ShellId, ShellRecord,
-    VertexId,
+    Brep, Changes, EdgeId, Entity, Face, FaceId, FaceSide, FinishCause, Origin, RegionId, ShellId,
+    ShellRecord, StructureCause, VertexId,
 };
 use scx_make::{Span, Turn, Wall, extrude, revolve};
 use scx_num::fmath::{atan2, cos, hypot, sin};
@@ -66,7 +66,7 @@ use scx_nurbs::Approach;
 use scx_planar::{Region, RegionBooleanError, RegionOp, Segment};
 use scx_surface::{Plane, Surface};
 
-use crate::error::OffsetError;
+use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Join, Offset, plane_loops};
 use crate::shell::{Shelled, solid_boolean as boolean};
 
@@ -494,9 +494,8 @@ pub(crate) fn by_section(
             }
         }
     }
-    let Some((brep, changes)) = transplant(body, &turned.body, &origins, cx) else {
-        return Ok(None);
-    };
+    let (brep, changes) =
+        transplant(body, &turned.body, &origins, cx).map_err(OffsetError::Defect)?;
     Ok(Some(Done::new(brep, changes, Report::empty(work))))
 }
 
@@ -574,9 +573,8 @@ fn by_prism_section(
     };
     origins.push((prism_made.faces.start, cap_of(lo)));
     origins.push((prism_made.faces.end, cap_of(hi)));
-    let Some((brep, changes)) = transplant(body, &prism_made.body, &origins, cx) else {
-        return Ok(None);
-    };
+    let (brep, changes) =
+        transplant(body, &prism_made.body, &origins, cx).map_err(OffsetError::Defect)?;
     Ok(Some(Done::new(brep, changes, Report::empty(work))))
 }
 
@@ -716,14 +714,27 @@ fn traced(
 }
 
 /// `made` written over `body`'s records (every old record removed), each new face derived
-/// from its origins, so the changes are the lineage; `None` when a record does not copy.
+/// from its origins, so the changes are the lineage.
+///
+/// # Errors
+///
+/// A defect: a table full ([`OffsetDefect::Table`]), an origin the draft refuses
+/// ([`OffsetDefect::Lineage`]), a record of `made` naming one it does not hold, or the
+/// copy not finishing ([`OffsetDefect::Finish`]). `made` is a finished body, so none is
+/// expected.
 pub(crate) fn transplant(
     body: &Brep,
     made: &Brep,
     origins: &[(FaceId, Vec<Origin>)],
     cx: &Cx<'_>,
-) -> Option<(Brep, Changes)> {
+) -> Result<(Brep, Changes), OffsetDefect> {
     use std::collections::BTreeMap;
+    let dangling = |from: Entity, to: Entity| {
+        OffsetDefect::Finish(FinishCause::Structure(StructureCause::Dangling {
+            from,
+            to,
+        }))
+    };
     let mut draft = body.edit();
     let old_faces: Vec<FaceId> = body.faces().map(Face::id).collect();
     let old_edges: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
@@ -750,45 +761,64 @@ pub(crate) fn transplant(
         let id = if r.is_outside() {
             RegionId::OUTSIDE
         } else {
-            draft.add_region(r.is_solid()).ok()?
+            draft
+                .add_region(r.is_solid())
+                .map_err(OffsetDefect::Table)?
         };
         regions.insert(r.id(), id);
     }
     let mut shells: BTreeMap<ShellId, ShellId> = BTreeMap::new();
     for s in made.shells() {
-        let region = *regions.get(&s.region().id())?;
-        shells.insert(s.id(), draft.add_shell(ShellRecord::new(region)).ok()?);
+        let to = s.region().id();
+        let region = *regions
+            .get(&to)
+            .ok_or_else(|| dangling(Entity::Shell(s.id()), Entity::Region(to)))?;
+        let id = draft
+            .add_shell(ShellRecord::new(region))
+            .map_err(OffsetDefect::Table)?;
+        shells.insert(s.id(), id);
     }
     let mut vertices: BTreeMap<VertexId, VertexId> = BTreeMap::new();
     for v in made.vertices() {
-        vertices.insert(v.id(), draft.add_vertex(v.record().clone()).ok()?);
+        let id = draft
+            .add_vertex(v.record().clone())
+            .map_err(OffsetDefect::Table)?;
+        vertices.insert(v.id(), id);
     }
     let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     for e in made.edges() {
         let mut geom = e.geometry().clone();
         for end in &mut geom.ends {
-            *end = *vertices.get(end)?;
+            *end = *vertices
+                .get(end)
+                .ok_or_else(|| dangling(Entity::Edge(e.id()), Entity::Vertex(*end)))?;
         }
-        edges.insert(e.id(), draft.add_edge(geom).ok()?);
+        edges.insert(e.id(), draft.add_edge(geom).map_err(OffsetDefect::Table)?);
     }
     for f in made.faces() {
         let mut rec = f.record().clone();
         for side in &mut rec.sides {
-            *side = *shells.get(side)?;
+            *side = *shells
+                .get(side)
+                .ok_or_else(|| dangling(Entity::Face(f.id()), Entity::Shell(*side)))?;
         }
         for lp in &mut rec.loops {
             for u in &mut lp.uses {
-                u.edge = *edges.get(&u.edge)?;
+                u.edge = *edges
+                    .get(&u.edge)
+                    .ok_or_else(|| dangling(Entity::Face(f.id()), Entity::Edge(u.edge)))?;
             }
         }
-        let id = draft.add_face(rec).ok()?;
+        let id = draft.add_face(rec).map_err(OffsetDefect::Table)?;
         for (_, from) in origins.iter().filter(|(g, _)| *g == f.id()) {
             for &o in from {
-                draft.derive(id, o).ok()?;
+                draft.derive(id, o).map_err(OffsetDefect::Lineage)?;
             }
         }
     }
-    draft.finish(cx.doc).ok()
+    draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetDefect::Finish(un.cause))
 }
 
 /// The body's section by the plane of `fr`'s `x, y` through `at`, in that plane's
