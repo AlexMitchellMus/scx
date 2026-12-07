@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -238,10 +239,29 @@ impl Reading<'_> {
                 .ok()
                 .map(|i| i.foot().at)
         };
-        let s = foot(from, budget)?;
+        let mut s = foot(from, budget)?;
         let mut t = foot(to, budget)?;
-        if let Some(period) = curve.domain().period() {
+        let domain = curve.domain();
+        if let Some(period) = domain.period() {
             t = s + (t - s).rem_euclid(period);
+        } else if s > t
+            && let ParamDomain::Bounded(over) = domain
+            && let (lo, hi) = (over.min(), over.max())
+            && (curve.point(lo) - curve.point(hi)).length() <= self.asm.allowance()
+        {
+            // A bounded curve closed on itself (a spline circle): a foot at its joint is at
+            // either end of its domain, the one the run needs. An edge that still runs back
+            // crosses the joint, two intervals, and is not read here; nor is it the other
+            // arc between its feet, which one interval [t, s] would be.
+            if s == hi {
+                s = lo;
+            }
+            if t == lo {
+                t = hi;
+            }
+            if s > t {
+                return None;
+            }
         }
         Some((curve, [s, t]))
     }

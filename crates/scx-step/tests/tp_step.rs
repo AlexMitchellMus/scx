@@ -7832,14 +7832,10 @@ fn the_rest_of_a_sphere_round_a_lens_is_not_left_out() {
     near(vol(&b), 4000.0 * PI / 3.0);
 }
 
-/// #25731 (the pin's `the_floor_of_a_hole_narrower_than_the_tolerance_is_kept`): a blind hole
-/// of radius 0.4 mm, 5 mm deep, in a 10 mm cube, in a file of 1 mm uncertainty, its wall two
-/// half cylinders and its floor a disc bounded by the two halves of its rim. The halves lie
-/// within the uncertainty of each other as sets, but run opposite ways round the floor, not
-/// alongside each other: the floor is no lens, and is kept. 9 faces; the cube less the hole,
-/// 1000 − 5πr² = 1000 − 0.8π mm³.
-#[test]
-fn the_floor_of_a_hole_narrower_than_the_tolerance_is_kept() {
+/// The hole of [`the_floor_of_a_hole_narrower_than_the_tolerance_is_kept`]; with `spline`, the
+/// floor's two half circles each a closed rational B-spline circle (not periodic) started at
+/// angle 0, so the front half runs from its parameter 2 to its end, 4, where it closes.
+fn hole_block(spline: bool) -> Exchange {
     let (r, c, top, floor) = (0.4_f64, [5.0, 5.0], 10.0, 5.0);
     let mut w = W::default();
     let p = |theta: f64, h: f64| {
@@ -7902,10 +7898,79 @@ fn the_floor_of_a_hole_narrower_than_the_tolerance_is_kept() {
     faces.push(w.face(&[bound], plane, true));
     let shell = closed_shell(&mut w, &faces);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
-    let b = built(&w.file_in(&[solid], 1.0, false));
+    if spline {
+        let circles: Vec<String> =
+            w.s.lines()
+                .filter(|l| l.contains("=CIRCLE("))
+                .map(str::to_string)
+                .collect();
+        let corners = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+        ];
+        // The floor's two, after the rim's two.
+        for line in circles.iter().skip(2) {
+            let id = line.split_once('=').unwrap().0.to_string();
+            let pts: Vec<String> = (0..=8)
+                .map(|i| corners[i % 8])
+                .map(|(x, y)| format!("#{}", w.pt([c[0] + r * x, c[1] + r * y, floor])))
+                .collect();
+            let ws: Vec<String> = (0..=8)
+                .map(|i| {
+                    real(if i % 2 == 0 {
+                        1.0
+                    } else {
+                        std::f64::consts::FRAC_1_SQRT_2
+                    })
+                })
+                .collect();
+            let spline = format!(
+                "{id}=(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.UNSPECIFIED.,.T.,.F.)\
+                 B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,1.,2.,3.,4.),.UNSPECIFIED.)\
+                 CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+                 REPRESENTATION_ITEM(''));",
+                pts.join(","),
+                ws.join(",")
+            );
+            w.s = w.s.replace(line.as_str(), &spline);
+        }
+    }
+    w.file_in(&[solid], 1.0, false)
+}
+
+/// #25731 (the pin's `the_floor_of_a_hole_narrower_than_the_tolerance_is_kept`): a blind hole
+/// of radius 0.4 mm, 5 mm deep, in a 10 mm cube, in a file of 1 mm uncertainty, its wall two
+/// half cylinders and its floor a disc bounded by the two halves of its rim. The halves lie
+/// within the uncertainty of each other as sets, but run opposite ways round the floor, not
+/// alongside each other: the floor is no lens, and is kept. 9 faces; the cube less the hole,
+/// 1000 − 5πr² = 1000 − 0.8π mm³.
+#[test]
+fn the_floor_of_a_hole_narrower_than_the_tolerance_is_kept() {
+    let b = built(&hole_block(false));
     assert!(lenses(&b).is_empty(), "{:?}", b.notes);
     assert_eq!(counts(&b)[2], 9, "{:?}", b.notes);
-    near(vol(&b), 1000.0 - 0.8 * pi);
+    near(vol(&b), 1000.0 - 0.8 * PI);
+}
+
+/// [`the_floor_of_a_hole_narrower_than_the_tolerance_is_kept`] with the floor's two halves
+/// each on a closed rational B-spline circle started at angle 0 (bounded, not periodic): the
+/// front half runs from its parameter 2 to the curve's end, 4, its foot at the joint read at 0
+/// as well. Read as the one interval between its feet, [0, 2], it was the back half, so the
+/// two halves lay on one arc and the floor, 0.8 mm across, was taken for a sliver and left
+/// out (the wall then waited Seamless). Kept: 9 faces, 1000 − 0.8π mm³, nothing found.
+#[test]
+fn the_floor_of_a_hole_on_closed_spline_halves_is_kept() {
+    let b = built(&hole_block(true));
+    assert!(slivers_dropped(&b).is_empty(), "{:?}", b.notes);
+    assert!(lenses(&b).is_empty(), "{:?}", b.notes);
+    assert_eq!(counts(&b)[2], 9, "{:?}", b.notes);
+    near(vol(&b), 1000.0 - 0.8 * PI);
 }
 
 /// The pin's T-24 box (solidcore#3292): 10 x 20 x 30, written at an uncertainty of 0.01 mm,
@@ -8020,4 +8085,31 @@ fn a_wall_wider_than_the_uncertainty_is_kept() {
         .map(|b| b.notes)
         .unwrap_err();
     assert_eq!(e.name(), "step_not_orientable", "{e}");
+}
+
+/// PF1881: the sliver pass reads to the zone (1e-5 mm), while the body's check takes two edges
+/// within the sum of their reaches (up to twice it) as one where they share their vertices (a
+/// lens, `a_face_between_two_edges_within_the_tolerance_is_left_out_as_read`). A strip past
+/// the zone and within twice it whose long sides share no vertex (its ends are edges as long
+/// as it is wide) is a face scx holds: kept, 7 faces, the box's 6000 mm³, nothing found, at the
+/// file's uncertainty of 1e-6 and of the zone alike.
+#[test]
+fn a_strip_past_the_zone_and_within_twice_it_is_kept_and_found_clean() {
+    for unc in [1e-6, 1e-5] {
+        for width in [1.2e-5, 1.5e-5, 1.9e-5, 2.1e-5] {
+            let b = built(&box_with_slivers_in(width, None, unc));
+            assert_eq!(
+                counts(&b),
+                [2, 2, 7, 15, 10],
+                "{unc} {width}: {:?}",
+                b.notes
+            );
+            assert!(
+                slivers_dropped(&b).is_empty(),
+                "{unc} {width}: {:?}",
+                b.notes
+            );
+            near(vol(&b), 6000.0);
+        }
+    }
 }

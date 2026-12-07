@@ -691,9 +691,8 @@ pub enum PatchUnsupported {
         /// Whether the patch folds.
         folded: bool,
     },
-    /// A loop [`iso_fill`] has no layout for here: three corners (the pin's pole patch), a
-    /// side of several edges between corners, or a loop of fewer than three corners not in
-    /// four pieces (the pin's ring takes four); the sides given and the corners among them.
+    /// A loop [`iso_fill`] has no layout for: fewer than three corners not in four pieces
+    /// (the pin's ring takes four); the sides given and the corners among them.
     IsoLayout {
         /// The sides given.
         sides: usize,
@@ -711,6 +710,15 @@ pub enum PatchUnsupported {
     CrownLoop {
         /// The farthest a loop sample moved.
         drift: f64,
+    },
+    /// A crowned [`iso_fill`] creased inside a patch: where a side of several edges joins
+    /// them (a knot of the patch's degree's multiplicity), the crown moves the control points
+    /// either side of the joint by different amounts, so the patch's normal turns there by
+    /// more than the angle tolerance (the pin's stitch refuses the result in its check, as
+    /// creased across a knot). The largest turn (radians).
+    CrownCreases {
+        /// The largest turn of the normal across a joint.
+        angle: f64,
     },
 }
 
@@ -825,6 +833,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::IsoLayout { .. }) => "patch_iso_layout",
             Self::Unsupported(PatchUnsupported::CrownRoom) => "patch_crown_room",
             Self::Unsupported(PatchUnsupported::CrownLoop { .. }) => "patch_crown_loop",
+            Self::Unsupported(PatchUnsupported::CrownCreases { .. }) => "patch_crown_creases",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",
@@ -902,6 +911,7 @@ type H = [f64; 4];
 /// A side ready for the net: its given form turned to run round the loop (the rail the
 /// certificate reads), and the working curve: homogeneous, on `[0, 1]`, in standard form,
 /// its ends the loop's corners with weight 1.
+#[derive(Clone)]
 struct Side {
     rail: NurbsCurve<3>,
     work: NurbsCurve<4>,

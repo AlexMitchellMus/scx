@@ -1535,6 +1535,46 @@ const FAR_ZONES: f64 = 16.0;
 /// The rail's crossings of its face's boundary edges over `reach` (step 4); `None` where a
 /// contact is tangent, an overlap or not decided.
 #[allow(clippy::too_many_arguments)]
+/// `hits` of a conic `rail` over `reach`, each point hit on every turn of the reach.
+/// [`intersect_curve`] answers a reach of a turn or more on the one turn from its start, but
+/// a small arc's rails run on past each of its ends by the trace's reach, which can be more
+/// than a turn in all (the pin's #25576 notch round: a rail of radius 0.41 run on 0.66 past
+/// each end). A crossing past the run's far end then comes back a turn early, before the
+/// trace's start, and that end runs out a turn on instead of leaving its face (PF1889).
+/// Listed on every turn within `reach`, the crossing nearest each way from the start is the
+/// end, as on a reach under a turn.
+fn every_lap(rail: &Curve, reach: &Extent1d, hits: Vec<CurveSurfaceHit>) -> Vec<CurveSurfaceHit> {
+    use core::f64::consts::TAU;
+    if !matches!(rail, Curve::Circle(_) | Curve::Ellipse(_)) || !(reach.length() >= TAU) {
+        return hits;
+    }
+    let mut out = Vec::with_capacity(2 * hits.len());
+    for h in hits {
+        let CurveSurfaceHit::Point {
+            t,
+            uv,
+            point,
+            contact,
+        } = h
+        else {
+            out.push(h);
+            continue;
+        };
+        let last = ((reach.max() - t) / TAU).floor().max(0.0);
+        let mut k = ((reach.min() - t) / TAU).ceil().min(0.0);
+        while k <= last {
+            out.push(CurveSurfaceHit::Point {
+                t: t + k * TAU,
+                uv,
+                point,
+                contact,
+            });
+            k += 1.0;
+        }
+    }
+    out
+}
+
 fn crossings(
     ask: &Ask<'_, '_>,
     face: FaceId,
@@ -1559,7 +1599,7 @@ fn crossings(
             Ok(h) => h,
             Err(e) => return surface_err(e).map_or(Ok(None), Err),
         };
-        for h in hits {
+        for h in every_lap(rail, reach, hits) {
             let h = inside_limit(ask, rail, reach, across.surface(), &se, h, budget, stop)?;
             if at_join(ask, rail, &h) {
                 // the chain runs on there: the trace stops at the join before it
