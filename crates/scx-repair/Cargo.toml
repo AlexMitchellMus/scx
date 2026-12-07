@@ -20,6 +20,8 @@ scx-check = { path = "../scx-check" }
 scx-curve = { path = "../scx-curve" }
 # A hole off one plane is filled by scx-make's Coons or n-sided patch (MK11, RP6).
 scx-make = { path = "../scx-make" }
+# The faces' height jets a G2 isoparametric fill reads (PF1848).
+scx-forms = { path = "../scx-forms" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 # The normals a patch's join to its neighbours is proved tangent by, enclosed (RP6); the
