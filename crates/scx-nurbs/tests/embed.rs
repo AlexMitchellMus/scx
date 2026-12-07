@@ -51,6 +51,41 @@ fn embedding_preserves_homogeneous_values() {
     );
 }
 
+/// The pin's second half of `embedding_preserves_homogeneous_values_and_direct_difference_factors`
+/// (a split a few ulps from a line's end takes the factor `(b - x) / (b - a)`, not
+/// `1 - alpha`), as a test of the curve against its closed form. The line over `[-1, 2]` from
+/// `(1, 0, 0)` to `(2, 0, 0)` with weights 1e12 and 1, split `k` ulps before its far end: at
+/// `t = 2 - k eps` the line is at `s = 1 - beta`, `beta = k eps / 3`, so its point is
+/// `(beta 1e12 + 2 (1 - beta)) / (beta 1e12 + 1 - beta)`, 1.999926 for one ulp: the weight of the
+/// heavy end still holds `beta 1e12` of the point. `insert_knot` follows the pin's own knot
+/// insertion (`1 - alpha`), which loses that small factor (the inserted weight is 1 where it
+/// is 1.000074, and the point 2 where it is 1.999926), so the embedded curve is off the line
+/// by 7.4e-5 at the split, 7 times the zone, though only on a stretch a few ulps wide.
+#[test]
+#[ignore = "PF1828"]
+fn a_split_a_few_ulps_from_a_heavy_line_s_end_stays_on_the_line() {
+    let line = NurbsCurve::<3>::new(
+        kv(1, &[-1., -1., 2., 2.]),
+        vec![[1., 0., 0.], [2., 0., 0.]],
+        Some(vec![1e12, 1.]),
+    )
+    .unwrap();
+    for ulps in [1.0, 2.0, 100.0, 1e6] {
+        let tiny = 2.0 - ulps * f64::EPSILON;
+        let target = kv(1, &[-1., -1., tiny, 2., 2.]);
+        let split = line.embed(&target).unwrap();
+        assert_eq!(split.knots(), target.knots());
+        let beta = ulps * f64::EPSILON / 3.0;
+        let w = beta * 1e12 + (1.0 - beta);
+        let want = (beta * 1e12 + 2.0 * (1.0 - beta)) / w;
+        let got = split.point(tiny, Approach::Above).unwrap();
+        assert!(
+            (got[0] - want).abs() <= 1e-9 && got[1] == 0.0 && got[2] == 0.0,
+            "{ulps} ulps: the embedded curve is at {got:?}, the line at {want}"
+        );
+    }
+}
+
 /// Beyond the pin, which raised one Bezier span only: a cubic of two spans written as a
 /// quintic with another knot is the same curve, rational weights kept; a target lacking the
 /// raised inner knot's multiplicity, of lower degree or another domain is refused.
