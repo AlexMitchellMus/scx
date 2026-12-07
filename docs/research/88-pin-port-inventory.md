@@ -60248,3 +60248,10 @@ sampled: none. retries: none. slow-downs: `pinch_at` now inverts the vertex onto
 - `fillet_geom::p4::create_uv_curve` -> replaced: a wrapper of `create_uv_curve_on_face` (replaced), whose callers are replaced by scx's corner events; the plane branch the 3x2 ribs need is `mixed::three_two::rib_plane` (PF1683).
 - tests: scx-blend `open_round_seam::a_bore_rim_round_beside_the_seam_builds_the_pin_s_body` (pin test ported). Removed: none.
 - sampled: none new. retries: none (the pin's run-first retry is not ported; scx's up-front turn stays). slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-offset-36 port slice 1 as built (12-06, area-ledger-offset36-1): BB5 procedural neighbours probed (ledger only)
+- Keys: offset_geometry_creation::edgeuse_across_collapsed_face and p1::edgeuse_across_collapsed_face, both still partial; note appended.
+- Case: a 30 x 20 x 10 block. Its front top edge is rounded G2 (the pin's Blend::Curvature, size 4) first, then its other top edges r1, then it is shelled -2. Pin 303f928276: blend 5883.1321266225759; shell cavity 2473.3334963843085; t 1.5 refuses Collapses; t 3 refuses WallFolds. With the G2 round last, the pin refuses the shell (NotCertified).
+- scx refuses the blend first: an r1 rail runs onto the G2 face, a Procedural face, and leave.rs certifies no crossing there (Trace Procedural). This is row PF2002, to be fixed in slice 2. Once the blend builds, delete::rebuild::shape takes a procedural neighbour with an exact net.
+- Test: offset_drop::explore_lo36_g2_front_block (#[ignore], PF2002). It prints the three blend orders and the shells.
+- sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
