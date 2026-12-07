@@ -16,7 +16,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, VertexId};
@@ -30,7 +30,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -323,6 +323,84 @@ fn a_round_under_the_lip() {
             let out = round(&body, e, r).unwrap_or_else(|x| panic!("{r}: {x:?}"));
             let want = 22608.0 - 30.0 * r * r * (1.0 - PI / 4.0);
             assert_solid(&out, want, &format!("{r}"));
+        }
+    }
+}
+
+/// The shelled box of [`At::lipped`] without its lip: `V0 = 22112`, the lip 496.
+fn unlipped(at: &At) -> Brep {
+    cut(
+        &at.slab([0.0, 0.0], [80.0, 50.0], [0.0, 30.0]),
+        &at.slab([2.0, 2.0], [78.0, 48.0], [2.0, 32.0]),
+    )
+}
+
+/// The rounds of row PF822 on the corner edge `e` of `body`, whose foot is `foot`: radius
+/// laws, a curvature section and a cross-section law, each named.
+fn net_asks(e: EdgeId, foot: VertexId) -> Vec<(&'static str, BlendAsk)> {
+    let law = |kind: LawRound, radii: &[f64]| {
+        let radii: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
+        Size::law(EdgeLaw::new(Measure::Radius, kind, &radii, foot).unwrap())
+    };
+    let ask = |size: Size, section: Section| BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    };
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    vec![
+        (
+            "ball 4 to 5",
+            ask(law(LawRound::RollingBall, &[4.0, 5.0]), Section::Circle),
+        ),
+        (
+            "ball 4, 5, 4",
+            ask(
+                law(LawRound::RollingBall, &[4.0, 5.0, 4.0]),
+                Section::Circle,
+            ),
+        ),
+        ("curvature r4", ask(Size::Radius(mm(4.0)), g2)),
+        (
+            "cross-section 4 to 5",
+            ask(law(LawRound::CrossSection, &[4.0, 5.0]), Section::Circle),
+        ),
+    ]
+}
+
+/// Row PF822: the corner edge under the lip rounded by a law (a cone for a linear one, a net
+/// for a curved one), a curvature section or a cross-section law (nets). Each end section on
+/// the ledge is judged as the round's is: on main each was built with the ledge's edges
+/// crossing. The laws are built, the lip whole over them: the volume is the same round's on
+/// the box without the lip, plus the lip. The crease trim takes no curvature section or
+/// cross-section net yet (`RollWhy::Section`), so those are refused, not built wrong.
+#[test]
+fn a_law_or_curvature_round_under_the_lip() {
+    for at in [At::world(), At::turned()] {
+        let (body, plain) = (at.lipped(), unlipped(&at));
+        let ask = |b: &Brep| {
+            let e = at.edge(b, [0.0, 50.0, 0.0], [0.0, 50.0, 30.0]);
+            let foot = at.point([0.0, 50.0, 0.0]);
+            let v = b
+                .edge(e)
+                .unwrap()
+                .ends()
+                .into_iter()
+                .find(|v| (b.vertex(*v).unwrap().point() - foot).length() < 1e-9);
+            net_asks(e, v.unwrap())
+        };
+        for ((name, ask), (_, bare)) in ask(&body).into_iter().zip(ask(&plain)) {
+            let got = with_cx(|cx| blend(&body, &[ask], cx)).map(|m| m.done.body);
+            if name.starts_with("ball") {
+                let out = got.unwrap_or_else(|x| panic!("{name}: {x:?}"));
+                let without = with_cx(|cx| blend(&plain, &[bare], cx)).unwrap().done.body;
+                assert_solid(&out, vol(&without) + 496.0, name);
+            } else {
+                assert_eq!(why(got), RollWhy::Section, "{name}");
+            }
         }
     }
 }
