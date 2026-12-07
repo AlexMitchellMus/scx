@@ -63,7 +63,8 @@ pub struct AssumedUnits {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum SkipReason {
-    /// A kind of body this crate does not read: faceted breps (tessellated models are not B-rep).
+    /// A kind of body this crate does not read (none of the kinds `scx-p21` lists today; its
+    /// `BodyKind` may list more).
     BodyKind(String),
     /// The body's entities are not what its kind needs (a solid whose shell is open, a face with no
     /// surface, a missing entity): the first fault, naming its instance.
