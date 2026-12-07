@@ -29,7 +29,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
-use scx_num::vector2d::{Point2, UnitVec2};
+use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_profile::{MAX_BEZIER_CTRL, sub_bezier};
 
 use crate::cert::{IP, Iv, greater};
@@ -220,12 +220,7 @@ pub(crate) fn sweep(phi0: f64, phi1: f64, sense: Sense) -> f64 {
 }
 
 /// An ellipse's parameter at `p`: `atan2(y / b, x / a)` in its axes, rounded once.
-pub(crate) fn ellipse_phi(
-    centre: Point2,
-    major: scx_num::vector2d::Vec2,
-    ratio: f64,
-    p: Point2,
-) -> f64 {
+pub(crate) fn ellipse_phi(centre: Point2, major: Vec2, ratio: f64, p: Point2) -> f64 {
     let (dx, dy) = (p.x - centre.x, p.y - centre.y);
     let a2 = major.x * major.x + major.y * major.y;
     let x = (dx * major.x + dy * major.y) / a2;
@@ -979,6 +974,67 @@ pub fn smooth_joint(a: &Segment, b: &Segment) -> bool {
     let cross = (t.x * u.y - t.y * u.x) / (lt * lu);
     let dot = t.x * u.x + t.y * u.y;
     cross.abs() <= SMOOTH && dot > 0.0
+}
+
+/// The angle, in degrees, within which the two tangents at a joint of one drawn curve are
+/// one direction for a swept wall: the pin's `continuity_angle_tol` of 0.5 in
+/// `p3::sweeps::joined_free_form` and `split` (`subdivide_at_discontinuity`,
+/// `calculate_continuities`).
+const WALL_JOINT_DEGREES: f64 = 0.5;
+
+/// The relative gap within which two curvatures at a joint are one: the pin's
+/// `evaluate_curve_continuity` G2 gap, `EFF_ZERO_SQRT / 10` times one plus the larger.
+const CURVATURE_GAP: f64 = 1e-7;
+
+/// Whether one swept wall goes on across the joint from `a`'s end to `b`'s start, where a
+/// caller drew the two as one curve (`scx_make::extrude_joined`, `revolve_joined`). The pin's
+/// `p3::sweeps::joined_free_form` (#26596), after `split`'s cut of the curve at every joint
+/// short of C1 with matching curvature:
+///
+/// - the tangents must meet within [`WALL_JOINT_DEGREES`] (G1), else the joint is a corner
+///   and is cut;
+/// - two free-form pieces (a cubic or a polynomial Bézier, neither straight to rounding,
+///   [`Segment::is_straight`]) go on as one wall at any G1 joint: the swept face is smooth
+///   across it, and a profile of hundreds of Hermite pieces makes one wall, not hundreds;
+/// - next to a line, an arc or any other rational piece the wall goes on only where the
+///   curvature does too (G2, within [`CURVATURE_GAP`]): collinear lines, arcs of one circle.
+///   Elsewhere the joint is cut, so a line still sweeps into a plane and an arc into a
+///   cylinder.
+///
+/// A joint whose derivatives cannot be read is cut. `zone` is the resolution's zone, read
+/// as the pin's body tolerance by [`Segment::is_straight`].
+#[must_use]
+pub fn one_wall_across(a: &Segment, b: &Segment, zone: f64) -> bool {
+    let (Some(da), Some(db)) = (a.derivatives(1.0, 2), b.derivatives(0.0, 2)) else {
+        return false;
+    };
+    let (&[ta, sa], &[tb, sb]) = (da.as_slice(), db.as_slice()) else {
+        return false;
+    };
+    let (la, lb) = (ta.length(), tb.length());
+    if !(la > 0.0 && lb > 0.0 && la.is_finite() && lb.is_finite()) {
+        return false;
+    }
+    // apart by more than the angle (or a NaN): a corner
+    let dot = ta.x * tb.x + ta.y * tb.y;
+    let least = fmath::cos(WALL_JOINT_DEGREES.to_radians()) * la * lb;
+    if dot
+        .partial_cmp(&least)
+        .is_none_or(core::cmp::Ordering::is_lt)
+    {
+        return false;
+    }
+    let free_form = |s: &Segment| {
+        matches!(s, Segment::Cubic { .. } | Segment::Bezier(_)) && !s.is_straight(zone)
+    };
+    if free_form(a) && free_form(b) {
+        return true;
+    }
+    // signed curvature: the cross product of the first two derivatives over the speed cubed
+    let curvature = |t: Vec2, s: Vec2, l: f64| (t.x * s.y - t.y * s.x) / (l * l * l);
+    let (ka, kb) = (curvature(ta, sa, la), curvature(tb, sb, lb));
+    let gap = CURVATURE_GAP * (1.0 + ka.abs().max(kb.abs()));
+    (ka - kb).abs() <= gap
 }
 
 /// Whether the joint from `a`'s end to `b`'s start is smooth for walls moved off the

@@ -837,7 +837,7 @@ fn nurbs(degree: usize, knots: &[f64], points: &[[f64; 4]]) -> String {
 }
 
 #[test]
-fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall() {
+fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_a_wall_per_side() {
     let p = [
         [0.0, 0.0, 0.0, 1.0],
         [10.0, 0.0, 0.0, 1.0],
@@ -848,8 +848,8 @@ fn a_square_drawn_as_one_closed_degree_one_nurbs_extrudes_with_one_wall() {
     let k = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
     let b = go("extrude", &extrude(&[nurbs(1, &k, &p)], 5.0), &[]).unwrap();
     close(volume(&b), 500.0);
-    // the four spans are one curve: one wall and the two caps
-    assert_eq!(b.faces().count(), 3);
+    // the pin cuts a curve at every corner (C0 joint): four planar walls and the two caps
+    assert_eq!(b.faces().count(), 6);
 }
 
 #[test]
