@@ -171,3 +171,34 @@ fn a_chain_round_past_the_strip_is_refused_naming_the_size_that_builds() {
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+/// The strip's slanted top edge and the top's edge x = 0, in one blend. They share no vertex,
+/// but the x = 0 edge's ends lie on the strip, the face the slanted edge's round rolls off,
+/// so the pin's `round_apart` takes them as not apart and asks `rolled_end_unbuilt` though
+/// the slanted edge's faces are prismatic (two planes).
+fn top_and_left(b: &Brep) -> Vec<EdgeId> {
+    [[105.0, 95.0, 100.0], [0.0, 95.0, 100.0]]
+        .map(|p| edge_at(b, p))
+        .to_vec()
+}
+
+/// The pin refuses the two rounds at 15 and 30 as too large on the slanted edge, naming
+/// 14.132192192 (`RailLeavesFace`, the pin probe): [`NAMED`] within the bisection's reading,
+/// as for the chain.
+#[test]
+fn rounds_apart_by_vertex_but_on_the_strip_are_refused_naming_the_size_that_builds() {
+    let b = part();
+    let top = edge_at(&b, [105.0, 95.0, 100.0]);
+    for r in [15.0, 30.0] {
+        match rounded_or(&b, top_and_left(&b), r) {
+            Err(InsertError::TooLarge { edge, fits, .. }) => {
+                assert_eq!(edge, top, "r {r}");
+                assert!(
+                    (NAMED - 1e-9..=NAMED + SQRT_2 * 1e-4).contains(&fits),
+                    "r {r}: {fits}"
+                );
+            }
+            other => panic!("r {r}: {:?}", other.map(|_| ())),
+        }
+    }
+}
