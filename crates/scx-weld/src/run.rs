@@ -71,6 +71,9 @@ pub struct BeadRun {
     /// The spans, none for the whole edge (so the whole run allocates nothing).
     spans: Vec<BeadSpan>,
     ends: [BeadEnd; 2],
+    /// Whether the joint's start, its end, is joined at a corner: a span reaching it ends
+    /// square there, whatever `ends` says (the pin's `FootBlend::with_square_ends`, Q286).
+    square: [bool; 2],
 }
 
 impl BeadRun {
@@ -80,6 +83,7 @@ impl BeadRun {
         Self {
             spans: Vec::new(),
             ends: [BeadEnd::Square; 2],
+            square: [false; 2],
         }
     }
 
@@ -110,7 +114,11 @@ impl BeadRun {
         if out == WHOLE_SPANS {
             out.clear();
         }
-        Ok(Self { spans: out, ends })
+        Ok(Self {
+            spans: out,
+            ends,
+            square: [false; 2],
+        })
     }
 
     /// The spans, in order along the edge (those that met merged).
@@ -134,10 +142,41 @@ impl BeadRun {
         !self.spans.is_empty()
     }
 
-    /// Whether it is the whole edge, square at both ends: the bead with no span named.
+    /// The span reaching the joint's start (`at_start`) or its end, if one does: the first
+    /// span starting at the start, the last ending at the end (the pin's `ends_reached` and
+    /// `corner_beads`' `reaching`). Only those ends can be in a corner.
+    pub(crate) fn reaching(&self, at_start: bool) -> Option<BeadSpan> {
+        let spans = self.spans();
+        if at_start {
+            spans.first().copied().filter(|s| s.from <= 0.0)
+        } else {
+            spans.last().copied().filter(|s| s.to >= 1.0)
+        }
+    }
+
+    /// This run with the joint's start, its end, joined at a corner where `at` says: the
+    /// span reaching it ends square there (the pin's `FootBlend::with_square_ends`, Q286:
+    /// the corner is joined square and the shaped ends go on the chain's free ends).
+    pub(crate) fn squared_at(&self, at: [bool; 2]) -> Self {
+        Self {
+            square: at,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the joint's start, its end, is joined square at a corner
+    /// ([`Self::squared_at`]).
+    pub(crate) const fn square_at(&self) -> [bool; 2] {
+        self.square
+    }
+
+    /// Whether it is the whole edge, square at both ends: the bead with no span named (an
+    /// end joined at a corner is square, [`Self::squared_at`]).
     #[must_use]
     pub fn is_whole(&self) -> bool {
-        self.spans.is_empty() && self.ends == [BeadEnd::Square; 2]
+        let [a, b] = self.ends;
+        let [sa, sb] = self.square;
+        self.spans.is_empty() && (sa || a == BeadEnd::Square) && (sb || b == BeadEnd::Square)
     }
 }
 

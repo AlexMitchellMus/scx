@@ -537,6 +537,20 @@ pub enum Note {
         /// The pairs of long edges made one (none for a face of short edges alone).
         pairs: usize,
     },
+    /// The face is two edges between the same two vertices that run alongside each other
+    /// within the file's allowance (a lens wider than the zone, which the body's check finds
+    /// as two edges within their accuracies of each other): it is left out and the two made
+    /// one, the edge kept the one nearer the face across the other (the pin's
+    /// `collapse_coincident_pairs`, counted in its "faces between two edges that lie within
+    /// ... of each other left out").
+    LensDropped {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE` kept.
+        kept: u64,
+        /// The `EDGE_CURVE` made one with it.
+        gone: u64,
+    },
     /// The `EDGE_CURVE` names no curve (`$`, as some exporters write an edge between two
     /// faces): its curve is where its two faces' surfaces meet, found by the intersector (the
     /// pin's `Builder::curve_from_faces`, counted in its "edges with no curve rebuilt from

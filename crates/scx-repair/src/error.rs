@@ -186,9 +186,8 @@ pub enum PatchCause {
         /// The crown asked.
         crown: f64,
     },
-    /// A crown asked of a patch with no G1 or higher side: through points (the pin's "not
-    /// supported yet: a crown on a patch through points with no g1 or higher edge"), or with
-    /// none, the pin's crowned height field, not built here yet (PF1848).
+    /// A crown asked of a patch through points with no G1 or higher side (the pin's "not
+    /// supported yet: a crown on a patch through points with no g1 or higher edge").
     CrownAtG0 {
         /// The crown asked.
         crown: f64,

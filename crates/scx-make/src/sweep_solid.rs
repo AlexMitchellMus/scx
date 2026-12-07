@@ -782,13 +782,30 @@ fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidE
             vector: [v.x, v.y, v.z],
             floor,
         }))?;
-    // A torus is no quadric: a body with one goes the revolved route, which builds a body of
-    // revolution slid square to its axis and refuses the rest.
+    // A torus is no quadric: a body of revolution slid square to its axis goes the revolved
+    // route. Any other body with a torus slid along or square to every torus's axis, its
+    // other faces planes and quadrics, takes the pin's swept volume (the torus cut on its
+    // characteristic, `sweep_envelope`); the rest go the revolved route, which refuses them
+    // (a torus slid aslant has no exact silhouette, the pin's `TorusSlidAslant`).
     if let Some(face) = body
         .faces()
         .find(|f| matches!(f.surface(), Surface::Torus(_)))
     {
-        return crate::sweep_revolved::slide(body, v, dir.as_vec(), face.id(), cx);
+        let d = dir.as_vec();
+        if body.faces().all(|f| {
+            matches!(
+                f.surface(),
+                Surface::Plane(_)
+                    | Surface::Cylinder(_)
+                    | Surface::Cone(_)
+                    | Surface::Sphere(_)
+                    | Surface::Torus(_)
+            ) && !crate::sweep_envelope::torus_slides_aslant(f.surface(), d)
+        }) && !crate::sweep_revolved::square_axis(body, d, floor.mm())
+        {
+            return crate::sweep_envelope::slide(body, v, cx);
+        }
+        return crate::sweep_revolved::slide(body, v, d, face.id(), cx);
     }
     // A body of revolution with a cone slid along its axis goes the revolved route too: the
     // union of the body and its moved copy would meet two coaxial cones as near as the slide
