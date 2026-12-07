@@ -52400,3 +52400,54 @@ Fix (pin parity: the pin's `plane_section_regions` joins loop ends within `tol` 
 
 Pin -> scx: none (beyond the pin's method: the pin has no closed form for this pair). Ledger: no rows.
 sampled: none. retries: none. slow-downs: none added; the closed form's branches carry 5x to 12x fewer vertices than on main; per span it adds one interval enclosure beside a touched node (not measured alone). solidcore bugs: none recorded (the pin refuses both sweeps with an invalid body; whether that is a pin bug was not traced). pin-shape: none.
+## ssi-pf2 port slice 1 as built (2026-12-06): a torus's corner of both seams (PF1165) and pole faces in the uv imprint (PF1173)
+
+Branch `area-ssi-pf2-1`. Rows PF1165 and PF1173 (tier P); PF834 looked at, not built.
+
+**PF1165 (scx-ssi `general/march.rs`).** The analytic torus `R 3, r 1` against its bitangent plane's net (`tangent::crossing_nodes_are_traced_through`, the `field` form) was refused `Unresolved` at a node: the march from the survey's seed at `(4, 0, 0)`, the torus's `u = 0, v = 0` corner, stalled there (its step halved below the resolution). Cause: the seed's `v` was `-1.1e-17`, off the extent by rounding, so the step solved on the `u` seam was never inside. Built:
+- a seed is put on its extent (`March::clamp`) when it is registered; a seed inside is unchanged, so no other answer moves;
+- moved across one seam at a point on the surface's other seam too (within the coincidence in uv there, `uv_tol`) where the curve leaves across that one as well, the walk is moved across both at once (`March::corner_seam`), so no run of no length lies between two seam nodes. Only a surface with both seams (a torus) has such a corner.
+The pin does the same pair wrong (docs/12 `torus-seam-corner-trace-stops`: one 0.33 curve ending at `(4, 0, 0)`); scx now traces both Villarceau circles in all three forms, every point within `1e-6` of the circles.
+
+**PF1173 (scx-boolean `imprint_curves/uv.rs`).** On a face reaching a pole (a sphere's), `uv_slack` fell back to the whole uv box, so `meets` never pruned a pair, and parallel uv lines (a meridian beside the seam, a latitude beside the pole lines) stayed singular to `DEPTH`: every meridian and the latitudes off the equator's exact halving were `Cut(Undecided)`. Built: `uv_slack` answers `None` there, and `meets` then tells a pair apart by the surface's certified boxes in space (`Surface::box_over`) standing more than the coincidence apart; a singular pair whose boxes both lie within `2 coin` of a pole (`Surface::pole_lines`; one curve's point within `coin` of the pole, the other's within `coin` of that) meets at the pole, each curve's parameter being the end of its span or range nearest the pole, kept where the two points are within `coin`. A face with a finite slack is asked exactly as before. Both callers (`imprint_uv`, `split_faces::uv_meets`) take it.
+- Subdividing the sphere r 10 (`scx-local subdivide::given_knots_on_a_sphere_cut_through_its_poles`): one meridian 2 faces (1/4, 3/4 of the area), the equator 2, both 4, two meridians and the equator 6, a latitude at v 0.25 2; areas to 1e-9 of the closed forms, bodies Solid. The pin (probe, `subdivide_face_at_knots` on `create_sphere`) makes 2, 2, 4 and 6 faces.
+
+**PF834** (a knot line the field follows to rounding along part of an edge only): no case reaches it; none was found or made in this slice. Left open.
+
+**Cost** (`instructions:u`, one core, best of 3, op alone: run minus the same run skipping the op; release builds).
+
+| Case | Main | Branch | Pin |
+|---|---|---|---|
+| torus / bitangent plane net, `field` form | 8.565G refused | 8.834G built | 6.8M (incomplete: one 0.33 arc) |
+| sphere subdivide, one meridian | refused | 1.487G | 117M (12.7x) |
+| sphere subdivide, equator | refused | 0.230G | 205M (1.12x) |
+| sphere subdivide, meridian + equator | refused | 1.781G | 834M (2.13x) |
+| sphere subdivide, two meridians + equator | refused | 3.297G | 1548M (2.13x) |
+
+The torus's 8.6G is the survey and field path that main also spends before it refuses; the march this slice lets finish adds 0.27G (+3.1%). The sphere's `meets` looks at about 100 pairs per meridian; the meridians' cost is the fit and certification of their pcurves (`fit_pcurve` on the sphere of the net's NURBS iso curve, which has no closed form there), not the meets.
+
+**Tests.** Added `scx-local subdivide::given_knots_on_a_sphere_cut_through_its_poles`. Changed `scx-ssi tangent::crossing_nodes_are_traced_through`: it accepted the torus `field` form's refusal; it now requires the traced answer and checks every branch on the circles. None removed. The pin has no test for either (its sphere and torus cases are probes).
+
+retries: none (the seed clamp, the corner move and the pole meet are decided up front from the geometry). slow-downs: the torus +0.27G (+3.1%) over main's refusal; the sphere subdivisions over 1.5x the pin (one meridian 12.7x, meridian cases 2.13x), the iso line's fitted pcurve (SD row asked for). sampled: none. solidcore bugs: `torus-seam-corner-trace-stops`.
+
+## bench4 port slice 1 as built (12-07, area-bench4-3): BB8 the stitch's NURBS foot
+
+Row BB8, brep-bench integration/utah-teapot (Newell's 32 patches made four solids by stitch, then united). On main the body's stitch refused, `e3: a proved join or split waits on nurbs_foot`: the flat cap's loop is the rim's four cubics each split at 1/2, so the cap's vertex (0.994, -0.994, 2.4) lies inside a ring patch's rim edge, a cubic NURBS curve, and `Curve::invert` answers only the closed-form kinds (degree 1 for NURBS).
+
+- Fix, the pin's route: the pin's split pass (`heal/stitch/p1.rs::test_and_split_edge_with`) takes the foot with `drop_point` on every curve kind. `scx_stitch::edges::foot` now takes it from `Curve::invert_within` (the certified Bezier-piece search, research 77 RY4), charged to the edge's share of the budget; the analytic kinds answer as before and charge nothing. Used at the edge stage's cut and at the sliver cover's corner cut (sliver.rs), which had the same gap. `EdgePending::NurbsFoot` stays only for an inversion that refuses (a weight not positive).
+- Mapping: pin heal/stitch/p1.rs::test_and_split_edge_with -> scx_stitch::edges::share + edges::foot (whole; was ported but for the NURBS foot).
+- Teapot now: builds, 34 faces as the pin, volume 25.995673823647 (pin 25.995673823646733, the same; case 25.9956738117). Area 52.226378240 against the pin's 52.226391236. An independent integration (pure Python, Gauss-Legendre; the hole each end leaves on the body taken over the body's (z, theta) graph, the handle's and spout's kept parts per v-line from the crossing u) gives body+handle 47.7209379599 (converged to 1e-10): the pin's 47.7209384 is within 4.5e-7, scx's 47.7209273 is 1.07e-5 low, all in the body's two lower-ring faces at the handle's lower end, where that end touches the body at (-2, 0, 0.9) (scx hole 0.0539120 per face, truth 0.0539068, pin 0.0539066). Left for slice 2. The case's own area 52.2260168 (mean of three other kernels) is 3.7e-4 below both kernels and the independent sum (52.22639); the case's figure looks wrong and is not chased here.
+- Check: four `SurfaceFlaw DegenerateRow U 2` on the knob's patches (an interior control row at the axis), Sampled `Owed::SurfaceHealth`; the pin passes them only through `bug:degenerate-row-test-depends-on-position` (the row is at z = 2.85). Not changed here.
+- The runner's mesh refuses face 12 ("a triangle still misses its bound after the most rounds"): scx-tess, not this row.
+- Tests: scx-stitch tests/stitch.rs `a_vertex_inside_a_cubic_nurbs_edge_cuts_it_at_its_foot` (a cubic edge cut at C(1/2) by the other sheet's corner, both orders; refused NurbsFoot on main). The pin has no unit test of a NURBS split; covered by this test.
+- Cost (instructions:u, one pinned core, best of 3, build only: patches, four stitches, three unions): pin 21.48G, scx 100.64G (4.68x). Stitches alone: pin 10.51G, scx 76.98G (7.3x); unions 10.97G against 23.66G (2.2x). The stitch profile is led by `scx_surface::gap`'s interval NURBS evaluation (Ivl::mul, eval_over blend/derivs/values: over 75% of samples); `nurbs_invert` is not in the top 25 symbols (under 0.5%). The new feet run once per vertex inside a NURBS edge (on main those refused).
+- sampled: none new. retries: none (an inversion error other than Exhausted/Stopped stays the NurbsFoot refusal, as on main). slow-downs: the feet themselves under 0.5% of the stitch; the stitch is 7.3x the pin through the existing gap brackets (SD row asked). pin-shape: none. solidcore bugs: none new (the case's area figure is the bench's, not solidcore's).
+
+## blend-pf4 port slice 3 as built (12-06): PF822, the end section of a net blend
+
+Branch `area-blend-pf4-3`, on slice 2. `end_fits` (PF819) meets the end face with each rib through `scx_surface::intersect_curve`, which has no procedural surfaces, so a variable-law or net round's end was never judged: under a lip it ran past the end face and the body came out wrong (the ledge face's edges cross). It now judges on the round's exact net (`geom::exact_net`, the blend's NURBS form; a round without one keeps its own surface), as the pin's `end_sections_fit` meets the end face with the section. The search box on the round is the enclosure where it is finite; a linear-law (cone) rib's chart enclosure is not, so the box is then padded around the rib's own points (`bounds`, `padded_in_period`, now `pub(crate)`).
+
+- Ball laws 4 to 5 and 4, 5, 4 under the lip: the body is the unlipped body plus the lip (volume to about 1e-11), no crossing edges; on main both are wrong bodies.
+- Curvature (G2, r4) and cross-section (4 to 5) nets under the lip: on main wrong bodies; now refused `Unrolled { why: Section }`, because the crease trim (`crease_net`) takes only curved rolling-ball laws. Follow-up row asked of the coordinator.
+- **Test** (`scx-blend` `tests/end_section.rs`): `a_law_or_curvature_round_under_the_lip` (both laws built to the volume; both nets refused with `Section`). No test removed.
+- retries: none. slow-downs: one surface clone per judged end (the net, or the round's own surface) and, for a cone rib, a point box instead of the infinite enclosure; not measured (no built case moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.

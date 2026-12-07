@@ -22,7 +22,7 @@ use scx_brep::{
     Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FitCause, Operand, Origin,
     PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
 };
-use scx_curve::Curve;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -160,6 +160,33 @@ pub(crate) fn on_share<T>(
     let out = f(share);
     budget.charge(share.used().saturating_sub(before))?;
     Ok(out)
+}
+
+/// The foot of `p` on `curve` over `interval`, charged to the edge's `share` (and through it
+/// to `budget`): [`Curve::invert_within`], so a NURBS curve of any degree is answered by its
+/// certified search, as the pin's split pass inverts every curve kind. The analytic kinds
+/// are closed forms and charge nothing.
+///
+/// # Errors
+///
+/// [`StitchError::Exhausted`] when the share or `budget` runs out and
+/// [`StitchError::Cancelled`] when `stop` is set. The inversion's own refusal (a NURBS
+/// curve with a weight that is not positive) is the inner `Err`.
+pub(crate) fn foot(
+    curve: &Curve,
+    p: Point3,
+    interval: &Extent1d,
+    share: &mut Budget,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Inversion, CurveError>, StitchError> {
+    match on_share(share, budget, |m| {
+        curve.invert_within(p, Some(interval), m, stop)
+    })? {
+        Err(CurveError::Exhausted(e)) => Err(e.into()),
+        Err(CurveError::Stopped) => Err(StitchError::Cancelled),
+        r => Ok(r),
+    }
 }
 
 /// The share each of `n` edges gets of what is left of `budget`.
@@ -408,7 +435,8 @@ impl Build<'_> {
                         if e.fins == 0 {
                             return Err(e.pending(EdgePending::Wire));
                         }
-                        let foot = match e.curve.invert(node.point, Some(&e.interval)) {
+                        let at = foot(e.curve, node.point, &e.interval, &mut mine, budget, stop)?;
+                        let foot = match at {
                             Ok(Inversion::Inside(f)) => f,
                             Ok(_) => return Err(e.pending(EdgePending::NearEnd)),
                             Err(_) => return Err(e.pending(EdgePending::NurbsFoot)),

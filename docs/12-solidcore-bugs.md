@@ -1895,6 +1895,14 @@ Evidence: pin probe (blend-rails2), `FilletSession::prepare_per_edge_constant_ra
 
 Evidence: pin probe (make-sc1) of solidcore-ops `loft` with `Curve::Arc` sections at the current pin (research 88, "make-sc1 slice 1 as built").
 
+### `torus-seam-corner-trace-stops`
+
+**The pin's intersection of a torus with its bitangent plane stops where the curve reaches the torus's corner of both seams.** `Surface::global_surface_intersect` of the torus `R 3, r 1` about z over its whole domain against the plane through the origin with normal `(0, -1/3, sqrt 8 / 3)` (a degree-1 NURBS net over `[-5, 5]^2` in its frame) answers with no error and one curve, 0.329 long, from `(3.98198, 0.30955, 0.10944)` to `(4, 0, 0)`, the torus's `u = 0, v = 0` corner.
+- The truth: the plane cuts the torus in its two Villarceau circles, centred `(+-1, 0, 0)`, radius 3, in the plane, total length `12 pi`; both pass through `(4, 0, 0)` and `(-2, 0, 0)` and cross at `(0, +-8/3, +-sqrt 8 / 3)`.
+- scx (row `PF1165`, ssi-pf2 slice 1): traces both circles through their crossing nodes, within `1e-6` of the circles at 65 points of each branch (`scx-ssi tangent::crossing_nodes_are_traced_through`, every form). Until then scx refused the same pair `Unresolved` at a node, its march stalled at the same corner.
+
+Evidence: pin probe (ssi-pf2), `Torus::new` over `[0, 2 pi]^2` and `BSplineSurface::from_nurb` of the bilinear net, `global_surface_intersect` with both surfaces' edges used and `approx_tol3d(1e-6)` (research 88, "ssi-pf2 port slice 1 as built").
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

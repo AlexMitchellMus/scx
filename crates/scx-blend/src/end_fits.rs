@@ -35,8 +35,11 @@
 //! the largest size that fits, and the crease trim only where the check finds room. Any other
 //! end the crease trim refuses is asked after it.
 //!
-//! **Not decided here.** A blend whose surface is a net, and a pair the crossing does not
-//! settle in [`WORK`] units: the end is trimmed as before.
+//! **A net** (a law, a curvature section, row `PF822`) is met as its exact NURBS form
+//! ([`crate::geom::exact_net`]): the same points at the same `uv`.
+//!
+//! **Not decided here.** A pair the crossing does not settle in [`WORK`] units: the end is
+//! trimmed as before.
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
@@ -49,7 +52,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
 use crate::chain::read;
-use crate::geom::padded;
+use crate::geom::{bounds, exact_net, padded, padded_in_period};
 use crate::{Bend, BlendFace, CornerKind, FaceEnd, InsertError, Overflow, Plan, Rib, TraceError};
 
 /// The most work one edge's crossing with one blend is given: the closed forms take a few
@@ -198,7 +201,8 @@ fn meets_box(edge: Edge<'_>, around: &Extent3d) -> bool {
 struct At<'a> {
     body: &'a Brep,
     edge: EdgeId,
-    surface: &'a Surface,
+    /// The blend's surface as the intersectors read it: a net's exact NURBS form.
+    surface: Surface,
     rib: &'a Rib,
     ends: [Point3; 2],
     /// A turned-back end's `W`, a vertex of the end too.
@@ -225,15 +229,32 @@ impl<'a> At<'a> {
     ) -> Option<Self> {
         let o = rib.over();
         let q = rib.on_blend().enclose_over(o.min(), o.max());
+        let enclosed = [q.x.lo, q.y.lo, q.x.hi, q.y.hi]
+            .iter()
+            .all(|x| x.is_finite())
+            .then(|| Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi).and_then(|b| padded(&b)))
+            .flatten();
+        // a pcurve whose enclosure is unbounded (an ellipse on a cone's chart, a linear law's
+        // round, row `PF822`): its ends' and middle's uv, padded within a period, as the
+        // round's own box is read (`geom::round_box`)
+        let on_blend = if let Some(b) = enclosed {
+            b
+        } else {
+            let uv = [o.min(), o.mid(), o.max()].map(|t| rib.on_blend().point(t));
+            padded_in_period(blend.surface(), &bounds(&uv)?)?
+        };
         Some(Self {
             body,
             edge: blend.edge(),
-            surface: blend.surface(),
+            // a net is met as its exact NURBS form, the same points at the same `uv`, so the
+            // rib's pcurve bounds it there (row `PF822`; the procedural form has no curve
+            // intersector)
+            surface: exact_net(blend.surface()).map_or_else(|| blend.surface().clone(), |(n, _)| n),
             rib,
             ends: [o.min(), o.max()].map(|t| rib.curve().point(t)),
             own: None,
             along,
-            on_blend: padded(&Extent2d::from_bounds(q.x.lo, q.y.lo, q.x.hi, q.y.hi)?)?,
+            on_blend,
             vertex,
             reach,
             res,
@@ -376,7 +397,7 @@ impl<'a> At<'a> {
         let mut hits = intersect_curve(
             curve,
             interval,
-            self.surface,
+            &self.surface,
             &self.on_blend,
             self.res,
             share,
@@ -438,7 +459,7 @@ impl<'a> At<'a> {
         let at = crate::apart::crossings(
             curve,
             interval,
-            self.surface,
+            &self.surface,
             &self.on_blend,
             t,
             self.res,

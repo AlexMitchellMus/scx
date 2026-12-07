@@ -1277,3 +1277,122 @@ fn a_cavity_inside_the_annulus_a_contracting_draft_takes_goes_with_it() {
             .all(|f| !matches!(f.surface(), Surface::Sphere(_)))
     );
 }
+
+/// The cylinder r 10 on z = 0, cut at the plane through (0, 0, 50) tilted `tilt` about x (so
+/// its top is `z = 50 + y tan(tilt)`), and notched about (0, 10) from z = 40 up through the top
+/// by a cylinder r 1.2, or by a countersunk cone from r 1.2 at z 40 to r 3.2 at z 60
+/// (`r = 1.2 + 0.1 (z - 40)`).
+fn notched_under_a_top(tilt: f64, cone: bool) -> Brep {
+    let d = doc();
+    let body = scx_make::cylinder(&plain(), mm(10.0), mm(60.0), &mut PlainCx::new().cx(&d))
+        .unwrap()
+        .body;
+    let (s, c) = (fmath::sin(tilt), fmath::cos(tilt));
+    // the cutter is the slab above the tilted plane: its frame's y runs up the plane
+    let f = Frame::new(
+        Point3::new(-30.0, -30.0 * c, 50.0 - 30.0 * s),
+        Vec3::new(0.0, -s, c),
+        Vec3::X,
+    )
+    .unwrap();
+    let cap = scx_make::block(
+        &f,
+        [mm(60.0), mm(60.0), mm(30.0)],
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&body, &cap, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let nf = Frame::new(Point3::new(0.0, 10.0, 40.0), Vec3::Z, Vec3::X).unwrap();
+    let notch = if cone {
+        scx_make::cone(
+            &nf,
+            [mm(1.2), mm(3.2)],
+            mm(20.0),
+            &mut PlainCx::new().cx(&d),
+        )
+        .unwrap()
+        .body
+    } else {
+        scx_make::cylinder(&nf, mm(1.2), mm(20.0), &mut PlainCx::new().cx(&d))
+            .unwrap()
+            .body
+    };
+    with_cx(|cx| boolean(&body, &notch, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// Row `TG47` (the pin's #24982, `passed_wall`): the wall passed is a cone (a countersunk notch
+/// through the rim), and the third face at the corner is a plane tilted 10 degrees to the floor.
+/// A side drafted 3 degrees either way refuses, naming the side, the notch's wall and a corner
+/// of the notch on the rim, as for a cylinder's wall: the cone's recess is not one the radial
+/// sweep proves (the pin's `recesses_inside` takes planes and cylinders only), and a tilted top
+/// makes the rims ellipses, which the sweep does not take; both are left to the replacement,
+/// whose failed corner is the one named. A cylinder's wall under a level top still builds
+/// leaning in (the comparison; PF1446).
+///
+/// Truth for the corner: it lies on the notch's wall (`hypot(x, y - 10) = 1.2 + 0.1 (z - 40)`
+/// for the cone, 1.2 for the cylinder), on the top plane (`z = 50 + y tan(tilt)`), and on the
+/// side's old cylinder (`hypot(x, y) = 10`), and the bound `clear` is positive and within the
+/// part's height (60). (Leaning in, the new side lies wholly inside the notch's reach, so the
+/// body the draft means is the frustum itself; the refusal is the pin's design, not the
+/// closed form: it is not claimed to be right, only to name the wall.)
+#[test]
+fn a_side_drafted_past_a_cone_wall_or_under_a_tilted_top_is_refused_naming_the_wall() {
+    let tilt = 10.0 * DEG;
+    // (tilt, notch a cone, the corner on the notch's floor not the top): the cone notch under a
+    // level top, and both notches under the tilted one (the cone's corner falls on its floor)
+    for (tilt, cone, floor_corner) in [(0.0, true, false), (tilt, false, false), (tilt, true, true)]
+    {
+        let body = notched_under_a_top(tilt, cone);
+        let sides = floor_sides(&body);
+        assert_eq!(sides.len(), 1, "tilt {tilt} cone {cone}");
+        for angle in [3.0 * DEG, -3.0 * DEG] {
+            let case = format!("tilt {tilt} cone {cone} angle {angle}");
+            let DraftRefusal::MissesWall {
+                face,
+                wall,
+                vertex,
+                clear,
+            } = refusal(draft(&body, &sides, &floor(), up(), angle))
+            else {
+                panic!("{case}: not a wall missed");
+            };
+            assert_eq!(face, sides[0], "{case}");
+            match (body.face(wall).unwrap().surface(), cone) {
+                (Surface::Cone(_), true) => {}
+                (Surface::Cylinder(c), false) => {
+                    assert!((c.radius().mm() - 1.2).abs() < 1e-12, "{case}");
+                }
+                (other, _) => panic!("{case}: the wall is {other:?}"),
+            }
+            let on = |f: FaceId| {
+                body.face(f)
+                    .unwrap()
+                    .uses()
+                    .any(|u| u.start().id() == vertex)
+            };
+            assert!(on(face) && on(wall), "{case}");
+            let p = body.vertex(vertex).unwrap().point();
+            let notch_r = if cone { 1.2 + 0.1 * (p.z - 40.0) } else { 1.2 };
+            // the third face at the corner: the notch's floor or the tilted top
+            let on_floor = (p.z - 40.0).abs() < 1e-9;
+            let on_top = (p.z - (50.0 + p.y * fmath::tan(tilt))).abs() < 1e-9;
+            assert!(
+                (fmath::hypot(p.x, p.y - 10.0) - notch_r).abs() < 1e-9
+                    && (fmath::hypot(p.x, p.y) - 10.0).abs() < 1e-9
+                    && on_floor != on_top,
+                "{case}: {p:?}"
+            );
+            assert_eq!(on_floor, floor_corner, "{case}");
+            assert!(clear > 0.0 && clear <= 60.0, "{case}: {clear}");
+        }
+    }
+    // the comparison: the level top and a cylinder's wall leaning in builds
+    let body = notched_under_a_top(0.0, false);
+    let sides = floor_sides(&body);
+    assert!(draft(&body, &sides, &floor(), up(), 3.0 * DEG).is_ok());
+}

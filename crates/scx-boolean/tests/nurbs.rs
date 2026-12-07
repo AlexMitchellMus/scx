@@ -1245,3 +1245,29 @@ fn a_cut_across_a_whole_nurbs_wall_keeps_the_part_below() {
     let got = volume(&slant).unwrap();
     assert!((got - want).abs() < 1e-8 * want, "{got} vs {want}");
 }
+
+/// `N1c` (TG51): the two halves of one traced cut, joined again. A tube of radius 10 and one of
+/// radius 6 cross at right angles, both walls NURBS images of their cylinders (the two make a
+/// cut of unlike radii, as `own_edge`'s unit test reads it). The tube less the crossing one and
+/// the part of the tube inside it each carry the same traced edges, as two nets' boundary; their
+/// union is the whole tube, of volume `pi r^2 h`, in either order.
+#[test]
+#[ignore = "PF1749"]
+fn the_two_halves_of_one_traced_cut_join_into_the_whole() {
+    let doc = Document::default();
+    let (r, h) = (10.0, 40.0);
+    let a = cyl([0.0, 0.0, -20.0], Z, X, r, h, doc);
+    let b = cyl([-20.0, 0.0, 0.0], X, Z, 6.0, 40.0, doc);
+    let (na, nb) = (curved(&a), curved(&b));
+    let rest = run(&na, &nb, BooleanOp::Subtract, doc).unwrap();
+    let core = run(&na, &nb, BooleanOp::Intersect, doc).unwrap();
+    checked(&rest);
+    checked(&core);
+    let whole = PI * r * r * h;
+    for (p, q) in [(&rest, &core), (&core, &rest)] {
+        let got = run(p, q, BooleanOp::Union, doc).unwrap();
+        checked(&got);
+        let v = volume(&got).unwrap();
+        assert!((v - whole).abs() <= 1e-8 * whole, "{v} want {whole}");
+    }
+}

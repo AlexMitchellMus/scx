@@ -179,7 +179,7 @@ pub enum StitchUnsupported {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum EdgePending {
-    /// The cut point on a NURBS edge: its inversion waits on step 5's solve.
+    /// The cut point on a NURBS edge: its inversion refused (a weight that is not positive).
     NurbsFoot,
     /// Two vertices of other sheets meet the edge at one parameter: the piece between
     /// them would have no length.

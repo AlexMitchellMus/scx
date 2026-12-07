@@ -1575,3 +1575,44 @@ fn a_lead_screw_coil_of_281_turns_is_refused_too_fine() {
     let got = refusal(&v, &motion(1.5875, 281.0, &[]));
     assert!(matches!(got, ScrewFault::TooFine { .. }), "{got:?}");
 }
+
+/// TG48 (solidcore #24205, `Meeting::decide_caps`): a coil of one turn whose end cap meets its
+/// start cap at one point only. A profile with a vertex up and one down at the pitch's
+/// distance (a diamond or a triangle of height 2 at pitch 2, a wire of diameter 2) has its end
+/// cap's lowest point on the start cap's highest: no wall touches along a line (`turns_flank_to_flank_join_and_touching_turns_are_refused`
+/// has the walls' touch, from two turns), the strand test sees solid and void
+/// change places only once, and the pinched point alone is the refusal (`MeetingFault::Touch`,
+/// either hand). At pitch 2.5 the caps stand apart and the turn is built: `2 pi r a` for a
+/// profile of area `a` about the axis at `r` (the diamond and the triangle `2` at 6, the wire
+/// `pi` at 10).
+#[test]
+fn a_turn_whose_end_cap_meets_its_start_at_one_point_is_refused_as_touching() {
+    let touch = ScrewFault::Meeting(MeetingFault::Touch);
+    let profiles = [
+        (
+            "diamond",
+            vec![polygon(&[[5.0, 0.0], [6.0, -1.0], [7.0, 0.0], [6.0, 1.0]])],
+            TAU * 6.0 * 2.0,
+        ),
+        (
+            "triangle",
+            vec![polygon(&[[5.0, -1.0], [7.0, -1.0], [6.0, 1.0]])],
+            TAU * 6.0 * 2.0,
+        ),
+        (
+            "wire",
+            vec![vec![Seg::Circle([10.0, 0.0], 1.0, true)]],
+            TAU * 10.0 * PI,
+        ),
+    ];
+    for (name, profile, turn) in &profiles {
+        for pitch in [2.0, -2.0] {
+            assert_eq!(
+                refusal(profile, &motion(pitch, 1.0, &[])),
+                touch,
+                "{name} at {pitch}"
+            );
+        }
+        assert_union(profile, 1.0, 2.5, 1.0, *turn);
+    }
+}
