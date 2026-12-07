@@ -12,14 +12,17 @@
 //!
 //! The analytic kinds are evaluated in [`Jet2`], a ring of values with their partials to
 //! order 2 over intervals (forward-mode differentiation, rounded outward), through each kind's
-//! own `eval` in any [`Ring`]; NURBS surfaces through `partials_over_piece::<2>`. A system
+//! own `eval` in any [`Ring`]; NURBS surfaces through `partials_over_piece::<2>`; a
+//! procedural surface's definition in a dual of a dual of intervals (row PF1739: a round
+//! on a twisted sweep's walls proves its stations against the walls themselves). A system
 //! that needs only the first partials (an edge's or a ray's seed solve) takes [`Jet1`], the
 //! same through [`Grad`] or `partials_over_piece::<1>`, at about half the work.
 
 use core::ops::{Add, Div, Mul, Sub};
 
-use crate::Surface;
 use crate::approximate::BoxJet;
+use crate::procedural::dual::D1;
+use crate::{Generator, Procedural, Surface};
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
@@ -185,6 +188,7 @@ impl<'s> Patch<'s> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet(n, span, u, v)?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
+            (Surface::Procedural(p), Home::Arc(near)) => procedural_jet(p, u, v, near),
             (s, Home::Arc(near)) => analytic_jet(s, u, v, near)?,
         };
         j.is_finite().then_some(j)
@@ -195,6 +199,7 @@ impl<'s> Patch<'s> {
         let j = match (self.surface, self.home) {
             (Surface::Nurbs(n), Home::Span(span)) => nurbs_jet1(n, span, u, v)?,
             (Surface::Nurbs(_), Home::Arc(_)) | (_, Home::Span(_)) => return None,
+            (Surface::Procedural(p), Home::Arc(near)) => procedural_jet1(p, u, v, near),
             (s, Home::Arc(near)) => analytic_jet1(s, u, v, near)?,
         };
         j.is_finite().then_some(j)
@@ -352,6 +357,121 @@ fn jet1_of(j: &SurfaceJet<[Ivl; 3], 1>) -> Option<Jet1> {
         su: g(1, 0)?,
         sv: g(0, 1)?,
     })
+}
+
+/// A procedural surface's point and partials to order 2 over `u x v`: its definition read
+/// in a dual of a dual of intervals ([`D1::seed2`]) with the formulas of the arc that holds
+/// `near`, as the offset's fold check reads a base. The definition is the surface (the
+/// `procedural` module docs), so the enclosure is of the surface itself, not of its net.
+fn procedural_jet(p: &Procedural, u: Ivl, v: Ivl, near: Point2) -> Jet {
+    let [du, dv] = D1::seed2(u, v);
+    let s = placed_jet(p, u, v, |g, axis| {
+        // the generator's point with its first and second derivatives along its axis
+        let [g0, g1, g2] = g;
+        let (zero, on_u) = (Ivl::from(0.0), axis == ParamAxis::U);
+        let lift = |x: Ivl, y: Ivl| D1 {
+            v: x,
+            du: if on_u { y } else { zero },
+            dv: if on_u { zero } else { y },
+        };
+        let d = |a: Ivl, b: Ivl, c: Ivl| {
+            let z = D1::lift(0.0);
+            D1 {
+                v: lift(a, b),
+                du: if on_u { lift(b, c) } else { z },
+                dv: if on_u { z } else { lift(b, c) },
+            }
+        };
+        let g = Point3::new(
+            d(g0.x, g1.x, g2.x),
+            d(g0.y, g1.y, g2.y),
+            d(g0.z, g1.z, g2.z),
+        );
+        p.placed(du, dv, g, near)
+    })
+    .unwrap_or_else(|| p.eval(du, dv, near));
+    let pick = |f: fn(D1<D1<Ivl>>) -> Ivl| Vec3::new(f(s.x), f(s.y), f(s.z));
+    Jet {
+        p: pick(|x| x.v.v),
+        su: pick(|x| x.v.du),
+        sv: pick(|x| x.v.dv),
+        suu: pick(|x| x.du.du),
+        suv: pick(|x| x.du.dv),
+        svv: pick(|x| x.dv.dv),
+    }
+}
+
+/// [`procedural_jet`]'s point and first partials, read in a dual of intervals.
+fn procedural_jet1(p: &Procedural, u: Ivl, v: Ivl, near: Point2) -> Jet1 {
+    let (du, dv) = (D1::u(u), D1::v(v));
+    let s = placed_jet(p, u, v, |g, axis| {
+        let [g0, g1, _] = g;
+        let (zero, on_u) = (Ivl::from(0.0), axis == ParamAxis::U);
+        let d = |a: Ivl, b: Ivl| D1 {
+            v: a,
+            du: if on_u { b } else { zero },
+            dv: if on_u { zero } else { b },
+        };
+        let g = Point3::new(d(g0.x, g1.x), d(g0.y, g1.y), d(g0.z, g1.z));
+        p.placed(du, dv, g, near)
+    })
+    .unwrap_or_else(|| p.eval(du, dv, near));
+    let pick = |f: fn(D1<Ivl>) -> Ivl| Vec3::new(f(s.x), f(s.y), f(s.z));
+    Jet1 {
+        p: pick(|x| x.v),
+        su: pick(|x| x.du),
+        sv: pick(|x| x.dv),
+    }
+}
+
+/// A procedural surface with a NURBS generator, read through its placing formula
+/// ([`Procedural::placed`]) with the generator's point and derivatives `place` is handed
+/// (row PF1739). The definition's own evaluation carries the partials through the NURBS
+/// basis, where each term's width is the basis function's times the control point's size:
+/// a twisted sweep's r 30 rim arc came out 80 times wider than its derivative's change over
+/// the box, and its normal's length held zero. Here each derivative is the tighter of that
+/// basis form and the centred form `C^(k)(m) + C^(k+1)(t) (t - m)` about the middle `m` (the
+/// mean value theorem, on one smooth piece), as [`NurbsCurve::point_over`] already meets its
+/// point. `None` (the caller evaluates the definition) for a line or conic generator, which
+/// is closed form, a kind with no placing formula, and a box over an inside knot.
+///
+/// [`NurbsCurve::point_over`]: scx_nurbs::NurbsCurve::point_over
+fn placed_jet<T>(
+    p: &Procedural,
+    u: Ivl,
+    v: Ivl,
+    place: impl FnOnce([Vec3<Ivl>; 3], ParamAxis) -> Option<Point3<T>>,
+) -> Option<Point3<T>> {
+    let (Generator::Nurbs(n), axis) = p.generator_along()? else {
+        return None;
+    };
+    let t = if axis == ParamAxis::U { u } else { v };
+    let (lo, hi) = (t.lo, t.hi);
+    if !(lo <= hi && lo.is_finite() && hi.is_finite())
+        || n.knots().iter().any(|&k| lo < k && k < hi)
+    {
+        return None;
+    }
+    let (g, [g1, g2, g3]) = n.jet_over::<Ivl, 3>(t, Approach::Above);
+    let m = 0.5 * (lo + hi);
+    let (_, [m1, m2, _]) = n.jet_over::<Ivl, 3>(Ivl::from(m), Approach::Above);
+    let dt = t - Ivl::from(m);
+    let meet = |wide: [Ivl; 3], mid: [Ivl; 3], next: [Ivl; 3]| {
+        Vec3::from_array(core::array::from_fn(|i| {
+            let (w, c) = (at3(wide, i), at3(mid, i) + at3(next, i) * dt);
+            if c.lo <= w.hi && c.hi >= w.lo {
+                Ivl::new(w.lo.max(c.lo), w.hi.min(c.hi))
+            } else {
+                w
+            }
+        }))
+    };
+    let jets = [Vec3::from_array(g), meet(g1, m1, g2), meet(g2, m2, g3)];
+    place(jets, axis)
+}
+
+fn at3(x: [Ivl; 3], i: usize) -> Ivl {
+    x.get(i).copied().unwrap_or_else(Ivl::whole)
 }
 
 fn analytic_jet1(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<Jet1> {

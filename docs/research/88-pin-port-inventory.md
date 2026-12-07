@@ -52499,6 +52499,57 @@ Branch `area-blend-pf4-4`, on slice 3. PF820's end (`geom.rs` `Ctx::short`; the 
 - PF820's corpus edge (`short_end.rs`), leans 0.25 and 0.6, both ends, the world's frame and a turned one: rolling-ball and cross-section laws 1 to 1.5 and 1, 1.5, 1 were refused `Crossing` on main; all build, 13/30/19 like the round. A linear ball law is a cone and was already built.
 - **Test** (`scx-blend` `tests/short_end.rs`): `a_law_round_whose_rail_stops_at_the_upright_s_end`: a valid solid, no face's edges crossing, the volume taken between the constant rounds' of radius 1 and 1.5 (each exact), and a constant law's equal to the round's. Changed on purpose (`stepped_chamfers.rs`): `an_edge_between_two_surfaces_is_not_taken_for_a_split` expected the crease front's chamfer and round of 0.5 refused at the step; they now end there on the crease's two faces, the slope's net rail stopping at the first, so the test asserts sound solids (`check`, `contract`) at 0.5 and 1 with the round taking less than the chamfer (the pin's answer on that body was not had: its extrude refused the profile). The smooth front is still refused. No test removed.
 - retries: none. slow-downs: a net end on two faces now pays `exact_net` and `met_between` (one nearest point of the shared edge on the net), and where that edge is not met `short`'s certified crossings and one cut; not measured on a built case (none in the rig moves; left to batch case-cost). sampled: none new. pin-shape: none. solidcore bugs: none.
+## PF1739 as built (12-07, blend-twist1 slice 1): a round on a twisted sweep's walls
+
+- The case (SolidCraft regression, a user's design): an r 30 circle with 12 V-notches (90 degree V, R2 root),
+  swept 15 mm up Z with a 30 degree twist (`PathFrame::Shaped`, walls on the procedural path sweep), R2 round on
+  the 24 helical rim edges. scx refused at the first station, `StationError::Undecided { t: 7.5 }` ("no Newton
+  root"). Newton converged there (residual about 1e-15); the Krawczyk proof had no enclosure of a procedural
+  support (`Patch::jet` had no procedural arm), and each later stage refused procedural supports in turn: the
+  net's series, the leave (`TraceError::Procedural`), geom (`NeedsFitter`), the pcurve gap (the net's 5e-6 bound
+  too wide for the bracket).
+- Fix:
+  - scx-surface `patch.rs`: `Patch::jet`/`jet1` enclose a procedural surface from its definition in a dual of
+    a dual of intervals (`D1::seed2`, shared with the offset fold's `second`). A kind with a NURBS generator is
+    read through `Procedural::placed` with the generator's derivatives the tighter of the basis form and the
+    centred form `C^(k)(m) + C^(k+1)(t)(t - m)` (as `enclose.rs`'s `definition_slopes` does to order 1): the
+    twisted rim's rational arc through the basis came out about 80 times its change, the foot normal's
+    `|n|^2` held zero and the left flank's rail span refused `NoBox`.
+  - `StationError::NotEnclosed { t, support }` (Unsupported, `station_not_enclosed`): a support with no
+    enclosure at its foot is refused by name, not as a missed Newton root; read only on that refusal.
+  - `net.rs` `procedural_series`: a procedural support's Taylor series composed with the feet's series.
+  - `gap.rs`: a one-piece path sweep (`Procedural::one_piece_sweep_arcs`) checks a pcurve against its
+    definition, as a revolution does.
+  - scx-blend: geom and leave take procedural supports; `Leaver::clear` bisects a long edge's interval where
+    its box meets the rail's (a helical edge's whole box holds much it never comes near).
+- Results (pin 303f928276 all fixes, `sweep_controlled` then `blend(.., Round, .., Filled)`): every split builds
+  on both. Twist 0 matches the pin to 1e-11 (24xR2 38230.534693227, 1xR0.5 38289.714313529). Twist 30: 24xR2
+  scx 38157.262907 / pin 38157.353473 (74 faces both, scx solid), 1xR2 38284.334922 / 38284.338693, 24xR0.5
+  38281.547322 / 38281.547714, 1xR0.5 38289.513439 / 38289.513453; left and right flank edges equal (a half
+  turn about the notch's middle line carries one to the other).
+- Truth for the gap: the part, edge and round are invariant under the sweep's screw motion, so the volume a
+  round takes is 15 mm times one horizontal slice's area: the corner between the disk, the flank and the tube
+  about the ball centres' helix, integrated in polar form about the edge point (tanh-sinh, a coverage test by
+  the opening's three candidates). It gives the untwisted closed form 2.4718791 as 2.4718646 (-6e-6) and
+  5.524616 per twisted R2 edge: scx takes 5.524870 (+4.6e-5, within its net bound over the round's area), the
+  pin 5.521097 (-6.4e-4, its skins and fitted round). scx is nearer the truth.
+- SolidCraft's question (exact or NURBS flanks): `scx_make::sweep` offers no option giving exact or NURBS walls
+  for a twisted profile: `PathFrame::Shaped` with a twist always builds procedural path-sweep walls (exact
+  law, certified net), `PathFrame::Railed` (or a helix piece) builds the Sampled skin (`Owed::PathSkin`), less
+  correct. With this fix the Shaped call builds as asked; no change is needed in SolidCraft. Recognising the rim
+  arc (an exact cylinder) and a line through the axis (a helicoid) is the coordinator's separate row.
+- Mapping: none newly ported (the pin builds this on skins and fitted rounds; scx proves it on the law). No
+  ledger key changes.
+- Cost: the existing blend, offset, SSI, deform and surface test programs make no procedural jet call
+  (counted with a temporary side-channel log; all pass), so they pay nothing. The new case: one twisted R2
+  edge rounds in about 5 s (47942 procedural jets, 0.84 s of it); `scx_check` on the result takes about a
+  minute per edge (the procedural nets' point inversion), so the 24-edge test is in the slow tier. The pin's
+  time is twist-perf1's.
+- Tests: scx-blend `twisted_sweep` (`twisted_rim_edge_rounds`, `twisted_left_flank_rounds`,
+  `untwisted_rim_rounds`; `twisted_rim_rounds`, the whole design with the check, slow tier). No test removed.
+- sampled: none. retries: none (the clear bisection refines one proof; no second attempt). slow-downs: none to
+  built cases (the procedural jets run only where a procedural support was refused before). solidcore bugs: none. pin-shape:
+  none.
 ## blend-trim2 port slice 1 as built (12-06, area-blend-trim2-1): PF1290 chamfers on a cone wall
 
 Row PF1290 (`trim_sheet_into`, the pin trims any sheet), after blend-port1 slice 1. The pin

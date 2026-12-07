@@ -52,6 +52,27 @@ impl<T: Ring> D1<T> {
     }
 }
 
+impl<T: Ring> D1<D1<T>> {
+    /// `u` and `v` seeded for the second partials: a function read at them holds, in each
+    /// component, its value at `v.v`, its first partials at `v.du` and `v.dv`, and its
+    /// second at `du.du`, `du.dv` and `dv.dv`.
+    pub(crate) fn seed2(u: T, v: T) -> [Self; 2] {
+        let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
+        [
+            Self {
+                v: D1::u(u),
+                du: one,
+                dv: zero,
+            },
+            Self {
+                v: D1::v(v),
+                du: zero,
+                dv: one,
+            },
+        ]
+    }
+}
+
 impl<T: Ring> Add for D1<T> {
     type Output = Self;
     fn add(self, b: Self) -> Self {

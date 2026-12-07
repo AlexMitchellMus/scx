@@ -101,7 +101,7 @@ mod path;
 mod revolved;
 mod same_revolution;
 mod screw;
-mod series;
+pub(crate) mod series;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
@@ -1831,6 +1831,32 @@ impl Procedural {
             Definition::DraftWall(w) => Some(&w.profile),
             Definition::InVolume(_) | Definition::Blend(_) | Definition::Offset(_) => None,
         }
+    }
+
+    /// The arcs a path sweep's uv is cut at for its own formula ([`Procedural::eval`]) where
+    /// each part is one smooth formula: its path one piece (no arcs in `u`) and its generator
+    /// a line, a conic's quarter arcs, or a NURBS curve of one span (row PF1739). `None` for
+    /// any other definition, a path of several pieces or a generator with interior knots.
+    pub(crate) fn one_piece_sweep_arcs(&self) -> Option<(Option<Arcs>, Option<Arcs>)> {
+        let Definition::Sweep(Sweep {
+            profile,
+            motion: Motion::Path(m),
+        }) = &self.def
+        else {
+            return None;
+        };
+        if !m.joints().is_empty() {
+            return None;
+        }
+        let ((u, _), (v, _)) = self.cuts(1);
+        if v.is_none() {
+            let c = profile.controls(FRAC_1_SQRT_2, None);
+            let ends = c.knots.first().copied().zip(c.knots.last().copied())?;
+            if c.knots.iter().any(|&k| k > ends.0 && k < ends.1) {
+                return None;
+            }
+        }
+        Some((u, v))
     }
 
     /// The arcs a box is cut at in each direction (`None`: no breaks), each arc in `per`.

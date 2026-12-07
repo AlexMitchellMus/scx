@@ -16,7 +16,8 @@
 //!    [`Leave::smooth`] (row `BL47`). A procedural face across (an earlier round's net) has no
 //!    crossing here either: its edge is passed over where the rail is proved clear of it over
 //!    the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is not. A
-//!    procedural support is [`TraceError::Procedural`].
+//!    procedural support is traced as any other, its patches enclosed from its definition
+//!    (row `PF1739`).
 //! 2. **Window.** The bracket, widened back towards the face by its own width and then
 //!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
 //!    both ends that differs: the inside end of the trace's bracket may be only near the
@@ -475,9 +476,6 @@ fn leave_fenced(
         .supports()
         .get(j)
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
-    if matches!(support.surface(), Surface::Procedural(_)) {
-        return Err(TraceError::Procedural { face: face_id });
-    }
     let candidates = candidates(body, e, face_id)?;
     let end_vertex = body
         .edge(e)
@@ -1108,7 +1106,10 @@ impl Leaver<'_> {
     /// Whether the rail is proved clear of `c`'s edge over `met`, widened by its own width on
     /// either side: the box of the rail's foot there, by its sweep, is off the edge's by more
     /// than the trace's tolerance and the edge's accuracy, so the rail as stored is clear of
-    /// the edge as stored. `false` too where the sweep is not proved.
+    /// the edge as stored. The edge is read whole, then where its box meets the rail's in
+    /// halves of its interval (a long helical edge's box holds much it never comes near, row
+    /// PF1739), until each piece is apart or a piece no wider than the rail's own box still
+    /// meets it. `false` too where the sweep is not proved.
     fn clear(&self, c: &Candidate<'_>, met: Ivl, budget: &mut Budget) -> Result<bool, TraceError> {
         let width = met.hi - met.lo;
         let over = Ivl::new(met.lo - width, met.hi + width);
@@ -1119,10 +1120,25 @@ impl Leaver<'_> {
         let Some(rail) = self.foot_over(u, v) else {
             return Ok(false);
         };
-        let edge = c.curve.enclose_over(c.interval[0], c.interval[1]);
         let off = self.run.tolerance() + c.accuracy;
         let apart = |p: Ivl, q: Ivl| p.lo - q.hi > off || q.lo - p.hi > off;
-        Ok(apart(rail.x, edge.x) || apart(rail.y, edge.y) || apart(rail.z, edge.z))
+        let wide = |[x, y, z]: [Ivl; 3]| (x.hi - x.lo).max(y.hi - y.lo).max(z.hi - z.lo);
+        let rail_wide = wide([rail.x, rail.y, rail.z]);
+        let mut pieces = vec![(c.interval[0], c.interval[1])];
+        while let Some((a, b)) = pieces.pop() {
+            let edge = c.curve.enclose_over(a, b);
+            if apart(rail.x, edge.x) || apart(rail.y, edge.y) || apart(rail.z, edge.z) {
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if !(wide([edge.x, edge.y, edge.z]) > rail_wide && a < m && m < b) {
+                return Ok(false);
+            }
+            budget.charge(1)?;
+            pieces.push((a, m));
+            pieces.push((m, b));
+        }
+        Ok(true)
     }
 
     /// The candidate's crossing in `[a, b]`, where its `g` has proved opposite signs at the
