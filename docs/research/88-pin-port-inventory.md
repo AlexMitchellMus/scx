@@ -50260,3 +50260,21 @@ PF977 and PF782: both tests pass on main with the rule off (checked 12-06), so t
 Tests: new unit test `general::zeros::tests::a_dip_is_paired_only_where_its_crossings_are_told_apart` (the torii numbers are told apart; A's and the fin's same-bits pair are not). pf1542, PF977's sixth placement and PF782's test are carried from boolean23.
 
 retries: none (`told_apart` decides up front from the ports; nothing is tried again). slow-downs: none; the check runs only on crowds `link` would refuse. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## blend-cases17 port slice 1 as built (12-06): PF1556 rest, blend B at the pin's bar
+
+- Re-check on main 0aeeeb1ce: the curved_end_face r 1 cases (PF1542's blend B) already build as the pin does.
+  BC16-3 narrowed the dip rule to crowds whose crossings are told apart, and BC16-1/2 certify the rib to the
+  caller's bound. The end face's cut is now the certified general-SSI rib (Krawczyk bound 1.41e-6, the rib
+  5.9e-8 off the round and 4.4e-8 off the cylinder), and the volume equals the truth bit for bit at c 7 and c 13,
+  both ends (697.2626841425339, 738.445279125415, 857.2626841425339, 898.445279125415). No reroute to the march is
+  needed (END RIB ROUTE ruling: fix where it fails, not by rerouting), so none is built.
+- Test change: `curved_end_face` r 1 goes back to the pin's 1e-12 volume bar (blend-cases11 had widened it by the
+  rib's bound, `L delta |p| / 3`); the rib checks stay (one rib on the cylinder, its record Certified or
+  RibTrace, the rib within its bound). Helper `rounds_to_truth_within_its_rib` renamed `rounds_to_truth_on_its_rib`;
+  only this file reads it. No test removed.
+- Left (tier L, not done): 16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#12 stays built sampled
+  owed=RibTrace (its cusp ribs are marched); certifying it is tier L. PF1542's five defeature_replay cases are all
+  match-pin on main.
+- No pin functions mapped (no ledger keys move). sampled: none. retries: none. slow-downs: none (test-only).
+  solidcore bugs: none. pin-shape: none.

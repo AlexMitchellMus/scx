@@ -279,11 +279,10 @@ fn rounds_to_truth(c: f64, end: End, r: f64, rel: f64) {
 }
 
 /// The round `r` of `body(c, end)` whose cut by the end face's cylinder is a traced (fitted)
-/// rib (row `PF1568`): the rib's edge records its certificate's bound, Certified, and lies on
-/// the round and on the cylinder within it; the volume is within the truth's 1e-12 plus what
-/// the rib's bound can move it, `L delta |p| / 3` (the faces the rib bounds shift by at most
-/// `delta` along its length `L`, at most `|p|` from the origin, the volume's flux weight).
-fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
+/// rib (rows `PF1568`, `PF1556`): the rib's edge records its certificate's bound (Certified,
+/// or marched owing [`Owed::RibTrace`]) and lies on the round and on the cylinder within it,
+/// and the body holds the truth within 1e-12, the pin's bar.
+fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
     let b = body(c, end);
     let asks = [BlendAsk {
         edges: vec![front_top(&b)],
@@ -298,7 +297,6 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
         "{end:?} c {c} r {r}: {report:?}"
     );
     let wall = 18.0_f64.sqrt();
-    let mut slack = 0.0;
     let mut ribs = 0;
     for e in out.edges() {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -307,15 +305,11 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
         let n = 400;
         let at =
             |i: u32| curve.point(interval.min() + interval.length() * f64::from(i) / f64::from(n));
-        let (mut on_round, mut on_wall, mut long, mut far) = (0.0_f64, 0.0_f64, 0.0, 0.0_f64);
+        let (mut on_round, mut on_wall) = (0.0_f64, 0.0_f64);
         for i in 0..=n {
             let p = at(i);
             on_round = on_round.max((fmath::hypot(p.y - r, p.z - (4.0 - r)) - r).abs());
             on_wall = on_wall.max((fmath::hypot(p.x - c, p.y - 3.0) - wall).abs());
-            far = far.max((p - Point3::ORIGIN).length());
-            if i > 0 {
-                long += (p - at(i - 1)).length();
-            }
         }
         if !(on_round < 1e-3 && on_wall < 1e-3) {
             continue;
@@ -346,26 +340,25 @@ fn rounds_to_truth_within_its_rib(c: f64, end: End, r: f64) {
             on_round <= delta && on_wall <= delta,
             "{end:?} c {c} r {r}: rib off the round {on_round:e}, the wall {on_wall:e}, bound {delta:e}"
         );
-        slack += long * delta * far / 3.0;
     }
     assert_eq!(ribs, 1, "{end:?} c {c} r {r}: one rib on the cylinder");
     let want = vol(&b) - taken_off(c, r);
     let got = vol(&out);
     assert!(
-        (got - want).abs() <= 1e-12 * want + slack,
-        "{end:?} c {c} r {r}: {got} vs {want}, slack {slack:e}"
+        (got - want).abs() <= 1e-12 * want,
+        "{end:?} c {c} r {r}: {got} vs {want}"
     );
 }
 
 /// At `r = 1` the cut by the cylinder is a fitted rib (traced and certified, or marched),
-/// held to the bound it records (row `PF1568`); at `r = 0.5` and 2 the rib is exact or marched and the body
-/// holds the truth within 1e-12.
+/// held to the bound it records (row `PF1568`); at every `r` the body holds the truth within
+/// 1e-12, the pin's bar (row `PF1556`).
 #[test]
 fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edge() {
     for c in [7.0, 13.0] {
         for r in [0.5, 1.0, 2.0] {
             if r == 1.0 {
-                rounds_to_truth_within_its_rib(c, End::TwoEndFaces, r);
+                rounds_to_truth_on_its_rib(c, End::TwoEndFaces, r);
             } else {
                 rounds_to_truth(c, End::TwoEndFaces, r, 1e-12);
             }
@@ -373,13 +366,14 @@ fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edg
     }
 }
 
-/// As for two end faces: at `r = 1` the rib is fitted and held to the bound it records.
+/// As for two end faces: at `r = 1` the rib is fitted and held to the bound it records, and
+/// the body holds the truth within 1e-12.
 #[test]
 fn a_round_against_a_curved_cliff_ends_on_its_cylinder() {
     for c in [7.0, 13.0] {
         for r in [0.5, 1.0, 2.0] {
             if r == 1.0 {
-                rounds_to_truth_within_its_rib(c, End::Cliff, r);
+                rounds_to_truth_on_its_rib(c, End::Cliff, r);
             } else {
                 rounds_to_truth(c, End::Cliff, r, 1e-12);
             }
