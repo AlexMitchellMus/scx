@@ -2931,10 +2931,38 @@ fn run<R: Reach>(
                 marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::ScxRetry))
             }
         },
+        // row PF1724: where the edge's own planes may fold over the link (their family turns
+        // back on the centre's path where the edge's curvature times the centre's distance
+        // passes 1, [`planes_may_fold`]), the run is the centre curve's from the start, decided
+        // up front: the pin traces a constant-radius round on the supports' offsets, whose
+        // meeting is the centre curve (fillet_solver `surfaces.rs`, the rails' offset
+        // surfaces), so its route is this one; the spine is the one a run started on the
+        // centre curve takes (`lims` none, row `PF1087`), marched on past each open end by the
+        // reach. Where no centre spine is built, the edge's own march as below.
+        Ok(at_first)
+            if centre_start
+                && planes_may_fold(
+                    curve,
+                    [ta.min(lims[0]), tb.max(lims[1])],
+                    (at_first.centre() - curve.point(tm)).length(),
+                    tol,
+                    budget,
+                    stop,
+                )? =>
+        {
+            match on_centre(None, None, budget) {
+                Some(r) => r,
+                None => marched(&tracer, at_first, lims, budget),
+            }
+        }
         Ok(at_first) => match marched(&tracer, at_first, lims, budget) {
+            // Retry, declared (row BL44, RD68; scx's own, [`Owed::ScxRetry`], removal row
+            // PF1724): the edge's own march folded or stalled, and the run is traced again on
+            // the centre curve's spine as far as the asked `lims`; a run it builds owes the
+            // retry
             Err(first @ (TraceError::Folds { .. } | TraceError::Stalled { .. })) => {
                 match on_centre(Some(lims), None, budget) {
-                    Some(r) => r.map_err(|_| first),
+                    Some(r) => r.map(|r| R::owing(r, Owed::ScxRetry)).map_err(|_| first),
                     None => return Err(first),
                 }
             }
@@ -2975,6 +3003,63 @@ fn run<R: Reach>(
         }
     }
     traced
+}
+
+/// Row `PF1724`: whether the edge's own stations' planes may fold over the run `[a, b]` (the
+/// link and the run-on past its open ends: a spline continued as its end pieces' own
+/// polynomials, as the march's spine is) for a centre `d` from the edge, decided up front
+/// from the geometry. The planes normal to the
+/// edge `c` meet a centre path `x` as `g(x, t) = (x - c(t)) · T(t) = 0`, whose rate along the
+/// edge is `|c'| (κ (x - c) · N - 1)`: the family turns back on the centre's path where
+/// `κ (x - c) · N` passes 1. With the centre `d` from the edge (the middle station's) that can
+/// happen only where `κ d` reaches 1 somewhere and stays under it somewhere else; an edge of
+/// one curvature (a line, a circle) never folds. The extremes of `κ` are certified
+/// ([`Curve::least`], [`Curve::greatest`]) within `tol / d²`, so `κ d` within `tol / d`.
+/// A route choice, not a claim: the run on either route is certified by its own march.
+fn planes_may_fold(
+    curve: &Curve,
+    [a, b]: [f64; 2],
+    d: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    use scx_curve::Measure;
+    if matches!(curve, Curve::Line(_)) || !(d > tol) {
+        return Ok(false);
+    }
+    let Some(over) = Extent1d::new(a, b).filter(|o| o.length() > 0.0) else {
+        return Ok(false);
+    };
+    // the run-on's spine: a spline's end pieces continued; a continuation refused (a weight
+    // that turns non-positive) leaves the edge's own route, as before this row
+    let continued = match curve {
+        Curve::Nurbs(n) if over.min() < n.domain().min() || over.max() > n.domain().max() => {
+            match n.extended(over) {
+                Ok(x) => Some(Curve::Nurbs(Arc::new(x))),
+                Err(_) => return Ok(false),
+            }
+        }
+        _ => None,
+    };
+    let curve = continued.as_ref().unwrap_or(curve);
+    let gap = tol / (d * d);
+    // a search with no answer: out of budget or stopped, refused so; a stop of the curve, its
+    // curvature unbounded, may fold; a range or break count the search does not take leaves
+    // the edge's own route, as before this row
+    let decided = |r: Result<scx_curve::Extreme, scx_curve::PropertyError>| match r {
+        Ok(x) => Ok(Some(x.value)),
+        Err(scx_curve::PropertyError::Exhausted(x)) => Err(TraceError::Exhausted(x)),
+        Err(scx_curve::PropertyError::Stationary { .. }) => Ok(Some(f64::INFINITY)),
+        Err(scx_curve::PropertyError::Stopped) => Err(TraceError::Stopped),
+        Err(_) => Ok(None),
+    };
+    let most = decided(curve.greatest(over, Measure::Curvature, gap, budget, stop))?;
+    if !most.is_some_and(|k| k * d >= 1.0) {
+        return Ok(false);
+    }
+    let least = decided(curve.least(over, Measure::Curvature, gap, budget, stop))?;
+    Ok(least.is_some_and(|k| k * d < 1.0))
 }
 
 /// The first station of `tracer`'s blend at `tm`, on the root seeded at `seeds`, else at the
@@ -6311,6 +6396,42 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Row `PF1724`: the edge's planes may fold only where its curvature times the centre's
+    /// distance passes 1 within the run: an ellipse 2 by 1 (curvature 2 at the ends of its
+    /// long axis, 1/4 at its short) with the centre 1 off may; the same ellipse with the
+    /// centre 1/4 off (2 x 1/4 = 1/2) may not, nor with it 5 off (1/4 x 5 > 1 everywhere: the
+    /// planes turn back all along, never fold); a circle never does, whatever the distance;
+    /// a run on a quarter of the ellipse about its short axis's end stays under 1 and does
+    /// not.
+    #[test]
+    fn the_planes_may_fold_only_where_curvature_times_the_centres_distance_passes_one() {
+        use scx_curve::{Circle, Ellipse};
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+        let half = core::f64::consts::FRAC_PI_2;
+        let tol = 1e-9;
+        let mut folds = |c: &Curve, run: [f64; 2], d: f64| {
+            planes_may_fold(c, run, d, tol, &mut budget, &stop).unwrap()
+        };
+        assert!(folds(&ellipse, [0.0, half], 1.0));
+        assert!(!folds(&ellipse, [0.0, half], 0.25));
+        assert!(!folds(&ellipse, [0.0, half], 5.0));
+        assert!(!folds(&circle, [0.0, half], 0.5));
+        assert!(!folds(&circle, [0.0, half], 2.0));
+        assert!(!folds(&ellipse, [half - 0.25, half + 0.25], 1.0));
+    }
 
     /// A revolution is read as the sphere, torus or cylinder it is by its definition, as the
     /// analytic kinds are ([`round_of`], the pin's `narrower_than_the_ball_by_definition`

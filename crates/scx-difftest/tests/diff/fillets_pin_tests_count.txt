@@ -35,7 +35,7 @@ pt-0858ea9f86bf9707#0 built - pin=built -
 pt-08656c40dea68b9b#0 built - pin=built -
 pt-088ce3ee5229fc10#0 built - pin=built -
 pt-08a61de7793f8314#0 built - pin=built -
-pt-0949faaf6094a54a#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.9796270772148531: its step has shrunk to 0.0000000031128252656753394 and the leg takes too many spans)
+pt-0949faaf6094a54a#0 built sampled pin=built owed=ScxRetry
 pt-094e1f2526303218#0 refused - pin=refused blend_too_large
 pt-09a10bfa466b8a11#0 built sampled pin=built owed=ScxRetry
 pt-0a1242cbb4ce6cf0#0 refused - pin=refused blend_too_large
@@ -236,7 +236,7 @@ pt-34f85ebf7300f804#0 built - pin=built -
 pt-35356bef4eeebbbf#0 built sampled pin=built owed=ScxRetry
 pt-354d79c4f680b5a8#0 built - pin=built -
 pt-361358f15e4c5b73#0 refused - pin=refused blend_breaks_through
-pt-3632034755c83a4d#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = -0.944490993131534: its step has shrunk to 0.000000003089886598822982 and the leg takes too many spans)
+pt-3632034755c83a4d#0 built - pin=built -
 pt-365ff61b7489c770#0 built - pin=built -
 pt-36733fcc1a656eb6#0 built - pin=built -
 pt-36dc85a639596c10#0 built - pin=built -
@@ -807,7 +807,7 @@ pt-a2380e0ff74c2d15#0 built sampled pin=built owed=RibTrace
 pt-a23cd84fff75a4fc#0 built - pin=refused -
 pt-a25fc4fa034683b2#0 built - pin=built -
 pt-a2645867db5b46de#0 built - pin=built -
-pt-a2840e2f67989450#0 unsupported - pin=built plan_trace trace_folds (along the edge the stations' planes fold at t = 0.4346431745370361: the ball's centre runs back along its path)
+pt-a2840e2f67989450#0 built - pin=built -
 pt-a2a64f5fcb191612#0 built - pin=built -
 pt-a2c04c6c93c3e686#0 built - pin=built -
 pt-a2d41e809fbc1c96#0 built - pin=built -

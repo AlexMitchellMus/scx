@@ -234,20 +234,13 @@ fn a_round_in_the_sliver_below_the_cutoff_builds_its_end_cap() {
     ]);
 }
 
-/// Row `PF1087` (a): at r 1.0 the middle has a section, and the march along the edge's
-/// planes runs on past both ends with the R3 round's rail already off its face. Past the end
-/// on x = 0 the planes turn tangent to the centre's path (a limit point of the sections,
-/// which the fold test cannot see) and every step is shorter than the last: the march crept
-/// there to its span limit (65,536 spans of about 1e-14, close to a minute). It now stops
-/// at the first span whose feet each move less than the tolerance, with the same refusal.
+/// Row `PF1724`: at r 1.0 the middle has a section, and the run goes on past both ends with
+/// the R3 round's rail already off its face. Past the end on x = 0 the edge's own planes turn
+/// tangent to the centre's path (the edge's curvature times the centre's distance passes 1
+/// on the run-on), so the run is the centre curve's from the start, as the pin traces it on
+/// the supports' offsets; the round builds at the pin's volume (the pin's `blend_ordered` of
+/// edge 28 alone, 5574.282822720). Main's edge march stalled there and refused `Stalled`.
 #[test]
-fn a_round_whose_planes_turn_tangent_past_an_end_stalls_at_once() {
-    let b = b27();
-    match refusal(&b, 1.0) {
-        Some(TraceError::Stalled { edge, t, .. }) => {
-            assert_eq!(edge, edge_28(&b));
-            assert!(t < 0.0, "past the end on x = 0: {t}");
-        }
-        other => panic!("{other:?}"),
-    }
+fn a_round_whose_planes_turn_tangent_past_an_end_runs_on_the_centre_curve() {
+    builds_as_the_pin(&[(1.0, 5574.2828)]);
 }
