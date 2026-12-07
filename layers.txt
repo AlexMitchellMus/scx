@@ -10,6 +10,7 @@ scx-interchange
 scx-nurbs-surface
 scx-curve
 scx-surface
+scx-tess-model
 scx-planar
 scx-sketch
 scx-sheetmetal

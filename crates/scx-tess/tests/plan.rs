@@ -27,7 +27,7 @@ use scx_record::{Limits, read_text};
 use scx_surface::Surface;
 use scx_tess::{
     DISPLAY_ANGLE, MIN_DISPLAY_ANGLE, Mesh, MeshTolerance, PreviewBudget, TessDefect, TessError,
-    TessRefusal, TessSpec, display_plan, extent, plan, tessellate,
+    TessRefusal, TessSpec, display_plan, extent, plan, spec_for, tessellate,
 };
 use scx_testkit::bodies::made::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_testkit::mesh as oracle;
@@ -206,7 +206,7 @@ fn the_angle_floor_drops_only_facets_that_sag_below_it() {
 fn a_plan_of_a_whole_body_is_its_mesh() {
     for c in [0.2, 0.01] {
         for (name, body) in bodies() {
-            let s = MeshTolerance::display(c).spec_for(&body).unwrap();
+            let s = spec_for(&MeshTolerance::display(c), &body).unwrap();
             let (mesh, stats) = plan(&body, &s, &mut Budget::unlimited(), &Stop::new()).unwrap();
             assert_eq!(mesh, mesh_of(&body, &s), "{name} at {c}");
             assert!(stats.unmeshed.is_empty() && stats.unsampled_edges.is_empty());
@@ -263,9 +263,7 @@ fn a_preview_budget_admits_and_charges_triangles() {
     let (_, body) = bodies().swap_remove(1);
     let mesh = mesh_of(
         &body,
-        &MeshTolerance::preview(extent(&body), 1)
-            .spec_for(&body)
-            .unwrap(),
+        &spec_for(&MeshTolerance::preview(extent(&body), 1), &body).unwrap(),
     );
     let n = mesh.triangles.len();
     let mut b = PreviewBudget::new(n + 1);

@@ -240,3 +240,124 @@ fn a_ball_tighter_than_the_side_toward_the_quarter_s_end_names_its_least_radius(
     let v = vol(&solid(round(&body, vec![e], 3.5)));
     assert!((v - 1_477.639_193_756_356).abs() <= 1e-7 * v, "{v}");
 }
+
+/// The pin's X-pin (#3459, `blend_seam_band.rs`): a 20 x 30 x 30 block at (-20, -15, -15), a
+/// pin r 2.5 along +X from (-5, 0, 0), 20 long, joined, and a vertical through hole r 1 at
+/// (10, `y`) cut. Half the pin's wall beside the hole at its thinnest is 0.75 at `y` 0 (on both
+/// sides) and 0.35 at `y` 0.8 (on one). The opening's top edge, through (11, `y`, z) on the pin.
+fn x_pin(y: f64) -> (Brep, EdgeId) {
+    let doc = Document::default();
+    let block = scx_make::block(
+        &frame([-20.0, -15.0, -15.0]),
+        [20.0, 30.0, 30.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let along_x = Frame::new(Point3::new(-5.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let pin = scx_make::cylinder(&along_x, mm(2.5), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let joined = with_cx(|cx| boolean(&block, &pin, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    // the hole's seam turned to -X, away from the probe point (the pin turns it there too)
+    let hole_frame = Frame::new(Point3::new(10.0, y, -5.0), Vec3::Z, -Vec3::X).unwrap();
+    let hole = scx_make::cylinder(&hole_frame, mm(1.0), mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&joined, &hole, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let z = (6.25 - y * y).sqrt();
+    let e = edge_at(&b, [11.0, y, z]);
+    (b, e)
+}
+
+/// The X-pin's opening edges: the top one, through (11, `y`, z) on the pin, and the bottom one
+/// through (11, `y`, -z).
+fn openings(b: &Brep, y: f64, top: bool, bottom: bool) -> Vec<EdgeId> {
+    let z = (6.25 - y * y).sqrt();
+    [(top, z), (bottom, -z)]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, z)| edge_at(b, [11.0, y, z]))
+        .collect()
+}
+
+/// The refusal of a round on the X-pin's openings as a fold: the size it names.
+fn folds_naming(b: &Brep, edges: Vec<EdgeId>, r: f64) -> f64 {
+    match round(b, edges, r) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::BallFolds { radius, fits, .. },
+            ..
+        })) => {
+            assert!((radius - r).abs() <= 1e-12, "{r}: {radius}");
+            fits.unwrap_or_else(|| panic!("{r}: no size named"))
+        }
+        got => panic!("{r}: {:?}", got.map(|_| ())),
+    }
+}
+
+/// The pin's fit margin, which it takes off the size it names (scx names the limit itself).
+const FIT_MARGIN: f64 = 0.01;
+
+/// The pin's `rounds_past_an_off_centre_cross_holes_fold_name_the_fold` (#3459): rounds past
+/// the off-centre X-pin's fold (its thin wall 0.35 half-thick) are refused as folding, naming
+/// the fold (the pin: 0.308, the same less its fit margin), one size at every size asked; the
+/// pin's named size and 0.3 build solids. Before the dip pass the scan's stations missed the
+/// fold, narrower than their spacing: 0.36 to 1 were refused deep in the trace with no size
+/// named (`Rail { Order }`), as on the pin's main (a bare 1001).
+#[test]
+fn rounds_past_an_off_centre_cross_holes_fold_name_the_fold() {
+    let (b, _) = x_pin(0.8);
+    let edges = openings(&b, 0.8, true, false);
+    let named: Vec<f64> = [0.34, 0.36, 0.5, 1.0]
+        .into_iter()
+        .map(|r| folds_naming(&b, edges.clone(), r))
+        .collect();
+    assert!(
+        (named[0] - FIT_MARGIN - 0.308).abs() < 5e-3,
+        "{named:?} vs the pin's 0.308"
+    );
+    assert!(
+        named.iter().all(|got| (got - named[0]).abs() < 1e-6),
+        "one size at every size asked: {named:?}"
+    );
+    solid(round(&b, edges.clone(), named[0] - FIT_MARGIN));
+    solid(round(&b, edges, 0.3));
+}
+
+/// The pin's `rounds_past_a_centred_cross_holes_fold_name_the_fold` (#3459): at 0.7 the scan
+/// finds the fold at the centred X-pin's thin walls; past the radius where the ball's contacts'
+/// offsets touch (0.75) no section is found there and the scan saw nothing (scx's main: `Rail
+/// { Order }`, `Stalled`). Every size names what 0.7 names (the pin's 0.6628437646717337 and
+/// its fit margin), and the pin's size and 0.6 build solids.
+#[test]
+fn rounds_past_a_centred_cross_holes_fold_name_the_fold() {
+    let (b, _) = x_pin(0.0);
+    let edges = openings(&b, 0.0, true, false);
+    let at_07 = folds_naming(&b, edges.clone(), 0.7);
+    assert!(
+        (at_07 - FIT_MARGIN - 0.662_843_764_671_733_7).abs() < 1e-9,
+        "{at_07}"
+    );
+    for r in [0.76, 1.0, 1.2] {
+        let got = folds_naming(&b, edges.clone(), r);
+        assert!((got - at_07).abs() < 1e-6, "{r}: {got} against {at_07}");
+    }
+    solid(round(&b, edges.clone(), at_07 - FIT_MARGIN));
+    solid(round(&b, edges, 0.6));
+}
+
+/// The pin's `both_openings_of_a_cross_hole_name_the_fold`: both openings together are sized
+/// as one alone.
+#[test]
+fn both_openings_of_a_cross_hole_name_the_fold() {
+    let (b, _) = x_pin(0.0);
+    let centred = folds_naming(&b, openings(&b, 0.0, true, true), 1.0);
+    assert!((centred - FIT_MARGIN - 0.6628).abs() < 5e-3, "{centred}");
+    let (b, _) = x_pin(0.8);
+    let off = folds_naming(&b, openings(&b, 0.8, true, true), 0.5);
+    assert!((off - FIT_MARGIN - 0.308).abs() < 5e-3, "{off}");
+}

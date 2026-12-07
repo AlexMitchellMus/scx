@@ -77,7 +77,7 @@ use scx_surface::{Procedural, Surface};
 use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
-use crate::spec::{Ask, TessSpec};
+use crate::spec::{Ask, SpecAsk as _, TessSpec};
 use scx_nurbs::{Approach, Coarse};
 
 /// How many times a span's box is quartered to prove its weights positive.

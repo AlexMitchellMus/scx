@@ -24,7 +24,7 @@ pt-04a84a31d1c7d123#0 built - pin=built -
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
 pt-053cbd96a6325a8a#0 built - pin=built -
-pt-053f3c996fecb966#0 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 3.1889157502400303 is not proved (no Newton root))
+pt-053f3c996fecb966#0 refused - pin=refused plan_trace trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back): a radius below 0.6543571595102549 fits)
 pt-0661bb9e75931853#0 built - pin=built -
 pt-06bd6d73b8746f03#0 built - pin=built -
 pt-070443ea7a4dc97c#0 built - pin=built -
@@ -332,7 +332,7 @@ pt-4aa063a2d45a544c#0 built sampled pin=built owed=PinRetry
 pt-4adf2d14458f8e5a#0 refused - pin=refused blend_too_large
 pt-4aec5641da24237d#0 built - pin=built -
 pt-4af211a43be26642#0 built - pin=built -
-pt-4af65457f7922955#0 unsupported - pin=refused plan_trace trace_station (along the edge: the station at t = 3.1889305587911303 is not proved (no Newton root))
+pt-4af65457f7922955#0 refused - pin=refused plan_trace trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back): a radius below 0.6543571595102549 fits)
 pt-4affd1a303eb4e5b#0 built - pin=built -
 pt-4c2b9fe6eb0fbcaa#0 built - pin=built -
 pt-4c2d3f22df3a2406#0 built - pin=built -
