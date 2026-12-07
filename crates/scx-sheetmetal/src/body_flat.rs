@@ -66,9 +66,13 @@ pub struct BodyFlat {
 pub enum FlattenRefusal {
     /// A loop that is a lone vertex.
     VertexLoop,
-    /// A use whose pcurve has no exact NURBS form (an ellipse, a conic, a pcurve through a
-    /// chart), or whose interval is empty.
+    /// A use whose pcurve has no exact image on its surface's development (a spline pcurve
+    /// on a B-spline face that is an angle line or wave), or whose interval is empty.
     NoExactImage,
+    /// A use whose pcurve is a curve through a chart (an `OnChart` pcurve): laying it flat
+    /// needs a certified bound on its image's fourth derivative, which has no closed form here
+    /// (PF1923).
+    OnChart,
     /// The surface has no chart at the depth (a sphere or a torus, a depth past an axis).
     Chart(ChartRefusal),
     /// A B-spline surface not certified flat over the face's box.
@@ -118,6 +122,7 @@ impl fmt::Display for FlattenRefusal {
         match self {
             Self::VertexLoop => f.write_str("a loop is a lone vertex"),
             Self::NoExactImage => f.write_str("a pcurve has no exact NURBS form"),
+            Self::OnChart => f.write_str("a pcurve through a chart has no certified flat image"),
             Self::Chart(r) => write!(f, "the surface has no chart: {r}"),
             Self::NotFlat(r) => write!(f, "the surface is not certified flat: {r}"),
             Self::Walk(r) => write!(f, "the certified walk refuses: {r}"),
@@ -443,7 +448,7 @@ fn developed(f: Face<'_, Finished>, depth: f64, target: f64) -> Result<FlatFace,
             let scx_brep::UseGeom::Pcurve { curve, interval } = u.geom() else {
                 return Err(FlattenRefusal::VertexLoop);
             };
-            let form = pcurve_form(curve, *interval).ok_or(FlattenRefusal::NoExactImage)?;
+            let form = use_form(curve, *interval)?;
             let forward = u.sense() == Sense::Forward;
             if chart.is_none() {
                 let b = curve
@@ -472,7 +477,9 @@ fn developed(f: Face<'_, Finished>, depth: f64, target: f64) -> Result<FlatFace,
                     row.into_iter()
                         .map(|c| match c {
                             UvPiece::Nurbs(c) => Ok(c),
-                            UvPiece::Angle { .. } => Err(FlattenRefusal::NoExactImage),
+                            UvPiece::Angle { .. } | UvPiece::Wave { .. } => {
+                                Err(FlattenRefusal::NoExactImage)
+                            }
                         })
                         .collect::<Result<Vec<_>, _>>()
                 })
@@ -483,6 +490,16 @@ fn developed(f: Face<'_, Finished>, depth: f64, target: f64) -> Result<FlatFace,
         }
         (None, _) => Err(FlattenRefusal::Chart(ChartRefusal::NotExactClass)),
     }
+}
+
+/// A use's pcurve as the piece its development reads ([`pcurve_form`]); a pcurve through a
+/// chart is refused by name ([`FlattenRefusal::OnChart`], PF1923), any other with no form
+/// [`FlattenRefusal::NoExactImage`].
+fn use_form(c: &Curve2, interval: Extent1d) -> Result<UvPiece, FlattenRefusal> {
+    if matches!(c, Curve2::OnChart(_)) {
+        return Err(FlattenRefusal::OnChart);
+    }
+    pcurve_form(c, interval).ok_or(FlattenRefusal::NoExactImage)
 }
 
 /// The NURBS form of a use's pcurve over its interval: a line's degree 1 on its own
@@ -501,6 +518,11 @@ fn pcurve_form(c: &Curve2, interval: Extent1d) -> Option<UvPiece> {
         // a helix's angle line: no NURBS form in the arcs uv, laid by its chart (PF1916)
         Curve2::AngleLine(l) if l.rate() != 0.0 => Some(UvPiece::Angle {
             line: *l,
+            run: [lo, hi],
+        }),
+        // an oblique section of a cylinder on it: laid by its chart as certified spans
+        Curve2::AngleWave(w) => Some(UvPiece::Wave {
+            wave: *w,
             run: [lo, hi],
         }),
         _ => nurbs_pcurve(c, lo, hi).map(UvPiece::Nurbs),
@@ -602,6 +624,46 @@ mod tests {
                 assert!((Point2::new(px, py) - c.point(at)).length() <= 1e-14);
             }
         }
+    }
+
+    // PF1923: a pcurve through a chart is refused by name, not as a pcurve with no form
+    // (its flat image needs a certified fourth-derivative bound through the chart's inverse);
+    // an angle wave is kept as itself for its chart (PF1916).
+    #[test]
+    fn a_pcurve_through_a_chart_is_refused_by_name() {
+        use scx_curve::{Chart, ChartKind, Curve, Line, OnChart};
+        use scx_num::frame::Frame;
+        use scx_num::vector3d::{Point3, Vec3};
+        let line =
+            Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.6, 0.8)).unwrap());
+        let chart = Chart::new(
+            Frame::WORLD,
+            Sense::Forward,
+            ChartKind::Cylinder {
+                radius: Length::from_mm(1.0),
+            },
+        )
+        .unwrap();
+        let over = Extent1d::new(0.0, 0.5).unwrap();
+        let on = OnChart::new(
+            line,
+            chart,
+            over,
+            [Point2::new(0.0, 0.0), Point2::new(0.3, 0.4)],
+        )
+        .unwrap();
+        let c = Curve2::OnChart(std::sync::Arc::new(on));
+        assert_eq!(use_form(&c, over), Err(FlattenRefusal::OnChart));
+        let wave =
+            scx_curve::AngleWave2::new(Arcs::turn(TAU), 0.3, Sense::Forward, 1.5, -0.25, 0.75)
+                .unwrap();
+        assert_eq!(
+            use_form(&Curve2::AngleWave(wave), over),
+            Ok(UvPiece::Wave {
+                wave,
+                run: [0.0, 0.5]
+            })
+        );
     }
 
     // PF1916: a helix's angle line is kept as itself for its chart; one of no rise is still
