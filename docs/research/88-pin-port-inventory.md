@@ -55304,6 +55304,22 @@ A ledger and test slice: the swept-volume rows new at pin 303f928276 that scx al
 - Cost (instructions:u, one core, best of 3, op = run less the run skipping the shell): built x 13: main 141,853,076, branch 141,858,023 (+4,947, the topology search). Refused x 14: main 66.92M, branch 46.84M (the shell refuses before the offset; the remainder is the test's own volume read of the part); x 17.5999: 65.01M -> 46.05M. Pin op not measured: the built cases' route is unchanged.
 - sampled: none. retries: none (the unreadable normal is skipped as not this shape, the pin's rule; nothing is retried). slow-downs: built shells with faces open read the open planes' vertices and their faces once (+4,947 instr on x 13). solidcore bugs: none. pin-shape: none.
 
+## ledger-surface-3 port slice 1 as built (12-06)
+
+PF1866. Natural `extend_by_distance` at the net's end now takes the pin's route (`Surface::extended_by_distance_at`: the same `solve` as Tangent, Curvature and Ruled, on `Local::extended(Natural)`): `scx_surface::extend::mirror::by_distance` on `SideRows::grown(Natural)`, the joint reported `Continuity::SamePiece`, `extension` the rows' rounding bound. Off the net's end (a face box inside the net, which the pin refuses as not the form's end) the iso-row path (`parameter_at_length`) stays. The three-quarter unit circle wall (rational quadratic, three spans) that the iso-row path refused at every distance with `Across(BelowFloor)` now builds on its circle at both ends.
+
+The pin's `extended_in_turn` Natural arm is ported into `scx_surface::extend_sides`: the turn read on the source at the face (`mirror::natural_turn`); `Turn::Closed` leaves the side `SideGrown::Closed`; `Turn::Across(lower, _)` asks `min(d, lower / 4)` and reports the new `SideGrown::UpToLimit` where that is shorter than `d`.
+
+Mapping:
+- `surface::extend::Surface::extended_by_distance_at` (Natural arm) -> `scx_surface::extend::extend_by_distance_at` + `mirror::at_form_end` + `mirror::by_distance` (partial as before: the blend across its section is PF1203's).
+- `surface::extend::Surface::natural_turn_across` -> `mirror::natural_turn` + `extend_sides` (whole).
+- `surface::extend::sides::Surface::extended_in_turn` Natural turn arm -> `extend_sides` (row stays partial: revolution/offset/analytic arms).
+
+Tests (scx-surface `tests/extend.rs`): `natural_at_the_net_end_continues_a_three_quarter_circle_on_itself` (closed form: end angle = old end + d on the unit circle, joint SamePiece, source kept bit for bit); `natural_off_the_net_end_continues_the_iso_row` (parabola half box, closed-form arc length); `natural_sides_round_an_edge_rows_circle_stop_at_a_quarter_of_the_turn_left` (the pin's UpToLimit arm, closed form π/8; a full circle Closed); `natural_past_a_full_turn_of_an_edge_rows_circle_is_refused` now asserts the within-turn ask builds. None removed.
+
+Cost (instructions:u, one pinned core, best of 3, whole test binary filtered to one test, main vs branch): `natural_by_a_distance_continues_the_parabola_on_itself_at_both_ends` 18.10G -> 1.37G; `natural_by_a_distance_continues_a_rational_circle_on_itself` 9.54G -> 0.79G; `by_a_distance_at_a_piece_meets_the_distance_at_the_piece` 2.31M -> 1.40M. The pin's op was not measured (the route is the pin's own solve).
+
+sampled: none. retries: none. slow-downs: none (faster). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-2 port slice 3 as built (12-07, area-ledger-blend-2-3): #25320 rolled cap rows measured (PF1871), two corner rows decided
 
 - nx1_end `rolled_cap_split`, `cap_boundary_vertex_exists` and `split_rolled_cap` (#25320, a36baff44f) are not-ported, PF1871 (tier P). A notch's sharp edge beside a cylinder's G1 seam with a boss arc is rounded. Where the round's rail on the cylinder stays short of the seam (S = 1), scx builds it at the issue's volume (25663.545616668223 against 25663.545616668). Where the rail crosses the seam (S 0.2 and 0.05 with r 0.5, and S 0.2 with r 0.3), scx refuses with `Unrolled` (`NotStrip` on the cylinder's face): its roll-over (`overflow::At::strip`) takes only a whole 4-edge strip face. The pin instead splits the end cap's boundary at the seam crossing, so each piece takes its own support.
