@@ -228,6 +228,10 @@ struct BoxStyle {
     /// Corner 0's VERTEX_POINT written the given distance along x off the corner its edges'
     /// lines run through.
     off_vertex: Option<f64>,
+    /// The first edge (along y at x = lo, z = hi) written as a cubic B-spline whose poles run
+    /// `off` mm along -x from the edge's line, its two inner poles a further `bow` mm along -x,
+    /// evenly from `from` to `to` along the edge (0 at its start vertex, 1 at its end).
+    spline_edge: Option<(f64, f64, [f64; 2])>,
 }
 
 /// The box from `lo` to `hi`: its faces (outward normals), with the extra inner bounds of
@@ -289,6 +293,27 @@ fn box_faces(
                         let v = w.add(format!("VECTOR('',#{d},1.)"));
                         let l = w.add(format!("LINE('',#{o},#{v})"));
                         w.add(format!("EDGE_CURVE('',#{va},#{vb},#{l},.F.)"))
+                    } else if let Some((off, bow, [from, to])) =
+                        style.spline_edge.filter(|_| n == 0)
+                    {
+                        let (va, pa) = vs[key.0];
+                        let (vb, pb) = vs[key.1];
+                        let poles: Vec<u64> = (0..4u32)
+                            .map(|k| {
+                                let t = from + (to - from) * f64::from(k) / 3.0;
+                                let x = off + if k == 1 || k == 2 { bow } else { 0.0 };
+                                w.pt([
+                                    pa[0] + t * (pb[0] - pa[0]) - x,
+                                    pa[1] + t * (pb[1] - pa[1]),
+                                    pa[2] + t * (pb[2] - pa[2]),
+                                ])
+                            })
+                            .collect();
+                        let c = w.add(format!(
+                            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.)",
+                            list(&poles)
+                        ));
+                        w.add(format!("EDGE_CURVE('',#{va},#{vb},#{c},.T.)"))
                     } else if let Some(off) = style.dup_vertex.filter(|_| n == 0) {
                         let at = [vs[key.0].1[0] + off, vs[key.0].1[1], vs[key.0].1[2]];
                         let twin = (w.vertex(at), at);
@@ -8432,4 +8457,61 @@ fn a_cone_band_with_two_rims_winding_alike_imports_closed() {
             assert!((got - want).abs() < 1e-9 * want, "{got} against {want}");
         }
     }
+}
+
+/// The pin's `a_straight_spline_edge_whose_vertices_lie_off_it_is_the_segment_between_them`
+/// (#26236): a 40 x 25 x 12 block, in a file of 1e-5 mm, whose edge along y at x = 0, z = 12 is
+/// a cubic B-spline with four collinear, evenly spaced poles 0.75 mm along -x off the edge's
+/// line, spanning `span` of the edge. Where both vertices lie past one end of the spline (so
+/// both feet are that end), the straight spline is read as its line, the edge the piece of it
+/// between the vertices' feet (the pin's `open_or_closed` `map_line`); elsewhere the spline is
+/// the edge and the vertices' gaps are raised, as for a LINE whose vertices lie off it. Either
+/// way the block is one solid of the six planes: 6 faces and volume 40 * 25 * 12. A spline
+/// that bows 0.5 mm further is no line: with both vertices past one end it stays degenerate.
+#[test]
+fn a_straight_spline_edge_whose_vertices_lie_off_it_is_read_on_its_line() {
+    let block = |bow: f64, span: [f64; 2]| {
+        let mut w = W::default();
+        let style = BoxStyle {
+            spline_edge: Some((0.75, bow, span)),
+            ..BoxStyle::default()
+        };
+        let faces = box_faces(&mut w, [0.0; 3], [40.0, 25.0, 12.0], style, &mut |_, _| {
+            Vec::new()
+        });
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('block',#{shell})"));
+        try_built(&w.file_in(&[solid], 1e-5, false))
+    };
+    for span in [
+        [0.0, 1.0],
+        [0.2, 0.8],
+        [1.2, 1.6],
+        [1.6, 1.2],
+        [-0.6, -0.2],
+        [1.0 - 8e-8, 1.4],
+        [1.0 - 8e-11, 1.4],
+        [-0.4, 8e-11],
+    ] {
+        let s = block(0.0, span).unwrap_or_else(|e| panic!("{span:?}: {e} ({})", e.name()));
+        assert_eq!(s.kind, SolidOrSheet::Solid, "{span:?}");
+        assert_eq!(counts(&s)[2], 6, "{span:?}");
+        let want = 40.0 * 25.0 * 12.0;
+        assert!(
+            (vol(&s) - want).abs() < 1e-6 * want,
+            "{span:?}: {} against {want}",
+            vol(&s)
+        );
+        assert!(
+            s.notes
+                .iter()
+                .any(|n| matches!(n, Note::SegmentBetweenVertices { .. })),
+            "{span:?}: {:?}",
+            s.notes
+        );
+    }
+    assert!(matches!(
+        block(0.5, [1.2, 1.6]),
+        Err(BuildError::Degenerate { .. })
+    ));
 }

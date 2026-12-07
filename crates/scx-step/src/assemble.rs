@@ -54,7 +54,7 @@ use scx_brep::{
     FaceSide, Fin, FitCause, Given, OnSurface, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written,
 };
-use scx_curve::{Curve, Curve2, Line2};
+use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Owed, Reads, Recorded};
@@ -107,6 +107,35 @@ pub fn allowance(doc: Document, uncertainty: Uncertainty) -> f64 {
         Uncertainty::Stated(u) => u.max(zone),
         Uncertainty::Absent => zone,
     }
+}
+
+/// The pin's `VERTEX_GAP_MARGIN` (`assembly.rs`): a vertex whose gap to its straight edge
+/// times this passes 1 mm (the pin's `MAX_TOLERANCE`) is far off it.
+const VERTEX_GAP_MARGIN: f64 = 1.5;
+
+/// The line through the ends of `n` where `n` is a straight line written as a spline (the
+/// pin's `topology::straight_spline`): every weight positive and every control point within
+/// `tol` (mm) of the line through its first and last, which lie more than `tol` apart. Every
+/// point of the curve is a convex combination of its control points, so the curve lies within
+/// `tol` of that line.
+fn straight_spline(n: &NurbsCurve<3>, tol: f64) -> Option<Line> {
+    if n.weights().is_some_and(|w| !w.iter().all(|&w| w > 0.0)) {
+        return None;
+    }
+    let pts = n.points();
+    let (a, z) = (Point3::from(*pts.first()?), Point3::from(*pts.last()?));
+    if !pts.iter().flatten().all(|x| x.is_finite()) {
+        return None;
+    }
+    let span = z - a;
+    let length = span.length();
+    if length.partial_cmp(&tol) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    pts.iter()
+        .all(|&p| (Point3::from(p) - a).cross(span).length() / length <= tol)
+        .then(|| Line::through(a, z).ok())
+        .flatten()
 }
 
 /// A shell of the body being assembled.
@@ -553,6 +582,20 @@ impl<'a> Assembler<'a> {
         let mut flipped = !same;
         let mut t0 = Self::foot(&curve, s.1, g, budget, stop)?;
         let mut t1 = Self::foot(&curve, t.1, g, budget, stop)?;
+        // Two vertices whose feet on an open spline are one end (both past it): where the
+        // spline is straight, it is read as its line, whose feet tell them apart (the pin's
+        // `open_or_closed` and `map_line`, #26236).
+        if s.0 != t.0
+            && let Curve::Nurbs(n) = &curve
+            && let ParamDomain::Bounded(whole) = curve.domain()
+            && (t1 - t0).abs() <= 1e-9 * whole.length()
+            && (curve.point(whole.max()) - curve.point(whole.min())).length() > self.allowance()
+            && let Some(line) = straight_spline(n, self.allowance())
+        {
+            curve = Curve::Line(line);
+            t0 = Self::foot(&curve, s.1, g, budget, stop)?;
+            t1 = Self::foot(&curve, t.1, g, budget, stop)?;
+        }
         if let Some(period) = curve.domain().period() {
             t1 = if s.0 == t.0 {
                 t0 + period
@@ -711,6 +754,34 @@ impl<'a> Assembler<'a> {
                 .map_err(|n| n.at(g))?
         {
             curve = Curve::Nurbs(Arc::new(u));
+        }
+        // Topology first: a straight edge (a line, or a spline straight within the allowance)
+        // whose vertices both lie far off it (a direction or a magnitude written wrong) is the
+        // segment between its vertices, which the faces it bounds share (the pin's
+        // `Builder::edge`, #26236). Far is the pin's: its `VERTEX_GAP_MARGIN` (1.5) times the
+        // gap past its `MAX_TOLERANCE` (1 mm). Unlike the pin, a curve that runs through one
+        // of its vertices keeps its shape and the far vertex is raised to its gap: that vertex
+        // is the one written off (`tp_step`'s
+        // `a_vertex_far_off_its_edges_is_raised_and_noted_not_refused`, which the pin refuses).
+        if s.0 != t.0 && s.1 != t.1 {
+            let far = [(t0, s.1), (t1, t.1)].into_iter().all(|(u, p)| {
+                (VERTEX_GAP_MARGIN * (curve.point(u) - p).length())
+                    .partial_cmp(&1.0)
+                    .is_none_or(core::cmp::Ordering::is_gt)
+            });
+            let straight = || match &curve {
+                Curve::Line(_) => true,
+                Curve::Nurbs(n) => straight_spline(n, self.allowance()).is_some(),
+                _ => false,
+            };
+            if far && straight() {
+                curve = Curve::Line(Line::through(s.1, t.1).map_err(|e| BuildError::Geometry {
+                    entity: id,
+                    cause: GeomCause::Curve(e),
+                })?);
+                (t0, t1) = (0.0, 1.0);
+                self.notes.push(Note::SegmentBetweenVertices { edge: id });
+            }
         }
         let interval = Extent1d::new(t0, t1)
             .filter(|_| t1 > t0)
