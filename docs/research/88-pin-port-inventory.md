@@ -51390,3 +51390,62 @@ Branch `area-taper4-1`. Row PF1692 (tier P). **Before** (main `f7da206bd`), in a
 **Cost** (instructions:u, one core, best of 3, 10 extrudes, one host): arc-cubic 0.3 rad `Tangent` scx 211.04G vs pin 12.51G; `Round` 211.05G vs 12.64G; cubic-cubic `Round` 245.00G vs 12.80G (16.9x, 16.7x, 19.1x): the drafted walls' cost (SD37); the cone or the two planes add one face. Main refused these.
 
 sampled: none. retries: none (the fill is chosen up front from the corner rule and the joint's side). slow-downs: none added beyond SD37 (one cone face per round gap); refused-case cost unchanged (the refusal for `Extend` and arc crossings is reached at the same point). solidcore bugs: none. pin-shape: none.
+
+## PF1697 as built (12-06)
+
+`scx_tess` curved lattice under a turning bound, ring torus only. A torus R6 r2 at chord 3 and
+20 degrees gave 5,764 triangles (462 without the angle): every side was held to the tube's
+radius times the angle in every direction (`a rho`, rho = min(r, R - r)), the lattice was laid
+equilateral at that side, and every edge sampled to it. But the normal turns `|cos psi|` per
+radian of `phi` along a parallel, over `R + r cos psi` of length: a quarter of the tube's rate
+on the outer equator. Now (curved.rs, edge.rs):
+- `Rules::torus_turn`: the most the normal turns between two points along the path straight in
+  angle, `sqrt(dpsi^2 + c^2 dphi^2)`, c the largest `|cos psi|` over the path (the torus's
+  normal is the unit sphere's longitude/latitude map whatever its radii). A proved bound, no
+  sampling. A side passes the angle when it is within the old `a rho` length or within this
+  turn (`side_turns_within`), so nothing is held tighter than before. `side_fails` cuts a
+  boundary side failing both (it refined to a Refinement defect before).
+- The lattice of a ring torus under a binding angle: rows `ROW * SIDE * a` apart in `psi`, each
+  row's step `SIDE * a / |cos psi|` in `phi` (with the chord's spatial side as before); the
+  triangulation's scale is stretched in `u` by how far the bound stretches the lattice, read at
+  the box's largest `|cos psi|` (1 where the angle does not bind: unchanged scale).
+- Edges: a parallel or meridian pcurve on a ring torus (a `Line2` or `AngleLine2` of one `v`
+  or one `u`) is sampled for the turn along it (`curved::torus_turn_length`), not `a rho`.
+- Spheres, cylinders, cones, horn tori, and tori with no angle take the old path unchanged.
+- scx-tess-model `TessSpec` angle doc: the ring-torus reading added.
+
+Counts (display_plan, triangles; pin = solidcore_tess::plan with MeshTolerance{chord, angle}
+at the box diagonal, same bodies):
+
+| body | chord | angle | pin | scx before | scx after | worst corner-normal turn after |
+|---|---|---|---|---|---|---|
+| torus R6 r2 | 3 | 20 | 2048 | 5764 | 1462 | 20.00 |
+| torus R6 r2 | 3 | 10 | 8192 | 21460 | 5418 | 10.00 |
+| torus R6 r2 | 0.5 | 20 | 4096 | 5764 | 1456 | 20.00 |
+| torus R6 r2 | 0.5 | 10 | 8192 | 21460 | 5418 | 10.00 |
+| torus R6 r2 | 3 / 0.5 | none | 128 / 256 | 462 / 484 | 462 / 484 | - |
+| sphere r10 | 3 / 0.5 | 20 | 960 | 530 | 530 | 20.02 |
+| sphere r10 | 3 / 0.5 | 10 | 3968 | 2240 | 2240 | 9.97 |
+| cylinder r10 h20 | 3 / 0.5 | 20 | 352 | 68 | 68 | 20.00 |
+| cylinder r10 h20 | 3 / 0.5 | 10 | 994 | 140 | 140 | 10.00 |
+
+(The pin's own worst corner-normal turn: 15.9 at 20, 7.96 at 10.) The ideal for a 20-degree
+side on this torus is about 750 at the lattice's SIDE (0.8); 1462 includes the boundary rows and
+refinement.
+
+Sweep (local probe, not committed): 7 tori (full R6r2, R3r2, R10r1, R50r0.5; cut_torus 6/2 at
+1 and 1.9; torus_seat 6/[1,2]) x 2 frames x chords 3, 0.5, 0.05, 0.005 x angles 5, 10, 20,
+45, 90 x floor on/off, 560 plans: no case got a triangle more, none newly failed, 22 that were
+refused (Refinement on the fat R3r2 torus at 5-10 degrees) now mesh; the 20 left refused are
+R3r2 at chord 0.005 at every angle (also refused before; the chord path, not this row).
+Totals 59.2M -> 15.9M triangles, 115.8 s -> 29.1 s of display_plan (release, wall).
+
+Tests: scx-tess `a_torus_is_meshed_for_the_turn_of_its_normal` (both frames, 20 and 10 degrees:
+closed by the T13 oracle, every triangle's corner normals within the angle, count at most
+1,600 / 6,000), unit `a_torus_turn_bounds_its_normals_between_two_points` (2000 pairs, the
+normals along the path within the bound; the parallel case exact; most_abs_cos). None removed.
+No count file reads display_plan (t_rig runs no tess op), so none moved.
+sampled: none. retries: none (the side cut is the existing boundary-cut route, decided up
+front by a proved test). slow-downs: none; display_plan on the torus 0.011 s -> 0.002 s
+(wall, release; instructions not measured). solidcore bugs: none (the pin meets the bound with
+its power-of-two grid, 2048 at 20 degrees). pin-shape: none.

@@ -39,7 +39,7 @@ use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_brep::{EdgeShape, Face, FaceId, UseGeom};
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, Curve2};
+use scx_curve::{AngleAxis, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::fmath::{acos, cos, ln, powf, sin, tan};
@@ -233,16 +233,97 @@ impl Rules {
         crate::spec::turn_at(self.angle, self.floor, rho)
     }
 
+    /// The most a ring torus's normal turns between the points `a` and `b` of its `uv`
+    /// (PF1697), along the path between them straight in its angles (`u`'s `phi`, `v`'s `psi`,
+    /// both in the side's box): `None` on any other face.
+    ///
+    /// Why it is a bound: a ring torus's unit normal at `(phi, psi)` is `(cos psi cos phi,
+    /// cos psi sin phi, sin psi)` in its frame (the sphere's map of longitude and latitude,
+    /// whatever its radii), which moves on the unit sphere at the speed `sqrt(psi'² + cos²
+    /// psi phi'²)`. Along the straight path that is at most `sqrt(dpsi² + c² dphi²)` per unit,
+    /// `c` the largest `|cos psi|` over the path's `psi`: 1 where the range holds a whole
+    /// number of half turns, else at one of its ends (`|cos|` falls from each such angle to
+    /// the next quarter turn and rises after). The angle between two normals is at most the
+    /// length of a path joining them.
+    ///
+    /// The tube's own radius is not the only one that bounds a torus's turn: along a parallel
+    /// the normal turns `|cos psi|` per radian of `phi`, over `centre + tube cos psi` of
+    /// length (on the outer equator of a torus of radii 6 and 2, a quarter of the turn per
+    /// length the tube's radius gives), which the spatial rule `a rho` ignores.
+    fn torus_turn(&self, a: Point2, b: Point2) -> Option<f64> {
+        let Kind::Round {
+            centre,
+            v,
+            pinch: false,
+            ..
+        } = self.kind
+        else {
+            return None;
+        };
+        if centre <= 0.0 {
+            return None;
+        }
+        let dphi = self.u.angle(b.x) - self.u.angle(a.x);
+        let (pa, pb) = (v.angle(a.y), v.angle(b.y));
+        let c = most_abs_cos(pa, pb);
+        let dpsi = pb - pa;
+        let turn = sqrt(dpsi * dpsi + c * c * dphi * dphi);
+        turn.is_finite().then_some(turn)
+    }
+
+    /// Whether the side from corner `i` to corner `j` of `c`, on a sphere or torus, holds the
+    /// turning bound `a`: no longer than the length over which the face's tightest radius turns
+    /// by `a`, or, on a ring torus, its normal turning by no more along it ([`Rules::torus_turn`]).
+    fn side_turns_within(&self, c: &Corners, i: usize, j: usize, a: f64) -> bool {
+        let Kind::Round { rho, .. } = self.kind else {
+            return true;
+        };
+        let (Some(p), Some(q), Some(pu), Some(qu)) =
+            (c.at.get(i), c.at.get(j), c.uv.get(i), c.uv.get(j))
+        else {
+            return true;
+        };
+        (*q - *p).length_squared() <= (a * rho) * (a * rho) * (1.0 + SLACK)
+            || self
+                .torus_turn(*pu, *qu)
+                .is_some_and(|t| t <= a * (1.0 + SLACK))
+    }
+
+    /// A ring torus's lattice side on the unit sphere of its normals ([`Rules::torus_turn`]):
+    /// [`SIDE`] of the turning bound, where one binds; `None` on any other face.
+    fn torus_side(&self) -> Option<f64> {
+        let Kind::Round {
+            rho,
+            centre,
+            pinch: false,
+            ..
+        } = self.kind
+        else {
+            return None;
+        };
+        if centre <= 0.0 {
+            return None;
+        }
+        self.angle_at(rho).map(|a| SIDE * a)
+    }
+
     /// A round surface's lattice side: [`SIDE`] of the equilateral side whose enclosing
     /// radius the chord allows, within the angle and edge-length bounds.
     fn round_side(&self, rho: f64) -> f64 {
+        let s = self.round_spatial(rho);
+        match self.angle_at(rho) {
+            Some(a) => s.min(SIDE * a * rho),
+            None => s,
+        }
+    }
+
+    /// [`Rules::round_side`] without the angle bound: the chord's, a quarter turn and the edge
+    /// length's.
+    fn round_spatial(&self, rho: f64) -> f64 {
         let c = self.chord.min(rho);
         let enclosing = sqrt(c * (2.0 * rho - c));
         let mut s = SIDE * 3f64.sqrt() * enclosing;
         s = s.min(rho * FRAC_PI_4);
-        if let Some(a) = self.angle_at(rho) {
-            s = s.min(SIDE * a * rho);
-        }
         if let Some(e) = self.edge {
             s = s.min(SIDE * e);
         }
@@ -353,6 +434,9 @@ impl Rules {
             } => {
                 if let Some(a) = self.angle_at(rho)
                     && longest > (a * rho) * (a * rho) * (1.0 + SLACK)
+                    && [(0, 1), (1, 2), (2, 0)]
+                        .into_iter()
+                        .any(|(i, j)| !self.side_turns_within(t, i, j, a))
                 {
                     return None;
                 }
@@ -390,7 +474,9 @@ impl Rules {
     /// a ball dimpled a hair from its cutter's pole, whose rim passes about 0.1 um from the pole).
     /// Cut, the side's halves run the edge's own `uv`, each less than half round. So is a side
     /// whose middle in `uv` is a point of `surface` farther than the chord from its chord's
-    /// middle (the lens of two balls, its rim from a hair off a pole).
+    /// middle (the lens of two balls, its rim from a hair off a pole). On a ring torus under a
+    /// turning bound, so is a side its normal turns past the bound along
+    /// ([`Rules::side_turns_within`], PF1697).
     fn side_fails(&self, surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
         let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
         let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
@@ -438,6 +524,14 @@ impl Rules {
                 {
                     return true;
                 }
+                // Nor where its normal turns past the bound on a ring torus (PF1697): its edge
+                // was sampled for the turn along it, a triangle's side holds it the same way.
+                if !(a.2 || b.2)
+                    && let Some(turn) = self.torus_side().and_then(|_| self.angle_at(rho))
+                    && !self.side_turns_within(c, i, j, turn)
+                {
+                    return true;
+                }
                 let r2 = long / 4.0;
                 if pinch || r2.is_nan() {
                     return false;
@@ -449,6 +543,56 @@ impl Rules {
             }
         };
         sag > self.chord * (1.0 + SLACK)
+    }
+}
+
+/// The longest an edge's segment may be on a ring torus face for the spec's turning bound
+/// (PF1697), where the use's pcurve `curve` is a parallel (one `v`) or a meridian (one `u`),
+/// both of which the torus's own seams and its cuts square to its axis are: along a parallel
+/// at `psi` the normal turns `|cos psi|` per radian of `phi`, over `centre + tube cos psi` of
+/// length, along a meridian one per radian, over `tube` of length ([`Rules::torus_turn`] of a
+/// segment so long is at most the bound, its `dpsi` or its `dphi` zero). `None` on any other
+/// face or pcurve, or where no bound binds: the face's tightest radius bounds the edge.
+pub(crate) fn torus_turn_length(surface: &Surface, spec: &TessSpec, curve: &Curve2) -> Option<f64> {
+    let rules = Rules::of(surface, spec)?;
+    rules.torus_side()?;
+    let Kind::Round {
+        rho,
+        centre,
+        tube,
+        v,
+        ..
+    } = rules.kind
+    else {
+        return None;
+    };
+    let a = rules.angle_at(rho)?;
+    let parallel = match curve {
+        Curve2::Line(l) if l.direction().y == 0.0 => Some(l.origin().y),
+        Curve2::Line(l) if l.direction().x == 0.0 => None,
+        Curve2::AngleLine(l) if l.rate() == 0.0 => match l.axis() {
+            AngleAxis::U => Some(l.other()),
+            AngleAxis::V => None,
+        },
+        _ => return None,
+    };
+    let Some(y) = parallel else {
+        return Some(a * tube);
+    };
+    let psi = v.angle(y);
+    let c = cos(psi).abs();
+    let circ = centre + tube * cos(psi);
+    Some(if c > 0.0 { a * circ / c } else { f64::INFINITY })
+}
+
+/// The largest `|cos psi|` for `psi` between `a` and `b`: 1 where they span a whole number of
+/// half turns, else at one of them ([`Rules::torus_turn`]).
+fn most_abs_cos(a: f64, b: f64) -> f64 {
+    let (lo, hi) = (a.min(b), a.max(b));
+    if (lo / PI).ceil() * PI <= hi {
+        1.0
+    } else {
+        cos(lo).abs().max(cos(hi).abs())
     }
 }
 
@@ -2778,10 +2922,37 @@ fn scale(rules: &Rules, lo: Point2, hi: Point2) -> Option<(f64, f64)> {
             (r, slant)
         }
         Kind::Round {
-            centre, tube, v, ..
+            rho: least,
+            centre,
+            tube,
+            v,
+            ..
         } => {
-            let dpsi = v.angle(hi.y) - v.angle(lo.y);
-            (centre + tube * cos(v.angle(mid)), tube * dpsi / dv)
+            let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
+            let circ = centre + tube * cos(v.angle(mid));
+            // A ring torus under a turning bound: the scale is stretched in `u` as far as the
+            // bound stretches its lattice (PF1697), the row step in `u` against the row
+            // spacing, over the same without the bound (1 where it does not bind, so the
+            // scale is the isometric one). Read where the normal turns fastest along `u` (the
+            // largest `|cos psi|` of the box), where the rows are tightest in `u`: read where
+            // they are loose (a face about the tube's top), it stretches them past what the
+            // triangulation joins.
+            let ratio = rules.torus_side().map_or(1.0, |g| {
+                let k = (psi0.min(psi1) / PI).ceil() * PI;
+                let psi = if k <= psi0.max(psi1) {
+                    k
+                } else if cos(psi0).abs() >= cos(psi1).abs() {
+                    psi0
+                } else {
+                    psi1
+                };
+                let side = rules.round_spatial(least);
+                let bound =
+                    g.min(side / tube) * tube / round_row_step(side, Some(g), centre, tube, psi);
+                let free = side / round_row_step(side, None, centre, tube, psi);
+                bound / free
+            });
+            (circ * ratio, tube * (psi1 - psi0) / dv)
         }
     };
     let su = rho * dphi / du;
@@ -2841,9 +3012,21 @@ fn lattice(
             v,
             ..
         } => {
-            let side = rules.round_side(rho);
             let (psi0, psi1) = (v.angle(lo.y), v.angle(hi.y));
-            let n = ((psi1 - psi0) * tube / (ROW * side)).ceil();
+            let torus = rules.torus_side();
+            // A ring torus under a turning bound: the side in space without it, and the
+            // angle's side on the unit sphere of normals (PF1697): rows at most `ROW` of it
+            // apart in `psi`, each row's points at most it apart in `|cos psi| phi`, so the
+            // lattice is about equilateral in the turn of the normal, not in the tube's.
+            let side = if torus.is_some() {
+                rules.round_spatial(rho)
+            } else {
+                rules.round_side(rho)
+            };
+            let n = match torus {
+                Some(g) => ((psi1 - psi0) / (ROW * g).min(ROW * side / tube)).ceil(),
+                None => ((psi1 - psi0) * tube / (ROW * side)).ceil(),
+            };
             if !(n.is_finite() && n >= 2.0) {
                 return;
             }
@@ -2853,18 +3036,32 @@ fn lattice(
                 let psi = psi0 + k * step;
                 let y = v.parameter(psi);
                 let dy = v.parameter(psi + step) - y;
-                let circ = centre + tube * cos(psi);
-                let dphi = if circ > 0.0 {
-                    (side / circ).min(FRAC_PI_4)
-                } else {
-                    FRAC_PI_4
-                };
-                rows.push((y, dy, wide(dphi, dy)));
+                rows.push((
+                    y,
+                    dy,
+                    wide(round_row_step(side, torus, centre, tube, psi), dy),
+                ));
                 k += 1.0;
             }
         }
     }
     place(rules, surface, &rows, phi0, phi1, du_per_rad, s);
+}
+
+/// The angle step in `u` of a sphere's or torus's lattice row at `psi`: `side` over its
+/// circumference radius, a quarter turn at most, and on a ring torus under a turning bound its
+/// side `torus` on the unit sphere of normals over `|cos psi|` ([`Rules::torus_turn`]).
+fn round_row_step(side: f64, torus: Option<f64>, centre: f64, tube: f64, psi: f64) -> f64 {
+    let circ = centre + tube * cos(psi);
+    let dphi = if circ > 0.0 {
+        (side / circ).min(FRAC_PI_4)
+    } else {
+        FRAC_PI_4
+    };
+    match torus {
+        Some(g) if cos(psi) != 0.0 => dphi.min(g / cos(psi).abs()),
+        _ => dphi,
+    }
 }
 
 /// A cylinder face's rows: about isometric, each row's step the angle the chord allows (a
@@ -3550,5 +3747,61 @@ mod tests {
         let before = s.uv.clone();
         s.holes_beside_outer([Some(10.0), None]);
         assert_eq!(s.uv, before);
+    }
+
+    /// PF1697: [`Rules::torus_turn`] bounds the angle between a ring torus's normals at any two
+    /// points of the path straight in angle between two points, at pairs spread over the whole
+    /// torus (the inner equator, the top, across the seam's angles), and binds: along a
+    /// parallel it is the turn itself. `most_abs_cos` is 1 over a whole half turn.
+    #[test]
+    fn a_torus_turn_bounds_its_normals_between_two_points() {
+        let surface: Surface = scx_surface::Torus::new(
+            Frame::WORLD,
+            Length::from_mm(6.0),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap()
+        .into();
+        let spec = TessSpec::new(Length::from_mm(0.1), scx_num::units::Resolution::DEFAULT)
+            .unwrap()
+            .with_angle(0.3)
+            .unwrap();
+        let rules = Rules::of(&surface, &spec).unwrap();
+        let Kind::Round { v, .. } = rules.kind else {
+            panic!("a torus is round");
+        };
+        let at = |phi: f64, psi: f64| Point2::new(rules.u.parameter(phi), v.parameter(psi));
+        let normal = |q: Point2| surface.normal(q, [Approach::Above; 2]).unwrap().as_vec();
+        let apart = |n: Vec3, m: Vec3| scx_num::fmath::atan2(n.cross(m).length(), n.dot(m));
+        let mut seed = 7_u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for _ in 0..2000 {
+            let (p0, q0) = ((TAU - 1e-3) * next(), (TAU - 1e-3) * next());
+            let (p1, q1) = (p0 + 1.5 * (next() - 0.5), q0 + 1.5 * (next() - 0.5));
+            let (p1, q1) = (p1.clamp(0.0, TAU - 1e-3), q1.clamp(0.0, TAU - 1e-3));
+            let bound = rules.torus_turn(at(p0, q0), at(p1, q1)).unwrap();
+            let ends = [normal(at(p0, q0)), normal(at(p1, q1))];
+            for k in 0..=8 {
+                let w = f64::from(k) / 8.0;
+                let n = normal(at(p0 + w * (p1 - p0), q0 + w * (q1 - q0)));
+                for m in ends {
+                    assert!(apart(n, m) <= bound * (1.0 + 1e-9), "{p0} {q0} {p1} {q1}");
+                }
+            }
+        }
+        // Along a parallel the bound is the turn: `|cos psi|` per radian of `phi`.
+        let (a, b) = (at(0.5, 1.0), at(0.9, 1.0));
+        let t = rules.torus_turn(a, b).unwrap();
+        assert!((t - 0.4 * cos(1.0)).abs() < 1e-12, "{t}");
+        assert_eq!(most_abs_cos(-0.1, 0.2), 1.0);
+        assert_eq!(most_abs_cos(3.0, 3.3), 1.0);
+        assert!((most_abs_cos(1.0, 1.2) - cos(1.0)).abs() < 1e-15);
+        assert!((most_abs_cos(2.0, 1.8) - cos(2.0).abs()).abs() < 1e-15);
     }
 }
