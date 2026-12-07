@@ -91,7 +91,8 @@ fn stays(
         return Ok(true);
     };
     let zone = res.zone().mm();
-    let aim = Aim::Against(zone);
+    // decided or within [`scx_surface::NEAR`] of the zone: a straddle is not proved (PF1895)
+    let aim = Aim::near(zone);
     match curve_surface_gap(curve, &over, surface, aim, budget, stop) {
         Ok(g) => Ok(g.upper() <= zone),
         Err(GapError::Undecided {

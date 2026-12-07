@@ -297,8 +297,16 @@ fn grid(form: &record::Surface) -> Option<(NurbsSurface<3>, Vec<f64>, Vec<f64>)>
     Some((n, us, vs))
 }
 
-/// A spline surface record as a NURBS surface, points and weights as written.
+/// A spline surface record as a NURBS surface, points and weights as written. A net whose
+/// rows differ in length is refused ([`record::StructureCause::RaggedNet`]) even where its
+/// points would fill the first row's shape: a net given outside a validated record
+/// ([`offset_bound`]) is not read as another (the pin's `solidcore_convert::blend::net`).
 pub(crate) fn nurbs_surface(s: &record::Surface) -> Option<Result<NurbsSurface<3>, B>> {
+    fn ragged<T>(cols: usize, rows: &[Vec<T>]) -> Option<B> {
+        rows.iter()
+            .any(|r| r.len() != cols)
+            .then_some(B::Structure(record::StructureCause::RaggedNet))
+    }
     let err = B::NurbsSurface;
     let make =
         |u: &[f64], v: &[f64], rows: usize, cols: usize| -> Result<(KnotVector, KnotVector), B> {
@@ -315,6 +323,9 @@ pub(crate) fn nurbs_surface(s: &record::Surface) -> Option<Result<NurbsSurface<3
             points,
         } => (|| {
             let (rows, cols) = (points.len(), points.first().map_or(0, Vec::len));
+            if let Some(e) = ragged(cols, points) {
+                return Err(e);
+            }
             let (u, v) = make(u_knots, v_knots, rows, cols)?;
             let net =
                 Net::new(rows, cols, points.iter().flatten().copied().collect()).map_err(err)?;
@@ -326,6 +337,9 @@ pub(crate) fn nurbs_surface(s: &record::Surface) -> Option<Result<NurbsSurface<3
             homogeneous,
         } => (|| {
             let (rows, cols) = (homogeneous.len(), homogeneous.first().map_or(0, Vec::len));
+            if let Some(e) = ragged(cols, homogeneous) {
+                return Err(e);
+            }
             let (u, v) = make(u_knots, v_knots, rows, cols)?;
             let flat = || homogeneous.iter().flatten();
             let weighted =

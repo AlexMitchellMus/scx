@@ -8113,3 +8113,224 @@ fn a_strip_past_the_zone_and_within_twice_it_is_kept_and_found_clean() {
         }
     }
 }
+
+/// The pin's `a_closed_circle_beside_a_quarter_line_keeps_one_edge_and_checks_cleanly`
+/// (#26133): a disk of radius 0.05 mm far out at x = 10000, its full circle starting on the
+/// quarter line or a hair to either side of it, at a file uncertainty of 1e-7 mm. It is one
+/// face, one edge and one vertex, at the file's point, found clean, of area `pi r^2`.
+#[test]
+fn a_closed_circle_beside_a_quarter_line_keeps_one_edge_and_checks_cleanly() {
+    let radius = 0.05;
+    let center = [10_000.0, 0.0, 0.0];
+    for angle in [0.0, 1e-7, -1e-7, 1e-3] {
+        let mut w = W::default();
+        let point = [
+            center[0] + radius * fmath::cos(angle),
+            radius * fmath::sin(angle),
+            0.0,
+        ];
+        let vertex = w.vertex(point);
+        let circle = w.circle(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], radius);
+        let edge = w.add(format!("EDGE_CURVE('',#{vertex},#{vertex},#{circle},.T.)"));
+        let use_ = w.oe(edge, true);
+        let bound = w.bound(&[use_], true, true);
+        let plane = w.plane(center, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let face = w.face(&[bound], plane, true);
+        let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('disk',(#{open}))"));
+        let s = built(&w.file_in(&[model], 1e-7, false));
+        assert_eq!(s.kind, SolidOrSheet::Sheet, "{angle:e}");
+        assert_eq!(counts(&s), [1, 1, 1, 1, 1], "{angle:e}: {:?}", s.notes);
+        assert_eq!(points_of(&s), vec![point], "{angle:e}");
+        assert!(
+            s.raised.is_empty() && s.notes.is_empty(),
+            "{angle:e}: {:?}",
+            s.notes
+        );
+        let a = sheet_area(&s);
+        assert!((a - PI * radius * radius).abs() < 1e-10, "{angle:e}: {a}");
+    }
+}
+
+/// The pin's `cube_with_its_top_plane_lifted`: a 10 mm cube stating `uncertainty`, its top
+/// face's PLANE written `lift` above the four LINEs and vertices that bound it.
+fn cube_with_its_top_plane_lifted(lift: f64, uncertainty: f64) -> Exchange {
+    let corners: [V; 8] = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 10.0],
+    ];
+    // Each face's corners counter-clockwise seen from outside; the top one is the second.
+    let cycles: [[usize; 4]; 6] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let mut w = W::default();
+    let vertices: Vec<u64> = corners.iter().map(|&p| w.vertex(p)).collect();
+    let mut edges = std::collections::HashMap::<(usize, usize), u64>::new();
+    let mut faces = Vec::new();
+    for (f, cycle) in cycles.iter().enumerate() {
+        let mut oes = Vec::new();
+        for (k, &a) in cycle.iter().enumerate() {
+            let z = cycle[(k + 1) % cycle.len()];
+            let (lo, hi) = (a.min(z), a.max(z));
+            let e = *edges.entry((lo, hi)).or_insert_with(|| {
+                w.line_edge(
+                    (vertices[lo], corners[lo]),
+                    (vertices[hi], corners[hi]),
+                    true,
+                )
+            });
+            oes.push(w.oe(e, a == lo));
+        }
+        let [p, q, r] = [corners[cycle[0]], corners[cycle[1]], corners[cycle[2]]];
+        let x = sub3(q, p);
+        let normal = cross3(x, sub3(r, q));
+        let bound = w.bound(&oes, true, true);
+        let origin = if f == 1 { [p[0], p[1], p[2] + lift] } else { p };
+        let plane = w.plane(origin, normal, x);
+        faces.push(w.face(&[bound], plane, true));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('lifted top',#{shell})"));
+    w.file_in(&[solid], uncertainty, false)
+}
+
+/// The pin's `a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face` (#25648): the
+/// cube's top PLANE lies `lift` above its top edges and corners, a hundred times what the file
+/// states, so only the edges' own gap covers the corners.
+#[test]
+fn a_vertex_on_an_edge_off_its_face_covers_its_gap_from_the_face() {
+    for (lift, uncertainty) in [(1e-3, 1e-5), (1e-2, 1e-4)] {
+        let s = built(&cube_with_its_top_plane_lifted(lift, uncertainty));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{lift}: {:?}", s.notes);
+        lifted_edges_raised(&s, lift, 4);
+        // The body lies between the edges and the plane: within the top's area times `lift`.
+        assert!(
+            (vol(&s) - 1000.0).abs() <= 100.0 * lift * (1.0 + 1e-9),
+            "{lift}: {}",
+            vol(&s)
+        );
+    }
+}
+
+/// The pin's `a_vertex_on_a_circle_off_its_cap_covers_its_gap_from_the_cap` (#25648): a
+/// cylinder of radius 5 and height 10 whose top PLANE is written `lift` above its top circle.
+#[test]
+fn a_vertex_on_a_circle_off_its_cap_covers_its_gap_from_the_cap() {
+    let lift = 1e-3;
+    let mut w = W::default();
+    let c = cylinder(&mut w, [1.0, 2.0], 5.0, [0.0, 10.0]);
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([1.0, 2.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([1.0, 2.0, 10.0 + lift], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('lifted cap',#{shell})"));
+    let s = built(&w.file_in(&[solid], 1e-5, false));
+    assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{:?}", s.notes);
+    lifted_edges_raised(&s, lift, 1);
+    let (want, cap) = (PI * 25.0 * 10.0, PI * 25.0 * lift);
+    assert!((vol(&s) - want).abs() <= cap * (1.0 + 1e-9), "{}", vol(&s));
+}
+
+/// The lifted top's edges (`n` of them), and only they, are raised from the file's uncertainty
+/// to their gap from the plane, `lift`: by the edge's own gap, never more. The pin raised each
+/// corner on them to cover its own gap from the top (#25648); in scx a vertex is a ball and an
+/// edge a tube whose distances add (scx-check gaps), so a corner on a raised edge needs no
+/// accuracy of its own: none is recorded, and [`built`] found the body clean.
+#[track_caller]
+fn lifted_edges_raised(s: &Built, lift: f64, n: usize) {
+    let mut raised: Vec<u64> = s.raised.iter().map(|r| r.entity).collect();
+    raised.dedup();
+    assert_eq!(raised.len(), n, "{:?}", s.raised);
+    for r in &s.raised {
+        assert!(
+            r.after >= lift && r.after <= lift * (1.0 + 1e-9),
+            "{lift}: {r:?}"
+        );
+    }
+    assert!(s.body.vertices().all(|v| v.accuracy().is_none()), "{lift}");
+}
+
+/// The pin's `a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes` (#25903):
+/// a 45 degree cone opening up +z from its apex at the origin (radius z), cut by a groove
+/// round its axis from z = 4 to 6 down to radius 2, written as one conical face bounded by a
+/// `VERTEX_LOOP` at the apex and its circles at z = 4, 6 and 10: the apex cap and the upper
+/// band. It splits into the two and closes with the volume of a cone, a cylinder and a frustum.
+#[test]
+fn a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes() {
+    let rg = 2.0;
+    let mut w = W::default();
+    let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    // A circle counter-clockwise about +z of radius `r` at height `h`, its vertex on +x.
+    let ring = |w: &mut W, r: f64, h: f64| ring_edge(w, [0.0, 0.0, h], z, x, r);
+    let (e4, e6, e10) = (
+        ring(&mut w, 4.0, 4.0),
+        ring(&mut w, 6.0, 6.0),
+        ring(&mut w, 10.0, 10.0),
+    );
+    let (g4, g6) = (ring(&mut w, rg, 4.0), ring(&mut w, rg, 6.0));
+    let apex = w.vertex([0.0; 3]);
+    let a = w.axis([0.0, 0.0, 4.0], z, x);
+    let cone = w.add(format!("CONICAL_SURFACE('',#{a},4.,{})", real(PI / 4.0)));
+    // The cone's (angle, height) turn about its outward normal: a loop running +u (counter-
+    // clockwise about +z) has the face above it.
+    let point = w.add(format!("VERTEX_LOOP('',#{apex})"));
+    let point = w.add(format!("FACE_BOUND('',#{point},.T.)"));
+    let loop_of = |w: &mut W, e: u64, ccw: bool| {
+        let o = w.oe(e, ccw);
+        w.bound(&[o], false, true)
+    };
+    let cone_bounds = [
+        point,
+        loop_of(&mut w, e4, false),
+        loop_of(&mut w, e6, true),
+        loop_of(&mut w, e10, false),
+    ];
+    let cone_face = w.face(&cone_bounds, cone, true);
+    let low_plane = w.plane([0.0, 0.0, 4.0], z, x);
+    let low = [loop_of(&mut w, e4, true), loop_of(&mut w, g4, false)];
+    let low = w.face(&low, low_plane, true);
+    let high_plane = w.plane([0.0, 0.0, 6.0], [0.0, 0.0, -1.0], x);
+    let high = [loop_of(&mut w, e6, false), loop_of(&mut w, g6, true)];
+    let high = w.face(&high, high_plane, true);
+    let ca = w.axis([0.0; 3], z, x);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{ca},{})", real(rg)));
+    let floor = [loop_of(&mut w, g4, true), loop_of(&mut w, g6, false)];
+    let floor = w.face(&floor, cyl, true);
+    let top_plane = w.plane([0.0, 0.0, 10.0], z, x);
+    let top = [loop_of(&mut w, e10, true)];
+    let top = w.face(&top, top_plane, true);
+    let shell = closed_shell(&mut w, &[cone_face, low, high, floor, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('grooved cone',#{shell})"));
+    let s = built(&w.file_in(&[solid], 1e-6, false));
+    let [regions, shells, faces, _, vertices] = counts(&s);
+    assert_eq!(
+        [regions, shells, faces, vertices],
+        [2, 2, 6, 6],
+        "{:?}",
+        s.notes
+    );
+    assert!(
+        matches!(s.notes.as_slice(), [Note::BandsSplit { bands: 2, .. }]),
+        "{:?}",
+        s.notes
+    );
+    let want = (PI / 3.0) * (64.0 + 4.0 * (36.0 + 60.0 + 100.0)) + PI * rg * rg * 2.0;
+    near(vol(&s), want);
+}
