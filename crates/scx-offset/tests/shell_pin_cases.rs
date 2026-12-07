@@ -7,13 +7,15 @@
     clippy::indexing_slicing
 )]
 
+use core::f64::consts::PI;
+
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::asin;
+use scx_num::fmath::{asin, sin_cos};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -182,7 +184,7 @@ fn box_with_a_lofted_tunnel() -> Brep {
     use scx_num::frame::Sense;
     use scx_num::vector2d::{Point2, UnitVec2};
     use scx_planar::Segment;
-    use std::f64::consts::PI;
+
     let circle = |c: [f64; 3], axis: [f64; 3], reference: [f64; 3], radius: f64, start: f64| {
         let frame = Frame::new(
             Point3::new(c[0], c[1], c[2]),
@@ -427,4 +429,91 @@ fn a_revolved_spline_adapter_offsets_its_walls() {
     solid(&shelled);
     let v = vol(&shelled);
     assert!((v - (base - want(-3.0))).abs() < 1e-2, "{v}");
+}
+
+/// The pin's #22792 / #26643 cut sphere: a ball r 20 cut flat at z = 12 (the flat r 16), a
+/// notch r 2 from z = 0 up through the flat's rim, centred 16 from the axis at `deg` round it.
+fn notched_cut_sphere(deg: f64) -> (Brep, scx_brep::FaceId) {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&up([0.0; 3]), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let lid = scx_make::block(
+        &up([-30.0, -30.0, 12.0]),
+        [60.0, 60.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let cut = with_cx(|cx| boolean(&ball, &lid, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let (s, c) = sin_cos(deg * PI / 180.0);
+    let notch = scx_make::cylinder(
+        &up([16.0 * c, 16.0 * s, 0.0]),
+        mm(2.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = with_cx(|cx| boolean(&cut, &notch, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let flat = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), scx_surface::Surface::Plane(p)
+                if (p.frame().origin().z - 12.0).abs() < 1e-9)
+        })
+        .unwrap()
+        .id();
+    (b, flat)
+}
+
+/// The pin's `a_cut_sphere_notched_beside_its_seam_names_how_the_seam_meets_its_boundary`
+/// (#22792, #26643): the cut sphere shelled 1.6 inward with the flat open. The pin refuses it
+/// at every angle it was probed at (303f928276: -10.742 and 10.742 degrees, the notch 3 along
+/// the rim from the sphere's seam, the seam lost; 45, 90 and 180, a gap in its loops). The part
+/// is the same at every angle round the axis, so the shells built here must be one solid of one
+/// volume. The pin's #26643 change, its retry's refusal reported after the first one, has no
+/// case where the shell builds.
+#[test]
+fn a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis() {
+    let built: Vec<f64> = [-10.742, 45.0, 90.0]
+        .into_iter()
+        .map(|deg| {
+            let (b, flat) = notched_cut_sphere(deg);
+            let s = with_cx(|cx| shell(&b, &[flat], mm(-1.6), Join::Extend, cx).map(|d| d.body))
+                .unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+            solid(&s);
+            vol(&s)
+        })
+        .collect();
+    for v in &built {
+        assert!(rel(*v, built[0]) <= 1e-9, "{built:?}");
+    }
+}
+
+/// PF1907: the cut sphere notched at 180 degrees (the notch wall's seam facing the ball's axis)
+/// and at +10.742 is refused, where the same part at -10.742, 45 and 90 builds
+/// ([`a_cut_sphere_notched_beside_its_seam_shells_alike_round_its_axis`]). The notch wall's
+/// offset (r 3.6) passes the inner sphere (r 18.4) at its floor, so its full circle there is
+/// cut, a change of topology; at 180 the replacement writes the wall's pcurves first and the
+/// loop winds a whole turn with no seam: `Local(Defect(Pcurves(Winds)))`. At +10.742 the same
+/// defect is followed by `TopologyChanges` once its seam is turned clear.
+#[test]
+#[ignore = "PF1907: refused at 180 (a pcurve defect) and +10.742"]
+fn a_cut_sphere_notched_opposite_its_seam_shells_as_round_its_axis() {
+    let shelled = |deg: f64| {
+        let (b, flat) = notched_cut_sphere(deg);
+        let s = with_cx(|cx| shell(&b, &[flat], mm(-1.6), Join::Extend, cx).map(|d| d.body))
+            .unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        solid(&s);
+        vol(&s)
+    };
+    let want = shelled(90.0);
+    for deg in [180.0, 10.742] {
+        assert!(rel(shelled(deg), want) <= 1e-9, "{deg}");
+    }
 }

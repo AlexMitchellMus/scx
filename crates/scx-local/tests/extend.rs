@@ -16,7 +16,10 @@ use crate::common;
 use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
-use common::{class, doc, edge_through, mm, plain, rel, total_area, with_cx};
+use common::{
+    class, doc, edge_through, mm, parabola_arc, parabola_sheet_to, plain, procedural_box,
+    procedural_sheet, rel, round_blend, total_area, with_cx,
+};
 use scx_brep::op::Done;
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_check::Class;
@@ -930,34 +933,6 @@ fn parabola_sheet() -> Brep {
     parabola_sheet_to(1.0)
 }
 
-/// [`parabola_sheet`] trimmed at `u = u1` (its surface still running to `u = 1`).
-fn parabola_sheet_to(u1: f64) -> Brep {
-    use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
-    let points = [[0.0, 0.0], [0.5, 0.0], [1.0, 1.0]]
-        .iter()
-        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
-        .collect();
-    let n = NurbsSurface::new(
-        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
-        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        Net::new(3, 2, points).unwrap(),
-        None,
-    )
-    .unwrap();
-    let trim = Bound::Box(Extent2d::from_bounds(0.0, 0.0, u1, 1.0).unwrap());
-    let trim = (u1 < 1.0).then_some(&trim);
-    with_cx(|cx| scx_make::nurbs_sheet(n, trim, cx))
-        .unwrap()
-        .body
-}
-
-/// The parabola's arc length from `x = 0` to `x`.
-fn parabola_arc(x: f64) -> f64 {
-    let t = 2.0 * x;
-    0.5 * x * (1.0 + t * t).sqrt() + 0.25 * fmath::ln(t + (t * t + 1.0).sqrt())
-}
-
 /// After the pin's `extend_sheet` on one B-spline face (`one_face`, Natural): the parabola
 /// sheet grown 0.75 past its `x = 1` side stays one face of four edges on the parabola, and its
 /// new side lies where the arc from `x = 1` is 0.75 (closed form); past its `z = 1` side, along
@@ -1406,41 +1381,6 @@ fn a_bspline_sheet_with_straight_sides_grows_past_its_side() {
     }
 }
 
-/// The one face of procedural surface `s` over its box `bx`.
-/// Its edges lie on the surface's NURBS form over the box: the exact one, or an offset's
-/// fitted net within its bound.
-fn procedural_sheet(s: &Surface, bx: Extent2d) -> Brep {
-    let net = s.to_nurbs(&bx).unwrap_or_else(|_| {
-        let Surface::Procedural(p) = s else {
-            panic!("not procedural");
-        };
-        p.net_over(&bx).expect("a net over the box").0.clone()
-    });
-    scx_brep::iso_face::iso_sheet(
-        s,
-        &net,
-        scx_brep::iso_face::box_loops(&bx).unwrap(),
-        true,
-        doc(),
-    )
-    .unwrap()
-    .0
-}
-
-/// A procedural surface's box: its definition's range in each bounded direction, `[0, 1/4]`
-/// (a quarter turn) in a closed one.
-fn procedural_box(s: &Surface) -> Extent2d {
-    let Surface::Procedural(p) = s else {
-        panic!("not procedural");
-    };
-    let d = p.domain();
-    let pick = |x: scx_num::domain::ParamDomain| match x {
-        scx_num::domain::ParamDomain::Bounded(e) => e,
-        _ => Extent1d::new(0.0, 0.25).unwrap(),
-    };
-    Extent2d::from_intervals(pick(d.u), pick(d.v))
-}
-
 /// PF1883 (the pin's ops `one_face` -> `surface_grown` over its B-spline form): a quarter
 /// of the cylinder of radius 5, height 10, as a quarter circle extruded. Its top grown 3
 /// Naturally rises to 13: area `(5 pi / 2) 13`; its straight side grown 2 Naturally runs
@@ -1572,4 +1512,24 @@ fn a_one_face_offset_grows_by_its_base() {
     assert!(rel(total_area(&out), 110.0) < 1e-9, "{}", total_area(&out));
     edge_through(&out, [5.0, 11.0, 2.0]);
     assert_eq!(class(&out), Class::Sheet);
+}
+
+/// PF1883 / test gap (ledger-surface-4): a one-face blend sheet grows by its definition
+/// (`mirror::blend_by_distance`): the round of radius 2 between `z = 0` and `y = 0` over spine
+/// run `[0, 4]`, its end `x = 4` grown 1.5 Naturally, is the quarter cylinder over `[0, 5.5]`:
+/// area `π · 5.5`. Truth: closed form.
+#[test]
+fn a_one_face_blend_grows_along_its_spine() {
+    let (s, dom) = round_blend(2.0, 4.0);
+    let b = procedural_sheet(&s, dom);
+    let c = 2.0 - 2.0 * core::f64::consts::FRAC_1_SQRT_2;
+    let end = edge_through(&b, [4.0, c, c]);
+    let out = natural(&b, end, 1.5);
+    assert_eq!(counts(&out), (1, 4, 4));
+    assert_eq!(class(&out), Class::Sheet);
+    assert!(
+        rel(total_area(&out), PI * 5.5) < 1e-6,
+        "{}",
+        total_area(&out)
+    );
 }
