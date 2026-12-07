@@ -93,7 +93,7 @@ fn polylines_run_from_their_start_vertex_to_their_end_vertex() {
             "{name}"
         );
         for (line, e) in mesh.edges.iter().zip(body.edges()) {
-            assert_eq!(line.edge, e.id(), "{name}");
+            assert_eq!(line.edge, scx_tess::edge_index(e.id()), "{name}");
             let (first, last) = (line.points[0], *line.points.last().unwrap());
             assert_eq!(mesh.positions[first as usize], e.start().point(), "{name}");
             assert_eq!(mesh.positions[last as usize], e.end().point(), "{name}");

@@ -144,24 +144,32 @@ fn assert_faces(body: &Brep, mesh: &Mesh, name: &str) {
             assert!(w.dot(n) > 0.0, "{name}: triangle {k} against its normal");
         }
     }
-    let lines: HashMap<_, _> = mesh.edges.iter().map(|l| (l.edge, l)).collect();
+    let lines: HashMap<_, _> = mesh
+        .edges
+        .iter()
+        .map(|l| (scx_tess::edge_id(l.edge), l))
+        .collect();
     for (face, _) in &mesh.chord_bound {
-        let f = body.face(*face).unwrap();
+        let f = body.face(scx_tess::face_id(*face)).unwrap();
         let v: usize = f
             .uses()
             .map(|u| lines[&u.edge().id()].points.len() - 1)
             .sum();
         let h = f.loops().len() - 1;
         let count = mesh.face_of.iter().filter(|&&g| g == *face).count();
-        assert_eq!(count, v - 2 + 2 * h, "{name} {face}");
+        assert_eq!(count, v - 2 + 2 * h, "{name} {face:?}");
     }
 }
 
 /// Each face's triangles sum to `face_area` within the chord's sweep of its boundary.
 fn assert_areas(body: &Brep, mesh: &Mesh, name: &str) {
-    let lines: HashMap<_, _> = mesh.edges.iter().map(|l| (l.edge, l)).collect();
+    let lines: HashMap<_, _> = mesh
+        .edges
+        .iter()
+        .map(|l| (scx_tess::edge_id(l.edge), l))
+        .collect();
     for &(face, chord) in &mesh.chord_bound {
-        let f = body.face(face).unwrap();
+        let f = body.face(scx_tess::face_id(face)).unwrap();
         let truth = face_area(
             f,
             RelAccuracy::new(1e-12).unwrap(),
@@ -189,7 +197,7 @@ fn assert_areas(body: &Brep, mesh: &Mesh, name: &str) {
         let room = perimeter * chord.mm() + 1e-9 * truth.value + truth.error;
         assert!(
             (sum - truth.value).abs() <= room,
-            "{name} {face}: {sum} against {} (room {room})",
+            "{name} {face:?}: {sum} against {} (room {room})",
             truth.value
         );
     }
@@ -286,13 +294,17 @@ fn caps_with_circular_holes_cover_their_boundary_exactly() {
                     .triangles
                     .iter()
                     .zip(&mesh.face_of)
-                    .filter(|(_, g)| **g == cap)
+                    .filter(|(_, g)| **g == scx_tess::face_index(cap))
                 {
                     for k in 0..3 {
                         *sides.entry((t[k], t[(k + 1) % 3])).or_default() += 1;
                     }
                 }
-                let lines: HashMap<_, _> = mesh.edges.iter().map(|l| (l.edge, l)).collect();
+                let lines: HashMap<_, _> = mesh
+                    .edges
+                    .iter()
+                    .map(|l| (scx_tess::edge_id(l.edge), l))
+                    .collect();
                 let mut boundary = 0;
                 for u in body.face(cap).unwrap().uses() {
                     let pts = &lines[&u.edge().id()].points;
@@ -332,7 +344,12 @@ fn unknown_face_ids_are_refused() {
         &Stop::new(),
     )
     .unwrap_err();
-    assert_eq!(e, TessError::Refused(TessRefusal::NoFace { face: far }));
+    assert_eq!(
+        e,
+        TessError::Refused(TessRefusal::NoFace {
+            face: scx_tess::face_index(far)
+        })
+    );
     assert_eq!(e.name(), "no_face");
 }
 

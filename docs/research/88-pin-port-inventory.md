@@ -49678,3 +49678,70 @@ the true order agree: at +x the r 3.5 piece, the plane, the r 60 piece, counter-
   Reported for a row; not this slice.
 - sampled: none. retries: none. slow-downs: none (one multiply-add per neighbouring pair in
   a sort already done; no extra pass). pin-shape: none. solidcore bugs: none.
+
+## tess-model1 slice 1 as built (12-06): PF1667, scx-tess-model
+
+SolidCraft's display path (its GPU, viewport and drawing code) reads scx-tess's plan and mesh
+types, and must build with another kernel, so naming `TessPlan` may not link scx-brep. The data
+types move to a new crate, `scx-tess-model`, on scx's base crates only (scx-num, scx-nurbs,
+scx-nurbs-surface, scx-surface, scx-interchange for `Mesh::faceted`; listed in layers.txt after
+scx-surface), following PF1645's pattern:
+
+- plan: `TessPlan`, `FacePlan`, `PlanSurface`, `Form`, `NoForm`, `PoleNode`, `PoleRule`,
+  `NodeMesh`, `SHADER_AGREEMENT`, the display limits `MAX_PLAN_*`;
+- mesh: `Mesh`, `EdgePolyline`, `GuidedMesh`, `DisplayGuide`, `DisplayGuidePoint`, `IsoLine`,
+  `MAX_ISOPARMS`;
+- spec and stats: `TessSpec`, `SizeField`, `MESH_MIN_ANGLE`, `MAX_MESH_MIN_ANGLE`,
+  `MeshTolerance`, `DISPLAY_ANGLE`, `DISPLAY_ANGLE_FLOOR`, `MIN_DISPLAY_ANGLE`, `PreviewBudget`,
+  `PlanStats` and its records (`RefusedFace`, `RefusedEdge`, `Unshaped`, `ShapeLimit`,
+  `PinchedSide`, `AveragedPole`);
+- the errors: `TessError`, `TessRefusal`, `TessUnsupported`, `TessDefect`, `GuideFault`,
+  `ChartFault` (they carry no scx-brep type once faces and edges are indices).
+
+**Faces and edges by index.** Every `FaceId`/`EdgeId` in these types (`FacePlan::face`,
+`Mesh::face_of`, `Mesh::chord_bound`, `NodeMesh::face_of`, `TessPlan::edge_faces`,
+`EdgePolyline::edge`, `IsoLine::face`, `DisplayGuide::face`, `DisplayGuidePoint::Edge`, the
+stats records and the error variants) is now `FaceIndex`/`EdgeIndex`, a `u32` newtype in the new
+crate (`new`, `raw`, `index`; no `Display`, docs/07 §11). scx-tess converts with
+`face_index`/`edge_index` (from the id's `raw`) and back with `face_id`/`edge_id`
+(`from_raw`): an id's number is its slot below `face_slots()`/`edge_slots()`, a slot may hold a
+deleted id, so the round trip is exact. Error messages print `f12`/`e3` as before.
+
+**Constructible from outside.** `TessPlan`'s fields are public (`mesh`, `edge_faces`, `surfaces`,
+`faces`); `edge_slots` is gone (it was `edge_faces.len()`, one source of truth). `Form::nurbs`
+is the checked constructor of a net form (the display limits). `TessSpec` keeps its checked
+builders. **A plan is complete on its own:** no `TessPlan` or `FacePlan` method reads a body
+(`node_mesh`, `edges`, `edge_faces`, `faces_with_triangles`, `vertex_count`, `transformed`).
+
+**Left in scx-tess** (they read a body), as free functions: `display_plan` (and its `emit`),
+`form_of`, `extent` and `spec_for` (was `MeshTolerance::spec_for`; one test caller changed), and
+every tessellator entry. The spec's size-field reader `Ask` stays in scx-tess (crate-private
+trait `SpecAsk`); `TessSpec::angle_at`, `TessSpec::check`, `SizeField::at` and `turn_at` became
+public reads of the spec. scx-tess re-exports every type by name, so `scx_tess::…` paths are
+unchanged (`scx_tess::form::PlanSurface` too).
+
+**cdt.** `cdt.rs` moves to scx-algo (`scx_algo::cdt`, re-exported as `scx_tess::cdt`):
+`triangulate`, and `triangulate_as`/`Lenient` (now public: the display plan's lenient fill).
+`CdtError` is `#[non_exhaustive]`, so scx-tess's two matches end in a wildcard arm that keeps the
+same mapping (any other cause is a triangulation defect).
+
+**#6, a revolved form.** `PlanSurface::Revolved { profile: Arc<NurbsCurve<3>>, origin, axis:
+UnitVec3, angle: ParamAxis, closed }`: the pin's `EvalSurface::Revolved` (profile turned by the
+angle in radians, right-handed about the axis; `angle` says which parameter is the angle, the
+pin's `swap`; a closed profile's parameter wraps, the pin's `wrap`). The pin's affine
+`transform` is folded in: `transformed` moves the profile and origin, and turns the axis
+(`M R(a, t) = R(-M a, t) M` for a reflection), so the moved form is the moved surface at the
+same `uv` and its natural normal turns as a net's does (the plan's `flip`). The shader's reads
+(`degree`, `knots`, `count`, `homogeneous`) answer `None` for it, as for a plane. scx-tess's
+`form_of` does not make one: scx's revolutions' angle parameter is quarter arcs, not radians,
+and 94 §6 (review B1) draws them on their exact `to_nurbs` net, one path; the form is for a
+kernel whose revolved faces are in radians. #12 (plain-array guided mesh) is closed by
+`GuidedMesh`/`Mesh` having public fields in the new crate.
+
+Tests: `scx-tess-model` index round trip, `faceted` (moved), and four revolved-form tests (the
+pin's eval tests: a revolved line is the cylinder with the normal at the axis; exchanged
+parameters reverse the normal; a closed profile wraps, an open one extends; a rigid motion and a
+reflection move it as the surface); scx-tess `ids` round trip. No test removed. No behaviour
+change: every scx-tess, difftest and downstream test is unchanged but for index conversions and
+`{:?}` in failure messages. sampled: none. retries: none. slow-downs: none (no work added; an
+index conversion is a field copy).

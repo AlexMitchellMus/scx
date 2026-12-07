@@ -39,8 +39,10 @@ use crate::curved::{Lines, Points, split_chains};
 use crate::error::{ChartFault, GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::face::plan_with;
 use crate::grid::{self, Grid};
+use crate::ids::{edge_id, face_id, face_index};
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
+use scx_tess_model::{DisplayGuide, DisplayGuidePoint, GuidedMesh};
 
 /// The most faces a guided mesh takes (the pin's `MAX_FACES`).
 const MAX_FACES: usize = 64;
@@ -57,42 +59,6 @@ const PARALLEL_ULPS: f64 = 64.0;
 /// The most steps one guide piece is cut into: as many as an edge may have segments in a
 /// mesh's `u32` indices ([`crate::edge`]'s `MAX_SEGMENTS`).
 const MAX_STEPS: f64 = (u32::MAX / 4) as f64;
-
-/// A station of a display path: a point inside its face's chart, or an existing edge's
-/// parameter, so the faces either side share it. No authored topology.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DisplayGuidePoint {
-    /// A point strictly inside the face's chart, in its `uv`.
-    Surface(Point2),
-    /// A point on one of the face's edges.
-    Edge {
-        /// The edge.
-        edge: EdgeId,
-        /// Its parameter, in the edge's interval.
-        parameter: f64,
-    },
-}
-
-/// One continuous display path on one face. Pieces of a path on neighbouring faces meet at
-/// the same edge station.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DisplayGuide {
-    /// The face.
-    pub face: FaceId,
-    /// The path's stations, in order.
-    pub points: Vec<DisplayGuidePoint>,
-}
-
-/// A display mesh with its guides held as triangle sides.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GuidedMesh {
-    /// The mesh, whose triangle sides run along the guides.
-    pub mesh: Mesh,
-    /// Each guide's points, in the order given: its stations and every mesh node between,
-    /// each consecutive two a triangle side.
-    pub guides: Vec<Vec<Point3>>,
-}
-
 /// A station resolved against the body.
 #[derive(Clone, Copy, Debug)]
 enum Station {
@@ -139,7 +105,11 @@ impl FaceGuides {
         budget: &mut Budget,
     ) -> Result<(), TessError> {
         let id = face.id();
-        let lost = || TessError::Defect(TessDefect::GuideLost { face: id });
+        let lost = || {
+            TessError::Defect(TessDefect::GuideLost {
+                face: face_index(id),
+            })
+        };
         let surface = face.surface();
         let mut chains: Vec<Vec<u32>> = Vec::with_capacity(self.paths.len());
         let mut pieces: Vec<[u32; 2]> = Vec::new();
@@ -216,7 +186,11 @@ impl FaceGuides {
         face: FaceId,
         s: &Points,
     ) -> Result<(), TessError> {
-        let lost = || TessError::Defect(TessDefect::GuideLost { face });
+        let lost = || {
+            TessError::Defect(TessDefect::GuideLost {
+                face: face_index(face),
+            })
+        };
         let own = mesh.triangles.get(from..).ok_or_else(lost)?;
         let mut sides = HashSet::with_capacity(own.len() * 3);
         for &[a, b, c] in own {
@@ -274,7 +248,7 @@ impl FaceGuides {
 fn point_index(face: FaceId, k: usize) -> Result<u32, TessError> {
     u32::try_from(k).map_err(|_| {
         TessError::Refused(TessRefusal::FaceTooFine {
-            face,
+            face: face_index(face),
             needed: k as f64,
         })
     })
@@ -285,11 +259,13 @@ fn point_index(face: FaceId, k: usize) -> Result<u32, TessError> {
 fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, TessError> {
     let at = |k: u32| s.uv.get(k as usize).copied();
     let (Some(pa), Some(pb)) = (at(a), at(b)) else {
-        return Err(TessError::Defect(TessDefect::GuideLost { face }));
+        return Err(TessError::Defect(TessDefect::GuideLost {
+            face: face_index(face),
+        }));
     };
     let Ok(line) = Line2::new(pa, pb - pa) else {
         return Err(TessError::Unsupported(TessUnsupported::GuideArrangement {
-            face,
+            face: face_index(face),
         }));
     };
     let step = grid::step(grid, &Curve2::Line(line), 0.0, 1.0);
@@ -300,7 +276,7 @@ fn steps(grid: &Grid, s: &Points, a: u32, b: u32, face: FaceId) -> Result<u32, T
     };
     if !(needed.is_finite() && needed <= MAX_STEPS) {
         return Err(TessError::Refused(TessRefusal::FaceTooFine {
-            face,
+            face: face_index(face),
             needed,
         }));
     }
@@ -360,11 +336,15 @@ struct Walk<'w, 's> {
 
 impl Walk<'_, '_> {
     fn arrangement(&self) -> TessError {
-        TessError::Unsupported(TessUnsupported::GuideArrangement { face: self.face })
+        TessError::Unsupported(TessUnsupported::GuideArrangement {
+            face: face_index(self.face),
+        })
     }
 
     fn lost(&self) -> TessError {
-        TessError::Defect(TessDefect::GuideLost { face: self.face })
+        TessError::Defect(TessDefect::GuideLost {
+            face: face_index(self.face),
+        })
     }
 
     fn uv(&self, k: u32) -> Result<Point2, TessError> {
@@ -516,7 +496,7 @@ fn crossing(a: Point2, b: Point2, p: Point2, q: Point2) -> Option<f64> {
 fn rectangle(face: Face<'_>) -> Result<[[f64; 2]; 2], TessError> {
     let fault = |fault| {
         TessError::Unsupported(TessUnsupported::GuidedChart {
-            face: face.id(),
+            face: face_index(face.id()),
             fault,
         })
     };
@@ -655,9 +635,10 @@ pub fn mesh_with_guides(
     let mut stations = vec![Vec::new(); body.edge_slots()];
     let mut by_face: BTreeMap<FaceId, Vec<(usize, Vec<Station>)>> = BTreeMap::new();
     for (k, guide) in guides.iter().enumerate() {
-        let (Some(face), Some(&[[u0, u1], [v0, v1]])) =
-            (body.face(guide.face), charts.get(&guide.face))
-        else {
+        let (Some(face), Some(&[[u0, u1], [v0, v1]])) = (
+            body.face(face_id(guide.face)),
+            charts.get(&face_id(guide.face)),
+        ) else {
             return Err(refuse(Some(k), GuideFault::NoFace));
         };
         let mut path = Vec::with_capacity(guide.points.len());
@@ -677,14 +658,14 @@ pub fn mesh_with_guides(
                     let uses = face
                         .loops()
                         .flat_map(scx_brep::Loop::uses)
-                        .filter(|u| u.edge().id() == edge)
+                        .filter(|u| u.edge().id() == edge_id(edge))
                         .count();
                     match uses {
                         0 => return Err(refuse(Some(k), GuideFault::Edge)),
                         1 => {}
                         _ => return Err(refuse(Some(k), GuideFault::Ambiguous)),
                     }
-                    let ends = body.edge(edge).and_then(|e| match e.shape() {
+                    let ends = body.edge(edge_id(edge)).and_then(|e| match e.shape() {
                         EdgeShape::Curve { interval, .. } => Some([interval.min(), interval.max()]),
                         EdgeShape::Collapsed => None,
                     });
@@ -698,14 +679,17 @@ pub fn mesh_with_guides(
                         list.push(parameter);
                     }
                     Station::Edge {
-                        edge,
+                        edge: edge_id(edge),
                         at: parameter,
                         ends: [lo, hi],
                     }
                 }
             });
         }
-        by_face.entry(guide.face).or_default().push((k, path));
+        by_face
+            .entry(face_id(guide.face))
+            .or_default()
+            .push((k, path));
     }
     let face_guides: Vec<FaceGuides> = by_face
         .into_iter()
@@ -733,7 +717,11 @@ pub fn mesh_with_guides(
     let mut out = vec![Vec::new(); guides.len()];
     for fg in face_guides {
         let face = fg.face;
-        let lost = || TessError::Defect(TessDefect::GuideLost { face });
+        let lost = || {
+            TessError::Defect(TessDefect::GuideLost {
+                face: face_index(face),
+            })
+        };
         let paths = fg.out.into_inner().map_err(|_| lost())?;
         if paths.len() != fg.paths.len() {
             return Err(lost());
@@ -884,21 +872,21 @@ mod tests {
         let t2 = lo2 + 0.61 * (hi2 - lo2);
         // One path from edge to opposite edge through the middle, one across it.
         let across = DisplayGuide {
-            face: top,
+            face: face_index(top),
             points: vec![
                 DisplayGuidePoint::Edge {
-                    edge: e0.id(),
+                    edge: crate::edge_index(e0.id()),
                     parameter: t0,
                 },
                 DisplayGuidePoint::Surface(mid_uv(&body, top, 0.45, 0.52)),
                 DisplayGuidePoint::Edge {
-                    edge: e2.id(),
+                    edge: crate::edge_index(e2.id()),
                     parameter: t2,
                 },
             ],
         };
         let cross = DisplayGuide {
-            face: top,
+            face: face_index(top),
             points: vec![
                 DisplayGuidePoint::Surface(mid_uv(&body, top, 0.1, 0.3)),
                 DisplayGuidePoint::Surface(mid_uv(&body, top, 0.9, 0.7)),
@@ -918,7 +906,7 @@ mod tests {
         // Every consecutive two of a guide's points are a side of one of the top's triangles.
         let mut sides = HashSet::new();
         for (t, f) in g.mesh.triangles.iter().zip(&g.mesh.face_of) {
-            if *f == top {
+            if *f == face_index(top) {
                 for [p, q] in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
                     sides.insert([p.min(q), p.max(q)]);
                 }
@@ -943,7 +931,12 @@ mod tests {
         assert_eq!(first, station(e0, t0));
         assert_eq!(last, station(e2, t2));
         for (e, p) in [(e0, first), (e2, last)] {
-            let line = g.mesh.edges.iter().find(|l| l.edge == e.id()).unwrap();
+            let line = g
+                .mesh
+                .edges
+                .iter()
+                .find(|l| l.edge == crate::edge_index(e.id()))
+                .unwrap();
             assert!(line.points.contains(&index_of(&g.mesh, p)));
         }
         // The two paths cross at one node of both.
@@ -976,13 +969,13 @@ mod tests {
         };
         // A path of one station.
         let short = DisplayGuide {
-            face: top,
+            face: face_index(top),
             points: vec![inside],
         };
         assert_eq!(fault(run(&body, &[short])), GuideFault::Short);
         // A surface station on the chart's boundary.
         let edge_uv = DisplayGuide {
-            face: top,
+            face: face_index(top),
             points: vec![
                 inside,
                 DisplayGuidePoint::Surface(mid_uv(&body, top, 0.0, 0.5)),
@@ -995,11 +988,11 @@ mod tests {
             .find(|e| rim.iter().all(|(r, _)| r.id() != e.id()))
             .unwrap();
         let off = DisplayGuide {
-            face: top,
+            face: face_index(top),
             points: vec![
                 inside,
                 DisplayGuidePoint::Edge {
-                    edge: other.id(),
+                    edge: crate::edge_index(other.id()),
                     parameter: 0.0,
                 },
             ],
@@ -1009,11 +1002,11 @@ mod tests {
         let (e, [_, hi]) = rim[1];
         for parameter in [hi + 1.0, f64::NAN] {
             let past = DisplayGuide {
-                face: top,
+                face: face_index(top),
                 points: vec![
                     inside,
                     DisplayGuidePoint::Edge {
-                        edge: e.id(),
+                        edge: crate::edge_index(e.id()),
                         parameter,
                     },
                 ],
