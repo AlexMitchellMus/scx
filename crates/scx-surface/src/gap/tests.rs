@@ -369,6 +369,77 @@ fn nurbs_curves_of_one_net_are_bounded_by_their_points() {
     assert!(free(&a, &b, Aim::Width(W)).is_err());
 }
 
+/// The control-point bound against sampled distance (PF1773): a curve and a copy whose
+/// points are moved by different amounts below the width, the same way round and backwards.
+/// The bound, answered with no search, is at least every sampled distance between
+/// corresponding points (each at least the gap there) and at most the largest move.
+#[test]
+fn the_net_bound_holds_every_sampled_distance() {
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    // uneven spans whose reflection is exact in floating point (1 - 0.25 = 0.75)
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 0.25, 0.75, 1.0, 1.0, 1.0, 1.0];
+    let pts = [
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.5],
+        [2.0, -1.0, 1.0],
+        [3.0, 1.5, -0.5],
+        [4.0, 0.5, 0.2],
+        [5.0, 0.0, 0.0],
+    ];
+    let weights = vec![1.0, 0.8, 1.2, 0.9, 1.1, 1.0];
+    let moves = [
+        [1e-10, 0.0, 0.0],
+        [0.0, -3e-10, 0.0],
+        [2e-10, 2e-10, -1e-10],
+        [0.0, 0.0, 4e-10],
+        [-2e-10, 1e-10, 0.0],
+        [0.0, 0.0, 0.0],
+    ];
+    let make = |p: Vec<[f64; 3]>, w: Vec<f64>| {
+        let n = NurbsCurve::new(KnotVector::new(3, knots.clone()).unwrap(), p, Some(w));
+        Curve::Nurbs(Arc::new(n.unwrap()))
+    };
+    let a = make(pts.to_vec(), weights.clone());
+    let largest = moves
+        .iter()
+        .map(|m| (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt())
+        .fold(0.0, f64::max);
+    for backwards in [false, true] {
+        let mut q: Vec<[f64; 3]> = pts
+            .iter()
+            .zip(&moves)
+            .map(|(p, m)| [p[0] + m[0], p[1] + m[1], p[2] + m[2]])
+            .collect();
+        let mut w = weights.clone();
+        if backwards {
+            q.reverse();
+            w.reverse();
+        }
+        let b = make(q, w);
+        let r = curve_curve_gap(
+            &a,
+            &over(0.0, 1.0),
+            &b,
+            &over(0.0, 1.0),
+            Aim::Width(W),
+            &mut Budget::new(0),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(
+            r.upper() <= largest * (1.0 + 1e-9) + 1e-15,
+            "{r:?} {largest:e}"
+        );
+        for i in 0..=1000 {
+            let t = f64::from(i) / 1000.0;
+            let s = if backwards { 1.0 - t } else { t };
+            let d = a.point(t).distance(b.point(s));
+            // the evaluations themselves round, about 1e-15 at this size
+            assert!(d <= r.upper() + 1e-14, "t {t}: {d:e} above {r:?}");
+        }
+    }
+}
+
 // NURBS surfaces (77 FT4).
 
 fn nurbs_of(s: &Surface, uv: (f64, f64, f64, f64)) -> Surface {
