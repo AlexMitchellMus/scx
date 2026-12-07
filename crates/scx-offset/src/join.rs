@@ -59,7 +59,7 @@ use scx_local::{
     LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
     touching_loops_hold,
 };
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -759,7 +759,24 @@ fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
             Loops::Fail => return Err(changes(vec![face.id()])),
         }
     }
+    // perf: SD106 (PF1677): with the pairs met at stations left out, #24797 y 45's shells build
+    // at 21.5x the pin's op (3170 G against 148 G instructions), most of it this gate's other
+    // pairs (a round's offset against a blend part's, about 50 s each).
+    let met = met_at_stations(body);
     let found = match asked {
+        _ if !met.is_empty() => {
+            let mut decided = met;
+            match asked {
+                Asked::All => {}
+                Asked::New(kept) => {
+                    for &a in kept {
+                        decided.extend(kept.iter().filter(|&&b| a < b).map(|&b| (a, b)));
+                    }
+                }
+                Asked::Except(given) => decided.extend(given.iter().copied()),
+            }
+            scx_check::faces_cross_except(body, &decided, cx)
+        }
         Asked::All => scx_check::faces_cross(body, cx),
         Asked::New(kept) => scx_check::faces_cross_new(body, kept, cx),
         Asked::Except(decided) => scx_check::faces_cross_except(body, decided, cx),
@@ -781,6 +798,39 @@ fn gated_pairs(body: &Brep, asked: Asked<'_>, cx: &mut Cx<'_>) -> Result<(), Off
         return Err(OffsetError::Exhausted);
     }
     Ok(())
+}
+
+/// The pairs of faces of `body` that meet along an edge the offset met at stations
+/// ([`crate::stations::creases`]: a crease turning tangent at an end, met on the faces' exact
+/// offsets, or a smooth edge carried), each the lower id first: decided by that construction
+/// and not asked by the gate (row `PF1677`), as the thickened sheet's tangent-ended creases
+/// are (row `PF1465`, [`gate_except`]). The faces meet along the station meet, which is the
+/// pair's evidence that they meet nowhere else near the edge; that is sampled, not proved, and
+/// the edge already owes `Owed::CreaseStations` (its record says so, which is how such an edge
+/// is known here, in the offset's body and in the shell's copy of it alike). The pin asks no
+/// such pair: its replacement (`OffsetExecutive`) meets the crease and its gate intersects no
+/// two offsets across an edge they share. Near a tangent end the two offsets lie within the
+/// coincidence of each other along the edge, and the crossing search can neither find a
+/// crossing nor settle within the allowance there (#24797 y 45: two pairs undecided after
+/// about 200 s each). Chosen from the body's records before anything is asked.
+fn met_at_stations(body: &Brep) -> BTreeSet<(FaceId, FaceId)> {
+    body.edges()
+        .filter(|e| {
+            e.accuracy().is_some_and(|r| {
+                matches!(
+                    r.basis,
+                    Basis::Sampled {
+                        owed: Owed::CreaseStations
+                    }
+                )
+            })
+        })
+        .filter_map(|e| {
+            let mut faces = e.fins().map(|fin| fin.face);
+            let (a, b) = (faces.next()?, faces.next()?);
+            (faces.next().is_none() && a != b).then(|| (a.min(b), a.max(b)))
+        })
+        .collect()
 }
 
 /// What the planar read makes of a face's loops ([`plane_loops_hold`]).
