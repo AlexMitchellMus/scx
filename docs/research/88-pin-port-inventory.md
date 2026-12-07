@@ -58230,3 +58230,48 @@ PF1917's remainder. The ScrewFace refusal of a circle beside the axis on a curve
   - t_rig split_faces cases unchanged. Corpus case-cost not run (per gate batch).
 - sampled: `split_faces.rs` `space_meets`, Owed::SplitMeetingsUnproved, only where `meetings` is not proved (the NURBS touch test; no rig case). retries: none (the space route is chosen from the curve kinds up front). slow-downs: crossings_on_a_procedural_face +7.1% (above), `// perf:` at `in_space`. solidcore bugs: none. pin-shape: none.
 - Left: a line and a circle, or a cut with no pcurve in one piece, crossing off a plane are still met in uv (a singular pair there stays Crossing).
+
+## ledger-surface-9 slice 1 as built (12-06)
+
+`p2::join_touching_loops` (partial since PF1656): the pin joins a loop touching another at a vertex into it
+when it makes a planar face from curves (`create_plane_with_3d_curves`), so every op whose caps go through
+that path takes such profiles. scx keeps the loops apart with a certified pinch (`Region::with_pinches`);
+extrusion held it, every other maker refused `Pinched`. A pin probe (ops `revolve`, `sweep_placed`, cap on)
+of the WR-591 plate (outline touching a triangle hole at `(0, 3)`), a plate with two triangle holes touching
+each other, a plate with a circle touching its side from inside, and a control plate with the hole clear:
+
+- `sweep_placed` along a straight line (one piece or collinear pieces, follow or translate): built, `A l`
+  for both pinched plates (236 and 224) - the pin's `path_as_line` route, `create_linear_sweep`.
+- revolve, whole turn: built and checked valid, but the holes are left out of the volume (docs/12
+  `pinched-profile-turned-loses-its-holes`); part turn: status 1001. Control plate: right.
+- `sweep_placed` follow round a corner or along an arc: 1001; translate along the corner path: right for both;
+  translate along the arc: the WR-591 plate's hole is added, not taken (same docs/12 entry); the circle
+  profile: refused (1001, NotSolid, NotManifold) everywhere.
+
+Ported: the linear-sweep route for a pinched region. `scx_make::sweep` lets a pinched region through only
+along one straight line (`walls::straight`: one line piece, or line pieces `Joined` makes one), with the frame
+perpendicular or parallel with no twist or end scale and the plane at the path's start square to it
+(`along::starts_on`); there the sweep is the plain one, and `walls::built` makes it as the region's extrusion
+(`extrude_into` along the frame's z for the line's length), its walls spread over the path's pieces as for any
+joined run. Everything else still refuses `Pinched` by name. `placed::moved_region` keeps a region's pinches
+(it rebuilds with `with_pinches`; each loop's point at the pinch moves alike, to the bit), so a profile
+drawn off the path's start is moved in its plane without losing them.
+
+- Not ported, with reason: revolve, screw, cavity and the region Boolean still refuse `Pinched`; revolve and
+  the arc translate sweep are wrong in the pin, part turns and follow sweeps off a line refused there, so the
+  refusals are parity or better. The translate sweep round a corner (pin right) is the one pinned build left;
+  it needs the skin's stations and stitch to carry a pinch (`scx_paths` `Walk::stations`, `stitched`), not
+  started. Screw, cavity and the region Boolean were not probed in the pin.
+- Tests: scx-make tests/profile_pinches.rs `a_pinched_profile_sweeps_along_a_straight_line_as_its_extrusion`
+  (the #24569 frame and the #9216 tangent-point profiles, one line, parallel frame, two collinear pieces:
+  full check, extrusion's counts, `A l` by Green's area to 1e-9) and
+  `a_pinched_profile_off_a_straight_line_is_refused_at_the_pinch` (a corner path, a twisted frame);
+  scx-rig tests/ops.rs `a_pinched_plate_sweeps_along_a_line_as_the_pin_s_linear_sweep` (the WR-591 plate,
+  follow and translate, one and two pieces: 236, the pin's probe and `59 * 4`; round a corner refused). The
+  revolve refusal test's doc now names the docs/12 entry. Removed: none.
+- Cost (instructions:u, one pinned core, best of 3, op alone: run minus the run without the op; profile parse
+  included both sides): the WR-591 plate swept 4 along z, follow, cap on: the pin's `sweep_placed` 58.60M;
+  scx's rig `sweep` (find_profiles, `sweep_point_path`) 1.53M (0.026x). It was refused before.
+- sampled: none. retries: none. slow-downs: a refused pinched sweep now reads the frame, joins the path's
+  collinear lines and reads one station before it refuses (a few microseconds; not measured); a built one was
+  refused before. solidcore bugs: `pinched-profile-turned-loses-its-holes` (new). pin-shape: none.
