@@ -16,7 +16,7 @@ use scx_surface::{Cylinder, Surface, Torus};
 
 use scx_nurbs::Approach;
 
-use super::super::{CurveBound, OnSurface, Traced, intersect};
+use super::super::{CurveBound, OnSurface, Traced, in_closed_form, intersect};
 
 fn tube() -> Surface {
     let frame = Frame::new(
@@ -176,4 +176,31 @@ fn a_crossing_s_certificate_is_within_the_callers_bound_in_any_box() {
         let b = bound(&traced(ae, be));
         assert!(b <= 5e-6, "box {ae:?}: bound {b:e}");
     }
+}
+
+/// The tube and the boss beside it, on parallel axes off the tube's, are a pair the
+/// intersector answers in closed form either way round (row PF1826: the check asks such a
+/// pair whole); a cylinder on the tube's own axis is not this form's, nor is a plane.
+#[test]
+fn a_tube_and_a_cylinder_beside_it_are_in_closed_form() {
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let within = Length::from_mm(6.25e-7);
+    assert!(in_closed_form(&tube(), &boss(), res, within));
+    assert!(in_closed_form(&boss(), &tube(), res, within));
+    let drum = Surface::Cylinder(
+        Cylinder::new(
+            Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(50.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    assert!(!in_closed_form(&tube(), &drum, res, within));
+    let top = Surface::Plane(scx_surface::Plane::new(Frame::WORLD));
+    assert!(!in_closed_form(&tube(), &top, res, within));
 }
