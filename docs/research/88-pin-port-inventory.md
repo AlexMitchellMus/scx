@@ -57920,6 +57920,34 @@ PF1917 (partial): the union reads the screw walls of a curved body's level arcs 
 - `construction::sheets::boundary_lies_on_quadric`, `shifted_quadric`, `curve_on_quadric`, `quadric_boundary_normal` (#15480, #25806): not needed. They prove that a net's boundary iso and its offset lie on a cylinder or sphere, for the pin's `reach::net::section_quadric_boundary_meets`, their only caller, already not-needed (ledger-offset-8 slice 1: scx carries such a tangent edge moved, `scx_offset::smooth::moved_edges`, PF81; test `tests/shell_pin_cases.rs` `a_revolved_spline_adapter_offsets_its_walls`).
 - `normals_align`, `patches_meet`: replaced. Their other callers, `joint_meets` and `seam_normals_within`, are already replaced (LO7-1, LO9-2) by `NurbsSurface::with_smooth_periods` (a seam) and the offset fit's `joints` (a knot line).
 - Rows: 6 unmapped rows moved (4 not-needed, 2 replaced). tests: none added or removed (ledger only). sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## ledger-blend-23 port slice 2 as built (12-06): PF1926, the run-out over NURBS planes
+
+- The pin's `straight_wedge` (straight_wedge.rs:104) and `run_out::fits` (run_out.rs:428) use
+  `carried_face::plane_normal`, which reads a face as a plane where `is_planar` holds within the tolerance. A
+  NURBS face that is flat therefore takes the run-out, and an end face that is flat is not counted as curved.
+  scx's `carry_on::wedge`, `fits`, `band_inside` and `slab_is_prism` read `Surface::Plane` only. So a NURBS plane
+  among the edge's faces refused the run-out (`Unrolled`), and a NURBS plane at an end counted as curved.
+- Port: `carry_on` now proves the NURBS faces about the asked edges to be planes, up front, before the existing
+  run-out (`flat::run_on_flats` over `Flats::at_ends`: the edges' faces and the faces at their ends). It then
+  puts them on their planes (`flat::flatten`, the PF835/BL60 replacement, with every vertex and line edge within
+  the resolution), and runs on that body as before (`run_on`). The flatten's changes come first in the
+  result's changes. Where none is a NURBS plane, nothing changes. This is decided from the faces, not a retry.
+- Left (PF1926 stays open for it): a NURBS plane with an edge that is not a line is not flattened, because
+  `flatten`'s `edge_stays` keeps lines only. The groove's top written as NURBS, next to its chamfer cone, keeps
+  the blend's refusal. Slab caps farther off (`slab_is_prism`) are still read as `Surface::Plane` only. The
+  next step is a proved bound on a re-met curved edge in `flatten`.
+- Pin probe: not built. The pin's reading is taken from the code cited above. The truth is the analytic body's
+  own run-out, which carry_on.rs already checks against the section's prism Boolean.
+- Tests: `carry_on::faces_written_as_nurbs_planes_carry_on_as_their_planes`. The groove's front faces as NURBS
+  (chamfer 0.5, round 1.0) and each wall of the L's inner edge as NURBS (chamfer 3) give the analytic body's
+  volume to 1e-9 (bit-equal when probed: 53698.77713120143, 53695.26214768879, 34744.90797028185). Main refused
+  all four. No test removed.
+- Ledger: straight_wedge stays partial (note appended, target adds carry_on); run_out::fits note appended.
+- sampled: none (the planes are proved, recognize certificate). retries: none (flattening is decided up front;
+  a flatten that does not fit leaves the blend's refusal, as `flattened` does). slow-downs: added work is one
+  plane proof per NURBS face about the edges, and a flatten where one is proved. It runs only after the blend
+  has refused and the run-out is asked. Not measured: no corpus case is known to reach it; the four test cases
+  were refused on main. solidcore bugs: none. pin-shape: none.
 ## ledger-blend-29 port slice 1 as built (12-06, area-ledger-blend-29-1): the corner classifier's branches, and WR-710 on a curved top
 
 - `FilletCorner::create_noting_roll_overs` mapped branch by branch onto `plan::corner_at` and `corner::classify` (the ledger note lists each). Every branch has its scx home but the closed Turn (#2349, PF1930, staffed by ledger-blend-25): the row stays partial for that alone. The #2953 four-edge Mixed corner is `corner::mixed_rounds` (the ring's edge beyond); the #10876 four-edge refusal and its Roll-over note are `rollover::ledge`; WR-665's knife-edge corners are `blended_fans` (one corner per fan).

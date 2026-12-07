@@ -10,17 +10,21 @@
 //! Boolean apart from the blend.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::sync::Arc;
+
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -314,4 +318,75 @@ fn a_run_out_records_the_pin_retry_that_built_it() {
             .edges()
             .all(|e| e.accuracy().and_then(|r| r.basis.owed()).is_none())
     );
+}
+
+/// `b` with each face whose plane passes through `p` with normal `n` (either way) rewritten
+/// as the NURBS image of its plane over its uv box.
+fn as_nurbs(b: &Brep, p: Point3, n: Vec3) -> Brep {
+    let ids: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(q) => {
+                let m: Vec3 = q.frame().z().into();
+                m.cross(n).length() < 1e-12 && (p - q.frame().origin()).dot(m).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(!ids.is_empty());
+    let mut draft = b.clone().into_draft();
+    for f in ids {
+        let face = b.face(f).unwrap();
+        let over = face.uv_box().unwrap();
+        let over =
+            Extent2d::from_bounds(over.x_min(), over.y_min(), over.x_max(), over.y_max()).unwrap();
+        let image = face.surface().to_nurbs(&over).unwrap();
+        draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    }
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+/// Row `PF1926` (the pin's `straight_wedge` and `run_out::fits` read a face planar within
+/// the tolerance as its plane, `carried_face::plane_normal`): the groove's front faces, and
+/// either face of the L's inner edge, rewritten as the NURBS images of their planes, carry on
+/// as the planes do, to the same volume. Main refused all of these (`Unrolled`).
+#[test]
+fn faces_written_as_nurbs_planes_carry_on_as_their_planes() {
+    let grooved = groove(Kind::Chamfer, 0.5);
+    let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
+    let front = as_nurbs(&grooved, p(0.0, 0.0, 20.0), Vec3::new(0.0, 1.0, 0.0));
+    for (kind, d) in [(Kind::Chamfer, 0.5), (Kind::Round, 1.0)] {
+        let edges = |b: &Brep| ends.map(|q| edge_near(b, q)).to_vec();
+        let (v, w) = (
+            mass(&blended(&front, edges(&front), kind, d)),
+            mass(&blended(&grooved, edges(&grooved), kind, d)),
+        );
+        assert!(rel(v, w) < 1e-9, "front {kind:?} {d}: {v} against {w}");
+    }
+    let (part, _) = cut_l(5.0, [18.0, 30.0]);
+    let at = p(20.0, 20.0, 10.0);
+    let want = mass(&blended(
+        &part,
+        vec![edge_near(&part, at)],
+        Kind::Chamfer,
+        3.0,
+    ));
+    for (q, n) in [
+        (p(20.0, 30.0, 10.0), Vec3::new(1.0, 0.0, 0.0)),
+        (p(30.0, 20.0, 10.0), Vec3::new(0.0, 1.0, 0.0)),
+    ] {
+        let body = as_nurbs(&part, q, n);
+        let v = mass(&blended(
+            &body,
+            vec![edge_near(&body, at)],
+            Kind::Chamfer,
+            3.0,
+        ));
+        assert!(rel(v, want) < 1e-9, "L {n:?}: {v} against {want}");
+    }
 }
