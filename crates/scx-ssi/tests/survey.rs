@@ -730,3 +730,150 @@ fn the_steinmetz_pair_on_symmetric_extents_crosses_at_both_nodes() {
         same_nodes(&nodes, &want);
     }
 }
+
+/// A rational NURBS patch of degree `d` on `[0, 1]^2`, over the unit square at `x = i / d`,
+/// `y = j / d`, height `z(i, j)` and weight `w(i, j)`.
+fn rational_patch(
+    d: usize,
+    z: impl Fn(usize, usize) -> f64,
+    w: impl Fn(usize, usize) -> f64,
+) -> (Surface, Extent2d) {
+    let knots = || {
+        let mut k = vec![0.0; d + 1];
+        k.extend(vec![1.0; d + 1]);
+        scx_nurbs::KnotVector::new(d, k).unwrap()
+    };
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for i in 0..=d {
+        for j in 0..=d {
+            points.push([i as f64 / d as f64, j as f64 / d as f64, z(i, j)]);
+            weights.push(w(i, j));
+        }
+    }
+    let net = scx_nurbs_surface::Net::new(d + 1, d + 1, points).unwrap();
+    let weights = scx_nurbs_surface::Net::new(d + 1, d + 1, weights).unwrap();
+    let n = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, Some(weights)).unwrap();
+    let e = n.domain();
+    (Surface::Nurbs(Arc::new(n)), e)
+}
+
+/// The rational patch `z = h(y)` over the unit square, heights `z(i, j)` and the weights of
+/// [`rational_patch`], against the plane `z = 0`, both orders: `intersect` refuses
+/// (`Unresolved`), `intersect_sampled` answers one branch with the owed `want`. Every height
+/// is non negative and the first row's (`y = 0`) is zero, so the patch's numerator is positive
+/// for `y > 0` whatever the weights: the plane meets it exactly along the side `y = 0`,
+/// `x` in `[0, 1]`, the truth. Returns each answer's curve's `x` range and its largest
+/// distance from that line.
+fn along_a_plane(d: usize, z: impl Fn(usize, usize) -> f64, want: Owed) -> Vec<(f64, f64, f64)> {
+    let plane = bezier_strip(&[
+        [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
+        [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
+    ]);
+    let weight = |i: usize, j: usize| 1.0 + 0.3 * ((i * 7 + j * 3) % 5) as f64 / 4.0;
+    let patch = rational_patch(d, z, weight);
+    let mut out = Vec::new();
+    for (a, b) in [(&patch, &plane), (&plane, &patch)] {
+        let refused = intersect(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(),
+            res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
+            &mut Budget::new(200_000),
+            &Stop::new(),
+        )
+        .unwrap_err();
+        assert_eq!(refused.name(), "ssi_unresolved", "{refused:?}");
+        let (got, owed) = intersect_sampled(
+            &a.0,
+            &a.1,
+            &b.0,
+            &b.1,
+            acc(),
+            res(),
+            mm(5e-6),
+            &mut Budget::new(2_000_000),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(owed, Some(want));
+        assert!(got.touches.is_empty(), "{got:?}");
+        let [br] = got.branches.as_slice() else {
+            panic!("{got:?}");
+        };
+        let dom = br.curve.domain();
+        let (mut lo, mut hi, mut off) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
+        for k in 0..=64 {
+            let t = dom.min() + (dom.max() - dom.min()) * f64::from(k) / 64.0;
+            let q = br.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+            off = off.max(q[1].abs()).max(q[2].abs());
+            lo = lo.min(q[0]);
+            hi = hi.max(q[0]);
+        }
+        out.push((lo, hi, off));
+    }
+    out
+}
+
+/// Row PF907: a plane against a rational patch of high degree one of whose sides lies along
+/// it, which the field path refuses (`Unresolved`), asked through `intersect_sampled`: the
+/// pin's boundary-curve step finds the side from the patch's own boundary
+/// (`rim_curves::trace`, owing `BoundaryCurve`), and the fitted-form route answers where the
+/// patch's form fits. Each answer is one branch along the side, the line `y = 0`, `z = 0`,
+/// `x` from 0 to 1, whichever operand comes first.
+#[test]
+fn a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_sampled() {
+    type Height = fn(usize, usize) -> f64;
+    let cases: [(&str, usize, Height, Owed); 2] = [
+        // z = y^2 up to the weights: the boundary step's route
+        (
+            "quadratic rise, degree 4",
+            4,
+            |_, j| {
+                if j >= 2 {
+                    0.5 * (j as f64 - 1.0) / 3.0
+                } else {
+                    0.0
+                }
+            },
+            Owed::BoundaryCurve,
+        ),
+        // a quartic rise that varies along x
+        (
+            "quartic rise varying along x, degree 5",
+            5,
+            |i, j| if j >= 4 { 0.3 + 0.1 * i as f64 } else { 0.0 },
+            Owed::FittedForm,
+        ),
+    ];
+    for (name, d, z, want) in cases {
+        for (k, (lo, hi, off)) in along_a_plane(d, z, want).into_iter().enumerate() {
+            assert!(off <= 1e-7, "{name} {k}: {off} off the line");
+            assert!(
+                lo.abs() <= 1e-7 && (hi - 1.0).abs() <= 1e-7,
+                "{name} {k}: x from {lo} to {hi}"
+            );
+        }
+    }
+}
+
+/// The same, for a patch whose height rises linearly (degree 4, rational): the fitted-form
+/// route's curve is the plane's whole width, `x` from -0.5 to 1.5, past the patch's side
+/// (`x` in `[0, 1]`), though its patch pcurve covers only `[0, 1]`: the branch's space
+/// curve is not on the patch beyond it.
+#[test]
+#[ignore = "PF1818"]
+fn a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side() {
+    for (k, (lo, hi, off)) in along_a_plane(4, |_, j| j as f64 / 8.0, Owed::FittedForm)
+        .into_iter()
+        .enumerate()
+    {
+        assert!(off <= 1e-7, "{k}: {off} off the line");
+        assert!(
+            lo.abs() <= 1e-7 && (hi - 1.0).abs() <= 1e-7,
+            "{k}: x from {lo} to {hi}, the patch's side is x in [0, 1]"
+        );
+    }
+}
