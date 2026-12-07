@@ -588,6 +588,19 @@ impl Arcs {
         }
     }
 
+    /// Bounds of `|d/dt (cos phi, sin phi)|` and `|d^2/dt^2 (cos phi, sin phi)|` at every
+    /// `t`, on any arc's formula and past its ends: the `n`-th derivative is
+    /// `2 n! (i a)^n q^(n + 1)` (module docs) with `|q| = 1 / sqrt(1 + tau^2) <= 1`, so `2 a`
+    /// and `4 a^2`, rounded up. The arcs meet with one tangent at a break, so these bound a
+    /// chord's distance from the circle across breaks too (PF1723: an analytic surface's
+    /// second partials, where its NURBS form's hull is far looser).
+    #[must_use]
+    pub fn rates_most(self) -> [f64; 2] {
+        let a = self.rate() * (1.0 + 4.0 * f64::EPSILON);
+        let pad = 1.0 + 8.0 * f64::EPSILON;
+        [2.0 * a * pad, 4.0 * a * a * pad]
+    }
+
     /// Whether this is a periodic turn (else the half turn).
     pub fn is_turn(self) -> bool {
         self.sweep == Sweep::Turn
@@ -953,6 +966,28 @@ impl Arcs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PF1723: the rates bound the cosine and sine's first two derivatives on every arc and
+    /// across its breaks, and are reached at the arcs' middles.
+    #[test]
+    fn the_rates_bound_the_arcs_derivatives_and_are_reached() {
+        for a in [Arcs::turn(1.0), Arcs::turn(12.566), Arcs::half()] {
+            let [r1, r2] = a.rates_most();
+            let (mut m1, mut m2) = (0.0_f64, 0.0_f64);
+            for i in 0..=400 {
+                let t = a.length() * f64::from(i) / 400.0;
+                let j = a.trig::<2>(t, Approach::Above);
+                let n = |(c, s): (f64, f64)| fmath::hypot(c, s);
+                m1 = m1.max(n(j.nth(1)));
+                m2 = m2.max(n(j.nth(2)));
+            }
+            assert!(m1 <= r1 && m2 <= r2, "{a:?}: {m1} {r1} {m2} {r2}");
+            assert!(
+                m1 >= 0.999 * r1 && m2 >= 0.999 * r2,
+                "{a:?}: {m1} {r1} {m2} {r2}"
+            );
+        }
+    }
 
     /// Row PF1062: a face's range on a turn that runs a few ulps past it at each end (a
     /// cylinder r 2.4's, 2.8e-14 past its period) is the turn: it fits, in four spans, with

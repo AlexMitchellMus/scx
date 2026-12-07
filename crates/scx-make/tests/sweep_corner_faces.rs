@@ -201,14 +201,15 @@ fn a_circle_round_a_corner_in_its_plane_checks_clean() {
 }
 
 /// The same out of the corner's plane (axes parallel): the union's pair is the closed form
-/// (PF1723 slice 1), but the check still leaves the line run's wall against the tube at its
-/// allowance beside the tangent nodes (the parallel closed form has no bound there at the
-/// check's bar, and the general method's answer claims about 2e-3), and refuses the arc
-/// run's lead against the tube at a node (a tangent leg on the bend: the cylinder's axis
+/// (PF1723 slice 1), and the check's pair of the line run's wall against the tube is too
+/// (slice 3: the spans beside the tangent nodes bounded by the signed root's smoothness,
+/// where the general method's answer landed at the allowance). The check still refuses the
+/// arc run's lead against the tube at a node (a tangent leg on the bend: the cylinder's axis
 /// square to the torus's and tangent to its centre circle, the surfaces tangent along the
-/// start meridian).
+/// start meridian). The pin refuses this sweep (and the in-plane one): its body fails its
+/// own check (`NotSolidBecause(Invalid)`, 303f928276).
 #[test]
-#[ignore = "PF1723: parallel closed form beside a node at the check's bar; tangent leg on the bend"]
+#[ignore = "PF1723: the arc run's lead against the tube, tangent along the start meridian"]
 fn a_circle_round_a_corner_into_an_arc_checks_clean() {
     circle_corner_checks_clean(true);
 }
