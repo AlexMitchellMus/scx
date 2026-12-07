@@ -2483,6 +2483,21 @@ fn same_bits(p: Point2, q: Point2) -> bool {
     p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
 }
 
+/// Whether two crossings of an edge, at `here` along it as one piece finds them and at
+/// `across` as the piece across the edge does, are told apart (`link`'s dip, PF1542). The
+/// two pieces find their crossings each on its own, so their disagreement measures how well
+/// a crossing is placed: each crossing's two places, paired in order along the edge, must be
+/// nearer each other than the two crossings lie apart on either side. Where both pieces give
+/// both places at the same bits the finding was one (the crossings solved once, on the part
+/// of the edge the two segments share), which measures nothing: not told apart.
+fn told_apart(here: [f64; 2], across: [f64; 2]) -> bool {
+    let (lo_h, hi_h) = (here[0].min(here[1]), here[0].max(here[1]));
+    let (lo_a, hi_a) = (across[0].min(across[1]), across[0].max(across[1]));
+    let one_finding = lo_h.to_bits() == lo_a.to_bits() && hi_h.to_bits() == hi_a.to_bits();
+    let disagree = (lo_h - lo_a).abs().max((hi_h - hi_a).abs());
+    !one_finding && disagree < (hi_h - lo_h).min(hi_a - lo_a)
+}
+
 /// A union-find root.
 pub(super) fn root(parent: &mut [usize], mut x: usize) -> usize {
     while let Some(&p) = parent.get(x) {
@@ -2708,6 +2723,45 @@ pub(super) fn link(
                     .collect();
                 if exact.len() == 1 {
                     found = exact;
+                }
+            }
+            // A dip across the edge (PF1542): the curve passes into the piece across and
+            // straight back, crossing the edge twice closer together than the slack, where
+            // it touches the edge's line (its extreme there falls on a knot line). One piece
+            // holds the dip, an arc whose two ends are both on this edge; the other sees the
+            // same two crossings as the ends of two arcs. Either pairing of the two and two
+            // makes the one chain (the arcs on this side, the dip between them), so the
+            // pairing is no guess: the crossings are paired in their order along the edge,
+            // which keeps the chain from doubling back. That holds only where the two
+            // crossings are told apart ([`told_apart`]); otherwise, and for any other crowd,
+            // the crossing stays refused.
+            if found.len() == 2 {
+                let mates: Vec<usize> = ends
+                    .iter()
+                    .copied()
+                    .filter(|&m| {
+                        m != i
+                            && info(m).is_some_and(|(km, (pm, sm, _))| {
+                                km.cell == ki.cell
+                                    && km.horizontal == ki.horizontal
+                                    && km.line == ki.line
+                                    && (pi.x - pm.x).abs() + (pi.y - pm.y).abs() <= si.max(sm)
+                            })
+                    })
+                    .collect();
+                let ends_of_one = |p: usize, q: usize| other.get(p).copied().flatten() == Some(q);
+                if let ([m], [j0, j1]) = (mates.as_slice(), found.as_slice())
+                    && (ends_of_one(*j0, *j1) || ends_of_one(i, *m))
+                {
+                    let place = |x: usize| info(x).map(|(_, (p, _, _))| along(p));
+                    if let (Some(a), Some(b), Some(c), Some(d)) =
+                        (place(i), place(*m), place(*j0), place(*j1))
+                        && told_apart([a, b], [c, d])
+                    {
+                        let first = if c < d { *j0 } else { *j1 };
+                        let second = if c < d { *j1 } else { *j0 };
+                        found = vec![if a < b { first } else { second }];
+                    }
                 }
             }
         }

@@ -308,3 +308,56 @@ fn blocks_apart_by_the_resolution_itself() {
         "fc7e b less a: {e:?}"
     );
 }
+
+/// A block less a smaller block inside it whose top lies a hair under the block's top
+/// (PF1647, the cusp test's noise slabs in their simplest form): the film between the two
+/// tops, far thinner than the resolution, joins the block's wall where the tool's top ends,
+/// so the cut opens a pocket as if the tops were one plane (the pin drops the film as it does
+/// on the cusp's noisy seeds). The pocket's volume comes off, within the resolution over the
+/// tool's top. A tool top a hair above the block's crosses it and opens the same pocket. The
+/// blocks a hair apart above keep refusing their differences, whose cells are all such films.
+#[test]
+fn a_tool_whose_top_lies_a_hair_under_the_blocks_cuts_an_open_pocket() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let (outer, w, depth) = (10.0, 4.0, 5.0);
+    for frame in [
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(
+            Point3::new(3.0, -2.0, 1.5),
+            Vec3::new(0.36, -0.48, 0.8),
+            Vec3::new(0.8, 0.6, 0.0),
+        )
+        .unwrap(),
+    ] {
+        let at = |x: f64, y: f64, z: f64| {
+            let p = frame.to_world(Point3::new(x, y, z));
+            Frame::new(p, frame.z().as_vec(), frame.x().as_vec()).unwrap()
+        };
+        let a = block(&at(0.0, 0.0, 0.0), [outer; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        for gap in [-2e-10, -1e-9, 2e-10] {
+            let (lo, hi) = (outer - depth, outer + gap);
+            let b = block(
+                &at(3.0, 3.0, lo),
+                [w, w, hi - lo].map(Length::from_mm),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(&a, &b, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("gap {gap}: {e:?}"));
+            scx_check::contract(&done.body, &mut cx, Contacts::Refused)
+                .unwrap_or_else(|e| panic!("gap {gap}: contract {e:?}"));
+            let want = outer.powi(3) - w * w * depth;
+            let v = volume(&done.body);
+            assert!(
+                (v - want).abs() <= zone * w * w,
+                "gap {gap}: {v} against {want}"
+            );
+        }
+    }
+}

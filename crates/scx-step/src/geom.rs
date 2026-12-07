@@ -38,6 +38,7 @@ use scx_surface::{
 
 use crate::import::{GeomCause, Waits};
 
+mod breaks;
 pub(crate) mod circle;
 mod swept;
 #[cfg(test)]
@@ -197,10 +198,30 @@ fn nurbs_curve(b: &geom::BSplineCurve) -> Result<NurbsCurve<3>, NotMade> {
         .iter()
         .zip(&b.multiplicities)
         .flat_map(|(&k, &m)| core::iter::repeat_n(k, m))
-        .collect();
+        .collect::<Vec<f64>>();
     let bad = |e| curve_err(CurveError::Nurbs(e));
+    // A break whose two points are one (a Bézier chain written with full multiplicity) is
+    // that chain, C0 there, exactly; any other break is left to the kernel's refusal (an edge
+    // curve has no deviation to carry a move).
+    let joined = breaks::any(&all, b.degree).then(|| {
+        let line = breaks::homogeneous(&b.points, b.weights.as_deref());
+        let lines: Vec<breaks::Line> = line.into_iter().map(|h| vec![h]).collect();
+        breaks::join(&all, b.degree, &lines)
+    });
+    let (all, points, weights) = match joined.flatten() {
+        Some(j) if j.is_exact() => {
+            let h: Vec<[f64; 4]> = j.lines.iter().filter_map(|l| l.first().copied()).collect();
+            let points = h
+                .iter()
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect();
+            let weights = b.weights.as_ref().map(|_| h.iter().map(|h| h[3]).collect());
+            (j.knots, points, weights)
+        }
+        _ => (all, b.points.clone(), b.weights.clone()),
+    };
     let kv = KnotVector::new(b.degree, all).map_err(bad)?;
-    let written = NurbsCurve::new(kv, b.points.clone(), b.weights.clone()).map_err(bad)?;
+    let written = NurbsCurve::new(kv, points, weights).map_err(bad)?;
     if written.knot_vector().is_clamped() {
         return Ok(written);
     }
@@ -244,19 +265,178 @@ fn knots(
     })
 }
 
+/// The breaks a file's B-spline surface had joined ([`breaks`]): how many, and the bound on
+/// how far the surface moved (zero where every pair of lines was one).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct KnotsJoined {
+    /// The breaks joined, both directions.
+    pub count: usize,
+    /// The bound on the move.
+    pub moved: Length,
+}
+
+/// The surface's full knots in u and v and its homogeneous rows (one per u index), each
+/// break joined, where it has breaks and they join exactly or, given an `accuracy`, move the
+/// surface by no more than it ([`breaks::Joined::moved`], summed over the breaks of both
+/// directions). `None` where there is no break, a break would move it further (a real jump,
+/// which the kernel refuses typed, `NurbsError::Multiplicity`), or the net's shape does not
+/// fit (the constructor refuses that).
+fn joined_net(b: &geom::BSplineSurface, accuracy: Option<Accuracy>) -> Option<JoinedNet> {
+    let full = |d: &[f64], m: &[usize]| -> Vec<f64> {
+        d.iter()
+            .zip(m)
+            .flat_map(|(&k, &m)| core::iter::repeat_n(k, m))
+            .collect()
+    };
+    let (u, v) = (
+        full(&b.u_knots, &b.u_multiplicities),
+        full(&b.v_knots, &b.v_multiplicities),
+    );
+    if !breaks::any(&u, b.u_degree) && !breaks::any(&v, b.v_degree) {
+        return None;
+    }
+    let cols = b.points.first()?.len();
+    if b.points.iter().any(|r| r.len() != cols)
+        || b.weights
+            .as_ref()
+            .is_some_and(|w| w.len() != b.points.len() || w.iter().any(|r| r.len() != cols))
+    {
+        return None;
+    }
+    let rows: Vec<breaks::Line> = b
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let w = b.weights.as_ref().and_then(|w| w.get(i)).map(Vec::as_slice);
+            breaks::homogeneous(r, w)
+        })
+        .collect();
+    let ju = breaks::join(&u, b.u_degree, &rows);
+    let rows = ju.as_ref().map_or(rows, |j| j.lines.clone());
+    let jv = breaks::join(&v, b.v_degree, &transpose(&rows));
+    if ju.is_none() && jv.is_none() {
+        return None;
+    }
+    // The control net's size and least weight, as written: the bound's terms.
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in b.points.iter().flatten() {
+        for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {
+            (*l, *h) = (l.min(*x), h.max(*x));
+        }
+    }
+    let size = Point3::from(hi).distance(Point3::from(lo));
+    let least_weight = b.weights.as_ref().map_or(1.0, |w| {
+        w.iter().flatten().copied().fold(f64::INFINITY, f64::min)
+    });
+    let exact = [&ju, &jv]
+        .into_iter()
+        .flatten()
+        .all(breaks::Joined::is_exact);
+    let moved: f64 = [&ju, &jv]
+        .into_iter()
+        .flatten()
+        .map(|j| j.moved(size, least_weight))
+        .sum();
+    let count = [&ju, &jv].into_iter().flatten().map(|j| j.count).sum();
+    let within = accuracy.is_some_and(|a| moved <= a.length().mm());
+    if !(exact || within) {
+        return None;
+    }
+    let (u, v) = (
+        ju.map_or(u, |j| j.knots),
+        jv.as_ref().map_or(v, |j| j.knots.clone()),
+    );
+    let rows = jv.map_or(rows, |j| transpose(&j.lines));
+    let moved = Length::from_mm(if exact { 0.0 } else { moved });
+    Some(JoinedNet {
+        u,
+        v,
+        rows,
+        joined: KnotsJoined { count, moved },
+    })
+}
+
+/// A surface's full knots and homogeneous rows with its breaks joined ([`joined_net`]).
+struct JoinedNet {
+    u: Vec<f64>,
+    v: Vec<f64>,
+    rows: Vec<breaks::Line>,
+    joined: KnotsJoined,
+}
+
+/// The columns of `rows`.
+fn transpose(rows: &[breaks::Line]) -> Vec<breaks::Line> {
+    let cols = rows.first().map_or(0, Vec::len);
+    (0..cols)
+        .map(|j| rows.iter().filter_map(|r| r.get(j).copied()).collect())
+        .collect()
+}
+
+/// The breaks [`nurbs_joined`] joins in a face's B-spline surface within `accuracy`, for the
+/// face's note.
+pub(crate) fn knots_joined(s: &geom::Surface, accuracy: Accuracy) -> Option<KnotsJoined> {
+    match s {
+        // perf: the join is computed a second time for the note, only on surfaces with
+        // breaks (PF1637).
+        geom::Surface::BSpline(b) => joined_net(b, Some(accuracy)).map(|n| n.joined),
+        _ => None,
+    }
+}
+
 /// The B-spline surface a file writes, as a kernel NURBS surface: unclamped knots (a periodic
 /// surface written with uniform knots, its first lines repeated at its end) clamped on the same
 /// domain, as the pin reads them (`assembly::spline_surface`), so its boundary is its end lines
-/// and a closed one's are one.
+/// and a closed one's are one. Breaks join exactly only ([`nurbs_joined`]).
 fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
+    Ok(nurbs_joined(b, None)?.0)
+}
+
+/// [`nurbs`], its breaks joined ([`joined_net`]) exactly or, given an `accuracy`, within it,
+/// with what was joined.
+fn nurbs_joined(
+    b: &geom::BSplineSurface,
+    accuracy: Option<Accuracy>,
+) -> Result<(NurbsSurface<3>, Option<KnotsJoined>), NotMade> {
     let bad = |e| surface_err(SurfaceError::Nurbs(e));
+    if let Some(JoinedNet { u, v, rows, joined }) = joined_net(b, accuracy) {
+        let (nr, nc) = (rows.len(), rows.first().map_or(0, Vec::len));
+        let h: Vec<[f64; 4]> = rows.into_iter().flatten().collect();
+        let points = h
+            .iter()
+            .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+            .collect();
+        let net = Net::new(nr, nc, points).map_err(bad)?;
+        let weights = match &b.weights {
+            None => None,
+            Some(_) => Some(Net::new(nr, nc, h.iter().map(|h| h[3]).collect()).map_err(bad)?),
+        };
+        let kv = |axis, degree, all| {
+            KnotVector::new(degree, all).map_err(|cause| {
+                surface_err(SurfaceError::Nurbs(NurbsSurfaceError::BadKnots {
+                    axis,
+                    cause,
+                }))
+            })
+        };
+        let n = NurbsSurface::new(
+            kv(ParamAxis::U, b.u_degree, u)?,
+            kv(ParamAxis::V, b.v_degree, v)?,
+            net,
+            weights,
+        )
+        .map_err(bad)?
+        .clamped()
+        .map_err(bad)?;
+        return Ok((n, Some(joined)));
+    }
     let (rows, cols) = (b.points.len(), b.points.first().map_or(0, Vec::len));
     let net = Net::new(rows, cols, b.points.iter().flatten().copied().collect()).map_err(bad)?;
     let weights = match &b.weights {
         None => None,
         Some(w) => Some(Net::new(rows, cols, w.iter().flatten().copied().collect()).map_err(bad)?),
     };
-    NurbsSurface::new(
+    let n = NurbsSurface::new(
         knots(ParamAxis::U, b.u_degree, &b.u_knots, &b.u_multiplicities)?,
         knots(ParamAxis::V, b.v_degree, &b.v_knots, &b.v_multiplicities)?,
         net,
@@ -264,7 +444,8 @@ fn nurbs(b: &geom::BSplineSurface) -> Result<NurbsSurface<3>, NotMade> {
     )
     .map_err(bad)?
     .clamped()
-    .map_err(bad)
+    .map_err(bad)?;
+    Ok((n, None))
 }
 
 /// A clamped spline surface whose first and last control lines along one parameter are the
@@ -576,7 +757,10 @@ pub(crate) fn cornered(
             // Periodic in each direction its ends are proved one curve in, so a seam or
             // rim that runs across the cut fits there (PR #19561); closed where its ends meet
             // within the allowance, moved by the bound `closed` gives.
-            let (n, closed) = closed_within(nurbs(b)?, rec.accuracy)?;
+            let (n, joined) = nurbs_joined(b, Some(rec.accuracy))?;
+            // Breaks joined within the allowance move it by their bound (PF1637).
+            let joined = joined.map(|j| j.moved).filter(|m| m.mm() > 0.0);
+            let (n, closed) = closed_within(n, rec.accuracy)?;
             // A side only close to a point is an exact pole before anything is measured on it.
             let (n, poled) = poles_within(n, rec.accuracy, corners)?;
             // A net that turns back on itself within the allowance is unfolded (the pin's
@@ -585,7 +769,7 @@ pub(crate) fn cornered(
                 Some((u, by)) => (u, Some(by)),
                 None => (n, None),
             };
-            let closed = [closed, poled, unfolded]
+            let closed = [joined, closed, poled, unfolded]
                 .into_iter()
                 .flatten()
                 .reduce(|a, b| a + b);
@@ -1089,7 +1273,7 @@ mod tests {
     use scx_num::fmath::hypot;
     use scx_num::vector2d::Point2;
     use scx_nurbs::Approach;
-    use scx_p21::part42::geom::{KnotSpec, Logical, SurfaceForm};
+    use scx_p21::part42::geom::{CurveForm, KnotSpec, Logical, SurfaceForm};
 
     fn accuracy(mm: f64) -> Accuracy {
         Accuracy::new(Length::from_mm(mm)).unwrap()
@@ -1261,7 +1445,6 @@ mod tests {
     /// the degree-1 spline through its points, segment `i` over `[i, i + 1]`.
     #[test]
     fn a_bspline_curve_and_a_polyline_are_their_written_nets() {
-        use scx_p21::part42::geom::CurveForm;
         let points = vec![
             [0.0, 0.0, 0.0],
             [1.0, 2.0, 0.5],
@@ -1568,7 +1751,6 @@ mod tests {
     /// ends at its end points, and is the same curve there: on its circle at every sample.
     #[test]
     fn a_rational_circle_written_unclamped_is_read_clamped_on_its_domain() {
-        use scx_p21::part42::geom::CurveForm;
         let (r, o) = (2.0, [-3.0, -132.0, 152.7]);
         let w = core::f64::consts::FRAC_1_SQRT_2;
         let corners = [
@@ -1745,5 +1927,167 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A degree-2 by degree-1 spline sheet whose u knots break at 1 (three copies): rows 2
+    /// and 3 the two sides, row 3 moved by `bump` along y.
+    fn broken_sheet(bump: f64) -> geom::BSplineSurface {
+        let profile = [
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (2.0, 0.0),
+            (2.0, 0.0),
+            (3.0, -2.0),
+            (4.0, 0.5),
+        ];
+        let points = profile
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, z))| {
+                let dy = if i == 3 { bump } else { 0.0 };
+                vec![[x, dy, z], [x, 1.0 + dy, 1.5 * z + 0.3]]
+            })
+            .collect();
+        geom::BSplineSurface {
+            u_degree: 2,
+            v_degree: 1,
+            points,
+            weights: None,
+            u_knots: vec![0.0, 1.0, 2.0],
+            u_multiplicities: vec![3, 3, 3],
+            v_knots: vec![0.0, 1.0],
+            v_multiplicities: vec![2, 2],
+            form: SurfaceForm::Unspecified,
+            u_closed: Logical::Unknown,
+            v_closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+            knot_spec: KnotSpec::Unspecified,
+        }
+    }
+
+    fn sheet_surface(bump: f64, acc: f64) -> Result<(Surface, Option<Length>), NotMade> {
+        let mut rec = Recognize {
+            accuracy: accuracy(acc),
+            budget: &mut Budget::unlimited(),
+            stop: &Stop::new(),
+        };
+        surface(
+            &geom::Surface::BSpline(Box::new(broken_sheet(bump))),
+            &mut rec,
+        )
+    }
+
+    /// PF1637: a break whose two lines are one is joined exactly: the written surface, C0 at
+    /// the break (two knot copies), no deviation, the note's move zero.
+    #[test]
+    fn a_break_of_equal_lines_joins_exactly() {
+        let (s, dev) = sheet_surface(0.0, 1e-3).unwrap();
+        assert_eq!(dev, None);
+        let Surface::Nurbs(n) = &s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(
+            n.knot_vector(ParamAxis::U).knots(),
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]
+        );
+        assert_eq!(n.points().nrows(), 5);
+        let joined = knots_joined(
+            &geom::Surface::BSpline(Box::new(broken_sheet(0.0))),
+            accuracy(1e-3),
+        );
+        assert_eq!(
+            joined,
+            Some(KnotsJoined {
+                count: 1,
+                moved: Length::ZERO
+            })
+        );
+    }
+
+    /// PF1637: lines apart within the accuracy join at their mean; the surface's deviation is
+    /// the bound, half the gap.
+    #[test]
+    fn a_break_within_the_accuracy_joins_with_its_bound() {
+        let (s, dev) = sheet_surface(1e-5, 1e-3).unwrap();
+        assert!(matches!(s, Surface::Nurbs(_)), "{s:?}");
+        // Half the gap, the gap as the coordinates round it (1 + 1e-5 - 1).
+        let half_gap = 0.5 * ((1.0 + 1e-5) - 1.0);
+        assert_eq!(dev, Some(Length::from_mm(half_gap)));
+        let joined = knots_joined(
+            &geom::Surface::BSpline(Box::new(broken_sheet(1e-5))),
+            accuracy(1e-3),
+        );
+        assert_eq!(
+            joined.map(|j| (j.count, j.moved)),
+            Some((1, Length::from_mm(half_gap)))
+        );
+    }
+
+    /// PF1637: a real jump (lines farther apart than the accuracy allows) is refused typed,
+    /// the kernel's multiplicity refusal, and has no note.
+    #[test]
+    fn a_real_jump_is_refused_as_multiplicity() {
+        let refused = sheet_surface(0.1, 1e-3);
+        assert!(
+            matches!(
+                refused,
+                Err(NotMade::Bad(GeomCause::Surface(SurfaceError::Nurbs(
+                    NurbsSurfaceError::BadKnots {
+                        axis: ParamAxis::U,
+                        cause: NurbsError::Multiplicity {
+                            multiplicity: 3,
+                            max: 2,
+                            ..
+                        },
+                    }
+                ))))
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            knots_joined(
+                &geom::Surface::BSpline(Box::new(broken_sheet(0.1))),
+                accuracy(1e-3)
+            ),
+            None
+        );
+    }
+
+    /// PF1637: an edge curve's break joins only where its two points are one (an edge has no
+    /// deviation to carry a move); any other break is refused as multiplicity.
+    #[test]
+    fn a_curve_break_joins_only_exactly() {
+        let curve = |bump: f64| geom::BSplineCurve {
+            degree: 1,
+            points: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, bump, 0.0],
+                [1.0, 1.0, 0.0],
+            ],
+            weights: None,
+            knots: vec![0.0, 1.0, 2.0],
+            multiplicities: vec![2, 2, 2],
+            form: CurveForm::Unspecified,
+            closed: Logical::Unknown,
+            self_intersect: Logical::Unknown,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        let joined = nurbs_curve(&curve(0.0)).unwrap();
+        assert_eq!(joined.knot_vector().knots(), &[0.0, 0.0, 1.0, 2.0, 2.0]);
+        assert_eq!(
+            joined.points(),
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]]
+        );
+        assert!(matches!(
+            nurbs_curve(&curve(1e-9)),
+            Err(NotMade::Bad(GeomCause::Curve(CurveError::Nurbs(
+                NurbsError::Multiplicity {
+                    multiplicity: 2,
+                    max: 1,
+                    ..
+                }
+            ))))
+        ));
     }
 }

@@ -340,6 +340,20 @@ pub enum Note {
         /// The face.
         face: u64,
     },
+    /// The face's B-spline surface repeats `count` knots `degree + 1` times inside its domain
+    /// (breaks, a Bézier chain written with full multiplicity): each is joined, the two control
+    /// lines either side made their mean and one knot copy dropped, so the surface is C0 there.
+    /// `moved` (mm) bounds the move: zero where the lines were one, else within the body's
+    /// allowance and also in the face's deviation ([`Note::Recognized`]). A break whose lines
+    /// lie farther apart is a real jump, refused (PF1637).
+    KnotsJoined {
+        /// The face.
+        face: u64,
+        /// The breaks joined.
+        count: usize,
+        /// The bound on the move, mm.
+        moved: f64,
+    },
     /// The face's surface was written as another kind and is built as the quadric it is
     /// within the body's allowance ([`Built::recognized`] holds the surface).
     Recognized {
