@@ -56153,3 +56153,19 @@ Dispatch: the pin reads the strip only where both surfaces have a closed-form or
 Tests: `scx-surface blend::tests::a_round_far_from_the_origin_is_solved_and_proved` (#25627: the plane-cylinder round, closed form and net, moved 0, 1000, 5000 and 10000 along all three axes: solved and proved at the closed-form centre; the proved bound grows about 4e-14 of the distance, under `1e-13 (|o| + 10)`). The pin's #25627 test is a SolidCraft record (`issue_25627_notched_rim_chamfer`) measured moved; its station behaviour is what this test checks. The pin's #19680 normal-cone unit tests: the extrusion cone is `normal_angle_tests::an_extruded_parabola_s_interval_holds_its_closed_form_swapped_or_not`; the band test is stage 2's lying proof (scx-make `seam_strip_19680`). None removed.
 
 sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
+
+## ledger-surface-6 port slice 2 as built (12-06)
+
+Ledger and one test: the procedural blend definition rows the repin left partial or unmapped (`surface/procedural_blend.rs`, `exact.rs`, `convert.rs`, `offset.rs`). The repin's changes there are four: #25564 (a chamfer's signed offsets), #17875/#25389 (a chamfer round a circle keeps its definition, to the cone's apex), "Certify geometry" off (#26512, #26622) and #24991/#25578 (a moved offset face proved only when read).
+
+- `ProceduralBlend::create` -> ported (`Blend::new`'s signed `Size::Offsets` with `Section::Chord`, PF1864); `convert::to_record_at` -> ported (scx-record writes the signed offsets as asked).
+- `exact::chord_sizes_match` -> replaced by `exact::Analysis::chord` (the chord oriented by the wedge's corner; the signed offsets are the definition, nothing derived is stored beside them). `ExactRound::chord`, `ExactRound::recertify` -> replaced (the circle chord is `exact::circle_chord` and `scx_blend::closed::{chord, apex}`, on main; scx has no uncertified mode, and builds exact rounds on their analytic surface, never a net to recertify).
+- `exact::own_chord`, `ExactRound::circle_chord_distance` -> not needed: they read a circle-class chamfer's traced net back as its cone or plane and measure it from the class's; scx's face is that surface.
+- `convert::definition_surface` -> replaced (its repin changes are the fast read, PF1433 deferred, and the proof memo, not needed: scx proves on read). `convert::proved_offset` -> replaced by `Offset::transformed` (a move carries the bound, no proof) and `Offset::from_written` (the reader's proof). `convert::adopt_unchecked_offset` -> not needed (fast mode, PF1433).
+- `offset::exact_offset` -> replaced by `Blend::offset` through `scx_offset::blends` (the round made again on the moved supports, as ledger-blend-6 decided `canal_of_radius`).
+- `ExactRound::create` stays partial with a new note: the Conic, ConicPair and NodalQuartic classes are PF929 (post-parity, ruled EXACT RATIONAL ROUNDS 12-06).
+- Not decided here: `chamfer::ChamferDefinition::holds` (partial; its fit-size question was routed to main by ledger-surface-4).
+
+Tests: scx-record `a_chamfer_of_signed_offsets_keeps_its_signs` (the pin's `a_chamfer_with_a_zero_normal_offset_round_trips` and `a_stored_chamfer_distinguishes_centres_on_opposite_sides_of_a_support`: signed, zero and negative-zero offsets read back to the bit). Not portable: the pin's half that edits the stored distances and expects a refusal (scx stores no distances beside the signed offsets), and `a_chamfer_record_retains_which_side_of_each_foot_its_centre_lies_on` (the same check on the exact round's record). The #17875 body tests are on main (pole_rim, delete_chamfer). None removed.
+
+sampled: none. retries: none. slow-downs: none (no code changed). solidcore bugs: none. pin-shape: none.
