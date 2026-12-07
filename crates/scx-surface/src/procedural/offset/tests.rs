@@ -432,7 +432,7 @@ fn a_near_cusp_is_unproven() {
     let o = Offset::capped(
         s.clone(),
         near,
-        over,
+        [over, over],
         AIM,
         1 << 10,
         &mut budget,
