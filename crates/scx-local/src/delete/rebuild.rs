@@ -37,9 +37,11 @@
 //! cross over) is refused as [`DeleteRefusal::GapDoesNotClose`].
 //!
 //! **Not built.** A deleted face with runs of one or of more than two neighbours, a junction
-//! between two neighbours with no single spoke or with different faces across, a NURBS
-//! neighbour, and a whole loop that is a hole or a NURBS face's: `None`, and the caller keeps
-//! its refusal.
+//! between two neighbours with no single spoke or with different faces across, a neighbour on
+//! a surface neither analytic nor NURBS (procedural), and a whole loop that is a hole: `None`,
+//! and the caller keeps its refusal. A NURBS neighbour meets the others by section and its
+//! crossings, as an analytic one does (PF1943: a spline prism rounded on every edge, shelled
+//! past its rounds).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,9 +137,10 @@ fn shape(
         let whole = c.iter().all(|x| x.face == b0.face && x.lp == b0.lp)
             && rec0.loops.get(b0.lp).map(|l| l.uses.len()) == Some(c.len());
         if whole {
-            // A whole loop of a plane or of an analytic surface (a disc's side whose rims and
-            // edges are all rounded): its new loop must bound a region on the surface alone.
-            if !matches!(rec0.surface, Surface::Plane(_)) && !is_analytic(&rec0.surface) {
+            // A whole loop of a plane, an analytic surface (a disc's side whose rims and edges
+            // are all rounded) or a NURBS one (a spline prism's wall rounded all round,
+            // PF1943): its new loop must bound a region on the surface alone.
+            if !is_analytic(&rec0.surface) && !matches!(rec0.surface, Surface::Nurbs(_)) {
                 return Ok(None);
             }
             let lp = rec0.loops.get(b0.lp).ok_or(LocalDefect::Boundary)?;
@@ -157,7 +160,9 @@ fn shape(
                     let z = *p.frame().z();
                     planes.insert(b.face, (z, z.dot(p.frame().origin().to_vec())));
                 }
-                s if is_analytic(s) => {}
+                // A NURBS neighbour meets its neighbours by section as an analytic one does
+                // (the pin's `edgeuse_across_collapsed_face` reads any surface, PF1943).
+                s if is_analytic(s) || matches!(s, Surface::Nurbs(_)) => {}
                 _ => return Ok(None),
             }
             // A loop another closure edits, or on a face losing a loop, keeps its place.
@@ -277,7 +282,7 @@ fn shape(
     // Every other junction is two runs of one neighbour: the meet of the neighbour and the
     // first face across, trimmed where it crosses the second (the pin's
     // `edgeuse_across_collapsed_face`, whose extended edges are trimmed where they cross the
-    // face across), whatever the three faces' kinds (all analytic, as read above).
+    // face across), whatever the three faces' kinds (analytic or NURBS, as read above).
     Ok(Some(Shape {
         rings,
         planes,
