@@ -56161,6 +56161,8 @@ Ledger rows:
 - `create_cliff_roll_over_side_fg`: replaced by the crease trim.
 - `process_full_roll_over`: stays partial (PF1891, PF1892).
 
-Cost: `turn_on` is a closed form over at most five points, per turned end cap along the axis and per turned region. It adds no trace and no Boolean. Not measured.
+Cost (instructions:u, one core, best of 3, op only = the run less the body-only run). `turn_on` is a closed form over at most five points, per turned end cap along the axis and per turned region; it adds no trace and no Boolean.
+- fintop round r = 1 (built before and after; five ops): 7,436,829,648 before, 7,436,829,674 after, i.e. +26 instructions, noise. Per op, scx takes 1,487M and the pin 277M (5.4x). That ratio predates this slice and is not from `turn_on`.
+- fintop round r = 2 (refused before, now built): scx 766M per op, the pin 632M (1.21x).
 
-sampled: none. retries: none. slow-downs: none measured (the closed form above, not measured). solidcore bugs: none. pin-shape: none.
+sampled: none. retries: none. slow-downs: none added (+26 instructions on five ops). Found, not added: the fintop r = 1 round at 5.4x the pin. solidcore bugs: none. pin-shape: none.
