@@ -1706,6 +1706,52 @@ fn the_peg_s_rounds_in_turn_run_on_over_a_fitted_end_arc() {
     }
 }
 
+/// Row PF966: 4365's two continuation edges (the top's side wall carried down the boss's
+/// cylinder at (18, 40), and the block's corner arc's cylinder on the boss's at (4, 38)) are
+/// rulings of both their faces' surfaces. They are the exact straight segment, not a march
+/// owing `RibTrace`.
+#[test]
+fn continuation_edges_on_rulings_are_exact_lines() {
+    let cs = calls();
+    let c = cs
+        .iter()
+        .find(|c| c.case == "4365-fillet-top-outline-chain-ending-at-boss" && c.index == 3)
+        .unwrap();
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).map_err(|l| l.why()).unwrap();
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap()
+        .done
+        .body;
+    for (x, y) in [(18.0, 40.0), (4.0, 38.0)] {
+        let (top, low) = (Point3::new(x, y, 10.0), Point3::new(x, y, 8.0));
+        let at = |p: Point3, q: Point3| (p - q).length() <= 1e-6;
+        let e = b
+            .edges()
+            .find(|e| {
+                let [v, w] = e.ends().map(|v| b.vertex(v).unwrap().point());
+                (at(v, top) && at(w, low)) || (at(v, low) && at(w, top))
+            })
+            .unwrap_or_else(|| panic!("the edge at ({x}, {y})"));
+        let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
+            panic!("({x}, {y}) collapsed");
+        };
+        assert!(
+            matches!(curve, scx_curve::Curve::Line(_)),
+            "({x}, {y}): {curve:?}"
+        );
+        assert!(
+            !e.accuracy()
+                .is_some_and(|r| matches!(r.basis, scx_num::cert::Basis::Sampled { .. })),
+            "({x}, {y}) is sampled"
+        );
+    }
+}
+
 #[test]
 fn fillets_corpus_progress() {
     let cs = calls();

@@ -45,8 +45,10 @@
 //! search, the distance to the other rail itself a golden-section minimum around its sample:
 //! a meeting is a point where the two lie within the reach, placed at the middle of the short
 //! run over which they do ([`run_middle`], row `PF575`): rails whose bands overlap by less than the
-//! reach cross twice in it and meet between. One meeting per pair is taken, so
-//! a touch inside two rails that also share an end is not found (row `PF785`).
+//! reach cross twice in it and meet between. One meeting per pair is taken. Where the
+//! nearest samples are an end both share and the rails come near again past it, the search
+//! refines each other local nearest sample too (row `PF785`), so a touch inside two rails that
+//! share an end is found and splits them, as the pin's every `curve_contacts` point does.
 //!
 //! **Crossing.** A pair that comes within the reach is judged over its whole overlap, not at
 //! the one meeting ([`crosses`]): the signed offset of one rail across the other, in the
@@ -773,11 +775,49 @@ fn meet(a: &Sampled<'_>, b: &Sampled<'_>, near: &Near, reach: f64) -> (Option<Me
     if d0 > a.spacing + b.spacing + reach {
         return (None, false);
     }
-    // an end of both: a meeting there splits neither
+    // an end of both: a meeting there splits neither. Where they come near again past it
+    // ([`returns`]), each other local nearest sample is refined too (row `PF785`; the pin's
+    // `split_touching_rails` takes every `curve_contacts` point), so a touch inside two rails
+    // that share an end splits them there
     let at_end = |k: usize| k == 0 || k == SAMPLES - 1;
     if d0 <= reach && at_end(k) && at_end(l) {
-        return (None, returns(a, b, near, k, reach));
+        if !returns(a, b, near, k, reach) {
+            return (None, false);
+        }
+        // perf: one refinement per other nearest sample of a pair that shares an end and
+        // comes near again past it (row PF785); such pairs are judged by `crosses` anyway
+        let window = a.spacing + b.spacing + reach;
+        let mut lows: Vec<(f64, usize, usize)> = near
+            .to
+            .iter()
+            .enumerate()
+            .filter(|&(i, &(d, _))| {
+                let at = |j: Option<usize>| {
+                    j.and_then(|j| near.to.get(j))
+                        .map_or(f64::INFINITY, |x| x.0)
+                };
+                i != k && d <= window && d <= at(i.checked_sub(1)) && d <= at(i.checked_add(1))
+            })
+            .map(|(i, &(d, l))| (d, i, l))
+            .collect();
+        lows.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let found = lows
+            .into_iter()
+            .find_map(|(_, i, l)| refine(a, b, i, l, reach).0);
+        return (found, true);
     }
+    refine(a, b, k, l, reach)
+}
+
+/// The meeting of `a` and `b` refined from `a`'s sample `k` and `b`'s nearest sample `l`
+/// ([`meet`]), and whether the pair is to be judged across.
+fn refine(
+    a: &Sampled<'_>,
+    b: &Sampled<'_>,
+    k: usize,
+    l: usize,
+    reach: f64,
+) -> (Option<Meeting>, bool) {
     let bracket = |s: &Sampled<'_>, k: usize| {
         let lo = param(s.over, k.saturating_sub(1));
         let hi = param(s.over, (k + 1).min(SAMPLES - 1));
@@ -1181,6 +1221,48 @@ mod tests {
         assert!(alone(&inner, &round(-0.1, pi + 0.1), up));
         assert!(alone(&inner, &round(pi - 0.1, tau - 0.2), down));
         assert!(!alone(&inner, &round(-0.1, pi + 0.1), down));
+    }
+
+    /// Row `PF785`: an arc of the circle of radius 10 and an arc of the ellipse round it share
+    /// their end at `(0, -10)`, where they touch, and touch again at `(0, 10)`. The touch
+    /// inside is found and splits both; rails that only draw apart past a shared end meet
+    /// nowhere inside.
+    #[test]
+    fn a_touch_inside_rails_that_share_an_end_is_found() {
+        let half = core::f64::consts::FRAC_PI_2;
+        let round = |lo: f64, hi: f64| {
+            let e = Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(20.0),
+                Length::from_mm(10.0),
+                Sense::Forward,
+            );
+            rail(Curve::Ellipse(e.unwrap()), lo, hi)
+        };
+        for past in [0.5, 1.0, 2.0] {
+            let inner = arc(0.0, -half, half + past);
+            let outer = round(-half, half + past);
+            let met = both(&inner, &outer).unwrap().unwrap();
+            assert!(
+                (met.point - p(0.0, 10.0)).length() < REACH,
+                "{past}: {met:?}"
+            );
+            assert!(
+                met.a.end.is_none() && met.b.end.is_none(),
+                "{past}: {met:?}"
+            );
+            // past the shared end the samples come near again only at the touch
+            let short = round(-half, half - 0.5);
+            assert!(
+                both(&arc(0.0, -half, half - 0.5), &short)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        // a line from the circle's point (10, 0) out along its radius, and the arc from there:
+        // they share the end and draw apart
+        let spoke = line(p(10.0, 0.0), p(20.0, 0.0));
+        assert!(both(&arc(0.0, 0.0, 2.0), &spoke).unwrap().is_none());
     }
 
     /// Two rails that dip through each other: one vertex while both crossings are in its reach.

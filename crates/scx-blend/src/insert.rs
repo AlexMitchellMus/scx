@@ -4697,6 +4697,34 @@ enum Pass {
     Overflows(Overflow),
 }
 
+/// Whether `surface` holds the segment from `at` to `to` as a ruling, decided from its kind
+/// before any curve is made (row `PF966`): every segment of a plane; on a cylinder, one along
+/// its axis (`to` within `approx` of the axis line through `at`); on a cone, one on a line
+/// through its apex (the apex within `approx` of the segment's line). The pcurves
+/// ([`scx_surface::pcurve_of`]) then check that the segment lies on the surface.
+fn ruled_through(surface: &Surface, at: Point3, to: Point3, approx: f64) -> bool {
+    let d = to - at;
+    match surface {
+        Surface::Plane(_) => true,
+        Surface::Cylinder(c) => {
+            let z: Vec3 = c.frame().z().into();
+            d.cross(z).length() <= approx
+        }
+        Surface::Cone(c) => {
+            let z: Vec3 = c.frame().z().into();
+            let (r0, k) = (c.radius().mm(), c.slope());
+            let len = d.length();
+            if !(k.abs() > 0.0 && len > 0.0) {
+                return false;
+            }
+            // the apex, where the radius `r0 + k h` along the sensed axis is nought
+            let apex = c.frame().origin() + z * (c.sense().sign() * (-r0 / k));
+            d.cross(apex - at).length() / len <= approx
+        }
+        _ => false,
+    }
+}
+
 /// Whether `overflow` is a round off its face, on an open chain of one edge, whose edge ends
 /// at `v` (row PF824): the roll refuses such an end only as crowded. A longer chain the roll
 /// refuses as a chain, as the pin refuses it, and keeps the routed path.
@@ -10372,8 +10400,11 @@ impl Insert<'_> {
         let (Some(ss), Some(fs)) = (surface(support), surface(across)) else {
             return Ok(None);
         };
-        // two planes meet along the line itself (row `PF820`)
-        if let (Surface::Plane(_), Surface::Plane(_)) = (&ss, &fs)
+        // two planes meet along the line itself (row `PF820`), and so does a plane, cylinder
+        // or cone holding the segment as a ruling (row `PF966`): its closed form, not a march
+        let approx = self.res.approx().mm();
+        if ruled_through(&ss, at, to, approx)
+            && ruled_through(&fs, at, to, approx)
             && let (Ok(line), Some(over)) = (Line::through(at, to), Extent1d::new(0.0, 1.0))
         {
             let curve = Curve::Line(line);
