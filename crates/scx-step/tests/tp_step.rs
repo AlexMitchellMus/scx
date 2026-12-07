@@ -7778,8 +7778,8 @@ fn a_face_between_two_edges_within_the_tolerance_is_left_out_as_read() {
 /// outer arcs A and B: minor arcs of circles through V1 and V2 in planes turned −0.3, 0 and 0.3
 /// rad about the chord from the equator's, within 3.1e-6 of each other.
 #[test]
-#[ignore = "scx does not yet build this ball (the body is not valid: a shell bounds nothing), \
-            apart from the lens pass, which takes planes, cylinders and cones only; test-gaps"]
+#[ignore = "PF1880: scx does not yet build this ball (a shell bounds nothing), apart from the \
+            lens pass, which takes planes, cylinders and cones only"]
 fn the_rest_of_a_sphere_round_a_lens_is_not_left_out() {
     let (rho, delta) = (10.0_f64, 1e-3_f64);
     let mut w = W::default();
