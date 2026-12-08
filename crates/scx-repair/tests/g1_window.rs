@@ -150,10 +150,10 @@ fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
         eprintln!("window through a point {g:?}: volume {v} (cylinder {cylinder})");
         assert!(v > cylinder, "{g:?}: {v} against {cylinder}");
         if g == Continuity::G0 {
-            // 4.7e-5 of the volume short of the pin's (0.59 mm^3 over the window): the
-            // patches' control points within 0.14 of the pin's, the same weights and
-            // spaces; not yet explained (the volume moves 0.037 when the fill's tolerance
-            // moves 4%, so a difference in the guide's weight is the first suspect).
+            // 4.4e-5 of the volume short of the pin's (0.56 mm^3 over the window; 4.7e-5
+            // with the vertices' box diagonal for the fill's size, before PF2023 took the
+            // pin's enclosing ball): the patches' control points within 0.14 of the pin's,
+            // the same weights and spaces; not yet explained (row PF2022).
             assert!((v - 12_592.103_033_236_5).abs() <= 5e-5 * v, "{v}");
         }
     }

@@ -16,7 +16,10 @@
 //!   revolve of the face's region about the axis where the axis lies in the face's plane,
 //!   and otherwise the solid between the face and its turned copy walled by its edges'
 //!   surfaces of revolution, where the turn crosses the plane one way over the whole face
-//!   and is short of a whole turn (its walls proved apart by construction, `moved_piece`).
+//!   and is short of a whole turn (its walls proved apart by construction, `moved_piece`);
+//!   where it crosses one way on one part and the other way on another, the face is cut on
+//!   the plane through the axis where the way changes and each way's pieces sweep such a
+//!   solid, kept as overlapping cells (`cut_pieces`; not where the axis meets the face).
 //! - **An edge** sweeps a face between the edge and its moved copy, bounded by the edge
 //!   itself, the paths of its ends and the moved copy. Under a slide it is a plane for a line
 //!   and a cylinder for a circle slid along its axis, and the exact extrusion of another curve
@@ -48,9 +51,8 @@
 //! axis past its ends is refused, as the pin's `RotOnCurve`
 //! ([`SweepSolidRefusal::MeetsAxis`]). An edge slid other than as a line or a circle along
 //! its axis, an edge turned whose surface of revolution is not proved sound
-//! ([`SweepSolidUnsupported::TurnedEdge`]), a face turned about an axis off its plane that the
-//! turn does not
-//! carry across it one way, or by a whole turn, a curved face turned, and a curved face slid
+//! ([`SweepSolidUnsupported::TurnedEdge`]), a face turned about an axis off its plane by a
+//! whole turn or that the axis meets, a curved face turned, and a curved face slid
 //! that is not proved to cross one way and either has no characteristic (a cylinder slid
 //! along its axis) or would need a wall other than a plane or a cylinder once cut, are not
 //! built yet, by name.
@@ -121,8 +123,9 @@ enum Move {
 /// - For a face: [`SweepSolidRefusal::IntoBody`], [`SweepSolidRefusal::InItsPlane`],
 ///   [`SweepSolidUnsupported::Surface`] for one not planar,
 ///   [`SweepSolidUnsupported::OffMeridian`] for one turned about an axis outside its
-///   plane by a whole turn or that some point of its box crosses the other way or no faster
-///   than the resolution per radian (its edges then refused as an edge's turn is),
+///   plane by a whole turn, or crossed both ways by a turn whose axis meets it (or is not
+///   proved to miss it) or whose pieces' ways no inner point decides (its edges then
+///   refused as an edge's turn is),
 ///   [`SweepSolidUnsupported::Edge`] for an edge neither a line nor a circle, and
 ///   the prism's or the revolve's errors ([`SweepSolidError::Make`]).
 /// - For an edge: [`SweepSolidRefusal::OntoBody`], [`SweepSolidRefusal::MeetsAxis`],
@@ -442,17 +445,23 @@ fn check_face(
                 }));
             }
             if !holds {
-                // Off the meridian: built where the turn crosses the face's plane one way
-                // over the whole face, short of a whole turn ([`moved_piece`]), with every
+                // Off the meridian: built short of a whole turn, where the turn crosses the
+                // face's plane one way over the whole face ([`moved_piece`]), or else cut on
+                // the plane through the axis where it changes way ([`straddled`]), with every
                 // edge's surface of revolution.
-                if angle.abs() >= TAU || transverse(&corners, n, origin, axis, zone).is_none() {
-                    return Err(SweepSolidError::Unsupported(
-                        SweepSolidUnsupported::OffMeridian { face: id },
-                    ));
+                let off =
+                    SweepSolidError::Unsupported(SweepSolidUnsupported::OffMeridian { face: id });
+                if angle.abs() >= TAU {
+                    return Err(off);
                 }
+                let cut = match transverse(&corners, n, origin, axis, zone) {
+                    Some(_) => None,
+                    None => Some(straddled(face, n, origin, axis, zone).ok_or(off)?),
+                };
                 for u in face.uses() {
                     wall(u.edge(), origin, axis, zone)?;
                 }
+                return Ok(cut.map(Across::Cut));
             }
         }
     }
@@ -519,6 +528,32 @@ fn transverse(
     } else {
         None
     }
+}
+
+/// The plane a planar face (normal `n`) is cut on where a turn about `axis` crosses its plane
+/// one way on one part and the other way on another: `{(p - origin) . (n x axis) = 0}`, the
+/// plane through the axis where the crossing rate `f` of [`transverse`] changes sign (`f` is
+/// linear, so each piece of the face crosses one way). Its cut edges lie in a plane through
+/// the axis, so each turns to a plane, a cone or a cylinder ([`turned_surface`]). `None`
+/// where the axis meets the face, or may (a cell of the zone about the point where it meets
+/// the face's plane not proved outside the face): a piece's vertex would lie on the axis.
+fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> Option<Surface> {
+    let Surface::Plane(plane) = face.surface() else {
+        return None;
+    };
+    let frame = plane.frame();
+    // how far along the axis it meets the face's plane: not finite where it runs beside it
+    let t = (frame.origin() - origin).dot(n) / n.dot(axis);
+    if t.is_finite() {
+        let d = origin + axis * t - frame.origin();
+        let uv = scx_num::vector2d::Point2::new(d.dot(*frame.x()), d.dot(*frame.y()));
+        let cell = scx_num::extent2d::Extent2d::from_point(uv)?.expanded(zone)?;
+        if face.side_of_cell(cell) != Some(UvSide::Outside) {
+            return None;
+        }
+    }
+    let m = n.cross(axis);
+    Frame::new(origin, m, axis).map(|f| Surface::Plane(Plane::new(f)))
 }
 
 /// How a slide by `v` carries a face on a cylinder, a cone or a sphere across itself: proved
@@ -1961,7 +1996,7 @@ fn face_piece(
     match step {
         Move::Slide(v) => match across {
             Some(Across::Way(sign)) => Ok(vec![moved_piece(face, step, sign, cx)?]),
-            Some(Across::Cut(plane)) => cut_pieces(body, face, v, &plane, cx),
+            Some(Across::Cut(plane)) => cut_pieces(body, face, step, &plane, cx),
             None => Ok(vec![prism(face, v, cx)?.ok_or(
                 SweepSolidError::Defect {
                     why: "a checked face's prism is flat",
@@ -1973,6 +2008,9 @@ fn face_piece(
             axis,
             angle,
         } => {
+            if let Some(Across::Cut(plane)) = across {
+                return cut_pieces(body, face, step, &plane, cx);
+            }
             let (n, _) = normals(face)?;
             let zone = cx.doc.resolution().zone().mm();
             let (corners, _, holds) = meridian(face, n, origin, axis, zone)?;
@@ -2008,67 +2046,123 @@ fn face_piece(
     }
 }
 
-/// The solids of a curved face of `body` that the slide `v` carries across itself both ways:
-/// the face cut on its characteristic `plane` (in a copy of `body`), then each piece's solid
-/// between it and its slid copy ([`moved_piece`]). On a piece `n . v` keeps one sign, zero
-/// only on its cut edges, so a line along `v` meets it at most once ([`slid_across`]'s
-/// argument, the pin's `prism_embeds` for a quadric piece) and the piece's solid is one to
-/// one; the pieces' solids overlap one another (a line along `v` crosses the face twice),
-/// which the cellular merge resolves. Each piece moves to the front of its surface's normal
-/// where `n . v` is positive at a point inside it.
+/// The solids of a face of `body` that the move carries across itself both ways: a curved
+/// face slid ([`slid_across`]) or a planar face turned about an axis off its plane
+/// ([`straddled`]). The face is cut on `plane` (in a copy of `body`), where the move changes
+/// way: its characteristic under a slide (where `n . v` changes sign), the plane through the
+/// axis where the crossing rate `f` changes sign under a turn. Each patch of pieces moving one
+/// way then sweeps the solid between it and its moved copy ([`moved_patch`]); the patches'
+/// solids overlap one another, which the cellular merge resolves.
+///
+/// **Each patch's solid is one to one.** Under a slide `n . v` keeps one sign on a piece, zero
+/// only on its cut edges, so a line along `v` meets the pieces moving one way at most once
+/// ([`slid_across`]'s argument, the pin's `prism_embeds` for a quadric piece). Under a turn an
+/// orbit circle meets the face's plane at most twice, crossing it in opposite senses, so at
+/// most once where `f` has one sign; a piece's volume is `|angle| |f(c)| A` (`c` its centroid,
+/// `A` its area), as [`moved_piece`]'s. Pieces moving one way that share an edge (the face's
+/// seam, cut apart from it) are one patch, the edge sweeping inside it; pieces apart are
+/// patches apart. Each piece moves to its front where the move crosses it that way at a point
+/// inside it ([`sense`]).
 ///
 /// # Errors
 ///
-/// The cut's errors ([`SweepSolidError::Boolean`]), [`SweepSolidUnsupported::CurvedSlide`]
-/// for a piece whose sense no point inside it decides, and [`moved_piece`]'s.
+/// The cut's errors ([`SweepSolidError::Boolean`]); for a piece whose sense no point inside
+/// it decides, [`SweepSolidUnsupported::CurvedSlide`] under a slide and
+/// [`SweepSolidUnsupported::OffMeridian`] under a turn; and [`moved_patch`]'s.
 fn cut_pieces(
     body: &Brep,
     face: Face<'_>,
-    v: Vec3,
+    step: Move,
     plane: &Surface,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Brep>, SweepSolidError> {
     let id = face.id();
+    let undecided = || match step {
+        Move::Slide(_) => SweepSolidUnsupported::CurvedSlide { face: id },
+        Move::Turn { .. } => SweepSolidUnsupported::OffMeridian { face: id },
+    };
     let cut = split_faces(body, &[id], &[Tool::Surface(plane)], cx)?;
     let ids = cut
         .changes
         .faces
         .split_of(id)
         .map_or_else(|| vec![id], |s| s.pieces.clone());
-    let mut ahead: Vec<(Face<'_>, f64)> = Vec::new();
-    let mut behind: Vec<(Face<'_>, f64)> = Vec::new();
+    let mut pieces: Vec<(Face<'_>, f64)> = Vec::with_capacity(ids.len());
     for f in ids {
         let piece = cut.body.face(f).ok_or(SweepSolidError::Defect {
             why: "a cut face's piece is gone",
         })?;
-        let sign = sense(piece, v).ok_or(SweepSolidError::Unsupported(
-            SweepSolidUnsupported::CurvedSlide { face: id },
-        ))?;
-        if sign > 0.0 { &mut ahead } else { &mut behind }.push((piece, sign));
+        let sign = sense(piece, step).ok_or_else(|| SweepSolidError::Unsupported(undecided()))?;
+        pieces.push((piece, sign));
     }
-    // The pieces moving one way are one patch: a line along `v` meets the part of a quadric
-    // where `n . v` keeps one sign at most once, so the patch's solid is one to one, and an
-    // edge two of them share (the face's seam, cut apart from it) sweeps inside it.
-    let mut pieces = Vec::with_capacity(2);
-    for way in [&ahead, &behind].into_iter().filter(|w| !w.is_empty()) {
-        pieces.push(moved_patch(way, Move::Slide(v), cx)?);
+    // Patches: the pieces moving one way, joined where two share an edge. A piece joins
+    // every patch it shares an edge with, merged in place of the first.
+    let mut patches: Vec<Vec<(Face<'_>, f64)>> = Vec::with_capacity(2);
+    for piece in pieces {
+        let shares = |p: &(Face<'_>, f64)| {
+            (p.1 > 0.0) == (piece.1 > 0.0)
+                && p.0
+                    .uses()
+                    .any(|u| piece.0.uses().any(|w| w.edge().id() == u.edge().id()))
+        };
+        let mut joined: Option<usize> = None;
+        let mut kept: Vec<Vec<(Face<'_>, f64)>> = Vec::with_capacity(patches.len() + 1);
+        for patch in patches {
+            match joined {
+                Some(k) if patch.iter().any(shares) => {
+                    if let Some(first) = kept.get_mut(k) {
+                        first.extend(patch);
+                    }
+                }
+                None if patch.iter().any(shares) => {
+                    joined = Some(kept.len());
+                    kept.push(patch);
+                }
+                _ => kept.push(patch),
+            }
+        }
+        match joined.and_then(|k| kept.get_mut(k)) {
+            Some(first) => first.push(piece),
+            None => kept.push(vec![piece]),
+        }
+        patches = kept;
     }
-    Ok(pieces)
+    let mut solids = Vec::with_capacity(patches.len());
+    for one in &patches {
+        cx.stop.check().map_err(MakeError::from)?;
+        solids.push(moved_patch(one, step, cx)?);
+    }
+    Ok(solids)
 }
 
-/// The sign of `n . v` inside `face` (`n` its surface's normal), beyond a billionth of the
-/// speed (`sweep_envelope`'s `leads_by` test, without the material side): read at the
-/// face's inner points in turn until one decides; `None` where none does.
-fn sense(face: Face<'_>, v: Vec3) -> Option<f64> {
+/// The way the move carries `face` across itself at a point inside it, read at the face's
+/// inner points in turn until one decides beyond a billionth (`sweep_envelope`'s `leads_by`
+/// test, without the material side): `+1` towards the front of its surface's normal `n`, `-1`
+/// away. Under a slide by `v` the sign of `n . v`; under a turn the sign of the crossing rate
+/// `(p - origin) . (n x axis)` (relative to `p`'s distance from `origin`) times the angle's.
+/// `None` where no inner point decides.
+fn sense(face: Face<'_>, step: Move) -> Option<f64> {
     let s = face.surface();
-    let tol = 1e-9 * v.length();
+    let rate = |uv| {
+        let n = s.normal(uv, [Approach::Above; 2])?.as_vec();
+        Some(match step {
+            Move::Slide(v) => (n.dot(v), 1e-9 * v.length()),
+            Move::Turn {
+                origin,
+                axis,
+                angle,
+            } => {
+                let d = s.point(uv) - origin;
+                (d.dot(n.cross(axis)) * angle.signum(), 1e-9 * d.length())
+            }
+        })
+    };
     face.inner_uv()
         .into_iter()
         .chain(face.record().inner_uvs())
-        .filter_map(|uv| s.normal(uv, [Approach::Above; 2]))
-        .map(|n| n.as_vec().dot(v))
-        .find(|f| f.abs() > tol)
-        .map(f64::signum)
+        .filter_map(rate)
+        .find(|(f, tol)| f.abs() > *tol)
+        .map(|(f, _)| f.signum())
 }
 
 /// The solid the planar `face` sweeps turning by `angle` (positive) about the line through

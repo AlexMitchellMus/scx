@@ -770,6 +770,7 @@ dependencies = [
 name = "scx-repair"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-boolean",
  "scx-brep",
  "scx-check",
