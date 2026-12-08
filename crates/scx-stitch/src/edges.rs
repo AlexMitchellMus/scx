@@ -19,13 +19,14 @@ use std::collections::{BTreeMap, BinaryHeap};
 use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_brep::op::{Raise, Warning, WarningKind};
 use scx_brep::{
-    Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FitCause, Operand, Origin,
-    PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
+    Document, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, FinOrderError, FitCause,
+    Operand, Origin, PcurveWriteError, RegionId, ShellId, UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
+use scx_num::frame::Sense;
 use scx_num::invert::Inversion;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
@@ -620,7 +621,7 @@ impl Build<'_> {
                                     w
                                 })
                                 .collect();
-                            if u.sense == scx_num::frame::Sense::Reversed {
+                            if u.sense == Sense::Reversed {
                                 parts.reverse();
                             }
                             uses.extend(parts);
@@ -873,7 +874,9 @@ impl Build<'_> {
             }
             let near = f64::from_bits(allowance) + gone.0.reach;
             let (s, sides) = self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
-            shells.join(sides);
+            for pair in sides {
+                shells.join(pair);
+            }
             warnings.push(Warning {
                 entity: Entity::Edge(s),
                 kind: WarningKind::Coincident,
@@ -948,7 +951,7 @@ impl Build<'_> {
         stop: &Stop,
         warnings: &mut Vec<Warning>,
         raised: &mut Vec<Raise>,
-    ) -> Result<(EdgeId, [ShellId; 2]), StitchError> {
+    ) -> Result<(EdgeId, Vec<[ShellId; 2]>), StitchError> {
         let (s, a) = (pk.at, pg.at);
         let fins = |d: &scx_brep::Draft, e: EdgeId| {
             d.edge(e)
@@ -962,9 +965,10 @@ impl Build<'_> {
         if fa.is_empty() {
             return Err(eg.pending(EdgePending::Wire));
         }
-        if fs.len() + fa.len() > 2 {
-            return Err(ek.pending(EdgePending::Radial));
-        }
+        // More than two fins: the faces of `gone` go in among the kept edge's by angle once
+        // their pcurves are written ([`Self::radial`]), as the pin's glue puts a face into
+        // an edge's radial order (`edit_glue_edges`).
+        let radial = fs.len() + fa.len() > 2;
         // A face of one fin has one shell on both sides (`finish`'s sides rule).
         let shell = |d: &scx_brep::Draft, f: FaceId| -> Result<(ShellId, RegionId), StitchError> {
             let s = d
@@ -983,7 +987,7 @@ impl Build<'_> {
             return Err(StitchError::Defect(StitchDefect::Draft));
         };
         let ((s0, r0), (s1, r1)) = (shell(&self.draft, f0.face)?, shell(&self.draft, f1.face)?);
-        if r0 != r1 {
+        if !radial && r0 != r1 {
             // One shell cannot lie in two regions: the faces bound different spaces, which
             // only a face inside a solid operand gives.
             return Err(StitchError::Refused(StitchRefusal::RegionsMeet {
@@ -1041,7 +1045,11 @@ impl Build<'_> {
                 }
             }
             self.raise_edge(s, far, zone, warnings, raised)?;
-            return Ok((s, [s0, s1]));
+            return if radial {
+                self.radial((ek, eg), s, zone)
+            } else {
+                Ok((s, vec![[s0, s1]]))
+            };
         }
         let mut worst: Option<f64> = None;
         let cancelled = |c: &PcurveWriteError| {
@@ -1099,10 +1107,64 @@ impl Build<'_> {
                 worst = Some(worst.map_or(g, |w| w.max(g)));
             }
         }
+        let zone = doc.resolution().zone().mm();
         if let Some(far) = worst {
-            self.raise_edge(s, far, doc.resolution().zone().mm(), warnings, raised)?;
+            self.raise_edge(s, far, zone, warnings, raised)?;
         }
-        Ok((s, [s0, s1]))
+        if radial {
+            return self.radial((ek, eg), s, zone);
+        }
+        Ok((s, vec![[s0, s1]]))
+    }
+
+    /// The joined edge `s` of more than two fins put in radial order
+    /// ([`Draft::order_fins`](scx_brep::Draft::order_fins)), with the shells that meet
+    /// across each sector between two fins: a sector is one piece of space, so they are one
+    /// shell (the pin's `edit_glue_edges` merging the shells about a glued edge).
+    ///
+    /// # Errors
+    ///
+    /// [`EdgePending::Radial`] where two faces leave the edge alike to second order (no
+    /// order is proved); [`StitchRefusal::RegionsMeet`] where a sector lies between shells of
+    /// two regions (a face of one operand inside another's solid).
+    fn radial(
+        &mut self,
+        (ek, eg): (&SheetEdge<'_>, &SheetEdge<'_>),
+        s: EdgeId,
+        zone: f64,
+    ) -> Result<(EdgeId, Vec<[ShellId; 2]>), StitchError> {
+        let draft = || StitchError::Defect(StitchDefect::Draft);
+        self.draft
+            .order_fins(s, zone)
+            .map_err(|cause| match cause {
+                FinOrderError::Tied { .. } => ek.pending(EdgePending::Radial),
+                _ => draft(),
+            })?;
+        let fins: Vec<Fin> = self.draft.edge(s).ok_or_else(draft)?.fins().collect();
+        let after = |sense: Sense| match sense {
+            Sense::Forward => FaceSide::Front,
+            Sense::Reversed => FaceSide::Back,
+        };
+        let side = |d: &scx_brep::Draft,
+                    f: Fin,
+                    k: FaceSide|
+         -> Result<(ShellId, RegionId), StitchError> {
+            let sh = d.face(f.face).ok_or_else(draft)?.record().side(k);
+            Ok((sh, d.shell(sh).ok_or_else(draft)?.record().region))
+        };
+        let mut sectors = Vec::with_capacity(fins.len());
+        for (i, &fin) in fins.iter().enumerate() {
+            let next = fins.get((i + 1) % fins.len()).copied().ok_or_else(draft)?;
+            let (a, ra) = side(&self.draft, fin, after(fin.sense))?;
+            let (b, rb) = side(&self.draft, next, after(next.sense).other())?;
+            if ra != rb {
+                return Err(StitchError::Refused(StitchRefusal::RegionsMeet {
+                    edges: [(ek.operand(), ek.id), (eg.operand(), eg.id)],
+                }));
+            }
+            sectors.push([a, b]);
+        }
+        Ok((s, sectors))
     }
 }
 

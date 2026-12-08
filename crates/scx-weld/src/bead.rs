@@ -498,7 +498,9 @@ pub(crate) fn bead_cut(
                     room,
                 },
             );
-            if let Some(bead) = crate::carry::carried(sides, start, along, len, cx, &mut budget)? {
+            if let Some(bead) =
+                crate::carry::carried(sides, start, along, len, &[[0.0, len]], cx, &mut budget)?
+            {
                 return Ok(bead);
             }
         }
