@@ -226,7 +226,7 @@ pt-26ee1622dc272422#0 built sampled pin=built owed=RailBand
 pt-26f68e43ac5ed316#0 built - pin=built -
 pt-273d782601099a86#0 built - pin=built -
 pt-279bbc6fd03917da#0 built sampled pin=built owed=VanishingNet
-pt-27a2c0d4b7dd15a1#0 unsupported - pin=built blend_unbounded
+pt-27a2c0d4b7dd15a1#0 built - pin=built -
 pt-27df67a7ad206b58#0 built - pin=built -
 pt-27e0da6e3b34640f#0 built sampled pin=built owed=VanishingNet
 pt-27ecaf350faa7bad#0 refused - pin=refused plan_trace trace_ball_folds (the rolling ball of radius 0.7 folds over itself along the edge (its touch circles move back): a radius below 0.6728437646717337 fits)
@@ -249,7 +249,7 @@ pt-2985691aec7773d5#0 built - pin=built -
 pt-29d2d702fc2526f6#0 built - pin=built -
 pt-2a1a0576cb9af340#0 built - pin=built -
 pt-2a20d377ab1d1251#0 built sampled pin=built owed=PinRetry
-pt-2a25c71a3c220fb4#0 unsupported - pin=built blend_unbounded
+pt-2a25c71a3c220fb4#0 built - pin=built -
 pt-2a34a28ecae620c8#0 built - pin=built -
 pt-2a414a0ca87b806d#0 refused - pin=refused blend_too_large
 pt-2a4de425577e800a#0 built - pin=built -
