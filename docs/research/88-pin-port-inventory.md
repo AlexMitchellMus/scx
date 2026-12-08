@@ -63221,10 +63221,24 @@ On 16 SolidCraft extracts:
   - Cube (2, 2, 3): main 54.16e9 (the setback fill), now 0.876e9 (62x fewer). The pin takes 0.525e9, so scx is 1.67x the pin.
   - Corners the saddle declines run the saddle scan only: (2, 2, 2) ball 9.04e6 -> 9.05e6 (+5e3), and (2, 3, 4) setback 61.683e9 -> 61.683e9 (+6e3).
 - **Census.** blend_replay (all) and t_rig fillets/: no line moves, either from the saddle passes or from the tight fix.
+  - blend_replay's drafted-spline step corner (0.5, 0.5, K, all concave) is re-captured against the current pin: its probe at ba1011fe0d takes the saddle passes too, giving 13 faces (the 303f928276 pin's one-pass setback gave 18), and scx matches its volumes within 1e-9.
+  - fillets pin_tests, re-blessed:
+    - About 40 rows lose their differs (now equal to the pin).
+    - Five ScxRetry rows are now exact, and pt-66197eec goes from sampled to truth.
+    - pt-4e7148cb goes from refused to built exact.
+    - pt-546daa1e and pt-a3c4a19f go from refused to built Sampled RailBand.
+    - pt-747b9a60 goes from failed to refused blend_too_large.
+    - The pt-070317a7 line is left as main has it (PF2280, a main-wide move this branch does not own).
+  - 16 rows go from exact to Sampled RailBand: the pin test `same_convexity_valence3_unequal_radii_exact_corners`, kites with R < r and a pocket.
+    - The new bodies match the pin and Pappus; the old exact-tagged ones were the setback, 1e-4..1e-2 off.
+    - The record is Sampled because for R < r, pass 2 fills the arc with the tight patch, so the two pair-piece rounds are two chains that share no vertex.
+    - Their straight rails on the shared face come within the band prune's reach, and `bands_clear` reads them at samples (the PF1940 site).
+    - PF2286 (tier P) owes the closed form for a straight rail against a straight band.
+    - The rows: 0f9096fb11969558 186afd8434ea1115 3f6b12ca506f4361 44a9ac321149d726 5d15dafa28871b8e 5dc59f2019e81603 5dfe25dc6faa0d9b 616cfdd339c208c2 63c9730d5caefe57 6431e16cd9777ac8 9ecde5ae981c34e9 a49c343304c7d40f aac9a175300f2db0 b77293b139cc8232 bff6e1ecb2035e58 cb52cc8dd37b5b7d.
 - **Tests.**
   - Added `mixed_saddle::{notch_corners_are_exact_tori, boss_corners_past_the_fold_are_exact_tori, same_convexity_kite_corners, cube_corner_with_an_equal_pair_is_an_exact_torus, pocket_corners_build}`.
   - Added `boss_corner_below_the_fold_meets_pappus`, ignored on PF2253.
   - Added `tight_on_wall_edge::a_rail_end_on_its_wall_s_edge_is_on_the_wall` (refused on main).
   - Added unit tests: the pin's five `mixed_saddle_plan` tests (the mismatched-sizes one is not portable: an scx ask holds one size) and the fold test.
   - Removed: none.
-- sampled: none. retries: none (the passes are chosen from the plan up front, never after a refusal). slow-downs: none measured (the scan is +5e3 instructions on declined corners). solidcore bugs: none. pin-shape: none.
+- sampled: `RailBand` on R < r saddle corners (the existing PF1940 site, reached now that the pair's rounds are two chains beside the tight patch): 16 pin_tests rows as above, closed form owed on PF2286. retries: none (the passes are chosen from the plan up front, never after a refusal). slow-downs: none measured (the scan is +5e3 instructions on declined corners). solidcore bugs: none. pin-shape: none.
