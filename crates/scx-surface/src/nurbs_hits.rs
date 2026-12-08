@@ -51,9 +51,14 @@
 //!   and the stretch within `tol` bounded by the slope), or turning (`delta'` holds 0 and
 //!   either `delta` is within `tol` over all of it or its curve length is down to the floor:
 //!   a possible turning point). A foot that leaves the patch is followed to the floor; one
-//!   that leaves the surface's extent marks an edge. A curve lying along the patch's edge
-//!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
-//!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
+//!   that leaves the surface's extent marks an edge. A foot box wholly within the coincidence
+//!   of a side of the extent, read in the uv ([`crate::no_width`]), is kept as on the side,
+//!   not dropped as past it (row PF2008): an arc tangent to the surface along the extent's
+//!   edge line is found whichever way its feet round across the side. The edge mark stays
+//!   the extent's own: where the feet lie on the side the touch reads as an overlap about it
+//!   (an edge rule from the foot's motion across the side is PF2048). A curve lying along
+//!   the patch's edge within `tol` stops being cut where `|delta|` plus its feet's reach
+//!   past the patch is within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
@@ -83,6 +88,7 @@
 use core::cmp::Ordering;
 use core::convert::Infallible;
 use core::f64::consts::TAU;
+use std::sync::OnceLock;
 
 use scx_algo::error::{SolveError, SolveFailure};
 use scx_algo::global_solve::{
@@ -110,6 +116,7 @@ use scx_nurbs_surface::{About, Boundary, NurbsSurface, ParamAxis};
 use crate::error::SurfaceError;
 use crate::hull::Hulls;
 use crate::intersect::{Contact, CurveSurfaceHit};
+use crate::no_width;
 use crate::nurbs_invert;
 use crate::surface::{Surface, nurbs_normal};
 use crate::trim_image::KNOT_RANGE_SLACK;
@@ -786,6 +793,8 @@ fn nurbs_pieces(c: &Curve, range: Ivl) -> Vec<(Ivl, Option<Extent3d>)> {
 #[derive(Debug, Clone, Copy)]
 struct Job {
     hull: usize,
+    /// Its place in [`Search::jobs`] (and [`Search::slack`]).
+    index: usize,
     clip: [Ivl; 2],
     span: [usize; 2],
 }
@@ -1004,6 +1013,9 @@ struct Search<'a> {
     pending: Vec<Pending>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
+    /// The coincidence in the uv over each job's clip ([`no_width::slack`]): a foot within it
+    /// of a side of the extent is on that side ([`Search::on_clip`]). Taken when first asked.
+    slack: Vec<OnceLock<f64>>,
 }
 
 impl<'a> Search<'a> {
@@ -1039,6 +1051,7 @@ impl<'a> Search<'a> {
             };
             jobs.push(Job {
                 hull: k,
+                index: 0,
                 clip: [
                     Ivl::new(part.x_min(), part.x_max()),
                     Ivl::new(part.y_min(), part.y_max()),
@@ -1048,6 +1061,10 @@ impl<'a> Search<'a> {
             boxes.push(b);
         }
         merge_slivers(n, &mut jobs, &mut boxes);
+        for (i, j) in jobs.iter_mut().enumerate() {
+            j.index = i;
+        }
+        let slack = jobs.iter().map(|_| OnceLock::new()).collect();
         let all = boxes.iter().copied().reduce(Extent3d::union)?;
         let (range, closed) = range(c, ce, &all)?;
         let pieces = nurbs_pieces(c, range);
@@ -1073,6 +1090,7 @@ impl<'a> Search<'a> {
             hulls,
             clip: clip_ivl,
             tol,
+            slack,
             floor: FLOOR_TOLS * tol,
             stop,
             step_cost: [ParamAxis::U, ParamAxis::V]
@@ -1686,8 +1704,9 @@ impl<'a> Search<'a> {
                     // The feet of `T` lie in `k`: none in `U x V` where `k` misses it, so the
                     // box holds nothing, but the feet in `k` are another box's to analyse
                     // (row `PT45d`: marking `y` proved there skipped that box, and a curve
-                    // grazing the surface within `tol` lost its touch).
-                    if meets(&k, &[u, v]) {
+                    // grazing the surface within `tol` lost its touch). Feet within the
+                    // coincidence past a side of the extent are on it (`on_clip`, PF2008).
+                    if meets(&k, &[u, v]) || meets(&k, &self.on_clip(job, [u, v])) {
                         self.pending.push(Pending {
                             job: *job,
                             y,
@@ -1993,7 +2012,10 @@ impl<'a> Search<'a> {
             let [gu, gv] = grow(&k);
             let [yu, yv] = y;
             let sub = [meet(yu, gu), meet(yv, gv)];
-            if !meets(&k, &job.clip) {
+            // A foot box past the clip is kept only where it lies wholly within the
+            // coincidence of an extent side (on the side, PF2008); one that only reaches
+            // into that band may lie past it and is dropped, as before.
+            if !meets(&k, &job.clip) && !within(&k, &self.on_clip(job, job.clip)) {
                 continue;
             }
             let tm = t.mid();
@@ -2188,6 +2210,34 @@ impl<'a> Search<'a> {
                         && knots.iter().skip(i).take_while(|&&q| q == x).count() >= p
                 })
             })
+    }
+
+    /// `c` with each side that lies on a side of the clip moved out by the coincidence in the
+    /// uv there (a part of no width, [`no_width::slack`], as `scx-ssi` takes a piece's
+    /// extent): a foot box wholly that far past the extent's side is on the side, not past it.
+    /// So a curve that touches the surface along the extent's edge line is not lost where its
+    /// feet round past the side (row PF2008: an arc at order 2 to a wall along its bottom edge,
+    /// its feet at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
+    fn on_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
+        // perf: one enclosure of the patch's partials over a job's clip per search, taken only
+        // where a foot's box passes a side of its job's clip.
+        let slack = || {
+            let [ju, jv] = job.clip;
+            Extent2d::from_bounds(ju.lo, jv.lo, ju.hi, jv.hi)
+                .map_or(0.0, |e| no_width::slack(self.n, &e, self.tol))
+        };
+        let r = self
+            .slack
+            .get(job.index)
+            .map_or_else(slack, |cell| *cell.get_or_init(slack));
+        let grow = |x: Ivl, side: Ivl| {
+            let lo = if x.lo <= side.lo { x.lo - r } else { x.lo };
+            let hi = if x.hi >= side.hi { x.hi + r } else { x.hi };
+            Ivl::new(lo, hi)
+        };
+        let [cu, cv] = c;
+        let [su, sv] = self.clip;
+        [grow(cu, su), grow(cv, sv)]
     }
 
     /// Whether the curve over a piece whose feet lie in `k`, with `delta` enclosed, is within

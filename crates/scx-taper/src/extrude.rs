@@ -130,10 +130,12 @@ pub fn span_along(frame: &Frame, direction: Vec3, distance: Length) -> Result<Sp
 }
 
 /// Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z
-/// axis to `span.end`, every wall leaning by `taper.angle`.
+/// axis to `span.end`, every wall leaning by `taper.angle`. At angle 0 exactly it is the
+/// straight extrusion ([`scx_make::extrude`]), as the pin routes an undrafted profile.
 ///
 /// # Errors
 ///
+/// - At angle 0, [`TaperError::Straight`] with the straight extrusion's cause.
 /// - Refused: [`TaperRefusal::AngleOutOfRange`] unless `|angle| < π/2`;
 ///   [`TaperRefusal::Resolution`] for a region built at another resolution than `doc`'s;
 ///   [`TaperRefusal::Span`] for heights not finite or not more than the resolution apart;
@@ -172,6 +174,9 @@ pub fn extrude(
             floor,
         }));
     }
+    if taper.angle == 0.0 {
+        return straight(region, frame, span, cx);
+    }
     let draft = Draft::new(taper.angle)
         .map_err(|_| TaperError::Refused(TaperRefusal::AngleOutOfRange { angle: taper.angle }))?;
     // A drafted profile reads a cubic within the zone of its chord as that line, as the pin's
@@ -201,6 +206,30 @@ pub fn extrude(
     Ok(Made {
         body: b.w.finish()?,
         faces,
+    })
+}
+
+/// [`extrude`] at angle 0: the straight extrusion, [`scx_make::extrude`] of the region as
+/// given, as the pin's `extrude` routes an undrafted profile (`solidcore-sweep`
+/// `sweep::extrude::extrude`: no draft, `create_linear_sweep`; the ops edge's `draft != 0.0`).
+/// No corner rule applies and no cubic is read as its chord (that read is the drafted
+/// profile's). The one end cap is [`TaperFaces::ends`]' only face; there are no corners.
+fn straight(
+    region: &Region,
+    frame: &Frame,
+    span: Span,
+    cx: &mut Cx<'_>,
+) -> Result<Made<TaperFaces>, TaperError> {
+    let made = scx_make::extrude(region, frame, span, cx).map_err(TaperError::Straight)?;
+    let f = made.faces;
+    Ok(Made {
+        body: made.body,
+        faces: TaperFaces {
+            start: f.start,
+            ends: vec![f.end],
+            walls: f.walls,
+            corners: Vec::new(),
+        },
     })
 }
 

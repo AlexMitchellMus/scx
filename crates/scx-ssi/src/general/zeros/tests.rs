@@ -415,3 +415,88 @@ fn box_groups_are_the_every_pair_groups() {
     assert_eq!(at(0.0), (300..320).collect::<Vec<_>>());
     assert_eq!(at(1e-3), (300..321).collect::<Vec<_>>());
 }
+
+/// The flat unit square `(u, v, 0)` as a bilinear NURBS surface.
+fn flat_square() -> Surface {
+    let kv = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(kv(), kv(), Net::new(2, 2, pts).unwrap(), None).unwrap(),
+    ))
+}
+
+/// A field zero along the rim `u = 0` of the traced square, `s (1 + s) (1 + t)`, positive
+/// inside: [`trace_zeros`] refuses it by name (`AlongRim`); [`trace_zeros_on_rim`] answers it
+/// as one span of that side over the whole of `v`, every zero within an eighth of the
+/// tolerance of it, and no chain. A field crossing the rim at one simple zero, `s - 1/2 + t`,
+/// gives a chain and no span from both.
+#[test]
+fn a_field_zero_along_the_rim_is_a_rim_span() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-6);
+    // s + s^2 = [0, 1/2, 2] times 1 + t = [1, 2].
+    let along = field([[0.0, 0.0], [0.5, 1.0], [2.0, 4.0]], 0.0);
+    let plain = trace_zeros(
+        &s,
+        &over,
+        [(over, along.clone())],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(plain.why, StallWhy::AlongRim);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, along)],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(got.chains.is_empty(), "{:?}", got.chains);
+    let [rim] = got.rims.as_slice() else {
+        panic!("{:?}", got.rims);
+    };
+    assert_eq!(rim.side, RimSide::ULow);
+    assert_eq!((rim.along.min(), rim.along.max()), (0.0, 1.0));
+    assert!(rim.strip <= 0.125 * tol.mm(), "{}", rim.strip);
+    assert!(
+        rim.speed.iter().all(|&j| (1.0..1.0 + 1e-9).contains(&j)),
+        "{:?}",
+        rim.speed
+    );
+    // s - 1/2 + t over (2, 1): [-1/2, 1/2; 0, 1; 1/2, 3/2].
+    let crossing = field([[-0.5, 0.5], [0.0, 1.0], [0.5, 1.5]], 0.0);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, crossing.clone())],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((got.chains.len(), got.rims.len()), (1, 0));
+    let plain = trace_zeros(
+        &s,
+        &over,
+        [(over, crossing)],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(plain, got.chains);
+}

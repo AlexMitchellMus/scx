@@ -2534,11 +2534,10 @@ const FE_PIN: &str = "feature_executive_pin.json";
 /// solids), each run once by the pin and written with its outcome to [`FE_PIN`], replayed
 /// through [`scx_local::defeature`]: the base's volume after the call against the pin's
 /// (`match-pin`), a refusal where the pin's `do_defeature` fails (`refused-by-name`), and the
-/// kept features against the pin's. One rebuild for every loop and the feature body taken as
-/// the difference of the two bodies ([`scx_local::separate`]) are what scx has (rows
-/// `add_feature*`, ruled 12-05): a script with per-loop types or a mixed pair, its base
-/// `RebuildBrepType::None` or `FromOtherBrep`, or its feature `ExtendSurface` or `None`, is
-/// not replayed, owed by PF1184; so are scripts that put attributes on the solid first.
+/// kept features against the pin's. One rebuild for every loop is what scx has (rows
+/// `add_feature*`, ruled 12-05): a script with per-loop types, or a feature `PlanarCap` under
+/// a base other than `PlanarCap`, is not replayed, owed by PF1184; so are scripts that put
+/// attributes on the solid first.
 fn executive_fixture_cases(cs: &mut Vec<Case>) {
     let path = format!(
         "{}/tests/data/defeature-inputs/{FE_PIN}",
@@ -2582,14 +2581,17 @@ fn fe_rebuild(base: u64, feat: u64) -> Option<(Rebuild, FeatureBody)> {
         0 => Rebuild::None,
         1 => Rebuild::PlanarCap,
         2 => Rebuild::Extend,
+        3 => Rebuild::FromFeature,
         _ => return None,
     };
     match (base, feat) {
         // the feature's body from the base's patch, or capped by the same planes
         (_, 3) | (Rebuild::PlanarCap, 1) => Some((base, FeatureBody::FromBase)),
-        // the feature's body left open; an open base's patch is empty, so FromOther is too
+        // the feature's body left open
         (_, 0) => Some((base, FeatureBody::Open)),
-        // the feature's own surfaces extended: ext_surface_rebuild (PF1239)
+        // the feature's own surfaces extended (ext_surface_rebuild on the feature B-rep)
+        (_, 2) => Some((base, FeatureBody::Extended)),
+        // the feature capped by planes under another base patch: owed (PF1184)
         _ => None,
     }
 }
@@ -2631,10 +2633,12 @@ const FE_ON_PURPOSE: &[(&str, &str)] = &[
 /// base less the four voids it counted as material instead of taking off, `8 pi 2.1^2 18`
 /// (each void is a cylinder of radius 2.1 and length 18): the opened input's certified volume
 /// plus the pin's feature volume, which holds no void, gives the same to 1e-9. Its `feat_rb0`
-/// variant changes only how the feature body is rebuilt, so its base has the same truth.
+/// and `feat_rb2` variants change only how the feature body is rebuilt, so their base has the
+/// same truth.
 const FE_TRUTH: &[(&str, f64)] = &[
     ("extended_surface_9_Platte", 1_335_386.464_174_251),
     ("extended_surface_9_Platte_feat_rb0", 1_335_386.464_174_251),
+    ("extended_surface_9_Platte_feat_rb2", 1_335_386.464_174_251),
     ("ext_dist_0.0_box_with_large_fillet", 1000.0),
     ("ext_dist_0.001_box_with_large_fillet", 1000.0),
     ("single_face_box_with_large_fillet_1", 860.972_173_143_980_4),
