@@ -15,7 +15,7 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-use scx_algo::bernstein::Bernstein2;
+use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -183,11 +183,10 @@ fn exact_field(net: &Net, f: &Frame, sign: f64, shape: Shape, s: &Rat, t: &Rat) 
     }
 }
 
-/// Every kind's form, in a tilted frame and both senses, over a tilted plane's net and a
-/// cylinder's quarter-arc net: at 25 dyadic `(s, t)` the computed field is within its
-/// bound of the exact one, and the bound is not vacuous.
-#[test]
-fn the_field_is_within_its_bound_of_the_exact_rationals() {
+/// Every kind's form, in a tilted frame and both senses (with the frame and sign the exact
+/// field takes), and a tilted plane's net and a cylinder's quarter-arc net.
+#[allow(clippy::type_complexity)]
+fn forms_and_nets() -> (Vec<(Surface, Frame, f64, Shape)>, [(Surface, Extent2d); 2]) {
     let o = [0.25, -0.5, 0.75];
     let mut forms = Vec::new();
     for sense in [Sense::Forward, Sense::Reversed] {
@@ -225,14 +224,21 @@ fn the_field_is_within_its_bound_of_the_exact_rationals() {
             rect(0.25, -1.0, 2.0 * FRAC_PI_2 - 0.5, 2.0),
         ),
     ];
+    (forms, nets)
+}
+
+/// Checks `make`'s field of each form over each net (`forms_and_nets`) against the exact
+/// one at 25 dyadic `(s, t)`: within its bound, the bound no more than `rel` of its size.
+fn within_the_exact_rationals(make: impl Fn(&Implicit, &Net) -> Bounded, rel: f64) {
+    let (forms, nets) = forms_and_nets();
     let ts = [0.0, 0.25, 0.375, 0.8125, 1.0];
     for (ns, ne) in &nets {
         let net = Net::of(ns, ne).unwrap();
         for (fs, f, sign, shape) in &forms {
             let form = Implicit::of(fs).unwrap();
-            let g = form.field(&net).unwrap();
+            let g = make(&form, &net);
             let size = g.f.max_abs_coefficient();
-            assert!(g.err <= 1e-12 * size.max(1.0), "{} {size}", g.err);
+            assert!(g.err <= rel * size.max(1.0), "{} {size}", g.err);
             let bound = rat(g.err);
             for s in ts {
                 for t in ts {
@@ -245,6 +251,80 @@ fn the_field_is_within_its_bound_of_the_exact_rationals() {
             }
         }
     }
+}
+
+/// Every kind's form over each net: the computed field is within its bound of the exact
+/// one, and the bound is not vacuous.
+#[test]
+fn the_field_is_within_its_bound_of_the_exact_rationals() {
+    within_the_exact_rationals(|form, net| form.field(net).unwrap(), 1e-12);
+}
+
+/// The field made about a point (row PF2043, [`Implicit::field_about`]) is the same exact
+/// polynomial: within its bound of the exact field, about the net's middle and about a
+/// point off it and off the form's surface.
+#[test]
+fn the_field_about_a_point_is_within_its_bound_of_the_exact_rationals() {
+    for off in [[0.0; 3], [0.375, -1.25, 2.5]] {
+        within_the_exact_rationals(
+            |form, net| {
+                let w = net.w.eval(0.5, 0.5);
+                let p = core::array::from_fn(|k| net.h[k].eval(0.5, 0.5) / w + off[k]);
+                form.field_about(net, p).unwrap()
+            },
+            1e-11,
+        );
+    }
+}
+
+/// About a point of the patch, over a small net there, the field's bound is of the net's
+/// own size: for a sphere tangent to a cylinder (Viviani's node, research 73 §26.2 decision
+/// 7) the plain field's rounding is of the form's size (`r^2`), about the node it is
+/// millions of times smaller.
+#[test]
+fn the_field_about_a_point_rounds_at_the_nets_size() {
+    let sphere = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    // The node at (2, 0, 0) is the cylinder's `u = pi`, `v = 0` (a knot of its NURBS form).
+    let cyl = Surface::Cylinder(
+        Cylinder::new(
+            frame([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+            mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let form = Implicit::of(&sphere).unwrap();
+    // As the SM0 case takes it: the cylinder's NURBS form, a piece beside the node.
+    let (cyl, _) = nurbs(&cyl, rect(0.0, -2.5, TAU, 2.5));
+    let h = 1.0 / 4096.0;
+    let uv = rect(
+        core::f64::consts::PI,
+        -h,
+        core::f64::consts::PI + 2.0 * h,
+        h,
+    );
+    let net = Net::of(&cyl, &uv).unwrap();
+    let plain = form.field(&net).unwrap();
+    let w = net.w.eval(0.5, 0.5);
+    let p = core::array::from_fn(|k| net.h[k].eval(0.5, 0.5) / w);
+    let about = form.field_about(&net, p).unwrap();
+    assert!(
+        about.err * 1e6 < plain.err,
+        "{} vs {}",
+        about.err,
+        plain.err
+    );
+    assert!(
+        about.err < 1e-12 * about.f.max_abs_coefficient(),
+        "{about:?}"
+    );
 }
 
 /// The public value and gradient over a box in space (row `BL7a`'s crossing test): at a
@@ -1724,25 +1804,22 @@ fn node_cases() -> Vec<(Case, Point3)> {
 }
 
 /// A figure eight is traced with a crossing node at its node, the branches meeting there
-/// and holding to the truth as any branch does; or it is refused as unresolved at the node.
-/// Both of the torus's figure eights are traced (row PF1102: the node's square is a proved
-/// crossing touch); Viviani's may still be refused (73 §26: `g`'s rounding is fixed while
-/// its signal near a node shrinks as the square of the distance, so the saddle cells within
-/// reach of the rounding span more than the coincidence). A span that ends at a node keeps the node's bound (the
+/// and holding to the truth as any branch does. Both of the torus's figure eights (row
+/// PF1102: the node's square is a proved crossing touch) and Viviani's (row PF2043: before
+/// it, `g`'s rounding, fixed while its signal near the node shrinks as the square of the
+/// distance, left the saddle squares within the rounding wider than the coincidence and the
+/// node was refused, 73 §26; the band squares' field is now made about each, its rounding of
+/// their size). A span that ends at a node keeps the node's bound (the
 /// march's certifier concedes such a span its distance to the node once it is within 256
 /// coincidences, `certify.rs` `near`: no Krawczyk test runs at a node), so the
 /// certificates may reach that far; the curve itself is held on both closed-form surfaces
 /// within the accuracy (the torus's: 1.04e-7 at worst, away from the node).
 #[test]
-fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
+fn the_field_path_answers_the_sm0_nodes() {
     let near = 256.0 * zone().mm();
     for (case, at) in node_cases() {
         let t = match trace(&case.pair, &mut Budget::unlimited()) {
             Ok(t) => t,
-            Err(SsiError::Unresolved { at: p, .. }) if case.name == "viviani" => {
-                assert!(dist(p, at) <= 1e-5, "{}: refused at {p:?}", case.name);
-                continue;
-            }
             Err(e) => panic!("{}: {e:?}", case.name),
         };
         let crossings: Vec<_> = t

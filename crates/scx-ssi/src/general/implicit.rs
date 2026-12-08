@@ -28,6 +28,8 @@ use std::sync::Arc;
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::certified::gamma;
+use scx_num::eft;
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -262,6 +264,145 @@ impl Implicit {
                 sq(&s)?.sub(&t).ok()?
             }
             Shape::Fitted { form, .. } => composed(form, [&lx, &ly, &lz, &w])?,
+        };
+        g.is_finite().then_some(g)
+    }
+
+    /// The field of [`Self::field`] over `net`, expanded about the point `p` (row `PF2043`):
+    /// with `c = M (p - O)` and `Z = M (H - p W)`, so that `y W = c W + Z` exactly,
+    ///
+    /// `G = sum_j W^(k-j) T_j(Z)`, `T_j` the `j`-th Taylor term of `f0` at `c`.
+    ///
+    /// It is the same polynomial as [`Self::field`]'s, but its rounding is of the size of
+    /// its own coefficients, not the form's: [`Self::field`] cancels terms of the size of
+    /// `r^2` (a sphere's `|y|^2 - r^2 W^2`), whose rounding at the tangent node of a sphere
+    /// and a cylinder (Viviani's curve) spans 2.7e-6 about the node (research 73 §26.2
+    /// decision 7). Here `H - p W` is one fused multiply-add per coefficient, small where
+    /// the net lies near `p`, and the Taylor coefficients at `c` (`f0(c)`, its gradient and
+    /// the higher terms') are computed exactly ([`Expansion`]) and each enclosed to a few
+    /// units in its last place. `None` for a fitted form, past the Bernstein limit or where
+    /// a value is not finite.
+    pub(crate) fn field_about(&self, net: &Net, p: [f64; 3]) -> Option<Bounded> {
+        let w = Bounded::exact(net.w.clone());
+        let (du, dv) = net.w.degrees();
+        let mut d = Vec::with_capacity(3);
+        for (h, o) in net.h.iter().zip(p) {
+            if h.degrees() != (du, dv) {
+                return None;
+            }
+            let c: Vec<f64> = h
+                .coefficients()
+                .iter()
+                .zip(net.w.coefficients())
+                .map(|(x, w)| eft::fma(-o, *w, *x))
+                .collect();
+            let f = Bernstein2::new(du, dv, c).ok()?;
+            let err = up(gamma(1) * f.max_abs_coefficient());
+            d.push(Bounded { f, err });
+        }
+        let [d0, d1, d2] = <[Bounded; 3]>::try_from(d).ok()?;
+        let local = |m: &[f64; 3]| -> Option<Bounded> {
+            let [a, b, c] = *m;
+            d0.scale(a).add_scaled(&d1, b).ok()?.add_scaled(&d2, c).ok()
+        };
+        let [mx, my, mz] = &self.rows;
+        let z = [local(mx)?, local(my)?, local(mz)?];
+        // `c = M (p - O)`, exactly.
+        let c = self.rows.map(|m| {
+            m.iter()
+                .zip(p.iter().zip(self.origin))
+                .fold(Expansion::default(), |s, (a, (x, o))| {
+                    s.add(&Expansion::difference(*x, o).mul(&Expansion::of(*a)))
+                })
+        });
+        let k = self.degree();
+        let mut wp = vec![Bounded::exact(Bernstein2::constant(1.0)), w.clone()];
+        for _ in 2..=k {
+            let next = wp.last()?.mul(&w).ok()?;
+            wp.push(next);
+        }
+        let power = |j: usize| wp.get(j);
+        let sq = |b: &Bounded| b.mul(b).ok();
+        let sum = |terms: &[Bounded]| -> Option<Bounded> {
+            let (first, rest) = terms.split_first()?;
+            rest.iter().try_fold(first.clone(), |s, t| s.add(t).ok())
+        };
+        // `sum_i x_i Z_i` for exact `x_i`.
+        let dot = |x: &[Expansion; 3]| -> Option<Bounded> {
+            let [a, b, e] = x;
+            let [z1, z2, z3] = &z;
+            sum(&[times(z1, a)?, times(z2, b)?, times(z3, e)?])
+        };
+        let [z1, z2, z3] = &z;
+        let radial = || sq(z1)?.add(&sq(z2)?).ok();
+        let ex = Expansion::of;
+        let two = ex(2.0);
+        let [c1, c2, c3] = &c;
+        let c_radial = c1.mul(c1).add(&c2.mul(c2));
+        // `f0(c)`, `grad f0(c)` and the term of order 2 and up.
+        let (f0, grad, higher) = match &self.shape {
+            Shape::Plane => (c3.clone(), [ex(0.0), ex(0.0), ex(1.0)], None),
+            &Shape::Cylinder { r } => (
+                c_radial.sub(&ex(r).mul(&ex(r))),
+                [two.mul(c1), two.mul(c2), ex(0.0)],
+                Some(radial()?),
+            ),
+            &Shape::Sphere { r } => (
+                c_radial.add(&c3.mul(c3)).sub(&ex(r).mul(&ex(r))),
+                [two.mul(c1), two.mul(c2), two.mul(c3)],
+                Some(radial()?.add(&sq(z3)?).ok()?),
+            ),
+            &Shape::Cone { r, k: slope } => {
+                let rho = ex(r).add(&ex(slope).mul(c3));
+                let k2 = ex(slope).mul(&ex(slope));
+                let quad = radial()?.sub(&times(&sq(z3)?, &k2)?).ok()?;
+                (
+                    c_radial.sub(&rho.mul(&rho)),
+                    [
+                        two.mul(c1),
+                        two.mul(c2),
+                        two.mul(&ex(slope)).mul(&rho).neg(),
+                    ],
+                    Some(quad),
+                )
+            }
+            &Shape::Torus { big, small } => {
+                // f0 = s^2 - 4 R^2 rho, s = |y|^2 + R^2 - r^2, rho = y1^2 + y2^2; at y = c + z,
+                // s = s_c + 2 c.z + |z|^2: the terms of order 2, 3 and 4 in z.
+                let r2 = ex(big).mul(&ex(big));
+                let s_c = c_radial
+                    .add(&c3.mul(c3))
+                    .add(&r2)
+                    .sub(&ex(small).mul(&ex(small)));
+                let four_r2 = ex(4.0).mul(&r2);
+                let four_s = ex(4.0).mul(&s_c);
+                let eight_r2 = ex(8.0).mul(&r2);
+                let grad = [
+                    four_s.mul(c1).sub(&eight_r2.mul(c1)),
+                    four_s.mul(c2).sub(&eight_r2.mul(c2)),
+                    four_s.mul(c3),
+                ];
+                let cz = dot(&c)?;
+                let zz = radial()?.add(&sq(z3)?).ok()?;
+                let order2 = sum(&[
+                    times(&zz, &two.mul(&s_c))?,
+                    sq(&cz)?.scale(4.0),
+                    times(&radial()?, &four_r2.neg())?,
+                ])?
+                .mul(power(2)?)
+                .ok()?;
+                let order3 = cz.mul(&zz).ok()?.scale(4.0).mul(power(1)?).ok()?;
+                let order4 = sq(&zz)?;
+                let f0 = s_c.mul(&s_c).sub(&four_r2.mul(&c_radial));
+                (f0, grad, Some(sum(&[order2, order3, order4])?))
+            }
+            Shape::Fitted { .. } => return None,
+        };
+        let order0 = times(power(k)?, &f0)?;
+        let order1 = dot(&grad)?.mul(power(k - 1)?).ok()?;
+        let g = match higher {
+            Some(h) => sum(&[order0, order1, h])?,
+            None => order0.add(&order1).ok()?,
         };
         g.is_finite().then_some(g)
     }
@@ -568,4 +709,12 @@ fn composed(form: &Fitted, [lx, ly, lz, w]: [&Bounded; 4]) -> Option<Bounded> {
         });
     }
     sum
+}
+
+/// `x b` for an exact `x`: the double nearest it, within a few units in its last place
+/// ([`Expansion::quotient`]), the rest carried into the bound. `None` where it is not finite.
+fn times(b: &Bounded, x: &Expansion) -> Option<Bounded> {
+    let v = x.quotient(&Expansion::of(1.0));
+    let rad = up(gamma(4) * v.abs());
+    (v.is_finite() && rad.is_finite()).then(|| scale_inexact(b, v, rad))
 }

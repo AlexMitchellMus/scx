@@ -408,11 +408,32 @@ pub fn contraction<T: KNumber, const N: usize>(
                 c = c - jkj.scaled(yik);
             }
             *cij = c;
-            row = round_up(row + c.hull().mag());
+            row = round_up(row + mag_or_nan(c.hull()));
         }
-        q = cmax(q, row);
+        q = worst(q, row);
     }
     (cm, q)
+}
+
+/// `|x|`, or NaN where either end of `x` is NaN: [`Ivl::mag`] keeps a NaN only at its low
+/// end, so an entry with no bound must not read as a bounded one (row PF2066).
+fn mag_or_nan(x: Ivl) -> f64 {
+    if x.lo.is_nan() || x.hi.is_nan() {
+        f64::NAN
+    } else {
+        x.mag()
+    }
+}
+
+/// The larger of the norm so far `q` and a row's sum, NaN once either is: `cmax` keeps a NaN
+/// only on its left, so a NaN row after a finite one would be dropped and a contraction with
+/// an unbounded row could read as proved (row PF2066). A NaN `q` fails every `q < 1` test.
+fn worst(q: f64, row: f64) -> f64 {
+    if q.is_nan() || row.is_nan() {
+        f64::NAN
+    } else {
+        cmax(q, row)
+    }
 }
 
 /// The column scales of a Jacobian `jm` (rows: equations, columns: unknowns): `d_j = 1 /
@@ -450,9 +471,9 @@ pub fn scaled_contraction<T: KNumber, const N: usize>(c: &[[T; N]; N], d: &[f64;
     for (ci, &di) in c.iter().zip(d) {
         let mut row = 0.0_f64;
         for (cij, &dj) in ci.iter().zip(d) {
-            row = round_up(row + round_up(cij.hull().mag() * round_up(dj / di)));
+            row = round_up(row + round_up(mag_or_nan(cij.hull()) * round_up(dj / di)));
         }
-        q = cmax(q, row);
+        q = worst(q, row);
     }
     q
 }
@@ -1012,6 +1033,44 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 1);
         assert!(p.root[0].lo <= 2.0_f64.sqrt() && 2.0_f64.sqrt() <= p.root[0].hi);
+    }
+
+    /// Row PF2066: an entry of `C` with no bound (a NaN end) gives its row no bound, so the
+    /// norm is NaN (no proof) wherever that row lies. Before, `cmax` dropped a NaN row met
+    /// after a finite one (and `Ivl::mag` a NaN at the high end), and a `C` with an unbounded
+    /// second row read as contracting by 0.5. Over intervals a NaN Jacobian entry already
+    /// widens its entry of `C` to the whole line, which proves nothing either.
+    #[test]
+    fn an_unbounded_entry_proves_no_contraction() {
+        let nan = Ivl {
+            lo: f64::NAN,
+            hi: f64::NAN,
+        };
+        let high = Ivl {
+            lo: 0.25,
+            hi: f64::NAN,
+        };
+        let half = Ivl::from(0.5);
+        let zero = Ivl::from(0.0);
+        for bad in [nan, high] {
+            for row in 0..2 {
+                let mut c = [[half, zero], [zero, half]];
+                c[row][row] = bad;
+                let q = scaled_contraction(&c, &[1.0, 1.0]);
+                assert!(q.is_nan(), "row {row}: {q}");
+                assert!(scaled_contraction(&c, &[1.0, 1.0e-3]).is_nan());
+            }
+        }
+        let fine = scaled_contraction(&[[half, zero], [zero, half]], &[1.0, 1.0]);
+        assert!((0.5..0.5 + 1e-15).contains(&fine), "{fine}");
+        // a NaN Jacobian entry, in either row
+        let y = [[1.0, 0.0], [0.0, 1.0]];
+        for row in 0..2 {
+            let mut jac = [[half, zero], [zero, half]];
+            jac[row][row] = Ivl::from(f64::NAN);
+            let (_, q) = contraction(&y, &jac);
+            assert!(q.is_nan() || q >= 1.0, "row {row}: {q}");
+        }
     }
 
     /// Two unknowns on scales 1000 apart (#13692): a turn's parameter `u`, moving the

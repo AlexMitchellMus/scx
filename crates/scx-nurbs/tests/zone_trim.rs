@@ -669,3 +669,27 @@ fn a_zone_trim_next_to_a_knot_never_leaves_a_pole_end() {
     sweep(&short_span_arc::<3>(), model, "short-span arc");
     sweep(&short_span_arc::<2>(), uv, "short-span arc (UV)");
 }
+
+/// `pole_free_cut` (PF2054): a cut a hair short of an interior knot lands on it, as the
+/// edge trim's end does; one a tenth of the curve short stays; the domain's ends count only
+/// where asked (a closed curve's one point), and a cut a hair short of the end then lands
+/// on the end.
+#[test]
+fn a_cut_a_hair_from_a_knot_lands_on_it() {
+    let c = cubic();
+    assert_eq!(c.pole_free_cut(0.3 - 2.3e-9, ZONE, false).unwrap(), 0.3);
+    assert_eq!(c.pole_free_cut(0.6 + 2.3e-9, ZONE, false).unwrap(), 0.6);
+    assert_eq!(c.pole_free_cut(0.2, ZONE, false).unwrap(), 0.2);
+    let t = 1.0 - 2.3e-9;
+    assert_eq!(c.pole_free_cut(t, ZONE, false).unwrap(), t);
+    assert_eq!(c.pole_free_cut(t, ZONE, true).unwrap(), 1.0);
+    assert_eq!(c.pole_free_cut(2.3e-9, ZONE, true).unwrap(), 0.0);
+    // the piece cut off is a pole: its points within `POLE_TOL`
+    let piece = c.trimmed(ivl(t, 1.0)).unwrap();
+    let p = piece.points();
+    assert!(p.iter().all(|q| dist(*q, p[0]) <= POLE_TOL));
+    assert!(matches!(
+        c.pole_free_cut(f64::NAN, ZONE, true),
+        Err(NurbsError::ParameterNotFinite { .. })
+    ));
+}

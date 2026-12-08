@@ -14,6 +14,7 @@ mod cavity_pieces;
 mod cone_line_contact;
 mod cone_run_on;
 mod corner_ball;
+mod cross_bore;
 mod crossed_cylinders;
 mod crown_touch;
 mod cusp_fold;
