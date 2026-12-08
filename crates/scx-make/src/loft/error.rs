@@ -76,6 +76,14 @@ pub enum LoftRefusal {
         /// The weight given.
         value: f64,
     },
+    /// A square end fixes a number of derivatives across its section outside 1 to
+    /// [`SQUARE_MOST_ORDER`](super::build::SQUARE_MOST_ORDER) (the pin's `Error::Argument`).
+    Order {
+        /// Which end.
+        end: End,
+        /// The order given.
+        order: usize,
+    },
     /// A square end's neighbouring section has its centre within the resolution of the end
     /// section's plane: the end has no side to leave to.
     NoSide {
@@ -591,6 +599,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Degenerate { .. }) => "loft_segment_degenerate",
             Self::Refused(LoftRefusal::NotFinite { .. }) => "loft_not_finite",
             Self::Refused(LoftRefusal::Weight { .. }) => "loft_end_weight",
+            Self::Refused(LoftRefusal::Order { .. }) => "loft_end_order",
             Self::Refused(LoftRefusal::NoSide { .. }) => "loft_end_no_side",
             Self::Refused(LoftRefusal::StepInPlane) => "loft_step_in_plane",
             Self::Refused(LoftRefusal::Tolerance { .. }) => "loft_tolerance",
@@ -704,6 +713,12 @@ impl fmt::Display for LoftError {
                 f,
                 "the {} end's weight {value} is not a finite number above 0 or overflows the end's derivative",
                 end.name()
+            ),
+            Self::Refused(LoftRefusal::Order { end, order }) => write!(
+                f,
+                "the {} end fixes {order} derivatives across its section, not 1 to {}",
+                end.name(),
+                super::build::SQUARE_MOST_ORDER
             ),
             Self::Refused(LoftRefusal::NoSide { end }) => write!(
                 f,

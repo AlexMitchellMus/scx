@@ -332,7 +332,13 @@ fn a_square_end_with_no_side_to_leave_to_is_refused() {
                 Section::new(level(0.0), square(5.0, true)),
                 Section::new(level(dz), square(5.0, true)),
             ],
-            &Loft::new().with_ends(LoftEnd::Square { weight: 1.0 }, LoftEnd::Free),
+            &Loft::new().with_ends(
+                LoftEnd::Square {
+                    weight: 1.0,
+                    order: 1,
+                },
+                LoftEnd::Free,
+            ),
             &mut PlainCx::new().cx(&Document::default()),
         )
     };
