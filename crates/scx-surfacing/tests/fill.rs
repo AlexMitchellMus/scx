@@ -852,8 +852,10 @@ fn a_cylinder_end_passes_through_4_and_64_guides() {
     assert_eq!(dome.len(), MAX_FILL_POINTS);
     let (_, _, v) = iso_through(&b, &at, &dome, Continuity::G0, 5);
     // 2.0e-4 of the volume over the pin's (1.29 mm^3), every guide passed (1.3e-6 here,
-    // 4.2e-6 the pin's): the fairing's balance against 64 guide rows differs from the pin's,
-    // as on the five-sided window G0 (scx-repair g1_window); not yet explained.
+    // 4.2e-6 the pin's). Both fills are right: here 8 x 8 spans pass every guide. The pin's
+    // nearest foot is on the patch of its nearest grid sample, and there it reports a guide
+    // 0.119 off a fill passing within 2.1e-6, so it halves to 16 x 16 spans
+    // (bug:fill-point-foot-on-first-grid-patch, row PF2022).
     assert!((v - 6_401.236_000_681_8).abs() <= 3e-4 * v, "dome {v}");
 }
 

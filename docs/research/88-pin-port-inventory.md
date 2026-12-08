@@ -61293,3 +61293,15 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
 - sampled: none. retries: none. slow-downs: none (the clear test is the same compare against a
   smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
   this). pin-shape: none.
+
+## ledger-fill-2 slice 3 as built (12-06, area-ledger-fill2-3): PF2022, the dome64 and window gaps are the pin's point foot
+
+- **Mapping.** No code changes. pin `fill_iso::nearest` -> `scx_make::patch::iso::nearest`, which ledger-fill-1 already changed on purpose. scx runs Gauss-Newton on every patch and takes the nearest foot. The pin runs it only on the patch of the nearest grid sample.
+- **Found** with a probe of the pin's `iso_fill` that prints each refinement's spans, its point measure, and the true foot over every patch. Every solve input matched scx's to rounding in round 0: rows, traces, lambda and the right-hand side.
+  - Dome64: the pin's 8 x 8 fill passes every guide within 2.14e-6, but the pin measures a guide 0.119 off. It halves to 16 x 16 spans (1412 free points) and stops at 4.23e-6. scx stops at 8 x 8 (388) at 1.27e-6.
+  - Window: both stop at 2 x 2 spans. The pin's point row sits on patch 0's edge at v = 1 (9.19e-6 off). scx's sits inside patch 3 (8.8e-6), so the rounds after the first differ.
+- **Answers:** unchanged (dome 2.0e-4 over, window 4.4e-5 under). Both fills are right; filed as `bug:fill-point-foot-on-first-grid-patch` in docs/12.
+- **Tests.** No assertion changed. The comments in `fill::a_cylinder_end_passes_through_4_and_64_guides` and `g1_window::a_five_sided_window_patched_through_a_point_at_g0_and_g1` now give the cause. Removed: none.
+- ledger: no row moves (`fill_iso` has no ledger keys).
+- sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
+
