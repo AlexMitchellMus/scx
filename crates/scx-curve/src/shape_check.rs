@@ -169,7 +169,24 @@ impl ShapeCheck {
     ///
     /// The property searches' (the budget, one unit a piece looked at, and the stop).
     pub fn run(&self, budget: &mut Budget, stop: &Stop) -> Result<ShapeVerdict, PropertyError> {
-        self.scan(None, budget, stop)
+        self.scan(None, &mut |_, _| false, budget, stop)
+    }
+
+    /// [`run`](Self::run), where `pass(test, at)` may pass over a proved failure: the reading
+    /// goes on past it as though it had passed. For a caller that can prove a reading is the
+    /// curve's definition rather than a defect (the body check's true knees, PF2147); asked
+    /// only of a failure, so a curve that passes costs what [`run`](Self::run) costs.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    pub fn run_passing(
+        &self,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<ShapeVerdict, PropertyError> {
+        self.scan(None, pass, budget, stop)
     }
 
     /// Every failure the tests prove, in the pin's order (`AssertValid` with a report list,
@@ -189,7 +206,7 @@ impl ShapeCheck {
         stop: &Stop,
     ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
         let mut all = Vec::new();
-        let _ = self.scan(Some(&mut all), budget, stop)?;
+        let _ = self.scan(Some(&mut all), &mut |_, _| false, budget, stop)?;
         Ok(all)
     }
 
@@ -198,16 +215,23 @@ impl ShapeCheck {
     fn scan(
         &self,
         mut all: Option<&mut Vec<(ShapeTest, f64)>>,
+        pass: &mut dyn FnMut(ShapeTest, f64) -> bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<ShapeVerdict, PropertyError> {
-        // `Some(verdict)` to answer with; `None` when `all` takes the failure and reading goes on
-        let mut fail = |test: ShapeTest, at: f64| match all.as_deref_mut() {
-            Some(list) => {
-                list.push((test, at));
-                None
+        // `Some(verdict)` to answer with; `None` when `all` takes the failure, or `pass` passes
+        // over it, and reading goes on
+        let mut fail = |test: ShapeTest, at: f64| {
+            if pass(test, at) {
+                return None;
             }
-            None => Some(ShapeVerdict::Fails { test, at }),
+            match all.as_deref_mut() {
+                Some(list) => {
+                    list.push((test, at));
+                    None
+                }
+                None => Some(ShapeVerdict::Fails { test, at }),
+            }
         };
         let c = &*self.curve;
         let domain = c.domain();
