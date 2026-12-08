@@ -3749,11 +3749,31 @@ fn sections(
     // the curve as it is there, and the piece `[t0, t0 + length]` from a cut a few ulps on
     // ran past the domain's end by as many (PF1754: a NURBS wall's section closed by
     // [`loop_of`], cut 2e-14 past its start, an edge its reader cannot restrict).
+    // On a closed B-spline the domain's ends are one knot inside the loop, at the start: a
+    // cut whose piece to them is a pole (its control points within check test 15's pole
+    // tolerance) is the cut at the start, as the pin's edge trim lands an end
+    // (`knot_within_pole`, `NurbsCurve::pole_free_cut`). A cut a few thousandths of a micron
+    // short of the closing point began the turned curve with a span the check refuses as an
+    // inner pole (PF2054: a radial bore's rim closed 2.3e-9 short of the bore's seam). An
+    // interior knot never moves a cut: the cut is the vertex's foot, where the section may
+    // cross a face's seam, and a cut moved past it left a piece across the seam whose
+    // pcurve jumps (two NURBS spheres, the knot 5.7e-13 before the crossing); nor does a
+    // piece end short of its cut, which leaves the edge off its vertex (blends, shells and
+    // seam turns then refused the trim).
     if let (Curve::Nurbs(n), true) = (&c.curve, closed) {
+        let zone = ops.a.resolution().zone().mm();
         let d = n.domain();
         let near = 1e-12 * d.length();
         for cut in &mut cuts {
-            if cut.0 >= d.max() - near || cut.0 <= d.min() + near {
+            // the cut lies in the domain (the curve's own foot), so the pole test's cut holds
+            let to = n
+                .pole_free_cut(cut.0, zone, true)
+                .map_err(|_| BooleanError::Defect(BooleanDefect::LooseSection { faces }))?;
+            // only the domain's ends (or rounding of them) move it, to the start
+            if [to, cut.0]
+                .into_iter()
+                .any(|x| x >= d.max() - near || x <= d.min() + near)
+            {
                 cut.0 = d.min();
             }
         }
