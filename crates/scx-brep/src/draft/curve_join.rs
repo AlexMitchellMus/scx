@@ -56,12 +56,14 @@ pub(super) struct Joined {
     pub curve: Curve,
     pub interval: Extent1d,
     pub grown: f64,
+    /// The part of `grown` that is the joint knot's removal, a certified bound
+    /// ([`NurbsCurve::remove_knot`]); `0` on every other route.
+    pub removed: f64,
 }
 
 /// The curve `first` (running into the vertex) and `second` (running out of it) become,
 /// within `gap` (the larger of the edges' and the vertex's accuracies). `recorded` says
-/// whether the joined edge keeps a recorded accuracy: without one, only a joint knot whose
-/// removal moves nothing is taken out.
+/// whether the joined edge keeps a recorded accuracy: without one, no arc is read back.
 ///
 /// # Errors
 ///
@@ -152,6 +154,7 @@ fn onto_line(
         curve: Curve::Line(*l),
         interval,
         grown,
+        removed: 0.0,
     })
 }
 
@@ -230,6 +233,7 @@ fn onto_conic(keep: Piece, other: Piece, into: bool, gap: f64) -> Result<Joined,
         curve: keep.curve.clone(),
         interval,
         grown,
+        removed: 0.0,
     })
 }
 
@@ -257,7 +261,7 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
         - second.curve.point(second.interval.min()))
     .length();
     let joined = a.joined(&b, gap).map_err(|_| Why::Interval)?;
-    let (joined, merged) = merge_joint(joined, a.domain().max(), gap, recorded);
+    let (joined, merged) = merge_joint(joined, a.domain().max(), gap);
     let interval = joined.domain();
     let curve = Curve::Nurbs(Arc::new(joined));
     if let Some(line) = curve.as_line() {
@@ -265,6 +269,7 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
             curve: Curve::Line(line),
             interval,
             grown: 0.5 * moved + merged,
+            removed: merged,
         });
     }
     let probe = curve.point(interval.min() + 0.456_789 * interval.length());
@@ -274,12 +279,14 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
             curve: Curve::Circle(circle),
             interval: angles,
             grown: 0.5 * moved + merged + scaled_zero,
+            removed: merged,
         });
     }
     Ok(Joined {
         curve,
         interval,
         grown: 0.5 * moved + merged,
+        removed: merged,
     })
 }
 
@@ -288,13 +295,13 @@ fn as_splines(first: Piece, second: Piece, gap: f64, recorded: bool) -> Result<J
 /// merges the two Bezier spans of a join when the shorter is a piece of the longer
 /// continued, to a thousandth of the join's gap (its constant, `1e-3 * max_gap`). Here
 /// every copy of the joint knot must come out within that ([`NurbsCurve::remove_knot`],
-/// whose bound is the moved distance), or the joint is kept. Without a recorded accuracy
-/// (`recorded` false) only a removal that moves nothing is taken, as no bound records the
-/// move.
-fn merge_joint(joined: NurbsCurve<3>, u: f64, gap: f64, recorded: bool) -> (NurbsCurve<3>, f64) {
+/// whose bound is the moved distance), or the joint is kept. The bound is certified, so an
+/// edge with no recorded accuracy takes it as its record (the splice's, PF2139): a joint
+/// of two exact pieces of one conic moves by rounding alone.
+fn merge_joint(joined: NurbsCurve<3>, u: f64, gap: f64) -> (NurbsCurve<3>, f64) {
     let p = joined.degree();
     match joined.remove_knot(u, p, 1e-3 * gap) {
-        Ok(r) if r.removed == p && (recorded || r.bound == 0.0) => (r.curve, r.bound),
+        Ok(r) if r.removed == p => (r.curve, r.bound),
         _ => (joined, 0.0),
     }
 }

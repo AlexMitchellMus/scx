@@ -13,12 +13,20 @@
 //! seam. A cylinder or a cone (row `PF2138`): on the plane through the axis and the seam, the
 //! half on the seam's side holds the seam's ruling, and a crossing is taken only where it
 //! lies on that ruling (a cone's other nappe, past its apex, may also meet the half-plane:
-//! such a crossing leaves the put-back undecided).
+//! such a crossing leaves the put-back undecided). A sphere: the seam is a meridian, a half
+//! circle from pole to pole on that half-plane, and a crossing is taken where it lies on the
+//! meridian's arc (strictly between the poles, as every crossing is strictly inside the
+//! seam).
+
+use core::f64::consts::TAU;
 
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::SeamError;
@@ -114,6 +122,62 @@ fn root(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64, above: bool) -> f64 {
     0.5 * (a + b)
 }
 
+/// The seam's parameter read from a point on it: a cylinder's or cone's ruling (a line), or
+/// a sphere's meridian (a circle about the sphere's centre, its parameter the angle).
+enum Along {
+    Ruling {
+        origin: Point3,
+        dir: Vec3,
+    },
+    Meridian {
+        frame: Frame,
+        sign: f64,
+        radius: f64,
+        from: f64,
+    },
+}
+
+impl Along {
+    fn of(was: &Surface, seam: &Curve, interval: Extent1d) -> Option<Self> {
+        match (was, seam) {
+            (Surface::Cylinder(_) | Surface::Cone(_), Curve::Line(l)) => Some(Self::Ruling {
+                origin: l.origin(),
+                dir: l.direction(),
+            }),
+            (Surface::Sphere(_), Curve::Circle(c)) => Some(Self::Meridian {
+                frame: *c.frame(),
+                sign: c.sense().sign(),
+                radius: c.radius().mm(),
+                from: interval.min(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The seam's parameter at `p`, a point on it: a meridian's angle taken within the turn
+    /// from the seam's start.
+    fn at(&self, p: Point3) -> f64 {
+        match *self {
+            Self::Ruling { origin, dir } => (p - origin).dot(dir) / dir.length_squared(),
+            Self::Meridian {
+                frame, sign, from, ..
+            } => {
+                let q = p - frame.origin();
+                let a = fmath::atan2(sign * q.dot(frame.y().as_vec()), q.dot(frame.x().as_vec()));
+                from + (a - from).rem_euclid(TAU)
+            }
+        }
+    }
+
+    /// How far the parameter runs along a unit of length on the seam.
+    fn per_mm(&self) -> f64 {
+        match *self {
+            Self::Ruling { dir, .. } => 1.0 / dir.length(),
+            Self::Meridian { radius, .. } => 1.0 / radius,
+        }
+    }
+}
+
 /// One crossing of the ruling with an edge of a hole.
 #[derive(Debug, Clone, Copy)]
 struct Cut {
@@ -142,7 +206,7 @@ pub(super) struct Across {
 }
 
 /// The put-back of `face`'s seam `seam` with input shape `input` on the input surface `was`
-/// (a cylinder or a cone), the face's loops as the draft holds them; `skip` are the edges the turn
+/// (a cylinder, a cone or a sphere), the face's loops as the draft holds them; `skip` are the edges the turn
 /// moved (the seam and its rims), which the input ruling meets only at its ends. `None`
 /// where it is not decided (module docs).
 pub(super) fn plan(
@@ -156,15 +220,17 @@ pub(super) fn plan(
     let frame = match was {
         Surface::Cylinder(c) => *c.frame(),
         Surface::Cone(c) => *c.frame(),
+        Surface::Sphere(c) => *c.frame(),
         _ => return None,
     };
     let EdgeShape::Curve {
-        curve: Curve::Line(line),
+        curve: seam_curve,
         interval,
     } = input
     else {
         return None;
     };
+    let along = Along::of(was, seam_curve, *interval)?;
     let rec = draft.face(face)?.record();
     let reach_of = |id: EdgeId| {
         draft
@@ -173,25 +239,30 @@ pub(super) fn plan(
             .map_or(zone, |a| a.max(zone))
     };
     let seam_reach = reach_of(seam);
-    let d = line.direction();
-    let s_of = |p: scx_num::vector3d::Point3| (p - line.origin()).dot(d) / d.length_squared();
+    let s_reach = seam_reach * along.per_mm();
     // The ruling: on the seam's side of the axis, in the plane square to `y`.
-    let mid = line.point(0.5 * (interval.min() + interval.max())) - frame.origin();
+    let sm = 0.5 * (interval.min() + interval.max());
+    let jet = seam_curve.jet::<1>(sm, Approach::Above);
+    let mid = jet.point - frame.origin();
     if mid.dot(frame.x().as_vec()) <= seam_reach || mid.dot(frame.y().as_vec()).abs() > seam_reach {
         return None;
     }
     // The side of the forward seam use the face lies on, along `y`: the left of the use, the
-    // face's normal across the seam's direction.
+    // face's normal across the seam's direction, both at the seam's middle.
     let normal = match was {
-        Surface::Cylinder(c) => c.normal(Point2::new(0.0, interval.min())),
+        Surface::Cylinder(c) => c
+            .normal(Point2::new(0.0, mid.dot(frame.z().as_vec())))
+            .as_vec(),
         // the cone's `v` is the height along its axis; `None` at the apex
         Surface::Cone(c) => {
-            let v = (line.point(interval.min()) - frame.origin()).dot(frame.z().as_vec());
-            c.normal(Point2::new(0.0, v))?
+            let v = (seam_curve.point(interval.min()) - frame.origin()).dot(frame.z().as_vec());
+            c.normal(Point2::new(0.0, v))?.as_vec()
         }
+        // radial, outward for a forward sphere
+        Surface::Sphere(c) => mid * c.sense().sign(),
         _ => return None,
     };
-    let left = normal.as_vec().cross(d).dot(frame.y().as_vec());
+    let left = normal.cross(jet.d[0]).dot(frame.y().as_vec());
     if left == 0.0 {
         return None;
     }
@@ -226,12 +297,12 @@ pub(super) fn plan(
             let ends = [curve.point(iv.min()), curve.point(iv.max())];
             for (t, rising) in crossings(curve, *iv, &frame, reach)? {
                 let p = curve.point(t);
-                let s = s_of(p);
+                let s = along.at(p);
                 // Strictly inside the edge and the seam, on the ruling.
                 if ends.iter().any(|q| (*q - p).length() <= reach)
-                    || s - interval.min() <= seam_reach / d.length()
-                    || interval.max() - s <= seam_reach / d.length()
-                    || (line.point(s) - p).length() > reach.max(seam_reach)
+                    || s - interval.min() <= s_reach
+                    || interval.max() - s <= s_reach
+                    || (seam_curve.point(s) - p).length() > reach.max(seam_reach)
                 {
                     return None;
                 }
@@ -253,7 +324,7 @@ pub(super) fn plan(
             || *lp == outer
             || holes.iter().any(|h| h.lp == *lp)
             || *heads != (left > 0.0)
-            || hi.s - lo.s <= 2.0 * seam_reach / d.length()
+            || hi.s - lo.s <= 2.0 * s_reach
         {
             return None;
         }

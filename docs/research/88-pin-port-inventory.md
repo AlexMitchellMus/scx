@@ -63231,6 +63231,83 @@ On 16 SolidCraft extracts:
 - **Cost (instructions:u, best of 3, one pinned core, against slice 1).** `a_web_on_a_base_meets_it_along_its_foot` 3,977,203 -> 4,056,307 (+2.0%); `a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint` 6,202,493 -> 6,264,211 (+1.0%). Without the box and off-plane rules these were 62x and 52x (every refused edge read at stations, as the pin does). The cut case was refused before (no joint). Pin op not measured.
 - sampled: `JointStretchSampled` (170) on the station route (any edge other than a line in a planar face's plane); recorded on `CutShort::owed`. retries: none. slow-downs: +2.0% / +1.0% as above. solidcore bugs: none. pin-shape: none.
 
+## repin-group-5 blend port slice 1 as built (12-08, area-repin-group5-1): PF2160, the mixed saddle corner (pin #26824, 88f26488b8, 7b734a1394)
+
+- **What.** A valence-3 corner of three plane rounds where one round is odd is built in two passes. The odd round is the one of unique convexity, or, at a same-convexity corner, the one unique radius beside an equal pair. The odd round goes first (mitred), then the pair's pieces, with the tangent arc the first pass left on their shared face. The corner is then a torus of the pair's radius about the odd round's axis: major radius R + r (mixed), R - r (same convexity, R > r), or the tight corner bridge (PF102) where R < r.
+- **Plan** (`corner::saddle::saddle`, the pin's `mixed_saddle_plan`). It reads the plan's corners (`Plan::corners`, kind Meet/Mixed, no other edges). It applies the pin's proofs as written:
+  - each edge is a line between two planes;
+  - the odd edge is square to the shared face (1e-6);
+  - the half wedge's sine and cosine are both above 1e-4;
+  - a mixed corner must be past the fold, `R >= r sin / (1 - sin)`;
+  - the setback `R cot` is inside each pair edge by ten tolerances;
+  - the odd-end and pair-not-odd filters;
+  - the crowding sums along every pair and odd edge.
+  Equal triples stay on the ball, and three distinct radii stay on the setback fill.
+- **Passes** (`insert::saddle_first`, the pin's `mixed_saddle_passes` and `prepare_second_pass`).
+  - The asks are split by edge. The first pass is `blend_once` on the odd edges.
+  - Each other edge's pieces come from the first pass's `Changes` (`left_of`, shared with `overflow_first`), keeping their sizes, sections and turn rules.
+  - The arcs come from `saddle_arc` (the pin's `find_arc_chain`): a direct edge between a made face and a face both pairs bound, else a breadth-first run of such edges. Each arc joins its pair's ask and takes pair[0]'s turn rule.
+  - Made faces are named back to the asked edges, with arc faces named by their pair edge. The changes compose by `Changes::then`.
+- **No arc.** The pin answers `NoRoom` here. scx answers `InsertError::Full` with a can't-happen comment (coordinator ruling): once the first pass has built, the odd round meets the shared plane in a wall-to-wall arc at `R cot` along each pair edge, and the room proofs keep a piece of each pair edge past it.
+- **Tight bridge fix, own commit** (`tight::on_face`). A rail end `U_i` that lies on its wall's edge could fall a rounding outside the wall's uv loops, so the room proof read it as off the wall. kite 45 R 0.5 then refused `TooTight` in the second pass. A non-strict `Outside` is now settled by `scx_bodyq::face_contains`: within coincidence of one of the face's edges counts as on the face.
+- **Pin -> scx.**
+  - `mixed_saddle_plan` -> `corner::saddle::saddle`.
+  - `shared_face_of` -> `saddle::shared_face`.
+  - `is_plane`, `is_straight_manifold`, `planar_face_pair`, `clamp_unit` -> read in `saddle::candidate`.
+  - `edge_length` -> `saddle`.
+  - `find_arc_chain` -> `insert::saddle_arc`.
+  - `mixed_saddle_passes`, `first_pass`, `prepare_second_pass` -> `insert::saddle_first`.
+  - `tag_before_first`, `tag_first_pass_faces`, `take_first_pass_faces` -> `insert::left_of` and `Blended::made` (no attributes).
+  - `reserve`: not needed.
+- **Results** (Pappus closed forms from the pin's tests).
+  - Boss on a plate past the fold was the one-pass ConcaveNxN patch: 45 R2 2.6e-4 off, 45 R3 4.4e-4, 60 R2 2.0e-6. It is now an exact torus: 1.1e-16, 2.3e-16, 0.
+  - Same-convexity kites R > r (7 wedges) were the setback fill, up to 5e-4 off, and 30 degrees refused `Fill Planar(NotCertified)`. They are now exact, at most 2.4e-16, with `[10, 22, 14]` as the pin.
+  - R < r now builds on every wedge (30 degrees refused before) with the pin's `[10, 21, 13]` (curve edges; scx keeps the pole as a collapsed edge).
+  - Cube (2, 2, 3): was the 15-face fill, 1.3e-4 off; now 10 faces, exact.
+  - Notches are unchanged (exact before).
+  - All are Full-check clean (no findings). The same-convexity bodies keep 1-2 undecided pairs (procedural spindle torus or tight patch against its neighbours, `SsiRefused`), which pass with a warning under the 12-06 mapping.
+- **Not fixed: PF2253** (tier P). Boss 45 R1 is below the fold, so both kernels keep one pass. The pin is exact there, while scx's PF1712 one-pass patch is 4.1e-7 off. Its test asserts the truth and is ignored on PF2253.
+- **Cost** (instructions:u, the op alone, same host).
+  - Cube (2, 2, 3): main 54.16e9 (the setback fill), now 0.876e9 (62x fewer). The pin takes 0.525e9, so scx is 1.67x the pin.
+  - Corners the saddle declines run the saddle scan only: (2, 2, 2) ball 9.04e6 -> 9.05e6 (+5e3), and (2, 3, 4) setback 61.683e9 -> 61.683e9 (+6e3).
+- **Census.** blend_replay (all) and t_rig fillets/: no line moves, either from the saddle passes or from the tight fix.
+  - blend_replay's drafted-spline step corner (0.5, 0.5, K, all concave) is re-captured against the current pin: its probe at ba1011fe0d takes the saddle passes too, giving 13 faces (the 303f928276 pin's one-pass setback gave 18), and scx matches its volumes within 1e-9.
+  - fillets pin_tests, re-blessed:
+    - About 40 rows lose their differs (now equal to the pin).
+    - Five ScxRetry rows are now exact, and pt-66197eec goes from sampled to truth.
+    - pt-4e7148cb goes from refused to built exact.
+    - pt-546daa1e and pt-a3c4a19f go from refused to built Sampled RailBand.
+    - pt-747b9a60 goes from failed to refused blend_too_large.
+    - The pt-070317a7 line is left as main has it (PF2280, a main-wide move this branch does not own).
+  - 16 rows go from exact to Sampled RailBand: the pin test `same_convexity_valence3_unequal_radii_exact_corners`, kites with R < r and a pocket.
+    - The new bodies match the pin and Pappus; the old exact-tagged ones were the setback, 1e-4..1e-2 off.
+    - The record is Sampled because for R < r, pass 2 fills the arc with the tight patch, so the two pair-piece rounds are two chains that share no vertex.
+    - Their straight rails on the shared face come within the band prune's reach, and `bands_clear` reads them at samples (the PF1940 site).
+    - PF2286 (tier P) owes the closed form for a straight rail against a straight band.
+    - The rows: 0f9096fb11969558 186afd8434ea1115 3f6b12ca506f4361 44a9ac321149d726 5d15dafa28871b8e 5dc59f2019e81603 5dfe25dc6faa0d9b 616cfdd339c208c2 63c9730d5caefe57 6431e16cd9777ac8 9ecde5ae981c34e9 a49c343304c7d40f aac9a175300f2db0 b77293b139cc8232 bff6e1ecb2035e58 cb52cc8dd37b5b7d.
+- **Tests.**
+  - Added `mixed_saddle::{notch_corners_are_exact_tori, boss_corners_past_the_fold_are_exact_tori, same_convexity_kite_corners, cube_corner_with_an_equal_pair_is_an_exact_torus, pocket_corners_build}`.
+  - Added `boss_corner_below_the_fold_meets_pappus`, ignored on PF2253.
+  - Added `tight_on_wall_edge::a_rail_end_on_its_wall_s_edge_is_on_the_wall` (refused on main).
+  - Added unit tests: the pin's five `mixed_saddle_plan` tests (the mismatched-sizes one is not portable: an scx ask holds one size) and the fold test.
+  - Removed: none.
+- sampled: `RailBand` on R < r saddle corners (the existing PF1940 site, reached now that the pair's rounds are two chains beside the tight patch): 16 pin_tests rows as above, closed form owed on PF2286. retries: none (the passes are chosen from the plan up front, never after a refusal). slow-downs: none measured (the scan is +5e3 instructions on declined corners). solidcore bugs: none. pin-shape: none.
+
+## repin-group-5 ledger slice 2 as built (12-08, area-repin-group5-2): PF2153 verified (pin #27115, 56b10dd4d4)
+
+- **What.** Ledger and doc only. The pin's elbow tests (`a_mitred_elbows_seam_is_two_edges_where_its_tubes_are_tangent`, `a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`) were run on scx. The elbow is two tubes of radius 40 from cylinders, mitred on x + z = 80 by the pin's booleans.
+- **Already in scx** (7 rows moved, all by RMK1-2, PF2092):
+  - `tangent_edge::crease_turns`, `edge_turn::faces_touch` and `crease_closings` are ported.
+  - `trim::split_edges_at` and `cut_edges` are replaced by `scx_local::split_edge`, one cut per call.
+  - `measure::Body::crease_turns` and `crease_closings` are replaced by the bodyq queries.
+  - The booleans' ellipse is two edges, cut at the cylinders' seams (40, 0, 40) and (-40, 0, 120); each runs past a tangent point. As in the pin, the app cuts at `crease_turns`, which finds both turns at (0, +-40, 80).
+- **On the cut elbow, against the pin's assertions.**
+  - Each half is two edges, split at a cylinder seam, and its round is two faces. The pin wants one face per half. Not ported: `seam_pieces::{across_seams, chain_end, tip_turns, is_cylinder, seam_point, cylinder_seam_through}`, `seam_turn::crease_closes_at`, and the partial `join_at`, `chain_off_short_seam_pieces`, `short_seam_piece_faces`.
+  - An inner or outer half rounded at 5 or 12 alone builds Full-clean (4 undecided). The volume is +268.4 / -272.4 at 5, and +1530.4 / -1584.7 at 12.
+  - Deleting both made faces at once gives the elbow back exactly. Deleting either face alone is refused `Delete(Surface)`, as each is half of one round.
+  - Both halves in one blend: 4 faces, Full-clean (9-10 undecided). The volume is the sum of the halves to 1e-9. Deleting the made faces together is refused `Pinched` at a tangent point. Not ported: the pin's `fillet_removal::chain::{lens_plan, Conic::*, cross_along, onto, remove_checked}` and `chain_edit::trim_inside_domain`, which take off a strip that narrows to nothing at both ends with an exact elliptic sharp edge.
+  - Not checked: chamfers, the revolved tubes with seams at the tangent points, and record history composing (`solidcore-record` `history`).
+- sampled: none new. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## g2-fair-1 PF2143 landscape (12-08, area-g2-fair1-1): the G2 setback fill's saddles after PF2073, parked at tier L
 
 - **Question.** After PF2073 (speed `min(spoke, room)`, hull rows on the side columns), the order-2 setback fill (`scx_blend::planar_fill`) is hook-free, but its setback patches saddle deeper at and below the default setback. Is there a speed law that stays hook-free and saddles no deeper than before PF2073? Ruled 12-08 (coordinator): none found, so PF2143 is parked at tier L with the G2 fill research (PF2047, PF2211, PF2213). This section is where that research starts.
@@ -63401,6 +63478,12 @@ On 16 SolidCraft extracts:
 - **PF2213 (not in this slice).** The ruled corner ball at vertices where a slow parting ends is proved at the patch's plane-side hole corners (r about 0.05), but the six `SsiRefused{Unresolved}` stay. They lie 0.13 to 0.2 from those corners, inside the G2 fade, where the patch and its neighbours stay within the allowance (one is the PF2211 bulge, 1.4e-6 above z = 20). The round pairs read `Tangent` at the corners. Sent back to the coordinator for a ruling. WIP is kept locally.
 - sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs: `g2-fill-bulges-past-planes` (new). pin-shape: none.
 
+## ledger-local-9 port slice 1 as built (12-06, area-ledger-local9-1)
+
+- `topology::face::p1::complete_merged_face_seam` (partial, stays partial): the turn back's cut of a seam across a band's rail (`scx_brep::seam::cut_across_holes`, row `PF2138`) now takes a sphere's meridian as well as a cylinder's or cone's ruling. The pin's `seams_back` turns cylinders' and spheres' seams (`chain_seams`), its turn back cutting the seam across the rail through `complete_merged_face_seam`. `seam::across::plan` reads the seam's parameter at a crossing through `Along`: a ruling's along its line, a meridian's as its circle's angle within the turn from the seam's start (both as the seam's own curve evaluates it); the crossing search, the hole pairing and the writer are the cylinder's, unchanged. scx-blend's `seams_across` asks it on spheres too. A ball with a hole's opening rounded where the meridian passes between the mouth and the rail checked `LoopsCross` at two points before; now it checks clean (Full) at the twin's volume and faces. Left as before: revolution and NURBS seams ending inside a merged group take slits (Owed::ScxRetry PF1251).
+- `topology::brep::vertex_fans::split_moved_face_pinches` (partial to ported): its last left part, `walls_meet` on the faces across each side of the touch (`across_ids`), is kept as scx reads it: every face at the vertex (`replace::pinch_at`). A touch kept whole places the vertex at the foot on the new surface, and every face at the vertex ends an edge there, so each must hold the foot; the pin's set is a subset and differs only where a fan holds a face that meets the moved face at the vertex alone (none known), where it would keep a vertex off that face. No code change.
+- Tests (scx-blend `tests/seam_band.rs`): `a_round_across_a_ball_s_seam_cuts_the_meridian_across_its_rail` (a ball r 10, a blind hole r 1 along x, round r 0.5 of the mouth, seam 7 degrees: two meridian pieces, Full-check clean, the seam-180 twin's volume and faces); `the_pins_ball_rounds_beside_its_seam_check_clean_at_the_twins_volume` (the pin's `round_of_a_hole_through_a_sphere_beside_its_seam_refuses_as_on_main` bodies, seams 25 to 33: the pin refuses status 1006, scx builds each clean at the twin's volume; before this slice each had `LoopsCross`). No test removed.
+- Cost: one certified plane-crossing count per edge of each changed sphere face with two loops or more, after a blend only (the cylinders' existing `// perf:` line covers it). sampled: none. retries: none. slow-downs: none measured beyond that count. solidcore bugs: `hole-round-beside-sphere-or-cone-seam-invalid` (updated: the ball's placements are now cut too).
 ### PF2215 as built (12-06, sc-eef2-ops slice 1, area-sc-eef2-ops-1)
 
 **Case.** SolidCraft eef-2 `stitch_blend_sheet_to_box_edges`: two blocks and a NURBS blend sheet whose long edges lie on one block edge each, `stitch(.., Want::Closed)`. Main refused `e6: a proved join or split waits on radial` (`EdgePending::Radial`): the join left the block edge with three fins and the stitch had no radial order. The pin's glue (`edit_glue_edges` -> `glue_edges_general_searching`) puts the glued face into the edge's radial order and builds one body, 13 faces, two three-fin edges.
@@ -63519,3 +63602,17 @@ sampled: none. retries: none. slow-downs: no added work on two-fin joins; the bu
 - **Tests.** New in scx-weld beads: `intermittent_beads_run_on_over_the_round` (the rounded web in spans [0.1, 0.3] and [0.7, 0.9]: one part, and two parts in place and turned; owed exactly `[PinRetry]`; Solid, two lumps, Full-check clean, volume = the section oracle x 40 to 1e-9 relative (the pin, probed: 701.47498, its NURBS round 2.5e-7 under the closed form 701.47516); 2 crowns, 6 sides, 4 ends; points in each span and under the chord, none in the gap; legs of 10 refused owing nothing; part unchanged). `a_round_trimmed_inside_the_joint_is_read_at_stations` (test gap #27217 / PF2151: a slot across the web's top puts circle trims inside the joint, so `band_held` falls back to the pin's stations: built, the plain web's volume, Full-check clean, owed `[CarriedRoundSampled]`; over spans clear of the slot the closed form reads it, owed `[PinRetry]`). The pin has no spans test of the carry. None removed.
 - **Cost** (instructions:u, one pinned core, best of 3, op alone = run minus the run that skips the op; the rounded web on its base, one part, spans [0.1, 0.3] and [0.7, 0.9]). Legs 6: main refused 854 903 -> branch built 3 734 885; the pin built 369 018 000 (scx 0.01x the pin). Legs 10 (refused both): main 1 192 963 -> branch 1 239 989 (+47 026, +3.9%: the carry is now read before the refusal, the pin's route; the pin refuses at 361 266 000).
 - sampled: none new (Owed 171 CarriedRoundSampled fallback, now tested). retries: `foot.rs` `Joint::carried_after`, the pin's carry after the toe refusal, Owed::PinRetry (RD83, PF2255), now on edge joints too. slow-downs: refused edge-joint beads with a toe off its face on a plain run that reach the toes' build read the carry first: +3.9% on the probe case (1 192 963 -> 1 239 989). solidcore bugs: none. pin-shape: none.
+## repin-fillet-gaps-1 slice 1 as built (12-08, area-repin-fillet-gaps1-1): a side edge's walk across a bare vertex (PF2218)
+
+The pin's #27667 and #26805 (a cone's rim rounded past a notch beside its seam) stop a trace short of the cone's seam where it ends on the notch's wall (`fillet_geom::p2::stops_short_at_seam`, `at_closed_pole`), with a normal cone for surfaces of revolution (`surface::normal_cone::revolution_cone`). scx turns the seam off the wall before the blend (`seam::lift`, PF39). Where the two pieces of the wall's curve do not join (two fitted curves whose ends differ by a rounding, no recorded accuracy to join them within), their vertex stays bare: two edges, the same two faces. The side edge's walk to the rail's end (`chain::side_chain`) stopped there, so `blend_trim` refused. It now steps across such a vertex as across a seam's vertex (`SeamStep.seam` is `None`); `insert::reend_across_seams` carries only real seams and removes the bare vertices it passes. `across_seam_vertex` (the rail's own end) still needs a seam.
+
+- Builds 10 `fillets_pin_tests` calls the pin builds: the 8 of PF2218 and 2 of PF2220 (`pt-6e645a75`, `pt-d66b5135`), at the pin's volumes to 6 decimals. Nine are Full clean or warned; `pt-66e5015f87adf87a#0` (R0.05) fails `CurveShape:Kink` on the notch wall's two intersection edges under the rim (a C0 knot with a 1-degree turn, on both sides of the notch, so not from this step), KNOWN under PF2117 (the rib-march kink fix CF1-2 clears it; the entry comes off when that merges).
+- Tests: `tests/cone_rim_beside_seam.rs` ports the pin's two cone tests (the issue's table R0.05 to R0.20 at 9 decimals, and turned copies); a unit test for the bare step in `chain.rs`.
+- Ledger: `stops_short_at_seam`, `at_closed_pole`, `revolution_cone`, `piece_meridian_normal` replaced; notes on `side_edgeuse_across_seam_vertex`, `side_edge_chain_to`.
+## check-fails-1 slice 4 as built (12-06, area-check-fails-4): PF2139 (a), an exact pair's joint knot out, its move recorded
+
+- Cause: `pt-98ed21e074eb3200` edge 5 is an exact degree-2 rational conic joined from two pieces at a vertex the heal takes out (`Draft::join_curves_at`, the pin's `DeleteTopologicalVertex`). The two pieces' nets were joined, but the joint knot was kept: its removal moved the curve by about 1e-10, and `merge_joint` took a removal on an edge with no recorded accuracy only when it moved nothing. The 3.7e-11 sliver span left at the joint failed Full's InnerPoles (test 15).
+- Change (ruled 12-06): the joint knot comes out within the pin's `1e-3 * gap` whether or not the edge has a record. On an exact pair whose only move is the removal, the removal's bound (`NurbsCurve::remove_knot`, certified over every span, rounding counted) becomes the joined edge's accuracy: `Basis::Certified`, claim `CurveToIntersection`, method `Bernstein` (the deviation bound is the hull of the control-point differences). A pair with no record whose join moves its ends is still left (`Why::Interval`), as before.
+- pin -> scx: `remove_join_knot` -> `curve_join::merge_joint` (whole), and the splice's record in `heal.rs` (`Joined::removed`). Ledger row `remove_join_knot`: note updated.
+- Tests: + `heal::an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move` (scx-brep `all`): a split NURBS quarter arc, one control point of the second piece moved 1e-13, joined back. It asserts no interior knot is left, a Certified record equal to the bound with `0 < bound <= 1e-3 * zone`, and the joined curve within that bound of the unit circle. Old code: the joint knot stayed (the test fails). `pt-98ed21e074eb3200` now checks clean; its KNOWN entry is off. `pt-5cba2cbe32c758ab` (edges 12-19, paired triple knots near k - 1.5e-8) is another cause and stays on PF2139.
+- sampled: none (the new record is Certified). retries: none. slow-downs: none (a removal that ran before is now also taken; no new work). solidcore bugs: none. pin-shape: none.

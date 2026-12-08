@@ -378,7 +378,9 @@ fn plane(
 /// Whether `point` lies on face `f` within `tol` and inside its bounds: strictly inside
 /// (`strict`), or inside or on its boundary (the pin's `contact_in_face`, which classifies the
 /// point against the trimmed face). The face's own surface is read, so the foot's uv is the
-/// face's.
+/// face's. On its boundary is within coincidence of one of its edges
+/// ([`scx_bodyq::face_contains`]): a point the walls' contacts put on an edge of the wall can
+/// fall a rounding outside the loops' uv, where the uv side alone would read it off the face.
 pub(crate) fn on_face(
     body: &Brep,
     f: FaceId,
@@ -399,6 +401,11 @@ pub(crate) fn on_face(
     Some(match face.contains_uv(at)? {
         UvSide::Inside => true,
         UvSide::Near => !strict,
+        // perf: an edge read only where the uv side puts the point outside, on a bridge's
+        // room proof (one per wall)
+        UvSide::Outside if !strict => {
+            scx_bodyq::face_contains(body, f, point, &mut Budget::unlimited(), &Stop::new()).ok()?
+        }
         UvSide::Outside => false,
     })
 }
