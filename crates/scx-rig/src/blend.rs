@@ -172,6 +172,8 @@ pub fn asks(
                 Some("mitre") => TurnChoice::Mitre,
                 Some("swept") => TurnChoice::Swept,
                 Some("auto") => TurnChoice::Auto,
+                // the pin's Turn::MitreFirst (#27140, row PF2086)
+                Some("mitre-first" | "mitre_first") => TurnChoice::MitreFirst,
                 Some(t) => return Err(input(&format!("turn {t}"))),
             };
             let sizes = lengths(get(p, "sizes")).ok_or_else(|| input("sizes"))?;
