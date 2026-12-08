@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, VertexId};
-use scx_check::Scope;
+use scx_check::{Finding, Scope};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -468,6 +468,20 @@ fn finished(
         })
         .map_err(BuildError::Check)?;
     let _ = work.charge(findings.spent.work);
+    // A gap kept within the file's stated uncertainty though past the body's size (row
+    // PF2029) holds while the body's edges stay apart at the accuracies it gives them. Where
+    // two edges or vertices then lie within coincidence, the body has no extent the file can
+    // state, and it is refused as a gap past it is (row PF2063), never built with the finding.
+    if let Some(past) = parts.kept_past.take()
+        && findings.list.iter().any(|f| {
+            matches!(
+                f,
+                Finding::EdgesWithinCoincidence { .. } | Finding::VerticesWithinCoincidence { .. }
+            )
+        })
+    {
+        return Err(past);
+    }
     parts.raised.sort_by_key(|r| r.entity);
     Ok(Built {
         entity: body.entity,

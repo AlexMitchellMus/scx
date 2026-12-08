@@ -19,12 +19,14 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
+use scx_brep::pcurve::shifted;
 use scx_brep::{
-    Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Given,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
-    between_samples, undecided,
+    Between, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, FitCause,
+    Given, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    VertexRecord, between_samples, undecided,
 };
-use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
+use scx_curve::arcs::Arcs;
+use scx_curve::{AngleAxis, AngleLine2, Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::error::ErrorKind;
@@ -1103,6 +1105,81 @@ fn the_fitting_writer_fits_each_edge_once() {
         "{got:?}"
     );
     assert_eq!(got.kind(), ErrorKind::Cancelled);
+}
+
+/// A single arc's angle line (the pcurve of a circle on a B-spline face of revolution whose
+/// angle runs over one rational arc) moves by whole periods: its middle's parameter moves
+/// along its own axis, its other coordinate along the other (PF2028: a rebuild through
+/// `AngleLine2::new` refused it, and the loop then waited on a fit).
+#[test]
+fn a_single_arc_line_moves_by_whole_periods() {
+    let one = Arcs::mobius(1.5).unwrap();
+    let periods = [Some(2.0), Some(TAU)];
+    for axis in [AngleAxis::U, AngleAxis::V] {
+        let pc = Curve2::AngleLine(AngleLine2::on_arc(one, 0.7, axis, -0.4, FWD, -3.0).unwrap());
+        for m in [[0.0, 1.0], [1.0, 0.0], [-2.0, 3.0]] {
+            let moved = shifted(&pc, m, periods).unwrap_or_else(|| panic!("{axis:?} {m:?}"));
+            let d = Vec2::new(m[0] * 2.0, m[1] * TAU);
+            for t in [-0.5, 0.0, 0.3, 1.0] {
+                let (p, q) = (pc.point(t), moved.point(t));
+                assert!(((q - p) - d).length() <= 1e-14, "{axis:?} {m:?} {t}");
+            }
+        }
+    }
+}
+
+/// An edge off its face by more than the fit's aim but within D10's sum (its reach and the
+/// zone) is fitted at the aim plus its certified distance, however loose the bracket the fit
+/// decided its own aim with (PF2028: a translator's edges a few micrometres off a B-spline
+/// face waited on the fit). One off past the sum is refused off the surface, by its bracket.
+#[test]
+fn an_edge_off_its_face_within_the_sum_is_fitted() {
+    let zone = doc().resolution().zone().mm();
+    let flat = Plane::new(Frame::WORLD)
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let flat = Surface::Nurbs(flat.into());
+    let written = |off: f64| {
+        let (mut d, _) = solid();
+        let up = Frame::new(
+            Point3::new(0.0, 0.0, off),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let ring = Curve::Circle(Circle::new(up, mm(1.0), FWD).unwrap());
+        let v = vertex(&mut d, ring.point(0.0));
+        let e = edge(&mut d, ring, span(0.0, TAU), [v, v]);
+        let got = d.fitted_loops(
+            &flat,
+            &[vec![(e, FWD)]],
+            &[],
+            &doc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        (e, got)
+    };
+    for off in [0.6 * zone, zone, 1.5 * zone, 1.9 * zone] {
+        let (e, got) = written(off);
+        let (_, fitted) = got.unwrap_or_else(|err| panic!("{off}: {err:?}"));
+        assert_eq!(fitted.len(), 1);
+        let f = fitted[0];
+        assert_eq!(f.edge, e);
+        // Within the aim plus the distance, which is at least `off` and within the sum.
+        assert!(
+            f.bound >= off * (1.0 - 1e-6) && f.bound <= zone / 2.0 + 2.0 * zone,
+            "{off}: {f:?}"
+        );
+    }
+    let off = 2.5 * zone;
+    let (e, got) = written(off);
+    let err = got.unwrap_err();
+    assert!(
+        matches!(&err, PcurveWriteError::Fit { edge, cause: FitCause::OffSurface { bracket } }
+            if *edge == e && bracket.lower() > 2.0 * zone && bracket.upper() >= off * (1.0 - 1e-6)),
+        "{err:?}"
+    );
 }
 
 /// A spherical cap cut by an oblique plane: its rim is a circle whose pcurve on the sphere
