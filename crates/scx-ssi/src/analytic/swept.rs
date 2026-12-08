@@ -59,7 +59,10 @@
 //!   (`topology_intersector::duplicate_edge_run`, `curved_strip`); here they are never made.
 //! - **A run of clear pieces within the tolerance that touches no band** (a miss between
 //!   half the tolerance and the tolerance) falls through, as does a window wholly in the
-//!   band (a coincidence, left to the general route).
+//!   band (a coincidence, left to the general route). Before that, each of its pieces whose
+//!   enclosure is wider than half the tolerance is halved again (row PF2049): the cylinder's
+//!   lower bound is loose on a wide piece, which may lie past the tolerance; only a run of
+//!   pieces enclosed within half the tolerance stands as a miss.
 //!
 //! Each ruling is clipped to the sweep's range and to the other surface's extent. Its
 //! crossings with the other's sides are linear, as in [`super::clip`], and a span is kept
@@ -368,8 +371,14 @@ pub(super) fn plane(
 enum Class {
     /// Within the tolerance over the whole piece.
     Band,
-    /// Past half the tolerance on the side `positive`; `near` when not past the whole of it.
-    Clear { positive: bool, near: bool },
+    /// Past half the tolerance on the side `positive`; `near` when not past the whole of it,
+    /// `loose` when its enclosure is wider than half the tolerance (halving may show it past
+    /// the whole of it).
+    Clear {
+        positive: bool,
+        near: bool,
+        loose: bool,
+    },
 }
 
 fn meet(
@@ -412,17 +421,20 @@ fn meet(
         let q: Vec<Point3> = piece.points().iter().map(|&x| pt(x) + shift).collect();
         let [lo, hi] = other.gap(&q, g(0.5 * (a + b))?);
         let (lo, hi) = (lo - w, hi + w);
+        let loose = hi - lo > 0.5 * tol;
         Some(if lo >= -tol && hi <= tol {
             Some(Class::Band)
         } else if lo > 0.5 * tol {
             Some(Class::Clear {
                 positive: true,
                 near: lo <= tol,
+                loose,
             })
         } else if hi < -0.5 * tol {
             Some(Class::Clear {
                 positive: false,
                 near: hi >= -tol,
+                loose,
             })
         } else {
             None
@@ -477,7 +489,8 @@ fn meet(
         }
         Some((p, Contact::Tangent))
     };
-    let pieces = cut(&sw.profile, p0, p1, classify)?;
+    let pieces = cut(&sw.profile, p0, p1, &classify)?;
+    let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
     let rulings = rulings(&pieces, [p0, p1], &f, w, &crossing)?;
     let mut curves = Vec::new();
     let mut points = Vec::new();
@@ -550,7 +563,7 @@ fn cut(
     profile: &NurbsCurve<3>,
     p0: f64,
     p1: f64,
-    classify: impl Fn(f64, f64) -> Option<Option<Class>>,
+    classify: &dyn Fn(f64, f64) -> Option<Option<Class>>,
 ) -> Option<Vec<([f64; 2], Class)>> {
     let mut cuts = vec![p0];
     cuts.extend(
@@ -562,18 +575,30 @@ fn cut(
     );
     cuts.push(p1);
     cuts.dedup();
-    let narrowest = (p1 - p0) * MIN_SPLIT;
-    let mut todo: Vec<[f64; 2]> = cuts
+    let todo: Vec<[f64; 2]> = cuts
         .windows(2)
-        .rev()
         .filter_map(|w| match *w {
             [a, b] => Some([a, b]),
             _ => None,
         })
         .collect();
+    decide(todo, (p1 - p0) * MIN_SPLIT, 0, classify)
+}
+
+/// The windows `spans` (in order) halved until `classify` decides each piece; `None` where
+/// the pieces, with `others` more, pass [`MAX_PIECES`], one is no wider than `narrowest`
+/// undecided, or `classify` fails.
+fn decide(
+    spans: Vec<[f64; 2]>,
+    narrowest: f64,
+    others: usize,
+    classify: &dyn Fn(f64, f64) -> Option<Option<Class>>,
+) -> Option<Vec<([f64; 2], Class)>> {
+    let mut todo = spans;
+    todo.reverse();
     let mut out = Vec::new();
     while let Some([a, b]) = todo.pop() {
-        if out.len() + todo.len() >= MAX_PIECES {
+        if others + out.len() + todo.len() >= MAX_PIECES {
             return None;
         }
         if let Some(class) = classify(a, b)? {
@@ -588,6 +613,61 @@ fn cut(
         todo.push([a, m]);
     }
     Some(out)
+}
+
+/// Whether a piece is clear within the tolerance (past half of it only).
+fn near(c: Class) -> bool {
+    matches!(c, Class::Clear { near: true, .. })
+}
+
+/// The pieces with each run of near pieces that touches no band (module docs) halved where
+/// a piece of it is loose, until every such run holds only pieces whose enclosures are
+/// within half the tolerance (row PF2049: the cylinder's lower bound is loose on a wide
+/// piece, which stood near though it lies past the tolerance). `None` past [`MAX_PIECES`] or
+/// `narrowest`, as [`cut`].
+fn settle(
+    mut pieces: Vec<([f64; 2], Class)>,
+    narrowest: f64,
+    classify: &dyn Fn(f64, f64) -> Option<Option<Class>>,
+) -> Option<Vec<([f64; 2], Class)>> {
+    let band = |p: &[([f64; 2], Class)], j: Option<usize>| {
+        j.and_then(|j| p.get(j))
+            .is_some_and(|(_, c)| *c == Class::Band)
+    };
+    loop {
+        let mut loose = None;
+        let mut i = 0;
+        while let Some((_, class)) = pieces.get(i) {
+            if !near(*class) {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while pieces.get(i).is_some_and(|(_, c)| near(*c)) {
+                i += 1;
+            }
+            if !band(&pieces, start.checked_sub(1)) && !band(&pieces, Some(i)) {
+                loose = (start..i).find(|&k| {
+                    pieces
+                        .get(k)
+                        .is_some_and(|(_, c)| matches!(c, Class::Clear { loose: true, .. }))
+                });
+                if loose.is_some() {
+                    break;
+                }
+            }
+        }
+        let Some(k) = loose else {
+            return Some(pieces);
+        };
+        let [a, b] = pieces.get(k)?.0;
+        if b - a <= narrowest {
+            return None;
+        }
+        let m = 0.5 * (a + b);
+        let halves = decide(vec![[a, m], [m, b]], narrowest, pieces.len() - 1, classify)?;
+        pieces.splice(k..=k, halves);
+    }
 }
 
 /// The rulings the classified pieces meet the other surface along (module docs): each
@@ -606,10 +686,9 @@ fn rulings(
     // A near piece must touch the band through near pieces.
     let mut i = 0;
     while let Some((_, class)) = pieces.get(i) {
-        let near = |c: &Class| matches!(c, Class::Clear { near: true, .. });
-        if near(class) {
+        if near(*class) {
             let start = i;
-            while pieces.get(i).is_some_and(|(_, c)| near(c)) {
+            while pieces.get(i).is_some_and(|(_, c)| near(*c)) {
                 i += 1;
             }
             let banded = |j: Option<usize>| {
