@@ -1,12 +1,16 @@
 // Written for solidcorex. Apache-2.0.
-//! Where a rail crosses a NURBS face across a boundary edge (row `BL7n`). A NURBS surface has
-//! no implicit form whose sign could be read along the rail, so the crossing is a root of
-//! the square system in the rail's spine parameter and the surface's own parameters,
+//! Where a rail crosses a NURBS or procedural face across a boundary edge (rows `BL7n`,
+//! `PF2016`). Neither has an implicit form whose sign could be read along the rail, so the
+//! crossing is a root of the square system in the rail's spine parameter and the surface's
+//! own parameters,
 //!
 //! `F(t, a, b) = x_j(t) - S(a, b) = 0`,
 //!
 //! `x_j(t)` the rail's exact foot (a certified station's proved box through the support's
-//! patch) and `S` the surface across, through its patch homed on one knot span:
+//! patch) and `S` the surface across, through its patch homed on one knot span (a NURBS
+//! surface) or on its definition (a procedural one, an earlier round's or a drafted wall's:
+//! [`Patch`] encloses the definition itself, not its net, and a procedural surface is one
+//! piece, as a procedural support's stations read it):
 //!
 //! 1. **Seed.** The rail's foot at the middle of the trace's bracket, and its nearest point
 //!    on `S` (the surface's certified inversion).
@@ -59,8 +63,8 @@ const NEAR: f64 = 4.0;
 /// `F'` over a box, by columns.
 type Columns = [[Ivl; 3]; 3];
 
-/// The certified crossing of the rail with the NURBS surface `across` of candidate `c`
-/// (module docs); `None` where no root is near this edge.
+/// The certified crossing of the rail with the NURBS or procedural surface `across` of
+/// candidate `c` (module docs); `None` where no root is near this edge.
 pub(super) fn root(
     lv: &Leaver<'_>,
     c: &Candidate<'_>,
@@ -69,9 +73,9 @@ pub(super) fn root(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Root>, TraceError> {
-    let Surface::Nurbs(n) = across else {
+    if !matches!(across, Surface::Nurbs(_) | Surface::Procedural(_)) {
         return Ok(None);
-    };
+    }
     let undecided = TraceError::Undecided {
         edge: lv.run.edge(),
         boundary: c.edge,
@@ -109,7 +113,7 @@ pub(super) fn root(
         };
         y = r;
         let at = Point2::new(r[1], r[2]);
-        if same_span(n, home, at) {
+        if same_piece(across, home, at) {
             break;
         }
         if round < REHOME {
@@ -153,14 +157,14 @@ pub(super) fn root(
         y,
         inverse,
         |_| Ok::<_, TraceError>(f),
-        |x: [Ivl; 3]| jacobian(lv, n, across, home, x, budget).map(|j| j.map(|(cols, _)| cols)),
+        |x: [Ivl; 3]| jacobian(lv, across, home, x, budget).map(|j| j.map(|(cols, _)| cols)),
     )?;
     let Some(proved) = proved else {
         return Err(undecided);
     };
     let [t, ..] = proved.root;
     // the rail's sweep over the root's window, for the point's bound
-    let Some((_, sweep)) = jacobian(lv, n, across, home, proved.root, budget)? else {
+    let Some((_, sweep)) = jacobian(lv, across, home, proved.root, budget)? else {
         return Err(undecided);
     };
     let Some(station) = soft(lv.station(t.mid(), budget))? else {
@@ -244,14 +248,13 @@ fn value(
 /// `None` where `A x B` leaves the home span or a station, knot, sweep or patch fails.
 fn jacobian(
     lv: &Leaver<'_>,
-    n: &NurbsSurface<3>,
     across: &Surface,
     home: Point2,
     x: [Ivl; 3],
     budget: &mut Budget,
 ) -> Result<Option<(Columns, RailSweep)>, TraceError> {
     let [t, a, b] = x;
-    if !in_home(n, home, a, b) || !(t.lo <= t.hi) {
+    if !in_home(across, home, a, b) || !(t.lo <= t.hi) {
         return Ok(None);
     }
     let Some(sweep) = sweep(lv, t, budget)? else {
@@ -337,15 +340,26 @@ fn spans(n: &NurbsSurface<3>, m: Point2) -> Option<[usize; 2]> {
     Some([su, sv])
 }
 
-fn same_span(n: &NurbsSurface<3>, p: Point2, q: Point2) -> bool {
-    matches!((spans(n, p), spans(n, q)), (Some(a), Some(b)) if a == b)
+/// Whether `p` and `q` lie in one piece of `s`: one knot span of a NURBS surface. A
+/// procedural surface is one piece: [`Patch`] reads its definition wherever it is asked, as
+/// a procedural support's stations do (`scx_surface::blend`'s `in_piece`, row `PF1739`).
+fn same_piece(s: &Surface, p: Point2, q: Point2) -> bool {
+    match s {
+        Surface::Nurbs(n) => {
+            matches!((spans(n, p), spans(n, q)), (Some(a), Some(b)) if a == b)
+        }
+        _ => true,
+    }
 }
 
 /// Whether `a x b` lies in the knot span that holds `home`, each side of the span that is the
 /// domain's own end open past it (the span's polynomial is the surface's continuation
 /// there, as [`Patch`] continues it; past an inner knot it is another span's polynomial,
-/// not the surface).
-fn in_home(n: &NurbsSurface<3>, home: Point2, a: Ivl, b: Ivl) -> bool {
+/// not the surface). A procedural surface is one piece ([`same_piece`]).
+fn in_home(s: &Surface, home: Point2, a: Ivl, b: Ivl) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return true;
+    };
     let inside = |axis: ParamAxis, m: f64, x: Ivl| {
         let kv = n.knot_vector(axis);
         let Ok(span) = kv.span(m, Approach::Above) else {

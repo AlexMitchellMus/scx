@@ -61135,3 +61135,44 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - **Tests.** Added `a_face_turned_both_ways_about_an_axis_off_its_plane_is_cut_where_it_changes_way` (three turns against the closed form). Changed `what_is_not_swept_yet_is_named`: its straddling turn now builds, on purpose (it moved to the new test); its OffMeridian refusal now uses a turn whose axis meets the bottom at (8, 5, 0). Removed: none.
 - **Cost.** Refused cases: a face turned off its plane that is not one way now pays one `straddled` (a zone cell classified against the face) before an axis-meeting turn is refused; one-way and whole turns are unchanged. New builds: the pin refuses them, so there is no pin bar; see the slice report for the op count.
 - sampled: none. retries: none (`sense` reads inner points until one decides, the pin's `leads_by` read, not a retry). slow-downs: none on existing builds; the new builds are new work (split, pieces, merge). solidcore bugs: none for this slice's cases (the pin refuses them); the one-way side-wall build at volume 1000 that fails its own check is sent to the coordinator for a slug. pin-shape: none.
+## ledger-blend-70 port slice 1 as built (12-06, area-ledger-blend70-1): a rail crossing onto a procedural face (PF2016), and PF2017 triaged
+
+- PF2016. `leave.rs` refused `Trace { Procedural }` wherever a rail met the edge of a procedural face across (an earlier round's net, a drafted wall) and was not proved clear of it. Such a crossing is now certified by the system a NURBS face across takes (`leave::patch::root`: Krawczyk in the rail's spine parameter and the surface's parameters), the surface's patch enclosing its definition, not its net (`scx_surface::patch::Patch`'s procedural jets, row PF1739). A procedural surface is one piece there, as a procedural support's stations read it (`blend::station::in_piece`).
+  - Order: the procedural faces across are read last, each first tested clear over the window to the first crossing found, exactly as before (no system where it is clear, so a built case's work is unchanged); one not clear is crossed by the system, its crossing offered as any other; no crossing proved on its edge (none, undecided, or a root off the edge) is `Procedural` as before. Where a procedural crossing moves the window, the procedural faces passed over are proved clear of the new window.
+  - Case: the L-step on a wall made by `scx_taper::extrude` at angle 0 of a profile with a cubic side (the handoff's probe, `area-ledger-blend-68-handoff.md`), every edge round 0.5, `K` round 0.3 or 1, now passes the trace and is refused at the corner, `CornerSolve { Mixed(ConcaveNxN { step: Faces }) }`: the concave N x N corner on a procedural `T` (kept refused by the PF1987 ruling). The pin builds 999.656381990383 and 1000.910953788760 there, but by another route: the pin's ops `extrude` takes draft 0 as a straight extrusion (`(draft != 0.0).then(..)`), its wall a B-spline. scx's dispatcher does the same (`scx_rig::ops::extrude` calls `scx_taper::extrude` only for draft not 0), so the procedural angle-0 wall is reached only by calling `scx_taper::extrude` directly. Through the straight extrusion (NURBS `T`, PF1987's route) scx builds 999.658857970 (k 0.3) and 1000.916211536 (k 1), clean, 49 faces as the pin's: 2.5e-6 and 5.3e-6 over the pin, the corner faces' interiors (PF1716's family; the step's inner corner region matches the pin to 1e-12).
+  - Not done: the concave N x N corner on a procedural `T` (`ConcaveNxNStep::Faces`). The side on `T` is composed with `T`'s patches exactly (PF1664, PF1987); a drafted wall of non-zero slope has no rational form (its normal has a square root), and at slope 0 it is the NURBS extrusion the pin and the dispatcher already use. Suggested: `scx_taper::extrude` at angle 0 takes the straight extrusion's route (the pin's ops route) rather than a drafted wall of slope 0 (taper area, for the coordinator).
+- PF2017 (the same L-step drafted 0.05 rad, plane walls; k 1 scx 873.080967440 vs pin 873.102847338). Localized by intersecting both bodies with a grid of boxes (each kernel's own boolean and volume; the pin's probe and scx's on 303f928276 and this branch):
+  - Every cell matches to 1e-12 but two kinds. (a) The concave N x N corner where `K` meets the drafted wall: cell x 3..8, y 0.5..1.5, z -0.5..0.5 is +1.48e-3 at k 0.3 and -1.53e-2 at k 1 (with -2.8e-3 and -2.4e-3 in the cells above and beside it at k 1). Its four corner vertices (`fa`, `fb`, `ta`, `tb`) are the pin's to 1e-9 at both sizes. (b) The two 2-convex-1-concave corners at (0, 1, 5) and (0, 5, 0), all radii 0.5, independent of k: -6.96e-4 each.
+  - Both are corner faces' interiors between the same boundary points: the corner interior is not unique (PF1712, BL29c, PF1716 rulings), scx's `K` side is the twist-matched cubic, not the pin's plane cut. Both bodies are valid (scx `check` clean, Solid, 49 faces; the pin's check valid). Not a wrong result on either side; no docs/12 entry. Recorded as PF1716's family. scx is under the pin here where on curved `T` it was over.
+- pin -> scx: none of the ledger's area=blend rows moved (PF2016 is the trace's crossing, not a ledger row; `calc_rail_rail_interpolation_with_solvers` stays partial: the procedural `T`).
+- tests: scx-blend `leave::procedural_end_faces_are_left_where_their_planes_are` (the block's end faces as lines' extrusions, left at the plane's closed forms; main refused `Procedural`). Removed: none. Local: `leave::` 16/16, t_rig passes, clippy.
+- Cost (instructions:u, best of 3, one core, the scx-blend test program, main vs branch): `a_rail_passes_a_procedural_face_it_is_clear_of_by_the_tolerance` (two built, one refused) 165.65M -> 167.20M (+1.54M, +0.93%): the refused body (0.99 of the tolerance off) now runs the system before it refuses; the built ones take main's path. `procedural_end_faces_are_left_where_their_planes_are`: refused 41.7M on main -> built 123.0M (no pin op: the pin's faces there are planes).
+- sampled: none. retries: none (the clear test decides up front whether a system runs; a face with no crossing proved refuses, nothing falls back).
+- slow-downs: a refused case whose rail meets a procedural edge it is not clear of runs the crossing system before refusing (+1.54M on the test above, over main); case-cost not run (per gate, coordinator).
+- solidcore bugs: none. pin-shape: none.
+## ledger-fill-2 slice 1 as built (12-06, area-ledger-fill2-1): PF2023, the fill's size is the vertices' enclosing ball
+
+- **Mapping.**
+  - pin `geom::ball` (`Ball`, `Ball::enclosing`, `through`, `with_center`, `circumcentre3`,
+    `circumcentre4`, `smallest_holding`, `shuffle`) -> `scx_algo::geom::ball` (whole: Welzl's
+    smallest enclosing ball, the same fixed shuffle, the pin's `ROUNDING` and degeneracy limits).
+  - pin `kernel::fill::placed_size` -> the size in `scx_repair::patch::place_matched` (whole: the
+    vertices' enclosing ball's diameter, the box diagonal for a body with no vertices).
+    `face_tolerance` is then the pin's, `1e-6` of that size, at least `1e-5` mm. The pin's
+    `planarity_tolerance` (1e-7 of the same size) has no scx counterpart: scx's plane fill is
+    decided by a certified zone (`plane_of`), not a size-relative tolerance.
+- **Why.** The box diagonal changes with a rigid motion and is never smaller than the ball's
+  diameter, so scx sampled its fills to a looser tolerance than the pin (2.77e-5 against
+  2.01e-5 on the pentagon top).
+- **Answers (pin 303f928276, G0 through points):** pentagon top 3.2e-8 -> 5.0e-9 off the pin;
+  five-sided window 4.7e-5 -> 4.4e-5 under (PF2022 stays open); cylinder ring (1.5e-7) and
+  dome of 64 guides (2.0e-4) unchanged.
+- **Tests.** Added `scx_algo::geom::ball::tests` (the pin's three: brute-force agreement over
+  39 clouds, known balls including degenerate sets, invariance under a rigid motion and under
+  crowding). Tightened `fill::a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill` from
+  5e-8 to 6e-9 of the pin's volume; comment updated in `g1_window`. Removed: none.
+- ledger: no row moves; the pin's geom and kernel crates (SolidCraft side) have no ledger keys.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: the size is now Welzl over the body's vertices (expected O(n), a few passes)
+  once per matched or iso fill, where it was one box pass; not measured in instructions (the
+  fill itself is orders of magnitude larger).
