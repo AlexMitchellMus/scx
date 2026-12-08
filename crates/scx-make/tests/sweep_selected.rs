@@ -665,6 +665,27 @@ fn a_face_turned_both_ways_about_an_axis_off_its_plane_is_cut_where_it_changes_w
     }
 }
 
+/// The cube's side wall `y = 10` turned one way about the line `y = 5, z = -3` along x (docs/12
+/// `turned-side-wall-left-unswept`: the pin keeps the cube's own volume and fails its own
+/// check). About the axis the wall is the segment `dy = 5`, `dz` from 3 to 13, at radii from
+/// `sqrt(34)` to `sqrt(194)`; a negative turn lowers each point's angle, away from the cube, and
+/// every point crosses the wall's plane the same way, so each radius sweeps an arc of `|t| r`
+/// once: the union fills `1000 + 10 |t| (194 - 34) / 2 = 1000 + 800 |t|`.
+#[test]
+fn a_side_wall_turned_one_way_away_from_the_cube_fills_its_annular_sector() {
+    let b = cube(10.0);
+    let side = [face_on(&b, Vec3::Y, 10.0)];
+    for t in [-1.0, -2.0] {
+        let away = Motion::Turn {
+            origin: Point3::new(0.0, 5.0, -3.0),
+            axis: Vec3::X,
+            angle: t,
+        };
+        let out = run(&b, &faces(&side), &away).unwrap();
+        close(volume(&out), 1000.0 + 800.0 * f64::abs(t));
+    }
+}
+
 /// Not built yet, by name: a face turned about an axis off its plane that meets it, or by a
 /// whole turn, a curve turned about an axis no plane through which holds it, and a screw.
 #[test]

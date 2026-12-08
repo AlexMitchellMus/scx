@@ -57,6 +57,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
 - [`slid-edge-self-crossing-unchecked`](#slid-edge-self-crossing-unchecked): an edge slid along a direction it crosses itself along is built as a sheet that crosses itself.
 - [`curved-face-slid-both-ways-unchecked`](#curved-face-slid-both-ways-unchecked): a curved face slid so that it crosses itself both ways is built as an invalid body, or refused where a rim's tangent runs along the slide.
+- [`turned-side-wall-left-unswept`](#turned-side-wall-left-unswept): a box's side wall turned one way about an axis off its plane is built with the box's own volume and fails solidcore's own check.
 - [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
@@ -691,6 +692,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (303f928276, probe by ledger-sweep-10): aslant it builds 17 faces from the face, its slid copy and its edges' walls without cutting the face, volume 50.2655 (the cylinder's own), and its own `CheckLevel::Level2` check reports 18 failures. Square to the axis and the sphere slid up it refuses `CurveTangentToSweep` (a rim circle's, or the seam's, tangent lies along the slide), though the swept set is plain.
 - scx: a face on a cylinder, cone or sphere not proved one way is cut on its characteristic and each way's pieces sweep their own solid, kept as overlapping cells with the body (`sweep_selected::cut_pieces`): the cylinder and the frustum slid square to their axes build at the closed forms. Where a piece's wall would be other than a plane or a cylinder (the aslant cylinder's rims sweep oblique extrusions, which the merge does not yet meet with the other piece's edges), and a face with a pole (the sphere), it refuses `SweepSolidUnsupported::CurvedSlide` before building anything.
 - Evidence: `crates/scx-make/tests/sweep_selected.rs::a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette`, `a_cylinder_wall_slid_aslant_is_named`; research 88, ledger-sweep-11 slice 1.
+- Seen: current pin.
+
+### `turned-side-wall-left-unswept`
+
+**A box's side wall turned one way about an axis off its plane is built with the box's own volume and fails solidcore's own check.**
+
+- Input: `non_manifold_rotational_sweep` of the 10 mm cube's (`create_box` at the origin) side face `y = 10`, turned by -1 and by -2 rad (-57.2958 and -114.5916 degrees) about the line through (0, 5, -3) along x.
+- Truth: about the axis the face is the segment `dy = 5`, `dz` from 3 to 13, at radii `sqrt(34)` to `sqrt(194)`. The crossing rate `(p - o) . (n x a) = -(z + 3)` keeps one sign over the face, so every point crosses its plane one way, and a negative turn carries it away from the cube: each radius sweeps an arc of `|t| r` once, and the union fills `1000 + 10 |t| (194 - 34) / 2 = 1000 + 800 |t|`, 1800 and 2600.
+- solidcore (303f928276, pin probe by ledger-sweep-12): builds 17 faces, volume 1000.0 (the cube's own) at both turns, and its own `CheckLevel::Level2` check reports 4 failures.
+- scx: builds the face, its turned copy and its edges' surfaces of revolution (`sweep_selected::turn_piece`, brepmake7 slice 2) at the closed form for both turns.
+- Evidence: `crates/scx-make/tests/sweep_selected.rs::a_side_wall_turned_one_way_away_from_the_cube_fills_its_annular_sector`; research 88, ledger-sweep-12 slice 2.
 - Seen: current pin.
 
 ### `loft-crosses-its-own-end`
