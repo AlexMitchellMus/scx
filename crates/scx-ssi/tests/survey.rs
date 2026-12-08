@@ -495,8 +495,10 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
     // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
-    // Sampled, the tangent pass traces the line from side to side (row PF1072): its probe's
-    // circle is chosen past the band where the surfaces are within the coincidence.
+    // Sampled, the line is traced from side to side: through the fitted form, whose field
+    // path proves it a contact curve of the fourth order (row SM12, the pin's
+    // `trace2d::contact_curve`, which the pin's own retry reaches the same way). Before
+    // SM12 the tangent pass traced it (row PF1072).
     let mut ends: Vec<[u64; 3]> = Vec::new();
     for (a, b) in [(&quartic, &plane), (&plane, &quartic)] {
         let (got, owed) = intersect_sampled(
@@ -511,7 +513,7 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
             &Stop::new(),
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(owed, Some(Owed::TangentTrace));
+        assert_eq!(owed, Some(Owed::FittedForm));
         assert!(got.touches.is_empty(), "{got:?}");
         let [br] = got.branches.as_slice() else {
             panic!("{got:?}");

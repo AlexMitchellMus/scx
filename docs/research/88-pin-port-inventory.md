@@ -61370,6 +61370,21 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
   smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
   this). pin-shape: none.
 
+## ledger-ssi-16 port slice 1 as built (12-08, area-ledger-ssi16-1): contact curves of order 3 and 4 (SM12, the pin's `trace2d::contact_curve`)
+
+- Pin -> scx: `trace2d::contact_curve` -> `scx_ssi::general::valley::contact`, the contact arm of `valley::piece`. It is tried on a square that no orientation proves an order-2 floor of, before `rim_rise`. Whole function ported; the ledger rows `contact_curve` (ported) and `valley` (replaced, its last call ported) move.
+- The rule, as the pin's: for `k = 3` then `4`, the across-derivative `d_k` of the gap is strictly signed over the square (`kappa`, `kappa_max` from its coefficients and rounding), and the contact curve is the zero set of `d_(k-1)`. It is taken only where it crosses every column of the square, or lies along an edge (the pin's whole-cell rule). The edge ownership is the order-2 floor's: the upper edge is answered here, the lower edge is a shoulder unless it is the rim.
+- The proof, on chords between bisected curve vertices: the pin's Taylor bound `sum B_j / (j! r^(k-j)) < kappa / k!` in outward arithmetic, or every `B_j` zero to its rounding. `A_i` is the largest coefficient of `d_i` along the chord (`on_chord`, the pin's `Bern::along`: the patch restricted to the chord's box, then its diagonal), plus its rounding. The band `r` is the pin's resolution, `CONTACT_RES` = 1e-5 of the pair's diagonal (`Margins::res`, set in `field::traced`), over the surface speed times the square's width. Each chord must also lie within the coincidence (`A_0 < cw`), and its sag within half the bar.
+- scx idiom: the pin's `CHORDS` budget and cell halving become chord doubling up to `MAX_CHORDS`, then square splitting, as in the order-2 floor. The square helpers the order-2 test used inline (`oriented`, `square_uv`, `oriented_uv`, `lower_is_rim`, `first_chords`, `end_slack`, `end_on`) are now shared by both tests, bit for bit.
+- Left, as in the pin: a contact curve that leaves a square through a side is not taken (partial contact floors, PF2035).
+- Found on the way: a pure cubic extrusion along the cylinder's axis goes to the closed extrusion route (`analytic::swept`), which labels the order-3 crossing `Transversal` and places it 2.6e-5 off the line (PF2036, next slice).
+- Tests:
+  - `tests/tangent.rs::a_wall_crossing_a_cylinder_to_the_third_order_is_one_tangent_curve` (c = +-0.01): one tangent curve on the line x = 10, y = 0, 20 long.
+  - `tests/tangent.rs::a_wall_touching_a_cylinder_to_the_fourth_order_is_a_contact_to_the_resolution`: one tangent curve at dx = 0; no tangent branch at dx = +-0.5 and +-5 TOL.
+  - `tests/survey.rs::a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled`: the sampled answer's owed tag is now `FittedForm` (the fitted form's field path takes the contact) where it was `TangentTrace` (the tangent pass, PF1072). On purpose.
+- Cost (instructions:u, one core, test binaries before/after on one host): the existing tangent tests change by -0.1% to +1.5% (the torus rim case 5.21e9 -> 5.28e9, the wall touching along a line 1.157e9 -> 1.174e9, the dips +0.03%). The added work is the contact arm on squares no floor settles, and two box reads per traced pair.
+
+sampled: none. retries: none. slow-downs: the per-test rises above (declared). solidcore bugs: none (the whole-cell rule is the pin's limit, PF2035). pin-shape: none.
 ## sc-eef-stitch slice 1 as built (12-06, area-sc-eef-stitch-1): a join of the same curve keeps the gone edge's uses (PF2024, PF2025)
 
 - Case (SolidCraft's G2 corner, `fillet_g2_corners`): a block rounded on the three edges at one corner, set back and left open (`scx_blend::blend_open`), the hole patched G2 (`scx_repair::patch_loop`, the matched fill, a 128 x 128 span patch). The patch's face is taken alone (`scx_local::remove_faces` of the sheet's faces) and stitched back onto the sheet, `stitch(&[sheet, patch face], Want::Closed)`. On main this ran past 300 s (60 x 40 x 20, r 5, setback 7.5; a 20 mm cube at r 3) or refused "e24: a proved join or split waits on fit" (setback 11). With a small budget (1 << 22) all three ran out.
