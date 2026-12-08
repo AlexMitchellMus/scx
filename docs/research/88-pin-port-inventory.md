@@ -61298,3 +61298,19 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - Cost (instructions:u, one core, test binaries before/after on one host): the existing tangent tests change by -0.1% to +1.5% (the torus rim case 5.21e9 -> 5.28e9, the wall touching along a line 1.157e9 -> 1.174e9, the dips +0.03%). The added work is the contact arm on squares no floor settles, and two box reads per traced pair.
 
 sampled: none. retries: none. slow-downs: the per-test rises above (declared). solidcore bugs: none (the whole-cell rule is the pin's limit, PF2035). pin-shape: none.
+
+## PF2036 as built (12-08, ledger-ssi-16, area-ledger-ssi16-2): an odd-order crossing on the extrusion route is one tangent line on the truth
+
+- The case: a wall extruded along a cylinder's axis (`analytic::swept`) crossing the cylinder where their normals are parallel, a crossing of odd order `k >= 3`. The gap `d` is flat to the order `k - 1` there, so the bisection on `d` stopped anywhere `|d|` was below the rounding: the cubic wall `x = 10 - y^2 / 20 + 0.01 y^3` against the cylinder of radius 10 gave a `Transversal` line 2.6e-5 off `y = 0`.
+- The pin (303f928276, probe of `Surface::global_surface_intersect`) labels it `Tangent`, but places it up to 7e-5 off and, cylinder first, traces it twice: docs/12 `odd-order-crossing-line-off-and-doubled`.
+- The fix, in `swept::meet`'s crossing closure (`rulings` takes it):
+  - Label: a crossing whose normals stand within the tangent angle at the root is `Tangent`. That is the pin's 2-degree rule, already used by `extruded::parallel`; `TANGENT_SINE` moved to `analytic` for both.
+  - Place: for `m = 2` then `4` (`k` 3 then 5), the ruling is the zero of `h^(m)`, where `h` is the distance's smooth form: `n . (G - p0)` for a plane, `|R|^2 - r^2` for a cylinder, its derivatives from the profile's by Leibniz's rule (`Other::power`). `d` and its first `k - 1` derivatives vanish at the crossing, so `h^(k - 1)` has a simple zero exactly there.
+  - The zero is taken only where `h^(m)` changes sign over the run, the zero is simple (`h^(m + 1)` of one sign at the ends and at the zero, and there no less than half its least end value), and `|d|` there is within the slack `w`. Otherwise the ruling stays at the root of `d`.
+  - For the quintic, `h''` has a triple zero, as ill-conditioned as `d`'s (2.1e-5 off); the simple-zero test passes it on to `h''''`.
+- Found, not fixed (own row asked): with `c < 0` the route falls through. A near piece of the profile stands apart from the band, because the cylinder's lower bound is loose on a wider piece. The cubic is then traced on the line by the field path; the quintic is refused there (`Unresolved`).
+- Tests: `tests/tangent.rs::a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line`. The cubic (+-0.01) and the quintic `x = 10 - y^2 / 20 - y^4 / 8000 + 0.01 y^5` are checked in both operand orders. Each answer is one `Tangent` line, 20 long, at `x = 10, y = 0` to 1e-12. A pair that falls through is checked on the line through the field path.
+- Cost (instructions:u, one core, same host): the `swept` unit tests change by -0.2% to +0.3%. Each crossing ruling adds two normals. A tangent crossing adds up to two bisections on `h^(m)`, each step one profile derivative evaluation of order 5.
+- Ledger: no row moves. The extrusion route is scx's own closed form; the pin traces these pairs.
+
+sampled: none. retries: none. slow-downs: none measured (declared above). solidcore bugs: `odd-order-crossing-line-off-and-doubled` (new). pin-shape: none.

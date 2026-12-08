@@ -83,6 +83,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
+- [`odd-order-crossing-line-off-and-doubled`](#odd-order-crossing-line-off-and-doubled): a wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -1023,6 +1024,17 @@ Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (resear
 - scx: the point.
 - Evidence: `pin_truths::e2_intersect_with_infinite_line`.
 - Seen: current pin.
+
+### `odd-order-crossing-line-off-and-doubled`
+
+**A wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.**
+
+- Input: the cubic Bezier wall `x = 10 - y^2 / 20 + c y^3` (`y = -3 + 7.1 u`) extruded 20 along `z`, against the cylinder of radius 10 about `z` over 1 radian each side of `x`, at tolerance 1e-6, `c = +-0.01`.
+- Truth: on the cylinder `x = 10 - y^2 / 20 - y^4 / 8000 - ...`, so the gap is `c y^3 + y^4 / 8000 + ...`: one crossing line `x = 10, y = 0`, where the normals are parallel (a crossing of the third order), 20 long.
+- solidcore: `global_surface_intersect` gives a `Tangent` curve whose points stand up to 6.9e-5 (`c = 0.01`) and 5.7e-5 (`c = -0.01`) from `y = 0`, where the gap is below the rounding. With the cylinder first and `c = 0.01`, it gives two `Tangent` curves, the second running back over the first.
+- scx: the closed extrusion route places the line at the simple zero of the gap's second derivative, `y = 0` to 1e-12, one `Tangent` line in either order (row PF2036). Before PF2036 it was a `Transversal` line 2.6e-5 off.
+- Evidence: `scx-ssi` `tests/tangent.rs::a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line`; a pin probe of the same pair (`Surface::global_surface_intersect`, both orders).
+- Seen: pin 303f928276.
 
 ## Hidden lines
 
