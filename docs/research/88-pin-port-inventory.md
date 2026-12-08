@@ -61710,3 +61710,14 @@ sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: n
   closed-form test, and a look-up of the pole at each arc mitre (`pole_at`); op cost
   vs the pin not measured.
 - solidcore bugs: none. pin-shape: none.
+
+## ledger-ops-2b port slice 1 as built (2026-12-06)
+
+Census of the open kernel-level ops rows (app-level rows deferred by OP4 left alone).
+
+- `solidcore_ops::swept_volume::{swept_volume, assemble}` (partial): the screw route. Front pieces bounded by lines and level circles build (`sweep_screw`, `sweep_screw_faces`). A front piece with any other edge (an ellipse, a circle not square to the axis, a spline) is refused `ScrewFace` before anything is built. The pin builds it with a fitted screw wall. Probe: a rod at `x = 3` (radius 0.5, from `z = 0`), cut at `top = 1` by a plane leaning 15 degrees toward `+y`, screwed a quarter turn rising 2. The pin gives 7.564437069743. The flux closed form `pi r^2 top + theta d r (2 top + (pi/2) r tan phi) + pi r^2 rise` gives the same to 1e-12. With the up-front refusal lifted, scx's union refuses `BooleanUnsupported::Nurbs { AfterFoot }`. Underneath it is `UndecidedSpan`: the elliptic rim lies along its own procedural screw wall, and stage 4 cannot decide the span. Row PF2053 (tier P). Where the lead does not outrun the cap's lean, both refuse (scx `ScrewCrosses`, the pin's `screw_prism_embeds`).
+- `solidcore_ops::blend::overflow_first` (partial): the rest is PF1950 (tier L). It covers the lead faces handed to the second pass and `overflow_end_pairs`. No case reaches either.
+- `solidcore_ops::sweep::nurbs` (partial): the rest is PF1925 (tier L design).
+- `solidcore_ops::face_surface::planar_tensor` -> replaced. Its kernel piece is `PlanarTensor::{of, parameter_curve, parameter_box}`. scx-brep has no in-place surface rewrite, by design: a builder writes the plane face directly. The one pin caller is SolidCraft's T-spline sheet builder, adapted at the swap (DC-516).
+- Tests: `sweep_screw::a_slanted_rod_screwed_is_refused_by_name` (ScrewFace, and the two ScrewCrosses parity cases), `a_slanted_rod_screwed_has_the_flux_volume` (ignored, PF2053; it checks the closed form against the pin's answer, then the build).
+- sampled: none. retries: none. slow-downs: none (no kernel code).
