@@ -1502,3 +1502,22 @@ Main refused both in the trace. Built cases that now take the changed paths, the
 **Where the time goes** (perf, edge 7): the blend net's series certification (`scx_surface::blend::net::ser`, its products and sums) about 70%, NURBS support enclosures about 10%. The march takes 8535 spans on edge 5 (477 back, 8058 on toward the vanishing end) and 4575 on edge 7, its steps shrinking toward the end where the supports turn tangent; the net is certified span by span.
 
 **Ideas left:** (1) try the closing piece (`tangent_close`) earlier, from the span bound's growth, so the march stops well short of the end; (2) a net over fewer, longer pieces of the march where the rails stay smooth.
+
+### A front round wider than the strip before a groove (SD196, scx-blend crease trim, 2026-12-06)
+
+scx `area-ledger-blend65-1` against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the op alone (the blend run less the body only built; the pin's `blend(Round, Corners::Filled)` in a probe on the same part). Row PF2007: a plate 40 x 20 x 3 (vertical corners r 4) less a groove `-10 <= x <= 10`, `1 <= y <= 3`, `z >= 1`; its front top edge rounded, alone or with the back top edge at r 0.5 (`groove_overflow`).
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| front r1.2 | 0.264G | 0.933G | 3.53 |
+| front r1.2, back r0.5 | 0.818G | 2.040G | 2.49 |
+| front r1.5 | 0.277G | 0.891G | 3.22 |
+| front r1.5, back r0.5 | 0.846G | 1.998G | 2.36 |
+| front r2.5 | 0.785G | 0.850G | 1.08 |
+| front r2.5, back r0.5 | 1.349G | 1.956G | 1.45 |
+
+Main refused all six after the same Boolean (`ran_past` reads the Boolean's changes), so the fix adds no work: the built cost is main's refused cost.
+
+**Where the time goes** (perf, front r1.2): the crease region's Boolean, `B \ W` with `W` run on past both ends through the corner cylinders: interval NURBS evaluation in its certified curve hulls (`scx_curve::hull`, `Ivl` products) over half the op.
+
+**Ideas left:** a run-on cut nearer the body (the cut past the body's box makes `W` long and its meetings with the corner cylinders long curves), not measured.
