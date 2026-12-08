@@ -1210,3 +1210,188 @@ fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
     .unwrap_err();
     assert_eq!(err, crossed);
 }
+
+/// A cylinder of `r` and height `h` on `frame` (its axis the frame's z, from its origin).
+fn rod(origin: scx_num::vector3d::Point3, axis: Vec3, seam: Vec3, r: f64, h: f64) -> Brep {
+    let frame = scx_num::frame::Frame::new(origin, axis, seam).unwrap();
+    with_cx(|cx| scx_make::cylinder(&frame, mm(r), mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn union(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The faces of `b` other than those `keep` says to keep.
+fn faces_but(b: &Brep, keep: impl Fn(&scx_brep::Face<'_>) -> bool) -> Vec<FaceId> {
+    b.faces()
+        .filter_map(|f| (!keep(&f)).then_some(f.id()))
+        .collect()
+}
+
+/// The edge `b`'s faces `a` and `c` share.
+fn shared(b: &Brep, a: FaceId, c: FaceId) -> scx_brep::EdgeId {
+    loop_edge(b, a, c)
+}
+
+/// PF2133, PF2134: a plate taken off under a boss, the boss's foot (an inner loop of the
+/// plate's top) closed by the plate's own patch (the pin's per-loop `FromOtherBrep`, the face
+/// copied with that loop made its outer loop): the boss alone, its foot the top's plane. The
+/// loop closed so for itself under a gap run on, and under a gap closed by the feature's own
+/// patch; a loop capped under that gap (a per-loop type under a `FromOtherBrep` base) caps it
+/// by the same plane; the gap closed by the feature's own body with no loops of its own (the
+/// Boolean route) is the same boss.
+#[test]
+fn a_plate_off_under_a_boss_closes_the_boss_s_foot_by_its_own_top() {
+    let plate = extrude(square(20.0), vec![], 2.0);
+    let boss = rod(
+        scx_num::vector3d::Point3::new(10.0, 10.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        3.0,
+        6.0,
+    );
+    let b = union(&plate.body, &boss);
+    close(vol(&b), 800.0 + 45.0 * PI);
+    let is_boss = |f: &scx_brep::Face<'_>| {
+        f.bounding_box().unwrap().max().z > 6.5
+            || matches!(f.surface(), scx_surface::Surface::Cylinder(_))
+    };
+    let gone = faces_but(&b, is_boss);
+    assert_eq!(gone.len(), 6);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let top = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            x.min().z > 1.5 && x.max().z < 2.5
+        })
+        .unwrap()
+        .id();
+    let foot = shared(&b, wall, top);
+    let own = |base: Rebuild, lp: Rebuild| {
+        Feature {
+            rebuild: base,
+            ..Feature::extended(gone.clone())
+        }
+        .loop_closed_by(foot, lp)
+    };
+    for f in [
+        own(Rebuild::Extend, Rebuild::FromFeature),
+        own(Rebuild::FromFeature, Rebuild::FromFeature),
+        own(Rebuild::FromFeature, Rebuild::PlanarCap),
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        },
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+        close(vol(&done.body), 45.0 * PI);
+        assert_eq!(done.body.faces().len(), 3);
+        full_clean(&done.body);
+    }
+}
+
+/// `∫∫` over the disc of radius `r` about the z axis of `h - sqrt(rr^2 - y^2)`: a vertical
+/// rod of radius `r` from the top of a horizontal cylinder of radius `rr` along x up to `h`.
+/// With `y = r sin t` the integrand is smooth and periodic, so the trapezoid rule converges
+/// past double precision.
+fn stub(r: f64, rr: f64, h: f64) -> f64 {
+    let n = 4096;
+    let dt = PI / f64::from(n);
+    let mut sum = 0.0;
+    for i in 0..n {
+        let t = -PI / 2.0 + (f64::from(i) + 0.5) * dt;
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        // the chord at y = r sin t is 2 r cos t long; dy = r cos t dt
+        sum += 2.0 * r * c * (h - (rr * rr - r * r * s * s).sqrt()) * r * c;
+    }
+    sum * dt
+}
+
+/// PF2133 on a curved face: a rod of radius 5 along x taken off under a boss of radius 2
+/// standing on it, the boss's foot (an inner loop of the rod's wall, a saddle) closed by the
+/// rod's own cylinder: the stub above the rod, its foot on the cylinder. The foot lies in no
+/// plane, so a cap there is refused as the pin's is.
+#[test]
+fn a_rod_off_under_a_boss_closes_the_boss_s_foot_on_its_own_cylinder() {
+    let rod_b = rod(
+        scx_num::vector3d::Point3::new(-10.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        5.0,
+        20.0,
+    );
+    let boss = rod(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        2.0,
+        9.0,
+    );
+    let b = union(&rod_b, &boss);
+    let above = stub(2.0, 5.0, 9.0);
+    close(vol(&b), 500.0 * PI + above);
+    let is_boss = |f: &scx_brep::Face<'_>| {
+        let x = f.bounding_box().unwrap();
+        x.max().x < 2.5 && x.min().x > -2.5
+    };
+    let gone = faces_but(&b, is_boss);
+    assert_eq!(gone.len(), 3);
+    let wall = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            x.max().x > 9.5 && matches!(f.surface(), scx_surface::Surface::Cylinder(_))
+        })
+        .unwrap()
+        .id();
+    let side = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            is_boss(f)
+                && matches!(f.surface(), scx_surface::Surface::Cylinder(_))
+                && x.min().z < 6.0
+        })
+        .unwrap()
+        .id();
+    let foot = shared(&b, wall, side);
+    for f in [
+        Feature::extended(gone.clone()).loop_closed_by(foot, Rebuild::FromFeature),
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        }
+        .loop_closed_by(foot, Rebuild::FromFeature),
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+        close(vol(&done.body), above);
+        assert_eq!(done.body.faces().len(), 3);
+        full_clean(&done.body);
+    }
+    let err = run(
+        &b,
+        &[Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        }
+        .loop_closed_by(foot, Rebuild::PlanarCap)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopNotPlanar {
+            faces: gone.clone()
+        }))
+    );
+}
