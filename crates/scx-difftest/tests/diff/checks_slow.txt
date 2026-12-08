@@ -50,6 +50,7 @@ booleans:threads/4149-internal-thread-below-counterbore-filleted-rim#6 PF2126: 1
 booleans:threads/4191-box-joined-over-modelled-thread#6 PF2126: 15 s (12-08 survey)
 booleans:threads/4726-fine-pitch-m48x0.75-thread-25-mm#6 PF2126: 32 s (12-08 survey)
 booleans:threads/5146-join-m23x1-threaded-shaft-onto-wider-base#6 PF2126: 12 s (12-08 survey)
+defeature:wr605_ring_fillet_fixtures.rs::nurb_fillet_ring_fillet_removal_takes_material_away PF2126: 12 s (12-08 survey)
 fillets:14755-round-between-cone-and-plane-chamfers#0 PF2126: 21 s (12-08 survey)
 fillets:15858-chamfer-spline-loft-larger-end-rim#4 PF2126: 13 s (12-08 survey)
 fillets:16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#12 PF2126: 32 s (12-08 survey)

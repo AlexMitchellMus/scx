@@ -11,7 +11,7 @@
 //! [`settle`], through `boundaries::settle`), and so does a listed case that ran and no
 //! longer fails so: its fix takes the line off. A case on the slow list (`checks_slow.txt`,
 //! `<suite>:<case> <row>: <why>`, a check of 10 s or more: the budget does not bound its
-//! time, PF2125) is not checked unless `SCX_CHECKS_SLOW=1`; a check of 10 s or more is named
+//! time, PF2125) is not checked unless `SCX_CHECKS_SLOW=1` (SD217: unchecked by default); a check of 10 s or more is named
 //! on stderr. `SCX_CHECKS=1` prints every failing body's findings' kinds as they come.
 //! Each suite's census line, `<suite> checks: ...`, gives the bodies checked, how they read,
 //! the checks' summed time and the slowest.
@@ -61,6 +61,31 @@ const KNOWN: &[Known] = &[
         case: "booleans:ladder/06-threads/027-external-m10-chamfered-start#6",
         kinds: "CurveShape:StartPoles,TrimShape:Sharp",
         row: "PF2118",
+    },
+    Known {
+        case: "defeature:feature_executive/generated::single_face_fillet1019_3",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF2144",
+    },
+    Known {
+        case: "defeature:feature_executive/generated::single_face_fillet1019_8",
+        kinds: "CurveShape:Radius",
+        row: "PF2144",
+    },
+    Known {
+        case: "defeature:issue_3218_defeature_limits.rs::a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF2144",
+    },
+    Known {
+        case: "defeature:issue_3218_defeature_limits.rs::a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF2144",
+    },
+    Known {
+        case: "defeature:issue_3218_defeature_limits.rs::a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
+        kinds: "CurveShape:Radius",
+        row: "PF2144",
     },
     Known {
         case: "fillets:14283-chamfer-tangent-bore-edges#3",
@@ -126,6 +151,11 @@ const KNOWN: &[Known] = &[
         case: "fillets:22151-fillet-wing-cusps-tangent-chain-r2#5",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
+    },
+    Known {
+        case: "fillets:24512-round-end-misses-tangency-by-1e-4-rad#5",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF2147",
     },
     Known {
         case: "fillets_pin_tests:pt-009540615f8725b1#0",
@@ -395,6 +425,7 @@ const SUITES: &[&str] = &[
     "blend",
     "booleans",
     "booleans_pin_tests",
+    "defeature",
     "fillets",
     "fillets_pin_tests",
     "offset",
