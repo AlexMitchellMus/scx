@@ -84,11 +84,13 @@ pub(super) struct OnWall<'a> {
 /// the curve is the first's net row (within the first's bound of the definition, which is
 /// the helix), the second's definition is that helix to [`PhasedRow::apart`], and its net
 /// within its bound of it; `rounding` is the construction's. `None` where the helix leaves
-/// the second's turn by more than `reach` (the general method answers those).
+/// the second's turn by more than `reach` (the general method answers those). The second wall
+/// is read on its own screw `mb`, one motion with `m` (one axis line and pitch; its net's `u`
+/// may differ), which [`phased_helix`] checks.
 ///
 /// [`PhasedRow::apart`]: scx_surface::PhasedRow::apart
 pub(super) fn given(
-    m: &Screw,
+    [m, mb]: [&Screw; 2],
     first: &OnWall<'_>,
     second: &OnWall<'_>,
     forward: bool,
@@ -118,7 +120,7 @@ pub(super) fn given(
         None,
     )
     .ok()?;
-    let row = phased_helix(m, first.at, m, (second.at, vb), (0.0, su), span, reach)?;
+    let row = phased_helix(m, first.at, mb, (second.at, vb), (0.0, su), span, reach)?;
     let Curve2::Nurbs(on_second) = row.pcurve else {
         return None;
     };
@@ -300,7 +302,7 @@ pub(super) fn square_pair(
         (path.reversed(), Extent1d::new(-u1, -u0)?)
     };
     let [on_x, on_y] = given(
-        m,
+        [m, m],
         &OnWall {
             wall: x,
             at: ao + ad * s,
@@ -477,7 +479,7 @@ fn wall_band(
                 (path.reversed(), Extent1d::new(-u1, -u0)?)
             };
             let [on_wall, on_band] = given(
-                m,
+                [m, m],
                 &OnWall {
                     wall,
                     at: root.at,
