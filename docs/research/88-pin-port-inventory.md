@@ -63242,3 +63242,19 @@ On 16 SolidCraft extracts:
   - Added unit tests: the pin's five `mixed_saddle_plan` tests (the mismatched-sizes one is not portable: an scx ask holds one size) and the fold test.
   - Removed: none.
 - sampled: `RailBand` on R < r saddle corners (the existing PF1940 site, reached now that the pair's rounds are two chains beside the tight patch): 16 pin_tests rows as above, closed form owed on PF2286. retries: none (the passes are chosen from the plan up front, never after a refusal). slow-downs: none measured (the scan is +5e3 instructions on declined corners). solidcore bugs: none. pin-shape: none.
+
+## repin-group-5 ledger slice 2 as built (12-08, area-repin-group5-2): PF2153 verified (pin #27115, 56b10dd4d4)
+
+- **What.** Ledger and doc only. The pin's elbow tests (`a_mitred_elbows_seam_is_two_edges_where_its_tubes_are_tangent`, `a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`) were run on scx. The elbow is two tubes of radius 40 from cylinders, mitred on x + z = 80 by the pin's booleans.
+- **Already in scx** (7 rows moved, all by RMK1-2, PF2092):
+  - `tangent_edge::crease_turns`, `edge_turn::faces_touch` and `crease_closings` are ported.
+  - `trim::split_edges_at` and `cut_edges` are replaced by `scx_local::split_edge`, one cut per call.
+  - `measure::Body::crease_turns` and `crease_closings` are replaced by the bodyq queries.
+  - The booleans' ellipse is two edges, cut at the cylinders' seams (40, 0, 40) and (-40, 0, 120); each runs past a tangent point. As in the pin, the app cuts at `crease_turns`, which finds both turns at (0, +-40, 80).
+- **On the cut elbow, against the pin's assertions.**
+  - Each half is two edges, split at a cylinder seam, and its round is two faces. The pin wants one face per half. Not ported: `seam_pieces::{across_seams, chain_end, tip_turns, is_cylinder, seam_point, cylinder_seam_through}`, `seam_turn::crease_closes_at`, and the partial `join_at`, `chain_off_short_seam_pieces`, `short_seam_piece_faces`.
+  - An inner or outer half rounded at 5 or 12 alone builds Full-clean (4 undecided). The volume is +268.4 / -272.4 at 5, and +1530.4 / -1584.7 at 12.
+  - Deleting both made faces at once gives the elbow back exactly. Deleting either face alone is refused `Delete(Surface)`, as each is half of one round.
+  - Both halves in one blend: 4 faces, Full-clean (9-10 undecided). The volume is the sum of the halves to 1e-9. Deleting the made faces together is refused `Pinched` at a tangent point. Not ported: the pin's `fillet_removal::chain::{lens_plan, Conic::*, cross_along, onto, remove_checked}` and `chain_edit::trim_inside_domain`, which take off a strip that narrows to nothing at both ends with an exact elliptic sharp edge.
+  - Not checked: chamfers, the revolved tubes with seams at the tangent points, and record history composing (`solidcore-record` `history`).
+- sampled: none new. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
