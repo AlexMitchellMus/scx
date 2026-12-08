@@ -44,7 +44,7 @@ use crate::common::{AxesAt, check_lengths};
 use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
-use crate::procedural::WallLine;
+use crate::procedural::{TurnAt, WallLine};
 use crate::to_nurbs::restrict;
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
@@ -174,8 +174,9 @@ impl<'a, const D: usize> SurfaceJets<'a, D> {
 
     /// The jets along the iso-`u` line at `u`, on the arc `side` picks there: for a run of
     /// samples at one `u` (a quadrature's inner integral). A turned kind (cylinder, cone,
-    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample, and a
-    /// drafted wall reads its generator at `u` once;
+    /// sphere, torus) builds its axes and the trig at `u` once here, not per sample, a
+    /// revolution or screw sweep its turn ([`Procedural::turn_at`]), and a drafted wall reads
+    /// its generator at `u` once;
     /// [`IsoU::jet`] is [`Self::jet`] bit for bit.
     pub fn iso_u(&mut self, u: f64, side: Approach) -> IsoU<'_, 'a, D> {
         let turn = match &self.0 {
@@ -193,12 +194,17 @@ impl<'a, const D: usize> SurfaceJets<'a, D> {
             JetsOf::Other(Surface::Procedural(p)) => p.wall_line::<D>(u, side),
             _ => None,
         };
+        let profiled = match &self.0 {
+            JetsOf::Profiled(p) => p.surface.turn_at::<D>(u, side),
+            _ => None,
+        };
         IsoU {
             jets: self,
             u,
             side,
             turn,
             line,
+            profiled,
         }
     }
 }
@@ -213,6 +219,8 @@ pub struct IsoU<'j, 'a, const D: usize> {
     turn: Option<AxesAt<D>>,
     /// A drafted wall's line at `u`: its generator read once, not per sample.
     line: Option<WallLine>,
+    /// A revolution's or screw sweep's turn at `u`: its trig read once, not per sample.
+    profiled: Option<TurnAt<D>>,
 }
 
 impl<const D: usize> IsoU<'_, '_, D> {
@@ -221,6 +229,9 @@ impl<const D: usize> IsoU<'_, '_, D> {
     pub fn jet(&mut self, v: f64, side: Approach) -> SurfaceJet<Vec3, D> {
         let uv = Point2::new(self.u, v);
         let sides = [self.side, side];
+        if let (JetsOf::Profiled(p), Some(t)) = (&mut self.jets.0, &self.profiled) {
+            return p.jet_at(t, uv, sides);
+        }
         match (&self.jets.0, &self.turn) {
             (JetsOf::Other(Surface::Cylinder(k)), Some(a)) => k.jet_on(a, uv),
             (JetsOf::Other(Surface::Cone(k)), Some(a)) => k.jet_on(a, uv),
@@ -239,22 +250,37 @@ impl<const D: usize> IsoU<'_, '_, D> {
 
 impl<const D: usize> Profiled<'_, D> {
     fn jet(&mut self, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
-        let key = (uv.y.to_bits(), side[1] == Approach::Below);
-        let g = if let Some(g) = self.read.get(&key) {
-            *g
-        } else {
-            let Some(g) = self.surface.profile_jet::<D>(uv.y, side[1]) else {
-                return self.surface.jet(uv, side);
-            };
-            if self.read.len() >= PROFILES_KEPT {
-                self.read.clear();
-            }
-            self.read.insert(key, g);
-            g
+        let Some(g) = self.profile(uv.y, side[1]) else {
+            return self.surface.jet(uv, side);
         };
         self.surface
             .jet_from_profile(uv.x, side[0], &g)
             .unwrap_or_else(|| self.surface.jet(uv, side))
+    }
+
+    /// [`Profiled::jet`] at `(u, v)` from the turn read at `u` on `side[0]`
+    /// ([`Procedural::turn_at`]), bit for bit.
+    fn jet_at(&mut self, turn: &TurnAt<D>, uv: Point2, side: [Approach; 2]) -> SurfaceJet<Vec3, D> {
+        let Some(g) = self.profile(uv.y, side[1]) else {
+            return self.surface.jet(uv, side);
+        };
+        self.surface
+            .jet_from_profile_at(turn, &g)
+            .unwrap_or_else(|| self.surface.jet(uv, side))
+    }
+
+    /// The profile's jet at `v`, read once per `v` and side.
+    fn profile(&mut self, v: f64, side: Approach) -> Option<CurveJet<D>> {
+        let key = (v.to_bits(), side == Approach::Below);
+        if let Some(g) = self.read.get(&key) {
+            return Some(*g);
+        }
+        let g = self.surface.profile_jet::<D>(v, side)?;
+        if self.read.len() >= PROFILES_KEPT {
+            self.read.clear();
+        }
+        self.read.insert(key, g);
+        Some(g)
     }
 }
 

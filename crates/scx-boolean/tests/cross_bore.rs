@@ -15,8 +15,9 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::Contacts;
+use scx_curve::Curve;
 use scx_num::budget::Stop;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -101,4 +102,57 @@ fn bores_off_the_axis_pass_the_full_check() {
             &format!("seam {seam} rb {rb} off {off:?}"),
         );
     }
+}
+
+/// PF2131: an R0.8 bore on the axis, both seams turned 3.6768 rad. A vertex of the far rim's
+/// march lay 9.7e-6 from a quarter-arc knot line of the bore; the certificate moved only its
+/// parameter onto the line, which left its point off the bore by as much, past the residual's
+/// bar, and the field path wrote the rim as 4,227 chords instead: a kink at every vertex,
+/// more runs than the radial-order certificate's pieces, `RadialOrder { why: Exhausted }`.
+/// Both rims are now the march's C1 cubics.
+#[test]
+fn a_thin_bore_with_its_seams_turned_keeps_its_rims_smooth() {
+    let (s, c) = fmath::sin_cos(3.6768);
+    let body = bore([c, s], 0.8, [0.0, 0.0]);
+    passes(&body, "seam 3.6768 rb 0.8");
+    for e in body.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } = e.shape()
+        {
+            let mut knots = n.knots().to_vec();
+            knots.dedup();
+            assert!(
+                knots.len() < 400,
+                "edge {:?}: {} spans",
+                e.id(),
+                knots.len() - 1
+            );
+        }
+    }
+}
+
+/// The bore at 24 seam turns, three radii and four placements (288 Booleans), each held to
+/// the full check: run by hand (`--ignored`) after a change to the march or the rims; it
+/// prints every case that fails and then fails.
+#[test]
+#[ignore = "sweep: 288 Booleans, run by hand after a change to the march or the rims"]
+fn bore_sweep_passes_the_full_check() {
+    let mut failed = Vec::new();
+    for k in 0..24 {
+        let seam = 3.6768 + f64::from(k) * core::f64::consts::TAU / 24.0;
+        let (s, c) = fmath::sin_cos(seam);
+        for rb in [0.8, 2.5, 5.0] {
+            for off in [[0.0, 0.0], [7.0, 0.0], [0.0, 3.3], [7.0, 3.3]] {
+                let label = format!("seam {seam:.4} rb {rb} off {off:?}");
+                let got = std::panic::catch_unwind(|| passes(&bore([c, s], rb, off), &label));
+                if got.is_err() {
+                    eprintln!("FAIL {label}");
+                    failed.push(label);
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
 }
