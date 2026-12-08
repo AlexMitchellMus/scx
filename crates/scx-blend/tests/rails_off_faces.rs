@@ -681,21 +681,23 @@ fn a_round_wider_than_both_faces_is_the_bar_inside_its_ball_past_the_pins_trace_
 /// Row PF1986: a strip between two cubic Béziers (outer (10, 0) to (0, 10), handles at 0.55,
 /// the inner offset by `w`), `h` high, its outer top cubic edge rounded `r`: the round rolls
 /// off the top all across and over the inner wall (the pin's `trim_at_creases` cliff roll,
-/// `crate::cone_wall` on a curved edge). Each build is a Solid at the pin's volume (probe at
-/// 303f928276) to 1e-7 relative, or where the pin refuses (w 1 h 1 r 2, w 1 h 1.5 r 2) at the
-/// rolling-ball region integrated from the continued supports (ledger-num-1's oracle, which
-/// meets all 14 pin volumes to 1e-12). r 3 refuses `Unrolled` as the pin does, but at w 1 h 3
-/// and w 3 h 1, where the pin builds 22.855761366141053 and 19.09544563403153; and w 1.2 h 1.2
-/// r 1.2 (pin 16.519682613228223) waits on PF2008/PF2009: those three are the row's rest.
+/// `crate::cone_wall` on a curved edge). The pin builds all 24 (probe at 303f928276 with its
+/// fixes); each scx build is a Solid at the pin's volume to 1e-7 relative. At r 3 the round
+/// reaches round past where the two end faces' planes meet, so it is cut by the wedge between
+/// them (`crease_trim::slab`). Four refuse `Unrolled` where the pin builds, the row's rest:
+/// w 1 h 1.5 r 3 (pin 3.522884792740162) at the round's sections, and w 1 h 3 r 3, w 3 h 1 r 3
+/// and w 1.2 h 1.2 r 1.2 (pin 22.85576136614108, 19.095445634031385, 16.519682613228223) at
+/// `B \ W`, which takes no NURBS crossing there yet (`AfterFoot`; a rail level with the
+/// bottom edge or the inner wall's top).
 #[test]
 fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
     let p = Point2::new;
     let c = 0.55;
     let pin = |w: f64, h: f64, r: f64| -> Option<f64> {
-        let rows: [(f64, f64, f64, f64); 17] = [
+        let rows: [(f64, f64, f64, f64); 20] = [
             (1.0, 1.0, 1.2, 10.2194946509526),
             (1.0, 1.0, 1.6, 7.271141668161416),
-            (1.0, 1.0, 2.0, 4.579015693888614),
+            (1.0, 1.0, 2.0, 4.579015693886204),
             (1.0, 3.0, 1.2, 40.01773531869481),
             (1.0, 3.0, 1.6, 36.727039515141065),
             (1.0, 3.0, 2.0, 33.04316257906475),
@@ -707,9 +709,12 @@ fn a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall() {
             (1.5, 1.0, 2.0, 10.389008194313702),
             (1.0, 1.5, 1.2, 17.655922818694727),
             (1.0, 1.5, 1.6, 14.366863264507794),
-            (1.0, 1.5, 2.0, 10.846149086744981),
+            (1.0, 1.5, 2.0, 10.846149086742601),
             (1.2, 1.2, 1.6, 13.122224655395163),
             (1.2, 1.2, 2.0, 9.642278366305447),
+            (1.0, 1.0, 3.0, 0.410314169888397),
+            (1.5, 1.0, 3.0, 3.3488882344729807),
+            (1.2, 1.2, 3.0, 2.782539523787408),
         ];
         rows.iter()
             .find(|q| q.0 == w && q.1 == h && q.2 == r)
