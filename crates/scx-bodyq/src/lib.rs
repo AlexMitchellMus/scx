@@ -129,6 +129,7 @@ mod joint;
 mod measure;
 mod mid_joint;
 mod mid_sheet;
+pub mod native_face;
 mod near;
 mod net_use;
 mod on;
@@ -183,8 +184,9 @@ pub use cylinder_wall::{
 };
 pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
-    EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
-    open_stretches, side_edges,
+    ContactKind, EdgeContact, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, RunArc,
+    SideArc, SideEdge, contacts, edges_on_faces, flush_arcs, flush_edges, open_stretches,
+    open_stretches_among, side_arcs, side_edges,
 };
 pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
 pub use edge_projection::{

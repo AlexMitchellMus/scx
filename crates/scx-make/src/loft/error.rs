@@ -467,6 +467,13 @@ pub enum LoftRefusal {
         /// The parameters of the skin at the wall's low corner.
         at: [f64; 2],
     },
+    /// The ruled walls between two sections in parallel planes, paired as matched, would fold
+    /// through themselves (their normal turns over), from every start of a smooth section (the
+    /// pin's `LoftWallsFold`, #27055; sampled, `Owed::WallsFold`).
+    WallsFold {
+        /// The first of the two sections.
+        section: usize,
+    },
     /// A G1 sheet's crown ([`loft_sheet_planar_g1`](super::loft_sheet_planar_g1)) is not a
     /// number from -0.9 to 3 (the pin's range).
     Crown {
@@ -716,6 +723,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::Seam { .. }) => "loft_section_seam",
             Self::Refused(LoftRefusal::SectionsMeet { .. }) => "loft_sections_meet",
             Self::Refused(LoftRefusal::Folded { .. }) => "loft_wall_folded",
+            Self::Refused(LoftRefusal::WallsFold { .. }) => "loft_walls_fold",
             Self::Refused(LoftRefusal::Crown { .. }) => "loft_crown",
             Self::Refused(LoftRefusal::ChordsMeet { .. }) => "loft_chords_meet",
             Self::Refused(LoftRefusal::RailTurnsBack { .. }) => "loft_rail_turns_back",
@@ -1038,6 +1046,12 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::ChordsMeet { at }) => write!(
                 f,
                 "the chords between the two sections are not shown apart from zero near {at}"
+            ),
+            Self::Refused(LoftRefusal::WallsFold { section }) => write!(
+                f,
+                "the loft's walls would fold through themselves between sections {} and {}",
+                section + 1,
+                section + 2
             ),
             Self::Refused(LoftRefusal::Folded { at: [u, v] }) => write!(
                 f,

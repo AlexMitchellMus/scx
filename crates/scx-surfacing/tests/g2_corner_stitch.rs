@@ -48,6 +48,17 @@ fn vol(b: &Brep) -> f64 {
 /// A `size` block from the origin, its three edges at the far corner rounded at `r` and
 /// set back there by `setback`, along x, y and z, left open: the sheet and its hole's edges.
 fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>) {
+    open_corner_at(size, r, setback, false)
+}
+
+/// [`open_corner`], each setback named at the far corner's vertex where `at_vertex` (as
+/// SolidCraft names a G2 corner's setback).
+fn open_corner_at(
+    size: [f64; 3],
+    r: f64,
+    setback: [f64; 3],
+    at_vertex: bool,
+) -> (Brep, Vec<EdgeId>) {
     let doc = Document::default();
     let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -64,6 +75,10 @@ fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>)
             .id()
     };
     let [x, y, z] = size;
+    let corner = b
+        .vertices()
+        .find(|v| (v.point() - Point3::new(x, y, z)).length() < 1e-9)
+        .map(scx_brep::Vertex::id);
     let es = vec![
         at(Point3::new(x / 2.0, y, z)),
         at(Point3::new(x, y / 2.0, z)),
@@ -80,7 +95,7 @@ fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>)
             .zip(setback)
             .map(|(&edge, s)| scx_blend::SetBack {
                 edge,
-                vertex: None,
+                vertex: at_vertex.then_some(corner).flatten(),
                 distance: mm(s),
             })
             .collect(),
@@ -304,4 +319,50 @@ fn eight_small_corners_patched_close_a_solid() {
         + 4.0 / 3.0 * pi * r * r * r;
     let v = vol(&body);
     assert!((v - ball).abs() < 8.0 * 27.0, "{v} {ball}");
+}
+
+/// Row PF2211 (`bug:g2-fill-bulges-past-planes`): the body is convex and the patch meets each
+/// of the box's planes tangentially, so inside its trim it reaches past none of them, up to
+/// rounding. Read on the patch's exact surface over a 400 x 400 grid of its uv box, points
+/// inside the trim only. The pin's fill (303f928276) fails this by the same amounts as scx's
+/// (up to 1.3e-3 at setback 12): ignored until PF2211 (tier L) keeps the fill inside.
+#[test]
+#[ignore = "PF2211: the matched G2 fill bulges past the box planes, as the pin's does"]
+fn a_long_setback_keeps_the_g2_patch_inside_the_box_planes() {
+    let mut wrong = Vec::new();
+    for s in [7.5, 11.0, 12.0, 13.0, 14.0, 15.0] {
+        let doc = Document::default();
+        let (sheet, hole) = open_corner_at([60.0, 40.0, 20.0], 5.0, [s; 3], true);
+        let p = patch_loop(
+            &sheet,
+            &hole,
+            Continuity::G2,
+            &[],
+            0.0,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let f = p.done.body.face(p.holes[0].faces[0]).unwrap();
+        let bx = f.uv_extent().unwrap();
+        let (a, b) = (bx.min(), bx.max());
+        let n = 400;
+        let mut past = f64::NEG_INFINITY;
+        for i in 0..=n {
+            for j in 0..=n {
+                let uv = scx_num::vector2d::Point2::new(
+                    a.x + (b.x - a.x) * f64::from(i) / f64::from(n),
+                    a.y + (b.y - a.y) * f64::from(j) / f64::from(n),
+                );
+                if f.contains_uv(uv) != Some(scx_brep::UvSide::Inside) {
+                    continue;
+                }
+                let q = f.surface().point(uv);
+                past = past.max((q.x - 60.0).max(q.y - 40.0).max(q.z - 20.0));
+            }
+        }
+        if past > 1e-9 {
+            wrong.push((s, past));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

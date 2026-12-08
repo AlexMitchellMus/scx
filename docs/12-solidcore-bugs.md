@@ -143,6 +143,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
 - [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
 - [`g2-setback-fill-hooks`](#g2-setback-fill-hooks): a curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.
+- [`g2-fill-bulges-past-planes`](#g2-fill-bulges-past-planes): a G2 corner patch on a convex box corner, set back 11 to 15 at r 5, reaches up to 1.3e-3 past the box's planes inside its trim.
 
 **Solver, boxes and queries**
 
@@ -1493,6 +1494,15 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 
 Evidence: `crates/scx-blend/tests/g2_hook.rs`; `t_fillets` DIFFERS (`cov-fillet-g2-mixed-corner#0`, `cov-fillet-g2-oblique-three-edge-corner#3`); research 88, "g2-hook-1 slice 1 as built". Current pin (303f928276, probed).
 
+### `g2-fill-bulges-past-planes`
+
+**A G2 corner patch filling a convex box corner reaches past the box's planes inside its trim, up to 1.3e-3 mm.** The 60 x 40 x 20 block with the three edges at (60, 40, 20) rounded r 5, the corner set back `s` on each edge, left open and filled by the matched G2 fill (the pin's SolidCraft `fillet_g2_corners`: `fillet_setback_open`, then `corner_g2::corner_patch`, `fill_matched`; in scx `blend_open`, then `patch_loop`).
+- The truth: the body is convex, so every face of it lies on the inner side of every plane of the box. The patch meets each plane tangentially along its seam there, so it reaches past none of them, up to rounding.
+- The pin (303f928276; SolidCraft's own test `corner_g2_tests::a_long_setback_keeps_the_g2_patch_inside_the_box`, run unchanged): that test fails. Measured on the patch's exact Bezier pieces within its trim, the patch is past the box by 5.8754e-4 at `s` 11, 1.2838e-3 at 12, 3.3512e-6 at 13, 6.4904e-6 at 14, 2.7516e-4 at 15 and 6.861e-6 at 7.5. The worst point is beside a hole corner where a round's section lands on a plane, inside the G2 fade (`FADE_SHARE`). Likely cause: the fill is a least-squares height field read only at its stations, and inside the fade nothing holds the sign of its curvature across the plane's seam.
+- scx: the same figures (SolidCraft measured 5.9e-4, 1.3e-3, 3.4e-6, 6.5e-6 and 2.8e-4 on scx's patch). The hole boundary and the fill are the pin's. Recorded and accepted for parity. The fix (row PF2211, tier L, with the fill research PF2047) needs the fill to keep that sign, for example hull rows like PF2143's.
+
+Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps_the_g2_patch_inside_the_box_planes` (ignored, PF2211); pin probe of the SolidCraft test at 303f928276.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1863,6 +1873,7 @@ Evidence: the construction above; `crates/scx-rig/tests/ops.rs`, `a_cusp_blocks_
 - scx: refuses each one `ThinnerThanResolution`, under the PF506 ruling (docs/04, 12-03): a wall thinner than the resolution pinched to a tangent edge between two voids is refused, not returned as a body touching itself where the exact one is a manifold wall. A finer resolution builds it. `d` = 0 and every corner inside the rim build `128 pi - 9`, as in solidcore. The same ruling covers brep-bench `tangent/bore-a-micron-from-the-wall`.
 
 Evidence: a probe of the current pin on the input above (12-06); `crates/scx-make/tests/revolve_sheet_tp.rs`, `a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`; research 88, "boolean port slice 6 as built" and "boolean52 slice 1 as built". Seen at pin `303f928276`.
+- Second input (PF2232, pin test `parallel_holes_a_hair_less_than_tangent_cut_as_touching`, the pin's #15429 drill case): a 20 x 20 x 10 plate cut twice by holes of radius 2.5. Two through holes along z whose axes are 5 + 1e-9 apart leave a wall 1e-9 thick between them along the line where they nearly touch; a drill along y (wall then a 118 degree point) whose axis is 2.5 + e above the plate's bottom face (e = 1e-9, 2.3e-9, 1e-8, 1e-7) leaves a wall e thick between its bore and the outside, cut after a first drill 5 - e from it (the bores overlapping) the same wall remains; at e = -1e-9 (the drill 1e-9 through the bottom face, 5 + 1e-9 from the first) the wall lies between the two bores instead. Truth: each body is one manifold solid of the closed-form volume (plate less the holes' volumes plus the lens they share), with a wall e thick at the line, by construction. solidcore: builds each as the body touching itself along that line (counts [8, 22, 14] for the holes, [12, 27, 16] for the drills, the same as for a wall of 0), as its test asserts. scx: refuses each one `ThinnerThanResolution` (12 calls of the captured test: pt-233acf00, 31242ea6, 44f247c1, 601b3b67, 7a1b27de, 82f01eb7, 95205ef0, 9ebf1bde, ade27c58, c1224742, d3bc42d0, de706a0f), under the same ruling; holes that overlap by e (no wall) build as in solidcore. Seen at pin `ba1011fe0d` (`booleans_pin_tests`).
 
 ### `wall-round-just-past-face-end-carried`
 
@@ -2550,6 +2561,7 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+- `pin-fixture-operands-fail-full`: some operands the pin's own tests start from fail scx's Full check as given, so a result carries the fault where the operation never touched it. This is a fixture issue, not a fault of the operation. The `fillets_pin_tests` input of `pt-a0537c98ef42b37e` records every edge at accuracy 0.01, the ratio limit (`WideEdge`). The converted `fillet1019` part has a stored `Radius` curve fault on edges 4 and 5 and a `Sharp` trim on edge 4 (faces 1 and 8). The difftest suites read such a result less what it inherits from the operand (`scx_rig::check::inherited`, PF2140, PF2144, ruled 12-06; research 88, "check-fails-1 slice 3 as built").
 
 ### `edge-roll-curved-end-refused`
 

@@ -116,7 +116,11 @@ pub fn loft_sheet_planar_g1(
         skin,
         walls,
         sources,
+        owed,
     } = made?;
+    for owed in owed {
+        cx.scratch.owe(owed, None);
+    }
     let us: Vec<f64> = (0..=walls).map(|j| j as f64).collect();
     let mut asm = Assembly::one_sheet(&doc)?;
     let cells = Grid {
@@ -160,6 +164,8 @@ struct Planned {
     skin: NurbsSurface<3>,
     walls: usize,
     sources: Vec<Vec<SectionCurve>>,
+    /// What the match owes (`Matched::owed`).
+    owed: Vec<scx_num::cert::Owed>,
 }
 
 fn planned(
@@ -171,7 +177,7 @@ fn planned(
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Planned, LoftError> {
-    let Matched { placed, .. } = matched(sections, Holds::default(), res, budget, cx.stop)?;
+    let Matched { placed, owed, .. } = matched(sections, Holds::default(), res, budget, cx.stop)?;
     let bad = || LoftError::Defect(LoftDefect::Matching);
     let ([pa, pb], [sa, sb]) = (
         [
@@ -229,6 +235,7 @@ fn planned(
         skin,
         walls,
         sources,
+        owed,
     })
 }
 
