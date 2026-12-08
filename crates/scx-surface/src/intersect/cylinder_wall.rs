@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! A circle against the wall a screw sweeps from a line along its axis, in closed form: the
-//! rims of a curved body's screw prisms against the walls of its upright edges (row PF1917,
-//! the half rod's end rim touching the wall of its flat face's inner edge at their corner).
+//! A circle or ellipse against the wall a screw sweeps from a line along its axis, in closed
+//! form: the rims of a curved body's screw prisms against the walls of its upright edges (row
+//! PF1917, the half rod's end rim touching the wall of its flat face's inner edge at their
+//! corner; row PF2053, the slanted rod's elliptic rim so).
 //!
 //! **The surface.** As in [`screw_wall`](super::screw_wall): the screw about the axis through
 //! `A` along the unit `k`, lift `lambda` per radian, no radial law, sweeps the line
@@ -11,7 +12,7 @@
 //! phi_O` (a whole number of turns on) in the screw's turn has `v = (h - h_O - lambda theta) /
 //! (D . k)` in the generator's range.
 //!
-//! **The answer.** The circle against `C` by its own closed form (an analytic pair:
+//! **The answer.** The conic against `C` by its own closed form (an analytic pair:
 //! crossings, touches within the tolerance), each point placed on the wall at every such
 //! `(theta, v)` the face's window holds, `u` the net's at `theta`
 //! ([`Screw::param_at`]; `theta` itself at an end). The wall is a part of `C`, so a crossing
@@ -20,8 +21,9 @@
 //!
 //! **Where it is taken.** Decided up front: a screw that rises, with no radial law, of a line
 //! along the axis off it (to the rounding of the coordinates), and a circle not centred on the
-//! axis or not square to it (a circle about the axis on `C` would lie on the wall over runs
-//! the turn and the range bound together: not taken). Any other pair takes the other routes
+//! axis or not square to it, or an ellipse not centred on it (a circle about the axis, or an
+//! ellipse centred on it, may lie on `C` and so on the wall over runs the turn and the range
+//! bound together: not taken). Any other pair takes the other routes
 //! as before. Closed forms: nothing is sampled.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
@@ -67,8 +69,24 @@ pub(super) struct CylinderWall<'a> {
 impl<'a> CylinderWall<'a> {
     /// The pair when `c` and the procedural surface `q` take this route.
     pub(super) fn of(c: &'a Curve, q: &'a Procedural) -> Option<Self> {
-        let (Curve::Circle(circle), Definition::Sweep(w)) = (c, q.definition()) else {
+        let Definition::Sweep(w) = q.definition() else {
             return None;
+        };
+        // The conic's centre, its greatest semi-diameter, and whether it may lie on a
+        // cylinder about the axis: a circle square to it, or an ellipse (a plane's section of
+        // such a cylinder) centred on it.
+        let (cc, rc, square) = match c {
+            Curve::Circle(circle) => (
+                circle.frame().origin(),
+                circle.radius().mm(),
+                Some(circle.frame().z().as_vec()),
+            ),
+            Curve::Ellipse(e) => (
+                e.frame().origin(),
+                e.semi_x().mm().max(e.semi_y().mm()),
+                None,
+            ),
+            _ => return None,
         };
         let Motion::Screw(m) = w.motion() else {
             return None;
@@ -89,8 +107,6 @@ impl<'a> CylinderWall<'a> {
         let range = w.range();
         let turn = m.turn();
         let reach = range.min().abs().max(range.max().abs()) * dl;
-        let cc = circle.frame().origin();
-        let rc = circle.radius().mm();
         let eps = rounding(
             size(origin)
                 + reach
@@ -107,8 +123,8 @@ impl<'a> CylinderWall<'a> {
         if !(r > eps) {
             return None;
         }
-        let about = flat(cc - a).length() <= eps
-            && circle.frame().z().as_vec().cross(k).length() * rc <= eps;
+        let about =
+            flat(cc - a).length() <= eps && square.is_none_or(|z| z.cross(k).length() * rc <= eps);
         if about {
             return None;
         }
@@ -125,7 +141,7 @@ impl<'a> CylinderWall<'a> {
         })
     }
 
-    /// Every place where the circle `c` over `ce` meets the surface inside `se`, within
+    /// Every place where the circle or ellipse `c` over `ce` meets the surface inside `se`, within
     /// `res.zone()` (module docs).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn hits(

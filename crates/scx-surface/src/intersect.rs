@@ -89,6 +89,8 @@ use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
 
 mod cylinder_wall;
+mod generator;
+pub use generator::screw_outruns_lean;
 mod helix_wall;
 mod level_wall;
 mod meridian;
@@ -233,6 +235,15 @@ pub fn intersect_curve(
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         return w.hits(c, ce, se, res, budget, stop);
     }
+    if let Surface::Procedural(q) = s
+        && let Some(g) = generator::OnGenerator::of(c, ce, q)
+    {
+        // A NURBS curve or conic that is a screw sweep's generator at an end of its turn: on
+        // its rim, and (a conic) nowhere else on the wall (PF2053).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return g.hits(ce, se, res);
+    }
     let Some(target) = Target::of(s) else {
         return Err(SurfaceError::NurbsIntersection);
     };
@@ -272,7 +283,8 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// a wall of the same screw of a line square to or along its axis (BB2), or a line square to a
 /// screw's axis or a circle in a plane square to it against the screw's sweep of a circle
 /// square to the axis, or a circle not about the axis against a screw's sweep of a line along
-/// it (PF1917). A caller that would read a procedural
+/// it (PF1917), or a NURBS curve or conic that is a screw sweep's generator at an end of its
+/// turn (PF2053). A caller that would read a procedural
 /// face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
@@ -282,7 +294,8 @@ pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
             || screw_wall::ScrewWall::of(c, ce, q).is_some()
             || helix_wall::HelixWall::of(c, q).is_some()
             || level_wall::LevelWall::of(c, ce, q).is_some()
-            || cylinder_wall::CylinderWall::of(c, q).is_some())
+            || cylinder_wall::CylinderWall::of(c, q).is_some()
+            || generator::OnGenerator::of(c, ce, q).is_some())
 }
 
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
@@ -415,6 +428,24 @@ pub fn curve_on_surface(
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         return Ok(OnSurface::Leaves(r.hits(ce, se, res)?));
+    }
+    if let Surface::Procedural(q) = s
+        && let Some(g) = generator::OnGenerator::of(c, ce, q)
+    {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        let hits = g.hits(ce, se, res)?;
+        let overlaps: Option<Vec<Extent1d>> = hits
+            .iter()
+            .map(|h| match h {
+                CurveSurfaceHit::Overlap { t } => Some(*t),
+                CurveSurfaceHit::Point { .. } => None,
+            })
+            .collect();
+        return Ok(match overlaps {
+            Some(t) if !t.is_empty() => OnSurface::Proved(t),
+            _ => OnSurface::Leaves(hits),
+        });
     }
     if let Surface::Procedural(q) = s
         && let Some(h) = helix_wall::HelixWall::of(c, q)

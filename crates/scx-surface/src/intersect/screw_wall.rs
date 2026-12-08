@@ -63,12 +63,12 @@ use crate::error::SurfaceError;
 use crate::procedural::{Definition, Generator, Motion, Procedural, Screw};
 
 /// The rounding of a coordinate of size `size` (as [`ruling`](super::ruling) reads it).
-fn rounding(size: f64) -> f64 {
+pub(super) fn rounding(size: f64) -> f64 {
     32.0 * f64::EPSILON * size
 }
 
 /// `v` turned through `theta` about the unit `k`.
-fn turned(v: Vec3, k: Vec3, theta: f64) -> Vec3 {
+pub(super) fn turned(v: Vec3, k: Vec3, theta: f64) -> Vec3 {
     let along = k * v.dot(k);
     let w = v - along;
     let (s, c) = fmath::sin_cos(theta);
