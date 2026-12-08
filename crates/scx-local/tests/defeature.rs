@@ -36,6 +36,14 @@ fn vol(b: &Brep) -> f64 {
     .value
 }
 
+/// The body passes the Full check with no finding and nothing undecided (12-08 ruling: a
+/// build that was a refusal accepts no findings).
+fn full_clean(b: &Brep) {
+    let f = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+    assert_eq!(f.class, Class::Solid);
+}
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
 }
@@ -622,18 +630,23 @@ fn domed_plate() -> (Brep, FaceId) {
     (m.body, cap)
 }
 
-/// The same disc with a dimple of the sphere of radius sqrt(10) about (0, 1) sunk in its
-/// top; and the dimple.
+/// A disc of radius 6 from y = -5 to 0 with a dimple of the sphere of radius sqrt(10) about
+/// (0, 1) sunk in its top; and the dimple.
 fn dimpled_plate() -> (Brep, FaceId) {
+    dimpled_disc(6.0)
+}
+
+/// [`dimpled_plate`] on a disc of radius `disc`.
+fn dimpled_disc(disc: f64) -> (Brep, FaceId) {
     use scx_num::frame::Frame;
     use scx_num::vector3d::{Point3, Vec3};
     let p = Point2::new;
     let r = 10f64.sqrt();
     let region = Region::new(
         vec![
-            Segment::line(p(0.0, -5.0), p(4.0, -5.0)),
-            Segment::line(p(4.0, -5.0), p(4.0, 0.0)),
-            Segment::line(p(4.0, 0.0), p(3.0, 0.0)),
+            Segment::line(p(0.0, -5.0), p(disc, -5.0)),
+            Segment::line(p(disc, -5.0), p(disc, 0.0)),
+            Segment::line(p(disc, 0.0), p(3.0, 0.0)),
             Segment::arc(p(0.0, 1.0), p(3.0, 0.0), p(0.0, 1.0 - r), Sense::Reversed),
             Segment::line(p(0.0, 1.0 - r), p(0.0, -5.0)),
         ],
@@ -730,23 +743,106 @@ fn a_bore_s_own_patch_does_not_close_so_its_body_is_open() {
     );
 }
 
-/// PF1184: a dimple's own face run on closes the ball on the side the face looks away from:
-/// its body is a hollow, which is not built yet.
+/// PF1184: a dimple's own face run on closes the ball on the side the face looks away from: its
+/// body is that ball, turned the right way out as the pin orients its feature B-rep
+/// (`stitch_and_orient`), and the base closed by it is the plate with the ball added (the
+/// sphere run on past the rim stands above the top).
 #[test]
-fn a_dimple_s_own_patch_is_a_hollow_not_built_yet() {
+fn a_dimple_s_own_patch_closes_the_ball_it_was_cut_from() {
     let (b, dimple) = dimpled_plate();
+    let (ball, capv) = ball_and_cap();
+    close(vol(&b), PI * 36.0 * 5.0 - capv);
+    let own = Feature {
+        body: FeatureBody::Extended,
+        ..Feature::capped(vec![dimple])
+    };
+    let s = with_cx(|cx| separate(&b, &own, cx)).unwrap();
+    close(vol(&s.base.body), PI * 36.0 * 5.0);
+    close(vol(&s.filled), ball);
+    full_clean(&s.filled);
+    assert_eq!(s.stood.faces().len(), 0);
     let f = Feature {
         rebuild: Rebuild::FromFeature,
         ..Feature::extended(vec![dimple])
     };
-    let err = run(&b, &[f]).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            LocalError::Unsupported(scx_local::LocalCause::Delete(
-                scx_local::DeleteUnsupported::CutInOwnPatch
-            ))
-        ),
-        "{err:?}"
-    );
+    let done = run(&b, std::slice::from_ref(&f)).unwrap();
+    close(vol(&done.body), PI * 36.0 * 5.0 - capv + ball);
+    full_clean(&done.body);
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.filled), ball);
+    assert_eq!(s.stood.faces().len(), 0);
+}
+
+/// PF1184: a feature's own body capped by the planes of its loops (the pin's feature
+/// `PlanarCap`, here under a capped base and under the feature's own run-on patch): a dome's
+/// is the cap it stood out with, a dimple's the cap it hollowed.
+#[test]
+fn a_feature_capped_by_its_own_planes_is_its_cap() {
+    let (_, capv) = ball_and_cap();
+    let (b, cap) = domed_plate();
+    let f = Feature {
+        body: FeatureBody::Capped,
+        ..Feature::capped(vec![cap])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.base.body), PI * 16.0 * 5.0);
+    close(vol(&s.stood), capv);
+    full_clean(&s.stood);
+    assert_eq!(s.filled.faces().len(), 0);
+    let (b, dimple) = dimpled_plate();
+    let f = Feature {
+        body: FeatureBody::Capped,
+        ..Feature::capped(vec![dimple])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.base.body), PI * 36.0 * 5.0);
+    close(vol(&s.filled), capv);
+    full_clean(&s.filled);
+    assert_eq!(s.stood.faces().len(), 0);
+    // Under a base closed by the feature's own run-on patch, the body is still the cap.
+    let f = Feature {
+        rebuild: Rebuild::FromFeature,
+        body: FeatureBody::Capped,
+        ..Feature::extended(vec![dimple])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.filled), capv);
+}
+
+/// PF1184: a through hole's bore capped by the planes of both its loops, under a base left
+/// open: its own body is the cylinder it was cut from (the pin's feature `PlanarCap` with base
+/// `None`), while the base is the plate less the bore's face, a sheet.
+#[test]
+fn a_bore_capped_by_its_own_planes_is_the_cylinder_it_was_cut_from() {
+    let (b, h0, _) = two_holes();
+    let f = Feature {
+        rebuild: Rebuild::None,
+        body: FeatureBody::Capped,
+        ..Feature::extended(vec![h0])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    assert_eq!(class(&s.base.body), Class::Sheet);
+    close(vol(&s.filled), PI * 40.0);
+    full_clean(&s.filled);
+    assert_eq!(s.stood.faces().len(), 0);
+}
+
+/// PF2060: a dimple near a disc's wall (its box's corners reach past the wall, the ball it
+/// fills does not) is deleted by the top running on over it, or capped, giving the plain disc
+/// `80 pi` as the pin does: the wall is certified clear, the dimple lying strictly inside the
+/// wall's solid cylinder (`in_tube`).
+#[test]
+fn a_dimple_by_the_wall_comes_off_to_the_plain_disc() {
+    let (b, dimple) = dimpled_disc(4.0);
+    let (_, capv) = ball_and_cap();
+    close(vol(&b), PI * 16.0 * 5.0 - capv);
+    for f in [
+        Feature::extended(vec![dimple]),
+        Feature::capped(vec![dimple]),
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        close(vol(&done.body), PI * 16.0 * 5.0);
+        full_clean(&done.body);
+        assert_eq!(done.body.faces().len(), 3);
+    }
 }

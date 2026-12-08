@@ -23,9 +23,11 @@
 //!   `C^k` is taken to order `k` (its range at `0`), a strip cell across one by its Lipschitz
 //!   bound, and either is split at its middle knot before anything else.
 //! - **The gaps.** The faces' trims and the edges' curves need not meet: each use adds a
-//!   strip between `S(pcurve(t))` and the edge's `C(t)`, bounded by its area times the
-//!   largest `|z - z0|`, and each corner of a loop a cap bounded by its perimeter. With the
-//!   edges' uses balanced (each edge's weighted senses summing to zero, checked), faces,
+//!   strip between `S(pcurve(t))` and the edge's `C(t)`, ruled (`C(t) + s D(t)`), its flux
+//!   integrated as a cell's where `D` is smooth over it and else bounded by its area times
+//!   the largest `|z - z0|` (the pin bounds every strip so, row PF2032), and each corner of a loop a cap whose area is bounded by its own
+//!   half perimeter squared (the pin squares the caps' summed perimeter). With the edges'
+//!   uses balanced (each edge's weighted senses summing to zero, checked), faces,
 //!   strips and caps close, so the enclosure holds the volume of the closed boundary.
 //! - **Refinement.** The widest cell first (ties by age, so the order is deterministic): a
 //!   cell at the first order whose remainder dominates is raised to [`ORDER`]; otherwise it
@@ -293,6 +295,8 @@ struct Strip<'a> {
     hi: f64,
     /// `max |z - z0|` over the boxes of the surface over the pcurve's and of the edge.
     reach: f64,
+    /// The use's sense: `1` where its loop runs the pcurve forward, else `-1`.
+    sign: f64,
 }
 
 /// What a use's strip closes onto.
@@ -1058,11 +1062,11 @@ fn crosses(s: &Surface, dir: Dir, x: Ivl) -> bool {
 }
 
 /// One loop as the enclosure reads it: its pieces, its uses' strips, its corners' cap
-/// perimeter and its net `u` winding.
+/// areas ([`cap_area`]) and its net `u` winding.
 struct Walked<'a> {
     pieces: Vec<Piece<'a>>,
     strips: Vec<Strip<'a>>,
-    perimeter: Ivl,
+    caps: Ivl,
     wind_u: f64,
 }
 
@@ -1166,13 +1170,13 @@ fn check_net_winding(face: Face<'_>, net_u: f64) -> Result<(), MassError> {
 }
 
 /// One loop of `face` as pieces, joined straight where consecutive pcurves do not meet (the
-/// estimate's walk, `face::pieces`); its strips; its caps' perimeter added to `perimeter`
-/// (a face's walk sums its loops' in one run); its `u` winding.
+/// estimate's walk, `face::pieces`); its strips; its caps' areas added to `caps` (a face's
+/// walk sums its loops' in one run); its `u` winding.
 fn walk_loop<'a>(
     face: Face<'a>,
     lp: Loop<'a>,
     flux: Flux,
-    mut perimeter: Ivl,
+    mut caps: Ivl,
 ) -> Result<Walked<'a>, MassError> {
     let id = face.id();
     let surface = face.surface();
@@ -1199,6 +1203,7 @@ fn walk_loop<'a>(
             lo: a.0.lo,
             hi: a.0.hi,
             reach: reach(&sbox.union(ebox), flux),
+            sign: a.0.sign,
         });
     }
     let joins = loop_joins(&uses, periods);
@@ -1216,10 +1221,12 @@ fn walk_loop<'a>(
         }
         // The corner's cap: from S at a's end along the join to S at b's start, to the
         // edges' ends and the vertex between them.
-        perimeter = perimeter
-            + gap_at(face, &a.0, a.1, a.3, a.5)?
-            + gap_at(face, &b.0, b.1, b.2, b.4)?
-            + join_length(face, e, d)?;
+        caps = caps
+            + cap_area(
+                gap_at(face, &a.0, a.1, a.3, a.5)?
+                    + gap_at(face, &b.0, b.1, b.2, b.4)?
+                    + join_length(face, e, d)?,
+            );
     }
     let (wind_u, wind_v) = loop_winding(&uses, &joins);
     if let Some(pv) = periods.1
@@ -1230,26 +1237,26 @@ fn walk_loop<'a>(
     Ok(Walked {
         pieces,
         strips,
-        perimeter,
+        caps,
         wind_u,
     })
 }
 
-/// A face's loops as pieces ([`walk_loop`]), its strips, and its caps' perimeter.
+/// A face's loops as pieces ([`walk_loop`]), its strips, and its caps' areas.
 fn walk(face: Face<'_>, flux: Flux) -> Result<(Vec<Piece<'_>>, Vec<Strip<'_>>, Ivl), MassError> {
     let mut pieces = Vec::new();
     let mut strips = Vec::new();
-    let mut perimeter = Ivl::from(0.0);
+    let mut caps = Ivl::from(0.0);
     let mut net_u = 0.0;
     for lp in face.loops() {
-        let w = walk_loop(face, lp, flux, perimeter)?;
+        let w = walk_loop(face, lp, flux, caps)?;
         pieces.extend(w.pieces);
         strips.extend(w.strips);
-        perimeter = w.perimeter;
+        caps = w.caps;
         net_u += w.wind_u;
     }
     check_net_winding(face, net_u)?;
-    Ok((pieces, strips, perimeter))
+    Ok((pieces, strips, caps))
 }
 
 /// `|S(pcurve(t)) - C(t)| + |C(t) - vertex|` at a use's end.
@@ -2063,7 +2070,8 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// A strip cell: its flux is at most `max |z - z0|` times its area, at most
-    /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`.
+    /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`; where `D` is smooth over the
+    /// cell, also the ruled strip's flux integrated ([`Engine::ruled_part`]).
     fn strip(&mut self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
         self.charge(face, STRIP_ORDER)?;
         let coarse = !self.joins(cell).is_empty();
@@ -2086,7 +2094,7 @@ impl<'a> Engine<'a, '_> {
             return Ok(());
         };
         let (fc, w) = (f.face, f.weight);
-        let (pc, target, reach) = (st.pcurve, st.edge, st.reach);
+        let (pc, target, reach, sense) = (st.pcurve, st.edge, st.reach, st.sign);
         let (t0, t1) = (cell.t0, cell.t1);
         // An edge whose series over the cell does not enclose (a traced edge's knots inside,
         // each of full multiplicity) is only continuous there: the cell takes the Lipschitz
@@ -2157,7 +2165,8 @@ impl<'a> Engine<'a, '_> {
         // a rounding wide (a traced net's last step) read over the cell is not bounded
         let (iu, iv) = (unrounded(u), unrounded(v));
         let (cu, cv) = (crosses(s, Dir::U, iu), crosses(s, Dir::V, iv));
-        let (gap, slope) = if cu || cv || coarse {
+        let rough = cu || cv || coarse;
+        let (gap, slope) = if rough {
             let near = if cu || cv {
                 patches(s, iu, iv).map(|ps| ps.iter().map(Patch::near).collect())
             } else {
@@ -2195,12 +2204,103 @@ impl<'a> Engine<'a, '_> {
         };
         let width = Ivl::from(reach) * gap * (cp + slope) * Ivl::from(w.abs());
         let b = width.hi;
-        cell.value = if b.is_finite() {
+        let bound = if b.is_finite() {
             Ivl::new(-b, b)
         } else {
             Ivl::whole()
         };
+        // Where `D` is smooth over a split cell the ruled strip's flux is integrated, its
+        // enclosure narrowing as the cell is split, where the bound above holds the strip's
+        // area times the reach however far it is split (row PF2032). A start cell keeps the
+        // bound alone: most strips are a rounding wide and never split, and the series
+        // would only add work there (perf: a split strip cell costs a degree-5 series). The
+        // integrand is the pieces' `-(Φ_k - c)(Φ_t x Φ_s)_k`, minus the flux along
+        // `Φ_t x Φ_s`; that normal is the strip's outward one where the loop runs the
+        // pcurve forward (the strip's side at `s = 1` then runs against the face's), so the
+        // flux is `-sense * w` times the integral.
+        let ruled = if rough || cell.depth == 0 {
+            Ivl::whole()
+        } else {
+            let near = Point2::new(u.mid(), v.mid());
+            let at = (near, set.flux);
+            let part = if n < SMALL_TOP {
+                Self::ruled_part::<SMALL>(memo, fc, (&path, target), (t0, t1), n, at)?
+            } else {
+                Self::ruled_part::<LEN>(memo, fc, (&path, target), (t0, t1), n, at)?
+            };
+            part * Ivl::from(-sense * w)
+        };
+        cell.value = if ruled.is_finite() {
+            intersect(bound, ruled)
+        } else {
+            bound
+        };
         Ok(())
+    }
+
+    /// The flux of the ruled strip `Φ(t, s) = C(t) + s D(t)`, `D = S(pcurve(t)) - C(t)`, over
+    /// the cell `[t0, t1]` and `s in [0, 1]`, its use's sense and its face's weight not
+    /// applied: the integrand's ([`Engine::integrand`]) Taylor part at the cell's middle and
+    /// `s = 1/2`, degree `n - 1`, integrated exactly, and its Lagrange remainder from the
+    /// degree-`n` coefficients over the cell, as [`Engine::series_part`] takes a span cell;
+    /// in series of capacity `L`, which holds degree `n + 1`.
+    fn ruled_part<const L: usize>(
+        memo: &mut Memo<'a>,
+        fc: Face<'a>,
+        (path, target): (&Piece<'a>, Target<'a>),
+        (t0, t1): (f64, f64),
+        n: usize,
+        (near, flux): (Point2, Flux),
+    ) -> Result<Ivl, MassError> {
+        let tm = t0 + (t1 - t0) / 2.0;
+        let mut series = |t: Ivl, s: Ivl, n: usize, top: bool| -> Result<Ser<L>, MassError> {
+            let c = memo.coeffs(path, t, n);
+            let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
+            let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
+            let mut phi = eval(fc, &Ser::<L>::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
+            let e = memo.target(target, t, n);
+            let sv = Ser::var_s(s, n);
+            for (k, o) in phi.iter_mut().enumerate() {
+                let ck: Vec<Ivl> = e
+                    .iter()
+                    .map(|x| x.get(k).copied().unwrap_or(Ivl::whole()))
+                    .collect();
+                let edge = Ser::in_t(&ck, n);
+                *o = edge + sv * (*o - edge);
+            }
+            Ok(Self::integrand(&phi, flux, top))
+        };
+        let mid = series(Ivl::from(tm), Ivl::from(0.5), n, false)?;
+        let over = series(Ivl::new(t0, t1), Ivl::new(0.0, 1.0), n + 1, true)?;
+        let (it, at) = moments(
+            Ivl::from(t0) - Ivl::from(tm),
+            Ivl::from(t1) - Ivl::from(tm),
+            n,
+        );
+        let (is, as_) = moments(Ivl::from(-0.5), Ivl::from(0.5), n);
+        let get = |v: &Vec<Ivl>, k: usize| v.get(k).copied().unwrap_or(Ivl::whole());
+        let mut sum = Ivl::from(0.0);
+        for d in 0..n {
+            for j in 0..=d {
+                let c = mid.at(d - j, j);
+                if c.lo == 0.0 && c.hi == 0.0 {
+                    continue;
+                }
+                sum = sum + c * get(&it, d - j) * get(&is, j);
+            }
+        }
+        for j in 0..=n {
+            let i = n - j;
+            let c = over.at(i, j);
+            if c.lo == 0.0 && c.hi == 0.0 {
+                continue;
+            }
+            let m = c.mid();
+            let r = up((c.hi - m).max(m - c.lo));
+            let spread = (Ivl::from(r) * get(&at, i) * get(&as_, j)).hi;
+            sum = sum + Ivl::from(m) * get(&it, i) * get(&is, j) + Ivl::new(-spread, spread);
+        }
+        Ok(sum)
     }
 
     /// A strip's cell over `[t0, t1]` at the start, evaluated as [`Engine::add`] would but
@@ -2531,10 +2631,18 @@ fn extents(pieces: &[Piece<'_>]) -> Vec<Extent> {
     pieces.iter().map(of).collect()
 }
 
-/// The caps' bound from the weighted perimeter and the largest reach.
-fn caps_bound(perimeter: Ivl, reach_all: f64) -> Ivl {
+/// A bound on the area of a surface spanning a closed curve of length `perimeter`: the cone
+/// over one of its points, every point within `perimeter / 2` of it, has area at most
+/// `(perimeter / 2)^2`.
+fn cap_area(perimeter: Ivl) -> Ivl {
     let half = perimeter * Ivl::from(0.5);
-    let caps = Ivl::from(reach_all) * half * half;
+    half * half
+}
+
+/// The caps' bound from their weighted areas ([`cap_area`], each corner's own: their sum, not
+/// the square of the summed perimeters, row PF2032) and the largest reach.
+fn caps_bound(areas: Ivl, reach_all: f64) -> Ivl {
+    let caps = Ivl::from(reach_all) * areas;
     let b = caps.hi;
     if b.is_finite() {
         Ivl::new(-b, b)
@@ -2550,13 +2658,13 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
     refuse_procedural(faces, nets)?;
     let flux = Flux::of(set_box(faces)?);
     let mut data = Vec::new();
-    let mut perimeter = Ivl::from(0.0);
+    let mut areas = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
     let mut whole = Ivl::from(0.0);
     let mut recharted = false;
     for &(f, w) in faces {
-        let (pieces, strips, per) = walk(f, flux)?;
-        perimeter = perimeter + per * Ivl::from(w.abs());
+        let (pieces, strips, caps) = walk(f, flux)?;
+        areas = areas + caps * Ivl::from(w.abs());
         for s in &strips {
             reach_all = reach_all.max(s.reach);
         }
@@ -2585,7 +2693,7 @@ fn prepare<'a>(faces: &[(Face<'a>, f64)], nets: Nets, rechart: bool) -> Result<S
     Ok(Set {
         faces: data,
         flux,
-        caps: caps_bound(perimeter, reach_all) + whole,
+        caps: caps_bound(areas, reach_all) + whole,
         recharted,
     })
 }
@@ -2983,18 +3091,18 @@ fn change_set<'a>(
         }
     }
     let flux = Flux::of(b);
-    let mut perimeter = Ivl::from(0.0);
+    let mut areas = Ivl::from(0.0);
     let mut reach_all = 0.0_f64;
     let mut walked = Vec::with_capacity(parts.len());
     for p in &parts {
-        let (mut pieces, mut strips, mut per) = (Vec::new(), Vec::new(), Ivl::from(0.0));
+        let (mut pieces, mut strips, mut caps) = (Vec::new(), Vec::new(), Ivl::from(0.0));
         for &lp in &p.loops {
-            let w = walk_loop(p.face, lp, flux, per)?;
+            let w = walk_loop(p.face, lp, flux, caps)?;
             pieces.extend(w.pieces);
             strips.extend(w.strips);
-            per = w.perimeter;
+            caps = w.caps;
         }
-        perimeter = perimeter + per * Ivl::from(p.weight.abs());
+        areas = areas + caps * Ivl::from(p.weight.abs());
         for s in &strips {
             reach_all = reach_all.max(s.reach);
         }
@@ -3029,7 +3137,7 @@ fn change_set<'a>(
     Ok(Some(Set {
         faces: data,
         flux,
-        caps: caps_bound(perimeter, reach_all),
+        caps: caps_bound(areas, reach_all),
         recharted: false,
     }))
 }
@@ -4030,6 +4138,7 @@ mod tests {
             lo,
             hi,
             reach: 1.0,
+            sign: -1.0,
         };
         let (c, d): (&'static Curve2, &'static Curve2) =
             (Box::leak(Box::new(c)), Box::leak(Box::new(d)));

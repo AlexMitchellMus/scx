@@ -240,43 +240,86 @@ fn a_far_thin_shell_is_outward() {
     assert!(e.holds(want), "{e:?}");
 }
 
-/// The pin's `gap_closed_by_strips`: the box's face at x = 5 moved 5e-5 outward (inside
-/// the gap a finished body allows its uses), its edges left. The strips between its trims
-/// and the edges close the gap, so the enclosure holds `120 + 30 * 5e-5` (the slab the
-/// face moved over) and the sign is positive. A strip is bounded, not integrated (its
-/// largest `|z - z0|` times its area), so the width cannot fall below twice the strips'
-/// bounds, here about 7e-3: asked for 1e-2, it is reached.
-#[test]
-fn a_gap_is_closed_by_strips() {
-    const D: f64 = 5e-5;
-    let found = finish(box_draft());
+/// The box `draft` gives with its face at its largest `x` moved `by` along `x`, its edges
+/// left.
+fn moved_face(draft: impl Fn() -> Draft, by: f64) -> Brep {
+    let found = finish(draft());
+    let x = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().x_min();
     let id = found
         .faces()
-        .find(|f| f.bounding_box().is_some_and(|b| b.x_min() > 4.5))
+        .max_by(|a, b| x(a).total_cmp(&x(b)))
         .unwrap()
         .id();
-    let mut d = box_draft();
+    let mut d = draft();
     let rec = d.face_mut(id).unwrap();
     let Surface::Plane(p) = rec.surface.clone() else {
         panic!("a box face is a plane");
     };
-    let shift = Affine::from_axes(v3(EYE[0]), v3(EYE[1]), v3(EYE[2]), Point3::new(D, 0.0, 0.0));
-    rec.surface = Surface::Plane(p.transformed(&shift).unwrap().0);
-    let b = finish(d);
-    let e = enclose(&b, 1e-2);
-    assert!(
-        e.holds(120.0 + 30.0 * D) && e.settle == Settle::Reached,
-        "{e:?}"
+    let shift = Affine::from_axes(
+        v3(EYE[0]),
+        v3(EYE[1]),
+        v3(EYE[2]),
+        Point3::new(by, 0.0, 0.0),
     );
-    assert_outward(&b, "gapped box");
+    rec.surface = Surface::Plane(p.transformed(&shift).unwrap().0);
+    finish(d)
+}
+
+/// The pin's `gap_closed_by_strips`: the box's face at x = 5 moved 5e-5 outward (inside
+/// the gap a finished body allows its uses), its edges left. The strips between its trims
+/// and the edges close the gap, so the enclosure holds `120 + 30 * 5e-5` (the slab the
+/// face moved over) and the sign is positive. Each strip here is a flat rectangle, the
+/// ruled strip the enclosure integrates (row PF2032), so asked for 1e-6 it is reached: only
+/// the corners' caps are bounded, not integrated. (The pin bounds every strip by its area
+/// times its largest `|z - z0|`, so its width stops near 7e-3.) Moved inward instead, the
+/// enclosure holds `120 - 30 * 5e-5`: a strip's sign follows its face.
+#[test]
+fn a_gap_is_closed_by_strips() {
+    const D: f64 = 5e-5;
+    for (by, want) in [(D, 120.0 + 30.0 * D), (-D, 120.0 - 30.0 * D)] {
+        let b = moved_face(box_draft, by);
+        let e = enclose(&b, 1e-6);
+        assert!(
+            e.holds(want) && e.settle == Settle::Reached && e.width() <= 1e-6,
+            "{by}: {e:?}"
+        );
+        assert_outward(&b, "gapped box");
+    }
+}
+
+/// Row PF2032's shape: the box scaled to 1.6e-5 by 2e-5 by 2.4e-5, its face at the far
+/// `x` moved 8e-6 outward (under the 1e-5 a finished body allows a use), half the box's own
+/// length, its edges left: the body is the box and the slab, `120 s^3 + 30 s^2 D` with
+/// `s = 4e-6`. Bounding each strip by its area times its largest `|z - z0|` (the pin's
+/// form) gives an enclosure about four times the volume, holding zero, so its sign was
+/// refused; the strips integrated, it holds the volume clear of zero, its width the
+/// corners' caps.
+#[test]
+fn a_tiny_body_with_a_wide_gap_has_its_sign() {
+    const S: f64 = 4e-6;
+    const D: f64 = 8e-6;
+    let draft = || {
+        let cols = [
+            [4.0 * S, 0.0, 0.0],
+            [0.0, 5.0 * S, 0.0],
+            [0.0, 0.0, 6.0 * S],
+        ];
+        mapped_draft(Kind::Block, 1, cols, [0.0; 3])
+    };
+    let b = moved_face(draft, D);
+    let want = 120.0 * S * S * S + 30.0 * S * S * D;
+    let e = enclose(&b, 2.0 * want);
+    assert!(e.holds(want) && e.lo > 0.0, "{e:?}");
+    assert_outward(&b, "tiny gapped box");
 }
 
 /// The pin's flux axis (#22577, `Work::over_within`): a box 40 long, its face at `x = 1`
 /// (or `y = 1`) moved 5e-5 outward as in [`a_gap_is_closed_by_strips`], laid along `z` and
-/// along `x`. A strip is bounded by its largest `|x_k - c|`: along `z` with the field along
-/// `z` that is 20, and the strips' bounds alone (about `82 * 5e-5 * 20` a side) pass the
-/// width asked. The field along the box's short side (the pin's choice for a set long along
-/// `z`) reads 0.5, so both lays reach 2e-2 and hold `40 + 40 * 5e-5`.
+/// along `x`. The pin bounds a strip by its largest `|x_k - c|`: along `z` with the field
+/// along `z` that is 20, and those bounds alone (about `82 * 5e-5 * 20` a side) pass the
+/// width asked; the field along the box's short side (the pin's choice for a set long along
+/// `z`) reads 0.5. Here the strips are integrated (row PF2032) and only the corners' caps
+/// read the reach: both lays reach 2e-2 and hold `40 + 40 * 5e-5`.
 #[test]
 fn a_long_gapped_box_is_read_across_its_length() {
     const D: f64 = 5e-5;
