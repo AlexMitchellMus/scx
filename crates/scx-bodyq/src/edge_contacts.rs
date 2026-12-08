@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0. Ported from solidcore's `query/edge_contacts.rs` (#23816,
-// #24184 and its follow-up on #24198, #27842).
+// #24184 and its follow-up on #24198, #27842, #27333).
 //! Where one body's straight edges meet another body, read-only: an edge lying on the other's
 //! planar face in an open inside corner ([`edges_on_faces`]), and edges of the two lying side
 //! by side with the faces beside them flush ([`flush_edges`]). For an application that offers
@@ -33,6 +33,8 @@
 //! | `flush_edges` | [`flush_edges`], the same arithmetic, on [`SideEdge`]s |
 //! | `side_arcs(k, b, tol)`, a circle by `is_arc(k, 9, tol)`, convexity from `face_normal_at_edge` | [`side_arcs`]: a [`Curve::Circle`] edge only; convexity from [`outward_normal`] at the round's foot of the edge's middle |
 //! | `flush_arcs`, `ArcFrame`, `off_axis`, `radial` | [`flush_arcs`] and its private helpers, the same closed-form bounds |
+//! | ops `contacts(body0, body1, reach, tol)` -> `Contact`, record indices | [`contacts`] -> [`EdgeContact`] (the crate has a `Contact` already), typed ids |
+//! | ops `open_stretches_among`, `check_stretch_args` | [`open_stretches_among`], its arguments checked as [`open_stretches`] checks them, with or without other bodies |
 //! | `open_stretches(k, b, run, gap, air, tol)`: cuts at `face_hits` along the run, each piece's middle by `BrepClassifier` at the zone tolerance, `region_material` | [`open_stretches`]: cuts at [`pick`]'s face hits (aperture 0: the body's coincidence), each piece's middle by [`classify_point`], a region's material by [`Region::is_solid`]; the step along `air` is twice the body's coincidence |
 //! | `SolidError::InvalidInput` for a bad `tol`, gap, run or `air` | [`BodyqRefusal::Tolerance`], [`BodyqRefusal::NotFinite`], [`BodyqRefusal::NoDirection`] |
 
@@ -611,6 +613,171 @@ fn runs_on_face(
         }
     }
     Ok(runs)
+}
+
+/// How two bodies meet along a [`EdgeContact`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContactKind {
+    /// An edge of one body on a planar face of the other, in an open inside corner
+    /// ([`edges_on_faces`]).
+    InsideCorner,
+    /// An edge of each body side by side, the faces beside them flush ([`flush_edges`],
+    /// [`flush_arcs`]).
+    Flush,
+}
+
+/// The arc a [`EdgeContact`]'s run turns along between its ends (flush edges round a bend).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunArc {
+    /// The circle's centre.
+    pub centre: Point3,
+    /// The unit axis the run turns about from its start to its end, by the right-hand rule.
+    pub axis: UnitVec3,
+    /// The circle's radius.
+    pub radius: f64,
+    /// The angle the run turns through, radians, more than 0 and less than a whole turn.
+    pub sweep: f64,
+}
+
+/// A place where two bodies meet along a straight run or an arc ([`contacts`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeContact {
+    /// Whether it is an inside corner or flush edges.
+    pub kind: ContactKind,
+    /// `(body, face)`, the body 0 or 1 as given to [`contacts`]. Inside corner: the face the
+    /// edge lies on, then the face beside the edge rising from it. Flush: the two flush faces,
+    /// body 0's first.
+    pub faces: [(usize, FaceId); 2],
+    /// `(body, edge)`: the edge lying on the other body (inside corner), body 0's edge (flush).
+    pub edge: (usize, EdgeId),
+    /// The stretch where the bodies meet, its two ends.
+    pub run: [Point3; 2],
+    /// The arc the run turns along between its ends; `None` for a straight run.
+    pub arc: Option<RunArc>,
+    /// The gap across the contact at the run's ends; negative where the bodies overlap.
+    pub gap: [f64; 2],
+    /// The unit direction off the run into the open space beside it, for
+    /// [`open_stretches`] (straight runs only).
+    pub air: UnitVec3,
+}
+
+/// Every contact between two bodies within `reach` (the pin's #27333), in this order: inside
+/// corners (body 0's edges on body 1's faces, then body 1's on body 0's), flush straight
+/// edges, then flush arcs (flush edges round a bend). A corner found along an edge of each
+/// body (two plates edge to edge) is given once, from body 0's edge. Both bodies are only
+/// read.
+///
+/// # Errors
+///
+/// [`BodyqRefusal::Tolerance`] for a `tol` that is not finite and above 0 or a `reach` that is
+/// not finite and not negative; the errors of [`side_edges`], [`edges_on_faces`] and
+/// [`side_arcs`].
+pub fn contacts(
+    bodies: [&Brep; 2],
+    reach: Length,
+    tol: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<EdgeContact>, BodyqError> {
+    usable(tol, Some(reach))?;
+    let [b0, b1] = bodies;
+    let sides = [side_edges(b0, tol, cx)?, side_edges(b1, tol, cx)?];
+    let mut found: Vec<EdgeContact> = Vec::new();
+    for (x, edges, faces) in [(0, &sides[0], b1), (1, &sides[1], b0)] {
+        for j in edges_on_faces(faces, edges, reach, tol, cx)? {
+            let (on, rising) = ((1 - x, j.face), (x, j.rising));
+            // The same two faces already found from the other body's edge: one corner.
+            if found.iter().any(|f| f.faces == [rising, on]) {
+                continue;
+            }
+            found.push(EdgeContact {
+                kind: ContactKind::InsideCorner,
+                faces: [on, rising],
+                edge: (x, j.edge),
+                run: j.run,
+                arc: None,
+                gap: j.gap,
+                air: j.air,
+            });
+        }
+    }
+    for j in flush_edges(&sides[0], &sides[1], reach, tol)? {
+        found.push(EdgeContact {
+            kind: ContactKind::Flush,
+            faces: [(0, j.flush[0]), (1, j.flush[1])],
+            edge: (0, j.edges[0]),
+            run: j.run,
+            arc: None,
+            gap: j.gap,
+            air: j.air,
+        });
+    }
+    let arcs = [side_arcs(b0, tol)?, side_arcs(b1, tol)?];
+    for j in flush_arcs(&arcs[0], &arcs[1], reach, tol)? {
+        found.push(EdgeContact {
+            kind: ContactKind::Flush,
+            faces: [(0, j.flush[0]), (1, j.flush[1])],
+            edge: (0, j.edges[0]),
+            run: j.run,
+            arc: Some(RunArc {
+                centre: j.centre,
+                axis: j.axis,
+                radius: j.radius,
+                sweep: j.sweep,
+            }),
+            gap: j.gap,
+            air: j.air,
+        });
+    }
+    Ok(found)
+}
+
+/// The stretches of a contact's straight `run` (from [`contacts`]) that every body of
+/// `others` leaves open beside it: [`open_stretches`] by each in turn on what the ones before
+/// left, `gap` and `air` the contact's own, each stretch's `t` along `run`. All of it when
+/// `others` is empty, none when one of them stands on all of it. The bodies are only read.
+///
+/// # Errors
+///
+/// As [`open_stretches`], whether or not `others` is empty: [`BodyqRefusal::Tolerance`],
+/// [`BodyqRefusal::NotFinite`] and [`BodyqRefusal::NoDirection`] for unusable arguments.
+pub fn open_stretches_among(
+    others: &[&Brep],
+    run: [Point3; 2],
+    gap: [f64; 2],
+    air: Vec3,
+    tol: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<OpenStretch>, BodyqError> {
+    usable(tol, None)?;
+    if !gap.iter().all(|g| g.is_finite()) {
+        return Err(refused(BodyqRefusal::NotFinite));
+    }
+    finite_point(run[0])?;
+    finite_point(run[1])?;
+    unit3(air)?;
+    let length = (run[1] - run[0]).length();
+    if !(length.is_finite() && length > 0.0) {
+        return Err(refused(BodyqRefusal::NoDirection));
+    }
+    let mut pieces = vec![OpenStretch {
+        t: [0.0, 1.0],
+        run,
+        gap,
+    }];
+    for other in others {
+        let mut kept = Vec::new();
+        for piece in pieces {
+            let [s, e] = piece.t;
+            for open in open_stretches(other, piece.run, piece.gap, air, tol, cx)? {
+                kept.push(OpenStretch {
+                    t: open.t.map(|t| s + t * (e - s)),
+                    ..open
+                });
+            }
+        }
+        pieces = kept;
+    }
+    Ok(pieces)
 }
 
 /// A circular edge, shorter than a whole circle, between a planar face square to the circle's
