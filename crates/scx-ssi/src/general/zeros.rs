@@ -511,6 +511,14 @@ pub(super) trait Rules: Sized {
     fn critical(&self, _cell: &Cell<'_, Self>, _q: &Square, _bbox: &Extent3d) -> Option<Critical> {
         None
     }
+
+    /// The field and weight power of a proved saddle square the screen put within the margin
+    /// ([`Screen::Band`]), made again over the square's own net about its middle, whose
+    /// rounding is of the square's size rather than the cell's (row `PF2043`); `None` keeps
+    /// the square's own.
+    fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<(Bounded, Bounded)> {
+        None
+    }
 }
 
 /// A square refused: why, where (its middle, or a port, in uv), its size and its box when
@@ -951,6 +959,9 @@ pub(super) struct Square {
     /// ([`Critical::Loop`]): `g` (or `-g`) is convex over this square too, so its zeros
     /// are arcs of that loop and no contact.
     pub(super) in_loop: bool,
+    /// `g` and `wk` were made over this square's own net, about its middle
+    /// ([`Rules::about`]), or split from a square whose were.
+    pub(super) local: bool,
 }
 
 impl Square {
@@ -1039,6 +1050,9 @@ enum Class {
     /// A saddle square within half the tolerance in space, with its box: its crossings meet
     /// at one point.
     Node(Extent3d),
+    /// A proved saddle within the margin whose field and weight power are made again about it
+    /// ([`Rules::about`]), to be classified on those.
+    About(Bounded, Bounded),
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
@@ -1338,7 +1352,21 @@ impl<R: Rules> Cell<'_, R> {
             Screen::Take(o) => return Ok((Class::Coincident(o), None)),
             Screen::Split(bbox) => return Ok((Class::Split, bbox)),
             Screen::Keep(bbox) => (bbox, false),
-            Screen::Band(bbox) => (bbox, true),
+            Screen::Band(bbox) => {
+                // Only where the square's rounding floor is not inside it: its field cannot
+                // place its node there, and the trace would stop at that floor.
+                if R::CRITICAL
+                    && !q.local
+                    && q.saddle()
+                    && bbox
+                        .as_ref()
+                        .is_some_and(|b| q.floor_span(b, self.sides(q)).is_none())
+                    && let Some((g, wk)) = self.rules.about(self, q)
+                {
+                    return Ok((Class::About(g, wk), bbox));
+                }
+                (bbox, true)
+            }
         };
         // Any answer of the critical test puts the square's zeros in a disc about one
         // point, so no curve runs along its rim: a touch on the rim is found (or refined
@@ -1398,8 +1426,13 @@ impl<R: Rules> Cell<'_, R> {
         // A square within the margin whose field is within the exact bound everywhere may
         // hold a zero anywhere: the signs of its derivatives are the rounding's, and no graph
         // is read from them (PF1818: a NURBS hook lying on a fitted plane read a curve across
-        // the region they share).
+        // the region they share). A proved saddle whose field was made about it
+        // ([`Rules::about`], row `PF2043`) is read on, as any square: its field's rounding is
+        // of its own size, so its derivatives' signs are its own, and it has at most one
+        // critical point and no loop (a region of zeros has none); it is a graph or split on
+        // to a node square, whose zeros, whatever the exact field's, lie in its box.
         if band
+            && !(R::CRITICAL && q.local && q.saddle() && bbox.is_some())
             && q.wk
                 .as_ref()
                 .is_some_and(|wk| super::field::within(&q.g, wk, self.rules.exact()))
@@ -2648,6 +2681,7 @@ impl Trace {
                 wk,
                 hess: None,
                 in_loop: false,
+                local: false,
             }],
             ..Self::default()
         }
@@ -2715,6 +2749,17 @@ impl Trace {
             Class::Coincident(o) => self.overlaps.extend(o),
             Class::Touch(n) => self.touches.push(((q.i, q.j, q.level), n)),
             Class::Node(b) => self.nodes.push((q, b)),
+            // The carried Hessian bounds are of the field it replaces: dropped.
+            Class::About(g, wk) => {
+                let q = Square {
+                    g,
+                    wk: Some(wk),
+                    hess: None,
+                    local: true,
+                    ..q
+                };
+                return self.take(cell, q, budget, stop);
+            }
             Class::Graph(over_s) => {
                 self.graph.push((q, over_s));
                 self.boxes.push(bbox);
@@ -2849,6 +2894,7 @@ fn split_into<R: Rules>(
             wk: q.wk.as_ref().map(|w| w.quarter(hu, hv)),
             hess,
             in_loop: q.in_loop || looped,
+            local: q.local,
         });
     }
     Ok(())
