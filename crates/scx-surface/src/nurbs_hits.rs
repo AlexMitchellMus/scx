@@ -58,11 +58,13 @@
 //!   turning point whose feet stay on the side line, and that reaches neither the curve's
 //!   end, nor a crease, nor past the side (a stretch's feet past the side's coincidence, or
 //!   the next piece of `t` dropped for feet past it) at either end, is a touch along the edge
-//!   line: read as one, not as an overlap about it (row PF2048). A run that does reach one of
-//!   those at one end lies along the edge line to there, and its feet on the side end it at
-//!   the edge at the other too. A curve lying along the patch's edge within `tol` stops being
-//!   cut where `|delta|` plus its feet's reach past the patch is within `tol`, else at the
-//!   floor; past [`ALONG_PIECES`] such pieces in one call it is
+//!   line where `delta`'s proved signs past its two ends agree: read as one, not as an
+//!   overlap about it; where they differ it is a shallow crossing on the edge line and stays
+//!   an overlap; where either is not proved the call is undecided (row PF2048). A run that
+//!   does reach one of those at one end lies along the edge line to there, and its feet on
+//!   the side end it at the edge at the other too. A curve lying along the patch's edge
+//!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
+//!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
@@ -1040,6 +1042,11 @@ struct Search<'a> {
     /// beyond its coincidence ([`Search::feet`]): a run whose end touches one leaves the
     /// extent there (row PF2048).
     exits: Vec<Ivl>,
+    /// The pieces of `t` over which the sign of `delta` is proved, `|delta| > tol` (a far
+    /// piece in [`Search::feet`], or the part of a monotone piece past its stretch), with
+    /// whether it is positive: a run on a side line tells a touch from a crossing by the
+    /// signs past its two ends (row PF2048, [`Search::sign_past`]).
+    signs: Vec<(Ivl, bool)>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
     /// The coincidence in the uv over each job's clip ([`no_width::slack`]): a foot within it
@@ -1138,6 +1145,7 @@ impl<'a> Search<'a> {
             stretches: Vec::new(),
             pending: Vec::new(),
             exits: Vec::new(),
+            signs: Vec::new(),
             along: 0,
         })
     }
@@ -2062,6 +2070,7 @@ impl<'a> Search<'a> {
             let delta = dm + slope * (t - Ivl::from(tm));
             let delta = self.delta_over(job, k, t).map_or(delta, |d| meet(delta, d));
             if delta.lo > self.tol || delta.hi < -self.tol {
+                self.signs.push((t, delta.lo > self.tol));
                 continue;
             }
             let (_, dc) = self.curve(t, self.origin(tm));
@@ -2321,6 +2330,7 @@ impl<'a> Search<'a> {
         // Monotone, so `delta` lies between its ends' values over the piece.
         let span = dlo.hull(dhi);
         if span.lo > self.tol || span.hi < -self.tol {
+            self.signs.push((t, span.lo > self.tol));
             return Ok(());
         }
         let (m, big) = (slope.mig(), slope.mag());
@@ -2336,6 +2346,14 @@ impl<'a> Search<'a> {
         let (a, b) = ((a - pad).max(t.lo), (b + pad).min(t.hi));
         if a > b {
             return Ok(());
+        }
+        // Past the stretch `delta` is beyond `tol`: below it on the side it rises from.
+        let rising = slope.lo > 0.0;
+        if a > t.lo {
+            self.signs.push((Ivl::new(t.lo, a), !rising));
+        }
+        if b < t.hi {
+            self.signs.push((Ivl::new(b, t.hi), rising));
         }
         let positive = dlo.lo > 0.0 && dhi.lo > 0.0;
         let negative = dlo.hi < 0.0 && dhi.hi < 0.0;
@@ -2525,16 +2543,31 @@ impl<'a> Search<'a> {
                 let t2 = t + TAU;
                 (lo..=hi).contains(&t) || (wraps && (lo..=hi).contains(&t2))
             };
-            // A run with a possible turning point whose feet lie on a side line of the extent
-            // within its coincidence and that reaches neither the curve's end, nor past the
-            // side, nor a crease at either end is a touch along the edge line, not an overlap (row PF2048: an arc tangent
-            // to a wall along its bottom edge line). One that leaves the extent or ends at a
-            // crease at one end runs along the edge line to there, and its feet on the side
-            // line end it at the edge at the other end too, as before (PF1793: a round's
-            // profile edge lying along a face's side from its corner).
+            // A run with a possible turning point whose end stretches have feet on a side line
+            // of the extent within its coincidence, and that reaches neither the curve's end,
+            // nor past the side, nor a crease at either end, may be a touch along the edge
+            // line (row PF2048: an arc tangent to a wall along its bottom edge line) or a
+            // shallow crossing on it (a rail crossing a wall's top edge line at a small
+            // angle). The proved signs of `delta` past its two ends tell them apart
+            // ([`Search::sign_past`]): one sign is a touch, read as one Tangent; opposite signs
+            // are a crossing, read as before (an overlap about it); a sign not proved at
+            // either end leaves the call undecided. No width or count decides it. One that
+            // leaves the extent or ends at a crease at one end runs along the edge line to
+            // there, and its feet on the side line end it at the edge at the other end too,
+            // as before (PF1793: a round's profile edge lying along a face's side from its
+            // corner).
+            let (s_lo, s_hi) = (side(true, true), side(false, true));
             let (s_lo, s_hi) = match (side(true, false), side(false, false)) {
-                (None, None) if run.iter().any(|s| s.turning) => (None, None),
-                _ => (side(true, true), side(false, true)),
+                (None, None)
+                    if s_lo.is_some() && s_hi.is_some() && run.iter().any(|s| s.turning) =>
+                {
+                    match (self.sign_past(lo, true), self.sign_past(hi, false)) {
+                        (Some(a), Some(b)) if a == b => (None, None),
+                        (Some(_), Some(_)) => (s_lo, s_hi),
+                        _ => return Err(Halt::Undecided(0.5 * (lo + hi))),
+                    }
+                }
+                _ => (s_lo, s_hi),
             };
             if whole
                 || (s_lo.is_some() && s_hi.is_some() && !self.only_a_crossing(run, &roots, inside))
@@ -2625,6 +2658,33 @@ impl<'a> Search<'a> {
             })
         };
         meets_end(bound) || (self.closed && meets_end(bound - TAU))
+    }
+
+    /// The proved sign of `delta` (whether it is positive) just past a run's low (`at_lo`) or
+    /// high end `bound`: the pieces of [`Search::signs`] that end (or start) where the run
+    /// ends, or hold its end. `None` where there is none or they disagree. A closed curve's
+    /// run read across its start is also tried a turn back. A run whose feet lie on a side
+    /// line has `delta` of one sign past both ends where the curve touches the surface along
+    /// the edge line, and of opposite signs where it crosses it there at a small angle
+    /// (row PF2048).
+    fn sign_past(&self, bound: f64, at_lo: bool) -> Option<bool> {
+        let touch = TOUCH_REL * (bound.abs() + 1.0);
+        let mut found = None;
+        for b in [bound, bound - TAU] {
+            if b != bound && !self.closed {
+                continue;
+            }
+            for &(e, positive) in &self.signs {
+                let end = if at_lo { e.hi } else { e.lo };
+                if (end - b).abs() <= touch || (e.lo <= b && b <= e.hi) {
+                    if found.is_some_and(|f| f != positive) {
+                        return None;
+                    }
+                    found = Some(positive);
+                }
+            }
+        }
+        found
     }
 
     /// Whether a run that reaches the curve's ends or the extent's edge on both sides is no
