@@ -488,7 +488,7 @@ pin_tests/pt-58dc6da77e9b2410#0 built pin=built -
 pin_tests/pt-58ddf581822f1db5#0 built pin=built -
 pin_tests/pt-58ec1dfe4a6462a6#0 built pin=built -
 pin_tests/pt-59b3da21288dcdf9#0 built pin=built -
-pin_tests/pt-5a1a63f9217e484e#0 refused pin=built vertices_within_coincidence
+pin_tests/pt-5a1a63f9217e484e#0 built pin=built -
 pin_tests/pt-5a3816a1ab101b86#0 built pin=built -
 pin_tests/pt-5ab051ab30e24d8b#0 failed pin=built imprint_loops
 pin_tests/pt-5ac8e23fc6a594b6#0 built pin=built -
@@ -593,7 +593,7 @@ pin_tests/pt-6deae97cb101c16f#0 built pin=built owed=CoincidentRange
 pin_tests/pt-6e1959d4edef6b55#0 built pin=built -
 pin_tests/pt-6e200e16cd3065b0#0 built pin=built owed=ScxRetry
 pin_tests/pt-6e42bc534ae5a112#0 refused pin=built chain_cut_twice
-pin_tests/pt-6e735015da92c0e6#0 refused pin=built vertices_within_coincidence
+pin_tests/pt-6e735015da92c0e6#0 built pin=built -
 pin_tests/pt-6e993c014f5d2c21#0 built pin=built -
 pin_tests/pt-6f0d944e57b8bf59#0 built pin=built -
 pin_tests/pt-707a0d00f85da15f#0 built pin=built -
@@ -1197,7 +1197,7 @@ pin_tests/pt-e5ea8722decb20cd#0 built pin=built -
 pin_tests/pt-e5fc4cbb900f4db5#0 built pin=built -
 pin_tests/pt-e63b76af871fcc93#0 built pin=built -
 pin_tests/pt-e67fd527f7e2ba1f#0 failed pin=built build
-pin_tests/pt-e6c2a27278fea8bd#0 refused pin=built vertices_within_coincidence
+pin_tests/pt-e6c2a27278fea8bd#0 built pin=built -
 pin_tests/pt-e6f4360a7bc9c8c8#0 built pin=built -
 pin_tests/pt-e6f60fbbf5fed093#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e734f14c221903ea#0 input pin=built open: body record did not open at a face: pcurve: edge e13: its pcurve is 0.00045269786903088925 to 0.0005430275033192398 mm off its curve, not proved within its reach
