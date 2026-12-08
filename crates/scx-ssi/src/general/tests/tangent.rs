@@ -68,8 +68,9 @@ fn local(f: &Frame, p: Point3) -> [f64; 3] {
     [d.dot(*f.x()), d.dot(*f.y()), d.dot(*f.z())]
 }
 
-/// One curve from rim to rim along the line the trough rests on, owing `FittedForm` (the
-/// floor's form, degree 1, answers first) and the same from the tangent pass alone, owing
+/// One curve from rim to rim along the line the trough rests on, owing nothing (the floor's
+/// proved plane answers first, row PF2068; before, its fitted form owing `FittedForm`) and
+/// the same from the tangent pass alone, owing
 /// `TangentTrace`: its
 /// samples within its bound of both surfaces (the floor's distance is `|z|`, the trough's at
 /// most `|z - y^2|`) and of their images on both pcurves, and within the square root of the
@@ -85,10 +86,10 @@ fn a_trough_on_a_floor_is_one_tangent_curve() {
                 matches!(proved, Err(SsiError::Untraced { .. })),
                 "{proved:?}"
             );
-            // The floor is flat: its fitted form answers first, and the tangent pass on its
+            // The floor is flat: its proved plane answers first, and the tangent pass on its
             // own gives the same curve to its bound.
             let (traced, owed) = sampled.unwrap();
-            assert_eq!(owed, Some(Owed::FittedForm));
+            assert_eq!(owed, None);
             let (pass, owed) = trace(
                 [&pair[0].0, &pair[1].0],
                 [&pair[0].1, &pair[1].1],
@@ -368,7 +369,7 @@ fn saddle(f: &Frame, lift: f64) -> Patch {
 /// The exact saddle `z = xy` touches the floor `z = 0` at the origin and crosses it along both
 /// axes: `intersect` refuses where a survey cut runs through the origin (the march stalls
 /// there in place, an undecided pair turned), and answers elsewhere. Where it refuses, the
-/// floor's fitted form (degree 1) answers first, as for the troughs, owing `FittedForm`: the
+/// floor's proved plane answers first, as for the troughs, owing nothing (row PF2068): the
 /// field path splits the proved saddle squares at the origin on to its node squares (row
 /// PF1938; before it, squares whose sides had reached the floor but whose diagonals had not
 /// stopped there, and the tangent pass answered, owing `TangentTrace`). Either way a crossing
@@ -382,12 +383,8 @@ fn an_exact_saddle_on_a_floor_meets_it_at_a_crossing_node() {
             let (proved, sampled) = both(pair[0], pair[1], &mut Budget::unlimited(), &Stop::new());
             let (traced, owed) = sampled.unwrap();
             // As the troughs: the proved path may answer, owing nothing (row PF961).
-            let want_owed = if proved.is_ok() {
-                None
-            } else {
-                Some(Owed::FittedForm)
-            };
-            assert_eq!(owed, want_owed, "{proved:?}");
+            // Either way nothing is owed: the floor's plane is proved (row PF2068).
+            assert_eq!(owed, None, "{proved:?}");
             let [node] = traced.nodes.as_slice() else {
                 panic!("{:?}", traced.nodes);
             };

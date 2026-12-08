@@ -140,3 +140,4 @@ mod thread_on_shank;
 mod torus_profiles;
 mod tp_kernel_d;
 mod vertex_on_spline_rim;
+mod wedge;

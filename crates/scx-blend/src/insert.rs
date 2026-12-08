@@ -110,7 +110,7 @@ use crate::turned_back::TurnedBack;
 use crate::{
     Bend, BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute,
     EdgeTurn, EndKind, FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib,
-    SetbackWhy, TurnKind, classify,
+    SetbackWhy, TurnChoice, TurnKind, classify,
 };
 
 /// The most work [`Insert::piece_of_next`] may take to find a spoke's ends on a curved edge.
@@ -1183,7 +1183,66 @@ pub fn blend_with(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    blend_as(body, asks, opts, Entry::Asked, cx)
+    if !opts.any_mitre_first() {
+        return blend_as(body, asks, opts, Entry::Asked, cx);
+    }
+    // MitreFirst (row `PF2086`, pin #27140): the blend with every such turn mitred; where
+    // that is refused, for any reason but a stop (a size too large included: a swept turn can
+    // leave a round more room than the mitre does), Auto's turns on the untouched `body`.
+    // Blends that are not all rounds have no swept turn and are mitred.
+    let mitred = blend_as(
+        body,
+        asks,
+        &opts.mitre_first_as(TurnChoice::Mitre),
+        Entry::Asked,
+        cx,
+    );
+    let rounds = asks.iter().all(|a| {
+        a.section == scx_surface::blend::Section::Circle
+            && matches!(a.size, crate::Size::Radius(_) | crate::Size::Law(_))
+    });
+    match mitred {
+        Err(mitred)
+            if rounds && !matches!(mitred, InsertError::Exhausted(_) | InsertError::Stopped) =>
+        {
+            // the pin's own retry (`blend_impl_in`'s MitreFirst arm, RD77): the whole blend
+            // again with Auto's turns, its result owing PinRetry
+            // perf: where the mitre is refused the blend runs twice (RD77, PF2086)
+            match blend_as(
+                body,
+                asks,
+                &opts.mitre_first_as(TurnChoice::Auto),
+                Entry::Asked,
+                cx,
+            ) {
+                Ok(mut done) => {
+                    let mark = cx.scratch.owed_mark();
+                    cx.scratch.owe(Owed::PinRetry, None);
+                    if let Some(more) = record_owed(&mut done.done.body, cx.scratch, mark) {
+                        let warnings = &mut done.done.report.warnings;
+                        warnings.extend(more);
+                        warnings.sort();
+                        warnings.dedup();
+                    }
+                    Ok(done)
+                }
+                Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
+                Err(swept) => Err(larger_fit(mitred, swept)),
+            }
+        }
+        other => other,
+    }
+}
+
+/// Of a mitre's refusal and a swept turn's, the one to report (the pin's `larger_fit`): the
+/// size refusal whose largest fit is larger where both are size refusals, else the mitre's.
+fn larger_fit(mitred: InsertError, swept: InsertError) -> InsertError {
+    match (&mitred, &swept) {
+        (InsertError::TooLarge { fits: m, .. }, InsertError::TooLarge { fits: s, .. }) if s > m => {
+            swept
+        }
+        _ => mitred,
+    }
 }
 
 /// Which pass of a blend [`blend_as`] runs: the steps before the build differ for the
@@ -1270,9 +1329,9 @@ fn blend_asked(
     let swept_at = |e: &EdgeId| {
         let mut rules = opts.edge_turns.iter().filter(|t| t.edge == *e).peekable();
         if rules.peek().is_none() {
-            opts.turn == crate::TurnChoice::Swept
+            opts.turn == TurnChoice::Swept
         } else {
-            rules.any(|t| t.turn == crate::TurnChoice::Swept)
+            rules.any(|t| t.turn == TurnChoice::Swept)
         }
     };
     if let Some(ask) = asks.iter().position(|a| {
@@ -14458,6 +14517,22 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row
+    /// `PF2086`): where both the mitre and Auto's turns are refused, `MitreFirst` reports the
+    /// size refusal whose largest fit is larger, and the mitre's refusal otherwise.
+    #[test]
+    fn mitre_first_reports_the_larger_fit_of_two_size_refusals() {
+        use super::{InsertError, larger_fit};
+        use scx_brep::EdgeId;
+        let e = EdgeId::from_raw(0);
+        let too_large = |fits: f64| InsertError::too_large(e, fits);
+        let no_room = || InsertError::OtherDocument;
+        assert_eq!(larger_fit(too_large(1.5), too_large(2.5)), too_large(2.5));
+        assert_eq!(larger_fit(too_large(2.5), too_large(1.5)), too_large(2.5));
+        assert_eq!(larger_fit(too_large(2.0), no_room()), too_large(2.0));
+        assert_eq!(larger_fit(no_room(), too_large(2.0)), no_room());
+    }
 
     /// RD47 (coordinator 12-06): the pin's run-out is tried after every refusal or case not
     /// supported, as the pin tries it after its `NoRoom`, `TooLarge`, `Status` and

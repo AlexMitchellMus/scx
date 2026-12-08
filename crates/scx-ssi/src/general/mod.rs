@@ -226,10 +226,12 @@ fn moved(
                     | SsiError::Unresolved { .. }
                     | SsiError::Stalled { .. }
             );
-            if let Some(t) =
+            // A side proved planar (row PF2068) owes nothing for its form; a fitted form is
+            // sampled.
+            if let Some((t, proved)) =
                 algebraic::trace([a, b], [ae, be], acc, res, within, tangent, budget, stop)?
             {
-                return Ok((t, Some(Owed::FittedForm)));
+                return Ok((t, (!proved).then_some(Owed::FittedForm)));
             }
             if let Some((t, owed)) = rim_curves::trace([a, b], [ae, be], acc, res, budget, stop)? {
                 return Ok((t, Some(owed)));
