@@ -33,8 +33,10 @@
 //! side in the face's `(u, v)` ([`OwnChart`]), and the side is composed with its Bezier
 //! patches exactly. A procedural `T` (row `PF2045`) is charted the same way through its
 //! definition's NURBS image over a window about the corner ([`OwnChart::procedural`]): exact
-//! where the definition has one, a drafted wall's certified fit within [`T_FIT_AIM`] of the
-//! corner's size; the other kinds are refused ([`ConcaveNxNStep::TFit`]).
+//! where the definition has one; for a drafted wall, a sweep, an in-volume surface and an
+//! offset, the kind's own certified fit over the window within [`T_FIT_AIM`] of the corner's
+//! size, with the definition's breaks, joints and kinks in the window its own (a fit stopping
+//! past the aim is refused, [`ConcaveNxNStep::TFit`]).
 //!
 //! **The sides.** The corner face has four sides: a curve on `K` from `fb` to `fa`, `A`'s
 //! section from `fa` to `ta`, the conic from `ta` to `tb` on `T` (the pin's
@@ -165,9 +167,8 @@ pub enum ConcaveNxNStep {
         edge: EdgeId,
     },
     /// `T` is procedural and its definition has no NURBS image over the corner's window
-    /// certified within [`T_FIT_AIM`] of the corner's size (a sweep, an in-volume surface or an
-    /// offset, whose images are not built over a window; a drafted wall's fit stopping past
-    /// the aim), or the side leaves the window (row `PF2045`).
+    /// certified within [`T_FIT_AIM`] of the corner's size (the kind's fit stopping past the
+    /// aim), or the side leaves the window (row `PF2045`).
     TFit,
     /// The patch's algebra refuses (a side's tangent off its neighbour's plane at a
     /// corner, twists that do not agree, a weight not positive).
@@ -1119,8 +1120,7 @@ impl OwnChart {
     /// within `T`'s net's box; the side, the interpolant between two of them, is checked to
     /// stay in it ([`OwnChart::holds`]). The side's pcurve is exact on `T` and its curve, the
     /// image's along it, within the fit's bound of `T`. `None` where a foot is not found or
-    /// `T` has no such image (a sweep, an in-volume surface, an offset; a fit stopping past
-    /// its aim).
+    /// `T` has no such image (a fit stopping past its aim).
     fn procedural(t: &Surface, pts: &[Point3], tol: f64) -> Option<Self> {
         let Surface::Procedural(q) = t else {
             return None;

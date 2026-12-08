@@ -64,7 +64,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::placed;
-use super::{ProceduralError, Profile, Shape};
+use super::{Motion, ProceduralError, Profile, Shape};
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::frames::{Path, Piece, Rotation};
 
@@ -660,12 +660,52 @@ fn apply<T: Ring>(r: &Rotation, v: Vec3<T>) -> Vec3<T> {
     a * v.x + b * v.y + c * v.z
 }
 
-/// The definition over its domain, for [`approximate`].
+/// The definition over its domain, for [`approximate`]: a profile carried by a path motion
+/// or a screw.
 struct Source<'a> {
     profile: &'a Profile,
-    motion: &'a PathMotion,
+    motion: &'a Motion,
     over: Extent2d,
     breaks: [Vec<f64>; 2],
+    /// The `u` breaks where the surface is only continuous ([`SurfaceFn::kinks`]).
+    kinks: Vec<f64>,
+}
+
+impl<'a> Source<'a> {
+    /// `profile` carried by `motion` over `over`: the motion's joints (a path's pieces', a
+    /// screw's stations) and the profile's breaks inside it its breaks.
+    fn new(profile: &'a Profile, motion: &'a Motion, over: Extent2d) -> Self {
+        let inside = |ts: Vec<f64>, along: Extent1d| -> Vec<f64> {
+            ts.into_iter()
+                .filter(|&t| along.min() < t && t < along.max())
+                .collect()
+        };
+        let (u, v) = (over.x_interval(), over.y_interval());
+        let (joints, kinks) = match motion {
+            // every joint of a path is a kink (`Source::kinks`)
+            Motion::Path(m) => (m.joints(), m.joints()),
+            // a screw's spans meet with `theta'` stepping at a station unless the screw is
+            // smooth across them ([`Screw::smooth_across_stations`]), and `theta''` steps at
+            // every station
+            Motion::Screw(m) => {
+                let inner = m.stations().get(1..m.stations().len().saturating_sub(1));
+                let inner = inner.unwrap_or(&[]).to_vec();
+                let kinks = if m.smooth_across_stations() {
+                    Vec::new()
+                } else {
+                    inner.clone()
+                };
+                (inner, kinks)
+            }
+        };
+        Self {
+            profile,
+            motion,
+            over,
+            breaks: [inside(joints, u), inside(profile_breaks(profile), v)],
+            kinks: inside(kinks, u),
+        }
+    }
 }
 
 impl SurfaceFn<3> for Source<'_> {
@@ -681,7 +721,8 @@ impl SurfaceFn<3> for Source<'_> {
         }
     }
 
-    /// The pieces' joints in `u`: the surface is only continuous across one (module docs).
+    /// The motion's joints in `u`: the surface is only once differentiable across one (module
+    /// docs).
     fn joints(&self, axis: ParamAxis) -> &[f64] {
         match axis {
             ParamAxis::U => &self.breaks[0],
@@ -689,22 +730,29 @@ impl SurfaceFn<3> for Source<'_> {
         }
     }
 
-    /// The pieces' joints in `u`, every one a kink. The path is tangent-continuous there, but
+    /// A path's joints in `u`, every one a kink. The path is tangent-continuous there, but
     /// the frame's turning rate steps (a line meets an arc, or an arc one of another radius or
     /// axis), so `R(a) w` turns at another rate on either side and `S_u` steps off the path
     /// (the surface is G1, its `u` lines' lengths differing); a gap the definition closes
     /// across a piece steps it too. A net once or more differentiable across it closes on the
     /// step only by halving towards it down to the aim (SD141: the 127 spans of a scaled
     /// triangle's wall up a line and round a bend, most of them within a span of the joint);
-    /// cut there and continuous across it, each side is fitted on its own smooth piece.
+    /// cut there and continuous across it, each side is fitted on its own smooth piece. A
+    /// screw's stations where `theta'` steps, the same way.
     fn kinks(&self, axis: ParamAxis) -> &[f64] {
-        self.joints(axis)
+        match axis {
+            ParamAxis::U => &self.kinks,
+            ParamAxis::V => &[],
+        }
     }
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let (lo, hi) = v.ends();
         let g = self.profile.point(v, lo + (hi - lo) / 2.0);
-        let p = self.motion.eval(u, g, Approach::Above);
+        let p = match self.motion {
+            Motion::Path(m) => m.eval(u, g, Approach::Above),
+            Motion::Screw(m) => m.eval(u, g),
+        };
         [p.x, p.y, p.z]
     }
 }
@@ -741,28 +789,43 @@ pub(super) fn profile_breaks(profile: &Profile) -> Vec<f64> {
 /// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain).
 pub(super) fn fit(
     profile: &Profile,
-    motion: &PathMotion,
+    motion: &Motion,
+    m: &PathMotion,
 ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
-    let (u, v) = (motion.turn(), profile.range);
+    let (u, v) = (m.turn(), profile.range);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
-    let source = Source {
-        profile,
-        motion,
-        over,
-        breaks: [motion.joints(), profile_breaks(profile)],
-    };
+    fit_over(profile, motion, over, m.aim)
+}
+
+/// The fitted net of `profile` carried by `motion` (a path motion or a screw) over the box
+/// `over` of the sweep's parameters aimed at `within`, its certified bound and why the search
+/// stopped: [`fit`]'s search on the box alone, the motion's joints and the profile's breaks
+/// inside it its breaks (row `PF2045`: a corner patch on the sweep reads its partials along a
+/// side, which the whole net, aimed at the resolution, holds only to its bound over its cells'
+/// size; a screw's net is the pin's, within the resolution's approximation tolerance). The cap
+/// bounds the work; nothing else stops the fit.
+///
+/// # Errors
+///
+/// As [`fit`].
+pub(super) fn fit_over(
+    profile: &Profile,
+    motion: &Motion,
+    over: Extent2d,
+    within: f64,
+) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
     // A line's sweep is affine in `v` (`S(u, v)` is `R(a) k(a)` applied to a point affine in
-    // `v`): degree 1 across holds it exactly, as the pin's skin of lines does (SD141).
+    // `v`; a screw turns and lifts a point affine in `v` by maps affine in it): degree 1
+    // across holds it exactly, as the pin's skin of lines does (SD141).
     let across = match profile.shape {
         Shape::Closed(super::Closed::Line { .. }) => 1,
         _ => 3,
     };
-    // The cap bounds the work; nothing else stops the fit.
     let fit = approximate(
-        &source,
+        &Source::new(profile, motion, over),
         &SurfaceAim {
-            within: motion.aim,
+            within,
             degrees: (3, across),
         },
         &mut Budget::unlimited(),

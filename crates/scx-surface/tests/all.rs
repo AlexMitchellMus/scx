@@ -18,6 +18,7 @@ mod eval_tp;
 mod extend;
 mod extrusion_hits;
 mod facing_trough;
+mod fit_over;
 mod gap_curves_tp;
 mod gap_truth;
 mod geodesic_offset;
