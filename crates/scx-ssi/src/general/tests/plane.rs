@@ -457,3 +457,129 @@ fn rims_on_different_knots_that_are_not_one_curve_are_refused() {
         assert!(one.gap <= 1e-14, "{name}: {}", one.gap);
     }
 }
+
+/// Bands sharing their rim in `z = 0` whose rims run opposite ways (the lower band's `u`
+/// from `x = 1` to `x = -1`: the pin's swapped second interval) meet along it as when they
+/// run one way: one branch along the first rim, the second's pcurve its iso line run back,
+/// each mapped onto the arch's closed form. On one knot vector and on others (refined, raised
+/// a degree, shifted), both orders.
+#[test]
+fn rims_that_run_opposite_ways_are_one_rim() {
+    let z = [0.0, -0.5, -1.0];
+    let back = |a: &[[f64; 2]]| a.iter().rev().copied().collect::<Vec<_>>();
+    let arch = [[-1.0, 0.0], [0.0, 0.6], [1.0, 0.0]];
+    let refined = [[-1.0, 0.0], [-0.5, 0.3], [0.5, 0.3], [1.0, 0.0]];
+    let third = 1.0 / 3.0;
+    let raised = [[-1.0, 0.0], [-third, 0.4], [third, 0.4], [1.0, 0.0]];
+    let lower = [
+        (
+            "one knot vector",
+            band_on(z, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2, &back(&arch)),
+        ),
+        (
+            "refined",
+            band_on(z, &[0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], 2, &back(&refined)),
+        ),
+        (
+            "raised",
+            band_on(
+                z,
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                3,
+                &back(&raised),
+            ),
+        ),
+        (
+            "shifted",
+            band_on(z, &[5.0, 5.0, 5.0, 6.0, 6.0, 6.0], 2, &back(&arch)),
+        ),
+    ];
+    let up = band([0.0, 0.5, 1.0], 0.0, None);
+    for (name, down) in lower {
+        for (k, pair) in [[up.clone(), down.clone()], [down.clone(), up.clone()]]
+            .into_iter()
+            .enumerate()
+        {
+            let t = plane(&pair).unwrap_or_else(|| panic!("{name} {k}: the plane test answers"));
+            assert_eq!(t.branches.len(), 1, "{name} {k}");
+            assert!(t.touches.is_empty() && t.nodes.is_empty(), "{name} {k}");
+            let b = &t.branches[0];
+            assert!(b.certificate.curve.to_surfaces().mm() <= 0.25 * zone().mm());
+            let (lo, hi) = (b.curve.knots()[0], *b.curve.knots().last().unwrap());
+            let mut us = Vec::new();
+            for j in 0..=16 {
+                let s = lo + (hi - lo) * f64::from(j) / 16.0;
+                let p = b.curve.point(s, Approach::Above).unwrap();
+                assert!(
+                    (p[1] - 0.3 * (1.0 - p[0] * p[0])).abs() < 1e-14 && p[2] == 0.0,
+                    "{name} {k}: {p:?}"
+                );
+                let mut u = [0.0; 2];
+                for ((side, pc), u) in pair.iter().zip(&b.pcurves).zip(&mut u) {
+                    let uv = pc.point(s);
+                    assert!(
+                        uv.y == 0.0,
+                        "{name} {k}: the pcurve leaves the rim at {uv:?}"
+                    );
+                    let q = side.0.point(uv);
+                    let gap = dist([q.x, q.y, q.z], p);
+                    assert!(gap < 1e-14, "{name} {k}: pcurve {gap}");
+                    *u = uv.x;
+                }
+                us.push(u);
+            }
+            // The two pcurves run opposite ways along their rims.
+            let (first, last) = (us[0], us[16]);
+            assert!(
+                (last[0] - first[0]) * (last[1] - first[1]) < 0.0,
+                "{name} {k}: {first:?} {last:?}"
+            );
+        }
+    }
+}
+
+/// A band whose rim at `v = 0` is the Bezier curve on `rim` (its degree the points' count less
+/// one) in the plane `z = 0`, its rows across `v` that rim moved to the heights `z`.
+fn rim_band(rim: &[[f64; 2]], z: [f64; 3]) -> (Surface, Extent2d) {
+    let p = rim.len() - 1;
+    let mut knots = vec![0.0; p + 1];
+    knots.extend(vec![1.0; p + 1]);
+    let ku = KnotVector::new(p, knots).unwrap();
+    let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for xy in rim {
+        for zj in z {
+            pts.push([xy[0], xy[1], zj]);
+        }
+    }
+    let n = NurbsSurface::new(ku, kv, Net::new(rim.len(), 3, pts).unwrap(), None).unwrap();
+    (
+        Surface::Nurbs(Arc::new(n)),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    )
+}
+
+/// Bands on either side of `z = 0` whose rims there touch: an arch and a cup of cubics, one
+/// on the other at `(0, 0.45, 0)`, tangent there. The curve search finds the touch but does
+/// not prove it alone in its place, so, as the pin takes `global_curve_intersect`'s answer,
+/// the touch is the answer and the result owes `BoundaryPlaneMeetings` (row PF693's sampled
+/// part). Both orders.
+#[test]
+fn rims_that_touch_unproved_give_the_touch_owing() {
+    let up = rim_band(
+        &[[-1.0, 0.0], [-1.0 / 3.0, 0.6], [1.0 / 3.0, 0.6], [1.0, 0.0]],
+        [0.0, 0.5, 1.0],
+    );
+    let down = rim_band(
+        &[[-1.0, 0.9], [-1.0 / 3.0, 0.3], [1.0 / 3.0, 0.3], [1.0, 0.9]],
+        [0.0, -0.5, -1.0],
+    );
+    for pair in [[up.clone(), down.clone()], [down, up.clone()]] {
+        let t = plane(&pair).expect("the plane test answers");
+        assert!(t.branches.is_empty() && t.nodes.is_empty());
+        assert_eq!(t.touches.len(), 1, "{:?}", t.touches);
+        let p = t.touches[0].point;
+        assert!(dist([p.x, p.y, p.z], [0.0, 0.45, 0.0]) < 1e-6, "{p:?}");
+        assert_eq!(t.owed, Some(scx_num::cert::Owed::BoundaryPlaneMeetings));
+    }
+}

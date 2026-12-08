@@ -1049,6 +1049,39 @@ fn disk_steps_beside_a_notched_cylinder_side_are_built() {
     assert_eq!(halves, 2);
 }
 
+/// The side pieces of a cylinder with a notch piece cut off its side (PF2019, the block
+/// `x > 0, z > 5` imprinted: the notch split by the seam at `x = 5` into two quarters, the
+/// rest of the side round below `z = 5` and half round above). A piece moved out or in by 1
+/// steps along its rulings (the radial plane strip) and along the arc at `z = 5` (the plane
+/// annulus sector between the old arc at the two radii); the steps meet at corners where
+/// the ruling meets the arc, and at the seam's end where the arc steps meet the seam's (the
+/// mitre, the lower seam going to the new vertex). Closed form: a piece spanning a turn
+/// fraction `t` over height `h` adds `t h pi ((5 + d)^2 - 25)` (a quarter `t h = 5 / 4`, the
+/// rest `10 / 2 + 5 = 7.5`). The pin builds all six (probe, 12-08): quarters 828.595062384 /
+/// 750.055246045, the rest 1044.579557319 / 573.340659280.
+#[test]
+fn side_steps_of_a_notched_cylinder_are_built() {
+    let b = ruled_cylinder(5.0);
+    let base = 250.0 * PI;
+    let mut sides = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let face = b.face(f).unwrap();
+        let Surface::Cylinder(_) = face.surface() else {
+            continue;
+        };
+        sides += 1;
+        let notch = face.uses().all(|u| u.start().point().z > 4.0);
+        let (th, faces) = if notch { (1.25, 9) } else { (7.5, 9) };
+        for d in [1.0, -1.0] {
+            let want = base + th * PI * ((5.0 + d) * (5.0 + d) - 25.0);
+            let what = format!("{f:?} (notch {notch}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+    assert_eq!(sides, 3);
+}
+
 /// `body` imprinted with the slab `z > z0` (a 20 x 20 block from `z0` up).
 fn split_at(body: &Brep, z0: f64) -> Brep {
     let doc = Document::default();

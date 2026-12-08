@@ -5676,6 +5676,21 @@ impl<'a> Tracer<'a> {
         Ok(None)
     }
 
+    /// Whether rail `j`'s foot at `station` lies within the tolerance of the vanishing end's
+    /// vertex along `dir` ([`TraceEnd::Vanishes`]): `false` where that end does not vanish.
+    fn in_end_ball(&self, j: usize, station: &Station, dir: f64) -> bool {
+        let Some((_, v)) = self.vanish_at(dir) else {
+            return false;
+        };
+        let (Some(end), Some(foot)) = (
+            self.body.vertex(v).map(scx_brep::Vertex::point),
+            station.feet().get(j).copied(),
+        ) else {
+            return false;
+        };
+        foot.distance(end) <= self.tol
+    }
+
     /// The parameter of the vanishing end along `dir` ([`TraceEnd::Vanishes`]), if that end
     /// vanishes.
     fn vanishes(&self, dir: f64) -> Option<f64> {
@@ -6142,6 +6157,16 @@ impl<'a> Tracer<'a> {
                         }
                         Err(err) => return Err(err),
                     };
+                    // an exit within the tolerance of the vanishing end's vertex is not a
+                    // leaving: the face's boundary runs through that vertex, where the rail
+                    // ends anyway, and inside its tolerance ball the side is not decided
+                    // (the closing piece's own rule, [`Tracer::closing_on_faces`]); the
+                    // equal tee's half ellipse at r 0.25 (#2952) read one 1.4e-6 off it
+                    if let Some((_, out)) = slot
+                        && here.in_end_ball(j, out, dir)
+                    {
+                        *slot = None;
+                    }
                 }
             }
             // a rail that reaches a join on the smooth edge its face continues across is

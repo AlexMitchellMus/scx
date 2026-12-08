@@ -942,6 +942,7 @@ impl Path {
             Shape::Cone { r, k, .. } => r.abs() + k.abs() * (curve + o),
             Shape::Torus { big, small } => big + small,
             Shape::Hyperboloid { r, c, .. } => r + c.abs() * (curve + o),
+            Shape::Oblique { r, a, b, .. } => r + (a.abs() + b.abs()) * (curve + o),
         };
         ROUNDING * (curve + o + size)
     }
@@ -1208,6 +1209,16 @@ enum Shape {
         dz: f64,
         v0: f64,
     },
+    /// A circle extruded along a direction off its plane (an elliptic cylinder), in the
+    /// circle's axes (`z` its normal, `x` and `y` its semi-diameters): `(x - a z)^2 + (y -
+    /// b z)^2 = r^2`, the direction `(a, b, 1) dz` per unit of `v` (so `v` is the height over
+    /// `dz`); `u` is the circle's own turn ([`Target::extruded_circle`]).
+    Oblique {
+        r: f64,
+        a: f64,
+        b: f64,
+        dz: f64,
+    },
 }
 
 /// The surface's axes, equation and uv.
@@ -1265,7 +1276,9 @@ impl Target {
                     small: c.minor().mm(),
                 },
             ),
-            Surface::Procedural(p) => return Self::revolved_line(p),
+            Surface::Procedural(p) => {
+                return Self::revolved_line(p).or_else(|| Self::extruded_circle(p));
+            }
             Surface::Nurbs(_) => return None,
         };
         Some(Self { axes, shape })
@@ -1319,6 +1332,44 @@ impl Target {
                 dy,
                 dz,
                 v0,
+            },
+        })
+    }
+
+    /// A procedural extrusion of a circle along a direction off its plane (the wall a circle's
+    /// edge sweeps slid aslant, the pin's `SurfOfExtrusion`): an elliptic cylinder, an exact
+    /// quadric, so a curve meets it at the roots of the same closed form as the other
+    /// quadrics ([`Shape::Oblique`]). The extrusion's `u` is the circle's turn on its quarter
+    /// arcs and `v` the multiple of the direction, as here. `None` for every other procedural
+    /// surface, for a conic that is not a circle within the rounding (an ellipse), and for a
+    /// direction within the rounding of the circle's plane.
+    fn extruded_circle(p: &crate::procedural::Procedural) -> Option<Self> {
+        use crate::procedural::{Closed, ClosedForm};
+        let Some(ClosedForm::Extrusion(ext, Closed::Conic { o, a, b })) = p.closed_form() else {
+            return None;
+        };
+        let r = a.length();
+        let eps = 1e3 * f64::EPSILON;
+        // a circle: square semi-diameters of one length
+        if (b.length() - r).abs() > eps * r || a.dot(b).abs() > eps * r * r {
+            return None;
+        }
+        let x = a * (1.0 / r);
+        let y = b * (1.0 / b.length());
+        let z = x.cross(y).normalized()?.as_vec();
+        let along = ext.along();
+        let dz = along.dot(z);
+        // off the circle's plane
+        if dz.abs() <= eps * along.length() {
+            return None;
+        }
+        Some(Self {
+            axes: Axes { o, x, y, z },
+            shape: Shape::Oblique {
+                r,
+                a: along.dot(x) / dz,
+                b: along.dot(y) / dz,
+                dz,
             },
         })
     }
@@ -1385,6 +1436,10 @@ impl Target {
             Shape::Hyperboloid { r, c, .. } => {
                 rad2.sub(&h.mul(h).scale(r * r)).sub(&z.mul(z).scale(c * c))
             }
+            Shape::Oblique { r, a, b, .. } => {
+                let (sx, sy) = (x.sub(&z.scale(a)), y.sub(&z.scale(b)));
+                sx.mul(&sx).add(&sy.mul(&sy)).sub(&h.mul(h).scale(r * r))
+            }
         }
     }
 
@@ -1416,6 +1471,13 @@ impl Target {
                 rad2 - r * r - c * c * z * z,
                 [2.0 * x, 2.0 * y, -2.0 * c * c * z],
             ),
+            Shape::Oblique { r, a, b, .. } => {
+                let (sx, sy) = (x - a * z, y - b * z);
+                (
+                    sx * sx + sy * sy - r * r,
+                    [2.0 * sx, 2.0 * sy, -2.0 * (a * sx + b * sy)],
+                )
+            }
         }
     }
 
@@ -1439,7 +1501,9 @@ impl Target {
             // First order, `|F| / |grad F|`: the roots judged here lie on the curve within the
             // rounding of the surface, where the second-order term is far below the
             // tolerance (`|grad F| >= 2 r` on and near the sheet).
-            Shape::Hyperboloid { r, .. } => {
+            // As the hyperboloid's: on and near the sheet `|grad F| >= 2 r`, its part across
+            // the direction being `2 (x - a z, y - b z)`.
+            Shape::Hyperboloid { r, .. } | Shape::Oblique { r, .. } => {
                 let (f, g) = self.implicit([x, y, z]);
                 let n = fmath::hypot(fmath::hypot(g[0], g[1]), g[2]).max(2.0 * r);
                 f.abs() / n
@@ -1529,6 +1593,27 @@ impl Target {
                 }
                 // `v`'s sides are heights, rising with `v` where `dz > 0`.
                 let (a, b) = ((lo.y - v0) * dz, (hi.y - v0) * dz);
+                pair(&mut out, Z, if dz > 0.0 { [a, b] } else { [b, a] });
+            }
+            Shape::Oblique { a, b, dz, .. } => {
+                // An angle's iso line is the ruling through the circle's point there: the
+                // plane through it and the centre's line along the direction, `-sin X + cos
+                // Y = 0` in `X = x - a z`, `Y = y - b z`, its normal the way the angle grows.
+                if hi.x - lo.x < 1.0 {
+                    for (u, inward) in [(lo.x, 1.0), (hi.x, -1.0)] {
+                        let phi = TURN.angle(u);
+                        let (s, c) = (fmath::sin(phi), fmath::cos(phi));
+                        let n = [-s, c, a * s - b * c];
+                        let len = fmath::hypot(1.0, n[2]);
+                        out.push(side(
+                            [n[0] / len, n[1] / len, n[2] / len],
+                            0.0,
+                            Some(inward),
+                        ));
+                    }
+                }
+                // `v`'s sides are heights, rising with `v` where `dz > 0`.
+                let (a, b) = (lo.y * dz, hi.y * dz);
                 pair(&mut out, Z, if dz > 0.0 { [a, b] } else { [b, a] });
             }
         }
@@ -1638,6 +1723,10 @@ impl Target {
                     (Some(1.0), None),
                 )
             }
+            Shape::Oblique { a, b, dz, .. } => (
+                Point2::new(TURN.of_direction(x - a * z, y - b * z), z / dz),
+                (Some(1.0), None),
+            ),
         }
     }
 }
