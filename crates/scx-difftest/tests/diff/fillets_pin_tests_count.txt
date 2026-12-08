@@ -27,7 +27,7 @@ pt-047fc483e758f665#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-04920f54ab5e0910#0 built - pin=built -
 pt-049e68b9d4bfd594#0 built sampled pin=built owed=RailBand
 pt-04a84a31d1c7d123#0 built - pin=built -
-pt-04b37d2c717d0bad#0 setback - pin=refused NotPlanar
+pt-04b37d2c717d0bad#0 refused - pin=refused blend_touching_faces
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
 pt-053cbd96a6325a8a#0 built - pin=built -

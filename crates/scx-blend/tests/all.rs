@@ -236,6 +236,7 @@ mod too_large;
 mod torus_ball_corner;
 mod torus_corner;
 mod torus_pair_turn;
+mod touching_flat;
 mod touching_pipes;
 mod touching_rails;
 mod trace;
