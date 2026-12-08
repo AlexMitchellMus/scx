@@ -238,6 +238,11 @@ pub struct Assembled {
     /// What the pcurve writer proved of the uses it wrote ([`UseProof`]), for the body's
     /// check ([`scx_check::check_proved`]).
     pub proofs: Vec<UseProof>,
+    /// The first edge kept within the file's stated uncertainty though its gap is past the
+    /// body's size ([`BuildError::GapPastBody`]'s rule, row PF2029): the body's refusal if
+    /// its check finds two of its edges or vertices within coincidence, its edges no longer
+    /// apart at the accuracies its gaps give them (row PF2063).
+    pub kept_past: Option<BuildError>,
 }
 
 /// An edge as the build holds it.
@@ -315,6 +320,9 @@ pub struct Assembler<'a> {
     /// body's size ([`BuildError::GapPastBody`]): the body's refusal once its records
     /// finish, so a record that does not finish (the pin's first refusal) is named first.
     held: Option<BuildError>,
+    /// The first edge kept within the allowance though past the body's size
+    /// ([`Assembled::kept_past`]).
+    kept_past: Option<BuildError>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -379,6 +387,7 @@ impl<'a> Assembler<'a> {
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
+            kept_past: None,
         }
     }
 
@@ -969,6 +978,7 @@ impl<'a> Assembler<'a> {
                 .collect(),
             vertices: self.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
             proofs: self.proofs,
+            kept_past: self.kept_past,
         };
         Ok((body, parts))
     }
@@ -1176,13 +1186,17 @@ impl<'a> Assembler<'a> {
                 .filter_map(|x| x.1)
                 .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
             // Only a raise: a gap within the file's stated uncertainty is the accuracy the file
-            // asserts of every entity, not a hidden one (row PF2029).
+            // asserts of every entity, not a hidden one (row PF2029). Such a gap is kept, and
+            // refuses the body only if its edges then coincide (row PF2063).
             if let (Some(gap), Some(size)) = (worst, size)
-                && gap > allowance
                 && gap * MAX_ACCURACY_RATIO > size
             {
-                self.held
-                    .get_or_insert(BuildError::GapPastBody { entity, gap, size });
+                let past = BuildError::GapPastBody { entity, gap, size };
+                if gap > allowance {
+                    self.held.get_or_insert(past);
+                } else {
+                    self.kept_past.get_or_insert(past);
+                }
             }
             let mut rec = worst.and_then(|g| {
                 self.record(
