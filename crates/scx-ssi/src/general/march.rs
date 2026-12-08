@@ -1878,9 +1878,19 @@ impl March<'_, '_> {
         out
     }
 
-    /// The node of `kind` at `st`, made if new.
+    /// The node of `kind` at `st`: a crossing node already there, or one made, if new.
     fn made_node(&mut self, st: &State, kind: NodeKind) -> usize {
         let at = self.nodes.len();
+        // A crossing made where a proved crossing node already lies (a touch end the survey's
+        // node stands on) is that node: one node, not two a rounding apart (row PF2110).
+        if kind == NodeKind::Crossing
+            && let Some(n) = self
+                .nodes
+                .iter()
+                .position(|n| (n.point - st.p).length() <= NEAR * self.tol)
+        {
+            return n;
+        }
         if let Some(i) = self
             .made
             .iter()
