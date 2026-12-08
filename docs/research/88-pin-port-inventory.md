@@ -62302,3 +62302,10 @@ Stacked on ledger-surface-2 slice 4 (area-ledger-surface2-4, held for PF2061): i
 - Cost: none on cases that built before (a plane `T` takes the same path). On the new case the crossing is one Newton on a rail, as on a plane `T` with a traced rail.
 - Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-20 slice 2 as built (12-06, area-ledger-ssi20-2): a NaN row of Krawczyk's C proves nothing (PF2066)
+
+- `scx_algo::krawczyk::{contraction, scaled_contraction}` took the row norm with `cmax`, which keeps a NaN only on its left: a NaN row met after a finite one (and an entry whose high end only is NaN, through `Ivl::mag`) was dropped and the norm could read below 1. Both now take each entry's magnitude as NaN when either end is, and the norm as NaN once any row is (`mag_or_nan`, `worst`); a NaN norm fails every `q < 1` test, so no proof.
+- Over `Ivl` a NaN Jacobian entry already widens its entry of `C` to the whole line (norm infinite); the hole was reachable through `scaled_contraction` on a caller-built `C` and through a Taylor model's range.
+- Test: `krawczyk::tests::an_unbounded_entry_proves_no_contraction` (NaN at both ends and at the high end only, in either row, both norms; a NaN Jacobian entry in either row).
+- No pin function moves (scx-only proof hole; the pin's `sm_GnEncloseOver` takes `std::max` alike). Sampled: none. Retries: none. Slow-downs: none (two NaN tests per entry/row).
