@@ -231,6 +231,16 @@ pub enum Refusal {
         /// The farthest a profile point comes back from itself (mm).
         off: f64,
     },
+    /// A wedge's top spans ([`wedge`](crate::wedge)) are not finite and ordered (low not above
+    /// high), are both collapsed (an apex: a pyramid, not a wedge), or one is wider than
+    /// nothing but not wider than the resolution (a top edge no longer than the body's
+    /// accuracy).
+    WedgeTop {
+        /// The span along the frame's x axis (mm).
+        x: [f64; 2],
+        /// The span along its z axis (mm).
+        z: [f64; 2],
+    },
 }
 
 /// Valid input this build does not make yet, by name.
@@ -520,6 +530,7 @@ impl MakeError {
             Self::Refused(Refusal::ShortPiece { .. }) => "short_piece",
             Self::Refused(Refusal::ArcTurn { .. }) => "arc_turn",
             Self::Refused(Refusal::ClosedTurned { .. }) => "closed_turned",
+            Self::Refused(Refusal::WedgeTop { .. }) => "wedge_top",
             Self::Unsupported(Unsupported::HelixPiece { .. }) => "helix_piece",
             Self::Unsupported(Unsupported::CornerOnArc { .. }) => "corner_on_arc",
             Self::Unsupported(Unsupported::EndsJoin(_)) => "ends_join",
@@ -704,6 +715,13 @@ impl fmt::Display for MakeError {
             Self::Refused(Refusal::ClosedTurned { off }) => write!(
                 f,
                 "the closed path brings the profile back {off} mm from itself: its ends need a twist to meet"
+            ),
+            Self::Refused(Refusal::WedgeTop {
+                x: [x0, x1],
+                z: [z0, z1],
+            }) => write!(
+                f,
+                "the wedge's top spans x {x0} to {x1} mm and z {z0} to {z1} mm are not finite and ordered, both collapsed, or one is narrower than the resolution"
             ),
             Self::Unsupported(Unsupported::HelixPiece { piece }) => write!(
                 f,
