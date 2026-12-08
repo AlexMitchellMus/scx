@@ -2099,47 +2099,9 @@ fn a_strength_on_a_single_held_curve_scales_its_cross_derivative() {
 fn a_single_held_curve_takes_the_curves_across_it() {
     let a = flat(0.0, 10.0, 0.0);
     let edge = |order| held(&a, p(10.0, 3.0, 0.0), order);
-    let back = {
-        let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-        let third = 10.0 / 3.0;
-        let c = scx_nurbs::NurbsCurve::new(
-            knots.unwrap(),
-            vec![
-                [20.0, 6.0, 5.0],
-                [20.0 - third, 6.0, 5.0],
-                [10.0 + third, 6.0, 0.0],
-                [10.0, 6.0, 0.0],
-            ],
-            None,
-        )
-        .unwrap();
-        curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(c)), 0.0, 1.0)
-    };
+    let back = s_back(6.0);
     let made = held_network(&[edge(EndOrder::G1)], &[s_curve(0.0), back.clone()]);
-    // the S-curve's length: |D'(t)| = sqrt(100 + 900 t^2 (1 - t)^2), Simpson's rule
-    let steps = 2000;
-    let speed = |t: f64| (100.0 + 900.0 * (t * (1.0 - t)).powi(2)).sqrt();
-    let mut length = speed(0.0) + speed(1.0);
-    for i in 1..steps {
-        let t = f64::from(i) / f64::from(steps);
-        length += speed(t) * if i % 2 == 1 { 4.0 } else { 2.0 };
-    }
-    length /= 3.0 * f64::from(steps);
-    near(area_of(&made.body), 6.0 * length, 1e-6);
-    for i in 0..=8 {
-        let u = f64::from(i) / 8.0;
-        let (n, _) = across(&made, u, 0.0);
-        assert!(
-            n.cross(v(0.0, 0.0, 1.0)).length() <= 1e-6,
-            "normal {n:?} at {u}"
-        );
-        for j in 0..=8 {
-            let q = on(&made, u, f64::from(j) / 8.0);
-            let s = (q.x - 10.0) / 10.0;
-            let z = 5.0 * s * s * (3.0 - 2.0 * s);
-            assert!((q.z - z).abs() <= 1e-6, "{q:?} off the S-sheet");
-        }
-    }
+    on_s_sheet(&made, 0.0);
     let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
         boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap_err()
     };
@@ -2178,13 +2140,168 @@ fn a_single_held_curve_takes_the_curves_across_it() {
             assert!((q.x.hypot(q.y) - r).abs() <= 1e-6, "{q:?} off the cylinder");
         }
     }
-    // One held curve with one curve across is not built yet.
+}
+
+/// [`s_curve`] given from its far end.
+fn s_back(y: f64) -> BoundaryCurve {
+    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let third = 10.0 / 3.0;
+    let c = scx_nurbs::NurbsCurve::new(
+        knots.unwrap(),
+        vec![
+            [20.0, y, 5.0],
+            [20.0 - third, y, 5.0],
+            [10.0 + third, y, 0.0],
+            [10.0, y, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(c)), 0.0, 1.0)
+}
+
+/// That `made` is the S-curve `z = 5 smoothstep((x - 10) / 10)` swept along `y` over
+/// `[0, 6]`: its area 6 times the S-curve's length (by Simpson's rule), every point on the
+/// sheet, and the normal `+-z` along its side `w = held` (the held edge, G1 to `z = 0`).
+fn on_s_sheet(made: &Made<FaceId>, held: f64) {
+    // the S-curve's length: |D'(t)| = sqrt(100 + 900 t^2 (1 - t)^2), Simpson's rule
+    let steps = 2000;
+    let speed = |t: f64| (100.0 + 900.0 * (t * (1.0 - t)).powi(2)).sqrt();
+    let mut length = speed(0.0) + speed(1.0);
+    for i in 1..steps {
+        let t = f64::from(i) / f64::from(steps);
+        length += speed(t) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    length /= 3.0 * f64::from(steps);
+    near(area_of(&made.body), 6.0 * length, 1e-6);
+    for i in 0..=8 {
+        let u = f64::from(i) / 8.0;
+        let (n, _) = across(made, u, held);
+        assert!(
+            n.cross(v(0.0, 0.0, 1.0)).length() <= 1e-6,
+            "normal {n:?} at {u}"
+        );
+        for j in 0..=8 {
+            let q = on(made, u, f64::from(j) / 8.0);
+            let s = (q.x - 10.0) / 10.0;
+            let z = 5.0 * s * s * (3.0 - 2.0 * s);
+            assert!((q.z - z).abs() <= 1e-6, "{q:?} off the S-sheet");
+            assert!((-1e-9..=6.0 + 1e-9).contains(&q.y), "{q:?} past the edge");
+        }
+    }
+}
+
+/// That `made` is the rectangle `[10, 20] x [0, 6]` of the plane `z = 0`.
+fn on_rectangle(made: &Made<FaceId>) {
+    near(area_of(&made.body), 60.0, 1e-6);
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let q = on(made, f64::from(i) / 8.0, f64::from(j) / 8.0);
+            assert!(q.z.abs() <= 1e-9, "{q:?} off the plane");
+            assert!(
+                (10.0 - 1e-9..=20.0 + 1e-9).contains(&q.x) && (-1e-9..=6.0 + 1e-9).contains(&q.y),
+                "{q:?} off the rectangle"
+            );
+        }
+    }
+}
+
+/// A family of one curve across a held curve, or one curve across held curves (row PF1825,
+/// the pin's `build` with one curve a way). The held edge `x = 10` of the plane `z = 0`, a line
+/// from it along `x` (at `y = 0` or `y = 3`): the surface is the edge swept along the line,
+/// the rectangle of area 60; given the other way round (the edge as the v-curve) the same. An
+/// S-curve from the edge (either way) sweeps the S-sheet. Held G2 the S-curve's curvature is
+/// not the plane's (refused naming it); a line starting before the edge is refused as not
+/// starting on it. Two or three u-curves, the first held, and one curve across them, at their
+/// middles or at their starts: the same rectangle or S-sheet, whichever u-curve comes first.
+/// A curve across at the start of one and the end of another, or at the end of one and
+/// partway along another, is refused (no common crossing); so is a held curve inside.
+/// Every answer is the pin's (its probe: areas 60 and 68.2111208, `CurvatureOff`,
+/// `MustStartOn`, `CrossOppositeEnds`, `CrossEndAndPartway`, `ConditionInside`; at strength 2
+/// it fits the rectangle to 59.9999063).
+#[test]
+fn one_curve_across_a_held_curve_and_held_curves_across_one() {
+    let a = flat(0.0, 10.0, 0.0);
+    let edge = |order| held(&a, p(10.0, 3.0, 0.0), order);
+    let line = |y: f64| pts(&[(10.0, y, 0.0), (20.0, y, 0.0)]);
+    let far = || pts(&[(20.0, 0.0, 0.0), (20.0, 6.0, 0.0)]);
+    let top = || pts(&[(20.0, 0.0, 5.0), (20.0, 6.0, 5.0)]);
+    let g1 = || edge(EndOrder::G1);
+    for (u, w) in [
+        (vec![g1()], vec![line(0.0)]),
+        (vec![g1()], vec![line(3.0)]),
+        (vec![line(0.0)], vec![g1()]),
+        (vec![g1(), far()], vec![line(3.0)]),
+        (vec![g1(), far()], vec![line(0.0)]),
+        (
+            vec![g1(), pts(&[(15.0, 0.0, 0.0), (15.0, 6.0, 0.0)]), far()],
+            vec![line(3.0)],
+        ),
+    ] {
+        on_rectangle(&held_network(&u, &w));
+    }
+    // at strength 2 the edge's cross derivative is twice strength 1's
+    let one = held_network(&[g1()], &[line(0.0)]);
+    let mut twice = g1();
+    twice.strength = 2.0;
+    let two = held_network(&[twice], &[line(0.0)]);
+    on_rectangle(&two);
+    for k in 0..=8 {
+        let u = f64::from(k) / 8.0;
+        let (d1, d2) = (s_v(&one, u, 0.0), s_v(&two, u, 0.0));
+        assert!(
+            (d2 - d1 * 2.0).length() <= 1e-9 * d1.length(),
+            "{d1:?} {d2:?}"
+        );
+    }
+    on_s_sheet(&held_network(&[g1()], &[s_curve(0.0)]), 0.0);
+    on_s_sheet(&held_network(&[g1()], &[s_back(3.0)]), 0.0);
+    on_s_sheet(&held_network(&[g1(), top()], &[s_curve(3.0)]), 0.0);
+    // the far curve first (given from its far end), the S-curve from its far end: the held
+    // curve is the last u-curve
+    on_s_sheet(
+        &held_network(
+            &[pts(&[(20.0, 6.0, 5.0), (20.0, 0.0, 5.0)]), g1()],
+            &[s_back(3.0)],
+        ),
+        1.0,
+    );
+    let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
+        boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap_err()
+    };
+    let refused = |r| BridgeError::Patch(scx_make::PatchError::Refused(r));
+    assert_eq!(
+        run(&[edge(EndOrder::G2)], &[s_curve(0.0)]),
+        refused(scx_make::PatchRefusal::CrossCurvature { curve: 1 })
+    );
+    assert_eq!(
+        run(&[edge(EndOrder::G2), top()], &[s_curve(3.0)]),
+        refused(scx_make::PatchRefusal::CrossCurvature { curve: 2 })
+    );
+    assert_eq!(
+        run(&[g1()], &[pts(&[(5.0, 0.0, 0.0), (20.0, 0.0, 0.0)])]),
+        refused(scx_make::PatchRefusal::MustStartOn { v: 1, u: 0 })
+    );
     assert_eq!(
         run(
-            &[edge(EndOrder::G1)],
-            &[pts(&[(10.0, 0.0, 0.0), (20.0, 0.0, 0.0)])]
+            &[g1(), pts(&[(20.0, 6.0, 0.0), (20.0, 12.0, 0.0)])],
+            &[line(6.0)]
         ),
-        refused(scx_make::PatchRefusal::Curves { us: 1, vs: 1 })
+        refused(scx_make::PatchRefusal::CrossOppositeEnds { curve: 2 })
+    );
+    assert_eq!(
+        run(
+            &[g1(), pts(&[(20.0, -3.0, 0.0), (20.0, 6.0, 0.0)])],
+            &[line(0.0)]
+        ),
+        refused(scx_make::PatchRefusal::CrossEndAndPartway)
+    );
+    assert_eq!(
+        run(
+            &[pts(&[(5.0, 0.0, 0.0), (5.0, 6.0, 0.0)]), g1(), far()],
+            &[pts(&[(5.0, 3.0, 0.0), (20.0, 3.0, 0.0)])]
+        ),
+        BridgeError::InnerHeld { curve: 1 }
     );
 }
 

@@ -1153,7 +1153,13 @@ pub(super) fn network_holds(
             let row = crossing(&h, &nat, cross, place(l), vk, side, cross_first + l, size)?;
             rows.push(row);
         }
-        let fix = fit::interpolate(&rows, u_at, p, &End::Point, &End::Point)
+        // One curve across: the correction is its value, constant (the pin's `Across` gives a
+        // lone value a zero slope).
+        let (rows, fix_at) = match (rows.as_slice(), u_at) {
+            (&[row], [_]) => (vec![row, row], &[0.0, 1.0][..]),
+            _ => (rows, u_at),
+        };
+        let fix = fit::interpolate(&rows, fix_at, p, &End::Point, &End::Point)
             .map_err(|cause| {
                 PatchError::Fit(SurfaceFitError::Fit {
                     axis: ParamAxis::U,

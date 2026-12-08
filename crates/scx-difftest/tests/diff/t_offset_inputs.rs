@@ -211,3 +211,53 @@ fn lenses_on_a_torus_rim_shell_as_the_pin() {
         "{cyl:?}"
     );
 }
+
+/// `roof_nurbs_lens` (ledger-offset-42/43 slice 2): the cylinder of radius 10 about z (0 to 40)
+/// under the cylinder of radius 30 along y whose axis is at z = -7.8, less a degree-2 loft
+/// notching their rim: a NURBS lens between two rounds, whose moved meet is no plane curve
+/// (`scx_offset::lens` `Twin`). Shelled closed by `d`, the pin keeps the lens at 2.75 and
+/// drops it from 3 on. Dropped, the offset is the body less the inner solid, the disc of radius
+/// `10 - d` under `-7.8 + sqrt((30 - d)^2 - x^2)` above `z = d`, integrated with `x = r sin t`
+/// by Simpson's rule (a smooth integrand); the pin's volumes, from its recorder: 2.75
+/// 4121.385236365140, 3 4380.304317182677, 3.5 4848.004199690651, 4 5252.604579516091.
+#[test]
+fn a_roof_lens_between_two_rounds_drops_as_the_pin() {
+    let body = opened("roof_nurbs_lens");
+    let v0 = vol(&body);
+    let kept = shell(&body, 2.75);
+    let pin = 4121.385236365140;
+    assert!((vol(&kept) - pin).abs() <= 1e-9 * pin, "{}", vol(&kept));
+    assert_eq!(kept.faces().len(), 8);
+    for (d, pin) in [
+        (3.0, 4380.304317182677),
+        (3.5, 4848.004199690651),
+        (4.0, 5252.604579516091),
+    ] {
+        let r = 10.0 - d;
+        let n = 20_000;
+        let h = core::f64::consts::PI / f64::from(n);
+        let g = |t: f64| {
+            let (sn, cs) = scx_num::fmath::sin_cos(t);
+            let x = r * sn;
+            2.0 * r * r * cs * cs * (-7.8 + ((30.0 - d) * (30.0 - d) - x * x).sqrt() - d)
+        };
+        let lo = -core::f64::consts::FRAC_PI_2;
+        let mut sum = g(lo) + g(-lo);
+        for i in 1..n {
+            let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+            sum += w * g(lo + f64::from(i) * h);
+        }
+        let truth = v0 - sum * h / 3.0;
+        let done = shell(&body, d);
+        let v = vol(&done);
+        assert!(
+            (v - truth).abs() <= 1e-12 * truth,
+            "{d}: {v} against {truth}"
+        );
+        assert!(
+            (v - pin).abs() <= 1e-12 * pin,
+            "{d}: {v} against the pin's {pin}"
+        );
+        assert_eq!(done.faces().len(), 7, "{d}");
+    }
+}
