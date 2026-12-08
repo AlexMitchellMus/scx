@@ -5,7 +5,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use crate::along_common::{between, deg, doc, extrude_polygon, stadium};
-use scx_bodyq::{BodyqError, BodyqRefusal, EdgeChain, curve_chain, tangent_edge_chain};
+use scx_bodyq::{
+    BodyqError, BodyqRefusal, ChainAngles, EdgeChain, curve_chain, tangent_edge_chain,
+};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -21,7 +23,7 @@ fn chain(body: &Brep, edges: &[EdgeId], passed: &[EdgeId], angle: f64) -> EdgeCh
         body,
         edges,
         passed,
-        angle,
+        ChainAngles::one(angle),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -119,7 +121,7 @@ fn bad_picks_and_angles_are_refused() {
             &body,
             &[e],
             &[],
-            angle,
+            ChainAngles::one(angle),
             &mut Budget::unlimited(),
             &Stop::new(),
         );
@@ -134,7 +136,7 @@ fn bad_picks_and_angles_are_refused() {
             &body,
             &[e],
             &[gone],
-            ANGLE,
+            ChainAngles::one(ANGLE),
             &mut Budget::unlimited(),
             &Stop::new()
         ),

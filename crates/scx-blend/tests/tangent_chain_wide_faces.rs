@@ -192,7 +192,7 @@ fn a_tangent_chain_round_beside_wide_faces_builds() {
         &body,
         &[pick],
         &[],
-        2.0 * PI / 180.0,
+        scx_bodyq::ChainAngles::one(2.0 * PI / 180.0),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

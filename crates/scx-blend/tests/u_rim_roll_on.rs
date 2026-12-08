@@ -103,7 +103,7 @@ fn rim_round(b: &Brep) -> Result<Brep, scx_blend::InsertError> {
         b,
         &[e],
         &[],
-        0.5f64.to_radians(),
+        scx_bodyq::ChainAngles::one(0.5f64.to_radians()),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -356,7 +356,7 @@ fn open_part_round(w: f64) -> (f64, Result<Brep, scx_blend::InsertError>) {
         &b,
         &[e],
         &[],
-        0.5f64.to_radians(),
+        scx_bodyq::ChainAngles::one(0.5f64.to_radians()),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

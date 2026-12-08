@@ -395,3 +395,63 @@ fn the_notched_twisted_sweep_has_cylinder_arcs() {
     assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
     checked(&made.body);
 }
+
+/// The point at `deg` degrees on the circle of radius 8 about the origin.
+fn on8(deg: f64) -> Point2 {
+    polar(8.0, deg)
+}
+
+/// The pin's D (#27489): an arc of radius 8 about the path's line from -60 to 240 degrees
+/// and its chord.
+fn d_outer() -> Vec<Segment> {
+    vec![
+        Segment::arc(Point2::ORIGIN, on8(-60.0), on8(240.0), Sense::Forward),
+        Segment::line(on8(240.0), on8(-60.0)),
+    ]
+}
+
+/// The D's area: the sector of 300 degrees and the triangle under its chord.
+fn d_area() -> f64 {
+    let (a0, a1) = ((-60f64).to_radians(), 240f64.to_radians());
+    32.0 * (a1 - a0) + 32.0 * scx_num::fmath::sin(core::f64::consts::TAU - (a1 - a0))
+}
+
+/// PF2091 (pin #27489, `a_twisted_arc_about_the_axis_sweeps_its_cylinder`): a D twisted
+/// about the path's line keeps its arc's wall the exact cylinder, out on a solid and in on a
+/// hole, the volume the section's area times the length. The pin keeps a B-spline wall past a
+/// whole turn of arc and twist (370 degrees) and under growth; here the arc's wall is
+/// decided up front from the law (PF1758), so it is the cylinder past a turn too and a cone
+/// when it grows, each with the exact volume.
+#[test]
+fn a_twisted_d_keeps_its_arc_on_its_cylinder() {
+    let area = d_area();
+    for twist in [PI / 4.0, -PI / 4.0, 70f64.to_radians()] {
+        let made = swept(&region(d_outer(), vec![]), twist, 1.0);
+        assert_eq!(kind(&made, 0, 0), "cylinder", "twist {twist}");
+        let want = area * LENGTH;
+        let got = volume(&made.body, 1e-9);
+        assert!(
+            (got - want).abs() <= 1e-6 * want,
+            "twist {twist}: {got} vs {want}"
+        );
+        checked(&made.body);
+    }
+    // the D as a hole in a 40 square, running the other way
+    let hole = vec![
+        Segment::line(on8(-60.0), on8(240.0)),
+        Segment::arc(Point2::ORIGIN, on8(240.0), on8(-60.0), Sense::Reversed),
+    ];
+    let made = swept(&region(square(20.0), vec![hole]), PI / 4.0, 1.0);
+    assert_eq!(kind(&made, 1, 1), "cylinder");
+    let want = (1600.0 - area) * LENGTH;
+    let got = volume(&made.body, 1e-9);
+    assert!((got - want).abs() <= 1e-6 * want, "hole: {got} vs {want}");
+    checked(&made.body);
+    // grown to 1.2 times: a cone, `A L (1 + k + k^2) / 3`
+    let made = swept(&region(d_outer(), vec![]), PI / 4.0, 1.2);
+    assert_eq!(kind(&made, 0, 0), "cone");
+    let want = swept_volume(area, 1.2);
+    let got = volume(&made.body, 1e-9);
+    assert!((got - want).abs() <= 1e-6 * want, "grown: {got} vs {want}");
+    checked(&made.body);
+}

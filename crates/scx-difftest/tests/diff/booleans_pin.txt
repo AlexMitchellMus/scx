@@ -1,4 +1,4 @@
-# pin 303f9282760cc997129e377f9afa507d9be500b9 driver 17ab19625204da2a
+# pin ba1011fe0db70f9fca2c93d41d9dabbe08da78a4 driver 17ab19625204da2a
 booleans%2f1107-join-hollow-hub-with-nine-blades%2330 3f2358f75e2656bf built 0 ok 40b1f3ace94c80b4 ok 40ba9f097334f289
 booleans%2f114-extrude-join-on-curved-body-coincident-wall%236 c69c147a2e05e077 built 0 ok 40b268639437ef05 ok 40988b2f70498700
 booleans%2f1140-hollow-lofted-tube-cut-in-half-and-joined%236 c212d1d3f5df3f1c built 0 ok 415f1e5e94d778c5 ok 41358b1f37102c11
@@ -71,6 +71,7 @@ booleans%2f3303-inward-cut-of-frustum-top-face%236 39f81c73082681a9 built 0 ok 4
 booleans%2f3327-cut-ending-flush-with-side-wall%236 06e13fe8f2f3a81c built 0 ok 40c0cbffffffffff ok 40a9a00000000000
 booleans%2f3378-circular-pattern-of-join-that-merged-targets%2315 04818cc01f85b7f3 built 0 ok 40bb05b79b11255e ok 40c10b0eac7c620c
 booleans%2f3379-circular-pattern-of-thin-spoke-on-ring%2315 c933659b9a109519 built 0 ok 40b887ff46af460e ok 40c0184e00186d48
+booleans%2f3437-revolved-ring-and-extruded-profile%232 47a5f3b75fe7870f unsupported operand%20made%20by%20revolve
 booleans%2f3455-join-of-64-separate-pegs%23192 fdc8f14818491244 built 0 ok 40890fbfc3a4daf9 ok 40a2cf3cd31d1b1e
 booleans%2f3456-deep-cut-through-drilled-taper-leaves-base%236 28e3f7808ce7e0b0 built 0 ok 40b57204560bbd00 ok 40b79550356708c8
 booleans%2f3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs%2313 884dd54e89dac4ad built 0 ok 40bbd7798eb33af8 ok 40bd15652b12bd2b
