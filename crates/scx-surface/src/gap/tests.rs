@@ -3020,3 +3020,20 @@ fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
         }
     }
 }
+
+/// A line falling onto a plane patch: the search's first cut is its largest gap, and the
+/// cuts after it, each under that cut's lower end, are settled by Newton alone from the cut
+/// before (`Field::under` at the start); the bracket still holds the first cut's height to
+/// the width, the same as each call (row SD157).
+#[test]
+fn a_falling_line_over_a_patch_is_bracketed_with_its_later_cuts_settled() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let d = line(
+        at(&f, -0.8, -0.5, 0.3),
+        *f.x() + *f.y() * 0.5 - *f.z() * 0.2,
+    );
+    let b = ngap(&d, over(0.0, 1.5), &s, W);
+    holds_within(b, 0.3, W);
+    assert_eq!(b, ngap(&d, over(0.0, 1.5), &s, W));
+}
