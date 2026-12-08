@@ -62483,3 +62483,8 @@ retries: none. sampled: none. slow-downs: none (test and docs only). solidcore b
 
 - Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
 - Behaviour unchanged (it was sound; the test pins it). No pin function moves. Sampled: none. Retries: none. Slow-downs: none (test only).
+## check-rig-2 slice 1 as built (12-06, area-check-rig-2): the rig re-blessed after PF2054
+
+- `rig_count.txt` re-blessed on main (with SCB1): `ladder/05-holes-and-taps/008-tapped-m5-into-curved-face` goes from `check-fails #6 boolean CurveShape:InnerPoles PF2054` to `built truth` (PF2054 fixed: the bore rim has no inner poles). No other line moves. Its `CHECK_ROWS` entry is taken off.
+- Census: 907 result checks (614 s summed): 831 clean, 58 warned, 18 fail, the kinds and rows of check-rig-1's slice less PF2054.
+- No code changed. Tests: none added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
