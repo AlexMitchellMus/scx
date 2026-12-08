@@ -1,0 +1,209 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's #28050 (`blend_room.rs`
+//! `a_boss_foot_round_past_the_blocks_rim_is_trimmed_by_its_sides`, SolidCraft T-823's part):
+//! a 40 x 60 x 20 block with a boss of radius 2.5 and height 10 on its top, centred 4 in from
+//! its +x side and 4.5 from its -y side. The boss's foot round rolls on the top out to
+//! `2.5 + r` from the axis, past the +x side's rim (4 from the axis) and, at `r = 4`, past the
+//! -y side's too (4.5 from it). The round keeps its surface, and each side, a plane, is
+//! continued up into the void to trim it: the whole ring less what lies past the sides.
+//!
+//! Pappus: the ring adds `2 pi A (2.5 + c r)`, `A = (1 - pi/4) r^2` its section,
+//! `c = (10 - 3 pi) / (3 (4 - pi))` its centroid's offset from the foot over `r`. What lies
+//! past the sides is the pin test's quadrature of the section's height times the angle past
+//! them (4e5 midpoints), checked here by [`past_the_sides`], an independent quadrature.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    f(&mut PlainCx::new().cx(&Document::default()))
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The block with the boss near its +x, -y corner, the boss's seam towards `seam` (+x: its
+/// rail there past the rim; -x: on the top).
+fn boss_near_the_rim(seam: f64) -> Brep {
+    let doc = Document::default();
+    let block = made::block(&Frame::WORLD, [mm(40.0), mm(60.0), mm(20.0)], &doc)
+        .unwrap()
+        .body;
+    let frame = Frame::new(
+        Point3::new(36.0, 4.5, 20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(seam, 0.0, 0.0),
+    )
+    .unwrap();
+    let boss = made::cylinder(&frame, mm(2.5), mm(10.0), &doc)
+        .unwrap()
+        .body;
+    with_cx(|cx| boolean(&block, &boss, BooleanOp::Union, cx))
+        .unwrap()
+        .body
+}
+
+/// The boss's foot: the edge whose middle lies on the circle of radius 2.5 about the axis at
+/// `z = 20`.
+fn foot(body: &Brep) -> EdgeId {
+    let found: Vec<EdgeId> = body
+        .edges()
+        .filter(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let q = curve.point(interval.mid());
+                (q.z - 20.0).abs() <= 1e-9
+                    && (fmath::hypot(q.x - 36.0, q.y - 4.5) - 2.5).abs() <= 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(found.len(), 1, "one foot edge");
+    found[0]
+}
+
+/// What of the round's ring of size `r` lies past the planes `x = 40` and `y = 0`, by an
+/// independent quadrature: over `rho` from the foot `2.5` to `2.5 + r`, the section's height
+/// `r - sqrt(r^2 - (rho - 2.5 - r)^2)` times `rho` times the angle of the circle of radius
+/// `rho` about the axis past either plane (`2 acos(d / rho)` for each plane at distance `d`
+/// less the arc past both), by Gauss-Legendre over panels split at `rho = 4` and `4.5`
+/// where the angles start.
+fn past_the_sides(r: f64) -> f64 {
+    // the angle of the circle of radius `rho` past `x = 4` or `y = -4.5` (axis-relative)
+    let angle = |rho: f64| -> f64 {
+        let half = |d: f64| if rho > d { fmath::acos(d / rho) } else { 0.0 };
+        let (a, b) = (half(4.0), half(4.5));
+        // arcs about directions 0 (towards +x) and -pi/2 (towards -y), half-widths a and b
+        let both = (a + b - PI / 2.0).max(0.0);
+        2.0 * a + 2.0 * b - both
+    };
+    let height = |rho: f64| r - (r * r - fmath::powi(rho - 2.5 - r, 2)).max(0.0).sqrt();
+    let f = |rho: f64| height(rho) * rho * angle(rho);
+    let gl = gauss_legendre(32);
+    // where the arcs past the two planes start to overlap: acos(4 / rho) + acos(4.5 / rho) =
+    // pi / 2, rho^2 = 4^2 + 4.5^2
+    let mut cuts = vec![2.5, 4.0, 4.5, fmath::hypot(4.0, 4.5), 2.5 + r];
+    cuts.retain(|&c| c <= 2.5 + r);
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let mut sum = 0.0;
+    // each piece starts where a square root does (the height's at the foot, an angle's at
+    // its plane), so it is taken in `t` with `rho = a + (b - a) t^2`
+    for w in cuts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let panels = 16;
+        let h = 1.0 / f64::from(panels);
+        for p in 0..panels {
+            let mid = (f64::from(p) + 0.5) * h;
+            for &(x, wt) in &gl {
+                let t = mid + x * h / 2.0;
+                sum += wt * f(a + (b - a) * t * t) * 2.0 * (b - a) * t * h / 2.0;
+            }
+        }
+    }
+    sum
+}
+
+/// Gauss-Legendre nodes and weights on [-1, 1].
+fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+    let nf = n as f64;
+    (1..=n)
+        .map(|i| {
+            let mut x = fmath::cos(PI * (i as f64 - 0.25) / (nf + 0.5));
+            let mut dp = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                dp = nf * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// The pin test's figures agree with the independent quadrature.
+#[test]
+fn the_pin_test_s_figures_for_what_lies_past_the_sides_hold() {
+    for (r, pin) in [(2.0, 0.019_653_711_339), (4.0, 4.564_410_213_605)] {
+        let q = past_the_sides(r);
+        assert!((q - pin).abs() < 1e-7, "r {r}: {q} vs the pin's {pin}");
+    }
+}
+
+/// #28050: the boss's foot round past the block's rim builds, trimmed by the block's sides,
+/// whichever way the boss's seam faces (its rail off the top there, or on it).
+#[test]
+fn a_boss_foot_round_past_the_blocks_rim_is_trimmed_by_its_sides() {
+    let mut failed = Vec::new();
+    for (r, seam) in [(2.0, 1.0), (4.0, 1.0), (2.0, -1.0), (4.0, -1.0)] {
+        let b = boss_near_the_rim(seam);
+        let base = vol(&b);
+        assert!((base - (48_000.0 + PI * 2.5 * 2.5 * 10.0)).abs() < 1e-9 * base);
+        let ring = 2.0
+            * PI
+            * (1.0 - PI / 4.0)
+            * r
+            * r
+            * (2.5 + (10.0 - 3.0 * PI) / (3.0 * (4.0 - PI)) * r);
+        let want = base + ring - past_the_sides(r);
+        let ask = BlendAsk {
+            edges: vec![foot(&b)],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let got = match with_cx(|cx| blend(&b, &[ask], cx)) {
+            Ok(d) => d.done.body,
+            Err(e) => {
+                failed.push(format!("r {r} seam {seam}: {e:?}"));
+                continue;
+            }
+        };
+        let class = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap().class);
+        let v = vol(&got);
+        if class != Class::Solid || (v - want).abs() >= 1e-6 {
+            failed.push(format!("r {r} seam {seam}: {class:?}, {v} vs {want}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
