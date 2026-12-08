@@ -1005,6 +1005,95 @@ fn a_wall_crossing_a_cylinder_to_the_third_order_is_one_tangent_curve() {
     }
 }
 
+/// The wall `x = 10 + p(y)` (`p` of power coefficients `a`) over `y = -3 + 7.1 u - 1.3 v` and
+/// `z = 20 v`: a Bezier of `p`'s degree in each parameter, so the line x = 10, y = 0 is slanted
+/// in uv (from `u = 3 / 7.1` at `v = 0` to `u = 4.3 / 7.1` at `v = 1`) and leaves squares
+/// through their corners as well as their sides.
+fn slanted_wall(a: &[f64], slant: f64) -> Nb {
+    let n = a.len() - 1;
+    // Power coefficients in (u, v), `c[i][j]` of `u^i v^j`, of a polynomial in `y`.
+    let product = |x: &[Vec<f64>], y: &[Vec<f64>]| {
+        let mut out = vec![vec![0.0; n + 1]; n + 1];
+        for (i, xi) in x.iter().enumerate() {
+            for (j, &xij) in xi.iter().enumerate() {
+                for (k, yk) in y.iter().enumerate() {
+                    for (l, &ykl) in yk.iter().enumerate() {
+                        if i + k <= n && j + l <= n {
+                            out[i + k][j + l] += xij * ykl;
+                        }
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut y = vec![vec![0.0; n + 1]; n + 1];
+    y[0][0] = -3.0;
+    y[1][0] = 7.1;
+    y[0][1] = -slant;
+    let mut z = vec![vec![0.0; n + 1]; n + 1];
+    z[0][1] = 20.0;
+    // Horner's rule in `y`.
+    let mut x = vec![vec![0.0; n + 1]; n + 1];
+    for &c in a.iter().rev() {
+        x = product(&x, &y);
+        x[0][0] += c;
+    }
+    x[0][0] += 10.0;
+    let choose = |n: usize, k: usize| -> f64 {
+        (1..=k).fold(1.0, |acc, j| acc * (n + 1 - j) as f64 / j as f64)
+    };
+    let ordinates = |c: &[Vec<f64>]| -> Vec<Vec<f64>> {
+        (0..=n)
+            .map(|i| {
+                (0..=n)
+                    .map(|j| {
+                        let mut s = 0.0;
+                        for (k, ck) in c.iter().enumerate().take(i + 1) {
+                            for (l, &ckl) in ck.iter().enumerate().take(j + 1) {
+                                s +=
+                                    choose(i, k) / choose(n, k) * choose(j, l) / choose(n, l) * ckl;
+                            }
+                        }
+                        s
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let (bx, by, bz) = (ordinates(&x), ordinates(&y), ordinates(&z));
+    let points = (0..=n)
+        .flat_map(|i| (0..=n).map(move |j| (i, j)))
+        .map(|(i, j)| [bx[i][j], by[i][j], bz[i][j]])
+        .collect();
+    let knots = || {
+        let k = [vec![0.0; n + 1], vec![1.0; n + 1]].concat();
+        scx_nurbs::KnotVector::new(n, k).unwrap()
+    };
+    let net = scx_nurbs_surface::Net::new(n + 1, n + 1, points).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(), knots(), net, None).unwrap();
+    let e = s.domain();
+    (Surface::Nurbs(Arc::new(s)), e)
+}
+
+/// Row PF2035: the wall `x = 10 - y^2 / 20 + c y^3` over the slanted [`slanted_wall`] against
+/// the cylinder r 10 crosses it to the third order along the line x = 10, y = 0 (as
+/// [`a_wall_crossing_a_cylinder_to_the_third_order_is_one_tangent_curve`]), but the contact
+/// curve runs slanted across the squares: those it leaves through an edge as well as a side
+/// are crossed along part of their columns only. Slanted by 1.3 the line also runs exactly
+/// through the grid vertex u = 17 / 32, v = 19 / 32, leaving four squares at their corners.
+/// Both refused `Unresolved` on main. One tangent curve on the line, 20 long.
+#[test]
+fn a_slanted_third_order_crossing_of_a_cylinder_is_one_tangent_curve() {
+    for c in [-0.01, 0.01] {
+        let name = format!("slanted cubic {c}");
+        for slant in [1.37, 1.3] {
+            let w = slanted_wall(&[0.0, 0.0, -0.05, c], slant);
+            on_the_line(&format!("{name} {slant}"), &walled("slanted cubic", &w).0);
+        }
+    }
+}
+
 /// Row `SM12`: the wall `x = 10 + dx - y^2 / 20 + c (1 + v / 2) y^4` against the cylinder
 /// r 10, `x^2 + y^2 - 100 = (1 / 400 + 20 c (1 + v / 2)) y^4 + O(y^6)` on it at `dx = 0`: a
 /// contact of the fourth order along the line, `g_uu` zero on it: one tangent curve. Moved
@@ -1038,10 +1127,11 @@ fn a_wall_touching_a_cylinder_to_the_fourth_order_is_a_contact_to_the_resolution
 /// parallel: one tangent line, 20 long. The route's root of the distance alone stood
 /// anywhere where `c y^3` is below the rounding (2.6e-5 off, `Transversal`); the pin's
 /// (303f928276) is `Tangent` up to 7e-5 off, and twice in one order
-/// (`bug:odd-order-crossing-line-off-and-doubled`). The cubic with `c < 0` falls through to
-/// the field path (a near piece of the profile stands apart from the band, the route's
-/// loose bound) and is traced there; the quintic with `c < 0` is refused there, so it is
-/// not asked here.
+/// (`bug:odd-order-crossing-line-off-and-doubled`). With `c < 0` a near piece of the profile
+/// stood apart from the band (the cylinder's lower bound is loose on a wide piece), so the
+/// route fell through: the cubic was traced on the field path, the quintic refused there.
+/// Row PF2049: such a piece is halved until its enclosure is within half the tolerance, and
+/// both go to the route.
 #[test]
 fn a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line() {
     let c = bar();
@@ -1049,6 +1139,10 @@ fn a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_l
         ("cubic", vec![0.0, 0.0, -0.05, 0.01]),
         ("cubic -", vec![0.0, 0.0, -0.05, -0.01]),
         ("quintic", vec![0.0, 0.0, -0.05, 0.0, -1.0 / 8000.0, 0.01]),
+        (
+            "quintic -",
+            vec![0.0, 0.0, -0.05, 0.0, -1.0 / 8000.0, -0.01],
+        ),
     ] {
         let flat = vec![0.0; a.len()];
         let w = wall_of(&a, &flat, 0.0);
@@ -1061,12 +1155,7 @@ fn a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_l
         ] {
             let (r, _) = ask(&f);
             let Ok(Answer::Closed(Intersection::Pieces { curves, points })) = &r else {
-                let r = r.map(|a| match a {
-                    Answer::Traced(t) => t.branches,
-                    other @ Answer::Closed(_) => panic!("{name}: {other:?}"),
-                });
-                on_the_line(name, &r);
-                continue;
+                panic!("{name} {order}: {r:?}")
             };
             let [curve] = curves.as_slice() else {
                 panic!("{name} {order}: {curves:?}")

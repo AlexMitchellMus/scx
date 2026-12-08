@@ -227,6 +227,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
+- [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
 
@@ -1899,6 +1900,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
 
+### `drafted-spline-wall-ruled-past-its-fold`
+
+**A cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.** The G1 L-step profile (lines from (-10,-8) to (5,-8), a cubic (5,-8), (7,-8), (5+30/sqrt 241, 8-8/sqrt 241), (5,8) tangent to both lines, then (5,8) to (-10,12) to (-10,-8)), drafted 0.05 rad inward over 12 under the tangent corner rule (PF2046, ledger-blend-70's probe). The cubic's least radius of curvature is 0.3826 at t = 0.006 (and 0.401 at its end): its drafted wall folds from height 0.3826 / tan 0.05 = 7.65.
+- The truth: the section at height h is the region eroded by h tan 0.05; past 7.65 a swallowtail of the cubic's offset is cut off, and the wall is the drafted wall trimmed at the ridge where it meets itself (then the line's plane).
+- The pin (303f928276): the tangent rule with a cubic takes the offset route: `create_trimmed_offsets` trims the swallowtail from the top offset only, and each profile curve is ruled to its trimmed top piece. Away from the trim that ruled surface is the drafted wall exactly (a draft wall is ruled along `n(t) tan a + z`); near the trim it runs to the cut top, so it is off the true wall below the top. Not measured; read from the code.
+- scx: refuses `Folds` (the drafted wall's fold check), ruled 12-08 (coordinator); the true trimmed solid is PF2050 (tier L).
+
+Evidence: research 88, "ledger-taper-1 slice 2 as built". Current pin, by reading.
+
 ### `oblique-g2-corner-weight`
 
 **A curvature-continuous corner where the edges meet at different angles may be slightly off.** In `cov-fillet-g2-oblique-three-edge-corner#3` the edges meet at 105° and 93.8°. The shared weight (every edge given the first one's) was seen only in the recorder's `blend_setback_open` op, whose engine error the case file records. The `blend_ordered` path the difftest runs builds the exact sections, as scx does: since PF911 scx's three runs take off r²(cot(φ/2) − (π−φ)/2) for their own angles (to 5e-9), and its volume, 4731.954354, agrees with solidcore's to 5e-7. That the `blend_ordered` path is sound is inference from that agreement, not a truth of the corner patch, which is open (PF1011). Evidence: `fillets_count.txt`; research 88, "PF911 as built". Current pin.
@@ -2441,6 +2451,24 @@ Evidence: scx-offset tests/offset_drop.rs `a_g2_front_block_shells_inward_on_the
 - scx: builds a Solid with 8 faces at the truth to 1e-9, with the cylinder either way round.
 
 Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_closed_form`.
+
+### `cone-pieces-offset-refused`
+
+**The pin refuses to move a piece of a cone split along its rulings or by an arc about its axis, though the result is a valid solid.** A cone r5 -> r2 over height 10 (`make_cone`) imprinted with the block `x > 0` (its side split into a half and two quarters along rulings, its disks into halves), or with the block `x > 0, z > 5` (a notch cut off its side: two quarters and the rest, the top in halves); each face moved by +-1 (the pin's `offset_faces`; `scx_offset` move of one face).
+- The truth: each piece's moved cone meets the step walls between it and the pieces that stay, the plane strips through the axis at the rulings and the cone of normal lines at the arc, exact. By Pappus over the meridian polygon (the side's line carried along the unit normal `(1, 0.3) / sqrt(1.09)`): split along rulings, side quarter 474.366467850 / 359.569302046, half 540.325890732 / 310.731559125, bottom halves 450.080271517 / 371.446207397, top halves 413.794876368 / 401.134257974; notched, the rest 620.548797047 / 250.929005059, quarters 434.255014692 / 389.470579079, bottom 491.753498066 / 334.485369828.
+- The pin (303f928276, probe by ledger-offset-41): builds only the bottom halves moved out (450.080271517) and the notched cone's bottom (as the truth); refuses the other 22 `Unsound { NotManifoldSolid }`. It builds the same splits of a cylinder.
+- scx: builds all 26 as Solids at the truth to 1e-9 (ledger-offset-41 slice 4); before that slice it refused the cone-piece moves.
+
+Evidence: scx-offset tests/offset_step_walls.rs `steps_between_pieces_of_a_cone_split_along_rulings_are_built`, `steps_of_a_notched_cone_are_built`.
+
+### `feature-body-skipped-after-base-extension`
+
+**When a feature's base and its own body are both rebuilt by `ExtendSurface`, the pin never builds the feature's own body: it is left open, with no volume.** The feature executive (`blend/feature_executive.rs`) keeps one `tried_ext_surf` flag per loop. The base's extended-surface build sets it, and `build_patch` then skips the feature side's extended build as "known to fail", though that build runs on the other B-rep with other faces. The input: a disc of radius 4 or 6 from z -5 to 0, with a dome (the ball of radius sqrt 10 about (0, 0, -1), joined) or a dimple (the same ball about (0, 0, 1), subtracted) as its feature, rebuilt (ExtendSurface, ExtendSurface).
+- The truth: the feature's own sphere face, run on past its rim, closes the whole ball, 4/3 pi 10^1.5 = 132.4611769. The pin gives exactly that when the base is capped instead (PlanarCap, ExtendSurface).
+- The pin (303f928276, probe by ledger-local-5): the feature B-rep is the one face, volume 0, for both the dome and the dimple. With the base FromOtherBrep it is the same, though that base is built from the feature's own extended patch.
+- scx: `FeatureBody::Extended` builds the ball whatever the base's rebuild (`scx_local::separate`): the dome's as material it stood out with, the dimple's as the hollow it was cut from.
+
+Evidence: scx-local tests/defeature.rs `a_dome_s_own_body_is_the_ball_its_sphere_closes`, `a_dimple_s_own_patch_closes_the_ball_it_was_cut_from`.
 
 ## Fixed in solidcore
 

@@ -505,16 +505,36 @@ pub(super) fn fit(wall: &DraftWall) -> Result<(NurbsSurface<3>, f64, Ended), Pro
     let (u, v) = (wall.profile.range, wall.heights);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
+    fit_over(wall, over, wall.aim)
+}
+
+/// [`fit`] over the box `over` of the wall's parameters (inside its range and heights) aimed
+/// at `within`: the same certified search on the window alone, the generator's breaks inside
+/// it its breaks (row `PF2045`).
+///
+/// # Errors
+///
+/// As [`fit`].
+pub(super) fn fit_over(
+    wall: &DraftWall,
+    over: Extent2d,
+    within: f64,
+) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+    let (lo, hi) = (over.x_interval().min(), over.x_interval().max());
+    let breaks = profile_breaks(&wall.profile)
+        .into_iter()
+        .filter(|&k| lo < k && k < hi)
+        .collect();
     let source = Source {
         wall,
         over,
-        breaks: [profile_breaks(&wall.profile), Vec::new()],
+        breaks: [breaks, Vec::new()],
     };
     // The cap bounds the work; nothing else stops the fit.
     let fit = approximate(
         &source,
         &SurfaceAim {
-            within: wall.aim,
+            within,
             degrees: (3, 1),
         },
         &mut Budget::unlimited(),

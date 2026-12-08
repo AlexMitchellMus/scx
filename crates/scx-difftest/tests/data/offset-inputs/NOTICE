@@ -19,3 +19,9 @@ radius 20 and minor radius 5 about z less the half-space above z = 3 (a sharp ri
 flat top meets the torus), notched on that rim by the ball of radius 2 about (24, 0, 3), or by
 the cylinder of radius 2 along y through (24, 0, 3): a lens whose neighbours are a plane and a
 torus.
+
+`roof_nurbs_lens.json.gz` (ledger-offset-42/43), made the same way: the cylinder of radius 10
+and height 40 standing on the origin met with the cylinder of radius 30 along y whose axis
+runs through (0, 0, -7.8) (a roof), less the same degree-2 loft as `nurbs_lens`. The cut leaves
+a lens on the loft's spline off the roof's rim over the wall, whose neighbours are two rounds
+meeting in no plane curve, its material outside.

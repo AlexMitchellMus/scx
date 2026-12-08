@@ -1440,6 +1440,80 @@ fn a_turned_top_offset_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
     }
 }
 
+/// The boss r 5 about (10, 10) of height 15 on the block `20 x 20 x 10` under the lower half
+/// of the cylinder of radius `r` about the line `y = 10, z = c` (along x): with s = y - 10,
+/// the block under the cylinder `20 (20 c - int_-10^10 sqrt(r^2 - s^2) ds)` in closed form,
+/// and the boss over it, `int 50 cos^2 p (15 - c + sqrt(r^2 - 25 sin^2 p)) dp` over the
+/// strips `s = 5 sin p` where the cylinder stays under the boss top (`|s| < s0`,
+/// `s0^2 = r^2 - (c - 15)^2`), by Simpson's rule on a smooth integrand.
+fn boss_under_a_saddle(c: f64, r: f64) -> f64 {
+    let f = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * asin(s / r));
+    let under = 20.0 * (20.0 * c - (f(10.0) - f(-10.0)));
+    let s0 = (r * r - (c - 15.0) * (c - 15.0)).sqrt().min(5.0);
+    let p0 = asin(s0 / 5.0);
+    let g = |p: f64| {
+        let (sn, cs) = sin_cos(p);
+        50.0 * cs * cs * (15.0 - c + (r * r - 25.0 * sn * sn).sqrt())
+    };
+    let n = 20_000;
+    let h = 2.0 * p0 / f64::from(n);
+    let mut sum = g(-p0) + g(p0);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-p0 + f64::from(i) * h);
+    }
+    under + sum * h / 3.0
+}
+
+/// ledger-offset-43 slice 1 on the offset's route (the pin's local operation with the offset
+/// surface): the block's top replaced by the cylinder r 20 about `y = 10, z = 34` (under the
+/// whole boss top), then offset `d` along its normal (the radius `20 - d`), rises past the boss
+/// top on both sides for 0.6 (at y = 10 it stays under): the wall's loop crosses itself four
+/// times, round two lenses, and the wall comes apart in two. Each lens is cut off along the
+/// section of the top and the boss top (`scx_local::crossing::itself`); main refused it
+/// `TopologyChanges` (the replacement's early `LoopCrossesItself`, two crossings the most).
+/// The pin's local operation refuses a face of one loop crossing itself (`LoopsCross
+/// SharesEdge`, docs/12 `turned-top-offset-past-boss-top-refused`). Offset 0.2 stays under
+/// the boss top (control).
+#[test]
+fn a_saddle_top_offset_past_a_boss_top_cuts_both_lenses_of_its_wall() {
+    let b = op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&up([10.0, 10.0, 0.0]), 5.0, 15.0),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let top = plane_face(&b, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]).unwrap();
+    let axis = Frame::new(
+        Point3::new(0.0, 10.0, 34.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let saddle = scx_surface::Cylinder::new(axis, mm(20.0), scx_num::frame::Sense::Reversed);
+    let with = [(top, Surface::Cylinder(saddle.unwrap()))];
+    let saddled = with_cx(|cx| scx_local::replace_faces(&b, &with, cx))
+        .unwrap()
+        .body;
+    let top = saddled
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() == mm(20.0)))
+        .unwrap()
+        .id();
+    for d in [0.2, 0.6] {
+        let truth = boss_under_a_saddle(34.0, 20.0 - d);
+        let made = with_cx(|cx| offset_faces(&saddled, &[(top, mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .body;
+        assert_eq!(class(&made), Class::Solid, "{d}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{d}: {} want {truth}",
+            vol(&made)
+        );
+    }
+}
+
 /// A block `20 x 20 x 10` with a boss r 4 along +x on its side x = 20 (centre (20, 10, 5),
 /// out to x = 23), the boss cylinder's seam toward `seam`.
 fn block_with_side_boss(seam: [f64; 3]) -> (Brep, FaceId) {

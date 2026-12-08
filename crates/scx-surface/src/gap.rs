@@ -1369,10 +1369,19 @@ struct ToSurface<'a> {
     kind: Kind,
 }
 
-impl Field for ToSurface<'_> {
-    type Mark = ();
+/// The curve's [`Loc`] at a point through [`ToSurface`]'s source, and through its `alt` where
+/// it has one: the piece bounds on either side of the point read them again, so they are the
+/// point's mark, computed once per point, not once per piece (row SD157).
+#[derive(Clone, Copy, Debug)]
+struct Locs {
+    src: Loc,
+    alt: Option<Loc>,
+}
 
-    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+impl Field for ToSurface<'_> {
+    type Mark = Locs;
+
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, Locs), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
         let l = self.src.loc(Ivl::from(t));
         let b = bracket_of(&self.kind.dist(&l));
@@ -1381,17 +1390,18 @@ impl Field for ToSurface<'_> {
         if let Some(c) = self.kind.cone_planar(&l, sign) {
             b.upper = b.upper.min(c.upper(c.g.f.mag()));
         }
-        if let Some(alt) = &self.alt {
-            let j = bracket_of(&self.kind.dist(&alt.loc(Ivl::from(t))));
+        let alt = self.alt.as_ref().map(|alt| alt.loc(Ivl::from(t)));
+        if let Some(al) = &alt {
+            let j = bracket_of(&self.kind.dist(al));
             b.lower = b.lower.max(j.lower);
             b.upper = b.upper.min(j.upper);
         }
         // Each holds the gap; rounding apart, they meet.
         b.lower = b.lower.min(b.upper);
-        Ok((b, ()))
+        Ok((b, Locs { src: l, alt }))
     }
 
-    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
+    fn over(&self, a: (f64, Locs), b: (f64, Locs), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
         Ok(self.piece(a, b))
     }
 }
@@ -1399,21 +1409,19 @@ impl Field for ToSurface<'_> {
 impl ToSurface<'_> {
     /// [`Field::over`]'s bound, which does no work to charge: the smaller of the series'
     /// and, where it cancels, the jet's.
-    fn piece(&self, a: (f64, ()), b: (f64, ())) -> f64 {
-        let by = self.piece_by(&self.src, a, b);
-        self.alt
-            .as_ref()
-            .map_or(by, |alt| by.min(self.piece_by(alt, a, b)))
+    fn piece(&self, (a, ma): (f64, Locs), (b, mb): (f64, Locs)) -> f64 {
+        let by = self.piece_by(&self.src, (a, ma.src), (b, mb.src));
+        // [`Field::at`] marks a point with `alt`'s location exactly where there is an `alt`.
+        match (&self.alt, ma.alt, mb.alt) {
+            (Some(alt), Some(la), Some(lb)) => by.min(self.piece_by(alt, (a, la), (b, lb))),
+            _ => by,
+        }
     }
 
-    /// [`Self::piece`] through `src`.
-    fn piece_by(&self, src: &Source<'_>, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
+    /// [`Self::piece`] through `src`, from its locations at the ends.
+    fn piece_by(&self, src: &Source<'_>, (a, la): (f64, Loc), (b, lb): (f64, Loc)) -> f64 {
         let h = b - a;
-        let (la, lb, li) = (
-            src.loc(Ivl::from(a)),
-            src.loc(Ivl::from(b)),
-            src.loc(Ivl::new(a, b)),
-        );
+        let li = src.loc(Ivl::new(a, b));
         // Through the curve's plane, on one side of the axis over the whole piece: the pad
         // over the piece holds at its ends too.
         let sign = Kind::side(&li);
@@ -2486,18 +2494,20 @@ impl Nearest<'_> {
     }
 }
 
+/// A point's mark is the lower end of `q` there, which the piece bounds on either side of it
+/// read again: kept, it is computed once per point, not once per piece (row SD157).
 impl Field for Nearest<'_> {
-    type Mark = ();
+    type Mark = f64;
 
-    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, ()), Short> {
+    fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, f64), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
-        let d = self.q(Ivl::from(t)).1;
+        let (q, d) = self.q(Ivl::from(t));
         Ok((
             Bracket {
                 lower: -d.hi,
                 upper: -d.lo.max(0.0),
             },
-            (),
+            q.f.lo,
         ))
     }
 
@@ -2507,7 +2517,13 @@ impl Field for Nearest<'_> {
     /// Its three jet evaluations charge nothing of their own: the search bounds at most two
     /// pieces per point it evaluates, and each point charges a unit ([`Field::at`]), so the
     /// bounds are within a fixed multiple of the units charged (PF1434). It polls `stop`.
-    fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, stop: &Stop) -> Result<f64, Short> {
+    fn over(
+        &self,
+        a: (f64, f64),
+        b: (f64, f64),
+        _: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, Short> {
         stop.check().map_err(|_| Short::Stopped)?;
         Ok(self.piece(a, b))
     }
@@ -2515,10 +2531,10 @@ impl Field for Nearest<'_> {
 
 impl Nearest<'_> {
     /// [`Field::over`]'s bound, charged there.
-    fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
+    fn piece(&self, (a, qa): (f64, f64), (b, qb): (f64, f64)) -> f64 {
         let h = b - a;
         let (qi, di) = self.q(Ivl::new(a, b));
-        let ends = self.q(Ivl::from(a)).0.f.lo.min(self.q(Ivl::from(b)).0.f.lo);
+        let ends = qa.min(qb);
         let low_q = round_down(ends - round_up(round_up(h * h) * qi.d2.mag() / 8.0));
         let by_chord = if low_q > 0.0 {
             round_down(low_q.sqrt())
@@ -2614,7 +2630,7 @@ fn nearest_of_many(
     } else {
         lo
     };
-    let (known, ()) = field.at(at, budget, stop)?;
+    let (known, _) = field.at(at, budget, stop)?;
     let reached = -known.lower;
     if reached <= width {
         // The nearest is in `[0, reached]`, which is as narrow as was asked.

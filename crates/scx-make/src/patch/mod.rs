@@ -392,7 +392,8 @@ pub enum PatchRefusal {
         given: usize,
     },
     /// A Gordon network with a family of no curve or more than [`MAX_CURVES`], of one curve
-    /// where the other has fewer than [`MIN_CURVES`], or of one curve held against faces.
+    /// where the other has fewer than [`MIN_CURVES`], or held against faces with a family of
+    /// one curve not held, or held both ways.
     Curves {
         /// The number of u-curves given.
         us: usize,
@@ -429,6 +430,14 @@ pub enum PatchRefusal {
     CrossOppositeEnds {
         /// The one curve (the u-curves counted first, then the v-curves).
         curve: usize,
+    },
+    /// A curve across a network's one held curve does not start on it (the pin's
+    /// `MustStartOn`): each curve across a family of one curve runs from it.
+    MustStartOn {
+        /// The curve across (the u-curves counted first, then the v-curves).
+        v: usize,
+        /// The held curve.
+        u: usize,
     },
     /// A network with more than one curve collapsed to a point, or one in each family (the
     /// pin's `PointMisplaced`): a point is one side of a three-sided patch.
@@ -785,6 +794,7 @@ impl PatchError {
             Self::Refused(PatchRefusal::Order(_)) => "patch_order",
             Self::Refused(PatchRefusal::CrossEndAndPartway) => "patch_cross_end_and_partway",
             Self::Refused(PatchRefusal::CrossOppositeEnds { .. }) => "patch_cross_opposite_ends",
+            Self::Refused(PatchRefusal::MustStartOn { .. }) => "patch_must_start_on",
             Self::Refused(PatchRefusal::PointMisplaced) => "patch_point_misplaced",
             Self::Refused(PatchRefusal::PointInside(_)) => "patch_point_inside",
             Self::Refused(PatchRefusal::PointHeld(_)) => "patch_point_held",

@@ -98,6 +98,19 @@
 //! is within the tolerance of the field side. The curve is the square's floor; a square
 //! where it is not proved is split, as before.
 //!
+//! *Partial floors* (row PF2035): a curve slanted across the squares leaves some through an
+//! edge `d = 0` or `d = 1` as well as a side, so it crosses only part of their columns, in
+//! either orientation, and no depth removes such squares (a curve through a grid vertex
+//! leaves four squares at their corners). Such a *corner square*, crossed along one whole
+//! edge's columns and not the other's, is widened by one of its own heights across the
+//! edge the curve leaves through (inside the piece, its form restricted from the piece's),
+//! and the widened box is proved by the whole-cell rule above: every zero of the box, so
+//! of the square, lies within `r` of the curve. The square answers the curve's part inside
+//! it, from its side to its end on the edge, an end joined along the edge to the floor of
+//! the square across; a square the curve only meets at a corner answers nothing itself
+//! (its zeros lie within the band of the curve its neighbours answer), as a shoulder. A
+//! corner floor's end that meets no other floor's end refuses the floors, as any end does.
+//!
 //! The floors of neighbouring squares meet on their common edge, each end at its own root
 //! (two squares, or two pieces, see the edge in their own Bernstein forms, and a floor
 //! across `t` and one across `s` differ off an exact tangency). They are joined when one
@@ -260,11 +273,7 @@ pub(super) fn piece(
         {
             continue;
         }
-        // The square's own bounds, else the piece's.
-        let (coincident, exact) = qbox
-            .and_then(|(b, r)| Some((b, Net::of(m.ns, &r)?)))
-            .and_then(|(b, net)| bounds(m.form, &b, &net, m.tol))
-            .map_or((m.coincident, m.exact), |b| (b.coincident, b.exact));
+        let (coincident, exact) = own_bounds(qbox, m);
         if signed_past(&q.g, &q.wk, exact) {
             continue;
         }
@@ -316,7 +325,7 @@ pub(super) fn piece(
             }
             // No orientation's floor proved: a contact curve of order 3 or 4 across the square
             // (row SM12; the pin tries it on each orientation whose `g_dd` is not of one sign).
-            match contact_either(uv, &q, coincident, m, budget)? {
+            match contact_either(uv, &q, coincident, m, (g, wk), budget)? {
                 Some(Test::Floor(f)) => {
                     floors.push(f);
                     continue;
@@ -373,6 +382,14 @@ pub(super) fn piece(
     }
     // A piece with no floor of its own and none beside it is left to its trace.
     Ok((!floors.is_empty() || shoulders).then_some(Valleys { floors, crossings }))
+}
+
+/// A square's own coincidence and exact bounds from its box in space and its part of the net
+/// side (`qbox`), else the piece's.
+fn own_bounds(qbox: Option<(Extent3d, Extent2d)>, m: &Margins<'_>) -> (f64, f64) {
+    qbox.and_then(|(b, r)| Some((b, Net::of(m.ns, &r)?)))
+        .and_then(|(b, net)| bounds(m.form, &b, &net, m.tol))
+        .map_or((m.coincident, m.exact), |b| (b.coincident, b.exact))
 }
 
 /// Whether the piece with field `g` (weights `wk`) may hold one floor from side to side:
@@ -1141,20 +1158,131 @@ fn end_on(p: Point2, line_is_u: bool, su: [f64; 2], sv: [f64; 2], slack: f64) ->
     }
 }
 
-/// [`contact`] across `t`, else across `s`.
+/// [`contact`] across `t`, else across `s`; `root` is the piece's field and weights.
 fn contact_either(
     uv: &Extent2d,
     q: &Sq,
     coincident: f64,
     m: &Margins<'_>,
+    root: (&Bounded, &Bounded),
     budget: &mut Budget,
 ) -> Result<Option<Test>, SsiError> {
     for across_t in [true, false] {
-        if let Some(t) = contact(uv, q, across_t, coincident, m, budget)? {
+        if let Some(t) = contact(uv, q, across_t, coincident, m, Reach::Square(root), budget)? {
             return Ok(Some(t));
         }
     }
     Ok(None)
+}
+
+/// What [`contact`] is asked to prove: a square's own curve (with the piece's field and
+/// weights, to widen a corner square from), or the curve over a corner square widened by
+/// the square across the edge the curve leaves through, of which only the corner square's
+/// part is answered.
+#[derive(Clone, Copy)]
+enum Reach<'a> {
+    Square((&'a Bounded, &'a Bounded)),
+    Corner(Corner),
+}
+
+/// A corner square inside its widened box (module docs, "Partial floors"), in the box's
+/// oriented units: the span of `u` along which the curve crosses the square and its end
+/// `cut` on the square's edge `d = edge` (the box's middle line), if it has one there; and
+/// the square's own extent in the net side's uv.
+#[derive(Clone, Copy)]
+struct Corner {
+    /// `None`: the square holds the curve at a corner only.
+    span: Option<([f64; 2], Option<f64>)>,
+    edge: f64,
+    /// The square's edge in its own units, `d = 0` (the curve below) or `d = 1`.
+    own_edge: f64,
+    su: [f64; 2],
+    sv: [f64; 2],
+}
+
+/// The partial floor of a corner square `q` (module docs, "Partial floors"): the curve, the
+/// zero set of `c = sigma d_(k-1)` (rising across), crosses the edge `d = 0` on part of it
+/// (`c` negative on `e0`'s span and positive past one root) and the whole edge `d = 1`, or
+/// the other way round. The square is widened by one of its own heights across the edge the
+/// curve leaves through, inside the piece, where the curve crosses every column, and
+/// [`contact`] proves the widened box whole and answers the square's part.
+#[allow(clippy::too_many_arguments)]
+fn corner(
+    uv: &Extent2d,
+    q: &Sq,
+    across_t: bool,
+    c: &Bounded,
+    root: (&Bounded, &Bounded),
+    m: &Margins<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Test>, SsiError> {
+    let (e0, e1) = (edge_d(c, false), edge_d(c, true));
+    let (s0, s1) = (edge_span(&e0, c.err, -1.0), edge_span(&e1, c.err, 1.0));
+    let whole = Some([0.0, 1.0]);
+    // `below`: the curve leaves through the edge `d = 0`, so the columns it does not cross
+    // hold it below the square; `want` is `c`'s sign along that edge where it crosses.
+    let (below, open, e, want) = match (s0, s1) {
+        (a, w) if w == whole && a != whole => (true, a, &e0, -1.0),
+        (w, b) if w == whole && b != whole => (false, b, &e1, 1.0),
+        _ => return Ok(None),
+    };
+    // The columns the curve crosses the square on: past the edge's one root, every column
+    // (`c` of the crossing sign to its rounding along the edge: the curve meets the edge
+    // only at a corner), or none (`c` of the other sign to its rounding: the square holds
+    // the curve at a corner only).
+    let span = match open {
+        Some(span) => {
+            let cut = if span[0] > 0.0 { span[0] } else { span[1] };
+            if !(cut > 0.0 && cut < 1.0) {
+                return Ok(None);
+            }
+            Some((span, Some(cut)))
+        }
+        None if e.iter().all(|&x| want * x >= -c.err) => Some(([0.0, 1.0], None)),
+        None if e.iter().all(|&x| want * x <= c.err) => None,
+        None => return Ok(None),
+    };
+    let [lo, hi] = if across_t { q.t } else { q.s };
+    let h = hi - lo;
+    let (lo, hi) = if below { (lo - h, hi) } else { (lo, hi + h) };
+    if lo < 0.0 || hi > 1.0 {
+        return Ok(None);
+    }
+    let (s, t) = if across_t {
+        (q.s, [lo, hi])
+    } else {
+        ([lo, hi], q.t)
+    };
+    // The widened box restricted from the piece's own form: `2 (du + dv)` levels of convex
+    // combinations.
+    let widen = |b: &Bounded| {
+        let (du, dv) = b.f.degrees();
+        Bounded {
+            f: b.f.restrict(s[0], s[1], t[0], t[1]),
+            err: casteljau_err(b, 2 * (du + dv)),
+        }
+    };
+    let wide = Sq {
+        s,
+        t,
+        depth: q.depth,
+        g: widen(root.0),
+        wk: widen(root.1),
+    };
+    let qbox = q_uv(uv, &wide).and_then(|r| Some((m.ns.box_over(r)?, r)));
+    let (coincident, _) = own_bounds(qbox, m);
+    if coincident <= 0.0 || range(&wide.wk).lo <= 0.0 {
+        return Ok(None);
+    }
+    let (su, sv) = square_uv(uv, q);
+    let reach = Reach::Corner(Corner {
+        span,
+        edge: 0.5,
+        own_edge: if below { 0.0 } else { 1.0 },
+        su,
+        sv,
+    });
+    contact(uv, &wide, across_t, coincident, m, reach, budget)
 }
 
 /// The 1D Bernstein form of `f` along the chord from `(u0, d0)` to `(u1, d1)` (inside the
@@ -1205,6 +1333,7 @@ fn contact(
     across_t: bool,
     coincident: f64,
     m: &Margins<'_>,
+    reach: Reach<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Test>, SsiError> {
     let Some((g, wk)) = oriented(q, across_t) else {
@@ -1262,11 +1391,29 @@ fn contact(
         let (e0, e1) = (edge_d(&c, false), edge_d(&c, true));
         let level = |e: &[f64]| e.iter().all(|x| x.abs() <= c.err);
         let whole = |e: &[f64], want: f64| edge_span(e, c.err, want) == Some([0.0, 1.0]);
-        // The whole-cell rule: the curve crosses every column, or lies along an edge.
+        // The whole-cell rule: the curve crosses every column, or lies along an edge; or a
+        // corner square's part of a widened box's curve (row PF2035).
+        let clip = match reach {
+            Reach::Corner(k) => Some(k),
+            Reach::Square(_) => None,
+        };
         let (fixed, shoulder) = match (level(&e0), level(&e1)) {
-            (false, true) if whole(&e0, -1.0) => (Some(1.0), false),
-            (true, false) if whole(&e1, 1.0) => (Some(0.0), !lower_is_rim(uv, q, across_t, m)),
+            (false, true) if clip.is_none() && whole(&e0, -1.0) => (Some(1.0), false),
+            (true, false) if clip.is_none() && whole(&e1, 1.0) => {
+                (Some(0.0), !lower_is_rim(uv, q, across_t, m))
+            }
             (false, false) if whole(&e0, -1.0) && whole(&e1, 1.0) => (None, false),
+            // perf: PF2035: the slanted third-order walls build at about 3.0G each (they
+            // refused on main; the straight wall is 0.34G), and the straight SM12 cubic
+            // costs 1.0% more, the corner squares each running the widened proof.
+            (false, false) => {
+                if let Reach::Square(root) = reach
+                    && let Some(t) = corner(uv, q, across_t, &c, root, m, budget)?
+                {
+                    return Ok(Some(t));
+                }
+                continue;
+            }
             _ => continue,
         };
         let root = |u: f64| -> f64 {
@@ -1343,12 +1490,25 @@ fn contact(
         while n <= MAX_CHORDS {
             budget.charge(u64::try_from(n + 1).unwrap_or(u64::MAX))?;
             #[allow(clippy::cast_precision_loss)]
-            let verts: Vec<(f64, f64)> = (0..=n)
+            let mut verts: Vec<(f64, f64)> = (0..=n)
                 .map(|i| {
                     let u = if i == n { 1.0 } else { i as f64 / n as f64 };
                     (u, root(u))
                 })
                 .collect();
+            // A corner square's end on its edge is a vertex, on the edge exactly.
+            if let Some(Corner {
+                span: Some((_, Some(cut))),
+                edge,
+                ..
+            }) = clip
+            {
+                let at = verts.partition_point(|&(u, _)| u < cut);
+                if verts.get(at).is_some_and(|&(u, _)| u == cut) {
+                    verts.remove(at);
+                }
+                verts.insert(at, (cut, edge));
+            }
             let mut ok = true;
             let mut sag = 0.0_f64;
             for w in verts.windows(2) {
@@ -1383,6 +1543,19 @@ fn contact(
                 if shoulder {
                     return Ok(Some(Test::Shoulder));
                 }
+                if let Some(k) = clip {
+                    let boxed = (along, across);
+                    return Ok(corner_floor(
+                        &k,
+                        &verts,
+                        (&g, &gd),
+                        across_t,
+                        cw,
+                        boxed,
+                        sag,
+                        m,
+                    ));
+                }
                 let end = |&(u, d): &(f64, f64)| -> FloorEnd {
                     let slope = up(gd.f.eval(u, d).abs() + egd);
                     let slack = end_slack(cw, g.f.eval(u, d).abs(), eg, slope, second, lc);
@@ -1411,6 +1584,74 @@ fn contact(
         }
     }
     Ok(None)
+}
+
+/// The floor of a corner square from its widened box's proved curve `verts` (in the box's
+/// oriented units; module docs, "Partial floors"): the vertices of `k`'s span, one end on
+/// the square's edge at `k.cut` (joinable along the edge, `u`), the other on its side.
+#[allow(clippy::too_many_arguments)]
+fn corner_floor(
+    k: &Corner,
+    verts: &[(f64, f64)],
+    (g, gd): (&Bounded, &Bounded),
+    across_t: bool,
+    cw: f64,
+    (along, across): ([f64; 2], [f64; 2]),
+    sag: f64,
+    m: &Margins<'_>,
+) -> Option<Test> {
+    let (du, dv) = g.f.degrees();
+    let levels = du + dv;
+    let eg = casteljau_err(g, levels);
+    let gu = g.deriv_u();
+    let egu = casteljau_err(&gu, levels);
+    let (egd, second_d) = (casteljau_err(gd, levels), range(&gd.deriv_v()).mag());
+    let second_u = range(&gu.deriv_u()).mag();
+    let own_across = if across_t { k.sv } else { k.su };
+    let (la, lc) = (along[1] - along[0], across[1] - across[0]);
+    // A square that holds the curve at a corner only: its zeros lie within the band of the
+    // curve in the squares beside it, which answer it.
+    let Some((span, cut)) = k.span else {
+        return Some(Test::Shoulder);
+    };
+    let is_cut = |u: f64| cut == Some(u);
+    let kept: Vec<(f64, f64)> = verts
+        .iter()
+        .copied()
+        .filter(|&(u, _)| u >= span[0] && u <= span[1])
+        .collect();
+    // The end on the edge at the square's own edge line exactly, its neighbour's too.
+    let at = |u: f64, d: f64| {
+        if is_cut(u) {
+            oriented_uv(along, own_across, across_t, u, k.own_edge)
+        } else {
+            oriented_uv(along, across, across_t, u, d)
+        }
+    };
+    let end = |&(u, d): &(f64, f64)| -> FloorEnd {
+        let gv = g.f.eval(u, d).abs();
+        if is_cut(u) {
+            // Along the edge: `g`'s slope and bend in `u`.
+            let slope = up(gu.f.eval(u, d).abs() + egu);
+            let slack = end_slack(cw, gv, eg, slope, second_u, la);
+            end_on(at(u, d), !across_t, k.su, k.sv, slack)
+        } else {
+            // Along the side: in `d`.
+            let slope = up(gd.f.eval(u, d).abs() + egd);
+            let slack = end_slack(cw, gv, eg, slope, second_d, lc);
+            end_on(at(u, d), across_t, k.su, k.sv, slack)
+        }
+    };
+    let (first, last) = (kept.first()?, kept.last()?);
+    if kept.len() < 2 {
+        return None;
+    }
+    Some(Test::Floor(Floor {
+        verts: kept.iter().map(|&(u, d)| (at(u, d), m.tol)).collect(),
+        ends: [end(first), end(last)],
+        sag,
+        d2: m.d2,
+    }))
 }
 
 /// Whether two coordinates name one grid line (a piece's bound is shared bit for bit; a

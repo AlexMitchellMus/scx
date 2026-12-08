@@ -270,9 +270,8 @@ fn held_skin(
         let face = FaceAlong::new(a, k)?;
         let h = Held {
             curve: &curve.work,
-            neighbour: &neighbour.work,
+            neighbour: Some((&neighbour.work, gap)),
             end,
-            gap,
             face,
             second: a.order == EndOrder::G2,
             strength: a.strength,
@@ -433,13 +432,14 @@ pub(super) fn held_edges(
 
 /// A held curve: its neighbour across, the face and the order.
 struct Held<'a, 'c> {
-    /// The curve and its neighbour, homogeneous on `[0, 1]`.
+    /// The curve, homogeneous on `[0, 1]`.
     curve: &'c NurbsCurve<4>,
-    neighbour: &'c NurbsCurve<4>,
+    /// Its neighbour (homogeneous on `[0, 1]`) and the distance between them in the parameter
+    /// across; `None` for a network's one held curve, which has no neighbour (the pin's
+    /// `EndCondition::neighbour`, `None` where `nu < 2`).
+    neighbour: Option<(&'c NurbsCurve<4>, f64)>,
     /// 0 for the first curve, 1 for the last.
     end: usize,
-    /// The distance between the curve and its neighbour in the parameter across.
-    gap: f64,
     face: FaceAlong<'a>,
     /// G2: the second derivative too.
     second: bool,
@@ -464,7 +464,8 @@ struct Natural<'a> {
 
 impl<'a> Held<'a, '_> {
     /// The pin's `natural`: `a = |step| / gap` (negated at the last curve), `c = step . t / gap`,
-    /// both times the strength.
+    /// both times the strength; with no neighbour, `a = c = 0` (the field is then the cross
+    /// curves' own, through the corrections).
     fn natural(
         &self,
         x: f64,
@@ -488,14 +489,23 @@ impl<'a> Held<'a, '_> {
         );
         let f = self.face.frame(p, tangent, *near, budget, stop)?;
         *near = Some(f.uv);
-        let q = point_of(self.neighbour, x)?;
+        let Some((neighbour, gap)) = self.neighbour else {
+            return Ok(Natural {
+                f,
+                p,
+                w,
+                a: 0.0,
+                c: 0.0,
+            });
+        };
+        let q = point_of(neighbour, x)?;
         let (step, sign) = if self.end == 0 {
             (q - p, 1.0)
         } else {
             (p - q, -1.0)
         };
-        let mut a = step.length() / self.gap * sign;
-        let mut c = step.dot(f.t) / self.gap;
+        let mut a = step.length() / gap * sign;
+        let mut c = step.dot(f.t) / gap;
         // the whole tangent scaled, so it keeps its direction (strength 1 left as it was)
         if self.strength != 1.0 {
             a *= self.strength;
@@ -1102,17 +1112,29 @@ pub(super) fn network_holds(
     for ((end, a), slot) in across.iter().enumerate().zip(&mut out) {
         let Some(a) = a else { continue };
         stop.check().map_err(|_| PatchError::Stopped)?;
-        let (k, nb) = if end == 0 { (0, 1) } else { (m - 1, m - 2) };
-        let (Some(&vk), Some(&vn), Some(curve), Some(neighbour)) =
-            (v_at.get(k), v_at.get(nb), us.get(k), us.get(nb))
-        else {
+        // A family of one curve: its one curve is held at its start and has no neighbour (the
+        // pin's `end_conditions` with `nu < 2`).
+        let (k, nb) = match (end, m) {
+            (_, 1) => (0, None),
+            (0, _) => (0, Some(1)),
+            _ => (m - 1, m.checked_sub(2)),
+        };
+        let (Some(&vk), Some(curve)) = (v_at.get(k), us.get(k)) else {
             return Err(defect("a held curve"));
+        };
+        let neighbour = match nb {
+            Some(nb) => {
+                let (Some(&vn), Some(neighbour)) = (v_at.get(nb), us.get(nb)) else {
+                    return Err(defect("a held curve's neighbour"));
+                };
+                Some((neighbour, (vk - vn).abs().max(1e-12)))
+            }
+            None => None,
         };
         let mut h = Held {
             curve,
             neighbour,
             end,
-            gap: (vk - vn).abs().max(1e-12),
             face: FaceAlong::new(a, own + k)?,
             second: a.order == EndOrder::G2,
             strength: a.strength,
@@ -1131,7 +1153,13 @@ pub(super) fn network_holds(
             let row = crossing(&h, &nat, cross, place(l), vk, side, cross_first + l, size)?;
             rows.push(row);
         }
-        let fix = fit::interpolate(&rows, u_at, p, &End::Point, &End::Point)
+        // One curve across: the correction is its value, constant (the pin's `Across` gives a
+        // lone value a zero slope).
+        let (rows, fix_at) = match (rows.as_slice(), u_at) {
+            (&[row], [_]) => (vec![row, row], &[0.0, 1.0][..]),
+            _ => (rows, u_at),
+        };
+        let fix = fit::interpolate(&rows, fix_at, p, &End::Point, &End::Point)
             .map_err(|cause| {
                 PatchError::Fit(SurfaceFitError::Fit {
                     axis: ParamAxis::U,

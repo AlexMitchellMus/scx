@@ -1412,3 +1412,81 @@ fn a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
     let v = vol(&done.body);
     assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
 }
+
+/// A block `20 x 20 x 10` with a boss r 5 at (10, 10) from z 0 to 15, its top replaced by the
+/// lower half of the cylinder of radius 20 about the line `y = 10, z = c` (along x). Truth: the
+/// block under the cylinder, `20 (20 c - int_-10^10 sqrt(400 - s^2) ds)` in closed form, and
+/// the boss over it, `int 50 cos^2 p (15 - c + sqrt(400 - 25 sin^2 p)) dp` over the strips
+/// `y = 10 + 5 sin p` where the cylinder stays under the boss top (`|5 sin p| < s0`,
+/// `s0^2 = 400 - (c - 15)^2`), by Simpson's rule on a smooth integrand.
+fn boss_under_a_saddle_top(c: f64) -> (Brep, FaceId, Surface, f64) {
+    let at = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let doc = Document::default();
+    let block = scx_make::block(
+        &at(0.0, 0.0, 0.0),
+        [mm(20.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let boss = scx_make::cylinder(
+        &at(10.0, 10.0, 0.0),
+        mm(5.0),
+        mm(15.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&block.body, &boss.body, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let top = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.bounding_box().is_some_and(|x| {
+                    (x.min().z - 10.0).abs() < 1e-3 && (x.max().z - 10.0).abs() < 1e-3
+                })
+        })
+        .unwrap()
+        .id();
+    let axis = Frame::new(Point3::new(0.0, 10.0, c), Vec3::X, Vec3::Z).unwrap();
+    let cyl = Surface::Cylinder(Cylinder::new(axis, mm(20.0), Sense::Reversed).unwrap());
+    let f = |s: f64| 0.5 * (s * (400.0 - s * s).sqrt() + 400.0 * scx_num::fmath::asin(s / 20.0));
+    let under = 20.0 * (20.0 * c - (f(10.0) - f(-10.0)));
+    let s0 = (400.0 - (c - 15.0) * (c - 15.0)).sqrt().min(5.0);
+    let p0 = scx_num::fmath::asin(s0 / 5.0);
+    let g = |p: f64| {
+        let (sn, cs) = scx_num::fmath::sin_cos(p);
+        50.0 * cs * cs * (15.0 - c + (400.0 - 25.0 * sn * sn).sqrt())
+    };
+    let n = 20_000;
+    let h = 2.0 * p0 / f64::from(n);
+    let mut sum = g(-p0) + g(p0);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-p0 + f64::from(i) * h);
+    }
+    (b, top, cyl, under + sum * h / 3.0)
+}
+
+/// The boss's foot, carried up a top curved across it, rises past its top rim on both sides
+/// (for `c` 34.5 and 34.7 the cylinder is under the boss top at y = 10 and over it at y = 5
+/// and 15): the wall's loop crosses itself four times, round two lenses. Each lens is cut off
+/// along the section of the top and the boss top that holds its two crossings
+/// (`scx_local::crossing::itself`, ledger-offset-43 slice 1; one lens was the most before):
+/// the truth. The pin's local operation refuses a face of one loop crossing itself
+/// (`LoopsCross SharesEdge`), as for one lens (docs/12 turned-top-offset-past-boss-top-refused).
+#[test]
+fn a_saddle_top_past_a_boss_top_cuts_both_lenses_of_its_wall() {
+    for c in [34.5, 34.7] {
+        let (b, top, cyl, truth) = boss_under_a_saddle_top(c);
+        let done = replace(&b, &[(top, cyl)]).unwrap();
+        assert_eq!(class(&done.body), Class::Solid, "{c}");
+        // The wall in two pieces; the four crossings join the block's ten.
+        assert_eq!(done.body.faces().count(), 9, "{c}");
+        assert_eq!(done.body.vertices().count(), 14, "{c}");
+        let v = vol(&done.body);
+        assert!((v - truth).abs() <= 1e-9 * truth, "{c}: {v} vs {truth}");
+    }
+}
