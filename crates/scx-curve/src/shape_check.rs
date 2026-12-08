@@ -298,12 +298,14 @@ impl ShapeCheck {
                     inner: [a > lo_t, b < hi_t],
                     edge,
                 };
+                let mut slow_at = None;
                 match run.speed_test(tol, size, &breaks, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
                         if let Some(v) = fail(ShapeTest::Speed, at) {
                             return Ok(v);
                         }
+                        slow_at = Some(at);
                     }
                     Some(Verdict::Undecided(why)) => note(ShapeTest::Speed, why),
                 }
@@ -329,7 +331,7 @@ impl ShapeCheck {
                         }
                     }
                 }
-                match run.radius_test(tol, skip, budget, stop)? {
+                match run.radius_test(tol, skip, slow_at, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
                         if let Some(v) = fail(ShapeTest::Radius, at) {
@@ -907,6 +909,7 @@ impl Run<'_> {
         &self,
         tol: f64,
         skip: [Option<f64>; 2],
+        slow_at: Option<f64>,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Verdict>, PropertyError> {
@@ -914,6 +917,22 @@ impl Run<'_> {
         let b = self.b - skip[1].unwrap_or(0.0);
         if a >= b {
             return Ok(None);
+        }
+        // Where test 12 failed inside the run (a least of the speed below its tolerance, a
+        // cusp where it is zero), the radius `|C'|^3 / |C' x C''|` there is read first: one
+        // proved below the tolerance (there or just beside it) is the run's failure (the test
+        // reports one a run). The
+        // search would otherwise split towards a zero of `C'`, where the enclosure of the
+        // curvature has no bound, until the budget runs out (PF2148).
+        if let Some(t) = slow_at {
+            // at a zero of `C'` the enclosure has no bound: the points beside it are read too
+            let w = b - a;
+            for d in [0.0, 1e-9, -1e-9, 1e-6, -1e-6, 1e-3, -1e-3] {
+                let u = t + d * w;
+                if u > a && u < b && self.radius_excess(u, tol).lo > 0.0 {
+                    return Ok(Some(Verdict::Fails(u)));
+                }
+            }
         }
         let Some(over) = Extent1d::new(a, b) else {
             return Ok(None);
@@ -1034,5 +1053,28 @@ mod tests {
         assert_eq!(pole(1e-9), Pole::At(1.0));
         assert_eq!(pole(1e-3), Pole::Clear);
         assert_eq!(ShapeTest::InnerPoles.pin_test(), 15);
+    }
+
+    /// PF2148: the Bezier `(0,0) (1,1) (0,1) (1,0)` has `C'(1/2) = 0`, an exact cusp inside.
+    /// Listing every failure decides it at once (test 12 at the cusp, test 14 beside it, where
+    /// the radius is proved below the tolerance), in a few hundred units of budget, not split
+    /// towards the zero of `C'` until the budget runs out.
+    #[test]
+    fn an_exact_interior_cusp_is_listed_quickly() {
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 1., 1., 1., 1.]).unwrap();
+        let pts = vec![[0., 0., 0.], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.]];
+        let check = ShapeCheck {
+            curve: Arc::new(NurbsCurve::new(knots, pts, None).unwrap()),
+            tangent_ends: [false; 2],
+            res: Resolution::DEFAULT,
+        };
+        let mut budget = Budget::new(10_000);
+        let all = check.failures(&mut budget, &Stop::new()).unwrap();
+        assert!(budget.used() < 10_000);
+        assert_eq!(all.len(), 2, "{all:?}");
+        for (test, at) in all {
+            assert!(matches!(test, ShapeTest::Speed | ShapeTest::Radius));
+            assert!((at - 0.5).abs() < 1e-5, "{test:?} {at}");
+        }
     }
 }
