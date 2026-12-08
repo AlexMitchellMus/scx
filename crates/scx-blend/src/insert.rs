@@ -589,6 +589,15 @@ pub enum InsertError {
         /// The query's cause.
         cause: scx_bodyq::BodyqError,
     },
+    /// Where a rail meets another blend's band rail on their support (the band test's cuts,
+    /// row `PF2278`) could not be searched: the curves' meeting search refused for a cause
+    /// other than the budget or a stop, as the pin propagates `curve_crossings`' error.
+    BandCrossings {
+        /// The support.
+        face: FaceId,
+        /// The search's cause.
+        cause: CurveError,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
@@ -779,6 +788,7 @@ impl InsertError {
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
+            Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
@@ -832,6 +842,7 @@ impl InsertError {
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.name(),
+            Self::BandCrossings { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
@@ -1068,6 +1079,10 @@ impl fmt::Display for InsertError {
             Self::BandSample { cause, .. } => write!(
                 f,
                 "a point of the band check cannot be placed on or off its face: {cause}"
+            ),
+            Self::BandCrossings { cause, .. } => write!(
+                f,
+                "where a rail meets another round's band on its face cannot be searched: {cause}"
             ),
             Self::Consumed { loops, .. } => {
                 write!(
@@ -8514,10 +8529,10 @@ impl Insert<'_> {
     /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
     /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
     /// and the meetings'. Each band is judged against its run: its edge and the edges of its
-    /// chain that meet it (#18823). Rails that meet ([`crate::touch::meetings`]: they touch,
-    /// or run together, without crossing) are read too, at the pin's samples and at the
-    /// middle of each piece the meetings cut the rail into (#18178, row `PF1970`, the pin's
-    /// pieces between `curve_crossings`): a piece that dips into the band between samples
+    /// chain that meet it (#18823). Each rail is read at the pin's samples and at the middle
+    /// of each piece its meetings with the band's rail within `tol` cut it into (#18178, rows
+    /// `PF1970`, `PF2278`, the pin's pieces between `curve_crossings`; [`Curve::meetings`]
+    /// in [`crate::touch::rail_in_band`]): a piece that dips into the band between samples
     /// refuses; a tangent touch or a shared run lies on the band's rail, not past it into the
     /// band by more than `tol`, so it does not.
     ///
@@ -8537,13 +8552,13 @@ impl Insert<'_> {
     /// `tol` is the pin's (`band_rails`): its largest solver tolerance, [`TOL_FACTOR`] times
     /// each blended edge's accuracy; `apart` is ten of it.
     ///
-    /// perf: per pair of rails on one support that the boxes leave, 15 samples (and one per
-    /// piece of a met rail) with up to four drops each on the run's edges and the band's rail,
-    /// closed form for lines and circles.
+    /// perf: per pair of rails on one support that the boxes leave, one meeting search of
+    /// the two rails within `tol` and 15 samples (and one per piece the meetings cut) with up
+    /// to four drops each on the run's edges and the band's rail, closed form for lines and
+    /// circles.
     fn bands_clear(
         &mut self,
         all: &[Vec<BlendFace>],
-        meetings: &crate::touch::Met,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let body = self.body;
@@ -8570,26 +8585,6 @@ impl Insert<'_> {
             };
             Some(((curve, *interval), [edge.start().id(), edge.end().id()]))
         };
-        // (#18178) the parameters on rail `a` where it meets rail `b`
-        let met_at = |a: [usize; 3], b: [usize; 3]| -> Vec<f64> {
-            meetings
-                .at
-                .iter()
-                .filter_map(|m| {
-                    let (x, y) = (
-                        [m.a.chain, m.a.face, m.a.rail],
-                        [m.b.chain, m.b.face, m.b.rail],
-                    );
-                    if x == a && y == b {
-                        Some(m.a.t)
-                    } else if x == b && y == a {
-                        Some(m.b.t)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
         // an end where two blended edges meet (the pin's `corner_ends`, #21749)
         let corner = |q: Point3| {
             blended
@@ -8610,7 +8605,7 @@ impl Insert<'_> {
         let mut crossing: Vec<([EdgeId; 2], FaceId, Point3)> = Vec::new();
         let mut sampled: Vec<[usize; 3]> = Vec::new();
         for &(ca, fa, a) in &faces {
-            for &(cb, fb, b) in &faces {
+            for &(cb, _, b) in &faces {
                 let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.edge()), edge_of(b.edge()))
                 else {
                     continue;
@@ -8662,7 +8657,7 @@ impl Insert<'_> {
                     ((ends[0] - ends[1]).length() > tol).then_some(ends)
                 });
                 for (ia, ra) in a.rails().iter().enumerate() {
-                    for (ib, rb) in b.rails().iter().enumerate() {
+                    for rb in b.rails() {
                         if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
                             continue;
                         }
@@ -8672,20 +8667,18 @@ impl Insert<'_> {
                         {
                             continue;
                         }
-                        let inside = crate::touch::rail_in_band(
-                            ra,
-                            rb,
-                            &run,
-                            own,
-                            &met_at([ca, fa, ia], [cb, fb, ib]),
-                            tol,
-                            budget,
-                            self.stop,
-                        )
-                        .map_err(|e| match e {
-                            TouchError::Exhausted(x) => InsertError::Exhausted(x),
-                            _ => InsertError::Stopped,
-                        })?;
+                        let inside =
+                            crate::touch::rail_in_band(ra, rb, &run, own, tol, budget, self.stop)
+                                .map_err(|e| match e {
+                                TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                                TouchError::Crossings { face, cause } => {
+                                    InsertError::BandCrossings { face, cause }
+                                }
+                                // the band test judges no pair of rails for crossing
+                                TouchError::Cross(_)
+                                | TouchError::PastEnds(_)
+                                | TouchError::Stopped => InsertError::Stopped,
+                            })?;
                         let edges = [a.edge(), b.edge()];
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
@@ -8922,6 +8915,9 @@ impl Insert<'_> {
                 .map_err(|e| match e {
                     TouchError::Exhausted(x) => InsertError::Exhausted(x),
                     TouchError::Stopped => InsertError::Stopped,
+                    TouchError::Crossings { face, cause } => {
+                        InsertError::BandCrossings { face, cause }
+                    }
                     TouchError::Cross(x) => match x.faces.map(edge) {
                         [Some(a), Some(b)] => InsertError::BandsCross {
                             edges: [a, b],
@@ -8956,7 +8952,7 @@ impl Insert<'_> {
                         }
                     }
                 })?;
-        self.bands_clear(all, &meetings, budget)?;
+        self.bands_clear(all, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does
         for rail in meetings.open.into_iter().flatten() {
