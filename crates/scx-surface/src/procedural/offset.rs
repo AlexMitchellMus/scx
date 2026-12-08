@@ -76,6 +76,7 @@ use scx_nurbs_surface::{
 use super::ProceduralError;
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
+    through_flip,
 };
 use super::dual::D1;
 use super::series::{MAX, Ser};
@@ -579,6 +580,37 @@ impl Offset {
     #[must_use]
     pub const fn proof(&self) -> OffsetProof {
         self.proof
+    }
+
+    /// A net of the definition over `over` alone (a box of this surface's uv inside
+    /// [`Offset::over`]) fitted within `within`, its certified bound and why the search
+    /// stopped: the same fit as [`Offset::new`]'s, the base's breaks, joints and kinks inside
+    /// the box its own, through the surface's flips, and no seam (row `PF2045`: a corner patch
+    /// on the offset reads its partials along a side, which the whole net, aimed at the
+    /// resolution, holds only to its bound over its cells' size). The fold check is not run
+    /// again: the offset was checked over its box when it was made ([`Offset::proof`]). The
+    /// cap bounds the work; nothing else stops the fit.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Fit`] over the fit's refusals (a box not finite or with no width, a
+    /// definition not finite on it).
+    pub(crate) fn fit_over(
+        &self,
+        over: Extent2d,
+        within: f64,
+    ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+        let fit = approximate(
+            &Source::new(self.def(), over),
+            &SurfaceAim {
+                within,
+                degrees: (3, 3),
+            },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map_err(ProceduralError::Fit)?;
+        Ok((fit.surface, fit.bound.value(), fit.ended))
     }
 
     fn def(&self) -> Def<'_> {
@@ -1744,17 +1776,23 @@ struct Source<'a> {
 }
 
 impl<'a> Source<'a> {
+    /// The definition over `over`, a box of the surface's uv: the base's breaks, joints and
+    /// kinks inside it, read through the flips.
     fn new(def: Def<'a>, over: Extent2d) -> Self {
-        let (u, v) = (over.x_interval(), over.y_interval());
-        let (ju, ku) = joints(def.base, ParamAxis::U, u);
-        let (jv, kv) = joints(def.base, ParamAxis::V, v);
+        let cuts = |axis, along, flip| {
+            (
+                through_flip(along, flip, |o| breaks(def.base, axis, o)),
+                through_flip(along, flip, |o| joints(def.base, axis, o).0),
+                through_flip(along, flip, |o| joints(def.base, axis, o).1),
+            )
+        };
+        let [fu, fv] = def.flip;
+        let (bu, ju, ku) = cuts(ParamAxis::U, over.x_interval(), fu);
+        let (bv, jv, kv) = cuts(ParamAxis::V, over.y_interval(), fv);
         Self {
             def,
             over,
-            breaks: [
-                breaks(def.base, ParamAxis::U, u),
-                breaks(def.base, ParamAxis::V, v),
-            ],
+            breaks: [bu, bv],
             joints: [ju, jv],
             kinks: [ku, kv],
             seams: [false; 2],

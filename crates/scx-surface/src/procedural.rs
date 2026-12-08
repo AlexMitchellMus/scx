@@ -1656,7 +1656,7 @@ impl Procedural {
         if let Definition::Sweep(s) = &def
             && let Some(m) = s.path()
         {
-            let (net, bound, ended) = path::fit(&s.profile, m)?;
+            let (net, bound, ended) = path::fit(&s.profile, &s.motion, m)?;
             return Ok(Self {
                 def,
                 net,
@@ -2380,16 +2380,17 @@ impl Procedural {
 
     /// A NURBS image of the definition over `over`, in the same uv, and the certified bound of
     /// its gap from the definition at the same uv: the exact image ([`Procedural::to_nurbs`])
-    /// at bound 0 where there is one; for a drafted wall, its cubic fit over `over` alone
-    /// aimed at `within` (row `PF2045`: a corner patch on the wall reads its partials along a
-    /// side, which the whole wall's net, aimed at the resolution, holds only to its bound over
-    /// its cells' size).
+    /// at bound 0 where there is one; for a kind with none (a drafted wall, a sweep, an
+    /// in-volume surface and an offset), its own certified fit over `over` alone aimed at
+    /// `within`, with the definition's breaks, joints and kinks inside `over` its own (row
+    /// `PF2045`: a corner patch on the surface reads its partials along a side, which the
+    /// whole net, aimed at the resolution, holds only to its bound over its cells' size).
     ///
     /// # Errors
     ///
-    /// [`Procedural::to_nurbs`]'s, so [`ProceduralError::Inexact`] for a sweep, an in-volume
-    /// surface and an offset; for a drafted wall, [`SurfaceError::OutsideDomain`] for `over`
-    /// past its box, [`SurfaceError::Procedural`] over the fit's refusals, and
+    /// [`Procedural::to_nurbs`]'s for an exact kind; for a fitted kind,
+    /// [`SurfaceError::OutsideDomain`] for `over` past its net's box,
+    /// [`SurfaceError::Procedural`] over the fit's refusals, and
     /// [`ProceduralError::Inexact`] with the bound reached where the certificate stops past
     /// `within`.
     pub fn fit_over(
@@ -2397,9 +2398,11 @@ impl Procedural {
         over: &Extent2d,
         within: f64,
     ) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
-        let Definition::DraftWall(w) = &self.def else {
+        if let Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) =
+            &self.def
+        {
             return self.to_nurbs(over).map(|n| (n, 0.0));
-        };
+        }
         let have = self.net.domain();
         for (axis, want, have) in [
             (ParamAxis::U, over.x_interval(), have.x_interval()),
@@ -2410,8 +2413,16 @@ impl Procedural {
                 return Err(SurfaceError::OutsideDomain { axis, min, max });
             }
         }
-        let (net, bound, ended) =
-            draft::fit_over(w, *over, within).map_err(SurfaceError::Procedural)?;
+        let fitted = match &self.def {
+            Definition::DraftWall(w) => draft::fit_over(w, *over, within),
+            Definition::Sweep(s) => path::fit_over(&s.profile, &s.motion, *over, within),
+            Definition::InVolume(iv) => iv.fit_over(*over, within),
+            Definition::Offset(o) => o.fit_over(*over, within),
+            Definition::Revolution(_) | Definition::Extrusion(_) | Definition::Blend(_) => {
+                return self.to_nurbs(over).map(|n| (n, 0.0));
+            }
+        };
+        let (net, bound, ended) = fitted.map_err(SurfaceError::Procedural)?;
         if ended != Ended::Within {
             return Err(SurfaceError::Procedural(ProceduralError::Inexact { bound }));
         }
