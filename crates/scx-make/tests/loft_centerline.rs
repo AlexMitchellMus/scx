@@ -15,7 +15,7 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
     CenterlinePlane, LoftError, LoftRefusal, Section, centerline_crossings, loft_centerline,
-    loft_centerline_sheet, straightened,
+    loft_centerline_sheet, rail_through_middles, straightened,
 };
 use scx_make::{FrameError, MakeError, Path, Piece, Refusal};
 use scx_mass::{MassSpec, RelAccuracy, mass};
@@ -495,4 +495,82 @@ fn the_middle_stations_corners_lie_on_the_skin() {
         worst <= bound,
         "corner {worst} from the walls, bound {bound}"
     );
+}
+
+// The pin's `loft_centerline::a_rail_through_the_circles_middles_is_told_from_guide_rails`
+// (#28061, T-5169): the quarter circle of radius 20 from the middle of a circle of radius 5 on
+// XY at the origin to the middle of one square to x at (20, 0, 20) crosses both planes at their
+// circles' centres, 5 from each outline: it runs through the middles, either way along it and
+// with the sections either way round. A rail that crosses a plane on its circle (a guide rail),
+// or outside it, does not; nor does a rail past one section only, or past a loop with a
+// free-form piece.
+#[test]
+fn a_rail_through_the_circles_middles_is_told_from_guide_rails() {
+    let circle = vec![Segment::circle(
+        Point2::new(0.0, 0.0),
+        5.0,
+        scx_num::frame::Sense::Forward,
+    )];
+    let a = Section::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        circle.clone(),
+    );
+    let b = Section::new(
+        Frame::new(Point3::new(20.0, 0.0, 20.0), Vec3::X, Vec3::Y).unwrap(),
+        circle,
+    );
+    let quarter: Vec<Point3> = (0..=64)
+        .map(|i| {
+            let t = FRAC_PI_2 * f64::from(i) / 64.0;
+            let (s, c) = fmath::sin_cos(t);
+            Point3::new(20.0 - 20.0 * c, 0.0, 20.0 * s)
+        })
+        .collect();
+    let back: Vec<Point3> = quarter.iter().rev().copied().collect();
+    let (ab, ba) = ([a.clone(), b.clone()], [b.clone(), a.clone()]);
+    assert!(rail_through_middles(&ab, &quarter));
+    assert!(rail_through_middles(&ab, &back));
+    assert!(rail_through_middles(&ba, &quarter));
+    let shifted = |dx: f64| -> Vec<Point3> {
+        quarter
+            .iter()
+            .map(|p| Point3::new(p.x + dx, p.y, p.z))
+            .collect()
+    };
+    // starts on circle a's outline, at (5, 0, 0): a guide rail
+    assert!(!rail_through_middles(&ab, &shifted(5.0)));
+    let guide = [Point3::new(5.0, 0.0, 0.0), Point3::new(20.0, 5.0, 20.0)];
+    assert!(!rail_through_middles(&ab, &guide));
+    let outside = [Point3::new(9.0, 0.0, 0.0), Point3::new(20.0, 9.0, 20.0)];
+    assert!(!rail_through_middles(&ab, &outside));
+    assert!(!rail_through_middles(&ab[..1], &quarter));
+    // a loop with a free-form piece: left a guide rail, as the pin leaves it
+    let (p, q) = (Point2::new(5.0, 0.0), Point2::new(-5.0, 0.0));
+    let bulged = vec![
+        Segment::cubic(p, Point2::new(5.0, 7.0), Point2::new(-5.0, 7.0), q),
+        Segment::line(q, p),
+    ];
+    let c = Section::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        bulged,
+    );
+    let up = [Point3::new(0.0, 1.0, -1.0), Point3::new(0.0, 1.0, 30.0)];
+    let level = Section::new(
+        Frame::new(Point3::new(0.0, 0.0, 20.0), Vec3::Z, Vec3::X).unwrap(),
+        vec![Segment::circle(
+            Point2::new(0.0, 1.0),
+            4.0,
+            scx_num::frame::Sense::Forward,
+        )],
+    );
+    assert!(!rail_through_middles(&[c, level.clone()], &up));
+    let d = Section::new(
+        Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap(),
+        vec![Segment::circle(
+            Point2::new(0.0, 1.0),
+            4.0,
+            scx_num::frame::Sense::Forward,
+        )],
+    );
+    assert!(rail_through_middles(&[d, level], &up));
 }

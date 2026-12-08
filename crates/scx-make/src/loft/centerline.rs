@@ -59,9 +59,11 @@ use scx_brep::op::Cx;
 use scx_num::budget::Budget;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_planar::Segment;
 
 use super::build::{Loft, LoftCertificate, LoftFaces, Plan};
 use super::error::{LoftDefect, LoftError, LoftRefusal};
@@ -138,6 +140,91 @@ pub fn centerline_crossings(
         return Err(refused(LoftRefusal::CenterlineOrder));
     }
     Ok(out)
+}
+
+/// The share of a rail's size within which [`rail_through_middles`] takes a crossing to be on a
+/// section's plane, or a point on its outline: the pin's `Tolerance::Relative(1e-4)`.
+const MIDDLES_SHARE: f64 = 1e-4;
+/// The least such tolerance, mm: the pin's `RELATIVE_TOLERANCE_FLOOR`.
+const MIDDLES_FLOOR: f64 = 1e-6;
+
+/// Whether the polyline `rail` runs through the middle of every one of `sections` (in the
+/// loft's order) rather than along their outlines (the pin's `rail_through_middles`, #28061):
+/// from one of its ends it crosses each section's plane in turn, each after the last, at a point
+/// inside the section's loop and more than a tolerance from it: [`MIDDLES_SHARE`] of the rail's
+/// size (its box's diagonal), at least [`MIDDLES_FLOOR`]. Such a rail touches no section, so
+/// it cannot guide a loft ([`loft_guided`](super::loft_guided)); it is the loft's centerline
+/// ([`loft_centerline`]), a curve from the middle of the first section to the middle of the
+/// last.
+///
+/// A crossing is where a piece of the rail changes side of the plane, or ends within the
+/// tolerance of it; the rail's first point counts where it lies on the first plane. Inside is
+/// the loop's winding number about the point, not 0 ([`scx_planar::loop_winding`]).
+///
+/// `false` for fewer than two sections or two points, a point not finite, a winding not
+/// decided there, and a loop with a free-form segment (the pin's rule: its distance has no
+/// closed form, so the rail is left a guide rail).
+#[must_use]
+pub fn rail_through_middles(sections: &[Section], rail: &[Point3]) -> bool {
+    if sections.len() < 2 || rail.len() < 2 || !rail.iter().all(|p| p.is_finite()) {
+        return false;
+    }
+    let Some(&start) = rail.first() else {
+        return false;
+    };
+    let (lo, hi) = rail.iter().fold((start, start), |(lo, hi), p| {
+        (
+            Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+            Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+        )
+    });
+    let tol = ((hi - lo).length() * MIDDLES_SHARE).max(MIDDLES_FLOOR);
+    if sections
+        .iter()
+        .any(|s| s.segments.iter().any(Segment::is_general))
+    {
+        return false;
+    }
+    let through = |points: &[Point3]| {
+        // The crossing walked to so far: the rail's piece and the fraction along it.
+        let mut cursor = (0usize, 0.0f64);
+        sections.iter().all(|s| {
+            let (origin, n) = (s.frame.origin(), Vec3::from(s.frame.z()));
+            let side = |q: Point3| (q - origin).dot(n);
+            let mut hit = None;
+            for (i, w) in points.windows(2).enumerate().skip(cursor.0) {
+                let &[a, b] = w else { continue };
+                let (fa, fb) = (side(a), side(b));
+                let from = if i == cursor.0 { cursor.1 } else { 0.0 };
+                let t = if i == 0 && from == 0.0 && fa.abs() <= tol {
+                    0.0
+                } else if fb.abs() <= tol {
+                    1.0
+                } else if fa * fb < 0.0 {
+                    fa / (fa - fb)
+                } else {
+                    continue;
+                };
+                if t > from || (i == 0 && t == 0.0 && cursor == (0, 0.0)) {
+                    hit = Some((i, t, a + (b - a) * t));
+                    break;
+                }
+            }
+            let Some((i, t, at)) = hit else { return false };
+            cursor = (i, t);
+            let d = at - origin;
+            let p = Point2::new(d.dot(s.frame.x().into()), d.dot(s.frame.y().into()));
+            let near = s
+                .segments
+                .iter()
+                .map(|g| g.distance_to(p))
+                .try_fold(f64::INFINITY, |m, d| d.map(|d| m.min(d)));
+            // (the winding is read only off the loop, as it is defined)
+            near.is_some_and(|d| d > tol)
+                && scx_planar::loop_winding(&s.segments, p).is_some_and(|w| w != 0)
+        })
+    };
+    through(rail) || through(&rail.iter().rev().copied().collect::<Vec<_>>())
 }
 
 /// `planes` as they would lie were `centerline` pulled straight (the [module](self)'s map), each
