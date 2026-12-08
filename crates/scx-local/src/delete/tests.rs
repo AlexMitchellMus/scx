@@ -383,6 +383,47 @@ fn a_band_clears_a_parallel_bore_or_ball_wholly_inside_or_outside_it() {
     assert!(!band.misses(&Surface::Plane(Plane::new(about([0.0; 3], up))), tol));
 }
 
+/// A bore whose wall is a NURBS cylinder (the exact image of the analytic one, as a hole
+/// drilled with a NURBS side has) is cleared by its control points where it lies inside the
+/// band's `lo` (PF1841's c = 0.50 bore: rho 0.38 to 0.62 against lo 0.9), and not where it
+/// crosses the band or lies outside it (only the inside is read on the net). A surface not
+/// NURBS or procedural is never read on its net.
+#[test]
+fn a_band_clears_a_nurbs_bore_wholly_inside_it_by_its_control_points() {
+    let band = Band {
+        axis: about([0.0, 0.0, 3.0], Vec3::new(0.0, 0.0, -1.0)),
+        lo: 0.9,
+        hi: 1.1,
+    };
+    let tol = 1e-7;
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    // One turn of each bore (`u` its arc length, 2 pi r), 1 high.
+    let over = |r: f64| {
+        Extent2d::from_intervals(
+            Extent1d::new(0.0, std::f64::consts::TAU * r).unwrap(),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )
+    };
+    let net = |x: f64, r: f64| {
+        let s = bore(x, r, up);
+        Surface::Nurbs(Arc::new(s.to_nurbs(&over(r)).unwrap()))
+    };
+    // Inside: the control polygon of a circle r reaches r / cos(pi / n) from its centre, still
+    // under lo here; the analytic bore is cleared by `misses`, its image only by its net.
+    let inside = net(0.5, 0.12);
+    assert!(!band.misses(&inside, tol));
+    assert!(band.net_inside(&inside, over(0.12), tol));
+    // Crossing the band, or touching lo: not cleared.
+    assert!(!band.net_inside(&net(0.85, 0.12), over(0.12), tol));
+    assert!(!band.net_inside(&net(0.78, 0.12), over(0.12), tol));
+    // Outside the band: not read on the net (the analytic `misses` clears it).
+    assert!(!band.net_inside(&net(1.5, 0.12), over(0.12), tol));
+    // Close under lo, but its control polygon past it: not cleared (sound, not tight).
+    assert!(!band.net_inside(&net(0.7, 0.19), over(0.19), tol));
+    // An analytic surface is not read on its net.
+    assert!(!band.net_inside(&bore(0.5, 0.12, up), over(0.12), tol));
+}
+
 #[test]
 fn a_box_is_outside_a_cylinder_only_when_its_shadow_keeps_past_the_radius() {
     let c = Cylinder::new(

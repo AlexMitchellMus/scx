@@ -524,6 +524,8 @@ impl fmt::Display for DeleteRefusal {
             Self::LoopCount { .. } => {
                 "the faces' boundary has other than the loops the removal is for"
             }
+            Self::NotALoopEdge { .. } => "a loop's own rebuild names an edge on no gap cycle",
+            Self::LoopRebuildsDiffer { .. } => "two loop rebuilds of one gap cycle differ",
         })
     }
 }
@@ -536,6 +538,9 @@ impl fmt::Display for DeleteUnsupported {
                     f,
                     "the gap runs over {count} neighbours, which this build does not heal"
                 )
+            }
+            Self::LoopRebuild { .. } => {
+                f.write_str("a loop's own rebuild other than extend or planar cap is not built yet")
             }
             Self::MixedLoops { .. } => {
                 f.write_str("a piece has several cycles and not all are whole hole loops")

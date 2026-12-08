@@ -240,6 +240,18 @@ pub enum DeleteRefusal {
         /// The loops the faces' boundary has.
         got: usize,
     },
+    /// A loop's own rebuild ([`crate::Feature::loop_closed_by`]) names an edge on no gap cycle
+    /// of the deleted faces.
+    NotALoopEdge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// Two loops' own rebuilds name edges of one gap cycle and differ (the pin's loop has one
+    /// rebuild type).
+    LoopRebuildsDiffer {
+        /// The second edge read.
+        edge: EdgeId,
+    },
 }
 
 /// What a deletion does not heal yet.
@@ -254,6 +266,13 @@ pub enum DeleteUnsupported {
         faces: Vec<FaceId>,
         /// The runs of the cycle.
         count: usize,
+    },
+    /// A loop's own rebuild other than [`Rebuild::Extend`] or [`Rebuild::PlanarCap`], or one
+    /// given where the gap as a whole is left open or closed by the feature's own body: the
+    /// pin's per-loop `None` and `FromOtherBrep` (`build_patch`) are owed (PF1184).
+    LoopRebuild {
+        /// The loop's edge.
+        edge: EdgeId,
     },
     /// A piece has several cycles and not all of them are whole hole loops.
     MixedLoops {
@@ -394,18 +413,19 @@ pub fn delete_faces_within(
     reach: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
-    delete_by(body, faces, reach, true, Rebuild::Extend, cx)
+    delete_by(body, faces, reach, true, (Rebuild::Extend, &[]), cx)
 }
 
-/// [`delete_faces_within`] with the gap closed as `rebuild` says. A reach that is not
-/// `strict` bounds only the closures that measure their growth (a ring's); the others take
-/// no reach, as though none were given.
+/// [`delete_faces_within`] with the gap closed as `rebuild` says: each gap cycle holding an
+/// edge of its loops as that edge's rebuild says, every other cycle as its first (the pin's
+/// per-loop `base_rb_type`, PF1184). A reach that is not `strict` bounds only the closures
+/// that measure their growth (a ring's); the others take no reach, as though none were given.
 pub(crate) fn delete_by(
     body: &Brep,
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
-    rebuild: Rebuild,
+    rebuild: (Rebuild, &[(EdgeId, Rebuild)]),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
     delete_facing(body, faces, reach, strict, rebuild, Facing::Out, cx).map(|(done, _)| done)
@@ -430,10 +450,15 @@ pub(crate) fn delete_facing(
     faces: &[FaceId],
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
-    rebuild: Rebuild,
+    (rebuild, loops): (Rebuild, &[(EdgeId, Rebuild)]),
     facing: Facing,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
+    // A loop of its own is closed only by a run-on or a cap, under a gap closed by either.
+    let closes = |r: Rebuild| matches!(r, Rebuild::Extend | Rebuild::PlanarCap);
+    if let Some(&(edge, _)) = loops.iter().find(|(_, r)| !closes(*r) || !closes(rebuild)) {
+        return Err(DeleteUnsupported::LoopRebuild { edge }.into());
+    }
     for (&f, l) in reach {
         if body.face(f).is_none() {
             return Err(LocalRefusal::NoFace(f).into());
@@ -497,7 +522,7 @@ pub(crate) fn delete_facing(
     };
     // What `apply` refuses is returned as it is; the fallbacks below are for the plan, and for
     // the loops it leaves to be checked once built.
-    let made = plan(&mut work, &gone, reach, strict, rebuild, cx)
+    let made = plan(&mut work, &gone, reach, strict, (rebuild, loops), cx)
         .map_err(lift)
         .and_then(|plan| match apply(body, &gone, &plan, facing, cx) {
             Ok(made) => {
@@ -528,7 +553,7 @@ pub(crate) fn delete_facing(
             })),
         ) => {
             let mut one = gone.iter().copied();
-            let extend = rebuild == Rebuild::Extend;
+            let extend = rebuild == Rebuild::Extend && loops.iter().all(|l| l.1 == Rebuild::Extend);
             if let (Some(face), None, true, true) =
                 (one.next(), one.next(), reach.is_empty() || !strict, extend)
                 && let Some(done) =
@@ -778,6 +803,40 @@ struct Plan {
     poles: Vec<(usize, usize)>,
 }
 
+/// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
+/// `rebuild` (the pin's per-loop `base_rb_type`, set by `set_base_rb_types`, PF1184).
+///
+/// # Errors
+///
+/// [`DeleteRefusal::NotALoopEdge`] for a loop edge on no cycle, and
+/// [`DeleteRefusal::LoopRebuildsDiffer`] for two loop edges of one cycle with different
+/// rebuilds.
+fn cycle_rebuilds(
+    body: &Brep,
+    cycles: &[Vec<Bound>],
+    rebuild: Rebuild,
+    loops: &[(EdgeId, Rebuild)],
+) -> Result<Vec<Rebuild>, LocalError> {
+    let mut out: Vec<Option<Rebuild>> = vec![None; cycles.len()];
+    for &(edge, r) in loops {
+        let mut on = None;
+        for (i, c) in cycles.iter().enumerate() {
+            for b in c {
+                if bound_use(body, b)?.edge == edge {
+                    on = Some(i);
+                }
+            }
+        }
+        let i = on.ok_or(DeleteRefusal::NotALoopEdge { edge })?;
+        let slot = out.get_mut(i).ok_or(LocalDefect::Boundary)?;
+        if slot.is_some_and(|s| s != r) {
+            return Err(DeleteRefusal::LoopRebuildsDiffer { edge }.into());
+        }
+        *slot = Some(r);
+    }
+    Ok(out.into_iter().map(|r| r.unwrap_or(rebuild)).collect())
+}
+
 /// A planar cap: a new plane face over a gap cycle, on its gap edges, which stay.
 #[derive(Debug)]
 struct Cap {
@@ -797,7 +856,7 @@ fn plan(
     gone: &BTreeSet<FaceId>,
     reach: &BTreeMap<FaceId, Length>,
     strict: bool,
-    rebuild: Rebuild,
+    (rebuild, loops): (Rebuild, &[(EdgeId, Rebuild)]),
     cx: &mut Cx<'_>,
 ) -> Result<Plan, LocalError> {
     let body = work.body;
@@ -806,13 +865,19 @@ fn plan(
         return Err(DeleteRefusal::NoNeighbours.into());
     }
     let cycles = cycles(&bounds)?;
+    let rebuilds = cycle_rebuilds(body, &cycles, rebuild, loops)?;
     let piece = pieces(body, gone)?;
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
-    for c in cycles {
+    let mut capped_cycles: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (c, r) in cycles.into_iter().zip(rebuilds) {
         let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
         let g = gap_face(body, gone, first)?;
         let p = *piece.get(&g).ok_or_else(|| absent(g.into()))?;
-        by_piece.entry(p).or_default().push(c);
+        let list = by_piece.entry(p).or_default();
+        if r == Rebuild::PlanarCap {
+            capped_cycles.insert((p, list.len()));
+        }
+        list.push(c);
     }
     let neighbours: BTreeSet<FaceId> = bounds.iter().map(|b| b.face).collect();
     let mut plan = Plan::default();
@@ -826,8 +891,23 @@ fn plan(
         work.held = Held::of(body, &faces);
         let held = work.held;
         let caps = plan.caps.len();
-        let added = if rebuild == Rebuild::PlanarCap {
+        let (to_cap, to_run): (Vec<_>, Vec<_>) = cycles
+            .iter()
+            .enumerate()
+            .partition(|(i, _)| capped_cycles.contains(&(*p, *i)));
+        let added = if to_run.is_empty() {
             capped(work, &faces, cycles, (reach, strict), &mut plan, cx)?
+        } else if !to_cap.is_empty() {
+            // Loops of their own kinds (PF1184): the capped cycles as a cap closes them, the
+            // others as the run-on does, each on the faces' piece; what they add together is
+            // one box over both, as a cap over a plane's own loop and others gives it.
+            let to_cap: Vec<Vec<Bound>> = to_cap.into_iter().map(|(_, c)| c.clone()).collect();
+            let to_run: Vec<Vec<Bound>> = to_run.into_iter().map(|(_, c)| c.clone()).collect();
+            let a = capped(work, &faces, &to_cap, (reach, strict), &mut plan, cx)?;
+            let b = close(work, &faces, &to_run, (reach, strict), &mut plan, cx)?;
+            let mut parts = a.parts.into_iter().chain(b.parts);
+            let first = parts.next().ok_or(LocalDefect::Boundary)?;
+            Reach::whole(parts.fold(first, Extent3d::union))
         } else {
             let tol = work.tol;
             match close(work, &faces, cycles, (reach, strict), &mut plan, cx) {
@@ -982,9 +1062,10 @@ fn plan(
             if clear.contains(&f) {
                 continue;
             }
-            let surface = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            let surface = face.surface();
             if misses_boxes(surface, held, &reached, work.tol)
-                || added.band.is_some_and(|b| b.misses(surface, work.tol))
+                || added.band.is_some_and(|b| b.clears(face, work.tol))
             {
                 clear.insert(f);
             } else if let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? {
@@ -1342,7 +1423,7 @@ fn patch_meets(
             // floor's plane far outside the round between the floor and a boss on it).
             if (on_in_hull || (wide && both) || ball_meets(body, f, c, (held, gaps), tol)?)
                 && !pieces.is_some_and(|p| misses_boxes(face.surface(), held, p, tol))
-                && !band.is_some_and(|b| b.misses(face.surface(), tol))
+                && !band.is_some_and(|b| b.clears(face, tol))
             {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
@@ -2105,6 +2186,50 @@ impl Band {
             _ => return false,
         };
         d.is_finite() && (d + r < self.lo - tol || d - r > self.hi + tol)
+    }
+
+    /// Whether `face` keeps out of the band by more than `tol`: its surface does
+    /// ([`Self::misses`]), or it is a NURBS or procedural face lying wholly inside `lo`
+    /// ([`Self::net_inside`] over its uv box): a bore whose wall is a NURBS cylinder, as the
+    /// #24675 frustum drilled by a NURBS-sided hole has.
+    fn clears(&self, face: scx_brep::Face<'_>, tol: f64) -> bool {
+        let s = face.surface();
+        self.misses(s, tol)
+            || face
+                .uv_box()
+                .is_some_and(|over| self.net_inside(s, over, tol))
+    }
+
+    /// Whether NURBS or procedural `surface` over `over` lies wholly inside `lo` by more than
+    /// `tol`, read on its exact NURBS image there: with every weight positive the surface lies
+    /// in its control points' convex hull, and the distance from the axis is convex, so its
+    /// greatest value over the hull is at a control point. One pass over the control points,
+    /// no search; any other surface is not read here (`false`).
+    fn net_inside(&self, surface: &Surface, over: Extent2d, tol: f64) -> bool {
+        let over = match surface {
+            Surface::Nurbs(n) => over.intersect(n.domain()),
+            Surface::Procedural(_) => Some(crate::blend::one_turn(surface, over)),
+            _ => None,
+        };
+        let Some(image) = over.and_then(|over| surface.to_nurbs(&over).ok()) else {
+            return false;
+        };
+        let positive = |w: &f64| w.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
+        if image
+            .weights()
+            .is_some_and(|w| !w.points().iter().all(positive))
+        {
+            return false;
+        }
+        let mut far = 0.0_f64;
+        for &[x, y, z] in image.points().points() {
+            let r = self.rho(Point3::new(x, y, z));
+            if !r.is_finite() {
+                return false;
+            }
+            far = far.max(r);
+        }
+        far < self.lo - tol
     }
 }
 

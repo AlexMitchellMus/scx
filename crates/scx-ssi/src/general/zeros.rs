@@ -249,7 +249,10 @@ fn trace_with<const RIM: bool>(
     stop: &Stop,
 ) -> Result<Result<ZeroTrace, Stall>, Interrupted> {
     let tol = tol.mm();
-    let plain = Plain::<RIM> { floor: tol / 64.0 };
+    let plain = Plain::<RIM> {
+        floor: tol / 64.0,
+        surface,
+    };
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut spans: Vec<ZeroRim> = Vec::new();
@@ -389,15 +392,23 @@ pub(super) fn rim(uv: &Extent2d, over: &Extent2d) -> [bool; 4] {
 /// The rules of [`trace_zeros`] (and, with `RIM`, of [`trace_zeros_on_rim`]): no weights,
 /// no margins; a square is dropped when `g` is strictly signed and refused when every
 /// coefficient is within its bound.
-struct Plain<const RIM: bool> {
+struct Plain<'a, const RIM: bool> {
     /// The size (an estimate from the partials' bounds) below which a square is refused.
     floor: f64,
+    /// The traced surface, for a saddle square's box (with `RIM`).
+    surface: &'a Surface,
 }
 
-impl<const RIM: bool> Rules for Plain<RIM> {
+impl<const RIM: bool> Rules for Plain<'_, RIM> {
     type Error = Infallible;
 
     const RIM: bool = RIM;
+
+    /// With `RIM`, a rim junction (a zero leaving the rim, [`Along::Junction`]) is split to
+    /// a node square, as the field path's saddles are.
+    // perf: PF2051, the rim's saddle and junction tests cost shell/16806's HLR census +7.3%
+    // instructions (43.03e9 -> 46.15e9, its lines unchanged); sweeps/1140's is unchanged.
+    const CRITICAL: bool = RIM;
 
     fn screen(
         &self,
@@ -409,10 +420,22 @@ impl<const RIM: bool> Rules for Plain<RIM> {
         if strict_sign(&q.g).is_some() {
             return Ok(Screen::Drop);
         }
+        // A proved saddle's box on the rim, for its node square there (the box is read only
+        // there; inside the cell a saddle is split as before, with no box).
+        let bbox = if Self::CRITICAL && q.saddle() && cell.on_rim(q.grid()).contains(&true) {
+            cell.square_uv(q).and_then(|uv| self.surface.box_over(uv))
+        } else {
+            None
+        };
         if q.g.f.coefficients().iter().all(|c| c.abs() <= q.g.err) {
-            return Err(cell.stall(StallWhy::EdgeOn, q, None));
+            // A saddle within its rounding goes on to the node test, refused where it
+            // would split ([`Screen::Band`]); any other square is refused here.
+            return match bbox {
+                Some(b) => Ok(Screen::Band(Some(b))),
+                None => Err(cell.stall(StallWhy::EdgeOn, q, None)),
+            };
         }
-        Ok(Screen::Keep(None))
+        Ok(Screen::Keep(bbox))
     }
 
     fn exact(&self) -> f64 {
@@ -486,6 +509,15 @@ pub(super) trait Rules: Sized {
     /// The rules' critical test of a square with box `bbox`, after the rim test and before
     /// the graph test; `None` passes the square on.
     fn critical(&self, _cell: &Cell<'_, Self>, _q: &Square, _bbox: &Extent3d) -> Option<Critical> {
+        None
+    }
+
+    /// The field and weight power of a proved saddle square the screen put within the margin
+    /// ([`Screen::Band`]), made again over the square's own net about its middle, whose
+    /// rounding is of the square's size rather than the cell's (row `PF2043`); `None` keeps
+    /// the square's own. The square's edges and corners are then read on this field too
+    /// ([`Memo::locals`]).
+    fn about(&self, _cell: &Cell<'_, Self>, _q: &Square) -> Option<(Bounded, Bounded)> {
         None
     }
 }
@@ -928,6 +960,9 @@ pub(super) struct Square {
     /// ([`Critical::Loop`]): `g` (or `-g`) is convex over this square too, so its zeros
     /// are arcs of that loop and no contact.
     pub(super) in_loop: bool,
+    /// `g` and `wk` were made over this square's own net, about its middle
+    /// ([`Rules::about`]), or split from a square whose were.
+    pub(super) local: bool,
 }
 
 impl Square {
@@ -1016,6 +1051,9 @@ enum Class {
     /// A saddle square within half the tolerance in space, with its box: its crossings meet
     /// at one point.
     Node(Extent3d),
+    /// A proved saddle within the margin whose field and weight power are made again about it
+    /// ([`Rules::about`]), to be classified on those.
+    About(Bounded, Bounded),
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
@@ -1036,6 +1074,13 @@ enum Along {
     /// strip it bounds there within the bar, but not signed over the whole square (another
     /// zero lies across it): the quarters by the edge settle it as a [`RimSpan`] (row PF1861).
     Settles,
+    /// Along one edge, whose quotient off it crosses zero on the edge only at simple zeros
+    /// more than the tolerance apart ([`crossed`]): at each, a zero leaves the rim into the
+    /// square, `g = s h` crossing itself there (a saddle of `g`: its Hessian's determinant is
+    /// `-h_t^2 < 0`). With the rules' saddles ([`Rules::CRITICAL`]) the square is split
+    /// toward node squares at those points, and the quarters away from them settle as spans
+    /// (row PF2051).
+    Junction,
 }
 
 /// A span of a cell's rim edge that is the zero set of every square it bounds (research
@@ -1329,19 +1374,34 @@ impl<R: Rules> Cell<'_, R> {
             // the two branches through (or beside) that point, which cross the rim and do
             // not run along it. Split towards a node square on the rim (PF1148: a crossing
             // node on the net side's rim).
-            Some(Ok(Along::Settles) | Err(_)) if R::CRITICAL && q.saddle() => {
+            Some(along @ (Ok(Along::Settles | Along::Junction) | Err(_)))
+                if R::CRITICAL && q.saddle() =>
+            {
                 if let Some(b) = bbox
                     && diagonal(&b) <= 0.5 * self.tol
                 {
                     return Ok((Class::Node(b), bbox));
+                }
+                // No square split from this one settles its edge as a span (row PF2051): the
+                // field is zero along the edge to its rounding, and that rounding over the
+                // quotient's largest value on the edge is already a strip over the bar. A
+                // saddle there is the ruled field `s h` all along the edge (its Hessian's
+                // determinant `-h_t^2`), not a junction, and splitting toward a node at
+                // every point of the edge doubles the squares per level: refused here.
+                if let Err(k) = along
+                    && self.strip_floor(q, k).is_some_and(|f| f > 0.125 * self.tol)
+                {
+                    return Err(self.stall(StallWhy::AlongRim, q, bbox));
                 }
                 return Ok((Class::Split, bbox));
             }
             // perf: SD194, #19680's w = 0 hole builds at 2.63x the pin (refused before).
             // Split towards the edge's span while the square is above the floor: the strip is
             // already within the bar (`rim_settles`), so only the quotient's sign across the
-            // square is left, and the quarters by the edge leave the other zero behind.
-            Some(Ok(Along::Settles)) => {
+            // square is left, and the quarters by the edge leave the other zero behind. A
+            // junction not yet in a saddle square is split the same way, toward its node
+            // square (PF2051).
+            Some(Ok(Along::Settles | Along::Junction)) => {
                 if self.rules.at_floor(self.size(q), bbox.as_ref()) {
                     return Err(self.stall(StallWhy::AlongRim, q, bbox));
                 }
@@ -1353,12 +1413,20 @@ impl<R: Rules> Cell<'_, R> {
         // A square within the margin whose field is within the exact bound everywhere may
         // hold a zero anywhere: the signs of its derivatives are the rounding's, and no graph
         // is read from them (PF1818: a NURBS hook lying on a fitted plane read a curve across
-        // the region they share).
+        // the region they share). A proved saddle whose field was made about it
+        // ([`Rules::about`], row `PF2043`) is read on, as any square: its field's rounding is
+        // of its own size, so its derivatives' signs are its own, and it has at most one
+        // critical point and no loop (a region of zeros has none); it is a graph or split on
+        // to a node square, whose zeros, whatever the exact field's, lie in its box.
         if band
+            && !(R::CRITICAL && q.local && q.saddle() && bbox.is_some())
             && q.wk
                 .as_ref()
                 .is_some_and(|wk| super::field::within(&q.g, wk, self.rules.exact()))
         {
+            if let Some(about) = self.about(q, bbox.as_ref()) {
+                return Ok((about, bbox));
+            }
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
         if strict_sign(&q.g.deriv_v()).is_some() {
@@ -1368,11 +1436,17 @@ impl<R: Rules> Cell<'_, R> {
             return Ok((Class::Graph(false), bbox));
         }
         // A saddle: at most one critical point, and no loop. Split until the square is
-        // within half the tolerance in space, then it is a node square.
+        // within half the tolerance in space, then it is a node square. One within the
+        // margin whose rounding floor is not inside it may be made again about it first
+        // ([`Self::about`]): only at the node size, so a long saddle band is not remade
+        // square by square on its way down.
         if R::CRITICAL && q.saddle() {
             if let Some(b) = bbox
                 && diagonal(&b) <= 0.5 * self.tol
             {
+                if band && let Some(about) = self.about(q, Some(&b)) {
+                    return Ok((about, bbox));
+                }
                 return Ok((Class::Node(b), bbox));
             }
             return Ok((Class::Split, bbox));
@@ -1381,6 +1455,44 @@ impl<R: Rules> Cell<'_, R> {
             return Err(self.stall(StallWhy::EdgeOn, q, bbox));
         }
         Ok((Class::Split, bbox))
+    }
+
+    /// A proved saddle square within the margin, about to stall [`StallWhy::EdgeOn`] or to be
+    /// taken as a node square, whose rounding floor ([`Square::floor_span`]) is not inside
+    /// it: its field cannot place its node there. Its field is made again about its middle
+    /// ([`Rules::about`], row `PF2043`) and the square is classified on that, where the
+    /// remade field is a proved saddle whose own floor is inside the square (an isolated
+    /// crossing node: Viviani's). Where it is not (a run of node squares along a near
+    /// tangency, as `offset_tube_flare`'s six thick shell's section of edge 22), the
+    /// remade field is not used: the square goes on as before, to the piece's floors
+    /// (`valley`). Decided from the remade field before the square is classified, not after
+    /// a refusal.
+    ///
+    /// perf: SD row asked (ledger-ssi-18): every candidate square pays one `Net::of` and one
+    /// `field_about`; on `offset_tube_flare`'s six thick shell 162k squares pay it, 9.8k use
+    /// it (+2.8% instructions on that test).
+    fn about(&self, q: &Square, bbox: Option<&Extent3d>) -> Option<Class> {
+        if !R::CRITICAL || q.local || !q.saddle() {
+            return None;
+        }
+        let b = bbox?;
+        let sides = self.sides(q);
+        if q.floor_span(b, sides).is_some() {
+            return None;
+        }
+        let (g, wk) = self.rules.about(self, q)?;
+        let remade = Square {
+            g,
+            wk: Some(wk),
+            hess: None,
+            local: true,
+            ..q.clone()
+        };
+        let ok = remade.saddle() && remade.floor_span(b, sides).is_some();
+        if !ok {
+            return None;
+        }
+        Some(Class::About(remade.g, remade.wk?))
     }
 
     /// The first edge of `q` on the rim along which the field is within the rules' margin:
@@ -1459,6 +1571,9 @@ impl<R: Rules> Cell<'_, R> {
                 if self.rim_settles(q, k) {
                     return Some(Ok(Along::Settles));
                 }
+                if R::CRITICAL && length(k).is_some_and(|l| self.junction(q, k, l)) {
+                    return Some(Ok(Along::Junction));
+                }
             }
             return Some(Err(k));
         }
@@ -1504,6 +1619,52 @@ impl<R: Rules> Cell<'_, R> {
     fn rim_settles(&self, q: &Square, k: usize) -> bool {
         self.edge_strip(q, k)
             .is_some_and(|strip| !strip.is_nan() && strip <= 0.125 * self.tol)
+    }
+
+    /// Whether the zeros of `q` along its rim edge `k` (of `length` in space at most) leave
+    /// the rim only at junctions ([`Along::Junction`], row PF2051): the quotient off the edge
+    /// ([`quotient`]), restricted to the edge, is proved to cross zero there only at simple
+    /// zeros more than the tolerance apart ([`crossed`]), and is no zero all along it.
+    fn junction(&self, q: &Square, k: usize, length: f64) -> bool {
+        let Some((_, h)) = quotient(&q.g, k) else {
+            return false;
+        };
+        let (_, m) = h.f.degrees();
+        let Ok(f) = Bernstein2::new(0, m, row(&h.f, 0)) else {
+            return false;
+        };
+        let on_edge = Bounded { f, err: h.err };
+        strict_sign(&on_edge).is_none() && simple_zeros(&on_edge, length, self.tol, true)
+    }
+
+    /// The least strip any square split from `q` may bound along its rim edge `k`
+    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)), where the field is
+    /// zero along the edge to its rounding: that rounding over the largest of the quotient's
+    /// coefficients on the edge (and its rounding), times the side in space. A split square's quotient
+    /// coefficients on its piece of the edge are convex combinations of these (de Casteljau),
+    /// scaled with its side as its strip's side factor is, and its rounding is no smaller;
+    /// so its strip is no smaller either. `None` where the field is not zero along the edge to its
+    /// rounding (a split may still shrink the strip), or at degree 0.
+    fn strip_floor(&self, q: &Square, k: usize) -> Option<f64> {
+        let (first, h) = quotient(&q.g, k)?;
+        if first.iter().any(|x| x.abs() > q.g.err) {
+            return None;
+        }
+        // The split squares' coefficients are within the quotient's rounding of those
+        // convex combinations.
+        let most = row(&h.f, 0).iter().fold(0.0_f64, |a, x| a.max(x.abs())) + h.err;
+        let side = q.side() as f64 / SCALE;
+        let (jac, len) = if k < 2 {
+            (self.j.first().copied()?, self.uv.x_length())
+        } else {
+            (self.j.get(1).copied()?, self.uv.y_length())
+        };
+        // Rounded down: a lower bound.
+        let strip = (Ivl::from(q.g.err) / Ivl::from(most))
+            * Ivl::from(side)
+            * Ivl::from(len)
+            * Ivl::from(jac);
+        Some(strip.lo)
     }
 
     /// The strip [`rim_settles`](Self::rim_settles) reads: `None` where the quotient is not
@@ -1585,6 +1746,18 @@ impl<R: Rules> Cell<'_, R> {
 /// Two curves of a thin lens between two nearly tangent surfaces cross the rim this way, the
 /// field within the coincidence all along the edge between them (the 17118 wedges' groove).
 fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
+    simple_zeros(g, length, tol, false)
+}
+
+/// [`crossed`]'s proof; with `open_ends`, a zero may also lie at a piece's end, to the
+/// rounding (row PF2051): a strictly monotone piece with one end not past the rounding and
+/// the other past it holds its zero there or by that end. At an end of the edge (a junction
+/// at a corner of the cell) the zero is then the only one in the piece, at the end or just
+/// beyond it. At a halving point (a junction at a dyadic point of the edge, as a symmetric
+/// part's) the piece beside it must be the same: monotone the same way, so the two are one
+/// monotone run holding one simple zero; anything else (a touching zero, monotone the other
+/// way) fails the proof.
+fn simple_zeros(g: &Bounded, length: f64, tol: f64, open_ends: bool) -> bool {
     let c = g.f.coefficients();
     let n = c.len();
     if n < 2 || !(length.is_finite() && tol > 0.0) {
@@ -1597,7 +1770,9 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
         |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0 || (Ivl::from(x) + Ivl::from(e)).hi < 0.0;
     let positive = |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0;
     let mut todo = vec![(0.0_f64, 1.0_f64)];
-    let mut zeros: Vec<(f64, f64)> = Vec::new();
+    // Each zero piece: its ends, whether it rises, and whether its value at each end is
+    // within the rounding.
+    let mut zeros: Vec<(f64, f64, bool, [bool; 2])> = Vec::new();
     while let Some((a, b)) = todo.pop() {
         let p = restrict1(c, a, b);
         if p.iter().all(|&x| positive(x)) || p.iter().all(|&x| past(x) && !positive(x)) {
@@ -1614,11 +1789,21 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
             _ => false,
         });
         let ends = match (p.first(), p.last()) {
-            (Some(&x), Some(&y)) => past(x) && past(y) && positive(x) != positive(y),
-            _ => false,
+            (Some(&x), Some(&y)) => {
+                if past(x) && past(y) && positive(x) != positive(y) {
+                    Some([false, false])
+                } else if open_ends && past(x) != past(y) {
+                    Some([!past(x), !past(y)])
+                } else {
+                    None
+                }
+            }
+            _ => None,
         };
-        if (rising || falling) && ends {
-            zeros.push((a, b));
+        if let Some(open) = ends
+            && (rising || falling)
+        {
+            zeros.push((a, b, rising, open));
             continue;
         }
         if (b - a) * length <= 0.25 * tol {
@@ -1629,7 +1814,29 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
         todo.push((a, m));
     }
     zeros.sort_by(|x, y| x.0.total_cmp(&y.0));
-    zeros.windows(2).all(
+    // A zero at a halving point: the pieces either side, monotone the same way, are one.
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    let mut i = 0;
+    while let Some(&(a, mut b, rising, [open_a, mut open_b])) = zeros.get(i) {
+        if open_a && a != 0.0 {
+            return false;
+        }
+        i += 1;
+        if open_b && b != 1.0 {
+            match zeros.get(i) {
+                Some(&(a2, b2, r2, [true, o2])) if a2 == b && r2 == rising => {
+                    (b, open_b) = (b2, o2);
+                    i += 1;
+                }
+                _ => return false,
+            }
+            if open_b && b != 1.0 {
+                return false;
+            }
+        }
+        runs.push((a, b));
+    }
+    runs.windows(2).all(
         |w| matches!(w, [x, y] if ((Ivl::from(y.0) - Ivl::from(x.1)) * Ivl::from(length)).lo > tol),
     )
 }
@@ -1647,15 +1854,81 @@ type Segment = Option<Vec<f64>>;
 struct Memo {
     segments: BTreeMap<(bool, u64, u64, u64), Segment>,
     signs: BTreeMap<(u64, u64), bool>,
+    /// The squares whose field was made again about them ([`Class::About`]), by level and
+    /// grid corner, with that field. They do not overlap: a square split from one is not
+    /// made again.
+    locals: BTreeMap<(u32, u64, u64), (usize, Bounded)>,
+    /// The levels in `locals`.
+    levels: std::collections::BTreeSet<u32>,
+}
+
+impl Memo {
+    /// Takes `g` as the field of square `q` ([`Memo::locals`]). A sign already read at a
+    /// grid point is kept: one sign per point, and each segment's crossings agree with the
+    /// signs at its ends.
+    fn add_local(&mut self, q: &Square, g: Bounded) {
+        let n = self.locals.len();
+        self.locals.insert((q.level, q.i, q.j), (n, g));
+        self.levels.insert(q.level);
+    }
+
+    /// A square made again about it ([`Memo::locals`]) whose closed grid box holds
+    /// `[s0, s1] x [t0, t1]` (the first taken, where squares meet there): its corners and
+    /// field.
+    fn local(&self, s0: u64, s1: u64, t0: u64, t1: u64) -> Option<([u64; 4], &Bounded)> {
+        if self.locals.is_empty() {
+            return None;
+        }
+        let (ms, mt) = (s0 + (s1 - s0) / 2, t0 + (t1 - t0) / 2);
+        let mut best: Option<(usize, [u64; 4], &Bounded)> = None;
+        for &level in &self.levels {
+            let side = 1_u64 << (MAX_LEVEL - level);
+            // The squares of this level whose closed box holds the middle: one, or two
+            // across a grid line it lies on, per axis.
+            let near = |x: u64| {
+                let base = x / side * side;
+                [Some(base), (x == base && base >= side).then(|| base - side)]
+            };
+            for i in near(ms).into_iter().flatten() {
+                for j in near(mt).into_iter().flatten() {
+                    let Some((n, g)) = self.locals.get(&(level, i, j)) else {
+                        continue;
+                    };
+                    let grid = [i, i + side, j, j + side];
+                    let [a0, a1, b0, b1] = grid;
+                    if a0 <= s0
+                        && s1 <= a1
+                        && b0 <= t0
+                        && t1 <= b1
+                        && best.is_none_or(|(m, _, _)| *n < m)
+                    {
+                        best = Some((*n, grid, g));
+                    }
+                }
+            }
+        }
+        best.map(|(_, grid, g)| (grid, g))
+    }
 }
 
 impl<R: Rules> Cell<'_, R> {
     /// The sign of `g` at grid point `(s, t)` (zero counted positive), one value per point.
+    ///
+    /// A point in a square whose field was made again about it ([`Memo::locals`]) takes
+    /// that field's sign: the cell's is its rounding's there.
     fn sign(&self, memo: &mut Memo, s: u64, t: u64) -> bool {
-        *memo
-            .signs
-            .entry((s, t))
-            .or_insert_with(|| self.g.f.eval(s as f64 / SCALE, t as f64 / SCALE) >= 0.0)
+        if let Some(&x) = memo.signs.get(&(s, t)) {
+            return x;
+        }
+        let x = match memo.local(s, s, t, t) {
+            Some(([s0, s1, t0, _], g)) => {
+                let side = (s1 - s0) as f64;
+                g.f.eval((s - s0) as f64 / side, (t - t0) as f64 / side) >= 0.0
+            }
+            None => self.g.f.eval(s as f64 / SCALE, t as f64 / SCALE) >= 0.0,
+        };
+        memo.signs.insert((s, t), x);
+        x
     }
 
     /// The crossings of the segment `[a, b]` of the line `line` (grid units), along it.
@@ -1668,22 +1941,50 @@ impl<R: Rules> Cell<'_, R> {
         } else {
             [self.sign(memo, line, a), self.sign(memo, line, b)]
         };
-        let out = self.crossings(horizontal, line, a, b, ends);
+        // A segment in a square whose field was made again about it is read on that field
+        // (in the square's own unit square), as the square's arcs are.
+        let local = if horizontal {
+            memo.local(a, b, line, line)
+        } else {
+            memo.local(line, line, a, b)
+        };
+        let out = if let Some(([s0, s1, t0, _], g)) = local {
+            let side = (s1 - s0) as f64;
+            let (o_line, o_along) = if horizontal { (t0, s0) } else { (s0, t0) };
+            let at = [
+                (line - o_line) as f64 / side,
+                (a - o_along) as f64 / side,
+                (b - o_along) as f64 / side,
+            ];
+            self.crossings(g, horizontal, at, [a, b], ends)
+        } else {
+            let at = [line, a, b].map(|x| x as f64 / SCALE);
+            self.crossings(&self.g, horizontal, at, [a, b], ends)
+        };
         memo.segments.insert((horizontal, line, a, b), out.clone());
         out
     }
 
-    fn crossings(&self, horizontal: bool, line: u64, a: u64, b: u64, ends: [bool; 2]) -> Segment {
-        let c = line as f64 / SCALE;
+    /// The crossings of the segment `[a, b]` (grid units) of field `g`, which holds it at
+    /// `at`: the line and the segment's ends in `g`'s own unit square.
+    fn crossings(
+        &self,
+        g: &Bounded,
+        horizontal: bool,
+        at: [f64; 3],
+        [a, b]: [u64; 2],
+        ends: [bool; 2],
+    ) -> Segment {
+        let [c, ga, gb] = at;
         let (fa, fb) = (a as f64 / SCALE, b as f64 / SCALE);
         let full = if horizontal {
-            at_second(&self.g.f, c)
+            at_second(&g.f, c)
         } else {
-            at_first(&self.g.f, c)
+            at_first(&g.f, c)
         };
-        let e = restrict1(&full, fa, fb);
-        let (du, dv) = self.g.f.degrees();
-        let err = casteljau_err(&self.g, 2 * (du + dv));
+        let e = restrict1(&full, ga, gb);
+        let (du, dv) = g.f.degrees();
+        let err = casteljau_err(g, 2 * (du + dv));
         let parity = ends.first() != ends.last();
         let lo = e.iter().copied().fold(f64::INFINITY, f64::min);
         let hi = e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -2508,6 +2809,7 @@ impl Trace {
                 wk,
                 hess: None,
                 in_loop: false,
+                local: false,
             }],
             ..Self::default()
         }
@@ -2575,6 +2877,18 @@ impl Trace {
             Class::Coincident(o) => self.overlaps.extend(o),
             Class::Touch(n) => self.touches.push(((q.i, q.j, q.level), n)),
             Class::Node(b) => self.nodes.push((q, b)),
+            // The carried Hessian bounds are of the field it replaces: dropped.
+            Class::About(g, wk) => {
+                self.memo.add_local(&q, g.clone());
+                let q = Square {
+                    g,
+                    wk: Some(wk),
+                    hess: None,
+                    local: true,
+                    ..q
+                };
+                return self.take(cell, q, budget, stop);
+            }
             Class::Graph(over_s) => {
                 self.graph.push((q, over_s));
                 self.boxes.push(bbox);
@@ -2709,6 +3023,7 @@ fn split_into<R: Rules>(
             wk: q.wk.as_ref().map(|w| w.quarter(hu, hv)),
             hess,
             in_loop: q.in_loop || looped,
+            local: q.local,
         });
     }
     Ok(())
