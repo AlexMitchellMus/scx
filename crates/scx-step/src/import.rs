@@ -148,7 +148,9 @@ pub enum BuildError {
     /// accuracy to the body's, read against the body's size). Such a raise does not join
     /// the faces, it covers a band they leave open, and the body's volume would depend on
     /// how it is measured (PF1659: a can whose lid is 1.5 mm off its rim reads 250 pi or
-    /// 287.5 pi). Vertices are not held to it: a vertex's raise opens no band.
+    /// 287.5 pi). Vertices are not held to it: a vertex's raise opens no band. Nor is a gap
+    /// within the file's stated uncertainty (PF2029): that is no raise, but the accuracy the
+    /// file states for all its entities.
     GapPastBody {
         /// The `EDGE_CURVE`.
         entity: u64,
@@ -535,6 +537,22 @@ pub enum Note {
         edge: u64,
         /// Its two `VERTEX_POINT`s, as the file lists them.
         vertices: [u64; 2],
+    },
+    /// The edge's certified length is no more than the accuracy its certified gap from its
+    /// faces records (row PF2030): it is no edge at that accuracy (a body's finish refuses an
+    /// edge no longer than its reach), so, as [`Note::EdgeCollapsed`] at the zone, its two
+    /// `VERTEX_POINT`s are one vertex, under the lower entity number, and no loop uses it.
+    /// The edges that ended at the other vertex end at that one, their accuracies measured
+    /// there. The pin keeps such an edge at its tolerance, its check fails the part, and its
+    /// heal squeezes the edge (`heal_tolerance_defects`: "edges shorter than their tolerance
+    /// collapsed").
+    CollapsedWithinAccuracy {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// Its two `VERTEX_POINT`s, the one kept first.
+        vertices: [u64; 2],
+        /// The accuracy its gap recorded, mm.
+        accuracy: f64,
     },
     /// The face is narrower than the document's zone (a sliver, the pin's `slivers`): it is
     /// left out, its short edges' vertices made one and each pair of its long edges, certified
