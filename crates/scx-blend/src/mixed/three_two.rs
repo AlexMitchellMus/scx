@@ -1563,7 +1563,7 @@ fn rib(
 /// the cross round (the pin's `cross_uses_convex_fillet`), and one [`after`] continues past
 /// `V` ([`unblended`]: a line, a conic between analytic faces, or a free-form meeting traced
 /// on); the concave round a cylinder along a line or a torus along an arc; the common face
-/// a plane, or a cylinder along a cylinder concave round. Decided from the asked plan
+/// a plane, or a cylinder along a cylinder concave round or about a torus one's axis. Decided from the asked plan
 /// before either pass is drawn; any other split corner keeps
 /// [`ThreeTwoStep::SplitAcrossPasses`].
 pub(crate) fn splits_buildable(
@@ -1598,12 +1598,12 @@ pub(crate) fn splits_buildable(
         (Some(Bend::Convex), Some(Bend::Concave)) => edges[1],
         _ => return Ok(false),
     };
-    // the concave round a cylinder (with its axis) or a torus (`None`)
-    let Some(axis) = crate::runout::run_of(plan, concave)
+    // the concave round a cylinder or a torus: its axis, through its origin
+    let Some((torus, axis, origin)) = crate::runout::run_of(plan, concave)
         .and_then(|(r, _)| r.exact())
         .and_then(|s| match s.surface() {
-            Surface::Cylinder(c) => Some(Some(c.frame().z())),
-            Surface::Torus(_) => Some(None),
+            Surface::Cylinder(c) => Some((false, c.frame().z(), c.frame().origin())),
+            Surface::Torus(t) => Some((true, t.frame().z(), t.frame().origin())),
             _ => None,
         })
     else {
@@ -1615,12 +1615,21 @@ pub(crate) fn splits_buildable(
     let Some(top) = f0.iter().copied().find(|f| f1.contains(f)) else {
         return Ok(false);
     };
-    // T a plane, or a cylinder along the finished round (its rail on T a ruling, which
-    // `after` crosses in the plane through the ruling and T's axis)
+    // T a plane, or a cylinder along a cylinder finished round (its rail on T a ruling,
+    // which `after` crosses in the plane through the ruling and T's axis), or about a torus
+    // finished round's axis (its rail on T a circle about the axis, which `after` crosses
+    // with the convex round's ruling in closed form)
     match surface(body, top) {
         Some(Surface::Plane(_)) => {}
-        Some(Surface::Cylinder(t))
-            if axis.is_some_and(|a| t.frame().z().as_vec().cross(a.as_vec()).length() <= size) => {}
+        Some(Surface::Cylinder(t)) => {
+            let a = t.frame().z().as_vec();
+            let along = a.cross(axis.as_vec()).length() <= size;
+            let off = origin - t.frame().origin();
+            let on_axis = (off - a * off.dot(a)).length() <= size;
+            if !(along && (!torus || on_axis)) {
+                return Ok(false);
+            }
+        }
         _ => return Ok(false),
     }
     // Eu sharp and convex: the pin's cross round is then the concave one
@@ -1648,7 +1657,8 @@ pub(crate) fn splits_buildable(
 /// re-ends at `fv1`. Only the shape [`splits_buildable`] passes reaches here: a cylinder or a
 /// torus for the finished round, `T` a plane, or a cylinder along a cylinder round (its rail
 /// on `T` a ruling, the convex round's rail crossed in the plane through the ruling and
-/// `T`'s axis).
+/// `T`'s axis) or about a torus round's axis (its rail on `T` a circle about the axis, the
+/// convex round's ruling crossed with the circle's plane).
 ///
 /// # Errors
 ///
@@ -1794,6 +1804,13 @@ pub(crate) fn after(
     if frame.is_some_and(|frame| flat(&t_curve, &frame, tol).is_none()) {
         return Err(no_fv1());
     }
+    // on a cylinder T about a torus finished round's axis: the finished round's rail on T a
+    // circle about the axis, the convex round's a ruling, crossing where the ruling meets
+    // the circle's plane
+    let about_axis = match (frame, &t_curve, &re.on_top.curve) {
+        (None, Curve::Circle(k), Curve::Line(r)) => Some((*k, *r)),
+        _ => None,
+    };
     let fv1 = if let Some((frame, fc, fe)) = flats {
         let mut fv1s: Vec<Point3> = crossings(fc, fe)
             .into_iter()
@@ -1802,6 +1819,19 @@ pub(crate) fn after(
             .collect();
         fv1s.sort_by(|a, b| (*a - wp).length().total_cmp(&(*b - wp).length()));
         *fv1s.first().ok_or_else(no_fv1)?
+    } else if let Some((k, r)) = about_axis {
+        let (c, n) = (k.frame().origin(), k.frame().z().as_vec());
+        let den = r.direction().dot(n);
+        if !den.is_finite() || den == 0.0 {
+            return Err(no_fv1());
+        }
+        let p = r.origin() + r.direction() * ((c - r.origin()).dot(n) / den);
+        if ((p - c).length() - k.radius().mm()).abs() > tol
+            || !inside(&(t_curve.clone(), t_over), p, tol)
+        {
+            return Err(no_fv1());
+        }
+        p
     } else {
         let Curve::Line(line) = &t_curve else {
             return Err(no_fv1());
