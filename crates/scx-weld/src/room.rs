@@ -14,7 +14,7 @@
 
 use core::f64::consts::{PI, TAU};
 
-use scx_brep::{EdgeId, EdgeShape, Face};
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
 use scx_num::fmath;
@@ -116,15 +116,18 @@ fn periodic(t: f64, lo: f64, hi: f64, out: &mut Vec<f64>) {
     }
 }
 
-/// The room on `face` beside the joint `joint` (the module docs): the least `w` a trim
-/// reaches in the slab, or infinity where none rises into the face there.
+/// The room on `faces` beside the joint `joint` (the module docs): the least `w` a trim
+/// reaches in the slab, or infinity where none rises into the faces there. `faces` is the
+/// joint's face, then the faces it continues into on its plane past a split
+/// ([`crate::onward`], the pin's `continuing_faces`, #27211): an edge between two of them is
+/// inside the strip's face, not its boundary, and is not read.
 ///
 /// # Errors
 ///
 /// [`BeadUnsupported::TrimKind`] for a trim that is not a line, a circle or an ellipse;
 /// [`BeadError::Exhausted`], one unit per trim read.
 pub(crate) fn room(
-    face: Face<'_>,
+    faces: &[Face<'_>],
     joint: &[EdgeId],
     strip: &Strip,
     excused: &[WallCut],
@@ -133,9 +136,14 @@ pub(crate) fn room(
     let mut room = f64::INFINITY;
     let mut cuts = Vec::new();
     let mut turns = Vec::new();
-    for u in face.uses() {
+    let between = |e: EdgeId, of: FaceId| {
+        faces
+            .iter()
+            .any(|g| g.id() != of && g.uses().any(|u| u.edge().id() == e))
+    };
+    for (face, u) in faces.iter().flat_map(|&f| f.uses().map(move |u| (f, u))) {
         let edge = u.edge();
-        if joint.contains(&edge.id()) {
+        if joint.contains(&edge.id()) || (faces.len() > 1 && between(edge.id(), face.id())) {
             continue;
         }
         budget.charge(1)?;
@@ -326,7 +334,7 @@ mod tests {
             approx: doc.resolution().approx().mm(),
         };
         let mut budget = Budget::unlimited();
-        let got = room(cap, &[joint], &strip, &[], &mut budget).unwrap();
+        let got = room(&[cap], &[joint], &strip, &[], &mut budget).unwrap();
         let want = 9.0 - 50.0_f64.sqrt();
         assert!((got - want).abs() < 1e-12, "{got} {want}");
         // One unit per trim read: the three trims besides the joint.

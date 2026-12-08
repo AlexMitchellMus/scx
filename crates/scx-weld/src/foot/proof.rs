@@ -1439,6 +1439,7 @@ mod tests {
             solid_front: false,
             leg: 5.0,
             form: None,
+            onward: Arc::default(),
         };
         Joint {
             edge: Some(EdgeId::from_raw(0)),

@@ -270,7 +270,7 @@ impl Joint<'_> {
             };
             match self.foot(i, root, tangent, 0.5 * z, None, budget, cx)? {
                 Ok((p, uv, r)) => {
-                    if Self::toe_off_face(sup, uv) {
+                    if Self::toe_off_any(sup, uv, p, budget, cx)? {
                         return Ok(Strip::Off(p));
                     }
                     root_uv = root_uv.or(Some(r));
@@ -311,16 +311,25 @@ impl Joint<'_> {
         let seam = self
             .meets_across_seam(spans)
             .then_some([lo, hi, self.gap()]);
-        // the face's boundary edges, each with how many uses it has in the face's loops
+        // the boundary edges of the face and of the faces it runs on onto past a split
+        // ([`Joint::onward_of`], #27211), each with how many uses it has in their loops: an
+        // edge between two of them has two, as a seam has, and is inside the strip's face
+        let onward = Self::onward_of(sup, budget, cx)?;
+        let faces: Vec<_> = core::iter::once(face)
+            .chain(onward.iter().filter_map(|&g| sup.body.face(g)))
+            .collect();
         let mut edges: Vec<(EdgeId, usize)> = Vec::new();
-        for u in face.uses() {
+        for u in faces.iter().flat_map(|f| f.uses()) {
             let e = u.edge().id();
             match edges.iter_mut().find(|(f, _)| *f == e) {
                 Some((_, uses)) => *uses += 1,
                 None => edges.push((e, 1)),
             }
         }
-        let face_pad = face.accuracy().map_or(zone, |a| a.length().mm().max(zone));
+        let face_pad = faces
+            .iter()
+            .map(|f| f.accuracy().map_or(zone, |a| a.length().mm().max(zone)))
+            .fold(zone, f64::max);
         let mut band = Band {
             i,
             z,
