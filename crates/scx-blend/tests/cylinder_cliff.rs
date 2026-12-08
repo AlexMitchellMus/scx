@@ -15,8 +15,8 @@
 //! the edge runs outside the wall's circle, so the ball lies `10 + r` from the axis, its foot
 //! below the bottom past `r = 2.5`.
 //!
-//! A chamfer on the wall is the chord between the same ball's feet, and a chord-width round the
-//! ball whose feet lie that far apart (the pin builds the same volumes).
+//! A chamfer on the wall is measured along it, the chord round its circle (pin #25592), and a
+//! chord-width round the ball whose feet lie that far apart (the pin builds the same volumes).
 
 #![allow(
     clippy::unwrap_used,
@@ -246,29 +246,41 @@ fn angle(c: Point2, p: Point2, near: f64) -> f64 {
 }
 
 /// The volume of the bar whose wall is the circle about `(o, 2)` once its top edge at the
-/// wall is taken off by the section through the feet of the ball of radius `r`: the chord
-/// between them (`chord`) or the ball's arc. A foot on the wall below the bottom is the
-/// round of [`rounded`]; for the chord, the line runs to the bottom and the bottom on to the
-/// wall.
-fn taken_off(o: f64, r: f64, chord: bool) -> f64 {
+/// wall is rounded by the ball of radius `r`: its arc between its feet, or, for a foot on the
+/// wall below the bottom, the round of [`rounded`].
+fn taken_off(o: f64, r: f64) -> f64 {
     let t0 = if o > 0.0 { PI } else { 0.0 };
     let tw = t0 + o.signum() * fmath::asin(0.2);
     let whole = 30.0 + arc(o, 10.0, t0, tw);
     let (c, p, f) = ball(o, r);
+    if f.y < 0.0 {
+        return rounded(o, r);
+    }
     let edge = Point2::new(0.0, 2.0);
     let axis = Point2::new(o, 2.0);
+    let taken = line(edge, p)
+        + arc(c.x, r, PI / 2.0, angle(c, f, PI / 2.0))
+        + arc(o, 10.0, angle(axis, f, t0), t0);
+    10.0 * (whole - taken.abs())
+}
+
+/// The volume of the bar whose wall is the circle about `(o, 2)` once its top edge at the
+/// wall is chamfered `d`, measured on each face: `d` along the top to `(d, 2)`, and the chord
+/// `d` round the wall's circle, a turn of `2 asin(d / 20)` about its axis. The chamfer is the
+/// line between the two feet; a foot on the wall below the bottom puts it on the wall
+/// continued, and the line runs to the bottom and the bottom on to the wall.
+fn chamfered_off(o: f64, d: f64) -> f64 {
+    let t0 = if o > 0.0 { PI } else { 0.0 };
+    let tw = t0 + o.signum() * fmath::asin(0.2);
+    let whole = 30.0 + arc(o, 10.0, t0, tw);
+    let t = t0 + o.signum() * 2.0 * fmath::asin(d / 20.0);
+    let f = Point2::new(o + 10.0 * fmath::cos(t), 2.0 + 10.0 * fmath::sin(t));
+    let (edge, p) = (Point2::new(0.0, 2.0), Point2::new(d, 2.0));
     let taken = if f.y >= 0.0 {
-        let mid = if chord {
-            line(p, f)
-        } else {
-            arc(c.x, r, PI / 2.0, angle(c, f, PI / 2.0))
-        };
-        line(edge, p) + mid + arc(o, 10.0, angle(axis, f, t0), t0)
-    } else if chord {
+        line(edge, p) + line(p, f) + arc(o, 10.0, t, t0)
+    } else {
         let x = Point2::new(p.x + (f.x - p.x) * (-p.y) / (f.y - p.y), 0.0);
         line(edge, p) + line(p, x) + line(x, Point2::new(low(o), 0.0)) + arc(o, 10.0, tw, t0)
-    } else {
-        return rounded(o, r);
     };
     10.0 * (whole - taken.abs())
 }
@@ -310,25 +322,25 @@ fn takes_off(body: &Brep, o: f64, size: &Size, section: Section, want: f64, pin:
     );
 }
 
-/// An equal chamfer on the bar and the bored bar is the chord between the feet of the ball
-/// of radius the setback across the square wedge (`d tan 45°`), its foot on the wall's
-/// circle: on the wall, and past the bottom (the wall continued, cut at the bottom). The
-/// pin builds the same volumes (to 1e-12).
+/// An equal chamfer on the bar and the bored bar is measured on each face, `d` along the top
+/// and the chord `d` round the wall's circle ([`chamfered_off`]): on the wall, and past the
+/// bottom (the wall continued, cut at the bottom). The pin builds the same volumes (to 1e-12;
+/// pin `ba1011fe0d`, #25592, with all its fixes on).
 #[test]
 fn a_chamfer_on_a_cylinder_wall_ends_on_the_wall() {
     let cases = [
-        (10.0, 1.5, 283.78169140401985),
-        (10.0, 1.9, 273.22817322825983),
-        (10.0, 3.0, 239.14021704740867),
-        (10.0, 4.0, 198.3869910099907),
-        (-10.0, 3.0, 272.3160084678767),
-        (-10.0, 4.0, 258.5046584300227),
+        (10.0, 1.5, 287.15850930690937),
+        (10.0, 1.9, 280.11704691700237),
+        (10.0, 3.0, 257.19453907242183),
+        (10.0, 4.0, 236.32993161855447),
+        (-10.0, 3.0, 263.26319992151247),
+        (-10.0, 4.0, 244.49489742783277),
     ];
     let (bar, bore) = (bar(false), bored());
     for (o, d, pin) in cases {
         let body = if o > 0.0 { &bar } else { &bore };
         let size = Size::Chamfer(Chamfer::Equal(mm(d)));
-        takes_off(body, o, &size, Section::Chord, taken_off(o, d, true), pin);
+        takes_off(body, o, &size, Section::Chord, chamfered_off(o, d), pin);
     }
 }
 
@@ -348,7 +360,7 @@ fn a_chord_width_on_a_cylinder_wall_puts_its_feet_that_far_apart() {
     let (bar, bore) = (bar(false), bored());
     for (o, w, pin) in cases {
         let body = if o > 0.0 { &bar } else { &bore };
-        let want = taken_off(o, width_ball(o, w), false);
+        let want = taken_off(o, width_ball(o, w));
         takes_off(
             body,
             o,

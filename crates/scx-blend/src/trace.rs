@@ -33,7 +33,6 @@ use scx_surface::blend::{
 use scx_surface::{Cone, Surface};
 
 use crate::TraceError;
-use crate::angle;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
@@ -1015,9 +1014,19 @@ fn trace_links(
     let mut restarted = Vec::new();
     let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
     let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
-    let (measured, retried) = (unfolded.value, unfolded.retried);
+    let (mut measured, retried) = (unfolded.value, unfolded.retried);
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, size);
+    let edges: Vec<EdgeId> = links.iter().map(super::chain::Link::edge).collect();
+    crate::chamfer_section::on_chain(
+        body,
+        &edges,
+        &sizes,
+        section,
+        rims,
+        &mut measured,
+        tolerance.mm(),
+    )?;
     let size_of = |e: EdgeId| {
         links
             .iter()
@@ -1716,7 +1725,7 @@ impl LinkAsk<'_, '_> {
             self.body,
             self.rims,
             self.e,
-            self.m,
+            &self.m,
             first,
             from_join,
             self.joins,
@@ -1886,15 +1895,23 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         };
         let measured = crate::chain::measure_chain(body, chain, size.scale().mm(), budget, stop);
         let unfolded = crate::wedge::unfold(body, chain, size, section, measured, budget)?;
-        let Some(m) = unfolded.value.first().copied() else {
+        let mut measured = unfolded.value;
+        let sizes = chain.link_sizes(body, size);
+        let edges: Vec<EdgeId> = chain.links().iter().map(super::chain::Link::edge).collect();
+        crate::chamfer_section::on_chain(
+            body,
+            &edges,
+            &sizes,
+            section,
+            self.rims,
+            &mut measured,
+            self.tolerance.mm(),
+        )?;
+        let Some(m) = measured.first().copied() else {
             return Ok(None);
         };
         let (joins, beside) = link_context(body, chain, 0, *link)?;
-        let size = chain
-            .link_sizes(body, size)
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| size.clone());
+        let size = sizes.into_iter().next().unwrap_or_else(|| size.clone());
         Ok(Some(Retried {
             value: LinkAsk {
                 body,
@@ -2408,7 +2425,7 @@ fn run<R: Reach>(
     body: &Brep,
     rims: &closed::Rims<'_>,
     e: EdgeId,
-    m: crate::chain::Measured,
+    m: &crate::chain::Measured,
     first: Option<f64>,
     from_join: bool,
     joins: [Option<VertexId>; 2],
@@ -2469,17 +2486,9 @@ fn run<R: Reach>(
         }
         _ => None,
     };
-    // a distance and angle beside a curved face ends on that face (row BL30)
-    let true_feet = match *asked {
-        Size::Chamfer(Chamfer::DistanceAngle {
-            distance,
-            angle,
-            along,
-        }) if section == Section::Chord => {
-            angle::true_feet(body, e, &reading, sides, distance, angle, along)?
-        }
-        _ => None,
-    };
+    // a chamfer measured on its faces' curves, where its chain takes that (row PF2094,
+    // crate::chamfer_section; a distance and angle beside a curved face ends on it, row BL30)
+    let curved = if cusp.is_none() { m.curved } else { None };
     // a chamfer's setback below the smallest size a round builds puts its rail on the edge
     // within the zone: refused naming it, before its offsets are read (which may fold), the
     // given distances as they are (a knife edge's too) and an angle's or a chord's at the
@@ -2496,9 +2505,7 @@ fn run<R: Reach>(
         let setbacks = match asked.held(e, reading.faces) {
             Ok(Some(held)) => Some(held.map(Length::mm)),
             // a distance and angle beside a curved face: its true feet's setbacks
-            Ok(None) if cusp.is_none() && true_feet.is_some() => {
-                true_feet.as_ref().map(|t| t.at.setbacks)
-            }
+            Ok(_) if curved.is_some() => curved.map(|c| c.setbacks),
             Ok(None) if cusp.is_none() => asked
                 .setbacks(e, reading.faces, m.wedge.unwrap_or(theta))
                 .ok()
@@ -2515,10 +2522,14 @@ fn run<R: Reach>(
             }));
         }
     }
-    let at = match (cusp, law, true_feet) {
+    let at = match (cusp, law, curved) {
         (Some(at), _, _) => at,
         (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        (None, None, Some(t)) => t.at,
+        (None, None, Some(c)) => crate::size::AtWedge {
+            size: DefSize::Offsets(c.offsets.map(Length::from_mm)),
+            offsets: c.offsets,
+            setbacks: c.setbacks,
+        },
         // a chamfer's sizes are turned into offsets once, at its chain's wedge (row BL54a)
         (None, None, None) => asked
             .at_wedge(e, reading.faces, m.wedge.unwrap_or(theta), section)
@@ -2527,7 +2538,7 @@ fn run<R: Reach>(
     // a round's setbacks only seed its first station; where the chain's wedge (a chamfer's
     // measure, row BL54a) is not the link's own, the feet at its own wedge seed it again
     // should the first seeds not solve (`march_run`)
-    let own_nears = match (section, law, true_feet, m.wedge) {
+    let own_nears = match (section, law, curved, m.wedge) {
         (Section::Circle, None, None, Some(wedge)) if cusp.is_none() && wedge != theta => asked
             .at_wedge(e, reading.faces, theta, section)
             .ok()
@@ -2600,8 +2611,8 @@ fn run<R: Reach>(
         let uv = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let w = reading.into.get(k).copied().unwrap_or(b0);
         let d = at.setbacks.get(k).copied().unwrap_or(d_hi);
-        let near = match true_feet {
-            Some(t) => t.feet.get(k).copied().unwrap_or(reading.p),
+        let near = match curved {
+            Some(c) => c.feet.get(k).copied().unwrap_or(reading.p),
             None => reading.p + w * d,
         };
         budget.charge(1)?;
@@ -2709,15 +2720,11 @@ fn run<R: Reach>(
             cause: BlendError::BallsFold { radius },
         });
     }
-    // the true chamfer's offsets hold along the edge only in a class that keeps the section
-    // rigid (crate::angle)
-    if true_feet.is_some() && seed_blend.exact().is_none() {
-        return Err(size_err(SizeError::AngleNotHeld { edge: e }));
-    }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
     // every station only in the pin's stationwise case: the chain's planar wedges conflict and
     // the asked setbacks are equal (80 "BL54c as built")
     if cusp.is_none()
+        && curved.is_none()
         && let Some(held @ [first, second]) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
         && m.conflicting
@@ -3308,7 +3315,7 @@ fn run<R: Reach>(
         _ => &[],
     };
     let on_face = |k: usize| tracer.past.get(k) == Some(&false);
-    if !neighbours || !slots.iter().any(|&k| on_face(k)) || true_feet.is_some() || law.is_some() {
+    if !neighbours || !slots.iter().any(|&k| on_face(k)) || curved.is_some() || law.is_some() {
         return traced;
     }
     let start = neighbour::Start {

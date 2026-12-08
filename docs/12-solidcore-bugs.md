@@ -31,6 +31,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
 - [`shell-of-hollow-body-fills-its-void`](#shell-of-hollow-body-fills-its-void): shelling a body that already has a void fills the void in.
 - [`distance-angle-chamfer-foot-on-tangent-plane`](#distance-angle-chamfer-foot-on-tangent-plane): a distance-and-angle chamfer beside a curved face ends on the face's tangent plane, not on the face.
+- [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback): where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.
 - [`turned-over-chamfers-at-a-seam-built-together`](#turned-over-chamfers-at-a-seam-built-together): a slot's rim and a post's foot chamfered together come out too big where the post's seam meets them.
 - [`blend-end-wall-by-order-round-the-vertex`](#blend-end-wall-by-order-round-the-vertex): where a blend ends at two walls, the answer depends on the order of the edges round the vertex, so a body and its mirror image differ.
 - [`round-end-past-step-gains-volume`](#round-end-past-step-gains-volume): a round ending on a notched step comes out bigger than the body it rounds.
@@ -377,9 +378,20 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: a 45° chamfer where a ball meets a plate, on a hemisphere's rim, or on a capped frustum.
 - Truth: closed-form volumes. Ball on plate, by the second distance: 1552.99397. Hemisphere: 248.05368 by the first distance, 213.87539 by the second.
 - solidcore: the second foot is off the surface. Relative volume errors run from 2e-3 to 5e-1 over the 13 benchmark cases.
-- scx: right, or refuses (`AngleNotHeld`, `AlongCurved`) where the angle cannot be held along the edge.
+- scx: right, or refuses (`AngleNotHeld`) where the angle cannot be held along the edge.
 - Evidence: `crates/scx-blend/tests/chamfer_angle.rs`; research 74 §79; research 80, "BL30 as built".
-- Seen: earlier pin. The current source still measures the wedge at the edge's middle (`wedge_at_middle`); not run again.
+- Seen: pin 303f928276 and earlier. Fixed in the pin at #25592 (pin ba1011fe0d): a distance on a face that curves in the section is measured along it, and the angle against the tangent at the foot. scx ports that (`crate::chamfer_section`, row `PF2094`); see [`chamfer-section-straight-fallback`](#chamfer-section-straight-fallback) for where the two still part.
+
+### `chamfer-section-straight-fallback`
+
+**Where no chamfer of the asked sizes fits the faces' curves, the pin builds one measured on the straight section instead.**
+
+- Input: a chamfer whose faces' section is exactly a circle or a line (pin #25592's `exact_section`), at sizes for which the chamfer's line misses the curved face, or its feet fold past each other, or a setback is longer than the face's circle is across. The solver's own case: a flat face beside one curving away at curvature 10, a distance with an angle of 0.5 (`crates/scx-blend/src/chamfer_section.rs`, `sizes_with_no_chamfer_on_the_section_are_not_refused_here`).
+- Truth: there is no chamfer of those sizes measured on the faces: the line from the first foot at the asked angle never meets the second face's circle.
+- solidcore: `chamfer_section::offsets` gives `NoChamfer` and `prepare_chamfers_along` falls back to the straight section's offsets, so the body has a chamfer whose distances are not the ones asked (and, at a distance and angle, whose angle is not either).
+- scx: refuses by name: `SizeError::AngleMissesFace` where the line misses the face, `SizeError::NoSectionChamfer` otherwise (coordinator ruling, 12-08, on `PF2094`).
+- Evidence: the unit test above; the t_fillets cases that part are listed in its DIFFERS block under `PF2094` once the re-pin to ba1011fe0d lands.
+- Seen: pin ba1011fe0d.
 
 ### `shell-notch-wall-ends-at-step`
 

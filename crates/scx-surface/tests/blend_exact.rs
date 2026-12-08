@@ -688,3 +688,51 @@ fn a_tilted_boss_is_its_torus() {
     assert!((t.minor().mm() - 1.0).abs() < 1e-12, "{t:?}");
     assert!(t.frame().origin().distance(o + a) < 1e-12, "{t:?}");
 }
+
+/// The pin's `the_section_is_exact_where_both_faces_share_a_turn_or_a_slide` (#25592, its
+/// `exact_section`; here `sections_exact`, row `PF2094`): at a circle edge of radius 2 at
+/// `z = 5`, a cylinder about z with a plane square to it, a cone or a sphere about the same
+/// axis, and a sphere with any plane, share a turn; at a line edge along z at `x = 2`, the
+/// cylinder and a plane along z share a slide. Not a slanted plane (an ellipse), a sphere off
+/// the axis, an axis tilted by 1e-3, or a cone at a line edge.
+#[test]
+fn the_section_is_exact_where_both_faces_share_a_turn_or_a_slide() {
+    use scx_surface::blend::sections_exact;
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let rim = Point3::new(2.0, 0.0, 5.0);
+    let wall = cylinder(Point3::ORIGIN, z, 2.0, Sense::Forward);
+    let flat = |n: Vec3| plane(rim, n * (1.0 / n.length()));
+    let ball = |c: Point3| {
+        Surface::Sphere(Sphere::new(at(c, z), mm((rim - c).length()), Sense::Forward).unwrap())
+    };
+    let cone = Surface::Cone(
+        Cone::new(
+            at(Point3::new(0.0, 0.0, 5.0), z),
+            mm(2.0),
+            0.3,
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let exact = |a: &Surface, b: &Surface| sections_exact([a, b], [rim, rim]);
+    assert!(exact(&wall, &flat(z)));
+    assert!(exact(&cone, &flat(-z)));
+    assert!(exact(&wall, &ball(Point3::new(0.0, 0.0, 7.0))));
+    assert!(exact(
+        &ball(Point3::new(1.0, 1.0, 1.0)),
+        &flat(Vec3::new(1.0, 2.0, 3.0))
+    ));
+    assert!(!exact(&wall, &flat(Vec3::new(0.0, 0.6, 0.8))));
+    assert!(!exact(&wall, &ball(Point3::new(0.1, 0.0, 7.0))));
+    let tilted = cylinder(
+        Point3::ORIGIN,
+        Vec3::new(1e-3, 0.0, 1.0),
+        2.0,
+        Sense::Forward,
+    );
+    assert!(!exact(&wall, &tilted));
+    // the line edge: the same point, along z
+    assert!(exact(&wall, &flat(Vec3::new(1.0, 0.0, 0.0))));
+    assert!(exact(&flat(Vec3::new(0.0, 1.0, 0.0)), &wall));
+    assert!(!exact(&cone, &flat(Vec3::new(1.0, 0.0, 0.0))));
+}

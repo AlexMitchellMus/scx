@@ -122,19 +122,21 @@ fn split_disc_rim_chamfered(both: bool) -> Brep {
 
 /// #26203 (`a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends`): a chamfer or round
 /// on either straight edge, at x = -25 and at x = 25, takes off the pin test's closed form to
-/// 1e-8 mm^3 and leaves one solid. Both blends roll on the plane and the cylinder at the edge:
-/// the spine at `d` from both, the rails its feet; a chamfer cuts the chord between them, a
-/// round the arc about it.
+/// 1e-8 mm^3 and leaves one solid. The round rolls on the plane and the cylinder at the edge:
+/// the spine at `d` from both, the rails its feet, the arc about it. The chamfer's feet are the
+/// straight distance `d` from the edge on each face (row `PF2094`, the pin's #25592, whose
+/// test's closed forms moved with it): `(25 - d, 0)` on the plane and the chord `d` round the
+/// cylinder, a turn of `2 asin(d / 50)`; it cuts the chord between them.
 #[test]
 fn a_split_disc_edge_blend_runs_past_the_rim_cones_at_its_ends() {
     let mut failed = Vec::new();
     for x in [-25.0, 25.0] {
         for (both, chamfer, d, removed) in [
-            (false, true, 0.4, 0.750_734_155_6),
-            (true, true, 0.4, 0.679_610_555_9),
-            (false, true, 0.5, 1.185_465_532_9),
-            (false, true, 2.0, 22.110_017_334_1),
-            (true, true, 2.0, 21.190_304_232_3),
+            (false, true, 0.4, 0.732_605_918_7),
+            (true, true, 0.4, 0.663_104_063_5),
+            (false, true, 0.5, 1.149_630_105_2),
+            (false, true, 2.0, 19.412_855_411_6),
+            (true, true, 2.0, 18.574_922_451_9),
             (true, false, 0.4, 0.288_027_579_4),
             (false, false, 0.5, 0.504_564_681_1),
             (false, false, 2.0, 9.243_631_012_4),

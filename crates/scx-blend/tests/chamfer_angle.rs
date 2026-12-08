@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Distance-and-angle chamfers whose other face is curved end on that face (row `BL30`; the
-//! pin's do not: `bug:distance-angle-chamfer-foot-on-tangent-plane`).
+//! pin's did not before its #25592: `bug:distance-angle-chamfer-foot-on-tangent-plane`), and a
+//! distance along a curved face is its chord (row `PF2094`, `crate::chamfer_section`).
 //!
 //! Each rim below is a circle on an axis, between a face whose meridian is a line (a plane
 //! square to the axis, or a cone on it: the face the distance and angle are measured on)
@@ -17,6 +18,10 @@
 //!
 //! Each built body passes the check as a solid and the contract, repeats bit for bit, and has
 //! the closed form's volume to `1e-9` relative.
+//!
+//! The last three are the pin's own #25592 tests: an equal chamfer of a cylinder meeting a
+//! sphere and of a sphere's rim through its poles, each measured along both faces, and one on
+//! two crossing pipes, which share no turn or slide and keep the straight section.
 
 #![allow(
     clippy::unwrap_used,
@@ -359,12 +364,161 @@ fn a_straight_edge_beside_a_cylinder_chamfer_ends_on_the_cylinder() {
     close(got, want, 1e-9);
 }
 
-/// Measured along the ball, the distance has no settled reading: refused by name.
+/// Measured along the ball (row `PF2094`, the pin's #25592): the distance is the straight
+/// line from the rim to its foot on the ball, the chord `d` of the meridian circle, a turn of
+/// `t = 2 asin(d / 10)` to `f = 5 (cos t, sin t)`, and the angle is to the ball's tangent
+/// there. The chamfer's line runs from `f` along `(sin(t - θ), -cos(t - θ))` (back towards
+/// the rim, turned `θ` in) to the base at `a`.
 #[test]
-fn a_distance_along_the_ball_is_refused_by_name() {
+fn a_distance_along_the_ball_is_its_chord() {
     let body = hemisphere();
     let rim = circle(&body, 5.0, 0.0);
     let cap = face_of(&body, rim[0], |s| matches!(s, Surface::Sphere(_)));
-    let err = run(&body, &asks(rim, 1.0, 45.0, cap)).unwrap_err();
-    assert!(err.contains("AlongCurved"), "{err}");
+    for (d, deg) in [(1.0, 45.0), (2.0, 30.0)] {
+        let t = 2.0 * fmath::asin(d / 10.0);
+        let (st, ct) = fmath::sin_cos(t);
+        let f = (5.0 * ct, 5.0 * st);
+        let (sk, ck) = fmath::sin_cos(t - f64::to_radians(deg));
+        let lambda = f.1 / ck;
+        let a = (f.0 + lambda * sk, 0.0);
+        let want = 2.0 / 3.0 * PI * 125.0 - ring(a, (5.0, 0.0), f, (0.0, 0.0), 5.0);
+        let got = vol(&built(&body, &asks(rim.clone(), d, deg, cap)));
+        close(got, want, 1e-9);
+    }
+}
+
+// ---------------------------------------------------------------- the pin's #25592 tests
+
+fn equal(edges: Vec<EdgeId>, d: f64) -> [BlendAsk; 1] {
+    [BlendAsk {
+        edges,
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    }]
+}
+
+/// The pin's `a_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces`: the
+/// ball of radius 15 cut by the coaxial cylinder of radius 10, the wall meeting the cap at the
+/// circle at height `h = sqrt(125)`. The chamfer of 2 is 2 down the wall, to `(10, h - 2)`,
+/// and the chord 2 round the sphere's meridian, a turn of `2 asin(2 / 30)` from the edge; the
+/// line between the two feet turned about the axis takes off [`ring`]. The old definition, of
+/// the point 2 off both faces, gives a volume far from it (checked here from the same closed
+/// form).
+#[test]
+fn a_chamfer_of_a_cylinder_meeting_a_sphere_is_measured_along_both_faces() {
+    let (r, rho, d) = (15.0_f64, 10.0_f64, 2.0_f64);
+    let h = (r * r - rho * rho).sqrt();
+    let doc = Document::default();
+    let wall = cylinder(
+        &at(0.0, 0.0, -20.0),
+        mm(rho),
+        mm(40.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let big = sphere(&Frame::WORLD, mm(r), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let body = op(&wall, &big, BooleanOp::Intersect);
+    let cap = |height: f64| PI * height * height * (3.0 * r - height) / 3.0;
+    let whole = PI * rho * rho * 2.0 * h + 2.0 * cap(r - h);
+    close(vol(&body), whole, 1e-9);
+    let edge = (rho, h);
+    let taken = |a: P, f: P| ring(a, edge, f, (0.0, 0.0), r);
+    let b = fmath::asin(rho / r) - 2.0 * fmath::asin(d / (2.0 * r));
+    let along = taken((rho, h - d), (r * fmath::sin(b), r * fmath::cos(b)));
+    let c = (rho - d, ((r - d) * (r - d) - (rho - d) * (rho - d)).sqrt());
+    let offsets = taken((rho, c.1), (r * c.0 / (r - d), r * c.1 / (r - d)));
+    assert!((along - offsets).abs() > 1e-3 * along, "{along} {offsets}");
+    let rim = circle(&body, rho, h);
+    assert!(!rim.is_empty());
+    close(vol(&built(&body, &equal(rim, d))), whole - along, 1e-9);
+}
+
+/// The pin's `a_chamfer_of_a_rim_through_a_spheres_poles_is_measured_along_the_sphere`: a
+/// ball of radius 10 centred on a plate's top face, its poles on the face (its axis along x,
+/// then y), added as a nub or taken as a socket. The rim's chamfer of 1 is 1 along the plate
+/// and the chord 1 round the ball, a turn `t = 2 asin(1 / 20)`, wherever the rim's edges end:
+/// it adds (or takes off) the ring of the corner `(10, 0)` and the feet `(11, 0)` and
+/// `(10 cos t, ±10 sin t)`, turned about the axis square to the plate.
+#[test]
+fn a_chamfer_of_a_rim_through_a_sphere_s_poles_is_measured_along_the_sphere() {
+    let (r, d) = (10.0_f64, 1.0_f64);
+    let t = 2.0 * fmath::asin(d / (2.0 * r));
+    let doc = Document::default();
+    let plate = scx_make::block(
+        &at(-20.0, -20.0, -15.0),
+        [mm(40.0), mm(40.0), mm(15.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
+        let frame = Frame::new(Point3::ORIGIN, axis, Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let ball = sphere(&frame, mm(r), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        for (how, side) in [(BooleanOp::Union, 1.0), (BooleanOp::Subtract, -1.0)] {
+            let body = op(&plate, &ball, how);
+            let rim = circle(&body, r, 0.0);
+            assert!(!rim.is_empty(), "{axis:?} {how:?}");
+            let ring = ring(
+                (r + d, 0.0),
+                (r, 0.0),
+                (r * fmath::cos(t), side * r * fmath::sin(t)),
+                (0.0, 0.0),
+                r,
+            );
+            let before = vol(&body);
+            let after = vol(&built(&body, &equal(rim, d)));
+            close(after - before, side * ring, 1e-8);
+        }
+    }
+}
+
+/// The pin's `a_chamfer_whose_faces_turn_tangent_at_its_ends_builds`: two pipes of radius 10
+/// crossing square (about z and about x, 40 long, joined) meet in the ellipses in the planes
+/// `z = x` and `z = -x`, which cross at `(0, ±10, 0)`, where the wedge closes to nothing. The
+/// pipes share no turn or slide, so the chamfer of the concave edges in `z = x`, `x > 0`, is
+/// measured on the straight section; it builds, and what it adds goes as the square of the
+/// size: `(2 / 3) r rho²` for each half ellipse, `rho` in proportion to the size.
+#[test]
+fn a_chamfer_whose_faces_turn_tangent_at_its_ends_builds() {
+    let r = 10.0;
+    let doc = Document::default();
+    let z_pipe = cylinder(
+        &at(0.0, 0.0, -20.0),
+        mm(r),
+        mm(40.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let along_x = Frame::new(
+        Point3::new(-20.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let x_pipe = cylinder(&along_x, mm(r), mm(40.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let body = op(&z_pipe, &x_pipe, BooleanOp::Union);
+    let before = vol(&body);
+    let edges = edges(&body, |q| (q.x - q.z).abs() < 1e-9 && q.x > -1e-9);
+    assert!(!edges.is_empty());
+    let added: Vec<(f64, f64)> = [0.5, 1.0, 2.0]
+        .into_iter()
+        .map(|d| (d, vol(&built(&body, &equal(edges.clone(), d))) - before))
+        .collect();
+    let (d0, v0) = added[0];
+    assert!(v0 > 0.0, "{added:?}");
+    // each added volume is the difference of two volumes integrated to 1e-12 of the body's,
+    // so it is good to 2e-12 of the body's on top of the pin's 1e-9 of itself
+    for &(d, v) in &added[1..] {
+        let want = v0 * (d / d0) * (d / d0);
+        let slack = 1e-9 * want + 2e-12 * before * (1.0 + (d / d0) * (d / d0));
+        assert!((v - want).abs() <= slack, "{d}: {v} against {want}");
+    }
 }
