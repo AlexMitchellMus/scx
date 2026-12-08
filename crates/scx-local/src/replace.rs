@@ -85,6 +85,7 @@ use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
@@ -423,8 +424,8 @@ pub fn replace_faces_opened(
     if !matches!(offsetting, Offsetting::Faces) {
         return Ok(done);
     }
-    // The pin's local operation: a curved face of one loop whose loop crosses itself at two
-    // crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
+    // The pin's local operation: a curved face of one loop whose loop crosses itself at an
+    // even number of crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
     // kind not rebuilt is refused as before, now after the finish.
     // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
     // on replace_faces' route), and a face found crossing itself pays the meetings of each
@@ -1139,8 +1140,10 @@ fn replace_core(
     // perf: the meetings of each pair of edges of each replaced curved face of one loop, per
     // offset (PF1888).
     // The pin's local operation (an offset of faces, `Pinches::Part`) goes on with a loop
-    // crossing itself at exactly two crossings, the kind `crossing::itself` rebuilds after the
-    // finish (`replace_faces_opened`), as `replace_faces` does.
+    // crossing itself at an even number of crossings, two a lens, the kind `crossing::itself`
+    // rebuilds after the finish (`replace_faces_opened`), as `replace_faces` does.
+    // perf: a loop crossing itself at four or more crossings that `crossing::itself` does not
+    // rebuild is refused after the finish, no longer here (ledger-offset-43 slice 1).
     if known.finish == Finish::Crossing {
         let local = known.pinches == Pinches::Part;
         for &f in faces.iter().chain(&capping) {
@@ -1151,10 +1154,7 @@ fn replace_core(
                 continue;
             }
             let crosses = if local {
-                !matches!(
-                    crate::crossing::draft_loop_crossings(face, res, &mut budget, cx.stop)?,
-                    0 | 2
-                )
+                crate::crossing::draft_loop_crossings(face, res, &mut budget, cx.stop)? % 2 == 1
             } else {
                 crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
             };
@@ -2441,12 +2441,23 @@ impl Work<'_, '_> {
     }
 
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
-    /// farthest a moving vertex stands from a new surface of its faces.
+    /// farthest a moving vertex stands from a new surface of its faces. Where the body has
+    /// no box (a face whose loop crosses itself, its pcurves not written, is not enclosed),
+    /// its edges' boxes stand for it: the growth by the diagonal covers the faces between.
     pub(crate) fn work_box(
         &mut self,
         moved: &BTreeSet<VertexId>,
     ) -> Result<[Point3; 8], LocalError> {
-        let b = self.body.bounding_box().ok_or(LocalDefect::NoBox)?;
+        let b = if let Some(b) = self.body.bounding_box() {
+            b
+        } else {
+            let mut cover: Option<Extent3d> = None;
+            for e in self.body.edges() {
+                let b = e.bounding_box().ok_or(LocalDefect::NoBox)?;
+                cover = Some(cover.map_or(b, |c| c.union(b)));
+            }
+            cover.ok_or(LocalDefect::NoBox)?
+        };
         let (lo, hi) = (b.min(), b.max());
         let mut far = 0.0_f64;
         let news: Vec<(FaceId, Surface)> = self.new.iter().map(|(f, s)| (*f, s.clone())).collect();
