@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-490c005a4e03deac",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_crossing.rs::chamfers_consuming_a_skewed_land_are_refused_with_fit",
+    "solidcore-ops/tests/blend_crossing.rs::chamfers_on_a_land_with_tilted_trench_plane_or_hole_are_refused_with_fit"
+  ],
+  "records": "bodies/f4dd17a8735ba899.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

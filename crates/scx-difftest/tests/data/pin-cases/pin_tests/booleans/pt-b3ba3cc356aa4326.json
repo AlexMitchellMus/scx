@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-b3ba3cc356aa4326",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::a_traced_join_of_each_of_ten_wedges_in_turn_adds_what_lies_outside_the_target",
+    "solidcore-ops/tests/boolean.rs::a_traced_join_of_the_ten_wedges_in_turn_has_the_vertices_and_edges_of_each_join_alone",
+    "solidcore-ops/tests/boolean.rs::a_traced_join_of_the_ten_wedges_in_turn_lies_on_its_operands_and_inside_none"
+  ],
+  "records": "bodies/8add1da75d1c3b9c.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

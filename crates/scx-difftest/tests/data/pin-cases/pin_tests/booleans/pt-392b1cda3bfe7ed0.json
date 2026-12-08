@@ -1,0 +1,41 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-392b1cda3bfe7ed0",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall",
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall",
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_round_past_a_boss_s_seam_builds_like_its_mirror_image",
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_round_past_two_bosses_seams_builds_like_the_seams_in_the_walls"
+  ],
+  "records": "bodies/2fa202186456a5de.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

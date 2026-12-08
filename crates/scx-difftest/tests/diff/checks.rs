@@ -63,6 +63,216 @@ const KNOWN: &[Known] = &[
         row: "PF2118",
     },
     Known {
+        case: "booleans_pin_tests:pin_tests/pt-0a77922038bcab23#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-1168360e2b48bbde#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-2532d34ab2df9fd3#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-29f5d3d7b945ada1#0",
+        kinds: "EdgesWithinCoincidence",
+        row: "PF2119",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-2f5c27f5929edd7d#0",
+        kinds: "ShellsTouch,VerticesWithinCoincidence",
+        row: "PF2249",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-3120b7cfb391f75f#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-3a0081acf089aa75#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-3f4d5097ba5b681d#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-43244034a2a4937a#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-4d62d2a7227958ad#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-502478d018f78597#0",
+        kinds: "CurveShape:EndPoles,CurveShape:InnerPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-511d9b21a96d1f12#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-53d3b336e0faab60#0",
+        kinds: "CurveShape:InnerPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-58115ce62314cd34#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-613001cb1c36a840#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-6259e9f4a382cb6d#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-63673edbe0274d3e#0",
+        kinds: "LoopsCross",
+        row: "PF2250",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-64f6470e8a8569c0#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-6ca2424b22cd8ad5#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-7ee2f7520715f428#0",
+        kinds: "EdgesWithinCoincidence",
+        row: "PF2119",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
+        kinds: "ShellsTouch,VerticesWithinCoincidence",
+        row: "PF2249",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-8a6683ab1d1e8c46#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-8ec4be732b75016d#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-8f99631baf9fdf77#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-94450c048be15c36#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-9c19f36768014df7#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-a36e4810be3a74c2#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-a71c18a1c5ecb756#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-b3ba3cc356aa4326#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-c5192122ad6d3167#0",
+        kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-c883c8017492030a#0",
+        kinds: "EdgesWithinCoincidence",
+        row: "PF2119",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-cb7c30eaf8ab9745#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-d0c1b872bc75d682#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-d47e0671e1b91fe1#0",
+        kinds: "EdgesWithinCoincidence",
+        row: "PF2119",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-def55c5d0b2efbbc#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-e8d94a282b86bd83#0",
+        kinds: "EdgesWithinCoincidence",
+        row: "PF2119",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-ecf33cd2271a5893#0",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF2251",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
+        kinds: "FacesCross,LoopsCross,RadialOrder",
+        row: "PF2248",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-fa401199e2a07f04#0",
+        kinds: "CurveShape:StartPoles",
+        row: "PF2247",
+    },
+    Known {
+        case: "booleans_pin_tests:pin_tests/pt-fb7205c3721bc004#0",
+        kinds: "FacesCross",
+        row: "PF2248",
+    },
+    Known {
         case: "defeature:feature_executive/generated::single_face_fillet1019_3",
         kinds: "CurveShape:Radius,TrimShape:Sharp",
         row: "PF2144",
@@ -166,6 +376,11 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-a0537c98ef42b37e#0",
         kinds: "WideEdge",
         row: "PF2140",
+    },
+    Known {
+        case: "fillets_pin_tests:pt-b8454cf8d65fc3db#0",
+        kinds: "CurveShape:Kink",
+        row: "PF2117",
     },
     Known {
         case: "fillets_pin_tests:pt-bb740b7d2ccb6979#0",

@@ -668,7 +668,7 @@ impl FieldRules<'_> {
                 lerp(uv.y_min(), uv.y_max(), st[1]),
             )
         };
-        let near = |zeros, wide, proved| Near {
+        let near = |zeros, wide, proved, rim| Near {
             rect: *uv,
             bbox: *bbox,
             uv: to_uv(y),
@@ -676,10 +676,11 @@ impl FieldRules<'_> {
             zeros,
             wide,
             proved,
+            rim,
         };
         if r2.hi < 0.0 {
             return Some(if proved {
-                Critical::Touch(near(None, false, true))
+                Critical::Touch(near(None, false, true, false))
             } else {
                 Critical::Clear
             });
@@ -719,7 +720,23 @@ impl FieldRules<'_> {
         };
         // A strictly signed derivative puts the least point outside the square, so halving
         // it cannot locate one: where it would be split, it is traced as a graph instead.
-        let graph = strict_sign(&q.g.deriv_u()).is_some() || strict_sign(&q.g.deriv_v()).is_some();
+        let (su, sv) = (strict_sign(&q.g.deriv_u()), strict_sign(&q.g.deriv_v()));
+        let graph = su.is_some() || sv.is_some();
+        // At the rim of the traced extent the least point has no neighbour to lie in (row
+        // PF2112): where every strictly signed derivative of `sigma g` falls toward a side of
+        // the square on the rim, the least point over the closed extent is on that side, at
+        // `y` (Newton clamps it there). The zero set then touches the rim at most there,
+        // and a touch proved within the coincidence at `y` is the answer, as inside.
+        let rim_least = graph && {
+            let sides = cell.rim_sides(q);
+            // `sigma g` falls toward `s = 0` where its `s` slope is positive.
+            let falls = |sign: Option<i8>, lo: usize, at: f64| match sign {
+                None => true,
+                Some(k) if f64::from(k) * sigma > 0.0 => sides.get(lo) == Some(&true) && at <= 0.0,
+                Some(_) => sides.get(lo + 1) == Some(&true) && at >= 1.0,
+            };
+            falls(su, 0, y[0]) && falls(sv, 2, y[1])
+        };
         if !(reach.is_finite() && 2.0 * reach <= self.tol) {
             // Wider than the tolerance. When the field is not proved below the exact
             // threshold at the deepest point (no loop proved around it), halving narrows
@@ -737,11 +754,11 @@ impl FieldRules<'_> {
                 return Some(Critical::Loop);
             }
             let outside = (Ivl::from(h.lo) - Ivl::from(self.b.coincident) * w).lo > 0.0;
-            if below || outside || graph || !reach.is_finite() {
+            if below || outside || (graph && !(rim_least && proved)) || !reach.is_finite() {
                 return None;
             }
             if 4.0 * reach >= diagonal(bbox) {
-                return Some(Critical::Touch(near(zeros(reach), true, proved)));
+                return Some(Critical::Touch(near(zeros(reach), true, proved, graph)));
             }
             if !proved {
                 return None;
@@ -750,10 +767,10 @@ impl FieldRules<'_> {
         }
         let zeros = zeros(reach);
         Some(match zeros {
-            Some(z) if proved => Critical::Touch(near(Some(z), false, true)),
+            Some(z) if proved => Critical::Touch(near(Some(z), false, true, false)),
             Some(_) if graph => return None,
             Some(_) => Critical::Refine,
-            None if proved => Critical::Touch(near(None, false, true)),
+            None if proved => Critical::Touch(near(None, false, true, false)),
             None => Critical::Clear,
         })
     }
@@ -1682,6 +1699,49 @@ fn runs(
         }
     }
     Ok(result)
+}
+
+/// A crossing run cut off by the field side's extent that lies within the coincidence `tol`
+/// of one point, as a touch there (row PF2111, the depth rule: 04 R73 Q3, a contact within
+/// the coincidence is a touch). Where a curve runs tangent to the extent's side and meets it
+/// at one point, the run inside is where its feet round to inside, `sqrt(eps)` of the
+/// curve's radius long either way, not a curve. Every vertex lies within its bound of the
+/// intersection and every chord within the sag, so every point of the true piece lies
+/// within the vertices' box's diagonal, the largest bound and the sag of the middle vertex;
+/// when that sum is within `tol`, the piece is within the coincidence of that vertex.
+/// `None` for a closed run, a run ending at a node or a seam, a run with no end on the field
+/// side's rim, or a longer one.
+fn rim_touch(
+    out: &Out<'_>,
+    run: &[Placed],
+    cuts: [Cut; 2],
+    closed: bool,
+    sag: f64,
+    tol: f64,
+) -> Option<Touch> {
+    if closed
+        || !cuts
+            .iter()
+            .all(|c| matches!(c, Cut::RimNet | Cut::RimField))
+        || !cuts.iter().any(|c| matches!(c, Cut::RimField))
+    {
+        return None;
+    }
+    let reach = run.iter().map(|v| v.err).fold(0.0_f64, f64::max);
+    let hull = Extent3d::hull(run.iter().map(|v| v.p))?;
+    let span = up(up(diagonal(&hull) + reach) + sag);
+    if span.is_nan() || span > tol {
+        return None;
+    }
+    let mid = run.get(run.len() / 2)?;
+    Some(Touch {
+        point: mid.p,
+        uv: if out.nside == 0 {
+            [mid.uv, mid.q]
+        } else {
+            [mid.q, mid.uv]
+        },
+    })
 }
 
 /// The field side's periods: its domain's, or, for a NURBS side (a fitted form's) whose
@@ -2809,6 +2869,9 @@ fn touches(
         // built"), so the foot's distance is checked here, as a seam loop's touch is.
         let p = out.place(deepest.uv, 0.0, budget, stop)?;
         if !p.inside || p.residual > tol {
+            if members.iter().all(|n| n.rim) {
+                continue;
+            }
             return Err(unresolved_at(p.p, tol));
         }
         out_touches.push(Touch {
@@ -3505,6 +3568,16 @@ pub(super) fn traced(
         for (run, cuts, closed) in
             runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
         {
+            if let Some(t) = rim_touch(&out, &run, cuts, closed, chain.sag, tol) {
+                if !traced
+                    .touches
+                    .iter()
+                    .any(|x| (x.point - t.point).length() <= tol)
+                {
+                    traced.touches.push(t);
+                }
+                continue;
+            }
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 continue;
             };

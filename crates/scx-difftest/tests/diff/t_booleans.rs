@@ -988,6 +988,25 @@ pub fn record_pin_tests() {
     pins.finish();
 }
 
+/// The cause a pin-test count line carries, for the parity triage: scx's reason for a call it
+/// does not build (one line); for a build, `owed=<kind>` where it is Sampled and
+/// `differs=<bucket>` where both sides built and the volumes part by more than [`SAME`].
+fn pt_cause(scx: &Land, pin: &Land) -> String {
+    let Land::Built(s) = scx else {
+        return scx.why().replace('\n', " ");
+    };
+    let mut out = s
+        .owed
+        .map_or_else(|| "-".to_owned(), |o| format!("owed={o}"));
+    if let (Land::Built(p), Ok(a)) = (pin, &s.volume)
+        && let Ok(pv) = &p.volume
+        && !same(*a, *pv)
+    {
+        let _ = write!(out, " differs={}", bucket(rel(*a, *pv)));
+    }
+    out
+}
+
 /// A category's rank for [`pin_tests_booleans_progress`]'s gate.
 fn pt_rank(cat: &str) -> u8 {
     match cat {
@@ -1014,10 +1033,11 @@ fn pin_tests_booleans_progress() {
     for r in &rows {
         let _ = writeln!(
             count,
-            "{} {} pin={}",
+            "{} {} pin={} {}",
             r.key,
             r.scx.category(),
-            r.pin.category()
+            r.pin.category(),
+            pt_cause(&r.scx, &r.pin)
         );
     }
     eprintln!("booleans pin tests: {} calls", rows.len());

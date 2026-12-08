@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-7a58b0140e49c0e7",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::a_fitted_loft_insert_with_a_knife_on_the_floor_gets_through_imprint_and_relate",
+    "solidcore-ops/tests/boolean.rs::an_insert_whose_flatter_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin",
+    "solidcore-ops/tests/boolean.rs::an_insert_whose_top_is_tangent_to_the_floor_at_a_corner_round_joins_its_bin"
+  ],
+  "records": "bodies/a210b2104ad42c65.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

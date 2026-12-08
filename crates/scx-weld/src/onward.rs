@@ -20,7 +20,7 @@ use crate::error::{BeadDefect, BeadError};
 
 /// A body query's error on a face the weld already holds: its budget and stop as the weld's,
 /// anything else a defect (the face and the point are the weld's own).
-fn of_bodyq(e: BodyqError) -> BeadError {
+pub(crate) fn of_bodyq(e: BodyqError) -> BeadError {
     match e {
         BodyqError::Exhausted { limit } => BeadError::Exhausted(Exhausted { limit }),
         BodyqError::Cancelled => BeadError::Stopped,

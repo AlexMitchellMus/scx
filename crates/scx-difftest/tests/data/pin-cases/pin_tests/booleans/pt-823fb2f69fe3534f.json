@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-823fb2f69fe3534f",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/issue_2845_stepped_wall.rs::both_rounds_that_fit_build_their_closed_form",
+    "solidcore-ops/tests/issue_2845_stepped_wall.rs::the_same_on_the_default_kernel",
+    "solidcore-ops/tests/issue_2845_stepped_wall.rs::the_wall_alone_past_its_width_is_trimmed_at_its_crease"
+  ],
+  "records": "bodies/3c69e9759840643b.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

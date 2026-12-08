@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "intersect"
+      }
+    }
+  ],
+  "case": "pt-2f54428915b245ad",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/curved_sliver_coincidence.rs::pie_slices_whose_arcs_run_along_each_other_without_crossing_meet_in_the_wedge"
+  ],
+  "records": "bodies/1e6eb2c396ba3922.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
