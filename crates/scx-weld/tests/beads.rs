@@ -2064,12 +2064,11 @@ fn a_face_leaving_the_joint_away_from_the_corner_is_refused() {
 /// no toe is found there. Refused with the leg that fits: the web's height, 3 (the largest leg
 /// whose toe is on the face), to the pin's halving bracket and the face's tolerance; that leg
 /// builds. scx names the cause `ToeOffFace` (the pin's `NoToeAtLeg`). The pin's
-/// `a_station_with_no_toe_is_refused_with_the_leg_that_fits`.
-///
-/// Ignored: scx names 2.99414 (3 less 0.00586), not the largest leg that fits, 3 (the pin
-/// names it to within 1e-5).
+/// `a_station_with_no_toe_is_refused_with_the_leg_that_fits`. The search tries 3 itself
+/// (half of 6, where scx's feet are found on the unbounded plane; the pin's start at 3, its
+/// plane bounded at the face): the toe on the web's top edge, whose strip is proved (row
+/// PF1845; it named 2.99414 when that strip was left not proved).
 #[test]
-#[ignore = "PF1845"]
 fn a_station_with_no_toe_names_the_leg_that_fits() {
     let base = slab([0.0; 3], [100.0, 100.0, 10.0]);
     let web = slab([45.0, 0.0, 10.0], [10.0, 100.0, 3.0]);

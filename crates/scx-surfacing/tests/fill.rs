@@ -1330,10 +1330,10 @@ fn a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill() {
         .collect();
     let (b, at) = top_of(&pentagon);
     let (_, _, v) = iso_through(&b, &at, &[Point3::new(0.5, -0.5, 3.0)], Continuity::G0, 5);
-    // 3.2e-8 off: the fill's tolerance here is 1e-6 of the vertices' box diagonal, the
-    // pin's of their enclosing ball's diameter (2.77e-5 against 2.01e-5), and the guide's
-    // weight scales with it; at the pin's tolerance the volume is 5e-9 off.
-    assert!((v - 584.122_801_842_8).abs() <= 5e-8 * v, "pentagon {v}");
+    // 5.0e-9 off: the fill's tolerance is 1e-6 of the vertices' enclosing ball's diameter,
+    // as the pin's (PF2023; with their box diagonal, 2.77e-5 against 2.01e-5, it was 3.2e-8
+    // off, the guide's weight scaling with the tolerance).
+    assert!((v - 584.122_801_842_8).abs() <= 6e-9 * v, "pentagon {v}");
 }
 
 /// A top whose side on `y = 0` is two edges (five edges, four corners) G1 through a guide
