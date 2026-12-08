@@ -63766,7 +63766,7 @@ The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in
 - **Reach.** With a counter on the new branch, the whole scx-ssi and scx-boolean test programs (1354 tests) reach it only in this test (12 splits); no other test's route changes.
 - **Cost** (instructions:u, one pinned core, best of 3, both orders): pin op 16.13M (16.52M run - 0.40M skip). scx op 288.7M (289.47M test - 0.81M empty harness; the truth check's 66 point evaluations included) where main refused. 17.9x the pin: over 1.5x, stated. The tapered sibling that main already builds (`a_quadratic_side_crossing_a_grid_plane_twice_starts_one_branch_at_each`) is 110.5M, unchanged.
 - Tests: `general::tests::rim_seed::a_straight_quadratic_sheet_crossing_a_grid_plane_is_two_lines` un-ignored. Removed: none.
-- sampled: none. retries: none (the split is decided at the stalled box from a proved bound, as the existing split before the sweep; the solve is not run again on the same pair). slow-downs: the case was refused and now builds at 17.9x the pin's op. solidcore bugs: none. pin-shape: none.
+- sampled: none. retries: none (the split is decided at the stalled box from a proved bound, as the existing split before the sweep; the solve is not run again on the same pair). slow-downs: the case was refused and now builds at 17.9x the pin's op (SD226). solidcore bugs: none. pin-shape: none.
 - Ledger: no pin function moved (PF2285 is an scx-only refusal).
 
 ## PF2288 as built (12-06)
