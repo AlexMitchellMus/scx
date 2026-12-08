@@ -61408,3 +61408,14 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - ledger: no row moves (`fill_iso` has no ledger keys).
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
+
+## PF2027 slice 1 as built (12-08, area-sc-eef-slow-1): the STEP edge gap at the zone ends at its recorded width
+
+- Cause: the assembler asks each edge-to-face gap `Aim::Against(zone)`, watching for `Aim::Width(zone / 2)` on the same search (SD157). That search's points are the NURBS nearest-point search loosened for the recorded width (`point_gap`, zone / 16), so a point's own bracket is about zone / 8 wide. A gap within that of the zone (or equal to it) is never decided against the zone: the branch and bound halves the same piece down to doubles, the heap grows by one piece per step, and the build runs on to its whole budget (1<<30 units: about 10 minutes in release, more in a dev build). The budget did bound the build; nothing was uncharged.
+- Fix (scx-step `Assembler::gap`): the first aim is `Aim::Decide { allowance: zone, width: zone / 2 }`: the zone is decided, or the search ends once the bracket straddling it is as narrow as the one that is recorded. A straddle was already read as past the zone (`past`), so the edge keeps the bracket's upper bound as its accuracy, from the same search, with no second run. Gaps clear of the zone are decided as before.
+- What the pin does: it samples the gap (no certified bracket) and builds all five SolidCraft bodies in 8-30 s.
+- Effect (release, one thread, 1<<30 budget): the five slow SolidCraft extracts (62-378 faces) that ran past 300 s now end in 12-18 s; each is then refused `step_waits_pcurve_fit` (a fit `OffSurface` on one edge), which is PF2028's. The pin fixture `ruled-spline-patch-reparametrised` (refused before at its edge gap on the budget, 6 s) now builds its solid, as the pin does, in 0.5 s, with volume 3200.2015873820883 against the exact 3200.2015873820897 (the ruled top's integral by Gauss on each span).
+- Of what is left on the five extracts, about two thirds of the time is in `continued_patch` trials (SD157 option 1, not changed here).
+- Tests: new `assemble::tests::a_gap_at_the_zone_ends_at_the_width_it_is_recorded_to` (a straight spline exactly the zone above a spline plane: it exhausts a 1<<20 budget on main, and here it is recorded within 1.5 zone in under 1<<16 units) and `gaps_clear_of_the_zone_are_decided`. tp_kernel: new `the_ruled_spline_patch_block_is_its_solid`; `the_face_a_solids_refusal_names_is_left_out_with_that_refusal` now reads `rod_doubled_edge`, on purpose, because its fixture now builds (it checks that the named face is left out with its cause, among the others).
+
+sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: none. pin-shape: none.
