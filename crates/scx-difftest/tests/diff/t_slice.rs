@@ -2770,14 +2770,16 @@ fn t_slice() {
         }
         // the step-7 rows (`s7-`, `t_slice7`) and the local rows (`lo-`, `t_local`) are those
         // tests': kept as they are
-        for l in std::fs::read_to_string(WORK_FILE)
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| l.starts_with("s7-") || l.starts_with("lo-"))
-        {
-            let _ = writeln!(text, "{l}");
-        }
-        std::fs::write(WORK_FILE, text).expect("write the work baseline");
+        // read and written under one lock (PF2288)
+        super::bless::update(WORK_FILE, |old| {
+            for l in old
+                .lines()
+                .filter(|l| l.starts_with("s7-") || l.starts_with("lo-"))
+            {
+                let _ = writeln!(text, "{l}");
+            }
+            text.into_bytes()
+        });
         return;
     }
     let summary = summarise(&recipes, &cases, &pin_defects::slice(), &scx_gaps());

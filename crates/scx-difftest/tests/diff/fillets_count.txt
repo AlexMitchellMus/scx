@@ -122,7 +122,7 @@
 24294-round-corners-of-closed-over-pocket#5 built truth pin=built -
 24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5 unsupported - pin=refused BL16: blend_unrolled NotPlane
 24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 built truth pin=built -
-24512-round-end-misses-tangency-by-1e-4-rad#5 built sampled pin=refused owed=ScxRetry
+24512-round-end-misses-tangency-by-1e-4-rad#5 built truth pin=refused -
 24691-chamfer-distance-angle-slot-rim-running-into-post-foot#5 built truth pin=built -
 24691-chamfer-two-distances-slot-rim-running-into-post-foot#5 built truth pin=built -
 2498-fillet-tiny-end-edges-rounded-rectangle#3 built truth pin=built -

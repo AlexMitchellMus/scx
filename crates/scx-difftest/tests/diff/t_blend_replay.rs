@@ -4017,7 +4017,7 @@ fn blend_replay_progress() {
         return;
     }
     if std::env::var(BLESS).is_ok() {
-        std::fs::write(COUNT_FILE, &text).unwrap();
+        super::bless::write(COUNT_FILE, &text);
         return;
     }
     let was: BTreeMap<String, (u8, &str)> = COUNT
