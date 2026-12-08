@@ -746,8 +746,32 @@ fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
 /// is not checked (research 78 `LO8n`; task `CO29b`).
 pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
     let mut loops: Vec<Vec<Segment>> = Vec::new();
+    for lp in uv_use_pieces(face)? {
+        let segs: Vec<Segment> = lp.into_iter().flatten().collect();
+        if segs.len() < 2 || !closes(&segs, tol) {
+            return None;
+        }
+        loops.push(segs);
+    }
+    Some(loops)
+}
+
+/// Whether each segment of `segs` ends within `tol` of where the next (the first, after the
+/// last) starts.
+fn closes(segs: &[Segment], tol: f64) -> bool {
+    let next = segs.iter().cycle().skip(1);
+    segs.iter()
+        .zip(next)
+        .all(|(a, b)| a.end().distance(b.start()) <= tol)
+}
+
+/// Each use of each loop of curved face `face` as its uv segments, in the use's direction
+/// ([`uv_loops`]' reading: a straight pcurve as a line, a traced one as its Bezier spans); a
+/// pole's point use as none. `None` where a pcurve is of another kind.
+fn uv_use_pieces(face: Face<'_>) -> Option<Vec<Vec<Vec<Segment>>>> {
+    let mut loops = Vec::new();
     for lp in face.loops() {
-        let mut segs: Vec<Segment> = Vec::new();
+        let mut uses = Vec::new();
         for u in lp.uses() {
             let mut piece: Vec<Segment> = match u.geom() {
                 UseGeom::Pcurve {
@@ -761,7 +785,7 @@ pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
                     curve: Curve2::Nurbs(n),
                     interval,
                 } => cubic_spans(n, interval.min(), interval.max())?,
-                UseGeom::Point(_) => continue,
+                UseGeom::Point(_) => Vec::new(),
                 UseGeom::Pcurve { .. } => return None,
             };
             if u.sense() == Sense::Reversed {
@@ -770,20 +794,53 @@ pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
                     *s = s.reversed();
                 }
             }
-            segs.extend(piece);
+            uses.push(piece);
         }
-        let next = segs.iter().cycle().skip(1);
-        if segs.len() < 2
-            || segs
-                .iter()
-                .zip(next)
-                .any(|(a, b)| a.end().distance(b.start()) > tol)
-        {
-            return None;
-        }
-        loops.push(segs);
+        loops.push(uses);
     }
     Some(loops)
+}
+
+/// Each use of each loop of `face` as segments in the face's own plane: its plane's frame
+/// for a face on a plane ([`plane_region_loops`]' reading, fitted edges to `tol`), its uv
+/// otherwise ([`uv_loops`]' reading). Loops and uses in the record's order. `None` where a
+/// use is not read so.
+pub(crate) fn use_pieces(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Vec<Segment>>>> {
+    if matches!(face.surface(), Surface::Plane(_)) {
+        plane_use_pieces(face, Some(tol))
+    } else {
+        uv_use_pieces(face)
+    }
+}
+
+/// How a closed chain turns in its face's plane or uv ([`chain_turning`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turning {
+    /// Counter-clockwise: its signed area proved positive.
+    Left,
+    /// Clockwise: proved negative.
+    Right,
+    /// Read, but the bound on its signed area does not decide it.
+    Undecided,
+}
+
+/// The turning of the closed chain `pieces` (uses' segments in order) in its face's plane or
+/// uv ([`use_pieces`]), from its signed area with its bound
+/// ([`scx_planar::loop_orientation`]); `None` where it does not close within `tol` (not
+/// read).
+pub(crate) fn chain_turning<'a>(
+    pieces: impl IntoIterator<Item = &'a Vec<Segment>>,
+    tol: f64,
+) -> Option<Turning> {
+    let segs: Vec<Segment> = pieces.into_iter().flatten().copied().collect();
+    if segs.is_empty() || !closes(&segs, tol) {
+        return None;
+    }
+    Some(match scx_planar::loop_orientation(&segs) {
+        Some(true) => Turning::Left,
+        Some(false) => Turning::Right,
+        None => Turning::Undecided,
+    })
 }
 
 /// The Bezier spans of the polynomial curve `n` of degree 1 to 3 over `[a, b]`, each a cubic

@@ -161,13 +161,7 @@ impl Grow<'_, '_> {
         let corners = self.corners;
         // A blend is its exact net: the section is made on it. An offset's net is only within
         // its bound, so an offset is sectioned as itself (not yet in general: refused typed).
-        let exact = match &grown.surface {
-            Surface::Procedural(p) => p.exact_net().map_or_else(
-                || grown.surface.clone(),
-                |n| Surface::Nurbs(Arc::new(n.clone())),
-            ),
-            other => other.clone(),
-        };
+        let exact = grown.surface.exact();
         let pieces = match self.work.section_of(e, &exact, mating, &corners)? {
             NewCurve::Pieces(pieces, _) => pieces,
             NewCurve::Coincident => return Err(ExtendRefusal::OnMating(e).into()),

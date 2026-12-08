@@ -167,3 +167,108 @@ fn the_join_refuses_what_it_cannot_take() {
         }
     }
 }
+
+/// A unit block and an upturned frustum (top `[1, 2]^2` at `z = 1`, bottom `[1.4, 1.8]^2` at
+/// `z = 0`) standing on one slab `[0, 2]^2 x [-1, 0]`, touching only at the corner
+/// `(1, 1, 1)`, their tops one face whose one loop runs round both: two lobes of the face
+/// meeting at that point. Its volume is the slab's `4`, the block's `1` and the frustum's
+/// `h (A1 + A2 + sqrt(A1 A2)) / 3 = (1 + 0.16 + 0.4) / 3 = 0.52`.
+fn two_lobes() -> Brep {
+    let p = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+    let corners = [
+        p(1.0, 1.0, 1.0),
+        p(2.0, 1.0, 1.0),
+        p(2.0, 2.0, 1.0),
+        p(1.0, 2.0, 1.0),
+        p(1.4, 1.4, 0.0),
+        p(1.8, 1.4, 0.0),
+        p(1.8, 1.8, 0.0),
+        p(1.4, 1.8, 0.0),
+    ];
+    let rings: [&[usize]; 6] = [
+        &[0, 1, 2, 3],
+        &[4, 7, 6, 5],
+        &[4, 5, 1, 0],
+        &[5, 6, 2, 1],
+        &[6, 7, 3, 2],
+        &[7, 4, 0, 3],
+    ];
+    let frustum = with_cx(|cx| scx_make::polyhedron(&corners, &rings, cx))
+        .unwrap()
+        .body;
+    let slab = with_cx(|cx| {
+        let at = Frame::new(
+            Point3::new(0.0, 0.0, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        scx_make::block(&at, [mm(2.0), mm(2.0), mm(1.0)], cx)
+    })
+    .unwrap()
+    .body;
+    let body = with_cx(|cx| boolean(&slab, &cube(0.0), BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    let body = with_cx(|cx| boolean(&body, &frustum, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    // The block's top and the frustum's, one face: the block's loop runs on round the
+    // frustum's top where it reaches the corner.
+    let top = |b: &Brep, x: f64| {
+        b.faces()
+            .find(|f| {
+                f.uses().all(|u| (u.start().point().z - 1.0).abs() < 1e-12)
+                    && f.uses().any(|u| (u.start().point().x - x).abs() < 1e-12)
+            })
+            .unwrap()
+            .id()
+    };
+    let (a, b) = (top(&body, 0.0), top(&body, 2.0));
+    let v = at_corner(&body)[0];
+    let ring = |f| -> Vec<scx_brep::EdgeUse> {
+        let face = body.face(f).unwrap();
+        let uses: Vec<_> = face.record().loops[0].uses.clone();
+        // Rotated to start just after the corner.
+        let ends: Vec<bool> = face.uses().map(|u| u.end().id() == v).collect();
+        let k = ends.iter().position(|&e| e).unwrap();
+        let mut r = uses[k + 1..].to_vec();
+        r.extend_from_slice(&uses[..=k]);
+        r
+    };
+    let mut lp = ring(a);
+    lp.extend(ring(b));
+    let mut draft = body.edit();
+    draft.merge_face(b, a).unwrap();
+    draft
+        .edit_face(a, |r| r.loops = vec![scx_brep::LoopRecord::new(lp)])
+        .unwrap();
+    draft.write_pcurves(a, &doc()).unwrap();
+    draft.finish(&doc()).unwrap().0
+}
+
+/// The pin's `cut_pinched_loop` orientation test: a face's loop through a vertex twice is cut
+/// there only into loops the face can have (an outer loop into one outer and one inner, an
+/// inner loop into two inner). The two lobes' pieces both turn as the outer loop does, so the
+/// pinch is kept: the top's corners there join the block's fan to the frustum's, the vertex
+/// is one fan and is left, the body as it was (volume `5.52`).
+#[test]
+fn a_face_of_two_lobes_keeps_its_pinch() {
+    let body = two_lobes();
+    assert!(rel(vol(&body), 5.52) < 1e-12);
+    let [v] = at_corner(&body)[..] else {
+        panic!("one vertex at the corner")
+    };
+    let split = with_cx(|cx| split_vertex_fans(&body, v, cx)).unwrap();
+    assert!(split.made.is_empty());
+    assert!(split.done.changes.vertices.created.is_empty());
+    let out = &split.done.body;
+    assert_eq!(out.faces().count(), body.faces().count());
+    let top = out
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z - 1.0).abs() < 1e-12))
+        .unwrap();
+    assert_eq!(top.loops().len(), 1);
+    assert_eq!(top.uses().count(), 8);
+    assert!(rel(vol(out), 5.52) < 1e-12);
+}

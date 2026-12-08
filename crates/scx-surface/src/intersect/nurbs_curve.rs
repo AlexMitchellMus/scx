@@ -470,6 +470,11 @@ fn equation(
         Shape::Hyperboloid { r, c, .. } => {
             defect(defect(rad2.add_scaled(&h2, -(r * r)))?.add_scaled(&sq(z)?, -(c * c)))
         }
+        Shape::Oblique { r, a, b, .. } => {
+            let sx = defect(x.add_scaled(z, -a))?;
+            let sy = defect(y.add_scaled(z, -b))?;
+            defect(defect(sq(&sx)?.add(&sq(&sy)?))?.add_scaled(&h2, -(r * r)))
+        }
     }
 }
 
