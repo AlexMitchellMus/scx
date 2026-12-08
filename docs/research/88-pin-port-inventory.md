@@ -63653,6 +63653,62 @@ The pin's #27667 and #26805 (a cone's rim rounded past a notch beside its seam) 
 - Tests: + `heal::an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move` (scx-brep `all`): a split NURBS quarter arc, one control point of the second piece moved 1e-13, joined back. It asserts no interior knot is left, a Certified record equal to the bound with `0 < bound <= 1e-3 * zone`, and the joined curve within that bound of the unit circle. Old code: the joint knot stayed (the test fails). `pt-98ed21e074eb3200` now checks clean; its KNOWN entry is off. `pt-5cba2cbe32c758ab` (edges 12-19, paired triple knots near k - 1.5e-8) is another cause and stays on PF2139.
 - sampled: none (the new record is Certified). retries: none. slow-downs: none (a removal that ran before is now also taken; no new work). solidcore bugs: none. pin-shape: none.
 
+## band-cuts-1 slice 1 as built (12-06, area-band-cuts-1-1): the band test cuts at every place the rails meet (PF2278)
+
+The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in production.
+
+- mapping: `session::geometry_bands_clear_other_rails` (#18178 part, session.rs ~7943-7973) ->
+  `touch::rail_in_band` (whole). `api_intersectors::curve_crossings` (its use here) ->
+  `scx_curve::Curve::meetings` (the port of the pin's `global_curve_intersect`, which
+  `curve_crossings` wraps): each meeting point's parameter on the rail, and each shared
+  stretch by its start, as the pin reports an overlap.
+- why: LB48-1 cut the rail at the meetings `touch::meetings` keeps, one per met pair (a touch,
+  or a run's ends). `touch::meetings` refuses every crossing it finds before the band test,
+  so a met pair never brought a crossing to cut at, and pieces between a touch and the rail's
+  ends read nothing the sixteenths miss. The pin cuts at every `curve_crossings` point of the
+  kept rails within the band tolerance, for every pair it samples. `rail_in_band` now runs
+  that search itself (`Curve::meetings` of the two kept rails, reach `tol`), so a pair the
+  meetings' sampled search left open (owing `RailMeetings`) or judged a touch is cut where it
+  crosses too. `bands_clear` no longer takes the meetings.
+- the review suggested the certified places (`Curve::proved_places`); those prove nothing at a
+  touch (`None`), which is exactly the pair to read, so the pin's full intersection is used:
+  `Curve::meetings` takes the proved places where they exist and searches otherwise.
+- refusal: a meeting search that fails other than by the budget or a stop (a range not
+  finite, a NURBS weight not positive) refuses typed `InsertError::BandCrossings` (name the
+  curve cause's), as the pin propagates `curve_crossings`' error. No rail reaches it today.
+- tests: `touch.rs` `a_dip_the_meetings_step_over_is_found_between_its_crossings` (new: a
+  polyline rail touching the band's rail at (30, 2) and notched 0.02 into the band at x = 55
+  between every sample; `judge` leaves the pair open, not crossing, so LB48-1 built; the band
+  test now finds the notch's tip between its two crossings and refuses, as the pin);
+  `a_dip_between_the_samples_is_found_at_the_middle_of_its_piece` (changed: the cuts are no
+  longer passed in; the dipping arc is found, the tangent arc and a clear arc are not). The
+  review's circle band and ellipse rail is not used: a conic's signed offset across a circle
+  or a line is a low-order trigonometric function of its parameter, so `crosses`' parabola
+  and golden step at the least sample always finds the dip; a polyline on a slope is the
+  shape it steps over. No test removed.
+- sampled: none new. The cuts are found, not always proved (`Meetings::proved`); a pass is
+  read at samples and owes `Owed::RailBand` as before.
+- retries: none. slow-downs: one `Curve::meetings` per rail pair the band prune leaves (the
+  pin's `curve_crossings`, which it skips where the kept boxes lie further than `tol + margin`
+  apart; the search's own hull halving answers that at its first step). Counts below.
+- counts (instructions:u, one pinned core, same host, scx-blend `all` test program filtered,
+  main 35fff06a6 -> this slice): `bands_cross::` 643.82G -> 646.91G (+0.5%);
+  `touching_rails::` 17.92G -> 19.06G (+6.3%, includes the new test); `rails_along::`
+  909.76G -> 965.05G (+6.1%); `bands_past_end::` 5.7606G -> 5.7609G (flat). The added work is
+  the per-pair meeting search; the pin runs the same `curve_crossings` per pair.
+- census: fillets corpus and pin-test fillet counts blessed with main's scx-blend and with
+  this slice's are identical (every line that moved against the committed counts is drift
+  on main); rig `fillets/` shows no line worse than `rig_count.txt`.
+## ledger-local-10 slices 0-1 as built (12-06, area-ledger-local10-1)
+
+- **Slice 0, PF2289 (measurement, no code).** LL9-1's added work (`scx_brep::seam::cut_across_holes` asked on multi-loop sphere faces after a blend) measured as whole rig cases, instructions:u on one pinned core, best of 5, main 0b747d470 vs 54c86df5d: `fillets/2752-fillet-rim-of-flat-cut-on-sphere` 78924098 vs 78924656, `cov-fillet-exact-sphere-plane-rim-r2` 75327792 vs 75327536, `cov-fillet-exact-sphere-coaxial-cone-r3` 73449773 vs 73449800 (best of 3), `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` 366516122537 vs 366516063150 (best of 3), non-ball `1008-fillet-tray-floor-and-three-of-four-corners` 557438076 vs 557438336; the process with no case 27410443 vs 27410297. Every difference is under 1 k instructions (under 0.002% of the op): none of these results holds a multi-loop sphere face, so the new test never runs. No SD row.
+- **Slice 1, PF2133 (a bore's rim).** A cycle closed by the feature's own patch (`Rebuild::FromFeature` per loop, the pin's per-loop `FromOtherBrep`) along one deleted face round a cylinder's or NURBS surface's whole turn, its loop crossing the seam (a bore's wall, the cycle one of its rims): the pin's `ext_surface_rebuild` extends that face along its axis less itself, keeps the band beyond the rim, and `open_piece_limit` names it `NotEnclosed` (pin probe on the same plate, 20 x 10 x 10 with two bores of radius 2: `NotEnclosed { extended_by: 8 }` at the rim edge, under every other loop rebuild and feature rebuild tried). scx decides it up front in `delete::own_capped` by `extended::lone_turn` on the cycle read along the face (`along_gone`): `DeleteRefusal::GapDoesNotClose { why: NotEnclosed }`; was `DeleteUnsupported::LoopRebuild`.
+  - `pin feature_executive::build_patch -> scx_local::delete::own_capped (partial: a seam-free band's rim, whole-turn cone/sphere/torus faces, a gap edge cut short on a piece)`
+  - `pin feature_executive::ext_surface_rebuild -> scx_local::delete::extended::lone_turn for one whole-turn face along the cycle (partial, as before)`
+- Tests: + `defeature::a_bore_s_rim_closed_by_the_bore_s_own_patch_is_not_enclosed` (four loop/feature rebuild mixes, all the pin's refusal). Changed on purpose: `a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named` loses its third assertion (the same bore rim expected `LoopRebuild`), now the new test's first case.
+- Cost: the refusal, 100 runs in one test less the body build, instructions:u best of 3: main 22.1 k per run, branch 22.4 k (+337, +1.5%: `lone_turn` runs before `feature_patch`'s early `None`).
+- sampled: none. retries: none. slow-downs: the refused bore rim +1.5% (22.1 k -> 22.4 k instructions:u), declared. solidcore bugs: none. pin-shape: none.
+
 ## repin-blend-3 slice 2 as built (12-06, area-repin-blend3-2): PF2208 a flat touching a cone's rim rounds with it
 
 - **What.** Pin #26813 (`blend/touching_faces.rs`, ops `touching_faces_first`): where two plane faces of an asked tangent chain touch at one vertex only, the sliver between them and the ball rolling on both is cut first (a Boolean difference), and the chain, run on through the cut cylinder's two end edges, is rounded on the cut body. Takes over repin-blend-2's parked WIP (section "PF2082 touching faces, parked"). The chain's corner ends need no new end framework: the end edges lie between the cone and the cut cylinder of the ball's radius, and the existing still ball (row `PF896`, `closed/still.rs`) makes their round, a sphere patch of radius r centred at (+-x0, 50 - r, 100 - r), as the pin's two ball patches.
@@ -63680,3 +63736,10 @@ PF2288 named 9 count rows that differed between batch runs of one build. Cause: 
 - **Harness:** every bless goes through `tests/diff/bless.rs` (`write`, `update`): an exclusive lock beside the file for the life of the process (dropped by the system when the process dies), so a second process blessing the same file fails at once; a temporary file renamed over the old one, so a killed run leaves the old file or the new one; and `slice_work.txt`, which `t_slice`, `t_slice7` and `t_local` share, is read, changed and written under one process-wide mutex by `t_slice` and `t_local`; `t_slice7` keeps its direct write until the next slice7 re-record, since its whole text is that record's driver hash (CI failed the first try on it). Tests: `bless::a_bless_replaces_the_file_whole_and_updates_keep_every_writer_s_rows`, `bless::a_second_process_cannot_take_a_held_bless_lock`.
 - **Committed counts:** for 7 of the 9 rows the committed line was the older, worse outcome, which main has since beaten (the check fails only a row that lands worse): booleans 009-thread-runout#6, 2891#6, 3311#6 now built truth+pin (were sampled), pin tests pt-5a1a63f9, pt-6e735015, pt-e6c2a272 built (were refused vertices_within_coincidence), fillets 24512#5 built truth (was sampled ScxRetry). Main re-blessed the six booleans rows meanwhile (PF2233); this slice re-blesses 24512#5. bulge48.11 (sampled RibTrace) matches its committed line on main.
 - retries: none. slow-downs: none (test harness only). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF2280 as built (12-06, area-rim-touch-1-1): rim_touch tells a graze from a short crossing
+
+- Diagnosis: fillets `pt-070317a705827738#0` (pin test `a_boss_foot_round_past_the_blocks_rim_is_trimmed_by_its_sides`, r 4) reaches `field::rim_touch` from `scx-blend` `crease_ring::creases`: the round's torus sheet against the block's walls `y = 0` and `x = 40`, each over its own face box (`z <= 20`). The foot rail (radius 6.5 about `(36, 4.5)`) meets the block's top edge at `(31.31, 0, 20)` and `(40, 9.62, 20)`. There the torus is tangent to `z = 20` along the foot circle, so the torus/wall curve is tangent to the edge and rises above it either way: inside the wall faces the truth is one point, a graze (the PF2111 shape: over the run the field `dq.y` is `7e-15` against `dq.x` `3.7e-7`, and every other chain vertex is past `y_max`). LSS21-1's touch is the truth. The 2e-6 branch main had before was a wrong crease, which failed later as `blend_rail_at_seam`. The build needs the walls continued into the void, the pin's route (RFG2-1, PF2225 `crease::fill_walls`), not an SSI change.
+- Hardening (the row's part (b)): PF2111's rule took any open run cut at the field side's rim, within the coincidence of one point, for a touch, deciding by span alone. Now the run must also end on the rim on one side of the field extent only (`rim_side`), and no vertex may lie inside that side by more than its own bound (`off_side`: the foot's parameter gap times the across partial's part normal to the side, against the vertex's bound plus its foot's residual plus coordinate rounding; first order in a gap that is within the coincidence). A run cut at two sides clips the corner, and a run reaching provably inside crosses the side (the side function is zero at the cut and changes sign across it). Both stay branches.
+- Tests (scx-ssi `general::tests::field`): `a_short_crossing_at_a_faces_side_stays_a_crossing` (the equator crossing `x = cos 0.5` at 0.5 rad, `1e-7` past the sphere patch's rim, all four pairings) and `an_arc_clipping_a_faces_corner_stays_a_crossing` (a `2.8e-7` arc clipping the face's corner, plane field over sphere net): main answered a touch for both, and now each gives one branch ending at the truth within its certificate. `an_arc_clipping_a_net_faces_corner_is_found` is `#[ignore = "PF2290"]`: the sphere's field over the plane's net misses the corner clip (empty). PF2111's two tests are unchanged and pass.
+- Cost: on every run that reaches the span rule's success, one first-order jet per vertex. These runs are 2 to 3 vertices long and occur only at rim grazes. No other path changes.
+- retries: none. sampled: none. slow-downs: none measured (added work as above). solidcore bugs: none. pin-shape: none.
