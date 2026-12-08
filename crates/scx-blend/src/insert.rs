@@ -346,6 +346,14 @@ pub enum InsertError {
         /// Why.
         cause: scx_local::LocalError,
     },
+    /// A cylinder's or cone's seam the blend's band ran across was not cut across the hole the band
+    /// left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]: the pin's `seams_back`).
+    SeamAcross {
+        /// The face.
+        face: FaceId,
+        /// Why.
+        cause: scx_brep::seam::SeamError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -770,6 +778,7 @@ impl InsertError {
             | Self::Loop { .. }
             | Self::Side { .. }
             | Self::Finish(_)
+            | Self::SeamAcross { .. }
             | Self::Full
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -791,6 +800,7 @@ impl InsertError {
             Self::Flatten { .. } => "blend_flatten",
             Self::Fans { .. } => "blend_fans",
             Self::ClosedTurn { .. } => "blend_closed_turn",
+            Self::SeamAcross { .. } => "blend_seam_across",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1001,6 +1011,10 @@ impl fmt::Display for InsertError {
             Self::Fans { cause, .. } => write!(
                 f,
                 "the vertex where the body touches itself is not split by its fans: {cause} (row PF1564)"
+            ),
+            Self::SeamAcross { cause, .. } => write!(
+                f,
+                "the seam the blend ran across was not cut across its hole: {cause}"
             ),
             Self::ClosedTurn { cause, .. } => write!(
                 f,
@@ -1311,6 +1325,66 @@ pub(crate) fn blend_as(
     .map(|done| match &closed {
         Some(s) => crate::closed_turn::join(s, done),
         None => done,
+    })
+    .and_then(|done| seams_across(done, cx))
+}
+
+/// `blended` with each cylinder's or cone's own seam that the blend's band ran across cut
+/// across the hole the band left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]): the
+/// pin turns a cylinder's seam out of the band before the blend and back after
+/// (solidcore#3459, `seam_turns_off_chain` and `seams_back`), and its turn back cuts the
+/// seam there; scx's band runs across the seam as it is (LP1-NG1), so the cut is made here,
+/// on the faces the blend made or changed, decided from the geometry. A face with no hole
+/// across its seam is left as it is. The pin refuses the cone's case (its turned cone
+/// builds an invalid blend, so it takes no turn there and the band's rail fails at the
+/// seam); scx builds it with the seam cut, as for a cylinder.
+///
+/// # Errors
+///
+/// [`InsertError::SeamAcross`] where a cut decided is not written, and
+/// [`InsertError::Finish`] where the cut draft does not finish.
+fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
+    let body = &blended.done.body;
+    let faces = &blended.done.changes.faces;
+    let cylinders: Vec<FaceId> = faces
+        .created
+        .iter()
+        .map(|(f, _)| *f)
+        .chain(faces.replaced.iter().map(|(f, _)| *f))
+        .filter(|&f| {
+            body.face(f).is_some_and(|x| {
+                matches!(x.surface(), Surface::Cylinder(_) | Surface::Cone(_))
+                    && x.record().loops.len() >= 2
+            })
+        })
+        .collect();
+    if cylinders.is_empty() {
+        return Ok(blended);
+    }
+    let mut draft = body.edit();
+    let mut cut = false;
+    // perf: one certified crossing count per edge of each such face (PF2138)
+    for f in cylinders {
+        cut |= scx_brep::seam::cut_across_holes(&mut draft, f, cx.doc)
+            .map_err(|cause| InsertError::SeamAcross { face: f, cause })?;
+    }
+    if !cut {
+        return Ok(blended);
+    }
+    let (body, back) = draft
+        .finish(cx.doc)
+        .map_err(|u| InsertError::Finish(Box::new(u.cause)))?;
+    let Blended {
+        done,
+        made,
+        fills,
+        removed,
+    } = blended;
+    let changes = done.changes.then(back, &body, |o| o);
+    let report = reported(&body, done.report.work);
+    Ok(Blended {
+        removed,
+        ..Blended::new(Done::new(body, changes, report), made, fills)
     })
 }
 

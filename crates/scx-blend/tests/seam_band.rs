@@ -771,3 +771,121 @@ fn a_seam_turn_leaves_a_touching_mouth_s_pieces_of_two_sizes_apart() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// The seam of the pin's wall face (the edge it uses twice) in `b`: its pieces, each a line
+/// on the wall (the face whose surface is a cylinder or cone about the pin's axis).
+fn wall_seam_pieces(b: &Brep) -> Vec<EdgeId> {
+    let wall = b
+        .faces()
+        .find(|f| match f.surface() {
+            scx_surface::Surface::Cylinder(c) => c.frame().origin() == Point3::new(20.0, 0.0, 5.0),
+            scx_surface::Surface::Cone(c) => c.frame().origin() == Point3::new(20.0, 0.0, 5.0),
+            _ => false,
+        })
+        .expect("the pin's wall");
+    let used: Vec<EdgeId> = wall.uses().map(|u| u.edge().id()).collect();
+    let mut twice: Vec<EdgeId> = used
+        .iter()
+        .copied()
+        .filter(|e| used.iter().filter(|x| *x == e).count() == 2)
+        .collect();
+    twice.sort_unstable();
+    twice.dedup();
+    twice
+}
+
+/// `cross_hole`'s part with the pin a frustum r 3 at the plate to r `far` at its end (a
+/// cylinder at `far` 3), its seam at `seam`, and a centred hole; the round r 0.5 of the
+/// opening's top edge, beside the seam, where the band's rail on the wall crosses the seam's
+/// ruling. Row `PF2138`: the seam is cut across the rail's hole (as the pin's `seams_back`
+/// turns its seam back), so no edge of the wall crosses another, and the seam is in two
+/// pieces either side of the band.
+fn round_across_the_seam(far: f64, seam: f64) -> Brep {
+    let doc = Document::default();
+    let plate = block(
+        &Frame::WORLD,
+        [mm(40.0), mm(40.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let frame = Frame::new(
+        Point3::new(20.0, 0.0, 5.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(c, 0.0, s),
+    )
+    .unwrap();
+    let pin = scx_make::cone(
+        &frame,
+        [mm(3.0), mm(far)],
+        mm(20.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let hole_frame = Frame::new(
+        Point3::new(20.0, -10.0, -5.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = cylinder(&hole_frame, mm(1.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| {
+        let joined = boolean(&plate, &pin, BooleanOp::Union, cx).unwrap().body;
+        boolean(&joined, &hole, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    });
+    assert_eq!(wall_seam_pieces(&b).len(), 1, "the input's seam is whole");
+    // the opening's +Y point, on the wall's top: its radius there
+    let r = 3.0 - 9.0 / 20.0 * (3.0 - far);
+    let e = nearest_edge(&b, Point3::new(20.0, -9.0, 5.0 + r));
+    with_cx(|cx| {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        blend_with(&b, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("far {far} seam {seam}: {e:?}"))
+            .done
+            .body
+    })
+}
+
+/// Row `PF2138` on the pin's cylinder (the pin's `round_r0_5_of_a_centred_hole_beside_the_
+/// pins_seam_equals_its_twin`, seam 112): the band's rail crossed the whole seam, a face whose
+/// edges crossed (the check's `LoopsCross`); cut there, the wall's edges cross nowhere, and
+/// the body is the twin's (`centred_sweep_equals_twin`).
+#[test]
+fn a_round_across_a_cylinder_s_seam_cuts_the_seam_across_its_rail() {
+    let out = round_across_the_seam(3.0, 112.0);
+    assert_eq!(
+        wall_seam_pieces(&out).len(),
+        2,
+        "the seam either side of the band"
+    );
+    let report = with_cx(|cx| scx_check::loops_cross(&out, cx)).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    let twin = blend_opening(-90.0, 0.0, Size::Radius(mm(0.5)), Section::Circle);
+    assert_twin((vol(&out), out.faces().len()), twin, "seam 112");
+}
+
+/// Row `PF2138` on a frustum (the pin's `round_of_a_hole_through_a_cone_beside_its_seam_
+/// refuses_as_on_main`, seam 56): the pin refuses (its turned cone builds an invalid blend,
+/// so it takes no turn and its rail fails at the seam); scx's band runs across the seam,
+/// which is cut across the rail as on the cylinder, and the wall's edges cross nowhere.
+#[test]
+fn a_round_across_a_cone_s_seam_cuts_the_seam_across_its_rail() {
+    let out = round_across_the_seam(2.0, 56.0);
+    assert_eq!(
+        wall_seam_pieces(&out).len(),
+        2,
+        "the seam either side of the band"
+    );
+    let report = with_cx(|cx| scx_check::loops_cross(&out, cx)).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+}

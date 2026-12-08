@@ -2289,6 +2289,80 @@ pub fn turn_back(
     Ok(out)
 }
 
+/// A cylinder's or cone's own seam that runs through holes of its face, cut across them
+/// where it crosses each (row `PF2138`): what [`turn_back`] does to a seam carried whole,
+/// for a face that was never turned. A blend whose band runs across such a seam (the pin
+/// turns a cylinder's seam out of the band and back after, solidcore#3459, `seams_back`)
+/// leaves the face its seam whole and the band's rail a hole the seam passes through: a
+/// face whose own edges cross. It is cut there as the pin's `turn_seam` back cuts it
+/// (`complete_merged_face_seam`): the crossed hole edges split, the seam's pieces inside the
+/// holes dropped, each hole's loop merged into the seam's loop. The crossings are decided
+/// before anything is written ([`across`]: certified, single and transversal, each hole
+/// crossed exactly twice, strictly inside its edges and the seam); the seam's rims (the
+/// face's edges that end where the seam does) meet it only at its ends. A split keeps each
+/// use's pcurve as the restriction of the one it had, so the faces across the holes keep
+/// theirs; the face's own are written again on its surface. `false`, the draft unchanged,
+/// where the face is not a cylinder or cone with a seam and a hole the seam crosses so
+/// decided.
+///
+/// # Errors
+///
+/// Those of [`across`]'s writer, and [`SeamError::Pcurves`] where the exact writer refuses
+/// the face's pcurves again; the draft is then unchanged.
+pub fn cut_across_holes(
+    draft: &mut Draft,
+    face: FaceId,
+    doc: &Document,
+) -> Result<bool, SeamError> {
+    let zone = doc.resolution().zone().mm();
+    let Some(f) = draft.face(face) else {
+        return Ok(false);
+    };
+    let was = f.surface().clone();
+    let rec = f.record();
+    if !matches!(was, Surface::Cylinder(_) | Surface::Cone(_)) || rec.loops.len() < 2 {
+        return Ok(false);
+    }
+    let used: Vec<EdgeId> = rec
+        .loops
+        .iter()
+        .flat_map(|l| &l.uses)
+        .map(|u| u.edge)
+        .collect();
+    let Some(seam) = used
+        .iter()
+        .copied()
+        .find(|&e| used.iter().filter(|&&x| x == e).count() == 2)
+    else {
+        return Ok(false);
+    };
+    let Some((shape, ends)) = draft
+        .edge(seam)
+        .and_then(|e| e.shape().map(|s| (s.clone(), e.ends())))
+    else {
+        return Ok(false);
+    };
+    let skip: Vec<EdgeId> = used
+        .iter()
+        .copied()
+        .filter(|&e| {
+            e != seam
+                && draft
+                    .edge(e)
+                    .is_some_and(|x| x.ends().iter().any(|v| ends.contains(v)))
+        })
+        .collect();
+    let Some(a) = across::plan(draft, face, &was, (seam, &shape), &skip, zone) else {
+        return Ok(false);
+    };
+    let mut next = draft.clone();
+    across::write(&mut next, face, &a)?;
+    next.write_pcurves(face, doc)
+        .map_err(|cause| SeamError::Pcurves { face, cause })?;
+    *draft = next;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
