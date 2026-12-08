@@ -142,16 +142,34 @@ pub enum TurnChoice {
     /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default).
     #[default]
     Auto,
+    /// Every turn [`TurnChoice::Mitre`]; only where that blend is refused (a size too large
+    /// included) is it built again on the untouched body with [`TurnChoice::Auto`]'s turns
+    /// (the pin's `Turn::MitreFirst`, #27140, row `PF2086`; [`crate::blend_with`]). That second
+    /// run is the pin's own retry, recorded owing
+    /// [`Owed::PinRetry`](scx_num::cert::Owed::PinRetry). Where both are refused the refusal is
+    /// the mitre's, or of two [`InsertError::TooLarge`](crate::InsertError::TooLarge) the one
+    /// whose `fits` is larger. Blends that are not all rounds are mitred. A corner reading this
+    /// choice reads it as the mitre.
+    MitreFirst,
 }
 
 impl TurnChoice {
-    /// The pin's tie order between choices of one group (`resolve_turn_choice`): `Mitre <
-    /// Auto < Swept`.
+    /// The pin's tie order between choices of one group (`resolve_turn_choice`,
+    /// `EdgeEndTurns::max_turn`): `Mitre < MitreFirst < Auto < Swept`.
     const fn rank(self) -> u8 {
         match self {
             Self::Mitre => 0,
-            Self::Auto => 1,
-            Self::Swept => 2,
+            Self::MitreFirst => 1,
+            Self::Auto => 2,
+            Self::Swept => 3,
+        }
+    }
+
+    /// This choice with [`TurnChoice::MitreFirst`] made `to` (the pin's `mitre_first_as`).
+    const fn mitre_first_as(self, to: Self) -> Self {
+        match self {
+            Self::MitreFirst => to,
+            t => t,
         }
     }
 }
@@ -426,6 +444,29 @@ impl BlendOptions {
             .map_or(self.turn, |t| t.turn)
     }
 
+    /// Whether any turn may take [`TurnChoice::MitreFirst`] (the pin's `any_mitre_first`):
+    /// the blend's turn where no edge has a rule, else any edge's rule.
+    pub(crate) fn any_mitre_first(&self) -> bool {
+        if self.edge_turns.is_empty() {
+            self.turn == TurnChoice::MitreFirst
+        } else {
+            self.edge_turns
+                .iter()
+                .any(|t| t.turn == TurnChoice::MitreFirst)
+        }
+    }
+
+    /// These options with each [`TurnChoice::MitreFirst`] made `to` (the pin's
+    /// `mitre_first_as`).
+    pub(crate) fn mitre_first_as(&self, to: TurnChoice) -> Self {
+        let mut out = self.clone();
+        out.turn = out.turn.mitre_first_as(to);
+        for t in &mut out.edge_turns {
+            t.turn = t.turn.mitre_first_as(to);
+        }
+        out
+    }
+
     pub(crate) fn asked(&self, edge: EdgeId, v: VertexId) -> Option<Length> {
         self.setbacks
             .iter()
@@ -443,7 +484,11 @@ fn asked_turn(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
-    let turn = opts.turn_at(corner.blended(), corner.vertex());
+    // MitreFirst is made Mitre or Auto before a pass (`crate::blend_with`); read alone it is
+    // the mitre
+    let turn = opts
+        .turn_at(corner.blended(), corner.vertex())
+        .mitre_first_as(TurnChoice::Mitre);
     let swept = (turn != TurnChoice::Mitre)
         .then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
     (turn, swept)
@@ -554,7 +599,7 @@ pub fn classify(
         } else if matches!(event, CornerEvent::Turn(TurnKind::Mitre))
             && matches!(
                 opts.turn_at(blended, v),
-                TurnChoice::Mitre | TurnChoice::Auto
+                TurnChoice::Mitre | TurnChoice::MitreFirst | TurnChoice::Auto
             )
             && blended
                 .iter()

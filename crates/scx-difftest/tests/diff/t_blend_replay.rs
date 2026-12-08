@@ -4584,96 +4584,112 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
 /// of `T` where the pin fits a lift of a curve in `T`'s parameters, and the gap shrinks with
 /// `T`'s curvature to the plane's own (per quarter 0.0325 at radius 20, 0.0174 at 40, 0.0109
 /// at 200, 0.0056 at 1000, 0.0051 on the plane), so the bound is `1.5e-4`.
-#[test]
-fn a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill() {
-    let slot = |rr: f64| {
-        let side = cyl([0.0, 5.0 - rr, -6.0], rr, 12.0);
-        let b = op(
-            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
-            &side,
-            BooleanOp::Intersect,
-        );
-        let pocket = scx_make::cylinder(
-            &Frame::new(
-                Point3::new(-2.5, 5.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-            )
-            .unwrap(),
-            mm(2.5),
-            mm(5.0),
-            &mut PlainCx::new().cx(&Document::default()),
+/// The `PF2059` body at side radius `rr` (above).
+fn pf2059_slot(rr: f64) -> Brep {
+    let side = cyl([0.0, 5.0 - rr, -6.0], rr, 12.0);
+    let b = op(
+        &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+        &side,
+        BooleanOp::Intersect,
+    );
+    let pocket = scx_make::cylinder(
+        &Frame::new(
+            Point3::new(-2.5, 5.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
         )
-        .unwrap()
-        .body;
-        minus(&b, &pocket)
-    };
-    // (rr, r, the volume to match, its bound): four times the pin's larger quarter at r 1.0,
-    // the pin's whole body at r 0.5
-    for (rr, r, pin, bound) in [
-        (20.0, 1.0, 907.427_161_043_553, 1.5e-4),
-        (20.0, 0.5, 925.099_808_809_824, 1e-4),
-    ] {
-        let b = slot(rr);
-        let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
-        let at = format!("rr {rr} r {r}");
-        let done = blend_body(&b, &[round(&all, r)], &BlendOptions::default())
-            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
-        let doc = Document::default();
-        let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
-        let import = found(scx_check::Scope::Import);
-        assert_eq!(import.class, scx_check::Class::Solid, "{at}");
-        assert!(import.is_clean(), "{at}: {import:?}");
-        let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= bound * pin,
-            "{at}: {v} against the pin's {pin}"
-        );
-        if r == 1.0 {
-            // newly built: no finding in full; the pairs it leaves undecided (the fills
-            // against their neighbours, as for the plane `T`'s fill on main) are not findings
-            let full = found(scx_check::Scope::Full);
-            assert!(full.list.is_empty(), "{at}: {full:?}");
-            // symmetric in x = 0 and z = 0: each face's mirror images have its area
-            let faces: Vec<(Point3, f64)> = done
-                .faces()
-                .map(|f| {
-                    let pts: Vec<Point3> = f
-                        .loops()
-                        .flat_map(|l| l.uses().map(|u| u.start().point()))
-                        .collect();
-                    let n = pts.len() as f64;
-                    let c = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |c, p| {
-                        c + (*p - Point3::new(0.0, 0.0, 0.0))
-                    }) / n;
-                    let a = scx_mass::face_area(
-                        f,
-                        scx_mass::RelAccuracy::new(ACCURACY).unwrap(),
-                        &mut Scratch::new(),
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    )
-                    .unwrap()
-                    .value;
-                    (Point3::new(c.x, c.y, c.z), a)
-                })
+        .unwrap(),
+        mm(2.5),
+        mm(5.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    minus(&b, &pocket)
+}
+
+/// Rounds every edge of the `PF2059` body at side radius `rr` by `r` and checks it is a clean
+/// Solid within `bound` of `pin`; with `mirrors`, also Full-clean with each face's mirror
+/// images in `x = 0` and `z = 0` of its area. One `#[test]` per case so they run in parallel.
+#[allow(clippy::panic)]
+fn pf2059_case(rr: f64, r: f64, pin: f64, bound: f64, mirrors: bool) {
+    let b = pf2059_slot(rr);
+    let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
+    let at = format!("rr {rr} r {r}");
+    let done = blend_body(&b, &[round(&all, r)], &BlendOptions::default())
+        .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+    let doc = Document::default();
+    let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
+    let import = found(scx_check::Scope::Import);
+    assert_eq!(import.class, scx_check::Class::Solid, "{at}");
+    assert!(import.is_clean(), "{at}: {import:?}");
+    let v = scx_volume(&done).unwrap();
+    assert!(
+        (v - pin).abs() <= bound * pin,
+        "{at}: {v} against the pin's {pin}"
+    );
+    if !mirrors {
+        return;
+    }
+    // newly built: no finding in full; the pairs it leaves undecided (the fills
+    // against their neighbours, as for the plane `T`'s fill on main) are not findings
+    let full = found(scx_check::Scope::Full);
+    assert!(full.list.is_empty(), "{at}: {full:?}");
+    // symmetric in x = 0 and z = 0: each face's mirror images have its area
+    let faces: Vec<(Point3, f64)> = done
+        .faces()
+        .map(|f| {
+            let pts: Vec<Point3> = f
+                .loops()
+                .flat_map(|l| l.uses().map(|u| u.start().point()))
                 .collect();
-            for &(c, a) in &faces {
-                for m in [Point3::new(-c.x, c.y, c.z), Point3::new(c.x, c.y, -c.z)] {
-                    let twin = faces
-                        .iter()
-                        .find(|(d, _)| (*d - m).length() < 1e-6)
-                        .unwrap_or_else(|| panic!("{at}: no face mirrors the one about {c:?}"));
-                    assert!(
-                        (twin.1 - a).abs() <= 1e-8 * a,
-                        "{at}: {a} and {} at {c:?}",
-                        twin.1
-                    );
-                }
-            }
+            let n = pts.len() as f64;
+            let c = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |c, p| {
+                c + (*p - Point3::new(0.0, 0.0, 0.0))
+            }) / n;
+            let a = scx_mass::face_area(
+                f,
+                scx_mass::RelAccuracy::new(ACCURACY).unwrap(),
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            (Point3::new(c.x, c.y, c.z), a)
+        })
+        .collect();
+    for &(c, a) in &faces {
+        for m in [Point3::new(-c.x, c.y, c.z), Point3::new(c.x, c.y, -c.z)] {
+            let twin = faces
+                .iter()
+                .find(|(d, _)| (*d - m).length() < 1e-6)
+                .unwrap_or_else(|| panic!("{at}: no face mirrors the one about {c:?}"));
+            assert!(
+                (twin.1 - a).abs() <= 1e-8 * a,
+                "{at}: {a} and {} at {c:?}",
+                twin.1
+            );
         }
     }
-    let b = slot(10.0);
+}
+
+/// `PF2059` at radius 20, `r` 1.0: four times the pin's larger quarter, bound `1.5e-4`.
+#[test]
+fn a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill() {
+    pf2059_case(20.0, 1.0, 907.427_161_043_553, 1.5e-4, true);
+}
+
+/// `PF2059` at radius 20, `r` 0.5: no rail leaves past `V`; the pin's whole body.
+#[test]
+fn a_concave_nxn_corner_on_a_cylinder_with_no_rail_leaving_matches_the_pin() {
+    pf2059_case(20.0, 0.5, 925.099_808_809_824, 1e-4, false);
+}
+
+/// `PF2059` at radius 10, `r` 1.0: both refuse.
+#[test]
+fn a_concave_nxn_corner_on_a_tight_cylinder_is_refused() {
+    let b = pf2059_slot(10.0);
     let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
     assert!(blend_body(&b, &[round(&all, 1.0)], &BlendOptions::default()).is_err());
 }

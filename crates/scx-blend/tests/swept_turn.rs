@@ -572,3 +572,59 @@ fn a_d_boss_base_beside_an_elliptic_or_spline_wall_mitres() {
         assert!(owed.iter().any(|w| w.contains("ScxRetry")), "{owed:?}");
     }
 }
+
+/// The pin's `mitre_first_turns_are_the_mitre_where_it_builds` (#27140, row `PF2086`):
+/// [`TurnChoice::MitreFirst`] on the boss base and the pocket floor is the mitre, as the
+/// mitre builds on both. The boss base's rounds meet in mitres round its convex upright
+/// edges, `12500 + 40 A + 8 M` with 15 faces and no torus, where Auto sweeps them; the
+/// pocket floor `11000 + 60 A - 8 M`, as Auto. Each is the body [`TurnChoice::Mitre`]
+/// builds, to the last bit of its volume, and owes nothing: no retry was taken.
+#[test]
+fn mitre_first_turns_are_the_mitre_where_it_builds() {
+    for (body, at, want, faces) in [
+        (boss(), &BASE, 12500.0 + 40.0 * A + 8.0 * M, Some(15)),
+        (pocket(), &FLOOR, 11000.0 + 60.0 * A - 8.0 * M, None),
+    ] {
+        let first = run(&body, at, TurnChoice::MitreFirst).unwrap().done;
+        sound(&first.body);
+        assert!(tori(&first.body).is_empty());
+        let v = vol(&first.body);
+        assert!(rel(v, want) < 1e-9, "{v} against {want}");
+        if let Some(faces) = faces {
+            assert_eq!(first.body.faces().count(), faces);
+        }
+        let mitre = run(&body, at, TurnChoice::Mitre).unwrap().done;
+        assert_eq!(first.report.warnings, mitre.report.warnings);
+        let mitre = mitre.body;
+        assert_eq!(
+            (v.to_bits(), first.body.faces().count()),
+            (vol(&mitre).to_bits(), mitre.faces().count())
+        );
+    }
+}
+
+/// [`TurnChoice::MitreFirst`] where the mitre is refused and Auto's turns are too (row
+/// `PF2086`): the pocket floor rounded at `r = 6`, past the 5 mm pocket's room. The blend is
+/// run again with Auto's turns (the pin's retry, RD77), refused alike, and the answer is the
+/// size refusal with the larger fit, here the two's one fit.
+#[test]
+fn mitre_first_refused_both_ways_reports_the_size_refusal() {
+    let p = pocket();
+    let go = |turn| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let opts = BlendOptions {
+            turn,
+            ..BlendOptions::default()
+        };
+        blend_with(&p, &round(edges_at(&p, &FLOOR), 6.0), &opts, &mut cx).unwrap_err()
+    };
+    let first = go(TurnChoice::MitreFirst);
+    assert!(
+        matches!(first, InsertError::TooLarge { fits, .. } if fits > 4.9 && fits < 5.0),
+        "{first:?}"
+    );
+    assert_eq!(first, go(TurnChoice::Mitre));
+    assert_eq!(first, go(TurnChoice::Auto));
+}
