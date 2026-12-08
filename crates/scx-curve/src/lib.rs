@@ -43,6 +43,7 @@
 mod angle_line;
 pub mod arc_def;
 pub mod arcs;
+mod area;
 mod as_arc;
 mod blend;
 pub mod boost_line;
@@ -79,6 +80,7 @@ mod shape_check;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
+pub use area::AreaPart;
 pub use blend::{BlendEnd, BlendError, Contact, End, HermiteScales, Side, fair_hermite};
 pub use boost_line::{BoostLine2, Boosts};
 pub use chart::{Chart, ChartKind, OnChart};
