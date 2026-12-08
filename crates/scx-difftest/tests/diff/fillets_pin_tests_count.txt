@@ -81,7 +81,7 @@ pt-142d8057cca9d1f2#0 built - pin=built -
 pt-14326f7703628d53#0 built - pin=built -
 pt-149636afa7a9ed14#0 built - pin=built -
 pt-149856315da7b33d#0 built - pin=built -
-pt-14c7066313c679aa#0 built - pin=built - differs=1e-4
+pt-14c7066313c679aa#0 built - pin=built -
 pt-14fbd37e81025621#0 built - pin=built - differs=1e-6
 pt-1510f1766c15e496#0 built - pin=built -
 pt-157531b852e6ad41#0 built - pin=built -
@@ -186,7 +186,7 @@ pt-2a1a0576cb9af340#0 built - pin=built -
 pt-2a34a28ecae620c8#0 built - pin=built -
 pt-2a414a0ca87b806d#0 refused - pin=refused blend_too_large
 pt-2a4de425577e800a#0 built - pin=built -
-pt-2a9feb56ac5daa17#0 built - pin=built - differs=1e-4
+pt-2a9feb56ac5daa17#0 built - pin=built -
 pt-2ab8b09bf6165aeb#0 built - pin=refused -
 pt-2ab907bd6e8297f2#0 built sampled pin=built owed=RailBand
 pt-2b2a1574fc833b71#0 built - pin=built -
@@ -324,7 +324,7 @@ pt-4889b230ea35ee9e#0 built sampled pin=built owed=RibTrace
 pt-48cacdd2c881aaba#0 built - pin=built -
 pt-48db176c2a034057#0 built sampled pin=built owed=RailEnd
 pt-49254b1acbd46a19#0 built - pin=built -
-pt-4952074070b19a50#0 built MISSED pin=built owed=RailBand differs=1e-2
+pt-4952074070b19a50#0 built sampled pin=built owed=RailBand
 pt-498c9c7efec8448e#0 refused - pin=refused blend_too_large
 pt-49bd2706a6e2fc49#0 built sampled pin=built owed=RailBand
 pt-4a065ceac1f7ce2b#0 refused - pin=refused blend_setback_fill
@@ -449,7 +449,7 @@ pt-5e11902568b56bd2#0 built sampled pin=built owed=RailEnd
 pt-5e8d429cd5b58b56#0 built - pin=built -
 pt-5ee4421786858ca0#0 refused - pin=refused blend_breaks_through
 pt-5f4612b80f9c5208#0 built - pin=built -
-pt-5f64a1061ca82937#0 built - pin=built - differs=1e-2
+pt-5f64a1061ca82937#0 built - pin=built -
 pt-5f9ad03b90549727#0 built sampled pin=refused owed=VanishingNet
 pt-5fa96e051c51fa8c#0 built - pin=built -
 pt-6037235f24c1b31d#0 built - pin=built -
@@ -555,7 +555,7 @@ pt-6fd579d93a285d7c#0 built - pin=built -
 pt-7017cb24a62ef322#0 built - pin=built -
 pt-711056baa25f0352#0 refused - pin=refused blend_too_large
 pt-717743420a23a6fe#0 built - pin=built -
-pt-7185e676043b4b4c#0 built MISSED pin=built owed=RailBand differs=1e-2
+pt-7185e676043b4b4c#0 built sampled pin=built owed=RailBand
 pt-71b55bab57ee9eed#0 built - pin=built -
 pt-725989e4c834a599#0 built - pin=built -
 pt-72731fcb88060fbd#0 built sampled pin=built owed=ThreeTwoRib
@@ -1080,7 +1080,7 @@ pt-d8daa340e55448a7#0 built - pin=built -
 pt-d8e5a94180013d9e#0 built - pin=built -
 pt-d8e6e3fca69b323a#0 built - pin=built -
 pt-d9f318c1503888b6#0 built - pin=built -
-pt-da065d23e5b038c4#0 built - pin=built - differs=1e-4
+pt-da065d23e5b038c4#0 built - pin=built -
 pt-da3b7aaf39a738e9#0 built - pin=built -
 pt-da999b44b9727544#0 built sampled pin=built owed=TraceContraction
 pt-da9de2e449bbad24#0 unsupported - pin=refused BL10: blend_corner End(RunsOut)
@@ -1253,7 +1253,7 @@ pt-fa7e64d56d8ad219#0 built - pin=built -
 pt-fa80fb2376806981#0 built - pin=built -
 pt-fae405a11be93b4d#0 built - pin=built -
 pt-fb0502ca5e03cc03#0 refused - pin=refused blend_breaks_through
-pt-fb315feef96198d4#0 built MISSED pin=built owed=RailBand differs=1e-2
+pt-fb315feef96198d4#0 built sampled pin=built owed=RailBand
 pt-fb729a08c124caea#0 built - pin=built -
 pt-fb7b23a2da336575#0 built sampled pin=built owed=ScxRetry
 pt-fb8155277699ed74#0 built sampled pin=built owed=RailBand
