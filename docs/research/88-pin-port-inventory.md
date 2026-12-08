@@ -61562,6 +61562,45 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - ledger: no row moves (`fill_iso` has no ledger keys).
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
+
+## ledger-ssi-14 slice 1 (12-07, area-ledger-ssi14-1): PF2008, a touch along an extent's edge line read one way
+
+- **Cause.** `traced_wall::a_round_on_a_traced_wall_takes_the_true_corner` at r 2 refused under offset-32's G1R rails (`Unsupported Nurbs { operand 0, Edge 6, AfterFoot }`). The handoff put this in the coincident-wall trace in scx-ssi. That pair is answered the same with or without G1R: the fitted form stalls, then `rim_curves` gives CoincidentPatches. The refusal came later, in cone_wall's Subtract.
+  - The round's section arc in `z = 0` touches the traced wall at order 2, at the rail. The wall's extent side `v = 0` is the same line.
+  - Without G1R, the arc's feet on the wall land at `v = +7e-17`, and `nurbs_hits` reads the near run as one Tangent.
+  - With G1R the rails move by ulps, and the feet land at `v = -1.4e-17`, just past the side. The piece whose foot box misses the clip was dropped, and every other stretch was flagged `edge`. So the run read as an Overlap reaching the extent's edge at both ends.
+  - scx-boolean's `inner_end` then made a crossing at the overlap's inner end. That put a stray vertex on the wall's bottom edge 5e-4 from the rail, and imprint's `shared()` refused the piece.
+- **Fix (coordinator ruling 12-07, option a).** A foot within the coincidence of a side of the extent, read in the uv, is on that side. The uv slack is `scx-ssi`'s part-of-no-width rule: `tol` over the bound of the first partials over the job's clip.
+  - The rule moved down to `scx_surface::no_width` (`slack`, `partial_bounds`, `weight_halves`, `WEIGHT_SPLITS`). scx-ssi's `field::slack`, `zeros::cell_bounds` and `shared::slope` call it, so there is one copy and the bits are unchanged.
+  - `nurbs_hits` grows only the clip sides that lie on the extent's sides (`Search::on_clip`), never the sides between patches. It does this at three places, all the same decision:
+    - the box search's hand-off of a proved foot box to the pending analysis (`meets(k, U x V)`);
+    - `feet`'s dropped-outside test;
+    - `feet`'s `edge` flag.
+  - Overlap ends stay clipped to the extent as before. No retry, no tolerance raise.
+- **Tests.**
+  - Added `nurbs_hits::an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once` (scx-surface). Arcs of radius 5 and 0.6, tangent to an exact rational cylinder in the plane of its bottom edge, moved `h` = 0, ±1e-17, ±1e-12 and -1e-9 across the side. Each reads one Tangent at the touch. Moved 3 tol below, each reads no hit. Before the fix the moved-below cases read an Overlap.
+  - traced_wall r 2 passes with 37b1d0ee0 applied (local) and without.
+  - Removed: none.
+- ledger: no row moves (the curve-surface reading is scx's own; the pin answers this pair through `global_curve_intersect` by tolerance). sampled: none. retries: none. slow-downs: one partials enclosure per job clip a foot box passes, cached per search (`// perf:` at `on_clip`). solidcore bugs: none. pin-shape: none.
+
+### ledger-ssi-14 slice 1, rework (12-08): variant G (coordinator ruling 12-08, option 1)
+
+- **Why the rework.** The first tip failed CI on three tests.
+  - `pf1793::a_g2_round_less_the_body_it_was_carried_on_is_the_round_s_material` was broken by the band in the edge flag. The curve runs along side `u = 12` and leaves across `v = -1`. Its feet just past `v = -1` lay inside the band, lost their edge mark, and the run end read "not decided".
+  - `screw_boolean::a_rod_on_a_round_threads_start_face_shares_its_rim` and `sweep_general::a_turn_with_a_slide_along_its_axis_is_the_screw` were broken by `meets` on the grown clip in the dropped-outside test. It kept a foot box `u` in `[-2.5e-6, -1.2e-6]` that reached only partly into a band of 1.7e-6.
+- **Now.**
+  - The edge flag is main's (`!within(k, clip)`).
+  - A foot box past the clip is kept only where it lies wholly within the side's band (`within` the grown clip).
+  - The pending hand-off keeps the band.
+  - This differs from ruling (a), which named the edge flag and the dropped-outside test. The band cannot tell a curve on the side line (the touch) from one crossing the side, so it may not clear the edge mark.
+- **Results.**
+  - The three tests pass.
+  - With offset-32's G1R (37b1d0ee0), `traced_wall::a_round_on_a_traced_wall_takes_the_true_corner` (r 2) and both `spline_prism_rim` tests pass. On main with G1R alone, traced_wall fails.
+- **Unit test** `an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once`.
+  - Above the side it reads one Tangent.
+  - At and below the side it reads one hit holding the touch: an overlap of about `+-sqrt(2 tol r)` about it. Main reads `h = 0` the same way, and reads below the side as no hit, so the touch was missed.
+  - The truth there (one Tangent) is `an_arc_touching_a_wall_on_its_bottom_edge_line_is_one_tangent`, `#[ignore = "PF2048"]`. PF2048 (tier P) is an edge rule from the foot's motion across the side.
+- Removed tests: none. The old unit test is split into the two above.
 ## ledger-misc-6 port slice 1 as built (12-06, area-ledger-misc6-1): a freeform silhouette along the face's drawn rim edge
 
 Design (decided before the build; research 73 §34 carried into HLR):

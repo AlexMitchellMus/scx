@@ -40,7 +40,7 @@ use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{About, NurbsSurface};
 use scx_surface::Surface;
 
 use super::flat::FlatEdges;
@@ -2714,24 +2714,13 @@ fn split_into<R: Rules>(
     Ok(())
 }
 
-/// `|S_u|`, `|S_v|` and the largest second partial over `uv`, upper bounds.
-///
-/// A rational surface whose weights the enclosure cannot prove positive over the whole box
-/// (a wide box of a high-degree net) is bisected, [`WEIGHT_SPLITS`] times at most, and the
-/// halves' bounds joined: each half's bounds hold over it, so their larger holds over both.
-pub(super) fn derivative_bounds(s: &Surface, uv: &Extent2d) -> Option<([f64; 2], f64)> {
-    cell_bounds(s, uv).map(|(_, j, d2)| (j, d2))
-}
-
-/// [`derivative_bounds`] with the surface's NURBS form over `uv` they were taken from.
+/// `|S_u|`, `|S_v|` and the largest second partial over `uv`, upper bounds
+/// ([`scx_surface::no_width::partial_bounds`]), with the surface's NURBS form over `uv`
+/// they were taken from.
 pub(super) fn cell_bounds(s: &Surface, uv: &Extent2d) -> Option<(NurbsSurface<3>, [f64; 2], f64)> {
     let n = s.to_nurbs(uv).ok()?;
-    let whole = [
-        Ivl::new(uv.x_min(), uv.x_max()),
-        Ivl::new(uv.y_min(), uv.y_max()),
-    ];
-    let ([ju, jv], d2) = jet_bounds(&n, whole, whole, WEIGHT_SPLITS)?;
-    (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some((n, [up(ju), up(jv)], up(d2)))
+    let (j, d2) = scx_surface::no_width::partial_bounds(&n, uv)?;
+    Some((n, j, d2))
 }
 
 /// A bound of `|x''|` for a curve `x(sigma) = S(u(sigma), v(sigma))` on the surface `n`
@@ -2764,56 +2753,6 @@ pub(super) fn path_bend(
         .hi
         .max(Vec3::new(cx, cy, cz).norm().hi);
     bend.is_finite().then_some(up(bend))
-}
-
-/// How many times [`derivative_bounds`] halves a box whose weights are not proved positive.
-pub(super) const WEIGHT_SPLITS: u32 = 6;
-
-/// [`derivative_bounds`]' norms over `b`, before rounding up, halving `b` across its wider
-/// side (relative to `whole`) where the weights are not proved positive, `depth` times at
-/// most.
-fn jet_bounds(
-    n: &NurbsSurface<3>,
-    b: [Ivl; 2],
-    whole: [Ivl; 2],
-    depth: u32,
-) -> Option<([f64; 2], f64)> {
-    match n.partials_over::<2>(b, 0, About::Middle) {
-        Ok(jet) => {
-            let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
-            let ju = norm(jet.get(1, 0))?;
-            let jv = norm(jet.get(0, 1))?;
-            let d2 = norm(jet.get(2, 0))?
-                .max(norm(jet.get(1, 1))?)
-                .max(norm(jet.get(0, 2))?);
-            // Not finite (NaN included) is no bound: refused here, so the joins below
-            // never drop one.
-            (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some(([ju, jv], d2))
-        }
-        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
-            if depth > 0 =>
-        {
-            let halves = weight_halves(b, whole);
-            let ([au, av], ad) = jet_bounds(n, halves[0], whole, depth - 1)?;
-            let ([bu, bv], bd) = jet_bounds(n, halves[1], whole, depth - 1)?;
-            Some(([au.max(bu), av.max(bv)], ad.max(bd)))
-        }
-        Err(_) => None,
-    }
-}
-
-/// `b` halved across its wider side, relative to `whole`: the split of a box whose weights
-/// the enclosure cannot prove positive.
-pub(super) fn weight_halves(b: [Ivl; 2], whole: [Ivl; 2]) -> [[Ivl; 2]; 2] {
-    let [u, v] = b;
-    let rel = |x: Ivl, w: Ivl| (x.hi - x.lo) / (w.hi - w.lo).max(f64::MIN_POSITIVE);
-    if rel(u, whole[0]) >= rel(v, whole[1]) {
-        let m = u.mid();
-        [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
-    } else {
-        let m = v.mid();
-        [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
-    }
 }
 
 // ---------------------------------------------------------------------------------------
