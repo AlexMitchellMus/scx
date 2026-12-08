@@ -2085,3 +2085,123 @@ fn a_cone_wall_slid_aslant_is_its_closed_form() {
     assert!(solid_regions(&out) >= 3);
     close(volume(&out), truth);
 }
+
+/// The belt of the ball of radius `R = 2` between `y = -1` and `y = 1` (a sphere face with
+/// two rim circles and no pole, revolved about y), and its sphere face.
+fn sphere_belt() -> (Brep, FaceId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let rho = 3.0_f64.sqrt();
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::line(p(0.0, -1.0), p(rho, -1.0)),
+            scx_planar::Segment::arc(
+                p(0.0, 0.0),
+                p(rho, -1.0),
+                p(rho, 1.0),
+                scx_num::frame::Sense::Forward,
+            ),
+            scx_planar::Segment::line(p(rho, 1.0), p(0.0, 1.0)),
+            scx_planar::Segment::line(p(0.0, 1.0), p(0.0, -1.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let body = scx_make::revolve(&region, &Frame::WORLD, scx_make::Turn::Full, &mut cx)
+        .unwrap()
+        .body;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    (body, face)
+}
+
+/// Five-point Gauss-Legendre of `f` over `[a, b]` on `n` panels.
+fn gauss(f: impl Fn(f64) -> f64, a: f64, b: f64, n: u32) -> f64 {
+    let nodes = [
+        (0.0, 128.0 / 225.0),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let w = (b - a) / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let c = a + (f64::from(i) + 0.5) * w;
+            nodes
+                .iter()
+                .map(|&(x, wt)| wt * f(c + x * w / 2.0))
+                .sum::<f64>()
+                * w
+                / 2.0
+        })
+        .sum()
+}
+
+/// A sphere face cut on its silhouette and slid aslant (the pin builds the sweep unchecked,
+/// docs/12 `curved-face-slid-both-ways-unchecked`): the belt [`sphere_belt`] (`R = 2`, rims
+/// at `y = +-h`, `h = 1`, radius `rho = sqrt 3`) slid by `v = (6, 2, 2)`. Its face is cut on
+/// the great circle square to `v`, whose slid wall is the cylinder of radius `R` along `v`;
+/// each rim arc sweeps the oblique extrusion of its circle, which meets the sphere (and its
+/// slid copy) in the circle and its mirror image in the plane through the centre square to
+/// `v`, crossing at the silhouette (scx-ssi `oblique`, "A sphere").
+///
+/// The truth, line by line along `v` (`L = |v|`, `cos a = v_y / L`): the belt meets each
+/// line in one chord, entered at `s0` and left at `s1`; the sweep adds `[s0, s0 + L]` where
+/// it enters through the sphere face and `[s1, s1 + L]` where it leaves through it. Here
+/// `L > 2 R` (every chord is shorter than the slide) and `tan a > rho / h` (no line meets
+/// both discs), so a line adds `L` where it leaves through the sphere face, and where it
+/// leaves through the top disc it holds `L` in all (it entered through the sphere face). So
+/// `vol = vol(B) + L A - V`, `A` the belt's shadow along `v` and `V` the part of the belt
+/// that leaves through the top disc: `vol(B) = pi (2 R^2 h - 2 h^3 / 3)`;
+/// `A = pi rho^2 cos a + int R^2 sin t F(t) dt` over the face's polar angles `t`, with
+/// `F = 2 sqrt(P^2 - Q^2) + 2 Q acos(-Q / P)`, `P = sin a sin t`, `Q = cos a cos t` (the front
+/// half's shadow, `P > |Q|` over the face); and
+/// `V = cos a (pi rho^2 h cos a + int (Y |c| + (c^2 + Y^2) atan2(Y, |c|)) dx)` over the top
+/// disc's `x` along `v`'s part across the axis, `c = x sin a + h cos a`, `Y = sqrt(rho^2 -
+/// x^2)` (the chord back from the disc to the sphere, integrated across `x` in closed form).
+/// A Monte Carlo of the line lengths (10^6 lines) agrees to its noise (85.52 +- 0.06).
+#[test]
+fn a_sphere_belt_slid_aslant_is_its_closed_form() {
+    let (b, face) = sphere_belt();
+    let v = Vec3::new(6.0, 2.0, 2.0);
+    // Every finding is a face between two solid cells ([`run_cut`]): the cylinder wall's
+    // plane section touches the top disc's rim at the silhouette vertices, held there
+    // (row PF2062, an ellipse item).
+    let (out, _undecided) = run_cut(&b, &faces(&[face]), &Motion::Translate(v));
+    let (r, h) = (2.0_f64, 1.0_f64);
+    let rho = (r * r - h * h).sqrt();
+    let l = v.length();
+    let (ca, sa) = (v.y / l, (1.0 - (v.y / l) * (v.y / l)).sqrt());
+    let vol_b = PI * (2.0 * r * r * h - 2.0 * h * h * h / 3.0);
+    let t0 = scx_num::fmath::acos(h / r);
+    let front = |t: f64| {
+        let (p, q) = (sa * scx_num::fmath::sin(t), ca * scx_num::fmath::cos(t));
+        r * r
+            * scx_num::fmath::sin(t)
+            * (2.0 * (p * p - q * q).sqrt() + 2.0 * q * scx_num::fmath::acos(-q / p))
+    };
+    let shadow = PI * rho * rho * ca + gauss(front, t0, PI - t0, 200);
+    // `x = rho sin s`, split where `c` changes sign.
+    let across = |s: f64| {
+        let x = rho * scx_num::fmath::sin(s);
+        let c = x * sa + h * ca;
+        let y = (rho * rho - x * x).max(0.0).sqrt();
+        (y * c.abs() + (c * c + y * y) * scx_num::fmath::atan2(y, c.abs()))
+            * rho
+            * scx_num::fmath::cos(s)
+    };
+    let s0 = scx_num::fmath::asin(-h * ca / sa / rho);
+    let chords = gauss(across, -FRAC_PI_2, s0, 200) + gauss(across, s0, FRAC_PI_2, 200);
+    let top = ca * (PI * rho * rho * h * ca + chords);
+    let truth = vol_b + l * shadow - top;
+    assert!((truth - 85.483_086_927_8).abs() < 1e-8, "{truth}");
+    assert!(solid_regions(&out) >= 3);
+    close(volume(&out), truth);
+}

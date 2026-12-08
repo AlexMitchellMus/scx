@@ -17,7 +17,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Closed, Cone, Cylinder, Extrusion, Procedural, Surface};
+use scx_surface::{Closed, Cone, Cylinder, Extrusion, Procedural, Sphere, Surface};
 
 use super::super::{Contact, Intersection, IntersectionCurve, intersect};
 use super::Oblique;
@@ -277,4 +277,74 @@ fn a_cone_rim_slid_aslant_meets_its_cone_in_two_conics() {
             assert!(d < 1e-9, "{p:?}");
         }
     }
+}
+
+/// A sphere: the ball of radius 2 about the origin, its circle at height 1 (radius
+/// `sqrt 3`) slid by `(3, 1, 2)` over `[0, 1]`. A point `c + t E` of the extrusion is on the
+/// sphere at `t = 0` or `t = -2 (c . E) / |E|^2`, which is `c` mirrored in the plane through
+/// the centre square to `E`: every point of each curve is on the sphere, on the extrusion,
+/// and on the circle or its mirror image; the two cross where `c . E = 0`, the silhouette.
+#[test]
+fn a_circle_of_a_sphere_slid_aslant_meets_it_in_the_circle_and_its_mirror_image() {
+    let sphere = Sphere::new(z_frame(0.0), Length::from_mm(R), Sense::Forward).unwrap();
+    let c = Surface::Sphere(sphere);
+    let ce = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let along = Vec3::new(3.0, 1.0, 2.0);
+    let rho = 3.0_f64.sqrt();
+    let (s, se, k) = slid(1.0, rho, [0.0, TAU], along);
+    let unit = along * (1.0 / along.length());
+    let mirror = |p: Point3| {
+        let q = p - Point3::ORIGIN;
+        q - unit * (2.0 * q.dot(unit))
+    };
+    let on_circle =
+        |q: Vec3| (q.z - 1.0).abs() < 1e-9 && ((q.x * q.x + q.y * q.y).sqrt() - rho).abs() < 1e-9;
+    for swap in [false, true] {
+        let x = if swap {
+            intersect(&c, &ce, &s, &se, acc(), res())
+        } else {
+            intersect(&s, &se, &c, &ce, acc(), res())
+        };
+        let (curves, points) = pieces(x);
+        let mut mirrored = 0;
+        for cv in &curves {
+            assert_eq!(cv.contact, Contact::Transversal);
+            let mid = cv.curve.point(0.5 * (cv.span.min() + cv.span.max()));
+            if !on_circle(mid - Point3::ORIGIN) {
+                mirrored += 1;
+            }
+            for i in 0..=16 {
+                let t = cv.span.min() + (cv.span.max() - cv.span.min()) * f64::from(i) / 16.0;
+                let p = cv.curve.point(t);
+                assert!(
+                    ((p - Point3::ORIGIN).length() - R).abs() < 1e-9,
+                    "{p:?} off the sphere"
+                );
+                assert!(k.contains(p, 1e-9), "{p:?} off the extrusion");
+                assert!(
+                    on_circle(p - Point3::ORIGIN) || on_circle(mirror(p)),
+                    "{p:?} on neither"
+                );
+            }
+        }
+        assert!(mirrored > 0, "{curves:?}");
+        assert_eq!(points.len(), 2, "{points:?}");
+        for p in &points {
+            assert!(
+                (*p - Point3::ORIGIN).dot(along).abs() < 1e-9,
+                "{p:?} off the silhouette"
+            );
+            assert!(on_circle(*p - Point3::ORIGIN), "{p:?}");
+        }
+    }
+}
+
+/// A circle off the sphere (another radius) is not its own.
+#[test]
+fn a_circle_off_the_sphere_is_not_its_own() {
+    let sphere = Sphere::new(z_frame(0.0), Length::from_mm(R), Sense::Forward).unwrap();
+    let c = Surface::Sphere(sphere);
+    let ce = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (s, se, _) = slid(1.0, 1.5, [0.0, TAU], Vec3::new(3.0, 1.0, 2.0));
+    assert!(super::own_circle(&c, &ce, &s, &se, 1e-6).is_none());
 }
