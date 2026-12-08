@@ -85,17 +85,21 @@ fn the_basis_has_its_derivatives() {
     }
 }
 
-/// The step's fill: of degree 6, as degree 5's net turns back (the pin's degree too), with the
-/// pin's centre, and second-order contact where patches meet: along `u = 1` of a setback patch
+/// The step's fill: of degree 5, its net clear of turning back, where the pin's turns back and
+/// the pin takes 6 (`bug:g2-setback-fill-hooks`: the pin runs the rounds into the fill past
+/// their rails' room, 1 on its convex faces, at their spokes, 1.69 and 1.81), with a centre on
+/// the plane `x = z` the step is symmetric in, and second-order contact where patches meet: along `u = 1` of a setback patch
 /// and the interior part beside it the normal curvatures of both agree, as they do along the
 /// spoke of two interior parts.
 #[test]
 fn the_step_is_filled_with_equal_curvature_across_its_inner_sides() {
     let sides = step_corner();
     let fill = filled(&sides);
-    assert_eq!(fill.degree, 6);
-    // the pin's centre of it
-    let centre = [0.361530691987872, 0.768799693827133, 0.361530691987872];
+    assert_eq!(fill.degree, 5);
+    // scx's centre (the pin's, at degree 6 and its speed: 0.361530691987872,
+    // 0.768799693827133, 0.361530691987872)
+    let centre: [f64; 3] = [0.523613772316626, 1.0483656676024236, 0.5236137723166184];
+    assert!((centre[0] - centre[2]).abs() < 1e-12);
     for (a, b) in fill.nets[3].pts[0].iter().zip(centre) {
         assert!((a - b).abs() < 1e-11, "{a} {b}");
     }
@@ -155,7 +159,8 @@ fn rounds_off_their_faces_are_not_filled() {
 
 /// Where no degree has the shape asked, the least that builds is taken, marked unshaped (the
 /// pin's certificate as a degree preference, #13775); where a later one has it, that one; the
-/// budget and the stop end the search.
+/// budget and the stop end the search. The step builds at 5 and at 7 to 9; its net at 6 turns
+/// back, so that degree is not asked.
 #[test]
 fn the_shape_the_budget_and_the_stop_end_the_search() {
     let sides = step_corner();
@@ -167,11 +172,8 @@ fn the_shape_the_budget_and_the_stop_end_the_search() {
         Ok(false)
     };
     let found = worked(|w| planar_fill(&sides, TOLERANCE, &mut none, w)).unwrap();
-    assert_eq!(
-        asked,
-        9 - least.degree + 1,
-        "every degree from the least is asked"
-    );
+    assert_eq!(least.degree, 5);
+    assert_eq!(asked, 4, "every degree from the least that builds is asked");
     assert!(!found.shaped);
     assert_eq!((found.degree, &found.nets), (least.degree, &least.nets));
     let mut asked = 0;
@@ -314,4 +316,108 @@ fn the_sheet_is_bounded_by_the_hole() {
     free.sort();
     rims.sort();
     assert_eq!(free, rims);
+}
+
+/// The pin's box corner (`fork_870c970_blend_setback.rs`): material x, y, z >= 0, face f the
+/// plane where coordinate f is 0; round a along axis a, of radius `r[a]`, ended at `s[a]`,
+/// the pin's order-2 quintic section.
+fn box_corner(r: [f64; 3], s: [f64; 3]) -> Vec<FillSide> {
+    (0..3)
+        .map(|a| {
+            let (f, g) = ((a + 1) % 3, (a + 2) % 3);
+            let at = |fv: f64, gv: f64| {
+                let mut p = [0.0; 3];
+                p[a] = s[a];
+                p[f] = fv;
+                p[g] = gv;
+                Vec3::from_array(p)
+            };
+            let (r1, r2, e) = (at(0.0, r[a]), at(r[a], 0.0), at(0.0, 0.0));
+            let points = [r1, (r1 + e) * 0.5, e, e, (e + r2) * 0.5, r2];
+            let section = points
+                .into_iter()
+                .zip([1.0, 0.4, 0.1, 0.1, 0.4, 1.0])
+                .map(|(p, w)| [p.x * w, p.y * w, p.z * w, w])
+                .collect();
+            let mut n = [0.0; 3];
+            n[f] = -1.0;
+            let mut t = [0.0; 3];
+            t[a] = -1.0;
+            FillSide {
+                section,
+                toward: Vec3::from_array(t),
+                face: FacePlane {
+                    point: Point3::ORIGIN,
+                    normal: Vec3::from_array(n),
+                },
+            }
+        })
+        .collect()
+}
+
+/// The box corner's fill at `r` and `s` on every round, and its sides.
+fn box_fill(r: f64, s: f64) -> (Vec<FillSide>, PlanarFill) {
+    let sides = box_corner([r; 3], [s; 3]);
+    let fill = filled(&sides);
+    (sides, fill)
+}
+
+/// The rails of the box corner meet at `r` from the corner on each face, so a round ended at
+/// `s` has room `s - r` along its rails before the other's line; below its spoke, each of the
+/// first three rows of its setback patch moves the section a fifth of that along `toward`
+/// (PF2073).
+#[test]
+fn a_round_runs_into_the_fill_only_as_far_as_its_rails_room() {
+    let (r, s) = (2.0, 3.0);
+    let (sides, fill) = box_fill(r, s);
+    let euclid = |h: [f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    for (net, side) in fill.nets.iter().zip(&sides) {
+        let row = net.q + 1;
+        for c in [0, net.q] {
+            for i in 0..2 {
+                let step = euclid(net.pts[(i + 1) * row + c]) - euclid(net.pts[i * row + c]);
+                let want = side.toward * ((s - r) / 5.0);
+                assert!((step - want).length() < 1e-14, "{step:?} {want:?}");
+            }
+        }
+    }
+}
+
+/// On each face of the box corner, at setbacks from 1.25 r to 7.5 r, each setback patch's side
+/// stays on the kept side of both rails' lines and turns one way: the pin's crosses by up to
+/// 0.28 r and inflects below 5 r (`bug:g2-setback-fill-hooks`).
+#[test]
+fn the_box_corner_s_sides_on_its_faces_keep_off_the_rails_and_turn_one_way() {
+    for r in [2.0, 5.0] {
+        for f in [1.25, 1.5, 2.0, 3.0, 5.0, 7.5] {
+            let (sides, fill) = box_fill(r, f * r);
+            let rails = super::rails(&sides).unwrap();
+            for m in 0..3 {
+                let ends = [
+                    (0.0, [rails[m][0], rails[(m + 2) % 3][1]]),
+                    (1.0, [rails[m][1], rails[(m + 1) % 3][0]]),
+                ];
+                for (v, walls) in ends {
+                    let pts: Vec<Point3> = (0..=400)
+                        .map(|i| fill.nets[m].first(f64::from(i) / 400.0, v).unwrap().0)
+                        .collect();
+                    let crossing = pts
+                        .iter()
+                        .flat_map(|p| walls.iter().map(|w| -w.height(*p)))
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    // measured 0: no point past either line
+                    assert!(crossing <= 0.0, "r {r} s {} m {m}: {crossing}", f * r);
+                    let n = walls[0].wall.cross(walls[1].wall);
+                    let turns = pts
+                        .windows(3)
+                        .map(|w| (w[1] - w[0]).cross(w[2] - w[1]).dot(n));
+                    assert!(
+                        turns.clone().all(|t| t >= 0.0) || turns.clone().all(|t| t <= 0.0),
+                        "r {r} s {} m {m}: inflects",
+                        f * r
+                    );
+                }
+            }
+        }
+    }
 }

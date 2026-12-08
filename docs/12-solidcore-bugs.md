@@ -142,6 +142,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
 - [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
 - [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
+- [`g2-setback-fill-hooks`](#g2-setback-fill-hooks): a curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.
 
 **Solver, boxes and queries**
 
@@ -1481,6 +1482,16 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
   - With the pin's `nearest` in scx, the dome came out 6400.828 (6.4e-5 under the pin's) and the pentagon top no longer matched the pin.
 - Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_passes_through_4_and_64_guides`; scx-repair tests/g1_window.rs `a_five_sided_window_patched_through_a_point_at_g0_and_g1` (row PF2022, ledger-fill-2 slice 3, probe of the pin's `iso_fill` printing both feet each round).
 - Seen: pin 303f928276.
+
+### `g2-setback-fill-hooks`
+
+**A curvature-continuous setback fill's boundary on a face crosses its rounds' rail lines toward the rounded edge and turns back (a hook), 0.22 r at the default setback.** Three G2 rounds (EqualArea) at a box's corner, set back `s` on each edge. On each face the fill runs from one round's rail end to the other's. SolidCraft showed the hook on a NodeCraft part (PF2073).
+- Truth: a round's rail is a straight line on its face, and the face keeps the side of it away from the rounded edge. The fill's boundary on the face runs between two points on those lines inside the convex corner they bound, so a fair boundary stays on the kept side of both lines and turns one way.
+- Cause: the pin moves each round's section into the fill at the round's own speed (`blend_setback.rs`, about line 2624, lambda = spoke / speed). The first three rows of each setback patch run that far along the rail, while the rows after them come from the interior map. Where the spoke is longer than the rail's room before the other rail's line (`s - r` on a box), the interior map's corner lies past the rails' crossing and the boundary hooks round it.
+- Pin (303f928276, probe of `fill_hole_counted` on the box corner, the spring curve per half): r 2 at s 2.5, 3, 4, 6, 10 crosses by 0.552, 0.449, 0.318, 0.095, 0, with one inflection in each half below s 10. r 5 at 2.5 times those setbacks: 1.379, 1.122, 0.796, 0.237, 0. Unequal radii 1.5, 2, 2.5: 0.885 down to 0.027.
+- scx: caps each round's speed at the exact room along its rails, `min(spoke, room)`, on faces whose rails bound a convex corner. Hull rows keep each setback patch's side column on the kept side of both rails (dual QP where least squares misses them). The boundary then never crosses and does not inflect, and the seams stay proved G2. Where room >= spoke the fill is unchanged, bit for bit. The cost is deeper saddles at and below the default setback (research 88, "g2-hook-1 slice 1 as built"; row PF2143). Volumes leave the pin's: the block corner r 1 993.626 against 993.918, and r 2 974.760 against 977.099.
+
+Evidence: `crates/scx-blend/tests/g2_hook.rs`; `t_fillets` DIFFERS (`cov-fillet-g2-mixed-corner#0`, `cov-fillet-g2-oblique-three-edge-corner#3`); research 88, "g2-hook-1 slice 1 as built". Current pin (303f928276, probed).
 
 ## Solver, boxes and queries
 
