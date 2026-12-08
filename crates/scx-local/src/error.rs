@@ -540,7 +540,7 @@ impl fmt::Display for DeleteUnsupported {
                 )
             }
             Self::LoopRebuild { .. } => {
-                f.write_str("a loop closed by the feature's own patch is not built yet")
+                f.write_str("a loop closed by the feature's own faces run on is not built yet")
             }
             Self::MixedLoops { .. } => {
                 f.write_str("a piece has several cycles and not all are whole hole loops")
