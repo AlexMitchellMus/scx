@@ -1007,7 +1007,7 @@ fn rig_corpus_progress() {
                 }
             }
         }
-        std::fs::write(COUNT_FILE, &out).unwrap();
+        super::bless::write(COUNT_FILE, &out);
         return;
     }
     let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
