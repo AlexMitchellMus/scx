@@ -622,7 +622,11 @@ fn leave_fenced(
             if !matches!(c.across, Across::Analytic(_)) {
                 continue;
             }
-            let Some(form) = fence::fence(support.surface(), c, seams, None) else {
+            // a NURBS extrusion support's ruling has its fence too (row PF1602: the noisy raked
+            // wedge's r 1.2 round, read back as a rational net, its rail leaving across the
+            // smooth seam onto the top plane), as for a NURBS face across above
+            let ruling = fence::ruling_normal(support.surface(), c, budget, stop)?;
+            let Some(form) = fence::fence(support.surface(), c, seams, ruling) else {
                 continue;
             };
             stop.check()?;

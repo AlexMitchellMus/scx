@@ -211,7 +211,7 @@ pt-2e6bb49fea1ce4f4#0 built - pin=built -
 pt-2ea1a2541003176c#0 built sampled pin=built owed=RailBand
 pt-2eb640ec145f5167#0 built - pin=built -
 pt-2eba9d01cf6b7adf#0 built - pin=built -
-pt-2ed1184276428415#0 refused - pin=refused geom_past_side_edge fits 3.9704410
+pt-2ed1184276428415#0 unsupported - pin=refused plan_trace trace_stalled (along the edge the march stalls at t = -0.9223907001196605: its step has shrunk to 0.000000000000528791645105802 and the leg takes too many spans)
 pt-2ff3a83ba23f9bbe#0 built - pin=built -
 pt-302f65e06b019e6a#0 built - pin=built -
 pt-305e5827d43a9395#0 built sampled pin=built owed=RailEnd
@@ -737,7 +737,7 @@ pt-95c4e41afa53975e#0 built - pin=built -
 pt-96959755c0bcc796#0 built - pin=built -
 pt-96afe3570d1df85a#0 built sampled pin=built owed=RailBand
 pt-9703be845462e192#0 built - pin=refused -
-pt-97156f8c1b6acdad#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.8550803684615017: its step has shrunk to 0.000000000000022700413383671465 and the leg takes too many spans)
+pt-97156f8c1b6acdad#0 built - pin=built -
 pt-9752f3a620243100#0 built - pin=built -
 pt-9775dcf28d11c85e#0 built - pin=built -
 pt-97783301d49e25ea#0 refused - pin=refused blend_too_large
@@ -1210,7 +1210,7 @@ pt-f37ea087971f6d9a#0 refused - pin=refused blend_too_large
 pt-f38950df50bcefe4#0 refused - pin=refused blend_too_large
 pt-f3add123c88749ed#0 built - pin=built -
 pt-f3d913601ada4a64#0 built - pin=refused -
-pt-f3e98520707d64ab#0 unsupported - pin=built plan_trace trace_stalled (along the edge the march stalls at t = 0.8551447660992955: its step has shrunk to 0.0000000005176074687888213 and the leg takes too many spans)
+pt-f3e98520707d64ab#0 built sampled pin=built owed=VanishingNet
 pt-f41325a7bf81b370#0 built - pin=built -
 pt-f42bab1c55cb5bed#0 unsupported - pin=refused BL16: blend_unrolled Rollover
 pt-f482ed96b92bb0f4#0 built - pin=built -

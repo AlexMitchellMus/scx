@@ -33,11 +33,11 @@
 //! **Other supports** (a plane, a net: the peg's front face and its fitted concave round,
 //! row PF840). A round with no two such supports is read row by row against the two faces
 //! its rails lie on, by their own nearest points: the ball's centre is the first rail's
-//! point moved `r` along its face's normal, and must stand `r` from the second face; each
-//! point of the row must stand `r` from the centre, in the plane of the centre and the two
-//! rail points (where those are further apart than the zone). So the round is checked
-//! against the ball tangent to the body's own faces, whatever they are; a chamfer has no
-//! truth here, and fails.
+//! point moved `r` along its face's normal, and must stand `r` from the second face and the
+//! second rail's point; each point of the row must stand `r` from the centre, in the plane of
+//! the centre and the two rail points (where those are further apart than the zone). So the
+//! round is checked against the ball tangent to the body's own faces, whatever they are; a
+//! chamfer has no truth here, and fails.
 
 use scx_brep::{Brep, FaceId};
 use scx_num::budget::{Budget, Stop};
@@ -544,11 +544,14 @@ fn footed(
             .normal(ua, [Approach::Above; 2])
             .ok_or_else(none)?
             .as_vec();
-        // the centre on the side that stands `r` from the second face
+        // the centre on the side that stands `r` from the second face and from the second
+        // rail's point: where both sides stand `r` from the second face's surface (row
+        // PF1602: the raked wedge's round from the crossing onto the top plane, the first
+        // face's normal there square to the second's axis), the rail's point decides
         let mut best = (f64::INFINITY, a);
         for c in [a + n * r, a - n * r] {
             if let Some((d, _)) = near(&s2, c) {
-                let e = (d - r).abs();
+                let e = (d - r).abs().max(((b - c).length() - r).abs());
                 if e < best.0 {
                     best = (e, c);
                 }

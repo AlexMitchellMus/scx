@@ -296,6 +296,15 @@ fn march_piece(
         Toward::Join if kept_may_leave && matches!(kept_end, Some(TraceEnd::Boundary { .. })) => {
             run.lims.get(at.end).copied()
         }
+        // row PF1602: the run's march stalled past the crossing, the ball on the support the
+        // rail left meeting a limit point of the sections ([`Run::stall`]): the kept rail's
+        // way to the join is the piece's, run to the join's section
+        Toward::Join
+            if matches!(kept_end, Some(TraceEnd::RunsOut { .. }))
+                && run.stall(at.end).is_some() =>
+        {
+            run.lims.get(at.end).copied()
+        }
         // the run's rail on the kept face ran on past the vertex: the piece runs to the
         // End's plane, square to the edge at its end, where the cap cuts both
         Toward::End if matches!(kept_end, Some(TraceEnd::RunsOut { .. })) => {
@@ -412,6 +421,7 @@ fn march_piece(
         vanish: [None, None],
         zeros: [None, None],
         runs_out: [false; 2],
+        settles: false,
         unrolled: [None, None],
         swapped: [None, None],
         sampled: run.sampled(),
