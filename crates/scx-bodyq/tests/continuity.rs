@@ -2,7 +2,8 @@
 //! `continuity` against closed forms (research 74 §25, BW4): the proved order kept apart
 //! from the drops measured, on the pin's box and round cases (the round as a stadium's
 //! tangent arcs), two arcs tangent inside one another (the curvature's sign), a cylinder's
-//! caps and seam, and a kink at the angle tolerance.
+//! caps and seam, and a kink at the angle tolerance; `seam_stations` (row PF2214) station by
+//! station on the same edges.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -17,7 +18,8 @@ use std::f64::consts::FRAC_PI_2;
 
 use along_common::{between, deg, doc, extrude_polygon, nested_arcs, seams, stadium};
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, Continuity, ContinuityTolerances, Limit, Order, continuity,
+    BodyqError, BodyqRefusal, Continuity, ContinuityTolerances, Limit, Order, Station, continuity,
+    seam_stations,
 };
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
@@ -332,4 +334,131 @@ fn a_nurbs_twin_cylinder_seam_is_g2_and_unread_past_it() {
             near(&c, Order::G1, FRAC_PI_2, 1e-9);
         }
     }
+}
+
+fn stations_of(body: &Brep, e: EdgeId, count: usize) -> Vec<Station> {
+    seam_stations(body, e, count, &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// Each station's drop at `order` holds `want` to within `slack`.
+fn every_station(s: &[Station], order: Order, want: f64, slack: f64) {
+    for st in s {
+        let d = st.drops[order as usize];
+        assert!(
+            d.lo <= want + slack && d.hi >= want - slack && d.hi - d.lo <= 2.0 * slack,
+            "{order:?} at {}: {d:?} vs {want}",
+            st.at
+        );
+    }
+}
+
+/// PF2214: along the stadium's line-into-arc edges, every station is G1 with a curvature
+/// jump of the inverse radius, 1/2; the stations run evenly from end to end, each point on
+/// the edge's curve, and their largest drops are `continuity`'s measured ones.
+#[test]
+fn the_stadium_s_stations_each_jump_by_the_inverse_radius() {
+    let (body, f) = stadium();
+    let e = between(&body, f.walls[0][0], f.walls[0][1])[0];
+    let s = stations_of(&body, e, 17);
+    assert_eq!(s.len(), 17);
+    every_station(&s, Order::G0, 0.0, 1e-12);
+    every_station(&s, Order::G1, 0.0, 1e-12);
+    every_station(&s, Order::G2, 0.5, 1e-9);
+    every_station(&s, Order::G3, 0.0, 1e-9);
+    let edge = body.edge(e).unwrap();
+    let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+        panic!()
+    };
+    assert_eq!(s[0].at, interval.min());
+    assert_eq!(s[16].at, interval.max());
+    for st in &s {
+        assert_eq!(curve.point(st.at), st.point);
+    }
+    for w in s.windows(2) {
+        let step = (interval.max() - interval.min()) / 16.0;
+        assert!((w[1].at - w[0].at - step).abs() <= 1e-12 * step.abs().max(1.0));
+    }
+    // continuity's measured drops are the largest of nine stations'
+    let c = run(&body, e);
+    let nine = stations_of(&body, e, 9);
+    for o in Order::ALL {
+        let worst = nine
+            .iter()
+            .map(|st| st.drops[o as usize])
+            .fold(None::<Ivl>, |w, d| match w {
+                Some(w) if w.hi >= d.hi => Some(w),
+                _ => Some(d),
+            })
+            .unwrap();
+        assert_eq!(c.measured[o as usize].bracket, worst, "{o:?}");
+    }
+}
+
+/// PF2214: a box edge is square at every station; a cylinder's seam has zero drops.
+#[test]
+fn box_stations_are_square_and_a_seam_s_are_zero() {
+    let m = block(
+        &Frame::WORLD,
+        [
+            Length::from_mm(10.0),
+            Length::from_mm(6.0),
+            Length::from_mm(4.0),
+        ],
+        &doc(),
+    )
+    .unwrap();
+    let e = m.body.edges().next().unwrap().id();
+    let s = stations_of(&m.body, e, 5);
+    every_station(&s, Order::G0, 0.0, 1e-12);
+    every_station(&s, Order::G1, FRAC_PI_2, 1e-9);
+    let c = cylinder(
+        &Frame::WORLD,
+        Length::from_mm(3.0),
+        Length::from_mm(7.0),
+        &doc(),
+    )
+    .unwrap();
+    for e in seams(&c.body) {
+        for st in stations_of(&c.body, e, 3) {
+            assert_eq!(st.drops, [Ivl::from(0.0); 5]);
+        }
+    }
+}
+
+/// PF2214: across a net (the stadium's NURBS twin) the stations read G0 to G2 as the
+/// analytic stadium's and leave G3 and G4 whole.
+#[test]
+fn a_nurbs_twin_s_stations_read_to_g2() {
+    let (body, f) = stadium();
+    let twin = nurbs_twin(&body);
+    let e = between(&twin, f.walls[0][0], f.walls[0][1])[0];
+    let s = stations_of(&twin, e, 9);
+    every_station(&s, Order::G0, 0.0, 1e-9);
+    every_station(&s, Order::G1, 0.0, 1e-9);
+    every_station(&s, Order::G2, 0.5, 1e-9);
+    for st in &s {
+        assert_eq!(st.drops[3], Ivl::whole());
+        assert_eq!(st.drops[4], Ivl::whole());
+    }
+}
+
+/// PF2214: no station is an empty list, one the edge's start (as the pin's
+/// `continuity_along`); one budget unit per drop read.
+#[test]
+fn one_station_is_the_start_and_each_drop_is_charged() {
+    let (body, f) = stadium();
+    let e = between(&body, f.walls[0][0], f.walls[0][1])[0];
+    assert!(stations_of(&body, e, 0).is_empty());
+    let one = stations_of(&body, e, 1);
+    let two = stations_of(&body, e, 2);
+    assert_eq!((one.len(), two.len()), (1, 2));
+    assert_eq!(one[0], two[0]);
+    let mut b = Budget::unlimited();
+    seam_stations(&body, e, 4, &mut b, &Stop::new()).unwrap();
+    assert_eq!(b.used(), 20);
+    let mut short = Budget::new(19);
+    assert!(matches!(
+        seam_stations(&body, e, 4, &mut short, &Stop::new()),
+        Err(BodyqError::Exhausted { .. })
+    ));
 }
