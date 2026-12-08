@@ -285,27 +285,35 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
     }
 }
 
-/// The ridge chain (record edge 27) ends on a face its rail passes over; the pin names the
-/// chamfer's distance 0.4298892 (PF1991: scx refused it as a bare run-out), and a round so
-/// large that its rail also runs past its side edge's far end is still named by the ball that
-/// ends on the face, 0.65667, the pin's judgement replacing the side edge's (PF1989: scx named
-/// the side edge's 1.5).
+/// The ridge chain (record edge 27) ends on a face its rail passes over. A round so large
+/// that its rail also runs past its side edge's far end is still named by the ball that ends
+/// on the face, 0.65667, the pin's judgement replacing the side edge's (PF1989: scx named the
+/// side edge's 1.5). The chamfer's distance on the tile's round is a chord since PF2094 (pin
+/// #25592), so its two offsets differ and neither the pin nor scx judges it by a ball: the
+/// pin (all fixes) builds 0.41 and fails 0.42 to 1 at its vertices without a fit (it named
+/// 0.4298892 when both offsets were the distance, PF1991), and scx refuses 0.42 and 0.5 as a
+/// run-out on the ridge's end face and names the side edge's fit at 1.
 #[test]
 fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
     let o = opened(
         "pin_tests/fillets/bodies/e3719a18c317241a.bodies.json.gz",
         "b0",
     );
-    assert!(blended(&o, &[27], "chamfer", 0.42).is_ok());
-    for size in [0.5, 1.0] {
+    assert!(blended(&o, &[27], "chamfer", 0.41).is_ok());
+    for size in [0.42, 0.5] {
         let e = blended(&o, &[27], "chamfer", size).expect_err("a chamfer over the fit");
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
-        assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
         assert!(
-            (named - 0.429_889_2).abs() < 1e-6,
-            "chamfer {size}: {named}"
+            matches!(
+                e,
+                InsertError::Geom {
+                    cause: GeomError::RunOut { .. },
+                    ..
+                }
+            ),
+            "chamfer {size}: {e:?}"
         );
     }
+    assert!(blended(&o, &[27], "chamfer", 1.0).is_err());
     for size in [1.0, 1.527_522] {
         let e = blended(&o, &[27], "round", size).expect_err("a round over the fit");
         let (cause, named) = end_fit(&e).expect("an End's too-large refusal");

@@ -922,6 +922,9 @@ pub(crate) struct Measured {
     pub(crate) conflicting: bool,
     /// Both its faces are planes.
     pub(crate) between_planes: bool,
+    /// Its chamfer measured on its faces' curves, where its chain takes that (row `PF2094`,
+    /// [`crate::chamfer_section::on_chain`]); `None` from [`measure_chain`].
+    pub(crate) curved: Option<crate::chamfer_section::Curved>,
 }
 
 /// [`Measured`] for each of `chain`'s links in order, for a ball of size `size` (mm, the
@@ -986,6 +989,7 @@ pub(crate) fn measure_chain(
                 wedge,
                 conflicting,
                 between_planes: matches!(w, Some((_, true))),
+                curved: None,
             }
         })
         .collect()

@@ -284,16 +284,19 @@ fn a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it() {
 }
 
 /// A blend built by the run-out, the pin's retry after the blend's refusal (RD47), is recorded
-/// owing `Owed::PinRetry`: the made faces' edges carry it, and the report warns of it.
+/// owing `Owed::PinRetry`: the made faces' edges carry it, and the report warns of it. The
+/// L's cove chamfer ending on the cylinder ([`a_concave_blend_ending_on_a_curved_face_is_filled_up_to_it`])
+/// is refused there and carried on. (The groove's top front edges were the case here until
+/// the groove's chamfers were measured along the cylinder, pin #25592: they now build at once,
+/// as the pin's do, `the_groove_s_top_front_edges_build_at_once_as_the_pin_s`.)
 #[test]
 fn a_run_out_records_the_pin_retry_that_built_it() {
     use scx_brep::op::WarningKind;
     use scx_num::cert::Owed;
-    let grooved = groove(Kind::Chamfer, 0.5);
-    let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
+    let (grooved, _) = cut_l(10.0, [20.0, 38.0]);
     let ask = BlendAsk {
-        edges: ends.map(|q| edge_near(&grooved, q)).to_vec(),
-        size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
+        edges: vec![edge_near(&grooved, p(20.0, 20.0, 10.0))],
+        size: Size::Chamfer(Chamfer::Equal(mm(6.0))),
         section: Section::Chord,
     };
     let done = with_cx(|cx| blend(&grooved, &[ask], cx).unwrap().done);
@@ -318,6 +321,34 @@ fn a_run_out_records_the_pin_retry_that_built_it() {
             .edges()
             .all(|e| e.accuracy().and_then(|r| r.basis.owed()).is_none())
     );
+}
+
+/// The grooved block's top front edges chamfered 0.5 together, the groove's arc and uprights
+/// chamfered 0.5 first: they build at once, without the run-out, and to the pin's volume
+/// (53698.09498216724, pin ba1011fe0d with all its fixes, the same calls).
+#[test]
+fn the_groove_s_top_front_edges_build_at_once_as_the_pin_s() {
+    use scx_brep::op::WarningKind;
+    let grooved = groove(Kind::Chamfer, 0.5);
+    let ends = [p(-20.0, 0.0, 40.0), p(20.0, 0.0, 40.0)];
+    let ask = BlendAsk {
+        edges: ends.map(|q| edge_near(&grooved, q)).to_vec(),
+        size: Size::Chamfer(Chamfer::Equal(mm(0.5))),
+        section: Section::Chord,
+    };
+    let done = with_cx(|cx| blend(&grooved, &[ask], cx).unwrap().done);
+    assert!(
+        !done
+            .report
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, WarningKind::Sampled { .. })),
+        "{:?}",
+        done.report.warnings
+    );
+    let pin = 53_698.094_982_167_24;
+    let v = mass(&done.body);
+    assert!(rel(v, pin) < 1e-9, "{v} against the pin's {pin}");
 }
 
 /// `b` with each face whose plane passes through `p` with normal `n` (either way) rewritten
@@ -395,7 +426,9 @@ fn faces_written_as_nurbs_planes_carry_on_as_their_planes() {
 /// top front edges are refused, as the pin refuses them (`TooLarge` at the edges' middle, a
 /// probe on pin 303f928276 with the top, or the front, as a degree-1 spline; the plane top
 /// builds there). Carrying them on would flatten the top, whose edge on the groove's chamfer is
-/// an arc, beyond the pin (filed for later); the refusal is typed (`Unrolled`) and nothing is made.
+/// an arc, beyond the pin (filed for later); the refusal is typed and nothing is made (since
+/// the groove's chamfers are measured along the cylinder, pin #25592, the ends' faces cross:
+/// `EndFaces`, a case not supported, where the run-out was refused `Unrolled` before).
 #[test]
 fn a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins() {
     let grooved = groove(Kind::Chamfer, 0.5);
@@ -411,9 +444,17 @@ fn a_groove_top_written_as_a_nurbs_plane_keeps_its_refusal_as_the_pins() {
             section,
         };
         let refused = with_cx(|cx| blend(&top, &[ask], cx).map(|_| ()));
+        let Err(e) = refused else {
+            panic!("built");
+        };
+        // refused as the pin refuses it, or a case scx does not build (the ends' faces
+        // crossing): either way typed, and nothing made
         assert!(
-            matches!(refused, Err(scx_blend::InsertError::Unrolled { .. })),
-            "{refused:?}"
+            matches!(
+                e.kind(),
+                scx_num::error::ErrorKind::Refused | scx_num::error::ErrorKind::Unsupported
+            ),
+            "{e:?}"
         );
     }
 }
@@ -443,15 +484,15 @@ fn bare_groove() -> Brep {
 /// The groove's top arc and both upright edges chamfered in one call (SolidCraft #12316, the
 /// pin's `chamfered_groove`, case pt-14c7066313c679aa; row `PF1297`). At each top corner the
 /// arc's chamfer, a cone, and the upright's, a plane, both on the groove's cylinder, turn
-/// across the front top edge, which they reach apart (the plane chamfer's equal distances are
-/// chords on the cylinder): the cone runs on to the front face and is cut by it on a
+/// across the front top edge, which they reach apart (the plane chamfer's distance on the
+/// cylinder is the chord round its circle, pin #25592): the cone runs on to the front face and is cut by it on a
 /// generator, and the plane chamfer stops on the cone. Each chamfer takes what it takes alone,
 /// so the part is the groove less the three chamfers' cuts together, made by Booleans of the
 /// single chamfers' cuts apart from the corner. The volumes are the pin's for the same part
-/// and call too, and the counts (11 faces, 27 edges, 18 vertices).
+/// and call too (at ba1011fe0d, all its fixes), and the counts (11 faces, 25 edges, 16 vertices).
 #[test]
 fn the_groove_s_arc_and_upright_edges_chamfered_together_turn_at_the_top_corners() {
-    for (d, pin) in [(0.5, 53_703.675_326_840_144), (2.0, 53_534.934_402_235_565)] {
+    for (d, pin) in [(0.5, 53_702.991_515_286_9), (2.0, 53_501.119_846_381)] {
         let bare = bare_groove();
         let edges: Vec<EdgeId> = [p(0.0, 10.0, 40.0), p(-10.0, 0.0, 20.0), p(10.0, 0.0, 20.0)]
             .into_iter()
@@ -466,7 +507,7 @@ fn the_groove_s_arc_and_upright_edges_chamfered_together_turn_at_the_top_corners
                 both.edges().len(),
                 both.vertices().len()
             ),
-            (11, 27, 18),
+            (11, 25, 16),
             "d {d}"
         );
         // the mitre is the cone and the plane's closed-form section, the cut the cone's

@@ -135,17 +135,17 @@ fn contact(r: f64) -> f64 {
     fmath::asin((Y - r) / (R + r))
 }
 
-/// The area a blend adds whose rails are the contacts of a ball of radius `r`: the round's, or
-/// the chord's between them.
-fn added(r: f64, round: bool) -> f64 {
+/// The area a round of radius `r` adds, its rails the ball's contacts.
+fn added(r: f64) -> f64 {
     let b = contact(r);
     let cx = (R + r) * fmath::cos(b);
-    let mut polygon = vec![Point2::new(3.0, Y), Point2::new(cx, Y), on(b)];
-    let mut sector = 0.0;
-    if round {
-        polygon.insert(2, Point2::new(cx, Y - r));
-        sector = 0.5 * r * r * (FRAC_PI_2 + b);
-    }
+    let polygon = [
+        Point2::new(3.0, Y),
+        Point2::new(cx, Y),
+        Point2::new(cx, Y - r),
+        on(b),
+    ];
+    let sector = 0.5 * r * r * (FRAC_PI_2 + b);
     let twice: f64 = (0..polygon.len())
         .map(|i| {
             let (p, q) = (polygon[i], polygon[(i + 1) % polygon.len()]);
@@ -219,29 +219,27 @@ fn chamfer(d: f64) -> Size {
 const SPLIT: f64 = 0.6131;
 
 /// A round and a chamfer whose contacts lie past the split. Radius 2.5 is the corpus case: the
-/// pin leaves 2174.948769105242 and the chamfer of 2.5 on its part 2151.3979965839353, both
-/// with 9 faces, 21 edges and 14 vertices, as here.
+/// pin leaves 2174.948769105242, with 9 faces, 21 edges and 14 vertices, as here. The chamfers
+/// are measured on their faces (pin #25592, [`chamfered`]); the pin leaves 2162.9000762967903
+/// and 2203.1767067782425 on the part with its wall whole (ba1011fe0d, all its fixes).
 #[test]
 fn a_blend_passes_the_split_of_its_cylinder() {
     let base = part(&[SPLIT]);
     assert_eq!(counts(&base), [9, 21, 14]);
-    // a chamfer's setback is that of the ball touching the two tangent planes at the edge
-    let ball = |d: f64| d * fmath::tan(0.5 * fmath::acos(Y / R));
     let cases = [
         (radius(1.0), 1.0, true, None),
         (radius(2.5), 2.5, true, Some(2_174.948_769_105_242)),
         (radius(3.5), 3.5, true, None),
-        (
-            chamfer(2.5),
-            ball(2.5),
-            false,
-            Some(2_151.397_996_583_935_3),
-        ),
-        (chamfer(4.0), ball(4.0), false, None),
+        (chamfer(2.5), 2.5, false, Some(2_162.900_076_296_790_3)),
+        (chamfer(4.0), 4.0, false, Some(2_203.176_706_778_242_5)),
     ];
     for (size, r, round, pin) in cases {
-        assert!(contact(r) < SPLIT);
-        let want = H * (area() + added(r, round));
+        let want = if round {
+            assert!(contact(r) < SPLIT);
+            H * (area() + added(r))
+        } else {
+            H * area() + chamfered(r, r)
+        };
         assert!(pin.is_none_or(|p| (want - p).abs() <= 1e-12 * want));
         for map in [Map::IDENTITY, turned(), mirrored()] {
             let body = moved(&base, &map).unwrap();
@@ -328,7 +326,7 @@ fn the_split_and_what_it_parted_are_told() {
 /// ball. It builds the same sound solid as the splits past it, to the same volume.
 #[test]
 fn a_split_at_the_contact_builds_wherever_it_lies() {
-    let want = H * (area() + added(2.5, true));
+    let want = H * (area() + added(2.5));
     for (off, counted) in [
         (1e-5, [9, 21, 14]),
         (2.5e-5, [9, 21, 14]),
@@ -349,7 +347,7 @@ fn a_split_at_the_contact_builds_wherever_it_lies() {
 /// is refused as before.
 #[test]
 fn a_second_split_stays_or_refuses() {
-    let want = H * (area() + added(2.5, true));
+    let want = H * (area() + added(2.5));
     let base = part(&[0.1, SPLIT]);
     let out = blended(&base, line_at(&base, on(corner())), radius(2.5)).unwrap();
     sound(&out.done.body);
@@ -367,7 +365,7 @@ fn a_second_split_stays_or_refuses() {
 /// #24782), so it is built with the seam there as with the seam on the far side.
 #[test]
 fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
-    let want = 8.0 * (area() + added(2.5, true)) + 3.0 * core::f64::consts::PI * R * R;
+    let want = 8.0 * (area() + added(2.5)) + 3.0 * core::f64::consts::PI * R * R;
     assert!((want - 1_817.400_372_004_865_2).abs() <= 1e-12 * want);
     let doc = Document::default();
     for seam in [-FRAC_PI_2, SPLIT] {
@@ -396,40 +394,45 @@ fn a_contact_past_the_cylinders_own_seam_is_built_with_the_seam_turned() {
     }
 }
 
+/// The volume a chamfer of `plate` along the plate from the corner and the chord `wall` round
+/// the wall's circle adds (pin #25592: each distance measured on its face), a turn of
+/// `2 asin(wall / 2R)`: the triangle of the corner and the two feet less the wall's segment,
+/// along the height.
+fn chamfered(plate: f64, wall: f64) -> f64 {
+    let at = corner() - 2.0 * fmath::asin(wall / (2.0 * R));
+    assert!(at < SPLIT, "the contact is past the split");
+    let polygon = [Point2::new(3.0, Y), Point2::new(3.0 + plate, Y), on(at)];
+    let twice: f64 = (0..3)
+        .map(|i| {
+            let (p, q) = (polygon[i], polygon[(i + 1) % 3]);
+            p.x * q.y - q.x * p.y
+        })
+        .sum();
+    let w = corner() - at;
+    H * (0.5 * twice.abs() - 0.5 * R * R * (w - fmath::sin(w)))
+}
+
 /// A chamfer of two distances along a face that the split's removal merges away: the setback
 /// `along` names the wall's piece past the split, and the merge, which keeps the piece with the
 /// lower id, may take it into the other. The ask is told the face that is left, whichever it
-/// was, so the same body comes out. Its section is the closed form: the wedge at the corner is
-/// `a = acos(4 / 5)`, a setback `d1` along the plate and `d2` along the wall's tangent there
-/// are the point `r1 = (d2 - d1 cos a) / sin a` off the plate and `r2 = (d1 - d2 cos a) / sin a`
-/// off the wall, whose feet are the rails; the chord between them takes off the triangle of
-/// the corner and the two feet less the wall's segment. The equal setbacks are the pin's body.
+/// was, so the same body comes out. Its section is the closed form: each distance is measured
+/// on its face (pin #25592), `d1` along the plate from the corner and the chord `d2` round the
+/// wall's circle, a turn of `2 asin(d2 / 2R)`; the chord between the two feet takes off the
+/// triangle of the corner and the two feet less the wall's segment. The pin builds the same
+/// volumes (at ba1011fe0d with all its fixes, on the part with its wall whole).
 #[test]
 fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
-    let wedge = fmath::acos(Y / R);
-    let section = |plate: f64, wall: f64| {
-        let r1 = (wall - plate * fmath::cos(wedge)) / fmath::sin(wedge);
-        let r2 = (plate - wall * fmath::cos(wedge)) / fmath::sin(wedge);
-        // the point's feet: on the plate under it, and on the wall towards it
-        let c = Point2::new(((R + r2) * (R + r2) - (Y - r1) * (Y - r1)).sqrt(), Y - r1);
-        let at = fmath::atan2(c.y, c.x);
-        assert!(at < SPLIT, "the contact is past the split");
-        let polygon = [Point2::new(3.0, Y), Point2::new(c.x, Y), on(at)];
-        let twice: f64 = (0..3)
-            .map(|i| {
-                let (p, q) = (polygon[i], polygon[(i + 1) % 3]);
-                p.x * q.y - q.x * p.y
-            })
-            .sum();
-        let w = corner() - at;
-        H * (0.5 * twice.abs() - 0.5 * R * R * (w - fmath::sin(w)))
-    };
-    // the equal setbacks are the chamfer of the first test, the pin's
-    assert!(
-        (H * area() + section(2.5, 2.5) - 2_151.397_996_583_935_3).abs() <= 1e-9,
-        "{}",
-        H * area() + section(2.5, 2.5)
-    );
+    // the pin's volumes for the two pairs
+    for ((plate, wall), pin) in [
+        ((2.5, 3.0), 2_167.394_674_316_773),
+        ((3.0, 2.5), 2_168.269_090_372_566_5),
+    ] {
+        let v = H * area() + chamfered(plate, wall);
+        assert!(
+            (v - pin).abs() <= 1e-9,
+            "{plate} {wall}: {v} against the pin's {pin}"
+        );
+    }
     let mut how_taken = Vec::new();
     for mirror in [false, true] {
         let base = part_cut(&[SPLIT], mirror);
@@ -449,10 +452,10 @@ fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
             let [(wall, true), (plate, false)] = [faces[0], faces[1]] else {
                 panic!("{faces:?}");
             };
-            check(&base, edge, plate, wall, &section, &mut how_taken);
+            check(&base, edge, plate, wall, &mut how_taken);
             continue;
         };
-        check(&base, edge, plate, wall, &section, &mut how_taken);
+        check(&base, edge, plate, wall, &mut how_taken);
     }
     // the wall's piece is taken in one of the two bodies and kept in the other
     assert!(how_taken.contains(&true), "{how_taken:?}");
@@ -460,19 +463,12 @@ fn a_chamfer_along_the_face_the_merge_takes_is_the_same_chamfer() {
 }
 
 /// The chamfers of two distances along the plate and along the wall, each given with either
-/// face named first, built to the closed form `section(plate, wall)`; whether the wall's
+/// face named first, built to the closed form [`chamfered`]; whether the wall's
 /// piece was merged away goes in `taken`.
-fn check(
-    base: &Brep,
-    edge: EdgeId,
-    plate: FaceId,
-    wall: FaceId,
-    section: &impl Fn(f64, f64) -> f64,
-    taken: &mut Vec<bool>,
-) {
+fn check(base: &Brep, edge: EdgeId, plate: FaceId, wall: FaceId, taken: &mut Vec<bool>) {
     let mm = Length::from_mm;
     for (d_plate, d_wall) in [(2.5, 3.0), (3.0, 2.5)] {
-        let want = H * area() + section(d_plate, d_wall);
+        let want = H * area() + chamfered(d_plate, d_wall);
         for (along, first, second) in [(plate, d_plate, d_wall), (wall, d_wall, d_plate)] {
             let size = Size::Chamfer(Chamfer::Distances {
                 first: mm(first),

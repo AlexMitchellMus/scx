@@ -23,7 +23,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -439,9 +439,11 @@ fn each_corner_of_a_half_disc_has_its_own_arm() {
 
 /// The arc's top edge and the upright at its end, the wall their shared face: the mitre is on
 /// the wall's side of the top, a hyperbola of the cone and the upright's plane. An upright set
-/// back `a` on the front and `b` on the wall is the chord between the feet of the point `a`
-/// off the wall and `b` off the front, so its rail on the front is where the cone's on the top
-/// reaches it (`e` from the corner) for one `a` only.
+/// back `e` on the front and the chord `c` round the wall (pin #25592: a distance on a face
+/// that curves in the section is measured along it, as the straight line from the edge to its
+/// foot) is the line between those feet; its rail on the front is where the cone's on the top
+/// reaches it (`e` from the corner). The wall's foot is that of the point `b` off the front on
+/// the circle `rho` from the axis that the front's foot is on.
 #[test]
 fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
     for (wall, s) in [(Wall::Hollow, 1.0), (Wall::Crown, -1.0)] {
@@ -453,9 +455,9 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
         for [e, b, d] in [[1.0, 1.0, 1.0], [1.0, 2.0, 0.5], [2.0, 1.0, 1.5]] {
             let xa = R + s * e;
             let rho = fmath::hypot(xa, b);
-            let a = s * (rho - R);
             // the upright's rail on the wall, and its line from the front's
             let (xp, yp) = (xa * R / rho, b * R / rho);
+            let c = fmath::hypot(xp - R, yp);
             let m = (xp - xa) / yp;
             // what the two take where the cone is at `q` from the axis: the strip to `q`, and
             // the upright's part past it, up to where its line is at `q` too
@@ -482,7 +484,7 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
                 volume: area * H - taken(R) * (H - d) - integral(d, |w| taken(R + s * e * w / d)),
                 vertices: 11,
             };
-            let at = [(arc, on, [e, d]), (up, front, [a, b])];
+            let at = [(arc, on, [e, d]), (up, front, [e, c])];
             for at in [at, [at[1], at[0]]] {
                 let body =
                     chamfered(&part, &at, None).unwrap_or_else(|e| panic!("{}: {e:?}", want.name));
@@ -496,7 +498,7 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
             // volumes), taking a little more than the meeting chamfers
             let apart = chamfered(
                 &part,
-                &[(arc, on, [e, d]), (up, front, [a + 1e-3, b])],
+                &[(arc, on, [e, d]), (up, front, [e + 1e-3, c])],
                 None,
             )
             .unwrap_or_else(|e| panic!("{} apart: {e:?}", want.name));
@@ -703,33 +705,28 @@ fn ring_turn(off: f64) -> Ring {
     let part = joined(&ball, &kept, BooleanOp::Intersect);
     let part = joined(&part, &bore, BooleanOp::Subtract);
 
-    // the setbacks of the point `r` inside two faces of outward normals `n`
-    let setbacks = |[m, n]: [[f64; 2]; 2], [r0, r1]: [f64; 2]| {
-        let cos = -Vec2::from(m).dot(Vec2::from(n));
-        let sin = (1.0 - cos * cos).sqrt();
-        [(r1 + r0 * cos) / sin, (r0 + r1 * cos) / sin]
-    };
-    // the rim, in (distance from the z axis, z): `t` above the ring. The point over both feet
-    // is on the ball's radius to the outer one, and square to the bore's wall at the inner
+    // the sizes, each measured on its face from the edge to the chamfer's foot (pin #25592: on
+    // the ball, the chord to its foot). The rim, in (distance from the z axis, z), is `t`
+    // above the ring, and its chamfer is the ring itself: from the bore's wall at the ring's
+    // height out to the ball at radius `outer`
     let t = {
         let (a, b) = (1.25, inner + 2.0 * height);
         let c = inner * inner + height * height - big * big;
         (-b + (b * b - 4.0 * a * c).sqrt()) / (2.0 * a)
     };
     let rim = [inner + 0.5 * t, height + t];
-    let s = (inner + 2.0 * height) / (outer + 2.0 * height);
-    let steep = 5f64.sqrt();
-    let rim_back = setbacks(
-        [[rim[0] / big, rim[1] / big], [-2.0 / steep, 1.0 / steep]],
-        [big * (1.0 - s), height * (1.0 - s) * steep],
-    );
-    // the cut's edge, in (distance from the y axis, y)
+    let rim_back = [
+        fmath::hypot(rim[0] - outer, rim[1] - height),
+        fmath::hypot(rim[0] - inner, rim[1] - height),
+    ];
+    // the cut's edge, in (distance from the y axis, y): its chamfer runs from the bore's edge
+    // on the cut to the ball on its radius through the point `off` past the cut over it
     let near = (inner * inner - cut * cut + height * height).sqrt();
     let reach = fmath::hypot(near, cut + off);
     let round = (big * big - cut * cut).sqrt();
-    let side_back = setbacks([[round / big, cut / big], [0.0, -1.0]], [big - reach, off]);
     // the cone's radius at a `y`, up to its far circle on the ball
     let (far, end) = (near * big / reach, (cut + off) * big / reach);
+    let side_back = [fmath::hypot(round - far, cut - end), round - near];
     let cone = |y: f64| near + (far - near) * (y - cut) / (end - cut);
 
     let sphere = part
@@ -844,19 +841,20 @@ fn a_mitre_stays_on_the_flat_ring_it_crosses() {
 /// first, `second` on the other), so their rails reach the top's front edge apart either way
 /// round. The deeper is cut by the other's side face, a plane: the cone by the front on a
 /// generator, the plane by the top in a line. The pin builds every one (its recorded
-/// volumes, `chamfer_sides` on the same part at pin 303f928276, 8 faces); scx builds the
-/// same solid to 1e-12 of them. Before the row, the plane the deeper was refused (`Corner`).
+/// volumes, `chamfer_sides` on the same part at pin ba1011fe0d with all its fixes, 8 faces,
+/// the upright's distance on the wall measured along the wall's circle, #25592); scx builds
+/// the same solid to 1e-12 of them. Before the row, the plane the deeper was refused (`Corner`).
 #[test]
 fn the_arc_and_the_upright_build_whichever_is_deeper() {
     // (wall, second distance, the pin's volumes with the upright's first distance on the
     // front and on the wall)
     let pin = [
-        (Wall::Hollow, 0.5, [1603.108046247867, 1603.279219124819]),
-        (Wall::Hollow, 1.0, [1599.260012011655, 1599.260012011655]),
-        (Wall::Hollow, 2.0, [1593.288698646500, 1591.763966007650]),
-        (Wall::Crown, 0.5, [343.063926131948, 342.916182150014]),
-        (Wall::Crown, 1.0, [338.308530276891, 338.308530276891]),
-        (Wall::Crown, 2.0, [327.250585353768, 328.105754942356]),
+        (Wall::Hollow, 0.5, [1602.866224152231, 1602.959392762130]),
+        (Wall::Hollow, 1.0, [1598.661456848055, 1598.661456848055]),
+        (Wall::Hollow, 2.0, [1591.161926448603, 1590.110660705536]),
+        (Wall::Crown, 0.5, [343.374971477020, 343.327922189051]),
+        (Wall::Crown, 1.0, [339.162985470830, 339.162985470830]),
+        (Wall::Crown, 2.0, [330.880962123371, 330.871975736476]),
     ];
     for (wall, d2, want) in pin {
         let part = arc_and_front(wall, 3.0);

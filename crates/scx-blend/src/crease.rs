@@ -2005,9 +2005,26 @@ fn section(
             Some(x) => law_at_wedge(x, edge, 0.0, wedge),
             None => size.at_wedge(edge, reading.faces, wedge, ask.section),
         };
-        match at {
-            Ok(at) => at,
-            Err(_) => return Ok(Err(RollWhy::Section)),
+        let Ok(at) = at else {
+            return Ok(Err(RollWhy::Section));
+        };
+        // a chamfer beside a wall that bends in the section is measured on its curve (row
+        // PF2094, [`crate::chamfer_section`]), as the trace measures it; sizes with no chamfer
+        // there are refused as the trace refuses them
+        match (law, walls.iter().any(Option::is_some)) {
+            (None, true) => {
+                match crate::chamfer_section::measured(body, edge, &reading, wedge, size, |_| None)
+                {
+                    Ok((Some(c), _)) => crate::size::AtWedge {
+                        size: scx_surface::blend::Size::Offsets(c.offsets.map(Length::from_mm)),
+                        offsets: c.offsets,
+                        setbacks: c.setbacks,
+                    },
+                    Ok((None, _)) => at,
+                    Err(_) => return Ok(Err(RollWhy::Section)),
+                }
+            }
+            _ => at,
         }
     };
     // the section's growth per unit length: the law's value at the edge's end over its start's

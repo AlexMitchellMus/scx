@@ -108,24 +108,16 @@ const HANGS: [(&str, &str); 0] = [];
 /// order-2 fill now, at the pin's volume, its runs' sections exact for their own angles
 /// (`oblique-g2-corner-weight` in docs/12; the corner patch's truth is PF1011).
 ///
-/// repin3: the two chamfers below miss the truths their cases took at ba1011fe0d, where the
-/// pin measures a chamfer's distance along a face that curves in the section (#25592).
-const KNOWN: [(&str, &str); 2] = [
-    (
-        "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0",
-        "PF2094",
-    ),
-    ("cov-fillet-section-chamfer-pipe-on-plate-2#3", "PF2094"),
-];
+/// PF2094 took the two chamfers that missed their truths at the re-pin to ba1011fe0d off this
+/// list: scx measures a chamfer's distance along a face that curves in the section, as the
+/// pin does since #25592.
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 5] = [
+const DIFFERS: [(&str, &str); 4] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
-    // the pin measures a chamfer's distance along a face that curves in the section since
-    // #25592 (ba1011fe0d), and these cases' truths moved with it; scx measures it straight
-    ("4702-chamfer-slot-wall-edge-on-outer-cylinder#3", "PF2094"),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",

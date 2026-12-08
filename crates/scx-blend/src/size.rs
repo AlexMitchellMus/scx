@@ -1024,13 +1024,16 @@ pub enum SizeError {
         /// The edge that does not run on.
         edge: EdgeId,
     },
-    /// A distance-and-angle chamfer is measured along a face whose section square to the
-    /// edge is curved: no reading of the distance on it is settled (row `BL30`; Open).
-    AlongCurved {
+    /// A chamfer's sizes measured on its faces' own curves, on a section that is exactly
+    /// lines or circles (row `PF2094`, `crate::chamfer_section`), have no chamfer: the
+    /// distances' feet leave the wedge, or a distance is longer than its face's circle is
+    /// across. The pin measures such a size on the straight section instead, a chamfer of
+    /// other sizes than asked (docs/12 `chamfer-section-straight-fallback`).
+    NoSectionChamfer {
         /// The edge.
         edge: EdgeId,
-        /// The face measured along.
-        face: FaceId,
+        /// Why.
+        why: &'static str,
     },
     /// A distance-and-angle chamfer's line never meets the other face's curved section
     /// inside the wedge.
@@ -1102,7 +1105,7 @@ impl SizeError {
             Self::LawValues { .. } => "size_law_values",
             Self::LawBreaks { .. } => "size_law_breaks",
             Self::LawChain { .. } => "size_law_chain",
-            Self::AlongCurved { .. } => "size_along_curved",
+            Self::NoSectionChamfer { .. } => "size_no_section_chamfer",
             Self::AngleMissesFace { .. } => "size_angle_misses_face",
             Self::AngleNotHeld { .. } => "size_angle_not_held",
             Self::ConicNotStraight { .. } => "size_conic_not_straight",
@@ -1207,10 +1210,9 @@ impl fmt::Display for SizeError {
                 "a size law's chain of edges does not run on through the edge as one \
                  open tangent chain from its start"
             ),
-            Self::AlongCurved { .. } => write!(
+            Self::NoSectionChamfer { why, .. } => write!(
                 f,
-                "a distance-and-angle chamfer at the edge is measured along the face \
-                 whose section is curved"
+                "no chamfer of the sizes asked at the edge, measured on its faces' curves: {why}"
             ),
             Self::AngleMissesFace { angle, .. } => write!(
                 f,

@@ -742,6 +742,39 @@ fn read(support: &Support, t: f64) -> Option<Read> {
     })
 }
 
+/// Whether two supports' sections square to their common edge are exactly lines or circles,
+/// the same all along the edge: the supports, each `surfaces` read near `points` (a NURBS
+/// support's analytic stand-in in its place, as [`Blend::exact`] reads it), are of the line
+/// or the circle class (module docs). The pin's `exact_section`
+/// (`fillet_executive/session/two_offsets.rs`, #25592), which decides from the same kinds
+/// whether a chamfer's sizes may be measured on the faces' own curves
+/// (scx-blend's `chamfer_section`, row `PF2094`). Compared to rounding, as the classes are.
+#[must_use]
+pub fn sections_exact(surfaces: [&Surface; 2], points: [Point3; 2]) -> bool {
+    let read = |s: &Surface, p: Point3| -> Option<Read> {
+        let (kind, size) = kind(s)?;
+        let foot = analytic_foot(s, p)?;
+        Some(Read {
+            kind,
+            p: foot.point,
+            n: Vec3::from(s.normal(foot.at, ABOVE)?),
+            side: 1.0,
+            size,
+        })
+    };
+    let [s0, s1] = surfaces;
+    let [p0, p1] = points;
+    let (Some(r0), Some(r1)) = (read(s0, p0), read(s1, p1)) else {
+        return false;
+    };
+    let scale = [r0.p, r1.p]
+        .iter()
+        .map(|p| p.max_dimension())
+        .fold(r0.size + r1.size, f64::max);
+    let (reads, tol) = ([r0, r1], ROUNDING * scale);
+    line_class(&reads, tol).is_some() || circle_class(&reads, tol).is_some()
+}
+
 /// The one nearest point of `p` on an analytic surface, in closed form; `None` for a NURBS or
 /// procedural surface, or where the nearest point is not one (on an axis, at a centre).
 fn analytic_foot(s: &Surface, p: Point3) -> Option<Foot<Point2>> {
