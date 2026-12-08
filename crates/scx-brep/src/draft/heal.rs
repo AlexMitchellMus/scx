@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
@@ -1522,8 +1522,9 @@ impl Draft {
     /// the largest of the edges' and the vertex's accuracies (the body's resolution where
     /// none is recorded): one curve value runs on, other pairs go by the longer edge's kind
     /// (`curve_join::join`). The joined edge's accuracy is the larger of the two grown by
-    /// the route's bound on how far the kept curve lies from the replaced ones; a pair with
-    /// no recorded accuracy whose join moves anything is left, as no bound records the move.
+    /// the route's bound on how far the kept curve lies from the replaced ones. A pair with
+    /// no recorded accuracy takes the joint knot's certified removal bound as its record
+    /// when that is all that moved (PF2139); one whose join moves it otherwise is left.
     fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
@@ -1567,6 +1568,7 @@ impl Draft {
                 curve: whole0.clone(),
                 interval,
                 grown: 0.0,
+                removed: 0.0,
             },
             None => curve_join::join(
                 curve_join::Piece {
@@ -1584,6 +1586,20 @@ impl Draft {
         };
         let accuracy = if joined.grown == 0.0 {
             kept
+        } else if kept.is_none() && joined.grown == joined.removed {
+            // an exact pair whose joint knot came out moving the curve by a certified bound
+            // and nothing else: that bound is the joined edge's record (PF2139)
+            let acc =
+                Accuracy::new(Length::from_mm(joined.removed)).ok_or(Skip::Left(Why::Interval))?;
+            Some(Arc::new(Recorded {
+                acc,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::CurveToIntersection,
+                    bound: acc.length(),
+                    method: Method::Bernstein,
+                    reads: Reads::NONE,
+                }),
+            }))
         } else {
             let Some(k) = kept else {
                 return Err(Skip::Left(Why::Interval));
