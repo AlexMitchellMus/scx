@@ -225,29 +225,43 @@ fn blossoms<const D: usize>(
     let mut q = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
+    for i in 0..=p {
+        *d.get_mut(i)? = control(i)?;
+    }
+    // One level of the triangle at `u` (the direction at a level up to `lead`).
+    let level = |d: &mut [Homog<D>; MAX_DEGREE + 1], r: usize, u: f64| -> Option<()> {
+        let u = Ivl::from(u);
+        for i in (r..=p).rev() {
+            let lo = *knots.get(first + i)?;
+            let hi = *knots.get(s + 1 + i - r)?;
+            let span = Ivl::from(hi) - Ivl::from(lo);
+            let (alpha, beta) = if r <= lead {
+                let inv = Ivl::from(1.0) / span;
+                (inv, -inv)
+            } else {
+                ((u - Ivl::from(lo)) / span, (Ivl::from(hi) - u) / span)
+            };
+            *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+        }
+        Some(())
+    };
+    // Blossom f(a^(p-j), b^j), or f(δ, a^(p-1-j), b^j): level r takes b for its last j
+    // arguments, and with `derivative` level 1 takes the direction, whose blossom is the
+    // difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`). Every
+    // blossom's levels up to `p - j` take `a` alike, so the triangle at `a` is run once and
+    // each blossom goes on from its row there, the same operations on the same values.
+    let mut rows = Vec::with_capacity(p + 1);
+    rows.push(d);
+    for r in 1..=p {
+        level(&mut d, r, a)?;
+        rows.push(d);
+    }
     for j in 0..count {
-        for i in 0..=p {
-            *d.get_mut(i)? = control(i)?;
+        let mut e = *rows.get(p - j)?;
+        for r in (p - j + 1)..=p {
+            level(&mut e, r, b)?;
         }
-        // Blossom f(a^(p-j), b^j), or f(δ, a^(p-1-j), b^j): level r takes b for its last j
-        // arguments, and with `derivative` level 1 takes the direction, whose blossom is
-        // the difference over the knot interval (`alpha = 1 / span`, `beta = -1 / span`).
-        for r in 1..=p {
-            let u = Ivl::from(if r > p - j { b } else { a });
-            for i in (r..=p).rev() {
-                let lo = *knots.get(first + i)?;
-                let hi = *knots.get(s + 1 + i - r)?;
-                let span = Ivl::from(hi) - Ivl::from(lo);
-                let (alpha, beta) = if r <= lead {
-                    let inv = Ivl::from(1.0) / span;
-                    (inv, -inv)
-                } else {
-                    ((u - Ivl::from(lo)) / span, (Ivl::from(hi) - u) / span)
-                };
-                *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
-            }
-        }
-        *q.get_mut(j)? = *d.get(p)?;
+        *q.get_mut(j)? = *e.get(p)?;
     }
     Some(q.get(..count)?.to_vec())
 }
@@ -1011,6 +1025,99 @@ mod tests {
         if let Ok(c) = dipping {
             let seed = ([Ivl::whole(); 2], [Ivl::whole(); 2]);
             assert!(derivatives::<2, 2>(&c, 0.2, 0.5, seed).is_none());
+        }
+    }
+
+    /// The blossoms of the first form of this function, one full de Boor triangle per
+    /// blossom (no row shared), for a curve whose weights need no scale.
+    fn each_triangle<const D: usize>(
+        curve: &NurbsCurve<D>,
+        s: usize,
+        a: f64,
+        b: f64,
+        derivative: bool,
+    ) -> Vec<Homog<D>> {
+        let p = curve.degree();
+        let knots = curve.knots();
+        let first = s - p;
+        let (count, lead) = if derivative { (p, 1) } else { (p + 1, 0) };
+        let mut out = Vec::new();
+        for j in 0..count {
+            let mut d: Vec<Homog<D>> = (0..=p)
+                .map(|i| {
+                    let k = first + i;
+                    match curve.weights() {
+                        Some(w) => Homog {
+                            p: curve.weighted_points().unwrap()[k].map(Ivl::from),
+                            w: Ivl::from(w[k]),
+                        },
+                        None => Homog {
+                            p: curve.points()[k].map(Ivl::from),
+                            w: Ivl::from(1.0),
+                        },
+                    }
+                })
+                .collect();
+            for r in 1..=p {
+                let u = Ivl::from(if r > p - j { b } else { a });
+                for i in (r..=p).rev() {
+                    let span = Ivl::from(knots[s + 1 + i - r]) - Ivl::from(knots[first + i]);
+                    let (alpha, beta) = if r <= lead {
+                        let inv = Ivl::from(1.0) / span;
+                        (inv, -inv)
+                    } else {
+                        (
+                            (u - Ivl::from(knots[first + i])) / span,
+                            (Ivl::from(knots[s + 1 + i - r]) - u) / span,
+                        )
+                    };
+                    d[i] = d[i - 1].lerp(d[i], alpha, beta);
+                }
+            }
+            out.push(d[p]);
+        }
+        out
+    }
+
+    /// Sharing the triangle at `a` across blossoms runs the same interval operations on
+    /// the same operands as one triangle per blossom: every bound of every blossom (points
+    /// and hodograph, polynomial and rational) is bit for bit the same.
+    #[test]
+    fn shared_rows_equal_a_triangle_per_blossom() {
+        let bits = |h: &Homog<2>| {
+            let mut v: Vec<u64> =
+                h.p.iter()
+                    .flat_map(|x| [x.lo, x.hi])
+                    .map(f64::to_bits)
+                    .collect();
+            v.extend([h.w.lo.to_bits(), h.w.hi.to_bits()]);
+            v
+        };
+        let kv = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0], [1.0, 3.0], [2.0, -1.0], [4.0, 2.0], [5.0, 0.0]];
+        let poly = NurbsCurve::<2>::new(kv(), pts.clone(), None).unwrap();
+        let rational =
+            NurbsCurve::<2>::new(kv(), pts, Some(vec![1.0, 1.5, 0.7, 1.2, 1.9])).unwrap();
+        for c in [&poly, &rational] {
+            for (s, a, b) in [
+                (3, 0.05, 0.31),
+                (3, 0.1, 0.4),
+                (4, 0.4, 0.9),
+                (4, 0.45, 0.4500001),
+            ] {
+                for derivative in [false, true] {
+                    let got = blossoms(c, s, a, b, None, derivative).unwrap();
+                    let want = each_triangle(c, s, a, b, derivative);
+                    assert_eq!(got.len(), want.len());
+                    for (g, w) in got.iter().zip(&want) {
+                        assert_eq!(
+                            bits(g),
+                            bits(w),
+                            "span {s} [{a}, {b}] derivative {derivative}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
