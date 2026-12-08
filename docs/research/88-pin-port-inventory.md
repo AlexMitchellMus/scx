@@ -61349,3 +61349,37 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
 - ledger: no row moves (`fill_iso` has no ledger keys).
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
+
+## ledger-offset-41 port slice 4 as built (12-06): PF2018 / PF2019 steps between pieces of one cone
+
+- Cause: a cone r5 -> r2 over height 10 imprinted with the block x > 0 (split along rulings),
+  or with the block x > 0, z > 5 (a notch cut off its side), has steps between pieces of one
+  cone: rulings, and an open arc at z = 5. scx refused every move but the bottom disk's;
+  steps were read only between cylinder pieces.
+- Built: `support` reads a cone along a ruling by its tangent plane; `reads_round` takes two
+  pieces of one cone whose new surfaces are cones parallel to it (`parallel_cone`); a disk
+  step's end on the side meets it in the ruling through the axis (`cone_ruling`). The arc
+  step is now `Work::rev_arc` / `rev_arc_step` for pieces of one cylinder or one cone: the
+  rails are the arc carried along the normal onto each new surface (`normal_rail`, closed
+  form), the wall the plane sector (cylinder) or the cone of normal lines between the rails
+  (`arc_wall`, exact, as a ring's `RingWall::Cone`). `Work::across` (was `plane_wall`) gives
+  the step another step's end meets, a straight plane-walled step or such an arc; at an arc
+  the line up the end is the arc's normal line at the vertex (`up_line`).
+- Pin -> scx: `is_step_across_edge` -> `step::Work::steps` / `rev_arc_step`;
+  `create_step_wall` -> `step::arc_wall` (cone sector) and the ruling plane strip. Both rows
+  stay partial: sphere meridian arcs ending at the poles are still refused (`Collapsed`).
+- Cases (truth = closed form by Pappus over the meridian polygon, the side line carried along
+  the unit normal (1, 0.3)/sqrt(1.09)): split along rulings, 14/14 built (side quarter +-1
+  474.366467850 / 359.569302046, half 540.325890732 / 310.731559125, bottom halves
+  450.080271517 / 371.446207397, top halves 413.794876368 / 401.134257974); notched, 12/12
+  (the rest 620.548797047 / 250.929005059, quarters 434.255014692 / 389.470579079, bottom
+  491.753498066 / 334.485369828, top halves as before). The pin (probe 12-08) builds only the
+  bottom halves moved out (450.080271517) and the notched cone's bottom (as here), refusing
+  the rest as not a manifold solid; scx builds the closed-form result (correct over pin).
+- Tests: offset_step_walls `steps_between_pieces_of_a_cone_split_along_rulings_are_built`,
+  `steps_of_a_notched_cone_are_built`. None removed.
+- sampled: none. retries: none. slow-downs: none expected: one more surface kind in the same
+  closed-form tests; op cost vs the pin not measured.
+- solidcore bugs: the pin refuses offsets of cone pieces split along rulings or by an arc
+  (NotManifoldSolid) where the closed form exists; catalogue entry asked of the coordinator.
+  pin-shape: none.
