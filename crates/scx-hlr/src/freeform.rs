@@ -23,6 +23,15 @@
 //! Bernstein form: the quotient has the same zeros inside the cell and the edge is no
 //! longer a zero.
 //!
+//! **Edges seen end on.** Where a cell's edge row is a straight line along the sight (within
+//! the control data's rounding: a loft's straight side viewed along itself), its tangent is
+//! along the sight, the normal is square to it all along the edge, and `g` vanishes there:
+//! the silhouette runs along the edge, but its image is one point. Read as a curve, the
+//! edge's rounding over the quotient off it is a strip that widens without bound toward a
+//! point where the quotient changes sign (another silhouette leaving the edge), past the
+//! accuracy over a zone far wider than a node square (PF2116). It is divided out as a pole's
+//! edge is, and the quotient's zeros are the silhouette leaving the edge.
+//!
 //! **Subdivision.** The trace is `scx-ssi`'s zero-set trace ([`trace_zeros_on_rim`], the core of its
 //! field path). Each cell's square is classified:
 //!
@@ -91,6 +100,7 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -672,6 +682,7 @@ fn field(s: &Surface, uv: &Extent2d, d: Vec3) -> Option<Bounded> {
     let eps = gamma(32 + 8 * (p + q));
     // The collapsed edges: `[s = 0, s = 1, t = 0, t = 1]`.
     let collapsed = snap_collapsed(&mut pts, p, q, up(eps * reach));
+    let end_on = seen_end_on(&pts, p, q, d, up(eps * reach), collapsed);
     let rational = ws.iter().any(|&w| w != 1.0);
     let coord = |k: usize| -> Option<Bounded> {
         let c: Vec<f64> = pts
@@ -711,7 +722,11 @@ fn field(s: &Surface, uv: &Extent2d, d: Vec3) -> Option<Bounded> {
         (dot(&hs.cross(&ht).ok()?)?, up(2.1 * eps * size))
     };
     g.err = up(g.err + shift);
-    let [s0, s1, t0, t1] = collapsed;
+    let mut divided = collapsed;
+    for (a, b) in divided.iter_mut().zip(end_on) {
+        *a |= b;
+    }
+    let [s0, s1, t0, t1] = divided;
     if t0 {
         g = divide(&g, false, false)?;
     }
@@ -727,18 +742,78 @@ fn field(s: &Surface, uv: &Extent2d, d: Vec3) -> Option<Bounded> {
     g.is_finite().then_some(g)
 }
 
-/// Which edges of the `(p + 1) x (q + 1)` net `pts` are collapsed to a point within `near`
-/// (`[s = 0, s = 1, t = 0, t = 1]`), each made one point.
-fn snap_collapsed(pts: &mut [[f64; 3]], p: usize, q: usize, near: f64) -> [bool; 4] {
+/// The indices of the `(p + 1) x (q + 1)` net's edge rows, `[s = 0, s = 1, t = 0, t = 1]`.
+fn edge_rows(p: usize, q: usize) -> [Vec<usize>; 4] {
     let cols = q + 1;
-    let edges: [Vec<usize>; 4] = [
+    [
         (0..=q).collect(),
         (0..=q).map(|j| p * cols + j).collect(),
         (0..=p).map(|i| i * cols).collect(),
         (0..=p).map(|i| i * cols + q).collect(),
-    ];
+    ]
+}
+
+/// Which edges of the net `pts` (not `collapsed`) are proved a straight line along the
+/// sight `d` within `near`, the control data's rounding (as [`snap_collapsed`] reads a
+/// pole): every control point of the edge within `near` of the line through its first
+/// along `d`, the distance enclosed in interval arithmetic (outward rounded, `d` taken as
+/// given, not assumed unit), so an edge is taken only where its upper bound is within
+/// `near`. Such an edge is seen end on: its tangent is along `d` all the way, so the
+/// normal is square to `d` there and `g` vanishes on it for the surface whose edge is that
+/// line exactly (within the control data's rounding of this one, as a pole's points are of
+/// one point). That zero is no silhouette to draw (the edge's image is a point), and it is
+/// divided out as a pole's is (PF2116: 16806's loft side seen along its straight rim, where
+/// `g = s h` and the quotient's rounding over `h` was a strip past the bar over a zone
+/// around the junction where `h` changes sign far wider than a node square). An edge not
+/// proved end on keeps the undivided field.
+fn seen_end_on(
+    pts: &[[f64; 3]],
+    p: usize,
+    q: usize,
+    d: Vec3,
+    near: f64,
+    collapsed: [bool; 4],
+) -> [bool; 4] {
+    let dd = [d.x, d.y, d.z].map(Ivl::from);
+    let dot = |a: &[Ivl; 3], b: &[Ivl; 3]| {
+        a.iter()
+            .zip(b)
+            .fold(Ivl::from(0.0), |acc, (&x, &y)| acc + x * y)
+    };
+    let d2 = dot(&dd, &dd);
+    let bar = (Ivl::from(near) * Ivl::from(near)).lo;
     let mut out = [false; 4];
-    for (flag, idx) in out.iter_mut().zip(&edges) {
+    for ((flag, idx), done) in out.iter_mut().zip(&edge_rows(p, q)).zip(collapsed) {
+        let Some(first) = idx.first().and_then(|&k| pts.get(k)).copied() else {
+            continue;
+        };
+        if done {
+            continue;
+        }
+        *flag = idx.iter().all(|&k| {
+            pts.get(k).is_some_and(|x| {
+                let v = [0, 1, 2].map(|c| {
+                    Ivl::from(x.get(c).copied().unwrap_or(f64::NAN))
+                        - Ivl::from(first.get(c).copied().unwrap_or(f64::NAN))
+                });
+                let a = dot(&v, &dd) / d2;
+                let off = [0, 1, 2].map(|c| {
+                    v.get(c).copied().unwrap_or_else(Ivl::whole)
+                        - a * dd.get(c).copied().unwrap_or_else(Ivl::whole)
+                });
+                let gap2 = dot(&off, &off);
+                gap2.is_finite() && gap2.hi <= bar
+            })
+        });
+    }
+    out
+}
+
+/// Which edges of the `(p + 1) x (q + 1)` net `pts` are collapsed to a point within `near`
+/// (`[s = 0, s = 1, t = 0, t = 1]`), each made one point.
+fn snap_collapsed(pts: &mut [[f64; 3]], p: usize, q: usize, near: f64) -> [bool; 4] {
+    let mut out = [false; 4];
+    for (flag, idx) in out.iter_mut().zip(&edge_rows(p, q)) {
         let Some(first) = idx.first().and_then(|&k| pts.get(k)).copied() else {
             continue;
         };
@@ -1084,7 +1159,7 @@ impl Run<'_, '_> {
             let e = if t1 > t0 {
                 c.enclose_over(t0, t1)
             } else {
-                c.point_over(scx_num::interval::Ivl::from(t0))
+                c.point_over(Ivl::from(t0))
             };
             if !(e.x.is_finite() && e.y.is_finite()) {
                 return Ok(None);
@@ -1128,10 +1203,7 @@ impl Run<'_, '_> {
                     continue;
                 };
                 let r = h.b - h.a;
-                let (rx, ry) = (
-                    scx_num::interval::Ivl::from(r.x),
-                    scx_num::interval::Ivl::from(r.y),
-                );
+                let (rx, ry) = (Ivl::from(r.x), Ivl::from(r.y));
                 let fp = rx * dc.y - ry * dc.x;
                 if !(fp.lo > 0.0 || fp.hi < 0.0) {
                     open.push(i);
