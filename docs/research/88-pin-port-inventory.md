@@ -63212,3 +63212,22 @@ On 16 SolidCraft extracts:
 **Cost.** scx op on the repro 58.75G instructions:u (best of 3, one pinned core, test profile), about 90% in the edge stage's certified curve-curve gap of the sheet's 42-span NURBS edges against the block lines (pre-existing code, reached now that the case builds); the radial order is one sample per joined edge. Pin op: not measured (no pin probe for this input yet).
 
 sampled: none. retries: none. slow-downs: no added work on two-fin joins; the built case's 58.75G is mostly the pre-existing certified gap (pin not measured). solidcore bugs: none. pin-shape: none.
+
+### PF2216, PF2217 as built (12-06, sc-eef2-ops slice 2, area-sc-eef2-ops-2)
+
+**PF2216 case.** SolidCraft eef-2 `forms_quad_cap_trimshape`: a quad cap fitted over a Form skin's hole and stitched to it; `scx_check` Full gave one definite `TrimShape` (Sharp) on a cap trim. **Which is wrong: the op.** The cap's side `u = 0` is one point to the resolution (about 2e-9 long), and the stitch's pcurve fit (`scx_surface::fit_pcurve`, `InverseSource::end_foot`) took the limit coordinate at an end on a side only where one partial was `1e-9` of the other's length (`DEGENERATE`). This side's ratio is about 5e-9, so the trim started at whatever `v` the inverse landed on along the side (0.37), and the fit then hooked down to the true line `v = 0` within 6e-4 of the parameter. The 3D gap stayed under 5e-6, but the trim's uv really turns sharply, and the check is right to flag it.
+
+**Fix.** `end_foot` also takes a direction as a pole where its iso line through the end is one point within the foot's tolerance (`NurbsSurface::collapsed` with `reach = tol`, the approximation tolerance the fit's Newton feet are taken to). The pin judges such a side the same way: `surface_drop_lib::p2::near_pole_polygon` asks `is_singularity` at `approx_tol_3d` before straightening a pole end (`straighten_pole`). On such a side the limit foot is found by the global search (`foot_by(.., global)`), not by Newton from the end's arbitrary `v`, because every `v` across it is a Newton foot within `tol`; a pole by the partials' ratio keeps its Newton foot as before. No tolerance is raised: the change only picks which of several equally close feet the fit starts from. On the repro, refitting face 131's pcurves gives one cubic span along `v = 0` (bound 2.1e-7, proved), and Full check then finds nothing.
+
+**PF2217.** The weld-bead Cut already builds on main (fixed between eef7f0719 and ce744c4b; not bisected, e14ed9f2d PF2009 is the likely fix). This slice adds the regression test of the same shape: `scx-make/tests/bead_on_bead.rs`, two extrusions over one span whose cubic arches meet at the same corners, cut and intersected. Truth is closed form: the controls are evenly spaced in x, so the area under each arch is its width times the mean control height.
+
+**Tests.**
+- `scx-surface/tests/nurbs_feet.rs`: `an_edge_leaving_a_pole_to_the_resolution_starts_on_its_own_line` (a side 1e-6 long, running out and back through the start; pcurve `(t, c)` to 1e-6 for seven `c`);
+- the negative, `an_edge_along_a_short_side_past_the_resolution_keeps_its_own_ends` (a side 1e-4 long is no pole: an edge along it keeps its exact ends);
+- `scx-make/tests/bead_on_bead.rs`: two tests, volumes to 1e-6 relative, Full check clean.
+
+**Mapping.** `near_pole_polygon` / `straighten_pole` (singular to the approximation tolerance) -> `InverseSource::end_foot` (partial).
+
+**Census.** With side-channel instrumentation on `end_foot` over t_rig `rig_corpus_progress`, t_fillets `fillets_corpus_progress` and `pin_tests_fillets_progress`, and t_blend_replay: the resolution-only pole never fires (only the repro has one), so these results are bit-identical. A first version that took the global foot at every pole moved 22 ratio-pole ends by up to 5e-12 in `u`; that was narrowed to the resolution-only poles. `pin_tests_fillets_progress` fails only on main's own pt-070317a705827738#0.
+
+- sampled: none. retries: none. slow-downs: one `collapsed` read of the net per direction at each end of each NURBS pcurve fit (control points only): 26.4 ms over about 1,000 fit ends in the census's 800 s (under 0.004%); a global inverse at a resolution-only pole end only. solidcore bugs: none. pin-shape: none.
