@@ -9,6 +9,9 @@
 //! them. A body with either is asked again with its vertices, edges, faces and loops in
 //! another order, which must say the same. `SCX_BOUNDARIES=1` prints every finding and
 //! undecided pair in full.
+//!
+//! [`look`] also hands each body to [`checks::look`], which checks it as SolidCraft does
+//! (PF2058), and [`settle`] adds what [`checks::settle`] returns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
@@ -21,6 +24,8 @@ use scx_brep::{
 };
 use scx_check::{Finding, Findings, Undecided};
 use scx_num::budget::Stop;
+
+use super::checks;
 
 /// The bodies known to have such a face: `suite:case`, the finding, and the row that mends it.
 const EXPECTED: &[(&str, &str, &str)] = &[];
@@ -65,6 +70,7 @@ pub fn look(body: &Brep) {
     let Some((_, suite, case)) = runs.into_iter().find(|(t, ..)| *t == me) else {
         return;
     };
+    checks::look(suite, &case, body);
     let told = ask(body);
     let turned = (!told.is_clean()).then(|| {
         let (other, edges, faces) = turned(body);
@@ -209,7 +215,7 @@ fn turned(body: &Brep) -> (Brep, BTreeMap<EdgeId, EdgeId>, BTreeMap<FaceId, Face
 pub fn settle(suite: &'static str) -> Vec<String> {
     let all = SEEN.lock().unwrap();
     let Some(seen) = all.get(suite) else {
-        return Vec::new();
+        return checks::settle(suite);
     };
     eprintln!(
         "{suite} boundaries: {} bodies, work {}; found {:?}; undecided {:?}",
@@ -232,7 +238,10 @@ pub fn settle(suite: &'static str) -> Vec<String> {
         (ran && !found)
             .then(|| format!("{case}: no boundary {what} any more ({row}): take it off EXPECTED"))
     });
-    new.chain(gone).chain(seen.turned.iter().cloned()).collect()
+    let mut out: Vec<String> = new.chain(gone).chain(seen.turned.iter().cloned()).collect();
+    drop(all);
+    out.extend(checks::settle(suite));
+    out
 }
 
 /// PF1450: what one suite enters and looks at stays in its own record, however many suites
