@@ -390,7 +390,9 @@ pub(super) fn rewire(
 }
 
 /// Puts a use of the new edge `e` (from `start`) into `side`'s loop between the uses of the
-/// two edges `pair`, running on from where the first of them ends; the use's sense.
+/// two edges `pair`, running on from where the first of them ends; the use's sense. Where the
+/// two edges meet twice in the loop (a loop of just the two, as a piece's arc and its edge
+/// across a side), the meeting at one of `e`'s ends.
 pub(super) fn place(
     draft: &mut Draft,
     side: FaceId,
@@ -399,7 +401,7 @@ pub(super) fn place(
     start: VertexId,
 ) -> Result<Sense, LocalError> {
     let face = draft.face(side).ok_or_else(|| absent(side.into()))?;
-    let mut found = None;
+    let mut found = Vec::new();
     for (l, lp) in face.record().loops.iter().enumerate() {
         let nexts = lp.uses.iter().cycle().skip(1);
         for (i, (u, next)) in lp.uses.iter().zip(nexts).enumerate() {
@@ -407,11 +409,19 @@ pub(super) fn place(
                 let ends = draft.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
                 let [s, t] = ends.geometry().ends;
                 let end = if u.sense == Sense::Forward { t } else { s };
-                found = Some((l, i + 1, end));
+                found.push((l, i + 1, end));
             }
         }
     }
-    let Some((l, i, end)) = found else {
+    if found.len() > 1 {
+        let own = draft
+            .edge(e)
+            .ok_or_else(|| absent(e.into()))?
+            .geometry()
+            .ends;
+        found.retain(|&(_, _, end)| own.contains(&end));
+    }
+    let Some(&(l, i, end)) = found.last() else {
         return Err(absent(pair[0].into()));
     };
     let sense = if end == start {
