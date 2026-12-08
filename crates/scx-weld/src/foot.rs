@@ -37,7 +37,7 @@
 //! supports where that bound keeps it off the surface ([`Joint::arc_unproved`]): a plane the
 //! other toe rises off, or the outside of a cylinder, a cone or a sphere.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_bodyq::BodyqError;
 use scx_brep::op::{Cx, Done, Report};
@@ -111,6 +111,10 @@ struct Support<'a> {
     /// The exact NURBS form the feet's proof encloses it through, where it has one there
     /// ([`proof::nurbs_form`]: a sphere or a torus).
     form: Option<Arc<NurbsSurface<3>>>,
+    /// The faces a toe on `face` runs on onto past a split of it ([`crate::onward`]), read
+    /// the first time a toe is off `face` or its strip is proved, and shared by the joint's
+    /// copies at other legs.
+    onward: Arc<OnceLock<Vec<FaceId>>>,
 }
 
 /// The joint read from the edge.
@@ -584,6 +588,7 @@ impl<'a> Joint<'a> {
                 solid_front,
                 leg: 0.0,
                 form: proof::nurbs_form(surface),
+                onward: Arc::default(),
             });
         }
         let [mut first, mut second] = <[Support<'_>; 2]>::try_from(supports)
@@ -900,6 +905,7 @@ impl<'a> Joint<'a> {
                 solid_front,
                 leg: 0.0,
                 form: proof::nurbs_form(surface),
+                onward: Arc::default(),
             });
         }
         let [first, second] = <[Support<'_>; 2]>::try_from(supports)
@@ -1371,7 +1377,10 @@ impl Joint<'_> {
         let Some((p, _, _)) = partials(sup.surface, q) else {
             return Ok(false);
         };
-        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_off_face(sup, q))
+        // on the face, its edges included (the pin's `face_holds`): a step at the joint's end
+        // lands on the face's end edge, which the uv test alone may read a rounding outside
+        // (a part turned and read back)
+        Ok(p.distance(point) <= 0.5 * FIT && !Self::toe_outside(sup, q, p, budget, cx)?)
     }
 
     /// Reads each support's side from its face at the joint's middle, then checks at the
@@ -2248,7 +2257,51 @@ impl Joint<'_> {
                 _ => BeadError::Defect(BeadDefect::Station),
             },
         )?;
-        Ok(!on)
+        if on {
+            return Ok(false);
+        }
+        let onward = Self::onward_of(sup, budget, cx)?;
+        Ok(!crate::onward::held_on_any(
+            sup.body, onward, at, budget, cx.stop,
+        )?)
+    }
+
+    /// Whether the toe `at` (at `uv` on `sup`'s surface) is off `sup`'s face
+    /// ([`Self::toe_off_face`]) and off every face it runs on onto past a split of it
+    /// ([`Self::onward_of`], the pin's `on_face` with `held_on_any`, #27211).
+    pub(super) fn toe_off_any(
+        sup: &Support<'_>,
+        uv: Point2,
+        at: Point3,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<bool, BeadError> {
+        if !Self::toe_off_face(sup, uv) {
+            return Ok(false);
+        }
+        let onward = Self::onward_of(sup, budget, cx)?;
+        Ok(!crate::onward::held_on_any(
+            sup.body, onward, at, budget, cx.stop,
+        )?)
+    }
+
+    /// The faces a toe on `sup`'s face runs on onto past a split of it ([`crate::onward`]),
+    /// read once per support (the pin's `FootBlend::onward`, found the first time a toe is
+    /// off its face).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`crate::onward::onward`].
+    pub(super) fn onward_of<'s>(
+        sup: &'s Support<'_>,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<&'s [FaceId], BeadError> {
+        if let Some(found) = sup.onward.get() {
+            return Ok(found);
+        }
+        let found = crate::onward::onward(sup.body, sup.face, budget, cx.stop)?;
+        Ok(sup.onward.get_or_init(|| found))
     }
 
     /// Whether the toe at `uv` lies outside `sup`'s face at every whole-period shift of a

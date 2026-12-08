@@ -453,12 +453,24 @@ pub(crate) fn bead_cut(
         let Some(face) = body.face(side.face) else {
             return Err(refused(BeadRefusal::NotTwoFaces { edge: id }));
         };
-        let room = room(face, chain, &strip, cuts, &mut budget)?;
-        if leg.mm() > room + zone.mm() {
+        let mut space = room(&[face], chain, &strip, cuts, &mut budget)?;
+        if leg.mm() > space + zone.mm() {
+            // a toe past its face: the faces it runs on onto past a split of the face (an
+            // imprint, a seam, a plate of two faces), read only then (the pin's
+            // `toes_on_faces`, #27211)
+            let onward = crate::onward::onward(body, side.face, &mut budget, cx.stop)?;
+            if !onward.is_empty() {
+                let faces: Vec<_> = core::iter::once(face)
+                    .chain(onward.iter().filter_map(|&g| body.face(g)))
+                    .collect();
+                space = room(&faces, chain, &strip, cuts, &mut budget)?;
+            }
+        }
+        if leg.mm() > space + zone.mm() {
             return Err(refused(BeadRefusal::LegPastFace {
                 face: side.face,
                 leg,
-                room: Length::from_mm(room),
+                room: Length::from_mm(space),
             }));
         }
     }

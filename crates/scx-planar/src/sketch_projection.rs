@@ -1492,6 +1492,43 @@ fn bezier_segment(span: &NurbsCurve<3>, start: Point2, end: Point2) -> Option<Se
     Segment::bezier(&pts)
 }
 
+/// The held conic arc [`Segment::Conic`] from `start` to `end` about `apex` with middle weight
+/// `weight` below 1, as the circular arc it is within `zone`, proved, never fitted: the circle
+/// through its ends and its middle proposed, the rational quadratic proved on it and its sweep
+/// proved ([`support_arc`], the pin's `prism::read::circle_span` and `arc`, which read a
+/// rational span's circle the same way because its pieces carry no axes). `None` for a conic
+/// that is not proved on that circle (an ellipse's arc, or one past the certificate's work).
+pub(crate) fn conic_circle_arc(
+    start: Point2,
+    apex: Point2,
+    end: Point2,
+    weight: f64,
+    zone: f64,
+) -> Option<Segment> {
+    if !(weight > 0.0 && weight < 1.0) {
+        return None;
+    }
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).ok()?;
+    let points = [start, apex, end].iter().map(|p| [p.x, p.y, 0.0]).collect();
+    let l = NurbsCurve::new(knots, points, Some(vec![1.0, weight, 1.0])).ok()?;
+    // the middle, `s = 1/2`: (start + 2 w apex + end) / (2 + 2 w)
+    let over = 1.0 / (2.0 + 2.0 * weight);
+    let mid = Point2::new(
+        (start.x + 2.0 * weight * apex.x + end.x) * over,
+        (start.y + 2.0 * weight * apex.y + end.y) * over,
+    );
+    let (centre, radius) = through(start, mid, end)?;
+    let Seg2::Arc { sweep, .. } = support_arc(&l, centre, radius, (start, end), zone)? else {
+        return None;
+    };
+    let sense = if sweep > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    Some(Segment::arc(centre, start, end, sense))
+}
+
 /// One rational quadratic Bezier span (homogeneous control points `(w P, w)`) as the arc of
 /// the ellipse it is, from `start` to `end` (within the reading zone of the span's own end
 /// points): the pin's `prism::read::free_form` for a rational span of three control points,

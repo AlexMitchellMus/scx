@@ -118,21 +118,6 @@ const KNOWN: &[Known] = &[
         row: "PF2117",
     },
     Known {
-        case: "fillets_pin_tests:pt-2c52c2afec08ebb1#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-2ff3a83ba23f9bbe#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-36733fcc1a656eb6#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
         case: "fillets_pin_tests:pt-503e5099bde2e3e6#0",
         kinds: "CurveShape:Kink",
         row: "PF2117",
@@ -151,21 +136,6 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",
         kinds: "CurveShape:InnerPoles",
         row: "PF2139",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-6354e707a18c257a#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-65c0ff578b2c90cf#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-6ee083166c54fc4d#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
     },
     Known {
         case: "fillets_pin_tests:pt-75ea6b53e39feb0e#0",
@@ -198,19 +168,9 @@ const KNOWN: &[Known] = &[
         row: "PF2140",
     },
     Known {
-        case: "fillets_pin_tests:pt-a51cae6371a54391#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
         case: "fillets_pin_tests:pt-bb740b7d2ccb6979#0",
         kinds: "CurveShape:Kink",
         row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-dbbcbf50eb9b986d#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
     },
     Known {
         case: "fillets_pin_tests:pt-dc456489be4d7775#0",
@@ -218,24 +178,9 @@ const KNOWN: &[Known] = &[
         row: "PF2117",
     },
     Known {
-        case: "fillets_pin_tests:pt-e7fb80bd9d2e1151#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
         case: "fillets_pin_tests:pt-e80367ff40f5f541#0",
         kinds: "SurfaceFlaw:InternalPole,TrimShape:Sharp",
         row: "PF2141",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-ec4228645a388ca2#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-f3add123c88749ed#0",
-        kinds: "LoopsCross",
-        row: "PF2138",
     },
 ];
 
