@@ -24,15 +24,31 @@
 //!   - `<category> [truth] #<i> <op> <why>`: the first call that did not build, scx's
 //!     landing (`refused`, `unsupported`, `failed` or `input`, as `scx_rig::Land`), `truth`
 //!     where the case expects a refusal and scx refuses. `unsupported op <name>` and
-//!     `unsupported <op> <what>` are the swap's API gaps.
+//!     `unsupported <op> <what>` are the swap's API gaps;
+//!   - `check-fails #<i> <op> <kinds> [<row>][ operand-fails]`: every call built, but a
+//!     result body call `i` made fails SolidCraft's check (below), with the kinds of its
+//!     findings and the row filed for them (`CHECK_ROWS`); `operand-fails` where one of that
+//!     call's operands fails a check of a same kind too.
 //! - one **per-call** line for each call whose operands are all recorded bodies (the pin's
 //!   own inputs), `<area>/<case>#<i> <op> <category> [why] pin=<built|refused>`: the call
 //!   alone through scx; `pin=` is the traced call itself (`refused` where the trace holds the
 //!   kernel's error, else `built`).
 //!
+//! **The check** (PF2058): SolidCraft refuses a feature whose result fails
+//! `scx_check::check` at `Scope::Full`, read by the swap's rule (`scx_rig::check::verdict`: a
+//! definite finding fails; undecided, out of budget, or a non-manifold vertex alone passes
+//! with a warning). Each result body of the case that a call made is checked so, at this one
+//! site ([`checked`]), under [`CHECK_BUDGET`]; a body that fails lands the case `check-fails`
+//! (before its volume is judged). Bodies left as recorded and intermediate bodies are not
+//! checked. stderr's `rig: checks` line is the census: bodies checked, how they read, the
+//! failing kinds by op, and the slowest checks; a check taking 10 s or more is named. A case
+//! on the check's slow list (`rig_check_slow.txt`, each line naming its cost row: its result's
+//! check takes 10 s or more) is not checked unless `SCX_RIG_SLOW=1` or `SCX_RIG_ONLY` names
+//! it; its line stays as blessed without the check.
+//!
 //! **The gate.** A line landing worse than `rig_count.txt` records fails the test (ranks:
-//! built truth or rig, then built unchecked, then differs, then refused, unsupported, failed,
-//! input); `SCX_BLESS_RIG=1` rewrites the file. `SCX_RIG_ONLY=<text>` runs only the cases
+//! built truth or rig, then built unchecked, then differs, then check-fails, then refused,
+//! unsupported, failed, input); `SCX_BLESS_RIG=1` rewrites the file. `SCX_RIG_ONLY=<text>` runs only the cases
 //! whose key holds the text, without the gate. A case taking 20 s or more, and a call taking
 //! 10 s or more, is named on stderr (`--no-capture` shows it).
 //!
@@ -73,6 +89,7 @@ use scx_brep::{Brep, Document};
 use scx_import_sc::Opened;
 use scx_num::budget::Stop;
 use scx_rig::Operand;
+use scx_rig::check::Verdict;
 
 const BLESS: &str = "SCX_BLESS_RIG";
 const ONLY: &str = "SCX_RIG_ONLY";
@@ -83,6 +100,13 @@ const COUNT: &str = include_str!("rig_count.txt");
 const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/rig_count.txt");
 /// Each call's budget, as `t_fillets` gives a blend.
 const BUDGET: u64 = 1_000_000_000;
+/// Each result check's budget: a check that runs out reads as undecided, passing with a
+/// warning (the swap's rule), so this bounds the rig's time, not what fails.
+const CHECK_BUDGET: u64 = 1 << 24;
+/// The check's slow list: `<case> <row>: <why>` per line, cases whose result check takes
+/// 10 s or more (the budget does not bound it), not checked unless `SCX_RIG_SLOW=1` or
+/// `SCX_RIG_ONLY` names the case.
+const CHECK_SLOW_LIST: &str = include_str!("rig_check_slow.txt");
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).unwrap() {
@@ -156,6 +180,78 @@ fn call(
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
     guarded(|| scx_rig::ops::run_all(op, &params, ins, &mut cx).map(|r| r.bodies))
+}
+
+/// SolidCraft's check of `body` (`scx_rig::check::verdict`: `Scope::Full`, under
+/// [`CHECK_BUDGET`]): the one site where the rig checks a result. A check that panics or errs
+/// reads as failing, named `check_panicked` or by its error.
+fn checked(body: &Brep, doc: &Document) -> Verdict {
+    let settings = Settings::new().with_budget(CHECK_BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    match catch_unwind(AssertUnwindSafe(|| scx_rig::check::verdict(body, &mut cx))) {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => Verdict::Fails(vec![format!("check_{}", e.name())]),
+        Err(_) => Verdict::Fails(vec!["check_panicked".to_owned()]),
+    }
+}
+
+/// What checking the cases' results came to (the `rig: checks` census).
+#[derive(Default)]
+struct Checks {
+    /// Bodies checked.
+    bodies: usize,
+    /// Clean.
+    clean: usize,
+    /// Passed with a warning: undecided items, out of budget, or non-manifold vertices alone.
+    warned: usize,
+    /// Of those, out of budget.
+    exhausted: usize,
+    /// Failing, by `<op> <kinds>`.
+    fails: BTreeMap<String, usize>,
+    /// The checks' wall time, summed over the threads (the census line's cost figure only).
+    secs: f64,
+    /// The slowest checks: (seconds, `<case>#<call> <op>`), the ten slowest kept.
+    slowest: Vec<(f64, String)>,
+}
+
+impl Checks {
+    fn tally(&mut self, op: &str, v: &Verdict) {
+        self.bodies += 1;
+        match v {
+            Verdict::Clean => self.clean += 1,
+            Verdict::Warned { exhausted, .. } => {
+                self.warned += 1;
+                self.exhausted += usize::from(*exhausted);
+            }
+            Verdict::Fails(k) => {
+                *self
+                    .fails
+                    .entry(format!("{op} {}", k.join(",")))
+                    .or_default() += 1
+            }
+        }
+    }
+
+    fn keep_slowest(&mut self, more: Vec<(f64, String)>) {
+        self.slowest.extend(more);
+        self.slowest
+            .sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        self.slowest.truncate(10);
+    }
+
+    fn absorb(&mut self, o: Self) {
+        self.bodies += o.bodies;
+        self.clean += o.clean;
+        self.warned += o.warned;
+        self.exhausted += o.exhausted;
+        self.secs += o.secs;
+        self.keep_slowest(o.slowest);
+        for (k, n) in o.fails {
+            *self.fails.entry(k).or_default() += n;
+        }
+    }
 }
 
 /// What saving a case's bodies came to (the SC-CACHE census).
@@ -254,10 +350,12 @@ fn land_text(l: &scx_rig::Land) -> String {
 /// A case's lines: key and text.
 type Lines = Vec<(String, String)>;
 
-/// The lines of one case: its whole-case line, then its per-call lines; and what saving its
-/// bodies came to. A call taking 10 s or more is named on stderr.
-#[allow(clippy::disallowed_types)] // the slow-call line reads the wall clock; no landing depends on it
-fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
+/// The lines of one case: its whole-case line, then its per-call lines; what saving its
+/// bodies came to; and, with `check`, what checking its results came to ([`checked`];
+/// without it nothing is checked and no line says `check-fails`). A call, or a result's
+/// check, taking 10 s or more is named on stderr.
+#[allow(clippy::disallowed_types)] // the slow-call lines read the wall clock; no landing depends on them
+fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let case: Json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let recs = records(path.parent().unwrap(), &case);
     let rig = case["rig"]["status"].as_str().unwrap_or("none").to_owned();
@@ -280,6 +378,8 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
         .collect();
     let mut first_fail: Option<String> = None;
     let mut first_unsaved: Option<String> = None;
+    // each body a call made: the call's index, op and operand slots (for the check)
+    let mut made_by: BTreeMap<String, (usize, String, Vec<String>)> = BTreeMap::new();
     let steps = case["calls"].as_array().cloned().unwrap_or_default();
     for (i, s) in steps.iter().enumerate() {
         let op = s["op"].as_str().unwrap_or("").to_owned();
@@ -293,6 +393,10 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
                 _ => Slot::Missing,
             };
             if let Some(o) = outs.first() {
+                match ins.first().and_then(|k| made_by.get(k)).cloned() {
+                    Some(m) => made_by.insert(o.clone(), m),
+                    None => made_by.remove(o),
+                };
                 slots.insert(o.clone(), copied);
             }
             continue;
@@ -365,6 +469,7 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
                 // body whole) leaves the rest missing
                 let mut made = made.into_iter();
                 for o in &outs {
+                    made_by.insert(o.clone(), (i, op.clone(), ins.clone()));
                     let slot = made.next().map_or(Slot::Missing, Slot::Built);
                     slots.insert(o.clone(), slot);
                 }
@@ -380,6 +485,13 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
             }
         }
     }
+    // SolidCraft's check of each result a call made, before the volume is judged
+    let mut checks = Checks::default();
+    let check_fail = if check && first_fail.is_none() {
+        check_results(key, &case, &slots, &opened, &made_by, &doc, &mut checks)
+    } else {
+        None
+    };
     let e = &case["expected"];
     // the case's bodies at its end: made by a call, or an operand left as recorded
     let results: Vec<Option<&Brep>> = case["result"]
@@ -417,6 +529,8 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
         }
     } else if results.is_empty() || results.iter().any(Option::is_none) {
         "input no result built".to_owned()
+    } else if let Some(c) = check_fail {
+        c
     } else if bodies.is_some_and(|n| n != results.len() as u64) {
         "built unchecked bodies untraced".to_owned()
     } else {
@@ -446,7 +560,78 @@ fn run_case(key: &str, path: &Path) -> (Lines, Saves) {
         .map(|w| format!(" record={w}"))
         .unwrap_or_default();
     lines.insert(0, (key.to_owned(), format!("{whole} rig={rig}{record}")));
-    (lines, saves)
+    (lines, saves, checks)
+}
+
+/// The rows filed for results failing the check, by op and kinds (each kind once, sorted, as
+/// `check-fails` lines give them): a failing line names its row. A failure of an op and kinds
+/// not here is new: file it and add its row.
+const CHECK_ROWS: &[(&str, &str, &str)] = &[
+    ("blend_dropping", "CurveShape:Kink", "PF2117"),
+    ("boolean", "CurveShape:StartPoles,TrimShape:Sharp", "PF2118"),
+    ("boolean", "CurveShape:InnerPoles", "PF2054"),
+    ("boolean", "EdgesWithinCoincidence", "PF2119"),
+    ("blend_dropping", "VerticesWithinCoincidence", "PF2120"),
+    ("blend_dropping", "SurfaceFlaw:SidesOverlap", "PF2121"),
+    ("blend_dropping", "SurfaceFlaw:NearlySingular", "PF2122"),
+    ("loft", "SurfaceFlaw:DegenerateRow", "PF2123"),
+    ("loft", "FacesCross,RadialOrder", "PF2124"),
+];
+
+/// The case's result bodies that a call made, each checked as SolidCraft checks it
+/// ([`checked`]), tallied in `checks`: the first failing one's `check-fails #<i> <op>
+/// <kinds>[ operand-fails]`, where `operand-fails` says an operand of the call that made it
+/// fails a check of a same kind too.
+#[allow(clippy::disallowed_types)] // the slow-check line and census read the wall clock; no landing depends on them
+fn check_results(
+    key: &str,
+    case: &Json,
+    slots: &BTreeMap<String, Slot>,
+    opened: &BTreeMap<String, Result<Opened, String>>,
+    made_by: &BTreeMap<String, (usize, String, Vec<String>)>,
+    doc: &Document,
+    checks: &mut Checks,
+) -> Option<String> {
+    let body_of = |k: &str| match slots.get(k) {
+        Some(Slot::Rec(r)) => opened.get(r).and_then(|o| o.as_ref().ok()).map(|o| &o.body),
+        Some(Slot::Built(b)) => Some(b),
+        Some(Slot::Missing) | None => None,
+    };
+    let mut first = None;
+    for r in case["result"].as_array().into_iter().flatten() {
+        let Some(m) = r["made"].as_str() else {
+            continue;
+        };
+        let (Some(Slot::Built(b)), Some((i, op, ins))) = (slots.get(m), made_by.get(m)) else {
+            continue;
+        };
+        let t = std::time::Instant::now();
+        let v = checked(b, doc);
+        let secs = t.elapsed().as_secs_f64();
+        if secs >= 10.0 {
+            eprintln!("rig: slow check {key}#{i} {op}: {secs:.0} s");
+        }
+        checks.secs += secs;
+        checks.keep_slowest(vec![(secs, format!("{key}#{i} {op}"))]);
+        checks.tally(op, &v);
+        if first.is_some() {
+            continue;
+        }
+        if let Verdict::Fails(kinds) = v {
+            let inherited = ins.iter().filter_map(|k| body_of(k)).any(|o| {
+                matches!(checked(o, doc), Verdict::Fails(had) if kinds.iter().any(|x| had.contains(x)))
+            });
+            let kinds = kinds.join(",");
+            let row = CHECK_ROWS
+                .iter()
+                .find(|(o, k, _)| *o == op.as_str() && *k == kinds)
+                .map(|(_, _, r)| format!(" {r}"))
+                .unwrap_or_default();
+            let note = if inherited { " operand-fails" } else { "" };
+            first = Some(format!("check-fails #{i} {op} {kinds}{row}{note}"));
+        }
+    }
+    first
 }
 
 /// A rig line whose volume differs from SolidCraft's on purpose (ruled): scx is held to its
@@ -487,17 +672,18 @@ fn rank(text: &str) -> u8 {
     // a per-call line starts with its op
     let (a, b) = if matches!(
         a,
-        "built" | "differs" | "refused" | "unsupported" | "failed" | "input"
+        "built" | "differs" | "check-fails" | "refused" | "unsupported" | "failed" | "input"
     ) {
         (a, b)
     } else {
         (b, w.next().unwrap_or(""))
     };
     match (a, b) {
-        ("built", "unchecked") => 5,
-        ("built", _) => 6,
-        ("differs", _) => 4,
-        ("refused", "truth") => 6,
+        ("built", "unchecked") => 6,
+        ("built", _) => 7,
+        ("differs", _) => 5,
+        ("check-fails", _) => 4,
+        ("refused", "truth") => 7,
         ("refused", _) => 3,
         ("unsupported", _) => 2,
         ("failed", _) => 1,
@@ -719,13 +905,15 @@ fn rig_1207_after_boss_round_asks_apart_are_not_made() {
     );
 }
 
-/// Run `cases` on every core (big stacks, as deep chains need), in case order. A case taking
-/// 20 s or more is named on stderr.
+/// A case's lines, saves and checks ([`run_case`]).
+type Ran = (Lines, Saves, Checks);
+
+/// Run `cases` on every core (big stacks, as deep chains need), in case order, checking their
+/// results of the cases `check` names. A case taking 20 s or more is named on stderr.
 #[allow(clippy::disallowed_types)] // the slow-case line reads the wall clock; no landing depends on it
-fn run_all(cases: &[(String, PathBuf)]) -> Vec<(Lines, Saves)> {
+fn run_all(cases: &[(String, PathBuf)], check: &(dyn Fn(&str) -> bool + Sync)) -> Vec<Ran> {
     let next = AtomicUsize::new(0);
-    let done: Mutex<Vec<Option<(Lines, Saves)>>> =
-        Mutex::new((0..cases.len()).map(|_| None).collect());
+    let done: Mutex<Vec<Option<Ran>>> = Mutex::new((0..cases.len()).map(|_| None).collect());
     let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
     std::thread::scope(|s| {
         for _ in 0..workers {
@@ -736,7 +924,7 @@ fn run_all(cases: &[(String, PathBuf)]) -> Vec<(Lines, Saves)> {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some((k, p)) = cases.get(i) else { break };
                         let t = std::time::Instant::now();
-                        let got = run_case(k, p);
+                        let got = run_case(k, p, check(k));
                         if t.elapsed().as_secs() >= 20 {
                             eprintln!("rig: slow case {k}: {:.0?}", t.elapsed());
                         }
@@ -769,14 +957,33 @@ fn rig_corpus_progress() {
         .cloned()
         .collect();
     let mut saves = Saves::default();
+    let mut checks = Checks::default();
     let mut rows: Vec<(String, String)> = Vec::new();
-    for (lines, s) in run_all(&cases) {
+    let check_slow: Vec<&str> = CHECK_SLOW_LIST
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    let check_all = only.is_some() || std::env::var_os(SLOW).is_some();
+    let check = |k: &str| check_all || !check_slow.contains(&k);
+    for (lines, s, c) in run_all(&cases, &check) {
         rows.extend(lines);
         saves.absorb(s);
+        checks.absorb(c);
     }
     eprintln!(
         "rig: saves {} made bodies ({} bytes; largest {:?}) and {} opened; unsaved {:?}",
         saves.made, saves.bytes, saves.largest, saves.opened, saves.unsaved
+    );
+    eprintln!(
+        "rig: checks {} results ({:.0} s; slowest {:?}): {} clean, {} warned ({} out of budget), {} fail; failing by op {:?}",
+        checks.bodies,
+        checks.secs,
+        checks.slowest,
+        checks.clean,
+        checks.warned,
+        checks.exhausted,
+        checks.fails.values().sum::<usize>(),
+        checks.fails
     );
     // the case a row belongs to: its key up to the call index
     let case_of = |k: &str| k.split('#').next().unwrap_or(k).to_owned();
@@ -872,8 +1079,8 @@ fn stable_cases() -> Vec<(String, PathBuf)> {
 fn stable_prints(cases: &[(String, PathBuf)]) -> Vec<String> {
     cases
         .iter()
-        .zip(run_all(cases))
-        .map(|((k, _), (_, s))| {
+        .zip(run_all(cases, &|_| false))
+        .map(|((k, _), (_, s, _))| {
             let prints: Vec<String> = s.prints.iter().map(|p| format!("{p:016x}")).collect();
             format!("{k} {}", prints.join(","))
         })
