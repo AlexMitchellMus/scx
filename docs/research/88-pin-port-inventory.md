@@ -61962,6 +61962,13 @@ Census of the open kernel-level ops rows (app-level rows deferred by OP4 left al
 sampled: none. retries: none. slow-downs: a smooth strip cell now costs a series evaluation of degree 5 (the area bound's degree 4 kept); in exchange the enclosure stops refining strips that cannot narrow (26882: 68 cells instead of 131072). solidcore bugs: none (the pin's bounds are loose, not wrong). pin-shape: none.
 - Slice 3 (area-sc-eef-slow-3): a strip's start cell keeps the area bound alone; only split strip cells are integrated. Most strips are a rounding wide and are never split, so the series was added work there. Instructions (scx-mass test filters, ruled on / bound only): `a_box_encloses` 21.9M / 19.3M (with the series on start cells too it was 36.9M); `the_curved_kinds` 0.66G / 13.4G; `thin_shells_are_positive` 1.76G / 95.4G. The bound-only runs refine strips that cannot narrow until the cell cap.
 
+## step-perf3 slice 3 as built (12-08, area step-perf3): a gap search's start cuts under its lower end need no global search (SD157)
+
+- `scx_surface::gap::Search::start` asks `Field::under` before evaluating a starting cut in full, as `Search::run` does for a middle point (slice 1). It is seeded from the cut before it in the same run: `CurveToNurbs::under` takes the one foot where its two neighbours are one point. The first cut of the first run always takes the full evaluation (no lower end yet). The same reasoning holds: a cut under the largest lower end so far moves neither end of the bracket, and its mark is a surface point the piece bounds may use.
+- Results (ruled 12-07, SD157 (2)): the SD157 body builds the same 150 faces. Its dump differs from slice 2's only in 20 recorded pcurve bounds (each written twice; 10 tighter, 10 looser, relative change at most 2.3e-9). scx-step tests, t_step_replay and t_rig unchanged. Budget units on the body 2.11M -> 1.95M.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 19.99G -> 18.02G (-9.9%); the pin 18.09G (1.00x). Over slices 1-3: 30.54G -> 18.02G.
+- Tests added: `a_falling_line_over_a_patch_is_bracketed_with_its_later_cuts_settled` (scx-surface gap tests). None removed.
+- sampled: none. retries: none (a sufficient test before the full evaluation, as slice 1). slow-downs: none; a cut not settled costs one Newton run more (in the body's figure). solidcore bugs: none. pin-shape: none.
 
 ## ledger-ops-3 port slice 1 as built (2026-12-06): PF2053, the screw of a slanted rod
 
