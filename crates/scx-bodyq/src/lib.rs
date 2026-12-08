@@ -109,6 +109,7 @@ mod comb;
 mod contact;
 mod continuity;
 mod convex_along;
+mod crease;
 mod curvature;
 mod cylinder_wall;
 mod edge_chain;
@@ -169,12 +170,13 @@ pub use contact::{
 };
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use convex_along::{ConvexAlong, convex_along};
+pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
 };
-pub use edge_chain::{EdgeChain, curve_chain, tangent_edge_chain};
+pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
     open_stretches, side_edges,
