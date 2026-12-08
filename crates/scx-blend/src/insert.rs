@@ -5689,7 +5689,7 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::after(
-                    body, plan, &mut all, *v, *round, tolerance, res,
+                    body, plan, &mut all, *v, *round, tolerance, res, budget, cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);

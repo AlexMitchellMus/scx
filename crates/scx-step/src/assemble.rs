@@ -70,7 +70,7 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
-    Aim, Bracket, Definition, GapError, PcurveError, Surface, pcurve_edge_gap, pcurve_of,
+    Aim, Bracket, Definition, GapError, PcurveError, Short, Surface, pcurve_edge_gap, pcurve_of,
     vertex_curve_gap,
 };
 
@@ -972,6 +972,12 @@ impl<'a> Assembler<'a> {
     }
 
     /// The gap's upper bound, or `None` within the zone.
+    ///
+    /// A search that floating point ends first ([`Short::Precision`]) still holds the gap in
+    /// the bracket it reached: its upper bound is certified, so it is recorded as a decided
+    /// one's is, the bracket's width left in the accuracy (row PF2029; a budget or the stop
+    /// ending it is still the build's refusal, [`BuildError::Undecided`]). The pin's SMLib
+    /// measures every gap by sampling and never leaves one open.
     fn gap(
         zone: f64,
         entity: u64,
@@ -991,9 +997,16 @@ impl<'a> Assembler<'a> {
         // Past the zone, or undecided at it, the bracket to record, asked of the same search
         // as the zone's question (row SD157).
         let past = |b: Bracket| b.exceeds(zone) != Some(false);
-        let (first, then) =
-            run((Aim::Against(zone), Aim::Width(0.5 * zone), &past)).map_err(fail)?;
-        Ok(then.map(|b| b.upper().max(first.lower())))
+        match run((Aim::Against(zone), Aim::Width(0.5 * zone), &past)) {
+            Ok((first, then)) => Ok(then.map(|b| b.upper().max(first.lower()))),
+            Err(GapError::Undecided {
+                reached,
+                why: Short::Precision,
+            }) if reached.upper().is_finite() => {
+                Ok((reached.upper() > zone).then_some(reached.upper()))
+            }
+            Err(e) => Err(fail(e)),
+        }
     }
 
     /// Edge `id`'s `curve` over its interval against `surface`: the gap's upper bound past the
@@ -1143,12 +1156,17 @@ impl<'a> Assembler<'a> {
             .filter_map(edge_in_box)
             .reduce(Extent3d::union)
             .map(|b| b.size().length());
+        // Each edge whose gap past the zone is now its accuracy, with that accuracy.
+        let mut recorded: Vec<(EdgeId, f64)> = Vec::new();
         for ((entity, id, _, _, owed), per) in edges.into_iter().zip(found) {
             let worst = per
                 .iter()
                 .filter_map(|x| x.1)
                 .fold(None, |w: Option<f64>, g| Some(w.map_or(g, |w| w.max(g))));
+            // Only a raise: a gap within the file's stated uncertainty is the accuracy the file
+            // asserts of every entity, not a hidden one (row PF2029).
             if let (Some(gap), Some(size)) = (worst, size)
+                && gap > allowance
                 && gap * MAX_ACCURACY_RATIO > size
             {
                 self.held
@@ -1173,12 +1191,16 @@ impl<'a> Assembler<'a> {
                     basis: Basis::Sampled { owed },
                 }));
             }
+            if let Some(acc) = rec.as_ref().map(|r| r.acc.length().mm()) {
+                recorded.push((id, acc));
+            }
             if rec.is_some()
                 && let Some(edge) = self.draft.edge_mut(id)
             {
                 edge.accuracy = rec;
             }
         }
+        self.collapse_within_accuracy(&recorded);
         // Each vertex's entity and point, and each edge end at it.
         let at: BTreeMap<VertexId, (u64, Point3)> =
             self.vertices.iter().map(|&(s, v, p)| (v, (s, p))).collect();
@@ -1222,6 +1244,102 @@ impl<'a> Assembler<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Collapses each of the source's edges certified no longer than the accuracy its gap
+    /// recorded (`recorded`, the edges given one and that accuracy in mm): at that accuracy
+    /// it is no edge, and the body's finish would refuse it (scx-brep `EdgeTooShort`). Its
+    /// two vertices are made one, under the lower key, no loop uses it, and the edges that
+    /// ended at the other vertex end at the one kept, their gaps there measured by the
+    /// vertex pass that follows ([`Note::CollapsedWithinAccuracy`], row PF2030). An edge
+    /// whose length is not settled, a closed one, or one a loop holds nothing but is left as
+    /// it is: the finish names it.
+    fn collapse_within_accuracy(&mut self, recorded: &[(EdgeId, f64)]) {
+        for &(id, acc) in recorded {
+            let Some(k) = self.edges.iter().position(|e| e.id == id && e.file) else {
+                continue;
+            };
+            let Some(e) = self.edges.get(k) else {
+                continue;
+            };
+            let [a, z] = e.ends;
+            if a == z
+                || !matches!(
+                    e.curve.length_at_most(e.interval, acc, SEAM_PIECE_PIECES),
+                    Ok(Some(true))
+                )
+            {
+                continue;
+            }
+            let alone = self
+                .faces
+                .iter()
+                .flat_map(|f| &f.loops)
+                .any(|l| l.iter().all(|&(u, _)| u == id));
+            let key = |v: VertexId| self.vertices.iter().find(|x| x.1 == v).map(|x| x.0);
+            let (Some(ka), Some(kz)) = (key(a), key(z)) else {
+                continue;
+            };
+            if alone {
+                continue;
+            }
+            let entity = e.entity;
+            let ((keep, kk), (gone, kg)) = if ka <= kz {
+                ((a, ka), (z, kz))
+            } else {
+                ((z, kz), (a, ka))
+            };
+            let Some(pk) = self.vertex_point(keep) else {
+                continue;
+            };
+            self.edges.remove(k);
+            self.draft.remove_edge(id);
+            for list in self.by_ends.values_mut() {
+                list.retain(|&i| i != k);
+                for i in list.iter_mut().filter(|i| **i > k) {
+                    *i -= 1;
+                }
+            }
+            self.edge_at.retain(|_, (e, _)| *e != id);
+            for f in &mut self.faces {
+                for l in &mut f.loops {
+                    l.retain(|&(u, _)| u != id);
+                }
+                f.given.retain(|g| g.0 != id);
+                for p in f.points.iter_mut().filter(|p| **p == gone) {
+                    *p = keep;
+                }
+            }
+            for other in &mut self.edges {
+                for end in other.ends.iter_mut().filter(|v| **v == gone) {
+                    *end = keep;
+                }
+            }
+            let ids: Vec<EdgeId> = self.draft.edges().map(scx_brep::Edge::id).collect();
+            for eid in ids {
+                if let Some(g) = self.draft.edge_mut(eid) {
+                    for end in g.ends.iter_mut().filter(|v| **v == gone) {
+                        *end = keep;
+                    }
+                }
+            }
+            self.draft.merge_vertex(gone, keep);
+            self.vertices.retain(|x| x.1 != gone);
+            for slot in self.vertex_at.values_mut().filter(|s| s.0 == gone) {
+                *slot = (keep, pk);
+            }
+            for slot in self.local.iter_mut().filter(|s| s.0 == gone) {
+                *slot = (keep, pk);
+            }
+            // The raise was of an edge the body no longer has; the note carries its accuracy.
+            self.raised
+                .retain(|r| !(r.entity == entity && r.gap == GapKind::EdgeToFace));
+            self.notes.push(Note::CollapsedWithinAccuracy {
+                edge: entity,
+                vertices: [kk, kg],
+                accuracy: acc,
+            });
+        }
     }
 
     /// The shells of the body's regions, one pair per plan shell.
@@ -2300,4 +2418,46 @@ fn loop_closes(uses: &[(EdgeId, Sense)], ends: &BTreeMap<EdgeId, [VertexId; 2]>)
         from = next;
     }
     from[1] == first[0]
+}
+
+#[cfg(test)]
+mod gap_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const ZONE: f64 = 1e-5;
+
+    fn ended(lower: f64, upper: f64, why: Short) -> Result<Option<f64>> {
+        Assembler::gap(ZONE, 7, GapKind::EdgeToFace, |_| {
+            Err(GapError::Undecided {
+                reached: Bracket::new(lower, upper).unwrap(),
+                why,
+            })
+        })
+    }
+
+    /// Row PF2029: a search floating point ends first records its bracket's certified upper
+    /// bound, past the zone, as a decided search's is; within the zone, none.
+    #[test]
+    fn a_gap_floating_point_leaves_open_records_its_upper_bound() {
+        assert_eq!(
+            ended(0.0, 1.65e-3, Short::Precision).unwrap(),
+            Some(1.65e-3)
+        );
+        assert_eq!(
+            ended(1.288e-4, 1.372e-4, Short::Precision).unwrap(),
+            Some(1.372e-4)
+        );
+        assert_eq!(ended(0.0, 0.5 * ZONE, Short::Precision).unwrap(), None);
+    }
+
+    /// The stop (as the budget) still ends the build: the gap is the build's refusal.
+    #[test]
+    fn a_gap_the_stop_leaves_open_is_still_undecided() {
+        assert!(matches!(
+            ended(0.0, 1.65e-3, Short::Stopped),
+            Err(BuildError::Undecided { entity: 7, .. })
+        ));
+    }
 }

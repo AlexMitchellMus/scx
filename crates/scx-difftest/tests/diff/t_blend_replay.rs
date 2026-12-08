@@ -4600,11 +4600,12 @@ fn cubic_wall(bulge: f64) -> Brep {
 /// `(0, 5, 0)` send the body through BL11's two passes, where `K` and `A` fall in different
 /// passes. Built so with no 3x2, `A` was capped at `z = k` and the arc where `K`'s round meets
 /// the wall left sharp; the second pass now builds the pin's 3x2 corner on `K`'s finished
-/// round (`three_two::after`): on the plane wall each body is a clean solid of the pin's 47
-/// faces within `1e-5` of the pin's volume (its probe at 303f928276). On the curved walls the
-/// split corner is still refused by name before either pass is drawn (`Eu` is not a line).
+/// round (`three_two::after`): each body is a clean solid of the pin's 47 faces within `1e-5`
+/// of the pin's volume (its probe at 303f928276). On the curved walls `Eu` is the traced
+/// meeting of the Bezier wall and the floor, continued past `fv0` by tracing it on (row
+/// `PF2004`'s route), and the convex round a rolling ball on the wall, its rails run past `w`.
 #[test]
-fn a_three_two_corner_split_across_the_mixed_passes_builds_on_the_plane_wall() {
+fn a_three_two_corner_split_across_the_mixed_passes_builds() {
     // (the bulge, Eu's x at y = 2.796875, K, the pin's volume)
     for (bulge, x, k, pin) in [
         (0.0, 5.0, 0.3, 893.800_148_347_889),
@@ -4635,22 +4636,6 @@ fn a_three_two_corner_split_across_the_mixed_passes_builds_on_the_plane_wall() {
             &[round(&rest, 0.5), round(&[kk], k)],
             &BlendOptions::default(),
         );
-        if bulge > 0.0 {
-            assert!(
-                matches!(
-                    got,
-                    Err(Ok(InsertError::CornerSolve {
-                        cause: scx_blend::CornerError::Mixed(scx_blend::MixedError::ThreeTwo {
-                            step: scx_blend::ThreeTwoStep::SplitAcrossPasses { .. },
-                        }),
-                        ..
-                    }))
-                ),
-                "{bulge} {k}: {:?}",
-                got.map(|d| scx_volume(&d))
-            );
-            continue;
-        }
         let done = got.unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
         let doc = Document::default();
         let mut cx = PlainCx::new();
