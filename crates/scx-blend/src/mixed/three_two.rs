@@ -109,7 +109,7 @@ use scx_surface::{
 
 use super::algebra::{self, Crv, MixedStep};
 use super::concave_nxn::{FIELD_PIECES, pin_fill};
-use super::round::{round_patch, to_curve, u_of};
+use super::round::{patch_of, round_patch, to_curve, u_of, u_on};
 use super::tangent_sides::tangent_to_sides;
 use super::{
     Flat, MixedError, Solved, crossings, flat, inside, lift, run_faces, surface, trim_to,
@@ -1297,11 +1297,27 @@ fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, Cor
     if !matches!(r.surface, Surface::Cylinder(_) | Surface::Torus(_)) {
         return Ok(None);
     }
-    let bad = || refuse(ThreeTwoStep::Section { edge: r.edge });
     let [from, to] = ends;
     let srf = round_patch(plan, r.edge, from, to).map_err(CornerError::Mixed)?;
     let u0 = u_of(plan, r.edge, &srf, from).map_err(CornerError::Mixed)?;
     let u1 = u_of(plan, r.edge, &srf, to).map_err(CornerError::Mixed)?;
+    rib_on_patch(&srf, [u0, u1], r.edge).map(Some)
+}
+
+/// [`pin_rib`] on a round an earlier pass built (row `PF2005`), read off its face's
+/// `surface` (a cylinder or a torus) for the round of `edge`.
+fn pin_rib_on(surface: &Surface, edge: EdgeId, ends: [Point3; 2]) -> Result<Crv, CornerError> {
+    let [from, to] = ends;
+    let srf = patch_of(surface, edge, from, to).map_err(CornerError::Mixed)?;
+    let u0 = u_on(surface, edge, &srf, from).map_err(CornerError::Mixed)?;
+    let u1 = u_on(surface, edge, &srf, to).map_err(CornerError::Mixed)?;
+    rib_on_patch(&srf, [u0, u1], edge)
+}
+
+/// The image of the line from `u0` (`v = 0`) to `u1` (`v = 1`) on the round's rational Bezier
+/// patch `srf` ([`pin_rib`]).
+fn rib_on_patch(srf: &algebra::Srf, [u0, u1]: [f64; 2], edge: EdgeId) -> Result<Crv, CornerError> {
+    let bad = || refuse(ThreeTwoStep::Section { edge });
     let (Some(&h0), Some(&h1), Some(pts)) = (srf.ub.first(), srf.ub.last(), srf.p.first()) else {
         return Err(bad());
     };
@@ -1317,18 +1333,18 @@ fn pin_rib(plan: &Plan, r: &Round, ends: [Point3; 2]) -> Result<Option<Crv>, Cor
                 a.get(k).copied().unwrap_or(0.0) * (1.0 - s) + b.get(k).copied().unwrap_or(0.0) * s
             }));
         }
-        return Ok(Some(Crv {
+        return Ok(Crv {
             brk: vec![0.0, 1.0],
             seg: vec![seg],
-        }));
+        });
     }
     let line = Crv {
         brk: vec![0.0, 1.0],
         seg: vec![vec![[u0, 0.0, 0.0, 1.0], [u1, 1.0, 0.0, 1.0]]],
     };
     let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
-    let c = algebra::compose(&srf, &line).map_err(fill)?;
-    Ok(Some(algebra::unit_weights(&c).map_err(fill)?))
+    let c = algebra::compose(srf, &line).map_err(fill)?;
+    algebra::unit_weights(&c).map_err(fill)
 }
 
 /// The plane of a round's cross-section rib between `ends`, the pin's
@@ -1557,6 +1573,366 @@ fn rib(
             })
         }
     }
+}
+
+/// Whether the 3x2 corner at `v` of the rounds on `edges`, split across the mixed blend's
+/// passes (row `BL11`), is the one the second pass builds on the first pass's round (row
+/// `PF2005`, [`after`]): `Eu` a straight sharp convex edge between two planes, so the
+/// concave round (the first pass's) is the cross round (the pin's `cross_uses_convex_fillet`);
+/// the common face a plane; both rounds cylinders along lines; the concave round's side rail
+/// across `Eu` on the edge. Decided from the asked plan before either pass is drawn; any other
+/// split corner keeps [`ThreeTwoStep::SplitAcrossPasses`].
+pub(crate) fn splits_buildable(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    edges: [EdgeId; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let Some(c) = plan.corners().iter().find(|c| c.vertex() == v) else {
+        return Ok(false);
+    };
+    let &[eu] = c.others() else {
+        return Ok(false);
+    };
+    let plane = |f: FaceId| matches!(surface(body, f), Some(Surface::Plane(_)));
+    let Some(e) = body.edge(eu) else {
+        return Ok(false);
+    };
+    let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+    if !matches!(
+        e.shape(),
+        EdgeShape::Curve {
+            curve: Curve::Line(_),
+            ..
+        }
+    ) || fins.len() != 2
+        || !fins.iter().all(|&f| plane(f))
+    {
+        return Ok(false);
+    }
+    let bend = |x: EdgeId| {
+        plan.chains()
+            .iter()
+            .find(|c| c.chain().links().iter().any(|l| l.edge() == x))
+            .map(crate::plan::Planned::bend)
+    };
+    let cyl = |x: EdgeId| {
+        crate::runout::run_of(plan, x)
+            .and_then(|(r, _)| r.exact())
+            .is_some_and(|s| matches!(s.surface(), Surface::Cylinder(_)))
+    };
+    if !(cyl(edges[0]) && cyl(edges[1])) {
+        return Ok(false);
+    }
+    let (Ok(f0), Ok(f1)) = (run_faces(plan, edges[0]), run_faces(plan, edges[1])) else {
+        return Ok(false);
+    };
+    let Some(top) = f0.iter().copied().find(|f| f1.contains(f)) else {
+        return Ok(false);
+    };
+    if !(plane(top) && f0.iter().chain(&f1).all(|&f| plane(f))) {
+        return Ok(false);
+    }
+    if !matches!(
+        (bend(edges[0]), bend(edges[1])),
+        (Some(Bend::Concave), Some(Bend::Convex)) | (Some(Bend::Convex), Some(Bend::Concave))
+    ) {
+        return Ok(false);
+    }
+    // Eu sharp and convex: the pin's cross round is then the concave one
+    let size = body.resolution().approx().mm();
+    match crate::plan::character(body, eu, size.max(1e-3), budget, stop) {
+        Ok(Character::Sharp(Bend::Convex)) => Ok(true),
+        Err(crate::PlanError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(crate::PlanError::Stopped) => Err(CornerError::Stopped),
+        Ok(_) | Err(_) => Ok(false),
+    }
+}
+
+/// The second pass's 3x2 corner (row `PF2005`): the convex round on `edge` ends at `w` on
+/// the face `round`, the concave round the first pass built, whose cut by the convex round's
+/// side face (the arc `w`-`fv0`) left `edge` sharp there. As the pin's one-pass
+/// `make_3x2_mixed_corner_topology` builds it: the finished round is the cross round, its
+/// rails as the first pass left them (on `T` through `w`, on its side face to `fv0` on `Eu`);
+/// `fv1` is the convex round's rail on `T` across the finished round's, `fv2` its side rail
+/// across `Eu`'s line past `V`; the convex round runs on to the rib `fv1`-`fv2`, the
+/// finished round is cut along its rib `fv1`-`fv0` (a contact on it), the side face takes the
+/// line `fv2`-`fv0`, and the pin's three-sided patch fills between, as [`corner`] builds it.
+/// The arc collapses onto `fv0` and goes; the finished round's rail on `T` re-ends at `fv1`.
+/// Only the shape [`splits_buildable`] passes reaches here: plane faces, line rails, a
+/// straight `Eu`.
+///
+/// # Errors
+///
+/// As [`corner`]'s: [`ThreeTwoStep::Faces`] where the faces at `w` are not the corner's,
+/// [`ThreeTwoStep::Crossing`] where a crossing is missing, [`ThreeTwoStep::Section`] or
+/// [`ThreeTwoStep::Fill`] where a rib or the patch is not made, [`CornerError::Trim`] and
+/// [`CornerError::Pcurve`].
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(crate) fn after(
+    body: &Brep,
+    plan: &Plan,
+    all: &mut [Vec<crate::BlendFace>],
+    w: VertexId,
+    round: FaceId,
+    tolerance: Length,
+    res: Resolution,
+) -> Result<Solved, CornerError> {
+    let tol = tolerance.mm();
+    let faces_bad = || refuse(ThreeTwoStep::Faces);
+    let c = plan
+        .corners()
+        .iter()
+        .find(|c| c.vertex() == w)
+        .ok_or_else(|| refuse(ThreeTwoStep::NotThreeTwo { vertex: w }))?;
+    let (&[edge], others) = (c.blended(), c.others()) else {
+        return Err(refuse(ThreeTwoStep::NotThreeTwo { vertex: w }));
+    };
+    let fins = |e: EdgeId| -> Vec<FaceId> {
+        body.edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    };
+    let line_of = |e: EdgeId| -> Option<(Curve, Extent1d)> {
+        match body.edge(e)?.shape() {
+            EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+            EdgeShape::Collapsed => None,
+        }
+    };
+    // the round's faces: T, shared with the finished round along its rail, and the side
+    let run = run_faces(plan, edge).map_err(CornerError::Mixed)?;
+    let at_round: Vec<EdgeId> = others
+        .iter()
+        .copied()
+        .filter(|&x| fins(x).contains(&round))
+        .collect();
+    let [x0, x1] = at_round[..] else {
+        return Err(faces_bad());
+    };
+    let (rail_t, arc, top, side) = {
+        let t_of = |x: EdgeId| run.iter().copied().find(|f| fins(x).contains(f));
+        match (t_of(x0), t_of(x1)) {
+            (Some(a), Some(b)) if a != b => (x0, x1, a, b),
+            _ => return Err(faces_bad()),
+        }
+    };
+    let (rail_t, arc, top, side) = if Some(side) == run.iter().copied().find(|&f| f != top) {
+        (rail_t, arc, top, side)
+    } else {
+        (arc, rail_t, side, top)
+    };
+    let Some(Surface::Plane(top_plane)) = surface(body, top) else {
+        return Err(faces_bad());
+    };
+    let frame = *top_plane.frame();
+    // fv0: the arc's end away from w, where the finished round's side rail meets Eu
+    let fv0_id = body
+        .edge(arc)
+        .and_then(|a| a.ends().into_iter().find(|&x| x != w))
+        .ok_or_else(faces_bad)?;
+    let fv0 = body.vertex(fv0_id).ok_or_else(faces_bad)?.point();
+    // Eu: the edge at fv0 on the side face that is not the arc, a line
+    let eu = body
+        .vertex(fv0_id)
+        .ok_or_else(faces_bad)?
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|&x| x != arc && fins(x).contains(&side) && !fins(x).contains(&round))
+        .ok_or_else(faces_bad)?;
+    let (Some((Curve::Line(eu_line), eu_over)), Some((t_curve, t_over))) =
+        (line_of(eu), line_of(rail_t))
+    else {
+        return Err(refuse(ThreeTwoStep::UnblendedNotLine { edge: eu }));
+    };
+    // Eu's direction from fv0 into the edge
+    let (e0, e1) = (eu_line.point(eu_over.min()), eu_line.point(eu_over.max()));
+    let into = if (e0 - fv0).length() <= (e1 - fv0).length() {
+        e1 - e0
+    } else {
+        e0 - e1
+    };
+    let d = into * (1.0 / into.length());
+
+    // the convex round's face end at w and its rails
+    let at = ends_at(all, w);
+    let [x] = at[..] else {
+        return Err(CornerError::Faces);
+    };
+    let f = face_at(all, x)?;
+    if f.edge != edge {
+        return Err(CornerError::Faces);
+    }
+    let rail = |face: FaceId| {
+        f.rails
+            .iter()
+            .find(|r| r.face == face)
+            .map(|r| (r.curve.clone(), r.over, r.on_blend.clone()))
+            .ok_or(CornerError::Faces)
+    };
+    let on_top = f
+        .rails
+        .iter()
+        .find(|r| r.face == top)
+        .cloned()
+        .ok_or(CornerError::Faces)?;
+    let re = Round {
+        edge,
+        at: x,
+        side,
+        surface: f.surface.clone(),
+        rails: [rail(side)?, rail(top)?],
+        on_top,
+    };
+    let round_surface = body.face(round).ok_or_else(faces_bad)?.surface().clone();
+
+    // fv1: the rails' crossing on T, the convex round's and the finished round's
+    let no_fv1 = || {
+        refuse(ThreeTwoStep::Crossing {
+            point: ThreeTwoPoint::Crossing,
+            found: 0,
+        })
+    };
+    let (fe, fc) = (
+        flat(&re.rails[1].0, &frame, tol).ok_or_else(no_fv1)?,
+        flat(&t_curve, &frame, tol).ok_or_else(no_fv1)?,
+    );
+    let wp = body.vertex(w).ok_or_else(faces_bad)?.point();
+    let mut fv1s: Vec<Point3> = crossings(fc, fe)
+        .into_iter()
+        .filter_map(|p| lift(&t_curve, fc, &frame, p))
+        .filter(|&p| inside(&(t_curve.clone(), t_over), p, tol))
+        .collect();
+    fv1s.sort_by(|a, b| (*a - wp).length().total_cmp(&(*b - wp).length()));
+    let fv1 = *fv1s.first().ok_or_else(no_fv1)?;
+    // fv2: the convex round's side rail across Eu's line, past V (behind fv0)
+    let fv2 = on_line(&re.rails[0].0, fv0, d, tol)
+        .into_iter()
+        .filter(|p| (*p - fv0).dot(d) < -tol)
+        .min_by(|a, b| (*a - fv0).length().total_cmp(&(*b - fv0).length()))
+        .ok_or_else(|| {
+            refuse(ThreeTwoStep::Crossing {
+                point: ThreeTwoPoint::OnLine,
+                found: 0,
+            })
+        })?;
+    if (fv1 - fv0).length() <= tol || (fv1 - fv2).length() <= tol {
+        return Err(refuse(ThreeTwoStep::NoRoom));
+    }
+
+    // the ribs from fv1: on the convex round to fv2, on the finished round to fv0
+    let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
+    let side_e = oriented(pin_rib(plan, &re, [fv2, fv1])?, fv1).ok_or_else(|| section(edge))?;
+    let side_c = oriented(Some(pin_rib_on(&round_surface, edge, [fv0, fv1])?), fv1)
+        .ok_or_else(|| section(edge))?;
+    let side_l = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![algebra::point(fv2, 1.0), algebra::point(fv0, 1.0)]],
+    };
+    let side_p = Crv {
+        brk: vec![0.0, 1.0],
+        seg: vec![vec![algebra::point(fv0, 1.0), algebra::point(fv0, 1.0)]],
+    };
+    let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?;
+    let fill = |step: MixedStep| refuse(ThreeTwoStep::Fill { step });
+    let as_curve = |c: &Crv| -> Result<Curve, CornerError> {
+        Ok(Curve::Nurbs(Arc::new(
+            to_curve(c).map_err(CornerError::Mixed)?,
+        )))
+    };
+    let (curve_e, curve_c) = (as_curve(&side_e)?, as_curve(&side_c)?);
+    let curve_l = Curve::Line(Line::new(fv2, fv0 - fv2).map_err(|_| refuse(ThreeTwoStep::NoRoom))?);
+    let support = body.face(side).ok_or(CornerError::Faces)?.surface().clone();
+    let on_support = pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?;
+    let on_c = pcurve_of(&curve_c, &round_surface, unit, res).map_err(CornerError::Pcurve)?;
+    let on = [
+        Some((
+            Arc::new(re.surface.clone()),
+            on_round(&curve_e, &re.surface, None, unit, res)?,
+        )),
+        None,
+        Some((Arc::new(round_surface.clone()), on_c.clone())),
+        Some((Arc::new(support.clone()), on_support.clone())),
+    ];
+    let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on.clone()).map_err(fill)?;
+    // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    // tangent to the rounds only to the fields' fit: Sampled, as [`corner`]'s
+    let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
+    let fitted = Arc::new(Recorded {
+        acc,
+        basis: Basis::Sampled {
+            owed: Owed::MixedCorner,
+        },
+    });
+    let iso = |a: [f64; 2], b: [f64; 2]| -> Result<Curve2, CornerError> {
+        Line2::new(Point2::new(a[0], a[1]), Vec2::new(b[0] - a[0], b[1] - a[1]))
+            .map(Curve2::Line)
+            .map_err(|_| refuse(ThreeTwoStep::NoRoom))
+    };
+
+    // the convex round's rails: on T to fv1, on the side face on to fv2
+    let f = face_at(all, re.at)?;
+    let s = f.surface.clone();
+    for rail in &mut f.rails {
+        let p = if rail.face == top {
+            fv1
+        } else if rail.face == side {
+            fv2
+        } else {
+            return Err(CornerError::Faces);
+        };
+        trim_to(body, &s, rail, re.at.2, p, res, tol, edge)?;
+    }
+    let on_blend = on_round(&curve_e, &f.surface, None, unit, res)?;
+    if let Some(end) = f.ends.get_mut(re.at.2) {
+        *end = FaceEnd::Rounded {
+            vertex: w,
+            slot: 1,
+            rib: Rib {
+                curve: curve_e,
+                over: unit,
+                on_blend,
+                on_face: None,
+                sampled: Some(fitted),
+                grown: None,
+                stands: None,
+                standoff: None,
+            },
+        };
+    }
+    // the finished round cut along its rib fv1 to fv0, and the line fv2 to fv0 on the side
+    let cut = Contact {
+        face: round,
+        on_corner: iso([0.0, 0.0], [0.0, 1.0])?,
+        on_face: on_c,
+        curve: curve_c,
+        over: unit,
+    };
+    let contact = Contact {
+        face: side,
+        on_corner: iso([1.0, 0.0], [1.0, 1.0])?,
+        on_face: on_support,
+        curve: curve_l,
+        over: unit,
+    };
+    Ok(Solved {
+        faces: vec![CornerFace {
+            vertex: w,
+            surface: face,
+            ribs: vec![(1, iso([0.0, 0.0], [1.0, 0.0])?)],
+            like: re.at,
+            sides: SidesFrom::Rib,
+            contacts: vec![cut, contact],
+            seams: Vec::new(),
+            pole: true,
+        }],
+        points: vec![
+            (fv0, vec![round, side]),
+            (fv2, vec![side]),
+            (fv1, vec![top, round]),
+        ],
+    })
 }
 
 #[cfg(test)]

@@ -4687,6 +4687,9 @@ fn passes(
     let (concave, convex) = split_by_bend(plan, asks);
     let mut passes = Vec::with_capacity(2);
     let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
+    // the 3x2 corners split across the passes (row PF2005): the asked vertex's point and
+    // the corner's two rounds
+    let mut split_3x2: Vec<(Point3, [EdgeId; 2])> = Vec::new();
     let mut at = body.clone();
     for part in [concave, convex] {
         if part.is_empty() {
@@ -4725,20 +4728,45 @@ fn passes(
                 .map_err(InsertError::Plan)?;
         }
         // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in
-        // different passes is refused before the first pass is drawn (decided from the
-        // routes, never after a pass)
-        if passes.is_empty()
-            && let Some((vertex, edges)) = routes.iter().find_map(|(v, r)| match r {
+        // different passes: built by the second pass on the first pass's round where
+        // `splits_buildable` takes its shape, else refused before the first pass is drawn
+        // (decided from the routes and the asked body, never after a pass)
+        if passes.is_empty() {
+            for (vertex, edges) in routes.iter().filter_map(|(v, r)| match r {
                 CornerRoute::ThreeTwo { edges } => Some((*v, *edges)),
                 _ => None,
-            })
-        {
-            return Err(InsertError::CornerSolve {
-                vertex,
-                cause: CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
-                    step: crate::mixed::ThreeTwoStep::SplitAcrossPasses { edges },
-                }),
-            });
+            }) {
+                let solve = |cause| match cause {
+                    CornerError::Exhausted(x) => InsertError::Exhausted(x),
+                    CornerError::Stopped => InsertError::Stopped,
+                    cause => InsertError::CornerSolve { vertex, cause },
+                };
+                if !crate::mixed::three_two::splits_buildable(
+                    body, plan, vertex, edges, budget, cx.stop,
+                )
+                .map_err(solve)?
+                {
+                    return Err(InsertError::CornerSolve {
+                        vertex,
+                        cause: CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
+                            step: crate::mixed::ThreeTwoStep::SplitAcrossPasses { edges },
+                        }),
+                    });
+                }
+                let vp = body
+                    .vertex(vertex)
+                    .map(scx_brep::Vertex::point)
+                    .ok_or(InsertError::Full)?;
+                split_3x2.push((vp, edges));
+            }
+        } else {
+            // the second pass: each split corner's convex round now ends on the first
+            // pass's concave round, at its end nearest the corner's vertex
+            for &(vp, edges) in &split_3x2 {
+                if let Some(w) = on_first_round(&at, &p, vp, edges) {
+                    p.end_on_round(w.0, w.1);
+                }
+            }
         }
         let r = route(&at, &p, &part, opts);
         if let Some((vertex, _)) = r
@@ -4793,6 +4821,52 @@ fn passes(
         made,
         fills,
     ))
+}
+
+/// The second pass's end of a 3x2 corner split across the mixed passes (row `PF2005`): the
+/// vertex of the corner's round asked in this pass `plan` (on `body`, the first pass's
+/// result) nearest `vp`, the asked corner's point, with the face there of the other round
+/// (the first pass's), where the plan ends that round there at a smooth vertex.
+fn on_first_round(
+    body: &Brep,
+    plan: &Plan,
+    vp: Point3,
+    edges: [EdgeId; 2],
+) -> Option<(VertexId, FaceId)> {
+    let asked = |e: EdgeId| {
+        plan.chains()
+            .iter()
+            .any(|c| c.chain().links().iter().any(|l| l.edge() == e))
+    };
+    let (this, first) = match edges.map(asked) {
+        [true, false] => (edges[0], edges[1]),
+        [false, true] => (edges[1], edges[0]),
+        _ => return None,
+    };
+    let e = body.edge(this)?;
+    let w = e
+        .ends()
+        .into_iter()
+        .filter_map(|v| Some((v, (body.vertex(v)?.point() - vp).length())))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?
+        .0;
+    let corner = plan.corner(w)?;
+    if !matches!(corner.kind(), CornerKind::End(EndKind::AtSmooth { .. })) {
+        return None;
+    }
+    // the first pass's round: the face at w on neither of this round's faces, made from the
+    // first round's edge
+    let own: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+    let _ = first;
+    let mut round = None;
+    for &x in corner.others() {
+        for f in body.edge(x)?.fins() {
+            if !own.contains(&f.face) {
+                round = Some(f.face);
+            }
+        }
+    }
+    Some((w, round?))
 }
 
 /// `b` with the notes made since `mark` (a run-out plan's, PF1204) settled on its body, its report's
@@ -5610,6 +5684,17 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
+            // a 3x2 corner split across the mixed passes, on the round the first pass built
+            // (row PF2005)
+            CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
+                budget.charge(1)?;
+                let solved = crate::mixed::three_two::after(
+                    body, plan, &mut all, *v, *round, tolerance, res,
+                )
+                .map_err(solve)?;
+                extra.extend(solved.faces);
+                points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+            }
             // the pin's concave N x N corner (rows PT67g'b1, PT67g'b2): one tangent Coons face
             CornerRoute::ConcaveNxN => {
                 budget.charge(1)?;
@@ -6200,13 +6285,15 @@ fn refuse_ends(
                         matches!(o, Overflow::Unsettled { chain: c, run: r, .. } if *c == chain && *r == run)
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
-                    // (row BL65): the leave there is the corner's
+                    // (row BL65): the leave there is the corner's; so at a 3x2 corner's
+                    // second-pass end on a finished round (row PF2005)
                     let mixed = matches!(
                         route(*vertex),
                         Some(
                             CornerRoute::RailsCross { .. }
                                 | CornerRoute::ThreeTwo { .. }
                                 | CornerRoute::ConcaveNxN
+                                | CornerRoute::Built(CornerEvent::End(EndKind::OnRound { .. })),
                         )
                     );
                     // a ball corner ends each rail at the ball's foot, which its solve finds
@@ -6235,8 +6322,10 @@ fn refuse_ends(
                                 | CornerEvent::Facet
                                 | CornerEvent::Apex
                                 | CornerEvent::Bridge
-                                // a vanishing end has no rib to set back (research 80 `BL52d`)
-                                | CornerEvent::End(EndKind::Vanishes)
+                                // a vanishing end has no rib to set back (research 80
+                                // `BL52d`); the second pass's 3x2 end is the corner's (row
+                                // PF2005, three_two::after)
+                                | CornerEvent::End(EndKind::Vanishes | EndKind::OnRound { .. })
                                 // a rolling ball's law corner (row PT200, crate::law_corner)
                                 | CornerEvent::Join(JoinKind::Plain),
                             ),
