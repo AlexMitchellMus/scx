@@ -42,6 +42,7 @@
 
 mod algebraic;
 pub mod axial;
+mod closed_walk;
 mod coincide;
 mod field;
 mod flat;
