@@ -136,8 +136,8 @@ use scx_nurbs::Approach;
 pub use error::{Breach, CheckError, ContractError};
 pub use findings::{
     Finding, Findings, Scope, ShapeOpen, Spent, TrimFault, Undecided, Why, check, check_proved,
-    faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps, loops_cross,
-    tube_clearance,
+    edge_gaps, faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps,
+    loops_cross, shapes, tube_clearance,
 };
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
