@@ -305,9 +305,25 @@ impl Work<'_, '_> {
     fn ridge_curve(
         &mut self,
         e: EdgeId,
+        faces: [FaceId; 2],
+        ends: [Point3; 2],
+    ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+        Ok(match self.held_between(e, faces, ends)? {
+            Held::One(c, i) => Some((c, i)),
+            Held::None | Held::Two => None,
+        })
+    }
+
+    /// The pieces of faces `f`'s and `g`'s section (replace's own, [`Work::section`], over
+    /// the box of `a` and `b` grown by their distance) that run through both within the
+    /// tolerance ([`held_piece`]); `e` names the section where it is not certified. Shared by
+    /// the split's ridge and the cap's bridge ([`super::cap`]).
+    pub(super) fn held_between(
+        &mut self,
+        e: EdgeId,
         [f, g]: [FaceId; 2],
         [a, b]: [Point3; 2],
-    ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
+    ) -> Result<Held, LocalError> {
         // Over the corners' box grown by their distance, not the work's: the piece wanted runs
         // between them, and the faces' whole section may be far longer.
         let r = a.distance(b);
@@ -323,20 +339,15 @@ impl Work<'_, '_> {
             )
         });
         let NewCurve::Pieces(ps, _) = self.section(e, f, g, &near)? else {
-            return Ok(None);
+            return Ok(Held::None);
         };
-        Ok(
-            match held_piece(
-                &ps,
-                [a, b],
-                self.tol,
-                &mut self.feet,
-                self.budget,
-                self.stop,
-            )? {
-                Held::One(c, i) => Some((c, i)),
-                Held::None | Held::Two => None,
-            },
+        held_piece(
+            &ps,
+            [a, b],
+            self.tol,
+            &mut self.feet,
+            self.budget,
+            self.stop,
         )
     }
 
@@ -759,7 +770,7 @@ impl Work<'_, '_> {
 /// A [`LocalDefect`] when the draft lacks what the plan read, or its tables are full.
 /// What [`held_piece`] found among a section's pieces.
 #[derive(Debug)]
-enum Held {
+pub(super) enum Held {
     /// No open piece holds both corners.
     None,
     /// The one piece holding both, run from the first corner to the second over the interval.

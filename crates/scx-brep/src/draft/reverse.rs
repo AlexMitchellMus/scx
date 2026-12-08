@@ -26,7 +26,9 @@
 //! in their order with their senses.
 //!
 //! A face of a solid (its sides in different shells, or in a solid region) is refused: with
-//! its sides kept its solid would be inside out. So is an edge of more than two fins, whose
+//! its sides kept its solid would be inside out. The one exception is a solid region laid out
+//! inside out already ([`Draft::turn_inside_out`]): every face on its shells turns, its sides
+//! kept, and the region comes the right way out. So is an edge of more than two fins, whose
 //! radial order depends on the surfaces' geometry and which this edit does not rewrite.
 
 use core::fmt;
@@ -165,7 +167,66 @@ impl Draft {
                 return Err(ReverseError::NotSheet { face: id });
             }
         }
-        for &id in &picked {
+        self.turn_faces(*doc, &picked)
+    }
+
+    /// Turns each bounded solid region laid out inside out the right way out, and returns the
+    /// regions turned: the orientation step of the pin's `stitch_and_orient`, which orients
+    /// a closed shell by the sign of its volume. A region is inside out when it has shells and
+    /// each of them encloses a negative volume on its side, as [`Draft::shells_enclose`] (and
+    /// so `finish`'s orientation check) decides it; every face with a side on one of its
+    /// shells is then turned over as [`Draft::turn_over`] turns a face, its sides kept, so
+    /// the region is on its back. A region with a shell that is open, two-sided, positive or
+    /// undecided is left as it is, for `finish` to judge.
+    ///
+    /// For a builder whose faces close a gap on the side they look away from: the pin's
+    /// feature B-rep of a feature cut in, its own faces run on round its hollow.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::turn_over`] for the faces turned, leaving the draft unchanged.
+    pub fn turn_inside_out(
+        &mut self,
+        doc: &Document,
+    ) -> Result<Vec<crate::id::RegionId>, ReverseError> {
+        use std::collections::BTreeMap;
+        let mut by_region: BTreeMap<crate::id::RegionId, Vec<crate::id::ShellId>> = BTreeMap::new();
+        for (id, shell) in self.t.shells.iter() {
+            by_region.entry(shell.region).or_default().push(id);
+        }
+        let mut turned = Vec::new();
+        let mut shells = Vec::new();
+        for (region, ids) in by_region {
+            let solid = self.t.regions.get(region).is_some_and(|r| r.solid);
+            if region == crate::id::RegionId::OUTSIDE || !solid {
+                continue;
+            }
+            if self.shells_enclose(&ids).iter().all(|e| *e == Some(false)) {
+                turned.push(region);
+                shells.extend(ids);
+            }
+        }
+        if turned.is_empty() {
+            return Ok(turned);
+        }
+        let faces: Vec<FaceId> = self
+            .t
+            .faces
+            .iter()
+            .filter(|(_, f)| f.sides.iter().any(|s| shells.contains(s)))
+            .map(|(id, _)| id)
+            .collect();
+        self.turn_faces(*doc, &faces)?;
+        Ok(turned)
+    }
+
+    /// Turns each of `faces` (each once, each in the draft) over, its sides kept (module
+    /// docs).
+    fn turn_faces(&mut self, doc: Document, picked: &[FaceId]) -> Result<(), ReverseError> {
+        if let Some(&edge) = self.pending.first() {
+            return Err(ReverseError::Pcurve(TransformError::Pending { edge }));
+        }
+        for &id in picked {
             let f = self
                 .t
                 .faces
@@ -184,7 +245,7 @@ impl Draft {
         }
         let zone = doc.resolution().zone();
         let mut done = Vec::new();
-        for &id in &picked {
+        for &id in picked {
             let f = self
                 .t
                 .faces

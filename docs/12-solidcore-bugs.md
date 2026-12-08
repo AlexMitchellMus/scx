@@ -2461,6 +2461,15 @@ Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_clo
 
 Evidence: scx-offset tests/offset_step_walls.rs `steps_between_pieces_of_a_cone_split_along_rulings_are_built`, `steps_of_a_notched_cone_are_built`.
 
+### `feature-body-skipped-after-base-extension`
+
+**When a feature's base and its own body are both rebuilt by `ExtendSurface`, the pin never builds the feature's own body: it is left open, with no volume.** The feature executive (`blend/feature_executive.rs`) keeps one `tried_ext_surf` flag per loop. The base's extended-surface build sets it, and `build_patch` then skips the feature side's extended build as "known to fail", though that build runs on the other B-rep with other faces. The input: a disc of radius 4 or 6 from z -5 to 0, with a dome (the ball of radius sqrt 10 about (0, 0, -1), joined) or a dimple (the same ball about (0, 0, 1), subtracted) as its feature, rebuilt (ExtendSurface, ExtendSurface).
+- The truth: the feature's own sphere face, run on past its rim, closes the whole ball, 4/3 pi 10^1.5 = 132.4611769. The pin gives exactly that when the base is capped instead (PlanarCap, ExtendSurface).
+- The pin (303f928276, probe by ledger-local-5): the feature B-rep is the one face, volume 0, for both the dome and the dimple. With the base FromOtherBrep it is the same, though that base is built from the feature's own extended patch.
+- scx: `FeatureBody::Extended` builds the ball whatever the base's rebuild (`scx_local::separate`): the dome's as material it stood out with, the dimple's as the hollow it was cut from.
+
+Evidence: scx-local tests/defeature.rs `a_dome_s_own_body_is_the_ball_its_sphere_closes`, `a_dimple_s_own_patch_closes_the_ball_it_was_cut_from`.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

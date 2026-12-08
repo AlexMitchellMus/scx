@@ -2962,3 +2962,61 @@ fn a_rising_line_over_a_patch_is_bracketed_with_its_middles_settled() {
     holds_within(b, 0.3, W);
     assert_eq!(b, ngap(&d, over(0.0, 1.5), &s, W));
 }
+
+/// A point's mark is what the piece bounds on either side of it read there: the curve's
+/// location for an analytic surface, the lower end of `q` for the nearest search. So a piece
+/// bounded from its points' marks is bounded bit for bit as from values computed afresh
+/// (row SD157).
+#[test]
+fn a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values() {
+    let f = tilted();
+    let curves = [
+        circle(&f, (0.2, -0.1, 0.3), 2.5),
+        line(at(&f, -1.0, 0.5, 0.2), *f.x() + *f.z() * 0.3),
+    ];
+    let surfaces = [
+        cylinder(f, 2.0),
+        sphere(f, 2.0),
+        Surface::Torus(Torus::new(f, mm(3.0), mm(1.0), Sense::Forward).unwrap()),
+    ];
+    let pieces = [(0.0, 0.5), (0.3, 0.31), (1.0, 2.0)];
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    for c in &curves {
+        for s in &surfaces {
+            let (kind, axes) = kind_of(s).unwrap();
+            // With and without the curve's jet as a second source.
+            for alt in [None, Some(Source::Jet { curve: c, axes })] {
+                let field = ToSurface {
+                    src: Source::new(c, axes),
+                    alt,
+                    kind,
+                };
+                let fresh = |t: f64| Locs {
+                    src: field.src.loc(Ivl::from(t)),
+                    alt: field.alt.as_ref().map(|alt| alt.loc(Ivl::from(t))),
+                };
+                for (a, b) in pieces {
+                    let (_, ma) = field.at(a, &mut budget, &stop).unwrap();
+                    let (_, mb) = field.at(b, &mut budget, &stop).unwrap();
+                    let marked = field.piece((a, ma), (b, mb));
+                    let afresh = field.piece((a, fresh(a)), (b, fresh(b)));
+                    assert_eq!(marked.to_bits(), afresh.to_bits(), "{a} {b}");
+                }
+            }
+        }
+        let p = at(&f, 0.5, -0.2, 1.0);
+        let field = Nearest {
+            p: [Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z)],
+            curve: c,
+        };
+        for (a, b) in pieces {
+            let (_, ma) = field.at(a, &mut budget, &stop).unwrap();
+            let (_, mb) = field.at(b, &mut budget, &stop).unwrap();
+            let fresh = |t: f64| field.q(Ivl::from(t)).0.f.lo;
+            let marked = field.piece((a, ma), (b, mb));
+            let afresh = field.piece((a, fresh(a)), (b, fresh(b)));
+            assert_eq!(marked.to_bits(), afresh.to_bits(), "{a} {b}");
+        }
+    }
+}
