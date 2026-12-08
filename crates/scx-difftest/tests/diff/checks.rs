@@ -54,11 +54,6 @@ const KNOWN: &[Known] = &[
         row: "PF2137",
     },
     Known {
-        case: "booleans:booleans/307-tangent-hole-contacts-ring-against-grid#6",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
-    },
-    Known {
         case: "booleans:ladder/06-threads/017-external-m10-chamfered-tip#6",
         kinds: "CurveShape:StartPoles,TrimShape:Sharp",
         row: "PF2118",
@@ -82,11 +77,6 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-2532d34ab2df9fd3#0",
         kinds: "CurveShape:EndPoles,CurveShape:StartPoles",
         row: "PF2247",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-29f5d3d7b945ada1#0",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-3120b7cfb391f75f#0",
@@ -159,11 +149,6 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-7ee2f7520715f428#0",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
         kinds: "ShellsTouch,VerticesWithinCoincidence",
         row: "PF2249",
@@ -229,11 +214,6 @@ const KNOWN: &[Known] = &[
         row: "PF2247",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-d47e0671e1b91fe1#0",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
         kinds: "FacesCross",
         row: "PF2248",
@@ -247,11 +227,6 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
         kinds: "FacesCross",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-e8d94a282b86bd83#0",
-        kinds: "EdgesWithinCoincidence",
-        row: "PF2119",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-ecf33cd2271a5893#0",
