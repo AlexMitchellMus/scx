@@ -1021,6 +1021,7 @@ fn pin_tests_booleans_progress() {
         );
     }
     eprintln!("booleans pin tests: {} calls", rows.len());
+    let checks = super::checks::settle("booleans_pin_tests");
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(PT_COUNT_FILE, &count).unwrap();
         return;
@@ -1047,6 +1048,7 @@ fn pin_tests_booleans_progress() {
             )
         })
         .collect();
+    let fails: Vec<String> = fails.into_iter().chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 

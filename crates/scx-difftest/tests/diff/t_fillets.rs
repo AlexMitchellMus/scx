@@ -1936,6 +1936,7 @@ fn pin_tests_fillets_progress() {
         .join("fillets_pin_tests_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets pin tests: {} calls", rows.len());
+    let checks = super::checks::settle("fillets_pin_tests");
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(PT_BLESS_FILE, &count).unwrap();
         return;
@@ -1968,6 +1969,7 @@ fn pin_tests_fillets_progress() {
             )
         })
         .collect();
+    let fails: Vec<String> = fails.into_iter().chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
