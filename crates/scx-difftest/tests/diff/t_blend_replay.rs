@@ -4896,8 +4896,11 @@ fn dome_floor_step() -> Brep {
 /// (`dome_floor_step`): `K`, the step's floor edge on `y = 1` (an arc), rounded 0.3, so the
 /// finished round is a torus; `Eu`, the cube's edge on the floor at `x = 5`, sharp; every
 /// other edge 0.5. The 3x2 corner at `V = (5, 1, z)` falls across BL11's passes, which the
-/// pin builds (its probe at 303f928276: 47 faces, valid; `K` 1 it refuses `NoRoom`).
+/// pin builds (its probe at 303f928276: 47 faces, valid; `K` 1 it refuses `NoRoom`). About
+/// 230 s; `a_three_two_split_corner_on_a_torus_round_takes_the_second_pass` asserts the
+/// same corner in under a second.
 #[test]
+#[ignore = "the whole step, about 230 s: CI's slow tier"]
 fn a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds() {
     let pin = 889.582_871_428_769;
     let b = dome_floor_step();
@@ -4931,6 +4934,50 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds() {
     assert_eq!(done.faces().count(), 47, "the pin's face count");
     let v = scx_volume(&done).unwrap();
     assert!((v - pin).abs() <= 1e-5 * pin, "{v} against the pin's {pin}");
+}
+
+/// Built as the pin builds it, newly built with no finding in full (the pairs it leaves
+/// undecided are not findings): Solid, `faces` faces, within 1e-5 of the pin's `pin`.
+fn split_corner_as_the_pin(done: &Brep, faces: usize, pin: f64) {
+    let doc = Document::default();
+    let found = |scope| scx_check::check(done, &mut PlainCx::new().cx(&doc), scope).unwrap();
+    let f = found(scx_check::Scope::Import);
+    assert_eq!(f.class, scx_check::Class::Solid);
+    assert!(f.is_clean(), "{f:?}");
+    let full = found(scx_check::Scope::Full);
+    assert!(full.list.is_empty(), "{full:?}");
+    assert_eq!(done.faces().count(), faces, "the pin's face count");
+    let v = scx_volume(done).unwrap();
+    assert!((v - pin).abs() <= 1e-5 * pin, "{v} against the pin's {pin}");
+}
+
+/// `a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds` with only the
+/// rounds that make it: `K` 0.3; the wall's edge at `V`, `T`'s top edge, the top of the
+/// step's end wall `x = 0` and `T`'s edge on it 0.5. The corner at `(0, 1, 5)` is Mixed, so
+/// BL11 takes its passes, and the 3x2 corner at `V` falls across them as in the whole step.
+/// The step's floor edge on `x = 0`, which the whole step rounds, is left sharp: its round
+/// is most of that test's time. The pin (303f928276) builds 895.386212383963, 16 faces, valid.
+#[test]
+fn a_three_two_split_corner_on_a_torus_round_takes_the_second_pass() {
+    let b = dome_floor_step();
+    let z = |x: f64| (400.0 - x * x).sqrt() - 20.0;
+    let kk = edge_at(&b, [2.5, 1.0, z(2.5)]).ok().unwrap();
+    let rest: Vec<EdgeId> = [
+        [5.0, 1.0, 2.0],
+        [2.5, 1.0, 5.0],
+        [0.0, 4.0, 5.0],
+        [0.0, 1.0, 2.5],
+    ]
+    .iter()
+    .map(|p| edge_at(&b, *p).ok().unwrap())
+    .collect();
+    let done = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    split_corner_as_the_pin(&done, 16, 895.386_212_383_963);
 }
 
 /// Row `PF1987`: the concave N x N corner on a NURBS `T`, a cubic Bezier wall from
@@ -5353,4 +5400,103 @@ fn a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters() {
             "{at}: {v} against the pin's {pin}"
         );
     }
+}
+
+/// The 10 cube about the origin less an L-step whose floor is the plane `z = 0` from `y = 1`
+/// on and whose wall `T` is the cylinder about the vertical line `x = 0, y = yc`, of radius
+/// `r`, through `(0, 1, 0)`, from `x = 0` on.
+fn upright_cylinder_step(yc: f64, r: f64) -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let xe = 5.5_f64;
+    let wall = |x: f64| {
+        if yc > 0.0 {
+            yc - (r * r - x * x).sqrt()
+        } else {
+            yc + (r * r - x * x).sqrt()
+        }
+    };
+    let sense = if yc > 0.0 {
+        Sense::Forward
+    } else {
+        Sense::Reversed
+    };
+    let profile = vec![
+        Segment::arc(p(0.0, yc), p(0.0, 1.0), p(xe, wall(xe)), sense),
+        Segment::line(p(xe, wall(xe)), p(xe, 7.0)),
+        Segment::line(p(xe, 7.0), p(0.0, 7.0)),
+        Segment::line(p(0.0, 7.0), p(0.0, 1.0)),
+    ];
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    let notch = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(mm(0.0), mm(6.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &notch)
+}
+
+/// The 3x2 corner split across BL11's passes with an upright cylinder `T`
+/// (`upright_cylinder_step` about `(0, -19)`, r 20): `K`, the step's floor edge on `T` (a
+/// circle about the cylinder's axis), rounded 0.3, so the finished round is a torus about
+/// `T`'s axis; `Eu` sharp; every other edge 0.5. The convex round's rail on `T` (a ruling)
+/// meets the finished round's rail (a circle) where the ruling crosses the circle's plane.
+/// The pin (303f928276) builds 888.674999189786, 47 faces, valid; `K` 1 it refuses
+/// `NoRoom` (scx refuses it too, a planar fill not certified). About 230 s;
+/// `a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass` asserts the same
+/// corner in under a second.
+#[test]
+#[ignore = "the whole step, about 230 s: CI's slow tier"]
+fn a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_builds() {
+    let b = upright_cylinder_step(-19.0, 20.0);
+    let wall = |x: f64| -19.0 + (400.0 - x * x).sqrt();
+    let kk = edge_at(&b, [2.5, wall(2.5), 0.0]).ok().unwrap();
+    let eu = edge_at(&b, [5.0, 3.3, 0.0]).ok().unwrap();
+    let rest: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+            e.id() != kk && e.id() != eu && !(fs.len() == 2 && fs[0] == fs[1])
+        })
+        .map(|e| e.id())
+        .collect();
+    let done = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    split_corner_as_the_pin(&done, 47, 888.674_999_189_786);
+}
+
+/// `a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_builds` with
+/// only the rounds that make it: `K` 0.3; the wall's edge at `V`, `T`'s top edge, the top
+/// of the step's end wall `x = 0`, `T`'s edge on it and the cube's top edge at `x = 5` 0.5
+/// (without that last one scx refuses `NoCrossing` where the pin builds: row PF2207). The pin
+/// (303f928276) builds 894.187172929939, 18 faces, valid.
+#[test]
+fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
+    let b = upright_cylinder_step(-19.0, 20.0);
+    let wall = |x: f64| -19.0 + (400.0 - x * x).sqrt();
+    let kk = edge_at(&b, [2.5, wall(2.5), 0.0]).ok().unwrap();
+    let rest: Vec<EdgeId> = [
+        [5.0, wall(5.0), 2.0],
+        [2.5, wall(2.5), 5.0],
+        [0.0, 4.0, 5.0],
+        [0.0, 1.0, 2.5],
+        [5.0, -2.0, 5.0],
+    ]
+    .iter()
+    .map(|p| edge_at(&b, *p).ok().unwrap())
+    .collect();
+    let done = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    split_corner_as_the_pin(&done, 18, 894.187_172_929_939);
 }

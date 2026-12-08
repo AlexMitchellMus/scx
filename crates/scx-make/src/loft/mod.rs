@@ -47,7 +47,8 @@ pub use build::{
     loft_to_point,
 };
 pub use centerline::{
-    CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet, straightened,
+    CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet,
+    rail_through_middles, straightened,
 };
 pub use connect::{Connector, SectionPoint, loft_connectors};
 pub use dome::{dome_wall_net, loft_to_point_tangent};
