@@ -48,12 +48,12 @@ use super::twin;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// A sweep of a line by a screw with no law: the screw, the generator's `o + t d`.
-fn screwed_line(p: &Procedural) -> Option<(&Screw, Point3, Vec3)> {
+pub(super) fn screwed_line(p: &Procedural) -> Option<(&Screw, Point3, Vec3)> {
     twin::screwed_line(p).filter(|(m, _, _)| m.law().is_none())
 }
 
 /// The side of `[v0, v1]` a parameter `v` at or near one of its ends is approached from.
-fn side(v: f64, v0: f64, v1: f64) -> Approach {
+pub(super) fn side(v: f64, v0: f64, v1: f64) -> Approach {
     if (v - v1).abs() < (v - v0).abs() {
         Approach::Below
     } else {
@@ -65,11 +65,11 @@ fn side(v: f64, v0: f64, v1: f64) -> Approach {
 /// helix of (on the first) or passes through (on the second), that point's generator
 /// parameter, and the generator's speed there (a line's direction's length; NaN where not
 /// known, which refuses a parameter past the range).
-struct OnWall<'a> {
-    wall: &'a Procedural,
-    at: Point3,
-    v: f64,
-    speed: f64,
+pub(super) struct OnWall<'a> {
+    pub(super) wall: &'a Procedural,
+    pub(super) at: Point3,
+    pub(super) v: f64,
+    pub(super) speed: f64,
 }
 
 /// The exact pcurves of the path `m` gives `first.at` (its net row, the curve a closed form
@@ -87,7 +87,7 @@ struct OnWall<'a> {
 /// the second's turn by more than `reach` (the general method answers those).
 ///
 /// [`PhasedRow::apart`]: scx_surface::PhasedRow::apart
-fn given(
+pub(super) fn given(
     m: &Screw,
     first: &OnWall<'_>,
     second: &OnWall<'_>,

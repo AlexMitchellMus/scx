@@ -151,6 +151,7 @@ mod overlap;
 mod quadric;
 mod screw;
 mod screw_corner;
+mod screw_meridian;
 mod screw_plane;
 mod section;
 mod spindle;
@@ -456,6 +457,7 @@ pub fn intersect(
             .or_else(|| twin::one_extruded(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
+            .or_else(|| screw_meridian::meridian_pair(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
         (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
         (Surface::Plane(p), _) => {
