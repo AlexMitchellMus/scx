@@ -1084,6 +1084,60 @@ fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
     );
 }
 
+/// A block 0.08 by 0.06 by 0.005 mm in a file that states 0.01 mm, each face's plane
+/// written `lift` outward of the edges, which stay on the block.
+fn thin_block_with_its_faces_lifted(lift: f64) -> Exchange {
+    let (lo, hi) = ([0.0; 3], [0.08, 0.06, 0.005]);
+    let mut w = W::default();
+    let faces = box_faces(&mut w, lo, hi, BoxStyle::default(), &mut |_, _| Vec::new());
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('plate',#{shell})"));
+    let point = |p: V| {
+        format!(
+            "CARTESIAN_POINT('',({},{},{}))",
+            real(p[0]),
+            real(p[1]),
+            real(p[2])
+        )
+    };
+    for a in 0..3 {
+        for (side, sign) in [(lo[a], -1.0), (hi[a], 1.0)] {
+            let mut c = [
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2]),
+            ];
+            c[a] = side;
+            let was = point(c);
+            assert_eq!(w.s.matches(&was).count(), 1, "{was}");
+            c[a] = side + sign * lift;
+            w.s = w.s.replace(&was, &point(c));
+        }
+    }
+    w.file_in(&[solid], 0.01, false)
+}
+
+/// Row PF2063: a gap kept within the file's stated uncertainty though past the body's size
+/// (row PF2029) holds only while the body's own edges stay apart at the accuracies the gaps
+/// give them. The block is 0.005 mm thick in a file that states 0.01 mm. Its faces lifted
+/// 0.002 off its edges, each edge records 0.002 and the block is built clean. Lifted
+/// 0.006, more than the block is thick, its 0.005 edges across the thickness are no longer
+/// than their accuracy and collapse (row PF2030), so its top and bottom edges share their
+/// vertices and lie within their accuracies of each other: at the file's uncertainty the
+/// block has no thickness. It is refused `GapPastBody`, as before PF2029, never given as a
+/// body with that finding.
+#[test]
+fn a_body_thinner_than_its_kept_gaps_is_refused() {
+    let b = built(&thin_block_with_its_faces_lifted(0.002));
+    assert_eq!(counts(&b)[2], 6);
+    let lifted = try_built(&thin_block_with_its_faces_lifted(0.006));
+    assert!(
+        matches!(lifted, Err(BuildError::GapPastBody { .. })),
+        "{:?}",
+        lifted.as_ref().map(|b| &b.findings.list)
+    );
+}
+
 #[test]
 fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     let whole = imported_as_surfaces(&can_with_its_lid_at(10.0));
