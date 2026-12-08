@@ -45,7 +45,7 @@ mod sliver;
 mod tighten;
 
 pub use centre::centre_wide_vertices;
-pub use cusps::heal_cusps;
+pub use cusps::{heal_cusps, heal_cusps_found};
 pub use error::{
     CentreCause, CuspCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause,
     RepairDefect, RepairError, SewCause,
