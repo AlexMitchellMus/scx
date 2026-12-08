@@ -23,6 +23,8 @@ scx-bodyq = { path = "../scx-bodyq" }
 scx-local = { path = "../scx-local" }
 scx-offset = { path = "../scx-offset" }
 scx-paths = { path = "../scx-paths" }
+# The ops Boolean squeezes its operands into each other first (PF1853).
+scx-repair = { path = "../scx-repair" }
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 scx-taper = { path = "../scx-taper" }

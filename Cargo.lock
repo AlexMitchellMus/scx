@@ -806,6 +806,7 @@ dependencies = [
  "scx-offset",
  "scx-paths",
  "scx-planar",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
  "scx-taper",
