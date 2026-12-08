@@ -1746,3 +1746,13 @@ fn a_pinched_profile_translated_round_a_corner_keeps_its_holes() {
         close(volume(&go("sweep", &params, &[]).unwrap()), area * 12.0);
     }
 }
+
+/// PF2058: a result read by SolidCraft's check rule (`scx_rig::check::verdict`, `Scope::Full`):
+/// a square prism is clean.
+#[test]
+fn a_square_prism_passes_solidcraft_s_check_clean() {
+    let b = go("extrude", &extrude(&square(0.0, 10.0, 0.0), 5.0), &[]).unwrap();
+    let doc = Document::default();
+    let v = scx_rig::check::verdict(&b, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(v, scx_rig::check::Verdict::Clean);
+}

@@ -15,8 +15,11 @@
 //!
 //! Only where the support's parameters are the face's: the face's own NURBS surface, or the
 //! exact net of a procedural blend face ([`crate::geom::exact_net`]), whose points are the
-//! net's at the same `uv`. A pcurve with a recorded bound is not exact on the surface and
-//! is not read so.
+//! net's at the same `uv`. An iso line is exact on the support whatever the use's recorded
+//! bound (row `PF2075`): that bound is `|S(p(t)) - C(t)|`, the edge's own curve against the
+//! pcurve's image, inside the body's resolution, and the crossing read on the line is still
+//! held to the edge's span within that bound and the edge's accuracy
+//! ([`super::Leaver::offer`]).
 
 use scx_brep::{Brep, FaceId, UseGeom};
 use scx_curve::Curve2;
@@ -52,7 +55,7 @@ pub(super) fn iso(
                 continue;
             }
             // a seam's two uses on one face are not a crossing: listed as such already
-            if found.is_some() || u.bound().is_some() {
+            if found.is_some() {
                 return None;
             }
             let UseGeom::Pcurve { curve, .. } = u.geom() else {

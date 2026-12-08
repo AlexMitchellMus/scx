@@ -212,6 +212,20 @@ pub fn curve_lies_on_face(
     let Ok(pcurve) = pcurve_of(curve, surface, over, target.resolution()) else {
         return Ok(Lies::Undecided);
     };
+    // The face's seams: edges every use of which is on this face. In uv a seam bounds the
+    // face's chart, so a cell over the curve where it crosses one is near the boundary at
+    // every depth; in space the seam runs through the face (PF2055: a hyperbola where a
+    // prism's side meets a cone across its seam stayed undecided).
+    let seams = f
+        .uses()
+        .map(scx_brep::Use::edge)
+        .filter(|e| e.uses().len() >= 2 && e.uses().all(|v| v.face().id() == face))
+        .fold(Vec::new(), |mut seams, e| {
+            if !seams.iter().any(|s: &scx_brep::Edge<'_>| s.id() == e.id()) {
+                seams.push(e);
+            }
+            seams
+        });
     let mut stack = vec![(over.min(), over.max(), 0_u32)];
     let mut undecided = false;
     while let Some((lo, hi, depth)) = stack.pop() {
@@ -226,6 +240,45 @@ pub fn curve_lies_on_face(
             Some(UvSide::Inside) => {}
             Some(UvSide::Outside) => return Ok(Lies::OutsideTrim),
             Some(UvSide::Near) | None => {
+                // A piece within `tol` of a seam all along lies on the face, as a curve
+                // within `tol` of one of its edges does (above). Asked only of a piece whose
+                // enclosure is no wider than `tol`, the widest that can pass where it holds
+                // a point of the seam (a wider one is halved first, as before).
+                // perf: one gap per seam on such a near cell (PF2055)
+                let q = curve.point_over(Ivl::new(lo, hi));
+                let wide = Vec3::new(q.x.hi - q.x.lo, q.y.hi - q.y.lo, q.z.hi - q.z.lo);
+                let small = !seams.is_empty() && wide.length() <= tol;
+                if let Some(piece) = Extent1d::new(lo, hi).filter(|_| small) {
+                    let mut on_seam = false;
+                    for e in &seams {
+                        let EdgeShape::Curve {
+                            curve: ec,
+                            interval,
+                        } = e.shape()
+                        else {
+                            continue;
+                        };
+                        let g = of_gap(
+                            curve_curve_gap(
+                                curve,
+                                &piece,
+                                ec,
+                                interval,
+                                Aim::Against(tol),
+                                budget,
+                                stop,
+                            ),
+                            face,
+                        )?;
+                        if g.is_some_and(|g| g.exceeds(tol) == Some(false)) {
+                            on_seam = true;
+                            break;
+                        }
+                    }
+                    if on_seam {
+                        continue;
+                    }
+                }
                 let mid = 0.5 * (lo + hi);
                 if depth >= MAX_DEPTH || !(lo < mid && mid < hi) {
                     undecided = true;

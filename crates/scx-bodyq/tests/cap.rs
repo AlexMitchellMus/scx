@@ -304,3 +304,64 @@ fn a_part_is_kept_dropped_or_reaching_past_by_its_caps_and_section() {
         PrismPart::ReachesPast(Reach::EmptySection)
     );
 }
+
+/// PF2055: a curve on a closed face that crosses the face's seam lies on it. In uv the seam
+/// bounds the face's chart, so the cells over the crossing stayed near the boundary at every
+/// depth (undecided); a piece within the tolerance of the seam all along is on the face.
+/// The hyperbola where the plane `x = 5` meets the cone `r = 6 - z`, over `|y| <= 0.5`
+/// (inside the wall, `z` 0..4), and the circle where the plane `x = 3` meets the sphere of
+/// radius 5, each across the seam through the frame's `x` axis.
+#[test]
+fn a_curve_across_a_seam_lies_on_the_face() {
+    use scx_curve::{Circle, Hyperbola};
+    use scx_num::frame::Sense;
+    use scx_testkit::bodies::made::{cone, sphere};
+    let at = |o: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+        Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(z[0], z[1], z[2]),
+            Vec3::new(x[0], x[1], x[2]),
+        )
+        .unwrap()
+    };
+    let c = cone(&Frame::WORLD, [mm(6.0), mm(2.0)], mm(4.0), &doc()).unwrap();
+    // `y = 5 sinh t`, `z = 6 - 5 cosh t`: `|y| <= 0.5` at `|t| <= asinh 0.1`
+    let h = Hyperbola::new(
+        at([5.0, 0.0, 6.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        mm(5.0),
+        mm(5.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let t = scx_num::fmath::ln(0.1 + 1.01_f64.sqrt());
+    let over = Extent1d::new(-t, t).unwrap();
+    assert_eq!(
+        on(&c.body, c.faces.wall, &(Curve::Hyperbola(h), over)),
+        Lies::Yes
+    );
+    // the same hyperbola moved off the cone by a millimetre is off it
+    let off = Hyperbola::new(
+        at([5.0, 0.0, 7.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        mm(5.0),
+        mm(5.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    assert!(matches!(
+        on(&c.body, c.faces.wall, &(Curve::Hyperbola(off), over)),
+        Lies::OffSurface { .. }
+    ));
+
+    let s = sphere(&Frame::WORLD, mm(5.0), &doc()).unwrap();
+    let ring = Circle::new(
+        at([3.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        mm(4.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+    assert_eq!(
+        on(&s.body, s.faces.face, &(Curve::Circle(ring), turn)),
+        Lies::Yes
+    );
+}

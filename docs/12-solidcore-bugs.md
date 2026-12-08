@@ -2521,3 +2521,27 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - scx: builds the ball's `d = 1` at 3384.25186, Class::Solid (as main did); refuses 1.25 on (`EndsPassed`) and the cylinder's from 1 (`TopologyChanges`, then `SeamPassed`), where the pin refuses too.
 
 Evidence: scx-difftest t_offset_inputs `lenses_on_a_torus_rim_shell_as_the_pin`.
+
+### `box-edge-ball-notch-shell-refused`
+
+**The pin refuses to shell a cube whose edge is notched by a ball, at small offsets and again past the notch's event, though each shell is a valid solid.** The 20 mm cube from the origin less the ball of radius 2 about `(21, 10, 21)` (ledger-offset-48), shelled closed by `d`. The pin (303f928276, probe) refuses `d = 0.5` (`VoidsTouch` at (21, 10, 19.5)), builds 1 and 1.4, and refuses 1.5 to 3 (`LoopGapUncertified`).
+- The truth: the body less the cube `[d, 20 - d]³` less the ball of radius `2 + d`. The ball stays clear of that cube once `√2 (1 + d) >= 2 + d` (`d >= √2`), and then the cavity is `(20 - 2d)³`. At 0.5 the ball cuts 0.198676626 from the cube (quadrature of the ball past the two planes).
+- scx: builds every `d` to the truth (1e-12 past the event, 1e-9 at 0.5), Class::Solid under the Full check, and matches the pin at 1 and 1.4.
+
+Evidence: scx-difftest t_offset_inputs `a_box_edge_notched_by_a_ball_shells_to_the_truth`.
+
+### `spline-rim-lens-shell-refused`
+
+**The pin refuses to shell a body past a lens's event where the lens's neighbours are a plane and a spline.** A degree-2 loft of three off-centre circles, with its top rim notched by a cylinder of radius 4 along `y` or cut by the plane `z - x = 29` (ledger-offset-48), shelled closed by `d`. The pin (303f928276, probe) builds up to the event (2.8 and 1.7) and refuses from 2.9 and 1.8 (`EdgeVanishes`); its empty-lens route never runs.
+- The truth: past the event the lens's offset is empty, and the shell is the body less the moved neighbours' solid without the lens, a valid solid.
+- scx: matches the pin to 6e-8 short of the event and refuses past it (`TopologyChanges`: `scx_offset::lens` has no bound for a plane x spline-offset meet). PF2128 (tier L).
+
+Evidence: scx-difftest t_offset_inputs `lenses_off_a_loft_rim_shell_as_the_pin`.
+
+### `split-spline-face-offset-refused`
+
+**The pin refuses to offset one piece of a spline face, or of a torus split off its crest, though the stepped result is a valid solid.** A NURBS blob extruded 10 and imprinted at `z = 5`, or the torus (20, 5) imprinted at `z = 2` (ledger-offset-48). The pin (303f928276, probe) refuses every side piece moved by ±1 (`ReachUncertified`). The unsplit blob side builds, and so do the blob's caps.
+- The truth: the moved piece's offset, a step wall between the two offset rails, and the other piece unchanged.
+- scx: refuses `TopologyChanges` (scx_local's step builds walls only on planes, cylinders, cones, spheres and a torus's crest circle). PF2129 (tier L).
+
+Evidence: scx-difftest t_offset_inputs `steps_between_spline_or_torus_pieces_refuse_as_the_pin`.

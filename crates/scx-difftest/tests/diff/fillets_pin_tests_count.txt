@@ -409,7 +409,7 @@ pt-593a3783ba3b0a5e#0 built - pin=built -
 pt-59897c7a7c5e7ffe#0 built - pin=built -
 pt-59cce8053b314a23#0 built - pin=built -
 pt-59cd4faa413f226a#0 built - pin=built -
-pt-59fe43873425ae85#0 unsupported - pin=built plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+pt-59fe43873425ae85#0 unsupported - pin=built plan_trace trace_crease_on_closed (the rail along the closed edge rolls over a slight crease of the boundary edge (the ball swings by 0.000006272610182618673, within the zone): its roll-on round the closed edge is not built)
 pt-5a090cbe1c6fe961#0 built sampled pin=built owed=RailBand
 pt-5a135cbbb139caee#0 built - pin=built -
 pt-5a147049bc70831d#0 built - pin=built -

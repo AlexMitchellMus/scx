@@ -959,4 +959,50 @@ mod tests {
             Ivl::new(-1.0, 1.0)
         );
     }
+
+    /// Row PF2067: the one-ulp outward operations enclose a true value that rounds away. A
+    /// product or quotient that underflows to 0 keeps the true value (2^-1200, its sign
+    /// either way) strictly inside a widened interval about 0; a sum or product that
+    /// overflows is the whole line, which holds the true value past `f64::MAX`.
+    #[test]
+    fn the_ulp_operations_enclose_what_rounds_to_zero_or_overflows() {
+        let tiny = Ivl::from(crate::fmath::powi(2.0, -600));
+        let huge = Ivl::from(crate::fmath::powi(2.0, 600));
+        let holds_zero_side = |x: Ivl, positive: bool| {
+            if positive {
+                x.lo <= 0.0 && x.hi > 0.0
+            } else {
+                x.lo < 0.0 && x.hi >= 0.0
+            }
+        };
+        let neg_tiny = Ivl::from(-crate::fmath::powi(2.0, -600));
+        // 2^-600 * 2^-600 = 2^-1200, below the least subnormal: the product rounds to 0
+        assert!(
+            holds_zero_side(tiny.mul_ulp(tiny), true),
+            "{:?}",
+            tiny.mul_ulp(tiny)
+        );
+        assert!(holds_zero_side(neg_tiny.mul_ulp(tiny), false));
+        assert!(holds_zero_side(tiny.mul_ulp(neg_tiny), false));
+        assert!(holds_zero_side(neg_tiny.mul_ulp(neg_tiny), true));
+        // 2^-600 / 2^600 = 2^-1200 too
+        assert!(
+            holds_zero_side(tiny.div_ulp(huge), true),
+            "{:?}",
+            tiny.div_ulp(huge)
+        );
+        assert!(holds_zero_side(neg_tiny.div_ulp(huge), false));
+        let max = Ivl::from(f64::MAX);
+        let whole = Ivl::whole();
+        // f64::MAX + f64::MAX, -f64::MAX * 2 and f64::MAX / 0.5 overflow
+        assert_eq!(max.add_ulp(max), whole);
+        assert_eq!(Ivl::from(-f64::MAX).add_ulp(Ivl::from(-f64::MAX)), whole);
+        assert_eq!(Ivl::from(-f64::MAX).mul_ulp(Ivl::from(2.0)), whole);
+        assert_eq!(max.mul_ulp(max), whole);
+        assert_eq!(max.div_ulp(Ivl::from(0.5)), whole);
+        // an interval reaching f64::MAX overflows only at that end, and is still the whole
+        // line, never a bound that excludes the true sum
+        let reach = Ivl::new(1.0, f64::MAX);
+        assert_eq!(reach.add_ulp(reach), whole);
+    }
 }

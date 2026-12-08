@@ -282,3 +282,134 @@ fn a_roof_lens_kept_shells_to_the_truth() {
     assert!((v - pin).abs() <= 1e-9 * pin, "{v} against the pin's {pin}");
     assert_eq!(done.faces().len(), 8);
 }
+
+/// ledger-offset-48: lenses whose neighbours are a plane and a spline (`loft_notch_lens`: the
+/// loft's top rim notched by a cylinder along `y`; `loft_flat_lens`: the rim cut by the plane
+/// `z - x = 29`). Shelled closed by `d`, short of the lens's event both build as the pin's
+/// (303f928276, within 6e-8: the loft's offset is a fitted net on both sides); past it the pin
+/// refuses (`EdgeVanishes`: its empty-lens route never runs) and scx refuses `TopologyChanges`
+/// (`scx_offset::lens` reads no plane-spline meet): parity. The true shell past the event is
+/// PF2128 (tier L), docs/12 `spline-rim-lens-shell-refused`.
+#[test]
+fn lenses_off_a_loft_rim_shell_as_the_pin() {
+    let doc = Document::default();
+    for (name, pins, past) in [
+        (
+            "loft_notch_lens",
+            &[(1.0, 1801.773623903372), (2.8, 4242.685322741786)][..],
+            &[2.9][..],
+        ),
+        (
+            "loft_flat_lens",
+            &[(1.0, 1804.647225934965), (1.7, 2871.224304035576)][..],
+            &[1.8][..],
+        ),
+    ] {
+        let body = opened(name);
+        assert_eq!(body.faces().len(), 4, "{name}");
+        for &(d, pin) in pins {
+            let done = shell(&body, d);
+            let v = vol(&done);
+            assert!(
+                (v - pin).abs() <= 1e-7 * pin,
+                "{name} {d}: {v} against the pin's {pin}"
+            );
+            assert_eq!(done.faces().len(), 8, "{name} {d}");
+        }
+        for &d in past {
+            let r = scx_offset::shell(
+                &body,
+                &[],
+                Length::from_mm(-d),
+                Join::Extend,
+                &mut PlainCx::new().cx(&doc),
+            );
+            assert!(
+                matches!(
+                    r,
+                    Err(scx_offset::OffsetError::Unsupported(
+                        scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{name} {d}: {:?}",
+                r.map(|_| ())
+            );
+        }
+    }
+}
+
+/// ledger-offset-48: a 20 mm cube whose top edge along `y` is notched by the ball of radius 2
+/// about `(21, 10, 21)` (a lens whose neighbours meet in a line), shelled closed by `d`. The
+/// pin refuses 0.5 (`VoidsTouch`) and 1.5 to 3 (`LoopGapUncertified`; docs/12
+/// `box-edge-ball-notch-shell-refused`). It builds 1 and 1.4, and scx matches it to 1e-12
+/// there. scx builds every `d` to the truth: the cube less the inward cavity, the cube
+/// `[d, 20 - d]³` less the grown ball. Past the lens's event (`√2 (1 + d) >= 2 + d`, so
+/// `d >= √2`) the cavity is the whole cube (13 faces). At 0.5 the ball cuts 0.198676626 from
+/// it (a quadrature of the ball past the two planes).
+#[test]
+fn a_box_edge_notched_by_a_ball_shells_to_the_truth() {
+    let body = opened("box_edge_ball_notch");
+    assert_eq!(body.faces().len(), 7);
+    let whole = vol(&body);
+    let doc = Document::default();
+    for (d, want, bar, faces) in [
+        (0.5, whole - ((19.0 * 19.0 * 19.0) - 0.198676626), 1e-9, 14),
+        (1.0, 2167.528889214436, 1e-12, 14),
+        (1.4, 2911.049736658261, 1e-12, 14),
+        (1.5, whole - (17.0 * 17.0 * 17.0), 1e-12, 13),
+        (2.0, whole - (16.0 * 16.0 * 16.0), 1e-12, 13),
+        (3.0, whole - (14.0 * 14.0 * 14.0), 1e-12, 13),
+    ] {
+        let done = shell(&body, d);
+        let v = vol(&done);
+        assert!((v - want).abs() <= bar * want, "{d}: {v} against {want}");
+        assert_eq!(done.faces().len(), faces, "{d}");
+        let class = scx_check::check(&done, &mut PlainCx::new().cx(&doc), Scope::Full)
+            .unwrap()
+            .class;
+        assert_eq!(class, Class::Solid, "{d}");
+    }
+}
+
+/// ledger-offset-48: steps between pieces of one surface other than those `scx_local`'s step
+/// builds. `blob_split_side`: a closed C1 cubic NURBS blob (area 109.45) extruded 10, imprinted
+/// at `z = 5`, so its side is two pieces of one spline. `torus_split_off_crest`: the torus of
+/// major radius 20 and minor radius 5 imprinted at `z = 2`, so it is split off its crest. The
+/// pin (303f928276) refuses to offset any of those pieces by 1 or -1 (`ReachUncertified`), and
+/// scx refuses `TopologyChanges`: parity, PF2129 (tier L), docs/12
+/// `split-spline-face-offset-refused`. The blob's
+/// caps build in both, at `1094.5 ± 109.45`.
+#[test]
+fn steps_between_spline_or_torus_pieces_refuse_as_the_pin() {
+    let doc = Document::default();
+    for name in ["blob_split_side", "torus_split_off_crest"] {
+        let body = opened(name);
+        for f in body.faces() {
+            for d in [1.0, -1.0] {
+                let r = scx_offset::offset_faces(
+                    &body,
+                    &[(f.id(), Length::from_mm(d))],
+                    Join::Extend,
+                    &mut PlainCx::new().cx(&doc),
+                );
+                if matches!(f.surface(), scx_surface::Surface::Plane(_)) {
+                    let v = vol(&r.unwrap().body);
+                    let want = 1094.5 + 109.45 * d;
+                    assert!((v - want).abs() <= 1e-12 * want, "{name} {d}: {v}");
+                } else {
+                    assert!(
+                        matches!(
+                            r,
+                            Err(scx_offset::OffsetError::Unsupported(
+                                scx_offset::OffsetUnsupported::TopologyChanges { .. }
+                            ))
+                        ),
+                        "{name} {:?} {d}: {:?}",
+                        f.id(),
+                        r.map(|_| ())
+                    );
+                }
+            }
+        }
+    }
+}

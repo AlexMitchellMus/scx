@@ -343,6 +343,24 @@ pub enum TraceError {
         /// The face the ball rolls on onto.
         face: FaceId,
     },
+    /// A rail of closed chain `edge` leaves its face partway across `boundary`, a slight
+    /// crease onto `face` ([`crate::Leave`]'s `slight`, row `PF2075`, the pin's #17105): the
+    /// ball rolls over the crease, its centre swinging by `gap` (the ball's size times the
+    /// faces' turn there). Past the zone `zone` that swing is a piece the ball rolls on the
+    /// crease edge (row `PF2115`), not built; within it the crossing would be a roll-on whose
+    /// pieces go once round the closed chain, also not built. Returned by [`crate::plan`].
+    CreaseOnClosed {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The crease.
+        boundary: EdgeId,
+        /// The face across it.
+        face: FaceId,
+        /// The ball's swing over the crease (mm).
+        gap: f64,
+        /// The body's zone (mm).
+        zone: f64,
+    },
     /// A rail rolls on across smooth seam `boundary` at the chain's end, where the chain's
     /// last edge `edge` runs on smoothly into edge `next`, which no ask names (the pin's
     /// refusal of a chain cut short of its tangent chain, 1207): the ball would have to run
@@ -416,7 +434,8 @@ impl TraceError {
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
             | Self::JoinUncrossed { .. }
-            | Self::RollOn { .. } => ErrorKind::Unsupported,
+            | Self::RollOn { .. }
+            | Self::CreaseOnClosed { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Foot(cause) => cause.kind(),
@@ -485,6 +504,7 @@ impl TraceError {
             Self::Grazing { .. } => "trace_grazing",
             Self::Undecided { .. } => "trace_undecided",
             Self::RollOn { .. } => "trace_roll_on",
+            Self::CreaseOnClosed { .. } => "trace_crease_on_closed",
             Self::ContinuesTangentially { .. } => "trace_continues_tangentially",
             Self::Support { .. } => "trace_support",
             Self::Exhausted(_) => "trace_exhausted",
@@ -640,6 +660,18 @@ impl fmt::Display for TraceError {
                 f,
                 "the rail along the edge crosses the boundary edge and rolls on onto \
                  the face: the roll-on piece is not built"
+            ),
+            Self::CreaseOnClosed { gap, zone, .. } if gap > zone => write!(
+                f,
+                "the rail along the closed edge rolls over a slight crease of the boundary \
+                 edge: the ball swings by {gap} there, past the zone {zone}, and its piece on \
+                 the crease edge is not built"
+            ),
+            Self::CreaseOnClosed { gap, .. } => write!(
+                f,
+                "the rail along the closed edge rolls over a slight crease of the boundary \
+                 edge (the ball swings by {gap}, within the zone): its roll-on round the \
+                 closed edge is not built"
             ),
             Self::ContinuesTangentially { .. } => write!(
                 f,
