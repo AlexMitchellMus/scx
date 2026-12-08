@@ -61187,3 +61187,26 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - slow-downs: the size is now Welzl over the body's vertices (expected O(n), a few passes)
   once per matched or iso fill, where it was one box pass; not measured in instructions (the
   fill itself is orders of magnitude larger).
+
+## ledger-fill-2 slice 2 as built (12-06, area-ledger-fill2-2): PF1845, the strip at a leg as high as the web is proved
+
+- **Mapping.** pin `FootBlend::strip_off_face` -> `scx_weld::foot::proof::strip::Joint::strip_pair`
+  (already ported; one test changed). A pair of pieces is now cleared where every point of the
+  edge's piece is farther than `z − η` (the band's far side) from the joint's piece, where the pin
+  clears at `z`. Both bounds prove the pair out of the band; the later test on the same pair
+  already used `z − η`.
+- **Why.** The fit search for the toe-less station tries 3, the web's height. scx's plane is
+  unbounded, so `leg_fit` returns 6 and the halving tries 3 next. The pin's bounded plane gives it
+  3 to start from. At 3, the web's top edge lies at exactly the leg. Where an edge piece and a
+  joint piece meet at one dyadic end, rounding puts the distance's lower bound at
+  2.999999999999991. That is never above 3, so the pieces were halved down to rounding and the
+  strip was left not proved (`Strip::Unproved`). The search then stopped at
+  `hi − lo <= strip_margin` with 2.99414.
+- **Answers.** `a_station_with_no_toe_names_the_leg_that_fits` now names 3 less the face slack
+  (the pin's answer, within 1e-5). It was ignored for PF1845 and now runs.
+- **Tests.** Un-ignored that one. Added: none. Removed: none. Every scx-weld test passes as before
+  (the PF1858 ignore is unchanged).
+- ledger: `FootBlend::strip_off_face` stays ported; its note records the `z − η` clear.
+- sampled: none. retries: none. slow-downs: none (the clear test is the same compare against a
+  smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
+  this). pin-shape: none.
