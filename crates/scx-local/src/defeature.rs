@@ -50,8 +50,11 @@
 //! the orientation check's volume sign before the finish). That body is [`Separated::filled`],
 //! and a base closed by it ([`Rebuild::FromFeature`]) is the body with the hollow added.
 //!
-//! Not ported: per-loop rebuild types (PF1184); crossing patches joined
-//! (`trimmed_crossing_base_patches`, `join_patches`).
+//! A loop may close otherwise than the feature's rebuild says ([`Feature::loop_closed_by`], the
+//! pin's per-loop `base_rb_type`): capped or run on, under a gap closed either way.
+//!
+//! Not ported (PF1184): a per-loop `None` or `FromOtherBrep`, per-loop feature rebuild types,
+//! and crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +83,10 @@ pub struct Feature {
     pub reach: Option<Length>,
     /// How the feature's own body ([`separate`]) is closed, the pin's `feature_rb_type`.
     pub body: FeatureBody,
+    /// Loops closed otherwise than [`Self::rebuild`] says, each named by one of its edges
+    /// (the pin's per-loop `base_rb_type`, `add_feature_with_loops`, `set_base_rb_types`):
+    /// [`Feature::loop_closed_by`].
+    pub loops: Vec<(EdgeId, Rebuild)>,
 }
 
 /// How a feature's own body is closed (the pin's `feature_rb_type`), for [`separate`].
@@ -116,6 +123,7 @@ impl Feature {
             rebuild: Rebuild::Extend,
             reach: None,
             body: FeatureBody::FromBase,
+            loops: Vec::new(),
         }
     }
 
@@ -127,7 +135,22 @@ impl Feature {
             rebuild: Rebuild::PlanarCap,
             reach: None,
             body: FeatureBody::FromBase,
+            loops: Vec::new(),
         }
+    }
+
+    /// This feature with the gap cycle holding `edge` (one of its loop edges) closed as
+    /// `rebuild` says, whatever [`Self::rebuild`] says for the others: the pin's per-loop
+    /// rebuild type (`add_feature_with_loops`, `set_base_rb_types`). A loop may be capped
+    /// ([`Rebuild::PlanarCap`]) or run on ([`Rebuild::Extend`]) under a gap closed either way;
+    /// the pin's per-loop `None` and `FromOtherBrep` are owed (PF1184,
+    /// [`DeleteUnsupported::LoopRebuild`](crate::delete::DeleteUnsupported::LoopRebuild)).
+    /// An edge on no gap cycle is refused ([`DeleteRefusal::NotALoopEdge`]), as are two edges
+    /// of one cycle given different rebuilds ([`DeleteRefusal::LoopRebuildsDiffer`]).
+    #[must_use]
+    pub fn loop_closed_by(mut self, edge: EdgeId, rebuild: Rebuild) -> Self {
+        self.loops.push((edge, rebuild));
+        self
     }
 
     /// This feature with its neighbours grown at most `reach`.
@@ -198,6 +221,7 @@ impl Feature {
             rebuild,
             reach: None,
             body: FeatureBody::FromBase,
+            loops: Vec::new(),
         })
     }
 }
@@ -335,7 +359,17 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
 fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError> {
     if feature.rebuild != Rebuild::FromFeature {
         let (reach, strict) = reach_of(body, feature);
-        return delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx);
+        return delete_by(
+            body,
+            &feature.faces,
+            &reach,
+            strict,
+            (feature.rebuild, &feature.loops),
+            cx,
+        );
+    }
+    if let Some(&(edge, _)) = feature.loops.first() {
+        return Err(crate::delete::DeleteUnsupported::LoopRebuild { edge }.into());
     }
     let (own, op) = match own_closed(body, feature, Rebuild::Extend, cx)? {
         Own::Stood(own) => (own, BooleanOp::Subtract),
@@ -395,7 +429,15 @@ fn own_closed(
     if let Some(r) = r {
         reach = neighbours(body, &rest, r);
     }
-    let (done, turned) = delete_facing(body, &rest, &reach, strict, rebuild, Facing::Either, cx)?;
+    let (done, turned) = delete_facing(
+        body,
+        &rest,
+        &reach,
+        strict,
+        (rebuild, &[]),
+        Facing::Either,
+        cx,
+    )?;
     Ok(if turned {
         Own::Hollow(done.body)
     } else {
