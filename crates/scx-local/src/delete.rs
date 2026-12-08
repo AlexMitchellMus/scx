@@ -982,9 +982,10 @@ fn plan(
             if clear.contains(&f) {
                 continue;
             }
-            let surface = body.face(f).ok_or_else(|| absent(f.into()))?.surface();
+            let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+            let surface = face.surface();
             if misses_boxes(surface, held, &reached, work.tol)
-                || added.band.is_some_and(|b| b.misses(surface, work.tol))
+                || added.band.is_some_and(|b| b.clears(face, work.tol))
             {
                 clear.insert(f);
             } else if let Some(rests) = clears(body, f, cycles, gone, (held, &hull), work.tol)? {
@@ -1342,7 +1343,7 @@ fn patch_meets(
             // floor's plane far outside the round between the floor and a boss on it).
             if (on_in_hull || (wide && both) || ball_meets(body, f, c, (held, gaps), tol)?)
                 && !pieces.is_some_and(|p| misses_boxes(face.surface(), held, p, tol))
-                && !band.is_some_and(|b| b.misses(face.surface(), tol))
+                && !band.is_some_and(|b| b.clears(face, tol))
             {
                 return Ok(Some((at, DeleteRefusal::PatchIntersectsFace { face: f })));
             }
@@ -2105,6 +2106,50 @@ impl Band {
             _ => return false,
         };
         d.is_finite() && (d + r < self.lo - tol || d - r > self.hi + tol)
+    }
+
+    /// Whether `face` keeps out of the band by more than `tol`: its surface does
+    /// ([`Self::misses`]), or it is a NURBS or procedural face lying wholly inside `lo`
+    /// ([`Self::net_inside`] over its uv box): a bore whose wall is a NURBS cylinder, as the
+    /// #24675 frustum drilled by a NURBS-sided hole has.
+    fn clears(&self, face: scx_brep::Face<'_>, tol: f64) -> bool {
+        let s = face.surface();
+        self.misses(s, tol)
+            || face
+                .uv_box()
+                .is_some_and(|over| self.net_inside(s, over, tol))
+    }
+
+    /// Whether NURBS or procedural `surface` over `over` lies wholly inside `lo` by more than
+    /// `tol`, read on its exact NURBS image there: with every weight positive the surface lies
+    /// in its control points' convex hull, and the distance from the axis is convex, so its
+    /// greatest value over the hull is at a control point. One pass over the control points,
+    /// no search; any other surface is not read here (`false`).
+    fn net_inside(&self, surface: &Surface, over: Extent2d, tol: f64) -> bool {
+        let over = match surface {
+            Surface::Nurbs(n) => over.intersect(n.domain()),
+            Surface::Procedural(_) => Some(crate::blend::one_turn(surface, over)),
+            _ => None,
+        };
+        let Some(image) = over.and_then(|over| surface.to_nurbs(&over).ok()) else {
+            return false;
+        };
+        let positive = |w: &f64| w.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
+        if image
+            .weights()
+            .is_some_and(|w| !w.points().iter().all(positive))
+        {
+            return false;
+        }
+        let mut far = 0.0_f64;
+        for &[x, y, z] in image.points().points() {
+            let r = self.rho(Point3::new(x, y, z));
+            if !r.is_finite() {
+                return false;
+            }
+            far = far.max(r);
+        }
+        far < self.lo - tol
     }
 }
 
