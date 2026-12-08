@@ -136,6 +136,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
 - [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
 - [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
+- [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
 
 **Solver, boxes and queries**
 
@@ -1399,6 +1400,25 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 - Evidence: by reading `nurbs/b_spline_curve/p2.rs` (`calculate_bounding_box_onto`, "if line then recompute from start,end"); the closed form above.
 - Seen: current pin, by reading.
 
+### `fill-point-foot-on-first-grid-patch`
+
+**The general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.**
+
+- Input: the general fill (`fill_iso::iso_fill`, G0 through points) of two loops.
+  - A cylinder's end (radius 10, 20 high) through an 8 x 8 grid of 64 guides on the dome `21 - r^2 / 64`.
+  - A five-sided window in a cylinder of radius 10 through `(10.5, 0, 20)`, half a millimetre out from the wall at the window's middle.
+- Truth: the distance from each point to the pin's own patches. It is found from the 24 x 24 grid's nearest sample on every patch, followed by Gauss-Newton on that patch, and the least over the patches is taken.
+- solidcore: `nearest` takes the patch of the nearest grid sample, then runs Gauss-Newton only on that patch, clamped to its square.
+  - The dome at 8 x 8 spans: the pin reports a guide 0.119 off its fill, but the fill passes every guide within 2.14e-6 (tolerance 2e-5). The pin halves to 16 x 16 spans (1412 free points against 388) and stops there at 4.23e-6. Its volume is 6401.2360006818.
+  - The window, where the point sits by the centre that all five patches share: the pin's grid sample is the centre, so it takes patch 0. Gauss-Newton there stops on the patch's edge (v = 1), 9.19e-6 from the point. The nearest foot is inside the next patch, 8.83e-6 away. Each round's point row is written at that foot, so the fill differs. Its volume is 12592.1030332365.
+- scx: runs Gauss-Newton on every patch and takes the nearest foot (`scx_make::patch::iso::nearest`, ledger-fill-1).
+  - The dome stops at 8 x 8 spans with every guide within 1.27e-6, volume 6402.5234 (2.0e-4 over the pin's).
+  - The window stops at 2 x 2 spans as the pin does, with the point within 8.75e-6, volume 12591.5468 (4.4e-5 under the pin's).
+  - Each fill passes its points and meets its tolerances. The volumes differ only because a fill through a few points is not unique.
+  - With the pin's `nearest` in scx, the dome came out 6400.828 (6.4e-5 under the pin's) and the pentagon top no longer matched the pin.
+- Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_passes_through_4_and_64_guides`; scx-repair tests/g1_window.rs `a_five_sided_window_patched_through_a_point_at_g0_and_g1` (row PF2022, ledger-fill-2 slice 3, probe of the pin's `iso_fill` printing both feet each round).
+- Seen: pin 303f928276.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -2389,3 +2409,11 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - The truth: the ball rolls from the floor onto the tab's or rib's top edge, as with cylinder ends. The round adds the section `P F Q` less the ball's segment, and each line along the edge crosses the body between the end surfaces: drafted ring 0.2028187763, 0.2765622427, 0.4475091301; ball 6.1037269359, 9.9610568802 (quadrature over the arc, closed form along the edge).
 - The pin: refused.
 - scx: builds each round at the truth to 1e-9 (edge_contact tests, ledger-blend-34 slice 1). Main refused them too (`Unrolled`, `Concave`).
+
+### `torus-rim-notch-shell-refused`
+
+**The pin refuses to shell a torus cut flat and notched on its sharp rim once the offset nears the notch's event, though the shell is a valid solid.** The torus of major radius 20 and minor radius 5 about `z`, less the half-space above `z = 3`, notched on the rim by the ball of radius 2 about `(24, 0, 3)` (ledger-offset-42 slice 1), shelled closed by `d`. The pin (303f928276, probe) builds 0.25 to 0.9 and refuses from 1 (`EdgeVanishes` at 1, `LoopGapUncertified` from 1.5); the same rim notched by the cylinder of radius 2 along `y` refuses from 1 too (`EdgeVanishes`, then `NotManifoldSolid`).
+- The truth: the shell takes away the body's inward offset, the torus of minor radius `5 - d` below `z = 3 - d` less the ball of radius `2 + d`; at `d = 1` its volume left is 3384.2519 (Gauss-Legendre over the torus's section, the ball's angular share in closed form; 80 and 320 panels agree to 4e-4).
+- scx: builds the ball's `d = 1` at 3384.25186, Class::Solid (as main did); refuses 1.25 on (`EndsPassed`) and the cylinder's from 1 (`TopologyChanges`, then `SeamPassed`), where the pin refuses too.
+
+Evidence: scx-difftest t_offset_inputs `lenses_on_a_torus_rim_shell_as_the_pin`.

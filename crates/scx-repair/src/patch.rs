@@ -116,6 +116,7 @@
 
 mod tangency;
 
+use scx_algo::geom::ball::Ball;
 use scx_brep::op::PlainCx;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
@@ -1156,18 +1157,14 @@ fn place_matched(
     let zone = doc.resolution().zone();
     let mut sides = Vec::with_capacity(runs.len());
     // The fill's distance tolerance, the pin's `face_tolerance`: 1e-6 of the body's size, at
-    // least 1e-5 mm (the pin's constants; its size is the vertices' enclosing ball's
-    // diameter, here their box's diagonal, which is no smaller).
-    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    for v in body.vertices() {
-        let p = v.point();
-        for ((l, h), c) in lo.iter_mut().zip(hi.iter_mut()).zip([p.x, p.y, p.z]) {
-            *l = l.min(c);
-            *h = h.max(c);
-        }
-    }
-    let size = Vec3::new(hi[0], hi[1], hi[2]) - Vec3::new(lo[0], lo[1], lo[2]);
-    let size = size.length();
+    // least 1e-5 mm (the pin's constants). The size is the pin's `placed_size`: the diameter
+    // of the vertices' enclosing ball (PF2023), which a rigid motion leaves as it is. A body
+    // with no vertices takes its box's diagonal, as the pin's does.
+    let vertices: Vec<_> = body.vertices().map(scx_brep::Vertex::point).collect();
+    let size = match Ball::enclosing(&vertices) {
+        Some(ball) => ball.diameter(),
+        None => body.bounding_box().map_or(0.0, |b| b.size().length()),
+    };
     let tol = (size * 1e-6).max(1e-5);
     for r in runs {
         let edge = body.edge(r.edge).ok_or_else(defect)?;

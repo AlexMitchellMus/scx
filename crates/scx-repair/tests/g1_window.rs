@@ -150,10 +150,12 @@ fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
         eprintln!("window through a point {g:?}: volume {v} (cylinder {cylinder})");
         assert!(v > cylinder, "{g:?}: {v} against {cylinder}");
         if g == Continuity::G0 {
-            // 4.7e-5 of the volume short of the pin's (0.59 mm^3 over the window): the
-            // patches' control points within 0.14 of the pin's, the same weights and
-            // spaces; not yet explained (the volume moves 0.037 when the fill's tolerance
-            // moves 4%, so a difference in the guide's weight is the first suspect).
+            // 4.4e-5 of the volume short of the pin's (0.56 mm^3 over the window). The point
+            // sits by the centre the five patches share. The pin holds it at a foot on the
+            // edge of the patch of its nearest grid sample, 9.19e-6 off. Here it is held at
+            // its nearest foot, 8.8e-6 off, inside the next patch. So each round's point row
+            // differs, though both fills pass the point
+            // (bug:fill-point-foot-on-first-grid-patch, row PF2022).
             assert!((v - 12_592.103_033_236_5).abs() <= 5e-5 * v, "{v}");
         }
     }
