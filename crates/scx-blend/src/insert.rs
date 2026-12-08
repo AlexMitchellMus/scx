@@ -2621,6 +2621,35 @@ fn blend_seams(
     // #21938 open shaft flat's fits run on into both pieces and cost 522x (round 3.9704) and
     // 748x (chamfer 0.9774) the pin's op, round 3 17.8x, nearly all of it the certified blend
     // net (`scx_surface::blend::net`: `Blend::nurbs`, `system_series`, `certify`)
+    // a mitre's half between two tubes, or a chain whose faces' seams end together: the seams
+    // turned through its end first, so that the run-on below sees one edge (pin #27115,
+    // `seam_pieces::tip_turns`, `across_seams`; row PF2274)
+    // perf: PF2274: the test reads each asked edge's faces once (+<0.01% on a blend it
+    // does not apply to); where it applies, two seam turns and joins before the blend
+    if let Some(off) = crate::seam_pieces::off_mitre_tips(body, asks, cx) {
+        let Blended {
+            done,
+            made,
+            fills,
+            removed,
+        } = blend_run_on(&off.body, &off.asks, opts, cx)?;
+        let changes = off.changes.then(done.changes, &done.body, |o| o);
+        let report = reported(&done.body, done.report.work);
+        return Ok(Blended {
+            removed,
+            ..Blended::new(Done::new(done.body, changes, report), made, fills)
+        });
+    }
+    blend_run_on(body, asks, opts, cx)
+}
+
+/// [`blend_asks`] of `asks` run on across seams' vertices ([`runs_on_across_seams`]).
+fn blend_run_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     match runs_on_across_seams(body, asks)? {
         Some(more) => blend_asks(body, &more, opts, cx),
         None => blend_asks(body, asks, opts, cx),

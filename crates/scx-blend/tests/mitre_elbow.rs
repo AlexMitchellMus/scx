@@ -178,6 +178,12 @@ fn legendre(n: usize) -> Vec<(f64, f64)> {
 /// The truth volume of the elbow of radius `r` and bend `bend` with its joint rounded at
 /// `rho` (the module docs).
 pub(crate) fn truth(r: f64, bend: f64, rho: f64) -> f64 {
+    truth_halves(r, bend, rho, [true, true])
+}
+
+/// [`truth`] with only the halves `rounded` (convex, concave) rounded: the convex half's lens
+/// taken off, the concave half's added, each alone (the module docs).
+pub(crate) fn truth_halves(r: f64, bend: f64, rho: f64, rounded: [bool; 2]) -> f64 {
     let k = fmath::tan(0.5 * bend);
     let (hs, hc) = fmath::sin_cos(0.5 * bend);
     let m = Vec3::new(hs, 0.0, hc);
@@ -220,7 +226,10 @@ pub(crate) fn truth(r: f64, bend: f64, rho: f64) -> f64 {
         let strips = sign * 2.0 * (2.0 * r * r * k * rho);
         (pipe + strips) / 3.0
     };
-    2.0 * PI * r * r * LEG - lens(1.0) + lens(-1.0)
+    let [convex, concave] = rounded;
+    let off = if convex { lens(1.0) } else { 0.0 };
+    let on = if concave { lens(-1.0) } else { 0.0 };
+    2.0 * PI * r * r * LEG - off + on
 }
 
 /// The truth helper against the probe's independent script (complex-step derivatives,
