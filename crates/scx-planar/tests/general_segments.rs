@@ -1008,3 +1008,66 @@ fn an_arcs_conic_pieces_lie_on_it_a_quarter_turn_each_at_most() {
         }
     }
 }
+
+/// The arc of the circle of radius `r` about the origin from angle `-t` to `t`, held as the
+/// rational quadratic of middle weight `w` (`cos t` for the circle's own arc).
+fn held(r: f64, t: f64, w: f64) -> Segment {
+    let (s, c) = fmath::sin_cos(t);
+    Segment::Conic {
+        start: p(r * c, -r * s),
+        apex: p(r / c, 0.0),
+        end: p(r * c, r * s),
+        weight: w,
+    }
+}
+
+// PF2146: a circle's arc held as its rational form (a weight near 1, whose ellipse is not
+// certified, or one kept so by `Segment::rational`) is the arc it is, proved within the zone
+// (the pin's `prism::read::circle_span`), from its start to its end about the circle's centre,
+// counter-clockwise as it turns. Turned round it is the arc the other way. A conic whose weight
+// is not the circle's (an ellipse's arc) and a hyperbola's arc stay the conics they are.
+#[test]
+fn a_conic_that_is_a_circle_s_arc_is_read_as_the_arc() {
+    let zone = Resolution::DEFAULT.zone().mm();
+    for (r, t) in [(10.0, 1e-3), (10.0, 0.05), (3.0, PI / 3.0), (250.0, 1.2)] {
+        let conic = held(r, t, fmath::cos(t));
+        let Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } = conic.exact_form(zone)
+        else {
+            panic!("{r} {t}: {:?}", conic.exact_form(zone));
+        };
+        assert_eq!((start, end), (conic.start(), conic.end()));
+        assert_eq!(sense, Sense::Forward);
+        assert!(centre.distance(p(0.0, 0.0)) < 1e-9 * r, "{centre:?}");
+        let Segment::Conic {
+            start,
+            apex,
+            end,
+            weight,
+        } = conic
+        else {
+            unreachable!()
+        };
+        let back = Segment::Conic {
+            start: end,
+            apex,
+            end: start,
+            weight,
+        };
+        assert!(matches!(
+            back.exact_form(zone),
+            Segment::Arc {
+                sense: Sense::Reversed,
+                ..
+            }
+        ));
+    }
+    let ellipse = held(3.0, PI / 3.0, 0.7);
+    assert_eq!(ellipse.exact_form(zone), ellipse);
+    let hyperbola = held(3.0, PI / 3.0, 1.5);
+    assert_eq!(hyperbola.exact_form(zone), hyperbola);
+}
