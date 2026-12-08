@@ -62397,6 +62397,19 @@ The left parts of the `empty_lens` and step-wall rows were probed on the pin (30
 - No code changed. sampled: none. retries: none. slow-downs: none (no code). pin-shape: none.
 - `edgeuse_across_collapsed_face` stays parked until scx-blend builds the rounded spline prism.
 
+## ssi42 port slice 1 as built (12-06, area-ssi42-1): PF1578 the screw wall's uv-line pcurve
+
+**Pin.** `procedural_sweep::cylinder_section::intersect` (#23611) returns, with each helix where a screw wall meets a coaxial cylinder, the wall's iso line as its uv curve (`uv_iso_curve: true`), so the flank's trim is a two-point line; the pin's test `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices` (solidcore-ops sweep.rs) asserts at least two such trims.
+
+**Finding: already covered, no code change.** `scx_ssi::analytic::screw::screw_cylinder` gives the curve only (63 §4.2), and the writer's `scx_surface::pcurve_standing` turns it into the row's uv line through its procedural iso branch (PF1135): a `Curve2::Line` on the flank, not a fit. The traced cases reach it: the PF970 thread on the shank (flank against the runout cylinder, radius 3.3234..., one root, one helix per pair) and the #23611 grooved rod (radius 4.2). The pin's wall is its net, so its line is exact; scx's wall is the screw's definition, which the net follows within `Screw::approx` (the lift is approximated, the rotation exact), so the line lifts onto the helix within that and the use records it certified (`PcurveOnSurface`, 4.7098834e-6 here, the wall's bound plus 2e-14 rounding). That is the true gap between the helix and the wall, not a looser answer: claiming it exact would be wrong. The other screw cases the pin's section answers are the same in scx (straight-span profile, crossing angle, coaxial within 1e-3 tol, whole-turn cylinder); scx also takes walls of less than a turn (beyond-pin, PF19-a4).
+
+| pin | scx |
+|---|---|
+| `cylinder_section::intersect`'s `uv_iso_curve` per helix | `scx_surface::pcurve_standing` procedural iso branch (PF1135), on the writer's call; certified within the wall's bound |
+
+**Tests.** Pin `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices`: its volume and helix parts were ported (`scx-make` `screw_boolean::a_grooved_rod_meets_the_flanks_along_exact_helices`); its straight-trim part is ported now in the same test (each flank use of a rod helix is a `Curve2::Line`, its recorded bound within the wall's, the line lifting onto the helix within it at 65 points; at least two). Also covered: `screw_boolean::a_knurled_cap_unites_with_its_inner_thread` (PF104 note). Removed: none.
+
+retries: none. sampled: none. slow-downs: none (test and docs only). solidcore bugs: none. pin-shape: none. Ledger: `cylinder_section::intersect` note extended.
 ## ledger-ssi-20 slice 4 as built (12-06, area-ledger-ssi20-4): the ulp operations at underflow and overflow (PF2067, tests only)
 
 - Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
