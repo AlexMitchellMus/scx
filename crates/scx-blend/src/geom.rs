@@ -1845,11 +1845,15 @@ fn ready(
     // of the trace's bracket where it met its face's boundary, else the traced end
     let mut runs = run.rails();
     // a closed edge's rail that met its face's boundary with no leave across it met the
-    // face's own seam
+    // face's own seam; one that ends at a roll-on's seam (row PF2075, a piece round a closed
+    // chain) ends at its crossing there
     if verts.0 == verts.1 {
         for (j, (traced, face)) in run.ends().iter().zip(run.faces()).enumerate() {
             for (end, at) in traced.iter().enumerate() {
-                if matches!(at, TraceEnd::Boundary { .. }) && leave(j, end).is_none() {
+                if matches!(at, TraceEnd::Boundary { .. })
+                    && leave(j, end).is_none()
+                    && seams.get(end).is_none_or(Option::is_none)
+                {
                     return Err(GeomError::AtSeam { edge: e, face });
                 }
             }

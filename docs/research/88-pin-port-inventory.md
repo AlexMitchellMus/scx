@@ -62566,6 +62566,13 @@ sampled: none. retries: none (an earlier ask of the existing `off_surface` decis
 - **Tests** (scx-make `sweep_selected::`, 1): `a_sphere_cap_with_a_pole_slid_one_way_fills_its_sweep`: the cap of a sphere of radius 2 above y = 1 (pole at (0, 2, 0)) slid by (0, 3, 0) and (1, 4, 0.5) has 2 solid regions and the volume `5 pi / 3 + 3 pi v.y` (the cap and the cylinder of its rim disc), with only NotSolid findings in the Full check; slid by (3, 0, 0) it is refused `CurvedSlide`. Removed: none.
 - **Ledger:** `non_manifold_sweep` stays partial; left: a poled face cut on its characteristic, a torus/NURBS/procedural face.
 - sampled: none. retries: none. slow-downs: none (a face that was refused now builds; no added work on faces that built before). solidcore bugs: none probed. pin-shape: none.
+
+## ledger-sweep-15 slice 3 as built (12-06, area-ledger-sweep15-3): a torus face slid along its axis
+
+- **Torus along its axis** (`scx_make::sweep_selected::slid_across`): a torus face (ring or horn) slid along its axis was refused `Surface`. A line along the axis meets the torus up to four times, but `n . z` has the sign of the point's height above the equators' plane, so a face where `v . n` keeps one sign lies in one half, and each half is a graph over the annulus `R - r <= rho <= R + r`, met once by such a line. Proved one way by `normal_angle_over` as for the quadrics, the face sweeps one piece (`moved_piece`); otherwise it is cut on the equators' plane (the pin's `characteristic` for a torus slid along its axis, `sweep_envelope::torus_tools`' first arm) and each half sweeps its own solid (`cut_pieces`). The walls are cylinders (parallels and equators slid along their axis) and planes (meridian circles slid in their plane), which `met_wall` already passes. A torus slid square to its axis (two tools) or aslant (none) stays `Surface` by name.
+- **Tests** (scx-make `sweep_selected::`, 2 added, 1 changed): `a_torus_slid_along_its_axis_is_cut_on_its_equators` (R 10, r 2, by +5 and -3: `2 pi^2 R r^2 + 4 pi R r |h|`, only NotSolid findings), `a_half_torus_slid_along_its_axis_fills_its_sweep` (the upper half tube over its annulus, by +3: `pi^2 R r^2 + 4 pi R r h`; by -3, past its height, the prism alone). `a_curved_face_slid_not_one_way_is_named` now asks a torus slid aslant and square to its axis for `Surface` (it asked one slid along its axis, which now builds). Removed: none.
+- **Ledger:** `non_manifold_sweep` stays partial; left: a poled face cut on its characteristic, a torus slid square to its axis or aslant, NURBS/procedural faces.
+- sampled: none. retries: none. slow-downs: none (faces that were refused now build; no added work on faces that built before). solidcore bugs: none probed. pin-shape: none.
 ## repin-make-1 slice 2 as built (12-06, area-repin3-make-2): PF2092, the tangent chain with ChainAngles and crease closings (repin3)
 
 - **Mapping.** pin (ba1011fe0d, #27683) `solidcore::query::tangent_edge::edge_walk` with `ChainAngles { join, smooth, stop_where_creases_close }` -> `scx_bodyq::tangent_edge_chain(.., ChainAngles, ..)` (the angles struct is ported whole; `ChainAngles::one(a)` is the pin's `tangent_chain` with one angle and no stop). `same_faces`, `between_curved` -> private helpers in `edge_chain.rs`. `crease_closings` -> `scx_bodyq::crease_closings` (whole). `faces_touch` -> `crease::faces_touch` (crate private). `edge_turn::cylinders_touch` -> `scx_bodyq::cylinders_touch` (from two `Cylinder`s, so it returns `bool`: the pin's `None` arms are frames that scx's `Cylinder` cannot hold). `tangent_edge::crease_turns` -> `scx_bodyq::crease_turns` (whole, sampled: `Owed::CreaseTurns`). The face normal read of `convex_on` is factored out as `joint::natural_normal` so `faces_touch` and `convex_on` read the same normal.
@@ -62741,3 +62748,130 @@ No pin function: this is an scx-only HLR capability (area hlr has no open ledger
 - Tests: new scx-brep `a_joint_along_both_directions_holds_by_its_displacement` (a unit patch, budget 1e-5: a joint of 6e-6 along both directions, 8.5e-6 in 3-D, holds though the speeds sum to 1.2e-5; 8e-6 each does not; a joint along one direction holds to the budget and no further; fails on slice 1). No test removed.
 
 sampled: none. retries: none. slow-downs: none measured (above); added work is one interval enclosure of the surface's first partials per joint whose speeds' sum is over the budget and whose lifted points are within it. solidcore bugs: none. pin-shape: none.
+## ledger-blend-82 port slice 1 as built (12-06, area-ledger-blend82-1): PF2075, a closed round rolled over slight creases
+
+- **Case.** pt-59fe: the r 1 foot round of a boss on a lofted hull (see the ledger-blend-78 section above). The closed foot edge 34 crosses the loft joints 31 and 33, where the normals part by up to 6.27e-6 rad. Each swing r * theta is within the body's zone, so per the 12-08 ruling the route is the closed-chain roll-on.
+- **The first ball across the crease** (`trace::roll_on::over_crease`).
+  - The piece's first ball is not accepted at tol + swing.
+  - It is predicted from the run's last ball: the centre moves along `w = unit(n_kept x spine)` until it is r from the new face's tangent plane at the crossing. The kept foot moves with it, and the new foot is the centre less r along the new face's normal.
+  - The traced first ball must match that prediction within tol + both balls' bounds, as for any roll-on.
+  - The swing stays the certified quantity on the `Crossing`, and `r * theta <= zone` is still the roll-on condition (past it `CreaseOnClosed`, PF2115).
+  - On pt-59fe the prediction meets the traced ball to 5e-13 at the centre and 2e-7 at the feet. The tolerance there is 5e-6.
+- **The insert** (`Insert::creased_ring`, `notch_at`, `ring_on`, `reloop`). The five round faces (the run and four pieces) write themselves.
+  - `notch_at`: each crease edge (31, 33) is cut at the two rail crossings. Its middle goes, and the cuts become the rail vertices.
+  - `ring_on`: on the boss the closed rail replaces the edge's use. The boss seam is cut at the ring.
+  - `reloop`: the hull top face 10, crossed off by the rail pieces and back on, is re-looped from its own uses and the pieces. It gives two outer loops, so the face splits in two.
+  - Creased pieces go to the free pieces, not the immediate splice (PF1002).
+- **Pin -> scx.**
+  - `p3::FilletBrep::re_calc_fillet_geom_through` -> `trace::roll_on::chained` + `over_crease` (the rollover arm).
+  - `p3::FilletBrep::topology_split` -> `insert::Insert::creased_ring` (the rollover split).
+  - `p3::seam_wrap_start`: not needed. The halves are traced from the run's ends to the seam vertex, so no piece crosses the spine's seam.
+- **Result.** pt-59fe builds: V 72846.309581 vs the pin's 72846.309665 (1.2e-9 relative), 5 round faces as the pin, and contract clean. The count file row moves to `built - pin=built`.
+- **Tests.** Added `t_fillets::a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two`. It checks the pin test's assertions: the contract, faces = before + made + 1, added volume in [5.3, 10.3], the made faces' boxes, and V within 1e-8 of the pin. Removed: none.
+- **Cost.** On pt-59fe the op takes 141.0e9 instructions:u against the pin's 27.6e9 on the same host (5.1x). Nearly all of it is the certified series of the five faces' nets (`scx_surface::blend::net`), which is existing code; the new insert code does not show in the profile. SD218 replaces SD216 (the refusal's +0.91%).
+- sampled: none. retries: none. slow-downs: SD218 (`// perf:` at the `creased_ring` call). solidcore bugs: none. pin-shape: none.
+### PF2131 as built (12-06, sc-eef-bore-2 slice 1)
+
+**Case.** An R20 cylinder (`z` 0..50) less an R0.8 bore along `x` on its axis at `z = 25`, both seams turned 3.6768 rad. On main the boolean's body failed the full check with `Undecided::RadialOrder { why: Exhausted }` on the far rim.
+
+**Cause.** The check was right; the body was the problem. The far rim was 4,227 straight chords (a triple knot at every vertex, so every vertex is a kink). The radial-order certificate correctly certifies each run between kinks on its own, which needs more pieces than `MAX_PIECES` (4096). The rim was written as chords because the field path's march proof (`march::through`) refused it as `Uncertified`, so the dense cubic wrote it, then fell back to chords. The march refused because `certify` had cut a span at a knot line of the bore's NURBS form (a quarter-arc joint) where the corrector's cut lay within the resolution (1e-5) of an inner vertex. It then moved only that vertex's parameter onto the line. That left the vertex's point 9.7e-6 off the bore, far past the residual's bar (6.25e-7), so no split could prove its spans. `on_line` already warned about this kind of move ("a wider move (up to the resolution) would leave the vertex off the intersection"), but the cut-within-resolution branch still made it.
+
+**Fix** (`scx-ssi` `general/march/certify.rs`, `March::certify`). When the corrector solves such a cut, an inner vertex that is not a node is replaced by the solved cut itself, so its point, parameter and tangent all lie on the line together. A run's ends and a vertex found by `on_line` (a rounding off the line) behave as before. A vertex already exactly on a knot line is not replaced either (`on_a_line`): two lines within the resolution would otherwise trade it back and forth for ever. Both rims are now the march's C1 cubics: 110 spans each, bounds 2.2e-7 and 4.9e-7.
+
+**Pin.** A pin probe (`make_cylinder` + `transform` + `boolean` + `check(All)`) gives a valid body for this case and for all 288 cases of the sweep below. The pin's own radial check reads one parameter (74 §3.4).
+
+**Sweep.** 24 seam turns from 3.6768 (steps of 2pi/24) x bore radius {0.8, 2.5, 5} x offsets {(0,0), (7,0), (0,3.3), (7,3.3)} (`cross_bore::bore_sweep_passes_the_full_check`, ignored, run by hand). On the branch, 287 of 288 pass. The one that fails: seam 5.2476, rb 0.8, offset (7, 0). The boolean refuses `SsiPair Cylinder x Cylinder Uncertified`, the same on main. The field run handed to the march has vertices whose chord runs against their tangents near the bore's seam. This is PF2135 (tier P): the pin builds it.
+
+**Cost** (boolean op alone, `instructions:u`, best of 3, one core). PF2131 case: main 1257.0M, branch 251.4M (0.20x). Five other bores, each within 0.003% of main: (0.6131, 3, 0) 321.26M/321.25M; (0.013, 2.5, 7) 347.78M/347.77M; (3.154, 0.8, 0) 289.76M/289.76M; (4.725, 2.5, 7) 348.29M/348.28M; (1.0, 5, 0) 545.27M/545.25M.
+
+**Tests.** Added `cross_bore::a_thin_bore_with_its_seams_turned_keeps_its_rims_smooth` (full check and contract; every NURBS edge under 400 spans). Added `cross_bore::bore_sweep_passes_the_full_check` (ignored sweep). No tests removed. The case is scx-only code (the pin's march is SMLib's), so there are no pin tests to port.
+
+sampled: none. retries: none (the case no longer takes the PF1216 ScxRetry fallback). slow-downs: none. solidcore bugs: none. pin-shape: none. Ledger: no rows (scx's own march).
+## repin-map-1 ledger slice 1 as built (12-08, area-repin-map-1): the ba1011fe0d ledger rows mapped
+
+- **What.** Ledger only (no code). Pin 303f928276 -> ba1011fe0d left 1,152 rows `unmapped` (new pin functions, after repin3's own rows) and 96 rows back at `partial` (body changed by a behaviour PR). Each new function was put under the first-parent merge that wrote most of its lines (git blame at ba1011fe0d), and each PR was judged once for all of its functions. Notes start `repin-map-1 (12-08):` and name the PR.
+- **Moves.** 1,165 rows: unmapped -> not-ported 617, replaced 266, not-needed 148, ported 106, partial 12, duplicate 3 (none left `unmapped`); partial -> ported 13. Rows main changed while this slice ran (RLF1-2, RLF1-3, RLF1-4) were kept as main has them.
+- **The 96 partial rows.** 15 now `ported`: refusal wording only (#26671, #27797), MitreFirst's turn count (#27140, RBL1-1), the tangent walk (#27683, RMK1-2), the drafted ellipse rim (#26881: scx's DraftWall keeps the profile's arc by construction), one guard moved out of `resolve_crossing_loops_of_face` (no behaviour PR), and the drafted and square ends built by RLF1-2 and RLF1-4 (`end_tangents_of` is `LoftEnd::conditioned`; `prepared` and `skin_leaving` make the drafted riders compatible with the sections; `leaves_of`; `loft_sheet`; and the two rows RLF1-4 moved). 81 stay `partial`, each note naming the row or group that holds the change: PF875, PF1049, PF1050, PF1051, PF1271, PF1272, PF1277, PF2087, PF2094, or a new group below.
+- **PF rows already filed.** Functions of PRs with a repin3 row point at it (`not-ported`, target PFxxxx): PF2081-PF2084, PF2087, PF2088, PF2094 (open; PF2083 has slice 1 built, RRP1-1, its rows are left for its later slices to move), and PF875, PF1049-PF1051, PF1272, PF1277, PF1280. Those of done rows are mapped: PF2078 and PF2080 (RLF1-2, RLF1-3, RLF1-4; the `walls_square` vector helpers are scx_num `Vec3`), PF2086 (RBL1-1), PF2092 and PF2093 (RMK1-2/3), PF2091 (#27489: the round walls are scx_make's up-front Axial wall, the section centroid is `loft::section::area_centroid` in closed form, the pin's shared-curve stitch is not needed).
+- **Speed, step and naming PRs.** The pin's own proof stores, content digests and check memos (#27649, #27947, #27706, #27626, #28369, #27658, #26250, #28003 and others) are `not-needed`: scx keeps no such cache. Fixed caps and stall stops (#27181, #27168, #28376, #27167) are replaced by the caller's `Budget`. Refusal wording is PI-core. Two real speed techniques are kept as tier-L groups (speed-loft-match #27066, speed-deform-jet2 #27905).
+- **Groups for the coordinator** (not-ported new functions, and partial rows whose change is not in any row; loc is the pin's function loc, so a partial row counts its whole function). "verify first": the PR's pin tests should be run on scx first (PF2090's parity table will show them), as scx's own design may already give the result. 
+
+| Group | not-ported fns (loc) | partial rows (loc) | total loc | scx home | verify first |
+|---|---|---|---|---|---|
+| PF2083 | 50 (2567) | 0 (0) | 2567 | the PF row | filed |
+| blend-profile-rim | 39 (1252) | 3 (700) | 1952 | scx-blend, scx-nurbs (planar offset) | yes |
+| trace-refit | 35 (1519) | 2 (312) | 1831 | scx-ssi, scx-surface (pcurve fit) | yes |
+| weld-legs | 16 (539) | 6 (898) | 1437 | scx-weld | yes |
+| repair-rollback | 18 (494) | 8 (732) | 1226 | scx-repair heal | yes |
+| blend-elbow-halves | 25 (1000) | 3 (189) | 1189 | scx-blend, scx-bodyq, scx-record history | yes |
+| make-loft-sweep-fixes | 10 (256) | 6 (912) | 1168 | scx-make | yes |
+| PF1272 | 7 (65) | 5 (1011) | 1076 | the PF row | filed |
+| boundary-3side | 2 (24) | 2 (1023) | 1047 | scx-surfacing (network) | yes |
+| forms-region-prepare | 27 (1016) | 0 (0) | 1016 | scx-forms (new view_queries::native_face, over scx_brep face and trims) | yes |
+| blend-setback-certify | 0 (0) | 4 (914) | 914 | scx-blend planar_fill | yes |
+| ssi-curve-kind | 0 (0) | 7 (904) | 904 | scx-ssi | yes |
+| mesh-repair-shell-nesting | 14 (846) | 0 (0) | 846 | scx-interchange::repair | yes |
+| blend-mixed-saddle | 15 (842) | 0 (0) | 842 | scx-blend corner | no (scx has no such corner, verified) |
+| repair-snap-ends | 16 (806) | 0 (0) | 806 | scx-repair | yes |
+| PF875 | 6 (235) | 6 (560) | 795 | the PF row | filed |
+| PF2081 | 21 (785) | 0 (0) | 785 | the PF row | filed |
+| weld-joints | 27 (715) | 1 (55) | 770 | scx-weld, scx-bodyq (contacts) | yes |
+| forms-face-visibility | 16 (751) | 0 (0) | 751 | scx-forms::view_queries | yes |
+| geom-25890 | 2 (30) | 3 (715) | 745 | scx-surface, scx-step | yes |
+| PF2094 | 21 (313) | 1 (431) | 744 | the PF row | filed |
+| PF2087 | 17 (246) | 1 (438) | 684 | the PF row | filed |
+| forms-region-enclosure | 37 (670) | 0 (0) | 670 | scx-forms (with scx_num::interval) | yes |
+| trim-gap-proofs | 4 (97) | 3 (514) | 611 | scx-surface (pcurve gap) | yes |
+| PF1277 | 4 (291) | 5 (313) | 604 | the PF row | filed |
+| PF2084 | 20 (574) | 0 (0) | 574 | the PF row | filed |
+| PF2082 | 11 (565) | 0 (0) | 565 | the PF row | filed |
+| local-reach-closed-bands | 0 (0) | 1 (433) | 433 | scx-local replace::reach | yes |
+| mesh-repair-ray-reading | 8 (425) | 0 (0) | 425 | scx-interchange::repair | yes |
+| PF1051 | 9 (121) | 5 (302) | 423 | the PF row | filed |
+| speed-loft-match | 15 (415) | 0 (0) | 415 | scx-make loft (tier L) | no (tier L) |
+| boolean-far-cylinders | 2 (73) | 1 (318) | 391 | scx-ssi / scx-surface (cone-cone) | yes |
+| trim-drop | 4 (127) | 1 (238) | 365 | scx-surface (pcurve drop) | yes |
+| step-half-rim | 7 (222) | 3 (128) | 350 | scx-step | yes |
+| blend-seam-notch | 7 (334) | 0 (0) | 334 | scx-blend, scx-surface (normal cone) | yes |
+| speed-deform-jet2 | 13 (299) | 0 (0) | 299 | scx-deform (tier L) | no (tier L) |
+| loose-step-join | 8 (294) | 0 (0) | 294 | scx-boolean, scx-step | yes |
+| boolean-self-touch-join | 9 (275) | 0 (0) | 275 | scx-boolean | yes |
+| PF1049 | 2 (16) | 2 (255) | 271 | the PF row | filed |
+| forms-region-screen | 13 (245) | 0 (0) | 245 | scx-forms::view_queries | yes |
+| bounded-solve-proof | 9 (203) | 0 (0) | 203 | scx-surface / scx-boolean classify | yes |
+| deform-directional | 0 (0) | 2 (199) | 199 | scx-deform | yes |
+| PF1271 | 0 (0) | 1 (192) | 192 | the PF row | filed |
+| ssi-c0-stall | 7 (184) | 0 (0) | 184 | scx-ssi | yes |
+| project-rational-joints | 7 (145) | 0 (0) | 145 | scx-nurbs (reduce) | yes |
+| PF1280 | 4 (130) | 0 (0) | 130 | the PF row | filed |
+| boolean-touch-end | 1 (128) | 0 (0) | 128 | scx-boolean classify | yes |
+| closed-spline-interp | 2 (128) | 0 (0) | 128 | scx-nurbs fit | yes |
+| sketch-projection-pieces | 0 (0) | 1 (123) | 123 | scx-planar (spline projection) | yes |
+| gn-held-pieces | 0 (0) | 4 (122) | 122 | scx-surface blend | yes |
+| check-hairline | 4 (118) | 0 (0) | 118 | scx-check, scx-repair | yes |
+| ssi-boundary-quadratic-seed | 0 (0) | 1 (114) | 114 | scx-ssi general::plane | yes |
+| mesh-level-smooth-normals | 2 (111) | 0 (0) | 111 | scx-mesh::levels (or scx-tess) | yes |
+| datum-plane-along-path | 2 (107) | 0 (0) | 107 | scx-algo::geom::datum | yes |
+| shell-split-sphere | 1 (104) | 0 (0) | 104 | scx-offset | yes |
+| face-net-read | 3 (81) | 1 (11) | 92 | scx-local::cvs | yes |
+| blend-split-face-box | 1 (90) | 0 (0) | 90 | scx-blend / scx-bodyq | yes |
+| hlr-folded-arc-split | 1 (86) | 0 (0) | 86 | scx-hlr::visibility | yes |
+| PF1278 | 1 (79) | 0 (0) | 79 | the PF row | filed |
+| PF2088 | 2 (78) | 0 (0) | 78 | the PF row | filed |
+| blend-end-two-face-wall | 2 (76) | 0 (0) | 76 | scx-blend corner | yes |
+| mesh-import-orient-like-source | 1 (8) | 1 (61) | 69 | scx-interchange::difference | yes |
+| crossing-ends-runs | 0 (0) | 2 (68) | 68 | scx-blend crossing_ends | yes |
+| PF1050 | 4 (50) | 0 (0) | 50 | the PF row | filed |
+| blend-mesh-face | 1 (40) | 0 (0) | 40 | scx-tess | yes |
+| weld-meet-read | 0 (0) | 1 (34) | 34 | scx-weld joints | yes |
+| surface-skew-plane | 1 (24) | 0 (0) | 24 | scx-surface / scx-step | yes |
+| draft-spline-plate | 1 (17) | 0 (0) | 17 | scx-offset (draft) | yes |
+| sketch-circle-piece-middle | 1 (14) | 0 (0) | 14 | scx-num::math | yes |
+| weld-record | 1 (13) | 0 (0) | 13 | scx-weld | yes |
+| loft-smooth-start | 1 (12) | 0 (0) | 12 | scx-make loft | yes |
+
+Totals: 617 not-ported functions and 93 partial rows in 71 groups, 34,589 pin loc (partial rows at their whole function's loc). PF1278 is closed (SO5-1, unreachable), yet #27200's one new function (79 loc) is a change to it; its row needs a look.
+
+- **Mapped but not read in full** (note says `unverified`): `closed_mesh_mass_properties` (scx has no mesh-direct inertia), the band-cut scan pieces under `scx_blend::room::room`, `snap_out`, `cone_and_torus_are_distinct`, `merge_boolean_with_driver_in`, `ruled_wall_from_offset`, `certify_curve_face_gaps`, `compute_point_values_on`, `global_point_solve_1_outcome`, and the mesh display helpers `is_flat_lit` and `triangle_sides` (`not-needed`).
+- **Not checked.** Dispatch (which scx callers reach each group) is not traced; each group row should start there. No PR in this range is cited in scx code except #25602, #27176, #27501, #27140 (the ported ones), so repin3's reading that PF2078-PF2094 are the only behaviour gaps is too narrow: the groups above are the rest.
+- sampled: none (ledger only). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.

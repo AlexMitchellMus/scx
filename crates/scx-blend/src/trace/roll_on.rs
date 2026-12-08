@@ -46,6 +46,11 @@ pub(crate) struct Crossing {
     pub(crate) rail: usize,
     /// What the piece past the crossing runs to.
     pub(crate) to: Toward,
+    /// Row `PF2075`: where the crossing is over a slight crease, the ball's certified swing
+    /// there (its size times the faces' turn, within the body's zone, ruled 12-08): the
+    /// piece's first ball is the run's turned over the crease ([`over_crease`]), matched
+    /// within the tolerance alone. 0 across a smooth seam.
+    pub(crate) swing: f64,
 }
 
 /// What a roll-on's piece runs to past its crossing, the one place its target is named.
@@ -234,6 +239,55 @@ fn smooth_at(
         };
     }
     Ok(false)
+}
+
+/// Row `PF2075` (ruled 12-08): the ball `before` of a run whose rail `swap` reaches a
+/// slight crease, turned onto the face past it (`onto`, its foot's parameters `uv` there,
+/// the crease's point the run's foot): its centre and feet, the prediction the piece's first
+/// ball must match within the tolerance and the two stations' bounds.
+///
+/// The ball stays in its section (square to the spine's tangent `spine`) and on the kept
+/// face's offset: its centre moves along the line both hold, `w`, by the `λ` that puts it the
+/// run's offset off the new face's tangent plane at the crease's point, the ball's certified
+/// swing over the crease (`r` times the faces' turn there across a convex crease, within the
+/// body's zone by the plan's test). The kept foot moves with the centre; the new foot is the
+/// centre's along the new face's normal. Linear in the faces' tangent planes, the piece's own
+/// station then solved on the faces themselves.
+///
+/// `None` where the new face's normal is not read there or the kept face's offset runs
+/// parallel to the new face's tangent plane in the section (no turned ball).
+fn over_crease(
+    before: &scx_surface::blend::Station,
+    onto: &scx_surface::Surface,
+    uv: scx_num::vector2d::Point2,
+    swap: usize,
+    spine: scx_num::vector3d::Vec3,
+) -> Option<(scx_num::vector3d::Point3, [scx_num::vector3d::Point3; 2])> {
+    let keep = 1 - swap;
+    let c = before.centre();
+    let feet = before.feet();
+    let (kept_foot, x) = (*pick(&feet, keep), *pick(&feet, swap));
+    let r = *pick(&before.offsets(), swap);
+    let to_kept = c - kept_foot;
+    let n_kept = to_kept / to_kept.length();
+    let w = n_kept.cross(spine);
+    let w = w / w.length();
+    let n = onto.normal(uv, [Approach::Above; 2])?.as_vec();
+    // the new face's normal toward the ball, as the run's on the face it leaves
+    let n = if n.dot(c - x) < 0.0 { -n } else { n };
+    let along = w.dot(n);
+    if !(along.abs() > f64::EPSILON) {
+        return None;
+    }
+    let lambda = (r - (c - x).dot(n)) / along;
+    let centre = c + w * lambda;
+    let moved = [kept_foot + w * lambda, centre - n * r];
+    let turned = if keep == 0 {
+        moved
+    } else {
+        [moved[1], moved[0]]
+    };
+    Some((centre, turned))
 }
 
 /// A piece of a roll-on as marched: whole where both rails reach the join on their faces,
@@ -436,12 +490,23 @@ fn march_piece(
     let Ok(first) = tracer.blend.station_from(at.t, seeds) else {
         return Ok(None);
     };
+    // over a slight crease (row PF2075) the ball is the run's turned onto the new face
+    // ([`over_crease`]); across a smooth seam it is the run's own
+    let expected = if at.swing > 0.0 {
+        let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
+        let Some(turned) = over_crease(&before, round.surface(), inv.foot().at, swap, spine) else {
+            return Ok(None);
+        };
+        turned
+    } else {
+        (before.centre(), before.feet())
+    };
     let near = tol + before.bound() + first.bound();
-    let same = (first.centre() - before.centre()).length() <= near
+    let same = (first.centre() - expected.0).length() <= near
         && first
             .feet()
             .iter()
-            .zip(before.feet())
+            .zip(expected.1)
             .all(|(p, q)| (*p - q).length() <= near);
     if !same {
         return Ok(None);
@@ -607,6 +672,7 @@ pub(crate) fn chained(
     at: Crossing,
     boundary: EdgeId,
     across: bool,
+    round_closed: bool,
     tol: f64,
     scale: f64,
     budget: &mut Budget,
@@ -682,6 +748,16 @@ pub(crate) fn chained(
                     }
                     found
                 }
+                // row PF2075: round a closed chain of one edge the piece's link at the join
+                // is the run itself, past the edge's seam vertex
+                None if round_closed
+                    && faces == first.faces()
+                    && body
+                        .edge(first.edge())
+                        .is_some_and(|x| x.ends().contains(&at.vertex)) =>
+                {
+                    Some(k)
+                }
                 None => None,
             };
             pieces.push((at, boundary, m.run));
@@ -698,10 +774,25 @@ pub(crate) fn chained(
             Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
             Err(_) => return Ok(None),
         };
-        let Some(l) = leaves
-            .iter()
-            .find(|l| l.rail() == rail && l.end() == at.end && l.smooth())
-        else {
+        let mut found = None;
+        for l in &leaves {
+            if l.rail() != rail || l.end() != at.end {
+                continue;
+            }
+            // row PF2075: round a closed chain the rail rolls over a slight crease too
+            if l.smooth() {
+                found = Some((*l, 0.0));
+                break;
+            }
+            if round_closed
+                && let Some(swing) =
+                    crate::plan::rolls_over_crease(body, &m.run, l, scale, budget, stop)?
+            {
+                found = Some((*l, swing));
+                break;
+            }
+        }
+        let Some((l, swing)) = found else {
             return Ok(None);
         };
         let [a, b] = l.t();
@@ -712,6 +803,7 @@ pub(crate) fn chained(
             onto: l.onto(),
             rail,
             to: at.to,
+            swing,
         };
         pieces.push((at, boundary, m.run));
         (at, boundary) = (next_at, l.edge());
