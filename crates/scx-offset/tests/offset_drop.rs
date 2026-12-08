@@ -972,8 +972,35 @@ fn a_g2_front_round_then_r1_rounds_runs_the_r1_round_on() {
     assert_eq!(class(&b), Class::Solid);
 }
 
+/// Row PF2002, the shell: the G2-first block shelled inward. The G2 round, asked itself, is
+/// offset on its net (as the pin offsets its `ProceduralBlend`), the r1 rounds collapse and
+/// their neighbours, the G2 face's offset among them, meet across them (a procedural face
+/// that is exactly its net meets as that net). t 2: the pin's cavity 2473.3334963843072
+/// (scx 2473.3334998061728, 1.4e-9 relative: both offset fitted nets). t 1.5: the pin refuses
+/// `Collapses`; the block is convex, so its inner parallel body at 1.5 is a solid (no face's
+/// least radius of curvature, the G2 face's 2.41 the least, is under 1.5), and scx builds it;
+/// its cavity less t 2's is the inner surface swept over 0.5, between half the inner block's
+/// areas less the rounds (1200) and with them (1534). t 3, past the G2 face's 2.41, both refuse
+/// (the pin `WallFolds`).
 #[test]
-#[ignore = "PF2002: modes 1 and 2 refuse in scx-blend; the shell refuses NotExact"]
+fn a_g2_front_block_shells_inward_on_the_g2_round_s_net() {
+    let b = g2_front_block(4.0, 0).unwrap();
+    let body = vol(&b);
+    let cavity = |t: f64| {
+        let m = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)).unwrap();
+        assert_eq!(class(&m.body), Class::Solid, "t {t}");
+        body - vol(&m.body)
+    };
+    let (two, one_half) = (cavity(2.0), cavity(1.5));
+    let pin = 2473.3334963843072;
+    assert!((two - pin).abs() <= 1e-8 * pin, "{two} vs the pin's {pin}");
+    let swept = one_half - two;
+    assert!((600.0..767.0).contains(&swept), "{swept}");
+    assert!(with_cx(|cx| shell(&b, &[], mm(-3.0), Join::Extend, cx)).is_err());
+}
+
+#[test]
+#[ignore = "PF2002: modes 1 and 2 refuse in scx-blend"]
 fn explore_lo36_g2_front_block() {
     for mode in [0, 1, 2] {
         let b = match g2_front_block(4.0, mode) {

@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slant-run-out-far-past-vertex-fails`](#slant-run-out-far-past-vertex-fails): a round whose rail ends on its side edge's line far past the vertex fails, though nearer ends build.
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
+- [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 
 ## Wrong solids
 
@@ -2410,6 +2411,15 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 - scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. With the boss's seam inside the region past the end, scx builds the same (the seam turned clear of it first, PF2012, ledger-local-3 slice 2); before, it refused `GapDoesNotClose`.
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`, `a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`.
+
+### `g2-block-shell-inside-its-curvature-refused`
+
+**A convex block rounded G2 and r1 along its top, shelled inward by 1.5, is refused `Collapses`, though no face's least radius of curvature is under 1.5.** The block `30 x 20 x 10`, its front top edge rounded G2 (the pin's `Blend::Curvature`, size 4), then its other top edges r1, shelled closed inward by `t` (rows PF2002, ledger-offset-39 slice 2).
+- The truth: the body is convex, so shelling it by `t` takes away its inner parallel body, the points at least `t` inside, which is a solid wherever `t` is under every face's least radius of curvature; here the G2 face's, about 2.41, is the least, and the r1 rounds collapse to edges. No closed form or independent volume yet: scx's cavity at 1.5 less its cavity at 2 lies between the inner block's areas swept over 0.5 without and with the rounds (600 to 767 mm^3), which is all that is checked.
+- The pin (303f928276, probe by ledger-offset-36): t 2 builds (cavity 2473.3334963843072); t 1.5 refuses `Collapses`; t 3 refuses `WallFolds` (past 2.41, as scx).
+- scx: builds t 1.5 as a Solid within that bound, and t 2 at the pin's cavity to 1.4e-9.
+
+Evidence: scx-offset tests/offset_drop.rs `a_g2_front_block_shells_inward_on_the_g2_round_s_net`.
 
 ## Fixed in solidcore
 

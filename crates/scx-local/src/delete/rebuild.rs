@@ -163,6 +163,9 @@ fn shape(
                 // A NURBS neighbour meets its neighbours by section as an analytic one does
                 // (the pin's `edgeuse_across_collapsed_face` reads any surface, PF1943).
                 s if is_analytic(s) || matches!(s, Surface::Nurbs(_)) => {}
+                // A procedural face that is exactly its net (a blend's) meets as that net
+                // (`Surface::exact`, PF2002).
+                Surface::Procedural(p) if p.exact_net().is_some() => {}
                 _ => return Ok(None),
             }
             // A loop another closure edits, or on a face losing a loop, keeps its place.
@@ -358,7 +361,7 @@ fn build(
         else {
             return Err(absent(s.into()));
         };
-        let surf = work.surface_of(m)?.clone();
+        let surf = work.surface_of(m)?.exact().into_owned();
         let p = work
             .hit(curve, &surf, point(v)?, &corners)?
             .ok_or_else(|| refuse(NoClosure::NoMeet))?;
@@ -408,7 +411,7 @@ fn build(
                     + n2 * ((d2 * n1.dot(n1) - d1 * c) / det);
                 let line =
                     Line::new(Point3::ORIGIN + on, along).map_err(|_| refuse(NoClosure::NoMeet))?;
-                let surf = work.surface_of(other)?.clone();
+                let surf = work.surface_of(other)?.exact().into_owned();
                 work.hit(&Curve::Line(line), &surf, point(a.to)?, &corners)?
                     .ok_or_else(|| refuse(NoClosure::NoMeet))?
             } else {
@@ -607,9 +610,9 @@ fn junction(
     corners: &[Point3; 8],
 ) -> Result<Option<Point3>, LocalError> {
     let (sa, sb, sc) = (
-        work.surface_of(run.n)?.clone(),
-        work.surface_of(run.m)?.clone(),
-        work.surface_of(third)?.clone(),
+        work.surface_of(run.n)?.exact().into_owned(),
+        work.surface_of(run.m)?.exact().into_owned(),
+        work.surface_of(third)?.exact().into_owned(),
     );
     let NewCurve::Pieces(pieces, false) = work.section_of(run.edge, &sa, &sb, corners)? else {
         return Ok(None);
@@ -636,8 +639,8 @@ fn section(
     corners: &[Point3; 8],
 ) -> Result<Option<Curve>, LocalError> {
     let (sa, sb) = (
-        work.surface_of(run.n)?.clone(),
-        work.surface_of(run.m)?.clone(),
+        work.surface_of(run.n)?.exact().into_owned(),
+        work.surface_of(run.m)?.exact().into_owned(),
     );
     let NewCurve::Pieces(pieces, false) = work.section_of(run.edge, &sa, &sb, corners)? else {
         return Ok(None);
