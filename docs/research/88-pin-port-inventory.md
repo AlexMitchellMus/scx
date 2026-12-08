@@ -60893,6 +60893,53 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none. A lens not read (an inversion or a curve-surface intersection refused) places the seam by the loops alone, the route main took. This is decided before the replacement, and nothing is tried twice.
 - slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
 - solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.
+## ledger-fill-1 slice 1 (12-08, area-ledger-fill1-1): PF1849, G0 through points takes the pin's general fill
+
+- **Route.** The pin's `patch_edges_report` sends every spec that is not plain G0 to
+  `general_fill` (`fill_iso::iso_fill`), points included. scx's `place_matched` sent G0
+  through points to the matched height field. Now G0 with points takes the general fill, as
+  the pin. When the loop has no iso layout, the matched field still takes it if the loop
+  stands as a height field. This is decided up front; nothing is retried.
+- **Three fixes the route needed:**
+  - **`nearest`, row PF1849.** The pin runs Gauss-Newton only in the patch of the best grid
+    point. On a seam shared by two patches, rounding picked the wrong one. The foot was then
+    clamped to the seam, and the pentagon's centre moved by 0.1. scx now runs Gauss-Newton on
+    every patch and takes the nearest foot.
+  - **Centre spokes.** A spoke now starts at the middle with the halves' weight, as the pin's
+    `line(*m, ..)` does. Before, scx started it at weight 1, so the Coons corner disagreed
+    with the side and every patch of the five-sided window folded.
+  - **Ellipse edges.** An ellipse edge now takes the pin's held form: its arc as made, in
+    equal rational quadratic spans of at most a quarter turn (`nurbs_form::ellipse_form`).
+    Before, it took the frame's quarter grid. The window's two split sides had a span
+    0.014 long, and the window folded at every refinement.
+- **Pin answers (303f928276), at G0:**
+  - box top: 245.6249700190, to 1e-9;
+  - block top: 6088.8888874030, to 1e-9;
+  - pentagon top: 584.1228018428, here 3.2e-8 off. The tolerance is the cause: scx takes 1e-6
+    of the vertices' box diagonal, the pin of their enclosing ball's diameter. At the pin's
+    tolerance it is 5e-9 off.
+  - cylinder end ring: 6459.6465219649, here 1.5e-7 over. The wall's forms differ, as at G1.
+  - cylinder dome of 64 guides: 6401.2360006818, here 2.0e-4 over.
+  - five-sided window: 12592.1030332365, here 4.7e-5 under.
+
+  The last two gaps are not explained. Every guide is passed, and the weights and spaces are
+  the pin's. The volume is sensitive to the guide weight's tolerance: 0.037 per 4%.
+- **Tests.**
+  - Added: `fill::a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill`.
+  - Changed from Matched to the general fill with the pin's volumes:
+    - `fill::a_form_surface_box_top_passes_through_its_guide`;
+    - `fill::a_box_top_through_a_point_and_points_refused`. Its point outside the loop is now
+      the pin's `IsoShort` with points 5.10, not `PointOutside`.
+    - `fill::a_cylinder_end_passes_through_4_and_64_guides`, now on the pin-turned cylinder;
+    - `g1_window::a_five_sided_window_patched_through_a_point_at_g0_and_g1` (its G0 half).
+  - Removed: none.
+- ledger: no row moves; geom's `fill_iso` has no ledger keys.
+- PF1899 needed no change: PF1910 (merged 53122f8a1) covers it.
+- sampled: none. retries: none. solidcore bugs: none.
+- slow-downs: G0 through points now runs the iso fill, not the matched field. This was not
+  measured in instructions. By wall time, the ring and dome test takes 1.9 s here; the pin
+  takes 0.40 s for the ring and 2.97 s for the dome.
+- pin-shape: none.
 ## ledger-offset-33 slice 1 as built (12-06, area-ledger-offset33-1): the hood corner's sweep proof (PF1954)
 
 - PF1954 (the pin's hood corner, `issue_1502_thicken_rim_halves`, Out 2 and In 2): `scx_offset::sweep` ran out
