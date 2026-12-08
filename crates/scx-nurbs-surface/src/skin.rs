@@ -54,7 +54,9 @@ use scx_nurbs::deviation::{self, DeviationError};
 use scx_nurbs::fit::{self, End, FitError, MAX_END_ORDER};
 use scx_nurbs::{Approach, BasisDerivs, CompatibleCurves, KnotVector, NurbsCurve, NurbsError};
 
-use crate::fit::{Edge, SurfaceFitError, interpolate_rows, interpolate_rows_tangents};
+use crate::fit::{
+    Edge, SurfaceFitError, interpolate_rows, interpolate_rows_on, interpolate_rows_tangents,
+};
 use crate::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 mod rails;
@@ -399,6 +401,29 @@ pub fn skin<const D: usize>(
         }
         Skin::Closed { coincidence } => closed(sections, params, degree, *coincidence),
     }
+}
+
+/// [`skin`]'s open surface through `sections` at `params` on the knots across them given
+/// (`knots`, which must give `sections.count() + start order + end order` control columns and be
+/// clamped on `params`' ends), with `start` and `end` held, and its bound as [`skin`] gives it.
+/// The loft's square ends past the tangent take their knots this way
+/// ([`fit::averaging_repeated`], the pin's `skin_through_hermite`).
+///
+/// # Errors
+///
+/// [`SkinError::Fit`] with the fit's cause; [`SkinError::Through`] and
+/// [`SkinError::WeightsLost`] when the bound cannot be formed.
+pub fn skin_open_on<const D: usize>(
+    sections: &CompatibleCurves<D>,
+    params: &[f64],
+    knots: &KnotVector,
+    start: &Edge<D>,
+    end: &Edge<D>,
+) -> Result<Skinned<D>> {
+    let surface =
+        interpolate_rows_on(sections, knots, params, start, end).map_err(SkinError::Fit)?;
+    let through = through(&surface, sections, params)?;
+    Ok(Skinned { surface, through })
 }
 
 /// The surface of degree 2 or 3 along `v` through `sections` at `params` with the derivative

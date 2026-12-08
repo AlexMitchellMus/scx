@@ -106,9 +106,11 @@ pub enum SweptRefusal {
         /// The torus's arc across the turn.
         arc: Length,
     },
-    /// A round's edge is shorter than the radius and its far end is another corner of the
-    /// blend: that corner's trim may pass the swept section, so the turn is not swept (the
-    /// pin's Auto mitres the notched loop, `s3267-round-notched-top-loop-auto-turn`).
+    /// A round's edge is no longer than the radius (within the tolerance) and its far end is
+    /// another corner of the blend: that corner's trim may reach the swept section, so the
+    /// turn is not swept (the pin's Auto mitres the notched loop,
+    /// `s3267-round-notched-top-loop-auto-turn`; a notch side exactly the radius long, row
+    /// `PF2130`, where the trim meets the section on it).
     ShortRound {
         /// The short round's edge.
         edge: EdgeId,
@@ -180,7 +182,8 @@ impl fmt::Display for SweptRefusal {
             ),
             Self::ShortRound { length, .. } => write!(
                 f,
-                "a swept turn is built where each round runs at least its radius to the next                  corner (here {} long)",
+                "a swept turn is built where each round runs further than its radius to the next \
+                 corner (here {} long)",
                 length.mm()
             ),
         }
@@ -334,7 +337,7 @@ pub(crate) fn classify(
         });
     }
     for e in [e1, e2] {
-        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() - tol) {
+        if let Some(length) = short_round(body, plan, asks, e, v, radius.mm() + tol) {
             return Err(SweptRefusal::ShortRound {
                 edge: e,
                 length: Length::from_mm(length),
@@ -345,6 +348,7 @@ pub(crate) fn classify(
 }
 
 /// The distance between the ends of round edge `e` from `v`, where it is under `least`
+/// (the radius plus the tolerance: a round exactly its radius long is short, row `PF2130`)
 /// and the far end is a corner of the blend (another asked edge meets it there): that
 /// corner's trim reaches back along the rail by up to the radius, past this turn's section.
 fn short_round(

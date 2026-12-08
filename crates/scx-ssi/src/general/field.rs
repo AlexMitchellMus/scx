@@ -1435,6 +1435,11 @@ fn crossed(
             let (sa, sv) = (a.past, v.past);
             if sa != 0 && sv != 0 && sa & sv == 0 {
                 let err = up(a.err.max(v.err) + sag);
+                if let Some(p) = slab_cross(out, a, v, err, budget, stop)? {
+                    result.push(p);
+                    result.push(v);
+                    continue;
+                }
                 for k in 1..=CROSS_TRIES {
                     // 1/2, 1/4, 3/4, 1/8, ...: the k-th dyadic place, coarsest first.
                     let level = k.bit_width();
@@ -1453,6 +1458,60 @@ fn crossed(
         result.push(v);
     }
     Ok(result)
+}
+
+/// How many halvings [`slab_cross`] takes at most: past them the span's parameter is
+/// below the rounding of its ends.
+const SLAB_HALVINGS: usize = 64;
+
+/// A vertex inside the field side's extent on the span from `a` to `b`, both outside, found
+/// by bisection across a pair of the extent's opposite sides that the ends lie past, one
+/// each (PF2112): the foot's coordinate across them runs from past one side to past the
+/// other, so the span passes between them. Each point tried that lies past one of the two
+/// sides replaces the end past that side; the first inside is the vertex. `None` where the
+/// ends lie past no such pair, or a point tried is between the two sides but outside the
+/// extent along the other axis, or past neither: the dyadic tries go on from there.
+fn slab_cross(
+    out: &Out<'_>,
+    a: Placed,
+    b: Placed,
+    err: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Placed>, SsiError> {
+    let opposite = |lo: u8, hi: u8| {
+        (a.past & lo != 0 && b.past & hi != 0) || (a.past & hi != 0 && b.past & lo != 0)
+    };
+    let Some((lo, hi)) = [(1_u8, 2_u8), (4, 8)]
+        .into_iter()
+        .find(|&(lo, hi)| opposite(lo, hi))
+    else {
+        return Ok(None);
+    };
+    // `x` lies past `lo`'s side, `y` past `hi`'s.
+    let (mut x, mut y) = if a.past & lo != 0 {
+        (a.uv, b.uv)
+    } else {
+        (b.uv, a.uv)
+    };
+    for _ in 0..SLAB_HALVINGS {
+        let m = x + (y - x) * 0.5;
+        if m == x || m == y {
+            return Ok(None);
+        }
+        let p = out.place(m, err, budget, stop)?;
+        if p.inside {
+            return Ok(Some(p));
+        }
+        if p.past & lo != 0 {
+            x = m;
+        } else if p.past & hi != 0 {
+            y = m;
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 /// A run of placed vertices, how it starts and ends, and whether it closes on itself.

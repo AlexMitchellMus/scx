@@ -842,21 +842,88 @@ fn a_conic_that_is_not_an_ellipse_or_not_resolved_is_declined() {
         );
         assert!(conic_ellipse(b, apex, a, 0.6).is_none());
     }
-    // The exact midpoint of the stored inputs is (C+2.5, 1) but the world sum rounds it to
-    // (C+2, 1): the old extraction moved A from C+4 to C+3. The displacement is not lost.
+}
+
+/// The pin's b162f86ea8: a quarter of the ellipse centred at (C+1, 0) with semi-axes 3 (along
+/// x) and 2, at C = 2^52 where the coordinates' cells are 1 wide. The world sum a + b would
+/// round the chord's midpoint (C+2.5, 1) to (C+2, 1) and move A from C+4 to C+3 (declined
+/// before, as a displacement lost); built from the apex, every displacement is a small integer
+/// or half-integer times the weight's factor, so the axes come out as they are.
+#[test]
+fn a_quarter_far_from_the_origin_keeps_its_local_displacements() {
     let c = fmath::powi(2.0, 52);
     for x_sign in [1.0, -1.0] {
         for reflect in [1.0, -1.0] {
             let a = p(x_sign * (c + 4.0), 0.0);
             let apex = p(x_sign * (c + 4.0), 2.0 * reflect);
             let b = p(x_sign * (c + 1.0), 2.0 * reflect);
-            for (a, apex, b) in [(a, apex, b), (p(a.y, a.x), p(apex.y, apex.x), p(b.y, b.x))] {
-                for (s, e) in [(a, b), (b, a)] {
-                    assert!(conic_ellipse(s, apex, e, 0.5_f64.sqrt()).is_none());
+            let centre = p(x_sign * (c + 1.0), 0.0);
+            for swap in [false, true] {
+                let flip = |q: Point2| if swap { p(q.y, q.x) } else { q };
+                let (a, apex, b, centre) = (flip(a), flip(apex), flip(b), flip(centre));
+                for (start, end) in [(a, b), (b, a)] {
+                    let arc = conic_ellipse(start, apex, end, 0.5_f64.sqrt())
+                        .expect("a quarter far from the origin");
+                    // the centre's far coordinate is C+1 to within 3e-16 before it is rounded
+                    // to its cell of 1, so it lands on C+1; the other is near 0
+                    assert!(
+                        (arc.centre - centre).length() < 1e-12,
+                        "{arc:?}, {centre:?}"
+                    );
+                    assert!((arc.major.length() - 3.0).abs() < 1e-12, "{arc:?}");
+                    assert!((arc.ratio - 2.0 / 3.0).abs() < 1e-12, "{arc:?}");
+                    assert!(
+                        ((arc.end - arc.start).abs() - core::f64::consts::FRAC_PI_2).abs() < 1e-12,
+                        "{arc:?}"
+                    );
                 }
             }
         }
     }
+}
+
+/// The pin's b162f86ea8: a 20 x 10 ellipse (semi-axes 20 and 10) turned by every 5 degrees
+/// about centres away from the origin. Each quarter, either way round, is the arc from its start
+/// to its end on that ellipse: its centre, semi-axes and end points within 1e-12 of the drawn
+/// ones, and none declined.
+#[test]
+fn every_quarter_of_a_turned_ellipse_is_recognised() {
+    let mut declined = Vec::new();
+    for centre in [p(0.0, 0.0), p(50.0, 30.0), p(-123.4, 87.6)] {
+        for degrees in (0..360).step_by(5) {
+            let (sin, cos) = fmath::sin_cos(f64::from(degrees).to_radians());
+            let u = v(20.0 * cos, 20.0 * sin);
+            let vv = v(-10.0 * sin, 10.0 * cos);
+            for seg in quarters(centre, u, vv).segs {
+                for piece in [seg, seg.reversed()] {
+                    let Seg2::Conic { a, apex, b, w } = piece else {
+                        unreachable!()
+                    };
+                    let Some(arc) = conic_ellipse(a, apex, b, w) else {
+                        declined.push((centre, degrees, a, b));
+                        continue;
+                    };
+                    assert!((arc.centre - centre).length() < 1e-12, "{arc:?}");
+                    assert!((arc.major.length() - 20.0).abs() < 1e-12, "{arc:?}");
+                    assert!((arc.ratio - 0.5).abs() < 1e-12, "{arc:?}");
+                    for (t, expected) in [(arc.start, a), (arc.end, b)] {
+                        let got = on(&arc, t);
+                        assert!(
+                            (got - v(expected.x, expected.y)).length() < 1e-12,
+                            "{got:?} != {expected:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        declined.is_empty(),
+        "{} of {} quarters declined, first {:?}",
+        declined.len(),
+        3 * 72 * 8,
+        declined.first()
+    );
 }
 
 // ---- turned sketch ellipses (the pin's #18410, issue #18399) -------------------------------

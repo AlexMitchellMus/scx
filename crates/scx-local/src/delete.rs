@@ -269,9 +269,9 @@ pub enum DeleteUnsupported {
         /// The runs of the cycle.
         count: usize,
     },
-    /// A loop's own rebuild other than [`Rebuild::Extend`] or [`Rebuild::PlanarCap`], or one
-    /// given where the gap as a whole is left open or closed by the feature's own body: the
-    /// pin's per-loop `None` and `FromOtherBrep` (`build_patch`) are owed (PF1184).
+    /// A loop's own rebuild [`Rebuild::FromFeature`], or one given where the gap as a whole is
+    /// closed by the feature's own body: the pin's per-loop `FromOtherBrep` and its per-loop
+    /// types under a `FromOtherBrep` base (`build_patch`) are owed (PF2133, PF2134).
     LoopRebuild {
         /// The loop's edge.
         edge: EdgeId,
@@ -354,7 +354,8 @@ pub enum Rebuild {
     PlanarCap,
     /// The gap is left open, the pin's `None` (an empty patch, `build_patch`): the body less
     /// the faces, open along the edges they shared with the faces left, as
-    /// [`crate::remove_faces`] gives it. A solid becomes a sheet.
+    /// [`crate::remove_faces`] gives it. A solid becomes a sheet. For one loop
+    /// ([`crate::Feature::loop_closed_by`]) only that loop is left open; the others close.
     None,
     /// The gap is closed by the feature's own faces running on past its loops, the pin's
     /// `FromOtherBrep` with the feature B-rep rebuilt by `ExtendSurface`: the body less the
@@ -456,9 +457,10 @@ pub(crate) fn delete_facing(
     facing: Facing,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
-    // A loop of its own is closed only by a run-on or a cap, under a gap closed by either.
-    let closes = |r: Rebuild| matches!(r, Rebuild::Extend | Rebuild::PlanarCap);
-    if let Some(&(edge, _)) = loops.iter().find(|(_, r)| !closes(*r) || !closes(rebuild)) {
+    // A loop of its own is run on, capped or left open, under a gap closed or left open
+    // either way; the feature's own patch per loop is owed (PF2133, PF2134).
+    let own = |r: Rebuild| matches!(r, Rebuild::Extend | Rebuild::PlanarCap | Rebuild::None);
+    if let Some(&(edge, _)) = loops.iter().find(|(_, r)| !own(*r) || !own(rebuild)) {
         return Err(DeleteUnsupported::LoopRebuild { edge }.into());
     }
     for (&f, l) in reach {
@@ -488,7 +490,7 @@ pub(crate) fn delete_facing(
     if gone.len() == body.faces().len() {
         return Err(LocalRefusal::EveryFace.into());
     }
-    if rebuild == Rebuild::None {
+    if rebuild == Rebuild::None && loops.iter().all(|(_, r)| *r == Rebuild::None) {
         return left_open(body, faces, cx).map(|done| (done, false));
     }
     let wired = body
@@ -806,6 +808,12 @@ struct Plan {
     /// NURBS faces written on the analytic surface they are proved to be within the zone
     /// (`scx_surface::recognize`): a rim round's hole wall ([`mouths`], PF2072).
     exact: BTreeMap<FaceId, Surface>,
+    /// Gap edges of the cycles left open ([`Rebuild::None`] for a loop, PF2132): each stays,
+    /// on its neighbour alone, so the body is open there.
+    left: BTreeSet<EdgeId>,
+    /// The deleted faces of the pieces with a cycle left open: the regions on their two sides
+    /// become one ([`crate::remove`]'s regions merged), so the solid they bounded is opened.
+    opened: BTreeSet<FaceId>,
 }
 
 /// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
@@ -874,10 +882,21 @@ fn plan(
     let piece = pieces(body, gone)?;
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
     let mut capped_cycles: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut plan = Plan::default();
     for (c, r) in cycles.into_iter().zip(rebuilds) {
         let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
         let g = gap_face(body, gone, first)?;
         let p = *piece.get(&g).ok_or_else(|| absent(g.into()))?;
+        if r == Rebuild::None {
+            // A loop left open (the pin's per-loop `None`, an empty patch, PF2132): its gap
+            // edges stay, each on its neighbour alone, and nothing closes it.
+            for b in &c {
+                plan.left.insert(bound_use(body, b)?.edge);
+            }
+            plan.opened
+                .extend(piece.iter().filter(|(_, q)| **q == p).map(|(f, _)| *f));
+            continue;
+        }
         let list = by_piece.entry(p).or_default();
         if r == Rebuild::PlanarCap {
             capped_cycles.insert((p, list.len()));
@@ -885,7 +904,6 @@ fn plan(
         list.push(c);
     }
     let neighbours: BTreeSet<FaceId> = bounds.iter().map(|b| b.face).collect();
-    let mut plan = Plan::default();
     for (p, cycles) in &by_piece {
         let faces: Vec<FaceId> = piece
             .iter()
@@ -7100,7 +7118,7 @@ fn apply(
         .caps
         .iter()
         .flat_map(|c| c.uses.iter().map(|(e, _)| *e));
-    for e in plan.kept.iter().copied().chain(capped) {
+    for e in plan.kept.iter().chain(&plan.left).copied().chain(capped) {
         edges.remove(&e);
         kept_ends.extend(body.edge(e).ok_or_else(|| absent(e.into()))?.ends());
     }
@@ -7221,6 +7239,12 @@ fn apply(
         .map(scx_brep::Edge::id)
         .filter(|e| !open.contains(e) && !edges.contains(e))
         .collect();
+    // A loop left open opens the solid its piece bounded: the regions on the deleted faces'
+    // two sides become one and the shells are read again, as `remove_faces` does (PF2132).
+    if !plan.opened.is_empty() {
+        let regions = crate::remove::Regions::merged(body, &plan.opened);
+        crate::remove::reshell_draft(&mut draft, &regions)?;
+    }
     draft
         .heal(&protected, cx.doc)
         .map_err(LocalDefect::Absent)?;
