@@ -619,7 +619,7 @@ pub(crate) fn param_of_shape(s: &Shape) -> Param {
 /// box's diagonal and the radius of curvature at either end, where a joint lies (PF1451: a
 /// hyperbola of weight 4 closed by its end tangents leaves them with radius 320 on a box
 /// of 14), that radius no further than makes the joint's reach the box's own size.
-fn reach(s: &Shape, res: f64) -> f64 {
+pub(crate) fn reach(s: &Shape, res: f64) -> f64 {
     match s {
         Shape::Line(_) => 0.0,
         Shape::Arc(g) => g.r.hi(),
@@ -763,6 +763,62 @@ pub(crate) fn contact(a: &Shape, b: &Shape, joints: &[Point2], res: f64) -> Cont
     Contact::Apart
 }
 
+/// The most halvings [`first_crossing`] makes before it gives up.
+const MAX_CROSSING_STEPS: usize = 256;
+
+/// Where the general segment `seg`, run from the pinch `p` (from its start when `leaving`,
+/// else back from its end), first reaches the circle of radius `s` about `p`: an enclosure of
+/// that point no wider than an eighth of `res`, the pin's `join_touching_loops` route for a
+/// ray that is an ellipse arc, a conic, a cubic or a Bézier ([`crate::pinch`]).
+///
+/// By bisection on the parameter between `a`, the end of a stretch from the pinch's end proved
+/// wholly inside the circle, and `b`, a parameter whose point is proved outside it: the curve
+/// first leaves the disc between them. A trial parameter `m` whose point is not proved outside
+/// and whose stretch from `a` is not proved inside (its box reaches across the circle) moves
+/// half way back towards `a`, so the step shrinks until one of the two is proved. `None` where
+/// the pinch's end of the curve is not proved inside the circle, its far end not proved
+/// outside, or the crossing is not narrowed within [`MAX_CROSSING_STEPS`] steps.
+pub(crate) fn first_crossing(
+    seg: &Segment,
+    p: Point2,
+    leaving: bool,
+    s: Iv,
+    res: f64,
+) -> Option<IP> {
+    let par = Param::of(seg);
+    let ip = IP::exact(p);
+    let s2 = s.sq();
+    let span = |a: f64, b: f64| par.enclose(a.min(b), a.max(b));
+    let outside = |b: &IP| greater(b.sub(ip).norm2(), s2) == Verdict::Yes;
+    let inside = |b: &IP| greater(s2, b.sub(ip).norm2()) == Verdict::Yes;
+    let (from, to) = if leaving { (0.0, 1.0) } else { (1.0, 0.0) };
+    if !inside(&span(from, from)) || !outside(&span(to, to)) {
+        return None;
+    }
+    let narrow = res / 8.0;
+    let (mut a, mut b) = (from, to);
+    let mut m = a + 0.5 * (b - a);
+    for _ in 0..MAX_CROSSING_STEPS {
+        let piece = span(a, b);
+        if width(&piece) < narrow {
+            return Some(piece);
+        }
+        if m == a || m == b {
+            return None;
+        }
+        if outside(&span(m, m)) {
+            b = m;
+            m = a + 0.5 * (b - a);
+        } else if inside(&span(a, m)) {
+            a = m;
+            m = a + 0.5 * (b - a);
+        } else {
+            m = a + 0.5 * (m - a);
+        }
+    }
+    None
+}
+
 /// Whether `p` is proved more than `res` from the general segment `seg` (its given ends
 /// and its curve).
 pub(crate) fn point_apart(p: IP, seg: &Segment, res: Iv) -> Verdict {
@@ -794,6 +850,48 @@ pub(crate) fn point_apart(p: IP, seg: &Segment, res: Iv) -> Verdict {
         stack.push((m, s1));
     }
     Verdict::Yes
+}
+
+/// Whether the general segment `seg` is proved either more than `zone` from `p` or within
+/// `rounding` of it (a touch at a pinch proved to rounding, [`crate::pinch`]'s
+/// `touches_to_rounding` for the kinds it has no closed form for): `p` one of its given ends;
+/// else [`point_apart`] by `zone`; else a piece of the curve, found by halving the pieces
+/// that come within `rounding` of `p`, whose whole box lies within `rounding` of it. `false`
+/// where neither is proved within [`MAX_PIECE_PAIRS`] pieces: the gap is in between, or too
+/// near either bound to tell.
+pub(crate) fn apart_or_touching(seg: &Segment, p: Point2, zone: f64, rounding: f64) -> bool {
+    if seg.start() == p || seg.end() == p {
+        return true;
+    }
+    let ip = IP::exact(p);
+    if point_apart(ip, seg, Iv::exact(zone)) == Verdict::Yes {
+        return true;
+    }
+    let par = Param::of(seg);
+    let bound = Iv::exact(rounding);
+    let bound2 = bound.sq();
+    let mut stack = vec![(0.0, 1.0)];
+    let mut count = 0usize;
+    while let Some((s0, s1)) = stack.pop() {
+        count += 1;
+        if count > MAX_PIECE_PAIRS {
+            return false;
+        }
+        let b = par.enclose(s0, s1);
+        if boxes_apart(&b, &ip, bound) {
+            continue;
+        }
+        if within(&b, p, bound2) {
+            return true;
+        }
+        let m = s0 + 0.5 * (s1 - s0);
+        if m <= s0 || m >= s1 {
+            continue;
+        }
+        stack.push((s0, m));
+        stack.push((m, s1));
+    }
+    false
 }
 
 /// A box holding the general segment, its given ends included: `[x_lo, x_hi, y_lo, y_hi]`.
