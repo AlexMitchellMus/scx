@@ -61125,6 +61125,36 @@ sampled: none. retries: none (the graded cut is sized from the proved band befor
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.
 
+## ledger-ssi-14 slice 2 (12-08, area-ledger-ssi14-2): the boundary plane test's rims that run opposite ways
+
+- **Pin.** `do_boundary_plane_test` (`intersect/surface_intersector/p2.rs`) takes every interval answer of `global_curve_intersect` on the two side curves, swapping the second interval's ends where they come reversed (`start_param2 > end_param2`), and outputs the first side curve trimmed to it.
+- **scx before.** `plane::answer` returned no answer for a `Meeting::Overlap { reversed: true }`, and `whole` counted only stretches that run one way, so two patches whose rims run opposite ways went on to the survey.
+- **Now.** `plane::branch` takes `reversed`. The second rim is read reversed (`NurbsCurve::reversed`: knots negated, points and weights in reverse order, exact) and its stretch negated, then the same tests run: one knot vector (`reweighed`, `apart`) or `one_curve`'s exact map onto the first rim's domain. The second pcurve is the iso line at the negated mapped parameter. `whole` counts reversed stretches too. Mapping: `do_boundary_plane_test -> scx_ssi::general::plane::{answer, branch}` (partial: unproved meetings, ledger-ssi-9 slice 1, not yet merged).
+- **Tests.** Added `general::tests::plane::rims_that_run_opposite_ways_are_one_rim`: `band`'s arch against lower bands whose `u` runs from `x = 1` to `x = -1`, on one knot vector, refined, raised a degree and shifted, both orders. Each is one branch on the arch's closed form (`y = 0.3 (1 - x^2)`, `z = 0`, to 1e-14), each pcurve on its rim to 1e-14, the two pcurves running opposite ways. It fails on main ("the plane test answers"). Removed: none.
+- **Cost.** Work is added only on a reversed stretch: one exact copy of the second rim reversed. The test's one-knot-vector pair through the whole general method (`run`), one process, instructions:u on one core, best of 3: main 84,993,159, refused (`Singular DegenerateForm` at the rim's middle: the survey cannot settle the first-order contact); this branch 31,432,956, one branch. So a refused pair now builds, at less cost.
+- ledger: the row stays partial (note updated). sampled: none. retries: none. slow-downs: none known (see cost). solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-9 port slice 1 as built (12-06, area-ledger-ssi9-1): the boundary plane test's unproved meetings, sampled as the pin keeps them
+
+- `p2::SurfaceIntersector::do_boundary_plane_test` -> partial (`scx_ssi::general::plane::answer`). The
+  pin takes whatever `global_curve_intersect` answers for the two rims. scx used to send a pair to the
+  survey where `Curve::meetings` did not prove its meetings to be all (`proved` false, stretches not
+  covering both rims whole) or an overlap owed its bound. Per the coordinator's parity-first ruling,
+  those meetings are now the answer: the result owes `Owed::BoundaryPlaneMeetings` (167, new, pin
+  method `do_boundary_plane_test`), or `MeetingOverlapSampled` (133) for an overlap not proved along.
+  `Traced` carries one kind; where both apply 167 is recorded and 133 shadowed, so certifying 167
+  re-checks the overlaps (said in the kind's doc). Left: rims on different knots (LSS8-2's `one_curve`).
+- `trace2d::Emit::crossing` -> replaced by `zeros::Cell::node_arcs` (chords from the node group's
+  outer edge crossings to the node) and `field::runs` (the `NodeKind::Crossing` node), oriented along
+  `n_a x n_b` as every branch is; exits outside the other side's extent are `Out::clip`'s cuts.
+- `trace2d::crossing` stays partial: what is left is the box width alone, PF1952 (tier L).
+- Test: `general::tests::plane::rims_that_touch_unproved_give_the_touch_owing` (two cubic rims, an
+  arch on a cup tangent at (0, 0.45, 0): one touch, owing 167, both orders). Removed: none.
+- sampled: plane.rs `answer` (the `owed` binding), Owed 167 BoundaryPlaneMeetings and 133
+  MeetingOverlapSampled (shadowed by 167 where both apply). retries: none (one search, its answer
+  kept; the survey is no longer reached for these pairs). slow-downs: none added (a pair answered here
+  skips the survey). solidcore bugs: none. pin-shape: none.
+- **Merged with ledger-ssi-9 slice 1** (coordinator, 12-08): its unproved-meetings answer (Owed::BoundaryPlaneMeetings) and test `rims_that_touch_unproved_give_the_touch_owing` come in this branch. In `answer`, `whole` now counts reversed stretches as well. The ledger row moves to ported. The one thing not carried is the pin's per-stretch type (Coincident/Tangent/Crossing, read from the types of its end points), because scx's `Branch` has no contact type.
 ## step-perf3 slice 1 as built (12-08, area step-perf3): a gap search's middle under its lower end needs no global search (SD157)
 
 Ruled 12-07, SD157 option (2) in the form built: a search point whose decision an upper bound already settles needs no certified global inversion; build/refuse decisions and geometry identical, recorded certified brackets may move.
