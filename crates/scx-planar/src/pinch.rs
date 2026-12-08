@@ -440,57 +440,66 @@ pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
 /// box's magnitude its own); otherwise `false`.
 pub(crate) fn touches_to_rounding(p: Point2, pieces: &[Segment], zone: f64) -> bool {
     let mag = |q: Point2| q.x.abs().max(q.y.abs());
-    let d = |a: Point2, b: Point2| scx_num::fmath::hypot(b.x - a.x, b.y - a.y);
     pieces.iter().all(|s| {
-        let (gap, scale) = match *s {
-            Segment::Line { start, end } => {
-                let (dx, dy) = (end.x - start.x, end.y - start.y);
-                let len2 = dx * dx + dy * dy;
-                let t = if len2 > 0.0 {
-                    (((p.x - start.x) * dx + (p.y - start.y) * dy) / len2).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                let foot = Point2::new(start.x + t * dx, start.y + t * dy);
-                (d(foot, p), mag(start).max(mag(end)))
+        let Some((gap, scale)) = closed_gap(p, s) else {
+            if crate::bounds::segment_control_box_dist2(s, p) > zone * zone {
+                return true;
             }
-            Segment::Circle { centre, radius, .. } => {
-                ((d(centre, p) - radius).abs(), mag(centre) + radius)
-            }
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                let r = 0.5 * (d(centre, start) + d(centre, end));
-                let (from, to) = if sense == Sense::Forward {
-                    (start, end)
-                } else {
-                    (end, start)
-                };
-                let within =
-                    crate::boolean::turn(centre, from, p) <= crate::boolean::turn(centre, from, to);
-                let gap = if within {
-                    (d(centre, p) - r).abs()
-                } else {
-                    d(start, p).min(d(end, p))
-                };
-                (gap, mag(centre) + r)
-            }
-            Segment::Ellipse { .. }
-            | Segment::Cubic { .. }
-            | Segment::Conic { .. }
-            | Segment::Bezier(_) => {
-                if crate::bounds::segment_control_box_dist2(s, p) > zone * zone {
-                    return true;
-                }
-                let b = crate::general::bbox(s);
-                let scale = b.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
-                let rounding = gamma(16) * (mag(p) + scale);
-                return crate::general::apart_or_touching(s, p, zone, rounding);
-            }
+            let b = crate::general::bbox(s);
+            let scale = b.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+            let rounding = gamma(16) * (mag(p) + scale);
+            return crate::general::apart_or_touching(s, p, zone, rounding);
         };
         gap > zone || gap <= gamma(16) * (mag(p) + scale)
     })
+}
+
+/// The distance from `p` to a line, a circle or an arc, in closed form, with the magnitude its
+/// rounding is read against (as [`touches_to_rounding`] reads them): a line's from its foot
+/// (or nearer end), a circle's `| |p - c| - r |`, an arc's the same where `p` lies within its
+/// turn, else its nearer end's. `None` for the general kinds.
+pub(crate) fn closed_gap(p: Point2, s: &Segment) -> Option<(f64, f64)> {
+    let mag = |q: Point2| q.x.abs().max(q.y.abs());
+    let d = |a: Point2, b: Point2| scx_num::fmath::hypot(b.x - a.x, b.y - a.y);
+    match *s {
+        Segment::Line { start, end } => {
+            let (dx, dy) = (end.x - start.x, end.y - start.y);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((p.x - start.x) * dx + (p.y - start.y) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let foot = Point2::new(start.x + t * dx, start.y + t * dy);
+            Some((d(foot, p), mag(start).max(mag(end))))
+        }
+        Segment::Circle { centre, radius, .. } => {
+            Some(((d(centre, p) - radius).abs(), mag(centre) + radius))
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let r = 0.5 * (d(centre, start) + d(centre, end));
+            let (from, to) = if sense == Sense::Forward {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            let within =
+                crate::boolean::turn(centre, from, p) <= crate::boolean::turn(centre, from, to);
+            let gap = if within {
+                (d(centre, p) - r).abs()
+            } else {
+                d(start, p).min(d(end, p))
+            };
+            Some((gap, mag(centre) + r))
+        }
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Conic { .. }
+        | Segment::Bezier(_) => None,
+    }
 }
