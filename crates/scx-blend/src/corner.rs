@@ -457,6 +457,16 @@ impl BlendOptions {
         }
     }
 
+    /// Whether any turn may be swept (the pin's `any_swept`): the blend's turn where no edge
+    /// has a rule, else any edge's rule.
+    pub(crate) fn any_swept(&self) -> bool {
+        if self.edge_turns.is_empty() {
+            self.turn == TurnChoice::Swept
+        } else {
+            self.edge_turns.iter().any(|t| t.turn == TurnChoice::Swept)
+        }
+    }
+
     /// These options with each [`TurnChoice::MitreFirst`] made `to` (the pin's
     /// `mitre_first_as`).
     pub(crate) fn mitre_first_as(&self, to: TurnChoice) -> Self {

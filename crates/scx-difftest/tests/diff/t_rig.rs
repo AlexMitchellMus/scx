@@ -855,9 +855,10 @@ fn rig_1207_r0_5_blend_pairs_banded_on_their_nets() {
 /// setup extracted the hulls of the round's whole net (12.5 s for the pair). The asks whose
 /// boxes lie apart past the reach are no longer made (422 are), and the intersector reads
 /// the net's hulls over each ask's boxes alone: the pair is decided as before, for less
-/// work. Left: F2 (the NURBS bar face) against F9, refused `Unresolved` by the intersector,
-/// and F9 against the straight round's cylinder (F10), a slow joint with no bands, refused as
-/// procedural.
+/// work. Left: F2 (the NURBS bar face) against F9, refused `Unresolved` by the intersector.
+/// F9 against the straight round's cylinder (F10), a slow joint with no bands, was refused as
+/// procedural; since PF2208 their plain Join shares the cylinder's exact section (a circle)
+/// rather than the round's fit, and the pair is decided.
 #[test]
 fn rig_1207_after_boss_round_asks_apart_are_not_made() {
     let (found, refused) = round_then_cross(
@@ -884,7 +885,7 @@ fn rig_1207_after_boss_round_asks_apart_are_not_made() {
         .count();
     assert_eq!(
         (procedural, unresolved, refused.len()),
-        (1, 1, 2),
+        (0, 1, 1),
         "{refused:?}"
     );
 }
