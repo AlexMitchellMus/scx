@@ -89,11 +89,6 @@ const KNOWN: &[Known] = &[
         row: "PF2119",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-2f5c27f5929edd7d#0",
-        kinds: "ShellsTouch,VerticesWithinCoincidence",
-        row: "PF2249",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-3120b7cfb391f75f#0",
         kinds: "CurveShape:StartPoles",
         row: "PF2247",

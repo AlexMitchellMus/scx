@@ -226,12 +226,62 @@ pub fn turn_at(body: &Brep, e: EdgeId, f: EdgeId, vertex: VertexId) -> Result<Tu
             Leaving::Missing(why) => return Ok(Turn::Undefined { edge, why }),
         }
     }
-    let arrives = -dirs[0];
-    let leaves = dirs[1];
-    Ok(Turn::Angle(fmath::atan2(
-        arrives.cross(leaves).length(),
-        arrives.dot(leaves),
-    )))
+    Ok(Turn::Angle(turn_between(dirs[0], dirs[1])))
+}
+
+/// The angle in `[0, pi]` between the direction an edge leaving a vertex along `e` arrives
+/// there in (`-e`) and `f`.
+fn turn_between(e: Vec3, f: Vec3) -> f64 {
+    let arrives = -e;
+    fmath::atan2(arrives.cross(f).length(), arrives.dot(f))
+}
+
+/// The unit directions edge `edge` leaves its end `vertex` in: one for an edge with two ends
+/// ([`leaving`]), two for a closed edge (from its start along the curve, and from its end back
+/// along it: it leaves its one vertex both ways), none where it has no direction there.
+fn senses(body: &Brep, edge: EdgeId, vertex: VertexId) -> Result<Vec<Vec3>, BodyqError> {
+    match leaving(body, edge, vertex)? {
+        Leaving::Direction(d) => return Ok(vec![d]),
+        Leaving::Missing(Missing::Closed) => {}
+        Leaving::Missing(_) => return Ok(Vec::new()),
+    }
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(edge).map(scx_brep::Edge::shape)
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(2);
+    for (t, side, sign) in [
+        (interval.min(), Approach::Above, 1.0),
+        (interval.max(), Approach::Below, -1.0),
+    ] {
+        let [d] = curve.jet::<1>(t, side).d;
+        if let Some((_, u)) = (d * sign).length_and_unit() {
+            out.push(u.as_vec());
+        }
+    }
+    Ok(out)
+}
+
+/// The least turn from running straight on from edge `e` into edge `f` at their shared end
+/// `vertex`, over the senses each leaves it in: [`turn_at`] for two edges with two ends each;
+/// a closed edge arrives at and leaves its one vertex both ways, so each of its two senses is
+/// tried (row PF2209: a closed edge through the vertex continues an edge there as the two
+/// edges it would be split into there do). `None` where either has no direction there.
+///
+/// # Errors
+///
+/// As [`leaving`], for either edge.
+pub(crate) fn least_turn_at(
+    body: &Brep,
+    e: EdgeId,
+    f: EdgeId,
+    vertex: VertexId,
+) -> Result<Option<f64>, BodyqError> {
+    let (es, fs) = (senses(body, e, vertex)?, senses(body, f, vertex)?);
+    Ok(es
+        .iter()
+        .flat_map(|&a| fs.iter().map(move |&b| turn_between(a, b)))
+        .min_by(f64::total_cmp))
 }
 
 /// Whether an edge is convex at an end.
