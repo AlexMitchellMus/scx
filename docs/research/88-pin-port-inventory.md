@@ -63769,6 +63769,39 @@ The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in
 - **Tests.** New `crates/scx-boolean/tests/pocket_corner_hole.rs`: the pocket, the hole and the join built in scx, in both orders, contract and Full check clean, one solid, volume within 1e-9 of the block less the hole. It passes with and without the change: scx's own pocket-and-hole target does not leave the twin edges (the pin's recorded target does), so the pin-recorded inputs in the count file are the proof there. Unit tests `tests::twin_edges` hand `glue_twins` a twin pair split off a block's edge: equal straight shapes, same vertices, opposite senses become one edge of two fins (fails without the glue); the same sense, or a different interval, stay two edges. None removed.
 - **Cost (instructions:u, best of 3, one pinned core).** scx-boolean `ops_cases::` single-threaded: 268,847,228,395 without the glue, 268,861,479,808 with it (+14.3M, +0.005%). The glue is one pass over the draft's edges per build, and does more only where two one-fin straight edges share both vertices.
 - sampled: none. retries: none. slow-downs: +0.005% on ops_cases (declared). solidcore bugs: none. pin-shape: none.
+### PF2119 as built (12-06, bool-check-1 slice 1, area-bool-check-1-2)
+
+**Case.** booleans/307 (recorded plate `b77`, three pairs of holes touching along a line) failed SolidCraft's Full check after the subtraction (call 6), `EdgesWithinCoincidence`. That was against truth: the pin saves each touch line twice, two two-fin edges between the same two vertices, one per hole's half. Opened as saved, the operand already fails the check (`operand-fails`). The pin glues them inside every Boolean (`glue_self_touching_edges`). Where `split_end_joins` finds no vertex pair it calls `glue_copies_sharing_ends` alone.
+
+**Cause.** `scx_stitch::touch::join_touching` (PF2176, at `scx_import_sc::open`) stopped early when no two vertices lay within reach, so copies that already share both vertices were never paired. Step 2 also kept only classes that a vertex join had made.
+
+**Fix.** Step 2 now always runs. Every vertex is a class (a single vertex is a class of its own), and edges are grouped by unordered end classes: the pin's buckets by vertex pair. The rest is unchanged and still all or nothing: certified `curve_curve_gap` copies, then one edge of four fins, the shells linked, a `Coincident` warning and a changes entry. The fins are ordered by `scx_brep::Draft::order_fins`, the shared bend rule (PF2259; the private `radial`/`TIED` copy is removed). Copies whose sectors overlap stay separate and still fail the check. Grouping is a sort over (class pair, edge) keys, with a dense vertex side table.
+
+**Mapping.** pin `boolean::api_brep::glue_copies_sharing_ends` (reached from `glue_self_touching_edges` with no split ends) -> `scx_stitch::touch::join_touching` step 2 (whole). `copy_pairs` target noted.
+
+**Result.** booleans/307 is `built truth` and Full-check clean (check 0.6 s -> 0.05 s). The pin's Boolean tests pt-29f5d3d7, pt-7ee2f752, pt-d47e0671, pt-e8d94a28 (PF2119) no longer fail the check. pt-c883c801 (slow-listed) still fails `EdgesWithinCoincidence`: there the gap is 1.9e-5 against the 2e-5 allowed, not copies sharing their ends.
+
+**Tests.** In `scx-import-sc` `tests/open.rs`: `copies_of_a_touch_line_sharing_their_ends_are_one_edge_of_four_fins` checks the closed forms (volume 200, and 250 after the union) and that the Full check is clean. `copies_whose_sectors_overlap_are_not_joined` is the negative case: nothing joined, and the check still finds the pair. In `scx-difftest` `t_rig`: `rig_307_touch_line_copies_open_as_edges_of_four_fins` (b77 opens with 3 four-fin edges, 48 edges and 28 vertices, clean; the subtraction gives 4 four-fin edges, clean).
+
+**Cost.** Opening a body with no vertex pair now groups its edges: 64 separate boxes cost 40.29M instructions:u an open, against 39.89M before (+0.41M, +1.0%, about 530 an edge; best of 3, one pinned core). An open that joins (two prisms sharing a touch line) costs 1.80M against 1.18M when nothing was joined. The pin's glue runs inside every Boolean; it was not measured.
+
+sampled: none. retries: none. slow-downs: +1.0% on opening bodies with no vertex pair (`// perf:` in touch.rs). solidcore bugs: none. pin-shape: none.
+
+### PF2118 as built (12-06, bool-check-1 slice 2, area-bool-check-1-2)
+
+**Case.** ladder/06-threads 017 and 027 (`#6`, the thread's flank NURBS face against the chamfer cone) failed SolidCraft's Full check with `CurveShape:StartPoles` and `TrimShape:Sharp`. That was against truth: one intersection edge started with a span of no length (a knot of multiplicity 3 at 4.79e-13, its first four control points one point).
+
+**Cause.** `scx_boolean` `faceface` `Found::traced` joins traced arcs at seam nodes and across rims (`joined`). A window cut a rounding past the cone's seam leaves a speck arc there, about 4.8e-13 long. Joined, that speck became the edge's first span. A speck that `joined` drops still leaves the kept arc a speck's length short of the node it is said to end at, and the edge is then stretched back to its vertex by a span of that length. Before the second step was added, pin test pt-d3832215 showed this as `EndPoles`.
+
+**Fix.** At both join sites, a speck (an arc whose control points all lie within the resolution of the joint, positive weights, so the arc lies in their hull) beside an arc of length is dropped, not joined (`speck_of`, `past_speck`). The kept arc takes the speck's far end: its end control point moves there (within tol, as `joined` keeps one of two meeting points). Its rims and node take the speck's far side. It states the worse of the two (`Stated::max`, `worse`), widened by the distance the control point moved (`Stated::moved`; the rational basis function is at most one, so the curve moves at most that far), and its sampled deviation likewise. A move `with_end` cannot make refuses the branch (`SsiError::Uncertified`) rather than keep the unmoved curve and its gap. Two arcs of length, or two specks, are joined as before. This is an scx-only part of the trace's assembly: no pin function, no ledger row.
+
+**Result.** 017 and 027 are `built truth` and check clean, volumes unchanged (truth). Five pin Boolean tests (PF2247: pt-8ec4be73, pt-94450c04, pt-d0c1b872, pt-def55c5d, pt-fa401199) no longer fail `CurveShape:StartPoles`. None worsens: the booleans and booleans_pin_tests suites and the full rig were run.
+
+**Tests.** In `scx-boolean` `faceface` `speck_tests`: `a_speck_beside_an_arc_of_length_is_the_one_dropped` (either side, the 4.8e-13 speck; two of length or two specks are None), `a_short_arc_bulging_past_the_tolerance_is_not_a_speck` (the hull bounds, not the chord), `the_arc_kept_past_a_speck_ends_at_its_far_node_and_states_the_move` (ends at the far node; bound grows by the 5e-7 move; sampled deviation from the unmoved curve within it) and `an_end_that_cannot_be_moved_is_none`. The rig lines for 017 and 027, and the KNOWN entries removed, cover the integration.
+
+**Cost.** One pass over both arcs' control points per join, beside `joined`'s own copy of them: O(points), no new evaluation. Not separately measurable on the thread cases (the trace dominates).
+
+sampled: none (the kept arc states the worse of the two, widened by the move). retries: none (the trace is the existing ScxRetry-owing one, unchanged). slow-downs: none measurable. solidcore bugs: none. pin-shape: none.
 
 ## repin-group-6 slice 1 as built (12-06, area-repin-group6-1): PF2286 straight band in closed form
 
