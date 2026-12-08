@@ -25,17 +25,18 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
-use scx_surface::Surface;
 use scx_surface::blend::{
     Blend, BlendError, EndTurn, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
     RailKnot, RailSpan, Section, Side, Size as DefSize, Station, StationError, Support,
     TangentClose, rail_curve_closed,
 };
+use scx_surface::{Cone, Surface};
 
 use crate::TraceError;
 use crate::angle;
 use crate::chain::{Chain, ROUNDING, accuracy, curve_of, decide_sides, read};
 use crate::closed::{self, Closed};
+use crate::cone_join::{Conic, conic_between};
 use crate::retried::Retried;
 use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
@@ -210,6 +211,9 @@ pub struct Run {
     /// Per end, the plane of the Join section the run ends on where that is another link's
     /// (row `PF1613`, [`Run::join_cut`]).
     join_cuts: [Option<Frame>; 2],
+    /// Per end, where that plane is the one the run's cone and the other link's meet on, the
+    /// common conic both end on (row `PF1982`, [`Run::cones_meet`]).
+    cones: [Option<Conic>; 2],
 }
 
 impl Run {
@@ -357,6 +361,17 @@ impl Run {
         }
     }
 
+    /// Where the run's end `end` is cut by the plane its cone and the other link's cone of
+    /// one quadratic form meet on (row `PF1982`, [`crate::cone_join`]), their common conic:
+    /// both links end there, and the end's rib is that conic, one curve for both.
+    #[must_use]
+    pub(crate) const fn cones_meet(&self, end: usize) -> Option<Conic> {
+        match end {
+            0 => self.cones[0],
+            _ => self.cones[1],
+        }
+    }
+
     /// Where each rail crosses the plane `frame` of a Join section at its end `end` (row
     /// `PF1613`), nearest that end: the spine parameter, rail by rail. A rail whose end is on
     /// the plane within the tolerance it was traced to ends there (the second wall's rail,
@@ -447,6 +462,20 @@ impl Run {
     /// As [`Run::crossings`].
     fn cut_at(&mut self, end: usize, frame: Frame, vertex: VertexId) -> Result<(), TraceError> {
         let at = self.crossings(end, frame, vertex)?;
+        self.end_on(end, at, (frame, None), vertex);
+        Ok(())
+    }
+
+    /// The run ended at `end` at the rail parameters `at` on the plane `frame` of the Join
+    /// section at `vertex`, joined there; `cones` the conic both links end on where that
+    /// plane is the one its cone and the other link's meet on ([`Run::cones_meet`]).
+    fn end_on(
+        &mut self,
+        end: usize,
+        at: [f64; 2],
+        (frame, cones): (Frame, Option<Conic>),
+        vertex: VertexId,
+    ) {
         for ((run, ends), t) in self.rails.iter_mut().zip(self.ends.iter_mut()).zip(at) {
             if let (Some(x), Some(e)) = (run.get_mut(end), ends.get_mut(end)) {
                 *x = t;
@@ -456,7 +485,9 @@ impl Run {
         if let Some(slot) = self.join_cuts.get_mut(end) {
             *slot = Some(frame);
         }
-        Ok(())
+        if let Some(slot) = self.cones.get_mut(end) {
+            *slot = cones;
+        }
     }
 
     /// Whether the run is joined at `v` to its chain's next link.
@@ -1220,6 +1251,40 @@ fn trace_links(
         }
     }
     for (first, fe, second, se, v) in cuts {
+        // two cones of one quadratic form (equal chamfers on walls of one axis direction, row
+        // PF1982) meet on a plane: both links end on it, their rib the common conic
+        if let Some((frame, cone)) = cones_plane(body, runs.get(first), fe, runs.get(second), se, v)
+        {
+            let (Some(a), Some(b)) = (runs.get(first), runs.get(second)) else {
+                continue;
+            };
+            let at = cones_ends([(a, fe), (b, se)], frame, v, budget)?;
+            // the conic is made once, from the first link's ends, and both faces take it
+            let ends = a
+                .blend
+                .supports()
+                .iter()
+                .zip(at[0])
+                .map(|(s, t)| s.surface().point(s.rail().point(t)));
+            let [p, q] = <[Point3; 2]>::try_from(ends.collect::<Vec<_>>()).map_err(|_| {
+                TraceError::JoinUncrossed {
+                    edge: a.edge,
+                    vertex: v,
+                }
+            })?;
+            let fine = body.resolution().zone().mm() / 1024.0;
+            let conic =
+                conic_between(&cone, &frame, [p, q], fine).ok_or(TraceError::JoinUncrossed {
+                    edge: a.edge,
+                    vertex: v,
+                })?;
+            for ((k, end), at) in [(first, fe), (second, se)].into_iter().zip(at) {
+                if let Some(r) = runs.get_mut(k) {
+                    r.end_on(end, at, (frame, Some(conic)), v);
+                }
+            }
+            continue;
+        }
         let frame = join_plane(body, runs.get(first), fe, v)?;
         if let Some(r) = runs.get_mut(second) {
             r.cut_at(se, frame, v)?;
@@ -1315,6 +1380,133 @@ fn leans_toward(body: &Brep, x: EdgeId, b: EdgeId, v: VertexId, size: f64) -> bo
 ///
 /// [`TraceError::NoEdge`], [`TraceError::NoVertex`]-like refusals as [`curve_of`] reads, and
 /// [`TraceError::JoinUncrossed`] where the edge's tangent there gives no plane.
+/// The plane the cones of two links joined across a sharp side edge at `v` meet on, where
+/// both runs are exact cones of one quadratic form there ([`crate::cone_join::common_plane`],
+/// row `PF1982`): over the ball about `v` that holds both runs' feet at their ends there,
+/// taken twice (the rails' crossing lies between them).
+fn cones_plane(
+    body: &Brep,
+    a: Option<&Run>,
+    ea: usize,
+    b: Option<&Run>,
+    eb: usize,
+    v: VertexId,
+) -> Option<(Frame, Cone)> {
+    let (a, b) = (a?, b?);
+    let (Some(ExactRound::Cone(ka)), Some(ExactRound::Cone(kb))) = (a.exact(), b.exact()) else {
+        return None;
+    };
+    let c = body.vertex(v)?.point();
+    let mut reach: f64 = 0.0;
+    for (r, end) in [(a, ea), (b, eb)] {
+        for (s, run) in r.blend.supports().iter().zip(r.rails) {
+            let t = if end == 0 { run[0] } else { run[1] };
+            reach = reach.max((s.surface().point(s.rail().point(t)) - c).length());
+        }
+    }
+    crate::cone_join::common_plane(&ka, &kb, c, 2.0 * reach, body.resolution()).map(|f| (f, ka))
+}
+
+/// Where the rails of two links whose cones meet on the plane `frame` at `v` end (row
+/// `PF1982`, [`cones_plane`]), per link its rails' parameters. The links share one support
+/// (the plate's top): its two rails end where they cross, the crossing nearest their ends at
+/// the joint, found by Newton's method on the two rails in that support's uv from those ends
+/// (the rails meet at the link's angle `k` there, their other crossing as far off as their
+/// curvatures part them over that angle, so the iteration from ends `d k` apart takes the
+/// near one), stopped where the gap no longer shrinks. Each other rail already ends on the
+/// side edge at the joint, where both cones meet the walls; it stays, checked on the plane
+/// within the tolerance it was traced to. Bisecting each rail against the plane, as
+/// [`Run::crossings`] does, does not serve: the plane stands nearly tangent to the cones
+/// along the joint, so it grazes the shared support's rails and the plane's distance cannot
+/// place their ends.
+///
+/// # Errors
+///
+/// [`TraceError::JoinUncrossed`] where the links share no one support, a rail at the joint
+/// stands off the plane, or the crossing is not found inside both rails' runs; a spent
+/// budget.
+fn cones_ends(
+    [(a, ea), (b, eb)]: [(&Run, usize); 2],
+    frame: Frame,
+    v: VertexId,
+    budget: &mut Budget,
+) -> Result<[[f64; 2]; 2], TraceError> {
+    let uncrossed = |r: &Run| TraceError::JoinUncrossed {
+        edge: r.edge,
+        vertex: v,
+    };
+    let near =
+        |r: &Run, end: usize, j: usize| r.rails.get(j).map(|x| if end == 0 { x[0] } else { x[1] });
+    let shared = (0..2)
+        .flat_map(|j| (0..2).map(move |k| (j, k)))
+        .filter(|&(j, k)| a.faces.get(j).is_some() && a.faces.get(j) == b.faces.get(k))
+        .collect::<Vec<_>>();
+    let &[(ja, jb)] = shared.as_slice() else {
+        return Err(uncrossed(b));
+    };
+    let (sa, sb) = (
+        a.blend.supports().get(ja).ok_or_else(|| uncrossed(a))?,
+        b.blend.supports().get(jb).ok_or_else(|| uncrossed(b))?,
+    );
+    let (ra, rb) = (sa.rail(), sb.rail());
+    let mut t = [
+        near(a, ea, ja).ok_or_else(|| uncrossed(a))?,
+        near(b, eb, jb).ok_or_else(|| uncrossed(b))?,
+    ];
+    let gap = |t: [f64; 2]| ra.point(t[0]) - rb.point(t[1]);
+    let mut best = gap(t).length();
+    while best > 0.0 {
+        budget.charge(1)?;
+        let (ja1, jb1) = (
+            ra.jet::<1>(t[0], Approach::Above),
+            rb.jet::<1>(t[1], Approach::Above),
+        );
+        let (da, db) = (ja1.d[0], jb1.d[0]);
+        let f = ja1.point - jb1.point;
+        // [da, -db] [x, y] = -f
+        let det = -da.x * db.y + db.x * da.y;
+        if !(det != 0.0 && det.is_finite()) {
+            break;
+        }
+        let x = (f.x * db.y - db.x * f.y) / det;
+        let y = (da.y * f.x - da.x * f.y) / det;
+        let next = [t[0] + x, t[1] + y];
+        let g = gap(next).length();
+        if !(g < best) {
+            break;
+        }
+        (t, best) = (next, g);
+    }
+    let within =
+        |r: &Run, j: usize, x: f64| r.rails.get(j).is_some_and(|run| run[0] <= x && x <= run[1]);
+    if !(within(a, ja, t[0]) && within(b, jb, t[1])) {
+        return Err(uncrossed(b));
+    }
+    let (o, n) = (frame.origin(), Vec3::from(frame.z()));
+    let mut out = [[0.0; 2]; 2];
+    for ((r, end, j, x), slot) in [(a, ea, ja, t[0]), (b, eb, jb, t[1])]
+        .into_iter()
+        .zip(&mut out)
+    {
+        for (i, s) in r.blend.supports().iter().enumerate() {
+            let at = if i == j {
+                x
+            } else {
+                let at = near(r, end, i).ok_or_else(|| uncrossed(r))?;
+                let off = (s.surface().point(s.rail().point(at)) - o).dot(n);
+                if !(off.abs() <= r.tol) {
+                    return Err(uncrossed(r));
+                }
+                at
+            };
+            if let Some(slot) = slot.get_mut(i) {
+                *slot = at;
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn join_plane(
     body: &Brep,
     first: Option<&Run>,
@@ -2798,6 +2990,7 @@ fn run<R: Reach>(
                 rolls_on: [false; 2],
                 retried: None,
                 join_cuts: [None; 2],
+                cones: [None; 2],
             }));
         }
     }
@@ -3804,6 +3997,7 @@ fn march_run<R: Reach>(
         rolls_on: tracer.runs_out,
         retried: None,
         join_cuts: [None; 2],
+        cones: [None; 2],
     }))
 }
 

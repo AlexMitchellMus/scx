@@ -138,8 +138,9 @@ fn joined_rounds_across_the_side_edge_build_as_the_pin() {
     }
 }
 
-/// Equal chamfers joined where the first chamfer's section at `v` stands within the
-/// resolution of the second cone (`d k` about 1.7e-6 here): built as the pin.
+/// Equal chamfers joined where the first chamfer's section at `v` would stand within the
+/// resolution of the second cone (`d k` about 1.7e-6 here): built as the pin, on the
+/// cones' common conic as every pair of equal chamfers here is (row PF1982).
 #[test]
 fn joined_chamfers_within_the_resolution_build_as_the_pin() {
     let (k, d, pin, _) = PIN[1];
@@ -151,13 +152,13 @@ fn joined_chamfers_within_the_resolution_build_as_the_pin() {
     as_pin(k, d, got, pin);
 }
 
-/// Row PF1982: past that, the first chamfer's section (a ruling of its cone) is a chord of
-/// the second cone between two of its rulings `d k` apart along the top rail, so its
-/// closed-form pcurve on the second cone misses by about `d k / 8` (4.4e-5 at d 1, k 0.02
-/// degrees) and the joined end refuses `Rib` (`Side` on the second face). The pin builds
-/// all of them.
+/// Row PF1982: the first chamfer's section (a ruling of its cone) is a chord of the second
+/// cone between two of its rulings `d k` apart along the top rail, missing it by about
+/// `d k / 8` (4.4e-5 at d 1, k 0.02 degrees), so that section refused `Rib` once past the
+/// resolution. The two cones share one quadratic form and meet on a plane: both chamfers
+/// end on it, their shared edge the conic both cones hold (`cone_join`), and every size and
+/// turn builds as the pin, which builds a tolerant edge there.
 #[test]
-#[ignore = "PF1982: joined equal chamfers on cylinder walls refuse Rib once d k passes the resolution"]
 fn joined_chamfers_across_the_side_edge_build_as_the_pin() {
     for (k, d, pin, _) in PIN {
         let (_, got) = blended(

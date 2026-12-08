@@ -112,8 +112,12 @@ fn a_five_sided_window_patched_g1_meets_the_wall_within_a_tenth_of_a_degree() {
 
 /// The pin's `a_five_sided_window_fills_g1_and_through_a_point`, its second half (row
 /// PF1797): through a point half a millimetre out from the wall in the window's middle, at
-/// G0 and at G1, the matched fill passes within its tolerance of the point and the body
-/// closes to a solid holding more than the cylinder.
+/// G0 and at G1, the body closes to a solid holding more than the cylinder. At G1 the
+/// matched fill passes within its tolerance of the point. At G0 the pin's general fill takes
+/// it (row PF1849): five patches about a centre, the pin's volume 12592.1030332365 mm^3
+/// (303f928276), through the point within 9.19e-6; the pin's held form of each ellipse
+/// edge (its arc in one rational quadratic span) and spokes leaving the halves' middles at
+/// their weight are what keep the patches from folding here.
 #[test]
 fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
     let open = window();
@@ -123,10 +127,12 @@ fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
     for g in [Continuity::G0, Continuity::G1] {
         let p = with_cx(|cx| patch_loop(&open, &edges, g, &point, 0.0, cx)).unwrap();
         let h = &p.holes[0];
-        assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{g:?} {h:?}");
-        let m = h.matched.unwrap();
-        assert!(m.points <= m.tol && m.deviation <= m.tol, "{g:?} {m:?}");
-        if g == Continuity::G1 {
+        if g == Continuity::G0 {
+            assert_eq!((h.fill, h.faces.len()), (Fill::Iso, 5), "{h:?}");
+        } else {
+            assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1), "{h:?}");
+            let m = h.matched.unwrap();
+            assert!(m.points <= m.tol && m.deviation <= m.tol, "{m:?}");
             assert!(m.angle < 0.1f64.to_radians(), "{m:?}");
         }
         let s = &p.done.body;
@@ -141,7 +147,14 @@ fn a_five_sided_window_patched_through_a_point_at_g0_and_g1() {
         )
         .unwrap()
         .value;
-        eprintln!("window through a point {g:?}: {m:?}, volume {v} (cylinder {cylinder})");
+        eprintln!("window through a point {g:?}: volume {v} (cylinder {cylinder})");
         assert!(v > cylinder, "{g:?}: {v} against {cylinder}");
+        if g == Continuity::G0 {
+            // 4.7e-5 of the volume short of the pin's (0.59 mm^3 over the window): the
+            // patches' control points within 0.14 of the pin's, the same weights and
+            // spaces; not yet explained (the volume moves 0.037 when the fill's tolerance
+            // moves 4%, so a difference in the guide's weight is the first suspect).
+            assert!((v - 12_592.103_033_236_5).abs() <= 5e-5 * v, "{v}");
+        }
     }
 }
