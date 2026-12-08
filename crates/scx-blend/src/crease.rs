@@ -3701,9 +3701,11 @@ fn openings(body: &Brep, plan: &Plan, r: &Round) -> Vec<FaceId> {
 /// that is none of: the edge's faces, a face at one of the edge's ends, the end face run
 /// through, or a face across one of its edges, nor a face a rail of `r`'s chain leaves onto
 /// (the crease it is cut at, as [`strayed`] allows) or one across that face's edges (the
-/// rest of the crease the region cuts along the edge). The run-on carries the round on
-/// through the end face to the creases beyond it, the pin's crease trim; a face farther off
-/// is another feature the prism reached, which the trim does not take.
+/// rest of the crease the region cuts along the edge), nor a face the round is wider than
+/// (an [`Overflow::Off`] of its chain) or one across that face's edges (row `PF2007`). The
+/// run-on carries the round on through the end face to the creases beyond it, the pin's
+/// crease trim; a face farther off is another feature the prism reached, which the trim does
+/// not take.
 fn ran_past(
     body: &Brep,
     plan: &Plan,
@@ -3730,7 +3732,15 @@ fn ran_past(
         Overflow::Leaves { chain, leave, .. } if *chain == r.chain => Some(leave.onto),
         _ => None,
     });
-    for g in pasts.iter().flatten().copied().chain(onto) {
+    // a face the chain's round is wider than (an `Off`): the region runs on across its edges
+    // to the creases beyond, as along the edge (row `PF2007`: a front top round over a
+    // groove behind the front, run on through the plate's corner cylinders)
+    // perf: those cases cost 1.1x to 3.5x the pin's op, all in the region's Boolean, SD196
+    let off = plan.overflows().iter().filter_map(|o| match o {
+        Overflow::Off { chain, face, .. } if *chain == r.chain => Some(*face),
+        _ => None,
+    });
+    for g in pasts.iter().flatten().copied().chain(onto).chain(off) {
         ok.push(g);
         if let Some(face) = body.face(g) {
             for u in face.uses() {

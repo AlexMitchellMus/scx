@@ -60893,6 +60893,33 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none. A lens not read (an inversion or a curve-surface intersection refused) places the seam by the loops alone, the route main took. This is decided before the replacement, and nothing is tried twice.
 - slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
 - solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.
+
+## ledger-blend-65 port slice 1 as built (12-06, area-ledger-blend65-1): PF2007, a round wider than the strip before a groove
+
+- Case: a plate 40 x 20 x 3 (vertical corners r 4) less a groove `-10 <= x <= 10`, `1 <= y <= 3`,
+  `z >= 1`; the front top edge rounded at r 1.2, 1.5 or 2.5, alone or with the back top edge at
+  r 0.5. The round is wider than the top's strip before the groove (`Overflow::Off` on the top),
+  and its ends are on the corner cylinders. Main refused all six `Unrolled{Off, Cap{vertex}}`;
+  the pin builds them.
+- Cause: the crease trim's run-on through a curved end face (`curved_cap` -> `run_on`) is
+  checked after the Boolean by `ran_past`, which allowed the edge's faces, the faces at its ends,
+  the end faces and their neighbours, and faces a rail leaves onto. It did not allow the faces
+  across a face the round is off, which an `Off` region always cuts (here the groove's front
+  wall), so the build was refused after the Boolean.
+- Fix: `ran_past` also allows a face the chain's round is `Off` and the faces across its edges,
+  the rule `strayed` already applies to turned rounds. The pin's route (`trim_sheet_into`, the
+  sheet on the supports continued and trimmed at its creases) is the one taken; no new route.
+- Mapping: pin `trim_at_creases::FilletSession::trim_sheet_into` -> `scx_blend::crease`
+  (partial; note updated, state unchanged).
+- Results: all eight placements (r 0.5 to 2.5, alone and with the back) build at the pin's
+  removed volume within 2.3e-11 relative and with the pin's face, edge and vertex counts;
+  scx_check Solid.
+- Tests: scx-blend `groove_overflow` (2 tests, 8 placements, pin-probed volumes and counts).
+  Removed: none.
+- Cost (SD196, docs/13): the op is 1.08x to 3.53x the pin's, all in the region's Boolean, which
+  main already ran before refusing; the fix adds no work.
+- sampled: none. retries: none. slow-downs: SD196 (built cases over the pin, figures above; no
+  added work). solidcore bugs: none. pin-shape: none.
 ## ledger-blend-67 port slice 1 as built (12-06, area-ledger-blend67-1): a round ended on a cone, sphere or concave cylinder end face (PF2014)
 
 - pin -> scx: `fillet_cliff_overflow::cut_fillet_at_open_end` (its `continued_surface` branch at a crowded four-edge vertex) -> `scx_blend::crease::end_wall` + `scx_blend::crease_end::EndWall` (whole for cylinder, cone and sphere end faces; torus and NURBS left, below). One implementation for every kind, replacing LB61-2's cylinder-only sagitta rule.
