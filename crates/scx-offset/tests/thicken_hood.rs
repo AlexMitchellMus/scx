@@ -286,19 +286,22 @@ fn the_hood_corner_thickens_to_ten_faces_either_way() {
         } else {
             (s, s + 2.0 * c, s + c)
         };
-        // integrated to 1e-8, far inside the 1e-6 the estimate is checked to (the pin's
-        // 1e-10 refuses StepControl on an offset face here, row `PF2015`)
+        // integrated to the pin's 1e-10, far inside the 1e-6 the estimate is checked to; it
+        // refused StepControl on an offset face whose trim runs along the net's last knot, a
+        // crease, read from the span past it (PF2015)
         let got = volume(
             &b,
-            RelAccuracy::new(1e-8).unwrap(),
+            RelAccuracy::new(1e-10).unwrap(),
             &mut Scratch::new(),
             &mut Budget::unlimited(),
             &Stop::new(),
         )
         .unwrap();
         let v = got.value;
-        // PF2015: held to the 1e-8 it was asked for (the pin's 1e-10 refuses here)
-        assert!(got.error <= 1e-8 * v, "{how:?}: error {} of {v}", got.error);
+        assert_eq!(got.owed, None, "{how:?}");
+        // Each face is held to its integrand's scale (face 0's is 60 times its volume), so the
+        // body's stated error is a little above 1e-10 of its volume (1.5e-10 either way).
+        assert!(got.error <= 1e-9 * v, "{how:?}: error {} of {v}", got.error);
         assert!(
             lo <= v && v <= hi,
             "{how:?}: volume {v} outside [{lo}, {hi}]"

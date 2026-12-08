@@ -936,6 +936,38 @@ impl At {
                 });
                 cut(&block, &solid)
             }
+            EndFace::Torus { saddle, major } => {
+                // the tube's section in the plane `y = Y[1]` the circle of radius `TUBE`
+                // through the vertex, square to `x` there, its centre past the end (bore-like,
+                // on the tube's outer side) or behind it (boss-like, on the inner side); the
+                // upright reaches down to the chamfer under its foot curve, which bows out
+                // past the chamfer's top line both ways, so the vertex keeps four edges
+                let tube = if saddle { -TUBE } else { TUBE };
+                let centre = self.point([X + tube + major, Y[1], TOP]);
+                // its seam round the axis along `y`, away from the block
+                let fy = self.dir([0.0, 1.0, 0.0]);
+                let frame = Frame::toward_first(centre, self.dir([0.0, 0.0, 1.0]), &[fy]).unwrap();
+                let solid = with_cx(|cx| {
+                    scx_make::torus(&frame, mm(major), mm(TUBE), cx)
+                        .unwrap()
+                        .body
+                });
+                let wedge = self.prism(
+                    2,
+                    &[
+                        [TOP, X],
+                        [TOP, X + 2.0 * self.out],
+                        [TOP - 2.0 * drop, X + 2.0 * self.out],
+                    ],
+                    [Y[0], Y[1]],
+                );
+                let block = join(&block, &wedge);
+                if saddle {
+                    op(&block, &solid, BooleanOp::Intersect)
+                } else {
+                    cut(&block, &solid)
+                }
+            }
         };
         join(&self.base(s, drop), &up)
     }
@@ -1085,7 +1117,14 @@ enum EndFace {
     Cone { convex: bool },
     /// A cylinder of radius `r` along `y` past the end: the block less it (concave).
     Bore { r: f64 },
+    /// A torus about an upright axis, of tube radius [`TUBE`] and core radius `major`, through
+    /// the end vertex square to `x`: on its outer side, the block less it (concave), or on
+    /// its inner, saddle-shaped side, the block in it (convex).
+    Torus { saddle: bool, major: f64 },
 }
+
+/// The torus end face's tube radius ([`EndFace::Torus`]).
+const TUBE: f64 = 50.0;
 
 /// The cone's half-angle and its apex's distance behind the back ([`EndFace::Cone`]).
 const CONE_HALF: f64 = PI / 6.0;
@@ -1154,4 +1193,153 @@ fn a_cone_or_a_bore_as_the_end_face_at_the_short_end() {
             assert_eq!(class, Class::Solid, "{what}");
         }
     }
+}
+
+/// Gauss-Legendre nodes and weights on `[0, 1]`, `n` of them (Newton on the Legendre
+/// polynomial's roots).
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|i| {
+            let mut x = (PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+            let mut dp = 1.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (0.5 * (1.0 - x), 1.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+impl At {
+    /// What a round of `d` on the back edge takes when the end face at the end vertex is the
+    /// zero set of `inside` (negative inside the solid the region is kept in, [`EndFace`]'s
+    /// bore-like faces), in the world frame: the integral over the section of each line's
+    /// length along the edge, from where it crosses the surface to the slab's end `x = X +
+    /// out`. That is the prism's take (the section's area by the edge's length) plus the
+    /// integral of each line's length from the plane `x = X` back to the surface (found by
+    /// bisection, the surface square to `x` at the vertex). The section is integrated in polar
+    /// form about the edge, out to the round's arc, by Gauss-Legendre in both.
+    fn end_take(&self, s: f64, drop: f64, d: f64, inside: impl Fn(Point3) -> f64) -> f64 {
+        let [a, b] = self.normals(s, drop);
+        let len = self.length(s, drop);
+        let u = Vec3::new(self.out, -s * drop, -drop) * (1.0 / len);
+        let foot = |n: Vec3, other: Vec3| {
+            let w = n.cross(u);
+            if w.dot(other) > 0.0 { -w } else { w }
+        };
+        let (p, q) = (foot(a, b), foot(b, a));
+        let open = p.dot(q).acos();
+        let pq = q - p * p.dot(q);
+        let pq = pq * (1.0 / pq.length());
+        let axis = (p + q) * (1.0 / (p + q).length());
+        let centre = axis * (d / (0.5 * open).sin());
+        let v = Point3::new(X, Y[1], TOP);
+        let nodes = gauss(40);
+        let mut gap = 0.0;
+        for &(sp, wp) in &nodes {
+            // the arc meets each side at its tangent: the reach there goes as the root of the
+            // angle, so the angle is taken flat at both ends
+            let phi = open * 0.5 * (1.0 - (PI * sp).cos());
+            let dphi = open * 0.5 * PI * (PI * sp).sin();
+            let w = p * phi.cos() + pq * phi.sin();
+            let wc = w.dot(centre);
+            let reach = wc - (wc * wc - centre.dot(centre) + d * d).sqrt();
+            for &(sr, wr) in &nodes {
+                let o = v + w * (reach * sr);
+                let tx = (X - o.x) / u.x;
+                // the crossing: outside the solid before the plane by 3, inside after it by 3
+                let (mut lo, mut hi) = (tx - 3.0, tx + 3.0);
+                assert!(inside(o + u * lo) > 0.0 && inside(o + u * hi) < 0.0);
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    if inside(o + u * mid) > 0.0 {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                gap += wp * wr * (tx - 0.5 * (lo + hi)) * reach * sr * reach * dphi;
+            }
+        }
+        self.section(s, drop, d, true) * len + gap
+    }
+}
+
+/// Row PF2014, slice 2: PF1997's end face as a torus about an upright axis, the bore's tube
+/// of radius 50 bent round a core circle of radius 100 or 200 ([`EndFace::Torus`]): on its
+/// outer side the body less it (concave). The rails reach it first, so the round ends on its
+/// surface continued: the region kept inside the torus, which over the region (on the tube's
+/// outer half) is its convex hull (`crease_end`). It was refused `Crowded` (`end_wall` took
+/// cylinders, cones and spheres only).
+///
+/// **Truth**: the integral of each section line's length from the torus to the slab's end
+/// ([`At::end_take`]), checked on the bore against the pin's volumes. The pin's own bodies
+/// here are wrong (its Boolean of the block with the torus is off by about 1000 of 22500,
+/// pin probe 303f928276; docs/12 `torus-block-boolean-volume`), so its rounds on them are not
+/// a check. Turned, scx's volume is the world frame's to 1e-9.
+///
+/// On the tube's inner (saddle) side the torus is not convex there, and the end stays
+/// `Crowded`.
+#[test]
+fn a_torus_as_the_end_face_at_the_short_end() {
+    let world = At::world();
+    // the quadrature, against the pin's bore volumes
+    let bore = |p: Point3| (p.x - X - 50.0).hypot(p.z - TOP) - 50.0;
+    for (d, pin) in [(2.0, 30.159_514_053_943), (2.5, 47.006_882_953_545)] {
+        let take = world.end_take(1.5, 2.0, d, bore);
+        assert!((take - pin).abs() < 1e-9, "bore {d}: {take} against {pin}");
+    }
+    for major in [100.0, 200.0] {
+        let torus = |p: Point3| {
+            let rho = (p.x - X - TUBE - major).hypot(p.y - Y[1]);
+            (rho - major).hypot(p.z - TOP) - TUBE
+        };
+        for d in [2.0, 2.5] {
+            let what = format!("torus {major} size {d}");
+            let want = world.end_take(1.5, 2.0, d, torus);
+            let mut world_take = None;
+            for at in [At::world(), At::turned()] {
+                let end = EndFace::Torus {
+                    saddle: false,
+                    major,
+                };
+                let b = at.ended([1.5, 0.25], 2.0, end);
+                let e = at.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
+                let out = blended(&b, &[e], d, true).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_eq!(counts(&out), [14, 35, 23], "{what}");
+                let removed = vol(&b) - vol(&out);
+                assert!(
+                    (removed - want).abs() < 1e-9,
+                    "{what}: {removed} against {want}"
+                );
+                let first = *world_take.get_or_insert(removed);
+                assert!((removed - first).abs() < 1e-9, "{what}: turned {removed}");
+                let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+                assert_eq!(class, Class::Solid, "{what}");
+            }
+        }
+    }
+    let end = EndFace::Torus {
+        saddle: true,
+        major: 200.0,
+    };
+    let b = world.ended([1.5, 0.25], 2.0, end);
+    let e = world.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
+    assert!(matches!(
+        blended(&b, &[e], 2.0, true),
+        Err(InsertError::Unrolled {
+            why: RollWhy::Crowded { .. },
+            ..
+        })
+    ));
 }

@@ -232,6 +232,70 @@ fn a_cone_by_its_generator_and_by_its_apex() {
     );
 }
 
+/// A ruling of a wide cone (radius 1000, half-angle 60 degrees, the frame 575 from the apex)
+/// over its last 1.7 mm to the apex, and to 1 um short of it: on the cone, so the gap is zero
+/// to rounding. Where the ruling meets the axis `rho = sqrt(x^2 + y^2)` has no bounded
+/// derivatives, so the bound through `perp` and `apex` stalled on floating point
+/// (`Short::Precision`, 1.6e-3 wide, 165k units); through the curve's plane `g` is affine
+/// and five points decide it (row PF2033).
+#[test]
+fn a_ruling_to_the_apex_of_a_wide_cone_is_on_it() {
+    let f = frame_at(
+        Point3::new(-570.0, 3.0, -2.0),
+        Vec3::new(-1.0, 0.02, 0.01),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let (r, half) = (1000.0, PI / 3.0);
+    let s = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
+    let apex = at(&f, 0.0, 0.0, -r / fmath::tan(half));
+    let p0 = at(&f, r, 0.0, 0.0);
+    let d = apex - p0;
+    let len = d.length();
+    let c = line(p0, d * (1.0 / len));
+    for end in [len, len - 1e-3] {
+        let mut budget = Budget::new(1_000);
+        let b = curve_surface_gap(
+            &c,
+            &over(len - 1.7, end),
+            &s,
+            Aim::Width(0.5e-5),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper() <= 1e-8, "{b:?}");
+        assert!(budget.used() <= 20, "{} units", budget.used());
+    }
+}
+
+/// A short arc (0.44 mrad, 3 mm) of a 7000 mm circle in a plane through a 0.2 mm cylinder's
+/// axis, touching the cylinder at one end and bowing out from it by its sagitta: the gap is
+/// `R (1 - cos a)` at the far end. The circle's series sums terms of `R^2` to `rho^2`, so its
+/// brackets stopped about 8e-6 wide (`Short::Precision` at a 5e-6 aim); the curve's jet
+/// keeps `rho` to `eps R` and meets the aim (row PF2034).
+#[test]
+fn a_short_arc_of_a_huge_circle_along_a_thin_cylinder_is_its_sagitta() {
+    let f = tilted();
+    let r = 0.2;
+    let s = cylinder(f, r);
+    let big = 7000.0;
+    let fr = frame_at(at(&f, r + big, 0.0, 0.0), -*f.y(), -*f.x());
+    let c = Curve::Circle(Circle::new(fr, mm(big), Sense::Forward).unwrap());
+    let a = 4.4e-4;
+    let truth = big * 2.0 * fmath::sin(0.5 * a) * fmath::sin(0.5 * a);
+    for aim in [Aim::Width(0.5e-5), Aim::Width(W)] {
+        let mut budget = Budget::new(100_000);
+        let b =
+            curve_surface_gap(&c, &over(TAU - a, TAU), &s, aim, &mut budget, &Stop::new()).unwrap();
+        let slack = 1e-9;
+        assert!(
+            b.lower() <= truth + slack && truth <= b.upper() + slack,
+            "{b:?} does not hold {truth}"
+        );
+        assert!(b.width() <= 0.5e-5, "{b:?}");
+    }
+}
+
 #[test]
 fn a_torus_from_its_equators() {
     let f = tilted();
@@ -2816,4 +2880,85 @@ fn a_circle_crossing_a_horn_torus_axis_in_its_plane_is_bracketed() {
     .unwrap();
     assert!(b.upper() >= truth - 1e-12, "{b:?} below {truth}");
     assert!(b.lower() <= truth + 1e-9, "{b:?} above {truth}");
+}
+
+/// A middle point whose Newton-only foot is within the search's largest lower end is
+/// settled without the global search (row SD157), with a bracket that holds the truth.
+#[test]
+fn a_middle_under_the_largest_lower_end_is_settled_by_newton_alone() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    let h = 0.25;
+    let c = line(at(&f, -0.8, -0.5, h), *f.x() + *f.y() * 0.5);
+    let field = nurbs::CurveToNurbs::new(&c, n, 0.0);
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let (_, ma) = field.at(0.0, &mut budget, &stop).unwrap();
+    let (_, mb) = field.at(1.5, &mut budget, &stop).unwrap();
+    let (a, b) = ((0.0, ma), (1.5, mb));
+    // A floor at the height or above: the point's distance, `h`, is shown under it by the
+    // surface's point Newton reached, with a bracket that still holds `h`.
+    for floor in [h + 1e-9, 1.0] {
+        let (got, _) = field
+            .under(0.75, a, b, floor, &mut budget, &stop)
+            .unwrap()
+            .expect("settled by the local foot");
+        assert!(got.upper() <= floor, "{got:?} over {floor}");
+        assert!(
+            got.lower() <= h && h <= got.upper(),
+            "{got:?} does not hold {h}"
+        );
+    }
+}
+
+/// A middle point whose Newton-only foot is not within the floor falls through to the full
+/// search (row SD157).
+#[test]
+fn a_middle_over_the_largest_lower_end_falls_through_to_the_full_search() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    let h = 0.25;
+    let c = line(at(&f, -0.8, -0.5, h), *f.x() + *f.y() * 0.5);
+    let field = nurbs::CurveToNurbs::new(&c, n, 0.0);
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let (_, ma) = field.at(0.0, &mut budget, &stop).unwrap();
+    let (_, mb) = field.at(1.5, &mut budget, &stop).unwrap();
+    let (a, b) = ((0.0, ma), (1.5, mb));
+    // Under the height: no point of the surface is that near, so none is shown under it.
+    let got = field
+        .under(0.75, a, b, h - 1e-6, &mut budget, &stop)
+        .unwrap();
+    assert!(got.is_none());
+    // A floor below zero (the lower end of a point on the surface, padded) is never met: no
+    // Newton run, no work charged.
+    let used = budget.used();
+    let got = field.under(0.75, a, b, -1e-6, &mut budget, &stop).unwrap();
+    assert!(got.is_none());
+    assert_eq!(budget.used(), used);
+    // The full search there holds the height.
+    let (full, _) = field.between(0.75, a, b, &mut budget, &stop).unwrap();
+    holds(full, h);
+}
+
+/// A line rising off a plane patch: the middles below the far end's lower end are settled
+/// by Newton alone (`Field::under`), and the bracket still holds the far end's height to
+/// the width, the same as each call.
+#[test]
+fn a_rising_line_over_a_patch_is_bracketed_with_its_middles_settled() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let d = line(
+        at(&f, -0.8, -0.5, 0.0),
+        *f.x() + *f.y() * 0.5 + *f.z() * 0.2,
+    );
+    let b = ngap(&d, over(0.0, 1.5), &s, W);
+    holds_within(b, 0.3, W);
+    assert_eq!(b, ngap(&d, over(0.0, 1.5), &s, W));
 }

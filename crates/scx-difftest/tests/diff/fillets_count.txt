@@ -25,7 +25,7 @@
 12060-chamfer-closed-shoulder-at-tangent-seam#0 built truth pin=built -
 12060-round-circular-shoulder-between-tangent-walls#0 built truth pin=built -
 12060-round-closed-shoulder-at-tangent-seam#0 built truth pin=built -
-1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused - pin=refused plan_trace trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
+1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain#3 refused truth pin=refused plan_trace trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3 built - pin=built -
 1207-fillet-bar-top-edge-after-boss-arc-round#3 built - pin=built -
 1207-fillet-bar-top-edge-and-boss-arc-together#3 built sampled pin=built owed=MixedCorner differs=1e-6
@@ -285,7 +285,7 @@ every-chamfer-pocket-rim-4-9-fits#3 built truth pin=built -
 every-chamfer-pocket-rim-5-5-past-the-floor#3 built truth pin=built -
 every-chamfer-pocket-rim-5-full-depth#3 built truth pin=built -
 every-chamfer-pocket-rim-two-distances-2-1#3 built truth pin=built -
-every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 unsupported - pin=refused plan_trace trace_undecided (the rail along the edge crosses the NURBS face across the boundary edge, but the crossing is not certified)
+every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain#3 refused truth pin=refused plan_trace trace_continues_tangentially (the rail along the edge rolls on across the boundary edge where the edge continues tangentially into the next edge, which is not asked)
 every-fillet-after-fillet-curvature-front-then-side-r3#3 refused truth pin=refused plan_trace trace_too_tight (the face curves tighter than the offset 3 off it at the edge: an offset below 1.8107764259627233 fits)
 every-fillet-after-fillet-front-r3-then-vertical-r2#3 built truth pin=built -
 every-fillet-after-fillet-front-then-vertical-r2#3 built truth pin=built -
@@ -326,7 +326,7 @@ report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built t
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 built - pin=built -
 report-peg-concave-chamfer-d2#3 built truth pin=built -
-report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=RailEnd
+report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=VanishingNet
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=VanishingNet
 report-peg-front-and-concave-chamfers-together-d2#3 built - pin=built -
 report-peg-front-and-concave-rounds-together-r2#5 built - pin=built -
