@@ -113,7 +113,7 @@ use std::collections::BTreeSet;
 
 use scx_bodyq::{BodyqError, ConvexAlong, PointClass, classify_point, convex_along};
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, FaceSide, UvSide};
 use scx_curve::Curve;
 use scx_local::{Deleted, LocalError};
 use scx_num::extent2d::Extent2d;
@@ -127,6 +127,10 @@ use scx_surface::Surface;
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::thin::{net_hull, outward_plane};
+
+mod twin;
+
+use twin::Twin;
 
 /// `face`'s two neighbours where it is a lens (module docs; its convexity is read by
 /// [`convex`]).
@@ -240,7 +244,7 @@ struct Moved {
 }
 
 /// A round neighbour moved.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Round {
     /// A cylinder (`k = 0`) or cone about the axis `z` through `o`, of radius `a + k w` at
     /// height `w` along it.
@@ -263,20 +267,28 @@ fn moved(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Mo
     };
     let (o2, m) = outward_plane(plane)?;
     let level = m.dot(o2.to_vec()) + asked(asks, plane.id());
+    if let Surface::Cylinder(c) = round.surface()
+        && m.is_perpendicular_to(c.frame().z().as_vec(), EFF_ZERO_RAD)
+    {
+        return None;
+    }
+    let round = round_moved(body, round, asks)?;
+    Some(Moved { m, level, round })
+}
+
+/// The cylinder, cone or sphere `round` moved by `asks`; `None` for other surfaces or a
+/// sphere moved to its centre.
+fn round_moved(body: &Brep, round: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Round> {
     let tol = body.resolution().xsect().mm();
     let moved = asked(asks, round.id());
-    let round = match round.surface() {
+    Some(match round.surface() {
         Surface::Cylinder(c) => {
             // The way out: the natural normal (away from the axis when forward) turned out
             // of the material.
             let r = c.radius().mm() + c.sense().sign() * out_sign(round) * moved;
-            let z = c.frame().z().as_vec();
-            if m.is_perpendicular_to(z, EFF_ZERO_RAD) {
-                return None;
-            }
             Round::Axial {
                 o: c.frame().origin(),
-                z,
+                z: c.frame().z().as_vec(),
                 a: r,
                 k: 0.0,
             }
@@ -315,8 +327,7 @@ fn moved(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Mo
             }
         }
         _ => return None,
-    };
-    Some(Moved { m, level, round })
+    })
 }
 
 /// The moved neighbours' meet `C' = N1' ∩ N2'` where it is a circle (a cylinder or cone
@@ -799,19 +810,30 @@ struct Oval {
 }
 
 /// A NURBS lens's moved meet ([`spline_lens`]): a circle, read by its closed-form distance
-/// ([`Ring::gap`]), or an ellipse ([`Oval::gap`]).
+/// ([`Ring::gap`]), an ellipse ([`Oval::gap`]), or the meet of two round neighbours
+/// ([`Twin::clear`]).
 #[derive(Clone, Copy)]
 enum Meet {
     Ring(Ring),
     Oval(Oval),
+    Twin(Twin),
 }
 
 impl Meet {
-    /// A lower bound on the curve's distance from the box `[lo, hi]`.
-    fn gap(self, lo: Point3, hi: Point3) -> f64 {
+    /// A lower bound on the curve's distance from the box `[lo, hi]`, enough to show it at
+    /// least `least` (a meet of two rounds gives `least` where shown, else `-∞`; `tol` the
+    /// resolution its search stops at).
+    fn gap(self, (lo, hi): (Point3, Point3), least: f64, tol: f64) -> f64 {
         match self {
             Meet::Ring(ring) => ring.gap(lo, hi),
             Meet::Oval(oval) => oval.gap(lo, hi),
+            Meet::Twin(twin) => {
+                if twin.clear((lo, hi), least, tol) {
+                    least
+                } else {
+                    f64::NEG_INFINITY
+                }
+            }
         }
     }
 }
@@ -892,6 +914,20 @@ fn meet_oval(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Optio
         return None;
     };
     section_oval(m, level, (o, z), (a, k), tol)
+}
+
+/// The moved meet of the pair where both are round, a cylinder or cone and a cylinder, cone or
+/// sphere ([`Twin`], ledger-offset-42 slice 2); `None` for other pairs or two spheres.
+fn meet_twin(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Twin> {
+    let [Some(x), Some(y)] = pair.map(|f| body.face(f)) else {
+        return None;
+    };
+    let (x, y) = (round_moved(body, x, asks)?, round_moved(body, y, asks)?);
+    match (x, y) {
+        (Round::Axial { .. }, _) => Twin::new(x, y),
+        (_, Round::Axial { .. }) => Twin::new(y, x),
+        _ => None,
+    }
 }
 
 /// The section of the cylinder (`k = 0`) or cone of radius `a + k w` at height `w` along the
@@ -989,15 +1025,23 @@ fn spline_lens(
     // read.
     let meet = match meet_circle(body, pair, asks) {
         Some(ring) => Meet::Ring(ring),
-        None => match meet_oval(body, pair, asks) {
-            Some(oval) => Meet::Oval(oval),
-            None => return Ok(None),
+        None => match (meet_oval(body, pair, asks), meet_twin(body, pair, asks)) {
+            (Some(oval), _) => Meet::Oval(oval),
+            (None, Some(twin)) => Meet::Twin(twin),
+            (None, None) => return Ok(None),
         },
     };
     let Some(uv) = f.uv_box().and_then(|b| b.intersect(net.domain())) else {
         return Ok(None);
     };
-    let clear = keeps_off(net, uv, (keep - tol, tol), |lo, hi| meet.gap(lo, hi), cx)?;
+    let least = keep - tol;
+    let clear = keeps_off(
+        net,
+        uv,
+        (least, tol),
+        |lo, hi| meet.gap((lo, hi), least, tol),
+        cx,
+    )?;
     Ok(clear.then(|| Side::Spline {
         net: Box::new(net.clone()),
         uv,
@@ -1023,18 +1067,33 @@ fn spline_clear(
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
     let tol = done.resolution().xsect().mm();
+    let least = keep - tol;
     for f in done.faces() {
-        let (Some(x), Some(y), Some(z)) =
-            (extent(f, Vec3::X), extent(f, Vec3::Y), extent(f, Vec3::Z))
-        else {
-            return Ok(false);
+        // The face's box: its edges' reach where it reads them ([`extent`]), else its own
+        // certified box (an edge traced across two rounds).
+        let face = match (extent(f, Vec3::X), extent(f, Vec3::Y), extent(f, Vec3::Z)) {
+            (Some(x), Some(y), Some(z)) => (Point3::new(x.0, y.0, z.0), Point3::new(x.1, y.1, z.1)),
+            _ => match f.bounding_box() {
+                Some(b) => (b.min(), b.max()),
+                None => return Ok(false),
+            },
         };
-        let face = (Point3::new(x.0, y.0, z.0), Point3::new(x.1, y.1, z.1));
+        // The face's box first; where it falls short, the face itself, cell by cell
+        // ([`FaceCells`]).
+        // perf: a face whose box comes within `keep` of a piece of the far side is read over
+        // cells of its uv box (ledger-offset-43 slice 2).
+        let mut cells = f.uv_box().and_then(|uv| FaceCells::new(f, uv));
         if !keeps_off(
             net,
             uv,
-            (keep - tol, tol),
-            |lo, hi| box_gap(face, (lo, hi)),
+            (least, tol),
+            |lo, hi| {
+                let g = box_gap(face, (lo, hi));
+                match &mut cells {
+                    Some(cells) if g < least => cells.gap((lo, hi), least),
+                    _ => g,
+                }
+            },
             cx,
         )? {
             return Ok(false);
@@ -1066,6 +1125,124 @@ fn spline_clear(
     Ok(true)
 }
 
+/// Face `f` enclosed cell by cell over its uv box, for [`spline_clear`]: the box is halved
+/// both ways into cells, kept as a tree that each question grows only where it must and
+/// that later questions read again. A cell the face's loops prove outside its region
+/// ([`Face::side_of_cell`]) holds no point of it; every other is enclosed by its surface over
+/// it ([`Surface::box_over`], certified). The face is so bounded by its trims, not its whole
+/// box: a moved wall whose box corner reaches past its trimmed top, near a lens's far side.
+struct FaceCells<'a> {
+    face: Face<'a>,
+    /// Each cell: its uv box, its surface's box (`None` outside the face), and its halves.
+    cells: Vec<Cell>,
+}
+
+/// A cell of [`FaceCells`].
+struct Cell {
+    uv: Extent2d,
+    held: Option<(Point3, Point3)>,
+    kids: Kids,
+}
+
+/// A cell's halves.
+#[derive(Clone, Copy)]
+enum Kids {
+    /// Not made yet.
+    Unmade,
+    /// The four halves' places.
+    Made([usize; 4]),
+    /// It halves no further in `f64`, or a half is not enclosed.
+    None,
+}
+
+impl<'a> FaceCells<'a> {
+    /// `face` over its uv box `uv`; `None` where its surface's box over it is not enclosed.
+    fn new(face: Face<'a>, uv: Extent2d) -> Option<Self> {
+        let first = Self::cell(face, uv)?;
+        Some(Self {
+            face,
+            cells: vec![first],
+        })
+    }
+
+    fn cell(face: Face<'_>, uv: Extent2d) -> Option<Cell> {
+        let held = if face.side_of_cell(uv) == Some(UvSide::Outside) {
+            None
+        } else {
+            let b = face.surface().box_over(uv)?;
+            Some((b.min(), b.max()))
+        };
+        Some(Cell {
+            uv,
+            held,
+            kids: Kids::Unmade,
+        })
+    }
+
+    /// A lower bound on the face's distance from the box `[lo, hi]`, enough to show it at
+    /// least `least`: `least` where shown, else `-∞`. A cell whose box falls short is halved
+    /// while it is wider than the box asked: a finer cell than that shows little more than
+    /// the caller's own halving of `[lo, hi]` does, so the search stops there.
+    fn gap(&mut self, (lo, hi): (Point3, Point3), least: f64) -> f64 {
+        let asked = lo.distance(hi);
+        let mut todo = vec![0_usize];
+        while let Some(i) = todo.pop() {
+            let Some(c) = self.cells.get(i) else {
+                return f64::NEG_INFINITY;
+            };
+            let Some(b) = c.held else {
+                continue;
+            };
+            if box_gap(b, (lo, hi)) >= least {
+                continue;
+            }
+            if b.0.distance(b.1) <= asked {
+                return f64::NEG_INFINITY;
+            }
+            let kids = if let Kids::Unmade = c.kids {
+                let kids = self.halves(c.uv);
+                if let Some(c) = self.cells.get_mut(i) {
+                    c.kids = kids;
+                }
+                kids
+            } else {
+                c.kids
+            };
+            let Kids::Made(kids) = kids else {
+                return f64::NEG_INFINITY;
+            };
+            todo.extend(kids);
+        }
+        least
+    }
+
+    /// The four halves of the cell `uv`, appended ([`Kids::None`] where it halves no further
+    /// in `f64` or a half is not enclosed).
+    fn halves(&mut self, uv: Extent2d) -> Kids {
+        let (m, x0, x1) = (uv.mid(), uv.min(), uv.max());
+        if !(x0.x < m.x && m.x < x1.x && x0.y < m.y && m.y < x1.y) {
+            return Kids::None;
+        }
+        let parts = [
+            (x0, m),
+            (Point2::new(m.x, x0.y), Point2::new(x1.x, m.y)),
+            (Point2::new(x0.x, m.y), Point2::new(m.x, x1.y)),
+            (m, x1),
+        ];
+        let mut made = Vec::with_capacity(4);
+        for (a, z) in parts {
+            let Some(cell) = Extent2d::from_corners(a, z).and_then(|c| Self::cell(self.face, c))
+            else {
+                return Kids::None;
+            };
+            made.push(cell);
+        }
+        let at = self.cells.len();
+        self.cells.extend(made);
+        Kids::Made([at, at + 1, at + 2, at + 3])
+    }
+}
+
 /// Whether every point of the surface `net` over the parameter box `uv` is shown at least
 /// `least` from a set (`tol` the resolution), where `gap(lo, hi)` bounds from below the set's distance from the box
 /// `[lo, hi]`. Each parameter box's piece of the surface is cut out
@@ -1085,7 +1262,7 @@ fn keeps_off(
     net: &NurbsSurface<3>,
     uv: Extent2d,
     (least, tol): (f64, f64),
-    gap: impl Fn(Point3, Point3) -> f64,
+    mut gap: impl FnMut(Point3, Point3) -> f64,
     cx: &Cx<'_>,
 ) -> Result<bool, OffsetError> {
     // The hull holds the surface only where every weight is positive.

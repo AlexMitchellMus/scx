@@ -10,7 +10,7 @@
 use core::fmt;
 
 use scx_bodyq::BodyqError;
-use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull};
+use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, ReverseError, TableFull};
 use scx_curve::CurveError;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
@@ -159,6 +159,8 @@ pub enum LocalDefect {
     Offset(OffsetError),
     /// A control-net edit the net refused for its own reason.
     NetEdit(NetEditError),
+    /// A region closed inside out could not be turned the right way out.
+    Reverse(ReverseError),
 }
 
 impl LocalError {
@@ -421,6 +423,7 @@ impl fmt::Display for LocalDefect {
             Self::Tangency(e) => write!(f, "a tangency proof failed on a valid body: {e}"),
             Self::Offset(e) => write!(f, "an offset of an analytic surface failed: {e}"),
             Self::NetEdit(e) => write!(f, "a control-net edit was refused: {e}"),
+            Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
         }
     }
 }
@@ -565,9 +568,6 @@ impl fmt::Display for DeleteUnsupported {
             }
             Self::PlanarCap { .. } => {
                 f.write_str("a planar cap's cycle has no control hull to show its plane on")
-            }
-            Self::CutInOwnPatch => {
-                f.write_str("a cut-in feature's own faces close its gap: its hollow is not built")
             }
         }
     }

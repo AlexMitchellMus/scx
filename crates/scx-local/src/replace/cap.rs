@@ -18,14 +18,20 @@
 //! 3. Each face whose two edges at the vertex now end apart gets a straight side between
 //!    those ends that lies on its new surface: three probes at its quarters, then a bound on
 //!    its distance from the surface over its whole length (the pin's `chord_on_surface`,
-//!    [`side_on`]). The sides, run backwards, must
-//!    chain into one closed polygon of three or more distinct corners, on one plane within
-//!    the tolerance, twice its area more than the tolerance times its perimeter (the pin's
-//!    tests).
+//!    [`side_on`]). Where the straight side is not on the face, the side is a bridge: the
+//!    face's section by another face at the vertex whose new surface holds both ends, a
+//!    plane first, then a curved face, the one piece of it through both ends (the pin's
+//!    `close_loop_gap` and `plane_section_bridge`, #21215; [`Work::bridge`]). The sides, run
+//!    backwards, must chain into one closed polygon of three or more distinct corners, on
+//!    one plane within the tolerance (a bridge's NURBS form's control points too), twice
+//!    its area more than the tolerance times its perimeter, a curved side's part of the area
+//!    and its rounding read by [`Curve::area_part`] (the pin's `cap_gap_polygon` and
+//!    `curved_area_vector`).
 //! 4. The vertex becomes the polygon's corners (it keeps the first), each side a new edge
-//!    between its face and the cap, a plane face on the polygon's Newell plane. The sides
-//!    are recorded Sampled, owed [`Owed::VertexGapCap`]: each side's bound is proved, the
-//!    corners' fit to the cap plane is not.
+//!    between its face and the cap (a bridge's piece of the section, else a line), a plane
+//!    face on the polygon's Newell plane. The sides are recorded Sampled, owed
+//!    [`Owed::VertexGapCap`]: each side's bound is proved, the corners' fit to the cap plane
+//!    is not.
 //!
 //! Anything else leaves the gap refused as before.
 
@@ -38,6 +44,7 @@ use scx_brep::{
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
@@ -46,6 +53,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Aim, GapError, Plane, Short, Surface, curve_surface_gap};
 
+use super::split::Held;
 use super::{NewCurve, Work, absent};
 use crate::error::{LocalDefect, LocalError};
 
@@ -67,11 +75,13 @@ pub(super) struct Cap {
     pub(super) dev: Accuracy,
 }
 
-/// A side of a cap: the face across it, and the use of that face's loop after which its
-/// own use goes.
+/// A side of a cap: the face across it, the use of that face's loop after which its own
+/// use goes, and its curve where it is a bridge, run from its corner to the next over the
+/// interval (`None`: the straight segment).
 pub(super) struct Side {
     face: FaceId,
     after: (EdgeId, Sense),
+    curve: Option<(Curve, Extent1d)>,
 }
 
 /// A face's loop passing through the vertex: the use that ends there and the one that
@@ -235,16 +245,26 @@ impl Work<'_, '_> {
                 continue;
             }
             let s = self.surface_of(p.face)?.clone();
-            let Some(d) = side_on(&s, from, to, self.tol, self.budget, self.stop)? else {
-                return Ok(None);
+            let curve = match side_on(&s, from, to, self.tol, self.budget, self.stop)? {
+                Some(d) => {
+                    dev = dev.max(d);
+                    None
+                }
+                // The cap's side runs from `to` to `from`: the bridge run back.
+                None => match self.bridge(p.face, p.into.0, &faces, [from, to])? {
+                    Bridge::One(c, i) => {
+                        Extent1d::new(-i.max(), -i.min()).map(|j| (c.reversed(), j))
+                    }
+                    Bridge::NotEstablished => return Ok(None),
+                },
             };
-            dev = dev.max(d);
             open.push((
                 to,
                 from,
                 Side {
                     face: p.face,
                     after: p.into,
+                    curve,
                 },
             ));
         }
@@ -282,7 +302,9 @@ impl Work<'_, '_> {
             }
         }
         // 4. The plane: Newell's normal, the area and flatness tests.
-        let Some((n, flat)) = cap_plane(&corners, self.tol) else {
+        let curves: Vec<Option<(Curve, Extent1d)>> =
+            chain.iter().map(|s| s.2.curve.clone()).collect();
+        let Some((n, flat)) = cap_plane(&corners, &curves, self.tol) else {
             return Ok(None);
         };
         dev = dev.max(flat);
@@ -314,6 +336,70 @@ impl Work<'_, '_> {
             }
         }
         Ok(Some(origin))
+    }
+}
+
+/// What [`Work::bridge`] found.
+enum Bridge {
+    /// The section's one piece through both ends, run from the first to the second.
+    One(Curve, Extent1d),
+    /// No face at the vertex gives one piece: the gap is not closed there (the pin's
+    /// `LoopGapUncertified`, here the caller's `GapDoesNotClose`).
+    NotEstablished,
+}
+
+impl Work<'_, '_> {
+    /// The bridge of face `f` between `ends` where its straight side is not on it (the pin's
+    /// `plane_section_bridge`, #21215): its section by another face among `at` (the faces at
+    /// the vertex) whose new surface holds both ends within the tolerance, the one piece of
+    /// it through both ([`Work::held_between`]), the planes tried first, then the curved
+    /// faces. A plane whose section holds two pieces through both ends leaves the bridge
+    /// ambiguous, as a curved face's does: not established. A section that is not
+    /// certified is not established either (the pin refuses `LoopGapUncertified` for it).
+    /// The pin's further refusal at a vertex pinching an input face's outline has no twin
+    /// here: no gap at such a vertex reaches the cap (its split, `pinches_an_outline`).
+    ///
+    /// # Errors
+    ///
+    /// [`LocalError::Stopped`] when stopped; the feet's and the sections' defects.
+    fn bridge(
+        &mut self,
+        f: FaceId,
+        e: EdgeId,
+        at: &[FaceId],
+        ends: [Point3; 2],
+    ) -> Result<Bridge, LocalError> {
+        for planes in [true, false] {
+            for &g in at {
+                if g == f {
+                    continue;
+                }
+                let s = self.surface_of(g)?.clone();
+                if matches!(s, Surface::Plane(_)) != planes {
+                    continue;
+                }
+                let mut holds = true;
+                for p in ends {
+                    let d = self.foot(&s, p)?.1;
+                    // NaN is past the tolerance too.
+                    if d.is_nan() || d > self.tol {
+                        holds = false;
+                    }
+                }
+                if !holds {
+                    continue;
+                }
+                match self.held_between(e, [f, g], ends) {
+                    Ok(Held::One(c, i)) => return Ok(Bridge::One(c, i)),
+                    Ok(Held::Two) | Err(LocalError::Unsupported(_)) => {
+                        return Ok(Bridge::NotEstablished);
+                    }
+                    Ok(Held::None) => {}
+                    Err(x) => return Err(x),
+                }
+            }
+        }
+        Ok(Bridge::NotEstablished)
     }
 }
 
@@ -375,20 +461,70 @@ fn side_on(
     }
 }
 
-/// The plane of a polygon of straight sides through `corners` in order (the pin's
-/// `cap_gap_polygon`): Newell's normal, unit, and the largest corner's distance from the
-/// plane through the first corner. `None` where twice its area is no more than `tol` times
-/// its perimeter, or a corner stands past `tol` from the plane.
-fn cap_plane(corners: &[Point3], tol: f64) -> Option<(Vec3, f64)> {
+/// The plane of a polygon through `corners` in order, side `k` from corner `k` to the next
+/// straight or along `curves[k]` (the pin's `cap_gap_polygon`): Newell's normal, unit, and
+/// the largest distance from the plane through the first corner of a corner or a curved
+/// side's control point (its NURBS form's, whose hull holds it). A curved side gives its own
+/// part of the normal ([`Curve::area_part`]), and the area test takes the parts' rounding
+/// off: the corners alone can be collinear while a curved side bounds an area (an arc and
+/// its chord). A polygon of straight sides keeps the corners' sum. `None` where twice its
+/// area (less its rounding) is no more than `tol` times its perimeter, a curved side's part
+/// is not bounded, or a corner or control point stands past `tol` from the plane.
+fn cap_plane(
+    corners: &[Point3],
+    curves: &[Option<(Curve, Extent1d)>],
+    tol: f64,
+) -> Option<(Vec3, f64)> {
     let &origin = corners.first()?;
-    let (normal, perimeter) = newell(corners);
+    let has_curved = curves.iter().any(Option::is_some);
+    let (normal, perimeter, rounding) = if has_curved {
+        let mut normal = Vec3::new(0.0, 0.0, 0.0);
+        let (mut perimeter, mut rounding, mut straight_size) = (0.0, 0.0, 0.0);
+        for (k, (&p, &q)) in corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+        {
+            if let Some(Some((c, i))) = curves.get(k) {
+                let part = c.area_part(origin, *i)?;
+                normal += part.twice_area;
+                perimeter += part.length;
+                rounding += part.rounding;
+            } else {
+                normal += (p - origin).cross(q - origin);
+                perimeter += p.distance(q);
+                straight_size += (p - origin).length() * (q - origin).length();
+            }
+        }
+        // the straight parts' rounding (a cross product of two differences each) and the
+        // sum's, counted on the parts' sizes (the pin's count)
+        let rounding = (rounding
+            + gamma(corners.len().saturating_add(8))
+                * (straight_size + normal.length() + rounding))
+            * (1.0 + gamma(2));
+        (normal, perimeter, rounding)
+    } else {
+        let (normal, perimeter) = newell(corners);
+        (normal, perimeter, 0.0)
+    };
     let twice_area = normal.length();
-    if twice_area <= tol * perimeter || !twice_area.is_finite() {
+    if twice_area - rounding <= tol * perimeter || !twice_area.is_finite() || !rounding.is_finite()
+    {
         return None;
     }
     let n = normal * (1.0 / twice_area);
     let mut dev = 0.0_f64;
-    for &p in corners {
+    let mut points: Vec<Point3> = corners.to_vec();
+    for (c, i) in curves.iter().flatten() {
+        let form = c.nurbs_form(*i).ok()?;
+        points.extend(
+            form.curve
+                .points()
+                .iter()
+                .map(|&[x, y, z]| Point3::new(x, y, z)),
+        );
+    }
+    for p in points {
         let d = (p - origin).dot(n).abs();
         // NaN is past `tol` too: never taken as on the plane.
         if d.is_nan() || d > tol {
@@ -460,12 +596,15 @@ pub(super) fn build(draft: &mut Draft, cap: &Cap) -> Result<FaceId, LocalError> 
     let n = cap.corners.len();
     let pairs = cap.corners.iter().zip(cap.corners.iter().cycle().skip(1));
     for (k, (side, (&p, &q))) in cap.sides.iter().zip(pairs).enumerate() {
-        let line = Line::new(p, q - p).map_err(LocalDefect::Curve)?;
+        let (curve, interval) = match &side.curve {
+            Some((c, i)) => (c.clone(), *i),
+            None => (
+                Curve::Line(Line::new(p, q - p).map_err(LocalDefect::Curve)?),
+                unit,
+            ),
+        };
         let mut geom = EdgeGeom::new(
-            EdgeShape::Curve {
-                curve: Curve::Line(line),
-                interval: unit,
-            },
+            EdgeShape::Curve { curve, interval },
             [id(k)?, id((k + 1) % n)?],
         );
         geom.accuracy = Some(record(cap.dev));
@@ -523,14 +662,16 @@ mod tests {
             p(1.0, 1.0, 0.0),
             p(0.0, 1.0, f64::NAN),
         ];
-        assert!(cap_plane(&square, tol).is_none());
+        assert!(cap_plane(&square, &[None, None, None, None], tol).is_none());
         let flat = [
             p(0.0, 0.0, 0.0),
             p(1.0, 0.0, 0.0),
             p(1.0, 1.0, 0.0),
             p(0.0, 1.0, 0.0),
         ];
-        assert!(cap_plane(&flat, tol).is_some_and(|(_, dev)| dev == 0.0));
+        assert!(
+            cap_plane(&flat, &[None, None, None, None], tol).is_some_and(|(_, dev)| dev == 0.0)
+        );
     }
 
     /// The pin's `a_curved_side_bounds_area_its_corners_do_not` (`step_gaps`), its polyline
@@ -545,11 +686,30 @@ mod tests {
         let (twice, perimeter) = newell(&[p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)]);
         assert!((twice - Vec3::new(0.0, 0.0, -2.0)).length() <= 1.0e-14);
         assert!((perimeter - (2.0 + 2.0 * 2.0_f64.sqrt())).abs() <= 1.0e-14);
-        let (n, dev) = cap_plane(&[p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)], tol).unwrap();
+        let (n, dev) = cap_plane(
+            &[p(0.0, 0.0), p(1.0, 1.0), p(2.0, 0.0)],
+            &[None, None, None],
+            tol,
+        )
+        .unwrap();
         assert!((n - Vec3::new(0.0, 0.0, -1.0)).length() <= 1.0e-15 && dev == 0.0);
-        assert!(cap_plane(&[p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0)], tol).is_none());
+        assert!(
+            cap_plane(
+                &[p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0)],
+                &[None, None, None],
+                tol
+            )
+            .is_none()
+        );
         // a sliver: twice its area (2e-5) under the tolerance times its perimeter
-        assert!(cap_plane(&[p(0.0, 0.0), p(1.0, 1.0e-5), p(2.0, 0.0)], tol).is_none());
+        assert!(
+            cap_plane(
+                &[p(0.0, 0.0), p(1.0, 1.0e-5), p(2.0, 0.0)],
+                &[None, None, None],
+                tol
+            )
+            .is_none()
+        );
         // a corner off the plane of the others
         let skew = [
             p(0.0, 0.0),
@@ -557,7 +717,38 @@ mod tests {
             p(1.0, 1.0),
             Point3::new(0.0, 1.0, 0.01),
         ];
-        assert!(cap_plane(&skew, tol).is_none());
+        assert!(cap_plane(&skew, &[None, None, None, None], tol).is_none());
+    }
+
+    /// The pin's `cap_gap_polygon` with a curved side (its `a_curved_side_bounds_area_its_
+    /// corners_do_not`, as the cap reads it): two corners `(0, 0)` and `(2, 0)` joined by the
+    /// parabola arc through height 1 (control point `(1, 2)`) and closed by the chord bound
+    /// `4/3`, on the plane `z = 0` with its normal along `-z`; the corners alone bound
+    /// nothing. A cubic side with a control point lifted out of the plane is no cap.
+    #[test]
+    fn a_curved_side_bounds_the_cap_its_corners_do_not() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let tol = 1.0e-4;
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let pts = vec![[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, 0.0, 0.0]];
+        let arc = Curve::Nurbs(std::sync::Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        let corners = [p(0.0, 0.0), p(2.0, 0.0)];
+        let (n, dev) = cap_plane(&corners, &[Some((arc, unit)), None], tol).unwrap();
+        assert!((n - Vec3::new(0.0, 0.0, -1.0)).length() <= 1.0e-15 && dev == 0.0);
+        assert!(cap_plane(&corners, &[None, None], tol).is_none());
+        // a quadratic is planar whatever its middle point: a cubic with one point lifted
+        let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = 4.0 / 3.0;
+        let pts = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, c, 0.01],
+            [2.0, c, 0.0],
+            [2.0, 0.0, 0.0],
+        ];
+        let skew = Curve::Nurbs(std::sync::Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+        assert!(cap_plane(&corners, &[Some((skew, unit)), None], tol).is_none());
     }
 
     /// The pin's `a_curved_segment_is_bordered_only_by_an_edge_along_it` (`step_gaps`), as
