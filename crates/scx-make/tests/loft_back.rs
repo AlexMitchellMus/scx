@@ -132,7 +132,10 @@ fn a_dish_of_runs_is_made_the_same_way() {
 /// A square end is turned toward its neighbour, whichever way round the loft is made.
 #[test]
 fn a_dish_with_square_ends_is_the_same_from_either_end() {
-    let square = LoftEnd::Square { weight: 1.0 };
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
     let how = Loft::new().with_ends(square, square);
     let mut other_end = dish(1.0);
     other_end.reverse();

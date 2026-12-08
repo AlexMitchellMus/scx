@@ -74,6 +74,61 @@ pub fn averaging(
     Ok(KnotVector::new(degree, knots)?)
 }
 
+/// The clamped knot vector of `degree` for an interpolation of `t[0..=k]` whose start has
+/// `start_order` and whose end has `end_order` derivative conditions, by averaging the
+/// parameters with each end's repeated once per derivative (the pin's
+/// `sweep::skin_ends::hermite_knots`; The NURBS Book, 9.2.2, extended to repeated parameters as
+/// de Boor, A Practical Guide to Splines, XIII, does for osculatory data): with
+/// `s = [t0; start_order + 1] ++ t[1..k] ++ [tk; end_order + 1]`, `s[0..=n]`, the interior knots
+/// are `U[j + p] = (s[j] + ... + s[j + p - 1]) / p` for `j = 1..=n - p`.
+///
+/// Up to one derivative at each end this is [`averaging`]'s vector; for more, [`averaging`]
+/// clips its end windows instead. With every order below the degree no interior knot falls on
+/// an end, and two interior knots are equal only where `p + 1` parameters in a row are: none,
+/// for increasing `t`, so the Schoenberg-Whitney conditions hold.
+///
+/// Errors as [`averaging`].
+pub fn averaging_repeated(
+    t: &[f64],
+    degree: usize,
+    start_order: usize,
+    end_order: usize,
+) -> Result<KnotVector, FitError> {
+    check_increasing(t)?;
+    let (&first, &last) =
+        t.first()
+            .zip(t.last())
+            .filter(|_| t.len() >= 2)
+            .ok_or(FitError::TooFewPoints {
+                count: t.len(),
+                needed: 2,
+            })?;
+    let order = start_order.max(end_order);
+    if degree == 0 || (order > 0 && order >= degree) {
+        return Err(FitError::DegreeTooLow { degree, order });
+    }
+    let interior = t.get(1..t.len() - 1).unwrap_or_default();
+    let s: Vec<f64> = core::iter::repeat_n(first, start_order + 1)
+        .chain(interior.iter().copied())
+        .chain(core::iter::repeat_n(last, end_order + 1))
+        .collect();
+    // The last control point index.
+    let r = s.len() - 1;
+    if r < degree {
+        return Err(FitError::TooFewControlPoints {
+            count: r + 1,
+            needed: degree.saturating_add(1),
+        });
+    }
+    let mut knots = vec![first; degree + 1];
+    for j in 1..=r - degree {
+        let window = s.get(j..j + degree).unwrap_or_default();
+        knots.push(window.iter().sum::<f64>() / degree as f64);
+    }
+    knots.extend(core::iter::repeat_n(last, degree + 1));
+    Ok(KnotVector::new(degree, knots)?)
+}
+
 /// The clamped knot vector of `degree` for a least-squares fit of `points` control points to
 /// data at the parameters `t` (eq. 9.68-9.69): the interior knots interpolate the parameters
 /// at spacing `t.len() / (points - degree)`, so that every span has data (the
