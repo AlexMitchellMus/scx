@@ -62526,3 +62526,10 @@ retries: none. sampled: none. slow-downs: none (test and docs only). solidcore b
 - Ledger: `non_manifold_sweep` stays partial (a face with a pole, torus/NURBS/procedural faces).
 - Undecided items on the belt body are the same kinds as the cylinder/cone cases: SsiRefused Procedural, RadialOrder Tangent/Precision.
 - sampled: none. retries: none. slow-downs: none known. Added work: one definition match and a few dot products per sphere/procedural pair in SSI, and one ellipse test per ellipse touch item in the check. solidcore bugs: the pin's `non_manifold_sweep` gives no solid for a curved face slid both ways (docs/12 `curved-face-slid-both-ways-unchecked`); this sphere case was not probed on the pin. pin-shape: none.
+
+## ledger-sweep-15 slice 2 as built (12-06, area-ledger-sweep15-2): a face with a pole slid one way
+
+- **Pole** (`scx_make::sweep_selected::slid_across`, `check_face`): a face on a cylinder, cone or sphere with a collapsed edge (a sphere cap's pole) was refused `CurvedSlide` up front. Slid one way (`n . v` of one sign over the face, proved by `normal_angle_over` as before), the pole is a point inside the face that the slide carries off it, so its path lies inside the piece and stands no wall: `moved_patch` already treats a pole so. `check_face` now skips collapsed edges when it builds the slid walls. A face with a pole that the slide crosses both ways (cut on its characteristic) stays refused `CurvedSlide` by name.
+- **Tests** (scx-make `sweep_selected::`, 1): `a_sphere_cap_with_a_pole_slid_one_way_fills_its_sweep`: the cap of a sphere of radius 2 above y = 1 (pole at (0, 2, 0)) slid by (0, 3, 0) and (1, 4, 0.5) has 2 solid regions and the volume `5 pi / 3 + 3 pi v.y` (the cap and the cylinder of its rim disc), with only NotSolid findings in the Full check; slid by (3, 0, 0) it is refused `CurvedSlide`. Removed: none.
+- **Ledger:** `non_manifold_sweep` stays partial; left: a poled face cut on its characteristic, a torus/NURBS/procedural face.
+- sampled: none. retries: none. slow-downs: none (a face that was refused now builds; no added work on faces that built before). solidcore bugs: none probed. pin-shape: none.
