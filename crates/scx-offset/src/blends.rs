@@ -234,7 +234,11 @@ fn found(
                 // refused Exhausted after about 450 s, where it was refused NotExact here at
                 // once (row PF1677, SD106); at y 40 it builds at 3.1x the pin's op, mostly the
                 // offset nets' enclosures (SD110, docs/13)
-                (Section::Chord, _) if asked.contains_key(&f) => continue,
+                // A smooth (Gn) round asked itself likewise: its offset is no Gn round of the
+                // moved supports, and the pin offsets its `ProceduralBlend` as its net (PF2002).
+                (Section::Chord | Section::Smooth { .. }, _) if asked.contains_key(&f) => {
+                    continue;
+                }
                 (Section::Chord | Section::Smooth { .. }, _) => {
                     return Err(unsupported(f, BlendWhy::NotExact));
                 }
@@ -382,11 +386,11 @@ fn unsupported(face: FaceId, why: BlendWhy) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::Blend { face, why })
 }
 
-type Read = Option<([FaceId; 2], AskSize, Section)>;
+pub(crate) type Read = Option<([FaceId; 2], AskSize, Section)>;
 
 /// A stored blend's supports (the faces across its edges on the definition's support
 /// surfaces, one face each) and its size as the blend asks it.
-fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
+pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };

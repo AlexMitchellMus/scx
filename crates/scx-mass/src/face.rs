@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 use crate::bands::Bands;
 use crate::breaks::{
-    Dir, Extent, SHORT, base_v, crossing_samples, crossings, curve_breaks, excursions,
+    Dir, Extent, SHORT, base_v, cell_lines, crossing_samples, crossings, curve_breaks, excursions,
     surface_breaks,
 };
 use crate::closure::{self, Strip};
@@ -685,6 +685,8 @@ impl Peaks {
 struct Cell {
     lo: f64,
     hi: f64,
+    /// `hi` is the face's last line: no part of the face lies above it (PF2015).
+    last: bool,
 }
 
 impl Cell {
@@ -698,19 +700,33 @@ impl Cell {
                 .copied()
                 .unwrap_or(f64::NEG_INFINITY),
             hi: lines.get(i).copied().unwrap_or(f64::INFINITY),
+            last: false,
+        }
+    }
+
+    /// The cell as [`Self::of`], its upper line marked [`Self::last`] where it is `end`, the
+    /// face's extent's end.
+    fn within(lines: &[f64], u: f64, end: f64) -> Self {
+        let cell = Self::of(lines, u);
+        Self {
+            last: cell.hi == end,
+            ..cell
         }
     }
 
     /// Where and from which side the surface is read for a sample at `u` with rounding `du`.
     /// Off the cell's upper line by `du` at most, from below, at the line where `u` lies past
     /// it; within `du` of its lower line, from above, at that line where `u` lies below it;
-    /// elsewhere, and on the upper line itself, `u` from above, as every other sample and the
-    /// band cells' ends read it (a farther sample is a crossing the search missed, left as it
-    /// is). A sample inside the cell keeps its place, so the integrand stays smooth along the
-    /// window; only the side it is read from turns to the cell's, which on a closed surface
-    /// keeps a sample a rounding below the period line on its own copy of the net.
+    /// elsewhere, and on an inner upper line itself, `u` from above, as every other sample and
+    /// the band cells' ends read it (a farther sample is a crossing the search missed, left as
+    /// it is). On the face's [`Self::last`] line, from below: nothing of the face lies above
+    /// it (PF2015: a trim at a face's last knot, a crease, read from above there, saw `G` jump
+    /// by 6e-6 of itself and never converged). A sample inside the cell keeps its place, so
+    /// the integrand stays smooth along the window; only the side it is read from turns to
+    /// the cell's, which on a closed surface keeps a sample a rounding below the period line
+    /// on its own copy of the net.
     fn read(self, u: f64, du: f64) -> (f64, Approach) {
-        if u != self.hi && (u - self.hi).abs() <= du {
+        if (u != self.hi || self.last) && (u - self.hi).abs() <= du {
             (u.min(self.hi), Approach::Below)
         } else if (u - self.lo).abs() <= du {
             (u.max(self.lo), Approach::Above)
@@ -1544,6 +1560,7 @@ fn attempt(
     // breaks: a NURBS surface's bases are computed once per parameter.
     let mut jets = evaluated.jets::<1>();
     let u_lines = surface_breaks(surface, Dir::U, u_lo, u_hi);
+    let cell_lines = cell_lines(surface, Dir::U, u_lo, u_hi);
     let mut bands = Bands::new(base, &inner.v_breaks);
     let n = set.len();
     let total = if total > 0.0 { total } else { 1.0 };
@@ -1621,7 +1638,7 @@ fn attempt(
                 _ => None,
             };
             let (from, to) = (p.point(a), p.point(b));
-            let cell = Cell::of(&u_lines, p.point(0.5 * (a + b)).x);
+            let cell = Cell::within(&cell_lines, p.point(0.5 * (a + b)).x, u_hi);
             let small = (to.x - from.x).abs() <= SMALL * (u_hi - u_lo)
                 && (to.y - from.y).abs() <= SMALL * (v_hi - v_lo);
             // On a plane `G` is a polynomial of degree 4 at most in `(u, v)`, and along a
@@ -1911,6 +1928,38 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::Net;
 
+    /// PF2015: a face whose trim reaches a crease knot at its extent's end (the thickened hood
+    /// corner's offset face, along its net's last knot `u = 1`) bounds its windows' cell with
+    /// that knot, and a sample on it is read from the face's side: from above it would take
+    /// the next span's `S_u`, and `G` jumped by 6e-6 of itself across one rounding of `u`.
+    #[test]
+    fn a_sample_on_a_crease_knot_at_the_faces_end_is_read_from_the_face() {
+        // degree 1 in `u`: the knot at 1 is a crease, the net turns there
+        let points: Vec<[f64; 3]> = [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]]
+            .iter()
+            .flat_map(|[x, z]| (0..2).map(move |j| [*x, f64::from(j), *z]))
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, points).unwrap();
+        let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, net, None).unwrap()));
+        // the face's trim spans `u` in [0, 1]: the knot at 1 is no break inside it, but it
+        // bounds the cell
+        assert!(surface_breaks(&surface, Dir::U, 0.0, 1.0).is_empty());
+        let lines = cell_lines(&surface, Dir::U, 0.0, 1.0);
+        assert_eq!(lines, vec![0.0, 1.0]);
+        let cell = Cell::within(&lines, 0.5, 1.0);
+        let (u, side) = cell.read(1.0, 1e-15);
+        assert_eq!((u, side), (1.0, Approach::Below));
+        let su = |side| {
+            let jet = surface.jet::<1>(Point2::new(u, 0.5), [side, Approach::Above]);
+            jet.get(1, 0).unwrap().z
+        };
+        // the face's own slope, not the span past the crease
+        assert_eq!(su(side), 0.0);
+        assert_eq!(su(Approach::Above), 1.0);
+    }
+
     /// PF1779, SD139: a sample within its rounding of its cell's line is read from the cell's
     /// side, on the line where it lies past it, never across it; elsewhere at itself.
     #[test]
@@ -1921,8 +1970,13 @@ mod tests {
         let du = 1e-15;
         // Past a line, or on the lower: on it, from the cell's side.
         assert_eq!(cell.read(1.0_f64.next_up(), du), (1.0, Approach::Below));
-        // On the upper line itself, as the band cells' ends read it.
+        // On an inner upper line itself, as the band cells' ends read it; on the face's last
+        // line, from the face's side (PF2015).
         assert_eq!(cell.read(1.0, du), (1.0, Approach::Above));
+        assert_eq!(
+            Cell::within(&lines, 0.5, 1.0).read(1.0, du),
+            (1.0, Approach::Below)
+        );
         for u in [-1e-16, 0.0] {
             assert_eq!(cell.read(u, du), (0.0, Approach::Above), "{u:e}");
         }
