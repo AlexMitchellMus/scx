@@ -76,6 +76,7 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
+use super::draft::DraftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::leave::{self, Leave};
@@ -96,6 +97,10 @@ pub(super) const MAX_DEGREE: usize = 3;
 /// `SQUARE_MOST_ORDER`).
 pub const SQUARE_MOST_ORDER: usize = 3;
 
+/// The largest draft a [`LoftEnd::Drafted`] takes either way: 85 degrees, in radians (the pin's
+/// `DRAFT_MOST_ANGLE`).
+pub const DRAFT_MOST_ANGLE: f64 = 85.0 * core::f64::consts::PI / 180.0;
+
 /// How a loft leaves an end section.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum LoftEnd {
@@ -109,6 +114,24 @@ pub enum LoftEnd {
     /// continuous (G2) with that prism; 3 also no change of that bend (G3). Orders past 1 make
     /// the skin of degree 3 (order 2) or 4 (order 3) across the sections.
     Square {
+        /// The weight.
+        weight: f64,
+        /// The derivatives across the section fixed, 1 to [`SQUARE_MOST_ORDER`].
+        order: usize,
+    },
+    /// Along the section's drafted extrusion (#27691): as [`LoftEnd::Square`], each line of
+    /// the section leaving along the plane through it that leans `angle` (radians) from square,
+    /// outward from the section's inside (positive) or in over it (negative) on the way into
+    /// the loft, each circle arc along the cone about its centre that leans so; with one length
+    /// for the whole section, `weight` times the mean of its control points' straight ways to
+    /// the next section over the parameter step. It meets that drafted extrusion (a body's
+    /// drafted walls, where the section is its face) with G1, G2 or G3 exactly. Only for
+    /// sections of one closed loop of lines and circle arcs (by type, or proved one) whose
+    /// corners join two lines or are smooth ([`LoftRefusal::DraftNotExact`]), within
+    /// [`DRAFT_MOST_ANGLE`]; at angle 0 it is [`LoftEnd::Square`].
+    Drafted {
+        /// The draft, radians.
+        angle: f64,
         /// The weight.
         weight: f64,
         /// The derivatives across the section fixed, 1 to [`SQUARE_MOST_ORDER`].
@@ -129,8 +152,29 @@ impl LoftEnd {
         match self {
             Self::Free => true,
             Self::Leave(l) => l.is_default(),
-            Self::Square { .. } => false,
+            Self::Square { .. } | Self::Drafted { .. } => false,
         }
+    }
+
+    /// A square or drafted end's weight, order and draft (0 for a square end); `None` for any
+    /// other.
+    #[must_use]
+    pub(super) const fn conditioned(&self) -> Option<(f64, usize, f64)> {
+        match *self {
+            Self::Square { weight, order } => Some((weight, order, 0.0)),
+            Self::Drafted {
+                angle,
+                weight,
+                order,
+            } => Some((weight, order, angle)),
+            Self::Free | Self::Leave(_) => None,
+        }
+    }
+
+    /// A drafted end's draft, where it is not 0.
+    #[must_use]
+    pub(super) fn draft(&self) -> Option<f64> {
+        self.conditioned().map(|(_, _, a)| a).filter(|a| *a != 0.0)
     }
 }
 
@@ -383,6 +427,8 @@ pub(super) struct Plan {
     /// The skin through the sections at them.
     pub(super) plain: Skinned<3>,
     pub(super) ends: [LoftEnd; 2],
+    /// Each drafted end's section as given, for its rider ([`DraftEnd`]).
+    drafts: [Option<DraftEnd>; 2],
     /// The point the loft runs on to after the last section, its last row collapsed there.
     pub(super) apex: Option<Point3>,
     /// Where each rail the plan was given crosses each section's plane.
@@ -483,19 +529,7 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
-        for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
-            if let LoftEnd::Square { weight, order } = e {
-                if !(weight.is_finite() && weight > 0.0) {
-                    return Err(LoftError::Refused(LoftRefusal::Weight {
-                        end,
-                        value: weight,
-                    }));
-                }
-                if !(1..=SQUARE_MOST_ORDER).contains(&order) {
-                    return Err(LoftError::Refused(LoftRefusal::Order { end, order }));
-                }
-            }
-        }
+        squares_checked(ends)?;
         leave::leaves_of(ends)?;
         let res = doc.resolution().zone().mm();
         let apex = to.apex;
@@ -518,7 +552,19 @@ impl Plan {
                 return Err(LoftError::Refused(LoftRefusal::ApexNotAhead));
             }
         }
-        let (curves, walls) = nurbs::walled(&placed, joins.as_deref(), apex, res)?;
+        let (written, walls) = nurbs::written(&placed, joins.as_deref(), apex, res)?;
+        let draft_end = |e: LoftEnd, k: Option<usize>| -> Option<DraftEnd> {
+            e.draft()?;
+            Some(DraftEnd {
+                placed: placed.get(k?)?.clone(),
+                curve: written.get(k?)?.clone(),
+            })
+        };
+        let drafts = [
+            draft_end(ends[0], Some(0)),
+            draft_end(ends[1], placed.len().checked_sub(1)),
+        ];
+        let curves = CompatibleCurves::from_curves(&written)?;
         let sources = super::section::sources(sections, &placed, joins.as_deref())?;
         let planes: Vec<SectionPlane> = placed
             .iter()
@@ -526,7 +572,14 @@ impl Plan {
             .chain(apex.map(|a| (a, None)))
             .collect();
         let (v, plain) = skinned(&curves, Some(&planes), true, res, |v| {
-            skin_between(&placed, ends, &curves, v, res)
+            skin_between(
+                end_normals(&placed),
+                ends,
+                drafts.each_ref().map(Option::as_ref),
+                &curves,
+                v,
+                res,
+            )
         })?;
         Ok(Self {
             placed,
@@ -536,6 +589,7 @@ impl Plan {
             v,
             plain,
             ends,
+            drafts,
             apex,
             crossings,
             sources,
@@ -555,7 +609,14 @@ impl Plan {
         wires: &CompatibleCurves<3>,
         v: &[f64],
     ) -> Result<Skinned<3>, LoftError> {
-        skin_between(&self.placed, self.ends, wires, v, self.res)
+        skin_between(
+            end_normals(&self.placed),
+            self.ends,
+            self.drafts.each_ref().map(Option::as_ref),
+            wires,
+            v,
+            self.res,
+        )
     }
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
@@ -733,26 +794,55 @@ fn refined_across(
     Ok(refined)
 }
 
-/// The skin through `wires` at the parameters `v` that leaves and reaches the `placed` sections
-/// by `ends`.
-fn skin_between(
-    placed: &[Placed],
+/// Refuses a square end whose weight is not a finite number above 0
+/// ([`LoftRefusal::Weight`]) or whose order is outside 1 to [`SQUARE_MOST_ORDER`]
+/// ([`LoftRefusal::Order`]), the start first.
+pub(super) fn squares_checked(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
+    for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
+        if let Some((weight, order, angle)) = e.conditioned() {
+            if !(weight.is_finite() && weight > 0.0) {
+                return Err(LoftError::Refused(LoftRefusal::Weight {
+                    end,
+                    value: weight,
+                }));
+            }
+            if !(1..=SQUARE_MOST_ORDER).contains(&order) {
+                return Err(LoftError::Refused(LoftRefusal::Order { end, order }));
+            }
+            if angle.is_nan() || angle.abs() > DRAFT_MOST_ANGLE {
+                return Err(LoftError::Refused(LoftRefusal::Draft { end, value: angle }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The normals of the first and last of the `placed` sections' planes.
+fn end_normals(placed: &[Placed]) -> [Option<Vec3>; 2] {
+    [placed.first().map(|p| p.n), placed.last().map(|p| p.n)]
+}
+
+/// The skin through `wires` at the parameters `v` that leaves its first row and reaches its last
+/// by `ends`, a square end square to the plane of normal `normals[0]` (the first row's) or
+/// `normals[1]` (the last row's), either way round. The solid loft's and the sheet's
+/// ([`loft_sheet_with_ends`](super::sheet::loft_sheet_with_ends)) one skin with ends.
+pub(super) fn skin_between(
+    normals: [Option<Vec3>; 2],
     ends: [LoftEnd; 2],
+    drafts: [Option<&DraftEnd>; 2],
     wires: &CompatibleCurves<3>,
     v: &[f64],
     res: f64,
 ) -> Result<Skinned<3>, LoftError> {
     let count = wires.count();
-    let orders = ends.map(|e| match e {
-        LoftEnd::Square { order, .. } => order,
-        _ => 0,
-    });
+    let orders = ends.map(|e| e.conditioned().map_or(0, |(_, order, _)| order));
     let last = count.saturating_sub(1);
-    let start = held(End::Start, placed, ends, wires, v, [0, 1], res)?;
+    let start = held(End::Start, normals, ends, drafts, wires, v, [0, 1], res)?;
     let end = held(
         End::End,
-        placed,
+        normals,
         ends,
+        drafts,
         wires,
         v,
         [last, last.saturating_sub(1)],
@@ -778,25 +868,26 @@ fn skin_between(
 }
 
 /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
+#[allow(clippy::too_many_arguments)] // (the two ends' conditions, each its own)
 fn held(
     end: End,
-    placed: &[Placed],
+    normals: [Option<Vec3>; 2],
     ends: [LoftEnd; 2],
+    drafts: [Option<&DraftEnd>; 2],
     wires: &CompatibleCurves<3>,
     v: &[f64],
     rows: [usize; 2],
     res: f64,
 ) -> Result<Edge<3>, LoftError> {
-    let (i, e) = match end {
-        End::Start => (0, placed.first()),
-        End::End => (1, placed.last()),
+    let i = match end {
+        End::Start => 0,
+        End::End => 1,
     };
-    let (weight, order) = match ends.get(i) {
-        Some(LoftEnd::Square { weight, order }) => (*weight, *order),
-        _ => return Ok(Edge::Point),
+    let Some((weight, order, angle)) = ends.get(i).and_then(LoftEnd::conditioned) else {
+        return Ok(Edge::Point);
     };
     let bad = || LoftError::Defect(LoftDefect::Matching);
-    let normal = e.ok_or_else(bad)?.n;
+    let normal = normals.get(i).copied().flatten().ok_or_else(bad)?;
     let cp = wires.knot_vector().point_count();
     let row = |k: usize| wires.points().get(k * cp..(k + 1) * cp).ok_or_else(bad);
     let (p, q) = (row(rows[0])?, row(rows[1])?);
@@ -813,6 +904,23 @@ fn held(
     }
     let toward = if step > 0.0 { normal } else { -normal };
     let dir = if end == End::Start { toward } else { -toward };
+    // A drafted end: each point along its own drafted direction, one length for the section
+    // (the weight times the rows' mean speed; the pin's drafted field).
+    let field = if angle == 0.0 {
+        None
+    } else {
+        let draft = drafts.get(i).copied().flatten().ok_or_else(bad)?;
+        let row = wires.curve(rows[0]).ok_or_else(bad)?;
+        let toward = if end == End::Start { 1.0 } else { -1.0 };
+        let unit = draft.field(end, &row, dir, angle * toward, res)?;
+        let sum: f64 = p
+            .iter()
+            .zip(q)
+            .map(|(p, q)| Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length())
+            .sum();
+        let length = weight * sum / (dv * cp.max(1) as f64);
+        Some((unit, length))
+    };
     // A finite weight can still overflow the derivative it scales (`f64::MAX` times a
     // chord over the step), or pull the end so far (`weight` times the chord) that
     // rounding at that length is past the resolution, so no body made from it could
@@ -820,14 +928,18 @@ fn held(
     let held = p
         .iter()
         .zip(q)
-        .map(|(p, q)| {
+        .enumerate()
+        .map(|(k, (p, q))| {
             let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
-            let s = weight * d / dv;
+            let (along, s) = match &field {
+                Some((unit, length)) => (*unit.get(k).ok_or_else(bad)?, *length),
+                None => (dir, weight * d / dv),
+            };
             if s.is_finite() && weight * d * f64::EPSILON <= res {
                 // Past the first, the derivatives across the end are 0: the row leaves on the
                 // straight prism through the section to that order (G2, G3; the pin's
-                // `skin_through_hermite`).
-                let d1 = [dir.x * s, dir.y * s, dir.z * s];
+                // `skin_through_hermite`), or on its drafted extrusion.
+                let d1 = [along.x * s, along.y * s, along.z * s];
                 Ok(match order {
                     1 => Held::Tangent { d1 },
                     2 => Held::Curvature { d1, d2: [0.0; 3] },

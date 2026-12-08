@@ -42,11 +42,11 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::build::LoftEnd;
-use super::build::{LoftCertificate, MAX_DEGREE};
+use super::build::{LoftCertificate, MAX_DEGREE, skin_between, squares_checked};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, one_point};
-use super::leave::{Leave, leaves_of, left};
+use super::leave::{Leave, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
@@ -149,7 +149,85 @@ pub fn loft_sheet(
         Starts::Nearest
     };
     let (rows, round) = rows(chains, starts, cx.doc.resolution().zone().mm())?;
-    sheet(&rows, round, degree, leaves, cx)
+    sheet(&rows, round, degree, leaves.map(Condition::Leaves), cx)
+}
+
+/// [`loft_sheet`] through sections matched and started as given, leaving its first section and
+/// arriving at its last by `ends` as [`loft`](super::loft) takes them (the pin's
+/// `loft_sheet_with_ends`, #27665): the sheet of the solid loft's skin, uncapped, cubic across the
+/// sections (quartic for a square end of order 3), with the faces traced as [`loft_sheet`]'s. A
+/// square end is square to its section's plane: the plane its control points lie in (the
+/// pin's `section_spans_plane`: a straight section spans none). With both ends free it is the
+/// cubic [`loft_sheet`] of the sections as given (the pin refuses that call; it is the free
+/// sheet, so it is built).
+///
+/// # Errors
+///
+/// As [`loft_sheet`] with no leaves; [`LoftRefusal::Weight`] and [`LoftRefusal::Order`] for a
+/// square end's weight or order, [`LoftRefusal::LeaveNotPlain`] for a [`LoftEnd::Leave`] that
+/// is not the default (leaves go through [`loft_sheet`]), [`LoftRefusal::SquareOffPlane`] for a
+/// square end whose section lies in no plane, and [`LoftRefusal::NoSide`] for one whose
+/// neighbour is not off that plane.
+pub fn loft_sheet_with_ends(
+    sections: &[Vec<PatchSide>],
+    ends: [LoftEnd; 2],
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    squares_checked(ends)?;
+    super::leave::plain_only(ends)?;
+    for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
+        if matches!(e, LoftEnd::Drafted { .. }) {
+            return Err(LoftError::Refused(LoftRefusal::DraftOnSheet { end }).into());
+        }
+    }
+    let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], cx)?;
+    let (rows, round) = rows(chains, Starts::Kept, cx.doc.resolution().zone().mm())?;
+    let square = ends.iter().any(|e| matches!(e, LoftEnd::Square { .. }));
+    let how = if square {
+        let normals = end_normals(&rows, ends)?;
+        Some(Condition::Square(ends, normals))
+    } else {
+        None
+    };
+    let (body, mut walls, _) = written(&[(&rows, round)], MAX_DEGREE, how, None, None, cx)?;
+    let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    Ok(Made { body, faces })
+}
+
+/// The unit normals of the planes of the end rows a square end of `ends` leaves: a closed plane
+/// row's, else the plane its control points lie in; `None` at a free end.
+fn end_normals(rows: &[Row], ends: [LoftEnd; 2]) -> Result<[Option<Vec3>; 2], LoftError> {
+    let mut out = [None, None];
+    for (slot, (end, (e, row))) in out.iter_mut().zip(
+        [End::Start, End::End]
+            .into_iter()
+            .zip(ends.into_iter().zip([rows.first(), rows.last()])),
+    ) {
+        if !matches!(e, LoftEnd::Square { .. }) {
+            continue;
+        }
+        let row = row.ok_or(LoftError::Defect(LoftDefect::Matching))?;
+        let normal = match row.plane {
+            Some((_, n)) => Some(n),
+            None => plane_of(
+                &points_of(&row.curve)
+                    .iter()
+                    .map(|p| p.to_vec())
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        *slot = Some(normal.ok_or(LoftError::Refused(LoftRefusal::SquareOffPlane { end }))?);
+    }
+    Ok(out)
+}
+
+/// How a sheet's skin is conditioned at its ends ([`written`]), past the free sheet.
+#[derive(Clone, Copy)]
+pub(super) enum Condition {
+    /// Leaves ([`left`]).
+    Leaves([Leave; 2]),
+    /// The solid loft's ends ([`skin_between`]), with the end rows' plane normals.
+    Square([LoftEnd; 2], [Option<Vec3>; 2]),
 }
 
 /// [`loft_sheet`]'s sections checked and read as chains, and its leaves.
@@ -852,10 +930,10 @@ pub(super) fn sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
-    leaves: Option<[Leave; 2]>,
+    how: Option<Condition>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftSheet>, MakeError> {
-    let (body, mut walls, _) = written(&[(rows, round)], degree, leaves, None, None, cx)?;
+    let (body, mut walls, _) = written(&[(rows, round)], degree, how, None, None, cx)?;
     let faces = walls.pop().ok_or(LoftError::Defect(LoftDefect::Matching))?;
     Ok(Made { body, faces })
 }
@@ -1006,7 +1084,7 @@ type Written = (Brep, Vec<LoftSheet>, [Option<FaceId>; 2]);
 fn written(
     loops: &[(&[Row], bool)],
     degree: usize,
-    leaves: Option<[Leave; 2]>,
+    how: Option<Condition>,
     caps: Option<[Option<(Point3, Vec3)>; 2]>,
     joined: Option<usize>,
     cx: &mut Cx<'_>,
@@ -1020,10 +1098,14 @@ fn written(
             v,
             mut made,
             across,
-        } = free_sheet(rows, round, degree, joined, zone, cx.stop)?;
-        if let Some(leaves) = leaves {
-            cx.stop.check()?;
-            made = left(&wires, &v, &made.surface, leaves)?;
+        } = free_sheet(rows, round, degree, joined, squared_of(how), zone, cx.stop)?;
+        match how {
+            Some(Condition::Leaves(leaves)) => {
+                cx.stop.check()?;
+                made = left(&wires, &v, &made.surface, leaves)?;
+            }
+            // (skinned with its ends by `free_sheet`)
+            Some(Condition::Square(..)) | None => {}
         }
         let points = points(&made.surface, [round, across], zone);
         let met = met_inside(&made.surface, rows, round, zone)?;
@@ -1412,15 +1494,29 @@ pub(super) fn free_sheet_of(
     let zone = cx.doc.resolution().zone().mm();
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
     let (rows, round) = rows(chains, Starts::Kept, zone)?;
-    Ok((free_sheet(&rows, round, degree, None, zone, cx.stop)?, feet))
+    Ok((
+        free_sheet(&rows, round, degree, None, None, zone, cx.stop)?,
+        feet,
+    ))
 }
 
-/// [`FreeSheet`] through `rows` of degree `degree` across them (or one less than their count).
+/// The square ends of a [`Condition`], if it is one.
+fn squared_of(how: Option<Condition>) -> Option<([LoftEnd; 2], [Option<Vec3>; 2])> {
+    match how {
+        Some(Condition::Square(ends, normals)) => Some((ends, normals)),
+        Some(Condition::Leaves(_)) | None => None,
+    }
+}
+
+/// [`FreeSheet`] through `rows` of degree `degree` across them (or one less than their count);
+/// with `square`, the skin leaves and reaches its end rows by those ends instead
+/// ([`skin_between`], of its own degree), on the same parameters.
 fn free_sheet(
     rows: &[Row],
     round: bool,
     degree: usize,
     joined: Option<usize>,
+    square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
     zone: f64,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
@@ -1455,8 +1551,9 @@ fn free_sheet(
     stop.check()?;
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
-    let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| {
-        Ok(skin(&wires, v, degree, &open)?)
+    let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| match square {
+        Some((ends, normals)) => skin_between(normals, ends, [None, None], &wires, v, zone),
+        None => Ok(skin(&wires, v, degree, &open)?),
     })?;
     Ok(FreeSheet {
         wires,
