@@ -36,9 +36,9 @@ use std::sync::Arc;
 use scx_brep::op::MergeFaces;
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
-    KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
-    UvSide, VertexId, turns_past_check,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
+    FaceSide, Fin, KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    UseGeom, UvSide, VertexId, turns_past_check,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -1804,9 +1804,9 @@ fn one_loop(
 /// takes the walls away; each then bounds one face, and the two lie on one segment between
 /// one pair of vertices. The pin reaches the same edge through its self-touch glue
 /// (`glue_self_touching_edges`, #16392).
-fn glue_twins(m: &mut Imprint) -> Result<(), BooleanError> {
+pub(crate) fn glue_twins(draft: &mut Draft) -> Result<(), BooleanError> {
     let mut lone: BTreeMap<[VertexId; 2], Vec<(EdgeId, Fin)>> = BTreeMap::new();
-    for e in m.draft.edges() {
+    for e in draft.edges() {
         let ends = e.ends();
         let mut fins = e.fins();
         if let (
@@ -1826,12 +1826,12 @@ fn glue_twins(m: &mut Imprint) -> Result<(), BooleanError> {
         let [(keep, kept), (gone, fin)] = twins[..] else {
             continue;
         };
-        let shape = |e: EdgeId| m.draft.edge(e).and_then(|v| v.shape().cloned());
+        let shape = |e: EdgeId| draft.edge(e).and_then(|v| v.shape().cloned());
         if kept.sense == fin.sense || shape(keep) != shape(gone) {
             continue;
         }
-        m.draft.merge_edge(gone, keep).ok_or_else(defect)?;
-        m.draft
+        draft.merge_edge(gone, keep).ok_or_else(defect)?;
+        draft
             .edit_face(fin.face, |r| {
                 for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
                     if u.edge == gone {
@@ -1867,7 +1867,7 @@ fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
 /// order ([`pinch::order_fins`]), `zone` the body's resolution. Twin straight edges are one
 /// edge first ([`glue_twins`]).
 fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<(), BooleanError> {
-    glue_twins(m)?;
+    glue_twins(&mut m.draft)?;
     let mut gone = Vec::new();
     let mut pinched = Vec::new();
     for e in m.draft.edges() {
