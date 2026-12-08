@@ -2608,6 +2608,11 @@ impl Found {
             let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
                 continue;
             };
+            // Arcs of different contact are never one curve (the pin's `join_arcs`, row
+            // PF2262): each keeps its own kind, and the node ends both.
+            if a.contact != b.contact {
+                continue;
+            }
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 continue;
             };
@@ -2796,7 +2801,7 @@ fn worse(a: Option<Measured>, b: Option<Measured>) -> Option<Measured> {
     }
 }
 
-/// The first arc `i` ending across a rim where arc `j` starts across one at the same point
+/// The first arc `i` ending across a rim where arc `j` of the same contact starts across one at the same point
 /// (within `tol` in space), with each side's pcurve of `j` to be moved by the whole periods
 /// of `seams` (each side's periods, where its box spans one and its face keeps no seam
 /// edge) that bring its start to `i`'s end. `None` when no two arcs meet so, or a side's
@@ -2824,7 +2829,8 @@ fn rim_join(
         }
         let Some(p) = end(a, true) else { continue };
         for (j, b) in arcs.iter().enumerate() {
-            if i == j || b.closed || !b.rims[0] {
+            // Only arcs of one contact join (the pin's `join_arcs`, row PF2262).
+            if i == j || b.closed || !b.rims[0] || b.contact != a.contact {
                 continue;
             }
             if !end(b, false).is_some_and(|q| dist(p, q) <= tol) {
@@ -5631,5 +5637,57 @@ mod loop_tests {
             let d = Point3::from(p).distance(Point3::from(q));
             assert!(d <= 1e-14, "{t}: {d}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rim_join_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::units::Length;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_ssi::analytic::Contact;
+    use scx_ssi::general::CurveBound;
+
+    use super::{Arc3, Stated, rim_join};
+
+    /// The straight arc from `x0` to `x0 + 1` along `x`, of `contact`, across a rim at its
+    /// end (`ends_on_rim`) or at its start.
+    fn arc(x0: f64, contact: Contact, ends_on_rim: bool) -> Arc3 {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let curve = NurbsCurve::new(kv, vec![[x0, 0.0, 0.0], [x0 + 1.0, 0.0, 0.0]], None).unwrap();
+        Arc3 {
+            curve,
+            pcurves: [None, None],
+            stated: Stated {
+                curve: CurveBound::ToSurfaces(Length::from_mm(0.0)),
+                on_surface: [0.0, 0.0],
+            },
+            contact,
+            ends: [None, None],
+            rims: [!ends_on_rim, ends_on_rim],
+            closed: false,
+            sampled: None,
+        }
+    }
+
+    /// Arcs of one contact meeting across a rim join; a crossing arc and a tangent one
+    /// meeting there are never one curve (row PF2262, the pin's `join_arcs`, #27159).
+    #[test]
+    fn arcs_join_across_a_rim_only_of_one_contact() {
+        let seams = [[None, None], [None, None]];
+        let same = [
+            arc(0.0, Contact::Transversal, true),
+            arc(1.0, Contact::Transversal, false),
+        ];
+        assert_eq!(
+            rim_join(&same, seams, 1e-9).map(|(i, j, _)| (i, j)),
+            Some((0, 1))
+        );
+        let kinds = [
+            arc(0.0, Contact::Transversal, true),
+            arc(1.0, Contact::Tangent, false),
+        ];
+        assert!(rim_join(&kinds, seams, 1e-9).is_none());
     }
 }
