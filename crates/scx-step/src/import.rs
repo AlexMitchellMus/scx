@@ -683,6 +683,15 @@ pub enum Note {
         /// The findings after.
         after: usize,
     },
+    /// The import check found faults, and the curve-cusp heal (PF2083, run on the shape
+    /// tests' findings of the faulty import, PF2127) left fewer shape failures on the edges it
+    /// touched and no new finding: the body is the cusp-healed one.
+    CuspsHealed {
+        /// The shape failures on the touched edges before.
+        before: usize,
+        /// The shape failures on them after.
+        after: usize,
+    },
 }
 
 /// A face whose surface the build stated as another kind than the file wrote it (74 §38).
