@@ -61841,3 +61841,13 @@ Census of the open kernel-level ops rows (app-level rows deferred by OP4 left al
 - Cost (op only, instructions:u, one pinned core, best of 3): d3 is 15.78G built (main refused at 10.15G; the pin 7.65G), and d4 is 12.95G (the pin 7.01G). Built is 2.06x and 1.85x the pin. Refused roof-like cases now pay delete + offset + check where Twin shows the lens clear but the check cannot.
 - Tests: `t_offset_inputs::a_roof_lens_between_two_rounds_drops_as_the_pin` (replaces the probe `lo42_probe_roof`); `lens::twin` unit test `two_cylinders_meet_is_kept_off_soundly`. Removed: none on main (the probe never landed).
 - sampled: none. retries: none. slow-downs: built roof 2.06x/1.85x the pin (SD row asked); `// perf:` at the FaceCells read in spline_clear. solidcore bugs: none. pin-shape: none.
+
+## step-perf3 slice 2 as built (12-08, area step-perf3): a gap search keeps each point's location as its mark (SD157)
+
+- `scx_surface::gap::ToSurface`: `Field::Mark` is `Locs`, the curve's `Loc` at the point through the source and through `alt` where there is one (PF2034), was `()`. `piece_by` read `loc` at both ends of every piece again, though `at` had computed the same values for the point: each point's locations are now computed once, and per piece only the location over the piece is computed. `Nearest` keeps the lower end of `q` at a point the same way (`Mark = f64`).
+- Results: bit-identical (same values read). The SD157 body's dump is byte-identical to main's.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 21.73G -> 19.99G (-8.0%, main ea80ed140); the pin 18.09G (1.11x).
+- Measured and not built: option (1) of the 12-07 SD157 ruling (worst-first trial order in `continued_patch`). 8 of 88 trials are refused, each at edge index 0-2 of 3. The worst edge on the kept surface is never the one that refuses (0 of 8), and the previous trial's refuser is a different edge each time. At most 11 of about 220 searches could be saved, and no predictor finds them.
+- Also measured: in `CurveToNurbs::piece` the fixed-point bounds (`held`) never beat `linear_gap` on the body (0 of about 20k pieces), so no piece could skip `linear_gap` there.
+- Tests added: `a_pieces_bound_from_its_points_marks_is_its_bound_from_fresh_values` (scx-surface gap tests). None removed.
+- sampled: none. retries: none. slow-downs: none (Piece in the heap is larger by the Loc; included in the body's figure). solidcore bugs: none. pin-shape: none.
