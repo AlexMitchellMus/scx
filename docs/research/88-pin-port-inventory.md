@@ -62410,3 +62410,7 @@ The left parts of the `empty_lens` and step-wall rows were probed on the pin (30
 **Tests.** Pin `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices`: its volume and helix parts were ported (`scx-make` `screw_boolean::a_grooved_rod_meets_the_flanks_along_exact_helices`); its straight-trim part is ported now in the same test (each flank use of a rod helix is a `Curve2::Line`, its recorded bound within the wall's, the line lifting onto the helix within it at 65 points; at least two). Also covered: `screw_boolean::a_knurled_cap_unites_with_its_inner_thread` (PF104 note). Removed: none.
 
 retries: none. sampled: none. slow-downs: none (test and docs only). solidcore bugs: none. pin-shape: none. Ledger: `cylinder_section::intersect` note extended.
+## ledger-ssi-20 slice 4 as built (12-06, area-ledger-ssi20-4): the ulp operations at underflow and overflow (PF2067, tests only)
+
+- Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
+- Behaviour unchanged (it was sound; the test pins it). No pin function moves. Sampled: none. Retries: none. Slow-downs: none (test only).
