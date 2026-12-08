@@ -90,12 +90,12 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_planar::{Place, PlanarError, Region, Segment};
+use scx_planar::{LoopId, Place, PlanarError, Region, Segment, SegmentRef};
 use scx_surface::{Plane, Surface};
 
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError};
-use crate::loops::{draft_plane_loops, plane_loops, plane_point, use_segment};
+use crate::loops::{draft_plane_loops, plane_point, plane_use_pieces, use_segment};
 use crate::replace::{NewCurve, Work};
 
 mod chain;
@@ -157,7 +157,10 @@ pub fn resolve_crossing_loops(
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
     body.face(f).is_some_and(|face| {
         face.loops().len() >= 2
-            && plane_loops(face).is_some_and(|l| segments_cross(l, body.resolution()))
+            && plane_use_pieces(face, None).is_some_and(|l| {
+                let flat = l.into_iter().map(|lp| lp.into_iter().flatten().collect());
+                segments_cross(flat.collect(), body.resolution())
+            })
     })
 }
 
@@ -282,12 +285,43 @@ fn self_crossings(
 }
 
 /// Whether a face's loops, as plane segments outer first, are proved to cross one another.
+///
+/// A region reads a segment other than a line or an arc (an ellipse's arc, a spline's span)
+/// only as apart from another or touching it, so two loops touching at such a segment are
+/// taken as crossing too: [`resolve_face`] finds where the edges meet and leaves a face whose
+/// loops only touch as it is.
 fn segments_cross(mut loops: Vec<Vec<Segment>>, res: Resolution) -> bool {
+    // Which segments are general, by loop (outer first).
+    let general: Vec<Vec<bool>> = loops
+        .iter()
+        .map(|l| {
+            l.iter()
+                .map(|s| {
+                    !matches!(
+                        s,
+                        Segment::Line { .. } | Segment::Arc { .. } | Segment::Circle { .. }
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let is_general = |r: &SegmentRef| {
+        let l = match r.in_loop {
+            LoopId::Outer => Some(0),
+            LoopId::Hole(i) => i.checked_add(1),
+        };
+        l.and_then(|l| general.get(l))
+            .and_then(|g| g.get(r.segment))
+            .is_some_and(|&g| g)
+    };
     let outer = loops.remove(0);
-    matches!(
-        Region::new(outer, loops, res),
-        Err(PlanarError::Crossing { a, b }) if a.in_loop != b.in_loop
-    )
+    match Region::new(outer, loops, res) {
+        Err(PlanarError::Crossing { a, b }) => a.in_loop != b.in_loop,
+        Err(PlanarError::Touching { a, b }) => {
+            a.in_loop != b.in_loop && (is_general(&a) || is_general(&b))
+        }
+        _ => false,
+    }
 }
 
 /// Where two edges of the face cross: the point, and each edge with its parameter there.
@@ -341,9 +375,15 @@ fn resolve_face(
         return Ok(None);
     };
     let outward = fr.z().as_vec() * out;
-    let Some(segs) = plane_loops(face) else {
+    // Each use as its plane pieces: one for a line or an arc, more for a whole ellipse or a
+    // spline's spans.
+    let Some(pieces) = plane_use_pieces(face, None) else {
         return Ok(None);
     };
+    let segs: Vec<Vec<Segment>> = pieces
+        .iter()
+        .map(|lp| lp.iter().flatten().copied().collect())
+        .collect();
     // Each loop alone, for its winding: `+1` inside a counter-clockwise loop, `-1` a clockwise.
     let mut alone: Vec<(Region, i32)> = Vec::with_capacity(segs.len());
     for l in &segs {
@@ -362,8 +402,8 @@ fn resolve_face(
 
     // 1. Crossings.
     let mut found: Vec<Crossing> = Vec::new();
-    for (i, li) in segs.iter().enumerate() {
-        for (j, lj) in segs.iter().enumerate().skip(i + 1) {
+    for (i, li) in pieces.iter().enumerate() {
+        for (j, lj) in pieces.iter().enumerate().skip(i + 1) {
             for (si, a) in li.iter().enumerate() {
                 for (sj, b) in lj.iter().enumerate() {
                     let (Some(&ea), Some(&eb)) = (
@@ -379,8 +419,25 @@ fn resolve_face(
                     let (Some(ca), Some(cb)) = (curve_of(ea), curve_of(eb)) else {
                         return Ok(None);
                     };
-                    let Some(meets) = carrier_meets((a, ca), (b, cb), zone) else {
-                        return Ok(None);
+                    // A pair of lines and circles meets in closed form; any other pair (an
+                    // ellipse, a conic or a spline in the face) by the curves' own meetings,
+                    // as the pin's `global_curve_intersect` finds every pair's.
+                    let meets = match (a.as_slice(), b.as_slice()) {
+                        ([a], [b]) if is_carrier(a, ca) && is_carrier(b, cb) => {
+                            let Some(meets) = carrier_meets((a, ca), (b, cb), zone) else {
+                                return Ok(None);
+                            };
+                            meets
+                        }
+                        _ => {
+                            let Some(more) =
+                                curve_crossings(body, (ea, eb), zone, &mut budget, stop)?
+                            else {
+                                return Ok(None);
+                            };
+                            found.extend(more);
+                            continue;
+                        }
                     };
                     for p in meets {
                         let at = fr.origin() + fr.x().as_vec() * p.x + fr.y().as_vec() * p.y;
@@ -1058,6 +1115,82 @@ fn on_edge(
             _ => On::Off,
         },
     )
+}
+
+/// Whether plane segment `s` of an edge on curve `curve` is a line or a circle's arc, whose
+/// meets [`carrier_meets`] gives in closed form.
+fn is_carrier(s: &Segment, curve: &Curve) -> bool {
+    matches!(
+        (s, curve),
+        (Segment::Line { .. } | Segment::Circle { .. }, _)
+            | (Segment::Arc { .. }, Curve::Circle(_))
+    )
+}
+
+/// Where edges `ea` and `eb` of a plane face cross inside both, as the pin's
+/// `cut_at_crossings_refusing_touch` finds them for curves of any kind (its
+/// `global_curve_intersect` on the pair): [`Curve::meetings`] within `zone`. `None`, the face
+/// left as it is for the caller's check to refuse as the pin refuses it, where the meetings
+/// are not proved to be all of them, where the edges run along each other (the pin's
+/// `WallContact::RunAlong`), touch (`WallContact::Touch`: tangents no more than
+/// [`PARALLEL_ANGLE_RAD`] apart), or meet within `zone` of an end (`AtLoopVertex`).
+///
+/// # Errors
+///
+/// [`LocalError`] for the stop flag and an exhausted budget.
+fn curve_crossings(
+    body: &Brep,
+    (ea, eb): (EdgeId, EdgeId),
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<Crossing>>, LocalError> {
+    let shaped = |e: EdgeId| {
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        Ok::<_, LocalError>(match edge.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                Some((curve, *interval, [edge.start().point(), edge.end().point()]))
+            }
+            EdgeShape::Collapsed => None,
+        })
+    };
+    let (Some((ca, ia, ends_a)), Some((cb, ib, ends_b))) = (shaped(ea)?, shaped(eb)?) else {
+        return Ok(None);
+    };
+    let found = match ca.meetings(ia, cb, ib, zone, budget, stop) {
+        Ok(m) => m,
+        Err(e @ (CurveError::Stopped | CurveError::Exhausted(_))) => return Err(e.into()),
+        Err(_) => return Ok(None),
+    };
+    if !found.proved {
+        return Ok(None);
+    }
+    let sine = fmath::sin(PARALLEL_ANGLE_RAD);
+    let mut out = Vec::with_capacity(found.meets.len());
+    for m in &found.meets {
+        let Meeting::Point { t: [ta, tb], .. } = *m else {
+            return Ok(None);
+        };
+        let p = ca.point(ta);
+        if ends_a
+            .iter()
+            .chain(&ends_b)
+            .any(|end| p.distance(*end) <= zone)
+        {
+            return Ok(None);
+        }
+        let [da] = ca.jet::<1>(ta, Approach::Above).d;
+        let [db] = cb.jet::<1>(tb, Approach::Above).d;
+        let lengths = da.length() * db.length();
+        if !(lengths > 0.0 && da.cross(db).length() > sine * lengths) {
+            return Ok(None);
+        }
+        out.push(Crossing {
+            at: p,
+            cuts: [(ea, ta), (eb, tb)],
+        });
+    }
+    Ok(Some(out))
 }
 
 /// Where the carriers of two plane segments (lines and circles) meet, transversally: `None`

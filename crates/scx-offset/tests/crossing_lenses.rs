@@ -452,3 +452,88 @@ fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
         .unwrap()
         .1
 }
+
+/// The block `[-15, 15]^2 x [0, 10]` less a through hole of radius `r` whose axis leans `0.3`
+/// radians from `z` towards `x` through `(10, 0, 5)`, and the hole's face: the top and the
+/// bottom meet the hole in whole ellipses.
+fn leaning_hole(r: f64) -> (Brep, FaceId) {
+    let (s, c) = (0.3_f64.sin(), 0.3_f64.cos());
+    let axis = Frame::new(
+        Point3::new(10.0 - 20.0 * s, 0.0, 5.0 - 20.0 * c),
+        Vec3::new(s, 0.0, c),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let hole = scx_make::cylinder(
+        &axis,
+        mm(r),
+        mm(40.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = op(
+        &block([-15.0, -15.0, 0.0], [30.0, 30.0, 10.0]),
+        &hole,
+        BooleanOp::Subtract,
+    );
+    let face = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    (b, face)
+}
+
+/// [`leaning_hole`]'s volume with the hole of radius `r`: at height `z` the hole is the
+/// ellipse of semi-axes `a = r / cos 0.3` (along `x`) and `r` about `x = 10 + (z - 5) tan 0.3`,
+/// cut by the side `x = 15` where it reaches past it (the segment of the unit disc at
+/// `h = (15 - x) / a`), so `9000 - integral_0^10 a r (pi - acos h + h sqrt(1 - h^2)) dz`.
+fn leaning_hole_volume(r: f64) -> f64 {
+    let (a, t) = (r / 0.3_f64.cos(), 0.3_f64.tan());
+    let area = |z: f64| {
+        let h = ((15.0 - (10.0 + (z - 5.0) * t)) / a).clamp(-1.0, 1.0);
+        a * r * (PI - acos(h) + h * (1.0 - h * h).sqrt())
+    };
+    // The hole reaches the side from `z0` up, with a (z - z0)^{3/2} start: the pieces are
+    // split there and the substitution z = z0 + (hi - z0) s^2 smooths it.
+    let z0 = (5.0 + (5.0 - a) / t).clamp(0.0, 10.0);
+    let below = gauss(0.0, z0, 4, area);
+    let above = gauss(0.0, 1.0, 16, |s| {
+        area(z0 + (10.0 - z0) * s * s) * 2.0 * s * (10.0 - z0)
+    });
+    9000.0 - below - above
+}
+
+/// A leaning hole near the block's side, widened until it breaks through the side at the top:
+/// the top's hole loop, a whole ellipse, crosses its outer loop (the pin's
+/// `cut_at_crossings_refusing_touch` finding a line and an ellipse crossing, which scx's
+/// closed-form line and circle meets did not). The pin builds both depths, 8476.001183277564
+/// and 8048.276617573947, the closed form's to 1e-9; widened by 4 the hole also reaches the
+/// bottom's side and both refuse.
+#[test]
+fn a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse() {
+    let mut failures = Vec::new();
+    for (d, pin) in [(-1.0, 8476.001183277564), (-2.5, 8048.276617573947)] {
+        let (b, hole) = leaning_hole(3.0);
+        match with_cx(|cx| offset_faces(&b, &[(hole, mm(d))], Join::Extend, cx)) {
+            Ok(done) => {
+                let (got, want) = (vol(&done.body), leaning_hole_volume(3.0 - d));
+                if (got - want).abs() > 1e-9 * want || (got - pin).abs() > 1e-9 * pin {
+                    failures.push(format!("d {d}: volume {got} vs {want} (pin {pin})"));
+                }
+                let c = class(&done.body);
+                if c != Class::Solid {
+                    failures.push(format!("d {d}: {c:?}"));
+                }
+            }
+            Err(e) => failures.push(format!("d {d}: {e:?}")),
+        }
+    }
+    let (b, hole) = leaning_hole(3.0);
+    match with_cx(|cx| offset_faces(&b, &[(hole, mm(-4.0))], Join::Extend, cx)) {
+        Err(OffsetError::Unsupported(_)) => {}
+        other => failures.push(format!("-4: {:?}", other.map(|d| vol(&d.body)))),
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
