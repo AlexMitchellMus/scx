@@ -2560,6 +2560,7 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - `cone-side-broken-by-a-hole-shell-in-2-open-bottom`: the replay's truth was wrong and has been corrected (research 75).
 - `23831-chamfer-chain-folds-onto-a-step-over-a-cove`: solidcore's 33218.773340 is right by its stated definition, offsets held along the edge, which gives 33218.7733397 by a separate integration. The figure recorded with the case, 33218.622695, uses another definition (research 88, "The 23831 chamfer over the cove").
 - `21687-insert-intersect-chamfered-block-corner`: solidcore meets the closed form.
+- `pin-fixture-operands-fail-full`: some operands the pin's own tests start from fail scx's Full check as given, so a result carries the fault where the operation never touched it. This is a fixture issue, not a fault of the operation. The `fillets_pin_tests` input of `pt-a0537c98ef42b37e` records every edge at accuracy 0.01, the ratio limit (`WideEdge`). The converted `fillet1019` part has a stored `Radius` curve fault on edges 4 and 5 and a `Sharp` trim on edge 4 (faces 1 and 8). The difftest suites read such a result less what it inherits from the operand (`scx_rig::check::inherited`, PF2140, PF2144, ruled 12-06; research 88, "check-fails-1 slice 3 as built").
 
 ### `edge-roll-curved-end-refused`
 

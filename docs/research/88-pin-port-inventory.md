@@ -63349,6 +63349,41 @@ On 16 SolidCraft extracts:
 - **PF2213 (not in this slice).** The ruled corner ball at vertices where a slow parting ends is proved at the patch's plane-side hole corners (r about 0.05), but the six `SsiRefused{Unresolved}` stay. They lie 0.13 to 0.2 from those corners, inside the G2 fade, where the patch and its neighbours stay within the allowance (one is the PF2211 bulge, 1.4e-6 above z = 20). The round pairs read `Tangent` at the corners. Sent back to the coordinator for a ruling. WIP is kept locally.
 - sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs: `g2-fill-bulges-past-planes` (new). pin-shape: none.
 
+## check-fails-1 slice 2 as built (12-06, area-check-fails-2): PF2117, a marched rib's corners within Full's one degree
+
+- Cause: the 8 `fillets_pin_tests` kinks (all from the pin test `a_half_torus_s_flat_rim_notched_beside_its_seam_rounds_at_every_gap`) are side ribs between a notch's cylinder and the half torus, 0.0137 mm long, round about 0.084 mm. Where the closed forms and the general intersector decline, `rib_march` marches them as a polyline, sampled and owed `SideFaceTurn`. The march caps its step at an eighth of the chord, and the sag bound let the steps reach that cap. So each inner state turned 1.17 degrees, and Full's check fails every corner over one degree (`AssertValid` test 8). The pin's side face is SMLib's fitted cubic, which has no such corner.
+- These kinks do not share the cause of the 9 cases that gate 662 found mended. Those were mended by SEB2-1 (fa5269d17, the knot-line cut onto an inner vertex in the march's certify, PF2131), found by bisecting first-parent merges on 18823 s1p65-top5p1: it still fails at RMP1-1 (11e95ef96) and is clean at SEB2-1.
+- Change: the march's tangent turn per step is now 0.9 degree (`TURN`; it was 0.1 rad). A step is also halved while its chord turns from the one before by more than 0.9 degree (`CHORD_COS`), so each corner of the polyline stays a tenth of a degree inside the check. The closing chord onto a tangent end keeps the old 0.1 rad (`CLOSE_TURN`).
+- pin -> scx: `calc_fillet_int_side_face_with_context_and_error_info`'s SMLib intersection -> `rib_march::march` (the row stays replaced; its note names the bound).
+- Tests: + `rib_march::tests::a_short_rib_round_a_small_radius_turns_under_a_degree_at_each_corner` (on the old bounds, a 1.257 degree corner). The 8 PF2117 `fillets_pin_tests` entries are off `checks::KNOWN`. All of scx-blend (1649 tests) passes, and so do `t_fillets` (pin tests and corpus) and `t_blend*`.
+- Cost (whole filtered test run, instructions:u, best of 3, on one pinned core): pt-009540615f8725b1 4654.5M -> 4663.2M (+0.19%); pt-bb740b7d2ccb6979 4448.9M -> 4455.5M (+0.15%); every-hole-top-rim-r1 and 16654-fillet-drum-rim unchanged.
+- Left for PF2117: 18823 s1p65-top5p2-d0p3881 #3. Its kinked edge is the Boolean's cut of the crease trim's loft wall (a cubic skin across the stations) with a cylinder: a degree-3 curve with a C0 join, owed `CreaseTrim`.
+- sampled: no new sites (the rib stays `SideFaceTurn`). retries: none. slow-downs: more steps on a rib whose turn binds (`// perf:` at the step), +0.2% on the cases it touches. solidcore bugs: none. pin-shape: none.
+
+## check-fails-1 slice 3 as built (12-06, area-check-fails-3): PF2140 / PF2144, a result's findings less what it inherits
+
+- SolidCraft exempts a result's stored-geometry faults that it only inherits from its operand (`validation::inherited`, the swap's caller rule). scx now has that exemption as `scx_rig::check::inherited` and `verdict_from`, used by the difftest suites that know the operand: `t_fillets` (blend, blend_open) and `t_defeature_replay` (`delete_faces`, `defeature`), through `boundaries::look_from` -> `checks::look_from`.
+- The rule (ruled 12-06). A stored-geometry finding (CurveShape, TrimShape, SurfaceFlaw, WideEdge, WideVertex) is taken off only when the operand has one of the same kind on the same entities, with a value no worse (an accuracy no wider; any other finding equal to the bit). Each operand finding waives one result finding. It must also meet one of these:
+  - every entity it names is untouched by `Done.changes`;
+  - a TrimShape on an untouched edge whose face changed only its boundary, with the edge's uses on the face bit-identical to the operand's ("inherited-by-pcurve");
+  - a WideEdge on an edge kept whole whose curve is the operand's curve value over a sub-range of its interval, a trim and not a refit ("inherited-by-trim").
+- What is never inherited: new edges, refit or re-intersected edges, split or merged entities, and structural findings. A carried finding worse than the operand's is printed with both values and still fails. Each census line names the inherited counts per case under three headings: untouched, by pcurve, by trim.
+- The operand is checked as well only when the result has a finding it could inherit (`// perf:`).
+- Results:
+  - PF2144: all five fillet1019 defeature cases are clean (the CurveShape:Radius findings inherited untouched; the TrimShape Sharp on face 1 / edge 4 by pcurve). Their KNOWN entries are off.
+  - PF2140 `pt-a0537c98ef42b37e`: 12 WideEdge findings are inherited untouched and 4 by trim. Edges 23 and 26 are new fillet edges at the operand's 0.01, so the case still fails and stays on PF2140.
+  - The operands fail Full as given: docs/12 `pin-fixture-operands-fail-full`.
+- Tests: + scx-rig `check::tests`:
+  - `a_finding_carried_on_an_untouched_edge_is_inherited`
+  - `a_carried_edge_whose_finding_got_worse_still_fails_and_records_the_rise`
+  - `a_new_edge_with_the_same_kind_still_fails`
+  - `a_finding_on_a_split_edge_or_of_another_kind_still_fails`
+  - `each_operand_finding_waives_one`
+  - `a_trim_on_a_face_whose_boundary_changed_elsewhere_is_inherited_by_its_same_pcurve`
+  - `a_trim_whose_pcurve_was_rewritten_is_not_inherited`
+  - `a_wide_edge_trimmed_from_the_operand_s_is_inherited_and_a_refit_is_not`
+- Also in this slice: `pt-b8454cf8d65fc3db` (PF2117) is off KNOWN, mended by slice 2.
+- sampled: none. retries: none. slow-downs: a result with a stored-geometry finding has its operand checked too (test rig only, no kernel op). solidcore bugs: none (fixture note only). pin-shape: none.
 ## ledger-ssi-24 slice 1 as built (12-06, area-ledger-ssi24-1): #27159 verified, a curve turning at a crease is marched through it (PF2261)
 
 - **#27159 (ssi-curve-kind, verify first).** The pin's solidcore-ssi now carries a proved `CurveKind` (Crossing, Tangent, RegionBoundary) from the route that found an arc to the fitted curve, instead of reading Tangent from sampled normals under `SIN_CROSSING`, and never joins arcs of different kinds (`join_arcs`, `through_vertices`). scx already holds this: a branch's contact is what its certificate claims (`Branch::contact`, `CurveBound::ToIntersection` or `ToSurfaces`, set by the route that proved it), a closed form's comes from its construction, and a coincident region is `Traced::coincident` or `Intersection::Coincident`, never a branch; `field::trace` builds crossing and tangent chains in separate lists and the march traces crossings only, so no join in scx-ssi mixes kinds. One join outside scx-ssi does not ask: scx-boolean `faceface` seam/pole and rim joins take `contact: a.contact` (PF2262, the boolean owner's).
