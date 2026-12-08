@@ -325,7 +325,7 @@ fn arrange_boolean(
         Unplaced::Refuse,
         Touches::Crossings,
         res,
-        &|segs, _| {
+        &|segs, _, _| {
             let segs = seamed(segs, a, b);
             if origins.is_empty() {
                 Restored {
@@ -333,7 +333,7 @@ fn arrange_boolean(
                     from: None,
                 }
             } else {
-                exact_loop_on(&segs, &origins, res.zone().mm())
+                exact_loop_on(&segs, &origins, res.zone().mm(), &[])
             }
         },
         &[],
@@ -1968,8 +1968,9 @@ fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
 /// A piece's exact heading at its start or end, where it has one.
 pub(crate) type HeadingAt<'a> = dyn Fn(&Kept, bool) -> Option<(f64, f64)> + 'a;
 
-/// A loop's segments with their exact curves restored.
-pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize]) -> Restored + 'a;
+/// A loop's segments with their exact curves restored (given its segments, the faces of the
+/// first operand on it, and the pinches a restored curve keeps a vertex at).
+pub(crate) type ExactLoop<'a> = dyn Fn(&[Segment], &[usize], &[Point2]) -> Restored + 'a;
 
 /// The traced loops: each a list of kept pieces, in order. `exact` gives a piece's heading
 /// at its start or end (as [`heading`]) where its own geometry does not stand for the curve
@@ -2465,7 +2466,7 @@ pub(crate) fn regions(
     let mut placed = outers
         .into_iter()
         .map(|ring| {
-            let restored = exact(&ring.segs, &ring.faces.a);
+            let restored = exact(&ring.segs, &ring.faces.a, &[]);
             let segs = &restored.segs;
             // With no hole to place, the exact ring is built once, here. With holes, the flat
             // ring places them as it always did (the exact one is built at the end), and the
@@ -2510,7 +2511,7 @@ pub(crate) fn regions(
                 .get_mut(i)
                 .ok_or_else(undecided)?
                 .holes
-                .push((h, exact(&h.segs, &h.faces.a))),
+                .push((h, exact(&h.segs, &h.faces.a, pinched))),
             (None, Unplaced::Drop) => {}
             (None, Unplaced::Refuse) => return Err(undecided()),
         }
@@ -2522,27 +2523,35 @@ pub(crate) fn regions(
             merge_faces(&mut faces, &h.faces);
         }
         let hole_faces = pl.holes.iter().map(|(h, _)| h.faces.clone()).collect();
+        let alone = pl.holes.is_empty() && pl.alone_exact;
+        // A curve of a pinched region's outer loop passing a pinch part way along keeps a
+        // vertex there.
+        let restored = if alone || pinched.is_empty() {
+            pl.restored
+        } else {
+            exact(&pl.ring.segs, &pl.ring.faces.a, pinched)
+        };
         // The runs each loop's segments were made from, in the loops' order as traced.
         let mut provs: Vec<Vec<Prov>> = if pl.ring.provs.is_empty() {
             Vec::new()
         } else {
-            core::iter::once(restored_provs(pl.ring, &pl.restored))
+            core::iter::once(restored_provs(pl.ring, &restored))
                 .chain(pl.holes.iter().map(|(h, r)| restored_provs(h, r)))
                 .collect()
         };
         // With no hole placed, the exact ring alone is the region, already checked.
-        let region = if pl.holes.is_empty() && pl.alone_exact {
+        let region = if alone {
             pl.alone
         } else if pinched.is_empty() {
             Region::new(
-                pl.restored.segs,
+                restored.segs,
                 pl.holes.into_iter().map(|(_, r)| r.segs).collect(),
                 res,
             )
             .map_err(pinched_or_undecided)?
         } else {
             let (outer, holes) = pinch_ends(
-                pl.restored.segs,
+                restored.segs,
                 pl.holes.into_iter().map(|(_, r)| r.segs).collect(),
                 pinched,
                 zone,
@@ -2701,7 +2710,7 @@ pub(crate) fn directed_regions(
         Unplaced::Refuse,
         Touches::Decided,
         res,
-        &|segs, _| Restored {
+        &|segs, _, _| Restored {
             segs: segs.to_vec(),
             from: None,
         },

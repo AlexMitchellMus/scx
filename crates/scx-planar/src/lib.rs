@@ -90,6 +90,7 @@ mod sketch_projection;
 pub mod spline;
 mod stack;
 pub mod tidy;
+mod touch_split;
 mod transform;
 mod winding;
 pub mod wire3d;

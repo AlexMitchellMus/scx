@@ -1356,3 +1356,103 @@ fn tangent_curve_holes_swept_along_a_line_are_decided() {
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }
+
+/// A hole touching the frame's side part way along a curve, read by `find_profiles` (the
+/// pin's sketch path): the tangent point is found where it lies (`touch_split`) and the
+/// region is pinched there. The pin's sketch finds the touch only where a chord point of its
+/// curve falls on the side (probe at pin 303f928276: an ellipse touching at its axis end
+/// extrudes to `12 - 1.5 pi`, 11 faces, check clean; turned 30 degrees it finds no profile;
+/// a cubic touching mid-curve is no pinch and its extrusion fails the pin's check). Here
+/// each extrudes to one solid of Green's volume, the full check finding nothing, with the
+/// tie at the pinch's upright undecided as for the tangent cases above (PF2061).
+#[test]
+fn a_hole_touching_a_side_part_way_along_a_curve_extrudes_pinched() {
+    use scx_make::extrude;
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_planar::{Segment, find_profiles};
+    let l = |a: [f64; 2], b: [f64; 2]| Segment::line(Point2::from(a), Point2::from(b));
+    let frame = || {
+        vec![
+            l([0.0, 0.0], [4.0, 0.0]),
+            l([4.0, 0.0], [4.0, 3.0]),
+            l([4.0, 3.0], [0.0, 3.0]),
+            l([0.0, 3.0], [0.0, 0.0]),
+        ]
+    };
+    // An ellipse of semi-axes 1.5 and 1 turned `turn` degrees, its lowest point on y = 0,
+    // drawn as two arcs seamed at its own angle `seam` and half a turn on.
+    let ellipse = |turn: f64, seam: f64| {
+        let (s, k) = fmath::sin_cos(turn.to_radians());
+        let c = Point2::new(2.0, (2.25 * s * s + k * k).sqrt());
+        let major = Vec2::new(1.5 * k, 1.5 * s);
+        let at = |phi: f64| {
+            let (sp, cp) = fmath::sin_cos(phi.to_radians());
+            Point2::new(
+                c.x + cp * major.x - sp * major.y / 1.5,
+                c.y + cp * major.y + sp * major.x / 1.5,
+            )
+        };
+        let arc = |a: f64, b: f64| Segment::Ellipse {
+            centre: c,
+            major,
+            ratio: 1.0 / 1.5,
+            start: at(a),
+            end: at(b),
+            sense: Sense::Forward,
+        };
+        [arc(seam, seam + 180.0), arc(seam + 180.0, seam + 360.0)]
+    };
+    let mut cases: Vec<(String, Vec<Segment>, f64)> = Vec::new();
+    for (turn, seam) in [(0.0, 70.0), (30.0, 10.0)] {
+        let mut p = frame();
+        p.extend(ellipse(turn, seam));
+        cases.push((format!("ellipse turned {turn}"), p, 12.0 - 1.5 * PI));
+    }
+    // y = (1 - 2t)^2 under the line y = 1, its lowest point (2, 0) at t = 1/2: the lens is
+    // 48 int t^2 (1 - t)^2 = 1.6.
+    let mut p = frame();
+    p.push(Segment::Cubic {
+        start: Point2::new(1.0, 1.0),
+        c1: Point2::new(1.0, -1.0 / 3.0),
+        c2: Point2::new(3.0, -1.0 / 3.0),
+        end: Point2::new(3.0, 1.0),
+    });
+    p.push(l([3.0, 1.0], [1.0, 1.0]));
+    cases.push(("cubic".into(), p, 10.4));
+    let doc = doc();
+    let flat = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    for (case, p, want) in cases {
+        let found =
+            find_profiles(&p, doc.resolution(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let region = &found
+            .profiles
+            .iter()
+            .find(|q| !q.region.pinches().is_empty())
+            .unwrap_or_else(|| panic!("{case}: no pinched profile"))
+            .region;
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let m = extrude(region, &flat, span, &mut PlainCx::new().cx(&doc)).unwrap();
+        let check = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(check.list.is_empty(), "{case}: {check:?}");
+        assert_eq!(check.class, Class::Solid, "{case}");
+        assert!(
+            check.undecided.iter().all(|u| matches!(
+                u,
+                scx_check::Undecided::RadialOrder {
+                    why: scx_check::Why::Tangent,
+                    ..
+                }
+            )),
+            "{case}: {:?}",
+            check.undecided
+        );
+        radial_orders_agree(&m.body, doc).unwrap();
+        let (_, v) = volume_and_counts(&m.body).unwrap();
+        assert!(rel(v, want) < 1e-9, "{case}: {v} {want}");
+    }
+}
