@@ -88,14 +88,16 @@ const ASKED: [(&str, [bool; 2]); 3] = [
 fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) -> Brep {
     let doc = Document::default();
     let mut edges = Vec::new();
+    let mut sides = Vec::new();
     if asked[1] {
-        edges.extend(half(b, 1.0));
+        sides.push(half(b, 1.0));
     }
     if asked[0] {
-        edges.extend(half(b, -1.0));
+        sides.push(half(b, -1.0));
     }
+    edges.extend(sides.iter().flatten().copied());
     let ask = BlendAsk {
-        edges,
+        edges: edges.clone(),
         size,
         section,
     };
@@ -106,6 +108,33 @@ fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) 
     faces.dedup();
     let wanted = asked.iter().filter(|&&a| a).count();
     assert_eq!(faces.len(), wanted, "{what}: made {faces:?}");
+    // History (PF2276): each made face is a blend of every piece of one half, the seams' turns
+    // and the pieces' joins composed away (a blend of an edge joined from pieces is a blend of
+    // each piece, as the pin's history says).
+    for &f in &faces {
+        let from: Vec<EdgeId> = done
+            .done
+            .changes
+            .faces
+            .origins(f)
+            .unwrap_or_else(|| panic!("{what}: no origins of {f:?}"))
+            .iter()
+            .filter_map(|o| match o {
+                scx_brep::Origin::Edge(e) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            sides.iter().any(|s| {
+                let mut a = s.clone();
+                let mut b = from.clone();
+                a.sort_unstable();
+                b.sort_unstable();
+                a == b
+            }),
+            "{what}: {f:?} from {from:?}, the halves {sides:?}"
+        );
+    }
     let report =
         scx_check::check(&done.done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
@@ -200,4 +229,92 @@ fn a_half_chamfers_as_one_face_with_the_seams_at_the_tangent_points() {
 #[test]
 fn a_half_chamfers_as_one_face_with_the_seams_apart() {
     chamfers_as_one_face(2);
+}
+
+/// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`, its
+/// deletions; the pin's `fillet_removal::chain::lens_plan`), on the elbow of
+/// `LAYOUTS[layout]`: each round deleted alone closes along the tubes' meeting from tip to
+/// tip, Full-clean, the volume the truth's with only the other half rounded; both deleted
+/// together (the two rounds meet only at the tips: each taken off in turn) give back the
+/// elbow.
+fn rounds_delete(layout: usize) {
+    let rho = 1.0;
+    let (name, seams) = LAYOUTS[layout];
+    let b = cut_elbow(seams);
+    let doc = Document::default();
+    for (asked, which) in ASKED {
+        let what = format!("{name}, {asked}");
+        let done = halves(
+            &b,
+            which,
+            Size::Radius(Length::from_mm(rho)),
+            Section::Circle,
+            &what,
+        );
+        // the made faces, the inner (concave) half's first
+        let mut made: Vec<(f64, scx_brep::FaceId)> = done
+            .faces()
+            .filter(|f| b.face(f.id()).is_none())
+            .map(|f| {
+                let x = f
+                    .uses()
+                    .map(|u| match u.edge().geometry().shape.clone() {
+                        EdgeShape::Curve { curve, interval } => {
+                            curve.point(interval.evaluate(0.5)).x
+                        }
+                        EdgeShape::Collapsed => 0.0,
+                    })
+                    .sum::<f64>();
+                (-x, f.id())
+            })
+            .collect();
+        made.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let rounded: Vec<[bool; 2]> = match which {
+            [true, true] => vec![[false, true], [true, false]],
+            w => vec![w],
+        };
+        assert_eq!(made.len(), rounded.len(), "{what}: {made:?}");
+        let mut all = Vec::new();
+        for (&(_, f), r) in made.iter().zip(&rounded) {
+            all.push(f);
+            let left = [which[0] && !r[0], which[1] && !r[1]];
+            let at = format!("{what}, deleting {f:?}");
+            let gone = scx_local::delete_faces(&done, &[f], &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                .body;
+            let report =
+                scx_check::check(&gone, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{at}: {report:?}");
+            assert!(report.list.is_empty(), "{at}: {:?}", report.list);
+            let (v, t) = (volume(&gone), truth_halves(R, BEND, rho, left));
+            assert!((v - t).abs() < 1e-7, "{at}: volume {v} against {t}");
+        }
+        if all.len() > 1 {
+            let at = format!("{what}, deleting both");
+            let gone = scx_local::delete_faces(&done, &all, &mut PlainCx::new().cx(&doc))
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                .body;
+            let report =
+                scx_check::check(&gone, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert_eq!(report.class, Class::Solid, "{at}: {report:?}");
+            assert!(report.list.is_empty(), "{at}: {:?}", report.list);
+            let (v, t) = (volume(&gone), truth_halves(R, BEND, rho, [false, false]));
+            assert!((v - t).abs() < 1e-7, "{at}: volume {v} against {t}");
+        }
+    }
+}
+
+#[test]
+fn a_halfs_round_deletes_with_the_seams_together() {
+    rounds_delete(0);
+}
+
+#[test]
+fn a_halfs_round_deletes_with_the_seams_at_the_tangent_points() {
+    rounds_delete(1);
+}
+
+#[test]
+fn a_halfs_round_deletes_with_the_seams_apart() {
+    rounds_delete(2);
 }

@@ -91,7 +91,9 @@
 //!
 //! A cone face round the whole turn alone on its gap runs on to its apex where it narrows
 //! toward the gap ([`pole`]), and is refused as the pin's open piece where it widens
-//! ([`lone_turn`]).
+//! ([`lone_turn`]). The feature's own patch over one sphere or cone face round the whole
+//! turn, the cycle one of its rims, runs on from the rim to the pole or apex the same way, a
+//! cap face of its own ([`own_pole`]).
 //!
 //! Not yet: a NURBS or procedural face round its whole turn alone
 //! ([`lone_turn`]: refused as the pin's open piece, as is a whole-turn cylinder alone on its
@@ -1270,8 +1272,77 @@ pub(super) fn pole(
     plan: &mut Plan,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Reach>, LocalError> {
-    let body = work.body;
     let [b] = c else { return Ok(None) };
+    let Some(run) = pole_run(work, b, plan, cx)? else {
+        return Ok(None);
+    };
+    let ed = plan.edits.entry((b.face, b.lp)).or_default();
+    ed.out.insert(b.pos);
+    ed.new.entry(b.pos).or_default().extend(run.uses);
+    plan.touched.insert(b.face);
+    Ok(Some(Reach::whole(run.reach)))
+}
+
+/// Plans the closure of cycle `c` (read along its deleted face, `along`) by the feature's own
+/// patch where that face lies round a sphere's or cone's whole turn, its one loop crossing the
+/// seam, and the cycle is one of its rims (the pin's per-loop `FromOtherBrep`,
+/// `ext_surface_rebuild`, PF2133): the pin's patch is the face extended along its meridians or
+/// rulings less itself, and the band beyond the rim runs to the pole, or to the apex where a
+/// cone narrows that way, and closes there; the band beyond the other rim is off the loop and
+/// is not kept. So the cap is the face's surface from the rim to the pole: the rim used the
+/// other way, the seam's meridian run on to the pole, the pole, and back ([`pole_run`]), a face
+/// of its own (a [`super::CapOn::Piece`]), its sides the deleted face's swapped (as
+/// [`super::own_capped`]). As for a lone neighbour ([`pole`]), scx runs on to the pole also
+/// where the pin's band (twice the gap's box) stops short of it (beyond the pin). What it adds
+/// is the band's box; `None` where the cycle is not such a one (a cone widening beyond the
+/// rim is [`lone_turn`]'s).
+pub(super) fn own_pole(
+    work: &mut Work<'_, '_>,
+    along: &[Bound],
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Extent3d>, LocalError> {
+    let [b] = along else { return Ok(None) };
+    let Some(run) = pole_run(work, b, plan, cx)? else {
+        return Ok(None);
+    };
+    let rec = work
+        .body
+        .face(b.face)
+        .ok_or_else(|| absent(b.face.into()))?
+        .record();
+    let u = nth(&nth(&rec.loops, b.lp)?.uses, b.pos)?;
+    let rim = (u.edge, u.sense.reversed());
+    let mut lp = vec![(Ins::Old(rim.0), rim.1)];
+    lp.extend(run.uses);
+    plan.caps.push(super::Cap {
+        on: super::CapOn::Piece(rec.surface.clone(), vec![lp]),
+        sides: [rec.sides[1], rec.sides[0]],
+        uses: vec![rim],
+        of: b.face,
+    });
+    Ok(Some(run.reach))
+}
+
+/// The run on from a whole-turn face's rim to its pole or apex ([`pole`], [`own_pole`]): the
+/// new uses that take the rim's place (the seam's meridian to the pole, the pole, and back),
+/// and the box of the band from the rim to the pole.
+struct PoleRun {
+    uses: [(Ins, Sense); 3],
+    reach: Extent3d,
+}
+
+/// The meridian from the gap use `b` of a sphere's or cone's face round its whole turn (its
+/// one loop crossing the seam, the gap use alone between the seam's two uses) on to the pole
+/// or apex beyond it, planned as a new edge to a new collapsed edge at the pole ([`pole`]).
+/// `None` where the face is not such a one, or a cone widens beyond the rim.
+fn pole_run(
+    work: &mut Work<'_, '_>,
+    b: &Bound,
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<PoleRun>, LocalError> {
+    let body = work.body;
     let face = body.face(b.face).ok_or_else(|| absent(b.face.into()))?;
     let surface = face.surface().clone();
     if !matches!(surface, Surface::Sphere(_) | Surface::Cone(_)) {
@@ -1359,20 +1430,19 @@ pub(super) fn pole(
     plan.fresh.push((to.point, vec![(idx, pole_slot)]));
     let pole_idx = plan.poles.len();
     plan.poles.push((idx, pole_slot));
-    let ed = plan.edits.entry((b.face, b.lp)).or_default();
-    ed.out.insert(b.pos);
-    ed.new.entry(b.pos).or_default().extend([
-        (Ins::New(idx), up),
-        (Ins::Pole(pole_idx), Sense::Forward),
-        (Ins::New(idx), up.reversed()),
-    ]);
-    plan.touched.insert(b.face);
     let reach = made
         .body
         .face(made.faces)
         .and_then(scx_brep::Face::bounding_box)
         .ok_or(LocalDefect::NoBox)?;
-    Ok(Some(Reach::whole(reach)))
+    Ok(Some(PoleRun {
+        uses: [
+            (Ins::New(idx), up),
+            (Ins::Pole(pole_idx), Sense::Forward),
+            (Ins::New(idx), up.reversed()),
+        ],
+        reach,
+    }))
 }
 
 /// `uses` of the body copied into `draft` in reverse, each use turned: the edges, vertices
@@ -1528,7 +1598,8 @@ fn toward_apex(
     } else {
         (wb, wa)
     };
-    Ok((k.pole().v - near) * (near - far) > 0.0)
+    // The apex read the same way (its `v` is the cone's own parameter, from its own origin).
+    Ok((v(k.pole().point) - near) * (near - far) > 0.0)
 }
 
 /// The pin's extension distance with none asked (`extension_distance`): twice the largest
