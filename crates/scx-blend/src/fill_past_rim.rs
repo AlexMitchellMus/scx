@@ -728,6 +728,25 @@ pub enum Unplanned {
     Profile,
 }
 
+impl Unplanned {
+    /// The cause in words, at the operation level (the edge or face stays a field).
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::NotConcave { .. } => "an edge is not a concave sharp edge between two faces",
+            Self::NoFloor => "no one face is shared by every edge",
+            Self::NotRuled { .. } => {
+                "a face beside the floor or a wall is not a plane or a cylinder along the walls"
+            }
+            Self::NoDirection => "the walls do not rise along one direction",
+            Self::Rim { .. } => "a face across a wall's rim is not on one outside surface",
+            Self::NoRim => "no wall has a rim the walls' direction leaves through",
+            Self::Floor => "the floor is not a plane or a cylinder facing up the walls",
+            Self::NotBelow => "an edge does not lie below the outside surface",
+            Self::Profile => "the floor's outline is not read as a region",
+        }
+    }
+}
+
 /// Why [`fill_past_rim`] gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -749,7 +768,9 @@ impl core::fmt::Display for FillPastRimError {
         match self {
             Self::NoEdges => write!(f, "no edges were given"),
             Self::Reach => write!(f, "the reach is not finite and positive"),
-            Self::Unplanned(why) => write!(f, "the chamfer does not fill past a rim: {why:?}"),
+            Self::Unplanned(why) => {
+                write!(f, "the chamfer does not fill past a rim: {}", why.reason())
+            }
             Self::Exhausted(_) => write!(f, "the budget ran out"),
             Self::Stopped => write!(f, "the call was stopped"),
         }
