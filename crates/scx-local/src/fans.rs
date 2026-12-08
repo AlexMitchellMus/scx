@@ -19,10 +19,14 @@
 //! touches itself there) has its loop cut into one loop per fan, as the pin's
 //! `split_pinched_loops` does after a split. The pin's split leaves that loop running through
 //! the two new vertices. Here the face's corners in each fan are joined within the fan, so
-//! each loop runs through one vertex. A face not on a plane whose outer loop would be cut up
-//! so is [`FanUnsupported::CurvedOuter`] (no outer loop is picked there), and passes that do
-//! not pair up within the fans are [`FanUnsupported::Unpaired`]. Both are decided before
-//! anything is written.
+//! each loop runs through one vertex. A loop through the vertex twice is cut only into loops
+//! the face can have, as the pin's `cut_pinched_loop` reads them (one outer and one inner
+//! from an outer loop, two inner from an inner one); two lobes of a face meeting at the
+//! vertex, or pieces whose turning is not decided, keep the loop whole and join the fans
+//! through it. A face not on a plane whose outer loop would be cut into several with none
+//! read as the outer one is [`FanUnsupported::CurvedOuter`], and passes that do not pair up
+//! within the fans are [`FanUnsupported::Unpaired`]. Both are decided before anything is
+//! written.
 
 use core::fmt;
 use std::borrow::Cow;
@@ -67,7 +71,8 @@ pub enum FanUnsupported {
     /// A face passes the vertex in more than one fan, and its passes do not pair up within
     /// the fans.
     Unpaired,
-    /// A face not on a plane would have its outer loop cut into more than one loop.
+    /// A face not on a plane would have its outer loop cut into more than one loop, none of
+    /// them read as the outer one (a vertex it passes three times or more).
     CurvedOuter,
 }
 
@@ -141,7 +146,7 @@ pub fn split_vertex_fans(
             }
         }
     }
-    let fans = fans(vertex, &ends, &mut rings).ok_or(FanUnsupported::Unpaired)?;
+    let fans = fans(body, vertex, &ends, &mut rings).ok_or(FanUnsupported::Unpaired)?;
     if fans.len() < 2 {
         return Ok(left());
     }

@@ -41,7 +41,9 @@ pub struct Traced {
     /// took none: [`Owed::ScxRetry`] where a crossing run's branch was written by the dense
     /// cubic after the march's proof of it refused or missed the bar (row PF1216, scx's own
     /// fallback; the pin has no twin). The branches stand on their certificates either way;
-    /// a caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
+    /// [`Owed::BoundaryPlaneMeetings`] or [`Owed::MeetingOverlapSampled`] where the boundary
+    /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`).
+    /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
 }
 

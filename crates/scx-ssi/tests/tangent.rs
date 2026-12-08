@@ -938,3 +938,96 @@ fn a_rim_contact_and_an_interior_contact_are_two_tangent_curves() {
         }
     }
 }
+
+/// A wall against [`bar`] along the line x = 10, y = 0: `x = 10 + dx + p(y) + v q(y)` with
+/// `p` and `q` of power coefficients `a` and `b` in `y` (one length), over `y = -3 + 7.1 u` and
+/// `z = 20 v` (a Bezier of their degree in `u`, linear in `v`). The line is the parameter
+/// line `u = 3 / 7.1`, on no square's edge; with `q` the wall is no extrusion along the
+/// cylinder's axis.
+fn wall_of(a: &[f64], b: &[f64], dx: f64) -> Nb {
+    let n = a.len() - 1;
+    // The power coefficients in `u` of `p(-3 + 7.1 u)`, by Horner's rule on polynomials.
+    let in_u = |a: &[f64]| {
+        let mut x = vec![0.0; n + 1];
+        for &c in a.iter().rev() {
+            let mut next = vec![0.0; n + 1];
+            for (k, &xk) in x.iter().enumerate() {
+                next[k] += -3.0 * xk;
+                if k < n {
+                    next[k + 1] += 7.1 * xk;
+                }
+            }
+            next[0] += c;
+            x = next;
+        }
+        x
+    };
+    let choose = |n: usize, k: usize| -> f64 {
+        (1..=k).fold(1.0, |acc, j| acc * (n + 1 - j) as f64 / j as f64)
+    };
+    let ordinates = |x: Vec<f64>| -> Vec<f64> {
+        (0..=n)
+            .map(|i| (0..=i).map(|j| choose(i, j) / choose(n, j) * x[j]).sum())
+            .collect()
+    };
+    let (pa, pb) = (ordinates(in_u(a)), ordinates(in_u(b)));
+    let points = (0..=n)
+        .flat_map(|i| {
+            let y = -3.0 + 7.1 * i as f64 / n as f64;
+            [
+                [10.0 + dx + pa[i], y, 0.0],
+                [10.0 + dx + pa[i] + pb[i], y, 20.0],
+            ]
+        })
+        .collect();
+    let knots = |p: usize| {
+        let k = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+        scx_nurbs::KnotVector::new(p, k).unwrap()
+    };
+    let net = scx_nurbs_surface::Net::new(n + 1, 2, points).unwrap();
+    let s = scx_nurbs_surface::NurbsSurface::new(knots(n), knots(1), net, None).unwrap();
+    let e = s.domain();
+    (Surface::Nurbs(Arc::new(s)), e)
+}
+
+/// Row `SM12` (the pin's `trace2d::contact_curve`): the wall `x = 10 - y^2 / 20 + c (1 + v / 2)
+/// y^3` against the cylinder r 10, `x^2 + y^2 - 100 = 20 c (1 + v / 2) y^3 + O(y^4)` on it: it
+/// crosses the cylinder along the line with its normal parallel to the cylinder's there, a
+/// contact of the third order. `g_uu` changes sign on the line, so no square on it is a
+/// valley square either way; `g_uuu` is of one sign, and the zero set of `g_uu` is the contact
+/// curve: one tangent curve on the line, 20 long.
+#[test]
+fn a_wall_crossing_a_cylinder_to_the_third_order_is_one_tangent_curve() {
+    for c in [0.01, -0.01] {
+        let name = format!("cubic {c}");
+        let w = wall_of(&[0.0, 0.0, -0.05, c], &[0.0, 0.0, 0.0, 0.5 * c], 0.0);
+        on_the_line(&name, &walled("cubic", &w).0);
+    }
+}
+
+/// Row `SM12`: the wall `x = 10 + dx - y^2 / 20 + c (1 + v / 2) y^4` against the cylinder
+/// r 10, `x^2 + y^2 - 100 = (1 / 400 + 20 c (1 + v / 2)) y^4 + O(y^6)` on it at `dx = 0`: a
+/// contact of the fourth order along the line, `g_uu` zero on it: one tangent curve. Moved
+/// along x, never a tangency: the curve's band is the pin's resolution (2.8e-4 here), and a
+/// wall moved by half the tolerance has its zeros, or its least gap, 0.15 from the line (the
+/// pin's Taylor proof does not hold; it is refused, as on main); past the tolerance it is
+/// clear or crosses twice.
+#[test]
+fn a_wall_touching_a_cylinder_to_the_fourth_order_is_a_contact_to_the_resolution() {
+    let c = 1e-3;
+    let wall = |dx: f64| {
+        wall_of(
+            &[0.0, 0.0, -0.05, 0.0, c],
+            &[0.0, 0.0, 0.0, 0.0, 0.5 * c],
+            dx,
+        )
+    };
+    on_the_line("fourth", &walled("fourth", &wall(0.0)).0);
+    for dx in [0.5 * TOL, -0.5 * TOL, 5.0 * TOL, -5.0 * TOL] {
+        let (r, _) = walled("fourth off", &wall(dx));
+        assert!(
+            r.iter().flatten().all(|b| b.contact() != Contact::Tangent),
+            "{dx}: {r:?}"
+        );
+    }
+}

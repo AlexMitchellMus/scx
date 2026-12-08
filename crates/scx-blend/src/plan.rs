@@ -3416,7 +3416,113 @@ pub(crate) fn run_on_leaves(
     if second.abs() > (o3c.abs() + e3c.abs()) * span * span * span {
         return Ok(second > tol);
     }
-    Ok(o3c * span * span * span > tol)
+    let third = o3c * span * span * span;
+    if third.abs() > tol {
+        return Ok(third > tol);
+    }
+    // o flat to its third order at v: the edge of a Gⁿ round, which meets its support with
+    // contact of order n + 1 (a G2 front round's end profile, row PF2002). The first higher
+    // order at which it stands off e continued by more than the tolerance over the span says
+    // where it turns, as the orders above do; none (o along e continued to every order read,
+    // as one circle's two arcs), and the cap stays
+    let series = |c: &Curve, t: f64, start: bool| {
+        height_series(&c.jet::<HIGHEST_ORDER>(t, side(start)).d, along, d)
+    };
+    let (Some(co_k), Some(ce_k)) = (series(co, to, o_start), series(ce, te, e_start)) else {
+        return Ok(false);
+    };
+    let mut reach = span * span * span;
+    for (ok, ek) in co_k.iter().zip(ce_k).skip(4) {
+        reach *= span;
+        let term = (ok - ek) * reach;
+        if term.abs() > tol {
+            return Ok(term > tol);
+        }
+    }
+    Ok(false)
+}
+
+/// The highest order [`run_on_leaves`] reads an edge's height to: a G4 round's edge, the
+/// highest order of [`scx_surface::blend::SmoothOrder`], meets its support with contact of
+/// order 5, so its height's first term that does not vanish is of order 6.
+const HIGHEST_ORDER: usize = 6;
+
+/// The Taylor coefficients `c[k]` of a curve's height `h = Σ c[k] x^k` over the distance `x`
+/// past its point along the unit `along`, in the unit direction `d` (square to `along`),
+/// from its derivatives `d1[k] = C^(k+1)(t)` there ([`run_on_leaves`]): the series of `x(s)`
+/// and `h(s)` in the parameter step `s` (turned to run along `along`), `s(x)` by reversion
+/// and `h(s(x))` composed, all truncated at order [`HIGHEST_ORDER`]. `None` where the curve
+/// does not leave along `along` (`x'` not positive) or a coefficient is not finite.
+fn height_series(
+    d1: &[Vec3; HIGHEST_ORDER],
+    along: Vec3,
+    d: Vec3,
+) -> Option<[f64; HIGHEST_ORDER + 1]> {
+    const N: usize = HIGHEST_ORDER + 1;
+    let mul = |a: &[f64; N], b: &[f64; N]| {
+        let mut out = [0.0; N];
+        for (i, ai) in a.iter().enumerate() {
+            for (j, bj) in b.iter().enumerate().take(N - i) {
+                if let Some(o) = out.get_mut(i + j) {
+                    *o += ai * bj;
+                }
+            }
+        }
+        out
+    };
+    // x(s) and h(s): coefficient k is C^(k) . along / k! (and . d)
+    let (mut xs, mut hs) = ([0.0; N], [0.0; N]);
+    let mut fact = 1.0;
+    for (k, dk) in d1.iter().enumerate() {
+        fact *= (k + 1) as f64;
+        if let (Some(x), Some(h)) = (xs.get_mut(k + 1), hs.get_mut(k + 1)) {
+            *x = dk.dot(along) / fact;
+            *h = dk.dot(d) / fact;
+        }
+    }
+    // the parameter turned to run past the point along `along`: the odd orders change sign
+    if xs.get(1).is_some_and(|&x| x < 0.0) {
+        for (k, (x, h)) in xs.iter_mut().zip(hs.iter_mut()).enumerate() {
+            if k % 2 == 1 {
+                *x = -*x;
+                *h = -*h;
+            }
+        }
+    }
+    let x1 = xs.get(1).copied().filter(|x| *x > 0.0)?;
+    let unit = {
+        let mut u = [0.0; N];
+        if let Some(one) = u.get_mut(1) {
+            *one = 1.0;
+        }
+        u
+    };
+    // s(x) = (x - Σ_{k>=2} xs[k] s^k) / x1, each pass right to one more order
+    let mut sx = unit.map(|v| v / x1);
+    for _ in 1..N {
+        let mut next = unit;
+        let mut pow = sx;
+        for xk in xs.iter().skip(2) {
+            pow = mul(&pow, &sx);
+            for (n, p) in next.iter_mut().zip(pow) {
+                *n -= xk * p;
+            }
+        }
+        sx = next.map(|v| v / x1);
+    }
+    // h(s(x))
+    let mut out = [0.0; N];
+    let mut pow = [0.0; N];
+    if let Some(one) = pow.first_mut() {
+        *one = 1.0;
+    }
+    for hk in hs.iter().skip(1) {
+        pow = mul(&pow, &sx);
+        for (o, p) in out.iter_mut().zip(pow) {
+            *o += hk * p;
+        }
+    }
+    out.iter().all(|c| c.is_finite()).then_some(out)
 }
 
 /// How deep the bend at the vertex takes the continuing edge under the asked edge continued
@@ -4261,5 +4367,71 @@ fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
     match (other(a, along), other(b, other_along)) {
         (Some(p), Some(q)) => along == other_along || p == q,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HIGHEST_ORDER, height_series};
+    use scx_num::vector3d::Vec3;
+
+    /// A circle of radius `r` through the origin, tangent to x there, centre at (0, r): its
+    /// height over x is `r - sqrt(r^2 - x^2) = x^2/(2r) + x^4/(8r^3) + x^6/(16 r^5)`, read
+    /// from the angle parameter's derivatives (`(r sin t, r - r cos t)` at t = 0), and from
+    /// the reversed parameter too.
+    #[test]
+    fn a_circle_s_height_series_is_its_closed_form() {
+        let r = 4.0;
+        for sign in [1.0, -1.0] {
+            // the k-th derivative of (r sin(s t), r - r cos(s t)) at t = 0
+            let d: [Vec3; HIGHEST_ORDER] = core::array::from_fn(|i| {
+                let k = i + 1;
+                let sk = if k % 2 == 1 { sign } else { 1.0 };
+                let (sx, cy) = match k % 4 {
+                    1 => (1.0, 0.0),
+                    2 => (0.0, 1.0),
+                    3 => (-1.0, 0.0),
+                    _ => (0.0, -1.0),
+                };
+                Vec3::new(r * sx * sk, r * cy * sk, 0.0)
+            });
+            let c = height_series(&d, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+                .expect("a series");
+            let want = [
+                0.0,
+                0.0,
+                1.0 / (2.0 * r),
+                0.0,
+                1.0 / (8.0 * r * r * r),
+                0.0,
+                1.0 / (16.0 * r * r * r * r * r),
+            ];
+            for (k, (got, want)) in c.iter().zip(want).enumerate() {
+                assert!(
+                    (got - want).abs() <= 1e-15,
+                    "{sign} order {k}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    /// `(t + t^2, t^4)`: flat to its third order, the height over `x = t + t^2` is
+    /// `x^4 - 4 x^5 + 14 x^6 + ...` (`t = x - x^2 + 2 x^3 - 5 x^4 + ...`).
+    #[test]
+    fn a_curve_flat_to_its_third_order_reads_its_fourth() {
+        let d = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 24.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+        ];
+        let c = height_series(&d, Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+            .expect("a series");
+        let want = [0.0, 0.0, 0.0, 0.0, 1.0, -4.0, 14.0];
+        for (k, (got, want)) in c.iter().zip(want).enumerate() {
+            assert!((got - want).abs() <= 1e-12, "order {k}: {got} vs {want}");
+        }
     }
 }

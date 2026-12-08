@@ -950,3 +950,246 @@ fn steps_meeting_at_notch_corners_under_an_arc_are_built() {
         }
     }
 }
+
+/// An r5 x 10 cylinder imprinted with the block `x > 0` from `z = zcut` up: its side split
+/// along the rulings at `y = +-5` (and its seam at `x = 5` where the block reaches it), its
+/// top (and its bottom, for a block through it) split along `x = 0`.
+fn ruled_cylinder(zcut: f64) -> Brep {
+    let doc = Document::default();
+    let body = scx_make::cylinder(
+        &at([0.0; 3]),
+        mm(5.0),
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let tool = scx_make::block(
+        &at([0.0, -10.0, zcut]),
+        [10.0, 20.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// The fraction of a turn the cylinder face `f` of an r5 body spans: a quarter where one of
+/// its vertices lies off the plane `x = 0` (the seam at `x = 5`), else a half.
+fn turn_of(b: &Brep, f: FaceId) -> f64 {
+    let face = b.face(f).unwrap();
+    if face.uses().any(|u| u.start().point().x > 1.0) {
+        0.25
+    } else {
+        0.5
+    }
+}
+
+/// Steps between pieces of one curved surface (PF2018, the pin's `is_step_across_edge` /
+/// `create_step_wall`): an r5 x 10 cylinder imprinted with the block `x > 0`, its side split
+/// along two rulings (a half and two quarters, the seam between them) and its top and
+/// bottom along `x = 0`. Every face moved out or in by 1: a side piece's rulings step to the
+/// radial plane strip between the old and new radius (the pin's ruled wall between the two
+/// rulings), and a disk half's split line steps with ends on the side pieces of one cylinder
+/// (the wall meets it in the ruling). Closed form: a side piece spanning a fraction `t` of a
+/// turn adds `t pi ((5 + d)^2 - 25) 10`, a disk half `d 25 pi / 2`. The pin builds all 14 at
+/// these volumes (probe, 12-08): 958.185759345 / 644.026493986 (half), 871.791961371 /
+/// 714.712328692 (quarters), 824.668071567 / 746.128255228 (disk halves).
+#[test]
+fn steps_between_pieces_of_a_cylinder_split_along_rulings_are_built() {
+    let b = ruled_cylinder(-5.0);
+    assert_eq!(b.faces().count(), 7);
+    let base = 250.0 * PI;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        for d in [1.0, -1.0] {
+            let (want, faces) = match b.face(f).unwrap().surface() {
+                Surface::Cylinder(_) => {
+                    let r = 5.0 + d;
+                    (base + turn_of(&b, f) * PI * (r * r - 25.0) * 10.0, 9)
+                }
+                _ => (base + d * 12.5 * PI, 8),
+            };
+            let what = format!("{f:?} by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+}
+
+/// The disks of a cylinder with a notch piece cut off its side (the block `x > 0, z > 5`
+/// imprinted): the top's halves step along `x = 0` with ends on the side's pieces of one
+/// cylinder (a ruling each), and the whole bottom moves as before. Closed form: `250 pi` plus
+/// `d 25 pi / 2` for a top half, `d 25 pi` for the bottom; the pin builds these (probe, 12-08:
+/// 824.668071567 / 746.128255228 for a top half).
+#[test]
+fn disk_steps_beside_a_notched_cylinder_side_are_built() {
+    let b = ruled_cylinder(5.0);
+    assert_eq!(b.faces().count(), 6);
+    let base = 250.0 * PI;
+    let mut halves = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let Surface::Plane(p) = b.face(f).unwrap().surface() else {
+            continue;
+        };
+        let top = p.frame().origin().z > 5.0;
+        halves += usize::from(top);
+        for d in [1.0, -1.0] {
+            let (want, faces) = if top {
+                (base + d * 12.5 * PI, 7)
+            } else {
+                (base + d * 25.0 * PI, 6)
+            };
+            let what = format!("{f:?} by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+    assert_eq!(halves, 2);
+}
+
+/// The side pieces of a cylinder with a notch piece cut off its side (PF2019, the block
+/// `x > 0, z > 5` imprinted: the notch split by the seam at `x = 5` into two quarters, the
+/// rest of the side round below `z = 5` and half round above). A piece moved out or in by 1
+/// steps along its rulings (the radial plane strip) and along the arc at `z = 5` (the plane
+/// annulus sector between the old arc at the two radii); the steps meet at corners where
+/// the ruling meets the arc, and at the seam's end where the arc steps meet the seam's (the
+/// mitre, the lower seam going to the new vertex). Closed form: a piece spanning a turn
+/// fraction `t` over height `h` adds `t h pi ((5 + d)^2 - 25)` (a quarter `t h = 5 / 4`, the
+/// rest `10 / 2 + 5 = 7.5`). The pin builds all six (probe, 12-08): quarters 828.595062384 /
+/// 750.055246045, the rest 1044.579557319 / 573.340659280.
+#[test]
+fn side_steps_of_a_notched_cylinder_are_built() {
+    let b = ruled_cylinder(5.0);
+    let base = 250.0 * PI;
+    let mut sides = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let face = b.face(f).unwrap();
+        let Surface::Cylinder(_) = face.surface() else {
+            continue;
+        };
+        sides += 1;
+        let notch = face.uses().all(|u| u.start().point().z > 4.0);
+        let (th, faces) = if notch { (1.25, 9) } else { (7.5, 9) };
+        for d in [1.0, -1.0] {
+            let want = base + th * PI * ((5.0 + d) * (5.0 + d) - 25.0);
+            let what = format!("{f:?} (notch {notch}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+    assert_eq!(sides, 3);
+}
+
+/// `body` imprinted with the slab `z > z0` (a 20 x 20 block from `z0` up).
+fn split_at(body: &Brep, z0: f64) -> Brep {
+    let doc = Document::default();
+    let tool = scx_make::block(
+        &at([-10.0, -10.0, z0]),
+        [20.0, 20.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// The volume `2 pi` times the first moment about the axis of the meridian polygon `p`
+/// (radius, height), by Pappus.
+fn revolved(p: &[(f64, f64)]) -> f64 {
+    let mut s = 0.0;
+    for (i, &(x0, y0)) in p.iter().enumerate() {
+        let (x1, y1) = p[(i + 1) % p.len()];
+        s += (x0 + x1) * (x0 * y1 - x1 * y0);
+    }
+    (2.0 * PI * s / 6.0).abs()
+}
+
+/// A ring step between the two pieces of a sphere split by a circle (PF2020): an r5 sphere
+/// imprinted by `z > 2`, the cap or the rest moved out or in by 1. The rails are the circle
+/// scaled about the centre onto each new sphere and the wall the cone through the centre
+/// between them (the pin's ruled wall between the two offset circles), so the solid is two
+/// ball sectors: the cap's solid angle is 0.3 of the sphere (`(1 - 2/5) / 2`), and a piece
+/// moved by `d` holds its share of the r`(5 + d)` ball. The pin builds all four (probe,
+/// 12-08): cap 637.952748189 / 446.943914851, rest 790.424711643 / 344.737433854.
+#[test]
+fn a_ring_step_between_pieces_of_a_sphere_is_built() {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = split_at(&ball, 2.0);
+    assert_eq!(b.faces().count(), 2);
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let cap = b.face(f).unwrap().uses().all(|u| u.start().point().z > 1.0);
+        let share = if cap { 0.3 } else { 0.7 };
+        for d in [1.0, -1.0] {
+            let want = share * ball(5.0 + d) + (1.0 - share) * ball(5.0);
+            let what = format!("{f:?} (cap {cap}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, 3, &what);
+        }
+    }
+}
+
+/// A ring step between the two pieces of a cone split by a circle (PF2020): a cone r5 -> r2
+/// over height 10 imprinted by `z > 5` (the circle of radius 3.5), each piece moved out or in
+/// by 1. The rails are the circle carried along the cone's normal onto each new cone and the
+/// wall the cone of normal lines between them (the pin's ruled wall), its disk extended to
+/// the moved cone. Closed form by Pappus over the meridian polygon: the moved side's line is
+/// the old one carried by `d` along the unit normal `(1, 0.3) / sqrt(1.09)`, meeting its
+/// disk's plane at radius `5 + d sqrt(1.09)` (bottom) or `2 + d sqrt(1.09)` (top). The pin
+/// builds all eight (probe, 12-08: the top piece 511.798923870 / 332.661181415).
+#[test]
+fn a_ring_step_between_pieces_of_a_cone_is_built() {
+    let doc = Document::default();
+    let cone = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(5.0), mm(2.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = split_at(&cone, 5.0);
+    assert_eq!(b.faces().count(), 4);
+    let q = 1.09_f64.sqrt();
+    let mut cones = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let Surface::Cone(_) = b.face(f).unwrap().surface() else {
+            continue;
+        };
+        cones += 1;
+        let top = b.face(f).unwrap().uses().any(|u| u.start().point().z > 6.0);
+        for d in [1.0, -1.0] {
+            let p = (3.5 + d / q, 5.0 + 0.3 * d / q);
+            let want = if top {
+                revolved(&[
+                    (0.0, 0.0),
+                    (5.0, 0.0),
+                    (3.5, 5.0),
+                    p,
+                    (2.0 + d * q, 10.0),
+                    (0.0, 10.0),
+                ])
+            } else {
+                revolved(&[
+                    (0.0, 0.0),
+                    (5.0 + d * q, 0.0),
+                    p,
+                    (3.5, 5.0),
+                    (2.0, 10.0),
+                    (0.0, 10.0),
+                ])
+            };
+            let what = format!("{f:?} (top {top}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, 5, &what);
+        }
+    }
+    assert_eq!(cones, 2);
+}

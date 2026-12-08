@@ -2817,3 +2817,84 @@ fn a_circle_crossing_a_horn_torus_axis_in_its_plane_is_bracketed() {
     assert!(b.upper() >= truth - 1e-12, "{b:?} below {truth}");
     assert!(b.lower() <= truth + 1e-9, "{b:?} above {truth}");
 }
+
+/// A middle point whose Newton-only foot is within the search's largest lower end is
+/// settled without the global search (row SD157), with a bracket that holds the truth.
+#[test]
+fn a_middle_under_the_largest_lower_end_is_settled_by_newton_alone() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    let h = 0.25;
+    let c = line(at(&f, -0.8, -0.5, h), *f.x() + *f.y() * 0.5);
+    let field = nurbs::CurveToNurbs::new(&c, n, 0.0);
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let (_, ma) = field.at(0.0, &mut budget, &stop).unwrap();
+    let (_, mb) = field.at(1.5, &mut budget, &stop).unwrap();
+    let (a, b) = ((0.0, ma), (1.5, mb));
+    // A floor at the height or above: the point's distance, `h`, is shown under it by the
+    // surface's point Newton reached, with a bracket that still holds `h`.
+    for floor in [h + 1e-9, 1.0] {
+        let (got, _) = field
+            .under(0.75, a, b, floor, &mut budget, &stop)
+            .unwrap()
+            .expect("settled by the local foot");
+        assert!(got.upper() <= floor, "{got:?} over {floor}");
+        assert!(
+            got.lower() <= h && h <= got.upper(),
+            "{got:?} does not hold {h}"
+        );
+    }
+}
+
+/// A middle point whose Newton-only foot is not within the floor falls through to the full
+/// search (row SD157).
+#[test]
+fn a_middle_over_the_largest_lower_end_falls_through_to_the_full_search() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let Surface::Nurbs(n) = &s else {
+        unreachable!()
+    };
+    let h = 0.25;
+    let c = line(at(&f, -0.8, -0.5, h), *f.x() + *f.y() * 0.5);
+    let field = nurbs::CurveToNurbs::new(&c, n, 0.0);
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let (_, ma) = field.at(0.0, &mut budget, &stop).unwrap();
+    let (_, mb) = field.at(1.5, &mut budget, &stop).unwrap();
+    let (a, b) = ((0.0, ma), (1.5, mb));
+    // Under the height: no point of the surface is that near, so none is shown under it.
+    let got = field
+        .under(0.75, a, b, h - 1e-6, &mut budget, &stop)
+        .unwrap();
+    assert!(got.is_none());
+    // A floor below zero (the lower end of a point on the surface, padded) is never met: no
+    // Newton run, no work charged.
+    let used = budget.used();
+    let got = field.under(0.75, a, b, -1e-6, &mut budget, &stop).unwrap();
+    assert!(got.is_none());
+    assert_eq!(budget.used(), used);
+    // The full search there holds the height.
+    let (full, _) = field.between(0.75, a, b, &mut budget, &stop).unwrap();
+    holds(full, h);
+}
+
+/// A line rising off a plane patch: the middles below the far end's lower end are settled
+/// by Newton alone (`Field::under`), and the bracket still holds the far end's height to
+/// the width, the same as each call.
+#[test]
+fn a_rising_line_over_a_patch_is_bracketed_with_its_middles_settled() {
+    let f = tilted();
+    let s = nurbs_of(&plane(f), (-1.0, -1.0, 1.0, 1.0));
+    let d = line(
+        at(&f, -0.8, -0.5, 0.0),
+        *f.x() + *f.y() * 0.5 + *f.z() * 0.2,
+    );
+    let b = ngap(&d, over(0.0, 1.5), &s, W);
+    holds_within(b, 0.3, W);
+    assert_eq!(b, ngap(&d, over(0.0, 1.5), &s, W));
+}
