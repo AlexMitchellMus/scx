@@ -553,6 +553,7 @@ fn roll_on(
     scale: f64,
     tol: f64,
     chain_on: bool,
+    round_closed: bool,
     to_end: Option<Run>,
     tried: &mut bool,
     rolled: &mut Vec<Run>,
@@ -572,6 +573,11 @@ fn roll_on(
         .ok_or(TraceError::EmptyChain)?;
     let ends = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
     let vertex = *ends.get(l.end()).ok_or_else(|| refused(edge))?;
+    // row PF2075: round a closed chain, the crossing over a slight crease within the zone
+    let swing = match (round_closed, t.runs().get(k)) {
+        (true, Some(run)) => rolls_over_crease(body, run, l, scale, budget, stop)?.unwrap_or(0.0),
+        _ => 0.0,
+    };
     let [a, b] = l.t();
     let to = if to_end.is_some() {
         Toward::End
@@ -585,6 +591,7 @@ fn roll_on(
         onto: l.onto(),
         rail: l.rail(),
         to,
+        swing,
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -617,6 +624,7 @@ fn roll_on(
                 at,
                 l.edge(),
                 true,
+                false,
                 tol,
                 scale,
                 budget,
@@ -648,10 +656,12 @@ fn roll_on(
         Ok(None) => refused(edge),
         Err(e) => e,
     };
-    if !chain_on {
+    // row PF2075: a closed chain's rail rolling over a slight crease mid-run rolls on round
+    // the chain to the run's own end
+    if !chain_on && !round_closed {
         return Err(unbuilt(edge));
     }
-    *tried = true;
+    *tried |= chain_on;
     let (pieces, next) = roll_on_chained(
         body,
         t.runs(),
@@ -659,6 +669,7 @@ fn roll_on(
         at,
         l.edge(),
         false,
+        round_closed,
         tol,
         scale,
         budget,
@@ -680,6 +691,26 @@ fn across_both(body: &Brep, runs: &[Run], k: usize, next: usize, at: Crossing) -
         .edge(nx.edge())
         .is_some_and(|x| x.fins().any(|fin| fin.face == at.onto));
     !shares && on_onto
+}
+
+/// Row `PF2075` (ruled 12-08, option (a)): whether the leave `l` of a rail of `run`, a slight
+/// crease, is a roll-on crossing: the ball of size `size` swings over it by no more than the
+/// body's zone ([`crease_on_closed`]). The swing where it is, else `None`.
+pub(crate) fn rolls_over_crease(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, TraceError> {
+    if !l.slight || l.smooth() {
+        return Ok(None);
+    }
+    Ok(match crease_on_closed(body, run, l, size, budget, stop)? {
+        TraceError::CreaseOnClosed { gap, zone, .. } if gap <= zone => Some(gap),
+        _ => None,
+    })
 }
 
 /// Row `PF2075`: the refusal of `run`'s rail leaving its closed chain's face across the slight
@@ -894,6 +925,7 @@ fn onto_ends(
             onto: l.onto(),
             rail: l.rail(),
             to: Toward::End,
+            swing: 0.0,
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -958,6 +990,7 @@ fn read_onto_ends(
             onto: l.onto(),
             rail: l.rail(),
             to: Toward::End,
+            swing: 0.0,
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -1298,6 +1331,7 @@ fn onto_links(
                 onto: l.onto(),
                 rail: l.rail(),
                 to: Toward::Join,
+                swing: 0.0,
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -1367,6 +1401,7 @@ fn joins_read(
                     onto: l.onto(),
                     rail: l.rail(),
                     to: Toward::Join,
+                    swing: 0.0,
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -2350,16 +2385,20 @@ fn plan_body(
                             }
                             None => false,
                         };
-                        // row PF2075 (ruled 12-08): a rail of a closed chain that leaves
-                        // partway across a slight crease rolls over it; neither the ball's
-                        // piece on the crease edge (PF2115) nor the roll-on round the closed
-                        // chain is built, so it is refused by name, the ball's swing there
-                        // against the zone in the cause
+                        // row PF2075 (ruled 12-08, option (a)): a rail of a closed chain that
+                        // leaves partway across a slight crease rolls over it: within the zone
+                        // the crossing is a roll-on round the chain ([`roll_on`]); past it the
+                        // ball's piece on the crease edge (PF2115) is not built, refused by name
                         if !ends_there && chain.is_closed() && l.slight && !l.smooth() {
                             let size = a.size.scale().mm();
-                            let refused = crease_on_closed(body, run, l, size, budget, stop)
+                            let swing = crease_on_closed(body, run, l, size, budget, stop)
                                 .map_err(|cause| PlanError::trace(ask, cause))?;
-                            return Err(PlanError::trace(ask, refused));
+                            if !matches!(swing, TraceError::CreaseOnClosed { gap, zone, .. } if gap <= zone)
+                            {
+                                return Err(PlanError::trace(ask, swing));
+                            }
+                            rolls.push((k, *l));
+                            continue;
                         }
                         if !ends_there {
                             overflows.push(Overflow::Leaves {
@@ -2407,6 +2446,7 @@ fn plan_body(
                         scale,
                         tolerance.mm(),
                         neighbours,
+                        chain.is_closed() && l.slight && !l.smooth(),
                         to_end,
                         tried,
                         &mut rolled,

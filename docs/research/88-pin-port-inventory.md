@@ -62716,3 +62716,26 @@ No pin function: this is an scx-only HLR capability (area hlr has no open ledger
 - Tests: + scx-difftest `t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds`. Removed: none. The other split-corner tests and `t_rig` (SCX_RIG_ONLY=fillets) pass unchanged.
 - Cost: only split 3x2 corners reach `end_on_round`; the plane and cylinder cases have no roll-on there and take the same path. The new case (refused before either pass on main), op alone (the blend; the body made, less the run that stops before the blend), instructions:u on one pinned core: scx 3031.08 G (3031.10 G less 0.01 G), the pin's `blend` with SolidCraft's fixes 3335.53 G (3335.83 G less 0.30 G, best of 3), so scx is 0.91x the pin. The plan still traces the roll-on piece it then drops (one piece march at the corner): declared, not measured apart.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: the dropped piece's trace, as above. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-82 port slice 1 as built (12-06, area-ledger-blend82-1): PF2075, a closed round rolled over slight creases
+
+- **Case.** pt-59fe: the r 1 foot round of a boss on a lofted hull (see the ledger-blend-78 section above). The closed foot edge 34 crosses the loft joints 31 and 33, where the normals part by up to 6.27e-6 rad. Each swing r * theta is within the body's zone, so per the 12-08 ruling the route is the closed-chain roll-on.
+- **The first ball across the crease** (`trace::roll_on::over_crease`).
+  - The piece's first ball is not accepted at tol + swing.
+  - It is predicted from the run's last ball: the centre moves along `w = unit(n_kept x spine)` until it is r from the new face's tangent plane at the crossing. The kept foot moves with it, and the new foot is the centre less r along the new face's normal.
+  - The traced first ball must match that prediction within tol + both balls' bounds, as for any roll-on.
+  - The swing stays the certified quantity on the `Crossing`, and `r * theta <= zone` is still the roll-on condition (past it `CreaseOnClosed`, PF2115).
+  - On pt-59fe the prediction meets the traced ball to 5e-13 at the centre and 2e-7 at the feet. The tolerance there is 5e-6.
+- **The insert** (`Insert::creased_ring`, `notch_at`, `ring_on`, `reloop`). The five round faces (the run and four pieces) write themselves.
+  - `notch_at`: each crease edge (31, 33) is cut at the two rail crossings. Its middle goes, and the cuts become the rail vertices.
+  - `ring_on`: on the boss the closed rail replaces the edge's use. The boss seam is cut at the ring.
+  - `reloop`: the hull top face 10, crossed off by the rail pieces and back on, is re-looped from its own uses and the pieces. It gives two outer loops, so the face splits in two.
+  - Creased pieces go to the free pieces, not the immediate splice (PF1002).
+- **Pin -> scx.**
+  - `p3::FilletBrep::re_calc_fillet_geom_through` -> `trace::roll_on::chained` + `over_crease` (the rollover arm).
+  - `p3::FilletBrep::topology_split` -> `insert::Insert::creased_ring` (the rollover split).
+  - `p3::seam_wrap_start`: not needed. The halves are traced from the run's ends to the seam vertex, so no piece crosses the spine's seam.
+- **Result.** pt-59fe builds: V 72846.309581 vs the pin's 72846.309665 (1.2e-9 relative), 5 round faces as the pin, and contract clean. The count file row moves to `built - pin=built`.
+- **Tests.** Added `t_fillets::a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two`. It checks the pin test's assertions: the contract, faces = before + made + 1, added volume in [5.3, 10.3], the made faces' boxes, and V within 1e-8 of the pin. Removed: none.
+- **Cost.** On pt-59fe the op takes 141.0e9 instructions:u against the pin's 27.6e9 on the same host (5.1x). Nearly all of it is the certified series of the five faces' nets (`scx_surface::blend::net`), which is existing code; the new insert code does not show in the profile. SD218 replaces SD216 (the refusal's +0.91%).
+- sampled: none. retries: none. slow-downs: SD218 (`// perf:` at the `creased_ring` call). solidcore bugs: none. pin-shape: none.
