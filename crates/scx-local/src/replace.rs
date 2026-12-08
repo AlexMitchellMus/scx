@@ -1755,6 +1755,58 @@ impl Work<'_, '_> {
         Ok((f.at, f.distance))
     }
 
+    /// Whether a new edge's run `new` at its start agrees with the old edge's run `old` at its
+    /// start, read against the edge's two faces: each run's sign against the cross of the faces'
+    /// normals there (the old surfaces at the old point, the new at the new; the new surfaces are
+    /// oriented as the old, [`Self::orient`]). `None` where the faces are not two distinct ones,
+    /// a normal is not read, the normals are within [`SQUARE`] of parallel (the faces touch
+    /// there), or either run is within [`SQUARE`] of square to the cross: the runs are then
+    /// compared alone.
+    fn run_against_faces(
+        &mut self,
+        faces: &[FaceId],
+        (old_p, old_dir): (Point3, Vec3),
+        (new_p, new_dir): (Point3, Vec3),
+    ) -> Result<Option<bool>, LocalError> {
+        let &[a, b] = faces else {
+            return Ok(None);
+        };
+        if a == b {
+            return Ok(None);
+        }
+        let olds = [a, b].map(|f| self.body.face(f).map(|x| x.surface().clone()));
+        let [Some(oa), Some(ob)] = olds else {
+            return Ok(None);
+        };
+        let (na, nb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
+        let mut normals = |s: &Surface, p: Point3| -> Result<Option<Vec3>, LocalError> {
+            let (uv, _) = self.foot(s, p)?;
+            Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+        };
+        let (Some(oa), Some(ob), Some(na), Some(nb)) = (
+            normals(&oa, old_p)?,
+            normals(&ob, old_p)?,
+            normals(&na, new_p)?,
+            normals(&nb, new_p)?,
+        ) else {
+            return Ok(None);
+        };
+        // The cross's own length is the sine between the (unit) normals: within `SQUARE` of
+        // parallel the faces touch there and the cross gives no direction.
+        let along = |run: Vec3, x: Vec3, y: Vec3| {
+            let c = x.cross(y);
+            if c.length() <= SQUARE * x.length() * y.length() {
+                return 0.0;
+            }
+            run.dot(c) / (run.length() * c.length())
+        };
+        let (o, n) = (along(old_dir, oa, ob), along(new_dir, na, nb));
+        if !(o.abs() > SQUARE && n.abs() > SQUARE) {
+            return Ok(None);
+        }
+        Ok(Some((o > 0.0) == (n > 0.0)))
+    }
+
     /// The edge's two faces, the same face twice for a seam.
     pub(crate) fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -3533,7 +3585,19 @@ impl Work<'_, '_> {
                 dir = curve.jet::<1>(t, Approach::Above).d[0];
                 cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
             }
-            let turn = if closed || cos.abs() > SQUARE || !cos.is_finite() {
+            // An open edge between two faces that cross there keeps its side of them: its run
+            // against `nA × nB` (the faces' new normals, oriented as the old ones) is the old
+            // run's against the old normals' cross. This holds however far the edge turns as
+            // its faces move (a lens's edge near its event turns past square to its old start,
+            // PF2011), where comparing the runs alone does not.
+            let by_faces = if closed {
+                None
+            } else {
+                self.run_against_faces(&faces, (old.point(old_ivl.min()), old_dir), (p0, dir))?
+            };
+            let turn = if let Some(same) = by_faces {
+                !same
+            } else if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0
             } else {
                 // Square to the old run (a tangent meet's circle leaves its vertex across
