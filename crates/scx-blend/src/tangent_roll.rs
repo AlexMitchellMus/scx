@@ -1281,6 +1281,13 @@ const FOLD_DEPTH: u32 = 32;
 /// [`FOLD_DEPTH`] halvings nothing is proved. The pin turns an analytic surface into its
 /// NURBS form first; here its own closed-form jets are enclosed.
 ///
+/// A sphere is decided in closed form instead (row `PF2041`, beyond the pin): its offset
+/// along `S_u x S_v`, which is outward times its sense, is the concentric sphere of radius
+/// `r + d s`, regular and not inside out at every point, poles included, exactly where that
+/// is positive. The interval proof can never settle a box at a pole, where `S_u x S_v`
+/// vanishes though the sphere is smooth, so a face holding one (a rounded block's corner
+/// patch) was read folded. The pin's NURBS form has the same degenerate pole and refuses.
+///
 /// # Errors
 ///
 /// The budget's and the stop's.
@@ -1294,6 +1301,20 @@ pub(crate) fn offset_unfolded(
     if !d.is_finite() {
         return Ok(false);
     }
+    if let Surface::Sphere(sp) = surface {
+        return Ok(sp.radius().mm() + d * sp.sense().sign() > 0.0);
+    }
+    interval_unfolded(surface, d, uv, budget, stop)
+}
+
+/// [`offset_unfolded`]'s interval proof over `uv`, for any surface with enclosed jets.
+fn interval_unfolded(
+    surface: &Surface,
+    d: f64,
+    uv: Extent2d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
     let (u0, u1, v0, v1) = (uv.x_min(), uv.x_max(), uv.y_min(), uv.y_max());
     if !(u0 < u1 && v0 < v1) {
         return Ok(false);
@@ -1452,7 +1473,7 @@ mod tests {
     use core::f64::consts::PI;
     use scx_num::frame::{Frame, Sense};
     use scx_num::vector2d::Point2;
-    use scx_surface::Cylinder;
+    use scx_surface::{Cylinder, Sphere};
 
     use crate::{BlendAsk, blend};
     use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -1712,6 +1733,50 @@ mod tests {
             assert!(decide(26.0, uv), "{uv:?} out 26");
             assert!(decide(-10.0, uv), "{uv:?} in 10");
             assert!(!decide(-26.0, uv), "{uv:?} in 26");
+        }
+    }
+
+    /// PF2041: a sphere's offset is decided in closed form, unfolded iff `r + d s > 0`, and
+    /// over a box clear of its poles that agrees with the interval proof in both senses
+    /// (so `S_u x S_v` is outward times the sense). Over a box holding a pole, and over the
+    /// whole sphere, the interval proof cannot settle the pole and read every offset
+    /// folded; the closed form gives the same answer as away from it.
+    #[test]
+    fn a_spheres_offset_is_decided_in_closed_form_poles_included() {
+        let r = 10.0;
+        let box_of = |u0: f64, u1: f64, v0: f64, v1: f64| {
+            Extent2d::from_corners(Point2::new(u0, v0), Point2::new(u1, v1)).unwrap()
+        };
+        let clear = box_of(0.0, 0.25, 0.1, 0.4);
+        let pole = box_of(0.0, 0.25, 0.0, 0.3);
+        let whole = box_of(0.0, 1.0, 0.0, 1.0);
+        for (sense, s) in [(Sense::Forward, 1.0), (Sense::Reversed, -1.0)] {
+            let sphere: Surface = Sphere::new(Frame::WORLD, Length::from_mm(r), sense)
+                .unwrap()
+                .into();
+            for d in [5.0, -5.0, 12.0, -12.0, 9.5, -9.5] {
+                let truth = r + d * s > 0.0;
+                let closed = |uv| {
+                    offset_unfolded(&sphere, d, uv, &mut Budget::unlimited(), &Stop::new()).unwrap()
+                };
+                let interval = |uv| {
+                    interval_unfolded(&sphere, d, uv, &mut Budget::unlimited(), &Stop::new())
+                        .unwrap()
+                };
+                // within a unit of the fold (radius 0.5 left) the interval proof's
+                // enclosures are too wide to settle in its box limit: its conservatism
+                if (r + d * s).abs() > 1.0 {
+                    assert_eq!(
+                        interval(clear),
+                        truth,
+                        "{sense:?} d {d} interval, clear of poles"
+                    );
+                }
+                for uv in [clear, pole, whole] {
+                    assert_eq!(closed(uv), truth, "{sense:?} d {d} {uv:?}");
+                }
+                assert!(!interval(pole), "{sense:?} d {d}: the pole was settled");
+            }
         }
     }
 

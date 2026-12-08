@@ -110,3 +110,58 @@ fn a_circle_across_the_wall_s_cylinder_crosses_the_wall_where_the_wall_holds_it(
     };
     assert!(CylinderWall::of(&about, q).is_none());
 }
+
+#[test]
+fn a_slanted_ellipse_touching_the_wall_s_cylinder_at_its_ruling_touches_the_wall_there() {
+    // The slanted rod's rim shape: about (3, 0, 1) in the plane through -x and (0, cos, sin)
+    // for 15 degrees, semi-diameters 0.5 along -x and 0.6 along the other: at t = 0 it is
+    // (2.5, 0, 1), on the wall's ruling at the turn's start, nearer the axis than any other
+    // of its points, so it touches the wall's cylinder there from outside, and only there.
+    let (s, se) = wall();
+    let (sn, cs) = fmath::sin_cos(15f64.to_radians());
+    let f = Frame::new(
+        Point3::new(3.0, 0.0, 1.0),
+        Vec3::new(0.0, sn, -cs),
+        -Vec3::X,
+    )
+    .unwrap();
+    let c = Curve::Ellipse(
+        scx_curve::Ellipse::new(
+            f,
+            Length::from_mm(0.5),
+            Length::from_mm(0.6),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let ce = Extent1d::new(-FRAC_PI_2, FRAC_PI_2).unwrap();
+    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    let h = hits(&c, &ce, &s, &se);
+    assert_eq!(h.len(), 1, "{h:?}");
+    let CurveSurfaceHit::Point { t, uv, contact, .. } = h[0] else {
+        panic!("{h:?}");
+    };
+    assert!(t.abs() <= 1e-6, "{t}");
+    assert_eq!(contact, Contact::Tangent);
+    assert!(uv.x.abs() <= 1e-9 && uv.y.abs() <= 1e-9, "{uv:?}");
+    // an ellipse centred on the axis is left to the other routes
+    let about = Frame::new(
+        Point3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, sn, -cs),
+        -Vec3::X,
+    )
+    .unwrap();
+    let e = Curve::Ellipse(
+        scx_curve::Ellipse::new(
+            about,
+            Length::from_mm(2.5),
+            Length::from_mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let Surface::Procedural(q) = &s else {
+        panic!("a procedural wall")
+    };
+    assert!(CylinderWall::of(&e, q).is_none());
+}

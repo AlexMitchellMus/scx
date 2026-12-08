@@ -2396,48 +2396,22 @@ impl Work<'_, '_> {
         Ok(p)
     }
 
-    /// Turns the new surface of `g` to face the way the old one does at the face's first
-    /// vertex where both have a normal.
+    /// Turns the new surface of `g` to face the way the old one does ([`faces_alike`]).
     fn orient(&mut self, g: FaceId) -> Result<(), LocalError> {
         let face = self.body.face(g).ok_or_else(|| absent(g.into()))?;
-        let old = face.surface().clone();
         let Some(new) = self.new.get(&g).cloned() else {
             return Ok(());
         };
-        // A sphere's or torus's side is its own: its normal points away from its centre or
-        // its tube's for one sense and toward it for the other, wherever the new one stands.
-        // Sampling a vertex would not do: one far from a moved ring foots on its inner side.
-        let same = match (&old, &new) {
-            (Surface::Sphere(a), Surface::Sphere(b)) => Some(a.sense() == b.sense()),
-            (Surface::Torus(a), Surface::Torus(b)) => Some(a.sense() == b.sense()),
-            _ => None,
-        };
-        if let Some(same) = same {
-            if !same {
-                let (r, _) = new.reversed(ParamAxis::U);
-                self.new.insert(g, r);
-            }
-            return Ok(());
-        }
         let points: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
-        for p in points {
-            let (uo, _) = self.foot(&old, p)?;
-            let (un, _) = self.foot(&new, p)?;
-            let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {
-                continue;
-            };
-            let d = no.as_vec().dot(nn.as_vec());
-            if d > SQUARE {
-                return Ok(());
-            }
-            if d < -SQUARE {
+        match faces_alike(face.surface(), &new, &points, self.budget, self.stop)? {
+            Some(true) => Ok(()),
+            Some(false) => {
                 let (r, _) = new.reversed(ParamAxis::U);
                 self.new.insert(g, r);
-                return Ok(());
+                Ok(())
             }
-            break;
+            None => Err(ReplaceUnsupported::Orientation { face: g }.into()),
         }
-        Err(ReplaceUnsupported::Orientation { face: g }.into())
     }
 
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
@@ -3826,6 +3800,46 @@ const TRACE_ASK: f64 = 0.25;
 
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
 /// square to each other.
+/// Whether surface `new`, a face's new surface, faces the way its old surface `old` does:
+/// `Some(true)` the same way, `Some(false)` against, `None` where neither sense follows the
+/// face. A sphere's or torus's side is its own: its normal points away from its centre or its
+/// tube's for one sense and toward it for the other, wherever the new one stands, so the
+/// senses are compared (sampling a vertex would not do: one far from a moved ring foots on its
+/// inner side). Any other pair is read at the first of the face's vertices `points` where both
+/// have a normal: alike or against by more than [`SQUARE`], else `None` (the new surface stands
+/// square to the old one there). The replacement turns the new surface by it
+/// (`Work::orient`), and the seam step reads the new surface's material side by it
+/// ([`crate::seams`]).
+pub(crate) fn faces_alike(
+    old: &Surface,
+    new: &Surface,
+    points: &[Point3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, LocalError> {
+    match (old, new) {
+        (Surface::Sphere(a), Surface::Sphere(b)) => return Ok(Some(a.sense() == b.sense())),
+        (Surface::Torus(a), Surface::Torus(b)) => return Ok(Some(a.sense() == b.sense())),
+        _ => {}
+    }
+    for &p in points {
+        let uo = old.invert(p, None, None, budget, stop)?.foot().at;
+        let un = new.invert(p, None, None, budget, stop)?.foot().at;
+        let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {
+            continue;
+        };
+        let d = no.as_vec().dot(nn.as_vec());
+        if d > SQUARE {
+            return Ok(Some(true));
+        }
+        if d < -SQUARE {
+            return Ok(Some(false));
+        }
+        break;
+    }
+    Ok(None)
+}
+
 const SQUARE: f64 = 1.0e-3;
 
 /// Above this cosine a closed edge's old and new runs at their starts are the same way round.

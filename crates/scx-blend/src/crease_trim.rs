@@ -1032,13 +1032,15 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
             corners.push(base + z * meet(base, &c)?);
         }
     }
-    // the start cut's corners before the end cut's along the slab
+    // the start cut's corners before the end cut's along the slab; where they are not, the
+    // cuts' line of meeting runs through the points' box even at the half pad, and the kept
+    // part is the wedge between the cuts instead (row PF1986)
     for k in 0..4 {
         let (Some(a), Some(b)) = (corners.get(k), corners.get(k + 4)) else {
             return None;
         };
         if (*b - *a).dot(z) <= 0.0 {
-            return None;
+            return wedge(all, c0, c1, cx);
         }
     }
     let rings = oriented(
@@ -1050,6 +1052,73 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
             vec![1, 2, 6, 5],
             vec![2, 3, 7, 6],
             vec![3, 0, 4, 7],
+        ],
+    );
+    polyhedron(&corners, &rings, cx).ok().map(|m| m.body)
+}
+
+/// The wedge kept by both cuts about the points `all`, where the cuts' planes meet in a line
+/// that [`slab`]'s hexahedron cannot stand clear of (row PF1986: the end faces of a quarter
+/// turn at right angles, a round reaching round past where they meet): a prism on that line,
+/// its two sides on the cuts, its far side and ends padded past the points. `None` where the
+/// cuts are parallel.
+fn wedge(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<Brep> {
+    let (n0, n1) = (c0.normal, c1.normal);
+    let m = n0.cross(n1);
+    let below = m.dot(m);
+    if below.is_nan() || below <= 0.0 {
+        return None;
+    }
+    let u = m / below.sqrt();
+    let n = all.len().max(1) as f64;
+    let centre = all.iter().fold(Vec3::new(0.0, 0.0, 0.0), |acc, p| {
+        acc + (*p - Point3::ORIGIN)
+    }) / n;
+    // the point of the meeting line level with the points' centre along it: on both planes,
+    // and at the centre's place along `u` (`m` square to both normals)
+    let (d0, d1) = (
+        n0.dot(c0.at - Point3::ORIGIN),
+        n1.dot(c1.at - Point3::ORIGIN),
+    );
+    let du = centre.dot(u) * below.sqrt();
+    let apex = Point3::ORIGIN + (n1.cross(m) * d0 + m.cross(n0) * d1 + m * du) / below;
+    // each side runs from the line along its cut, into the other cut's kept side
+    let side = |on: Vec3, other: Vec3| {
+        let a = u.cross(on);
+        if a.dot(other) < 0.0 { a * -1.0 } else { a }
+    };
+    let (a0, a1) = (side(n0, n1), side(n1, n0));
+    let (k0, k1) = (a0.dot(n1), a1.dot(n0));
+    if !(k0 > 0.0 && k1 > 0.0) {
+        return None;
+    }
+    // how far each point stands out from the line (along `a0` by its height over cut 1's
+    // plane, along `a1` by its height over cut 0's), and along the line
+    let (mut reach, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+    for p in all {
+        let r = *p - apex;
+        reach = reach.max(r.dot(n1) / k0 + r.dot(n0) / k1);
+        lo = lo.min(r.dot(u));
+        hi = hi.max(r.dot(u));
+    }
+    if lo.is_nan() || hi.is_nan() || lo > hi {
+        return None;
+    }
+    let pad = 0.5 * (hi - lo).max(reach) + 1.0;
+    let (lo, hi, reach) = (lo - pad, hi + pad, reach + pad);
+    let mut corners = Vec::with_capacity(6);
+    for s in [lo, hi] {
+        let on = apex + u * s;
+        corners.extend([on, on + a0 * reach, on + a1 * reach]);
+    }
+    let rings = oriented(
+        &corners,
+        vec![
+            vec![0, 1, 2],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
         ],
     );
     polyhedron(&corners, &rings, cx).ok().map(|m| m.body)

@@ -538,26 +538,12 @@ fn slanted_truth(d: f64, r: f64, top: f64, phi: f64, theta: f64, rise: f64) -> f
         + PI * r * r * rise
 }
 
-/// A front piece with an edge that is neither a line nor a circle square to the axis (the
-/// slanted rod's elliptic rim) is refused up front, `ScrewFace`; the pin builds it, its
-/// screw wall fitted (row PF2053). Where the lead does not outrun the cap's lean
-/// (`c cos phi <= reach sin phi`) both refuse: the pin's `screw_prism_embeds`; scx's
-/// `ScrewCrosses` for the cap, or `ScrewFace` first where a side piece with the rim is read
-/// before it (once PF2053 lifts `ScrewFace`, these stay refused `ScrewCrosses`).
+/// Where the lead does not outrun the slanted cap's lean (`c cos phi <= reach sin phi`) the
+/// pin refuses (`screw_prism_embeds`) and so does scx: `ScrewCrosses` for the cap, or
+/// `ScrewFace` first where a side piece whose elliptic rim the lead does not outrun is read
+/// before it (row PF2053).
 #[test]
-fn a_slanted_rod_screwed_is_refused_by_name() {
-    let body = slanted_rod(3.0, 0.5, 1.0, 15f64.to_radians());
-    let theta = 90f64.to_radians();
-    let r = sweep(&body, screw(theta, 2.0 * TAU / theta));
-    assert!(
-        matches!(
-            r,
-            Err(SweepSolidError::Unsupported(
-                SweepSolidUnsupported::ScrewFace { .. }
-            ))
-        ),
-        "{r:?}"
-    );
+fn a_slanted_rod_screwed_past_its_lean_is_refused_by_name() {
     for (phi, deg, rise) in [(20.0, 90.0, 1.0), (10.0, 45.0, 0.5)] {
         let body = slanted_rod(5.0, 1.0, 1.5, f64::to_radians(phi));
         let theta = f64::to_radians(deg);
@@ -575,9 +561,9 @@ fn a_slanted_rod_screwed_is_refused_by_name() {
     }
 }
 
-/// The slanted rod screwed builds to its flux volume, the pin's (row PF2053).
+/// The slanted rod screwed builds to its flux volume, the pin's (row PF2053): its elliptic
+/// rim's wall read against the rim's other half and the upright edges' walls by closed forms.
 #[test]
-#[ignore = "PF2053: the screw wall of an edge other than a line or a level circle"]
 fn a_slanted_rod_screwed_has_the_flux_volume() {
     let (phi, theta) = (15f64.to_radians(), 90f64.to_radians());
     let truth = slanted_truth(3.0, 0.5, 1.0, phi, theta, 2.0);

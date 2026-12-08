@@ -476,7 +476,8 @@ trait Field {
     ) -> Result<(Bracket, Self::Mark), Short> {
         self.at(t, budget, stop)
     }
-    /// A point `t` strictly between the evaluated points `a` and `b` shown by less work than
+    /// A point `t` strictly between the evaluated points `a` and `b` (or, where `a` is `b`,
+    /// the next cut of a run after it) shown by less work than
     /// [`Field::between`] to be at most `floor`, the largest lower end the search has seen:
     /// a bracket of `d` there with its upper end at most `floor` (its lower end is then no
     /// use to the search), and a mark the piece bounds may use; `None` where the field has no
@@ -635,15 +636,25 @@ impl<F: Field> Search<F> {
             let cuts = cuts.as_ref();
             let mut marks = Vec::with_capacity(cuts.len());
             for &t in cuts {
-                let (b, m) = field
-                    .at(t, budget, stop)
-                    .map_err(|why| GapError::Undecided {
-                        reached: Bracket {
-                            lower: lower.0,
-                            upper: f64::INFINITY,
-                        },
-                        why,
-                    })?;
+                let undecided = |why| GapError::Undecided {
+                    reached: Bracket {
+                        lower: lower.0,
+                        upper: f64::INFINITY,
+                    },
+                    why,
+                };
+                // A cut shown cheaply to be within the largest lower end so far raises
+                // neither end of the bracket ([`Field::under`], from the cut before it).
+                let cheap = match marks.last() {
+                    Some(&prev) => field
+                        .under(t, prev, prev, lower.0, budget, stop)
+                        .map_err(undecided)?,
+                    None => None,
+                };
+                let (b, m) = match cheap {
+                    Some(got) => got,
+                    None => field.at(t, budget, stop).map_err(undecided)?,
+                };
                 if b.lower > lower.0 {
                     lower = (b.lower, t);
                 }

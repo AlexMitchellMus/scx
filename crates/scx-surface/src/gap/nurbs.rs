@@ -1092,7 +1092,7 @@ impl Field for CurveToNurbs<'_> {
     }
 
     /// Newton alone ([`nurbs_invert::local_foot`]) from the `uv` of the neighbours' feet
-    /// joined linearly: any point of the surface bounds the nearest distance above, so where
+    /// joined linearly (the one foot, where they are one point): any point of the surface bounds the nearest distance above, so where
     /// `|C(t) - S(uv)|` is at most `floor` the point is shown under it without the global
     /// search that [`Field::at`] runs to bound it below. Its mark is that point, which the
     /// piece bounds may use as they use a foot (each holds for any point of the surface). A
@@ -1110,7 +1110,7 @@ impl Field for CurveToNurbs<'_> {
             return Ok(None);
         }
         budget.charge(1).map_err(Short::Exhausted)?;
-        let k = (t - ta) / (tb - ta);
+        let k = if tb > ta { (t - ta) / (tb - ta) } else { 0.0 };
         let seed = Point2::new(
             fa.uv.x + (fb.uv.x - fa.uv.x) * k,
             fa.uv.y + (fb.uv.y - fa.uv.y) * k,

@@ -157,6 +157,17 @@ fn lens(
         let Ok(Some(out)) = crate::draft::out_side(body, *f) else {
             continue;
         };
+        // `out` is the old face's: the new surface's normal is read against the old one's as
+        // the replacement turns it (PF2064: a valley cylinder over a boss faces down where the
+        // top it replaces faces up, and its material side is then the other one).
+        let Some(old) = body.face(*f) else { continue };
+        let points: Vec<Point3> = old.uses().map(|u| u.start().point()).collect();
+        let Ok(Some(alike)) =
+            crate::replace::faces_alike(old.surface(), s, &points, &mut budget, cx.stop)
+        else {
+            continue;
+        };
+        let out = if alike { out } else { -out };
         // The new surface's extent over the body's box (its feet, and the box's size past).
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -189,6 +200,12 @@ fn lens(
             }
             let edge = body.edge(e)?;
             let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+                // A collapsed edge (a pole or apex) is its vertex: on the axis, the hull holds
+                // it as the axis where it stands behind.
+                let p = edge.start().point();
+                if behind(p, &mut budget)? {
+                    hull.add_points(&frame, &[p], zone);
+                }
                 continue;
             };
             let hits = intersect_curve(curve, interval, s, &se, res, &mut budget, cx.stop).ok()?;
