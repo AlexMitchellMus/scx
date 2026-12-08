@@ -88,6 +88,8 @@ pub enum RepairCause {
     Centre(CentreCause),
     /// A hold item: an edge off its face or a use off its edge whose gap is not held.
     Hold(HoldCause),
+    /// A cusp item: an edge whose curve fails the radius test, not mended (PF2083).
+    Cusps(CuspCause),
 }
 
 /// Why a hole is not patched. Edges are the input body's, in the hole's loop order.
@@ -335,6 +337,80 @@ impl SewCause {
                 Entity::Edge(w) => (*edge).min(*w),
                 _ => *edge,
             },
+        }
+    }
+}
+
+/// Why an edge whose curve fails the radius test is not mended ([`heal_cusps`]): the cause
+/// of the last edit asked of it (the pin's `CuspRefusal`). The edge is left as it was.
+///
+/// [`heal_cusps`]: crate::heal_cusps
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum CuspCause {
+    /// No edit applies, or the gaps of the edited edges are not certified within what the
+    /// edge had (the pin's `NotCertifiedWithinTolerance`).
+    NotCertified {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The edited curve still fails, or does not prove, a test of the curve check (the
+    /// pin's `StillFailsCheck`).
+    StillFails {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A trim of the edited edges fails a shape test it passed (or, after a split, any).
+    TrimFails {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The body with the edit does not pass its finish.
+    Finish {
+        /// The edge.
+        edge: EdgeId,
+        /// The finish's cause.
+        cause: Box<FinishCause>,
+    },
+}
+
+impl CuspCause {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotCertified { .. } => "cusp_not_certified",
+            Self::StillFails { .. } => "cusp_still_fails",
+            Self::TrimFails { .. } => "cusp_trim_fails",
+            Self::Finish { .. } => "cusp_finish",
+        }
+    }
+}
+
+impl fmt::Display for CuspCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotCertified { edge } => {
+                write!(f, "{edge}: no edit of its cusp is certified on the gaps")
+            }
+            Self::StillFails { edge } => {
+                write!(f, "{edge}: the edited curve does not pass the curve check")
+            }
+            Self::TrimFails { edge } => {
+                write!(f, "{edge}: a trim of the edited edge fails a shape test")
+            }
+            Self::Finish { edge, cause } => {
+                write!(
+                    f,
+                    "{edge}: the body with its cusp edited does not check: {cause}"
+                )
+            }
         }
     }
 }
@@ -902,6 +978,7 @@ impl RepairCause {
             Self::Patch(c) => c.kind(),
             Self::Centre(c) => c.kind(),
             Self::Hold(c) => c.kind(),
+            Self::Cusps(c) => c.kind(),
         }
     }
 
@@ -918,6 +995,7 @@ impl RepairCause {
             Self::Patch(c) => c.name(),
             Self::Centre(c) => c.name(),
             Self::Hold(c) => c.name(),
+            Self::Cusps(c) => c.name(),
             Self::NothingToRepair => "nothing_to_repair",
         }
     }
@@ -1069,6 +1147,7 @@ impl fmt::Display for RepairCause {
             Self::Rebuild(c) => c.fmt(f),
             Self::Centre(c) => c.fmt(f),
             Self::Hold(c) => c.fmt(f),
+            Self::Cusps(c) => c.fmt(f),
             Self::Gap { gap, limit, zone } => {
                 write!(
                     f,

@@ -21,6 +21,9 @@
 //! - [`hold_gaps`] gives each edge off its face, or with a use off it, the accuracy that
 //!   covers its certified gap within a caller's limit (the pin's `heal::bad_gaps`): an
 //!   accuracy it measurably has, recorded as [`sew`]'s is; [`heal`] still grows none.
+//! - [`heal_cusps`] mends each edge whose NURBS curve fails the radius test by an exact
+//!   trim, reparametrization or split, certified on the check's questions (PF2083, the
+//!   pin's `heal::curve_cusps`).
 //! - [`repair`] runs [`Step`]s in order and composes their changes: the app's Repair Part (RP8).
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - [`rebuild_analytic`] (RP7) puts each NURBS face a certificate proves a plane, cylinder,
@@ -30,6 +33,7 @@
 //!   [`RebuildCause`] or a [`PatchCause`].
 
 mod centre;
+mod cusps;
 mod error;
 mod heal;
 mod hold;
@@ -41,9 +45,10 @@ mod sliver;
 mod tighten;
 
 pub use centre::centre_wide_vertices;
+pub use cusps::heal_cusps;
 pub use error::{
-    CentreCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause, RepairDefect,
-    RepairError, SewCause,
+    CentreCause, CuspCause, HealCause, HoldCause, PatchCause, RebuildCause, RepairCause,
+    RepairDefect, RepairError, SewCause,
 };
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items, squeezed_into};
 pub use hold::hold_gaps;

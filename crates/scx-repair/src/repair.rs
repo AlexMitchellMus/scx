@@ -35,6 +35,7 @@ use scx_brep::{Brep, Changes, EntityChanges, Operand, Origin, Tracked};
 use scx_num::units::Length;
 
 use crate::centre::centre_wide_vertices;
+use crate::cusps::heal_cusps;
 use crate::error::{RepairCause, RepairError};
 use crate::heal::{OnItemFailure, heal};
 use crate::hold::hold_gaps;
@@ -69,6 +70,10 @@ pub enum Step {
         /// The largest gap to hold, as [`hold_gaps`] takes it.
         gap: Length,
     },
+    /// [`heal_cusps`]: edges whose curves fail the radius test mended by exact edits
+    /// (PF2083). The pin's Repair Part runs it after the heal and the gaps' hold, while the
+    /// check still fails.
+    Cusps,
 }
 
 /// Why a step of a [`repair`] left an item: the step's place in the list, and the entry's
@@ -78,8 +83,8 @@ pub struct StepCause {
     /// The step's place in the list.
     pub step: usize,
     /// The entry's cause, as [`RepairCause::Heal`], [`RepairCause::Sew`],
-    /// [`RepairCause::Rebuild`], [`RepairCause::Patch`], [`RepairCause::Centre`] or
-    /// [`RepairCause::Hold`].
+    /// [`RepairCause::Rebuild`], [`RepairCause::Patch`], [`RepairCause::Centre`],
+    /// [`RepairCause::Hold`] or [`RepairCause::Cusps`].
     pub cause: RepairCause,
 }
 
@@ -128,6 +133,8 @@ pub fn repair(
                 .map(|d| widen(d, step, RepairCause::Centre)),
             Step::Hold { gap } => hold_gaps(input, gap, on_failure, &mut inner)
                 .map(|d| widen(d, step, RepairCause::Hold)),
+            Step::Cusps => heal_cusps(input, on_failure, &mut inner)
+                .map(|d| widen(d, step, RepairCause::Cusps)),
         }
         .map_err(|e| failed(step, e, work))?;
         // A step names its operands from 1; each step's are numbered past the earlier steps'.

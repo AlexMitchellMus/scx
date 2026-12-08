@@ -112,6 +112,31 @@ pub(crate) fn run(
     Ok(out)
 }
 
+/// The gaps of the edges `only` alone ([`run`]'s per-edge questions under [`Scope::Full`],
+/// no ratio limit), the edges sharing what is left of `budget`.
+pub(crate) fn run_on(
+    body: &Brep,
+    only: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    let res = body.resolution();
+    let mut out = Found {
+        list: Vec::new(),
+        undecided: Vec::new(),
+    };
+    let edges: Vec<Edge<'_>> = only.iter().filter_map(|&e| body.edge(e)).collect();
+    let n = edges.len();
+    for (i, edge) in edges.into_iter().enumerate() {
+        stop.check().map_err(|_| CheckError::Cancelled)?;
+        let share = budget.remaining() / (n - i) as u64;
+        let mut sub = Budget::new(share);
+        edge_gaps(edge, res, Scope::Full, &[], &mut sub, stop, &mut out)?;
+        let _ = budget.charge(sub.used().min(share));
+    }
+    Ok(out)
+}
+
 /// The ratio limit (09 §6), free: an edge's recorded accuracy at or past 1000 zones, a
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
 /// it the vertex is held by its clearance, [`crate::tube`]).
