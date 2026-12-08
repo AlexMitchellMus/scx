@@ -90,19 +90,29 @@ fn speeds(surface: &Surface, uv: Point2) -> (f64, f64) {
 }
 
 /// Whether a loop's joint from `end` to `start` holds within `budget` (3-D) away from any
-/// pole: each direction's gap taken to 3-D by that direction's own speed, summed, and the
-/// two lifted points themselves, both within `budget`. The larger speed alone, the rule kept
-/// within `budget` of a pole, overstates a gap along the slower direction by the ratio of
-/// the speeds: a cone's slant gap of 2.3e-7 against a budget of 6e-5 was refused because
-/// its turn is 300 times faster (`QK3c`).
+/// pole: the two lifted points within `budget`, and the joint's image too: each direction's
+/// gap taken to 3-D by that direction's own speed, summed, or where that sum is over the
+/// budget, the enclosed displacement along the joint ([`displacement`]). The larger speed
+/// alone, the rule kept within `budget` of a pole, overstates a gap along the slower
+/// direction by the ratio of the speeds: a cone's slant gap of 2.3e-7 against a budget of
+/// 6e-5 was refused because its turn is 300 times faster (`QK3c`). The sum overstates a gap
+/// along both directions where the partials are not parallel: a B-spline face's joint of
+/// 4.77e-3 in 3-D (the displacement, to its enclosure) against a budget of 4.89e-3 summed to
+/// 6.3e-3 and was refused, a solid the pin builds (PF2070).
 pub(crate) fn joint_off_pole(surface: &Surface, end: Point2, start: Point2, budget: f64) -> bool {
+    joint_by(surface, end, start, budget, true)
+}
+
+/// [`joint_off_pole`], the enclosed displacement looked at only when `enclose`: the speeds'
+/// sum alone where the caller decides first whether the displacement is wanted.
+fn joint_by(surface: &Surface, end: Point2, start: Point2, budget: f64, enclose: bool) -> bool {
     let p = surface.point(end);
-    if at_pole(surface, p, budget) {
+    if at_pole(surface, p, budget) || dist(surface.point(start), p) > budget {
         return false;
     }
     let (su, sv) = speeds(surface, end);
     (end.x - start.x).abs() * su + (end.y - start.y).abs() * sv <= budget
-        && dist(surface.point(start), p) <= budget
+        || enclose && displacement(surface, end, start).is_some_and(|d| d <= budget)
 }
 
 /// Whether `p` stands within `budget` of one of the surface's [`poles`].
@@ -161,7 +171,8 @@ fn nearest_in(dom: &ParamDomain, x: f64) -> f64 {
 /// direction's overshoot by its own speed at `uv`, summed, and the distance between the two
 /// lifted points. The second is the distance itself, so a speed that changes over the
 /// overshoot cannot hide one. Where the sum is over the budget the overshoot may still be
-/// within it (two that cancel): the enclosed displacement decides ([`displacement`]).
+/// within it (two that cancel): the enclosed displacement decides ([`displacement`]), as it
+/// does in the joint's rule.
 ///
 /// At a pole, a NURBS side collapsed within `budget` included, a direction may have no speed
 /// and any overshoot along it would pass: there the larger overshoot is taken by the larger
@@ -175,7 +186,7 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     let nearest = Point2::new(nearest_in(&dom.u, uv.x), nearest_in(&dom.v, uv.y));
     let (su, sv) = speeds(surface, uv);
     let by_larger = over * su.max(sv) <= budget;
-    let by_own = joint_off_pole(surface, uv, nearest, budget);
+    let by_own = joint_by(surface, uv, nearest, budget, false);
     if by_larger && by_own {
         return true;
     }
@@ -187,7 +198,7 @@ fn near_domain(surface: &Surface, uv: Point2, budget: f64) -> bool {
     if collapsed {
         return by_larger;
     }
-    by_own || displacement(surface, nearest, uv).is_some_and(|d| d <= budget)
+    by_own || joint_off_pole(surface, uv, nearest, budget)
 }
 
 /// At least the distance between the surface's points at `from` and `to`: the length of
@@ -1076,6 +1087,30 @@ mod tests {
             Point2::new(1.0 + 3e-6, 1.0 + 4e-6),
         );
         assert!((d.unwrap() - 5e-6).abs() < 1e-14);
+    }
+
+    /// PF2070: a joint inside a square patch's domain, the budget 1e-5, moving along both
+    /// directions at once. 6e-6 each is 8.5e-6 in 3-D: the summed speeds (1.2e-5) are over
+    /// the budget, the enclosed displacement is within it, so it holds; 8e-6 each (1.13e-5)
+    /// does not. A joint whose lifted points are past the budget never holds.
+    #[test]
+    fn a_joint_along_both_directions_holds_by_its_displacement() {
+        let s = patch([
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ]);
+        let end = Point2::new(0.5, 0.5);
+        let joint = |d: f64| joint_off_pole(&s, end, Point2::new(0.5 + d, 0.5 - d), 1e-5);
+        assert!(joint(4e-6) && joint(6e-6) && !joint(8e-6) && !joint(1e-4));
+        assert!(joint_off_pole(&s, end, Point2::new(0.5, 0.5 + 9e-6), 1e-5));
+        assert!(!joint_off_pole(
+            &s,
+            end,
+            Point2::new(0.5, 0.5 + 1.1e-5),
+            1e-5
+        ));
     }
 
     /// At a pole the larger speed decides: a patch whose side `v = 0` is one point has no

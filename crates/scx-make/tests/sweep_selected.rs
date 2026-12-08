@@ -630,7 +630,8 @@ fn a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette() {
 }
 
 /// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
-/// along it), and a torus (a line meets it four times).
+/// along it), and a torus slid aslant or square to its axis (no one tool cuts it into
+/// pieces each line along the slide meets once).
 #[test]
 fn a_curved_face_slid_not_one_way_is_named() {
     let (c, side) = frustum([5.0, 5.0]);
@@ -645,10 +646,111 @@ fn a_curved_face_slid_not_one_way_is_named() {
     let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let t = torus(&frame, Length::from_mm(10.0), Length::from_mm(2.0), &mut cx).unwrap();
     let ring = t.faces.face;
-    assert_eq!(
-        unsupported(run(&t.body, &faces(&[ring]), &up)),
-        SweepSolidUnsupported::Surface { face: ring }
+    for v in [Vec3::new(1.0, 0.0, 5.0), Vec3::new(5.0, 0.0, 0.0)] {
+        assert_eq!(
+            unsupported(run(&t.body, &faces(&[ring]), &Motion::Translate(v))),
+            SweepSolidUnsupported::Surface { face: ring }
+        );
+    }
+}
+
+/// Asserts that every finding of the Full check of a cellular sweep is `NotSolid`.
+fn only_not_solid(out: &Brep) {
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let doc = doc();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found
+            .list
+            .iter()
+            .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+        "{found:?}"
     );
+}
+
+/// A ring torus (`R = 10`, `r = 2`) slid along its axis by `h` both ways across it: the face
+/// is cut on its equators' plane, where `n . z` changes sign, and each half (a graph over
+/// the annulus `8 <= rho <= 12`) sweeps the solid between it and its slid copy. Each line
+/// along the axis through the annulus meets the torus's solid in one segment and the union
+/// in that segment lengthened by `h`: `2 pi^2 R r^2 + 4 pi R r h` (Pappus, and the annulus's
+/// area times `h`). The body's face is cut where the pieces stand on it ([`run_cut`]).
+#[test]
+fn a_torus_slid_along_its_axis_is_cut_on_its_equators() {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let t = torus(&frame, Length::from_mm(10.0), Length::from_mm(2.0), &mut cx).unwrap();
+    let ring = t.faces.face;
+    for h in [5.0, -3.0] {
+        let (out, _) = run_cut(
+            &t.body,
+            &faces(&[ring]),
+            &Motion::Translate(Vec3::new(0.0, 0.0, h)),
+        );
+        close(
+            volume(&out),
+            2.0 * PI * PI * 10.0 * 4.0 + 4.0 * PI * 10.0 * 2.0 * h.abs(),
+        );
+    }
+}
+
+/// The upper half of a ring torus's tube (`R = 10`, `r = 2`, over the plane annulus `y = 0`,
+/// `8 <= rho <= 12`) turned about y. Every point of its torus face has `n . y >= 0`, zero
+/// only on its rims.
+fn half_torus() -> (Brep, FaceId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::line(p(8.0, 0.0), p(12.0, 0.0)),
+            scx_planar::Segment::arc(
+                p(10.0, 0.0),
+                p(12.0, 0.0),
+                p(8.0, 0.0),
+                scx_num::frame::Sense::Forward,
+            ),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let body = scx_make::revolve(&region, &Frame::WORLD, scx_make::Turn::Full, &mut cx)
+        .unwrap()
+        .body;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap()
+        .id();
+    (body, face)
+}
+
+/// The half torus's face slid one way along its axis, up and down by more than its height:
+/// a graph over the annulus, met once by each line along the slide, it sweeps the solid
+/// between it and its slid copy. Up, the union is the half tube, `pi^2 R r^2`, and the
+/// annulus's prism, `4 pi R r h`; down by `h > r` the sweep holds the half tube, so the
+/// union is the prism alone.
+#[test]
+fn a_half_torus_slid_along_its_axis_fills_its_sweep() {
+    let (b, face) = half_torus();
+    let annulus = 4.0 * PI * 10.0 * 2.0;
+    for (h, want) in [
+        (3.0, PI * PI * 10.0 * 4.0 + annulus * 3.0),
+        (-3.0, annulus * 3.0),
+    ] {
+        let out = run(
+            &b,
+            &faces(&[face]),
+            &Motion::Translate(Vec3::new(0.0, h, 0.0)),
+        )
+        .unwrap();
+        only_not_solid(&out);
+        close(volume(&out), want);
+    }
 }
 
 /// A face turned about an axis off its plane that carries part of it across one way and

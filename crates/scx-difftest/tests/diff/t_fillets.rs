@@ -1928,6 +1928,7 @@ fn pin_tests_fillets_progress() {
         .join("fillets_pin_tests_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets pin tests: {} calls", rows.len());
+    let checks = super::checks::settle("fillets_pin_tests");
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(PT_BLESS_FILE, &count).unwrap();
         return;
@@ -1960,6 +1961,7 @@ fn pin_tests_fillets_progress() {
             )
         })
         .collect();
+    let fails: Vec<String> = fails.into_iter().chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
@@ -2243,6 +2245,65 @@ fn the_grazing_near_straight_corner_joins_across_its_sharp_side_edges() {
     assert_eq!(contract, &Ok(()));
     let v = volume.clone().expect("the volume");
     assert!((v - PIN).abs() <= 1e-9 * PIN, "{v} against the pin's {PIN}");
+}
+
+/// Row PF2075 (ruled 12-08), the pin's `a_round_split_by_rollover_ends_its_last_piece_at_a_
+/// closed_edge_s_seam` (#17016's hull, `pt-59fe43873425ae85`): the R1 round at the foot of a
+/// radius 6 boss on a loft whose top face's spline joints pass within the ball's reach. The
+/// rail rolls on over the joints' slight creases (the ball's swing 6.3e-6 and 7.7e-6, within
+/// the zone) onto the faces beside, and back, round the closed edge to its seam vertex; the
+/// top face is cut in two. The pin's own assertions: one face more than the body and the
+/// round's faces, the added volume in [5.3, 10.3] r^3 (Pappus on the section's area between
+/// walls meeting at 88 to 100 degrees), each made face within 6 + 1.04 r of the axis and
+/// between 33.55 - r - 0.5 and 39 in z; and its volume, the pin's to rounding.
+#[test]
+fn a_foot_round_rolled_over_slight_creases_cuts_the_top_face_in_two() {
+    // the pin's volume (`fillets_pin_tests_pin.txt`, f64 bits 40f1c8e4f46389f9)
+    const PIN: f64 = 72_846.309_665_240_25;
+    let r = 1.0;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-59fe43873425ae85"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let o = open(&c.record).unwrap();
+    let (asks, opts) = asks(c, &o).unwrap_or_else(|l| panic!("{}", l.why()));
+    let doc = Document::default();
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let b = scx_blend::blend_with(&o.body, &asks, &opts, &mut cx)
+        .unwrap_or_else(|e| panic!("{}", landed(&e).why()));
+    let body = &b.done.body;
+    assert_eq!(keeps_contract(body, &o.body, &mut cx), Ok(()));
+    assert!(!b.made.is_empty());
+    assert_eq!(
+        body.faces().count(),
+        o.body.faces().count() + b.made.len() + 1
+    );
+    let before = scx_volume(&o.body).unwrap();
+    let after = scx_volume(body).unwrap();
+    let added = after - before;
+    assert!(
+        (5.3 * r * r * r..=10.3 * r * r * r).contains(&added),
+        "{added}"
+    );
+    for m in &b.made {
+        let bx = body.face(m.face()).and_then(|f| f.bounding_box()).unwrap();
+        for p in [bx.min(), bx.max()] {
+            assert!(
+                p.x.abs() <= 6.0 + 1.04 * r && p.y.abs() <= 6.0 + 1.04 * r,
+                "{bx:?}"
+            );
+            assert!(p.z >= 33.55 - r - 0.5 && p.z <= 39.0, "{bx:?}");
+        }
+    }
+    assert!(
+        (after - PIN).abs() <= 1e-8 * PIN,
+        "{after} against the pin's {PIN}"
+    );
 }
 
 /// Row PF1671: the window rims `pt-5a695c98decf372e` and `pt-a07a0ddc624c7b7e`, whose rounds

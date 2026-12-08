@@ -1607,7 +1607,19 @@ fn runs(
     let periods = periods(out.fs, out.fe, out.bar);
     let mut result = Vec::new();
     for (mut vs, ends) in pieces {
-        let jumps = seam_jumps(out, &vs, periods, chain.sag);
+        let mut jumps = seam_jumps(out, &vs, periods, chain.sag);
+        // A loop's closing pair (its last vertex to its first) is one of its chords too: a
+        // loop the trace started just past a seam crosses it there alone (PF2135: a bore's
+        // rim started 1.9e-4 past the bore's seam, uncut, so the proof's thirds across that
+        // chord were guessed a whole period apart, and the run went to the dense fallback,
+        // which missed the bar).
+        if closed
+            && all_inside
+            && let (Some(&l), Some(&f)) = (vs.last(), vs.first())
+            && !seam_jumps(out, &[l, f], periods, chain.sag).is_empty()
+        {
+            jumps.push(vs.len() - 1);
+        }
         if jumps.is_empty() {
             result.push((vs, ends, closed && all_inside));
             continue;
