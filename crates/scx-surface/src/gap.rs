@@ -476,6 +476,26 @@ trait Field {
     ) -> Result<(Bracket, Self::Mark), Short> {
         self.at(t, budget, stop)
     }
+    /// A point `t` strictly between the evaluated points `a` and `b` shown by less work than
+    /// [`Field::between`] to be at most `floor`, the largest lower end the search has seen:
+    /// a bracket of `d` there with its upper end at most `floor` (its lower end is then no
+    /// use to the search), and a mark the piece bounds may use; `None` where the field has no
+    /// such shortcut or could not show it. Taking it never moves the search's lower end
+    /// ([`Field::between`]'s lower end there is at most the distance, so at most `floor`,
+    /// too) and never raises its upper end (`floor` is under it already); only the marks,
+    /// and so the piece bounds after, may differ, each still a bound (row SD157, ruled
+    /// 12-07 (2): decisions and geometry the same, recorded brackets may move).
+    fn under(
+        &self,
+        _t: f64,
+        _a: (f64, Self::Mark),
+        _b: (f64, Self::Mark),
+        _floor: f64,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
+        Ok(None)
+    }
 }
 
 /// A field searched through a borrow ([`search_from`]'s callers keep theirs).
@@ -502,6 +522,17 @@ impl<F: Field> Field for &F {
         stop: &Stop,
     ) -> Result<(Bracket, Self::Mark), Short> {
         (**self).between(t, a, b, budget, stop)
+    }
+    fn under(
+        &self,
+        t: f64,
+        a: (f64, Self::Mark),
+        b: (f64, Self::Mark),
+        floor: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
+        (**self).under(t, a, b, floor, budget, stop)
     }
 }
 
@@ -691,9 +722,17 @@ impl<F: Field> Search<F> {
                 continue;
             }
             stop.check().map_err(|_| undecided(Short::Stopped))?;
-            let (bm, mark) = field
-                .between(m, p.a, p.b, budget, stop)
-                .map_err(undecided)?;
+            // A middle shown cheaply to be within the largest lower end raises neither end
+            // of the bracket, so it needs no full evaluation ([`Field::under`]).
+            let (bm, mark) = match field
+                .under(m, p.a, p.b, lower.0, budget, stop)
+                .map_err(undecided)?
+            {
+                Some(got) => got,
+                None => field
+                    .between(m, p.a, p.b, budget, stop)
+                    .map_err(undecided)?,
+            };
             if bm.lower > lower.0 {
                 *lower = (bm.lower, m);
             }
@@ -1044,6 +1083,26 @@ impl<'a> Source<'a> {
         Self::Series { z, qxy, q, plane }
     }
 
+    /// Whether a conic's series loses more than half its digits to cancellation in `x^2 +
+    /// y^2` at `t`: a circle far larger than its distance from the axis (a short arc of a
+    /// 7000 mm circle along a 0.2 mm cylinder) sums terms of `R^2` to `rho^2`, so its
+    /// brackets cannot narrow past about `eps R^2 / rho` (PF2034), where the curve's own jet,
+    /// whose coordinates are `rho` to `eps R`, can. Lines are not asked: their cancellation
+    /// at the axis is the plane coordinates' ([`Kind::cone_planar`]).
+    fn cancels(&self, t: f64) -> bool {
+        let Self::Series {
+            qxy: qxy @ Series::Trig(_),
+            ..
+        } = self
+        else {
+            return false;
+        };
+        let f = qxy.jet(Ivl::from(t)).f;
+        // NaN (an enclosure that holds nothing) cancels too.
+        let kept = f.hi - f.lo <= f.mag() * f64::EPSILON.sqrt();
+        !kept
+    }
+
     /// Whether the curve is a line (its series polynomial).
     fn is_line(&self) -> bool {
         matches!(
@@ -1166,6 +1225,32 @@ impl Kind {
         pad.is_finite().then_some((g, pad))
     }
 
+    /// The cone's upper bound through the curve's [`Plane`] coordinates on the side `sign` of
+    /// the axis, and `g`, its part that varies along the curve.
+    ///
+    /// In the plane through the axis, `g = sign along - r - k z` is `s = sqrt(1 + k^2)` times
+    /// the distance to the generator on the side `sign`, and its foot's radius is `foot = r +
+    /// k v`, `v = ((sign along - r) k + z) / (k^2 + 1)`. That generator from the apex out
+    /// (`foot >= 0`) lies on the cone, so the gap is at most the distance to it, `sqrt((g /
+    /// s)^2 + (max(0, -foot) s / |k|)^2)`, plus `|off|`, the curve's distance from the plane
+    /// (the gap is 1-Lipschitz). For a line through the axis `along` and `z` are affine, so `g`
+    /// is too and bounds over a piece converge without the second derivatives of `rho =
+    /// sqrt(x^2 + y^2)`, which `perp` and `apex` need and which have no bound where the curve
+    /// meets the axis (a ruling ending at the apex, row PF2033). `None` for other kinds and for
+    /// curves with no plane.
+    fn cone_planar(self, l: &Loc, sign: f64) -> Option<ConePlanar> {
+        let (Self::Cone { r, k }, Some(p)) = (self, l.plane) else {
+            return None;
+        };
+        let rho = p.along.scale(sign);
+        let g = rho - Jet2::lift(r) - l.z.scale(k);
+        let (ri, ki) = (Ivl::from(r), Ivl::from(k));
+        let v = ((rho.f - ri) * ki + l.z.f) / (ki * ki + Ivl::from(1.0));
+        let foot = ri + ki * v;
+        let off = p.off.f.mag();
+        (off.is_finite() && foot.lo.is_finite()).then_some(ConePlanar { g, foot, off, k })
+    }
+
     /// The side of the axis the curve's [`Plane`] coordinate `along` is mostly on there.
     fn side(l: &Loc) -> f64 {
         l.plane.map_or(1.0, |p| {
@@ -1175,6 +1260,27 @@ impl Kind {
                 -1.0
             }
         })
+    }
+}
+
+/// [`Kind::cone_planar`]'s parts at a point or over a piece.
+struct ConePlanar {
+    g: Jet2,
+    foot: Ivl,
+    off: f64,
+    k: f64,
+}
+
+impl ConePlanar {
+    /// The upper bound, given `g_max >= |g|` where it is asked (at a point or over a piece);
+    /// `foot` and `off` are this enclosure's, over the same.
+    fn upper(&self, g_max: f64) -> f64 {
+        let ki = Ivl::from(self.k);
+        let s = (Ivl::from(1.0) + ki * ki).sqrt();
+        let across = Ivl::from(g_max) / s;
+        let past = Ivl::from((-self.foot.lo).max(0.0)) * s / Ivl::from(self.k.abs());
+        let u = (across * across + past * past).sqrt() + Ivl::from(self.off);
+        if u.hi.is_nan() { f64::INFINITY } else { u.hi }
     }
 }
 
@@ -1257,6 +1363,9 @@ fn convex_bound(ga: &Jet2, gb: &Jet2, h: f64) -> f64 {
 
 struct ToSurface<'a> {
     src: Source<'a>,
+    /// The curve's jet too, where its series cancels ([`Source::cancels`]): both enclose the
+    /// gap, so a point's bracket is their meet and a piece's bound the smaller (row PF2034).
+    alt: Option<Source<'a>>,
     kind: Kind,
 }
 
@@ -1267,7 +1376,19 @@ impl Field for ToSurface<'_> {
         budget.charge(1).map_err(Short::Exhausted)?;
         let l = self.src.loc(Ivl::from(t));
         let b = bracket_of(&self.kind.dist(&l));
-        Ok((narrowed(b, self.kind.planar(&l, Kind::side(&l))), ()))
+        let sign = Kind::side(&l);
+        let mut b = narrowed(b, self.kind.planar(&l, sign));
+        if let Some(c) = self.kind.cone_planar(&l, sign) {
+            b.upper = b.upper.min(c.upper(c.g.f.mag()));
+        }
+        if let Some(alt) = &self.alt {
+            let j = bracket_of(&self.kind.dist(&alt.loc(Ivl::from(t))));
+            b.lower = b.lower.max(j.lower);
+            b.upper = b.upper.min(j.upper);
+        }
+        // Each holds the gap; rounding apart, they meet.
+        b.lower = b.lower.min(b.upper);
+        Ok((b, ()))
     }
 
     fn over(&self, a: (f64, ()), b: (f64, ()), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
@@ -1276,13 +1397,22 @@ impl Field for ToSurface<'_> {
 }
 
 impl ToSurface<'_> {
-    /// [`Field::over`]'s bound, which does no work to charge.
-    fn piece(&self, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
+    /// [`Field::over`]'s bound, which does no work to charge: the smaller of the series'
+    /// and, where it cancels, the jet's.
+    fn piece(&self, a: (f64, ()), b: (f64, ())) -> f64 {
+        let by = self.piece_by(&self.src, a, b);
+        self.alt
+            .as_ref()
+            .map_or(by, |alt| by.min(self.piece_by(alt, a, b)))
+    }
+
+    /// [`Self::piece`] through `src`.
+    fn piece_by(&self, src: &Source<'_>, (a, ()): (f64, ()), (b, ()): (f64, ())) -> f64 {
         let h = b - a;
         let (la, lb, li) = (
-            self.src.loc(Ivl::from(a)),
-            self.src.loc(Ivl::from(b)),
-            self.src.loc(Ivl::new(a, b)),
+            src.loc(Ivl::from(a)),
+            src.loc(Ivl::from(b)),
+            src.loc(Ivl::new(a, b)),
         );
         // Through the curve's plane, on one side of the axis over the whole piece: the pad
         // over the piece holds at its ends too.
@@ -1297,6 +1427,23 @@ impl ToSurface<'_> {
             }
             _ => f64::INFINITY,
         };
+        // The cone through the curve's plane (row PF2033): `g` over the piece by its ends and
+        // its second derivative, or for a line (`g` affine, so convex) by its ends' tangents.
+        let cone_planar = match (
+            self.kind.cone_planar(&la, sign),
+            self.kind.cone_planar(&lb, sign),
+            self.kind.cone_planar(&li, sign),
+        ) {
+            (Some(ca), Some(cb), Some(ci)) => {
+                let mut g = chord((ca.g.f, cb.g.f), ci.g.d2.mag(), ci.g.f, h);
+                if src.is_line() {
+                    g = g.min(convex_bound(&ca.g, &cb.g, h));
+                }
+                ci.upper(g)
+            }
+            _ => f64::INFINITY,
+        };
+        let planar = planar.min(cone_planar);
         let d = |l: &Loc| self.kind.dist(l);
         let direct = match (d(&la), d(&lb), d(&li)) {
             (Dist::Exact(ga), Dist::Exact(gb), Dist::Exact(gi)) => {
@@ -1318,7 +1465,7 @@ impl ToSurface<'_> {
                 let apex = chord((aa.f, ab.f), ai.d2.mag(), ai.f, h);
                 if w.lo > 0.0 {
                     let mut perp = chord((pa.f, pb.f), pi.d2.mag(), pi.f, h);
-                    if self.src.is_line() {
+                    if src.is_line() {
                         perp = perp.min(convex_bound(&pa, &pb, h));
                     }
                     apex.min(perp)
@@ -1448,10 +1595,11 @@ pub fn curve_surface_gap_then(
             once => once,
         };
     };
-    let field = ToSurface {
-        src: Source::new(curve, axes),
-        kind,
-    };
+    let src = Source::new(curve, axes);
+    let alt = src
+        .cancels(lo + (hi - lo) / 2.0)
+        .then_some(Source::Jet { curve, axes });
+    let field = ToSurface { src, alt, kind };
     staged(field, &cuts, (first, then, carry_on), 0.0, budget, stop)
 }
 

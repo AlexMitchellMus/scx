@@ -5230,6 +5230,22 @@ fn once(
         && let Some(overflow) = crate::crease::leaves(body, plan)
         && two.is_none_or(|v| off_ends_at(body, plan, &overflow, v))
     {
+        // a round wider than a face all across beside one curved (NURBS) edge, rolled off
+        // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
+        // this is decided here from the edge's kind, before either: the round's sheet traced
+        // on the supports continued and cut at the body's faces (the pin's
+        // `FilletSession::trim_at_creases`), written as `W` and taken from the body
+        // ([`crate::cone_wall`]); where that does not build, the refusal is the crease
+        // trim's for a curved edge, given at once
+        if let Some(edge) = off_curved(body, plan, asks, &overflow) {
+            let made = crate::cone_wall::cone_wall(body, plan, asks, None, budget, cx)?
+                .ok_or_else(|| InsertError::Unrolled {
+                    overflow: Box::new(overflow),
+                    why: RollWhy::NotLine { edge },
+                })?;
+            crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx.stop)?;
+            return Ok(made);
+        }
         let rolls = rolls(body, plan, asks, budget, cx)?;
         if rolls.is_none() {
             // a closed concave round at a cylinder boss's foot whose rail leaves the other
@@ -5425,6 +5441,32 @@ fn ruled_through(surface: &Surface, at: Point3, to: Point3, approx: f64) -> bool
             d.cross(apex - at).length() / len <= approx
         }
         _ => false,
+    }
+}
+
+/// Row PF1986: the edge of `overflow` where it is a round's rail off its face all across
+/// ([`Overflow::Off`]) on a plan of one chain of one curved edge (a NURBS curve, not a line
+/// stored as one), asked as a radius: the case [`crate::cone_wall`] takes and neither the
+/// analytic roll nor the crease trim does.
+fn off_curved(body: &Brep, plan: &Plan, asks: &[BlendAsk], overflow: &Overflow) -> Option<EdgeId> {
+    let Overflow::Off { edge, .. } = *overflow else {
+        return None;
+    };
+    let [planned] = plan.chains() else {
+        return None;
+    };
+    let [link] = planned.chain().links() else {
+        return None;
+    };
+    let radius = asks
+        .iter()
+        .any(|a| a.edges.contains(&edge) && matches!(a.size, crate::Size::Radius(_)));
+    match body.edge(edge)?.shape() {
+        EdgeShape::Curve {
+            curve: c @ Curve::Nurbs(_),
+            ..
+        } if link.edge() == edge && radius && c.as_line().is_none() => Some(edge),
+        _ => None,
     }
 }
 
@@ -5689,7 +5731,7 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::after(
-                    body, plan, &mut all, *v, *round, tolerance, res,
+                    body, plan, &mut all, *v, *round, tolerance, res, budget, cx.stop,
                 )
                 .map_err(solve)?;
                 extra.extend(solved.faces);

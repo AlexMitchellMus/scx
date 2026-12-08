@@ -556,7 +556,7 @@ type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
 /// `Err(why)` out of a check.
 type Check<T> = Result<T, RollWhy>;
 
-fn unit(v: Vec3) -> Option<Vec3> {
+pub(crate) fn unit(v: Vec3) -> Option<Vec3> {
     let l = v.length();
     (l > 0.0 && l.is_finite()).then(|| v / l)
 }
@@ -3019,9 +3019,9 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
 /// edge runs outside or inside it ([`crate::crease_end`], in [`region`]). The section's hull
 /// is the triangle of the edge and the feet, widened on a wall support by the wall's bulge
 /// as [`region`]'s slab is. The other end face `other` must be left whole
-/// ([`Cut::beside`]). Only a straight round of one section is taken, on a cylinder, cone or
-/// sphere; another surface, or a surface that does not end every line of the region, is
-/// `None` (the end is crowded, as before).
+/// ([`Cut::beside`]). Only a straight round of one section is taken, on a cylinder, cone,
+/// sphere or torus (on its tube's outer half); another surface, or a surface that does not
+/// end every line of the region, is `None` (the end is crowded, as before).
 fn end_wall(
     body: &Brep,
     r: &Round,

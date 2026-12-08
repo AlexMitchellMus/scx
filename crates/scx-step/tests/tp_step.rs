@@ -5195,6 +5195,13 @@ fn a_face_bounded_by_an_unclamped_periodic_spline_reads() {
 /// from (0, 0, 0) to (20, 0, 0) is split `split` mm from its start: a micro edge and the rest,
 /// both on that edge's curve, in its place in both its faces' loops (the pin's `bezier_block`).
 fn bezier_block(span: f64, split: f64) -> Exchange {
+    lifted_bezier_block(span, split, 0.0)
+}
+
+/// [`bezier_block`] with the curve that the micro edge and the rest share lifted `lift` mm
+/// off the bottom face's plane (every control point raised along z; the pin's
+/// `lifted_bezier_block`).
+fn lifted_bezier_block(span: f64, split: f64, lift: f64) -> Exchange {
     let mut w = W::default();
     let size = [20.0, 30.0, 10.0];
     let corner = |i: usize| -> [f64; 3] {
@@ -5232,7 +5239,8 @@ fn bezier_block(span: f64, split: f64) -> Exchange {
         let pts: Vec<u64> = (0..4)
             .map(|j| {
                 let t = f64::from(j) / 3.0;
-                w.pt([0, 1, 2].map(|i| p[i] + t * (q[i] - p[i])))
+                let up = if k == 0 { lift } else { 0.0 };
+                w.pt([0, 1, 2].map(|i| p[i] + t * (q[i] - p[i]) + if i == 2 { up } else { 0.0 }))
             })
             .collect();
         let c = w.add(format!(
@@ -5374,6 +5382,73 @@ fn a_micro_edge_on_a_bezier_with_a_tiny_knot_span_reads_as_the_block() {
                 assert!(interval.max() > interval.min(), "{case}: {interval:?}");
             }
         }
+    }
+}
+
+/// The pin's `a_part_smlibs_check_fails_is_reported_at_import_by_name` and
+/// `a_read_without_the_check_keeps_the_part_its_check_fails_as_read` (#17689), row PF2030:
+/// [`bezier_block`] split 1 um from its corner, the curve the micro edge and the rest share
+/// lifted 2 um off the bottom face. The micro edge's certified gap from that face, 2 um, is
+/// the accuracy it records, and at that accuracy a 1 um edge is no edge (a body's finish
+/// refuses an edge no longer than its reach): it is collapsed, its split vertex made one
+/// with the corner, and noted with the accuracy (`CollapsedWithinAccuracy`). The block
+/// reads with 12 edges and 8 vertices, raises reported, no findings. The pin keeps the 13
+/// edges at a 2 um tolerance, which its own check fails ("needs repair"), and its heal
+/// squeezes the edge. With the lift at 0, or at 0.2 um (under the micro edge's length), the
+/// block reads as written: 13 edges, 9 vertices.
+#[test]
+fn a_micro_edge_lifted_off_its_face_past_its_length_is_collapsed_and_noted() {
+    let ex = lifted_bezier_block(20.0, 1e-3, 2e-3);
+    let b = built(&ex);
+    assert_eq!(counts(&b), [2, 2, 6, 12, 8], "{:?}", b.notes);
+    let collapsed: Vec<_> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::CollapsedWithinAccuracy { accuracy, .. } => Some(*accuracy),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(collapsed.len(), 1, "{:?}", b.notes);
+    assert!(
+        (collapsed[0] - 2e-3).abs() <= 1e-9,
+        "the micro edge's gap: {collapsed:?}"
+    );
+    assert!(
+        !b.raised.is_empty(),
+        "the rest of the lifted edge is raised"
+    );
+    // The bottom and front faces each lose at most a band 2.3 um wide along the 20 mm edge.
+    let v = vol(&b);
+    assert!((v - 6000.0).abs() <= 2.3e-3 * 20.0 * 2.0, "volume {v}");
+    // As SolidCraft reads it: closing gaps and healing, one body per build.
+    let opts = ReadOptions::default().closing_gaps().healing();
+    let r = read(&ex, &opts).unwrap();
+    let doc = Document::default();
+    let mut cx = scx_brep::op::PlainCx::new();
+    let healed = scx_step::build_body(&ex, &r.bodies[0], &opts, &mut cx.cx(&doc)).unwrap();
+    assert_eq!(counts(&healed), [2, 2, 6, 12, 8]);
+    assert!(
+        healed.findings.list.is_empty(),
+        "{:?}",
+        healed.findings.list
+    );
+    for lift in [0.0, 2e-4] {
+        let b = built(&lifted_bezier_block(20.0, 1e-3, lift));
+        assert_eq!(counts(&b), [2, 2, 6, 13, 9], "lift {lift}: {:?}", b.notes);
+        assert!(
+            !b.notes
+                .iter()
+                .any(|n| matches!(n, Note::CollapsedWithinAccuracy { .. })),
+            "lift {lift}: {:?}",
+            b.notes
+        );
+        assert_eq!(
+            b.raised.is_empty(),
+            lift == 0.0,
+            "lift {lift}: {:?}",
+            b.raised
+        );
     }
 }
 

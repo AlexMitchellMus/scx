@@ -1106,7 +1106,7 @@ pt-ddb247074bc5cbb3#0 built - pin=built -
 pt-de25af541bbaecc7#0 refused - pin=refused blend_too_large
 pt-dea359910674a723#0 refused - pin=refused blend_too_large
 pt-dec9f075fd166dbd#0 built sampled pin=built owed=RailBand
-pt-ded741b979b07c15#0 unsupported - pin=built plan_trace trace_rail (along the edge: the rails over t in [3.141592476363454, 3.1415924938120297]: Krawczyk's test proves no box)
+pt-ded741b979b07c15#0 built - pin=built -
 pt-deebe8fe20c8e1a8#0 built - pin=built -
 pt-df526fda97704212#0 failed - pin=refused blend_rib
 pt-dfa559b35da9e4ff#0 built - pin=built -
