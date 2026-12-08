@@ -13,6 +13,9 @@
 //! - **One writer at a time in a process.** Several suites update one file (`slice_work.txt`
 //!   holds `t_slice`'s, `t_slice7`'s and `t_local`'s rows); [`update`] reads, changes and
 //!   writes it under one process-wide mutex, so no suite's rows are lost to another's.
+//!   `t_slice7` still writes its rows directly: its whole text is the slice7 pin record's
+//!   driver hash, so it moves to [`update`] with the next slice7 re-record. Until then, bless
+//!   `SCX_BLESS_WORK` with `t_slice7` run alone.
 //! - **Whole or not at all.** The new text goes to a temporary file in the same directory,
 //!   which is then renamed over the old one: a run killed while writing leaves the old file
 //!   or the new one, never part of either.
