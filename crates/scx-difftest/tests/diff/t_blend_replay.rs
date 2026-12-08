@@ -4916,3 +4916,104 @@ fn a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route() {
         );
     }
 }
+
+/// The block `[-5, 15] x [-5, 5] x [-5, 5]` cut by a wall `scx_taper::extrude` drafts by
+/// `draft` (its `Tangent` corners) from the profile of the line `(-10, -8)-(5, -8)`, the cubic
+/// to `(5, 8)` that bulges `bulge` past `x = 5` and leaves both lines tangent, and the lines on
+/// to `(-10, 12)` and back, less the L-step `[0, 30] x [1, 7] x [0, 6]`.
+fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
+    let p = Point2::new;
+    let s = 241f64.sqrt();
+    let profile = vec![
+        Segment::line(p(-10.0, -8.0), p(5.0, -8.0)),
+        Segment::Cubic {
+            start: p(5.0, -8.0),
+            c1: p(5.0 + bulge, -8.0),
+            c2: p(5.0 + bulge * 15.0 / s, 8.0 - bulge * 4.0 / s),
+            end: p(5.0, 8.0),
+        },
+        Segment::line(p(5.0, 8.0), p(-10.0, 12.0)),
+        Segment::line(p(-10.0, 12.0), p(-10.0, -8.0)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    let wall = scx_taper::extrude(
+        &region,
+        &frame(0.0, 0.0, -6.0),
+        Span::new(mm(0.0), mm(12.0)),
+        scx_taper::Taper::new(draft, scx_taper::Corner::Tangent),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = op(
+        &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+        &wall,
+        BooleanOp::Intersect,
+    );
+    minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]))
+}
+
+/// The step's three concave edges at its inner corner `(0, 1, 0)` rounded, the two along `y`
+/// and `z` 0.5 and `K` (along `x`, from the corner to the drafted spline wall) `k`, as the
+/// pin builds them (its probe at 303f928276, same profile and draft, `DraftCorner::Tangent`;
+/// its check valid). `K`'s far end is a vertex the boolean placed on the spline wall, off
+/// `K`'s line by its accuracy (9.5e-9 at draft -0.05): the setback directions at the corner
+/// are the lines' own, not the chords to the far vertices, as the pin's `sm_SbAwayFrom` (row
+/// PF2044)
+/// (main refused `Fill { Planar(NotCertified) }` at the corner, the chord tilting `K`'s round
+/// off the planes). `K`'s round leaves across the wall's edge: a drafted wall at draft 0 is
+/// procedural (row PF2016; main refused `Trace { Procedural }`).
+#[test]
+fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
+    // (draft, bulge, K, the pin's volume)
+    for (draft, bulge, k, pin) in [
+        (-0.05, 2.0, 0.3, 1_033.287_945_477_304),
+        (-0.05, 2.0, 1.0, 1_034.640_035_326_102),
+        (-0.05, 0.0, 1.0, 923.161_434_334_252),
+        (0.0, 2.0, 1.0, 1_013.008_651_073_629),
+    ] {
+        let at = format!("draft {draft} bulge {bulge} K {k}");
+        let b = step_by_drafted_spline(draft, bulge);
+        let edge = |q: [f64; 3]| edge_at(&b, q).ok().unwrap();
+        let (ey, ez, kk) = (
+            edge([0.0, 3.0, 0.0]),
+            edge([0.0, 1.0, 2.5]),
+            edge([2.5, 1.0, 0.0]),
+        );
+        let done = blend_body(
+            &b,
+            &[round(&[ey, ez], 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
+        let doc = Document::default();
+        let f = scx_check::check(
+            &done,
+            &mut PlainCx::new().cx(&doc),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{at}");
+        // no finding. On the spline wall the check leaves radial orders undecided (an
+        // enclosure too wide to order the faces at an edge): six at the unblended body's
+        // wall edges, one or two more where `K`'s round meets the wall; and at draft -0.05,
+        // `K` 1 the rail of `K`'s round on the wall, its pcurve's gap bracketed to 1.00028e-5
+        // against the allowance 1e-5. The pin's check calls these bodies valid
+        assert!(f.list.is_empty(), "{at}: {f:?}");
+        assert!(
+            f.undecided.iter().all(|u| matches!(
+                u,
+                scx_check::Undecided::RadialOrder { .. }
+                    | scx_check::Undecided::PcurveOffEdge { .. }
+            )),
+            "{at}: {f:?}"
+        );
+        assert_eq!(done.faces().count(), 18, "{at}: the pin's 18 faces");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+    }
+}

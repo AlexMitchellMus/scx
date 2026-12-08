@@ -85,6 +85,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
+- [`odd-order-crossing-line-off-and-doubled`](#odd-order-crossing-line-off-and-doubled): a wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -1051,6 +1052,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - scx: the point.
 - Evidence: `pin_truths::e2_intersect_with_infinite_line`.
 - Seen: current pin.
+
+### `odd-order-crossing-line-off-and-doubled`
+
+**A wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.**
+
+- Input: the cubic Bezier wall `x = 10 - y^2 / 20 + c y^3` (`y = -3 + 7.1 u`) extruded 20 along `z`, against the cylinder of radius 10 about `z` over 1 radian each side of `x`, at tolerance 1e-6, `c = +-0.01`.
+- Truth: on the cylinder `x = 10 - y^2 / 20 - y^4 / 8000 - ...`, so the gap is `c y^3 + y^4 / 8000 + ...`: one crossing line `x = 10, y = 0`, where the normals are parallel (a crossing of the third order), 20 long.
+- solidcore: `global_surface_intersect` gives a `Tangent` curve whose points stand up to 6.9e-5 (`c = 0.01`) and 5.7e-5 (`c = -0.01`) from `y = 0`, where the gap is below the rounding. With the cylinder first and `c = 0.01`, it gives two `Tangent` curves, the second running back over the first.
+- scx: the closed extrusion route places the line at the simple zero of the gap's second derivative, `y = 0` to 1e-12, one `Tangent` line in either order (row PF2036). Before PF2036 it was a `Transversal` line 2.6e-5 off.
+- Evidence: `scx-ssi` `tests/tangent.rs::a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line`; a pin probe of the same pair (`Surface::global_surface_intersect`, both orders).
+- Seen: pin 303f928276.
 
 ## Hidden lines
 
@@ -2430,6 +2442,24 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cu
 - scx: builds t 1.5 as a Solid within that bound, and t 2 at the pin's cavity to 1.4e-9.
 
 Evidence: scx-offset tests/offset_drop.rs `a_g2_front_block_shells_inward_on_the_g2_round_s_net`.
+
+### `valley-top-over-boss-refused`
+
+**The pin refuses to replace a block's top by a valley cylinder under the top of a boss standing on it, though the result is a valid solid.** The block `20 x 20 x 10` with the boss r 5 at (14, 10) from z 0 to 15 of `turned-top-past-boss-top-refused`, its top (z = 10) replaced by the cylinder of radius 12 along x through (., 10, 25.5) (`scx_local::replace_faces`; the pin's `local_operation` with the cylinder). The valley's lower half `z = 25.5 - sqrt(144 - (y - 10)^2)` runs from 13.5 under the boss to 18.87 at the block's sides, and stays under the boss top across the boss, so the boss wall keeps one foot curve and nothing crosses.
+- The truth: the block under the valley and the boss over it. With `s = y - 10`: `20 (20 * 25.5 - int_-10^10 sqrt(144 - s^2) ds) + int_-5^5 2 sqrt(25 - s^2) (sqrt(144 - s^2) - 10.5) ds` = 6133.1177 (the first in closed form, the second by Simpson in `s = 5 sin a`).
+- The pin (303f928276, probe by ledger-local-4): refuses it, `SplitAtEdgeEnd` (offset step_gaps, at (15, 10, 10)), with the cylinder either way round. Raised to axis height 26.2 it refuses the same; at 27, where the valley passes the boss top, `LoopsCross { Unmerged }`. With the axis along y, or the boss seam turned 30 or 45 degrees, it refuses `LoopGapUncertified` or `Unsound`.
+- scx: builds a Solid with 8 faces at the truth to 1e-9, with the cylinder either way round.
+
+Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_closed_form`.
+
+### `cone-pieces-offset-refused`
+
+**The pin refuses to move a piece of a cone split along its rulings or by an arc about its axis, though the result is a valid solid.** A cone r5 -> r2 over height 10 (`make_cone`) imprinted with the block `x > 0` (its side split into a half and two quarters along rulings, its disks into halves), or with the block `x > 0, z > 5` (a notch cut off its side: two quarters and the rest, the top in halves); each face moved by +-1 (the pin's `offset_faces`; `scx_offset` move of one face).
+- The truth: each piece's moved cone meets the step walls between it and the pieces that stay, the plane strips through the axis at the rulings and the cone of normal lines at the arc, exact. By Pappus over the meridian polygon (the side's line carried along the unit normal `(1, 0.3) / sqrt(1.09)`): split along rulings, side quarter 474.366467850 / 359.569302046, half 540.325890732 / 310.731559125, bottom halves 450.080271517 / 371.446207397, top halves 413.794876368 / 401.134257974; notched, the rest 620.548797047 / 250.929005059, quarters 434.255014692 / 389.470579079, bottom 491.753498066 / 334.485369828.
+- The pin (303f928276, probe by ledger-offset-41): builds only the bottom halves moved out (450.080271517) and the notched cone's bottom (as the truth); refuses the other 22 `Unsound { NotManifoldSolid }`. It builds the same splits of a cylinder.
+- scx: builds all 26 as Solids at the truth to 1e-9 (ledger-offset-41 slice 4); before that slice it refused the cone-piece moves.
+
+Evidence: scx-offset tests/offset_step_walls.rs `steps_between_pieces_of_a_cone_split_along_rulings_are_built`, `steps_of_a_notched_cone_are_built`.
 
 ## Fixed in solidcore
 

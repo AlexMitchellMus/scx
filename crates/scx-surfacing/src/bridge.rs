@@ -929,18 +929,21 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
     }
 }
 
-/// One B-spline face through curves `u` (two or more) and `v`: two each way is a Coons patch,
-/// more is a Gordon surface through the network (the pin's `network_surface`). Curves in one
-/// direction only are a loft (`scx_make::loft_curves`), whose first and last curve may be held
-/// G1 or G2 against the face beside its edge (`scx_make::loft_curves_across`, Sampled). The
-/// first and last curves of a network may be held likewise (`scx_make::gordon_across`,
-/// Sampled, two each way included; both ways G1 only); with only the `v` curves held the
-/// families are swapped, so the patch's per-curve refusals count the `v` curves first. A
+/// One B-spline face through curves `u` and `v`: two each way is a Coons patch, more is a
+/// Gordon surface through the network (the pin's `network_surface`), one curve across two or
+/// more is `scx_make::gordon`'s family of one curve. Curves in one direction only (`u`, or `v`
+/// with `u` empty) are a loft (`scx_make::loft_curves`), whose first and last curve may be
+/// held G1 or G2 against the face beside its edge (`scx_make::loft_curves_across`, Sampled).
+/// The first and last curves of a network may be held likewise (`scx_make::gordon_across`,
+/// Sampled, two each way included; both ways G1 only), and a family of one held curve with
+/// two or more curves across it starting on it (row PF1825); with only the `v` curves held
+/// the families are swapped, so the patch's per-curve refusals count the `v` curves first. A
 /// sheet; its face and edges are new.
 ///
 /// # Errors
 ///
-/// [`BridgeError::Curves`] for fewer than two curves in a direction (or `u` empty);
+/// [`BridgeError::Curves`] for no curve in a direction with curves in the other, one curve
+/// with none, or one curve each way not held;
 /// [`BridgeError::NoFace`] for a held curve that is not an edge or a chain;
 /// [`BridgeError::InnerHeld`] for a held curve that is neither first nor last;
 /// [`BridgeError::StrengthUnheld`] for a strength other than 1 on a curve not held;
@@ -1006,15 +1009,27 @@ pub fn boundary_surface(
             },
         });
     }
-    if u.len() < 2 || v.len() < 2 {
-        return Err(BridgeError::Curves {
-            us: u.len(),
-            vs: v.len(),
-        });
+    // Curves given only as `v`: the loft through them (the pin swaps the families so the
+    // u-curves are the two or more).
+    if u.is_empty() && v.len() >= 2 {
+        return boundary_surface(v, u, cx);
+    }
+    let count = BridgeError::Curves {
+        us: u.len(),
+        vs: v.len(),
+    };
+    if u.is_empty() || v.is_empty() {
+        return Err(count);
     }
     let is_held = |c: &BoundaryCurve| c.order != EndOrder::G0;
     if u.iter().chain(v).any(is_held) {
+        // a family of one held curve is `scx_make::gordon_across`'s (row PF1825)
         return held_network(u, v, cx);
+    }
+    // One curve each way is no surface (the pin's `OneCurve`); one curve across two or more
+    // is `scx_make::gordon`'s family of one curve.
+    if u.len() < 2 && v.len() < 2 {
+        return Err(count);
     }
     let us: Vec<PatchSide> = u
         .iter()

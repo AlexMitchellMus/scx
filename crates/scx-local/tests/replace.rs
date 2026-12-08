@@ -1357,6 +1357,43 @@ fn a_top_tilted_under_a_boss_top_builds_to_its_closed_form() {
     }
 }
 
+/// The pin refuses this valley top over the boss (docs/12 `valley-top-over-boss-refused`): the
+/// block's top replaced by the cylinder of radius 12 along x through (., 10, 25.5), its lower
+/// half `z = 25.5 - sqrt(144 - s^2)` (s = y - 10), lowest 13.5 under the boss top's 15. Truth:
+/// the block under the valley, `20 (20 * 25.5 - int_-10^10 sqrt(144 - s^2) ds)`, and the boss
+/// over it, `int_-5^5 2 sqrt(25 - s^2) (sqrt(144 - s^2) - 10.5) ds` (the valley stays under 15
+/// across the boss, `sqrt(144 - 25) > 10.5`); the last by Simpson in `s = 5 sin a`, where the
+/// integrand is smooth.
+#[test]
+fn a_valley_top_over_a_boss_builds_to_its_closed_form() {
+    let (b, top, _) = boss_under_a_tilted_top(0.0);
+    let (zc, r) = (25.5_f64, 12.0_f64);
+    let q = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * scx_num::fmath::asin(s / r));
+    let block = 20.0 * (20.0 * zc - (q(10.0) - q(-10.0)));
+    let h = zc - 15.0;
+    let g = |a: f64| {
+        let (sn, cs) = scx_num::fmath::sin_cos(a);
+        let s = 5.0 * sn;
+        2.0 * 25.0 * cs * cs * ((r * r - s * s).sqrt() - h)
+    };
+    let n = 2000;
+    let da = PI / f64::from(n);
+    let mut sum = g(-0.5 * PI) + g(0.5 * PI);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-0.5 * PI + da * f64::from(i));
+    }
+    let truth = block + sum * da / 3.0;
+    assert!((truth - 6133.1177).abs() < 1e-3, "{truth}");
+    let fr = Frame::new(Point3::new(-5.0, 10.0, zc), Vec3::X, Vec3::Z).unwrap();
+    let valley = Surface::Cylinder(Cylinder::new(fr, mm(r), Sense::Forward).unwrap());
+    let done = replace(&b, &[(top, valley)]).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().count(), 8);
+    let v = vol(&done.body);
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
+}
+
 /// PF1981, PF1998: at 20 degrees the plane rises past the boss top for y > 13.74, so the
 /// wall's foot curve crosses its top rim in the wall's uv. It was built as a Solid of 5562.718
 /// against the truth's 5563.788 (wrong), then refused as the pin's local operation refuses it
@@ -1374,4 +1411,82 @@ fn a_top_tilted_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
     assert_eq!(done.body.vertices().count(), 12);
     let v = vol(&done.body);
     assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
+}
+
+/// A block `20 x 20 x 10` with a boss r 5 at (10, 10) from z 0 to 15, its top replaced by the
+/// lower half of the cylinder of radius 20 about the line `y = 10, z = c` (along x). Truth: the
+/// block under the cylinder, `20 (20 c - int_-10^10 sqrt(400 - s^2) ds)` in closed form, and
+/// the boss over it, `int 50 cos^2 p (15 - c + sqrt(400 - 25 sin^2 p)) dp` over the strips
+/// `y = 10 + 5 sin p` where the cylinder stays under the boss top (`|5 sin p| < s0`,
+/// `s0^2 = 400 - (c - 15)^2`), by Simpson's rule on a smooth integrand.
+fn boss_under_a_saddle_top(c: f64) -> (Brep, FaceId, Surface, f64) {
+    let at = |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let doc = Document::default();
+    let block = scx_make::block(
+        &at(0.0, 0.0, 0.0),
+        [mm(20.0), mm(20.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let boss = scx_make::cylinder(
+        &at(10.0, 10.0, 0.0),
+        mm(5.0),
+        mm(15.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&block.body, &boss.body, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let top = b
+        .faces()
+        .find(|f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.bounding_box().is_some_and(|x| {
+                    (x.min().z - 10.0).abs() < 1e-3 && (x.max().z - 10.0).abs() < 1e-3
+                })
+        })
+        .unwrap()
+        .id();
+    let axis = Frame::new(Point3::new(0.0, 10.0, c), Vec3::X, Vec3::Z).unwrap();
+    let cyl = Surface::Cylinder(Cylinder::new(axis, mm(20.0), Sense::Reversed).unwrap());
+    let f = |s: f64| 0.5 * (s * (400.0 - s * s).sqrt() + 400.0 * scx_num::fmath::asin(s / 20.0));
+    let under = 20.0 * (20.0 * c - (f(10.0) - f(-10.0)));
+    let s0 = (400.0 - (c - 15.0) * (c - 15.0)).sqrt().min(5.0);
+    let p0 = scx_num::fmath::asin(s0 / 5.0);
+    let g = |p: f64| {
+        let (sn, cs) = scx_num::fmath::sin_cos(p);
+        50.0 * cs * cs * (15.0 - c + (400.0 - 25.0 * sn * sn).sqrt())
+    };
+    let n = 20_000;
+    let h = 2.0 * p0 / f64::from(n);
+    let mut sum = g(-p0) + g(p0);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-p0 + f64::from(i) * h);
+    }
+    (b, top, cyl, under + sum * h / 3.0)
+}
+
+/// The boss's foot, carried up a top curved across it, rises past its top rim on both sides
+/// (for `c` 34.5 and 34.7 the cylinder is under the boss top at y = 10 and over it at y = 5
+/// and 15): the wall's loop crosses itself four times, round two lenses. Each lens is cut off
+/// along the section of the top and the boss top that holds its two crossings
+/// (`scx_local::crossing::itself`, ledger-offset-43 slice 1; one lens was the most before):
+/// the truth. The pin's local operation refuses a face of one loop crossing itself
+/// (`LoopsCross SharesEdge`), as for one lens (docs/12 turned-top-offset-past-boss-top-refused).
+#[test]
+fn a_saddle_top_past_a_boss_top_cuts_both_lenses_of_its_wall() {
+    for c in [34.5, 34.7] {
+        let (b, top, cyl, truth) = boss_under_a_saddle_top(c);
+        let done = replace(&b, &[(top, cyl)]).unwrap();
+        assert_eq!(class(&done.body), Class::Solid, "{c}");
+        // The wall in two pieces; the four crossings join the block's ten.
+        assert_eq!(done.body.faces().count(), 9, "{c}");
+        assert_eq!(done.body.vertices().count(), 14, "{c}");
+        let v = vol(&done.body);
+        assert!((v - truth).abs() <= 1e-9 * truth, "{c}: {v} vs {truth}");
+    }
 }
