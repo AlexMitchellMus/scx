@@ -14,9 +14,10 @@
 //! (1999), §3: the offset of a surface of revolution is a surface of revolution).
 //!
 //! **The meridian.** `g~` is a planar curve offset. It is fitted by FT3's certified fit
-//! ([`fit_within`]) at the same parameter (so the surface's `uv` and every pcurve carry over
-//! unchanged), each end held along `g'` there, the direction of `g~'` ([`Fold`]), so a pole
-//! stays square to the axis and two meridians that met with one tangent still do. At a pole
+//! ([`fit_within`], within a tenth of the asked bound, as the pin's) at the same
+//! parameter (so the surface's `uv` and every pcurve carry over unchanged), each end held
+//! along `g'` there, the direction of `g~'` ([`Fold`]), so a pole stays square to the axis
+//! and two meridians that met with one tangent still do. At a pole
 //! the source's point is put exactly on the axis.
 //!
 //! **Regularity, certified** (the checks below run before the fit; nothing is sampled):
@@ -701,8 +702,12 @@ impl<'a> Meridian<'a> {
         let range = self.range;
         let start = self.slope(range.min(), Approach::Above).1;
         let end = self.slope(range.max(), Approach::Below).1;
+        // The meridian is fitted within a tenth of what the surface is asked within, as the
+        // pin's `create_offset_surface` fits its generator (`approx_tol_3d / 10`): fitted
+        // within the whole, a face of it stood off by up to that over all its area (PF2042).
+        // perf: a finer fit, more knots on the meridian (one-dimensional).
         let aim = FitAim {
-            within,
+            within: within / 10.0,
             degree: DEGREE,
             start: Some(start.to_array()),
             end: Some(end.to_array()),
