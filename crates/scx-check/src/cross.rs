@@ -287,6 +287,7 @@ use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::tol::coincidence_reach_3d;
@@ -2761,21 +2762,26 @@ impl Pair<'_> {
     /// Whether the shells touch (module doc): each of `points` scored alone (one unit each),
     /// then the search over `items`, every score lifted by [`Self::offset`]. A point whose
     /// bracket holds the threshold leaves the pair open when nothing else touches.
-    /// The hold of a touch item that is a line tangent at a shared vertex to a circle
-    /// bounding one face, both faces planes (row `PF2062`): the line within the circle's
-    /// plane, at the circle's radius from its centre within the vertex's radius `r_v`
-    /// ([`kept`]). A slid silhouette wall meets a disc's rim so, and the line stays within the
-    /// allowance of the disc for about `sqrt(2 R a)` from the vertex, past `r_v`: the contact
-    /// is the vertex's, not a touch. The hold's radius is `r_v + sqrt(b (2R + b))`, `b = 3
-    /// r_v`, plus `2 allowed` as [`kept`]'s: past it the line's points lie outside the circle
-    /// by more than `b` less the tangent's and the plane's slack (each at most `r_v`), and
-    /// further out the further from the vertex (the distance from a circle of a line in its
-    /// plane grows away from the line's foot of the centre).
+    /// The hold of a touch item that is a line or an ellipse tangent at a shared vertex to a
+    /// circle bounding one plane face (row `PF2062`): the item within the circle's plane, its
+    /// foot of the vertex within the vertex's radius `r_v` ([`kept`]), tangent to the circle
+    /// there. A slid silhouette wall meets a disc's rim so (a plane wall in a line, a
+    /// cylinder slid along its axis in its plane section, an ellipse), and the item stays
+    /// within the allowance of the disc for about `sqrt(2 R' a)` from the vertex, past `r_v`,
+    /// `R'` the radius of the relative curvature `1 / R - kappa` (`kappa` the item's at the
+    /// vertex, towards the circle's centre; zero for a line): the contact is the vertex's,
+    /// not a touch. The hold's radius is `r_v + sqrt(b (2R' + b))`, `b = 3 r_v`, plus
+    /// `2 allowed` as [`kept`]'s.
+    ///
+    /// Inside the hold the item's distance from the circle's centre grows away from the
+    /// vertex: for a line by its foot's geometry; for an ellipse it is proved
+    /// ([`EllipseAt::grows_from`]), so no second contact of the item lies within the hold.
+    /// Past the hold the search scores the item as any other.
     ///
     /// Held only where that face, near the vertex, is the disc: every boundary edge of it
     /// ending at the vertex is an arc of that circle, every other one lies past the hold's
-    /// radius (its box), and the line's points at that radius either side are outside the
-    /// face. Any other item, an isolated point, a curved face or an ellipse keeps [`kept`]'s
+    /// radius (its box), and the item's points at that radius either side are outside the
+    /// face. Any other item, an isolated point or a curved face's rim keeps [`kept`]'s
     /// radius, so a second touch near the vertex is still found. One unit per face edge
     /// boxed is not charged (the boxes are the bounds'); the side test asks [`Self::sd`].
     fn tangent_hold(
@@ -2784,30 +2790,40 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(Point3, f64)>, Halt> {
-        let Curve::Line(line) = it.curve else {
-            return Ok(None);
-        };
-        if !matches!(it.target, Target::Both)
-            || it.claim > 0.0
-            || !self
-                .faces
-                .iter()
-                .all(|f| matches!(f.surface(), Surface::Plane(_)))
-        {
+        if !matches!(it.target, Target::Both) || it.claim > 0.0 {
             return Ok(None);
         }
-        let Some(u) = line.direction().normalized() else {
-            return Ok(None);
+        let plane = |f: &Face<'_>| matches!(f.surface(), Surface::Plane(_));
+        // A line between two planes (PF2062 as first built), or an ellipse beside a plane.
+        let line = match it.curve {
+            Curve::Line(line) if self.faces.iter().all(plane) => {
+                let Some(u) = line.direction().normalized() else {
+                    return Ok(None);
+                };
+                Some((line.origin(), u.as_vec()))
+            }
+            Curve::Ellipse(_) if self.faces.iter().any(plane) => None,
+            _ => return Ok(None),
         };
-        let u = u.as_vec();
-        let o = line.origin();
         for &(q, rv) in &self.kept {
-            // The line's foot of the vertex, within its radius.
-            let foot = o + u * (q - o).dot(u);
+            // The item's foot of the vertex and its unit tangent there; an ellipse's place.
+            let (foot, u, bend) = match (line, it.curve) {
+                (Some((o, u)), _) => (o + u * (q - o).dot(u), u, None),
+                (None, Curve::Ellipse(e)) => {
+                    let Some(at) = EllipseAt::of(e, q) else {
+                        continue;
+                    };
+                    (at.p, at.u, Some(at))
+                }
+                _ => continue,
+            };
             if (foot - q).length() > rv {
                 continue;
             }
             for (k, bounds) in self.bounds.iter().enumerate() {
+                if bend.is_some() && !self.faces.get(k).is_some_and(plane) {
+                    continue;
+                }
                 let ends_at = |b: &Bound<'_>| {
                     [b.over.min(), b.over.max()]
                         .iter()
@@ -2831,13 +2847,39 @@ impl Pair<'_> {
                 };
                 let (centre, n, big_r) =
                     (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+                // The relative curvature's radius: an ellipse bending towards the centre less
+                // than the circle, or away from it.
+                let rel = match &bend {
+                    None => big_r,
+                    Some(at) => {
+                        let k = if at.normal.dot(centre - foot) > 0.0 {
+                            at.kappa
+                        } else {
+                            -at.kappa
+                        };
+                        let gap = 1.0 / big_r - k;
+                        if gap.is_nan() || gap <= 0.0 {
+                            continue;
+                        }
+                        1.0 / gap
+                    }
+                };
                 // In the circle's plane and tangent to it, each within `r_v`.
                 let rho = (centre - foot - u * (centre - foot).dot(u)).length();
                 let b = 3.0 * rv;
-                let r = rv + (b * (2.0 * big_r + b)).sqrt();
-                if (foot - centre).dot(n).abs() > rv
+                let r = rv + (b * (2.0 * rel + b)).sqrt();
+                if !r.is_finite()
+                    || (foot - centre).dot(n).abs() > rv
                     || u.dot(n).abs() * r > rv
                     || (rho - big_r).abs() > rv
+                {
+                    continue;
+                }
+                // An ellipse lies in that plane, and its distance from the centre grows away
+                // from the vertex over the whole hold.
+                if let Some(at) = &bend
+                    && !(at.in_plane(centre, n, rv)
+                        && at.grows_from(centre, rv, r + 2.0 * self.allowed))
                 {
                     continue;
                 }
@@ -2848,10 +2890,14 @@ impl Pair<'_> {
                 {
                     continue;
                 }
-                // The face is the disc there: the line's points at the radius lie outside it.
+                // The face is the disc there: the item's points at the radius lie outside it.
                 let mut outside = true;
                 for side in [-1.0, 1.0] {
-                    let (sd, _, _) = self.sd(k, foot + u * (side * r), budget, stop)?;
+                    let p = match &bend {
+                        None => foot + u * (side * r),
+                        Some(at) => at.along(side * r),
+                    };
+                    let (sd, _, _) = self.sd(k, p, budget, stop)?;
                     outside &= sd.hi < 0.0;
                 }
                 if outside {
@@ -3023,6 +3069,113 @@ impl Pair<'_> {
     }
 }
 
+/// An ellipse `E(t) = o + A cos t + B sin t` at the angle `t` of a vertex (its own angle in
+/// the ellipse's axes), for [`Pair::tangent_hold`] (row `PF2062`).
+struct EllipseAt {
+    o: Point3,
+    a: Vec3,
+    b: Vec3,
+    t: f64,
+    /// `E(t)`.
+    p: Point3,
+    /// The unit tangent at `t`.
+    u: Vec3,
+    /// The unit normal towards the centre of curvature at `t`.
+    normal: Vec3,
+    /// The curvature at `t`.
+    kappa: f64,
+}
+
+impl EllipseAt {
+    fn of(e: &scx_curve::Ellipse, q: Point3) -> Option<Self> {
+        let f = e.frame();
+        let (sx, sy) = (e.semi_x().mm(), e.semi_y().mm() * e.sense().sign());
+        let (x, y) = (f.x().as_vec(), f.y().as_vec());
+        let (a, b) = (x * sx, y * sy);
+        let o = f.origin();
+        let d = q - o;
+        let t = fmath::atan2(d.dot(y) / sy, d.dot(x) / sx);
+        let (st, ct) = fmath::sin_cos(t);
+        let p = o + a * ct + b * st;
+        let d1 = b * ct - a * st;
+        let d2 = (a * ct + b * st) * -1.0;
+        let speed = d1.length();
+        let u = d1.normalized()?.as_vec();
+        // The part of `E''` across the tangent, over the speed squared.
+        let across = d2 - u * d2.dot(u);
+        let normal = across.normalized()?.as_vec();
+        let kappa = across.length() / (speed * speed);
+        if !kappa.is_finite() {
+            return None;
+        }
+        Some(Self {
+            o,
+            a,
+            b,
+            t,
+            p,
+            u,
+            normal,
+            kappa,
+        })
+    }
+
+    /// The point about `s` along the tangent's way: at the angle `t + s / |E'(t)|`.
+    fn along(&self, s: f64) -> Point3 {
+        let (st, ct) = fmath::sin_cos(self.t);
+        let speed = (self.b * ct - self.a * st).length();
+        let (st, ct) = fmath::sin_cos(self.t + s / speed);
+        self.o + self.a * ct + self.b * st
+    }
+
+    /// Whether the ellipse lies in the plane through `centre` with unit normal `n` within
+    /// `rv`: its centre's height and its semi-axes' heights out of the plane, summed.
+    fn in_plane(&self, centre: Point3, n: Vec3, rv: f64) -> bool {
+        let off = (self.o - centre).dot(n).abs() + self.a.dot(n).abs() + self.b.dot(n).abs();
+        off <= rv
+    }
+
+    /// Whether `|E - c|` grows away from the vertex at every point of the ellipse within
+    /// `hold` of it and at least `rv` from it (row `PF2062`, widened 12-08).
+    ///
+    /// Let `g(tau) = (E - c) . E'` at `t + tau`, half the derivative of `|E - c|^2`: the
+    /// distance grows away from the vertex where `g > 0` for `tau > 0` and `g < 0` for
+    /// `tau < 0`. Each of `E'`, `E''`, `E'''` is at most `m = max(|A|, |B|)` long and
+    /// `|E - c| <= |o - c| + m`, so `|g''| = |3 E' . E'' + (E - c) . E'''|` is at most
+    /// `G = 3 m^2 + (|o - c| + m) m`, and `g(tau) >= g(0) + g1 tau - G tau^2 / 2` for
+    /// `tau > 0`, `g1 = g'(0)` (and `-g(-tau)` likewise with `-g(0)`): a concave bound, least
+    /// at an end of any interval. A point at least `rv` from the vertex has `|tau| >= rv / m`;
+    /// one within `hold` has `|tau| <= pi hold / (2 b)`, `b` the lesser semi-axis (a chord
+    /// over `tau` is at least `2 b sin(|tau| / 2)`, at least `2 b |tau| / pi` for
+    /// `|tau| <= pi`). The bound is asked at both ends on both sides, less a slack for the
+    /// rounding of `g(0)`, `g1` and `t`.
+    fn grows_from(&self, c: Point3, rv: f64, hold: f64) -> bool {
+        let (la, lb) = (self.a.length(), self.b.length());
+        let (m, least) = (la.max(lb), la.min(lb));
+        if least.is_nan() || least <= 0.0 {
+            return false;
+        }
+        let (st, ct) = fmath::sin_cos(self.t);
+        let e = self.p - c;
+        let d1 = self.b * ct - self.a * st;
+        let d2 = (self.a * ct + self.b * st) * -1.0;
+        let g0 = e.dot(d1);
+        let g1 = d1.dot(d1) + e.dot(d2);
+        let reach = (self.o - c).length() + m;
+        let big_g = (3.0 * m * m + reach * m) * (1.0 + 1e-12);
+        let slack = 64.0 * f64::EPSILON * (reach * m + m * m);
+        let lo = rv / m;
+        let hi = core::f64::consts::FRAC_PI_2 * hold / least;
+        if lo.is_nan() || hi.is_nan() || lo >= hi || hi > core::f64::consts::PI {
+            return false;
+        }
+        let bound = |sign: f64, tau: f64| sign * g0 + g1 * tau - 0.5 * big_g * tau * tau - slack;
+        [1.0, -1.0]
+            .iter()
+            .all(|&sign| bound(sign, lo) > 0.0 && bound(sign, hi) > 0.0)
+    }
+}
+
 /// `v` held below `p`'s distance from `at` less `r`, lifted by `offset`, as
 /// [`Pair::lifted`] holds a score below a [`kept`] vertex (row `PF2062`).
 fn held_below(v: Ivl, p: Point3, at: Point3, r: f64, offset: f64) -> Ivl {
@@ -3120,6 +3273,8 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use scx_brep::Document;
     use scx_num::math::Point2;
     use scx_nurbs::{KnotVector, NurbsCurve};
@@ -3815,5 +3970,118 @@ mod tests {
         let second = Item::on(&chord, -r / 10.0, r / 10.0);
         let both = pair.touch(&[item, second], &[], &mut budget, &stop);
         assert!(matches!(both, Ok(Outcome::Over { .. })), "{both:?}");
+    }
+
+    /// Row PF2062 widened (12-08): an ellipse in a disc's plane tangent to its rim at a vertex
+    /// the faces share, outside it (a cylinder slid along its axis meets the disc's plane so,
+    /// a sphere's face slid aslant): the ellipse about the rim's centre with semi-axes `R`
+    /// towards the vertex and `3 R` along the rim's tangent, whose curvature there is
+    /// `R / (3R)^2`, below the rim's. It lies within the allowance of the disc for about
+    /// `sqrt(2 R' a)`, `R' = 9 R / 8`, past the vertex's radius: the touch search reports it,
+    /// and the hold holds it at the vertex. Still reported: an ellipse bending into the disc
+    /// (curvature past the rim's, `3 R` towards the vertex and `R` along the tangent shifted
+    /// to pass through it), a held ellipse with a second item truly inside the disc within
+    /// the hold, and an ellipse so close to the rim (`R (1 + 1e-9)` along the tangent) that
+    /// it touches it again at the far side within the reach its curvature would ask: no hold
+    /// is granted there, since its distance from the centre does not grow over that reach.
+    #[test]
+    fn an_ellipse_tangent_to_a_rim_at_a_shared_vertex_is_held_there_alone() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let Some(cap) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        else {
+            panic!("a cylinder has a cap")
+        };
+        let Some(bb) = bounds(cap) else {
+            panic!("the cap has edges")
+        };
+        let Some((Curve::Circle(rim), at)) = bb.first().map(|b| (b.curve, b.over.min())) else {
+            panic!("the cap's rim is a circle")
+        };
+        let (centre, n) = (rim.frame().origin(), rim.frame().z().as_vec());
+        let v = rim.point(at);
+        let big_r = rim.radius().mm();
+        let allowed = 1e-5;
+        let rv = body.resolution().zone().mm() + 2.0 * allowed;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, cap],
+            bounds: [bb.clone(), bb],
+            caps: [cap, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 2.0 * allowed,
+            kept: vec![(v, rv)],
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let Some(radial) = (v - centre).normalized() else {
+            panic!("a radial")
+        };
+        let radial = radial.as_vec();
+        // The ellipse about `o` with semi-axis `sx` along the radial (its angle 0 at
+        // `o + sx radial`) and `sy` along the tangent.
+        let ellipse = |o: Point3, sx: f64, sy: f64| {
+            let frame = Frame::new(o, n, radial).ok_or(()).and_then(|f| {
+                scx_curve::Ellipse::new(
+                    f,
+                    Length::from_mm(sx),
+                    Length::from_mm(sy),
+                    scx_num::frame::Sense::Forward,
+                )
+                .map_err(|_| ())
+            });
+            let Ok(e) = frame else { panic!("an ellipse") };
+            Curve::Ellipse(e)
+        };
+        let reach = (2.0 * big_r * allowed).sqrt();
+        let span = |sy: f64| 10.0 * reach / sy;
+        let wide = ellipse(centre, big_r, 3.0 * big_r);
+        let item = Item::on(&wide, -span(3.0 * big_r), span(3.0 * big_r));
+        let bare = pair.search(&[item], allowed, &mut budget, &stop);
+        assert!(matches!(bare, Ok(Outcome::Over { .. })), "{bare:?}");
+        let hold = pair.tangent_hold(&item, &mut budget, &stop);
+        let Ok(Some((q, r))) = hold else {
+            panic!("{hold:?}")
+        };
+        assert_eq!(q, v);
+        assert!(r > reach && r < 10.0 * reach, "{r} vs {reach}");
+        let held = pair.touch(&[item], &[], &mut budget, &stop);
+        assert!(matches!(held, Ok(Outcome::Clean)), "{held:?}");
+        // Bending into the disc: curvature `3 R / R^2` past the rim's.
+        let tight = ellipse(v - radial * (3.0 * big_r), 3.0 * big_r, big_r);
+        let into = Item::on(&tight, -span(big_r), span(big_r));
+        let hold = pair.tangent_hold(&into, &mut budget, &stop);
+        assert!(matches!(hold, Ok(None)), "{hold:?}");
+        let got = pair.touch(&[into], &[], &mut budget, &stop);
+        assert!(matches!(got, Ok(Outcome::Over { .. })), "{got:?}");
+        // A second item truly inside the disc within the hold.
+        let Some(u) = n.cross(radial).normalized() else {
+            panic!("a tangent")
+        };
+        let Ok(chord) = scx_curve::Line::new(v - radial * (r / 3.0), u.as_vec()) else {
+            panic!("a line")
+        };
+        let chord = Curve::Line(chord);
+        let second = Item::on(&chord, -r / 10.0, r / 10.0);
+        let both = pair.touch(&[item, second], &[], &mut budget, &stop);
+        assert!(matches!(both, Ok(Outcome::Over { .. })), "{both:?}");
+        // Nearly the rim: it touches again at the far side, inside the reach its relative
+        // curvature asks; no hold, and the touch is reported.
+        let near = ellipse(centre, big_r, big_r * (1.0 + 1e-9));
+        let whole = Item::on(&near, -PI, PI);
+        let hold = pair.tangent_hold(&whole, &mut budget, &stop);
+        assert!(matches!(hold, Ok(None)), "{hold:?}");
+        let got = pair.touch(&[whole], &[], &mut budget, &stop);
+        assert!(!matches!(got, Ok(Outcome::Clean)), "{got:?}");
     }
 }

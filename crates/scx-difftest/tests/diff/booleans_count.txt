@@ -70,6 +70,7 @@ booleans/3303-inward-cut-of-frustum-top-face#6 built truth+pin pin=built
 booleans/3327-cut-ending-flush-with-side-wall#6 built truth+pin pin=built
 booleans/3378-circular-pattern-of-join-that-merged-targets#15 built truth+pin pin=built
 booleans/3379-circular-pattern-of-thin-spoke-on-ring#15 built truth+pin pin=built
+booleans/3437-revolved-ring-and-extruded-profile#2 unsupported operand made by revolve pin=unsupported
 booleans/3455-join-of-64-separate-pegs#192 built truth+pin pin=built
 booleans/3456-deep-cut-through-drilled-taper-leaves-base#6 built truth+pin pin=built
 booleans/3460-cut-by-lid-with-coincident-walls-and-half-moon-tabs#6 built pin pin=built

@@ -15,8 +15,14 @@
 //!   which way the path goes is not the walk's to choose), and a closed edge continues
 //!   nothing.
 //!
-//! **The angle** (radians, strictly between 0 and a right angle, the pin's `angle_ok`) is the
-//! one tolerance, and the caller's: SolidCraft passes its shaded view's half a degree.
+//! **The angles** ([`ChainAngles`], each in radians strictly between 0 and a right angle, the
+//! pin's `angle_ok`) are the caller's: `join`, within which an edge continues another at a
+//! vertex, and `smooth`, within which faces are tangent (an edge's smoothness and its
+//! convexity at a vertex). With `stop_where_creases_close` the chain does not run on, between
+//! the same two curved faces, past a vertex where their crease closes
+//! ([`crease_closings`](crate::crease_closings)), as two tubes mitred meet (the pin's
+//! `tangent_chain_with`, #27683). SolidCraft's fillet picks walk with 2 degrees, half a degree
+//! and the stop; [`ChainAngles::one`] is the pin's `tangent_chain` (one angle, no stop).
 //!
 //! **An edge the proofs cannot settle joins nothing and is named** in
 //! [`EdgeChain::undecided`], once: a smoothness that straddles the angle, and an edge whose
@@ -48,6 +54,60 @@ pub struct EdgeChain {
     /// The edges met that continue the chain but were neither smooth nor proved not (or
     /// whose convexity is not read), in the order met.
     pub undecided: Vec<Undecided>,
+}
+
+/// The tolerances of a [`tangent_edge_chain`] walk (the pin's `ChainAngles`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChainAngles {
+    /// Edges meeting at less than this (radians) at a shared vertex continue one another.
+    pub join: f64,
+    /// Faces meeting at less than this (radians) all along an edge make it smooth, with
+    /// nothing to round; it also decides each edge's convexity at the vertex and where a
+    /// crease closes.
+    pub smooth: f64,
+    /// Whether the chain stops at a vertex where the crease of two curved faces closes.
+    pub stop_where_creases_close: bool,
+}
+
+impl ChainAngles {
+    /// One angle for joining and for smoothness, no stop at closing creases (the pin's
+    /// `ChainAngles::one`, the walk of its `tangent_chain`).
+    #[must_use]
+    pub const fn one(angle: f64) -> Self {
+        Self {
+            join: angle,
+            smooth: angle,
+            stop_where_creases_close: false,
+        }
+    }
+}
+
+/// The distinct faces of `e`'s fins, sorted.
+fn faces(body: &Brep, e: EdgeId) -> Vec<scx_brep::FaceId> {
+    let mut out: Vec<_> = body
+        .edge(e)
+        .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether `e` and `f` lie between the same two faces (the pin's `same_faces`).
+fn same_faces(body: &Brep, e: EdgeId, f: EdgeId) -> bool {
+    let fe = faces(body, e);
+    fe.len() == 2 && fe == faces(body, f)
+}
+
+/// Whether `e` lies between two faces, neither a plane (the pin's `between_curved`): where a
+/// crease can close (two planes meet at one angle all along their line, and a plane with a
+/// curved face does not come to touch it at a point of their edge).
+fn between_curved(body: &Brep, e: EdgeId) -> bool {
+    let fs = faces(body, e);
+    fs.len() == 2
+        && fs.iter().all(|&f| {
+            body.face(f)
+                .is_some_and(|x| !matches!(x.surface(), scx_surface::Surface::Plane(_)))
+        })
 }
 
 /// Refuses an angle outside `(0, pi / 2)` (the pin's `angle_ok`).
@@ -143,11 +203,14 @@ fn joins(
     })
 }
 
-/// `edges` of `body` and every edge that continues one of them, not passed over, not smooth
-/// and not turning over, as the [module](self) says, at the caller's `angle`.
+/// `edges` of `body` and every edge that continues one of them, not passed over, not smooth,
+/// not turning over and not past a closing crease, as the [module](self) says, at the
+/// caller's `angles`.
 ///
 /// The work is one smoothness proof per edge met that continues the chain (charged to
-/// `budget`), plus a turn and two convexity reads per such meeting.
+/// `budget`), plus a turn and two convexity reads per such meeting; with the stop, one
+/// [`crease_closings`](crate::crease_closings) pass over the body the first time two edges
+/// between the same two curved faces meet.
 ///
 /// # Errors
 ///
@@ -158,11 +221,12 @@ pub fn tangent_edge_chain(
     body: &Brep,
     edges: &[EdgeId],
     passed_over: &[EdgeId],
-    angle: f64,
+    angles: ChainAngles,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EdgeChain, BodyqError> {
-    angle_ok(angle)?;
+    angle_ok(angles.join)?;
+    angle_ok(angles.smooth)?;
     let mut out = EdgeChain {
         edges: picked(body, edges)?,
         undecided: Vec::new(),
@@ -170,6 +234,8 @@ pub fn tangent_edge_chain(
     let skip: BTreeSet<EdgeId> = picked(body, passed_over)?.into_iter().collect();
     let mut known: BTreeMap<EdgeId, Result<bool, Doubt>> = BTreeMap::new();
     let mut named: BTreeSet<EdgeId> = BTreeSet::new();
+    // the vertices where a crease closes, found the first time the walk asks
+    let mut closings: Option<Vec<VertexId>> = None;
     let mut next = 0;
     while let Some(&e) = out.edges.get(next) {
         next += 1;
@@ -181,17 +247,32 @@ pub fn tangent_edge_chain(
                 stop.check()?;
                 // the cheap questions first: does it continue this edge, and on the same
                 // side; only then is its smoothness proved
-                if !continues(body, e, f, v, angle)? {
+                if !continues(body, e, f, v, angles.join)? {
                     continue;
                 }
-                let verdict = match (side(body, e, v, angle)?, side(body, f, v, angle)?) {
+                // the same two faces past a point where they touch: the crease closes there
+                if angles.stop_where_creases_close
+                    && same_faces(body, e, f)
+                    && between_curved(body, e)
+                {
+                    if closings.is_none() {
+                        closings = Some(crate::crease::crease_closings(body, angles.smooth, stop)?);
+                    }
+                    if closings.as_ref().is_some_and(|c| c.contains(&v)) {
+                        continue;
+                    }
+                }
+                let verdict = match (
+                    side(body, e, v, angles.smooth)?,
+                    side(body, f, v, angles.smooth)?,
+                ) {
                     (Ok(Some(a)), Ok(Some(c))) if a != c => continue,
                     (Err(d), _) | (_, Err(d)) => Err(d),
                     _ => {
                         if let Some(&k) = known.get(&f) {
                             k
                         } else {
-                            let k = joins(body, f, angle, budget, stop)?;
+                            let k = joins(body, f, angles.smooth, budget, stop)?;
                             known.insert(f, k);
                             k
                         }
