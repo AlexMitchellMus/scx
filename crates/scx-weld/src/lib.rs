@@ -49,6 +49,7 @@
 
 mod bead;
 mod beads;
+mod carry;
 mod corner;
 mod error;
 mod foot;
