@@ -124,6 +124,9 @@ pub use square::ExtrusionRound;
 
 pub(super) use ser::K;
 
+/// The Hermite net's degree along `u` (module docs): one cubic Bézier piece per span.
+const HERMITE_DEGREE: usize = 3;
+
 /// The order of the coefficient the cubic Hermite remainder reads.
 pub(super) const FOURTH: usize = 4;
 
@@ -1592,7 +1595,7 @@ fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
 }
 
 /// Every stored weight of the span positive and every value finite.
-fn coefs_valid(c: &[Vec<Hom<f64>>; 4]) -> bool {
+fn coefs_valid(c: &[Vec<Hom<f64>>]) -> bool {
     c.iter()
         .flatten()
         .all(|h| h.iter().all(|x| x.is_finite()) && h.get(3).is_some_and(|&w| w > 0.0))
@@ -1765,7 +1768,7 @@ fn certify(
     layout: Layout,
     a: &Knot,
     b: &Knot,
-    stored: &[Vec<Hom<f64>>; 4],
+    stored: &[Vec<Hom<f64>>],
     allow: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
@@ -2090,11 +2093,12 @@ pub struct BlendNet {
     net: NurbsSurface<3>,
 }
 
-/// A decided span as the net stores it: its run, its four rows of control points (the last
-/// the next span's first) and its certificate.
+/// A decided span as the net stores it: its run, its rows of control points along `u` (the
+/// net's degree plus one, four on the Hermite net; the last the next span's first) and its
+/// certificate.
 struct Laid {
     t: [f64; 2],
-    rows: [Vec<Hom<f64>>; 4],
+    rows: Vec<Vec<Hom<f64>>>,
     proof: SpanProof,
 }
 
@@ -2102,7 +2106,7 @@ impl Laid {
     fn of(lo: &Knot, hi: &Knot, proof: SpanProof) -> Self {
         Self {
             t: [lo.t, hi.t],
-            rows: coefs(lo, hi),
+            rows: Vec::from(coefs(lo, hi)),
             proof,
         }
     }
@@ -2314,12 +2318,8 @@ impl Blend {
                 .map(|&t| knot(b, layout, t, &mut memo, how))
                 .collect::<Result<Vec<_>, _>>()?;
             // C0 at the joint: the row before it is this run's first
-            if let (
-                Some(first),
-                Some(Laid {
-                    rows: [.., last], ..
-                }),
-            ) = (knots.first_mut(), done.last())
+            if let (Some(first), Some(last)) =
+                (knots.first_mut(), done.last().and_then(|l| l.rows.last()))
             {
                 first.q.clone_from(last);
             }
@@ -2923,6 +2923,10 @@ fn build_led(
     leader: Leader,
 ) -> Result<BlendNet, NetError> {
     let cols = layout.controls();
+    // the degree along `u` is the spans' (one row more than it each): every span the same
+    let degree = done
+        .first()
+        .map_or(HERMITE_DEGREE, |s| s.rows.len().saturating_sub(1));
     let mut ku = Vec::new();
     let mut weighted = Vec::new();
     let mut weights = Vec::new();
@@ -2930,20 +2934,18 @@ fn build_led(
     let refuse = |e| NetError::Net(e);
     for (i, span) in done.iter().enumerate() {
         let ([lo, hi], c) = (span.t, &span.rows);
-        if !coefs_valid(c) || c.iter().any(|r| r.len() != cols) {
+        if !coefs_valid(c) || c.len() != degree + 1 || c.iter().any(|r| r.len() != cols) {
             return Err(NetError::Net(NurbsSurfaceError::BadWeights(
                 scx_nurbs_surface::WeightCause::NotPositive {
-                    row: 3 * i,
+                    row: degree * i,
                     col: 0,
                     weight: f64::NAN,
                 },
             )));
         }
-        if i == 0 {
-            ku.extend([lo; 4]);
-        } else {
-            ku.extend([lo; 3]);
-        }
+        // clamped, each inner span end `degree` times: the net in Bézier form along `u`
+        let times = if i == 0 { degree + 1 } else { degree };
+        ku.extend(core::iter::repeat_n(lo, times));
         let skip = usize::from(i != 0);
         for row in c.iter().skip(skip) {
             for &[x, y, z, w] in row {
@@ -2980,10 +2982,10 @@ fn build_led(
         Leader::Spine => Extent1d::new(first, last).ok_or(NetError::Refused)?,
         Leader::Arcs(_) => along,
     };
-    ku.extend([last; 4]);
+    ku.extend(core::iter::repeat_n(last, degree + 1));
     let rows = weighted.len() / cols.max(1);
     let (pv, kv) = layout.knots();
-    let ku = KnotVector::new(3, ku).map_err(|cause| {
+    let ku = KnotVector::new(degree, ku).map_err(|cause| {
         refuse(NurbsSurfaceError::BadKnots {
             axis: ParamAxis::U,
             cause,
@@ -3128,14 +3130,18 @@ fn how_of(claims: &[SpanClaim]) -> Option<How> {
     how
 }
 
-/// The span ends of a net's `u` knots: each once, the multiplicities [`build`] gives.
-fn span_ends(ku: &[f64]) -> Option<Vec<f64>> {
+/// The span ends of a net's `u` knots of `degree`: each once, the multiplicities [`build`]
+/// gives (each inner end `degree` times, so every span is one Bézier piece).
+fn span_ends(ku: &[f64], degree: usize) -> Option<Vec<f64>> {
     let (first, inner) = ku.split_first()?;
     let (last, inner) = inner.split_last()?;
+    if degree == 0 {
+        return None;
+    }
     let ends = inner
-        .chunks(3)
+        .chunks(degree)
         .map(|c| match c {
-            [a, b, c] if a == b && b == c => Some(*a),
+            [a, rest @ ..] if c.len() == degree && rest.iter().all(|b| b == a) => Some(*a),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
@@ -3177,8 +3183,8 @@ impl BlendNet {
             return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
         }
         let ku = net.knot_vector(ParamAxis::U);
-        let ends = span_ends(ku.knots())
-            .filter(|_| ku.degree() == 3)
+        let ends = span_ends(ku.knots(), ku.degree())
+            .filter(|_| ku.degree() == HERMITE_DEGREE)
             .ok_or(NetError::Parts(PartsCause::Spans))?;
         let (Some(&t0), Some(&t1)) = (ends.first(), ends.last()) else {
             return Err(NetError::Parts(PartsCause::Spans));
@@ -3431,6 +3437,7 @@ impl BlendNet {
     /// The spans in order as stored, read from the net's rows.
     fn laid(&self) -> impl Iterator<Item = Laid> + '_ {
         let cols = self.layout.controls();
+        let degree = self.net.knot_vector(ParamAxis::U).degree();
         // every net is built from its homogeneous points
         let (wp, w) = match (self.net.weighted_points(), self.net.weights()) {
             (Some(wp), Some(w)) => (wp.points(), w.points()),
@@ -3446,7 +3453,7 @@ impl BlendNet {
         };
         self.spans.iter().enumerate().map(move |(i, s)| Laid {
             t: [s.along.min(), s.along.max()],
-            rows: core::array::from_fn(|k| row(3 * i + k)),
+            rows: (0..=degree).map(|k| row(degree * i + k)).collect(),
             proof: s.proof,
         })
     }
@@ -3665,9 +3672,9 @@ impl BlendNet {
             let mut from = knot(&self.blend, self.layout, t0, &mut memo, self.how)?;
             // the piece starts on the row the net stores
             let row = if at_end {
-                done.last().map(|s| &s.rows[3])
+                done.last().and_then(|s| s.rows.last())
             } else {
-                done.first().map(|s| &s.rows[0])
+                done.first().and_then(|s| s.rows.first())
             };
             from.q.clone_from(row.ok_or(NetError::Refused)?);
             let mut ks = vec![from];
@@ -3797,12 +3804,11 @@ impl BlendNet {
                 let mut lo = knot(blend, self.layout, a.max(t0), &mut memo, self.how)?;
                 let mut hi = knot(blend, self.layout, b.min(t1), &mut memo, self.how)?;
                 // an end the net stores keeps its row, which the neighbour's certificate reads
-                let [first, .., last] = span.rows;
-                if a >= t0 {
-                    lo.q = first;
+                if let (true, Some(first)) = (a >= t0, span.rows.first()) {
+                    lo.q.clone_from(first);
                 }
-                if b <= t1 {
-                    hi.q = last;
+                if let (true, Some(last)) = (b <= t1, span.rows.last()) {
+                    hi.q.clone_from(last);
                 }
                 pieces.push(Piece::Open(Box::new(Open { lo, hi, depth: 0 })));
             }
