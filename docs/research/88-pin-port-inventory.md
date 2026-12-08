@@ -61380,8 +61380,8 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
   `steps_of_a_notched_cone_are_built`. None removed.
 - sampled: none. retries: none. slow-downs: none expected: one more surface kind in the same
   closed-form tests; op cost vs the pin not measured.
-- solidcore bugs: the pin refuses offsets of cone pieces split along rulings or by an arc
-  (NotManifoldSolid) where the closed form exists; catalogue entry asked of the coordinator.
+- solidcore bugs: `cone-pieces-offset-refused` (new, docs/12: the pin refuses offsets of cone
+  pieces split along rulings or by an arc, NotManifoldSolid, where the closed form exists).
   pin-shape: none.
 
 ## ledger-offset-41 port slice 5 as built (12-06): steps between pieces of one sphere (meridians, notch)
