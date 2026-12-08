@@ -600,11 +600,16 @@ impl Work<'_, '_> {
                     None => break,
                 }
             }
-            // A straight edge's ends lie on two sides (on one, the edge would run in it); an
-            // arc's may lie on one (its ends on one side plane, the pin's arced block); a
-            // corner end has no side.
+            // A straight edge's ends lie on two sides (on one plane, the edge would run in
+            // it); an arc's may lie on one (its ends on one side plane, the pin's arced
+            // block), and so may a straight edge's on one curved side (a half cylinder
+            // beside both ends of a disk's split line, PF2018); a corner end has no side.
+            let curved = match found.first() {
+                Some(a) if !a.corner() => plane(self.surface_of(a.side)?).is_none(),
+                _ => false,
+            };
             if let [a, b] = found[..]
-                && (a.side != b.side || st.arc.is_some() || a.corner() || b.corner())
+                && (a.side != b.side || st.arc.is_some() || a.corner() || b.corner() || curved)
             {
                 let rails = if let Some((c, interval)) = &st.arc {
                     let Some(r) = rails((c, *interval), st.planes, [a.low, b.low]) else {
@@ -1069,8 +1074,44 @@ impl Work<'_, '_> {
             (None, Some(r)) => {
                 (shrinks(b, r) || moved(b) && opening(a)) && !moved(a) || !moved(b) && clear(a, b)
             }
-            (Some(_), Some(_)) => false,
+            // Two pieces of one cylinder split along a ruling, read by their tangent planes
+            // there: each new surface a cylinder about the old axis (an offset keeps it), so
+            // the planes stay parallel along the ruling and the wall between the two rulings
+            // is the radial plane strip, exact (the pin's ruled wall between them, PF2018).
+            (Some(_), Some(_)) => {
+                let old = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
+                    Some(Surface::Cylinder(c)) => Some(c),
+                    _ => None,
+                };
+                let new = |f: FaceId| match self.new.get(&f) {
+                    Some(Surface::Cylinder(c)) => Some(c),
+                    Some(_) => None,
+                    None => old(f),
+                };
+                match (old(a), old(b), new(a), new(b)) {
+                    (Some(oa), Some(ob), Some(na), Some(nb)) => {
+                        self.one_cylinder(oa, ob) && self.coaxial(oa, na) && self.coaxial(oa, nb)
+                    }
+                    _ => false,
+                }
+            }
         }
+    }
+
+    /// Whether the cylinders `a` and `b` share their axis (parallel over their reach, and
+    /// `b`'s origin on `a`'s axis).
+    fn coaxial(&self, a: &Cylinder, b: &Cylinder) -> bool {
+        let (o, z) = (a.frame().origin(), *a.frame().z());
+        let off = b.frame().origin() - o;
+        let reach = a.radius().mm() + b.radius().mm() + off.length();
+        z.cross(*b.frame().z()).length() * reach <= self.tol && off.cross(z).length() <= self.tol
+    }
+
+    /// Whether the cylinders `a` and `b` are one cylinder: coaxial, of one radius and sense.
+    fn one_cylinder(&self, a: &Cylinder, b: &Cylinder) -> bool {
+        self.coaxial(a, b)
+            && (a.radius().mm() - b.radius().mm()).abs() <= self.tol
+            && a.sense() == b.sense()
     }
 
     /// Whether the planes `a` and `b` are one plane over the edge `at`.
@@ -1516,19 +1557,32 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         let run = [curve.point(interval.min()), curve.point(interval.max())];
-        let (Some(a), Some(b)) = (plane(self.surface_of(s0)?), plane(self.surface_of(s1)?)) else {
-            return Ok(None);
-        };
-        // The side pieces are one plane over the fourth edge, and the wall meets it along
-        // that edge's line.
-        if !self.one_plane(a, b, run) {
-            return Ok(None);
-        }
         let old = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-        let line = match wall {
-            Wall::Plane(w) => self.planes_line(a, w, at),
-            Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
-            Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
+        let (sa, sb) = (self.surface_of(s0)?, self.surface_of(s1)?);
+        let line = match (plane(sa), plane(sb), sa, sb) {
+            // The side pieces are one plane over the fourth edge, and the wall meets it along
+            // that edge's line.
+            (Some(a), Some(b), _, _) => {
+                if !self.one_plane(a, b, run) {
+                    return Ok(None);
+                }
+                match wall {
+                    Wall::Plane(w) => self.planes_line(a, w, at),
+                    Wall::Band(axis, r) => self.wall_ruling(axis, r, a, planes, old),
+                    Wall::Slid(axis) => self.slid_ruling(axis, a, planes, old),
+                }
+            }
+            // Or one cylinder split along a ruling (the fourth edge), its axis along a plane
+            // wall: the wall meets it in that ruling, on the old vertex's side of the axis
+            // (a disk piece moved on a cylinder whose side is split along rulings, PF2018).
+            (_, _, Surface::Cylinder(c), Surface::Cylinder(d)) if self.one_cylinder(c, d) => {
+                let Wall::Plane(w) = wall else {
+                    return Ok(None);
+                };
+                let axis = (c.frame().origin(), *c.frame().z());
+                self.wall_ruling(axis, c.radius().mm(), w, planes, old)
+            }
+            _ => return Ok(None),
         };
         let Some(line) = line else {
             return Ok(None);
