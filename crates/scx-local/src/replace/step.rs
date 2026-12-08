@@ -81,6 +81,18 @@
 //!   the radial plane strip. A disk piece's split line whose ends lie on side pieces of one
 //!   cylinder ends in the ruling where its plane wall meets that cylinder.
 //!
+//! - Or the edge is an open arc of a circle about the axis between two pieces of one cylinder
+//!   (a notch cut off a cylinder's side, PF2019), the new surfaces coaxial cylinders: the
+//!   rails are the arc at each new radius and the wall the plane annulus sector between them
+//!   (the pin's ruled wall between the two offset arcs, exact). Each end is a corner (the
+//!   ruling step up the notch's side, between the same faces) or a mitre (a ruling step from
+//!   one of its faces, or another such arc, and the edge between their other faces, with at
+//!   most one face's own edge, a seam, which goes to the new vertex unless it is the shared
+//!   face's); its corners are the old end carried radially onto each new cylinder, where the
+//!   two walls' line (both planes through that radial line) meets them. A corner's two steps
+//!   keep their edges with the face that moves where only one does, else with the face of
+//!   smaller id.
+//!
 //! - Or the edge is an open arc of a circle in the two faces' plane, both faces planes before
 //!   and after (an imprinted circle crossing a block's edge, PF1944). The pin rules its wall
 //!   between the two offset arcs; here it is closed form: the rails are the circle carried
@@ -374,6 +386,32 @@ impl Straight {
     }
 }
 
+/// A step's faces and its wall plane (a point and its normal), [`Work::plane_wall`].
+type PlaneWall = ([FaceId; 2], (Point3, Vec3));
+
+/// A cylinder arc step's end ([`Work::cyl_arc_step`]): a corner onto the step across `x`, or a
+/// mitre onto the step across `x` (sharing face `g`, its other face `h`) with the mitre `y`
+/// and a face's own edge `own` that goes to the new vertex.
+enum ArcEnd {
+    Corner(EdgeId),
+    Mitre {
+        x: EdgeId,
+        y: EdgeId,
+        g: FaceId,
+        h: FaceId,
+        own: Option<EdgeId>,
+    },
+}
+
+/// An open arc between two pieces of one cylinder ([`Work::cyl_arc`]): its faces as its
+/// fins run, the circle and interval, and each face's new radius.
+struct CylArc {
+    faces: [FaceId; 2],
+    circle: Circle,
+    interval: Extent1d,
+    radii: [Length; 2],
+}
+
 /// An arc's rails: its circle or ellipse `c` (over `interval`) carried along the axis onto
 /// each face's new plane `planes` (module docs), and the second rail's interval between the
 /// corners `low`; `None` where a rail cannot be made.
@@ -591,6 +629,10 @@ impl Work<'_, '_> {
                 continue;
             }
             let Some(mut st) = self.straight(e)? else {
+                // An arc between pieces of one cylinder (PF2019).
+                if let Some(step) = self.cyl_arc_step(e)? {
+                    out.push(step);
+                }
                 continue;
             };
             // A mitre end keeps the edge with the face the two steps share; a corner end
@@ -605,7 +647,10 @@ impl Work<'_, '_> {
                     break;
                 }
             }
-            if !shared && st.faces[1] < st.faces[0] && self.at_corner(e, ends, st.faces)? {
+            if !shared
+                && self.at_corner(e, ends, st.faces)?
+                && self.corner_order(st.faces) != st.faces
+            {
                 st = st.swapped();
             }
             let Some(wall) = st.wall() else {
@@ -760,12 +805,10 @@ impl Work<'_, '_> {
         faces: [FaceId; 2],
     ) -> Result<Option<FaceId>, LocalError> {
         let body = self.body;
-        let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let others: Vec<EdgeId> = vx
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|&x| x != e)
-            .collect();
+        let (others, own) = self.at_vertex(e, v)?;
+        if own.len() > 1 {
+            return Ok(None);
+        }
         let [x, y] = others[..] else {
             return Ok(None);
         };
@@ -789,7 +832,9 @@ impl Work<'_, '_> {
             if !(fy.contains(&h) && fy.contains(&k)) || plane(self.surface_of(h)?).is_some() {
                 continue;
             }
-            if self.straight(x)?.is_some_and(|s| s.faces.contains(&g)) {
+            if self.straight(x)?.is_some_and(|s| s.faces.contains(&g))
+                || self.cyl_arc(x)?.is_some_and(|c| c.faces.contains(&g))
+            {
                 return Ok(Some(g));
             }
         }
@@ -1283,12 +1328,17 @@ impl Work<'_, '_> {
     ) -> Result<Option<End>, LocalError> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
-        let others: Vec<EdgeId> = vx
-            .edges()
-            .map(scx_brep::Edge::id)
-            .filter(|&x| x != e)
-            .collect();
-        if let [x, y, z] = others[..] {
+        // A face's own edge here (a cylinder's seam) is passed over at a mitre only: it
+        // stays with the vertex on the shared face, else it goes to the new vertex.
+        let (others, own) = self.at_vertex(e, v)?;
+        let own = match own[..] {
+            [] => None,
+            [o] if self.mitre_shared(e, v, faces)? == Some(faces[0]) => Some(o),
+            _ => return Ok(None),
+        };
+        if own.is_none()
+            && let [x, y, z] = others[..]
+        {
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
         if let [x] = others[..] {
@@ -1330,16 +1380,24 @@ impl Work<'_, '_> {
             let Wall::Plane(wall) = wall else {
                 return Ok(None);
             };
-            let Some(other) = self.straight(first)? else {
+            let Some((_, w)) = self.plane_wall(first)? else {
                 return Ok(None);
             };
-            let other = if other.faces[0] == g0 {
-                other
-            } else {
-                other.swapped()
-            };
-            let Some(Wall::Plane(w)) = other.wall() else {
-                return Ok(None);
+            // The own edge goes to the new vertex unless it is the shared face's.
+            let lowered = match own {
+                Some(o) => {
+                    let fs: BTreeSet<FaceId> = body
+                        .edge(o)
+                        .into_iter()
+                        .flat_map(|x| x.fins().map(|f| f.face))
+                        .collect();
+                    match fs.first() {
+                        Some(&f) if f == g0 => None,
+                        Some(&f) if f == g1 || f == s => Some(o),
+                        _ => return Ok(None),
+                    }
+                }
+                None => None,
             };
             let Some(line) = self.planes_line(w, wall, at) else {
                 return Ok(None);
@@ -1353,11 +1411,14 @@ impl Work<'_, '_> {
                 side: s,
                 second,
                 between: [first, second],
-                lowered: None,
+                lowered,
                 mitre: Some(first),
                 high,
                 low,
             }));
+        }
+        if own.is_some() {
+            return Ok(None);
         }
         // The side's line with the wall, met with each face's new plane.
         let Some(line) = self.side_line(self.surface_of(s)?, wall, planes, at, vx.point()) else {
@@ -1406,6 +1467,267 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// The edges at `v` other than `e`: those between two faces, and each face's own edges
+    /// there (all its fins on one face, a cylinder's seam).
+    fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut rest = Vec::new();
+        let mut own = Vec::new();
+        for x in vx.edges() {
+            let id = x.id();
+            if id == e || rest.contains(&id) || own.contains(&id) {
+                continue;
+            }
+            let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
+            if fs.len() == 1 {
+                own.push(id);
+            } else {
+                rest.push(id);
+            }
+        }
+        Ok((rest, own))
+    }
+
+    /// The faces of the step across `x` and its wall, where that wall is a plane: a straight
+    /// step's plane through the edge, or a cylinder arc's plane of its circle. `None` for any
+    /// other edge.
+    fn plane_wall(&self, x: EdgeId) -> Result<Option<PlaneWall>, LocalError> {
+        if let Some(st) = self.straight(x)? {
+            return Ok(match st.wall() {
+                Some(Wall::Plane(w)) if st.arc.is_none() => Some((st.faces, w)),
+                _ => None,
+            });
+        }
+        Ok(self.cyl_arc(x)?.map(|c| {
+            let f = *c.circle.frame();
+            (c.faces, (f.origin(), *f.z()))
+        }))
+    }
+
+    /// The order a corner's two steps keep their faces in (module docs): the face that moves
+    /// first where only one of them does, else the face of smaller id.
+    fn corner_order(&self, [a, b]: [FaceId; 2]) -> [FaceId; 2] {
+        match (self.new.contains_key(&a), self.new.contains_key(&b)) {
+            (true, false) => [a, b],
+            (false, true) => [b, a],
+            _ if b < a => [b, a],
+            _ => [a, b],
+        }
+    }
+
+    /// The open arc `e` between two pieces of one cylinder (PF2019, module docs): a circle
+    /// square to the axis, centred on it, of the cylinder's radius, whose faces' new surfaces
+    /// are cylinders about the same axis of radii apart. `None` for any other edge.
+    fn cyl_arc(&self, e: EdgeId) -> Result<Option<CylArc>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+        let ends = edge.geometry().ends;
+        let EdgeShape::Curve {
+            curve: Curve::Circle(circle),
+            interval,
+        } = &edge.geometry().shape
+        else {
+            return Ok(None);
+        };
+        if ends[0] == ends[1] {
+            return Ok(None);
+        }
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let [f0, f1] = fins[..] else {
+            return Ok(None);
+        };
+        if f0 == f1 {
+            return Ok(None);
+        }
+        let cyl = |s: Option<&Surface>| match s {
+            Some(Surface::Cylinder(c)) => Some(*c),
+            _ => None,
+        };
+        let old = |f: FaceId| cyl(body.face(f).map(scx_brep::Face::surface));
+        let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
+            return Ok(None);
+        };
+        let (Some(n0), Some(n1)) = (
+            cyl(Some(self.surface_of(f0)?)),
+            cyl(Some(self.surface_of(f1)?)),
+        ) else {
+            return Ok(None);
+        };
+        let frame = *circle.frame();
+        let (o, z) = (o0.frame().origin(), *o0.frame().z());
+        let off = frame.origin() - o;
+        let reach = circle.radius().mm() + off.length();
+        if !self.one_cylinder(&o0, &o1)
+            || !self.coaxial(&o0, &n0)
+            || !self.coaxial(&o0, &n1)
+            || frame.z().cross(z).length() * reach > self.tol
+            || off.cross(z).length() > self.tol
+            || (circle.radius().mm() - o0.radius().mm()).abs() > self.tol
+            || (n0.radius().mm() - n1.radius().mm()).abs() <= self.tol
+        {
+            return Ok(None);
+        }
+        Ok(Some(CylArc {
+            faces: [f0, f1],
+            circle: *circle,
+            interval: *interval,
+            radii: [n0.radius(), n1.radius()],
+        }))
+    }
+
+    /// The step across the cylinder arc `e` ([`Self::cyl_arc`]), its wall the plane annulus
+    /// sector between the old circle at each face's new radius (the pin's ruled wall between
+    /// the two offset arcs, exact). Each end is a corner (one other edge, a step with a plane
+    /// wall between the same faces) or a mitre (a step with a plane wall from one of the
+    /// faces, and the edge between its other face and the arc's other face, with at most one
+    /// face's own edge besides); its corners are the old end carried radially onto each new
+    /// cylinder, where both walls (planes through the axis's radial line there) meet them.
+    /// `None` for any other end, or ends wanting the faces in different orders.
+    fn cyl_arc_step(&self, e: EdgeId) -> Result<Option<Step>, LocalError> {
+        let body = self.body;
+        let Some(ca) = self.cyl_arc(e)? else {
+            return Ok(None);
+        };
+        let ends = body
+            .edge(e)
+            .ok_or_else(|| absent(e.into()))?
+            .geometry()
+            .ends;
+        let faces_of = |x: EdgeId| -> BTreeSet<FaceId> {
+            body.edge(x)
+                .map_or_else(BTreeSet::new, |ed| ed.fins().map(|f| f.face).collect())
+        };
+        let pair = BTreeSet::from(ca.faces);
+        let mut shapes = Vec::with_capacity(2);
+        let mut order: Option<[FaceId; 2]> = None;
+        for &v in &ends {
+            let (rest, own) = self.at_vertex(e, v)?;
+            let (shape, want) = match (&rest[..], &own[..]) {
+                ([x], []) => {
+                    if faces_of(*x) != pair || self.plane_wall(*x)?.is_none() {
+                        return Ok(None);
+                    }
+                    (ArcEnd::Corner(*x), self.corner_order(ca.faces))
+                }
+                ([p, q], own) if own.len() <= 1 => {
+                    let mut found = None;
+                    for (x, y) in [(*p, *q), (*q, *p)] {
+                        let Some((fx, _)) = self.plane_wall(x)? else {
+                            continue;
+                        };
+                        let shared: Vec<FaceId> =
+                            fx.iter().copied().filter(|f| pair.contains(f)).collect();
+                        let [g] = shared[..] else {
+                            continue;
+                        };
+                        let h = if fx[0] == g { fx[1] } else { fx[0] };
+                        let k = if ca.faces[0] == g {
+                            ca.faces[1]
+                        } else {
+                            ca.faces[0]
+                        };
+                        if faces_of(y) == BTreeSet::from([h, k]) {
+                            found = Some((x, y, g, h, k));
+                            break;
+                        }
+                    }
+                    let Some((x, y, g, h, k)) = found else {
+                        return Ok(None);
+                    };
+                    let own = match own {
+                        [o] => {
+                            let fs = faces_of(*o);
+                            if fs == BTreeSet::from([g]) {
+                                None
+                            } else if fs == BTreeSet::from([h]) || fs == BTreeSet::from([k]) {
+                                Some(*o)
+                            } else {
+                                return Ok(None);
+                            }
+                        }
+                        _ => None,
+                    };
+                    (ArcEnd::Mitre { x, y, g, h, own }, [g, k])
+                }
+                _ => return Ok(None),
+            };
+            if order.is_some_and(|o| o != want) {
+                return Ok(None);
+            }
+            order = Some(want);
+            shapes.push((v, shape));
+        }
+        let Some(faces) = order else {
+            return Ok(None);
+        };
+        let radius = |f: FaceId| {
+            if f == ca.faces[0] {
+                ca.radii[0]
+            } else {
+                ca.radii[1]
+            }
+        };
+        let (r0, r1) = (radius(faces[0]), radius(faces[1]));
+        let frame = *ca.circle.frame();
+        let o = frame.origin();
+        let mut out = Vec::with_capacity(2);
+        for (v, shape) in shapes {
+            let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+            let Some(out_dir) = (p - o).normalized() else {
+                return Ok(None);
+            };
+            let (high, low) = (o + *out_dir * r0.mm(), o + *out_dir * r1.mm());
+            out.push(match shape {
+                ArcEnd::Corner(x) => End {
+                    v,
+                    side: faces[1],
+                    second: x,
+                    between: [x, x],
+                    lowered: None,
+                    mitre: Some(x),
+                    high,
+                    low,
+                },
+                ArcEnd::Mitre { x, y, g, h, own } => {
+                    debug_assert_eq!(g, faces[0]);
+                    End {
+                        v,
+                        side: h,
+                        second: y,
+                        between: [x, y],
+                        lowered: own,
+                        mitre: Some(x),
+                        high,
+                        low,
+                    }
+                }
+            });
+        }
+        let [a, b] = out[..] else {
+            return Ok(None);
+        };
+        let rail = |r: Length| {
+            Circle::new(frame, r, ca.circle.sense())
+                .ok()
+                .map(Curve::Circle)
+        };
+        let (Some(c0), Some(c1)) = (rail(r0), rail(r1)) else {
+            return Ok(None);
+        };
+        Ok(Some(Step {
+            edge: e,
+            faces,
+            kind: Kind::Open(
+                [a, b],
+                Some(Rails {
+                    curves: [c0, c1],
+                    high: ca.interval,
+                    low: ca.interval,
+                }),
+            ),
+        }))
+    }
+
     /// The corner end `v` (module docs) of the straight step across `e` (faces `faces`, new
     /// planes `planes`, wall `wall`): its one other edge `x` a straight step between the same
     /// faces, whose wall plane meets this one's along a line; the corners are where that line
@@ -1422,20 +1744,12 @@ impl Work<'_, '_> {
         let Wall::Plane(w) = wall else {
             return Ok(None);
         };
-        let Some(other) = self.straight(x)? else {
+        let Some((theirs, wx)) = self.plane_wall(x)? else {
             return Ok(None);
         };
-        let other = if other.faces[0] == faces[0] {
-            other
-        } else {
-            other.swapped()
-        };
-        if other.faces != faces || other.arc.is_some() {
+        if BTreeSet::from(theirs) != BTreeSet::from(faces) {
             return Ok(None);
         }
-        let Some(Wall::Plane(wx)) = other.wall() else {
-            return Ok(None);
-        };
         let Some(line) = self.planes_line(wx, w, at) else {
             return Ok(None);
         };
@@ -1805,6 +2119,9 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
             if !x.corner() {
                 rewire(draft, x.v, w, Some(x.second))?;
             }
+            if let Some(m) = x.lowered {
+                rewire(draft, x.v, w, Some(m))?;
+            }
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
             mitres.insert(x.v, (w, up));
@@ -2156,6 +2473,17 @@ fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Surface, Local
     let normal = t.cross(a.low - a.high);
     // An ellipse's wall: the first rail slid onto the second, over both rails' intervals,
     // facing the loop's normal ([`slid_wall`]).
+    // Rails of one plane and different radii (an arc between pieces of one cylinder): the
+    // plane annulus sector between them, facing the loop's normal.
+    if let [Curve::Circle(h), Curve::Circle(l)] = &r.curves
+        && h.radius() != l.radius()
+    {
+        let z = *h.frame().z();
+        let z = if normal.dot(z) >= 0.0 { z } else { -z };
+        let frame =
+            Frame::new(h.frame().origin(), z, *h.frame().x()).ok_or_else(|| absent(edge.into()))?;
+        return Ok(Surface::Plane(Plane::new(frame)));
+    }
     let Curve::Circle(high) = rail else {
         let flip = g.cross(a.low - a.high).dot(normal) < 0.0;
         return slid_wall(rail, r.high.union(r.low), a.low - a.high, flip, edge);
