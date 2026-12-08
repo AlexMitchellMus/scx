@@ -1222,6 +1222,22 @@ Main refused all four (`TopologyChanges`), so no case got slower. The closed blo
 
 **Ideas left:** (1) the wall is an exact extrusion: a closed-form cross test of a ruled net between a curve carried along a direction and the planes it stands on (its rulings along the planes' normal) would skip the enclosures; (2) as SD190, narrow the pairs the gate reads to the faces the step made and their neighbours.
 
+### A foot box along a patch's side narrowed about its feet (ledger-num-2 slice 1, 2026-12-08, SD197)
+
+scx `area-ledger-num2-1` against main, user-mode instructions on one pinned core, the scx-surface test program filtered to each test. `Search::feet` proves again, over `foot_along`, every piece of t whose foot box leaves the patch's clip (row PF2009: three proved feet and one more Krawczyk proof per such piece). The nurbs_hits tests without the new one: 35.85G -> 36.88G (+2.9%). lb56's rail against the inner wall: 101.66G (Undecided) -> 8.51G (decided).
+
+| Test | main | branch | Ratio |
+|---|---|---|---|
+| a_circle_grazing_an_oblique_cylinder_within_tol_touches_it_once | 16.87G | 17.66G | 1.05 |
+| a_circle_grazing_the_cylinder_on_its_edge_touches_it_once | 296M | 341M | 1.15 |
+| a_line_tangent_to_the_cylinder_touches_it_once | 332M | 435M | 1.31 |
+| a_line_along_a_straight_side_of_degree_two_and_past_it_overlaps_it_there | 65M | 97M | 1.49 |
+| a_line_on_a_patch_up_to_its_crease_overlaps_it_to_the_crease | 46M | 80M | 1.75 |
+| a_line_whose_feet_run_to_the_side_of_their_box_crosses_a_thread_band | 49M | 87M | 1.78 |
+| a_line_beside_a_straight_side_of_degree_two_is_no_overlap | 23M | 43M | 1.92 |
+
+**Ideas left:** (1) narrow only the pieces whose `delta` the old box leaves undecided (neither far nor near), so pieces that the old box already decides skip it; (2) carry each piece's narrowed box down to its halves, so it is proved once rather than once per level.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were
