@@ -476,6 +476,26 @@ trait Field {
     ) -> Result<(Bracket, Self::Mark), Short> {
         self.at(t, budget, stop)
     }
+    /// A point `t` strictly between the evaluated points `a` and `b` shown by less work than
+    /// [`Field::between`] to be at most `floor`, the largest lower end the search has seen:
+    /// a bracket of `d` there with its upper end at most `floor` (its lower end is then no
+    /// use to the search), and a mark the piece bounds may use; `None` where the field has no
+    /// such shortcut or could not show it. Taking it never moves the search's lower end
+    /// ([`Field::between`]'s lower end there is at most the distance, so at most `floor`,
+    /// too) and never raises its upper end (`floor` is under it already); only the marks,
+    /// and so the piece bounds after, may differ, each still a bound (row SD157, ruled
+    /// 12-07 (2): decisions and geometry the same, recorded brackets may move).
+    fn under(
+        &self,
+        _t: f64,
+        _a: (f64, Self::Mark),
+        _b: (f64, Self::Mark),
+        _floor: f64,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
+        Ok(None)
+    }
 }
 
 /// A field searched through a borrow ([`search_from`]'s callers keep theirs).
@@ -502,6 +522,17 @@ impl<F: Field> Field for &F {
         stop: &Stop,
     ) -> Result<(Bracket, Self::Mark), Short> {
         (**self).between(t, a, b, budget, stop)
+    }
+    fn under(
+        &self,
+        t: f64,
+        a: (f64, Self::Mark),
+        b: (f64, Self::Mark),
+        floor: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Bracket, Self::Mark)>, Short> {
+        (**self).under(t, a, b, floor, budget, stop)
     }
 }
 
@@ -691,9 +722,17 @@ impl<F: Field> Search<F> {
                 continue;
             }
             stop.check().map_err(|_| undecided(Short::Stopped))?;
-            let (bm, mark) = field
-                .between(m, p.a, p.b, budget, stop)
-                .map_err(undecided)?;
+            // A middle shown cheaply to be within the largest lower end raises neither end
+            // of the bracket, so it needs no full evaluation ([`Field::under`]).
+            let (bm, mark) = match field
+                .under(m, p.a, p.b, lower.0, budget, stop)
+                .map_err(undecided)?
+            {
+                Some(got) => got,
+                None => field
+                    .between(m, p.a, p.b, budget, stop)
+                    .map_err(undecided)?,
+            };
             if bm.lower > lower.0 {
                 *lower = (bm.lower, m);
             }
