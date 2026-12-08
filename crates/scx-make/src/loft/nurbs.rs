@@ -48,24 +48,36 @@ pub(super) fn walled(
     apex: Option<Point3>,
     gap: f64,
 ) -> Result<(CompatibleCurves<3>, usize), LoftError> {
-    match joins {
-        Some(joins) => runs(placed, joins, apex, gap),
-        None => Ok((
-            curves(placed, apex)?,
-            placed.first().map_or(0, |p| p.pieces.len()),
-        )),
+    let (out, count) = written(placed, joins, apex, gap)?;
+    Ok((CompatibleCurves::from_curves(&out)?, count))
+}
+
+/// The sections as [`walled`] writes them before they are made compatible: each on its own
+/// knots (a drafted end's rider is built on them, [`draft`](super::draft)). And how many
+/// walls there are.
+pub(super) fn written(
+    placed: &[Placed],
+    joins: Option<&[bool]>,
+    apex: Option<Point3>,
+    gap: f64,
+) -> Result<(Vec<NurbsCurve<3>>, usize), LoftError> {
+    if let Some(joins) = joins {
+        return runs(placed, joins, apex, gap);
     }
+    let mut out = plain(placed)?;
+    out.extend(tip(out.last(), apex)?);
+    Ok((out, placed.first().map_or(0, |p| p.pieces.len())))
 }
 
 /// The closed sections as [`curves`] writes them, with their pieces in the runs `joins` gives: run
-/// `j` of every section on `[j, j + 1]` ([`section_runs`]). And how many runs there are. Pieces
-/// meet within `gap`.
-pub(super) fn runs(
+/// `j` of every section on `[j, j + 1]` ([`section_runs`]), each on its own knots. And how many
+/// runs there are. Pieces meet within `gap`.
+fn runs(
     placed: &[Placed],
     joins: &[bool],
     apex: Option<Point3>,
     gap: f64,
-) -> Result<(CompatibleCurves<3>, usize), LoftError> {
+) -> Result<(Vec<NurbsCurve<3>>, usize), LoftError> {
     let sections = placed
         .iter()
         .map(|p| {
@@ -82,7 +94,7 @@ pub(super) fn runs(
         .map(|r| whole(r.into_iter().map(|r| r.curve), true, gap))
         .collect::<Result<Vec<_>, _>>()?;
     out.extend(tip(out.last(), apex)?);
-    Ok((CompatibleCurves::from_curves(&out)?, count))
+    Ok((out, count))
 }
 
 fn plain(placed: &[Placed]) -> Result<Vec<NurbsCurve<3>>, LoftError> {

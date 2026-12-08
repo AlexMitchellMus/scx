@@ -35,7 +35,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, Edge, EdgeShape};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
 use scx_curve::{Curve, PropertyError, ShapeCheck, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -49,6 +49,19 @@ use crate::trims::faces_tangent;
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
 pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
+    run_on(body, None, false, budget, stop)
+}
+
+/// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
+/// finding ([`ShapeCheck::failures`]: one per run for tests 12 and 14), not only the first
+/// (`crate::shapes`, the cusp heal's reading).
+pub(crate) fn run_on(
+    body: &Brep,
+    only: Option<&[EdgeId]>,
+    every: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let res = body.resolution();
     let mut out = Found {
         list: Vec::new(),
@@ -56,6 +69,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
     };
     let edges: Vec<(Edge<'_>, &Arc<NurbsCurve<3>>, Extent1d)> = body
         .edges()
+        .filter(|e| only.is_none_or(|o| o.contains(&e.id())))
         .filter_map(|e| match e.shape() {
             EdgeShape::Curve {
                 curve: Curve::Nurbs(c),
@@ -91,6 +105,28 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
                 .map(|(end, t)| end == t && faces_tangent(edge, t)),
             res,
         };
+        if every {
+            match check.failures(&mut sub, stop) {
+                Ok(all) => out
+                    .list
+                    .extend(all.into_iter().map(|(test, at)| Finding::CurveShape {
+                        edge: id,
+                        test,
+                        at,
+                    })),
+                Err(PropertyError::Stopped) => return Err(CheckError::Cancelled),
+                Err(PropertyError::Exhausted(_)) => out.undecided.push(Undecided::CurveShape {
+                    edge: id,
+                    open: ShapeOpen::Exhausted,
+                }),
+                Err(cause) => out.undecided.push(Undecided::CurveShape {
+                    edge: id,
+                    open: ShapeOpen::Refused(cause),
+                }),
+            }
+            let _ = budget.charge(sub.used().min(share));
+            continue;
+        }
         match check.run(&mut sub, stop) {
             Ok(ShapeVerdict::Passes) => {}
             Ok(ShapeVerdict::Fails { test, at }) => {

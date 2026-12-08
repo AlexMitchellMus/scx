@@ -2205,3 +2205,71 @@ fn a_sphere_belt_slid_aslant_is_its_closed_form() {
     assert!(solid_regions(&out) >= 3);
     close(volume(&out), truth);
 }
+
+/// The cap of the ball of radius `R = 2` above `y = 1` (rim radius `sqrt 3`, height 1),
+/// revolved about y: its sphere face has a pole at `(0, 2, 0)`.
+fn sphere_cap() -> (Brep, FaceId) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let p = scx_num::vector2d::Point2::new;
+    let rho = 3.0_f64.sqrt();
+    let region = scx_planar::Region::new(
+        vec![
+            scx_planar::Segment::line(p(0.0, 1.0), p(rho, 1.0)),
+            scx_planar::Segment::arc(
+                p(0.0, 0.0),
+                p(rho, 1.0),
+                p(0.0, 2.0),
+                scx_num::frame::Sense::Forward,
+            ),
+            scx_planar::Segment::line(p(0.0, 2.0), p(0.0, 1.0)),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap();
+    let body = scx_make::revolve(&region, &Frame::WORLD, scx_make::Turn::Full, &mut cx)
+        .unwrap()
+        .body;
+    let face = body
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .unwrap()
+        .id();
+    (body, face)
+}
+
+/// A sphere face with a pole slid one way (every point's normal within 60 degrees of the
+/// axis, the slide within 30 of it): the pole is a point of the face's inside the slide
+/// carries off it, so its path lies inside the piece and stands no wall. Each line along
+/// `v` that meets the cap enters through its disc and leaves through its sphere face, so
+/// the sweep adds `L` along it: the union fills the cap, `pi H^2 (3 R - H) / 3 = 5 pi / 3`,
+/// and `L` times the disc's shadow `pi rho^2 cos a`, that is `3 pi v_y`.
+#[test]
+fn a_sphere_cap_with_a_pole_slid_one_way_fills_its_sweep() {
+    let (b, face) = sphere_cap();
+    for v in [Vec3::new(0.0, 3.0, 0.0), Vec3::new(1.0, 4.0, 0.5)] {
+        let out = run(&b, &faces(&[face]), &Motion::Translate(v)).unwrap();
+        let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+        let doc = doc();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            found
+                .list
+                .iter()
+                .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+            "{found:?}"
+        );
+        assert_eq!(solid_regions(&out), 2);
+        close(volume(&out), 5.0 * PI / 3.0 + 3.0 * PI * v.y);
+    }
+    // Slid across the axis the face is cut on its silhouette, which a pole is refused by
+    // name.
+    let across = Motion::Translate(Vec3::new(3.0, 0.0, 0.0));
+    assert_eq!(
+        unsupported(run(&b, &faces(&[face]), &across)),
+        SweepSolidUnsupported::CurvedSlide { face }
+    );
+}

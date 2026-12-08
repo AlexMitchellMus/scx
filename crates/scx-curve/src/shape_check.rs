@@ -169,14 +169,57 @@ impl ShapeCheck {
     ///
     /// The property searches' (the budget, one unit a piece looked at, and the stop).
     pub fn run(&self, budget: &mut Budget, stop: &Stop) -> Result<ShapeVerdict, PropertyError> {
+        self.scan(None, budget, stop)
+    }
+
+    /// Every failure the tests prove, in the pin's order (`AssertValid` with a report list,
+    /// which the pin's cusp heal reads for each test 14 parameter, `heal::curve_cusps`):
+    /// where [`run`](Self::run) answers with the first, this goes on past each, so a test
+    /// read run by run (12, 14) gives one failure per run, and a corner test one per knot.
+    /// An unclamped knot vector (test 1) ends the reading, as the other tests then read
+    /// nothing meaningful. Undecided tests are not listed. Costs what [`run`](Self::run)
+    /// costs on a curve that passes.
+    ///
+    /// # Errors
+    ///
+    /// As [`run`](Self::run).
+    pub fn failures(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<(ShapeTest, f64)>, PropertyError> {
+        let mut all = Vec::new();
+        let _ = self.scan(Some(&mut all), budget, stop)?;
+        Ok(all)
+    }
+
+    /// [`run`](Self::run), or with `all` every failure pushed there and the reading carried
+    /// on past it ([`failures`](Self::failures)).
+    fn scan(
+        &self,
+        mut all: Option<&mut Vec<(ShapeTest, f64)>>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<ShapeVerdict, PropertyError> {
+        // `Some(verdict)` to answer with; `None` when `all` takes the failure and reading goes on
+        let mut fail = |test: ShapeTest, at: f64| match all.as_deref_mut() {
+            Some(list) => {
+                list.push((test, at));
+                None
+            }
+            None => Some(ShapeVerdict::Fails { test, at }),
+        };
         let c = &*self.curve;
         let domain = c.domain();
         let (lo_t, hi_t) = (domain.min(), domain.max());
         if !c.knot_vector().is_clamped() {
-            return Ok(ShapeVerdict::Fails {
-                test: ShapeTest::EndKnots,
-                at: lo_t,
-            });
+            let at = lo_t;
+            return Ok(
+                fail(ShapeTest::EndKnots, at).unwrap_or(ShapeVerdict::Fails {
+                    test: ShapeTest::EndKnots,
+                    at,
+                }),
+            );
         }
         let points: Vec<Point3> = c
             .points()
@@ -208,7 +251,11 @@ impl ShapeCheck {
                     continue;
                 }
                 match within(e, x, EFF_ZERO * (1.0 + e.max_dimension())) {
-                    Some(true) => return Ok(ShapeVerdict::Fails { test, at }),
+                    Some(true) => {
+                        if let Some(v) = fail(test, at) {
+                            return Ok(v);
+                        }
+                    }
                     Some(false) => {}
                     None => note(test, Undecided::AtThreshold),
                 }
@@ -224,7 +271,11 @@ impl ShapeCheck {
                 cuts.push(k);
                 match corner(&curve, k) {
                     Corner::Smooth => {}
-                    Corner::Fails(test) => return Ok(ShapeVerdict::Fails { test, at: k }),
+                    Corner::Fails(test) => {
+                        if let Some(v) = fail(test, k) {
+                            return Ok(v);
+                        }
+                    }
                     Corner::Undecided(test) => note(test, Undecided::Touch { at: k }),
                 }
             }
@@ -250,10 +301,9 @@ impl ShapeCheck {
                 match run.speed_test(tol, size, &breaks, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
-                        return Ok(ShapeVerdict::Fails {
-                            test: ShapeTest::Speed,
-                            at,
-                        });
+                        if let Some(v) = fail(ShapeTest::Speed, at) {
+                            return Ok(v);
+                        }
                     }
                     Some(Verdict::Undecided(why)) => note(ShapeTest::Speed, why),
                 }
@@ -273,20 +323,18 @@ impl ShapeCheck {
                             }
                         }
                         None => {
-                            return Ok(ShapeVerdict::Fails {
-                                test: ShapeTest::Radius,
-                                at,
-                            });
+                            if let Some(v) = fail(ShapeTest::Radius, at) {
+                                return Ok(v);
+                            }
                         }
                     }
                 }
                 match run.radius_test(tol, skip, budget, stop)? {
                     None => {}
                     Some(Verdict::Fails(at)) => {
-                        return Ok(ShapeVerdict::Fails {
-                            test: ShapeTest::Radius,
-                            at,
-                        });
+                        if let Some(v) = fail(ShapeTest::Radius, at) {
+                            return Ok(v);
+                        }
                     }
                     Some(Verdict::Undecided(why)) => note(ShapeTest::Radius, why),
                 }
@@ -298,10 +346,9 @@ impl ShapeCheck {
         if !point_sized(lo, hi, pole_tol) {
             match inner_pole(c, &points, pole_tol) {
                 Pole::At(at) => {
-                    return Ok(ShapeVerdict::Fails {
-                        test: ShapeTest::InnerPoles,
-                        at,
-                    });
+                    if let Some(v) = fail(ShapeTest::InnerPoles, at) {
+                        return Ok(v);
+                    }
                 }
                 Pole::Clear => {}
                 Pole::Undecided => note(ShapeTest::InnerPoles, Undecided::AtThreshold),
