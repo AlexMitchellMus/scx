@@ -4565,6 +4565,119 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
     }
 }
 
+/// Row `PF2059`: `box_diff_cyl` (the 10 mm cube about the origin less the 2.5 mm half-pipe
+/// along `x` in its `+y` side, 5 mm long) with that side `T` the cylinder about `z` of radius
+/// `rr` through `y = 5` at `x = 0`, every edge rounded `r`. At `r` 1.0 the rounds' rails leave
+/// their faces past the pocket's four concave N x N corners on `T` (row `PT67h`), so each
+/// corner is the pin's fill, whose side on `T` lies on the cylinder; it was refused
+/// `concave_nxn_curved_fill`. At `r` 0.5 no rail leaves past `V` (the exact fill): both build,
+/// 925.099808809824 the pin's. At radius 10 and `r` 1.0 both refuse.
+///
+/// The truth: the body is symmetric in the planes `x = 0` and `z = 0`, so its four quarters
+/// have one volume and each face its mirror images. scx keeps both (its quarters agree to 12
+/// digits; this test checks the faces). The pin (303f928276) does not: two
+/// opposite quarters are each 0.1765 mm^3 below the other two at radius 20 (0.1286 at 40,
+/// 0.1028 at 200, 0.1023 at 1000), while on the plane `T` all four agree, so the pin's body
+/// jumps as `T` flattens (docs/12 `concave-nxn-curved-fill-lopsided`). Its whole volume,
+/// 907.074064158101, is therefore not the one to match; four times its larger quarter,
+/// 907.427161043553, is. scx is `1.43e-4` over that: the fill's interior is built in a chart
+/// of `T` where the pin fits a lift of a curve in `T`'s parameters, and the gap shrinks with
+/// `T`'s curvature to the plane's own (per quarter 0.0325 at radius 20, 0.0174 at 40, 0.0109
+/// at 200, 0.0056 at 1000, 0.0051 on the plane), so the bound is `1.5e-4`.
+#[test]
+fn a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill() {
+    let slot = |rr: f64| {
+        let side = cyl([0.0, 5.0 - rr, -6.0], rr, 12.0);
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]),
+            &side,
+            BooleanOp::Intersect,
+        );
+        let pocket = scx_make::cylinder(
+            &Frame::new(
+                Point3::new(-2.5, 5.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap(),
+            mm(2.5),
+            mm(5.0),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap()
+        .body;
+        minus(&b, &pocket)
+    };
+    // (rr, r, the volume to match, its bound): four times the pin's larger quarter at r 1.0,
+    // the pin's whole body at r 0.5
+    for (rr, r, pin, bound) in [
+        (20.0, 1.0, 907.427_161_043_553, 1.5e-4),
+        (20.0, 0.5, 925.099_808_809_824, 1e-4),
+    ] {
+        let b = slot(rr);
+        let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
+        let at = format!("rr {rr} r {r}");
+        let done = blend_body(&b, &[round(&all, r)], &BlendOptions::default())
+            .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+        let doc = Document::default();
+        let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
+        let import = found(scx_check::Scope::Import);
+        assert_eq!(import.class, scx_check::Class::Solid, "{at}");
+        assert!(import.is_clean(), "{at}: {import:?}");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= bound * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+        if r == 1.0 {
+            // newly built: no finding in full; the pairs it leaves undecided (the fills
+            // against their neighbours, as for the plane `T`'s fill on main) are not findings
+            let full = found(scx_check::Scope::Full);
+            assert!(full.list.is_empty(), "{at}: {full:?}");
+            // symmetric in x = 0 and z = 0: each face's mirror images have its area
+            let faces: Vec<(Point3, f64)> = done
+                .faces()
+                .map(|f| {
+                    let pts: Vec<Point3> = f
+                        .loops()
+                        .flat_map(|l| l.uses().map(|u| u.start().point()))
+                        .collect();
+                    let n = pts.len() as f64;
+                    let c = pts.iter().fold(Vec3::new(0.0, 0.0, 0.0), |c, p| {
+                        c + (*p - Point3::new(0.0, 0.0, 0.0))
+                    }) / n;
+                    let a = scx_mass::face_area(
+                        f,
+                        scx_mass::RelAccuracy::new(ACCURACY).unwrap(),
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .value;
+                    (Point3::new(c.x, c.y, c.z), a)
+                })
+                .collect();
+            for &(c, a) in &faces {
+                for m in [Point3::new(-c.x, c.y, c.z), Point3::new(c.x, c.y, -c.z)] {
+                    let twin = faces
+                        .iter()
+                        .find(|(d, _)| (*d - m).length() < 1e-6)
+                        .unwrap_or_else(|| panic!("{at}: no face mirrors the one about {c:?}"));
+                    assert!(
+                        (twin.1 - a).abs() <= 1e-8 * a,
+                        "{at}: {a} and {} at {c:?}",
+                        twin.1
+                    );
+                }
+            }
+        }
+    }
+    let b = slot(10.0);
+    let all: Vec<EdgeId> = b.edges().map(|e| e.id()).collect();
+    assert!(blend_body(&b, &[round(&all, 1.0)], &BlendOptions::default()).is_err());
+}
+
 /// The prism of the cubic Bezier wall from `(5, -5.5)` to `(5, 5.5)` with inner points
 /// `(5 + bulge, -2)`, `(5 + bulge, 2)`, closed by lines at `x = -6`, from `z = -6` to `6`.
 fn cubic_wall(bulge: f64) -> Brep {
@@ -4651,6 +4764,81 @@ fn a_three_two_corner_split_across_the_mixed_passes_builds() {
         assert!(
             (v - pin).abs() <= 1e-5 * pin,
             "{bulge} {k}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// The 10 cube about the origin less an L-step whose wall `T` is the cylinder about the line
+/// `y = cy, z = 0` (along `x`) of radius `r` through `(x, 1, 0)`, rising from `z = 0` to the
+/// cube's top, the step from `x = 0` on (`three_two_split_on_a_curved_t`).
+fn curved_t_step(cy: f64, r: f64) -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let top = 5.5_f64;
+    let ytop = cy + (r * r - top * top).sqrt();
+    let profile = vec![
+        Segment::arc(p(cy, 0.0), p(1.0, 0.0), p(ytop, top), Sense::Forward),
+        Segment::line(p(ytop, top), p(7.0, top)),
+        Segment::line(p(7.0, top), p(7.0, 0.0)),
+        Segment::line(p(7.0, 0.0), p(1.0, 0.0)),
+    ];
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    let on = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let notch = scx_make::extrude(
+        &region,
+        &on,
+        Span::new(mm(0.0), mm(30.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &notch)
+}
+
+/// `a_three_two_corner_split_across_the_mixed_passes_builds` with the step's wall `T` a
+/// cylinder (`curved_t_step`): `K`, the step's floor edge `(x, 1, 0)`, rounded 1, `Eu` the
+/// cube's edge on the floor at `x = 5` sharp, every other edge 0.5. The 3x2 corner at
+/// `V = (5, 1, 0)` falls across BL11's passes with `T` curved, which the pin builds (its probe
+/// at 303f928276: 47 faces, valid).
+#[test]
+fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
+    // (the wall's centre y, its radius, the pin's volume)
+    for (cy, r, pin) in [
+        (-5.0, 6.0, 874.919_134_669_850),
+        (-11.0, 12.0, 885.889_082_107_734),
+    ] {
+        let b = curved_t_step(cy, r);
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        let eu = edge_at(&b, [5.0, 2.796_875, 0.0]).ok().unwrap();
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                e.id() != kk && e.id() != eu && !(fs.len() == 2 && fs[0] == fs[1])
+            })
+            .map(|e| e.id())
+            .collect();
+        let got = blend_body(
+            &b,
+            &[round(&rest, 0.5), round(&[kk], 1.0)],
+            &BlendOptions::default(),
+        );
+        let done = got.unwrap_or_else(|e| panic!("{cy} {r}: {e:?}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{cy} {r}");
+        assert!(f.is_clean(), "{cy} {r}: {f:?}");
+        assert_eq!(done.faces().count(), 47, "{cy} {r}: the pin's face count");
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 1e-5 * pin,
+            "{cy} {r}: {v} against the pin's {pin}"
         );
     }
 }

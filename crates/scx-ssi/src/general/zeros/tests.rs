@@ -500,3 +500,233 @@ fn a_field_zero_along_the_rim_is_a_rim_span() {
     .unwrap();
     assert_eq!(plain, got.chains);
 }
+
+/// A zero leaving the rim (row PF2051): `s (t - 1/2)` vanishes along the rim `u = 0` and on
+/// the line `t = 1/2`, which meets the rim there, a saddle of the field. [`trace_zeros`]
+/// refuses it by name (`AlongRim`); [`trace_zeros_on_rim`] splits toward a node square at
+/// the junction: one chain on `t = 1/2` (within the tolerance) from the node to `u = 1`, and
+/// the rim spans of `u = 0` covering the side but within the tolerance of the junction.
+#[test]
+fn a_zero_leaving_the_rim_is_a_chain_from_a_node() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-6);
+    // s = [0, 1/2, 1] times t - 1/2 = [-1/2, 1/2].
+    let junction = field([[0.0, 0.0], [-0.25, 0.25], [-0.5, 0.5]], 0.0);
+    let plain = trace_zeros(
+        &s,
+        &over,
+        [(over, junction.clone())],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(plain.why, StallWhy::AlongRim);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, junction)],
+        tol,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    // The node square's piece of the rim may come back as a chain within the tolerance
+    // of the junction, on the rim.
+    let (long, rest): (Vec<&ZeroChain>, Vec<&ZeroChain>) = got
+        .chains
+        .iter()
+        .partition(|c| c.verts.iter().any(|(p, _)| p.x > tol.mm()));
+    let [chain] = long.as_slice() else {
+        panic!("{:?}", got.chains);
+    };
+    for (p, _) in rest.iter().flat_map(|c| &c.verts) {
+        assert!(p.x == 0.0 && (p.y - 0.5).abs() <= tol.mm(), "{p:?}");
+    }
+    for (p, _) in &chain.verts {
+        assert!((p.y - 0.5).abs() <= tol.mm(), "{p:?}");
+    }
+    let xs: Vec<f64> = chain.verts.iter().map(|(p, _)| p.x).collect();
+    let (lo, hi) = xs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        });
+    assert!(lo <= tol.mm() && hi == 1.0, "{lo} {hi}");
+    assert!(!got.rims.is_empty());
+    let mut covered = 0.0;
+    for r in &got.rims {
+        assert_eq!(r.side, RimSide::ULow, "{r:?}");
+        assert!(r.strip <= 0.125 * tol.mm(), "{r:?}");
+        covered += r.along.max() - r.along.min();
+    }
+    assert!(covered >= 1.0 - tol.mm() && covered <= 1.0, "{covered}");
+}
+
+/// A ruled field zero along the rim whose rounding there is over the bar (row PF2051):
+/// `s (1 + t)` vanishes along `u = 0` and its Hessian is a saddle everywhere (determinant
+/// `-1`), but with a rounding of `1e-6` the strip it bounds there, `err / max |h|`, is wider
+/// than an eighth of the tolerance, and no split square bounds a narrower one: refused by
+/// name at once, not split toward a node at every point of the edge (which ran out of
+/// budget). Within the bar the same field is the rim span.
+#[test]
+fn a_ruled_field_along_the_rim_over_the_bar_is_refused_at_once() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-6);
+    // s = [0, 1/2, 1] times 1 + t = [1, 2].
+    let ruled = |err| field([[0.0, 0.0], [0.5, 1.0], [1.0, 2.0]], err);
+    let mut budget = Budget::new(10_000);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, ruled(1e-6))],
+        tol,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(got.why, StallWhy::AlongRim);
+    assert!(budget.used() <= 4, "{}", budget.used());
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, ruled(1e-9))],
+        tol,
+        &mut Budget::new(10_000),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(got.chains.is_empty(), "{:?}", got.chains);
+    let [rim] = got.rims.as_slice() else {
+        panic!("{:?}", got.rims);
+    };
+    assert_eq!(rim.side, RimSide::ULow);
+}
+
+/// A zero leaving the rim at a corner of the cell (row PF2051): `s (t - 1 + s / 2)` vanishes
+/// along `u = 0` and on the line `t = 1 - s / 2`, which leaves the rim at the corner `(0, 1)`,
+/// where the quotient off the rim is zero at the edge's end. The chain runs from the corner
+/// (within the tolerance) to `(1, 1/2)`; the rim spans cover the side.
+#[test]
+fn a_zero_leaving_the_rim_at_a_corner_is_a_chain_from_a_node() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-6);
+    // s (t - 1) + s^2 / 2 over (2, 1).
+    let corner = field([[0.0, 0.0], [-0.5, 0.0], [-0.5, 0.5]], 0.0);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, corner)],
+        tol,
+        &mut Budget::new(1_000_000),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    let (long, rest): (Vec<&ZeroChain>, Vec<&ZeroChain>) = got
+        .chains
+        .iter()
+        .partition(|c| c.verts.iter().any(|(p, _)| p.x > tol.mm()));
+    let [chain] = long.as_slice() else {
+        panic!("{:?}", got.chains);
+    };
+    for (p, _) in rest.iter().flat_map(|c| &c.verts) {
+        assert!(p.x == 0.0 && (p.y - 1.0).abs() <= tol.mm(), "{p:?}");
+    }
+    for (p, _) in &chain.verts {
+        assert!((p.y - (1.0 - 0.5 * p.x)).abs() <= tol.mm(), "{p:?}");
+    }
+    let xs: Vec<f64> = chain.verts.iter().map(|(p, _)| p.x).collect();
+    let (lo, hi) = xs
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &x| {
+            (a.min(x), b.max(x))
+        });
+    assert!(lo <= tol.mm() && hi == 1.0, "{lo} {hi}");
+    let mut covered = 0.0;
+    for r in &got.rims {
+        assert_eq!(r.side, RimSide::ULow, "{r:?}");
+        assert!(r.strip <= 0.125 * tol.mm(), "{r:?}");
+        covered += r.along.max() - r.along.min();
+    }
+    assert!(covered >= 1.0 - tol.mm() && covered <= 1.0, "{covered}");
+}
+
+/// A zero leaving the rim at a corner of the cell, where the square is no proved saddle (row
+/// PF2051): `s ((t - 1)(k t - 1) + s / 2)` vanishes along `u = 0` and on an arc leaving the
+/// rim at `t = 1/k` and coming back at the corner `t = 1`. For `k = 3` the arc reaches
+/// `s = 2/3` at `t = 2/3`, and the Hessian is not indefinite over the cell (its determinant
+/// `6s - (6t - 4)^2` is positive by `t = 2/3`), so only the junctions' proof splits it: the
+/// quotient on the edge, `(t - 1)(3t - 1)`, is monotone by each zero and zero at the edge's
+/// end `t = 1`, which `crossed` alone cannot prove. For `k = 2` (out to `s = 1/4`) the inner
+/// junction is also at a halving point, `t = 1/2`, where the pieces either side are one
+/// monotone run. One chain on the arc; the rim spans cover the side.
+#[test]
+fn a_zero_leaving_the_rim_at_a_corner_of_no_saddle_is_split_to_its_node() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-6);
+    for k in [3.0_f64, 2.0] {
+        // s = [0, 1/2, 1] times (t - 1)(k t - 1) = [1, 1 - (k + 1) / 2, 0], plus
+        // s^2 / 2 = [0, 0, 1/2] times [1, 1, 1].
+        let b1 = 1.0 - 0.5 * (k + 1.0);
+        let arc = Bounded {
+            f: Bernstein2::new(
+                2,
+                2,
+                vec![0.0, 0.0, 0.0, 0.5, 0.5 * b1, 0.0, 1.5, b1 + 0.5, 0.5],
+            )
+            .unwrap(),
+            err: 0.0,
+        };
+        let got = trace_zeros_on_rim(
+            &s,
+            &over,
+            [(over, arc)],
+            tol,
+            &mut Budget::new(1_000_000),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let (long, rest): (Vec<&ZeroChain>, Vec<&ZeroChain>) = got
+            .chains
+            .iter()
+            .partition(|c| c.verts.iter().any(|(p, _)| p.x > tol.mm()));
+        let [chain] = long.as_slice() else {
+            panic!("{k}: {:?}", got.chains);
+        };
+        for (p, _) in rest.iter().flat_map(|c| &c.verts) {
+            assert!(p.x == 0.0, "{k}: {p:?}");
+        }
+        let mut far: f64 = 0.0;
+        for (p, _) in &chain.verts {
+            let off = (p.y - 1.0) * (k * p.y - 1.0) + 0.5 * p.x;
+            assert!(
+                p.x <= tol.mm() || off.abs() <= 4.0 * tol.mm(),
+                "{k}: {p:?} {off}"
+            );
+            far = far.max(p.x);
+        }
+        // The arc's farthest point: `(k - 1)^2 / (2 k)`; the chain's vertices reach near it.
+        let top = (k - 1.0) * (k - 1.0) / (2.0 * k);
+        assert!(far > 0.9 * top && far <= top + tol.mm(), "{k}: {far}");
+        let mut covered = 0.0;
+        for r in &got.rims {
+            assert_eq!(r.side, RimSide::ULow, "{k}: {r:?}");
+            assert!(r.strip <= 0.125 * tol.mm(), "{k}: {r:?}");
+            covered += r.along.max() - r.along.min();
+        }
+        assert!(
+            covered >= 1.0 - 2.0 * tol.mm() && covered <= 1.0,
+            "{k}: {covered}"
+        );
+    }
+}

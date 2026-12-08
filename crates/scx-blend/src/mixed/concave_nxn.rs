@@ -88,11 +88,16 @@
 //! the twists the mean of the two fields' (`sm_CreateCoonsSrf`, [`algebra::coons_mean`]).
 //! WR-547 and WR-613 do not run. That face is tangent to the rounds only to the fields' fit,
 //! so its ribs are Sampled ([`Owed::MixedCorner`]). The exact face misses the pin's volume
-//! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`.
+//! there (`box_diff_cyl` r1.0, `6.6e-4`); this one is within `2.4e-5`. On a curved `T`
+//! (row `PF2059`) the side on `T` is the one built in `T`'s chart and composed with its
+//! patch ([`side_on`]), and its field is projected into that patch's tangent planes along
+//! the side's chart curve: the pin's field on `T` (the same planes, the patch being `T`).
+//! The pin's own fill on a curved `T` is lopsided (docs/12
+//! `concave-nxn-curved-fill-lopsided`); this one keeps the body's symmetry.
 //!
 //! A shape outside this (other than three rounds, a `T` neither a plane nor a surface of
 //! revolution (cylinder, cone, sphere, torus), `A` or `B` neither a cylinder, a torus nor a
-//! net round, the pin's fill on a curved `T`) is refused by name.
+//! net round) is refused by name.
 
 use std::sync::Arc;
 
@@ -161,10 +166,6 @@ pub enum ConcaveNxNStep {
         /// `K`'s edge.
         edge: EdgeId,
     },
-    /// A round's rail leaves its face past `V` (row `PT67h`), so the corner's face is the
-    /// pin's fill, and `T` is curved: the fill reads its side in `T`'s own parameters, built
-    /// for a plane `T` only (row `PF1664`).
-    CurvedFill,
     /// `T` is procedural and its definition has no NURBS image over the corner's window
     /// certified within [`T_FIT_AIM`] of the corner's size (the kind's fit stopping past the
     /// aim), or the side leaves the window (row `PF2045`).
@@ -189,7 +190,6 @@ impl ConcaveNxNStep {
             Self::Mate { .. } => "concave_nxn_mate",
             Self::NoRoom => "concave_nxn_no_room",
             Self::ChamferK { .. } => "concave_nxn_chamfer_k",
-            Self::CurvedFill => "concave_nxn_curved_fill",
             Self::TFit => "concave_nxn_t_fit",
             Self::Patch { .. } => "concave_nxn_patch",
         }
@@ -445,10 +445,6 @@ pub(crate) fn corner(
     // where a round's rail leaves past `V` (row `PT67h`) the corner is the pin's fill, whose K
     // side is the line between its ends in K's parameters
     let pin = crate::overflow::leaves_past(body, plan, v);
-    // the pin's fill reads the side in T's own parameters: built on a plane T only
-    if pin && top_plane.is_none() {
-        return Err(refuse(ConcaveNxNStep::CurvedFill));
-    }
     let (s0, s1) = if pin {
         (uk1 - uk0, uk1 - uk0)
     } else {
@@ -495,10 +491,15 @@ pub(crate) fn corner(
                 round(&srf_k).map_err(patch)?,
                 uv_curve(&[k0, k1]).ok_or(table)?,
             )),
+            // T's surface in the side's chart parameters: the plane, or the patch the side
+            // was composed with (row `PF2059`)
             Some((
-                Arc::new(Surface::Plane(
-                    top_plane.ok_or(refuse(ConcaveNxNStep::CurvedFill))?,
-                )),
+                match &top_chart {
+                    TChart::Plane(p) => Arc::new(Surface::Plane(*p)),
+                    TChart::Turn(TurnChart { srf, .. }) | TChart::Own(OwnChart { srf, .. }) => {
+                        round(srf).map_err(patch)?
+                    }
+                },
                 side_t.chart_curve().ok_or(table)?,
             )),
             Some((
