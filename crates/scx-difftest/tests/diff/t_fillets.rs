@@ -421,12 +421,7 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
         // an open sheet is never a case's measured result: no volume truth judges it
         Land::Opened { .. } if c.refusal_expected => Verdict::Missed,
         Land::Refused(_) if c.refusal_expected => Verdict::Met,
-        Land::Refused(w)
-            if c
-                .refusal_accepted
-                .as_deref()
-                .is_some_and(|t| w.contains(t)) =>
-        {
+        Land::Refused(w) if c.refusal_accepted.as_deref().is_some_and(|t| w.contains(t)) => {
             Verdict::Met
         }
         _ => Verdict::None,
