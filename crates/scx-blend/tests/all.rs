@@ -227,6 +227,7 @@ mod tangent_end_any_size;
 mod tangent_rollover;
 mod tangent_round_fit;
 mod tangent_seam_line;
+mod tight_on_wall_edge;
 mod tiny_arc_chamfer;
 mod too_large;
 mod torus_ball_corner;
