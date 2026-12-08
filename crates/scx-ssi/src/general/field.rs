@@ -390,6 +390,9 @@ struct FieldRules<'a> {
     form: &'a Implicit,
     /// The piece's net.
     net: &'a Net,
+    /// The piece's field is `form`'s over `net` as made, not a quotient off a pole or a rim
+    /// nor settled on a flat edge: a square's may be made again about it ([`Rules::about`]).
+    plain: bool,
 }
 
 impl Rules for FieldRules<'_> {
@@ -448,6 +451,22 @@ impl Rules for FieldRules<'_> {
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
         bbox.is_none_or(|b| b.max_length() <= self.floor)
+    }
+
+    /// The field over the square's own net about its middle ([`Implicit::field_about`]):
+    /// the same surfaces' field, its rounding of the square's size. The net is the
+    /// surface's over the square, within its own `delta` of it, as a piece's is.
+    fn about(&self, cell: &Cell<'_, Self>, q: &Square) -> Option<(Bounded, Bounded)> {
+        if !self.plain {
+            return None;
+        }
+        let uv = cell.square_uv(q)?;
+        let net = Net::of(self.ns, &uv)?;
+        let w = net.w.eval(0.5, 0.5);
+        let p = net.h.each_ref().map(|h| h.eval(0.5, 0.5) / w);
+        let g = self.form.field_about(&net, p)?;
+        let wk = net.weight_power(self.form.degree())?;
+        Some((g, wk))
     }
 }
 
@@ -3122,7 +3141,10 @@ pub(super) fn traced(
             Some(g) => g,
             None => form.field(&net).ok_or_else(refuse)?,
         };
+        let err = g.err;
         let g = flat.settle(id, g);
+        // Settling a flat edge raises the bound by what it moved (`flat.rs`).
+        let settled = g.err.to_bits() != err.to_bits();
         let pole_h = at_poles(&uv).find_map(|k| {
             let (h, runs) = off_pole(&g, k)?;
             (runs || run_to(k)).then_some(h)
@@ -3135,6 +3157,7 @@ pub(super) fn traced(
                 .filter(|&k| on_rim.get(k) == Some(&true) && poles.get(k) != Some(&true))
                 .find_map(|k| Some((k, off_rim(&g, k)?)))
         };
+        let off_pole = pole_h.is_some();
         let (g, whole_rim) = match pole_h {
             Some(h) => (h, None),
             None => match rim_h() {
@@ -3155,6 +3178,7 @@ pub(super) fn traced(
             field_slack,
             form: &form,
             net: &net,
+            plain: !settled && !off_pole && whole_rim.is_none(),
         };
         // A piece the screen drops whole has its first square dropped unseen by anything
         // else: charge that square and skip the partials' bounds and the cell, as the
@@ -3250,6 +3274,7 @@ pub(super) fn traced(
             field_slack,
             form: &form,
             net: &net,
+            plain: true,
         };
         let (cell_net, j, d2) = cell_bounds(ns, &uv).ok_or_else(refuse)?;
         let cell = Cell {

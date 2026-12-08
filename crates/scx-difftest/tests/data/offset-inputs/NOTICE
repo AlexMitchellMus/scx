@@ -25,3 +25,17 @@ and height 40 standing on the origin met with the cylinder of radius 30 along y 
 runs through (0, 0, -7.8) (a roof), less the same degree-2 loft as `nurbs_lens`. The cut leaves
 a lens on the loft's spline off the roof's rim over the wall, whose neighbours are two rounds
 meeting in no plane curve, its material outside.
+
+ledger-offset-48 bodies, made the same way:
+- `loft_notch_lens.json.gz`: `sweep::loft` (degree 2, capped) through the circles of radius 10 about
+  (0, 0, 0), 11 about (1, 0, 10) and 10 about (0, 0.5, 20), less the cylinder of radius 4 along y
+  whose axis runs through (-12, 0, 22). The cut leaves a lens off the top rim whose neighbours are
+  the top plane and the loft's spline.
+- `loft_flat_lens.json.gz`: the same loft less the half-space z - x >= 29 (a box turned 45 degrees
+  about y), which leaves a plane lens between the same neighbours.
+- `box_edge_ball_notch.json.gz`: `make_box` from the origin, size 20, less the ball of radius 2
+  about (21, 10, 21). The notch leaves a lens on the top edge along y.
+- `blob_split_side.json.gz`: the closed C1 cubic NURBS blob of `scx-offset`'s step-wall tests
+  (four spans, about the origin) extruded 10 along z, then imprinted by a box above z = 5.
+- `torus_split_off_crest.json.gz`: `make_torus` (major radius 20, minor radius 5, about z)
+  imprinted by a box above z = 2.

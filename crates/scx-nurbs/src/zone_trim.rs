@@ -10,7 +10,8 @@
 //! | `TrimMode::IntervalOnly` | [`NurbsCurve::<3>::zone_range`], [`NurbsCurve::<2>::zone_range`] |
 //! | `TrimMode::Notify`, `TrimMode::Silent` (the same trim) | the trims |
 //! | `trim_with_zone_tol_observed`, `TrimSourceOutcome` | [`ZoneTrimmed::exact`] |
-//! | `knot_within_pole`, `short_end_span_is_pole`, `without_pole_end_spans`, `end_span_is_pole` | private, as named |
+//! | `knot_within_pole` | [`NurbsCurve::pole_free_cut`] (also for a closed curve's cut, its ends counted) |
+//! | `short_end_span_is_pole`, `without_pole_end_spans`, `end_span_is_pole` | private, as named |
 //! | `is_ncrv_degenerate` (`sm_IsNCrvDegenerate`) at the zone tolerance | private `point_sized` |
 //! | `ZONE_TOL_3D / 10`, check test #15's pole tolerance | [`POLE_TOL`] |
 //!
@@ -316,8 +317,8 @@ impl<const D: usize> NurbsCurve<D> {
             }
         }
         if space == Space::Model && self.weights().is_some() {
-            let at_lo = self.knot_within_pole(&knots, lo, self.zone_1d(zone, lo), zone)?;
-            let at_hi = self.knot_within_pole(&knots, hi, self.zone_1d(zone, hi), zone)?;
+            let at_lo = self.knot_within_pole(&knots, lo, zone, false)?;
+            let at_hi = self.knot_within_pole(&knots, hi, zone, false)?;
             if at_hi - at_lo > zero_lo + zero_hi {
                 (lo, hi) = (at_lo, at_hi);
             }
@@ -369,11 +370,28 @@ impl<const D: usize> NurbsCurve<D> {
         }
     }
 
-    /// Where a trim at `t` ends (step 4, the pin's `knot_within_pole`): at an interior knot
-    /// bounding the span of `knots` (distinct) that holds `t`, within `zone_1d` of `t`, whose
-    /// piece to `t` is a pole, the nearer first (the lower on a tie); else at `t`, and at `t`
-    /// on a curve within `zone` of a point.
-    fn knot_within_pole(&self, knots: &[f64], t: f64, zone_1d: f64, zone: f64) -> Result<f64> {
+    /// Where a cut at `t` lands so that it leaves no pole span (step 4's rule, the pin's
+    /// `knot_within_pole`, #2090, #2424): at a knot bounding the span that holds `t`, within
+    /// the zone tolerance `zone` mapped to the parameter at `t`, whose piece to `t` is a pole
+    /// (its control points within [`POLE_TOL`] of its first), the nearer first (the lower on
+    /// a tie); else at `t`, and at `t` on a curve within `zone` of a point. The domain's ends
+    /// count as such knots only where `ends` (a closed curve, whose ends are one point inside
+    /// its loop); the pin's edge trim asks with interior knots alone.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsError::ParameterNotFinite`] for a `t` that is not finite; those of the pole
+    /// test's cut.
+    pub fn pole_free_cut(&self, t: f64, zone: f64, ends: bool) -> Result<f64> {
+        if !t.is_finite() {
+            return Err(NurbsError::ParameterNotFinite { parameter: t });
+        }
+        let knots: Vec<f64> = self.knot_vector().breakpoints().map(|(k, _)| k).collect();
+        self.knot_within_pole(&knots, t, zone, ends)
+    }
+
+    /// [`NurbsCurve::pole_free_cut`] over the distinct `knots`.
+    fn knot_within_pole(&self, knots: &[f64], t: f64, zone: f64, ends: bool) -> Result<f64> {
         let Some(hi_at) = knots.iter().position(|&k| k > t) else {
             return Ok(t);
         };
@@ -387,13 +405,14 @@ impl<const D: usize> NurbsCurve<D> {
             return Ok(t);
         }
         let last_at = knots.len().saturating_sub(1);
-        let lo_end = (lo_at > 0).then_some(lo);
-        let hi_end = (hi_at < last_at).then_some(hi);
+        let lo_end = (ends || lo_at > 0).then_some(lo);
+        let hi_end = (ends || hi_at < last_at).then_some(hi);
         let candidates = if hi - t < t - lo {
             [hi_end, lo_end]
         } else {
             [lo_end, hi_end]
         };
+        let zone_1d = self.zone_1d(zone, t);
         for knot in candidates.into_iter().flatten() {
             if (knot - t).abs() < zone_1d {
                 let piece = self.trimmed(interval(knot.min(t), knot.max(t))?)?;
