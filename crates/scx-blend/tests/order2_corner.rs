@@ -5,8 +5,14 @@
 //! #13775): the first degree from 5 that certifies, else the first that built, owed
 //! [`Owed::ConvexFill`].
 //!
-//! Truth is the pin's run of the same calls (`blend_ordered`, `Blend::Curvature`,
-//! `Corners::Filled`, 2026-12-04): its volumes, printed to nine places, below. At the
+//! The volumes are the pin's run of the same calls (`blend_ordered`, `Blend::Curvature`,
+//! `Corners::Filled`, 2026-12-04) with one change, PF2073: the pin moves each round's section
+//! into the fill at its spoke's speed, past the point where the round's rails meet the other
+//! rails on their faces, and the fill's boundary on a face hooks back across a rail
+//! (`bug:g2-setback-fill-hooks`). scx caps that speed at the rails' room, which on these
+//! corners is below the spoke (the block's: `s - r` = 0.5 r at the default setback 1.5 r), so
+//! every fill here leaves the pin's. Each volume below is scx's, printed to nine places, with the
+//! pin's beside it; the walls of each are checked hook-free (`g2_hook`). At the
 //! default setbacks no degree certifies, in the pin as here (the pin's own
 //! `box_corner_g2_rounds_refused_at_the_default_setbacks`), so each fill is the least degree
 //! that built and is owed its certificate; a certified pick is the unit tests'
@@ -19,7 +25,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Blended, FillError, InsertError, PlanarFillRefusal, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
+
+use crate::g2_hook::{hook_free, walls};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -113,9 +121,9 @@ fn vol(b: &Brep) -> f64 {
         .value
 }
 
-/// A sound solid of one fill, at the pin's volume to its nine places, whose every Sampled
-/// record is the fill's owed certificate.
-fn the_pins(got: &Blended, pin: f64) {
+/// A sound solid of one fill, hook-free on its faces, at `want` to its nine places, whose
+/// every Sampled record is the fill's owed certificate.
+fn the_pins(got: &Blended, want: f64) {
     let b = &got.done.body;
     let d = Document::with_resolution(b.resolution());
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -124,11 +132,9 @@ fn the_pins(got: &Blended, pin: f64) {
     assert_eq!(report.class, Class::Solid, "{report:?}");
     scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
     assert_eq!(got.fills.len(), 1);
+    hook_free(&walls(got), "the corner");
     let v = vol(b);
-    assert!(
-        (v - pin).abs() <= 1e-9 * pin,
-        "{v:.9} against the pin's {pin:.9}"
-    );
+    assert!((v - want).abs() <= 1e-9 * want, "{v:.9} against {want:.9}");
     let kinds: Vec<_> = sampled_warnings(b).into_iter().map(|w| w.kind).collect();
     assert!(!kinds.is_empty());
     for k in kinds {
@@ -149,13 +155,14 @@ fn block_corners() -> [[Point3; 3]; 2] {
     ]
 }
 
-/// The pin's volumes of the block's corner: equal radii 1 and 2, and 1, 2, 3 either way
-/// round (the same body turned).
+/// The volumes of the block's corner: equal radii 1 and 2, and 1, 2, 3 either way round (the
+/// same body turned). The pin's, hooked: 993.918373949, 977.099211982 and 973.120296956
+/// twice, each above scx's.
 const BLOCK: [([f64; 3], f64); 4] = [
-    ([1.0; 3], 993.918_373_949),
-    ([2.0; 3], 977.099_211_982),
-    ([1.0, 2.0, 3.0], 973.120_296_956),
-    ([3.0, 2.0, 1.0], 973.120_296_956),
+    ([1.0; 3], 993.625_968_138),
+    ([2.0; 3], 974.759_965_498),
+    ([1.0, 2.0, 3.0], 970.131_021_686),
+    ([3.0, 2.0, 1.0], 970.131_021_686),
 ];
 
 #[test]
@@ -195,9 +202,10 @@ fn a_concave_g2_corner_is_the_pins_order_2_fill() {
         [p(1.5, 2.0, 2.0), p(2.0, 1.5, 2.0), p(2.0, 2.0, 1.5)],
     ];
     let pins = [
-        ([0.2; 3], 26.022_900_788),
-        ([0.1; 3], 26.006_081_626),
-        ([0.1, 0.2, 0.3], 26.026_879_703),
+        // the pin's, hooked: 26.022900788, 26.006081626 and 26.026879703, each below scx's
+        ([0.2; 3], 26.025_240_035),
+        ([0.1; 3], 26.006_374_032),
+        ([0.1, 0.2, 0.3], 26.029_868_978),
     ];
     for (r, pin) in pins {
         for mids in corners {
@@ -206,22 +214,16 @@ fn a_concave_g2_corner_is_the_pins_order_2_fill() {
     }
 }
 
-/// Radii 0.5, 0.5 and 2: no degree's net stays clear of turning back, which the pin refuses
-/// too ("the setback corner's hole cannot be filled").
+/// Radii 0.5, 0.5 and 2: the pin refuses it, as no degree's net stays clear of turning back
+/// ("the setback corner's hole cannot be filled"). The pin runs two of the rounds 1.71 into
+/// the fill where their rails have room for 0.125 before the other rails' lines; at the room
+/// the least degree's net stays clear and the fill is a sound solid, hook-free (the full check,
+/// nine minutes a corner, found nothing when run 12-08; `bug:g2-setback-fill-hooks`).
 #[test]
-fn a_corner_whose_every_net_turns_back_is_refused_as_the_pin_refuses() {
+fn a_corner_whose_every_net_the_pin_turns_back_is_filled_at_the_rails_room() {
     let body = block();
     for mids in block_corners() {
-        let got = run(&body, mids, [0.5, 0.5, 2.0]);
-        assert!(
-            matches!(
-                got,
-                Err(InsertError::Fill {
-                    cause: FillError::Planar(PlanarFillRefusal::NetTurnsBack),
-                    ..
-                })
-            ),
-            "{got:?}"
-        );
+        let got = run(&body, mids, [0.5, 0.5, 2.0]).unwrap();
+        the_pins(&got, 990.324_082_942);
     }
 }

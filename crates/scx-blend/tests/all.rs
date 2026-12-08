@@ -83,6 +83,7 @@ mod full_roll_over;
 mod full_round;
 mod g2_corner_insert;
 mod g2_corner_truth;
+mod g2_hook;
 mod g2_turn_mitre;
 mod geom;
 mod groove_overflow;
