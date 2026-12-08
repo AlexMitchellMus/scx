@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-2833eb6a15766f8a",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_wider_than_a_counterbore_floor_rolls_on_the_hole_s_sharp_rim"
+  ],
+  "records": "bodies/ddacd95f5c9f8a8a.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

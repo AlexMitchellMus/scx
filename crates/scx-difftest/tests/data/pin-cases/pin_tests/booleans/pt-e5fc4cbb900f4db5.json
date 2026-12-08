@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-e5fc4cbb900f4db5",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_round_ending_on_a_ridge_names_the_largest_ball_along_its_end_faces_crossing"
+  ],
+  "records": "bodies/e42cb4cae3b7b8d8.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

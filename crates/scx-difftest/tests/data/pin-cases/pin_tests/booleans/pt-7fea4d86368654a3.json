@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-7fea4d86368654a3",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::boxes_touching_along_an_edge_union_to_a_closed_body",
+    "solidcore-ops/tests/boolean.rs::two_solids_touching_along_an_edge_survive_a_round_trip_and_booleans"
+  ],
+  "records": "bodies/da4d03f41ed2e864.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

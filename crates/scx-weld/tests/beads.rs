@@ -53,7 +53,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
     Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
-    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between, meet_angle,
+    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between,
+    joints_found_between, meet_angle,
 };
 
 const LEG: f64 = 6.0;
@@ -2453,5 +2454,102 @@ fn a_weld_between_two_parts_runs_on_across_a_split_face() {
             before,
             "{name}: a part changed"
         );
+    }
+}
+
+/// Pin #27265 (`a_weld_stops_where_the_part_under_it_ends`): a web standing on a base and
+/// running 20 past both its ends (y from -20 to 120 on a base 100 long) meets the base along
+/// the stretch of its foot over the base, cut short: one joint 100 long (closed form, to the
+/// zone; the pin to 1e-4) on an edge 140 long, both its ends where the base ends, found in
+/// closed form (owed nothing). A web as long as the base meets it along its whole foot, not
+/// cut short. The faces meet square, and a bead of legs 6 along the joint found is the
+/// triangle over the base's length (the pin's 1e-3), ending with the base (solid at y = 99,
+/// not at 101). In place and with both parts turned by 37 degrees about z and about
+/// (1, 2, 3) and read back from their records; neither part changes.
+#[test]
+fn a_weld_stops_where_the_part_under_it_ends() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let base = turned(&slab([0.0; 3], [100.0, LENGTH, 10.0]), &turn);
+        for (from, to) in [(-20.0, 120.0), (0.0, LENGTH)] {
+            let web = turned(&slab([45.0, from, 10.0], [10.0, to - from, 50.0]), &turn);
+            let side = face_through(&web, at(45.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+            let top = face_through(&base, at(30.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+            let before = [
+                scx_record::encode(&web).unwrap(),
+                scx_record::encode(&base).unwrap(),
+            ];
+            let found = joints_found_between([&web, &base], [side, top], &cx)
+                .unwrap_or_else(|e| panic!("{name} {from}: {e:?}"));
+            let [f] = &found[..] else {
+                panic!("{name} {from}: {found:?}")
+            };
+            let angle = meet_angle([&web, &base], [side, top], &cx)
+                .unwrap()
+                .unwrap();
+            assert!(
+                (angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-9,
+                "{name} {from}: {angle}"
+            );
+            if from < 0.0 {
+                let Some(c) = f.cut_short else {
+                    panic!("{name}: {f:?}")
+                };
+                assert!((c.length - LENGTH).abs() <= zone(), "{name}: {c:?}");
+                assert!((c.edge_length - (to - from)).abs() <= 1e-9, "{name}: {c:?}");
+                assert_eq!(c.ends, [true, true], "{name}");
+                assert_eq!(c.owed, None, "{name}");
+            } else {
+                assert_eq!(f.cut_short, None, "{name}");
+            }
+            let (p, q) = (
+                f.joint.curve.point(f.joint.interval.min()),
+                f.joint.curve.point(f.joint.interval.max()),
+            );
+            let j = line_joint(
+                [0, 1],
+                [side, top],
+                [p.x, p.y, p.z],
+                [q.x, q.y, q.z],
+                [LEG; 2],
+            );
+            let got =
+                run_on(&[&web, &base], &[j]).unwrap_or_else(|e| panic!("{name} {from}: {e:?}"));
+            let [bead] = &got[..] else { panic!("{name}") };
+            assert_eq!(class(&bead.done.body), Class::Solid, "{name} {from}");
+            let v = volume(&bead.done.body);
+            assert!(
+                (v - LEG * LEG / 2.0 * LENGTH).abs() <= 1e-3,
+                "{name} {from}: {v}"
+            );
+            let solid_at = |p: Point3| {
+                let got = scx_bodyq::classify_point(
+                    &bead.done.body,
+                    p,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                match got {
+                    scx_bodyq::PointClass::In(r) => r != scx_brep::RegionId::OUTSIDE,
+                    other => panic!("{name}: {p:?} {other:?}"),
+                }
+            };
+            assert!(solid_at(at(43.0, 99.0, 12.0)), "{name} {from}: inside");
+            assert!(!solid_at(at(43.0, 101.0, 12.0)), "{name} {from}: past");
+            assert_eq!(
+                [
+                    scx_record::encode(&web).unwrap(),
+                    scx_record::encode(&base).unwrap()
+                ],
+                before,
+                "{name} {from}: a part changed"
+            );
+        }
     }
 }

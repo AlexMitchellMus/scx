@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-5249052351402b18",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_seam_band.rs::both_openings_of_a_cross_hole_name_the_fold",
+    "solidcore-ops/tests/blend_seam_band.rs::rounds_past_an_off_centre_cross_holes_fold_name_the_fold"
+  ],
+  "records": "bodies/81d1ce5c66a148b3.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

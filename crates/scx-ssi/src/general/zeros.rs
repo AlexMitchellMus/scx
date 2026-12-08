@@ -1040,6 +1040,21 @@ impl Square {
     }
 }
 
+impl<R: Rules> Cell<'_, R> {
+    /// Which of the square's sides (`s = 0`, `s = 1`, `t = 0`, `t = 1`) lie on the rim of
+    /// the traced extent: past them there is no neighbour square.
+    pub(super) fn rim_sides(&self, q: &Square) -> [bool; 4] {
+        let [s0, s1, t0, t1] = q.grid();
+        let end = 1_u64 << MAX_LEVEL;
+        let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
+        let mut out = [false; 4];
+        for ((o, &on), &rim) in out.iter_mut().zip(&on).zip(&self.rim) {
+            *o = on && rim;
+        }
+        out
+    }
+}
+
 /// How a square is taken.
 enum Class {
     Drop,
@@ -1123,6 +1138,10 @@ pub(super) struct Near {
     /// The coincidence at `uv` is proved. A wide square whose depth is undecided is
     /// answered only with a proved one.
     pub(super) proved: bool,
+    /// The deepest point is on the rim of the traced extent, where a graph square's least
+    /// point has no neighbour (row PF2112): a touch there whose foot lies past the field
+    /// side's extent is no contact of the faces, and is dropped, not refused.
+    pub(super) rim: bool,
 }
 
 /// What the rules' critical test of a square finds.

@@ -1,0 +1,647 @@
+// Written for solidcorex. Apache-2.0.
+//! The walk of a closed form along its curves (research 80 `BL15s`, shared since PF2205): a
+//! closed form gives each of its curves as a point of one angle `t` on one `Way` ([`Walk::at`]),
+//! with the point's uv on both surfaces; the curves are cut at their tangent nodes into pieces,
+//! each walked span by span until the span's bounds ([`Walk::span`]) meet the bar, then clipped
+//! to both extents ([`clip`]) and made a certified polyline branch ([`branch`]). Each form's
+//! module docs give its form and its bounds (`tube`: a ring torus and a cylinder).
+
+use std::sync::Arc;
+
+use scx_curve::Curve2;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::Surface;
+
+use super::Traced;
+use super::traced::{
+    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
+};
+
+use core::f64::consts::TAU;
+
+/// A span is halved at most this often below its first try before the pair is left to the
+/// general method.
+pub(super) const MAX_HALVINGS: u32 = 60;
+
+/// Bisection steps for a crossing of an extent's side or seam.
+pub(super) const CUT_STEPS: u32 = 60;
+
+/// Which curve of a closed form a point is on, by two signs: `sigma` and `s`, `s` zero at a
+/// node where the form reads it so (each form's docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Way {
+    pub(super) sigma: f64,
+    pub(super) s: f64,
+}
+
+impl Way {
+    pub(super) fn side(sigma: f64) -> Self {
+        Self { sigma, s: 1.0 }
+    }
+}
+
+/// A point of a closed form: its angle `t` on its way, the form's own coordinate `w`, the 3D
+/// point, and its STEP angles on both surfaces in the walk's order (unwrapped later).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Pt {
+    pub(super) t: f64,
+    pub(super) way: Way,
+    pub(super) w: f64,
+    pub(super) p: Point3,
+    /// The STEP coordinates on the walk's first surface and on its second.
+    pub(super) st: [f64; 2],
+    pub(super) sk: [f64; 2],
+    /// The point's exact distances to both surfaces (rounding included).
+    pub(super) res: f64,
+    /// The form's own offset (`tube`: `rho - R`), and a bound on how far the point stands
+    /// from the closed form's exact point at its `t` (each form's docs).
+    pub(super) off: f64,
+    pub(super) fe: f64,
+}
+
+/// One stretch of a walk: the walk's angle `beta + side delta` with `delta` from `d0` to
+/// `d1`, on the curve `way`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Seg {
+    pub(super) side: f64,
+    pub(super) way: Way,
+    pub(super) d0: f64,
+    pub(super) d1: f64,
+}
+
+/// A walk's piece: its vertices, and whether it is a closed loop (else node to node).
+pub(super) struct Piece {
+    pub(super) verts: Vec<Pt>,
+    pub(super) closed: bool,
+    /// The node index at each end, for an open piece.
+    pub(super) nodes: [Option<usize>; 2],
+}
+
+/// Bounds of one span: the pcurves' distances from the chord on each surface and the
+/// chord's distance to the intersection.
+pub(super) struct Bounds {
+    pub(super) on: [f64; 2],
+    pub(super) to: f64,
+}
+
+/// A closed form walked along its curves: its points, its curves' way between two points, the
+/// points' uv on both surfaces (the walk's first surface first), their periods and a span's
+/// bounds.
+pub(super) trait Walk {
+    /// The point at the angle `t` on `way`.
+    fn at(&self, t: f64, way: Way) -> Pt;
+    /// The curve between two points of one piece.
+    fn way(&self, a: &Pt, b: &Pt) -> Way;
+    /// `a`'s uv on the walk's first surface and on its second.
+    fn uvs(&self, a: &Pt) -> [Point2; 2];
+    /// The periods of the two surfaces' uv.
+    fn periods(&self) -> [[f64; 2]; 2];
+    /// The bounds of the span from `a` to `b`.
+    fn span(&self, a: &Pt, b: &Pt) -> Bounds;
+    /// The bar every span meets.
+    fn bar(&self) -> f64;
+    /// The angle a stretch's `delta`s are measured from.
+    fn base(&self) -> f64;
+    /// Whether the walk's first surface is the pair's second.
+    fn swapped(&self) -> bool;
+    /// Whether a run's curve is one along which the surfaces touch (its bound is to the
+    /// surfaces, not to a crossing).
+    fn contact(&self, vs: &[RunPt]) -> bool;
+
+    /// `v`'s uv on each surface moved into its extent, or `None` outside it.
+    fn ins(&self, v: &Pt, ext: [&Extent2d; 2]) -> [Option<Point2>; 2] {
+        zip3(self.uvs(v), ext, self.periods(), |uv, e, [pu, pv]| {
+            inside(uv, e, pu, pv)
+        })
+    }
+
+    fn ok(&self, b: &Bounds) -> bool {
+        b.on[0] <= self.bar() && b.on[1] <= self.bar() && b.to <= self.bar()
+    }
+
+    /// The vertices of a stretch from its start (excluded) to its end, each span meeting
+    /// the bar; `None` where halving does not reach it.
+    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Option<()> {
+        let total = s.d1 - s.d0;
+        let mut step = total / 8.0;
+        let min = total.abs() * fmath::exp2(-f64::from(MAX_HALVINGS)) + f64::EPSILON;
+        let mut x = s.d0;
+        let mut last = *from;
+        while (s.d1 - x) * total.signum() > 0.0 {
+            let mut nx = x + step;
+            if (s.d1 - nx) * total.signum() <= 0.0 {
+                nx = s.d1;
+            }
+            let q = self.at(self.base() + s.side * nx, s.way);
+            let b = self.span(&last, &q);
+            if self.ok(&b) {
+                out.push(q);
+                last = q;
+                x = nx;
+                step *= 1.5;
+            } else {
+                step *= 0.5;
+                if step.abs() < min {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// `x` moved by whole periods into `(-period / 2, period / 2]`.
+pub(super) fn wrap(x: f64, period: f64) -> f64 {
+    if period.is_finite() {
+        x - (x / period).round() * period
+    } else {
+        x
+    }
+}
+
+/// `uv` moved by whole periods into the extent, within a small slack; `None` outside.
+pub(super) fn inside(uv: Point2, e: &Extent2d, pu: f64, pv: f64) -> Option<Point2> {
+    let slack = |lo: f64, hi: f64| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
+    let fit = |x: f64, lo: f64, hi: f64, per: f64| {
+        let sl = slack(lo, hi);
+        let x = if per.is_finite() {
+            x - ((x - lo) / per).floor() * per
+        } else {
+            x
+        };
+        if x >= lo - sl && x <= hi + sl {
+            Some(x.clamp(lo, hi))
+        } else if per.is_finite() && x - per >= lo - sl && x - per <= hi + sl {
+            Some((x - per).clamp(lo, hi))
+        } else {
+            None
+        }
+    };
+    Some(Point2::new(
+        fit(uv.x, e.x_min(), e.x_max(), pu)?,
+        fit(uv.y, e.y_min(), e.y_max(), pv)?,
+    ))
+}
+
+/// A run's vertex: the point and its uv on both surfaces, continuous along
+/// the run.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RunPt {
+    pub(super) pt: Pt,
+    pub(super) uv: [Point2; 2],
+}
+
+pub(super) type Run = (Vec<RunPt>, [End; 2]);
+
+/// The runs of `piece` inside both extents, cut where it leaves either (an end on that
+/// rim) and where it crosses a periodic seam of an extent one period wide (a seam node).
+pub(super) fn clip(
+    cx: &impl Walk,
+    piece: &Piece,
+    ext: [&Extent2d; 2],
+    node_ix: &[Option<usize>],
+    nodes: &mut Vec<Node>,
+) -> Option<Vec<Run>> {
+    let periods = cx.periods();
+    let vs = &piece.verts;
+    let n = vs.len();
+    if n < 2 {
+        return Some(Vec::new());
+    }
+    let ins = |v: &Pt| cx.ins(v, ext);
+    let both = |v: &Pt| matches!(ins(v), [Some(_), Some(_)]);
+    // a closed loop starts at a vertex outside, where there is one
+    let start = if piece.closed {
+        (0..n)
+            .find(|&i| vs.get(i).is_some_and(|v| !both(v)))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let count = if piece.closed { n + 1 } else { n };
+    let seq: Vec<Pt> = (0..count)
+        .filter_map(|k| vs.get((start + k) % n).copied())
+        .collect();
+    let whole = piece.closed && seq.iter().all(both);
+    let mut runs: Vec<Run> = Vec::new();
+    let mut cur: Vec<RunPt> = Vec::new();
+    let mut cur_start = End::Rim(Rim::Both);
+    let to_rp = |v: &Pt| -> Option<RunPt> {
+        let [Some(t), Some(k)] = ins(v) else {
+            return None;
+        };
+        Some(RunPt { pt: *v, uv: [t, k] })
+    };
+    let end_node = |end: Option<usize>| -> Option<End> {
+        end.and_then(|k| node_ix.get(k).copied().flatten())
+            .map(End::Node)
+    };
+    for (i, v) in seq.iter().enumerate() {
+        let here = to_rp(v);
+        match (cur.is_empty(), here) {
+            (true, Some(rp)) => {
+                if i == 0 {
+                    cur_start = if piece.closed {
+                        End::Rim(Rim::Both)
+                    } else {
+                        end_node(piece.nodes[0]).unwrap_or(End::Rim(Rim::Both))
+                    };
+                    cur.push(rp);
+                } else {
+                    // entering: cut at the side crossed
+                    let prev = seq.get(i - 1)?;
+                    let (q, rim) = cut(cx, prev, v, &ins);
+                    cur_start = End::Rim(rim);
+                    cur.push(to_rp_force(cx, &q, ext, periods));
+                    cur.push(rp);
+                }
+            }
+            (false, Some(rp)) => {
+                // a seam jump within the run: split there
+                let last = *cur.last()?;
+                let jump = zip3(rp.uv, last.uv, periods, |x, y, [pu, pv]| {
+                    (x.x - y.x).abs() > 0.5 * pu || (x.y - y.y).abs() > 0.5 * pv
+                })
+                .contains(&true);
+                if jump {
+                    let node = nodes.len();
+                    let q = seam_cut(cx, &last, &rp, ext, periods);
+                    nodes.push(Node {
+                        point: q.pt.p,
+                        uv: if cx.swapped() {
+                            [q.uv[1], q.uv[0]]
+                        } else {
+                            q.uv
+                        },
+                        kind: NodeKind::Seam,
+                    });
+                    let mut endq = q;
+                    endq.uv = align(q.uv, last.uv, periods);
+                    cur.push(endq);
+                    runs.push((core::mem::take(&mut cur), [cur_start, End::Node(node)]));
+                    cur_start = End::Node(node);
+                    let mut startq = q;
+                    startq.uv = align(q.uv, rp.uv, periods);
+                    cur.push(startq);
+                }
+                cur.push(rp);
+            }
+            (false, None) => {
+                let prev = seq.get(i - 1)?;
+                let (q, rim) = cut(cx, prev, v, &ins);
+                let mut rq = to_rp_force(cx, &q, ext, periods);
+                if let Some(l) = cur.last() {
+                    rq.uv = align(rq.uv, l.uv, periods);
+                }
+                cur.push(rq);
+                runs.push((core::mem::take(&mut cur), [cur_start, End::Rim(rim)]));
+            }
+            (true, None) => {}
+        }
+    }
+    if !cur.is_empty() {
+        let end = if piece.closed {
+            End::Rim(Rim::Both)
+        } else {
+            end_node(piece.nodes[1]).unwrap_or(End::Rim(Rim::Both))
+        };
+        runs.push((cur, [cur_start, end]));
+    }
+    if whole {
+        // one loop inside: closed unless a seam split it
+        if let [(vs, [End::Rim(_), End::Rim(_)])] = runs.as_slice() {
+            let vs = vs.clone();
+            return Some(vec![(vs, [CLOSED; 2])]);
+        }
+        // the seam pieces: the first and last runs join across the loop's start
+        if runs.len() >= 2 {
+            let first = runs.remove(0);
+            if let Some(last) = runs.last_mut() {
+                let mut tail = first.0;
+                if let (Some(l), Some(f)) = (last.0.last(), tail.first())
+                    && (l.pt.p - f.pt.p).length() == 0.0
+                {
+                    tail.remove(0);
+                }
+                last.0.extend(tail);
+                last.1[1] = first.1[1];
+            }
+        }
+    }
+    Some(runs)
+}
+
+/// The ends of a run that is a whole loop.
+pub(super) const CLOSED: End = End::Node(usize::MAX);
+
+/// `f` over the pairs of two arrays of two.
+pub(super) fn zip2<A: Copy, B: Copy, C>(a: [A; 2], b: [B; 2], f: impl Fn(A, B) -> C) -> [C; 2] {
+    let ([a0, a1], [b0, b1]) = (a, b);
+    [f(a0, b0), f(a1, b1)]
+}
+
+/// `f` over the triples of three arrays of two.
+pub(super) fn zip3<A: Copy, B: Copy, C: Copy, D>(
+    a: [A; 2],
+    b: [B; 2],
+    c: [C; 2],
+    f: impl Fn(A, B, C) -> D,
+) -> [D; 2] {
+    let ([a0, a1], [b0, b1], [c0, c1]) = (a, b, c);
+    [f(a0, b0, c0), f(a1, b1, c1)]
+}
+
+/// `uv` clamped into the extents.
+pub(super) fn clamp(uv: [Point2; 2], ext: [&Extent2d; 2]) -> [Point2; 2] {
+    zip2(uv, ext, |x, e| {
+        Point2::new(
+            x.x.clamp(e.x_min(), e.x_max()),
+            x.y.clamp(e.y_min(), e.y_max()),
+        )
+    })
+}
+
+/// `uv` moved by whole periods next to `near`.
+pub(super) fn align(uv: [Point2; 2], near: [Point2; 2], periods: [[f64; 2]; 2]) -> [Point2; 2] {
+    zip3(uv, near, periods, |x, n, [pu, pv]| {
+        Point2::new(n.x + wrap(x.x - n.x, pu), n.y + wrap(x.y - n.y, pv))
+    })
+}
+
+pub(super) fn to_rp_force(
+    cx: &impl Walk,
+    q: &Pt,
+    ext: [&Extent2d; 2],
+    periods: [[f64; 2]; 2],
+) -> RunPt {
+    let mids = zip2(ext, ext, |e, _| e.mid());
+    RunPt {
+        pt: *q,
+        uv: clamp(align(cx.uvs(q), mids, periods), ext),
+    }
+}
+
+/// The closed-form point between `a` (inside both extents) and `b` (outside one) where the
+/// curve crosses the side, by bisection on the walk's angle, and the rim crossed.
+pub(super) fn cut(
+    cx: &impl Walk,
+    a: &Pt,
+    b: &Pt,
+    ins: &dyn Fn(&Pt) -> [Option<Point2>; 2],
+) -> (Pt, Rim) {
+    let (a_in, b_in) = (ins(a), ins(b));
+    let (inside_pt, outside_pt) = if a_in.iter().all(Option::is_some) {
+        (*a, *b)
+    } else {
+        (*b, *a)
+    };
+    let out_flags = ins(&outside_pt);
+    let _ = b_in;
+    let way = cx.way(&inside_pt, &outside_pt);
+    let (mut lo, mut hi) = (inside_pt.t, outside_pt.t);
+    // stay on the stretch: the angles are within one step, never across a turn
+    hi = lo + wrap(hi - lo, TAU);
+    let mut best = inside_pt;
+    for _ in 0..CUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        let mut q = cx.at(mid, way);
+        if (q.w == 0.0) && inside_pt.w != 0.0 {
+            q.w = 0.0;
+        }
+        if ins(&q).iter().all(Option::is_some) {
+            lo = mid;
+            best = q;
+        } else {
+            hi = mid;
+        }
+    }
+    let rim = match (out_flags[0].is_none(), out_flags[1].is_none()) {
+        (true, true) => Rim::Both,
+        (true, false) => {
+            if cx.swapped() {
+                Rim::B
+            } else {
+                Rim::A
+            }
+        }
+        _ => {
+            if cx.swapped() {
+                Rim::A
+            } else {
+                Rim::B
+            }
+        }
+    };
+    (best, rim)
+}
+
+/// The point between run vertices `a` and `b` where the run crosses a seam of an extent
+/// one period wide: bisected on the closed form while its uv, continued from `a`, stays in
+/// the extents, then put on the seam (its uv the extents' clamp, the seam's own value).
+pub(super) fn seam_cut(
+    cx: &impl Walk,
+    a: &RunPt,
+    b: &RunPt,
+    ext: [&Extent2d; 2],
+    periods: [[f64; 2]; 2],
+) -> RunPt {
+    let way = cx.way(&a.pt, &b.pt);
+    let held = |q: &Pt| {
+        let uv = align(cx.uvs(q), a.uv, periods);
+        clamp(uv, ext) == uv
+    };
+    let (mut lo, mut hi) = (a.pt.t, a.pt.t + wrap(b.pt.t - a.pt.t, TAU));
+    for _ in 0..CUT_STEPS {
+        let mid = 0.5 * (lo + hi);
+        if held(&cx.at(mid, way)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let q = cx.at(hi, way);
+    let uv = align(cx.uvs(&q), a.uv, periods);
+    RunPt {
+        pt: q,
+        uv: clamp(uv, ext),
+    }
+}
+
+/// A closed form the steps could not certify within the bar: the pair goes to the general
+/// method.
+#[derive(Debug)]
+pub(super) struct Unmet;
+
+/// The branch of a run: oriented along `n_a x n_b`, on a chord-length parameter, with its
+/// certificate (module docs).
+pub(super) fn branch(
+    cx: &impl Walk,
+    mut vs: Vec<RunPt>,
+    mut ends: [End; 2],
+    surfaces: [&Surface; 2],
+    swap: bool,
+) -> Result<Option<Branch>, Unmet> {
+    vs.dedup_by(|b, a| (b.pt.p - a.pt.p).length() == 0.0);
+    let closed = ends[0] == CLOSED;
+    // A curve the surfaces touch along is within its bound of both, not of a crossing.
+    let contact = cx.contact(&vs);
+    if let (true, Some(f)) = (closed, vs.first().copied()) {
+        vs.push(f);
+    }
+    if vs.len() < 2 {
+        return Ok(None);
+    }
+    // orientation at the middle chord
+    let m = (vs.len() - 1) / 2;
+    let (va, vb) = (vs.get(m).ok_or(Unmet)?, vs.get(m + 1).ok_or(Unmet)?);
+    let uv_of = |v: &RunPt| if swap { [v.uv[1], v.uv[0]] } else { v.uv };
+    let [ua, ub] = uv_of(va);
+    let na = surfaces[0]
+        .normal(ua, [Approach::Above; 2])
+        .ok_or(Unmet)?
+        .as_vec();
+    let nb = surfaces[1]
+        .normal(ub, [Approach::Above; 2])
+        .ok_or(Unmet)?
+        .as_vec();
+    if (vb.pt.p - va.pt.p).dot(na.cross(nb)) < 0.0 {
+        vs.reverse();
+        ends.reverse();
+    }
+    let mut on = [0.0_f64; 2];
+    let mut to = 0.0_f64;
+    for w in vs.windows(2) {
+        let [a, b] = w else { continue };
+        let bd = cx.span(&a.pt, &b.pt);
+        on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
+        to = to.max(bd.to);
+    }
+    let mut knots = vec![0.0, 0.0];
+    let mut t = 0.0;
+    for w in vs.windows(2) {
+        let [a, b] = w else { continue };
+        let l = (b.pt.p - a.pt.p).length();
+        if t + l <= t || l.is_nan() {
+            return Ok(None);
+        }
+        t += l;
+        knots.push(t);
+    }
+    knots.push(t);
+    let kv = KnotVector::new(1, knots).map_err(|_| Unmet)?;
+    let p3: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
+    let pt: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[0].to_array()).collect();
+    let pk: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[1].to_array()).collect();
+    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(|_| Unmet)?;
+    let ct = NurbsCurve::new(kv.clone(), pt, None).map_err(|_| Unmet)?;
+    let ck = NurbsCurve::new(kv, pk, None).map_err(|_| Unmet)?;
+    let (pa, pb, oa, ob) = if swap {
+        (ck, ct, on[1], on[0])
+    } else {
+        (ct, ck, on[0], on[1])
+    };
+    let ends = if closed {
+        Ends::Closed
+    } else {
+        Ends::Open {
+            start: ends[0],
+            end: ends[1],
+        }
+    };
+    Ok(Some(Branch {
+        curve: Arc::new(curve),
+        pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
+        ends,
+        certificate: Certificate {
+            curve: if contact {
+                CurveBound::ToSurfaces(Length::from_mm(to))
+            } else {
+                CurveBound::ToIntersection(Length::from_mm(to))
+            },
+            on_surface: [
+                OnSurface::Within(Length::from_mm(oa)),
+                OnSurface::Within(Length::from_mm(ob)),
+            ],
+        },
+    }))
+}
+
+/// The branches, nodes and touches of a closed form within the extents `ext` (the walk's order):
+/// each piece of `cuts` walked from its start ([`Walk::stretch`]), its ends put on its nodes
+/// exactly, then clipped ([`clip`]) and made a branch ([`branch`]); the nodes and `touches`
+/// inside both extents kept. `None` where a span cannot meet the bar.
+pub(super) fn traced(
+    cx: &impl Walk,
+    cuts: Vec<(Vec<Seg>, Option<[usize; 2]>)>,
+    node_pts: &[Pt],
+    touches: &[Pt],
+    ext: [&Extent2d; 2],
+    surfaces: [&Surface; 2],
+) -> Option<Traced> {
+    let mut out = Traced::default();
+    let mut walk_pieces = Vec::new();
+    for (segs, ends) in cuts {
+        let first = segs.first()?;
+        let mut verts = vec![cx.at(cx.base() + first.side * first.d0, first.way)];
+        for s in &segs {
+            let from = *verts.last()?;
+            cx.stretch(s, &from, &mut verts)?;
+        }
+        if let Some(e) = ends {
+            // the ends are the nodes, exactly
+            if let (Some(v), Some(n)) = (verts.first_mut(), node_pts.get(e[0])) {
+                *v = *n;
+            }
+            if let (Some(v), Some(n)) = (verts.last_mut(), node_pts.get(e[1])) {
+                *v = *n;
+            }
+        } else {
+            // a loop's last vertex is its first
+            verts.pop();
+        }
+        walk_pieces.push(Piece {
+            verts,
+            closed: ends.is_none(),
+            nodes: ends.map_or([None, None], |e| e.map(Some)),
+        });
+    }
+    let swap = cx.swapped();
+    let order = |[t, k]: [Point2; 2]| if swap { [k, t] } else { [t, k] };
+    // nodes inside both extents
+    let mut node_ix: Vec<Option<usize>> = Vec::new();
+    for n in node_pts {
+        match cx.ins(n, ext) {
+            [Some(t), Some(k)] => {
+                node_ix.push(Some(out.nodes.len()));
+                out.nodes.push(Node {
+                    point: n.p,
+                    uv: order([t, k]),
+                    kind: NodeKind::Crossing,
+                });
+            }
+            _ => node_ix.push(None),
+        }
+    }
+    for q in touches {
+        if let [Some(t), Some(k)] = cx.ins(q, ext) {
+            out.touches.push(Touch {
+                point: q.p,
+                uv: order([t, k]),
+            });
+        }
+    }
+    for piece in walk_pieces {
+        let runs = clip(cx, &piece, ext, &node_ix, &mut out.nodes)?;
+        for (vs, ends) in runs {
+            if let Some(br) = branch(cx, vs, ends, surfaces, swap).ok()? {
+                out.branches.push(br);
+            }
+        }
+    }
+    Some(out)
+}
