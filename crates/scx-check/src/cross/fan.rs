@@ -40,6 +40,23 @@
 //! radius `H` is the larger of the two, lifted to space (`rho (1 + rho / (2 r_min))`, the
 //! faces' heights over the plane), plus `r_v` and the `2 allowed` [`super::kept`] adds.
 //!
+//! **Over a plane** (ruled 12-08 (A): the faces meet there to fourth order, so the hold is
+//! sized from that order). Where the arcs overlap, one face a plane and the other a cylinder
+//! along `l` or a torus about `n`, the plane is the surface's tangent plane along a contact
+//! curve through `V` (the cylinder's top line, `w = 0`; the torus's top or bottom circle,
+//! `w = k s^2` as a rim), and a point of the plane `x` from it in the plane lies
+//! `sqrt(x^2 + rho^2) - rho = x^2 / (sqrt(x^2 + rho^2) + rho) >= x^2 / (2 rho + x)` from the
+//! surface (`rho` the cylinder's radius or the torus's minor radius; for the torus `x` is
+//! `|rho_axis - R|`, exactly the distance to the circle). So a point of the plane face within
+//! `b` of the curved face (`b` the beat and twice `r_v`, the plane through `V` within `r_v`
+//! of the tangent plane) lies in the band `x <= x_b`, `x_b^2 = b (2 rho + x_b)`, which is
+//! `|w - k s^2| <= x_b / sqrt(1 - (2 k s)^2)` along `w`. On each side the band parts from
+//! the plane face's range or from the curved face's (as in "The gap", the band's error
+//! `x_b`) past some `s`; past the larger of the two sides' `s_h` no point of the plane face
+//! lies within `b` of the curved one, and the hold's radius follows as before. The gap at
+//! `s` grows as `(D s^2)^2 / (2 rho)`, fourth order: at `r_v = 3e-5` the slice's plane over
+//! its torus piece holds to about 1 mm.
+//!
 //! **Held only so.** Every rim of both faces at `V` is one of the four kinds, two per face,
 //! along `l` or `w`; the surfaces are planes, cylinders or tori with normal `n` at `V`; the
 //! arcs are disjoint; nothing else of either face lies within twice the hold's radius (the
@@ -200,6 +217,227 @@ pub(super) fn plane_radius(a: Arc, b: Arc, rho: f64, beat: f64) -> Option<f64> {
     Some(cusp.max(axis) * (1.0 + 8.0 * f64::EPSILON))
 }
 
+/// How an arc covers one side of `V` ([`side_range`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cover {
+    /// Not at all.
+    Missed,
+    /// Over this `k` range (`w = k s^2`), each end with its error.
+    Range([(f64, f64); 2]),
+    /// In two pieces (not derived).
+    Split,
+}
+
+/// The `k` range an arc covers on the side `side` of `V` (`s` of that sign).
+fn side_range(arc: Arc, side: f64, rho: f64) -> Cover {
+    let ta = arc.from.t_range(rho).0;
+    let tb = ta + on_turn(arc.to.t_range(rho).1, ta);
+    let (k_of, err_of) = (
+        |r: Rim, hi: bool| match r {
+            Rim::Along { lo, hi: h, .. } => {
+                if hi {
+                    h
+                } else {
+                    lo
+                }
+            }
+            Rim::Across { .. } => f64::NAN,
+        },
+        |r: Rim| match r {
+            Rim::Along { err, .. } => err,
+            Rim::Across { .. } => 0.0,
+        },
+    );
+    let starts: [f64; 2] = if side > 0.0 { [0.0, 4.0] } else { [2.0, 6.0] };
+    let mut found = None;
+    for j in starts {
+        let (lo, hi) = (ta.max(j), tb.min(j + 2.0));
+        if lo >= hi {
+            continue;
+        }
+        if found.is_some() {
+            return Cover::Split;
+        }
+        // Where the piece starts or ends at the arc's own rim, that rim bounds it; else
+        // it runs to the half-axis (`k` unbounded).
+        let (from_in, to_in) = (lo == ta && ta > j, hi == tb && tb < j + 2.0);
+        found = Some(if side > 0.0 {
+            [
+                if from_in {
+                    (k_of(arc.from, false), err_of(arc.from))
+                } else {
+                    (f64::NEG_INFINITY, 0.0)
+                },
+                if to_in {
+                    (k_of(arc.to, true), err_of(arc.to))
+                } else {
+                    (f64::INFINITY, 0.0)
+                },
+            ]
+        } else {
+            [
+                if to_in {
+                    (k_of(arc.to, false), err_of(arc.to))
+                } else {
+                    (f64::NEG_INFINITY, 0.0)
+                },
+                if from_in {
+                    (k_of(arc.from, true), err_of(arc.from))
+                } else {
+                    (f64::INFINITY, 0.0)
+                },
+            ]
+        });
+    }
+    match found {
+        None => Cover::Missed,
+        Some(r) if r.iter().any(|(k, _)| k.is_nan()) => Cover::Split,
+        Some(r) => Cover::Range(r),
+    }
+}
+
+/// Where two `k` ranges (with their ends' errors) part past `beat`: the `s` past which
+/// `w`'s gap `D s^2 - e - k (2 s beat + beat^2)` exceeds `beat` (module doc, "The gap");
+/// `None` where they overlap.
+fn parting(x: [(f64, f64); 2], y: [(f64, f64); 2], k_most: f64, beat: f64) -> Option<f64> {
+    let [(xl, exl), (xh, exh)] = x;
+    let [(yl, eyl), (yh, eyh)] = y;
+    let (gap, e) = if xh < yl {
+        (yl - xh, exh + eyl)
+    } else if yh < xl {
+        (xl - yh, eyh + exl)
+    } else {
+        return None;
+    };
+    if !(gap.is_finite() && gap > 0.0) {
+        return None;
+    }
+    let c = e + beat + beat * beat * k_most;
+    let root = beat * k_most + (beat * beat * k_most * k_most + gap * c).sqrt();
+    Some(root / gap)
+}
+
+/// Where the tangent plane touches a curved face's surface (module doc, "Over a plane"): the
+/// curve `w = k s^2`, `k` in `[lo, hi]`, through `V`, the radius `rho` with which a point
+/// of the plane `x` from it in the plane lies `x^2 / (2 rho + x)` or more from the surface,
+/// and the reach over which that holds.
+#[derive(Clone, Copy, Debug)]
+struct Contact {
+    lo: f64,
+    hi: f64,
+    rho: f64,
+    reach: f64,
+}
+
+/// The tangent plane's contact with a cylinder along `l` (its top line, `k = 0`) or a torus
+/// about `n` (its top or bottom circle); `None` for any other.
+fn contact(s: &Surface, tan: &Tangent, tilt: f64, rv: f64) -> Option<Contact> {
+    match s {
+        Surface::Cylinder(c) => {
+            let z = c.frame().z().as_vec();
+            (z.cross(tan.l).length() <= tilt).then(|| Contact {
+                lo: 0.0,
+                hi: 0.0,
+                rho: c.radius().mm(),
+                reach: f64::INFINITY,
+            })
+        }
+        Surface::Torus(t) => {
+            let (o, z) = (t.frame().origin(), t.frame().z().as_vec());
+            let (big, small) = (t.major().mm(), t.minor().mm());
+            if z.cross(tan.n).length() > tilt {
+                return None;
+            }
+            let d = tan.q - o;
+            let foot = o + z * d.dot(z);
+            let radial = tan.q - foot;
+            if (radial.length() - big).abs() > rv {
+                return None;
+            }
+            // The circle bends towards the axis.
+            let bend = (foot - tan.q).normalized()?.as_vec();
+            if bend.dot(tan.l).abs() > tilt {
+                return None;
+            }
+            let c = bend.dot(tan.w);
+            let (lo, hi) = (1.0 / (2.0 * big), 1.0 / ((1.0 + 0.75_f64.sqrt()) * big));
+            let (lo, hi) = (
+                lo * (1.0 - 8.0 * f64::EPSILON),
+                hi * (1.0 + 8.0 * f64::EPSILON),
+            );
+            let (lo, hi) = if c >= 0.0 {
+                (c * lo, c * hi)
+            } else {
+                (c * hi, c * lo)
+            };
+            Some(Contact {
+                lo,
+                hi,
+                rho: small,
+                reach: big / 2.0,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The hold's radius in the tangent plane for a plane face's arc `p` over a curved face's
+/// arc `c` whose surface touches the plane along `touch` (module doc, "Over a plane");
+/// `None` where no derivation covers them.
+fn over_plane(
+    p: Arc,
+    c: Arc,
+    touch: &Contact,
+    rho: f64,
+    reach: f64,
+    beat: f64,
+    rv: f64,
+) -> Option<f64> {
+    // A point of the plane face within `beat` of the surface lies within `x` of the contact
+    // in the plane: `x^2 = b (2 rho + x)`, `b` the beat and twice the vertex's radius (the
+    // plane through `V` within `r_v` of the surface's tangent plane).
+    let b = beat + 2.0 * rv;
+    let x = 0.5 * (b + (b * b + 8.0 * touch.rho * b).sqrt());
+    let k_most = [p.from, p.to, c.from, c.to]
+        .iter()
+        .map(|r| r.k_most())
+        .fold(touch.lo.abs().max(touch.hi.abs()), f64::max);
+    // ... and within `x / cos` of it along `w`, the contact's slope `2 k s` at most.
+    let slope = 2.0 * k_most * reach;
+    if slope.is_nan() || slope >= 1.0 {
+        return None;
+    }
+    let x = x / (1.0 - slope * slope).sqrt();
+    let band = [(touch.lo, x), (touch.hi, x)];
+    let mut s_h = beat;
+    let mut err_most = x;
+    for side in [1.0, -1.0] {
+        let (rp, rc) = match (side_range(p, side, rho), side_range(c, side, rho)) {
+            (Cover::Split, _) | (_, Cover::Split) => return None,
+            (Cover::Range(rp), Cover::Range(rc)) => (rp, rc),
+            _ => continue,
+        };
+        err_most = rp.iter().chain(&rc).fold(err_most, |m, &(_, e)| m.max(e));
+        // Past `s`, the band misses the plane face, or the curved face's points within
+        // `beat`.
+        let s = [
+            parting(band, rp, k_most, beat),
+            parting(band, rc, k_most, beat),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(f64::INFINITY, f64::min);
+        if !s.is_finite() {
+            return None;
+        }
+        s_h = s_h.max(s);
+    }
+    let cusp = s_h * (1.0 + k_most * s_h) + err_most + beat;
+    let lift = beat + k_most * (s_h + beat) * (s_h + beat) + err_most;
+    let axis = (s_h * s_h + lift * lift).sqrt();
+    Some(cusp.max(axis) * (1.0 + 8.0 * f64::EPSILON))
+}
+
 /// The tangent plane at the vertex.
 #[derive(Clone, Copy, Debug)]
 struct Tangent {
@@ -350,7 +588,7 @@ impl Pair<'_> {
             .iter()
             .flatten()
             .map(|r| r.reach())
-            .fold((r_min / 2.0).min(clear), f64::min);
+            .fold(r_min.min(clear), f64::min);
         // The probe radius: well inside every rim's reach.
         let rho = reach / 2.0;
         let mut arcs = Vec::with_capacity(2);
@@ -364,13 +602,28 @@ impl Pair<'_> {
             return Ok(None);
         };
         let beat = 3.0 * rv;
-        let Some(in_plane) = plane_radius(a, b, rho, beat) else {
-            return Ok(None);
+        let (in_plane, reach) = if let Some(r) = plane_radius(a, b, rho, beat) {
+            (r, reach)
+        } else {
+            // A plane face over a curved one (module doc, "Over a plane").
+            let (c, arc_p, arc_c) = match (fa.surface(), fb.surface()) {
+                (Surface::Plane(_), s) => (s, a, b),
+                (s, Surface::Plane(_)) => (s, b, a),
+                _ => return Ok(None),
+            };
+            let Some(touch) = contact(c, &tan, tilt, rv) else {
+                return Ok(None);
+            };
+            let reach = reach.min(touch.reach);
+            let Some(r) = over_plane(arc_p, arc_c, &touch, rho, reach, beat, rv) else {
+                return Ok(None);
+            };
+            (r, reach)
         };
         let lifted = in_plane * (1.0 + in_plane / (2.0 * r_min));
         let h = rv + lifted;
-        // Within half the fan's reach.
-        Ok((h.is_finite() && 2.0 * h <= reach).then_some(h))
+        // Within the fan's reach, the points of the other face near the hold too.
+        Ok((h.is_finite() && h + beat < reach).then_some(h))
     }
 
     /// The shape of the rim `b` near `q` ([`Shape`]).
@@ -396,8 +649,8 @@ impl Pair<'_> {
             Curve::Circle(c) => {
                 let (centre, cn, big) =
                     (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
-                let reach = other.min(big / 2.0);
                 if cn.cross(n).length() <= rv / big {
+                    let reach = other.min(big / 2.0);
                     // In a plane parallel to the tangent plane: bends towards its centre.
                     if (centre - q).dot(n).abs() > rv {
                         return None;
@@ -414,8 +667,12 @@ impl Pair<'_> {
                         reach,
                     })
                 } else if cn.dot(n).abs() <= rv / big {
-                    // In a plane holding the normal: a segment on the tangent plane.
-                    Some(Shape::Straight { d, reach })
+                    // In a plane holding the normal: a segment on the tangent plane, the arc
+                    // within `R` of `V` being within a quarter turn of it.
+                    Some(Shape::Straight {
+                        d,
+                        reach: other.min(big),
+                    })
                 } else {
                     None
                 }
@@ -601,5 +858,102 @@ mod tests {
             to: along(1.0, 0.0),
         };
         assert_eq!(plane_radius(a, d, 0.5, beat), None);
+    }
+
+    fn circle(side: f64, c: f64) -> Rim {
+        // A top circle of radius 10 bending towards `c * w`.
+        let (lo, hi) = (1.0 / 20.0, 1.0 / ((1.0 + 0.75_f64.sqrt()) * 10.0));
+        let (lo, hi) = if c > 0.0 { (lo, hi) } else { (-hi, -lo) };
+        Rim::Along {
+            side,
+            lo,
+            hi,
+            err: 3e-5,
+            reach: 5.0,
+        }
+    }
+
+    fn trace(side: f64, k: f64) -> Rim {
+        Rim::Along {
+            side,
+            lo: k,
+            hi: k,
+            err: 5e-5,
+            reach: 2.0,
+        }
+    }
+
+    /// The slice's plane piece over the torus piece at `(0, 10, 2)` (row `PF2206`, order
+    /// four): the plane between the line `w = 0` and the top circle `w ~ -s^2 / 20`, the
+    /// torus above the trace `w = -s^2 / 40` up to the meridian. Their projections overlap,
+    /// but the torus lies `x^2 / (2 r + x)` below the plane `x` from the top circle, at least
+    /// `s^2 / 40` there: held to about `(40^2 2 r b)^(1/4)`, `b` the beat and twice the
+    /// vertex's radius. Not held: the torus piece reaching the top circle (its trace on it),
+    /// or a plane piece over a torus piece across the circle from it.
+    #[test]
+    fn a_plane_piece_over_a_torus_piece_is_held_to_its_fourth_order_parting() {
+        let (rv, beat) = (3e-5, 9e-5);
+        let up = Rim::Across {
+            side: 1.0,
+            reach: 2.0,
+        };
+        let plane = Arc {
+            from: circle(1.0, -1.0),
+            to: along(1.0, 0.0),
+        };
+        let torus = Arc {
+            from: trace(1.0, -1.0 / 40.0),
+            to: up,
+        };
+        let touch = Contact {
+            lo: -1.0 / ((1.0 + 0.75_f64.sqrt()) * 10.0),
+            hi: -1.0 / 20.0,
+            rho: 2.0,
+            reach: 5.0,
+        };
+        assert_eq!(plane_radius(plane, torus, 1.0, beat), None, "they overlap");
+        let Some(h) = over_plane(plane, torus, &touch, 1.0, 2.0, beat, rv) else {
+            panic!("held")
+        };
+        let b = beat + 2.0 * rv;
+        let order_four = (1600.0 * 2.0 * 2.0 * b).sqrt().sqrt();
+        assert!(
+            h > order_four && h < 1.3 * order_four,
+            "{h} vs {order_four}"
+        );
+        // The torus piece down to the top circle: no parting.
+        let reaching = Arc {
+            from: circle(1.0, -1.0),
+            to: up,
+        };
+        assert_eq!(
+            over_plane(plane, reaching, &touch, 1.0, 2.0, beat, rv),
+            None
+        );
+        // Moved closer by twice the beat at the hold: the trace nearer the circle by
+        // `2 beat / H^2` in `k` holds further out, never nearer.
+        let nearer = Arc {
+            from: trace(1.0, -1.0 / 40.0 - 2.0 * beat / (h * h)),
+            to: up,
+        };
+        let further = over_plane(plane, nearer, &touch, 1.0, 2.0, beat, rv);
+        assert!(further.is_none_or(|f| f > h), "{further:?} vs {h}");
+    }
+
+    /// A plane piece below both top circles (`w <= -s^2 / 20` either side, through `-w`)
+    /// covers `k <= -1/20` on each side, the half-axis unbounded.
+    #[test]
+    fn an_arc_through_a_half_axis_covers_it_on_both_sides() {
+        let arc = Arc {
+            from: circle(-1.0, -1.0),
+            to: circle(1.0, -1.0),
+        };
+        for side in [1.0, -1.0] {
+            let Cover::Range([(lo, _), (hi, _)]) = side_range(arc, side, 1.0) else {
+                panic!("covered on {side}")
+            };
+            assert_eq!(lo, f64::NEG_INFINITY);
+            assert!((hi + 1.0 / 20.0).abs() < 1e-12, "{hi}");
+        }
     }
 }
