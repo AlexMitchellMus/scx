@@ -62221,6 +62221,16 @@ Finishes ledger-sweep-13 slice 1 (above), which broke two sweep relations and ac
 - sampled: none. retries: none. slow-downs: none beyond the new decided reads. solidcore bugs: none.
   pin-shape: none.
 
+
+## ledger-ops-3 port slice 2 as built (2026-12-06): upright edges on screw walls of conics (PF2053)
+
+Branch `area-ledger-ops3b-2`, on slice 1.
+
+- **Cause.** A grid of slanted rods against the pin (probe 12-08) after slice 1: three of the five that the pin builds were refused in the union, where main had refused them up front with `ScrewFace`. Two have the cap trailing (screwed downward, or the cap leaning the other way). There the rod's upright edge at x = 3.5 ends on the rim's vertex. That vertex is the rim's farthest point from the axis, so the rim's wall touches the edge's cylinder along the vertex's helix. The net read that touch as undecided (Nurbs EdgeSurface). The third is half a turn rising 4 (Nurbs Imprint). The same read fixes it.
+- **scx-surface `intersect::upright_wall`.** A line along a screw's axis, against the screw's wall of a circle or ellipse generator. The wall's points at the line's distance from the axis are turns of the generator's points at that distance: the generator, as an ellipse in its own principal axes, against the cylinder about the axis, by the analytic conic-quadric closed form. Each point is turned onto the line's angle, whole turns on, at the height `h(g) + lambda theta`. This generalises `level_wall`'s upright arm (circle generators square to the axis), which is still taken first. pin-shape: none. Possible cleanup: `level_wall::upright` could delegate to this arm, so there would be one implementation (not done here).
+- **Cases.** Pin volumes, all built and valid by the pin, and now equal in scx to 1e-15: half a turn rising 4, 14.343475976089 (also the flux closed form); 5 deg rising 1, 6.445087525663 (closed form); x = 2, 120 deg, 6.985743449793 (closed form); downward, 6.572729871411; leaning -15 deg, 6.572729871411. The pin refuses 30 deg rising 3 (`screw_prism_embeds`). scx refuses it `ScrewFace`, since the lead does not outrun the rim's lean.
+- **Tests.** scx-surface upright_wall: `the_rod_s_upright_edge_touches_its_rim_s_wall_at_their_vertex_only`, `an_upright_line_crosses_the_wall_where_the_rim_passes_its_distance` (each hit checked on the surface). scx-make: `slanted_rods_screwed_have_the_pins_volumes` (5 cases). None removed.
+- sampled: none. retries: none. slow-downs: not measured for the new cases. Main refused them before any build, so they cost more now that they build. The added arm is one conic-cylinder closed form per upright edge and wall. solidcore bugs: none.
 ## ledger-misc-6 port slice 2 as built (12-06, area-ledger-misc6-2): PF2051, a zero leaving the rim (T-junction)
 
 Design (decided before the build):
