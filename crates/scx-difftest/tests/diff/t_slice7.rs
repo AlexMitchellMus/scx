@@ -2621,22 +2621,25 @@ fn covers(d: &pin_defects::PinDefect7, f: &Finding7) -> bool {
 }
 
 fn bless(outs: &[(&Case7, Out7)]) {
-    let old = std::fs::read_to_string(WORK_FILE).unwrap_or_default();
-    let mut text: String = old
-        .lines()
-        .filter(|l| !l.starts_with("s7-"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let mut rows: BTreeMap<String, u64> = BTreeMap::new();
-    for (_, o) in outs {
-        for (n, w) in &o.work {
-            rows.insert(n.clone(), *w);
+    // Read, changed and written under one lock: `t_slice`, `t_slice7` and `t_local` share
+    // the file (PF2288).
+    super::bless::update(WORK_FILE, |old| {
+        let mut text: String = old
+            .lines()
+            .filter(|l| !l.starts_with("s7-"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let mut rows: BTreeMap<String, u64> = BTreeMap::new();
+        for (_, o) in outs {
+            for (n, w) in &o.work {
+                rows.insert(n.clone(), *w);
+            }
         }
-    }
-    for (n, w) in rows {
-        let _ = writeln!(text, "{n} {w}");
-    }
-    std::fs::write(WORK_FILE, text).expect("write the work baseline");
+        for (n, w) in rows {
+            let _ = writeln!(text, "{n} {w}");
+        }
+        text.into_bytes()
+    });
 }
 
 #[cfg(not(scx_pin_recorder))]

@@ -2996,7 +2996,7 @@ fn defeature_replay_count() {
         return;
     }
     if std::env::var(BLESS).is_ok() {
-        std::fs::write(COUNT_FILE, &text).unwrap();
+        super::bless::write(COUNT_FILE, &text);
         return;
     }
     let was: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();

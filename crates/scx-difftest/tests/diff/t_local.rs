@@ -720,20 +720,23 @@ fn covers(d: &pin_defects::PinDefect7, f: &Finding) -> bool {
 }
 
 fn bless(outs: &[(&Case, Out)]) {
-    let old = std::fs::read_to_string(WORK_FILE).unwrap_or_default();
-    let mut text: String = old
-        .lines()
-        .filter(|l| !l.starts_with("lo-"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let rows: BTreeMap<String, u64> = outs
-        .iter()
-        .map(|(c, o)| (format!("lo-{}", c.name), o.work))
-        .collect();
-    for (n, w) in rows {
-        let _ = writeln!(text, "{n} {w}");
-    }
-    std::fs::write(WORK_FILE, text).expect("write the work baseline");
+    // Read, changed and written under one lock: `t_slice`, `t_slice7` and `t_local` share
+    // the file (PF2288).
+    super::bless::update(WORK_FILE, |old| {
+        let mut text: String = old
+            .lines()
+            .filter(|l| !l.starts_with("lo-"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let rows: BTreeMap<String, u64> = outs
+            .iter()
+            .map(|(c, o)| (format!("lo-{}", c.name), o.work))
+            .collect();
+        for (n, w) in rows {
+            let _ = writeln!(text, "{n} {w}");
+        }
+        text.into_bytes()
+    });
 }
 
 #[cfg(not(scx_pin_recorder))]

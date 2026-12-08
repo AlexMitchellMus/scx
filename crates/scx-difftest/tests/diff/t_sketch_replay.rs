@@ -3229,7 +3229,7 @@ fn sketch_replay() {
     let now = render(&rows);
     eprintln!("{}", now.lines().last().unwrap_or_default());
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(COUNT_FILE, &now).unwrap();
+        super::bless::write(COUNT_FILE, &now);
         return;
     }
     let mut fails = Vec::new();

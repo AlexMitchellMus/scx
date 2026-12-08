@@ -16,6 +16,7 @@
 )]
 
 pub mod berns;
+pub mod bless;
 pub mod boundaries;
 pub mod checks;
 pub mod facade;
