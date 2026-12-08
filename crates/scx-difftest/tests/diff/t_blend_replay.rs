@@ -4598,15 +4598,15 @@ fn cubic_wall(bulge: f64) -> Brep {
 /// Bezier at `t = 0.75`). The vertex `V = (5, 1, 0)` is a 3x2 corner (`K` concave, the
 /// vertical edge `A` convex, `Eu` sharp), but the two-convex corners at `(0, 1, 5)` and
 /// `(0, 5, 0)` send the body through BL11's two passes, where `K` and `A` fall in different
-/// passes: built so, `A` was capped at `z = k` and the arc where `K`'s round meets the wall
-/// left sharp, where the pin's one 3x2 corner rounds `A` down to `Eu`'s line (`A`'s section
-/// over the last `k` of its length is the volume gap, `0.0537 k` against the gaps 0.0145
-/// to 0.066). Refused by name before either pass is drawn; the pin's volumes (its probe at
-/// 303f928276, 47 faces) are for the second-pass 3x2 that builds it (`PF2005` (b)).
+/// passes. Built so with no 3x2, `A` was capped at `z = k` and the arc where `K`'s round meets
+/// the wall left sharp; the second pass now builds the pin's 3x2 corner on `K`'s finished
+/// round (`three_two::after`): on the plane wall each body is a clean solid of the pin's 47
+/// faces within `1e-5` of the pin's volume (its probe at 303f928276). On the curved walls the
+/// split corner is still refused by name before either pass is drawn (`Eu` is not a line).
 #[test]
-fn a_three_two_corner_split_across_the_mixed_passes_is_refused() {
+fn a_three_two_corner_split_across_the_mixed_passes_builds_on_the_plane_wall() {
     // (the bulge, Eu's x at y = 2.796875, K, the pin's volume)
-    for (bulge, x, k, _pin) in [
+    for (bulge, x, k, pin) in [
         (0.0, 5.0, 0.3, 893.800_148_347_889),
         (0.0, 5.0, 1.0, 894.794_249_938_729),
         (0.8, 5.45, 0.3, 929.899_459_803_214),
@@ -4635,18 +4635,37 @@ fn a_three_two_corner_split_across_the_mixed_passes_is_refused() {
             &[round(&rest, 0.5), round(&[kk], k)],
             &BlendOptions::default(),
         );
+        if bulge > 0.0 {
+            assert!(
+                matches!(
+                    got,
+                    Err(Ok(InsertError::CornerSolve {
+                        cause: scx_blend::CornerError::Mixed(scx_blend::MixedError::ThreeTwo {
+                            step: scx_blend::ThreeTwoStep::SplitAcrossPasses { .. },
+                        }),
+                        ..
+                    }))
+                ),
+                "{bulge} {k}: {:?}",
+                got.map(|d| scx_volume(&d))
+            );
+            continue;
+        }
+        let done = got.unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{bulge} {k}");
+        assert!(f.is_clean(), "{bulge} {k}: {f:?}");
+        assert_eq!(
+            done.faces().count(),
+            47,
+            "{bulge} {k}: the pin's face count"
+        );
+        let v = scx_volume(&done).unwrap();
         assert!(
-            matches!(
-                got,
-                Err(Ok(InsertError::CornerSolve {
-                    cause: scx_blend::CornerError::Mixed(scx_blend::MixedError::ThreeTwo {
-                        step: scx_blend::ThreeTwoStep::SplitAcrossPasses { .. },
-                    }),
-                    ..
-                }))
-            ),
-            "{bulge} {k}: {:?}",
-            got.map(|d| scx_volume(&d))
+            (v - pin).abs() <= 1e-5 * pin,
+            "{bulge} {k}: {v} against the pin's {pin}"
         );
     }
 }

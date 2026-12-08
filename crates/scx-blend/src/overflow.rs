@@ -753,8 +753,11 @@ pub(crate) fn past_cap(body: &Brep, plan: &Plan, chain: usize, run: usize, leave
         // a join of unequal rounds is set back from the vertex (row `BL14e`): past it the
         // round is cut away, as at a cap
         match plan.corner(v).map(crate::Corner::kind) {
+            // the second pass's 3x2 end on a finished round (row PF2005): the corner's rib
+            // ends the round at the vertex's spine parameter on T
             Some(
-                CornerKind::End(EndKind::AtSmooth { .. }) | CornerKind::Join(JoinKind::Unequal),
+                CornerKind::End(EndKind::AtSmooth { .. } | EndKind::OnRound { .. })
+                | CornerKind::Join(JoinKind::Unequal),
             ) => true,
             // a crowded end's free cap (rows BL14i, BL38a)
             Some(CornerKind::End(EndKind::OnEndFace)) => {

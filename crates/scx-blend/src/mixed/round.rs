@@ -66,7 +66,18 @@ pub(super) fn round_patch(
 ) -> Result<Srf, MixedError> {
     let refuse = MixedError::NotClosedForm { edge: e };
     let (run, _) = crate::runout::run_of(plan, e).ok_or(refuse)?;
-    let surface = run.exact().ok_or(refuse)?.surface();
+    patch_of(&run.exact().ok_or(refuse)?.surface(), e, from, to)
+}
+
+/// [`round_patch`] of the round surface `surface` of `e` (a cylinder or a torus), read off
+/// a face where no plan holds its run (a round an earlier pass built, row `PF2005`).
+pub(super) fn patch_of(
+    surface: &Surface,
+    e: EdgeId,
+    from: Point3,
+    to: Point3,
+) -> Result<Srf, MixedError> {
+    let refuse = MixedError::NotClosedForm { edge: e };
     // the arc's middle control point and weight in its own plane: centre c, unit ends
     let arc = |c: Point3, ea: Vec3, eb: Vec3, r: f64| -> Result<[V4; 3], MixedError> {
         // one rational quadratic holds any arc short of a half turn (its middle weight
@@ -164,11 +175,17 @@ pub(super) fn round_patch(
 pub(super) fn u_of(plan: &Plan, e: EdgeId, srf: &Srf, p: Point3) -> Result<f64, MixedError> {
     let refuse = MixedError::NotClosedForm { edge: e };
     let (run, _) = crate::runout::run_of(plan, e).ok_or(refuse)?;
+    u_on(&run.exact().ok_or(refuse)?.surface(), e, srf, p)
+}
+
+/// [`u_of`] on the round surface `surface` of `e` ([`patch_of`]).
+pub(super) fn u_on(surface: &Surface, e: EdgeId, srf: &Srf, p: Point3) -> Result<f64, MixedError> {
+    let refuse = MixedError::NotClosedForm { edge: e };
     let (u0, u1) = (
         *srf.ub.first().ok_or(refuse)?,
         *srf.ub.last().ok_or(refuse)?,
     );
-    match run.exact().ok_or(refuse)?.surface() {
+    match surface {
         Surface::Cylinder(cyl) => {
             let f = cyl.frame();
             Ok((p - f.origin()).dot(f.z().as_vec()))

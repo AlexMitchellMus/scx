@@ -680,7 +680,10 @@ pub fn classify(
         // rails meet at that one vertex
         // and a sheet's free edge at the vertex (#24959): the round open on its section there,
         // built by the geometry step where the section's ends are on the free edges
-        CornerKind::End(kind @ (EndKind::Vanishes | EndKind::Open)) => {
+        // and the second pass's end of a 3x2 corner split across the mixed passes (row
+        // PF2005): the corner's patch re-trims the finished round
+        // ([`crate::mixed::three_two::after`])
+        CornerKind::End(kind @ (EndKind::Vanishes | EndKind::Open | EndKind::OnRound { .. })) => {
             CornerRoute::Built(CornerEvent::End(kind))
         }
         // a run-out end at one end face (row BL35, crate::runout): that face's cut
