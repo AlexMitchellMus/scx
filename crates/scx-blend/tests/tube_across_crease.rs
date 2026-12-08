@@ -12,9 +12,8 @@
 //!
 //! What the pin's route leaves on the corpus's copy of this part, the open round's seam turn
 //! put back and each corner between a side edge and its continuation deleted, is checked by
-//! the fillets corpus (`#16`). scx refuses the round on the part as scx builds it here
-//! (`RunOut` at the end on the cone, on main too, not looked into here), so here the part
-//! serves the join alone.
+//! the fillets corpus (`#16`). Here the part serves the join (row PF994) and the round at the
+//! sizes the pin builds on its copy (rows PF1819, PF1844).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -279,4 +278,40 @@ fn the_round_leaves_no_vertex_between_edges_that_continue_each_other() {
         }
     }
     assert!(corners.is_empty(), "{corners:?}");
+}
+
+/// Row PF1844: the joint rounded 0.5. This part's round once refused `RibTrace` on the
+/// chamfer cone at the joint's far end (docs/88 PF1819); the pin builds it on its copy of the
+/// part (`16654` r1, fillets corpus `#16`, the size changed; pin 303f928276 `blend`,
+/// `Corners::Filled`), as it builds 0.25, 0.75 and 1 (scx builds those too, adding the pin's
+/// volumes; docs/88 ledger-blend-63 slice 1). A sound solid with one round face, adding the
+/// material the pin's round adds: the pin's added volume, its rounded body's volume less its
+/// part's, both at relative accuracy 1e-11.
+#[test]
+fn the_joint_s_half_round_builds_as_the_pin_s_adding_its_volume() {
+    // r 0.5 only: a version looping over all four sizes sat past 5 minutes in a nextest lane
+    // run (killed), where a probe building the same four sizes and volumes took 4.5 s
+    // the pin's added volume
+    const PIN: f64 = 0.381_491_030_7;
+    let body = part();
+    let ask = BlendAsk {
+        edges: vec![joint(&body)],
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    };
+    let out = with_cx(|cx| blend(&body, &[ask], cx))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid);
+    let made = out.faces().filter(|f| body.face(f.id()).is_none()).count();
+    assert_eq!(made, 1);
+    // four volumes (two here, two the pin's), each within 1e-11 of the part's volume, plus
+    // the pin's figure's last printed digit
+    let before = vol(&body);
+    let added = vol(&out) - before;
+    let bound = 4.0 * 1e-11 * before + 1e-10;
+    assert!((added - PIN).abs() <= bound, "{added} vs the pin's {PIN}");
 }
