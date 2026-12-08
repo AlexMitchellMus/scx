@@ -63113,3 +63113,20 @@ On 16 SolidCraft extracts:
 - **Tests.** Ported `a_weld_stops_where_the_part_under_it_ends` (scx-weld beads; in place, 37 degrees about z and about (1, 2, 3) with read-back; length to the zone where the pin checks 1e-4; bead volume to the pin's 1e-3; solid at y = 99, not at 101). New unit tests `a_line_in_a_planar_face_is_clipped_in_closed_form` and `an_arc_on_a_planar_face_is_read_at_stations` (each route once). None removed.
 - **Cost (instructions:u, best of 3, one pinned core, against slice 1).** `a_web_on_a_base_meets_it_along_its_foot` 3,977,203 -> 4,056,307 (+2.0%); `a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint` 6,202,493 -> 6,264,211 (+1.0%). Without the box and off-plane rules these were 62x and 52x (every refused edge read at stations, as the pin does). The cut case was refused before (no joint). Pin op not measured.
 - sampled: `JointStretchSampled` (170) on the station route (any edge other than a line in a planar face's plane); recorded on `CutShort::owed`. retries: none. slow-downs: +2.0% / +1.0% as above. solidcore bugs: none. pin-shape: none.
+
+## repin-group4 port slice 2 as built (12-06, area-repin-group4-2): PF2156, the native face read from a body
+
+- **What.** The pin's ops `forms_view_queries::native_face::prepare` (#26471) reads one face of a body into slice 1's `FaceBuilder`: its surface, each loop's pcurves restricted to their edges, and a connector at every shared vertex within that vertex's tolerance and its two edges'. New: `scx_bodyq::native_face::prepare(&Brep, FaceId, &mut Budget) -> Result<PreparedFace, FormsError>`.
+- **New dependency.** scx-bodyq (24) now depends on scx-forms (18). The dependency points down, so there is no cycle (coordinator ruling 12-06). The geometry stays in scx-forms; only the loop walk and the vertex joins are here. If scx-make's Forms ops need the same walk, they call this one.
+- **Mapping.** `prepare` ported whole. `preflight_surface` is `native_surface`, with the conversion: a plane is its orthonormal frame, a NURBS net is `TensorNet::of`. `tensor_work` ported whole (the counts come from the knots, since an scx net is never ragged). The ops `spend` was replaced in slice 1.
+- **Changes from the pin.** The pin's stored face `domain` is `Face::uv_box`, an outward box around the loops inside the surface's domain. A tolerance is `coincident(resolution, recorded accuracy)`; an edge's is the larger of the edge's and its use's bound. A straight pcurve, which scx keeps as a line where the pin's record held a degree-1 spline, becomes one degree-1 piece: its ends are exact where `x + t d` is one double, else enclosed outward (`TrimPiece::segment`, new in scx-forms). The use of a collapsed edge adds no trim; its neighbours meet at its one vertex. Other pcurve and surface kinds refuse, as the pin's raw-form rule does.
+- **Not needed.** prepare_retains_the_original_surface_evaluation_error: an scx `NurbsSurface` is checked when it is built, so a face cannot hold the malformed net that test feeds the evaluator.
+- **Dispatch.** SolidCraft's Forms prototype region selection (`region_geometry::native_face::prepare`) reaches it, now with a `FaceId` in place of a face index; see coord swap-time API line.
+- **Tests.** `native_face::tests`:
+  - a_plane_rectangle_keeps_its_four_sides_and_one_tile
+  - a_reversed_use_runs_its_pcurve_backwards
+  - rounded_line_ends_are_enclosed_and_joined_within_the_vertex_tolerance
+  - a_face_outside_the_body_and_a_spent_budget_refuse
+  - raw_surface_size_is_checked_before_conversion (the surface half of the pin's raw_source_size_and_work_are_checked_before_homogeneous_conversion)
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (new code). solidcore bugs: none. pin-shape: none.

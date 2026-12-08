@@ -128,6 +128,7 @@ mod joint;
 mod measure;
 mod mid_joint;
 mod mid_sheet;
+pub mod native_face;
 mod near;
 mod net_use;
 mod on;
