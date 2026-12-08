@@ -1,7 +1,7 @@
-# pin 303f9282760cc997129e377f9afa507d9be500b9 driver c061f788f94bc5b5
+# pin ba1011fe0db70f9fca2c93d41d9dabbe08da78a4 driver c061f788f94bc5b5
 ball-r10-offsets-in-10-to-its-centre e71260d27bacb2b8 refused Empty
 ball-r10-offsets-out-2-as-a-sheet 7315eb385ca7fdf0 truth 1
-block-shell-in-15-open-top-no-room bceeec908548fff8 refused NoRoom
+block-shell-in-15-open-top-no-room bceeec908548fff8 refused WallLeavesNoRoom
 block-shell-in-2-closed 973bcad3ba2bcbed truth 1
 block-shell-in-2-open-top 81e057f5b85e7971 truth 1
 block-shell-out-1-open-top 29aa93bbe0ecb312 truth 1
@@ -19,7 +19,7 @@ countersink-cone-moves-out-2.9 9f8c02b58ffe6c60 truth 1
 countersink-cone-moves-out-3 37790407f4925338 truth 1
 countersink-cone-moves-out-3.1 88b442d1d5cede37 truth 1
 countersink-cone-moves-out-3.18 a4340063f8ad1877 truth 1
-countersink-cone-moves-out-3.5-past-the-wells-foot 46bc79cf03424add refused OffsetRefused
+countersink-cone-moves-out-3.5-past-the-wells-foot 46bc79cf03424add truth 1
 cut-ball-cap-moves-out-10 05838202d7354d40 truth 1
 cut-ball-cap-moves-out-25-past-the-sphere 6c9bd7e3ad5b6ccb refused OffsetRefused
 cylinder-r5-h10-shell-in-1-open-top b44a51a001e0bd53 truth 1
@@ -76,7 +76,7 @@ plate-round-corners-r18-thicken-104-symmetric-false b0f9393df5bab899 truth 1
 plate-round-corners-r18-thicken-104-symmetric-true c5b8153009204efe truth 1
 plate-round-corners-r18-thicken-2-symmetric-false a9bb0f3d85772f9e truth 1
 plate-round-corners-r18-thicken-2-symmetric-true e83007a549014301 truth 1
-ringed-countersink-cone-moves--2-closes-a-face 4448e7e1cb022ddf refused OffsetRefused
+ringed-countersink-cone-moves--2-closes-a-face 468c3085db2fd402 truth 1
 ringed-countersink-cone-moves-2-closes-a-face 1a3c378f4190492e refused OffsetRefused
 ringed-countersink-cone-moves-4-closes-a-face f0c30f6bb1cc52cc refused OffsetRefused
 ringed-countersink-cone-moves-in-0.005-within-the-ring 8c20a97f8cad5a6a truth 1

@@ -455,6 +455,24 @@ impl Planned {
         &self.seams
     }
 
+    /// Drops the roll-ons to the End at `vertex` (row `PF1002`, [`Toward::End`]), for
+    /// [`Plan::end_on_round`]: each run that rolled on there ends at its crossing, and the
+    /// later pieces' faces move down one each.
+    fn drop_end_rolls(&mut self, vertex: VertexId) {
+        while let Some(i) = self
+            .seams
+            .iter()
+            .position(|s| s.next.is_none() && s.at.vertex == vertex && s.at.to == Toward::End)
+        {
+            let gone = self.seams.remove(i).piece;
+            for s in &mut self.seams {
+                if s.piece > gone {
+                    s.piece -= 1;
+                }
+            }
+        }
+    }
+
     /// The run of `e` that ends at `v`, and the seam it rolled on over to get there: a
     /// roll-on's piece to the run's own end there ([`Toward::End`], row `PF1002`), else the
     /// chain's run of `e`, with none.
@@ -1458,11 +1476,19 @@ impl Plan {
     }
 
     /// Makes the [`EndKind::AtSmooth`] end at `vertex` an [`EndKind::OnRound`] end on
-    /// `round` (row `PF2005`); `false` where the end there is not a smooth vertex's.
+    /// `round` (row `PF2005`); `false` where the end there is not a smooth vertex's. The
+    /// second pass's 3x2 corner there ([`crate::mixed::three_two::after`]) ends the round at
+    /// its rib from where its rail on `T` crosses the first pass's round, so a rail that left
+    /// `T` over that round's rail short of the vertex ends at its crossing: the piece the plan
+    /// rolled on over it to the End (row `PF1002`) is dropped, the corner's patch covering
+    /// the ground it rolled over (the pin blends the corner in one pass, with no roll-on).
     pub(crate) fn end_on_round(&mut self, vertex: VertexId, round: FaceId) -> bool {
         match self.corners.iter_mut().find(|c| c.vertex == vertex) {
             Some(c) if matches!(c.kind, CornerKind::End(EndKind::AtSmooth { .. })) => {
                 c.kind = CornerKind::End(EndKind::OnRound { round });
+                for planned in &mut self.chains {
+                    planned.drop_end_rolls(vertex);
+                }
                 true
             }
             _ => false,

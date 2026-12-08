@@ -32,6 +32,17 @@
 //! direction with `|kappa e_z| >= |w|` (no silhouette) or `D = 0` falls through. The other
 //! nappe's points of the squared equation lie past the apex, outside the face.
 //!
+//! **A sphere.** A circle lying on a sphere (centre `m`, radius `R_s`): a point `c + t E` of
+//! its extrusion is on the sphere where `|c - m + t E|^2 = R_s^2`, that is at `t = 0` or at
+//! `t = -2 (c - m) . E / |E|^2`, where the point is `c` mirrored in the plane through `m`
+//! square to `E`: the second branch is the circle's mirror image, a circle of the same radius.
+//! The two cross where `(c - m) . E = 0`, the sphere's silhouette along `E` (its great circle
+//! square to `E`), where `E` lies in the sphere's tangent plane: kept as touches, as above. A
+//! circle that does not reach the silhouette (it and its image apart or touching) falls
+//! through. The circle is found on the sphere as on the cylinder: carried along `E` to where
+//! its centre's offset from `m` runs along its normal (the one `s` that does so), its radius
+//! there the sphere's section's within the tolerance.
+//!
 //! The pair is taken when the extrusion's generator is a circle (square semi-diameters of
 //! one length within the rounding) lying on the cylinder within the tolerance: its centre's
 //! distance from the axis, its radius's difference from the cylinder's and its plane's tilt
@@ -159,9 +170,9 @@ impl Oblique {
     }
 }
 
-/// `a` over `ae` against `b` over `be` when one is a cylinder or a cone and the other the
-/// procedural extrusion of one of its circles (module docs, "A cone"); `None` for any other
-/// pair.
+/// `a` over `ae` against `b` over `be` when one is a cylinder, a cone or a sphere and the
+/// other the procedural extrusion of one of its circles (module docs, "A cone", "A sphere");
+/// `None` for any other pair.
 pub(super) fn own_circle(
     a: &Surface,
     ae: &Extent2d,
@@ -170,14 +181,23 @@ pub(super) fn own_circle(
     tol: f64,
 ) -> Option<Closed<Intersection>> {
     let (extrusion_first, q, qe, cs, ce) = match (a, b) {
-        (Surface::Procedural(q), Surface::Cylinder(_) | Surface::Cone(_)) => (true, q, ae, b, be),
-        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Procedural(q)) => (false, q, be, a, ae),
+        (Surface::Procedural(q), Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)) => {
+            (true, q, ae, b, be)
+        }
+        (Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_), Surface::Procedural(q)) => {
+            (false, q, be, a, ae)
+        }
         _ => return None,
     };
     let Definition::Extrusion(e) = q.definition() else {
         return None;
     };
     let k = Oblique::of(e, qe)?;
+    if let Surface::Sphere(sphere) = cs {
+        let (centre, radius) = (sphere.frame().origin(), sphere.radius().mm());
+        let found = on_sphere(&k, centre, radius, tol)?;
+        return clip_found(extrusion_first, k, cs, ce, found, tol);
+    }
     let (axis, base, radius, slope) = match cs {
         Surface::Cylinder(c) => {
             let (axis, base, radius) = cylinder_axis(c);
@@ -259,14 +279,87 @@ pub(super) fn own_circle(
                 .extend([at + side * (r * across), at - side * (r * across)]);
         }
     }
-    let cylinder = Part::of(cs, ce)?;
+    clip_found(extrusion_first, k, cs, ce, found, tol)
+}
+
+/// The curves `found` clipped to both extents, in the order asked.
+fn clip_found(
+    extrusion_first: bool,
+    k: Oblique,
+    cs: &Surface,
+    ce: &Extent2d,
+    found: Found,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let other = Part::of(cs, ce)?;
     let oblique = Part::oblique(k);
     let clip = if extrusion_first {
-        Clip::new(oblique, cylinder, tol)
+        Clip::new(oblique, other, tol)
     } else {
-        Clip::new(cylinder, oblique, tol)
+        Clip::new(other, oblique, tol)
     };
     Some(clipped(&clip, found, tol))
+}
+
+/// The extrusion `k` of a circle lying on the sphere about `centre` of radius `radius`
+/// (module docs, "A sphere"): the circle and its mirror image in the plane through the centre
+/// square to `E`, crossing at the silhouette. `None` where the circle carried along `E` lies
+/// on the sphere nowhere within `tol`, where the extrusion's extent does not leave it, or where
+/// the circle does not cross the silhouette (it and its image apart or touching).
+fn on_sphere(k: &Oblique, centre: Point3, radius: f64, tol: f64) -> Option<Found> {
+    // `E`'s part in the circle's plane: none for an extrusion along the circle's normal
+    // (a cylinder, not oblique).
+    let across = k.along - k.z * k.along.dot(k.z);
+    let al = across.length();
+    if al.is_nan() || al <= 0.0 {
+        return None;
+    }
+    // The circle carried along `E` to where its centre's offset from the sphere's centre runs
+    // along its normal: `o' = o + s E`, the only such `s` (the offset across the normal is
+    // affine in `s` with slope `across`).
+    let d0 = k.o - centre;
+    let s = -(d0 - k.z * d0.dot(k.z)).dot(across) / (al * al);
+    let o = k.o + k.along * s;
+    let d = o - centre;
+    let height = d.dot(k.z);
+    let off = (d - k.z * height).length();
+    let squared = radius * radius - height * height;
+    if squared.is_nan() || squared < 0.0 {
+        return None;
+    }
+    let misfit = off + (k.r - squared.sqrt()).abs();
+    if misfit.is_nan() || misfit > tol {
+        return None;
+    }
+    let reach = (k.v[0] - s).abs().max((k.v[1] - s).abs());
+    let moved = al * reach;
+    if moved.is_nan() || moved <= tol {
+        return None;
+    }
+    let unit = k.along * (1.0 / k.along.length());
+    // The silhouette: `(c - centre) . E = 0` on the circle `c = o + r (cos phi x + sin phi
+    // y)`, that is `cos(phi - phi0) = lambda`.
+    let m = across.length() / k.along.length();
+    let lambda = -d.dot(unit) / (k.r * m);
+    if lambda.is_nan() || lambda.abs() >= 1.0 {
+        return None;
+    }
+    let mirror = |w: Vec3| w - unit * (2.0 * w.dot(unit));
+    let mut found = Found::default();
+    found.conic(o, k.x * k.r, k.y * k.r, true, Transversal);
+    found.conic(
+        centre + mirror(d),
+        mirror(k.x) * k.r,
+        mirror(k.y) * k.r,
+        true,
+        Transversal,
+    );
+    let toward = across * (1.0 / al);
+    let side = k.z.cross(toward);
+    let at = o + toward * (k.r * lambda);
+    let half = k.r * (1.0 - lambda * lambda).sqrt();
+    found.branches.extend([at + side * half, at - side * half]);
+    Some(found)
 }
 
 /// The cylinder's unit axis, the axis's origin and its radius.

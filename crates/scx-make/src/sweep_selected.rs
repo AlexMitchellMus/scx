@@ -388,10 +388,11 @@ fn check_face(
         let across = slid_across(face, v, zone, cx)?;
         // A face cut on its characteristic sweeps pieces that overlap one another, so the
         // merge meets their walls with each other's faces: built where every wall is a plane,
-        // a cylinder (a cylinder or cone slid square to its axis), or the extrusion of a
-        // cylinder's or cone's own rim circle slid aslant, which scx-ssi meets in closed form
-        // with that surface, its slid copy and the other piece's extrusion of the same circle
-        // (PF2021; a cone's in two plane conics). The merge does not yet meet another
+        // a cylinder (a cylinder or cone slid square to its axis, a sphere's great circle
+        // slid along its axis), or the extrusion of a cylinder's, cone's or sphere's own rim
+        // circle slid aslant, which scx-ssi meets in closed form with that surface, its slid
+        // copy and the other piece's extrusion of the same circle (PF2021; a cone's in two
+        // plane conics, a sphere's in the circle and its mirror image). The merge does not yet meet another
         // procedural or NURBS wall with the other piece's faces, so those stay refused here,
         // before anything is built. The walls' kinds are read from the edges' curves first
         // ([`met_wall`]), so such a face refuses at the cost it did before the cut was built.
@@ -405,7 +406,8 @@ fn check_face(
             ));
         }
         for u in face.uses() {
-            if !seam(face, u.edge().id()) {
+            let pole = matches!(u.edge().shape(), EdgeShape::Collapsed);
+            if !pole && !seam(face, u.edge().id()) {
                 slid_wall(u.edge(), v, zone)?;
             }
         }
@@ -582,9 +584,9 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
 ///
 /// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus, whose line
 /// meets it four times, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
-/// for one with a pole (a collapsed edge, whose point would sweep a path inside the piece),
-/// or not proved to cross one way and with no characteristic (a cylinder slid along its
-/// axis, which slides along itself).
+/// for one with a pole (a collapsed edge) that is not proved to cross one way, or for one not
+/// proved to cross one way and with no characteristic (a cylinder slid along its axis, which
+/// slides along itself).
 fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across, SweepSolidError> {
     let id = face.id();
     if !matches!(
@@ -596,12 +598,13 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         ));
     }
     let unproved = || SweepSolidError::Unsupported(SweepSolidUnsupported::CurvedSlide { face: id });
-    if face
+    // A pole (a collapsed edge) of a face slid one way is a point of the face's inside that
+    // the slide carries off the face (`v . n` is not zero there): its path lies inside the
+    // piece and stands no wall ([`moved_patch`]'s pole). A face cut on its characteristic
+    // with a pole stays refused by name.
+    let poled = face
         .uses()
-        .any(|u| !matches!(u.edge().shape(), EdgeShape::Curve { .. }))
-    {
-        return Err(unproved());
-    }
+        .any(|u| !matches!(u.edge().shape(), EdgeShape::Curve { .. }));
     let uv = face.uv_box().ok_or_else(unproved)?;
     let mut outside = |cell| face.side_of_cell(cell) == Some(UvSide::Outside);
     let [lo, hi] = face
@@ -614,6 +617,8 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         Ok(Across::Way(1.0))
     } else if speed * fmath::cos(lo) < -zone {
         Ok(Across::Way(-1.0))
+    } else if poled {
+        Err(unproved())
     } else {
         let d = v * (1.0 / speed);
         crate::sweep_envelope::characteristic_one(face.surface(), d)
@@ -625,8 +630,8 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
 /// Whether the merge meets the wall `edge` of `face` sweeps slid by `v` with the other
 /// piece's faces ([`check_face`]): a plane or a cylinder ([`slid_surface`]'s first arms: a
 /// line, or a circle slid along its axis or in its plane), or a rim circle of a cylinder or
-/// cone face (square to its axis and centred on it, within the zone) slid aslant, whose
-/// extrusion scx-ssi meets in closed form (PF2021).
+/// cone face (square to its axis and centred on it, within the zone) or any circle of a
+/// sphere face slid aslant, whose extrusion scx-ssi meets in closed form (PF2021).
 fn met_wall(face: Face<'_>, edge: Edge<'_>, v: Vec3, zone: f64) -> bool {
     match edge.shape() {
         EdgeShape::Curve {
@@ -644,9 +649,19 @@ fn met_wall(face: Face<'_>, edge: Edge<'_>, v: Vec3, zone: f64) -> bool {
                 let off = (d - axis * d.dot(axis)).length();
                 off + z.cross(axis).length() * c.radius().mm() <= zone
             };
+            // A circle on a sphere: its centre's offset from the sphere's runs along its
+            // normal, and its radius is the sphere's section at that height.
+            let on_sphere = |centre: Point3, radius: f64| {
+                let d = c.frame().origin() - centre;
+                let h = d.dot(z);
+                let off = (d - z * h).length();
+                let section = (radius * radius - h * h).max(0.0).sqrt();
+                off + (c.radius().mm() - section).abs() <= zone
+            };
             let rim = match face.surface() {
                 Surface::Cylinder(k) => rim_of(k.frame()),
                 Surface::Cone(k) => rim_of(k.frame()),
+                Surface::Sphere(k) => on_sphere(k.frame().origin(), k.radius().mm()),
                 _ => false,
             };
             rim || v.cross(z).length() <= zone || v.dot(z).abs() <= zone
