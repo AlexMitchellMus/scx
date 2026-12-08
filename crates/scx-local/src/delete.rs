@@ -801,6 +801,9 @@ struct Plan {
     /// New collapsed edges (a sphere's pole), each on a new edge's end vertex: (index into
     /// `edges`, end slot).
     poles: Vec<(usize, usize)>,
+    /// NURBS faces written on the analytic surface they are proved to be within the zone
+    /// (`scx_surface::recognize`): a rim round's hole wall ([`mouths`], PF2072).
+    exact: BTreeMap<FaceId, Surface>,
 }
 
 /// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
@@ -7133,10 +7136,11 @@ fn apply(
         }
     }
     let mut touched = plan.touched.clone();
-    for (&f, x) in &plan.wide {
+    for (&f, x) in plan.wide.iter().chain(&plan.exact) {
         draft
             .edit_face(f, |rec| rec.surface = x.clone())
             .ok_or_else(|| absent(f.into()))?;
+        touched.insert(f);
     }
     for &f in root.keys() {
         let r = find(&root, f);
