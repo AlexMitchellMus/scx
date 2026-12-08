@@ -84,6 +84,7 @@ mod chain;
 mod cliff;
 mod closed;
 mod closed_turn;
+mod cone_join;
 mod cone_wall;
 mod corner;
 mod crease;
