@@ -174,9 +174,15 @@ impl BeadRun {
     /// end joined at a corner is square, [`Self::squared_at`]).
     #[must_use]
     pub fn is_whole(&self) -> bool {
+        self.spans.is_empty() && self.square_ended()
+    }
+
+    /// Whether every span ends square at both its ends (an end joined at a corner is square,
+    /// [`Self::squared_at`]), whatever spans are named.
+    pub(crate) fn square_ended(&self) -> bool {
         let [a, b] = self.ends;
         let [sa, sb] = self.square;
-        self.spans.is_empty() && (sa || a == BeadEnd::Square) && (sb || b == BeadEnd::Square)
+        (sa || a == BeadEnd::Square) && (sb || b == BeadEnd::Square)
     }
 }
 
