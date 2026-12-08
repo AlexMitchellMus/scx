@@ -3653,6 +3653,24 @@ fn an_edge_past_a_patch_end_within_the_stated_uncertainty_is_kept_on_the_continu
     assert!(matches!(past, BuildError::PastPatch { .. }), "{past:?}");
 }
 
+/// Row SD220 (12-08): a face whose arcs lie 2e-3 mm off its spline patch all along but within
+/// its knot range (in a file stating 0.01 mm) is built on the patch as given, with no note:
+/// continuing the patch puts no arc nearer, so nothing is continued, as the pin continues a
+/// patch only where the face's pcurves run past its knot range.
+#[test]
+fn a_patch_whose_off_edges_no_continuation_brings_nearer_is_left_as_given() {
+    let s = try_built(&elliptic_patch_off(0.5, (0.05, 0.4), 2e-3, 0.01))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(s.faces.len(), 1);
+    assert!(
+        !s.notes
+            .iter()
+            .any(|n| matches!(n, Note::PatchContinued { .. })),
+        "{:?}",
+        s.notes
+    );
+}
+
 // ---- replicas (the pin's `CURVE_REPLICA` and `SURFACE_REPLICA`) ----
 
 /// Whether the build turned a face, an edge or a shell of the file (its sense was wrong).
