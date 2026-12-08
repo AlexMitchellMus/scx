@@ -37,6 +37,38 @@ impl End {
     }
 }
 
+/// Why a drafted end's section is not one it follows exactly ([`LoftRefusal::DraftNotExact`]):
+/// a drafted end leaves along the drafted extrusion of one closed loop of lines and circle
+/// arcs whose corners join two lines or are smooth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DraftMiss {
+    /// The section does not wind about the end's direction.
+    NoWinding,
+    /// A piece is neither a line nor a circle arc about the end's direction, by type or as
+    /// proved ([`Segment::exact_form`](scx_planar::Segment::exact_form)).
+    NotLineOrArc,
+    /// A corner where a circle arc meets another piece without joining it smoothly.
+    ArcCorner,
+    /// A corner of two lines whose drafted planes share no line that rises from the section.
+    NoRise,
+}
+
+impl DraftMiss {
+    /// The reason in words.
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::NoWinding => "its section does not wind about the end's direction",
+            Self::NotLineOrArc => "a piece of its section is neither a line nor a circle arc",
+            Self::ArcCorner => "a circle arc of its section meets a corner",
+            Self::NoRise => {
+                "two lines of its section meet where their drafted planes share no rising line"
+            }
+        }
+    }
+}
+
 /// Why the input of a loft is refused: the caller can change it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -83,6 +115,29 @@ pub enum LoftRefusal {
         end: End,
         /// The order given.
         order: usize,
+    },
+    /// A drafted end's draft is not a number within
+    /// [`DRAFT_MOST_ANGLE`](super::build::DRAFT_MOST_ANGLE) either way (the pin's
+    /// `Error::Argument`).
+    Draft {
+        /// Which end.
+        end: End,
+        /// The draft given, radians.
+        value: f64,
+    },
+    /// A drafted end's section is not one a drafted end follows exactly ([`DraftMiss`]).
+    DraftNotExact {
+        /// Which end.
+        end: End,
+        /// Why.
+        why: DraftMiss,
+    },
+    /// A drafted end on a loft sheet ([`loft_sheet_with_ends`](super::loft_sheet_with_ends)):
+    /// the sheet's sections are not yet read as the lines and arcs a draft follows (the pin's
+    /// sheet takes it; scx owes it).
+    DraftOnSheet {
+        /// Which end.
+        end: End,
     },
     /// A square end's section lies in no plane (a straight section, or one off any plane):
     /// it has none to be square to (the pin's `section_spans_plane`).
@@ -607,6 +662,9 @@ impl LoftError {
             Self::Refused(LoftRefusal::Weight { .. }) => "loft_end_weight",
             Self::Refused(LoftRefusal::Order { .. }) => "loft_end_order",
             Self::Refused(LoftRefusal::SquareOffPlane { .. }) => "loft_end_square_off_plane",
+            Self::Refused(LoftRefusal::Draft { .. }) => "loft_end_draft",
+            Self::Refused(LoftRefusal::DraftNotExact { .. }) => "loft_end_draft_not_exact",
+            Self::Refused(LoftRefusal::DraftOnSheet { .. }) => "loft_sheet_end_drafted",
             Self::Refused(LoftRefusal::NoSide { .. }) => "loft_end_no_side",
             Self::Refused(LoftRefusal::StepInPlane) => "loft_step_in_plane",
             Self::Refused(LoftRefusal::Tolerance { .. }) => "loft_tolerance",
@@ -726,6 +784,23 @@ impl fmt::Display for LoftError {
                 "the {} end fixes {order} derivatives across its section, not 1 to {}",
                 end.name(),
                 super::build::SQUARE_MOST_ORDER
+            ),
+            Self::Refused(LoftRefusal::Draft { end, value }) => write!(
+                f,
+                "the {} end's draft {value} is not a number within {} radians either way",
+                end.name(),
+                super::build::DRAFT_MOST_ANGLE
+            ),
+            Self::Refused(LoftRefusal::DraftNotExact { end, why }) => write!(
+                f,
+                "the {} end is drafted but {}",
+                end.name(),
+                why.describe()
+            ),
+            Self::Refused(LoftRefusal::DraftOnSheet { end }) => write!(
+                f,
+                "the {} end of a loft sheet is drafted: a sheet does not yet take a drafted end",
+                end.name()
             ),
             Self::Refused(LoftRefusal::SquareOffPlane { end }) => write!(
                 f,
