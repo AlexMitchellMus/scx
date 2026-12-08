@@ -73,6 +73,7 @@ mod sweep_turn;
 mod sweep_turn_faces;
 mod sweep_turn_planes;
 mod torus;
+mod wedge;
 
 pub use arc_runs::{ArcRun, join_circle_arcs, join_circle_runs};
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};
@@ -148,6 +149,7 @@ pub use sweep_solid::{
     Motion, Route, SweepSolidError, SweepSolidRefusal, SweepSolidUnsupported, Swept, sweep_solid,
 };
 pub use torus::{TorusFaces, torus};
+pub use wedge::{WedgeFaces, wedge};
 
 /// A body just made, with its faces by role.
 ///

@@ -58,7 +58,7 @@ const EXACT: f64 = 1e-13;
 /// The largest coefficient of `F` composed with the patch, over the terms' scale, that
 /// takes the patch as on `F = 0` (the pin's; from a strided subset of the rows, about four a
 /// column, else from them all).
-const PROOF: f64 = 1e-11;
+pub(super) const PROOF: f64 = 1e-11;
 
 /// An implicit polynomial of total degree `degree` in coordinates centred on `center` and
 /// scaled by `length`: the sum of `coef[k] x^a y^b z^c` over `monomials`.
@@ -188,7 +188,9 @@ fn ipow(v: Ivl, e: usize) -> Ivl {
 /// kind's form (the field path took the pair already), neither patch has a fitted form, or
 /// the trace refuses. Fitted a degree at a time on both, the lower key first (either order
 /// of the operands fits alike), until one has a form; that side is the field side. Sampled
-/// (`Owed::FittedForm`), for [`intersect_sampled`](super::intersect_sampled) alone.
+/// (`Owed::FittedForm`), for [`intersect_sampled`](super::intersect_sampled) alone. A side
+/// whose plane is proved ([`Implicit::planar`], row PF2068) is the field side first, and the
+/// answer says so (`true`): its form owes nothing.
 ///
 /// Degrees 1 and 2 (planes and quadrics) are tried for every such pair; the higher ones
 /// only where `tangent` (the certified path refused at a tangency: a valley, a stall, a
@@ -208,7 +210,7 @@ pub(super) fn trace(
     tangent: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Traced>, SsiError> {
+) -> Result<Option<(Traced, bool)>, SsiError> {
     if field_side([a, b], [ae, be], 0.0).is_some() {
         return Ok(None);
     }
@@ -218,6 +220,18 @@ pub(super) fn trace(
         [0, 1]
     };
     let surfaces = [(a, ae), (b, be)];
+    // A planar side (its control points on a plane within the proof's bound, row PF2068) has
+    // the plane proved, where a fit of degree 1 would only propose it: the first such side in
+    // the order is the form, proved, as the fit's first round would pick it.
+    let planar = order.iter().find_map(|&k| {
+        let (s, e) = surfaces.get(k)?;
+        Some((k, Implicit::planar(s, e)?))
+    });
+    // perf: +6.5% on the torus knot-line pair (frame from control points, more field squares), SD215.
+    if let Some((f, implicit)) = planar {
+        return form_traced(a, ae, b, be, acc, res, within, (f, implicit), budget, stop)
+            .map(|t| t.map(|t| (t, true)));
+    }
     let mut fitters: Vec<(usize, Fitter)> = order
         .iter()
         .filter_map(|&k| {
@@ -250,8 +264,29 @@ pub(super) fn trace(
     let Some(implicit) = Implicit::fitted(form, s, e) else {
         return Ok(None);
     };
-    // A survey or trace that refuses leaves the pair to the next step: the form proposes a
-    // field, and the pair may still have no answer from it.
+    form_traced(a, ae, b, be, acc, res, within, (f, implicit), budget, stop)
+        .map(|t| t.map(|t| (t, false)))
+}
+
+/// The pair traced by the field path against side `f`'s form `implicit`. A survey or trace
+/// that refuses leaves the pair to the next step: the form gives a field, and the pair may
+/// still have no answer from it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair and the tracing's settings"
+)]
+fn form_traced(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    (f, implicit): (usize, Implicit),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
     let answer = Survey::new(a, ae, b, be, acc, res, budget, stop).and_then(|survey| {
         let candidates = survey.candidates();
         traced(
@@ -292,7 +327,7 @@ pub(super) fn trace(
 /// the pair goes on to the next step. A patch that closes on itself across a parameter (a
 /// NURBS image of a whole cylinder) is taken: the field path cuts it at the extent's sides
 /// as at a period (`field::periods`).
-fn wraps(s: &Surface, e: &Extent2d, tol: f64) -> bool {
+pub(super) fn wraps(s: &Surface, e: &Extent2d, tol: f64) -> bool {
     let (u0, u1, v0, v1) = (e.x_min(), e.x_max(), e.y_min(), e.y_max());
     let at = |u: f64, v: f64| s.point(Point2::new(u, v));
     let ts = (0..=6).map(|i| f64::from(i) / 6.0);
