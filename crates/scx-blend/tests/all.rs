@@ -71,6 +71,7 @@ mod cylinder_end_overflow;
 mod delete_chamfer;
 mod edge_contact;
 mod edge_turns;
+mod elbow_halves;
 mod ellipse_rim;
 mod end;
 mod end_face_mitre;
