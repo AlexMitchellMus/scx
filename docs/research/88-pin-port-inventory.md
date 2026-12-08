@@ -62512,3 +62512,13 @@ retries: none. sampled: none. slow-downs: none (test and docs only). solidcore b
 - **Rig.** No arm: SolidCraft reaches the wedge through `kernel-solidcore::build::wedge`, not a traced smlib op, so no trace records it.
 - API (swap-time): `scx_make::{wedge, WedgeFaces}`, `Refusal::WedgeTop`. The adapter passes the corner as the frame origin with world axes, `size` and the spans in mm.
 - sampled: none. retries: none. slow-downs: none (new op; it costs one `polyhedron` call on 6 rings). solidcore bugs: none. pin-shape: none.
+
+## repin-blend-1 port slice 2 as built (12-06, repin3, area-repin3-blend-2): PF2130 Auto mitres a turn beside a round exactly its radius long
+
+- Found while porting MitreFirst. scx's Auto refused some notch turns that the mitre builds: 60x40x25 block, notch w8 d1 rounded r1, and notch w12 d6 rounded r6, top loop. Both refused `CornerSolve{Trim}` at the notch vertex.
+- The pin's Auto never refuses where the mitre builds: its whole-blend Auto -> Mitre fallback. scx removed that retry (d4021cc80) and decides up front with `SweptRefusal::ShortRound`, a round shorter than its radius running into another corner of the blend.
+- In both cases the notch side is exactly the radius long. The far corner's trim then reaches the swept section on it, and `ShortRound`'s strict bound (`radius - tol`) let it through.
+- Fix: the bound is `radius + tol`, so a round exactly its radius long is short. Decided up front, no retry.
+- pin -> scx: no new mapping. This is the pin's Auto fallback, already `replaced by corner::swept::classify` (ShortRound).
+- Tests: + scx-blend `swept_turn::auto_mitres_a_turn_beside_a_round_exactly_its_radius_long`. Both cases are checked against the all-mitred closed form `60000 - 12.5 w d - (200 + 2 d) r^2 (1 - pi/4) + 8 r^3 (5/6 - pi/4)`. The pin's answer is its mitre (the Auto fallback). The pin was not run; the closed form is the truth. Mitre gives the same volume. Swept asked is refused by name.
+- sampled: none. retries: none. slow-downs: none (one more comparison bound). solidcore bugs: none. pin-shape: none.
