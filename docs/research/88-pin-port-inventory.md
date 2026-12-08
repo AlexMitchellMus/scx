@@ -61398,6 +61398,38 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
 - tests: scx-blend `rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall` (replaces the ignored `explore_lb56_cubic_strip`; on purpose, as its exploration is now this test). Local: the cone_wall, crease_trim, cliff, traced_wall and rails_off_faces tests pass (66); clippy -D warnings on scx-blend.
 - cost: the new builds are cases main refused. The pin's op was not measured. The refused r3 cases now run cone_wall before refusing, so they may cost more than main: not measured.
 - sampled: none. retries: none. slow-downs: the refused r3 cases' added cone_wall attempt, not measured. solidcore bugs: none new (the pin refuses w1 h1 r2 and w1 h1.5 r2; the oracle says they are valid; no docs/12 entry yet). pin-shape: none.
+
+## ledger-offset-39 port slice 4 as built (12-08, area-ledger-offset39-4): PF1986, the r 3 strip rounds cut by a wedge
+
+- Correction to slice 3: the pin builds all 24 strip cases. Probed at 303f928276 with its fixes, with both the app's fix set and the upstream one. It builds w1 h1 r2 (4.579015693886204), w1 h1.5 r2 (10.846149086742601) and every r 3 case. It refuses `NoRoom` only when no fixes are set, which is where "the pin refuses" came from. So there is no docs/12 entry. The PF1986 test now checks the pin's volumes.
+- Cause of the r 3 refusals: all six left `cone_wall` at `crease_trim::slab`, after the trace and the region were built.
+  - The caps reach round past where the two end faces' planes meet. Here those faces are x = 0 and y = 0 on a quarter turn, so the region has points with x + y < 0.
+  - No hexahedron between the cuts holds them.
+  - The trace is about 80% of the refusal's cost (blend-net certification). No exact test decides the refusal before it, so the refusal could not be cut short.
+- Change: `crease_trim::slab` keeps its hexahedron wherever its corners stand in order, so every slab that built before is unchanged. Where the corners do not stand in order, it is the wedge between the two cuts (`wedge`):
+  - a prism on the planes' meeting line;
+  - its sides on the cuts, each running into the other cut's kept side;
+  - its far side and ends padded past the points.
+  - Decided from the points before either solid is made (one answer, no retry). It is used by `cone_wall` and the crease trim alike.
+- Results: 20 of 24 build, all Solid.
+  - Newly built at the pin's volume: w1 h1 r3 (0.4103141906429385; pin 0.410314169888397), w1.5 h1 r3 (3.348888298051423; pin 3.3488882344729807) and w1.2 h1.2 r3 (2.7825395760113247; pin 2.782539523787408). All within 5.1e-8 relative.
+  - Still refused where the pin builds (the row's rest):
+    - w1 h3 r3 (pin 22.85576136614108), w3 h1 r3 (pin 19.095445634031385) and w1.2 h1.2 r1.2 (pin 16.519682613228223): now at `B \ W`, `Unsupported(Nurbs, AfterFoot)`, where a rail is level with the bottom edge or the inner wall's top. w1.2 h1.2 r1.2 still refuses on main with PF2008 merged.
+    - w1 h1.5 r3 (pin 3.522884792740162): at the round's sections, unchanged.
+- pin -> scx: `trim_at_creases::trim_sheet_into` -> `scx_blend::cone_wall::cone_wall` (partial; note: the four cases above are left).
+- tests: scx-blend `rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall`.
+  - Three r 3 rows were added at the pin's volumes, and the two r 2 rows now hold the pin's volumes in place of the oracle's.
+  - Its comment now names the four cases left.
+  - Removed: none.
+- cost: instructions:u, one core, best of 3, op alone (with the round minus without). scx is the test build against main 2aff66091; the pin is the probe at 303f928276.
+  - Newly built: w1 h1 r3 19.32G (pin 27.97G, 0.69x); w1.5 h1 r3 15.87G (pin 27.90G, 0.57x); w1.2 h1.2 r3 15.92G (pin 28.18G, 0.56x). On main these refused at 3.83G.
+  - Refused at `B \ W` now:
+    - w1 h3 r3: 17.31G against main's 6.86G (2.5x). The pin builds it at 41.48G (0.42x).
+    - w3 h1 r3: 21.87G against main's 3.82G (5.7x). The pin builds it at 32.10G (0.68x).
+  - w1 h1.5 r3: 3.77G as on main (pin 28.16G).
+  - Before slice 3 these six refused at about 0.30G (3.40G for w1 h3).
+- sampled: none. retries: none. slow-downs: w1 h3 r3 and w3 h1 r3 now reach the `B \ W` Boolean before they refuse: 2.5x and 5.7x main's refusal, still below the pin's build. solidcore bugs: none (slice 3's "pin refuses" was a probe without fixes). pin-shape: none.
+
 ## ledger-blend-67 port slice 2 as built (12-06, area-ledger-blend67-2): a round ended on a torus end face (PF2014)
 
 - pin -> scx: `fillet_cliff_overflow::cut_fillet_at_open_end` (its `continued_surface` branch for a torus end face) -> `scx_blend::crease_end::EndSolid::Torus` (partial: the tube's outer half; left: its inner, saddle half, which the pin refuses too). Same route as slice 1: `crease::end_wall`, `EndWall::cut` and `holds`, and `region`'s Boolean with the solid; one implementation for every kind.
