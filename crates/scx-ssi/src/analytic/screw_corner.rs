@@ -48,12 +48,12 @@ use super::twin;
 use super::{Contact, GivenPcurve, Intersection, IntersectionCurve};
 
 /// A sweep of a line by a screw with no law: the screw, the generator's `o + t d`.
-fn screwed_line(p: &Procedural) -> Option<(&Screw, Point3, Vec3)> {
+pub(super) fn screwed_line(p: &Procedural) -> Option<(&Screw, Point3, Vec3)> {
     twin::screwed_line(p).filter(|(m, _, _)| m.law().is_none())
 }
 
 /// The side of `[v0, v1]` a parameter `v` at or near one of its ends is approached from.
-fn side(v: f64, v0: f64, v1: f64) -> Approach {
+pub(super) fn side(v: f64, v0: f64, v1: f64) -> Approach {
     if (v - v1).abs() < (v - v0).abs() {
         Approach::Below
     } else {
@@ -65,11 +65,11 @@ fn side(v: f64, v0: f64, v1: f64) -> Approach {
 /// helix of (on the first) or passes through (on the second), that point's generator
 /// parameter, and the generator's speed there (a line's direction's length; NaN where not
 /// known, which refuses a parameter past the range).
-struct OnWall<'a> {
-    wall: &'a Procedural,
-    at: Point3,
-    v: f64,
-    speed: f64,
+pub(super) struct OnWall<'a> {
+    pub(super) wall: &'a Procedural,
+    pub(super) at: Point3,
+    pub(super) v: f64,
+    pub(super) speed: f64,
 }
 
 /// The exact pcurves of the path `m` gives `first.at` (its net row, the curve a closed form
@@ -84,11 +84,13 @@ struct OnWall<'a> {
 /// the curve is the first's net row (within the first's bound of the definition, which is
 /// the helix), the second's definition is that helix to [`PhasedRow::apart`], and its net
 /// within its bound of it; `rounding` is the construction's. `None` where the helix leaves
-/// the second's turn by more than `reach` (the general method answers those).
+/// the second's turn by more than `reach` (the general method answers those). The second wall
+/// is read on its own screw `mb`, one motion with `m` (one axis line and pitch; its net's `u`
+/// may differ), which [`phased_helix`] checks.
 ///
 /// [`PhasedRow::apart`]: scx_surface::PhasedRow::apart
-fn given(
-    m: &Screw,
+pub(super) fn given(
+    [m, mb]: [&Screw; 2],
     first: &OnWall<'_>,
     second: &OnWall<'_>,
     forward: bool,
@@ -118,7 +120,7 @@ fn given(
         None,
     )
     .ok()?;
-    let row = phased_helix(m, first.at, m, (second.at, vb), (0.0, su), span, reach)?;
+    let row = phased_helix(m, first.at, mb, (second.at, vb), (0.0, su), span, reach)?;
     let Curve2::Nurbs(on_second) = row.pcurve else {
         return None;
     };
@@ -300,7 +302,7 @@ pub(super) fn square_pair(
         (path.reversed(), Extent1d::new(-u1, -u0)?)
     };
     let [on_x, on_y] = given(
-        m,
+        [m, m],
         &OnWall {
             wall: x,
             at: ao + ad * s,
@@ -477,7 +479,7 @@ fn wall_band(
                 (path.reversed(), Extent1d::new(-u1, -u0)?)
             };
             let [on_wall, on_band] = given(
-                m,
+                [m, m],
                 &OnWall {
                     wall,
                     at: root.at,

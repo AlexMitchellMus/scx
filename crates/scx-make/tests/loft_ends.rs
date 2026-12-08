@@ -614,3 +614,71 @@ fn a_spline_that_is_a_line_is_drafted_as_one() {
     }
     assert!(seen > 0);
 }
+
+/// The square of half-side 5 with its corners rounded to radius 2, counter-clockwise; each
+/// corner's quarter arc as an arc, or held as its rational quadratic ([`Segment::Conic`],
+/// weight `cos 45`).
+fn rounded(held: bool) -> Vec<Segment> {
+    let (h, r) = (5.0, 2.0);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let mut out = Vec::new();
+    for k in 0..4 {
+        // the corner at (sx h, sy h), turned a quarter each step
+        let turn = |x: f64, y: f64| match k {
+            0 => Point2::new(x, y),
+            1 => Point2::new(-y, x),
+            2 => Point2::new(-x, -y),
+            _ => Point2::new(y, -x),
+        };
+        let (a, b) = (turn(h - r, -h), turn(h, -h + r));
+        out.push(Segment::line(turn(-h + r, -h), a));
+        out.push(if held {
+            Segment::Conic {
+                start: a,
+                apex: turn(h, -h),
+                end: b,
+                weight: w,
+            }
+        } else {
+            Segment::arc(turn(h - r, -h + r), a, b, Sense::Forward)
+        });
+    }
+    out
+}
+
+// PF2146: a drafted end whose section holds a circle's arc as its rational quadratic (a
+// `Segment::Conic`, as a sketch's rational arc may arrive) drafts it as the arc it is, proved by
+// `Segment::exact_form`, not refused `NotLineOrArc`: the loft is the one of the section with
+// plain arcs, to the volume, at every order.
+#[test]
+fn a_circle_arc_held_as_a_conic_is_drafted_as_the_arc() {
+    use scx_brep::op::Scratch;
+    use scx_mass::{MassSpec, RelAccuracy, mass};
+    use scx_num::budget::{Budget, Stop};
+    let volume = |b: &Brep| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-12).unwrap());
+        mass(
+            b,
+            &spec,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .volume
+    };
+    for order in 1..=3 {
+        let [held, plain] = [true, false].map(|held| {
+            let sections = [
+                Section::new(level(0.0), rounded(held)),
+                Section::new(level_at(1.0, 12.0), square(3.0, 0.0, 0.0)),
+            ];
+            let m = lofted(&sections, [drafted(6.0, order), LoftEnd::Free]).unwrap();
+            volume(&m.body)
+        });
+        assert!(
+            (held - plain).abs() <= 1e-9 * plain,
+            "order {order}: {held} vs {plain}"
+        );
+    }
+}
