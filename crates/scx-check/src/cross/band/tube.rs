@@ -38,10 +38,14 @@
 //!
 //! A piece whose box fails either claim is not banded. Pieces may drop only in a run at
 //! each end of the edge (where another edge of the loop comes in at the vertex), each at
-//! most [`END_RUN`] of the pieces; otherwise the tube is not taken at this count. A dropped
-//! run is left to the asks, and its reach from the vertex (the image's distance from the
-//! vertex's image where the first kept piece begins) sizes the corner ball there, whose
-//! hole takes it out of the asks where the ball is proved (row `PF1653`, `corner`).
+//! most the span of [`END_RUN`] of the cut's even pieces; otherwise the tube is not taken at
+//! this cut. A dropped run is left to the asks, and its reach from the vertex (the image's
+//! distance from the vertex's image where the first kept piece begins) sizes the corner ball
+//! there, whose hole takes it out of the asks where the ball is proved (row `PF1653`,
+//! `corner`). On a graded cut (the band module's `Cut`, row `PF1983`) the pieces at an end
+//! are halved toward it; the face's other boundary pieces are cut so too at their ends,
+//! which meet the edge's vertices, so a piece near the vertex is not held off by a whole
+//! even piece of another edge there.
 //!
 //! For the asks the pieces' boxes are merged into a few boxes inside their union ([`merged`],
 //! row `PF1617`): the face less them and the band's part against the other face are then
@@ -56,7 +60,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::Surface;
 
-use super::{Piece, WIDEST, axes};
+use super::{Cut, Piece, WIDEST, axes};
 
 /// The most pieces, as a share of the count, that may drop from the tube at each end of the
 /// edge. A choice of method: the dropped ends are asked with the rest of the box.
@@ -70,8 +74,8 @@ const END_RUN: usize = 8;
 const MARGIN: f64 = 0.0625;
 
 /// A tube's pieces for the proof, its uv boxes for the asks, disjoint, and the reach of its
-/// dropped end runs ([`Tube::pieces`]).
-pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>, [f64; 2]);
+/// dropped end runs and how many pieces each holds ([`Tube::pieces`]).
+pub(super) type Laid = (Vec<Piece>, Vec<Extent2d>, [f64; 2], [usize; 2]);
 
 /// The budget ran out.
 pub(super) struct Spent;
@@ -89,17 +93,6 @@ pub(super) struct Tube<'a> {
     pub(super) reach: f64,
     /// The face's uv box.
     pub(super) bx: Extent2d,
-}
-
-/// The cut of `[t0, t1]` into `n` equal pieces.
-fn cut((t0, t1): (f64, f64), n: usize) -> impl Fn(usize) -> f64 {
-    move |k| {
-        if k >= n {
-            t1
-        } else {
-            t0 + (t1 - t0) * (k as f64 / n as f64)
-        }
-    }
 }
 
 fn uv_box(p: Point2<Ivl>) -> Option<Extent2d> {
@@ -272,17 +265,19 @@ impl Tube<'_> {
         Some(if left < 0.0 { Vec2::new(-d.x, -d.y) } else { d })
     }
 
-    /// The tube's pieces for the cut into `n` (module doc) and their uv boxes, made
-    /// disjoint for the asks; `Ok(None)` when the tube is not taken at this count, `Err`
-    /// when the budget runs out.
+    /// The tube's pieces for the edge's cut `cuts` over `span` (module doc) and their uv
+    /// boxes, made disjoint for the asks; `Ok(None)` when the tube is not taken at this cut,
+    /// `Err` when the budget runs out.
     pub(super) fn pieces(
         &self,
         span: (f64, f64),
-        n: usize,
+        cuts: Cut,
         far: &mut f64,
         budget: &mut Budget,
     ) -> Result<Option<Laid>, Spent> {
-        let cut = cut(span, n);
+        let points = cuts.points(span);
+        let n = points.len() - 1;
+        let cut = |k: usize| points.get(k).copied().unwrap_or(span.1);
         // The pcurve's enclosure over each piece, and the derivative's.
         let mut encl = Vec::with_capacity(n);
         let mut jets = Vec::with_capacity(n);
@@ -334,10 +329,12 @@ impl Tube<'_> {
                 match u.geom() {
                     UseGeom::Point(p) => others.extend(Extent2d::from_point(*p)),
                     UseGeom::Pcurve { curve, interval } => {
-                        let c = self::cut((interval.min(), interval.max()), n);
-                        for j in 0..n {
+                        // Graded at both ends as the edge's cut is, where it meets the
+                        // edge's vertices (module doc).
+                        let c = cuts.both_ends().points((interval.min(), interval.max()));
+                        for (&a, &b) in c.iter().zip(c.iter().skip(1)) {
                             budget.charge(1).map_err(|_| Spent)?;
-                            let Some(e) = uv_box(curve.enclose_over(c(j), c(j + 1))) else {
+                            let Some(e) = uv_box(curve.enclose_over(a, b)) else {
                                 return Ok(None);
                             };
                             others.push(e);
@@ -357,9 +354,10 @@ impl Tube<'_> {
         let (Some(first), Some(last)) = (first, last) else {
             return Ok(None);
         };
-        let run = n.div_ceil(END_RUN);
-        if first > run
-            || n - 1 - last > run
+        // At most a share of the even cut's pieces at each end (graded pieces inside it).
+        let (lo, hi) = cuts.run_ends(span, cuts.n().div_ceil(END_RUN));
+        if cut(first) > lo
+            || cut(last + 1) < hi
             || kept
                 .get(first..=last)
                 .is_none_or(|k| k.iter().any(Option::is_none))
@@ -394,7 +392,12 @@ impl Tube<'_> {
                 pieces.push(p);
             }
         }
-        Ok(Some((pieces, merged(&laid), dropped)))
+        Ok(Some((
+            pieces,
+            merged(&laid),
+            dropped,
+            [first, n - 1 - last],
+        )))
     }
 
     /// Piece `k`'s proof data and box (module doc); `None` when a claim fails.
