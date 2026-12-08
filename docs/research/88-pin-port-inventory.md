@@ -63130,3 +63130,42 @@ On 16 SolidCraft extracts:
   - raw_surface_size_is_checked_before_conversion (the surface half of the pin's raw_source_size_and_work_are_checked_before_homogeneous_conversion)
   - Removed: none.
 - sampled: none. retries: none. slow-downs: none (new code). solidcore bugs: none. pin-shape: none.
+
+## repin-group4 port slice 3 as built (12-06, area-repin-group4-3): PF2163 and PF2177, face visibility and screen-region selection
+
+- **What.** The pin's #26471 queries over a `PreparedFace`, in scx-forms `view_queries::native_face`: `takes` (window, crossing or lasso selection of the trimmed face), `has_visible` / `group_has_visible` (an exact material point inside the region that the display's `visible` callback accepts, or an occlusion certificate), `visible_line_crossing` (a zero-width drag across a degree-1 side) and `visibility_diagnostic`. The screen helpers are a new `screen` module (`Region`, `RegionBoundary`, `project_hull`, `contains`, `segment_touches_box`, `visibility_outside`); the enclosed de Casteljau splits and the trim parity the proofs take are a new `bernstein` module; `enclosure::curve_clear` and `disjoint` complete PF2165.
+- **Mapping.** Every function ported whole, including the bounded paged proof memo (`Search`, the pin's `FaceVisibilitySearch`, which the ledger had marked not-needed) and the root-corner witnesses. `ray_tensor::{blend, Search::split, halve_curve, split_native_tensor, value_in_place}` and `ray_spline::trim_parity_through` are ported here for Forms only; scx picking keeps `scx_bodyq::pick` and `Face::contains_uv`. `RationalControl` is a free `project` over `[f64; 4]`. The nominal splits are `scx_nurbs::bezier::split` (the pin's `query::split_at`).
+- **Changes from the pin.** The pin's `&mut usize` work is a `Budget`, and the callbacks are `FnMut(Point3, &mut Budget) -> Result<bool, FormsError>` and `FnMut(&[[[f64; 2]; 4]], &mut Budget) -> Result<bool, FormsError>`. The pin's `QueryError::Cancelled` is a new `FormsError::Cancelled` (kind Cancelled, name `forms_cancelled`) that the search returns at once; a callback's other errors stay uncertain while later depths search, as in the pin. `has_visible` is public (the pin's is test-only), as the one-face form of `group_has_visible`. `Projection::clip_homogeneous` is split out of `clip`. `root_corner_visible` runs its witnesses on a sub-budget of `remaining / 16` (at most 16384) and charges what it used, capped at that allowance; the pin charged the whole allowance on exhaustion, so scx charges the same or less (`// perf:` note in code).
+- **Dispatch.** SolidCraft's Forms prototype region selection reaches it after `scx_bodyq::native_face::prepare`; see coord swap-time API line.
+- **Tests.** `native_face::visibility::tests`, every remaining pin #26471 native-face test (with slices 1 and 2, all of the pin's native_face tests are ported):
+  - screen_bounds_and_witnesses_preserve_a_sub_ulp_viewport_offset
+  - material_witness_keeps_tensor_evaluation_roundoff_before_projection
+  - child_hull_and_occlusion_enclose_the_exact_half_blend
+  - lasso_parity_and_contact_survive_overflow_and_underflow
+  - face_visibility_searches_interior_beyond_the_initial_hidden_witnesses
+  - root_corner_visibility_uses_exact_trimmed_material_before_depth_passes
+  - face_visibility_holes_and_certificates_are_distinct_from_hidden_samples
+  - face_visibility_lasso_exclusion_does_not_query_outside_material
+  - face_visibility_finds_folded_interior_without_a_visible_trim_in_the_region
+  - face_visibility_propagates_callback_and_shared_budget_errors
+  - screen_line_crossings_certify_the_world_enclosure_and_respect_trim_holes
+  - face_regions_find_material_without_touching_an_outline_and_exclude_holes
+  - face_regions_account_for_silhouettes_inside_the_surface_parameter_domain
+  - face_window_lasso_contains_the_material_and_rejects_a_concave_cutout
+  - straight_native_trim_stays_exact_on_and_beside_the_boundary
+  - disjoint_trim_bounds_answer_before_refining_and_keep_tight_budget
+  - finishing_a_hidden_hull_does_not_require_memo_work
+  - grouped_face_visibility_finds_right_subtrees_later_tiles_and_later_native_pieces
+  - face_visibility_keeps_failed_branches_uncertain_while_searching_later_depths
+  - face_visibility_reuses_exact_hidden_subtrees_and_split_proofs_across_depth_passes
+  - face_visibility_memo_collisions_and_eviction_never_alias_root_path_or_depth
+  - face_visibility_deepens_without_dropping_wide_tensor_frontiers
+  - containing_window_reuses_the_certified_surface_hulls
+  - hostile_input_and_near_plane_cases_refuse_without_substituting_samples
+  - elevated_diagonal_pcurve_has_half_open_parity_within_its_shared_budget
+  - exhausted_face_budget_does_not_visit_the_borrowed_lasso_or_call_visibility (any vertex read panics, where the pin counted reads)
+  - trim_clearance_keeps_subnormal_quadratic_crossings
+  - native_chart_cut_keeps_parameter_and_half_net_in_step
+  - single_trimmed_patch_excludes_the_discarded_near_plane_crossing (the pin's bilinear unit spline is the equal plane)
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (new code; root_corner_visible charges at most the pin's). solidcore bugs: none. pin-shape: none.
