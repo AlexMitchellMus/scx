@@ -558,9 +558,10 @@ fn answer(
     };
     // Every meeting is proved, or the stretches cover both rims whole: nothing is left
     // where another could be.
-    let whole = met.meets.iter().all(|m| {
-        matches!(m, Meeting::Overlap { over, reversed: false, .. } if over[0] == ra && over[1] == rb)
-    });
+    let whole = met
+        .meets
+        .iter()
+        .all(|m| matches!(m, Meeting::Overlap { over, .. } if over[0] == ra && over[1] == rb));
     if met.owed.is_some() || !(met.proved || whole) {
         return Ok(None);
     }
@@ -575,10 +576,7 @@ fn answer(
                 });
             }
             Meeting::Overlap { over, reversed, .. } => {
-                if reversed {
-                    return Ok(None);
-                }
-                let Some(b) = branch(p, [&ca, &cb], over, tol, swap) else {
+                let Some(b) = branch(p, [&ca, &cb], over, reversed, tol, swap) else {
                     return Ok(None);
                 };
                 out.branches.push(b);
@@ -595,14 +593,28 @@ fn answer(
 /// `booleans/1140`) are one basis to within [`reweighed`], when that is within a quarter of
 /// `tol`. On different knots the second's parameter is the first's mapped onto its domain,
 /// and its pcurve is the second rim's iso line at that parameter.
+///
+/// Where the rims run opposite ways (`reversed`, the pin's swapped second interval), the
+/// second rim is read reversed ([`NurbsCurve::reversed`], exact: its knots negated, its points
+/// and weights in reverse order) and its stretch negated, so the same tests apply on the
+/// negated parameter; its pcurve is the iso line at the negated mapped parameter.
 fn branch(
     p: [&Patch<'_>; 2],
     c: [&NurbsCurve<3>; 2],
     over: [Extent1d; 2],
+    reversed: bool,
     tol: f64,
     swap: bool,
 ) -> Option<Branch> {
     let [ca, cb] = c;
+    let flipped;
+    let (cb, over, sign) = if reversed {
+        flipped = cb.reversed();
+        let back = Extent1d::new(-over[1].max(), -over[1].min())?;
+        (&flipped, [over[0], back], -1.0)
+    } else {
+        (cb, over, 1.0)
+    };
     let (map, diff) = if ca.knot_vector() == cb.knot_vector() {
         if over[0] != over[1] {
             return None;
@@ -633,7 +645,7 @@ fn branch(
     let kv = curve.knot_vector().clone();
     let pa = line_on(&kv, |t| p[0].uv(t))?;
     let pb = line_on(&kv, |t| {
-        p[1].uv(map.map_or(t, |[onto, from]| mapped_parameter(t, onto, from)))
+        p[1].uv(sign * map.map_or(t, |[onto, from]| mapped_parameter(t, onto, from)))
     })?;
     let on = [up(ra), up(diff + ra + rb)];
     let far = Length::from_mm(on[0].max(on[1]));
