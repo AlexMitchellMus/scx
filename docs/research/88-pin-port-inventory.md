@@ -61188,6 +61188,37 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
 - sampled: none. retries: none. slow-downs: none expected: refused cases add one closed-form
   test per closed circle between sphere or cone pieces; op cost vs the pin not measured.
 - solidcore bugs: none. pin-shape: none.
+## ledger-offset-41 port slice 3 as built (12-06): PF2019 steps on a notched cylinder side
+
+- Cause: a cylinder imprinted with the block x > 0, z > 5 has its side in three pieces (the
+  notch split by the seam at x = 5 into two quarters, the rest round below z = 5 and half
+  round above). Moving any side piece needs a step along the arc at z = 5 between pieces of
+  one cylinder, and ends where that arc step meets the ruling steps (a corner: the vertex joins
+  only the two steps) or the seam (a mitre, with the lower seam, an edge of one face only,
+  at the vertex too). scx refused all six `TopologyChanges`; the pin builds all six.
+- Built: `Work::cyl_arc` / `cyl_arc_step`: the arc's rails are the circle at each new radius
+  and its wall the plane annulus sector between them (`arc_wall`, exact, the pin's ruled wall
+  between the offset arcs); the ends' corners are the old end carried radially onto each new
+  cylinder. `plane_wall` gives a step's plane wall (a straight step's or a cylinder arc's), so
+  `corner_end` and the mitre end take an arc partner; `at_vertex` sets a face's own edge (a
+  seam) aside at a mitre, where it goes to the new vertex (`End::lowered`, now also rewired
+  at a mitre in `build`) unless it is the shared face's. A corner's steps keep their edges with
+  the face that moves where only one does (`corner_order`, was always the smaller id), so a
+  corner and a mitre on one arc agree; the LO40 corner cases are unchanged.
+- Pin -> scx: `is_step_across_edge` -> `step::Work::steps` / `cyl_arc_step`;
+  `create_step_wall` -> `step::arc_wall` (plane sector); `step_gaps::close_loop_gap` at the
+  arc's corners and seam end -> decided up front as corner and mitre ends (replaced, as
+  before). Both rows stay partial for other curved supports (e.g. an arc between pieces of a
+  cone or sphere, open), not probed.
+- Cases (truth = closed form `t h pi ((5 + d)^2 - 25)` added; pin probe 12-08): notch quarters
+  +-1 828.595062384 / 750.055246045, the rest 1044.579557319 / 573.340659280; all six built
+  (were 0/6), so the notched cylinder is 12/12. Moving the rest, the two arc walls are one
+  plane and come out as one face (9 faces).
+- Tests: offset_step_walls `side_steps_of_a_notched_cylinder_are_built`. None removed.
+- sampled: none. retries: none. slow-downs: none expected: an open circle edge between
+  cylinder pieces adds one closed-form test; vertex scans at step ends as before; op cost vs
+  the pin not measured.
+- solidcore bugs: none. pin-shape: none.
 
 ## sc-eef-gaps port slice 1 as built (12-08, area-sc-eef-gaps-1): micro edges within their accuracy, gaps inside the file's uncertainty (PF2030, PF2029)
 
