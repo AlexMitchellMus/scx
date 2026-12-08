@@ -87,6 +87,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
 - [`odd-order-crossing-line-off-and-doubled`](#odd-order-crossing-line-off-and-doubled): a wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.
+- [`rim-graze-point-dropped`](#rim-graze-point-dropped): a plane face whose side just touches a sphere's equator gets no intersection, though the faces meet at that one point.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -1077,6 +1078,17 @@ Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend
 - Seen: pin 303f928276.
 
 ## Hidden lines
+
+### `rim-graze-point-dropped`
+
+**A plane face whose side just touches a sphere's equator gets no intersection, though the faces meet at that one point.**
+
+- Input: the unit sphere about the origin, whole, against the face of the plane `z = 0` over `x` in `[1, 5]`, `y` in `[-5, 5]` (the pr28313 probe's tan-out), at tolerance 1e-6.
+- Truth: the plane holds the equator `x^2 + y^2 = 1`, and the face the part of it with `x >= 1`: the one point `(1, 0, 0)`, on the face's side.
+- solidcore: `global_surface_intersect` (its default route) gives no curves, either order. Its `ssi` route gives two `Crossing` curves 1.5e-4 long each side of the point, their far ends 1.1e-8 outside the face.
+- scx: one touch at `(1, 0, 0)` in every pairing of NURBS and analytic sides (rows PF2112, PF2111).
+- Evidence: `scx-ssi` `general::tests::field::an_equator_touching_a_faces_side_is_one_touch`; a pin probe of the same pair (`solidcore_ssi::intersect`, `Engine::Port` and `Engine::Ssi`, both orders).
+- Seen: pin 303f928276.
 
 ### `hidden-line-sliver-missed`
 
