@@ -232,6 +232,70 @@ fn a_cone_by_its_generator_and_by_its_apex() {
     );
 }
 
+/// A ruling of a wide cone (radius 1000, half-angle 60 degrees, the frame 575 from the apex)
+/// over its last 1.7 mm to the apex, and to 1 um short of it: on the cone, so the gap is zero
+/// to rounding. Where the ruling meets the axis `rho = sqrt(x^2 + y^2)` has no bounded
+/// derivatives, so the bound through `perp` and `apex` stalled on floating point
+/// (`Short::Precision`, 1.6e-3 wide, 165k units); through the curve's plane `g` is affine
+/// and five points decide it (row PF2033).
+#[test]
+fn a_ruling_to_the_apex_of_a_wide_cone_is_on_it() {
+    let f = frame_at(
+        Point3::new(-570.0, 3.0, -2.0),
+        Vec3::new(-1.0, 0.02, 0.01),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let (r, half) = (1000.0, PI / 3.0);
+    let s = Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap());
+    let apex = at(&f, 0.0, 0.0, -r / fmath::tan(half));
+    let p0 = at(&f, r, 0.0, 0.0);
+    let d = apex - p0;
+    let len = d.length();
+    let c = line(p0, d * (1.0 / len));
+    for end in [len, len - 1e-3] {
+        let mut budget = Budget::new(1_000);
+        let b = curve_surface_gap(
+            &c,
+            &over(len - 1.7, end),
+            &s,
+            Aim::Width(0.5e-5),
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(b.upper() <= 1e-8, "{b:?}");
+        assert!(budget.used() <= 20, "{} units", budget.used());
+    }
+}
+
+/// A short arc (0.44 mrad, 3 mm) of a 7000 mm circle in a plane through a 0.2 mm cylinder's
+/// axis, touching the cylinder at one end and bowing out from it by its sagitta: the gap is
+/// `R (1 - cos a)` at the far end. The circle's series sums terms of `R^2` to `rho^2`, so its
+/// brackets stopped about 8e-6 wide (`Short::Precision` at a 5e-6 aim); the curve's jet
+/// keeps `rho` to `eps R` and meets the aim (row PF2034).
+#[test]
+fn a_short_arc_of_a_huge_circle_along_a_thin_cylinder_is_its_sagitta() {
+    let f = tilted();
+    let r = 0.2;
+    let s = cylinder(f, r);
+    let big = 7000.0;
+    let fr = frame_at(at(&f, r + big, 0.0, 0.0), -*f.y(), -*f.x());
+    let c = Curve::Circle(Circle::new(fr, mm(big), Sense::Forward).unwrap());
+    let a = 4.4e-4;
+    let truth = big * 2.0 * fmath::sin(0.5 * a) * fmath::sin(0.5 * a);
+    for aim in [Aim::Width(0.5e-5), Aim::Width(W)] {
+        let mut budget = Budget::new(100_000);
+        let b =
+            curve_surface_gap(&c, &over(TAU - a, TAU), &s, aim, &mut budget, &Stop::new()).unwrap();
+        let slack = 1e-9;
+        assert!(
+            b.lower() <= truth + slack && truth <= b.upper() + slack,
+            "{b:?} does not hold {truth}"
+        );
+        assert!(b.width() <= 0.5e-5, "{b:?}");
+    }
+}
+
 #[test]
 fn a_torus_from_its_equators() {
     let f = tilted();
