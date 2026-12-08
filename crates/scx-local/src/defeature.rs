@@ -40,22 +40,29 @@
 //! feature's body for [`FeatureBody::Extended`] (left open where the faces do not close the
 //! gap, as the pin leaves its feature B-rep unrebuilt), and with [`Rebuild::FromFeature`] (the
 //! pin's base `FromOtherBrep`) the base is the body less that feature body: refused where the
-//! faces do not close the gap, as the pin's call is. A feature cut in whose own faces close
-//! the gap encloses a hollow ([`DeleteUnsupported::CutInOwnPatch`], not built yet).
+//! faces do not close the gap, as the pin's call is. The feature's loops capped by their
+//! planes instead (the pin's `PlanarCap` on the feature B-rep, under any base rebuild) is
+//! [`FeatureBody::Capped`], built the same way with each gap cycle capped.
 //!
-//! Not ported: per-loop rebuild types and a feature capped by planes under another base patch
-//! (PF1184); crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
+//! A feature cut in (a dimple, a pocket) has its own faces close the gap on the side they
+//! look away from: its own body is the hollow they bound, turned the right way out as the
+//! pin's `stitch_and_orient` orients its feature B-rep (`Draft::turn_inside_out`, decided by
+//! the orientation check's volume sign before the finish). That body is [`Separated::filled`],
+//! and a base closed by it ([`Rebuild::FromFeature`]) is the body with the hollow added.
+//!
+//! Not ported: per-loop rebuild types (PF1184); crossing patches joined
+//! (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, Draft, EdgeId, FaceId, FinishCause, OrientationCause};
+use scx_brep::{Brep, Draft, EdgeId, FaceId};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 
 use scx_boolean::{BooleanError, BooleanOp};
 
-use crate::delete::{DeleteRefusal, DeleteUnsupported, Deleted, Rebuild, delete_by};
+use crate::delete::{DeleteRefusal, Deleted, Facing, Rebuild, delete_by, delete_facing};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
 
@@ -93,6 +100,11 @@ pub enum FeatureBody {
     /// `own_closed`. Where they do not close the gap the body is left open, as the pin
     /// leaves the feature B-rep unrebuilt.
     Extended,
+    /// By each of the feature's loops capped by its plane, the pin's `PlanarCap` on the
+    /// feature B-rep (`planar_cap_rebuild` over the feature's loop edges), whatever closes the
+    /// base: `own_closed` with each gap cycle capped. Where a loop lies in no plane the body is
+    /// left open, as the pin leaves the feature B-rep unrebuilt.
+    Capped,
 }
 
 impl Feature {
@@ -286,11 +298,17 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
             base,
         });
     }
-    if feature.body == FeatureBody::Extended && feature.rebuild != Rebuild::FromFeature {
-        // The feature's own patch, not the base's: its body is what its faces close.
-        let (filled, stood) = match own_closed(body, feature, cx) {
+    // The feature's own patch, not the base's: its body is what its faces close. With the
+    // base closed by the feature's own run-on patch, the base's difference is that body.
+    let own = match (feature.body, feature.rebuild) {
+        (FeatureBody::Capped, _) => Some(Rebuild::PlanarCap),
+        (FeatureBody::Extended, r) if r != Rebuild::FromFeature => Some(Rebuild::Extend),
+        _ => None,
+    };
+    if let Some(own) = own {
+        let (filled, stood) = match own_closed(body, feature, own, cx) {
             Ok(Own::Stood(f)) => (empty(cx)?, f),
-            Ok(Own::CutIn) => return Err(DeleteUnsupported::CutInOwnPatch.into()),
+            Ok(Own::Hollow(h)) => (h, empty(cx)?),
             // the pin's feature B-rep left unrebuilt: open, no volume
             Err(LocalError::Refused(_)) => (empty(cx)?, empty(cx)?),
             Err(e) => return Err(e),
@@ -312,17 +330,18 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
 
 /// `feature` taken off `body`: its gap closed by [`delete_by`] as its [`Rebuild`] says, or for
 /// [`Rebuild::FromFeature`] by the feature's own patch (`own_closed`): the body less the
-/// feature's own body, which the feature stood out with.
+/// feature's own body, which the feature stood out with, or for a feature cut in the body
+/// with the hollow its own faces close added.
 fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError> {
     if feature.rebuild != Rebuild::FromFeature {
         let (reach, strict) = reach_of(body, feature);
         return delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx);
     }
-    let own = match own_closed(body, feature, cx)? {
-        Own::Stood(own) => own,
-        Own::CutIn => return Err(DeleteUnsupported::CutInOwnPatch.into()),
+    let (own, op) = match own_closed(body, feature, Rebuild::Extend, cx)? {
+        Own::Stood(own) => (own, BooleanOp::Subtract),
+        Own::Hollow(own) => (own, BooleanOp::Union),
     };
-    match scx_boolean::boolean(body, &own, BooleanOp::Subtract, cx) {
+    match scx_boolean::boolean(body, &own, op, cx) {
         Ok(done) => Ok(Done::new(
             done.body,
             done.changes,
@@ -340,26 +359,32 @@ fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>,
 
 /// A feature's own body closed by its own faces (`own_closed`).
 enum Own {
-    /// The material the feature stood out with, closed by its faces run on.
+    /// The material the feature stood out with, closed by its faces.
     Stood(Brep),
-    /// The faces run on close a gap on the side they face away from: the feature was cut in,
-    /// and its body is a hollow, not yet built (the pin's feature B-rep of a cut-in feature).
-    CutIn,
+    /// The hollow the faces close on the side they look away from, turned the right way
+    /// out: the feature was cut in (the pin's oriented feature B-rep of a cut-in feature).
+    Hollow(Brep),
 }
 
-/// `feature`'s own body closed by its faces running on past its loops: the pin's
-/// `ext_surface_rebuild` on the feature B-rep, whose gap neighbours are the feature's faces.
-/// Here every other face of the feature's piece of `body` is deleted ([`delete_by`],
-/// [`Rebuild::Extend`]), so the feature's faces are the neighbours that close the gap; the
-/// reach is the feature's, or the pin's automatic distance (`feat_ext_dist`) over the same
-/// loops. The finish reads the side the closure encloses: an inward shell is
-/// [`Own::CutIn`].
+/// `feature`'s own body closed by its faces past its loops, as `rebuild` says: the pin's
+/// rebuild of the feature B-rep, whose gap neighbours are the feature's faces
+/// (`ext_surface_rebuild` for [`Rebuild::Extend`], `planar_cap_rebuild` for
+/// [`Rebuild::PlanarCap`]). Here every other face of the feature's piece of `body` is deleted
+/// ([`delete_facing`], either way out), so the feature's faces are the neighbours that close
+/// the gap; the reach is the feature's, or the pin's automatic distance (`feat_ext_dist`) over
+/// the same loops. A region the closure leaves inside out is turned the right way out before
+/// the finish: [`Own::Hollow`].
 ///
 /// # Errors
 ///
 /// The deletion's: a refusal where the faces do not close the gap (the pin's "do not
-/// enclose it").
-fn own_closed(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Own, LocalError> {
+/// enclose it") or a loop lies in no plane.
+fn own_closed(
+    body: &Brep,
+    feature: &Feature,
+    rebuild: Rebuild,
+    cx: &mut Cx<'_>,
+) -> Result<Own, LocalError> {
     let rest = rest_of(body, &feature.faces)?;
     let mut reach = BTreeMap::new();
     let strict = feature.reach.is_some();
@@ -370,13 +395,12 @@ fn own_closed(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Own, Lo
     if let Some(r) = r {
         reach = neighbours(body, &rest, r);
     }
-    match delete_by(body, &rest, &reach, strict, Rebuild::Extend, cx) {
-        Ok(done) => Ok(Own::Stood(done.body)),
-        Err(LocalError::Defect(LocalDefect::Finish(FinishCause::Orientation(
-            OrientationCause::Inward { .. },
-        )))) => Ok(Own::CutIn),
-        Err(e) => Err(e),
-    }
+    let (done, turned) = delete_facing(body, &rest, &reach, strict, rebuild, Facing::Either, cx)?;
+    Ok(if turned {
+        Own::Hollow(done.body)
+    } else {
+        Own::Stood(done.body)
+    })
 }
 
 /// The faces of `faces`' piece of `body` (those reached from them across edges) not among
