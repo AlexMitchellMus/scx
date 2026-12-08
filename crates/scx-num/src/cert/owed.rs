@@ -97,4 +97,5 @@ owed_kinds! {
     CreaseTurns = 168, "crease_turns", "none";
     JointStretchSampled = 170, "joint_stretch", "solidcore::blend::weld_bead::stretches_on";
     CarriedRoundSampled = 171, "carried_round", "solidcore::blend::weld_bead::round_toe";
+    WallsFold = 169, "walls_fold", "solidcore::sweep::loft_sections::folds::walls_fold";
 }
