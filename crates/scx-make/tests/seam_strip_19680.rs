@@ -247,8 +247,10 @@ fn a_second_hole_is_cut_beside_the_first_holes_thin_wall() {
 }
 
 /// The hole command's tool, run on 0.1 above the top, its wall `w` inside the seam point;
-/// moved out, more of the bore lies past the outline and the body keeps more. The pin also
-/// cuts w = 0, which scx refuses in the intersector (PF1861, scx-ssi): left out here.
+/// moved out, more of the bore lies past the outline and the body keeps more. At w = 0 the
+/// hole's wall passes through the seam point, so the two walls meet along the spline wall's
+/// seam (its rim) and again about 0.038 away across its last piece; the pin cuts it, and so does scx
+/// since the field trace splits toward a rim span (PF1861).
 #[test]
 fn a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut() {
     let doc = Document::default();
@@ -256,7 +258,7 @@ fn a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut() {
     let p = part(&pieces, doc);
     let r = 0.145;
     let mut last = f64::NEG_INFINITY;
-    for w in [4e-5, 3e-5, 2e-5, 1e-5] {
+    for w in [4e-5, 3e-5, 2e-5, 1e-5, 0.0] {
         let c = [2.0 - w - r, 0.0];
         let (want, l1) = closed_form(&pieces, c, r);
         let wall = w * fmath::hypot(2.0 - l1[0], l1[1]) + 1e-9;
