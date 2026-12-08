@@ -63652,3 +63652,50 @@ The pin's #27667 and #26805 (a cone's rim rounded past a notch beside its seam) 
 - pin -> scx: `remove_join_knot` -> `curve_join::merge_joint` (whole), and the splice's record in `heal.rs` (`Joined::removed`). Ledger row `remove_join_knot`: note updated.
 - Tests: + `heal::an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move` (scx-brep `all`): a split NURBS quarter arc, one control point of the second piece moved 1e-13, joined back. It asserts no interior knot is left, a Certified record equal to the bound with `0 < bound <= 1e-3 * zone`, and the joined curve within that bound of the unit circle. Old code: the joint knot stayed (the test fails). `pt-98ed21e074eb3200` now checks clean; its KNOWN entry is off. `pt-5cba2cbe32c758ab` (edges 12-19, paired triple knots near k - 1.5e-8) is another cause and stays on PF2139.
 - sampled: none (the new record is Certified). retries: none. slow-downs: none (a removal that ran before is now also taken; no new work). solidcore bugs: none. pin-shape: none.
+
+## band-cuts-1 slice 1 as built (12-06, area-band-cuts-1-1): the band test cuts at every place the rails meet (PF2278)
+
+The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in production.
+
+- mapping: `session::geometry_bands_clear_other_rails` (#18178 part, session.rs ~7943-7973) ->
+  `touch::rail_in_band` (whole). `api_intersectors::curve_crossings` (its use here) ->
+  `scx_curve::Curve::meetings` (the port of the pin's `global_curve_intersect`, which
+  `curve_crossings` wraps): each meeting point's parameter on the rail, and each shared
+  stretch by its start, as the pin reports an overlap.
+- why: LB48-1 cut the rail at the meetings `touch::meetings` keeps, one per met pair (a touch,
+  or a run's ends). `touch::meetings` refuses every crossing it finds before the band test,
+  so a met pair never brought a crossing to cut at, and pieces between a touch and the rail's
+  ends read nothing the sixteenths miss. The pin cuts at every `curve_crossings` point of the
+  kept rails within the band tolerance, for every pair it samples. `rail_in_band` now runs
+  that search itself (`Curve::meetings` of the two kept rails, reach `tol`), so a pair the
+  meetings' sampled search left open (owing `RailMeetings`) or judged a touch is cut where it
+  crosses too. `bands_clear` no longer takes the meetings.
+- the review suggested the certified places (`Curve::proved_places`); those prove nothing at a
+  touch (`None`), which is exactly the pair to read, so the pin's full intersection is used:
+  `Curve::meetings` takes the proved places where they exist and searches otherwise.
+- refusal: a meeting search that fails other than by the budget or a stop (a range not
+  finite, a NURBS weight not positive) refuses typed `InsertError::BandCrossings` (name the
+  curve cause's), as the pin propagates `curve_crossings`' error. No rail reaches it today.
+- tests: `touch.rs` `a_dip_the_meetings_step_over_is_found_between_its_crossings` (new: a
+  polyline rail touching the band's rail at (30, 2) and notched 0.02 into the band at x = 55
+  between every sample; `judge` leaves the pair open, not crossing, so LB48-1 built; the band
+  test now finds the notch's tip between its two crossings and refuses, as the pin);
+  `a_dip_between_the_samples_is_found_at_the_middle_of_its_piece` (changed: the cuts are no
+  longer passed in; the dipping arc is found, the tangent arc and a clear arc are not). The
+  review's circle band and ellipse rail is not used: a conic's signed offset across a circle
+  or a line is a low-order trigonometric function of its parameter, so `crosses`' parabola
+  and golden step at the least sample always finds the dip; a polyline on a slope is the
+  shape it steps over. No test removed.
+- sampled: none new. The cuts are found, not always proved (`Meetings::proved`); a pass is
+  read at samples and owes `Owed::RailBand` as before.
+- retries: none. slow-downs: one `Curve::meetings` per rail pair the band prune leaves (the
+  pin's `curve_crossings`, which it skips where the kept boxes lie further than `tol + margin`
+  apart; the search's own hull halving answers that at its first step). Counts below.
+- counts (instructions:u, one pinned core, same host, scx-blend `all` test program filtered,
+  main 35fff06a6 -> this slice): `bands_cross::` 643.82G -> 646.91G (+0.5%);
+  `touching_rails::` 17.92G -> 19.06G (+6.3%, includes the new test); `rails_along::`
+  909.76G -> 965.05G (+6.1%); `bands_past_end::` 5.7606G -> 5.7609G (flat). The added work is
+  the per-pair meeting search; the pin runs the same `curve_crossings` per pair.
+- census: fillets corpus and pin-test fillet counts blessed with main's scx-blend and with
+  this slice's are identical (every line that moved against the committed counts is drift
+  on main); rig `fillets/` shows no line worse than `rig_count.txt`.
