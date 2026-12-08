@@ -1979,6 +1979,10 @@ impl<'a> Search<'a> {
                 stack.push((lo, y));
                 continue;
             };
+            // perf: three feet and one more proof per piece whose foot box leaves the clip
+            // (the nurbs_hits tests +2.9% instructions, up to 1.9x on a 23M-unit line along
+            // a straight side; row PF2009). Where the narrower box proves nothing, the piece
+            // keeps the box already proved: no other route is taken.
             let k = if within(&k, &job.clip) {
                 k
             } else {
