@@ -63769,6 +63769,22 @@ The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in
 - **Tests.** New `crates/scx-boolean/tests/pocket_corner_hole.rs`: the pocket, the hole and the join built in scx, in both orders, contract and Full check clean, one solid, volume within 1e-9 of the block less the hole. It passes with and without the change: scx's own pocket-and-hole target does not leave the twin edges (the pin's recorded target does), so the pin-recorded inputs in the count file are the proof there. Unit tests `tests::twin_edges` hand `glue_twins` a twin pair split off a block's edge: equal straight shapes, same vertices, opposite senses become one edge of two fins (fails without the glue); the same sense, or a different interval, stay two edges. None removed.
 - **Cost (instructions:u, best of 3, one pinned core).** scx-boolean `ops_cases::` single-threaded: 268,847,228,395 without the glue, 268,861,479,808 with it (+14.3M, +0.005%). The glue is one pass over the draft's edges per build, and does more only where two one-fin straight edges share both vertices.
 - sampled: none. retries: none. slow-downs: +0.005% on ops_cases (declared). solidcore bugs: none. pin-shape: none.
+
+## repin-fillet-gaps-2 slice 2 as built (12-08, area-repin-fillet-gaps2-2)
+
+PF2226 (in part) and PF2274's join_at part. The pin's `seam_turn::join_at` is now whole in
+`scx_brep::seam::chain::join_inner`: every inner vertex of a split seam's turn joins only
+where the pin's tests hold (`chain::runs_on_smoothly`: two edges
+between the same two faces, G1 within the angular tolerance, the vertex on no pole of either
+face, and no crease closing where the faces touch), and two edges on different curves join by
+`Draft::join_curves_at` (the pin's `delete_topological_vertex_joining`), not only one curve
+running on. A hole's mouth whose wall passes 1e-5 from a cylinder's seam is split there into
+two intersection curves; left apart, the round's joint at the touch stood 5e-3 off its rib
+and was refused (`Unbounded`). pt-27a2c0d4 and pt-2a25c71a now build at the pin's volume.
+pt-b4a8530f (Corner Turn) is not this cause and stays open under PF2226. Ledger: join_at,
+at_a_pole and crease_closes_at ported.
+A lifted seam end's vertex (scx's lift, PF994) keeps the one-curve join (`chain::join_left`):
+joined across two curves, the vertex the turn back carries the end to is gone.
 ### PF2119 as built (12-06, bool-check-1 slice 1, area-bool-check-1-2)
 
 **Case.** booleans/307 (recorded plate `b77`, three pairs of holes touching along a line) failed SolidCraft's Full check after the subtraction (call 6), `EdgesWithinCoincidence`. That was against truth: the pin saves each touch line twice, two two-fin edges between the same two vertices, one per hole's half. Opened as saved, the operand already fails the check (`operand-fails`). The pin glues them inside every Boolean (`glue_self_touching_edges`). Where `split_end_joins` finds no vertex pair it calls `glue_copies_sharing_ends` alone.

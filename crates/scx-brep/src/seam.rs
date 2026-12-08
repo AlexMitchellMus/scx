@@ -1852,7 +1852,7 @@ fn turn_lifted(
             return Err(e);
         }
     };
-    let joins = chain::join_inner(draft, &[lift.left], doc);
+    let joins = chain::join_left(draft, lift.left, doc);
     Ok(Turned {
         face,
         by,
