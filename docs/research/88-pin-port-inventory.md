@@ -63196,3 +63196,19 @@ On 16 SolidCraft extracts:
 - **Tests.** `scx-surfacing g2_corner_stitch::a_long_setback_keeps_the_g2_patch_inside_the_box_planes`: the truth (no point of the patch inside its trim past a box plane by more than 1e-9, over a 400 x 400 uv grid) at setbacks 7.5 and 11 to 15. It is ignored, naming PF2211. `open_corner_at` names the setback at the corner's vertex, as SolidCraft does.
 - **PF2213 (not in this slice).** The ruled corner ball at vertices where a slow parting ends is proved at the patch's plane-side hole corners (r about 0.05), but the six `SsiRefused{Unresolved}` stay. They lie 0.13 to 0.2 from those corners, inside the G2 fade, where the patch and its neighbours stay within the allowance (one is the PF2211 bulge, 1.4e-6 above z = 20). The round pairs read `Tangent` at the corners. Sent back to the coordinator for a ruling. WIP is kept locally.
 - sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs: `g2-fill-bulges-past-planes` (new). pin-shape: none.
+
+### PF2215 as built (12-06, sc-eef2-ops slice 1, area-sc-eef2-ops-1)
+
+**Case.** SolidCraft eef-2 `stitch_blend_sheet_to_box_edges`: two blocks and a NURBS blend sheet whose long edges lie on one block edge each, `stitch(.., Want::Closed)`. Main refused `e6: a proved join or split waits on radial` (`EdgePending::Radial`): the join left the block edge with three fins and the stitch had no radial order. The pin's glue (`edit_glue_edges` -> `glue_edges_general_searching`) puts the glued face into the edge's radial order and builds one body, 13 faces, two three-fin edges.
+
+**Fix.** `scx_brep::Draft::order_fins` (new `draft/radial.rs`): the Boolean's pinch ordering (`scx_boolean::pinch::radial`, by `d = σ N × T` and the bends of tangent faces) moved to scx-brep unchanged, so stitch and Boolean share one rule; `scx_boolean::order_fins` keeps its odd-count defect and maps `FinOrderError::Tied` to `NonManifold` as before. `scx_stitch` `edges.rs` `glue`: more than two fins no longer refuses; after the pcurves are written the fins are ordered and the shells meeting across each sector are joined (`RegionsMeet` where a sector lies between two regions). Faces leaving the edge alike to second order still wait on radial (`EdgePending::Radial`, now meaning exactly that). Two-fin joins are unchanged.
+
+**Mapping.** pin `heal::stitch::p1::Stitch::edit_glue_edges` (radial insertion of `glue_edges_general_searching`) -> `scx_stitch` `Build::glue` + `Build::radial` + `scx_brep::Draft::order_fins` (whole for the radial part).
+
+**Result.** The repro builds: 13 faces, 2 solid regions, 3 shells, two three-fin edges, `scx_check` Full clean.
+
+**Tests.** `scx-stitch` `tests/radial.rs`: `a_blend_sheet_on_two_block_edges_joins_both_with_three_fins` (same shape, three operand orders, Full check clean), `a_sheet_along_a_block_face_past_its_edge_has_no_proved_order` (tied: still Radial), `a_sheet_inside_a_block_between_its_edges_meets_its_material` (RegionsMeet). The pin tests `radial_glue_*` (p2.rs) are about choosing among three or more lamina edges on one curve; scx leaves such an edge open (`Left::Ambiguous`), already covered by `an_edge_with_two_possible_partners_is_left_open`.
+
+**Cost.** scx op on the repro 58.75G instructions:u (best of 3, one pinned core, test profile), about 90% in the edge stage's certified curve-curve gap of the sheet's 42-span NURBS edges against the block lines (pre-existing code, reached now that the case builds); the radial order is one sample per joined edge. Pin op: not measured (no pin probe for this input yet).
+
+sampled: none. retries: none. slow-downs: no added work on two-fin joins; the built case's 58.75G is mostly the pre-existing certified gap (pin not measured). solidcore bugs: none. pin-shape: none.
