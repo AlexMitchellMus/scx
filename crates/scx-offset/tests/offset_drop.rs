@@ -954,8 +954,26 @@ fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
     }
 }
 
+/// Row PF2002: the G2 round first, then the r1 top rounds. At the front corners the r1
+/// round's profile edge on the G2 face is flat to its third order (a G2 section's contact
+/// with its support), so only its fourth-order term shows it turning into the G2 face: the
+/// r1 round runs on past the G2 face and is trimmed by it, no cap (as the pin, whose fitted
+/// cubic section reads it at the third order). Pin: 5883.3238673023207, 10 faces.
 #[test]
-#[ignore = "PF2002: scx-blend refuses the r1 rounds beside the G2 round"]
+fn a_g2_front_round_then_r1_rounds_runs_the_r1_round_on() {
+    let b = g2_front_block(4.0, 0).unwrap();
+    let body = vol(&b);
+    let pin = 5883.3238673023207;
+    assert!(
+        (body - pin).abs() <= 1e-9 * pin,
+        "{body} vs the pin's {pin}"
+    );
+    assert_eq!(b.faces().count(), 10);
+    assert_eq!(class(&b), Class::Solid);
+}
+
+#[test]
+#[ignore = "PF2002: modes 1 and 2 refuse in scx-blend; the shell refuses NotExact"]
 fn explore_lo36_g2_front_block() {
     for mode in [0, 1, 2] {
         let b = match g2_front_block(4.0, mode) {
