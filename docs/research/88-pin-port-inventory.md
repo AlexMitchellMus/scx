@@ -63190,6 +63190,61 @@ On 16 SolidCraft extracts:
 - **Cost (instructions:u, best of 3, one pinned core, against slice 1).** `a_web_on_a_base_meets_it_along_its_foot` 3,977,203 -> 4,056,307 (+2.0%); `a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint` 6,202,493 -> 6,264,211 (+1.0%). Without the box and off-plane rules these were 62x and 52x (every refused edge read at stations, as the pin does). The cut case was refused before (no joint). Pin op not measured.
 - sampled: `JointStretchSampled` (170) on the station route (any edge other than a line in a planar face's plane); recorded on `CutShort::owed`. retries: none. slow-downs: +2.0% / +1.0% as above. solidcore bugs: none. pin-shape: none.
 
+## repin-group4 port slice 2 as built (12-06, area-repin-group4-2): PF2156, the native face read from a body
+
+- **What.** The pin's ops `forms_view_queries::native_face::prepare` (#26471) reads one face of a body into slice 1's `FaceBuilder`: its surface, each loop's pcurves restricted to their edges, and a connector at every shared vertex within that vertex's tolerance and its two edges'. New: `scx_bodyq::native_face::prepare(&Brep, FaceId, &mut Budget) -> Result<PreparedFace, FormsError>`.
+- **New dependency.** scx-bodyq (24) now depends on scx-forms (18). The dependency points down, so there is no cycle (coordinator ruling 12-06). The geometry stays in scx-forms; only the loop walk and the vertex joins are here. If scx-make's Forms ops need the same walk, they call this one.
+- **Mapping.** `prepare` ported whole. `preflight_surface` is `native_surface`, with the conversion: a plane is its orthonormal frame, a NURBS net is `TensorNet::of`. `tensor_work` ported whole (the counts come from the knots, since an scx net is never ragged). The ops `spend` was replaced in slice 1.
+- **Changes from the pin.** The pin's stored face `domain` is `Face::uv_box`, an outward box around the loops inside the surface's domain. A tolerance is `coincident(resolution, recorded accuracy)`; an edge's is the larger of the edge's and its use's bound. A straight pcurve, which scx keeps as a line where the pin's record held a degree-1 spline, becomes one degree-1 piece: its ends are exact where `x + t d` is one double, else enclosed outward (`TrimPiece::segment`, new in scx-forms). The use of a collapsed edge adds no trim; its neighbours meet at its one vertex. Other pcurve and surface kinds refuse, as the pin's raw-form rule does.
+- **Not needed.** prepare_retains_the_original_surface_evaluation_error: an scx `NurbsSurface` is checked when it is built, so a face cannot hold the malformed net that test feeds the evaluator.
+- **Dispatch.** SolidCraft's Forms prototype region selection (`region_geometry::native_face::prepare`) reaches it, now with a `FaceId` in place of a face index; see coord swap-time API line.
+- **Tests.** `native_face::tests`:
+  - a_plane_rectangle_keeps_its_four_sides_and_one_tile
+  - a_reversed_use_runs_its_pcurve_backwards
+  - rounded_line_ends_are_enclosed_and_joined_within_the_vertex_tolerance
+  - a_face_outside_the_body_and_a_spent_budget_refuse
+  - raw_surface_size_is_checked_before_conversion (the surface half of the pin's raw_source_size_and_work_are_checked_before_homogeneous_conversion)
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (new code). solidcore bugs: none. pin-shape: none.
+
+## repin-group4 port slice 3 as built (12-06, area-repin-group4-3): PF2163 and PF2177, face visibility and screen-region selection
+
+- **What.** The pin's #26471 queries over a `PreparedFace`, in scx-forms `view_queries::native_face`: `takes` (window, crossing or lasso selection of the trimmed face), `has_visible` / `group_has_visible` (an exact material point inside the region that the display's `visible` callback accepts, or an occlusion certificate), `visible_line_crossing` (a zero-width drag across a degree-1 side) and `visibility_diagnostic`. The screen helpers are a new `screen` module (`Region`, `RegionBoundary`, `project_hull`, `contains`, `segment_touches_box`, `visibility_outside`); the enclosed de Casteljau splits and the trim parity the proofs take are a new `bernstein` module; `enclosure::curve_clear` and `disjoint` complete PF2165.
+- **Mapping.** Every function ported whole, including the bounded paged proof memo (`Search`, the pin's `FaceVisibilitySearch`, which the ledger had marked not-needed) and the root-corner witnesses. `ray_tensor::{blend, Search::split, halve_curve, split_native_tensor, value_in_place}` and `ray_spline::trim_parity_through` are ported here for Forms only; scx picking keeps `scx_bodyq::pick` and `Face::contains_uv`. `RationalControl` is a free `project` over `[f64; 4]`. The nominal splits are `scx_nurbs::bezier::split` (the pin's `query::split_at`).
+- **Changes from the pin.** The pin's `&mut usize` work is a `Budget`, and the callbacks are `FnMut(Point3, &mut Budget) -> Result<bool, FormsError>` and `FnMut(&[[[f64; 2]; 4]], &mut Budget) -> Result<bool, FormsError>`. The pin's `QueryError::Cancelled` is a new `FormsError::Cancelled` (kind Cancelled, name `forms_cancelled`) that the search returns at once; a callback's other errors stay uncertain while later depths search, as in the pin. `has_visible` is public (the pin's is test-only), as the one-face form of `group_has_visible`. `Projection::clip_homogeneous` is split out of `clip`. `root_corner_visible` runs its witnesses on a sub-budget of `remaining / 16` (at most 16384) and charges what it used, capped at that allowance; the pin charged the whole allowance on exhaustion, so scx charges the same or less (`// perf:` note in code).
+- **Dispatch.** SolidCraft's Forms prototype region selection reaches it after `scx_bodyq::native_face::prepare`; see coord swap-time API line.
+- **Tests.** `native_face::visibility::tests`, every remaining pin #26471 native-face test (with slices 1 and 2, all of the pin's native_face tests are ported):
+  - screen_bounds_and_witnesses_preserve_a_sub_ulp_viewport_offset
+  - material_witness_keeps_tensor_evaluation_roundoff_before_projection
+  - child_hull_and_occlusion_enclose_the_exact_half_blend
+  - lasso_parity_and_contact_survive_overflow_and_underflow
+  - face_visibility_searches_interior_beyond_the_initial_hidden_witnesses
+  - root_corner_visibility_uses_exact_trimmed_material_before_depth_passes
+  - face_visibility_holes_and_certificates_are_distinct_from_hidden_samples
+  - face_visibility_lasso_exclusion_does_not_query_outside_material
+  - face_visibility_finds_folded_interior_without_a_visible_trim_in_the_region
+  - face_visibility_propagates_callback_and_shared_budget_errors
+  - screen_line_crossings_certify_the_world_enclosure_and_respect_trim_holes
+  - face_regions_find_material_without_touching_an_outline_and_exclude_holes
+  - face_regions_account_for_silhouettes_inside_the_surface_parameter_domain
+  - face_window_lasso_contains_the_material_and_rejects_a_concave_cutout
+  - straight_native_trim_stays_exact_on_and_beside_the_boundary
+  - disjoint_trim_bounds_answer_before_refining_and_keep_tight_budget
+  - finishing_a_hidden_hull_does_not_require_memo_work
+  - grouped_face_visibility_finds_right_subtrees_later_tiles_and_later_native_pieces
+  - face_visibility_keeps_failed_branches_uncertain_while_searching_later_depths
+  - face_visibility_reuses_exact_hidden_subtrees_and_split_proofs_across_depth_passes
+  - face_visibility_memo_collisions_and_eviction_never_alias_root_path_or_depth
+  - face_visibility_deepens_without_dropping_wide_tensor_frontiers
+  - containing_window_reuses_the_certified_surface_hulls
+  - hostile_input_and_near_plane_cases_refuse_without_substituting_samples
+  - elevated_diagonal_pcurve_has_half_open_parity_within_its_shared_budget
+  - exhausted_face_budget_does_not_visit_the_borrowed_lasso_or_call_visibility (any vertex read panics, where the pin counted reads)
+  - trim_clearance_keeps_subnormal_quadratic_crossings
+  - native_chart_cut_keeps_parameter_and_half_net_in_step
+  - single_trimmed_patch_excludes_the_discarded_near_plane_crossing (the pin's bilinear unit spline is the equal plane)
+  - Removed: none.
+- sampled: none. retries: none. slow-downs: none (new code; root_corner_visible charges at most the pin's). solidcore bugs: none. pin-shape: none.
 ## repin3 make/loft port slice 8 as built (12-06, area-repin3-loft-8): walls that fold between two parallel sections (PF2087, pin #27055)
 
 - **What.** The pin's `loft_sections/folds.rs` (bd4f61eed7): between two sections in parallel planes the skin is ruled, and its walls fold through themselves where the wall's normals at its two ends point opposite ways (the angle between `A' x D` and `B' x D`, signed about the line `D`, reaches half a turn). (1) A smooth section started beside a smooth one in a parallel plane, without rails, whose walls from its nearest start fold, starts instead where the walls turn least (`folds::unfolded_start`, from `section::Loops::started`); (2) two sections in parallel planes, without rails or an apex, whose walls still fold are refused `LoftRefusal::WallsFold { section }` (slug `loft_walls_fold`, "the loft's walls would fold through themselves between sections 1 and 2") from `section::matched`, so the loft, the sheet-free routes through `Plan` and `matched_sections` refuse alike.

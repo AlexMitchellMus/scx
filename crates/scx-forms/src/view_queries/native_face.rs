@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `solidcore/crates/solidcore-kernel/src/eval/forms_view_queries/native_face.rs`
-// and its `prepare`, `trim` and `enclosure` modules (pin ba1011fe0d, #26471), which have no
-// upstream.
+// and its `prepare`, `trim`, `enclosure` and `screen` modules (pin ba1011fe0d, #26471), which
+// have no upstream.
 // Changes: the pin's outward `Interval` is `scx_num::interval::Ivl` with its one-ulp
 // operations (the same widening; a product with an exact 1 is not widened); its `&mut usize`
 // work is a `Budget`, charged the pin's amounts; its string errors are `FormsError::Invalid`
@@ -13,12 +13,17 @@
 //! as rational Bézier pieces in uv, and the connectors that close a trim loop at a shared
 //! vertex, each with the band of uv and world space its vertex tolerance leaves uncertain.
 //!
-//! This module prepares the face ([`FaceBuilder`]); the region and visibility queries over a
-//! [`PreparedFace`] are the pin's `screen` and `PreparedFace::takes` (PF2163, PF2177).
+//! [`FaceBuilder`] prepares the face (from a body: `scx_bodyq::native_face::prepare`);
+//! [`PreparedFace::takes`] decides a box or lasso selection and
+//! [`PreparedFace::group_has_visible`] whether a visible material point lies inside one, over
+//! the screen predicates of [`Region`] and [`RegionBoundary`].
 
+mod bernstein;
 mod enclosure;
 mod prepare;
+mod screen;
 mod trim;
+mod visibility;
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +35,9 @@ use crate::curves::charge;
 use crate::error::{FormsError, Result, invalid};
 
 pub use prepare::{FaceBuilder, NativeSurface, TensorNet};
+pub use screen::{
+    Region, RegionBoundary, contains, project_hull, segment_touches_box, visibility_outside,
+};
 pub use trim::{TrimEndpoint, TrimPiece, restrict_trim};
 
 /// The most coefficients of a surface, trim or extraction (the pin's `MAX_CONTROLS`).
@@ -116,6 +124,11 @@ mod ivl {
             x.mul_ulp(at(factor))
         }
     }
+}
+
+/// Whether two boxes (left, bottom, right, top) are strictly apart.
+fn disjoint(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[2] < b[0] || a[3] < b[1] || a[0] > b[2] || a[1] > b[3]
 }
 
 fn enclosed_control(point: &Homogeneous) -> Control {
