@@ -936,9 +936,10 @@ fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>
 /// held G1 or G2 against the face beside its edge (`scx_make::loft_curves_across`, Sampled).
 /// The first and last curves of a network may be held likewise (`scx_make::gordon_across`,
 /// Sampled, two each way included; both ways G1 only), and a family of one held curve with
-/// two or more curves across it starting on it (row PF1825); with only the `v` curves held
-/// the families are swapped, so the patch's per-curve refusals count the `v` curves first. A
-/// sheet; its face and edges are new.
+/// curves across it starting on it, or one curve across held curves (row PF1825); with only
+/// the `v` curves held
+/// the families are swapped, so the patch's per-curve refusals count the `v` curves first.
+/// A sheet; its face and edges are new.
 ///
 /// # Errors
 ///
@@ -1023,7 +1024,8 @@ pub fn boundary_surface(
     }
     let is_held = |c: &BoundaryCurve| c.order != EndOrder::G0;
     if u.iter().chain(v).any(is_held) {
-        // a family of one held curve is `scx_make::gordon_across`'s (row PF1825)
+        // a family of one curve, held or across a held one, is `scx_make::gordon_across`'s
+        // (row PF1825)
         return held_network(u, v, cx);
     }
     // One curve each way is no surface (the pin's `OneCurve`); one curve across two or more

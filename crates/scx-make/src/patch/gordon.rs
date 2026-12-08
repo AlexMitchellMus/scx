@@ -214,7 +214,7 @@ fn gordon_within(
         }
         _ => {}
     }
-    let (net, accuracy) = network_of(us, vs, MIN_CURVES, *doc, budget, stop)?;
+    let (net, accuracy) = network_of(us, vs, [MIN_CURVES; 2], *doc, budget, stop)?;
     let (made, fit) = surface_face(&net, accuracy, None, cx, budget, stop)?;
     Ok(Made {
         body: made.body,
@@ -225,6 +225,46 @@ fn gordon_within(
             fit,
         },
     })
+}
+
+/// Where each of `forms`, crossed once by curve `one_id` at the unit parameters `own`, is
+/// crossed, and the mean of those (the pin's `network_params` with one crossing): a crossing
+/// within `zone` of an end is at that end (0 or 1), and the crossings are all at ends or all
+/// partway ([`PatchRefusal::CrossEndAndPartway`]), not at the start of one and the end of
+/// another ([`PatchRefusal::CrossOppositeEnds`]: their mean is no crossing).
+fn crossed_once(
+    forms: &[NurbsCurve<3>],
+    own: &mut [f64],
+    one_id: usize,
+    zone: f64,
+) -> Result<f64, PatchError> {
+    // Where each section is crossed: at its start (`Some(false)`), its end, or partway.
+    let mut at_end = Vec::with_capacity(forms.len());
+    for (c, s) in forms.iter().zip(own.iter_mut()) {
+        let [start, end] = super::ends(c)?;
+        let p = super::at(
+            c,
+            c.domain().min() + (c.domain().max() - c.domain().min()) * *s,
+        )?;
+        at_end.push(if p.distance(start) <= zone {
+            *s = 0.0;
+            Some(false)
+        } else if p.distance(end) <= zone {
+            *s = 1.0;
+            Some(true)
+        } else {
+            None
+        });
+    }
+    if at_end.iter().any(Option::is_some) && at_end.iter().any(Option::is_none) {
+        return Err(PatchError::Refused(PatchRefusal::CrossEndAndPartway));
+    }
+    if at_end.contains(&Some(false)) && at_end.contains(&Some(true)) {
+        return Err(PatchError::Refused(PatchRefusal::CrossOppositeEnds {
+            curve: one_id,
+        }));
+    }
+    Ok(own.iter().sum::<f64>() / own.len().max(1) as f64)
 }
 
 /// The Gordon surface of a family of one curve `one` across `sections` (two or more), the
@@ -276,33 +316,7 @@ fn lone(
         own.push(unit_of(c, s));
         along.push(unit_of(&across, t));
     }
-    // Where each section is crossed: at its start (`Some(false)`), its end, or partway.
-    let mut at_end = Vec::with_capacity(m);
-    for (c, s) in forms.iter().zip(&mut own) {
-        let [start, end] = super::ends(c)?;
-        let p = super::at(
-            c,
-            c.domain().min() + (c.domain().max() - c.domain().min()) * *s,
-        )?;
-        at_end.push(if p.distance(start) <= zone {
-            *s = 0.0;
-            Some(false)
-        } else if p.distance(end) <= zone {
-            *s = 1.0;
-            Some(true)
-        } else {
-            None
-        });
-    }
-    if at_end.iter().any(Option::is_some) && at_end.iter().any(Option::is_none) {
-        return Err(PatchError::Refused(PatchRefusal::CrossEndAndPartway));
-    }
-    if at_end.contains(&Some(false)) && at_end.contains(&Some(true)) {
-        return Err(PatchError::Refused(PatchRefusal::CrossOppositeEnds {
-            curve: one_id,
-        }));
-    }
-    let u0 = own.iter().sum::<f64>() / m as f64;
+    let u0 = crossed_once(&forms, &mut own, one_id, zone)?;
     let across = strand(across, along, one_id, zone)?;
     let v_at = across.own.clone();
     let strands = forms
@@ -542,11 +556,13 @@ fn gordon_across_within(
         return Err(PatchError::Unsupported(PatchUnsupported::CurvatureBothWays));
     }
     let held = all().next().is_some();
-    // One held u-curve (row PF1825, the pin's `build` with one conditioned u-curve): the
-    // v-curves start on it and are not held (the pin's `ConditionsBothWays`), and there are two
-    // or more of them (one each way is not built yet).
-    let one = m == 1 && across[0][0].is_some();
-    if one && (across[1].iter().any(Option::is_some) || n < MIN_CURVES) {
+    // A family of one curve (row PF1825, the pin's `build` with one curve a way): only where
+    // the u-curves are held and the v-curves not (held both ways needs two each way, the pin's
+    // `ConditionsBothWays`), and one u-curve only where it is the held one.
+    let held_u = across[0].iter().any(Option::is_some);
+    let held_v = across[1].iter().any(Option::is_some);
+    let one_u = m == 1 && across[0][0].is_some();
+    if (m < MIN_CURVES || n < MIN_CURVES) && (held_v || !held_u || (m == 1 && !one_u)) {
         return Err(PatchError::Refused(PatchRefusal::Curves { us: m, vs: n }));
     }
     for (family, ends) in across.iter().enumerate() {
@@ -556,7 +572,7 @@ fn gordon_across_within(
             }
         }
     }
-    let (net, accuracy) = network_of(us, vs, if one { 1 } else { MIN_CURVES }, *doc, budget, stop)?;
+    let (net, accuracy) = network_of(us, vs, [1, 1], *doc, budget, stop)?;
     // A point has no edge to hold against (the pin's `PointConditioned`).
     for (family, (strands, first)) in [(&net.us, 0), (&net.vs, net.us.len())]
         .into_iter()
@@ -748,19 +764,19 @@ fn places(
     ])
 }
 
-/// The network of `us` and `vs` (sizes checked, at least `fewest_us` u-curves, forms taken,
-/// crossings found) and the accuracy its curves are certified to.
+/// The network of `us` and `vs` (sizes checked, at least `fewest[0]` u-curves and `fewest[1]`
+/// v-curves, forms taken, crossings found) and the accuracy its curves are certified to.
 fn network_of(
     us: &[PatchSide],
     vs: &[PatchSide],
-    fewest_us: usize,
+    fewest: [usize; 2],
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Network, Accuracy), PatchError> {
     let (m, n) = (us.len(), vs.len());
-    let sizes = MIN_CURVES..=MAX_CURVES;
-    if !((fewest_us..=MAX_CURVES).contains(&m) && sizes.contains(&n)) {
+    let [fu, fv] = fewest;
+    if !((fu..=MAX_CURVES).contains(&m) && (fv..=MAX_CURVES).contains(&n)) {
         return Err(PatchError::Refused(PatchRefusal::Curves { us: m, vs: n }));
     }
     let zone = doc.resolution().zone().mm();
@@ -1115,13 +1131,13 @@ impl Strand {
     }
 
     /// The unit parameters the strand is placed through (the pin's `place_nodes`): its own
-    /// crossings, or with one crossing (at its start, on a held curve) its ends, so it runs
-    /// whole. `count`: the family's [`nodes`].
+    /// crossings, or with one crossing its ends, so it runs whole, and the crossing between
+    /// where it is partway. `count`: the length of the family's [`nodes`].
     fn nodes(&self, count: usize) -> Vec<f64> {
-        if count == self.own.len() {
-            self.own.clone()
-        } else {
-            vec![0.0, 1.0]
+        match (count, self.own.as_slice()) {
+            (c, own) if c == own.len() => own.to_vec(),
+            (3, &[s]) => vec![0.0, s, 1.0],
+            _ => vec![0.0, 1.0],
         }
     }
 
@@ -1149,14 +1165,24 @@ impl Strand {
 }
 
 /// The common parameters a family's strands are placed through (the pin's `place_nodes`): the
-/// common parameters `at` of its crossings where there are two or more; crossing one held
-/// curve at 0, the whole of `[0, 1]`.
+/// common parameters `at` of its crossings where there are two or more; crossing one curve,
+/// the whole of `[0, 1]` with that crossing between where it is partway (at an end it stands
+/// for that end).
 fn nodes(at: &[f64]) -> Vec<f64> {
-    if at.len() >= 2 {
-        at.to_vec()
-    } else {
-        vec![0.0, 1.0]
+    match *at {
+        [x] if x > 0.0 && x < 1.0 => vec![0.0, x, 1.0],
+        [_] | [] => vec![0.0, 1.0],
+        _ => at.to_vec(),
     }
+}
+
+/// The crossing (its index in `at`) at each of [`nodes`]`(at)`, `None` at a node no curve
+/// crosses (an end of a strand across one curve).
+fn crossed_at(at: &[f64]) -> Vec<Option<usize>> {
+    nodes(at)
+        .iter()
+        .map(|x| at.iter().position(|y| y == x))
+        .collect()
 }
 
 /// The network: both families turned, their crossings and common parameters.
@@ -1195,9 +1221,9 @@ fn network(
         (None, Some(l), 1) => Some((1, l, n)),
         _ => return Err(PatchError::Refused(PatchRefusal::PointMisplaced)),
     };
-    // One held u-curve: a point is no side of it (the pin's `PointMisplaced`, a point beside
-    // another curve of its own family, or with curves across from it to the far side).
-    if m == 1 && point.is_some() {
+    // A family of one curve: a point is no side of it (the pin's `PointMisplaced`, a point
+    // beside another curve of its own family, or with curves across from it to the far side).
+    if (m == 1 || n == 1) && point.is_some() {
         return Err(PatchError::Refused(PatchRefusal::PointMisplaced));
     }
     if let Some((family, i, count)) = point
@@ -1245,7 +1271,41 @@ fn network(
         }
     }
     let mut us = Vec::with_capacity(m);
-    for (k, c) in cu.into_iter().enumerate() {
+    // Across one v-curve (the pin's `build` with one curve across): no order along the
+    // u-curves, so each runs as the one before, whole; the common parameter is the mean of
+    // their crossings (`crossed_once`).
+    let mut lone_at = None;
+    if n == 1 {
+        let mut forms: Vec<NurbsCurve<3>> = Vec::with_capacity(m);
+        let mut own = Vec::with_capacity(m);
+        for (k, c) in cu.iter().enumerate() {
+            let &(mut s, _) = pairs
+                .get(k)
+                .and_then(|r| r.first())
+                .ok_or(defect("a u-curve's crossing"))?;
+            let mut form = c.clone();
+            if let Some(before) = forms.last() {
+                let [a0, a1] = super::ends(before)?;
+                let [b0, b1] = super::ends(&form)?;
+                if b0.distance(a0) + b1.distance(a1) > b1.distance(a0) + b0.distance(a1) {
+                    form = form.reversed();
+                    s = 1.0 - s;
+                }
+            }
+            forms.push(form);
+            own.push(s);
+        }
+        lone_at = Some(crossed_once(&forms, &mut own, m, zone)?);
+        for (rail, s) in forms.into_iter().zip(own) {
+            us.push(Strand {
+                work: unit(&homogeneous(&rail)?)?,
+                rail,
+                own: vec![s],
+                point: false,
+            });
+        }
+    }
+    for (k, c) in cu.into_iter().enumerate().filter(|_| n != 1) {
         let own: Vec<f64> = pairs
             .get(k)
             .ok_or(defect("a u-curve's crossings"))?
@@ -1280,7 +1340,10 @@ fn network(
         });
     }
     // A point has no positions along it to average: it takes the common ones.
-    let u_at = common(us.iter().filter(|s| !s.point).map(|s| s.own.as_slice()), n)?;
+    let u_at = match lone_at {
+        Some(x) => vec![x],
+        None => common(us.iter().filter(|s| !s.point).map(|s| s.own.as_slice()), n)?,
+    };
     // Crossing one held u-curve, every v-curve starts on it: its common parameter is 0.
     let v_at = if m == 1 {
         vec![0.0]
@@ -1947,6 +2010,10 @@ fn pi(kv: &KnotVector, at: &[f64], values: &[H], ends: [&[H]; 2]) -> Result<Vec<
         [d1, d2, ..] => End::Curvature { d1, d2 },
     };
     let [a, b] = ends;
+    // One value held nowhere: the constant (`rows_across` of one curve).
+    if let ([_], [value], [], []) = (at, values, a, b) {
+        return Ok(vec![*value; kv.point_count()]);
+    }
     fit::interpolate_on(kv, values, at, &end(a), &end(b))
         .map(|s| s.points().to_vec())
         .map_err(|cause| {
@@ -2013,7 +2080,7 @@ fn skin(
 /// curve and its derivatives, whose lowest interpolant is their Taylor polynomial) it is the
 /// polynomial of `degree` on `[0, 1]` with each control point's value and held derivatives at
 /// 0: one Bezier span with `P1 = P0 + d1` (G1), or `P1 = P0 + d1 / 2`, `P2 = P0 + d1 + d2 / 2`
-/// (G2).
+/// (G2). One curve held nowhere is constant across, at degree 1.
 fn rows_across(
     rows: &CompatibleCurves<4>,
     at: &[f64],
@@ -2024,10 +2091,25 @@ fn rows_across(
     let [_] = at else {
         return interpolate_rows(rows, at, degree, start, end).map_err(PatchError::Fit);
     };
+    let per = rows.knot_vector().point_count();
+    // One curve held nowhere (a family of one curve across one held curve): the curve,
+    // constant across, at degree 1.
+    if let (Edge::Point, Edge::Point, 1) = (start, end, degree) {
+        if rows.count() != 1 || rows.is_rational() {
+            return Err(defect("one curve's rows"));
+        }
+        let mut net = Vec::with_capacity(per * 2);
+        for p0 in rows.points() {
+            net.extend([*p0, *p0]);
+        }
+        let kv = across_knots(at, 1, [0, 0])?;
+        let net = Net::new(per, 2, net).map_err(PatchError::Surface)?;
+        return NurbsSurface::new(rows.knot_vector().clone(), kv, net, None)
+            .map_err(PatchError::Surface);
+    }
     let (Edge::Held(ends), Edge::Point) = (start, end) else {
         return Err(defect("one held curve's edges"));
     };
-    let per = rows.knot_vector().point_count();
     if rows.count() != 1 || ends.len() != per || rows.is_rational() {
         return Err(defect("one held curve's rows"));
     }
@@ -2142,7 +2224,8 @@ fn held_parts(
     ];
     let (ou, ov) = (orders(&fu), orders(&fv));
     let both = ou.iter().any(|o| *o > 0) && ov.iter().any(|o| *o > 0);
-    let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>());
+    // across one curve held nowhere, constant: degree 1 with its two rows the same
+    let p = CROSS_DEGREE.min(n - 1 + ov.iter().sum::<usize>()).max(1);
     let q = CROSS_DEGREE.min(m - 1 + ou.iter().sum::<usize>());
     let ku = across_knots(u_at, p, ov)?;
     let kv = across_knots(v_at, q, ou)?;
@@ -2421,7 +2504,8 @@ impl Network {
     ) -> Result<Vec<SpanBound>, PatchError> {
         let mut out = Vec::with_capacity(self.us.len() + self.vs.len());
         for (c, &v) in self.us.iter().zip(&self.v_at) {
-            let nodes: Vec<(f64, f64)> = self.u_at.iter().map(|&u| (u, u)).collect();
+            // across one v-curve a u-curve runs whole, its own parameter the surface's
+            let nodes: Vec<(f64, f64)> = nodes(&self.u_at).iter().map(|&u| (u, u)).collect();
             out.push(bound(
                 surface,
                 c,
@@ -2519,9 +2603,13 @@ fn refit(
         let [u_per, v_per] = per;
         let u_sites = samples(&nodes(&net.u_at), u_per);
         let v_sites = samples(&nodes(&net.v_at), v_per);
+        let (u_crossed, v_crossed) = (crossed_at(&net.u_at), crossed_at(&net.v_at));
         let mut us = Vec::with_capacity(net.us.len());
         for (k, (c, map)) in net.us.iter().zip(&u_maps).enumerate() {
-            let at_cross = |l: usize| net.cross.get(k).and_then(|r| r.get(l)).copied();
+            let at_cross = |j: usize| {
+                let l = u_crossed.get(j).copied().flatten()?;
+                net.cross.get(k).and_then(|r| r.get(l)).copied()
+            };
             let ends = held(0);
             us.push(refitted(
                 c,
@@ -2535,7 +2623,10 @@ fn refit(
         }
         let mut vs = Vec::with_capacity(net.vs.len());
         for (l, (d, map)) in net.vs.iter().zip(&v_maps).enumerate() {
-            let at_cross = |k: usize| net.cross.get(k).and_then(|r| r.get(l)).copied();
+            let at_cross = |j: usize| {
+                let k = v_crossed.get(j).copied().flatten()?;
+                net.cross.get(k).and_then(|r| r.get(l)).copied()
+            };
             let ends = held(1);
             vs.push(refitted(
                 d,
@@ -2679,15 +2770,25 @@ fn refitted(
     // the crossing less the strand's own point there, linear in the common parameter between
     // crossings, so the strand moves onto its crossings smoothly (a strand within the zone of
     // its crossings but not through them is moved, not kinked at each crossing).
-    // A node with no crossing (the far end of a strand across one held curve) keeps the shift
-    // of the node before it (the pin's `lerp_between`: constant past the last crossing).
+    // A node with no crossing (an end of a strand across one curve) keeps the shift of the
+    // nearest crossing (the pin's `lerp_between`: constant past the first and last crossings).
     let at: Vec<f64> = sites.iter().step_by(per_span).copied().collect();
-    let mut shift: Vec<Vec3> = Vec::with_capacity(at.len());
+    let mut known: Vec<Option<Vec3>> = Vec::with_capacity(at.len());
     for (j, &x) in at.iter().enumerate() {
-        let s = match at_cross(j) {
-            Some(q) => q - strand.point(map.at(x))?,
-            None => *shift.last().ok_or(defect("a crossing point"))?,
-        };
+        known.push(match at_cross(j) {
+            Some(q) => Some(q - strand.point(map.at(x))?),
+            None => None,
+        });
+    }
+    let first = known
+        .iter()
+        .flatten()
+        .next()
+        .copied()
+        .ok_or(defect("a crossing point"))?;
+    let mut shift: Vec<Vec3> = Vec::with_capacity(at.len());
+    for k in known {
+        let s = k.unwrap_or_else(|| shift.last().copied().unwrap_or(first));
         shift.push(s);
     }
     let span = |i: usize| (i / per_span).min(at.len().saturating_sub(2));
