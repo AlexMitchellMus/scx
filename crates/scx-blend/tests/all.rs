@@ -114,6 +114,7 @@ mod loft_square_rim;
 mod mitre_at_scale;
 mod mitre_elbow;
 mod mixed_end_overflow;
+mod mixed_saddle;
 mod mixed_setback;
 mod mixed_vertices;
 mod mixed_wrap;

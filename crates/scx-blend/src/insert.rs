@@ -4340,6 +4340,12 @@ fn blend_metered(
     if let Some(done) = overflow_first(body, &plan, asks, opts, cx, budget)? {
         return Ok(done);
     }
+    // corners of three plane rounds with one odd round (row PF2160, the pin's
+    // `mixed_saddle_passes`): the odd rounds first, then the others with the arcs they left,
+    // decided from the plan
+    if let Some(done) = saddle_first(body, &plan, asks, opts, cx, budget)? {
+        return Ok(done);
+    }
     let routes = route(body, &plan, asks, opts);
     // row BL60: corners refused NotPlanar (or, row PT8, a turn refused) only because their
     // supports are NURBS planes along NURBS lines are blended on the body with those faces put
@@ -4485,21 +4491,7 @@ fn overflow_first(
     };
     let first = blend_once(body, &pick(&lead), opts, cx)?;
     // what the lead left of each other asked edge (the pin reads it by the edge's tag)
-    let out = &first.done.body;
-    let left = |e: EdgeId| -> Vec<EdgeId> {
-        let mut pieces: Vec<EdgeId> = out.edge(e).map(|_| e).into_iter().collect();
-        pieces.extend(
-            first
-                .done
-                .changes
-                .edges
-                .created
-                .iter()
-                .filter(|(p, os)| os.contains(Origin::Edge(e)) && out.edge(*p).is_some())
-                .map(|(p, _)| *p),
-        );
-        pieces
-    };
+    let left = |e: EdgeId| left_of(&first.done, e);
     // an edge left that runs from a lead edge's vertex meets the lead's round there, which
     // the pin's second pass is handed and blends with it as one blend; that pass is not built
     // (PF1271's rest)
@@ -4598,6 +4590,269 @@ fn overflow_first(
         removed,
         ..Blended::new(Done::new(body, changes, report), made, fills)
     }))
+}
+
+/// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
+/// where it lives on, and the edges cut from it (the pin reads them by the edge's tag).
+fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
+    let out = &done.body;
+    let mut pieces: Vec<EdgeId> = out.edge(e).map(|_| e).into_iter().collect();
+    pieces.extend(
+        done.changes
+            .edges
+            .created
+            .iter()
+            .filter(|(p, os)| os.contains(Origin::Edge(e)) && out.edge(*p).is_some())
+            .map(|(p, _)| *p),
+    );
+    pieces
+}
+
+/// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
+/// `plan` has saddle corners ([`corner::saddle::saddle`]), the odd rounds go first, on
+/// `body`; then what that pass left of every other asked edge, with the tangent arc it left
+/// at each saddle corner added to the pair's ask ([`saddle_arc`]), on that body, each edge's
+/// sizes, section and turn rule kept. The arc's faces are named by the pair edge it runs on
+/// from. `None` where no corner is one.
+///
+/// # Errors
+///
+/// Either pass's refusal, as [`blend_once`] gives it; [`InsertError::Full`] where a saddle
+/// corner's pair keeps no piece or its arc is not found after a first pass that built, which
+/// the corner's own proofs rule out (scx's defect, not a refusal of the input).
+fn saddle_first(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Blended>, InsertError> {
+    let Some(saddle) = corner::saddle::saddle(body, plan, asks) else {
+        return Ok(None);
+    };
+    // the asks split by edge: the odd edges first, each part keeping its ask's size and section
+    let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
+        let mut out = Vec::new();
+        let mut places = Vec::new();
+        for (i, a) in asks.iter().enumerate() {
+            let edges: Vec<EdgeId> = a
+                .edges
+                .iter()
+                .copied()
+                .filter(|e| saddle.first.contains(e) == odd)
+                .collect();
+            if !edges.is_empty() {
+                out.push(BlendAsk {
+                    edges,
+                    size: a.size.clone(),
+                    section: a.section,
+                });
+                places.push(i);
+            }
+        }
+        (out, places)
+    };
+    let (lead, lead_places) = part(true);
+    let (rest, rest_places) = part(false);
+    let first = blend_once(body, &lead, opts, cx)?;
+    let mut removed = Vec::new();
+    let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
+    for (a, &i) in rest.iter().zip(&rest_places) {
+        let mut edges = Vec::new();
+        for &e in &a.edges {
+            let pieces = left_of(&first.done, e);
+            if pieces.is_empty() {
+                removed.push(e);
+            }
+            turns.extend(
+                opts.edge_turns
+                    .iter()
+                    .filter(|t| t.edge == e)
+                    .flat_map(|t| pieces.iter().map(|&edge| EdgeTurn { edge, ..*t })),
+            );
+            edges.extend(pieces);
+        }
+        if !edges.is_empty() {
+            second.push(BlendAsk {
+                edges,
+                size: a.size.clone(),
+                section: a.section,
+            });
+            places.push(i);
+        }
+    }
+    // the arcs the first pass left, each joining the pieces of one corner's pair along the
+    // pair's shared face (the pin's `prepare_second_pass` and `find_arc_chain`)
+    let mut bridged: Vec<(EdgeId, EdgeId)> = Vec::new();
+    if !second.is_empty() {
+        let at = &first.done.body;
+        let made_faces: Vec<FaceId> = first.made.iter().map(MadeFace::face).collect();
+        for c in &saddle.corners {
+            let pieces = c.pair.map(|e| left_of(&first.done, e));
+            let arcs = saddle_arc(at, &made_faces, &pieces);
+            // Neither can happen once the first pass built (the pin's `NoRoom` here is never
+            // reached by geometry): the odd edge is a line square to the shared plane, so its
+            // round of radius R meets that plane in a circle arc from wall to wall, tangent to
+            // both, at R cot(theta) from the vertex along each pair edge; the corner was taken
+            // only where both pair edges outrun that setback (and every other corner's on them)
+            // by ten tolerances, so each keeps a piece ending on the arc. A miss is scx's own
+            // defect, hence `Full`, not a room refusal.
+            let Some(ask) = second
+                .iter()
+                .position(|a| pieces[0].iter().any(|e| a.edges.contains(e)))
+            else {
+                return Err(InsertError::Full);
+            };
+            if arcs.is_empty() {
+                return Err(InsertError::Full);
+            }
+            for arc in arcs {
+                if bridged.iter().any(|&(a, _)| a == arc) {
+                    continue;
+                }
+                if let Some(a) = second.get_mut(ask) {
+                    a.edges.push(arc);
+                }
+                turns.extend(
+                    opts.edge_turns
+                        .iter()
+                        .filter(|t| t.edge == c.pair[0])
+                        .map(|t| EdgeTurn {
+                            edge: arc,
+                            vertex: None,
+                            ..*t
+                        }),
+                );
+                bridged.push((arc, c.pair[0]));
+            }
+        }
+    }
+    let chain_of = |ask: usize| plan.chains().iter().position(|c| c.ask() == ask);
+    let named = |mut m: MadeFace, places: &[usize]| {
+        m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
+        m.chain = chain_of(m.ask).unwrap_or(m.chain);
+        m
+    };
+    let Blended {
+        done,
+        made,
+        mut fills,
+        removed: gone,
+    } = first;
+    removed.extend(gone);
+    let mut made: Vec<MadeFace> = made.into_iter().map(|m| named(m, &lead_places)).collect();
+    let (out, changes, work) = if second.is_empty() {
+        (done.body, done.changes, done.report.work)
+    } else {
+        let opts = BlendOptions {
+            edge_turns: turns,
+            ..opts.clone()
+        };
+        let then = blend_once(&done.body, &second, &opts, cx)?;
+        made.extend(then.made.into_iter().map(|mut m| {
+            if let Some(&(_, asked)) = bridged.iter().find(|(arc, _)| *arc == m.edge) {
+                m.edge = asked;
+            }
+            named(m, &places)
+        }));
+        fills.extend(then.fills);
+        removed.extend(then.removed);
+        let changes = done.changes.then(then.done.changes, &then.done.body, |o| o);
+        (
+            then.done.body,
+            changes,
+            done.report.work + then.done.report.work,
+        )
+    };
+    made.sort_by_key(|m| m.chain);
+    let report = reported(&out, budget.used() + work);
+    Ok(Some(Blended {
+        removed,
+        ..Blended::new(Done::new(out, changes, report), made, fills)
+    }))
+}
+
+/// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
+/// corner's pair along the face they share (the pin's `find_arc_chain`): edges between a face
+/// the first pass made (`made`) and a face both pairs' pieces bound, from a vertex of the
+/// first pair's pieces to one of the second's. One edge where one does (the arc), else the
+/// shortest run of them (an arc split by a seam), by a breadth-first walk over those edges;
+/// empty where none joins them.
+fn saddle_arc(at: &Brep, made: &[FaceId], pieces: &[Vec<EdgeId>; 2]) -> Vec<EdgeId> {
+    let faces_of = |ps: &[EdgeId]| -> Vec<FaceId> {
+        ps.iter()
+            .filter_map(|&e| at.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+            .collect()
+    };
+    let ends_of = |ps: &[EdgeId]| -> Vec<VertexId> {
+        ps.iter()
+            .filter_map(|&e| at.edge(e))
+            .flat_map(scx_brep::Edge::ends)
+            .collect()
+    };
+    let [pa, pb] = pieces;
+    let fb = faces_of(pb);
+    let shared: Vec<FaceId> = faces_of(pa)
+        .into_iter()
+        .filter(|f| fb.contains(f))
+        .collect();
+    let (starts, targets) = (ends_of(pa), ends_of(pb));
+    let arcs: Vec<(EdgeId, VertexId, VertexId)> = at
+        .edges()
+        .filter(|e| !pa.contains(&e.id()) && !pb.contains(&e.id()))
+        .filter_map(|e| {
+            let fins: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            let &[f0, f1] = fins.as_slice() else {
+                return None;
+            };
+            let on = (made.contains(&f0) && shared.contains(&f1))
+                || (made.contains(&f1) && shared.contains(&f0));
+            let [u, v] = e.ends();
+            (on && u != v).then_some((e.id(), u, v))
+        })
+        .collect();
+    if let Some(&(e, _, _)) = arcs.iter().find(|&&(_, u, v)| {
+        (starts.contains(&u) && targets.contains(&v))
+            || (starts.contains(&v) && targets.contains(&u))
+    }) {
+        return vec![e];
+    }
+    // an arc in pieces: breadth first from the first pair's ends
+    let mut seen: Vec<(VertexId, Option<(usize, EdgeId)>)> = Vec::new();
+    for &s in &starts {
+        if !seen.iter().any(|(v, _)| *v == s) {
+            seen.push((s, None));
+        }
+    }
+    let mut head = 0;
+    while let Some(&(cur, from)) = seen.get(head) {
+        if from.is_some() && targets.contains(&cur) {
+            let mut path = Vec::new();
+            let mut node = head;
+            while let Some(&(_, Some((prev, e)))) = seen.get(node) {
+                path.push(e);
+                node = prev;
+            }
+            path.reverse();
+            return path;
+        }
+        for &(e, u, v) in &arcs {
+            let next = if u == cur {
+                v
+            } else if v == cur {
+                u
+            } else {
+                continue;
+            };
+            if !seen.iter().any(|(x, _)| *x == next) {
+                seen.push((next, Some((head, e))));
+            }
+        }
+        head += 1;
+    }
+    Vec::new()
 }
 
 /// The pairs of asks (their indices in `asks`) whose rounds are mitred at a face's concave
