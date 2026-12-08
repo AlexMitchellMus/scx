@@ -62924,3 +62924,25 @@ sampled: none. retries: none (the run no longer reaches the PF1216 fallback). sl
 - Tests: scx-surface `procedural::draft::tests::a_first_order_line_is_the_series_read_jet_to_rounding` (a first-order line's point and first partials against the series-read second-order jet to 1e-14 relative, on both sides of a generator knot and of the heights' ends, placed too; an iso-`u` line at the first order is the surface's own jet to the bit); `procedural::tests::an_iso_u_line_reads_a_turned_kinds_jet_bit_for_bit` (three screws, one with a law, one about a skew axis, and a revolution; orders 1 and 2; at every station from both sides and between). The existing `an_iso_u_line_reads_the_jet_bit_for_bit` (order 2) and `jets_along_an_iso_u_line_are_the_surfaces_jets_bit_for_bit` still pass. Removed: none.
 - sampled: none (no enclosure or guard changes; the quadrature is the same, read faster). retries: none. slow-downs: none (no case measured slower; box untouched). solidcore bugs: none new. pin-shape: none.
 - Left for PF1689: staper mass at 2.22x the pin (the inner Kronrod rule's node count; the line read is now about a sixth of what it was); every tight box but coil10's (the revolution faces' interior search is about 83% of the barrel's box: next slice, a closed-form extreme for a revolution about a world axis).
+
+## step-perf4 slice 1 as built (12-08, area step-perf4): an unhelpful patch continuation is not kept (SD220)
+
+Measured STEP import cost against the pin. The per-body table is kept with the private extracts. Five SolidCraft extracts are slower than the pin, and the time is all in the build. 40-60% of it was continued_patch trials.
+
+When a spline face has edges off it, the gap pass continues the patch by every allowed end (the `all` trial), then drops ends one at a time. On #26809 and most faces of the other slow bodies, the continuation brought no edge nearer: each edge's gap was the same on every trial as on the patch as given, to 1e-14. Two things followed:
+- every end but the last was dropped after a full search of the off edges;
+- the loop never tried "no end kept", so the face kept one end continued and carried a PatchContinued note. The pin gives neither: it continues a patch only to the box of the face's pcurves where that box runs past the knot range.
+
+Fix (ruled a semantic change 12-08: unhelpful patch extension not kept, closer to the pin):
+- The patch as given ends the chain of dropped ends, and its gaps are already known, from the gap pass that found the edges off. After the `all` trial, the face is left as given where no off edge's gap there grows past its bracket (the existing `no_worse` rule) over its gap on `all`.
+- The drop loop takes "no end kept" the same way, against those gaps. No new search and no new threshold.
+
+On 16 SolidCraft extracts:
+- No outcome changed and no Full-check finding was added. Volumes moved by at most 2.3e-10.
+- 7 SurfaceFlaw InternalPole findings and one SsiRefused went away (they came from the needless continuations).
+- 45 PatchContinued notes were removed across 7 bodies.
+- Instructions: #26809 162.5G -> 90.4G, #25538 148.2G -> 96.0G, #25572 157.4G -> 94.0G, #25461 112.1G -> 101.9G, #25780 18.1G -> 12.9G; the rest unchanged or lower.
+
+- pin -> scx: no new mapping. solidcore-step `assembly/extend.rs::extended` stays as mapped; scx's continued_patch now leaves a patch as given where the pin's pcurve box would ask for no continuation.
+- Tests: + scx-step analytic `a_patch_whose_off_edges_no_continuation_brings_nearer_is_left_as_given`. None removed.
+- sampled: none. retries: none. slow-downs: none; the op got cheaper. solidcore bugs: none. pin-shape: none.
