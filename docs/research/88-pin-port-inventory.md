@@ -62177,3 +62177,13 @@ Finishes ledger-sweep-13 slice 1 (above), which broke two sweep relations and ac
   measured); the two extruded tangent tests unchanged from slice 1 (539,307,110 and 352,631,677).
 - sampled: none. retries: none. slow-downs: none beyond the new decided reads. solidcore bugs: none.
   pin-shape: none.
+## ledger-blend-76 port slice 2 as built (12-06, area-ledger-blend76-2): a 3x2 corner split across the passes on a cylinder T
+
+- A 3x2 corner whose two rounds BL11 puts in different passes was built by the second pass (PF2005, `three_two::after`) only on a plane `T`; on any other `T` it was refused `SplitAcrossPasses` before the first pass. The pin's one-pass `make_3x2_mixed_corner_topology` builds it on a curved `T`.
+- Now `splits_buildable` also takes `T` a cylinder along the finished (cylinder) round, so the finished round's rail on `T` is a ruling. `after` crosses the convex round's rail on `T` with that ruling in the plane through the ruling and `T`'s axis. `T`'s normal is the same along the whole ruling, so that plane meets `T` only along it near `w`. Newton runs on the rail's signed distance (`across_line`, as on a plane `T`). The ribs, the patch and the trims are as on a plane `T`: `T` is not one of the patch's sides.
+- pin -> scx: `make_3x2_mixed_corner_topology` (split corner) -> `three_two::splits_buildable` + `three_two::after` (row stays partial).
+- Case: the 10 cube less an L-step whose wall is the cylinder about `y = cy, z = 0` along `x` through `(x, 1, 0)`. `K` (the step's floor edge) is rounded 1, `Eu` (the cube's edge on the floor at `x = 5`) is left sharp, and every other edge is rounded 0.5. The pin (303f928276) builds 47 faces, valid: `cy -5 r 6` 874.919134669850, `cy -11 r 12` 885.889082107734. scx refused `SplitAcrossPasses`. It now builds a clean solid of 47 faces within 1e-5 of the pin's volume. With `K` 0.3 the pin refuses `NoRoom`. A wall centred on the other side (`cy 7 r 6`) is refused by the pin as `CornerUnsupported` (SmBlendSetback) and is not a case.
+- Tests: + scx-difftest `t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds`. Removed: none.
+- Cost: none on cases that built before (a plane `T` takes the same path). On the new case the crossing is one Newton on a rail, as on a plane `T` with a traced rail.
+- Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
+- sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
