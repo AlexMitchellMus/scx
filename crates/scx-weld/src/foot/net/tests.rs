@@ -60,6 +60,7 @@ fn joint<'a>(
         solid_front: false,
         leg,
         form: None,
+        onward: std::sync::Arc::default(),
     };
     Joint {
         edge: Some(EdgeId::from_raw(0)),

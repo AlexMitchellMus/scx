@@ -229,7 +229,9 @@ impl<'a> Joint<'a> {
                 let Ok(toe) = tried.side_toe(i, t, leg * share, near.as_ref(), budget, cx)? else {
                     return Ok(Ok(false));
                 };
-                if Self::toe_off_face(sup, toe.uv) && !tried.excused(toe.foot, tried.legs()) {
+                if !tried.excused(toe.foot, tried.legs())
+                    && Self::toe_off_any(sup, toe.uv, toe.foot, budget, cx)?
+                {
                     return Ok(Ok(false));
                 }
                 near = Some(toe);
