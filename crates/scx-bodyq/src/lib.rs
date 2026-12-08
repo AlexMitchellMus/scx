@@ -45,7 +45,8 @@
 //!
 //! **Across an edge** (research 74 §25). [`tangent_all_along`] proves or refutes that the
 //! faces across an edge meet within an angle at every point; [`continuity`] proves the
-//! order of contact (G0 to G4) and, apart from it, measures the drops. Both enclose each
+//! order of contact (G0 to G4) and, apart from it, measures the drops; [`seam_stations`] gives
+//! those drops station by station along the edge. Both proofs enclose each
 //! face's normal field along the edge curve with Taylor models, splitting the curve as the
 //! proof needs under one budget.
 //!
@@ -171,7 +172,9 @@ pub use contact::{
     BoundaryGap, Contact, ContactError, CurveGap, CurveWitness, Foot, Interiors, Reached, Witness,
     contact, curve_contact, faces_contact,
 };
-pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
+pub use continuity::{
+    Continuity, ContinuityTolerances, Limit, Measured, Order, Station, continuity, seam_stations,
+};
 pub use convex_along::{ConvexAlong, convex_along};
 pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};

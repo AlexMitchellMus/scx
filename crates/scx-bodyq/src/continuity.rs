@@ -6,6 +6,7 @@ use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 
 use crate::along::{Claim, Edge, Faces, Proof, angle_claim, tolerance};
 use crate::error::BodyqError;
@@ -92,6 +93,18 @@ pub struct Continuity {
     pub measured: [Measured; 5],
 }
 
+/// The drops across an edge at one station ([`seam_stations`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Station {
+    /// The edge curve's parameter.
+    pub at: f64,
+    /// The edge curve's point there.
+    pub point: Point3,
+    /// At each order (G0 to G4), the drop's certified bracket there: whole where it has none
+    /// (no normal), and past G2 across a face read through its use (a NURBS face, a blend).
+    pub drops: [Ivl; 5],
+}
+
 /// The stations the drops are measured at.
 const STATIONS: usize = 9;
 
@@ -130,6 +143,87 @@ pub fn continuity(
     let claims = claims_of(tol)?;
     let e = Edge::of(body, edge)?;
     along(&e, &claims, budget, stop)
+}
+
+/// The drops across `edge` at `count` stations spread evenly over it, ends included: each
+/// station's parameter, point and five drops (G0 to G4), read as [`continuity`] reads its
+/// measured drops, which are the largest of these at nine stations. A measure, not a proof:
+/// a drop between stations may be larger. A seam (one analytic surface on both sides,
+/// oriented alike) has zero drops. One station is the edge's start, none an empty list (the
+/// pin's `continuity_along`, whose stations that say nothing scx keeps, with whole drops).
+/// One `budget` unit per drop read.
+///
+/// # Errors
+///
+/// As [`continuity`].
+pub fn seam_stations(
+    body: &Brep,
+    edge: EdgeId,
+    count: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Station>, BodyqError> {
+    let e = Edge::of(body, edge)?;
+    let mut out = Vec::with_capacity(count);
+    stations(&e, &drop_claims(), count, budget, stop, |s| out.push(s))?;
+    Ok(out)
+}
+
+/// The five claims read for their drops only: a drop does not depend on the tolerance.
+const fn drop_claims() -> [Claim; 5] {
+    let zero = Ivl::new(0.0, 0.0);
+    [
+        Claim::Gap(zero),
+        Claim::Angle(zero, zero),
+        Claim::Bend(0, 0.0),
+        Claim::Bend(1, 0.0),
+        Claim::Bend(2, 0.0),
+    ]
+}
+
+/// Each of `count` stations spread evenly over `e`, ends included (one: its start), with the
+/// drops of `claims` there, in order, to `visit`: whole for a claim not read through a use
+/// ([`Claim::reads_uses`]), zero on a seam. One `budget` unit per drop read.
+fn stations(
+    e: &Edge<'_>,
+    claims: &[Claim; 5],
+    count: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+    mut visit: impl FnMut(Station),
+) -> Result<(), BodyqError> {
+    for i in 0..count {
+        #[allow(clippy::cast_precision_loss)]
+        let w = i as f64 / count.saturating_sub(1).max(1) as f64;
+        let at = if i > 0 && i + 1 == count {
+            e.hi
+        } else {
+            e.lo + (e.hi - e.lo) * w
+        };
+        let mut drops = [Ivl::whole(); 5];
+        for (slot, claim) in drops.iter_mut().zip(claims.iter().copied()) {
+            *slot = match &e.faces {
+                Faces::Same => Ivl::from(0.0),
+                Faces::Uses { .. } if !claim.reads_uses() => continue,
+                Faces::Two(f) => {
+                    stop.check()?;
+                    budget.charge(1)?;
+                    claim.drop_at(e, f, at)
+                }
+                Faces::Uses { sides, .. } => {
+                    stop.check()?;
+                    budget.charge(1)?;
+                    claim.drop_at_uses(e, sides, at)
+                }
+            };
+        }
+        visit(Station {
+            at,
+            point: e.curve.point(at),
+            drops,
+        });
+    }
+    Ok(())
 }
 
 /// The five claims, G0 to G4, at `tol`.
@@ -198,37 +292,22 @@ pub(crate) fn along(
             }
         }
     }
+    // the largest drop at each order over the stations, the first where several are as large
     let mut measured = [unread; 5];
-    for (slot, claim) in measured.iter_mut().zip(claims.iter().copied()) {
-        if let Faces::Uses { .. } = e.faces
-            && !claim.reads_uses()
-        {
-            continue;
-        }
-        let mut worst: Option<Measured> = None;
-        for i in 0..STATIONS {
-            stop.check()?;
-            budget.charge(1)?;
-            #[allow(clippy::cast_precision_loss)]
-            let w = i as f64 / (STATIONS - 1) as f64;
-            let at = if i + 1 == STATIONS {
-                e.hi
-            } else {
-                e.lo + (e.hi - e.lo) * w
-            };
-            let bracket = match &e.faces {
-                Faces::Two(f) => claim.drop_at(e, f, at),
-                Faces::Uses { sides, .. } => claim.drop_at_uses(e, sides, at),
-                Faces::Same => Ivl::from(0.0),
-            };
-            if worst.is_none_or(|d| bracket.hi > d.bracket.hi) {
-                worst = Some(Measured { at, bracket });
+    let mut first = true;
+    stations(e, claims, STATIONS, budget, stop, |s| {
+        for ((slot, claim), bracket) in measured.iter_mut().zip(claims).zip(s.drops) {
+            if let Faces::Uses { .. } = e.faces
+                && !claim.reads_uses()
+            {
+                continue;
+            }
+            if first || bracket.hi > slot.bracket.hi {
+                *slot = Measured { at: s.at, bracket };
             }
         }
-        if let Some(d) = worst {
-            *slot = d;
-        }
-    }
+        first = false;
+    })?;
     Ok(Continuity {
         proved,
         limit,

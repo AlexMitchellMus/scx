@@ -67,6 +67,7 @@ use super::connect::{
     Label, Pin, SectionPoint, Spot, one_or_two, one_order, pinned, spots, turned_breaks,
 };
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
+use super::folds;
 use super::free::Free;
 use super::pair::{Event, Mark, Marked, align_marked};
 use super::rails::{Crossing, crossings};
@@ -749,10 +750,11 @@ pub(super) struct Matched {
     pub(super) connectors: Vec<Option<usize>>,
     /// Where each rail crosses each section's plane.
     pub(super) crossings: Vec<Vec<Crossing>>,
-    /// What the match owes for a retry it took: [`Owed::PinRetry`] where the rails could not
-    /// turn the sections and they were matched without them. The caller owes it on its
-    /// operation (`Scratch::owe`).
-    pub(super) retried: Option<Owed>,
+    /// What the match owes: [`Owed::PinRetry`] for a retry it took (where the rails could not
+    /// turn the sections and they were matched without them, or a smooth section's nearest start
+    /// folded, `folds`), and [`Owed::WallsFold`] where it sampled the walls for folds. The
+    /// caller owes each on its operation (`Scratch::owe`).
+    pub(super) owed: Vec<Owed>,
 }
 
 impl Matched {
@@ -818,7 +820,7 @@ pub(super) fn matched(
     } else {
         Vec::new()
     };
-    let mut retried = None;
+    let mut retried = Vec::new();
     let made = if to.connectors.is_empty() {
         if guides.is_empty() {
             loops.matched(&[], runs, budget, stop)
@@ -829,7 +831,7 @@ pub(super) fn matched(
                     // Owed::PinRetry (RD67, removal PF1669): the pin's own retry ("Rails only
                     // turn the pairing"): the match refused with the rails is run again without
                     // them.
-                    retried = Some(Owed::PinRetry);
+                    retried.push(Owed::PinRetry);
                     loops.matched(&[], runs, budget, stop)
                 }
                 made => made,
@@ -838,10 +840,38 @@ pub(super) fn matched(
     } else {
         loops.connected(to.connectors, &turned, &guides, runs, budget, stop)
     }?;
+    let Matched {
+        placed,
+        joins,
+        connectors,
+        mut owed,
+        ..
+    } = made;
+    // Two sections in parallel planes are skinned as matched, by ruled walls: walls that would
+    // fold through themselves are refused, not built (`folds`, the pin's match_runs). Rails and
+    // an apex make walls of their own.
+    if let ([a, b], true, None) = (&placed[..], to.rails.is_empty(), to.apex)
+        && folds::parallel(a, b)
+    {
+        // Sampled: Owed::WallsFold (the pin's folds::walls_fold).
+        // perf: the written curves are built once more here and sampled 32 times a piece: two
+        // parallel squares +0.21M instructions (+22%), two fitted eggs +8.5M (+19%).
+        owed.push(Owed::WallsFold);
+        if folds::walls_fold(&placed, joins.as_deref(), res)? {
+            return Err(LoftError::Refused(LoftRefusal::WallsFold { section: 0 }));
+        }
+    }
+    for o in retried {
+        if !owed.contains(&o) {
+            owed.push(o);
+        }
+    }
     Ok(Matched {
+        placed,
+        joins,
+        connectors,
         crossings,
-        retried,
-        ..made
+        owed,
     })
 }
 
@@ -859,9 +889,38 @@ struct Loops {
     seamed: Vec<bool>,
     /// Each connector's point on each section, by section, if they are to be matched.
     spots: Vec<Vec<Spot>>,
+    /// The resolution (mm): pieces meet within it.
+    res: f64,
+    /// What the match owes ([`Matched::owed`]).
+    owed: Vec<Owed>,
 }
 
 impl Loops {
+    /// The start of the smooth section `p` (its length from its first vertex): `near`, unless
+    /// it is paired with `there` (one smooth run in a parallel plane) and its walls fold from
+    /// `near`, when [`folds::unfolded_start`] moves it. What it owes goes on `owed`; pieces
+    /// meet within `res`.
+    fn unfolded(
+        owed: &mut Vec<Owed>,
+        res: f64,
+        there: Option<&Placed>,
+        p: &Placed,
+        near: f64,
+    ) -> Result<f64, LoftError> {
+        let Some(there) = there else {
+            return Ok(near);
+        };
+        // Sampled: Owed::WallsFold (the pin's folds::unfolded_start).
+        owed.push(Owed::WallsFold);
+        let Some(unfolded) = folds::unfolded_start(there, p, near, res)? else {
+            return Ok(near);
+        };
+        // Owed::PinRetry (RD79): the pin's own fallback (match_runs, folds::unfolded_start):
+        // the nearest start's walls fold, so the start whose walls turn least is taken.
+        owed.push(Owed::PinRetry);
+        Ok(unfolded)
+    }
+
     /// The `sections` placed, and which of them run against how they were drawn.
     fn new(
         sections: &[Section],
@@ -955,6 +1014,8 @@ impl Loops {
             circle,
             seamed,
             spots: Vec::new(),
+            res,
+            owed: Vec::new(),
         };
         Ok((loops, turned))
     }
@@ -1051,7 +1112,10 @@ impl Loops {
         let lead = self.pair_all(guides, budget, stop)?;
         self.split_circles(guides, lead)?;
         let Self {
-            mut placed, marks, ..
+            mut placed,
+            marks,
+            owed,
+            ..
         } = self;
         let n = placed.first().map_or(0, |p| p.pieces.len());
         if n == 0 || placed.iter().any(|p| p.pieces.len() != n) {
@@ -1089,7 +1153,7 @@ impl Loops {
             joins,
             connectors,
             crossings: Vec::new(),
-            retried: None,
+            owed,
         })
     }
 
@@ -1189,6 +1253,15 @@ impl Loops {
             let (before, total) = stations(pieces);
             Some(nearest(pieces, &before, there, 0.0) / total)
         });
+        // Without rails, a smooth neighbour in a parallel plane: the walls from the nearest start
+        // are checked for folds (`folds`, the pin's match_runs).
+        let unfold_from = beside
+            .filter(|_| share.zip(rail(k)).is_none())
+            .and_then(|b| {
+                let smooth = self.marks.get(b)?.iter().skip(1).all(|m| !m.kept());
+                let (there, here) = (self.placed.get(b)?, self.placed.get(k)?);
+                (smooth && folds::parallel(there, here)).then(|| there.clone())
+            });
         let marks = self.marks.get_mut(k);
         let (p, h) = self.placed.get_mut(k).zip(marks).ok_or_else(bad)?;
         if let Some(first) = h.iter().position(|h| h.kept()) {
@@ -1200,27 +1273,13 @@ impl Loops {
             let (area, middle) = area_centroid(&p.pieces);
             let q = middle + (from - middle_from) * (area.abs() / area_from.abs()).sqrt();
             let (before, total) = stations(&p.pieces);
-            let at = match share.zip(rail(k)) {
-                Some((share, &here)) => {
-                    (nearest(&p.pieces, &before, here, 0.0) - share * total).rem_euclid(total)
-                }
-                None => nearest(&p.pieces, &before, q, SAME_NEAREST * total.max(1.0)),
-            };
-            let e = before.partition_point(|&x| x <= at).saturating_sub(1);
-            let (piece, from) = (
-                p.pieces.get(e).ok_or_else(bad)?,
-                before.get(e).ok_or_else(bad)?,
-            );
-            let (along, whole) = (at - from, piece.length());
-            if along < MIN_EDGE {
-                p.pieces.rotate_left(e);
-            } else if whole - along < MIN_EDGE {
-                let n = p.pieces.len();
-                p.pieces.rotate_left((e + 1) % n);
+            let at = if let Some((share, &here)) = share.zip(rail(k)) {
+                (nearest(&p.pieces, &before, here, 0.0) - share * total).rem_euclid(total)
             } else {
-                let (head, tail) = piece.split(along / whole);
-                p.pieces.splice(e..=e, [head, tail]);
-                p.pieces.rotate_left(e + 1);
+                let near = nearest(&p.pieces, &before, q, SAME_NEAREST * total.max(1.0));
+                Self::unfolded(&mut self.owed, self.res, unfold_from.as_ref(), p, near)?
+            };
+            if started_at(&mut p.pieces, &before, at).ok_or_else(bad)? {
                 h.push(Mark::Soft);
             }
         }
@@ -1375,6 +1434,28 @@ impl Loops {
         }
         Ok(pins)
     }
+}
+
+/// `pieces` started at the length `at` along them from their first vertex: turned to start at the
+/// vertex there (within [`MIN_EDGE`] of one), else at the piece there cut in two. Whether a
+/// piece was cut (a new vertex, after the last); `None` for no piece there.
+pub(super) fn started_at(pieces: &mut Vec<Piece>, before: &[f64], at: f64) -> Option<bool> {
+    let e = before.partition_point(|&x| x <= at).saturating_sub(1);
+    let (&piece, from) = (pieces.get(e)?, before.get(e)?);
+    let (along, whole) = (at - from, piece.length());
+    Some(if along < MIN_EDGE {
+        pieces.rotate_left(e);
+        false
+    } else if whole - along < MIN_EDGE {
+        let n = pieces.len();
+        pieces.rotate_left((e + 1) % n);
+        false
+    } else {
+        let (head, tail) = piece.split(along / whole);
+        pieces.splice(e..=e, [head, tail]);
+        pieces.rotate_left(e + 1);
+        true
+    })
 }
 
 /// The piece the place `along` a loop is on, and the share of the piece's length there.

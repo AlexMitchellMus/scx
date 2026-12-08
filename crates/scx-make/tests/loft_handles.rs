@@ -453,11 +453,17 @@ fn a_profile_is_read_at_a_fraction_and_back() {
     assert_eq!(profile_fraction(&[], p2(0.0, 0.0), None), Ok(None));
 }
 
-/// A connector from the first square's first corner to the other's third pairs those two
-/// points, both ways, where the same squares with no connector pair every point with its like.
-/// The second corner still pairs with the second, the skin's own connector there.
+/// The same squares with no connector pair every point with its like. A connector from the
+/// first square's first corner to the other's third folds the walls, so the pairing is refused
+/// as the loft is (the pin refuses it too, `WallsFold { section: 0 }`, since #27055).
+///
+/// Why they fold: the connector's wall line runs from `A = (50, -50, 0)` to `B = (-50, 50, 10)`,
+/// `D = B - A = (-100, 100, 10)`. The first square leaves `A` along its first side, `A' = (0, 1,
+/// 0)`; the second leaves `B` along its third, `B' = (0, -1, 0)`, the opposite way. So
+/// `A' x D = (10, 0, 100)` and `B' x D = (-10, 0, -100)`: the wall's normal `(1 - v) A' x D +
+/// v B' x D` vanishes half way up that line and turns over, and the wall passes through itself.
 #[test]
-fn a_connector_pairs_the_points_it_joins() {
+fn a_connector_that_folds_the_walls_is_refused_and_plain_squares_pair_alike() {
     let sections = [square(0.0), square(10.0)];
     let how = Loft::new().with_connectors(vec![vec![at(0, 0.0), at(2, 0.0)]]);
     let doc = cx_doc();
@@ -470,25 +476,26 @@ fn a_connector_pairs_the_points_it_joins() {
             point,
             &mut PlainCx::new().cx(&doc),
         )
-        .unwrap()
-        .unwrap()
     };
-    let to = pairs(&how, 0, at(0, 0.0));
-    assert_eq!(to[1].segment, 2, "{to:?}");
-    assert!(to[1].fraction.abs() < 1e-9, "{to:?}");
-    let back = pairs(&how, 1, at(2, 0.0));
-    assert_eq!(back[0].segment, 0, "{back:?}");
-    assert!(back[0].fraction.abs() < 1e-9, "{back:?}");
-    // The second corner is still paired with the second (the skin's own corners).
-    let corner = pairs(&how, 0, at(1, 0.0));
-    assert_eq!(corner[1].segment, 1, "{corner:?}");
-    assert!(corner[1].fraction.abs() < 1e-6, "{corner:?}");
-    // No connector: a side's middle pairs with the middle of the same side; with it, not.
-    let plain = pairs(&Loft::new(), 0, at(0, 0.5));
+    // No connector: a side's middle pairs with the middle of the same side.
+    let plain = pairs(&Loft::new(), 0, at(0, 0.5)).unwrap().unwrap();
     assert_eq!(plain[1].segment, 0, "{plain:?}");
     assert!((plain[1].fraction - 0.5).abs() < 1e-9, "{plain:?}");
-    let turned = pairs(&how, 0, at(0, 0.5));
-    assert_ne!(turned[1].segment, 0, "{turned:?}");
+    // With it, every point's pairing is refused, from either section.
+    for (section, point) in [
+        (0, at(0, 0.0)),
+        (1, at(2, 0.0)),
+        (0, at(1, 0.0)),
+        (0, at(0, 0.5)),
+    ] {
+        assert_eq!(
+            pairs(&how, section, point),
+            Err(MakeError::Loft(LoftError::Refused(
+                LoftRefusal::WallsFold { section: 0 }
+            ))),
+            "{section} {point:?}"
+        );
+    }
 }
 
 /// A straight rail from the first circle's point at 0 (50, 0) to the second's point a quarter
