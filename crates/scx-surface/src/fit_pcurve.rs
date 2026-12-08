@@ -1137,6 +1137,18 @@ impl<'a> InverseSource<'a> {
     /// The uv of the curve's nearest point at `t`, from `near`, each coordinate on a seam
     /// taken as the copy nearest `near`'s.
     fn foot(&self, t: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
+        self.foot_by(t, near, false)
+    }
+
+    /// [`Self::foot`], by the global search alone where `global` (no Newton foot taken
+    /// within `tol`: beside a side that is a point to the resolution every `uv` across it
+    /// is within it).
+    fn foot_by(
+        &self,
+        t: f64,
+        near: Option<Point2>,
+        global: bool,
+    ) -> Result<Point2, PcurveFitError> {
         let q = self.curve.point(t);
         if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
             return Err(PcurveFitError::NotFinite { at: t });
@@ -1145,8 +1157,8 @@ impl<'a> InverseSource<'a> {
         let budget = &mut lock(&self.budget);
         let start = near.map(|m| self.home(m));
         let local = match start {
-            Some(start) => local_foot(n, q, start, budget, self.stop)?,
-            None => None,
+            Some(start) if !global => local_foot(n, q, start, budget, self.stop)?,
+            _ => None,
         };
         let uv = match local {
             Some((uv, d))
@@ -1255,12 +1267,27 @@ impl<'a> InverseSource<'a> {
             return Ok(uv);
         };
         let (lu, lv) = (su.length(), sv.length());
-        let flat = [lu <= DEGENERATE * lv, lv <= DEGENERATE * lu];
+        // A side that is one point to the resolution is a pole too, however its partials
+        // compare (PF2216: a fitted cap's side 2e-9 long): every point of its iso line is
+        // a foot within `tol`, so the inverse's coordinate along it says nothing.
+        let point = |axis| {
+            self.net
+                .collapsed(axis, [uv.x, uv.y], self.tol, None)
+                .unwrap_or(false)
+        };
+        let flat = [
+            lu <= DEGENERATE * lv || point(ParamAxis::U),
+            lv <= DEGENERATE * lu || point(ParamAxis::V),
+        ];
         if !(flat[0] || flat[1]) {
             return Ok(uv);
         }
         let toward = t + (inner - t) * fmath::powi(0.5, POLE_APPROACH);
-        let approach = self.foot(toward, Some(uv))?;
+        // Where a partial still steers Newton (the ratio pole), the local foot stands; on a
+        // side that is a point only to the resolution, any `v` across it is a Newton foot
+        // within `tol`, so the global search finds the curve's own.
+        let steered = lu <= DEGENERATE * lv || lv <= DEGENERATE * lu;
+        let approach = self.foot_by(toward, Some(uv), !steered)?;
         Ok(Point2::new(
             if flat[0] { approach.x } else { uv.x },
             if flat[1] { approach.y } else { uv.y },

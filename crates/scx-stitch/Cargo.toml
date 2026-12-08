@@ -23,6 +23,8 @@ scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 scx-check = { path = "../scx-check" }
+# NURBS sheets for the radial joins (PF2215).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-record = { path = "../scx-record" }
 # The result relations (research 74 MR1).
 scx-testkit = { path = "../scx-testkit", features = ["relations"] }

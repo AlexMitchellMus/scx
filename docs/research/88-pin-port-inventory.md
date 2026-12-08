@@ -63401,6 +63401,40 @@ On 16 SolidCraft extracts:
 - **PF2213 (not in this slice).** The ruled corner ball at vertices where a slow parting ends is proved at the patch's plane-side hole corners (r about 0.05), but the six `SsiRefused{Unresolved}` stay. They lie 0.13 to 0.2 from those corners, inside the G2 fade, where the patch and its neighbours stay within the allowance (one is the PF2211 bulge, 1.4e-6 above z = 20). The round pairs read `Tangent` at the corners. Sent back to the coordinator for a ruling. WIP is kept locally.
 - sampled: none. retries: none. slow-downs: none (test and docs only). solidcore bugs: `g2-fill-bulges-past-planes` (new). pin-shape: none.
 
+### PF2215 as built (12-06, sc-eef2-ops slice 1, area-sc-eef2-ops-1)
+
+**Case.** SolidCraft eef-2 `stitch_blend_sheet_to_box_edges`: two blocks and a NURBS blend sheet whose long edges lie on one block edge each, `stitch(.., Want::Closed)`. Main refused `e6: a proved join or split waits on radial` (`EdgePending::Radial`): the join left the block edge with three fins and the stitch had no radial order. The pin's glue (`edit_glue_edges` -> `glue_edges_general_searching`) puts the glued face into the edge's radial order and builds one body, 13 faces, two three-fin edges.
+
+**Fix.** `scx_brep::Draft::order_fins` (new `draft/radial.rs`): the Boolean's pinch ordering (`scx_boolean::pinch::radial`, by `d = σ N × T` and the bends of tangent faces) moved to scx-brep unchanged, so stitch and Boolean share one rule; `scx_boolean::order_fins` keeps its odd-count defect and maps `FinOrderError::Tied` to `NonManifold` as before. `scx_stitch` `edges.rs` `glue`: more than two fins no longer refuses; after the pcurves are written the fins are ordered and the shells meeting across each sector are joined (`RegionsMeet` where a sector lies between two regions). Faces leaving the edge alike to second order still wait on radial (`EdgePending::Radial`, now meaning exactly that). Two-fin joins are unchanged.
+
+**Mapping.** pin `heal::stitch::p1::Stitch::edit_glue_edges` (radial insertion of `glue_edges_general_searching`) -> `scx_stitch` `Build::glue` + `Build::radial` + `scx_brep::Draft::order_fins` (whole for the radial part).
+
+**Result.** The repro builds: 13 faces, 2 solid regions, 3 shells, two three-fin edges, `scx_check` Full clean.
+
+**Tests.** `scx-stitch` `tests/radial.rs`: `a_blend_sheet_on_two_block_edges_joins_both_with_three_fins` (same shape, three operand orders, Full check clean), `a_sheet_along_a_block_face_past_its_edge_has_no_proved_order` (tied: still Radial), `a_sheet_inside_a_block_between_its_edges_meets_its_material` (RegionsMeet). The pin tests `radial_glue_*` (p2.rs) are about choosing among three or more lamina edges on one curve; scx leaves such an edge open (`Left::Ambiguous`), already covered by `an_edge_with_two_possible_partners_is_left_open`.
+
+**Cost.** scx op on the repro 58.75G instructions:u (best of 3, one pinned core, test profile), about 90% in the edge stage's certified curve-curve gap of the sheet's 42-span NURBS edges against the block lines (pre-existing code, reached now that the case builds); the radial order is one sample per joined edge. Pin op: not measured (no pin probe for this input yet).
+
+sampled: none. retries: none. slow-downs: no added work on two-fin joins; the built case's 58.75G is mostly the pre-existing certified gap (pin not measured). solidcore bugs: none. pin-shape: none.
+
+### PF2216, PF2217 as built (12-06, sc-eef2-ops slice 2, area-sc-eef2-ops-2)
+
+**PF2216 case.** SolidCraft eef-2 `forms_quad_cap_trimshape`: a quad cap fitted over a Form skin's hole and stitched to it; `scx_check` Full gave one definite `TrimShape` (Sharp) on a cap trim. **Which is wrong: the op.** The cap's side `u = 0` is one point to the resolution (about 2e-9 long), and the stitch's pcurve fit (`scx_surface::fit_pcurve`, `InverseSource::end_foot`) took the limit coordinate at an end on a side only where one partial was `1e-9` of the other's length (`DEGENERATE`). This side's ratio is about 5e-9, so the trim started at whatever `v` the inverse landed on along the side (0.37), and the fit then hooked down to the true line `v = 0` within 6e-4 of the parameter. The 3D gap stayed under 5e-6, but the trim's uv really turns sharply, and the check is right to flag it.
+
+**Fix.** `end_foot` also takes a direction as a pole where its iso line through the end is one point within the foot's tolerance (`NurbsSurface::collapsed` with `reach = tol`, the approximation tolerance the fit's Newton feet are taken to). The pin judges such a side the same way: `surface_drop_lib::p2::near_pole_polygon` asks `is_singularity` at `approx_tol_3d` before straightening a pole end (`straighten_pole`). On such a side the limit foot is found by the global search (`foot_by(.., global)`), not by Newton from the end's arbitrary `v`, because every `v` across it is a Newton foot within `tol`; a pole by the partials' ratio keeps its Newton foot as before. No tolerance is raised: the change only picks which of several equally close feet the fit starts from. On the repro, refitting face 131's pcurves gives one cubic span along `v = 0` (bound 2.1e-7, proved), and Full check then finds nothing.
+
+**PF2217.** The weld-bead Cut already builds on main (fixed between eef7f0719 and ce744c4b; not bisected, e14ed9f2d PF2009 is the likely fix). This slice adds the regression test of the same shape: `scx-make/tests/bead_on_bead.rs`, two extrusions over one span whose cubic arches meet at the same corners, cut and intersected. Truth is closed form: the controls are evenly spaced in x, so the area under each arch is its width times the mean control height.
+
+**Tests.**
+- `scx-surface/tests/nurbs_feet.rs`: `an_edge_leaving_a_pole_to_the_resolution_starts_on_its_own_line` (a side 1e-6 long, running out and back through the start; pcurve `(t, c)` to 1e-6 for seven `c`);
+- the negative, `an_edge_along_a_short_side_past_the_resolution_keeps_its_own_ends` (a side 1e-4 long is no pole: an edge along it keeps its exact ends);
+- `scx-make/tests/bead_on_bead.rs`: two tests, volumes to 1e-6 relative, Full check clean.
+
+**Mapping.** `near_pole_polygon` / `straighten_pole` (singular to the approximation tolerance) -> `InverseSource::end_foot` (partial).
+
+**Census.** With side-channel instrumentation on `end_foot` over t_rig `rig_corpus_progress`, t_fillets `fillets_corpus_progress` and `pin_tests_fillets_progress`, and t_blend_replay: the resolution-only pole never fires (only the repro has one), so these results are bit-identical. A first version that took the global foot at every pole moved 22 ratio-pole ends by up to 5e-12 in `u`; that was narrowed to the resolution-only poles. `pin_tests_fillets_progress` fails only on main's own pt-070317a705827738#0.
+
+- sampled: none. retries: none. slow-downs: one `collapsed` read of the net per direction at each end of each NURBS pcurve fit (control points only): 26.4 ms over about 1,000 fit ends in the census's 800 s (under 0.004%); a global inverse at a resolution-only pole end only. solidcore bugs: none. pin-shape: none.
 ## repin-bool-gaps-1 slice 1 as built (12-06, area-repin-bool-gaps1-1): PF2237 rows RG3-1 covers, PF2232 ruled
 
 - **PF2237 (part).** RG3-1 (`scx_stitch::join_touching`, PF2176, on main) already builds three of its five calls at the pin's volume: pt-5a1a63f9 (`a_join_filling_a_notch_beside_a_self_touch_line_with_split_ends_is_one_solid`) and pt-6e735015, pt-e6c2a272 (`two_solids_touching_along_an_edge_survive_a_round_trip_and_booleans`), so the open-time glue covers the older self-touch glue (#16392) for these too. All three result bodies check clean (`booleans_pin_tests` checks). `booleans_pin_tests_count.txt` records them built. Left: `pocket_with_hole_at_its_corner` pt-b3e8feb6 and pt-2e4b58f8, still `Defect(Build)` after the glue (a failure inside the build).
