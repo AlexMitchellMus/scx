@@ -387,7 +387,7 @@ type TaylorOut = (
 /// `kz_taylor`'s differences, as [`operator_better`]'s, in either call.
 fn taylor_better() -> RecBetter<TaylorArgs, TaylorOut> {
     fn check(_: &TaylorArgs, x: &TaylorOut, pin: &Out) -> Result<Verdict, String> {
-        let (h, (cm, q, ci, qi), s, p) = x.clone();
+        let (h, (cm, q, ci, qi), s, p) = *x;
         if !nan_row(&cm, q) && !nan_row(&ci, qi) {
             return Err(format!("neither norm ({q}, {qi}) is row PF2066's NaN"));
         }
