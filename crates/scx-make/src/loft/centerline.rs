@@ -385,6 +385,7 @@ fn skin_along(
         })
         .collect();
     let mut plan = Plan::new(&straight, &Loft::new(), &[], doc, budget, stop)?;
+    plan.owe(cx);
     let along: Vec<f64> = crossings
         .iter()
         .map(|u| (u - first) / (last - first))

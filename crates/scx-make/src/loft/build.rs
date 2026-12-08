@@ -304,6 +304,7 @@ fn loft_within(
     let doc = cx.doc;
     let stop = cx.stop;
     let mut plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         stop.check()?;
         plan.plain = leave::left(&plan.curves, &plan.v, &plan.plain.surface, leaves)?;
@@ -326,6 +327,7 @@ fn loft_within(
                 ..Holds::default()
             };
             let plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
+            plan.owe(cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -387,6 +389,7 @@ fn loft_to_point_within(
     // Several walls are not refused: they meet only where they are built to (the doc above,
     // PF1047).
     let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
+    plan.owe(cx);
     made(&plan, cx)
 }
 
@@ -435,9 +438,9 @@ pub(super) struct Plan {
     pub(super) crossings: Vec<Vec<Crossing>>,
     /// Each section's given segments under each wall ([`LoftFaces::sources`]).
     pub(super) sources: Vec<Vec<Vec<usize>>>,
-    /// What the match owes for a retry it took (`Matched::retried`); the caller with the
-    /// operation's `Cx` owes it.
-    pub(super) retried: Option<Owed>,
+    /// What the match owes (`Matched::owed`); the caller with the operation's `Cx` owes each
+    /// ([`Plan::owe`]).
+    pub(super) owed: Vec<Owed>,
     res: f64,
 }
 
@@ -480,6 +483,13 @@ impl Cuts {
 }
 
 impl Plan {
+    /// Owes what the match owes ([`Plan::owed`]) on the operation `cx` runs.
+    pub(super) fn owe(&self, cx: &mut Cx<'_>) {
+        for &owed in &self.owed {
+            cx.scratch.owe(owed, None);
+        }
+    }
+
     pub(super) fn new(
         sections: &[Section],
         how: &Loft,
@@ -542,7 +552,7 @@ impl Plan {
             placed,
             joins,
             crossings,
-            retried,
+            owed,
             ..
         } = matched(sections, to, res, budget, stop)?;
         if let (Some(a), Some(last)) = (apex, placed.last()) {
@@ -593,7 +603,7 @@ impl Plan {
             apex,
             crossings,
             sources,
-            retried,
+            owed,
             res,
         })
     }
