@@ -160,6 +160,7 @@ mod rails_along;
 mod rails_cross;
 mod rails_cross_curved_top;
 mod rails_off_faces;
+mod raked_wedge_roll_on;
 mod relations;
 mod removal_far_faces;
 mod removal_reach;

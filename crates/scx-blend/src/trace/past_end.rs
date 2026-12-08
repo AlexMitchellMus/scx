@@ -102,6 +102,7 @@ fn march_past(
         vanish: [None, None],
         zeros: [None, None],
         runs_out: [false; 2],
+        settles: false,
         past: [true, true],
         unrolled: [None, None],
         swapped: [None, None],

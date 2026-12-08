@@ -146,6 +146,10 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges the plan settles by its roll-on to an End (row `PF1002`): an
     /// End at a smooth vertex, each edge with the vertex ([`Rims::to_ends`]).
     to_ends: Vec<(EdgeId, VertexId)>,
+    /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
+    /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
+    /// [`Rims::settling_stalls`]).
+    settles: bool,
     /// The analytic surfaces the plan's NURBS and offset faces stand for
     /// ([`crate::stand_in`]).
     analytic: BTreeMap<FaceId, Arc<Surface>>,
@@ -196,6 +200,7 @@ impl<'a> Rims<'a> {
             asked: Vec::new(),
             rolled: Vec::new(),
             to_ends: Vec::new(),
+            settles: false,
             analytic: BTreeMap::new(),
         }
     }
@@ -241,6 +246,21 @@ impl<'a> Rims<'a> {
             return [false; 2];
         };
         [edge.start().id(), edge.end().id()].map(|v| self.to_ends.contains(&(e, v)))
+    }
+
+    /// These rims for the plan's traces, whose every run's stall the plan reads (row
+    /// `PF1602`): a march that stalls after a rail left its face, toward any end, runs out
+    /// there ([`crate::trace::Run::stall`]), and the plan settles the stall by the roll-on
+    /// past that rail's crossing (`trace::roll_on`) or refuses it as before.
+    pub(crate) fn settling_stalls(mut self) -> Self {
+        self.settles = true;
+        self
+    }
+
+    /// Whether a march that stalls after a rail left its face runs out there for the plan to
+    /// settle ([`Rims::settling_stalls`]).
+    pub(crate) const fn settles_stalls(&self) -> bool {
+        self.settles
     }
 
     /// Whether the plan settles `e`'s end at `v` by its roll-on to an End.

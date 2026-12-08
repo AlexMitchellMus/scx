@@ -1910,7 +1910,8 @@ fn plan_body(
         .standing(analytic.clone())
         .asked(&order)
         .rolled(rolled_over.clone())
-        .rolling_to(to_ends);
+        .rolling_to(to_ends)
+        .settling_stalls();
     for &first in &order {
         if placed.contains(&first) {
             continue;
@@ -2151,10 +2152,19 @@ fn plan_body(
                         _ => Vec::new(),
                     };
                     // a march that ran out stalled toward an end the plan gave its roll-on to
-                    // an End (`Rims::to_ends`) is refused where that roll-on does not build
+                    // an End (`Rims::to_ends`) is refused where that roll-on does not build;
+                    // row PF1602: one toward a join, where a rail rolls on past a smooth seam
+                    // there onto the next link's face ([`onto_links`]), is settled by that
+                    // roll-on's piece, marched from the crossing to the join on the face
+                    // beyond ([`crate::trace::roll_on`]), which refuses by name where it does
+                    // not reach it
                     for end in 0..2 {
+                        let rolls_on = rolled
+                            .as_ref()
+                            .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()));
                         if let Some(stalled) = run.stall(end)
                             && !to_ends.iter().any(|(l, _)| l.end() == end)
+                            && !rolls_on
                         {
                             return Err(PlanError::trace(ask, stalled));
                         }
@@ -4256,6 +4266,15 @@ fn beyond_the_end(
         Err(TraceError::Stopped) => return Err(PlanError::Stopped),
         Err(_) => return Ok(None),
     };
+    // a run stalled toward an end no roll-on to an End settles (row PF1602's run-out, which
+    // only the chain's own trace settles) is the stall this trace was refused with before
+    if trace
+        .runs()
+        .iter()
+        .any(|r| (0..2).any(|end| r.stall(end).is_some() && !r.rolls_on(end)))
+    {
+        return Ok(None);
+    }
     let Some(run) = trace.runs().iter().find(|r| r.edge() == before.edge()) else {
         return Ok(None);
     };

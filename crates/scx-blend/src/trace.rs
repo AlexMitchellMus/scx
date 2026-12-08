@@ -240,8 +240,9 @@ impl Run {
     /// toward that end, an end the plan gave as one its roll-on to an End settles before the
     /// march ([`closed::Rims::to_ends`], the pin's #2406: past the rollover the ball on the
     /// support it left may turn back short of the edge's end, its trace going on without the
-    /// end's section). The leg runs out there, and the plan refuses the run
-    /// `TraceError::Stalled` where its roll-on to the End then does not build.
+    /// end's section), or any end of a plan's trace ([`closed::Rims::settles_stalls`], row
+    /// `PF1602`: the roll-on past the crossing to the join). The leg runs out there, and the
+    /// plan refuses the run `TraceError::Stalled` where no such roll-on settles it.
     #[must_use]
     pub(crate) fn stall(&self, end: usize) -> Option<TraceError> {
         let [t, step] = self.stalls.get(end).copied().flatten()?;
@@ -2324,6 +2325,10 @@ struct Tracer<'a> {
     /// ([`closed::Rims::to_ends`]): a march toward it that stalls after a rail left its face
     /// runs out there ([`Run::stall`]) instead of being refused.
     runs_out: [bool; 2],
+    /// Whether the plan settles a stall after a rail left its face toward either end
+    /// ([`closed::Rims::settles_stalls`], row `PF1602`): the march runs out there as toward
+    /// `runs_out`'s ends, and the plan rolls on past the crossing or refuses the stall.
+    settles: bool,
     /// Why the trace is the pin's sampled one ([`Tracer::sampled`]); `None` for certified.
     sampled: Option<Owed>,
 }
@@ -2754,6 +2759,7 @@ fn run<R: Reach>(
         swapped,
         zeros: [None, None],
         runs_out: [false; 2],
+        settles: false,
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
         // a rail on an earlier round's net crosses a knot line at each of its stations: the
@@ -3017,6 +3023,7 @@ fn run<R: Reach>(
         vanish: vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?,
         zeros,
         runs_out: rims.to_ends(e),
+        settles: rims.settles_stalls(),
         ..tracer
     };
     // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's.
@@ -5925,9 +5932,15 @@ impl<'a> Tracer<'a> {
             if leg.spans.len() >= MAX_SPANS || creeps {
                 // a rail has already left its face toward an end the plan settles by its
                 // roll-on to an End: the trace runs out here, as the pin's goes on without
-                // the end's section (#2406)
+                // the end's section (#2406). Row PF1602: so does one toward any end where the
+                // plan settles stalls (the raked wedge's r 0.854 round, its rail off the r 1.2
+                // round onto the top plane across their smooth seam: past the crossing the
+                // ball on the round continued meets a limit point of the sections, which the
+                // pin's curve trace passes and its recovery drops); the plan rolls on past
+                // the crossing to the join, or refuses the stall as before
                 let toward = usize::from(dir > 0.0);
-                if here.runs_out.get(toward) == Some(&true) && leg.exits.iter().any(Option::is_some)
+                if (here.settles || here.runs_out.get(toward) == Some(&true))
+                    && leg.exits.iter().any(Option::is_some)
                 {
                     leg.stall = Some([cur.t(), h]);
                     leg.out = true;
@@ -7493,6 +7506,7 @@ mod tests {
             entry: None,
             vanish: [None; 2],
             runs_out: [false; 2],
+            settles: false,
             past: [false; 2],
             unrolled: [None; 2],
             swapped: [None; 2],
@@ -8089,6 +8103,7 @@ mod tests {
             swapped: [None; 2],
             zeros: [None; 2],
             runs_out: [false; 2],
+            settles: false,
             sampled: None,
         };
         // the run's leg up the edge, and on past its closing piece until what is left is under

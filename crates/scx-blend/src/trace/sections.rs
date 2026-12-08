@@ -227,6 +227,7 @@ impl Rolling<'_> {
             vanish: [None, None],
             zeros: [None, None],
             runs_out: [false; 2],
+            settles: false,
             past: self.run.past(),
             unrolled: [None, None],
             swapped: [None, None],
