@@ -31,9 +31,12 @@
 //!   surface's own interior extreme is closed form too (research 74 §55c for the sphere): a
 //!   plane and a cylinder have none the boundary does not reach, a cone's is its apex, a
 //!   sphere's and a ring torus's one point. A face that holds that point reaches it; one
-//!   that proves it outside has its largest on the boundary. Only a NURBS or procedural
-//!   face, a horn torus, or a region test that cannot tell (the point near the boundary)
-//!   runs the cells. The search's cells each ask the region, which is what made a sphere's
+//!   that proves it outside has its largest on the boundary. A revolution about a world
+//!   axis is bounded from its generator: along the axis by the generator's own extreme,
+//!   across it by the generator's largest distance from the axis (PF1689, `Run::revolved`);
+//!   a face that holds a point reaching the bound within the tolerance takes the bound.
+//!   Only a NURBS or other procedural face, a horn torus, or a region test that cannot tell
+//!   (the point near the boundary) runs the cells. The search's cells each ask the region, which is what made a sphere's
 //!   view cost milliseconds.
 //!
 //! The tolerance is a thousandth of the body's coincidence zone (and never below the rounding
@@ -56,6 +59,7 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Memo, Scratch, Weigh};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
+use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -68,13 +72,24 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Definition, Generator, Surface};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 
+/// A revolution's turn and a conic generator's angle in the definition's quarter-arc
+/// parameter (`scx_surface`'s `TURN`: four quarter arcs over `[0, 1]`).
+const TURN: Arcs = Arcs::turn(1.0);
 /// The most halvings of one cell before its range is taken as it is (a certified overshoot of
 /// a cell that small, never a silent cut).
 const MAX_DEPTH: u32 = 60;
+/// How far past an end of its interval a conic's peak parameter still counts as inside
+/// ([`conic_peak`], [`turn_conic_max`]): its value there exceeds the end's by less than
+/// `r * 1e-18` (`r * 4e-17` in the quarter-arc parameter), below the rounding; counting a
+/// peak inside is always safe.
+const PEAK_SLOP: f64 = 1e-9;
+/// The even samples [`locate`] starts from: a guess's start, checked against a proved bound,
+/// so more only finds more of a generator's narrow peaks.
+const LOCATE_SAMPLES: usize = 32;
 /// The tolerance as a fraction of the coincidence zone.
 const TOL_OF_ZONE: f64 = 1e-3;
 /// The tolerance's floor as a fraction of the entity's largest coordinate (above the
@@ -830,6 +845,8 @@ impl Run<'_> {
         let uv = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
+        // A revolution about a world axis: its sides in closed form from its generator.
+        let revolved = self.revolved(face, uv, tol)?;
         let mut sides = Sides::default();
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -848,9 +865,13 @@ impl Run<'_> {
                 let mut reached = side_of(edges_in);
                 // The closed forms first (the "sure box": the boundary's closed forms and the
                 // surface's own extreme): a plane or cylinder has no interior extreme to add,
-                // a cone's is its apex, a sphere's and torus's one point. Only where the
-                // face's region cannot tell whether it holds that point does the search run.
-                let interior = interior(face, axis, sign);
+                // a cone's is its apex, a sphere's and torus's one point, a revolution about a
+                // world axis its generator's ([`Run::revolved`]). Only where the face's region
+                // cannot tell whether it holds that point does the search run.
+                let interior = match revolved.as_ref().and_then(|r| r.get(slot(axis, sign))) {
+                    Some(&r) => r,
+                    None => interior(face, axis, sign),
+                };
                 let sure = match interior {
                     Interior::Boundary => Some(on_edges),
                     Interior::Peak { top, at, value } => {
@@ -912,6 +933,169 @@ impl Run<'_> {
             }
         }
         sides.boxes().ok_or(fail)
+    }
+
+    /// The six sides' interiors (by [`slot`]) of a face on a revolution about a world axis
+    /// `k` (PF1689), from the generator `G(v)` over the face's `v`. The surface turns `G`
+    /// about the axis through `O`, so:
+    /// - along `k` its coordinate is `G`'s own at every `u`: the generator's largest
+    ///   `sign * G_k` bounds the side;
+    /// - along `i != k` it is `O_i` plus a part of the generator's distance from the axis, so
+    ///   the side is at most `sign * O_i + hypot(A, B)`, for `A` and `B` the generator's
+    ///   largest `|G_i - O_i|` and `|G_j - O_j|` (four 1-D maxima, the same for the four
+    ///   sides; exact where the generator lies in a plane through the axis, as a profile
+    ///   revolved does).
+    ///
+    /// Each bound is proved ([`Run::generator_max`]). A float search ([`locate`]) finds the
+    /// generator's best `v` and the turn that carries that point onto the side; the point's
+    /// value counts as reached, and the bound as the side, only where it is within `tol` of
+    /// the bound and the face's region holds the point inside. Otherwise the face is searched
+    /// with the bound as its cap: a turn's largest need not be unique (the circle of `u`
+    /// along `k`, two `v` of one height), so a point outside proves nothing. `None` for any
+    /// other face, or one whose `v` passes the generator's range.
+    fn revolved(&mut self, face: Face<'_>, uv: Extent2d, tol: f64) -> Res<Option<[Interior; 6]>> {
+        let Surface::Procedural(p) = face.surface() else {
+            return Ok(None);
+        };
+        let Definition::Revolution(r) = p.definition() else {
+            return Ok(None);
+        };
+        let z = r.axis().as_vec();
+        let zc = [z.x, z.y, z.z];
+        let Some(k) = (0..3).find(|&a| zc.get(a).is_some_and(|c| c.abs() == 1.0)) else {
+            return Ok(None);
+        };
+        let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+        if pick(z.x, z.y, z.z, i) != 0.0 || pick(z.x, z.y, z.z, j) != 0.0 {
+            return Ok(None);
+        }
+        let vr = uv.y_interval();
+        let range = r.range();
+        if !(range.min() <= vr.min() && vr.max() <= range.max()) {
+            return Ok(None);
+        }
+        let generator = r.generator();
+        let mut g = [0.0; 6];
+        for axis in 0..3 {
+            for sign in [1.0, -1.0] {
+                let (Some(t), Some(at)) = (
+                    self.generator_max(&generator, vr, axis, sign, tol)?,
+                    g.get_mut(slot(axis, sign)),
+                ) else {
+                    return Ok(None);
+                };
+                *at = t;
+            }
+        }
+        let o = r.origin();
+        let oc = |a: usize| pick(o.x, o.y, o.z, a);
+        // The generator's largest distance from the axis, proved: `hypot(A, B)`.
+        let far = |a: usize| {
+            let c = Ivl::from(oc(a));
+            let side = |sign| Ivl::from(g.get(slot(a, sign)).copied().unwrap_or(f64::INFINITY));
+            let (hi, lo) = (side(1.0), side(-1.0));
+            Ivl::from((hi - c).hi.max((lo + c).hi).max(0.0))
+        };
+        let (fa, fb) = (far(i), far(j));
+        let reach = (fa * fa + fb * fb).sqrt().hi;
+        // The float search for the points that reach the bounds.
+        let at = |v: f64| p.profile_jet::<1>(v, Approach::Above).map(|jet| jet.point);
+        let from_axis = |q: Point3| {
+            let w = q - o;
+            let (a, b) = (pick(w.x, w.y, w.z, i), pick(w.x, w.y, w.z, j));
+            a * a + b * b
+        };
+        let s = face.surface();
+        let peak = |top: f64, q: Option<Point2>, axis: usize, sign: f64| {
+            let Some(q) = q else {
+                return Interior::Peak {
+                    top,
+                    at: None,
+                    value: f64::NEG_INFINITY,
+                };
+            };
+            let x = s.point(q);
+            let value = sign * pick(x.x, x.y, x.z, axis);
+            let held = value.is_finite()
+                && top - value <= tol
+                && face.contains_uv(q) == Some(UvSide::Inside);
+            Interior::Peak {
+                top,
+                at: held.then_some(UvSide::Inside),
+                value,
+            }
+        };
+        let (u0, u1) = (uv.min().x, uv.max().x);
+        let mut out = [Interior::Search; 6];
+        for sign in [1.0, -1.0] {
+            let v = locate(vr, |v| {
+                at(v).map_or(f64::NAN, |q| sign * pick(q.x, q.y, q.z, k))
+            });
+            let q = v.map(|v| Point2::new(0.5 * (u0 + u1), v));
+            let (Some(&top), Some(side)) = (g.get(slot(k, sign)), out.get_mut(slot(k, sign)))
+            else {
+                continue;
+            };
+            *side = peak(widened_up(top), q, k, sign);
+        }
+        let v = locate(vr, |v| at(v).map_or(f64::NAN, from_axis));
+        let w = v.and_then(|v| at(v).map(|q| (v, q - o)));
+        for axis in [i, j] {
+            for sign in [1.0, -1.0] {
+                let top = widened_up((Ivl::from(sign * oc(axis)) + Ivl::from(reach)).hi);
+                // The turn carrying the generator's farthest point onto the side: the angle
+                // from its radial part to `sign` along `axis`, about `z`.
+                let q = w.and_then(|(v, w)| {
+                    let radial = w - z * w.dot(z);
+                    let d = pick(
+                        Vec3::new(sign, 0.0, 0.0),
+                        Vec3::new(0.0, sign, 0.0),
+                        Vec3::new(0.0, 0.0, sign),
+                        axis,
+                    );
+                    let u = TURN.of_direction(radial.dot(d), z.cross(radial).dot(d));
+                    // The face's copy of it: a turn is periodic over `[0, 1]`.
+                    let u = u0 + (u - u0).rem_euclid(1.0);
+                    (u.is_finite() && u <= u1).then(|| Point2::new(u, v))
+                });
+                if let Some(side) = out.get_mut(slot(axis, sign)) {
+                    *side = peak(top, q, axis, sign);
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// An upper bound of `sign * G_axis` over `vr` for a revolution's generator `G`, in the
+    /// definition's own `v`: a line's at its ends, a conic's in closed form in the
+    /// quarter-arc parameter ([`turn_conic_max`]), a NURBS curve's by [`Run::curve_max`]
+    /// (within `tol`). `None` where it cannot be bounded.
+    fn generator_max(
+        &mut self,
+        g: &Generator,
+        vr: Extent1d,
+        axis: usize,
+        sign: f64,
+        tol: f64,
+    ) -> Res<Option<f64>> {
+        let top = match g {
+            Generator::Line { origin, direction } => {
+                let c = Ivl::from(sign * pick(origin.x, origin.y, origin.z, axis));
+                let d = Ivl::from(sign * pick(direction.x, direction.y, direction.z, axis));
+                let end = |t: f64| (c + d * Ivl::from(t)).hi;
+                end(vr.min()).max(end(vr.max()))
+            }
+            Generator::Conic { origin, a, b } => turn_conic_max(*origin, *a, *b, vr, axis, sign),
+            Generator::Nurbs(n) => {
+                let curve = Curve::Nurbs(Arc::clone(n));
+                match self.curve_max(&curve, vr, axis, sign, tol)? {
+                    Some(side) => side.outer,
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(top.is_finite().then_some(top))
     }
 
     /// An upper bound of `sign * coordinate(axis)` over the face, given `best` as an upper
@@ -1322,10 +1506,7 @@ fn hull_scan(
 ///   circle decides as for a point).
 fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
     let pick3 = |p: Point3| pick(p.x, p.y, p.z, axis);
-    let up = |v: f64| {
-        let v = round_up(v);
-        v + 4.0 * f64::EPSILON * v.abs()
-    };
+    let up = widened_up;
     let uv = face.uv_box();
     match face.surface() {
         Surface::Plane(_) | Surface::Cylinder(_) => Interior::Boundary,
@@ -1406,7 +1587,6 @@ fn interior(face: Face<'_>, axis: usize, sign: f64) -> Interior {
 /// within `1e-9` of an end of `iv` counts as inside: its value there exceeds the end's by
 /// less than `r * 1e-18`, below the rounding.
 fn conic_peak(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<Peak> {
-    const SLOP: f64 = 1e-9;
     let none = Peak {
         top: f64::NEG_INFINITY,
         at: None,
@@ -1431,12 +1611,12 @@ fn conic_peak(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<Pea
     let (xa, ya) = (pick(x.x, x.y, x.z, axis), pick(y.x, y.y, y.z, axis));
     let (p, q) = (sign * a * xa, sign * b * turn * ya);
     let t = fmath::atan2(q, p);
-    let k = ((iv.min() - SLOP - t) / std::f64::consts::TAU).ceil();
+    let k = ((iv.min() - PEAK_SLOP - t) / std::f64::consts::TAU).ceil();
     let at = t + k * std::f64::consts::TAU;
     if at.is_nan() {
         return None;
     }
-    if at > iv.max() + SLOP {
+    if at > iv.max() + PEAK_SLOP {
         return Some(none);
     }
     let o = frame.origin();
@@ -1459,6 +1639,85 @@ fn conic_peak(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<Pea
 struct Peak {
     top: f64,
     at: Option<f64>,
+}
+
+/// `v` rounded up and widened by four roundings of its size: a closed form's top, whose
+/// constants and the surface's own evaluation differ in the last places.
+fn widened_up(v: f64) -> f64 {
+    let v = round_up(v);
+    v + 4.0 * f64::EPSILON * v.abs()
+}
+
+/// The largest of `sign * coordinate(axis)` over `vr` of the conic `o + a cos w + b sin w`
+/// held in the quarter-arc parameter of its angle `w` (a revolution's or extrusion's conic
+/// generator, [`TURN`]), rounded up: `c + hypot(p, q)` where `vr` holds the peak's
+/// parameter (within [`PEAK_SLOP`], as [`conic_peak`]), else the larger end's enclosure.
+fn turn_conic_max(o: Point3, a: Vec3, b: Vec3, vr: Extent1d, axis: usize, sign: f64) -> f64 {
+    let c = Ivl::from(sign * pick(o.x, o.y, o.z, axis));
+    let (p, q) = (
+        sign * pick(a.x, a.y, a.z, axis),
+        sign * pick(b.x, b.y, b.z, axis),
+    );
+    let peak = TURN.of_direction(p, q);
+    let inside = [-1.0, 0.0, 1.0].into_iter().any(|m| {
+        let t = peak + m;
+        vr.min() - PEAK_SLOP <= t && t <= vr.max() + PEAK_SLOP
+    });
+    let (p, q) = (Ivl::from(p), Ivl::from(q));
+    if inside {
+        return (c + (p * p + q * q).sqrt()).hi;
+    }
+    let end = |t: f64| {
+        let (cs, sn) = TURN.cos_sin(Ivl::from(t), TURN.piece(t, Approach::Above));
+        (c + p * cs + q * sn).hi
+    };
+    end(vr.min()).max(end(vr.max()))
+}
+
+/// The `v` of `vr` where `f` is largest, in floats: the best of [`LOCATE_SAMPLES`] even
+/// steps, narrowed by golden-section steps between its neighbours until they stop
+/// shrinking. A guess, not a proof: [`Run::revolved`] uses the point only where its value
+/// is within the tolerance of a proved bound. `None` where no sample is finite.
+fn locate(vr: Extent1d, f: impl Fn(f64) -> f64) -> Option<f64> {
+    let (lo, hi) = (vr.min(), vr.max());
+    let step = (hi - lo) / LOCATE_SAMPLES as f64;
+    let at = |n: usize| {
+        if n == LOCATE_SAMPLES {
+            hi
+        } else {
+            lo + step * n as f64
+        }
+    };
+    let mut best: Option<(usize, f64)> = None;
+    for n in 0..=LOCATE_SAMPLES {
+        let y = f(at(n));
+        if y.is_finite() && best.is_none_or(|(_, b)| y > b) {
+            best = Some((n, y));
+        }
+    }
+    let (n, _) = best?;
+    let (mut a, mut b) = (at(n.saturating_sub(1)), at((n + 1).min(LOCATE_SAMPLES)));
+    // 1 / golden ratio
+    let r = 0.5 * (5f64.sqrt() - 1.0);
+    let (mut c, mut d) = (b - r * (b - a), a + r * (b - a));
+    let (mut fc, mut fd) = (f(c), f(d));
+    while a < c && c < d && d < b {
+        if fc.is_nan() || fd.is_nan() {
+            break;
+        }
+        if fc >= fd {
+            (b, d, fd) = (d, c, fc);
+            c = b - r * (b - a);
+            fc = f(c);
+        } else {
+            (a, c, fc) = (c, d, fd);
+            d = a + r * (b - a);
+            fd = f(d);
+        }
+    }
+    let v = 0.5 * (a + b);
+    let (y, yn) = (f(v), f(at(n)));
+    Some(if y.is_finite() && y >= yn { v } else { at(n) })
 }
 
 /// One side of a box: the certified bound and the value reached (`sign * coordinate`).
