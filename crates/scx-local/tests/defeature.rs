@@ -1404,7 +1404,8 @@ fn a_rod_off_under_a_boss_closes_the_boss_s_foot_on_its_own_cylinder() {
 /// V on the two planes. Truth: over the disc of radius 3 across the axis, at `s` along
 /// `(0, -1, 1)/sqrt 2`, the boss runs from `t = -|s|` to `t = 8` along the axis, so its volume
 /// is `pi 9 8 + int |s| = 72 pi + 4 r^3 / 3 = 72 pi + 36`. The pin (ba1011fe0d) builds
-/// 262.1946710584652, 4 faces; extended it refuses `NotEnclosed`, capped `LoopNotPlanar`. The
+/// 262.1946710584652, 4 faces; run on it refuses `NotEnclosed` (the boss's wall alone round
+/// its foot, its band beyond open), capped `LoopNotPlanar`; scx the same. The
 /// gap closed by the feature's own body with no loops of its own (the Boolean route) is the
 /// same boss.
 #[test]
@@ -1468,6 +1469,19 @@ fn a_box_off_under_a_boss_on_its_edge_closes_the_foot_on_both_faces_extended() {
             faces: gone.clone()
         }))
     );
+    // Run on, the boss's wall alone round its foot: its band beyond runs out open, as the pin's.
+    assert_eq!(
+        run(&b, &[Feature::extended(gone.clone())]).unwrap_err(),
+        not_enclosed(&gone)
+    );
+}
+
+/// The gap of `faces` refused as the pin's open piece (`NotEnclosed`).
+fn not_enclosed(faces: &[FaceId]) -> LocalError {
+    LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+        faces: faces.to_vec(),
+        why: NoClosure::NotEnclosed,
+    }))
 }
 
 /// PF2134 step 2 on a curved face: a rod of radius 5 along x taken off under a boss of radius
@@ -1475,7 +1489,8 @@ fn a_box_off_under_a_boss_on_its_edge_closes_the_foot_on_both_faces_extended() {
 /// foot a loop over the rod's wall and its end, on the outer loop of each: the wall's ring a
 /// cylinder band grown round and along, the end's a plane, cut by each other along the rim.
 /// The boss alone; its volume is the union's less the rod's (the boss outside the rod), and the
-/// pin's (ba1011fe0d) 87.0395484840678, 4 faces.
+/// pin's (ba1011fe0d) 87.0395484840678, 4 faces. Run on, the pin refuses `NotEnclosed`, capped
+/// `LoopNotPlanar`.
 #[test]
 fn a_rod_off_under_a_boss_on_its_rim_closes_the_foot_on_the_wall_and_the_end() {
     let s = core::f64::consts::FRAC_1_SQRT_2;
@@ -1529,4 +1544,20 @@ fn a_rod_off_under_a_boss_on_its_rim_closes_the_foot_on_the_wall_and_the_end() {
         assert_eq!(done.body.faces().len(), 4);
         full_clean(&done.body);
     }
+    // Run on, or capped, it refuses as the pin's.
+    assert_eq!(
+        run(&b, &[Feature::extended(gone.clone())]).unwrap_err(),
+        not_enclosed(&gone)
+    );
+    let err = run(
+        &b,
+        &[Feature::extended(gone.clone()).loop_closed_by(foot, Rebuild::PlanarCap)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopNotPlanar {
+            faces: gone.clone()
+        }))
+    );
 }

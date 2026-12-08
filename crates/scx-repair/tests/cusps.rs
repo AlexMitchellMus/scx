@@ -49,7 +49,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_repair::{OnItemFailure, RepairError, heal_cusps};
+use scx_repair::{OnItemFailure, RepairError, heal_cusps, heal_cusps_found};
 use scx_surface::{Plane, Surface, pcurve_of};
 
 fn recorded(mm: f64) -> Option<Arc<Recorded>> {
@@ -660,4 +660,46 @@ fn heals_the_spike(b: &Brep) -> scx_brep::op::Done<scx_repair::CuspCause> {
     assert_eq!(done.body.edges().len(), b.edges().len());
     no_accuracy_grew(b, &done.body);
     done
+}
+
+/// A caller that ran the full check itself hands its findings to `heal_cusps_found` (PF2127:
+/// the same heal without a second reading): on the foldback hook, the full check's test 14
+/// and trim findings heal as `heal_cusps`'s own reading does: the full check lists no shape
+/// finding after (its other findings, the sheet's edges wide for its size, stay).
+#[test]
+fn a_callers_full_check_findings_heal() {
+    let b = hook_sheet();
+    let full = run(&b, &Stop::new(), |b, cx| {
+        scx_check::check(b, cx, scx_check::Scope::Full)
+    })
+    .unwrap();
+    assert!(radius_fails(&full) >= 1, "{full:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps_found(b, &full, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(!done.changes.is_empty());
+    let after = run(&done.body, &Stop::new(), |b, cx| {
+        scx_check::check(b, cx, scx_check::Scope::Full)
+    })
+    .unwrap();
+    assert!(
+        !after
+            .list
+            .iter()
+            .any(|f| matches!(f, Finding::CurveShape { .. } | Finding::TrimShape { .. })),
+        "{after:?}"
+    );
+    assert_eq!(after.list.len(), full.list.len() - 2, "{full:?}\n{after:?}");
+    // findings with nothing to heal leave the body as it is
+    let clean = arc_sheet(1.0);
+    let none = run(&clean, &Stop::new(), |b, cx| {
+        scx_check::check(b, cx, scx_check::Scope::Full)
+    })
+    .unwrap();
+    let done = run(&clean, &Stop::new(), |b, cx| {
+        heal_cusps_found(b, &none, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(done.changes.is_empty());
 }

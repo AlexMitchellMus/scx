@@ -1248,6 +1248,8 @@ const PT_BLESS_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/diff/fillets_pin_tests_count.txt"
 );
+// PF2280: pt-070317a705827738#0 is recorded as refused blend_too_large though the pin builds it
+// and scx built it before 184673b47 (LSS21-1, scx-ssi rim_touch): a regression, to be restored.
 const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
 
 /// Records the pin's landing on every captured pin-test call (the recorder's
