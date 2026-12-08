@@ -77,7 +77,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided,
+    VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -11237,7 +11237,13 @@ impl Insert<'_> {
                 }
                 let joined = self.joined.contains(&edge);
                 let reach = if joined { self.res.xsect() } else { zone };
-                match between_samples(face.surface(), pc, curve, *interval, zone, reach) {
+                // an edge that is not joined reads only whether it is within the reach
+                let between = if joined {
+                    between_samples(face.surface(), pc, curve, *interval, zone, reach)
+                } else {
+                    within_reach(face.surface(), pc, curve, *interval, zone, reach)
+                };
+                match between {
                     Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
                     // only splines come here
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
