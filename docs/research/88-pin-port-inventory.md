@@ -61503,6 +61503,22 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
 
+## sc-eef-stitch slice 2 as built (12-06, area-sc-eef-stitch-2): a net column over many spans is one cell (PF2039)
+
+- Case: every edge of a 60 x 40 x 20 block rounded r 5, all eight corners set back 7.5, opened (`scx_blend::blend_open`) and patched G2 one by one (`scx_repair::patch_loop`, eight 128 x 128 span patches). The last patch's closing stitch refused "f0: volume sign waits on undecided" (`SignUndecided`).
+- Cause: `scx-mass` `enclose.rs` lays a net face's columns (`Start::Columns`) as one cell each, bounded by `column_bound` from its knot spans' nets. That bound read the spans through `net_range`, which gave up past `MAX_PATCHES` (64) spans, so each column of a 128-span patch was laid as its span cells instead: about 29k cells a patch. Eight patches passed `CELL_BUDGET` before refining, with the strips still whole, and the sign was (-inf, inf).
+- Fix: `net_range` takes its span cap from the caller. `column_bound` reads every span the column's box meets, however many: each span's range is read once and the hull kept, a true enclosure of the column (the same bound as for fewer spans). The slivers' caller keeps `MAX_PATCHES`. No budget, tolerance or cap is raised.
+- pin -> scx: none (scx-only machinery: the pin's sign is SMLib's mass integral). Ledger: no row moves.
+- Tests: `enclose::tests::a_column_over_many_spans_is_one_cell` (a block bumped by a 100 x 100 span net top: its columns start as one cell each, ten times fewer cells than the span start, each column's bound holds its span cells, and the sign decides and holds `enclose_volume`). Before the fix no column was laid. `g2_corner_stitch.rs` `eight_corners_patched_then_stitched` is no longer ignored and passes in about 21 s. Removed: none.
+- Cost (instructions:u, one core, best of 3): `a_net_column_holds_its_spans_and_refines_into_them` (6 spans a column, under the cap) 800,532 before, 800,701 after (unchanged). `the_r5_corner_set_back_7_5_stitches_to_the_patched_body` 130.8e9 before, 65.2e9 after. `eight_corners_patched_then_stitched` (one run) 622.9e9 before (refused), 480.0e9 after (built).
+
+sampled: none. retries: none. slow-downs: none (a column past 64 spans now reads its spans once where it laid every span cell). solidcore bugs: none. pin-shape: none.
+
+### sc-eef-stitch slice 2: PF2026 recorded as parity
+
+- Case: a 40 x 30 x 20 block's corner rounded r 3, set back 3.57 (`blend_open` builds; the least it takes is 3.5595), then the hole patched G2 by `patch_loop`, which refuses `MatchShort`. Only the normal angle misses: 0.0555 degrees against 0.05. The distance (2.4e-5) and curvature (1.3e-3 against 1.7e-3) are within their tolerances.
+- Pin probe (`fillet_g2_corners`, same box, r 3): 3.5595, 3.56, 3.57, 3.6 and 3.7 are all refused with the same matched-fill shortfall, the same numbers as scx at 3.57; 3.8, 4.0 and 4.5 build. Parity. No setback search is added (it would be a new scx-only retry); making the fill meet the angle there is row PF2047 (tier L).
+- Test: `g2_corner_stitch.rs` `the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds` records the pin's answers: MatchShort on the angle alone at 3.57, and at 3.8 the patch builds and stitches back to the same body. Removed: none.
 ## PF2027 slice 1 as built (12-08, area-sc-eef-slow-1): the STEP edge gap at the zone ends at its recorded width
 
 - Cause: the assembler asks each edge-to-face gap `Aim::Against(zone)`, watching for `Aim::Width(zone / 2)` on the same search (SD157). That search's points are the NURBS nearest-point search loosened for the recorded width (`point_gap`, zone / 16), so a point's own bracket is about zone / 8 wide. A gap within that of the zone (or equal to it) is never decided against the zone: the branch and bound halves the same piece down to doubles, the heap grows by one piece per step, and the build runs on to its whole budget (1<<30 units: about 10 minutes in release, more in a dev build). The budget did bound the build; nothing was uncharged.
