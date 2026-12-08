@@ -57,6 +57,7 @@ mod pole_on_rims;
 mod radial_tie;
 mod rail_twice;
 mod recipes;
+mod rim_overhang;
 mod rim_touch_hole;
 mod ring_union;
 mod run_along;
