@@ -21,7 +21,7 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
+    DraftMiss, End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
     SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends,
 };
 use scx_make::{Made, MakeError, PatchSide};
@@ -1188,4 +1188,124 @@ fn a_loft_sheet_with_ends_refuses_what_the_loft_refuses() {
     );
     let free = with_ends(&stacked, [LoftEnd::Free; 2]);
     near(area_of(&free.body), 280.0, 1e-9);
+}
+
+/// A drafted end of `angle` degrees fixing `order` derivatives, weight 1.
+fn drafted(angle: f64, order: usize) -> LoftEnd {
+    LoftEnd::Drafted {
+        angle: angle.to_radians(),
+        weight: 1.0,
+        order,
+    }
+}
+
+/// The whole circle of radius `r` about `(x, 0, z)`, square to z: as a circle, or as its exact
+/// rational NURBS form.
+fn whole_circle(x: f64, z: f64, r: f64, nurbs: bool) -> Vec<PatchSide> {
+    let frame = Frame::new(
+        Point3::new(x, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let c = Curve::Circle(Circle::new(frame.unwrap(), Length::from_mm(r), Sense::Forward).unwrap());
+    let turn = Extent1d::new(0.0, TAU).unwrap();
+    if !nurbs {
+        return vec![PatchSide::new(c, turn)];
+    }
+    let form = c.nurbs_form(turn).unwrap().curve;
+    let on = form.domain();
+    vec![PatchSide::new(Curve::Nurbs(form), on)]
+}
+
+// The pin's `loft_sheet_with_ends` takes drafted ends as `loft_with_ends` does (#27691; the pin
+// has no sheet test of them): the sheet is the drafted solid's skin without its caps. Between
+// the flaring squares drafted 5 degrees out at the start and 3 in at the end, each order's sheet
+// area plus the caps is the solid's area, and is the pin's sheet area; between circles of radius
+// 10 and 5 (off by 2, 20 up) drafted -5 and 8 degrees, the pin's sheet areas, the circles given
+// as circles or as their rational NURBS forms (read as the arcs they are, proved, not fitted).
+#[test]
+fn a_loft_sheet_with_drafted_ends_is_the_drafted_loft_s_skin() {
+    let flare = [
+        square(-5.0, -5.0, 10.0, 0.0),
+        square(-10.0, -10.0, 20.0, 12.0),
+    ];
+    let solids = [centred(5.0, 0.0), centred(10.0, 12.0)];
+    // the pin's sheet areas (ba1011fe0d, loft_sheet_with_ends, area at 1e-12)
+    for (o, pin) in [
+        (1, 792.868_114_133_497_6),
+        (2, 813.921_842_140_264_5),
+        (3, 825.878_875_402_229_1),
+    ] {
+        let ends = [drafted(5.0, o), drafted(-3.0, o)];
+        let sheet = area_of(&with_ends(&flare, ends).body);
+        let solid = loft(
+            &solids,
+            &Loft::new().with_ends(ends[0], ends[1]),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        near(
+            sheet + 10.0 * 10.0 + 20.0 * 20.0,
+            area_of(&solid.body),
+            1e-9,
+        );
+        near(sheet, pin, 1e-9);
+    }
+    for nurbs in [false, true] {
+        let cone = [
+            whole_circle(0.0, 0.0, 10.0, nurbs),
+            whole_circle(2.0, 20.0, 5.0, nurbs),
+        ];
+        for ((o0, o1), pin) in [
+            ((1, 1), 987.363_246_038_976_9),
+            ((2, 3), 977.670_758_600_985_9),
+            ((3, 2), 1_013.545_603_283_037_4),
+        ] {
+            let m = with_ends(&cone, [drafted(-5.0, o0), drafted(8.0, o1)]);
+            near(area_of(&m.body), pin, 1e-9);
+        }
+    }
+}
+
+// What a drafted sheet end refuses, as the solid loft's (#27691): open sections (a draft leans
+// out of a loop's inside; the pin refuses them too, as not planar), and a spline piece that is
+// no line or circle arc.
+#[test]
+fn a_drafted_sheet_end_is_refused_where_it_is_not_exact() {
+    let run = |sections: &[Vec<PatchSide>], ends: [LoftEnd; 2]| {
+        refusal(loft_sheet_with_ends(
+            sections,
+            ends,
+            &mut PlainCx::new().cx(&Document::default()),
+        ))
+    };
+    let ell = |z: f64| open(&[[0.0, 0.0, z], [5.0, 0.0, z], [5.0, 5.0, z]]);
+    assert_eq!(
+        run(&[ell(0.0), ell(4.0)], [drafted(5.0, 1), LoftEnd::Free]),
+        LoftRefusal::DraftNotExact {
+            end: End::Start,
+            why: DraftMiss::Open,
+        }
+    );
+    let bowed = |z: f64| {
+        vec![
+            line([-5.0, -5.0, z], [5.0, -5.0, z]),
+            line([5.0, -5.0, z], [5.0, 5.0, z]),
+            spline(
+                3,
+                &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                &[[5.0, 5.0, z], [3.0, 8.0, z], [-2.0, 6.0, z], [-5.0, 5.0, z]],
+            ),
+            line([-5.0, 5.0, z], [-5.0, -5.0, z]),
+        ]
+    };
+    assert_eq!(
+        run(&[bowed(0.0), bowed(5.0)], [LoftEnd::Free, drafted(5.0, 1)]),
+        LoftRefusal::DraftNotExact {
+            end: End::End,
+            why: DraftMiss::NotLineOrArc,
+        }
+    );
+    // square to its plane (draft 0) the same sheet is built
+    with_ends(&[bowed(0.0), bowed(5.0)], [LoftEnd::Free, drafted(0.0, 1)]);
 }

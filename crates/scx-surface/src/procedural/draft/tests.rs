@@ -391,6 +391,53 @@ fn two_span_cubic() -> Curve {
     Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()))
 }
 
+/// A first-order wall line is seeded from the generator's own jet, not read through a dual
+/// of series (PF1689): its point and first partials are the series-read second-order jet's
+/// to rounding, on each side of a generator knot and of the heights' ends, placed too; and
+/// an iso-`u` line read to the first order is still the surface's own jet to the bit.
+#[test]
+fn a_first_order_line_is_the_series_read_jet_to_rounding() {
+    let s = wall(&two_span_cubic(), ext(0.0, 1.0), 0.2, 3.0).unwrap();
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        Point3::new(1.0, -3.0, 7.0),
+    );
+    let (placed, _) = s.transformed(&a).unwrap();
+    let sides = [Approach::Below, Approach::Above];
+    for p in [s, placed] {
+        let surface = crate::Surface::Procedural(Arc::new(p.clone()));
+        let mut jets = surface.jets::<1>();
+        for u in [0.0, 0.17, 0.5, 0.83, 1.0] {
+            for su in sides {
+                let mut line = jets.iso_u(u, su);
+                for v in [0.0, 0.4, 1.5, 3.0] {
+                    for sv in sides {
+                        let first = p.jet::<1>(Point2::new(u, v), [su, sv]);
+                        let series = p.jet::<2>(Point2::new(u, v), [su, sv]);
+                        let on_line = line.jet(v, sv);
+                        for (i, j) in [(0, 0), (1, 0), (0, 1)] {
+                            let (f, w) = (first.get(i, j).unwrap(), series.get(i, j).unwrap());
+                            let scale = 1.0 + w.length();
+                            assert!(
+                                (f - w).length() <= 1e-14 * scale,
+                                "({u}, {v}) {su:?} {sv:?} ({i}, {j}): {f:?} against {w:?}"
+                            );
+                            let g = on_line.get(i, j).unwrap();
+                            assert_eq!(
+                                [g.x, g.y, g.z].map(f64::to_bits),
+                                [f.x, f.y, f.z].map(f64::to_bits),
+                                "({u}, {v}) {su:?} {sv:?} ({i}, {j})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Along an iso-`u` line the wall's generator is read once (PF1689), and every jet read
 /// from that line is the surface's own jet at the point, to the bit: on each side of a
 /// generator knot and of the heights' ends, for a placed wall too, to the second order.

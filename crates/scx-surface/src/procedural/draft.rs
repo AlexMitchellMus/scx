@@ -71,6 +71,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use super::base::placed;
 use super::dual::D1;
 use super::path::profile_breaks;
+use super::series::Ser;
 use super::{Fold, Generator, ProceduralError, Profile};
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use scx_curve::Curve;
@@ -263,9 +264,36 @@ impl DraftWall {
     /// is the two composed, so both give the same bits.
     pub(crate) fn column<T: Trig>(&self, u: T, near: f64, side: Approach) -> (Point3<T>, Vec3<T>) {
         let g = self.profile.point_on(D1::u(u), near, side);
+        self.rise(
+            Point3::new(g.x.v, g.y.v, g.z.v),
+            Vec3::new(g.x.du, g.y.du, g.z.du),
+        )
+    }
+
+    /// [`DraftWall::column`] at `u` to first order in `u`, from the generator's jet at `u`
+    /// (its point and first two derivatives, the NURBS span picked by `side`): the series
+    /// are seeded with them, where [`DraftWall::column`] reads the generator in a dual of
+    /// series. The same line to rounding, at a fraction of the cost: it is what a wall's
+    /// mass reads once per iso-`u` line (PF1689).
+    pub(crate) fn column_first(
+        &self,
+        u: f64,
+        side: Approach,
+    ) -> (Point3<Ser<f64, 2>>, Vec3<Ser<f64, 2>>) {
+        let j = self.profile.jet::<2>(u, side);
+        let [d1, d2] = j.d;
+        let s = |x: f64, dx: f64| Ser::<f64, 2>::variable(x, dx, 0, 1);
+        self.rise(
+            Point3::new(s(j.point.x, d1.x), s(j.point.y, d1.y), s(j.point.z, d1.z)),
+            Vec3::new(s(d1.x, d2.x), s(d1.y, d2.y), s(d1.z, d2.z)),
+        )
+    }
+
+    /// The line from the generator's point `g` and derivative `gp`: `g` and the rise
+    /// `w = k + t n`, `n` the unit `k x G'`.
+    fn rise<T: Trig>(&self, g: Point3<T>, gp: Vec3<T>) -> (Point3<T>, Vec3<T>) {
         let l = T::lift;
         let k = self.up.as_vec().map(l);
-        let gp = Vec3::new(g.x.du, g.y.du, g.z.du);
         let c = k.cross(gp);
         let len = c.dot(c).sqrt();
         // Each component of a unit vector is in [-1, 1]: a free tightening of an enclosure.
@@ -274,7 +302,7 @@ impl DraftWall {
             (c.y / len).clip(-1.0, 1.0),
             (c.z / len).clip(-1.0, 1.0),
         );
-        (Point3::new(g.x.v, g.y.v, g.z.v), k + n * l(self.slope))
+        (g, k + n * l(self.slope))
     }
 
     /// The wall's line over a range of `u` in [`D1`] over [`Ivl`], from the generator's
@@ -311,6 +339,34 @@ impl DraftWall {
             Point3::new(along_u(g.x, g1.x), along_u(g.y, g1.y), along_u(g.z, g1.z)),
             Vec3::new(along_u(w.x, dw.x), along_u(w.y, dw.y), along_u(w.z, dw.z)),
         )
+    }
+
+    /// `[S, S_u, S_v]` at `v` from a first-order line at `u` ([`DraftWall::column_first`]):
+    /// `g + w v`, `g' + w' v` and `w`, placed. [`DraftWall::at`] in series stored to the
+    /// first order gives these values, but its product also adds the zero terms of `v` as a
+    /// series: in plain numbers they are the same bits, up to the sign of a zero (PF1689: the
+    /// line is read at every inner node of a wall's mass).
+    pub(crate) fn at_first(
+        &self,
+        g: Point3<Ser<f64, 2>>,
+        w: Vec3<Ser<f64, 2>>,
+        v: f64,
+    ) -> [Vec3; 3] {
+        let c =
+            |p: Vec3<Ser<f64, 2>>, i: usize| Vec3::new(p.x.at(i, 0), p.y.at(i, 0), p.z.at(i, 0));
+        let (g0, g1) = (c(g.to_vec(), 0), c(g.to_vec(), 1));
+        let (w0, w1) = (c(w, 0), c(w, 1));
+        let (p, su, sv) = (g0 + w0 * v, g1 + w1 * v, w0);
+        if self.place == Affine::IDENTITY {
+            [p, su, sv]
+        } else {
+            let p = self.place.apply(Point3::new(p.x, p.y, p.z));
+            [
+                Vec3::new(p.x, p.y, p.z),
+                self.place.apply_vec(su),
+                self.place.apply_vec(sv),
+            ]
+        }
     }
 
     /// `S(u, v)` from the line at `u` ([`DraftWall::column`]): `g + w v`, placed.

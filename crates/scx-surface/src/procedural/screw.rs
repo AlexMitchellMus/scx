@@ -396,6 +396,17 @@ pub(crate) struct Span {
 /// A complex number `(re, im)`.
 type C = (f64, f64);
 
+/// The orders of a screw's `u` derivatives [`Screw::turns`] keeps.
+const TURNS_KEPT: usize = 8;
+
+/// A screw's `u` derivatives at one `u` ([`Screw::turn_jet`] for each order to `n`), read
+/// once by [`Screw::turns`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Turns {
+    at: [(C, f64, f64); TURNS_KEPT],
+    n: usize,
+}
+
 const fn cmul(a: C, b: C) -> C {
     (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
 }
@@ -1190,24 +1201,60 @@ impl Screw {
     /// The jet's term `S^(i, j)` for `j > 0` or `i = 0`, given the profile's `P^(j)` (`P - o`
     /// for `j = 0`).
     pub(crate) fn partial(&self, t: f64, side: Approach, i: usize, j: usize, pj: Vec3) -> Vec3 {
+        self.partial_with(|l| self.turn_jet(t, side, l), i, j, pj)
+    }
+
+    /// The `u` derivatives at `t` ([`Screw::turn_jet`]) for every order to `n`, read once:
+    /// a run of samples at one `u` (a quadrature's inner integral) reads them from here, not
+    /// a tangent, a sine and cosine and an arctangent per sample (PF1689). `None` past
+    /// [`TURNS_KEPT`] orders.
+    pub(crate) fn turns(&self, t: f64, side: Approach, n: usize) -> Option<Turns> {
+        if n >= TURNS_KEPT {
+            return None;
+        }
+        let mut at = [((0.0, 0.0), 0.0, 0.0); TURNS_KEPT];
+        for (i, a) in at.iter_mut().enumerate().take(n + 1) {
+            *a = self.turn_jet(t, side, i);
+        }
+        Some(Turns { at, n })
+    }
+
+    /// [`Screw::partial`] from the derivatives read once at its `u` ([`Screw::turns`]), bit
+    /// for bit; NaN for an order past them.
+    pub(crate) fn partial_on(&self, turns: &Turns, i: usize, j: usize, pj: Vec3) -> Vec3 {
+        if i > turns.n {
+            return Vec3::splat(f64::NAN);
+        }
+        let nan = ((f64::NAN, f64::NAN), f64::NAN, f64::NAN);
+        self.partial_with(|l| turns.at.get(l).copied().unwrap_or(nan), i, j, pj)
+    }
+
+    /// [`Screw::partial`] with the `u` derivatives of order `l` read by `turn(l)`.
+    fn partial_with(
+        &self,
+        turn: impl Fn(usize) -> (C, f64, f64),
+        i: usize,
+        j: usize,
+        pj: Vec3,
+    ) -> Vec3 {
         let k = self.axis.as_vec();
         let r = self.radial_of(pj);
         let kr = k.cross(r);
-        let (e, _, _) = self.turn_jet(t, side, i);
+        let (e, _, _) = turn(i);
         let mut out = r * e.0 + kr * e.1;
         if i == 0 {
             out += k * pj.dot(k);
         }
         if j == 0 {
             let lambda = self.pitch / TAU;
-            let (_, th, _) = self.turn_jet(t, side, i);
+            let (_, th, _) = turn(i);
             out += k * (lambda * th);
             if self.law.is_some() {
                 let ke = k.cross(self.radial);
                 let mut binom = 1.0;
                 for l in 0..=i {
-                    let (_, _, dl) = self.turn_jet(t, side, l);
-                    let (el, _, _) = self.turn_jet(t, side, i - l);
+                    let (_, _, dl) = turn(l);
+                    let (el, _, _) = turn(i - l);
                     out += (self.radial * el.0 + ke * el.1) * (binom * dl);
                     binom = binom * (i - l) as f64 / (l + 1) as f64;
                 }
