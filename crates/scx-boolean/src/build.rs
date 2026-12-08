@@ -36,7 +36,7 @@ use std::sync::Arc;
 use scx_brep::op::MergeFaces;
 use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
+    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide, Fin,
     KeptUses, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom,
     UvSide, VertexId, turns_past_check,
 };
@@ -1797,6 +1797,53 @@ fn one_loop(
     Ok(())
 }
 
+/// Two edges of one straight shape between the same two vertices, one face bounding each and
+/// using them in opposite senses, are one edge of the two faces (`PF2237`). An operand's edge
+/// four faces bound (a hole's end disc meeting a pocket's corner along its diameter, the
+/// disc's halves and the pocket's walls) leaves one edge per side where the other operand
+/// takes the walls away; each then bounds one face, and the two lie on one segment between
+/// one pair of vertices. The pin reaches the same edge through its self-touch glue
+/// (`glue_self_touching_edges`, #16392).
+fn glue_twins(m: &mut Imprint) -> Result<(), BooleanError> {
+    let mut lone: BTreeMap<[VertexId; 2], Vec<(EdgeId, Fin)>> = BTreeMap::new();
+    for e in m.draft.edges() {
+        let ends = e.ends();
+        let mut fins = e.fins();
+        if let (
+            Some(f),
+            None,
+            Some(EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }),
+        ) = (fins.next(), fins.next(), e.shape())
+            && ends[0] != ends[1]
+        {
+            lone.entry(ends).or_default().push((e.id(), f));
+        }
+    }
+    for twins in lone.into_values() {
+        let [(keep, kept), (gone, fin)] = twins[..] else {
+            continue;
+        };
+        let shape = |e: EdgeId| m.draft.edge(e).and_then(|v| v.shape().cloned());
+        if kept.sense == fin.sense || shape(keep) != shape(gone) {
+            continue;
+        }
+        m.draft.merge_edge(gone, keep).ok_or_else(defect)?;
+        m.draft
+            .edit_face(fin.face, |r| {
+                for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                    if u.edge == gone {
+                        u.edge = keep;
+                    }
+                }
+            })
+            .ok_or_else(defect)?;
+    }
+    Ok(())
+}
+
 /// Where a use's image in uv ends (`end`) or starts, in the use's own sense.
 fn use_end(u: &EdgeUse, end: bool) -> Point2 {
     match &u.geom {
@@ -1817,8 +1864,10 @@ fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
 
 /// Removes the edges no face bounds and refuses an edge one face bounds, unless `free`
 /// (a lamina's or a sheet's edge); puts the fins of an edge more than two bound in radial
-/// order ([`pinch::order_fins`]), `zone` the body's resolution.
+/// order ([`pinch::order_fins`]), `zone` the body's resolution. Twin straight edges are one
+/// edge first ([`glue_twins`]).
 fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<(), BooleanError> {
+    glue_twins(m)?;
     let mut gone = Vec::new();
     let mut pinched = Vec::new();
     for e in m.draft.edges() {
