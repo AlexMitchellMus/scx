@@ -119,6 +119,7 @@ mod revolve;
 mod ser;
 mod smooth;
 mod square;
+mod walled;
 pub use revolve::Leader;
 pub use square::ExtrusionRound;
 
@@ -360,6 +361,9 @@ pub enum NetError {
         /// The net's knot there; NaN for a net of no spans.
         knot: f64,
     },
+    /// The plane foot of a walled net ([`Blend::to_nurbs_walled`]) has no proved fit: the
+    /// offset folds, needs too many spans, or the budget ran out.
+    Offset(scx_curve::CurveError),
     /// The caller's stop flag was set.
     Stopped,
 }
@@ -378,6 +382,7 @@ impl NetError {
             Self::Station(e) => e.kind(),
             Self::Section(e) => e.kind(),
             Self::Net(e) => e.kind(),
+            Self::Offset(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -395,6 +400,7 @@ impl NetError {
             Self::Joint { .. } => "blend_net_joint",
             Self::NotProved { .. } => "blend_net_not_proved",
             Self::Ends { .. } => "blend_net_ends",
+            Self::Offset(_) => "blend_net_offset",
             Self::Stopped => "stopped",
         }
     }
@@ -423,6 +429,7 @@ impl fmt::Display for NetError {
             Self::Ends { run, knot } => {
                 write!(f, "the net's end knot {knot} is not its run's end {run}")
             }
+            Self::Offset(e) => write!(f, "the walled net's plane foot has no proved fit: {e}"),
             Self::Stopped => write!(f, "stopped"),
         }
     }
@@ -2091,6 +2098,9 @@ pub struct BlendNet {
     /// How the net's `u` runs along the spine.
     leader: Leader,
     net: NurbsSurface<3>,
+    /// What the net owes: [`Owed::PinRetry`] where a walled net's plane foot took the pin's
+    /// retry (RD80, [`Blend::to_nurbs_walled`]); `None` otherwise.
+    owed: Option<Owed>,
 }
 
 /// A decided span as the net stores it: its run, its rows of control points along `u` (the
@@ -2203,6 +2213,14 @@ impl Blend {
         if how == How::Certified
             && fit == NetFit::Exact
             && let Some(net) = self.to_nurbs_revolved(along, tolerance)?
+        {
+            return Ok(net);
+        }
+        // a round between a plane and a wall extruded from its profile has its walled net
+        // (row PF2149), decided from the definition and the run in the same way
+        if how == How::Certified
+            && fit == NetFit::Exact
+            && let Some(net) = self.to_nurbs_walled(along, tolerance, budget, stop)?
         {
             return Ok(net);
         }
@@ -3015,7 +3033,41 @@ fn build_led(
         how,
         leader,
         net,
+        owed: None,
     })
+}
+
+/// `span` raised to `degree` along `u` (exact, in homogeneous form; as it is at its own
+/// degree or above): `Q_i = (i / (n + 1)) P_(i-1) + (1 - i / (n + 1)) P_i`, once per degree.
+fn raised(mut span: Laid, degree: usize) -> Laid {
+    while span.rows.len() < degree + 1 {
+        let n = span.rows.len();
+        let p = &span.rows;
+        let up: Vec<Vec<Hom<f64>>> = (0..=n)
+            .map(|i| {
+                let a = i as f64 / n as f64;
+                let lo = p.get(i.wrapping_sub(1));
+                let hi = p.get(i);
+                match (lo, hi) {
+                    (Some(lo), Some(hi)) => lo
+                        .iter()
+                        .zip(hi)
+                        .map(|(l, h)| {
+                            let mut m = [0.0; 4];
+                            for ((m, x), y) in m.iter_mut().zip(l).zip(h) {
+                                *m = a * x + (1.0 - a) * y;
+                            }
+                            m
+                        })
+                        .collect(),
+                    (Some(only), None) | (None, Some(only)) => only.clone(),
+                    (None, None) => Vec::new(),
+                }
+            })
+            .collect();
+        span.rows = up;
+    }
+    span
 }
 
 /// What a net's parts say of one span: its [`SpanProof`], without the bound of a certified
@@ -3183,8 +3235,19 @@ impl BlendNet {
             return Self::revolved_from(&blend, along, tolerance, fit, &joints, &claims, &net);
         }
         let ku = net.knot_vector(ParamAxis::U);
+        // the Hermite net's degree, or the walled net's on a walled blend (decided from the
+        // definition and the run, as the build decides it)
+        let walled = |t0: f64, t1: f64| {
+            Extent1d::new(t0, t1).is_some_and(|a| fit == NetFit::Exact && blend.walled(a).is_some())
+        };
         let ends = span_ends(ku.knots(), ku.degree())
-            .filter(|_| ku.degree() == HERMITE_DEGREE)
+            .filter(|e| match ku.degree() {
+                HERMITE_DEGREE => true,
+                walled::DEGREE => {
+                    matches!((e.first(), e.last()), (Some(&a), Some(&b)) if walled(a, b))
+                }
+                _ => false,
+            })
             .ok_or(NetError::Parts(PartsCause::Spans))?;
         let (Some(&t0), Some(&t1)) = (ends.first(), ends.last()) else {
             return Err(NetError::Parts(PartsCause::Spans));
@@ -3238,9 +3301,10 @@ impl BlendNet {
             spans,
             joints,
             how,
-            // a record holds no leader yet: its parts are a Hermite net's
+            // a record holds no leader yet: its parts are a Hermite or a walled net's
             leader: Leader::Spine,
             net,
+            owed: None,
         };
         let open = n.open(along).ok_or(NetError::Parts(PartsCause::Proof))?;
         let at = JointsAt::of(open, &n.joints).map_err(|_| NetError::Parts(PartsCause::Joint))?;
@@ -3303,6 +3367,12 @@ impl BlendNet {
         let mut out = vec![None; self.spans.len()];
         if !self.spans.iter().any(|s| claimed(s.proof)) {
             return Ok(out);
+        }
+        if self.degree() != HERMITE_DEGREE {
+            // a walled net, proved by its closed form's certificate (from_parts routed it)
+            return self
+                .walled_proved()
+                .unwrap_or(Err(NetError::Parts(PartsCause::Spans)));
         }
         let (regions, owed) = match at {
             Some(a) => {
@@ -3434,10 +3504,22 @@ impl BlendNet {
         &self.joints
     }
 
+    /// The net's degree along `u`: the Hermite net's 3, or the walled net's.
+    fn degree(&self) -> usize {
+        self.net.knot_vector(ParamAxis::U).degree()
+    }
+
+    /// What the net owes ([`Owed::PinRetry`] where a walled net's fit took the pin's retry,
+    /// RD80); `None` where nothing.
+    #[must_use]
+    pub const fn owed(&self) -> Option<Owed> {
+        self.owed
+    }
+
     /// The spans in order as stored, read from the net's rows.
     fn laid(&self) -> impl Iterator<Item = Laid> + '_ {
         let cols = self.layout.controls();
-        let degree = self.net.knot_vector(ParamAxis::U).degree();
+        let degree = self.degree();
         // every net is built from its homogeneous points
         let (wp, w) = match (self.net.weighted_points(), self.net.weights()) {
             (Some(wp), Some(w)) => (wp.points(), w.points()),
@@ -3694,6 +3776,7 @@ impl BlendNet {
                 before = t;
                 ks.push(closing_knot(&self.blend, self.layout, c, t)?);
             }
+            let degree = self.degree();
             let mut spans: Vec<Laid> = ks
                 .windows(2)
                 .filter_map(|w| match w {
@@ -3703,11 +3786,15 @@ impl BlendNet {
                             gap: c.gap(),
                             sampled,
                         };
-                        Some(if at_end {
-                            Laid::of(a, b, proof)
-                        } else {
-                            Laid::of(b, a, proof)
-                        })
+                        // on the net's degree (a walled net's is raised to it, exactly)
+                        Some(raised(
+                            if at_end {
+                                Laid::of(a, b, proof)
+                            } else {
+                                Laid::of(b, a, proof)
+                            },
+                            degree,
+                        ))
                     }
                     _ => None,
                 })
@@ -3753,6 +3840,13 @@ impl BlendNet {
                 .blend
                 .to_nurbs_revolved(along, self.tolerance)?
                 .ok_or(NetError::Refused);
+        }
+        if self.degree() != HERMITE_DEGREE {
+            // a walled net: from the definition, built afresh over the new run (walled
+            // there, or the Hermite net where the run leaves the spine's domain)
+            return self
+                .blend
+                .nurbs(along, self.tolerance, self.fit, budget, stop, self.how);
         }
         if !self.joints.is_empty() {
             // a joined net's runs are each a cut blend: built afresh over the new run

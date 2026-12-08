@@ -146,6 +146,20 @@ pub struct BlendFace {
 }
 
 impl BlendFace {
+    /// What the face's net owes for a retry it took on the way: [`Owed::PinRetry`] where a
+    /// walled net's plane foot took the pin's retry (RD80,
+    /// [`scx_surface::blend::Blend::to_nurbs_walled`]); the caller holding `cx` notes it.
+    #[must_use]
+    pub(crate) fn net_retried(&self) -> Option<Owed> {
+        match &self.surface {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => b.base().owed(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The edge the face rounds (its run's spine).
     #[must_use]
     pub const fn edge(&self) -> EdgeId {
