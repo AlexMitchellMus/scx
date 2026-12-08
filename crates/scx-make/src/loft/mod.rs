@@ -41,7 +41,9 @@ mod tangent;
 mod two_rails;
 mod warp;
 
-pub use build::{Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, loft, loft_to_point};
+pub use build::{
+    Loft, LoftCertificate, LoftEnd, LoftFaces, RailSpan, SQUARE_MOST_ORDER, loft, loft_to_point,
+};
 pub use centerline::{
     CenterlinePlane, centerline_crossings, loft_centerline, loft_centerline_sheet, straightened,
 };

@@ -46,7 +46,7 @@ pub use conditions::{
 pub use ends::{End, MAX_END_ORDER, Spline};
 pub use error::FitError;
 pub use interp::{hermite_knots, interpolate, interpolate_on, interpolate_tangents};
-pub use knots::{approximation, averaging};
+pub use knots::{approximation, averaging, averaging_repeated};
 pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
 pub use shared::{HeldKnot, SharedFit, fit_shared_knots};

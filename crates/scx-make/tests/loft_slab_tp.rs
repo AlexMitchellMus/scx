@@ -500,7 +500,10 @@ fn square_ends_are_on_the_chord_length_skin() {
         [0.0, 0.0, 10.0, 10.0],
     ];
     let sections: Vec<_> = squares.iter().map(flat).collect();
-    let square = LoftEnd::Square { weight: 1.0 };
+    let square = LoftEnd::Square {
+        weight: 1.0,
+        order: 1,
+    };
     for (start, end, want) in [
         (square, LoftEnd::Free, 421.72999124203466),
         (LoftEnd::Free, square, 779.1362734236752),

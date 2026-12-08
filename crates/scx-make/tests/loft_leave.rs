@@ -311,14 +311,23 @@ fn leaves_out_of_range_are_refused_by_end() {
     leaving(&rings, [leave(10.0, 1.0), Leave::default()]).unwrap();
     let doc = Document::default();
     let squared = Loft::new().with_ends(
-        LoftEnd::Square { weight: 1.0 },
+        LoftEnd::Square {
+            weight: 1.0,
+            order: 1,
+        },
         LoftEnd::Leave(leave(10.0, 1.0)),
     );
     assert_eq!(
         refusal(loft(&rings, &squared, &mut PlainCx::new().cx(&doc))),
         LoftRefusal::LeaveBesideSquare
     );
-    let beside = Loft::new().with_ends(LoftEnd::Square { weight: 1.0 }, LoftEnd::Free);
+    let beside = Loft::new().with_ends(
+        LoftEnd::Square {
+            weight: 1.0,
+            order: 1,
+        },
+        LoftEnd::Free,
+    );
     loft(&rings, &beside, &mut PlainCx::new().cx(&doc)).unwrap();
 }
 

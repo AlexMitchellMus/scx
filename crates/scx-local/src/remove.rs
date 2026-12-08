@@ -40,8 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Outcome, Report};
 use scx_brep::{
-    Brep, Changes, Draft, EdgeId, Face, FaceId, FaceSide, Region, RegionId, Shell, ShellId,
-    ShellRecord, VertexId,
+    Brep, Changes, Draft, EdgeId, Face, FaceId, FaceRecord, FaceSide, Region, RegionId, Shell,
+    ShellId, ShellRecord, VertexId,
 };
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
@@ -234,7 +234,7 @@ impl Sets {
 
 /// The body's regions merged across the removed faces: each region's survivor, and whether
 /// each survivor is solid.
-struct Regions {
+pub(crate) struct Regions {
     to: BTreeMap<RegionId, RegionId>,
     solid: BTreeMap<RegionId, bool>,
 }
@@ -244,7 +244,7 @@ impl Regions {
     /// void regions on the two sides of a face left. The survivor of each set is the outside
     /// where it holds it, else its lowest region; it is solid when every region of the set
     /// was.
-    fn merged(body: &Brep, removed: &BTreeSet<FaceId>) -> Self {
+    pub(crate) fn merged(body: &Brep, removed: &BTreeSet<FaceId>) -> Self {
         // In id order, so the outside is first and each set's root its lowest region.
         let ids: Vec<RegionId> = body.regions().map(Region::id).collect();
         let at: BTreeMap<RegionId, usize> = ids.iter().enumerate().map(|(i, &r)| (r, i)).collect();
@@ -304,6 +304,73 @@ impl Regions {
     }
 }
 
+/// The reads [`reshell`] makes, from a finished body or from a draft whose closure is built
+/// (`delete`'s loops left open, PF2132).
+pub(crate) trait Topo {
+    /// The live shells in id order, with their records.
+    fn shells_in(&self) -> Vec<(ShellId, &ShellRecord)>;
+    /// The shell `s`'s record.
+    fn shell_in(&self, s: ShellId) -> Option<&ShellRecord>;
+    /// The live faces in id order, with their records.
+    fn faces_in(&self) -> Vec<(FaceId, &FaceRecord)>;
+    /// The face `f`'s record.
+    fn face_in(&self, f: FaceId) -> Option<&FaceRecord>;
+    /// The edge `e`'s ends.
+    fn ends_in(&self, e: EdgeId) -> Option<[VertexId; 2]>;
+    /// The face of the edge `e`'s first fin.
+    fn fin_face_in(&self, e: EdgeId) -> Option<FaceId>;
+    /// The live regions in id order, and whether each is solid.
+    fn regions_in(&self) -> Vec<(RegionId, bool)>;
+}
+
+impl Topo for Brep {
+    fn shells_in(&self) -> Vec<(ShellId, &ShellRecord)> {
+        self.shells().map(|s| (s.id(), s.record())).collect()
+    }
+    fn shell_in(&self, s: ShellId) -> Option<&ShellRecord> {
+        self.shell(s).map(Shell::record)
+    }
+    fn faces_in(&self) -> Vec<(FaceId, &FaceRecord)> {
+        self.faces().map(|f| (f.id(), f.record())).collect()
+    }
+    fn face_in(&self, f: FaceId) -> Option<&FaceRecord> {
+        self.face(f).map(Face::record)
+    }
+    fn ends_in(&self, e: EdgeId) -> Option<[VertexId; 2]> {
+        self.edge(e).map(scx_brep::Edge::ends)
+    }
+    fn fin_face_in(&self, e: EdgeId) -> Option<FaceId> {
+        self.edge(e)?.fins().next().map(|f| f.face)
+    }
+    fn regions_in(&self) -> Vec<(RegionId, bool)> {
+        self.regions().map(|r| (r.id(), r.is_solid())).collect()
+    }
+}
+
+impl Topo for Draft {
+    fn shells_in(&self) -> Vec<(ShellId, &ShellRecord)> {
+        self.shells().map(|s| (s.id(), s.record())).collect()
+    }
+    fn shell_in(&self, s: ShellId) -> Option<&ShellRecord> {
+        self.shell(s).map(Shell::record)
+    }
+    fn faces_in(&self) -> Vec<(FaceId, &FaceRecord)> {
+        self.faces().map(|f| (f.id(), f.record())).collect()
+    }
+    fn face_in(&self, f: FaceId) -> Option<&FaceRecord> {
+        self.face(f).map(Face::record)
+    }
+    fn ends_in(&self, e: EdgeId) -> Option<[VertexId; 2]> {
+        self.edge(e).map(scx_brep::Edge::ends)
+    }
+    fn fin_face_in(&self, e: EdgeId) -> Option<FaceId> {
+        self.edge(e)?.fins().next().map(|f| f.face)
+    }
+    fn regions_in(&self) -> Vec<(RegionId, bool)> {
+        self.regions().map(|r| (r.id(), r.is_solid())).collect()
+    }
+}
+
 /// A piece of a shell: one side of a face left, a wire edge or a lone vertex.
 #[derive(Clone, Copy)]
 enum Piece {
@@ -332,12 +399,46 @@ fn reshell(
     wired: &[EdgeId],
     regions: &Regions,
 ) -> Result<(), LocalError> {
-    let shells: Vec<ShellId> = body.shells().map(Shell::id).collect();
+    let plan = shells_of(body, removed, wired, regions)?;
+    write_shells(draft, plan)
+}
+
+/// [`reshell`] read from `draft` itself, whose faces are those left, its closures built: the
+/// regions as `regions` merged them (a deletion with loops left open, PF2132).
+pub(crate) fn reshell_draft(draft: &mut Draft, regions: &Regions) -> Result<(), LocalError> {
+    let plan = shells_of(&*draft, &BTreeSet::new(), &[], regions)?;
+    write_shells(draft, plan)
+}
+
+/// A shell [`reshell`] writes: the old one it reuses (else a new one), its record and the
+/// face sides on it.
+type NewShell = (Option<ShellId>, ShellRecord, Vec<(FaceId, FaceSide)>);
+
+/// What [`reshell`] writes.
+struct NewShells {
+    /// Each shell.
+    shells: Vec<NewShell>,
+    /// The shells read.
+    old: Vec<ShellId>,
+    /// The regions read: id, whether solid, whether it survives and whether it is solid now.
+    regions: Vec<(RegionId, bool, bool, Option<bool>)>,
+}
+
+/// The shells [`reshell`] gives the pieces of `t` less `removed`, read only.
+fn shells_of<T: Topo>(
+    t: &T,
+    removed: &BTreeSet<FaceId>,
+    wired: &[EdgeId],
+    regions: &Regions,
+) -> Result<NewShells, LocalError> {
+    let all = t.shells_in();
+    let shells: Vec<ShellId> = all.iter().map(|s| s.0).collect();
     let at: BTreeMap<ShellId, usize> = shells.iter().enumerate().map(|(i, &s)| (s, i)).collect();
-    let region_of = |s: ShellId| body.shell(s).map(|s| regions.of(s.record().region));
+    let region_of = |s: ShellId| t.shell_in(s).map(|s| regions.of(s.region));
     let mut groups = Sets::new(shells.len());
-    for face in body.faces() {
-        let [a, b] = face.record().sides;
+    let faces = t.faces_in();
+    for (_, face) in &faces {
+        let [a, b] = face.sides;
         if region_of(a) == region_of(b)
             && let (Some(&i), Some(&j)) = (at.get(&a), at.get(&b))
         {
@@ -347,31 +448,23 @@ fn reshell(
 
     // Each piece, with its old shell (none for a new wire).
     let mut pieces: Vec<(Piece, Option<ShellId>)> = Vec::new();
-    for face in body.faces().filter(|f| !removed.contains(&f.id())) {
+    for (f, face) in faces.iter().filter(|f| !removed.contains(&f.0)) {
         for side in FaceSide::BOTH {
-            pieces.push((Piece::Side(face.id(), side), Some(face.record().side(side))));
+            pieces.push((Piece::Side(*f, side), Some(face.side(side))));
         }
     }
-    for shell in body.shells() {
-        let rec = shell.record();
-        pieces.extend(
-            rec.wires
-                .iter()
-                .map(|&e| (Piece::Wire(e), Some(shell.id()))),
-        );
+    for (id, rec) in &all {
+        pieces.extend(rec.wires.iter().map(|&e| (Piece::Wire(e), Some(*id))));
         pieces.extend(
             rec.lone_vertices
                 .iter()
-                .map(|&v| (Piece::Lone(v), Some(shell.id()))),
+                .map(|&v| (Piece::Lone(v), Some(*id))),
         );
     }
     pieces.extend(wired.iter().map(|&e| (Piece::Wire(e), None)));
 
     // A new wire is in the group of the removed faces it bounded (one region on both sides).
-    let wire_shell = |e: EdgeId| {
-        let fin = body.edge(e)?.fins().next()?;
-        Some(body.face(fin.face)?.record().sides[0])
-    };
+    let wire_shell = |e: EdgeId| Some(t.face_in(t.fin_face_in(e)?)?.sides[0]);
     let mut group_of = |piece: Piece, old: Option<ShellId>| {
         let s = match (piece, old) {
             (_, Some(s)) => Some(s),
@@ -395,7 +488,7 @@ fn reshell(
             return Err(LocalDefect::Absent(scx_brep::Absent { entity }).into());
         };
         home.push(Some(shell));
-        for key in keys(body, piece) {
+        for key in keys(t, piece) {
             match first.get(&(group, key)) {
                 Some(&j) => {
                     links.join(i, j);
@@ -413,8 +506,8 @@ fn reshell(
         parts.entry(links.root(i)).or_default().push(i);
     }
     let mut claimed: BTreeSet<ShellId> = BTreeSet::new();
-    let mut sides: BTreeMap<FaceId, [ShellId; 2]> = BTreeMap::new();
     let mut bounded: BTreeSet<RegionId> = BTreeSet::new();
+    let mut out = Vec::new();
     for members in parts.values() {
         let olds: BTreeSet<ShellId> = members
             .iter()
@@ -429,16 +522,44 @@ fn reshell(
         };
         bounded.insert(region);
         let mut rec = ShellRecord::new(region);
+        let mut sides = Vec::new();
         for &i in members {
             match pieces.get(i).map(|p| p.0) {
                 Some(Piece::Wire(e)) => rec.wires.push(e),
                 Some(Piece::Lone(v)) => rec.lone_vertices.push(v),
-                _ => {}
+                Some(Piece::Side(f, side)) => sides.push((f, side)),
+                None => {}
             }
         }
         let reuse = olds.iter().copied().find(|s| !claimed.contains(s));
+        if let Some(s) = reuse {
+            claimed.insert(s);
+        }
+        out.push((reuse, rec, sides));
+    }
+    let regions = t
+        .regions_in()
+        .into_iter()
+        .map(|(id, solid)| {
+            let survives =
+                regions.of(id) == id && (id == RegionId::OUTSIDE || bounded.contains(&id));
+            (id, solid, survives, regions.solid.get(&id).copied())
+        })
+        .collect();
+    Ok(NewShells {
+        shells: out,
+        old: shells,
+        regions,
+    })
+}
+
+/// Writes `plan` into `draft`: what [`shells_of`] read.
+fn write_shells(draft: &mut Draft, plan: NewShells) -> Result<(), LocalError> {
+    let mut claimed: BTreeSet<ShellId> = BTreeSet::new();
+    let mut sides: BTreeMap<FaceId, [ShellId; 2]> = BTreeMap::new();
+    for (reuse, rec, members) in plan.shells {
         let shell = if let Some(s) = reuse {
-            if body.shell(s).map(Shell::record) != Some(&rec) {
+            if draft.shell(s).map(Shell::record) != Some(&rec) {
                 *draft
                     .shell_mut(s)
                     .ok_or_else(|| scx_brep::Absent { entity: s.into() })? = rec;
@@ -448,35 +569,34 @@ fn reshell(
             draft.add_shell(rec)?
         };
         claimed.insert(shell);
-        for &i in members {
-            if let Some((Piece::Side(f, side), _)) = pieces.get(i) {
-                let slot = sides.entry(*f).or_insert([shell; 2]);
-                if let Some(at) = slot.get_mut(*side as usize) {
-                    *at = shell;
-                }
+        for (f, side) in members {
+            let slot = sides.entry(f).or_insert([shell; 2]);
+            if let Some(at) = slot.get_mut(side as usize) {
+                *at = shell;
             }
         }
     }
     for (f, want) in sides {
-        if body.face(f).is_some_and(|face| face.record().sides != want) {
+        if draft
+            .face(f)
+            .is_some_and(|face| face.record().sides != want)
+        {
             draft
                 .face_mut(f)
                 .ok_or_else(|| scx_brep::Absent { entity: f.into() })?
                 .sides = want;
         }
     }
-    for &s in &shells {
+    for &s in &plan.old {
         if !claimed.contains(&s) {
             draft.remove_shell(s);
         }
     }
-    for r in body.regions() {
-        let id = r.id();
-        let survives = regions.of(id) == id && (id == RegionId::OUTSIDE || bounded.contains(&id));
+    for (id, was, survives, now) in plan.regions {
         if !survives {
             draft.remove_region(id);
-        } else if let Some(&solid) = regions.solid.get(&id)
-            && solid != r.is_solid()
+        } else if let Some(solid) = now
+            && solid != was
         {
             draft
                 .region_mut(id)
@@ -488,16 +608,16 @@ fn reshell(
 }
 
 /// What joins `piece` to the others of its group.
-fn keys(body: &Brep, piece: Piece) -> Vec<Key> {
+fn keys<T: Topo>(t: &T, piece: Piece) -> Vec<Key> {
     let edge_keys = |e: EdgeId| {
-        let ends = body.edge(e).map(scx_brep::Edge::ends);
+        let ends = t.ends_in(e);
         core::iter::once(Key::Edge(e)).chain(ends.into_iter().flatten().map(Key::Vertex))
     };
     match piece {
         Piece::Side(f, _) => {
             let mut keys = vec![Key::Face(f)];
-            if let Some(face) = body.face(f) {
-                for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            if let Some(face) = t.face_in(f) {
+                for u in face.loops.iter().flat_map(|l| &l.uses) {
                     keys.extend(edge_keys(u.edge));
                 }
             }

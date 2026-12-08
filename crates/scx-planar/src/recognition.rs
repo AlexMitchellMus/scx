@@ -100,15 +100,12 @@ fn conic_raw(a: Vec2, apex: Vec2, b: Vec2, w: f64) -> Option<RawArc> {
     if !(a.is_finite() && apex.is_finite() && b.is_finite() && w > 1e-9 && w < 1.0 - 1e-6) {
         return None;
     }
-    let m = (a + b) * 0.5;
     let factor = w * w / (1.0 - w * w);
-    let center = m - (apex - m) * factor;
     let alpha = fmath::acos(w);
-    let left = m - center;
-    let right = b - m;
-    if !conic_local_displacements_certified(a, apex, b, factor, left, right)? {
-        return None;
-    }
+    // The displacements are built from the apex, where their rounding is the local size's,
+    // and only the centre is placed in world coordinates (the pin's b162f86ea8).
+    let (local_center, left, right) = conic_local_construction(a, apex, b, factor)?;
+    let center = apex + local_center;
     let sin_alpha = fmath::sin(alpha);
     let (u, v) = (
         Vec2::new(left.x / w, left.y / w),
@@ -135,76 +132,96 @@ fn conic_raw(a: Vec2, apex: Vec2, b: Vec2, w: f64) -> Option<RawArc> {
     })
 }
 
-// Bound the same construction in an apex-relative frame. Its local operation
-// roundoff is the budget; a large world-coordinate ULP cannot enlarge it. Compare
-// the original displacements against compensated expressions in the stored inputs.
-// Failure retains the original rational conic instead of emitting a changed arc.
-fn conic_local_displacements_certified(
+// The construction in the apex-relative frame: the centre's offset from the apex, and the
+// displacements `left = m - centre` and `right = b - m` (`m` the chord's midpoint), or `None`
+// when a value is not finite or misses its certified budget. Each operation's rounding is
+// bounded by its own result's cell, and the computed displacements are checked against
+// compensated expressions in the stored inputs within that budget. Building them from world
+// sums instead would round at the world coordinates' cells, which the budget does not cover
+// (a quarter of an ellipse far from the origin was then declined). Failure retains the
+// original rational conic instead of emitting a changed arc.
+fn conic_local_construction(
     a: Vec2,
     apex: Vec2,
     b: Vec2,
     factor: f64,
-    left: Vec2,
-    right: Vec2,
-) -> Option<bool> {
-    for (a, apex, b, left, right) in [
-        (a.x, apex.x, b.x, left.x, right.x),
-        (a.y, apex.y, b.y, left.y, right.y),
+) -> Option<(Vec2, Vec2, Vec2)> {
+    let (center_x, left_x, right_x) = conic_local_axis(a.x, apex.x, b.x, factor)?;
+    let (center_y, left_y, right_y) = conic_local_axis(a.y, apex.y, b.y, factor)?;
+    Some((
+        Vec2::new(center_x, center_y),
+        Vec2::new(left_x, left_y),
+        Vec2::new(right_x, right_y),
+    ))
+}
+
+// One coordinate of [`conic_local_construction`]: the centre's offset from the apex, `left`
+// and `right`.
+fn conic_local_axis(a: f64, apex: f64, b: f64, factor: f64) -> Option<(f64, f64, f64)> {
+    let da = a - apex;
+    let db = b - apex;
+    let sum = da + db;
+    let local_midpoint = sum * 0.5;
+    let product = -local_midpoint * factor;
+    let local_center = local_midpoint - product;
+    let left = local_midpoint - local_center;
+    let right = db - local_midpoint;
+    if ![
+        da,
+        db,
+        sum,
+        local_midpoint,
+        product,
+        local_center,
+        left,
+        right,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+    {
+        return None;
+    }
+    let midpoint_error = ellipse_bound_add(
+        ellipse_bound_mul(
+            ellipse_bound_add(
+                ellipse_bound_add(rounding_radius(da), rounding_radius(db)),
+                rounding_radius(sum),
+            ),
+            0.5,
+        ),
+        rounding_radius(local_midpoint),
+    );
+    let product_error = ellipse_bound_add(
+        ellipse_bound_mul(midpoint_error, factor.abs()),
+        rounding_radius(product),
+    );
+    let center_error = ellipse_bound_add(
+        ellipse_bound_add(midpoint_error, product_error),
+        rounding_radius(local_center),
+    );
+    let left_budget = ellipse_bound_add(
+        ellipse_bound_add(midpoint_error, center_error),
+        rounding_radius(left),
+    );
+    let right_budget = ellipse_bound_add(
+        ellipse_bound_add(rounding_radius(db), midpoint_error),
+        rounding_radius(right),
+    );
+    let a = EllipseScalar::exact(a)?;
+    let b = EllipseScalar::exact(b)?;
+    let midpoint = a.plus(b)?.exact_half()?;
+    let half_chord = b.minus(a)?.exact_half()?;
+    let offset = EllipseScalar::exact(apex)?.minus(midpoint)?;
+    let expected_left = offset.times(EllipseScalar::exact(factor)?)?;
+    for (expected, actual, budget) in [
+        (expected_left, left, left_budget),
+        (half_chord, right, right_budget),
     ] {
-        let da = a - apex;
-        let db = b - apex;
-        let sum = da + db;
-        let local_midpoint = sum * 0.5;
-        let product = -local_midpoint * factor;
-        let local_center = local_midpoint - product;
-        if ![da, db, sum, local_midpoint, product, local_center]
-            .into_iter()
-            .all(f64::is_finite)
-        {
+        if !expected.minus(EllipseScalar::exact(actual)?)?.fits(budget) {
             return None;
         }
-        let midpoint_error = ellipse_bound_add(
-            ellipse_bound_mul(
-                ellipse_bound_add(
-                    ellipse_bound_add(rounding_radius(da), rounding_radius(db)),
-                    rounding_radius(sum),
-                ),
-                0.5,
-            ),
-            rounding_radius(local_midpoint),
-        );
-        let product_error = ellipse_bound_add(
-            ellipse_bound_mul(midpoint_error, factor.abs()),
-            rounding_radius(product),
-        );
-        let center_error = ellipse_bound_add(
-            ellipse_bound_add(midpoint_error, product_error),
-            rounding_radius(local_center),
-        );
-        let left_budget = ellipse_bound_add(
-            ellipse_bound_add(midpoint_error, center_error),
-            rounding_radius(local_midpoint - local_center),
-        );
-        let right_budget = ellipse_bound_add(
-            ellipse_bound_add(rounding_radius(db), midpoint_error),
-            rounding_radius(db - local_midpoint),
-        );
-        let a = EllipseScalar::exact(a)?;
-        let b = EllipseScalar::exact(b)?;
-        let midpoint = a.plus(b)?.exact_half()?;
-        let half_chord = b.minus(a)?.exact_half()?;
-        let offset = EllipseScalar::exact(apex)?.minus(midpoint)?;
-        let expected_left = offset.times(EllipseScalar::exact(factor)?)?;
-        for (expected, actual, budget) in [
-            (expected_left, left, left_budget),
-            (half_chord, right, right_budget),
-        ] {
-            if !expected.minus(EllipseScalar::exact(actual)?)?.fits(budget) {
-                return Some(false);
-            }
-        }
     }
-    Some(true)
+    Some((local_center, left, right))
 }
 
 fn ellipse_axes(u: Vec2, v: Vec2) -> Option<(Vec2, Vec2, f64, f64)> {

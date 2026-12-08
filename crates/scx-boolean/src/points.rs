@@ -306,6 +306,79 @@ fn one_touch(
     Ok(false)
 }
 
+/// Whether the point of `side`'s edge `e` and `other`'s edge `g` at `g`'s parameter `tg` is
+/// the touch an end vertex `v` of `g` already makes on `e`: a contact holds `v` and `e` (or an
+/// end of `e` at it), and the piece of `g` from `tg` to `v` is proved within `reach` of `e`
+/// ([`piece_near`]). The two edges then share the stretch from the vertex through the point
+/// within their coincidence, so a point there is no crossing of theirs, only a place along
+/// that stretch: two points would cut a sliver no body holds, as [`one_touch`] reads for a
+/// tangent hit. A line meeting an arc that leaves it tangent at their common vertex (row
+/// PF2074: a body's end edge and the section arc of a round tangent to the wall that edge lies
+/// on) is within the coincidence of the arc for a stretch from the vertex, so a span of the
+/// line on the round's face ends on the arc somewhere along it. The reach is the contact's
+/// own (recorded accuracies); nothing is widened.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+pub(crate) fn touch_of_vertex(
+    ops: Operands<'_>,
+    contacts: &[&Contact],
+    side: Side,
+    e: EdgeId,
+    (g, tg): (EdgeId, f64),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let other = side.other();
+    let (Some(ee), Some(ge)) = (ops.of(side).edge(e), ops.of(other).edge(g)) else {
+        return Ok(false);
+    };
+    let (
+        EdgeShape::Curve {
+            curve: ec,
+            interval: ei,
+        },
+        EdgeShape::Curve {
+            curve: gc,
+            interval: gi,
+        },
+    ) = (ee.shape(), ge.shape())
+    else {
+        return Ok(false);
+    };
+    let e_ends = ee.ends();
+    for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
+        let held = contacts.iter().any(|k| {
+            matches!(member(k, other).on, On::Vertex(w) if w == v)
+                && match member(k, side).on {
+                    On::Edge { edge, .. } => edge == e,
+                    On::Vertex(u) => e_ends.contains(&u),
+                    On::Face { .. } => false,
+                }
+        });
+        if !held {
+            continue;
+        }
+        let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+            let inv = ec
+                .invert_within(p, Some(ei), budget, stop)
+                .map_err(|x| curve_error(x, e, side))?;
+            Ok(if inv.is_inside() {
+                inv.foot().distance
+            } else {
+                let [s, t] = [ei.min(), ei.max()].map(|t| ec.point(t).distance(p));
+                s.min(t)
+            })
+        };
+        if piece_near(gc, (tg, tv), reach, &near, budget).map_err(|x| match x {
+            PieceError::Boolean(b) => b,
+            PieceError::Curve(x) => curve_error(x, g, other),
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// An enclosure of the squared sine of the angle between `g`'s direction at `tg` (from
 /// `approach` at a knot) and `e`'s over every parameter of `e` within `reach` of `te` along it
 /// (by `e`'s speed at `te`: the stretch a foot on `e` is placed within many times over).
