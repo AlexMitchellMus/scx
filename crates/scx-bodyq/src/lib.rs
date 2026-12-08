@@ -184,8 +184,8 @@ pub use cylinder_wall::{
 };
 pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
-    EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
-    open_stretches, side_edges,
+    EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, SideArc, SideEdge, edges_on_faces,
+    flush_arcs, flush_edges, open_stretches, side_arcs, side_edges,
 };
 pub use edge_end::{EdgeEnd, MAX_PICK_TOLERANCE, edge_end};
 pub use edge_projection::{

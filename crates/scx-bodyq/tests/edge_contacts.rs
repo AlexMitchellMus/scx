@@ -20,13 +20,13 @@
 )]
 
 use scx_bodyq::{
-    BodyqError, BodyqRefusal, EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge,
-    edges_on_faces, flush_edges, open_stretches, side_edges,
+    BodyqError, BodyqRefusal, EdgeOnFace, FacePlane, FlushArcs, FlushEdges, OpenStretch, SideArc,
+    SideEdge, edges_on_faces, flush_arcs, flush_edges, open_stretches, side_arcs, side_edges,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
 use scx_num::budget::Stop;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -574,4 +574,127 @@ fn a_cut_end_takes_the_runs_gap_along_it() {
             close(g, 1.0 + 2.0 * (p.x + 60.0) / 120.0);
         }
     }
+}
+
+// side_arcs and flush_arcs (the pin's #27842): flush joints round a bend.
+
+/// A ring sector about the z axis, radii `r0` to `r1`, from angle `a0` to `a1` (degrees,
+/// counter-clockwise), `z` 0 to 5: a flange bent round the axis.
+fn sector(r0: f64, r1: f64, a0: f64, a1: f64, z: f64) -> Brep {
+    let at = |r: f64, a: f64| {
+        let (s, c) = scx_num::fmath::sin_cos(a.to_radians());
+        Point2::new(r * c, r * s)
+    };
+    let o = Point2::new(0.0, 0.0);
+    let outer = vec![
+        Segment::line(at(r0, a0), at(r1, a0)),
+        Segment::arc(o, at(r1, a0), at(r1, a1), Sense::Forward),
+        Segment::line(at(r1, a1), at(r0, a1)),
+        Segment::arc(o, at(r0, a1), at(r0, a0), Sense::Reversed),
+    ];
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+    extrude(&region, &frame, Span::new(mm(0.0), mm(5.0)), &doc())
+        .unwrap()
+        .body
+}
+
+fn arcs(b: &Brep) -> Vec<SideArc> {
+    side_arcs(b, mm(TOL)).unwrap()
+}
+
+fn flush_round(a: &Brep, b: &Brep, reach: f64) -> Vec<FlushArcs> {
+    flush_arcs(&arcs(a), &arcs(b), mm(reach), mm(TOL)).unwrap()
+}
+
+#[test]
+fn a_bent_flanges_arcs_are_read_with_their_faces_and_side() {
+    let s = sector(10.0, 20.0, 0.0, 90.0, 0.0);
+    let found = arcs(&s);
+    // Top and bottom, outside and inside.
+    assert_eq!(found.len(), 4, "{found:?}");
+    for a in &found {
+        let outside = a.radius > 15.0;
+        close(a.radius, if outside { 20.0 } else { 10.0 });
+        assert_eq!(a.convex, outside, "{a:?}");
+        close(a.centre.x, 0.0);
+        close(a.centre.y, 0.0);
+        close(a.axis.z.abs(), 1.0);
+        // the flat face is the top (z 5, normal up) or the bottom (z 0, normal down)
+        let n = a.flat.1.normal;
+        close(n.z.abs(), 1.0);
+        close(a.mid.z, if n.z > 0.0 { 5.0 } else { 0.0 });
+        close((a.mid - Point3::new(0.0, 0.0, a.mid.z)).length(), a.radius);
+        assert_ne!(a.flat.0, a.round);
+    }
+    // a block's edges are lines: no arcs
+    assert!(arcs(&make_box([0.0, 0.0, 0.0], [5.0, 5.0, 5.0])).is_empty());
+    assert!(matches!(
+        side_arcs(&s, mm(0.0)),
+        Err(BodyqError::Refused(BodyqRefusal::Tolerance))
+    ));
+}
+
+#[test]
+fn two_flanges_bent_together_are_flush_top_and_bottom_across_their_gap() {
+    let inner = sector(10.0, 20.0, 0.0, 90.0, 0.0);
+    let outer = sector(20.5, 30.0, 0.0, 90.0, 0.0);
+    for (a, b) in [(&inner, &outer), (&outer, &inner)] {
+        let found = flush_round(a, b, 1.0);
+        assert_eq!(found.len(), 2, "{found:?}");
+        let first_inner = std::ptr::eq(a, &inner);
+        for j in &found {
+            close(j.gap[0], 0.5);
+            close(j.gap[1], 0.5);
+            close(j.sweep, core::f64::consts::FRAC_PI_2);
+            close(j.radius, if first_inner { 20.0 } else { 20.5 });
+            // air: the flush faces' outward normal, up at the top, down at the bottom
+            let z = if j.air.z > 0.0 { 5.0 } else { 0.0 };
+            close(j.air.z.abs(), 1.0);
+            // the run goes from its start round the axis to its end by the right-hand rule
+            let [p, q] = j.run;
+            close(p.z, z);
+            close(q.z, z);
+            let turn = (p - j.centre).cross(q - j.centre).dot(*j.axis);
+            assert!(turn > 0.0, "{j:?}");
+            let r = j.radius;
+            let ends = [Point3::new(r, 0.0, z), Point3::new(0.0, r, z)];
+            for e in [p, q] {
+                assert!(
+                    ends.iter().any(|w| (e - *w).length() < 1e-9),
+                    "{e:?} not at an end of {ends:?}"
+                );
+            }
+        }
+    }
+    // beyond reach, not flush (moved up 1), or two outsides facing the same way: none
+    assert!(flush_round(&inner, &outer, 0.4).is_empty());
+    assert!(flush_round(&inner, &sector(20.5, 30.0, 0.0, 90.0, 1.0), 1.0).is_empty());
+    assert!(flush_round(&inner, &sector(10.0, 20.0, 0.0, 90.0, 0.0), 1.0).is_empty());
+}
+
+#[test]
+fn flanges_bent_over_different_angles_share_the_stretch_they_both_turn_through() {
+    let a = sector(10.0, 20.0, 0.0, 90.0, 0.0);
+    let b = sector(20.0, 30.0, 45.0, 135.0, 0.0);
+    let found = flush_round(&a, &b, 1.0);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let (s45, c45) = scx_num::fmath::sin_cos(45f64.to_radians());
+    for j in &found {
+        close(j.gap[0], 0.0);
+        close(j.sweep, core::f64::consts::FRAC_PI_4);
+        let z = j.run[0].z;
+        let ends = [
+            Point3::new(20.0 * c45, 20.0 * s45, z),
+            Point3::new(0.0, 20.0, z),
+        ];
+        for e in j.run {
+            assert!(
+                ends.iter().any(|w| (e - *w).length() < 1e-9),
+                "{e:?} not at an end of {ends:?}"
+            );
+        }
+    }
+    // turned apart: no angle shared
+    assert!(flush_round(&a, &sector(20.0, 30.0, 100.0, 170.0, 0.0), 1.0).is_empty());
 }
