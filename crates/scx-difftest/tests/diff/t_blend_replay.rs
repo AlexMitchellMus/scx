@@ -5017,3 +5017,62 @@ fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
         );
     }
 }
+
+/// [`step_by_drafted_spline`] with every edge rounded 0.5 and `K` `k`: `K`'s wall end is a
+/// concave N x N corner whose `T` is the procedural drafted wall (row PF2045; main refused
+/// `ConcaveNxN { step: Faces }`). The side on the wall is built in the wall's own parameters
+/// through its definition's certified fit over the corner's window (bound 7.8e-12 at draft
+/// -0.05 `K` 1, 4.5e-13 at draft 0, far inside the tolerance the contact is held to). The pin
+/// builds both (its probe at 303f928276, `DraftCorner::Tangent`, check valid); the volumes
+/// differ by the corner faces' interiors (the pin lifts its side by a fit and fills the corner
+/// its own way: row PF1716), within 5e-6 relative.
+#[test]
+fn a_concave_corner_on_a_drafted_spline_wall_is_built_in_its_own_parameters() {
+    // (draft, K, the pin's volume)
+    for (draft, k, pin) in [
+        (-0.05, 1.0, 1_027.464_322_703_335),
+        (0.0, 0.3, 1_004.612_378_459_868),
+    ] {
+        let at = format!("draft {draft} K {k}");
+        let b = step_by_drafted_spline(draft, 2.0);
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        // every other edge but the wall's seam (a face on both sides)
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                e.id() != kk && !(fs.len() == 2 && fs[0] == fs[1])
+            })
+            .map(|e| e.id())
+            .collect();
+        let done = blend_body(
+            &b,
+            &[round(&rest, 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{at}: {:?}", e.map(|e| format!("{e:?}"))));
+        let doc = Document::default();
+        let f = scx_check::check(
+            &done,
+            &mut PlainCx::new().cx(&doc),
+            scx_check::Scope::Import,
+        )
+        .unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{at}");
+        // no finding; the spline wall's radial orders are left undecided, as on the step above
+        assert!(f.list.is_empty(), "{at}: {f:?}");
+        assert!(
+            f.undecided.iter().all(|u| matches!(
+                u,
+                scx_check::Undecided::RadialOrder { .. }
+                    | scx_check::Undecided::PcurveOffEdge { .. }
+            )),
+            "{at}: {f:?}"
+        );
+        let v = scx_volume(&done).unwrap();
+        assert!(
+            (v - pin).abs() <= 5e-6 * pin,
+            "{at}: {v} against the pin's {pin}"
+        );
+    }
+}

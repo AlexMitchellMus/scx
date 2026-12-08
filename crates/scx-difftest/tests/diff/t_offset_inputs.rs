@@ -261,3 +261,24 @@ fn a_roof_lens_between_two_rounds_drops_as_the_pin() {
         assert_eq!(done.faces().len(), 7, "{d}");
     }
 }
+
+/// PF2042: `roof_nurbs_lens` shelled closed by 0.5 keeps its lens (eight faces). Every edge of
+/// the body is convex, so the inner solid is the intersection of each face's own offset: the
+/// cylinder of radius 9.5, under the cylinder of radius 29.5, above `z = 0.5`, and outside the
+/// loft's revolution grown by 0.5 (its quadratic meridian through `(ρ, z)` = (11, -1),
+/// (13.993289, 13.044201), (23, 23) about the vertical through `(-30, 0)`, offset 0.5 in its
+/// plane). Integrated in closed form across `x` (circular segments) and by tanh-sinh along `z`
+/// split at every kink, that gives the shell 939.605093444 (the body's own 6838.879680805639
+/// agrees with the pin's 6838.879680805624). The pin's is 939.605093393989. scx's offset
+/// meridian was fitted within the approximation tolerance and gave 939.605075544 (1.9e-8 off);
+/// fitted within a tenth of it, as the pin's `create_offset_surface` does, it is within 1e-9.
+#[test]
+fn a_roof_lens_kept_shells_to_the_truth() {
+    let body = opened("roof_nurbs_lens");
+    let done = shell(&body, 0.5);
+    let v = vol(&done);
+    let (truth, pin) = (939.605_093_444, 939.605_093_393_989);
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} against {truth}");
+    assert!((v - pin).abs() <= 1e-9 * pin, "{v} against the pin's {pin}");
+    assert_eq!(done.faces().len(), 8);
+}
