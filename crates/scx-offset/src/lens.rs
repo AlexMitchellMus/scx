@@ -56,10 +56,12 @@
 //! A cone's axis not along the circle's, or a cylinder's at a slant to it, has no closed form;
 //! its least level is bounded by a certified search over the circle's angle ([`keeps_level`],
 //! ledger-offset-34 slices 2 and 3). Where the neighbours are a plane at a slant to a cylinder's
-//! axis their meet is an ellipse, not a circle ([`meet_oval`]), and the same search reads it
-//! for a sphere, cylinder or cone lens (ledger-offset-37 slice 1): for the cylinder of radius
-//! 10 cut by the plane through `(0, 0, 20)` tilted 20° about `y`, less the cylinder of radius
-//! 4 along `y` through `(-13, 0, 24)`, the lens goes between `d = 2` and `2.5`.
+//! or cone's axis their meet is an ellipse, not a circle ([`meet_oval`], [`section_oval`]: on
+//! a cone, off the axis), and the same search reads it for a sphere, cylinder or cone lens
+//! (ledger-offset-37 slices 1 and 3): for the cylinder of radius 10 cut by the plane through
+//! `(0, 0, 20)` tilted 20° about `y`, less the cylinder of radius 4 along `y` through
+//! `(-13, 0, 24)`, the lens goes between `d = 2` and `2.5`; on the frustum of radius
+//! `10 - z/20` instead, with the cylinder through `(-12, 0, 23)`, between `2.5` and `3`.
 //!
 //! **A lens on a NURBS face** (research 88 "offset-exec5 slice 1 as built"), its neighbours'
 //! meet a circle: there is no closed form, so the moved meet is shown to keep the lens's own
@@ -98,8 +100,8 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
-//! not meet in a circle; a round lens whose meet is neither a circle nor a cylinder's ellipse;
-//! a strip on a
+//! not meet in a circle; a round lens whose meet is neither a circle nor a plane's ellipse on
+//! a cylinder or cone; a strip on a
 //! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
 //! pairs; and a collapsed face of other shapes.
@@ -794,39 +796,69 @@ struct Oval {
 }
 
 /// The moved neighbours' meet `C' = N1' ∩ N2'` where it is an ellipse, not a circle: a plane
-/// at a slant to a cylinder's axis (neither along nor square to it; [`moved`] leaves out a plane
-/// along the axis). With the axis `z` through `o`, the radius `a` and the plane's unit normal `m`
-/// at level `L`, the ellipse's centre is the axis's point on the plane, `o + z (L - m·o)/(m·z)`,
-/// its semi-minor axis `a e` along `e = m × z` (unit: square to the axis, in the plane) and its
-/// semi-major axis `(a / |m·z|) (m × e)` (in the plane, square to `e`: its part square to `z` is
-/// `|m·z|` long, so every point lies `a` from the axis). `None` for other pairs, a circle
-/// ([`meet_circle`]), a cone (its section is off-centre: not read), or a radius at or under the
-/// resolution.
+/// at a slant to a cylinder's or cone's axis (neither along nor square to it; [`moved`] leaves
+/// out a plane along the axis), [`section_oval`]. `None` for other pairs, a circle
+/// ([`meet_circle`]), or a section that is not a closed ellipse at least the resolution across.
 fn meet_oval(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Oval> {
     let Moved { m, level, round } = moved(body, pair, asks)?;
     let tol = body.resolution().xsect().mm();
     let Round::Axial { o, z, a, k } = round else {
         return None;
     };
-    if k != 0.0 || a <= tol {
-        return None;
-    }
-    section_oval(m, level, (o, z), a)
+    section_oval(m, level, (o, z), (a, k), tol)
 }
 
-/// The section of the cylinder of radius `a` about the axis `z` through `o` by the plane
-/// `m·p = level` at a slant to it ([`meet_oval`]); `None` for a plane square to the axis (a
-/// circle) or along it.
-fn section_oval(m: Vec3, level: f64, (o, z): (Point3, Vec3), a: f64) -> Option<Oval> {
+/// The section of the cylinder (`k = 0`) or cone of radius `a + k w` at height `w` along the
+/// axis `z` through `o` by the plane `m·p = level` at a slant to it ([`meet_oval`]). With `m`
+/// unit, `m = m_z z + m_p e1` (`e1` unit, square to the axis, `m_p > 0`) and `L = level - m·o`,
+/// the plane meets the cone's two lines in the plane of `z` and `e1` at heights
+/// `w± = (L ∓ m_p a)/(m_z ± m_p k)` (the line `+e1`, then `-e1`): its vertices `V±`. The section
+/// is symmetric about that plane, so the ellipse's centre is their midpoint `c`, one semi-axis
+/// `V+ - c`, and the other along `e2 = z × e1` (in the plane, square to `e1` and `z`) of length
+/// `√((a + k w_c)² - c1²)`, `w_c` and `c1` being `c`'s height and offset along `e1`: the point
+/// there lies on the cone. A cylinder's centre is on its axis (`c1 = 0`), its semi-axes `a` and
+/// `a/|m_z|`. `None` for a plane square to the axis (a circle) or along it, a plane at or past a
+/// cone's line's slope (`|m_z| <= m_p |k|`: no closed section), a vertex at a radius within
+/// `tol` of none (the apex or the other nappe), or a semi-axis within `tol`.
+fn section_oval(
+    m: Vec3,
+    level: f64,
+    (o, z): (Point3, Vec3),
+    (a, k): (f64, f64),
+    tol: f64,
+) -> Option<Oval> {
     if m.is_parallel_to(z, EFF_ZERO_RAD) || m.is_perpendicular_to(z, EFF_ZERO_RAD) {
         return None;
     }
     let mz = m.dot(z);
-    let e = m.cross(z).normalized()?.as_vec();
+    let across = m - z * mz;
+    let mp = across.length();
+    let e1 = across.normalized()?.as_vec();
+    if mz.abs() <= mp * k.abs() {
+        return None;
+    }
+    let l = level - m.dot(o.to_vec());
+    let w0 = (l - mp * a) / (mz + mp * k);
+    let w1 = (l + mp * a) / (mz - mp * k);
+    let (r0, r1) = (a + k * w0, a + k * w1);
+    if r0 <= tol || r1 <= tol {
+        return None;
+    }
+    let v0 = o + z * w0 + e1 * r0;
+    let v1 = o + z * w1 - e1 * r1;
+    let c = v0 + (v1 - v0) * 0.5;
+    let wc = (c - o).dot(z);
+    let c1 = (c - o).dot(e1);
+    let rc = a + k * wc;
+    let half = rc * rc - c1 * c1;
+    let major = v0 - c;
+    if half <= tol * tol || major.length() <= tol {
+        return None;
+    }
     Some(Oval {
-        c: o + z * ((level - m.dot(o.to_vec())) / mz),
-        a: e * a,
-        b: m.cross(e) * (a / mz.abs()),
+        c,
+        a: major,
+        b: z.cross(e1) * half.sqrt(),
     })
 }
 
@@ -1497,6 +1529,36 @@ mod tests {
         );
     }
 
+    /// The ellipse a plane at a slant cuts from a cone (ledger-offset-37 slice 3), off its axis:
+    /// every point lies on the plane and at the cone's radius at its height; the cylinder's
+    /// (`k = 0`) is centred on the axis; a plane at the cone's line's slope or steeper across it
+    /// (no closed section) is refused.
+    #[test]
+    fn an_ellipse_cut_from_a_cone_lies_on_both() {
+        let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
+        let m = Vec3::new(s, 0.0, c);
+        let level = m.dot(Vec3::new(0.0, 0.0, 20.0));
+        let o = Point3::new(1.0, 2.0, 0.0);
+        for k in [-0.05, 0.0, 0.3] {
+            let oval = section_oval(m, level, (o, Vec3::Z), (10.0, k), 1e-9).unwrap();
+            for i in 0..64 {
+                let (sn, co) =
+                    scx_num::fmath::sin_cos(f64::from(i) * core::f64::consts::TAU / 64.0);
+                let p = oval.c + oval.a * co + oval.b * sn;
+                let w = (p - o).dot(Vec3::Z);
+                let r = (p - o - Vec3::Z * w).length();
+                assert!((m.dot(p.to_vec()) - level).abs() < 1e-12, "{k} {p:?}");
+                assert!((r - (10.0 + k * w)).abs() < 1e-11, "{k} {p:?} {r}");
+            }
+            assert_eq!(
+                (oval.c - o - Vec3::Z * (oval.c - o).dot(Vec3::Z)).length() < 1e-12,
+                k == 0.0
+            );
+        }
+        let steep = Vec3::new(0.95, 0.0, 0.1).normalized().unwrap().as_vec();
+        assert!(section_oval(steep, 0.0, (o, Vec3::Z), (10.0, 0.5), 1e-9).is_none());
+    }
+
     /// The ellipse a plane at a slant cuts from a cylinder (ledger-offset-37): every point lies
     /// on the plane and the radius from the axis; and the certified search round it against a
     /// line axis at a slant agrees with a 200 000-point brute force: clear 1e-4 below its least
@@ -1506,7 +1568,14 @@ mod tests {
         let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
         let m = Vec3::new(s, 0.0, c);
         let level = m.dot(Vec3::new(0.0, 0.0, 15.0));
-        let oval = section_oval(m, level, (Point3::new(1.0, 2.0, 0.0), Vec3::Z), 5.0).unwrap();
+        let oval = section_oval(
+            m,
+            level,
+            (Point3::new(1.0, 2.0, 0.0), Vec3::Z),
+            (5.0, 0.0),
+            1e-9,
+        )
+        .unwrap();
         let at = |t: f64| {
             let (s, co) = scx_num::fmath::sin_cos(t);
             oval.c + oval.a * co + oval.b * s
@@ -1517,7 +1586,7 @@ mod tests {
             assert!((m.dot(p.to_vec()) - level).abs() < 1e-12, "{p:?}");
             assert!((axis.from(p) - 5.0).abs() < 1e-12, "{p:?}");
         }
-        assert!(section_oval(Vec3::Z, 15.0, (Point3::ORIGIN, Vec3::Z), 5.0).is_none());
+        assert!(section_oval(Vec3::Z, 15.0, (Point3::ORIGIN, Vec3::Z), (5.0, 0.0), 1e-9).is_none());
         let (s, co) = scx_num::fmath::sin_cos(60.0_f64.to_radians());
         let about = About::Line(Point3::new(-12.0, 0.0, 22.0), Vec3::new(0.0, -s, co));
         let least = (0..200_000)
