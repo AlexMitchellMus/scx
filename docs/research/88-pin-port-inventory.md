@@ -60788,12 +60788,14 @@ Ledger only. The six area=blend rows still partial were read against the pin and
   `AlongRim` at once.
 - Fix (scx-ssi `general/zeros.rs`, `Cell::rim_settles`, `Along::Settles`): where the quotient
   restricted to the rim edge itself is strictly signed past its rounding (the field leaves the
-  rim at a signed rate all along it), the square splits toward the edge, so the quarters by the
-  edge prove the rim span and the quarters off it trace the second curve. Decided up front, not
-  a retry: the edge's own strip at this size gives the part of the side at which the span is
-  proved, and the square splits only while squares of that size lie above the rules' floor;
-  otherwise it stalls `AlongRim` as before. A proved saddle square keeps its node route first
-  (PF1148), as before.
+  rim at a signed rate all along it) and the strip it bounds there is already within
+  `rim_span`'s bar, the square splits toward the edge (while above the rules' floor), so the
+  quarters by the edge prove the rim span and the quarters off it trace the second curve. Decided
+  up front, not a retry. A strip wider than the bar is not split toward: it does not shrink as the
+  square is halved (the quotient shrinks with the side), and a first version that split on it
+  walked a small smooth joint's rim down to the floor and refused
+  (`scx-check faces_cross_shared::a_smooth_joint_shorter_than_its_box_side_is_banded`, CI). A
+  proved saddle square keeps its node route first (PF1148), as before.
 - Result: w = 0 cuts clean, one solid, volume 18.681923505477947 against the closed form
   18.68192350547795 (the pin's probe gives the same volume to the last bit).
 - tests: `seam_strip_19680::a_hole_run_on_above_the_top_a_hair_inside_an_extruded_splines_seam_is_cut`
