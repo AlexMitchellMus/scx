@@ -319,6 +319,21 @@ impl NurbsSurface<3> {
     /// ruling. The unit direction of the first translation; `None` where the net is not one.
     #[must_use]
     pub fn extrusion_within(&self, tol: f64) -> Option<Vec3> {
+        let (v, off) = self.extrusion_spread()?;
+        if off > tol {
+            return None;
+        }
+        let len = v.length();
+        (len.is_finite() && len > tol).then(|| v * (1.0 / len))
+    }
+
+    /// The first translation of a net whose pairs across ([`Self::ruling_pairs`]) are each of
+    /// one weight exactly, and the largest distance of any pair's Cartesian translation from
+    /// the first's: every point of the surface lies within that distance of the first row's
+    /// curve swept by the first translation ([`Self::extrusion_within`] reads it against its
+    /// `tol`). `None` where the net is not one, or a distance is NaN.
+    #[must_use]
+    pub fn extrusion_spread(&self) -> Option<(Vec3, f64)> {
         let points = self.points();
         let weights = self.weights();
         let at = |(i, j): (usize, usize)| -> Option<(Vec3, f64)> {
@@ -327,6 +342,7 @@ impl NurbsSurface<3> {
             Some((Vec3::new(x, y, z), w))
         };
         let mut first: Option<Vec3> = None;
+        let mut most = 0.0_f64;
         for [p, q] in self.ruling_pairs()? {
             let ((a, wa), (b, wb)) = (at(p)?, at(q)?);
             if wa != wb || !wa.is_finite() || wa <= 0.0 {
@@ -336,15 +352,14 @@ impl NurbsSurface<3> {
             match first {
                 Some(f) => {
                     let off = (d - f).length();
-                    if off.is_nan() || off > tol {
+                    if off.is_nan() {
                         return None;
                     }
+                    most = most.max(off);
                 }
                 None => first = Some(d),
             }
         }
-        let v = first?;
-        let len = v.length();
-        (len.is_finite() && len > tol).then(|| v * (1.0 / len))
+        Some((first?, most))
     }
 }

@@ -107,7 +107,7 @@ const MAX_MISSES: u8 = 6;
 const RUN_TURN: f64 = core::f64::consts::PI;
 
 /// The most halvings a proved swap's bracket is narrowed by.
-const NARROW: usize = 48;
+pub(crate) const NARROW: usize = 48;
 
 /// One fin's geometry along the edge.
 struct Leg<'a> {
