@@ -63081,6 +63081,36 @@ On 16 SolidCraft extracts:
 - retries: `hermite::fit_offset`'s COARSE_SHARES loop (the refit's budget 1.0, then 0.5, of what the dense fit leaves, then the dense fit kept) is the pin's own `coarsened` retry: RD80, Owed::PinRetry, carried on `PlanarOffset::owed`.
 - slow-downs: none on existing callers (the default method's code is unchanged). The new method is not yet reached.
 - sampled: none. solidcore bugs: none. pin-shape: none (one home, as ruled).
+
+## PF2149 blend-profile-rim slice 2 as built (12-06, area-repin-group1b-1): the pin's wall_and_plane_round, a degree-5 walled net
+
+- **Step A (own commit).** BlendNet's readers take the degree from the net, as the coordinator ruled on 12-08 (option 2). `Laid` rows are degree + 1 rows. `build_led` lays each inner span end degree times. `span_ends` chunks by the degree, and `laid()`, `closed()` and `edited()` index by it. It is one code path, with no match on the degree. The Hermite and revolution nets stay cubic and are laid as before, bit for bit (t_rig PASS, rig_corpus_progress 221 s; the scx-blend and scx-surface programs pass, 2884 tests). Instruction counts on the blend suites, main to step A: extrusion_round:: 9238.3M to 9238.1M, law:: 574070M to 574128M (+0.010%), corner:: 5192208M to 5192366M (+0.003%), tangent_rollover:: 45728M to 45729M, scx-surface blend:: 90945M to 90946M. All are within noise, so the rows stay `Vec<Vec<Hom>>`. Step B leaves extrusion_round:: at 9238.3M.
+- **Step B, the walled net.** This is the pin's `wall_and_plane_round` (#27558), ported as `Blend::to_nurbs_walled` (`blend/net/walled.rs`). It covers a constant round between a plane and a wall extruded from a profile in that plane.
+  - **Route.** The route is chosen up front, in `Blend::walled`. It takes a certified, exact net whose blend has an `extrusion_round()`, whose spine is a polynomial NURBS of degree 5 or less, and whose run lies inside the spine's domain. Any other case keeps the Hermite net. The PF1126 run past the spine's end is one of those.
+  - **Rows.** The plane foot is `c + b r N`, fitted by `planar_offset_by(.., OffsetMethod::Hermite, ..)` (slice 1) within 0.09 of the tolerance. The apex row is the spine embedded on the fit's knots. The wall foot is the apex moved by `a r n`. The arc's weights are 1, sqrt(2)/2, 1.
+  - **Form.** The net is quintic along u in Bézier form (accepted by the coordinator).
+  - **Certificate.** Each span is certified by the pin's `closed_form_distance`. That is the largest row gap (the arc point is a convex combination of the rows), with the plane row checked by `certify_offset_piece`, plus gamma(33) x reach and a weight-rounding term. The same certificate runs at build and again when `from_parts` reads a degree-5 net on such a blend (the pin's `recertify_in_frame` hook, as `BlendNet::walled_proved`).
+  - **Closing spans.** On a closed walled net they are raised to its degree exactly.
+  - **Refusals.** A fit that is not proved is refused by name (`NetError::Offset`), with no fallback.
+- **Rows vs the pin.** On the pin's blob (an 8-span cubic profile, r 1, tol 1e-3), the fit has 53 control points. The pin's compact net is on the fit's knots: 53 columns along u. scx's Bézier form has 26 spans and 131 columns. scx's Hermite net on the same round had 38 cubic spans and 115 columns. Compacting the rails to the fit's knots is left for later (pin-shape).
+- **Cost vs the pin** (instructions:u, best of 3, one pinned core, release test builds, less an empty test): the walled build of the blob is 45.5M; scx's Hermite net on the same round is 207.4M, so the walled route is 4.6x cheaper. Re-proving it on reading back is about 4.6M. The pin's test that builds the round once and recertifies it twice (at the origin and translated) is 61.2M. The scx counterpart, one build and two re-proofs, is about 54.7M, 0.89x the pin. The pin's count includes its kernel set-up and translation, so the two are within the same range.
+- **Mapping.** 11 wall_plane rows moved:
+  - ported: `ClosedForm::of`, `ClosedForm::to2`, `wall_and_plane_round`, `closed_form_distance`;
+  - replaced: `unit`, `PlaneFrame::of`, `Wall::of`, `positive`;
+  - not-needed: `PlaneFrame::uv`, `curve_like`, `ClosedForm::at`.
+  `recertify_in_frame` stays partial; its target adds `BlendNet::walled_proved`.
+- **Not ported.** RD81 is the pin's post-build fallbacks to the traced build. RD82 is `closed_form_distance` falling back to the traced certificate. Both are fallbacks, and the coordinator ruled them out. The route is decided up front instead.
+- **Tests.** Ported from the pin:
+  - the round is proved again by its own certificate, at the origin and at (4e3, -2.5e3, 7e2);
+  - the net moved off its definition is refused. The plane foot moves by twice the tolerance, because a read-back span is proved against its allowance; the pin used ten bounds.
+  Added:
+  - the walled round is its closed form within its bound, and lies in the normal plane;
+  - a run past the spine keeps the Hermite net.
+  Removed: none.
+- retries: RD80 (the fit's COARSE_SHARES refit, slice 1) now runs on this route. It is recorded as Owed::PinRetry on the operation (`BlendFace::net_retried`, noted by `insert`). No new retries.
+- slow-downs: none. The walled route is cheaper than the Hermite net it replaces on the blob, and the Hermite and revolution paths are unchanged within noise (step A).
+- sampled: none (the rounding is gamma-based). solidcore bugs: none. pin-shape: none (Bézier form is scx's own layout; the pin's compact rails are the extra the pin has, counted above).
+
 ## mass / bodyq speed slice 1 as built (12-06, mass-perf5, area-mass-perf5-1): PF1689, a revolution about a world axis boxed from its generator
 
 - Case: PF1689's `tight_body_box` list; on the revolved cases (barrel, conic, halfrev) the revolution face's interior search was about 83% of the box (mass-perf4's profile).
