@@ -137,7 +137,7 @@ pub(super) fn leaves_of(ends: [LoftEnd; 2]) -> Result<Option<[Leave; 2]>, LoftEr
         match end {
             LoftEnd::Leave(l) => *slot = l,
             LoftEnd::Free => {}
-            LoftEnd::Square { .. } => {
+            LoftEnd::Square { .. } | LoftEnd::Drafted { .. } => {
                 return Err(LoftError::Refused(LoftRefusal::LeaveBesideSquare));
             }
         }

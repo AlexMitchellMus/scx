@@ -175,6 +175,11 @@ pub fn loft_sheet_with_ends(
 ) -> Result<Made<LoftSheet>, MakeError> {
     squares_checked(ends)?;
     super::leave::plain_only(ends)?;
+    for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
+        if matches!(e, LoftEnd::Drafted { .. }) {
+            return Err(LoftError::Refused(LoftRefusal::DraftOnSheet { end }).into());
+        }
+    }
     let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], cx)?;
     let (rows, round) = rows(chains, Starts::Kept, cx.doc.resolution().zone().mm())?;
     let square = ends.iter().any(|e| matches!(e, LoftEnd::Square { .. }));
@@ -1547,7 +1552,7 @@ fn free_sheet(
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
     let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| match square {
-        Some((ends, normals)) => skin_between(normals, ends, &wires, v, zone),
+        Some((ends, normals)) => skin_between(normals, ends, [None, None], &wires, v, zone),
         None => Ok(skin(&wires, v, degree, &open)?),
     })?;
     Ok(FreeSheet {

@@ -162,7 +162,7 @@ fn path(a: f64, b: f64, d: [Option<f64>; 2], s: f64) -> (f64, f64) {
 
 fn weights(ends: [LoftEnd; 2]) -> [Option<f64>; 2] {
     ends.map(|e| match e {
-        LoftEnd::Square { weight, .. } => Some(weight),
+        LoftEnd::Square { weight, .. } | LoftEnd::Drafted { weight, .. } => Some(weight),
         LoftEnd::Free | LoftEnd::Leave(_) => None,
     })
 }
@@ -1231,4 +1231,65 @@ fn a_flare_with_square_ends_of_each_order_has_its_own_volume() {
     // volume at 1e-12): 2917.989047520021. The pin's order 2 is 2900.041201514698, the closed
     // form above.
     assert_near(volumes[2], 2_917.989_047_520_021, 1e-9, "order 3");
+}
+
+// The pin's drafted ends (#27691) on two lofts, against its volumes (ba1011fe0d,
+// `loft_with_ends` with these ends, volume at 1e-12): the flare above drafted 5 degrees out
+// at the start and 3 in at the end, each order a valid solid; and a circle of radius 10 to
+// one of radius 5 two aside and 20 up, drafted 5 in at the start and 8 out at the end.
+#[test]
+fn drafted_ends_have_the_pin_s_volumes() {
+    let drafted = |a: f64, o: usize| LoftEnd::Drafted {
+        angle: a.to_radians(),
+        weight: 1.0,
+        order: o,
+    };
+    let flare = [
+        Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+        Section::new(level(12.0), square(10.0, 0.0, 0.0)),
+    ];
+    for (o, pin) in [
+        (1, 2_872.230_738_474_745),
+        (2, 2_914.363_905_331_809),
+        (3, 2_930.138_841_793_579),
+    ] {
+        let m = made(
+            &flare,
+            &Loft::new().with_ends(drafted(5.0, o), drafted(-3.0, o)),
+        );
+        assert_valid(&m.body);
+        assert_near(
+            measure(&m.body).volume,
+            pin,
+            1e-9,
+            &format!("flare order {o}"),
+        );
+    }
+    let off = Frame::new(
+        Point3::new(2.0, 0.0, 20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cone = [
+        Section::new(level(0.0), circle(10.0)),
+        Section::new(off, circle(5.0)),
+    ];
+    for (o0, o1, pin) in [
+        (1, 1, 3_785.145_719_364_129),
+        (2, 3, 3_698.262_071_253_766),
+        (3, 2, 3_970.819_543_798_647),
+    ] {
+        let m = made(
+            &cone,
+            &Loft::new().with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
+        );
+        assert_valid(&m.body);
+        assert_near(
+            measure(&m.body).volume,
+            pin,
+            1e-9,
+            &format!("cone {o0}{o1}"),
+        );
+    }
 }
