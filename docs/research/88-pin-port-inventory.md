@@ -61604,8 +61604,8 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
   `steps_of_a_notched_cone_are_built`. None removed.
 - sampled: none. retries: none. slow-downs: none expected: one more surface kind in the same
   closed-form tests; op cost vs the pin not measured.
-- solidcore bugs: the pin refuses offsets of cone pieces split along rulings or by an arc
-  (NotManifoldSolid) where the closed form exists; catalogue entry asked of the coordinator.
+- solidcore bugs: `cone-pieces-offset-refused` (new, docs/12: the pin refuses offsets of cone
+  pieces split along rulings or by an arc, NotManifoldSolid, where the closed form exists).
   pin-shape: none.
 ## sc-eef-stitch slice 2 as built (12-06, area-sc-eef-stitch-2): a net column over many spans is one cell (PF2039)
 
@@ -61677,3 +61677,36 @@ sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: n
   - `join_patches`.
 - Cost: the existing rebuild types take the same `reach_of` and `delete_by` call as before, so no work is added. The new types cost one deletion (and for `FromFeature` one Boolean) only when asked.
 - sampled: none. retries: none. slow-downs: none. solidcore bugs: `valley-top-over-boss-refused` (above). pin-shape: none. The complement deletion is scx's form of the pin's partitioned feature B-rep.
+
+
+## ledger-offset-41 port slice 5 as built (12-06): steps between pieces of one sphere (meridians, notch)
+
+- Cause: an r5 sphere imprinted with the block x > 0 is three pieces pole to pole (the half
+  x < 0 and two quarters split by the seam); with the block x > 0, z > 2 it is a notch split
+  by the seam and the rest. Moving any piece needs steps along the meridians (and the notch's
+  arc at z = 2) between pieces of one sphere, and ends at the poles, where scx's pole is one
+  collapsed edge in every piece's loop. scx refused all twelve (`Collapsed`): the steps were
+  not read on spheres, so the poles went to the leaving-pole path. The pin builds all twelve.
+- Built: `Work::rev_arc` takes an open arc of any circle between two pieces of one sphere,
+  the new spheres concentric; its rails are the arc scaled about the centre (`normal_rail`),
+  its wall the plane sector (a great circle) or the cone through the centre (a small circle)
+  between them (`arc_wall`, exact). At a pole the meridian steps meet in a mitre whose line up
+  the end is the axis; `step::split_pole` gives the faces left behind a new collapsed edge at
+  the old pole (their uses and fins moved to it), the moved face keeping the old one at the
+  new pole. `replace` leaves a pole that a step's end places to the step (was: the leaving-pole
+  path, which refused). `at_vertex` sets collapsed edges aside.
+- Pin -> scx: `is_step_across_edge` -> `step::Work::rev_arc` (sphere arm); `create_step_wall`
+  -> `arc_wall`; the pin has no pole edges (its sphere pieces meet at a vertex), so the pole
+  split is scx's own representation, not a ported branch.
+- Cases (truth = closed form: every wall runs through the centre, so a piece spanning a share
+  t of the solid angle holds t of the r(5 + d) ball and 1 - t of the r5 one; pin probe 12-08,
+  equal to the last digit): split along meridians, half 714.188729916 / 395.840674352,
+  quarters 618.893752757 / 459.719724975; notched, the rest (t = 0.85) 847.601697939 /
+  306.410003480, notch pieces (t = 0.075) 552.187268746 / 504.435060411. 12/12 built (were
+  0/12). Moving the half, its two coplanar walls come out as one face (4 faces; the pin 5).
+- Tests: offset_step_walls `meridian_steps_between_pieces_of_a_sphere_are_built`,
+  `steps_of_a_notched_sphere_are_built`. None removed.
+- sampled: none. retries: none. slow-downs: none expected: one more surface arm in the same
+  closed-form test, and a look-up of the pole at each arc mitre (`pole_at`); op cost
+  vs the pin not measured.
+- solidcore bugs: none. pin-shape: none.

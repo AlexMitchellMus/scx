@@ -2442,6 +2442,15 @@ Evidence: scx-offset tests/offset_drop.rs `a_g2_front_block_shells_inward_on_the
 
 Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_closed_form`.
 
+### `cone-pieces-offset-refused`
+
+**The pin refuses to move a piece of a cone split along its rulings or by an arc about its axis, though the result is a valid solid.** A cone r5 -> r2 over height 10 (`make_cone`) imprinted with the block `x > 0` (its side split into a half and two quarters along rulings, its disks into halves), or with the block `x > 0, z > 5` (a notch cut off its side: two quarters and the rest, the top in halves); each face moved by +-1 (the pin's `offset_faces`; `scx_offset` move of one face).
+- The truth: each piece's moved cone meets the step walls between it and the pieces that stay, the plane strips through the axis at the rulings and the cone of normal lines at the arc, exact. By Pappus over the meridian polygon (the side's line carried along the unit normal `(1, 0.3) / sqrt(1.09)`): split along rulings, side quarter 474.366467850 / 359.569302046, half 540.325890732 / 310.731559125, bottom halves 450.080271517 / 371.446207397, top halves 413.794876368 / 401.134257974; notched, the rest 620.548797047 / 250.929005059, quarters 434.255014692 / 389.470579079, bottom 491.753498066 / 334.485369828.
+- The pin (303f928276, probe by ledger-offset-41): builds only the bottom halves moved out (450.080271517) and the notched cone's bottom (as the truth); refuses the other 22 `Unsound { NotManifoldSolid }`. It builds the same splits of a cylinder.
+- scx: builds all 26 as Solids at the truth to 1e-9 (ledger-offset-41 slice 4); before that slice it refused the cone-piece moves.
+
+Evidence: scx-offset tests/offset_step_walls.rs `steps_between_pieces_of_a_cone_split_along_rulings_are_built`, `steps_of_a_notched_cone_are_built`.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
