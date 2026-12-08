@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-08838a7e14f71445",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face",
+    "solidcore-ops/tests/tangent_rollover.rs::reported_tangent_rollover_cases_still_build"
+  ],
+  "records": "bodies/e1efcc4c82273933.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

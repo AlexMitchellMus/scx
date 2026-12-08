@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b2"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-04014e9aa269a721",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/bead.rs::beads_meeting_at_a_vertex_are_one_body_and_the_part_left",
+    "solidcore-ops/tests/bead.rs::beads_round_an_outside_corner_wrap_by_default_and_mitre_when_asked",
+    "solidcore-ops/tests/bead.rs::each_joint_s_faces_order_its_own_legs_only"
+  ],
+  "records": "bodies/d33fbf191036d965.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

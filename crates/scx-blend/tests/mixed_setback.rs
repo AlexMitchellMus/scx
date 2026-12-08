@@ -214,7 +214,9 @@ fn curvature_rounds_of_both_convexities_meet_in_one_fill() {
             "no vertex at {q:?}"
         );
     }
-    // the volume by this file's own quadrature, and the pin's
+    // the volume by this file's own quadrature, and scx's to seven places: the pin's,
+    // 8997.306466, runs the rounds into the fill past their rails' room on the two convex faces
+    // and hooks there (`bug:g2-setback-fill-hooks`); the quadrature agrees with each
     let a = 4.0 - core::f64::consts::PI;
     let planes =
         15.0 * (200.0 - a) + 15.0 * 400.0 + 20.0 * (450.0 + a) + 10.0 * 600.0 + 10.0 * (300.0 - a);
@@ -223,7 +225,7 @@ fn curvature_rounds_of_both_convexities_meet_in_one_fill() {
     let own = (planes + rounds + fill_flux(b, &got, out)) / 3.0;
     let v = vol(b);
     assert!((v / own - 1.0).abs() < 1e-9, "{v} {own}");
-    assert!((v / 8_997.306_466 - 1.0).abs() < 1e-6, "{v}");
+    assert!((v / 8_999.292_855 - 1.0).abs() < 1e-9, "{v}");
     let again = run(&body, &asks).unwrap();
     assert_eq!(
         scx_record::encode(b).unwrap(),

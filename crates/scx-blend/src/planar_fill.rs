@@ -42,6 +42,7 @@ use scx_num::certified::above;
 use scx_num::dense::{AffineSolutions, affine_solutions, least_squares, triangular_factor};
 use scx_num::fmath;
 use scx_num::matrix::Matrix;
+use scx_num::qp::{DenseRows, QpOutcome, dual_qp};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
@@ -371,9 +372,31 @@ fn round_rows(sides: &[FillSide], tolerance: f64) -> Result<Vec<[Vec<[f64; 4]>; 
         .collect::<Result<Vec<Vec3>, FillError>>()?;
     #[allow(clippy::cast_precision_loss)] // the count of a corner's rounds
     let centre = middles.iter().fold(Vec3::ZERO, |a, &m| a + m) / sides.len() as f64;
-    let mut out = Vec::with_capacity(sides.len());
-    for ((side, planes), &middle) in with_next(sides).zip(&middles) {
-        let step = side.toward * ((middle - centre).length() / 5.0);
+    let rails = rails(sides)?;
+    let n = sides.len();
+    let rail = |m: usize, e: usize| {
+        let r = rails.get(m % n).and_then(|r| r.get(e)).copied();
+        r.ok_or(defect("a rail of the fill"))
+    };
+    let mut out = Vec::with_capacity(n);
+    for (m, ((side, planes), &middle)) in with_next(sides).zip(&middles).enumerate() {
+        let spoke = (middle - centre).length();
+        // the room along a rail before it meets its face's other rail (none where it does not
+        // ahead)
+        let room = |own: Rail, other: Rail| {
+            let (height, fall) = (other.height(own.point), -side.toward.dot(other.wall));
+            if own.convex_with(&other) && fall > 0.0 {
+                height / fall
+            } else {
+                f64::INFINITY
+            }
+        };
+        let ends = [
+            spoke.min(room(rail(m, 0)?, rail(m + n - 1, 1)?)),
+            spoke.min(room(rail(m, 1)?, rail(m + 1, 0)?)),
+        ];
+        let speed = ends[0].min(ends[1]);
+        let step = side.toward * (speed / 5.0);
         let moved = |times: f64| -> Vec<[f64; 4]> {
             let d = step * times;
             let row = side.section.iter();
@@ -635,9 +658,41 @@ fn fair(
             r.push(-(dot(row, &origin) + row.get(count + c).unwrap_or(&0.0)));
         }
     }
-    let m = Matrix::from_row_major(r.len(), directions.len(), m).map_err(solve)?;
-    let Some(free) = least_squares(&m, &r, 1e-12) else {
+    let k = directions.len();
+    let (c, b) = wall_rows(sides, maps, count, &origin, &directions)?;
+    let m = Matrix::from_row_major(r.len(), k, m).map_err(solve)?;
+    let Some(least) = least_squares(&m, &r, 1e-12) else {
         return Ok(None);
+    };
+    // the least energy with the sides on the wall side of their rails (PF2073): where the
+    // least of all meets the rows it is the answer (the programme's own start); else the
+    // programme's, `|M t - r|^2` as `1/2 t' G t + g' t` with `G = M'M` and `g = -M'r`
+    let met = c.chunks(k.max(1)).zip(&b).all(|(row, &b)| {
+        let at: f64 = row.iter().zip(&least).map(|(a, t)| a * t).sum();
+        at - b >= -graph::QP_TOL * (1.0 + b.abs())
+    });
+    let free = if met {
+        least
+    } else {
+        let (mut gm, mut g) = (vec![0.0; k * k], vec![0.0; k]);
+        for (row, rr) in m.as_slice().chunks(k).zip(&r) {
+            for ((gi, gmi), &ri) in g.iter_mut().zip(gm.chunks_mut(k)).zip(row) {
+                *gi -= ri * rr;
+                for (gij, &rj) in gmi.iter_mut().zip(row) {
+                    *gij += ri * rj;
+                }
+            }
+        }
+        let gm = Matrix::from_row_major(k, k, gm).map_err(solve)?;
+        let c = Matrix::from_row_major(b.len(), k, c).map_err(solve)?;
+        let rows = DenseRows::new(&c, &b).ok_or(defect("the fill's wall rows"))?;
+        match dual_qp(&gm, &g, &rows, graph::QP_TOL)
+            .map_err(|_| defect("the fill's programme"))?
+            .outcome
+        {
+            QpOutcome::Solved(t) => t,
+            QpOutcome::Infeasible { .. } | QpOutcome::NotDefinite => return Ok(None),
+        }
     };
     let mut x = origin;
     for (d, t) in directions.iter().zip(&free) {
@@ -657,6 +712,119 @@ fn fair(
         })
     });
     Ok(met.then_some(nets))
+}
+
+/// A round's rail on a face: a point of it, and the unit direction in the face across it
+/// away from the round (toward the face's kept part).
+#[derive(Debug, Clone, Copy)]
+struct Rail {
+    point: Point3,
+    wall: Vec3,
+}
+
+impl Rail {
+    /// How far `p` lies on the wall side of the rail's line.
+    fn height(&self, p: Point3) -> f64 {
+        (p - self.point).dot(self.wall)
+    }
+
+    /// Whether this rail and `other`, on one face, bound a convex corner of what the face
+    /// keeps: each one's end on the other's wall side. On a reflex corner the face keeps either
+    /// side's wall, not both, so neither rail bounds the fill there.
+    fn convex_with(&self, other: &Rail) -> bool {
+        other.height(self.point) > 0.0 && self.height(other.point) > 0.0
+    }
+}
+
+/// Each side's rails: on its own face (its section's first column) and on the next side's
+/// (its last). A rail runs along `toward`; the section leaves it toward the round's edge, so
+/// the wall is the other way across it, in the face.
+fn rails(sides: &[FillSide]) -> Result<Vec<[Rail; 2]>, FillError> {
+    let euclid = |h: &[f64; 4]| Point3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+    sides
+        .iter()
+        .map(|s| {
+            let toward = s.toward;
+            let end = |cols: &mut dyn Iterator<Item = &[f64; 4]>| -> Result<Rail, FillError> {
+                let on = cols.next().ok_or(defect("a section's column"))?;
+                let point = euclid(on);
+                // the section's next column off the rail, across it
+                let off = cols
+                    .map(|h| euclid(h) - point)
+                    .map(|d| d - toward * d.dot(toward))
+                    .find(|d| d.length() > 0.0)
+                    .ok_or(defect("a section along its rail"))?;
+                Ok(Rail {
+                    point,
+                    wall: -(off / off.length()),
+                })
+            };
+            Ok([
+                end(&mut s.section.iter())?,
+                end(&mut s.section.iter().rev())?,
+            ])
+        })
+        .collect()
+}
+
+/// The rows `C t >= b` over the free directions `t` (from `origin`) that keep every setback
+/// patch's side columns from `F`, its last three rows' first and last points, on the wall side
+/// of both rails on their face (PF2073): a rational patch with positive weights lies in the hull
+/// of its net, so its side, on the face, stays clear of the rails' lines.
+fn wall_rows(
+    sides: &[FillSide],
+    maps: &[PatchMap],
+    count: usize,
+    origin: &[f64],
+    directions: &[Vec<f64>],
+) -> Result<(Vec<f64>, Vec<f64>), FillError> {
+    let rails = rails(sides)?;
+    let n = sides.len();
+    let rail = |m: usize, e: usize| rails.get(m % n).and_then(|r| r.get(e)).copied();
+    let (mut c, mut b) = (Vec::new(), Vec::new());
+    for (m, map) in maps.iter().take(n).enumerate() {
+        let q = map.fixed.q;
+        // on the side's own face: its rail there and the side before's; on the next: its own
+        // and the next side's
+        let low = [rail(m, 0), rail(m + n - 1, 1)];
+        let high = [rail(m, 1), rail(m + 1, 0)];
+        for i in ACROSS - 2..=ACROSS {
+            for (column, walls) in [(0, low), (q, high)] {
+                let at = i * (q + 1) + column;
+                let h = map
+                    .fixed
+                    .pts
+                    .get(at)
+                    .ok_or(defect("a setback patch's net"))?;
+                let [a, z] = walls.map(|r| r.ok_or(defect("a rail of the fill")));
+                let (a, z) = (a?, z?);
+                if !a.convex_with(&z) {
+                    continue;
+                }
+                for r in [a, z] {
+                    let wall = r.wall.to_array();
+                    let add = |k: usize| map.adds.get(k).and_then(|a| a.get(at)).copied();
+                    // the height's homogeneous part at `x`: sum over c of wall_c times the
+                    // coordinate
+                    let part = |x: &[f64]| -> f64 {
+                        let mut s = 0.0;
+                        for (cw, &w) in wall.iter().enumerate() {
+                            for k in 0..count {
+                                let xk = x.get(cw * count + k).copied().unwrap_or(0.0);
+                                s += w * add(k).unwrap_or(0.0) * xk;
+                            }
+                        }
+                        s
+                    };
+                    let fixed = wall.iter().zip(h).map(|(w, x)| w * x).sum::<f64>();
+                    c.extend(directions.iter().map(|d| part(d)));
+                    let base = r.wall.dot(r.point - Point3::ORIGIN);
+                    b.push(h[3] * base - fixed - part(origin));
+                }
+            }
+        }
+    }
+    Ok((c, b))
 }
 
 /// The places in a setback patch's net, of degree `q` along its side, that the conditions put

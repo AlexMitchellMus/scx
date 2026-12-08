@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-881065dab42020fe",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_edge_on_a_tube_is_the_roll_overs_concave_chain",
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_round_on_a_tube_with_its_seam_elsewhere_rolls_over_the_root_rounds",
+    "solidcore-ops/tests/tangent_rollover.rs::the_chain_is_taken_off_a_seam_only_where_the_round_has_no_whole_section_there"
+  ],
+  "records": "bodies/854ffada15cf1e3a.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

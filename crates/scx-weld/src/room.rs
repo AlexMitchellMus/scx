@@ -17,6 +17,7 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
@@ -150,53 +151,11 @@ pub(crate) fn room(
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             continue;
         };
-        let rel = |p: Point3| p - strip.start;
-        let (mut lo, mut hi) = (interval.min(), interval.max());
-        // A NURBS trim proved a line ([`Curve::line_within`], within the approximation
-        // tolerance: the strong convex hull property) is read as that line, by distance from
-        // its start (an exporter writes a flat face's trims so, as the pin reads them).
-        let line = match curve {
-            Curve::Line(l) => Some(*l),
-            Curve::Nurbs(_) => curve
-                .line_within(*interval, strip.approx)
-                .and_then(|(a, d)| {
-                    let len = (curve.point(hi) - a).length();
-                    (lo, hi) = (0.0, len);
-                    Line::new(a, d).ok()
-                }),
-            _ => None,
-        };
-        let (s, w) = match (line, curve) {
-            (Some(l), _) => {
-                let o = rel(l.origin());
-                let d = l.direction();
-                (
-                    Wave::Linear {
-                        k: o.dot(strip.along),
-                        a: d.dot(strip.along),
-                    },
-                    Wave::Linear {
-                        k: o.dot(strip.into),
-                        a: d.dot(strip.into),
-                    },
-                )
-            }
-            (None, Curve::Circle(c)) => {
-                let r = c.radius().mm();
-                conic(c.frame(), r, r * c.sense().sign(), strip)
-            }
-            (None, Curve::Ellipse(e)) => conic(
-                e.frame(),
-                e.semi_x().mm(),
-                e.semi_y().mm() * e.sense().sign(),
-                strip,
-            ),
-            _ => {
-                return Err(BeadError::Unsupported(BeadUnsupported::TrimKind {
-                    face: face.id(),
-                    edge: edge.id(),
-                }));
-            }
+        let Some((line, s, w, lo, hi)) = waves(curve, *interval, strip) else {
+            return Err(BeadError::Unsupported(BeadUnsupported::TrimKind {
+                face: face.id(),
+                edge: edge.id(),
+            }));
         };
         cuts.clear();
         cuts.push(lo);
@@ -253,6 +212,95 @@ pub(crate) fn room(
         }
     }
     Ok(room)
+}
+
+/// A trim's line where it is one, its `s` and `w` (the module docs) and its interval
+/// `[lo, hi]` on them, or `None` for a trim that is not a line, a circle or an ellipse.
+/// A NURBS trim proved a line ([`Curve::line_within`], within the approximation tolerance:
+/// the strong convex hull property) is read as that line, by distance from its start (an
+/// exporter writes a flat face's trims so, as the pin reads them).
+fn waves(
+    curve: &Curve,
+    interval: Extent1d,
+    strip: &Strip,
+) -> Option<(Option<Line>, Wave, Wave, f64, f64)> {
+    let rel = |p: Point3| p - strip.start;
+    let (mut lo, mut hi) = (interval.min(), interval.max());
+    let line = match curve {
+        Curve::Line(l) => Some(*l),
+        Curve::Nurbs(_) => curve
+            .line_within(interval, strip.approx)
+            .and_then(|(a, d)| {
+                let len = (curve.point(hi) - a).length();
+                (lo, hi) = (0.0, len);
+                Line::new(a, d).ok()
+            }),
+        _ => None,
+    };
+    let (s, w) = match (line, curve) {
+        (Some(l), _) => {
+            let o = rel(l.origin());
+            let d = l.direction();
+            (
+                Wave::Linear {
+                    k: o.dot(strip.along),
+                    a: d.dot(strip.along),
+                },
+                Wave::Linear {
+                    k: o.dot(strip.into),
+                    a: d.dot(strip.into),
+                },
+            )
+        }
+        (None, Curve::Circle(c)) => {
+            let r = c.radius().mm();
+            conic(c.frame(), r, r * c.sense().sign(), strip)
+        }
+        (None, Curve::Ellipse(e)) => conic(
+            e.frame(),
+            e.semi_x().mm(),
+            e.semi_y().mm() * e.sense().sign(),
+            strip,
+        ),
+        _ => return None,
+    };
+    Some((line, s, w, lo, hi))
+}
+
+/// Where the trims of `face` meet the joint line `strip.start + s strip.along` in the face's
+/// plane, as values of `s`, in closed form (the pin's `stretches_on` reads 65 stations for
+/// them, #27265): the roots of each trim's `w`, and each trim end within the zone of the
+/// line (a vertex on it, or a trim along it). `None` where a trim is not a line, a circle or
+/// an ellipse.
+///
+/// # Errors
+///
+/// [`BeadError::Exhausted`], one unit per trim read.
+pub(crate) fn crossings(
+    face: Face<'_>,
+    strip: &Strip,
+    budget: &mut Budget,
+) -> Result<Option<Vec<f64>>, BeadError> {
+    let mut out = Vec::new();
+    let mut roots = Vec::new();
+    for u in face.uses() {
+        budget.charge(1)?;
+        let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+            continue;
+        };
+        let Some((_, s, w, lo, hi)) = waves(curve, *interval, strip) else {
+            return Ok(None);
+        };
+        roots.clear();
+        w.roots(0.0, lo, hi, &mut roots);
+        for t in [lo, hi] {
+            if w.at(t).abs() <= strip.zone {
+                roots.push(t);
+            }
+        }
+        out.extend(roots.iter().map(|&t| s.at(t)));
+    }
+    Ok(Some(out))
 }
 
 /// `s` and `w` of the conic `centre + rx cos t x + ry sin t y` over `frame`.

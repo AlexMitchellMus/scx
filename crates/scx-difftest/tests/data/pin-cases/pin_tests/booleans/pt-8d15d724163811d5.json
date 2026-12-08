@@ -1,0 +1,37 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b2"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-8d15d724163811d5",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/bead.rs::a_sagitta_too_large_for_several_joints_is_refused_with_the_smallest_fit",
+    "solidcore-ops/tests/bead.rs::one_call_lays_beads_on_two_bodies_and_leaves_both"
+  ],
+  "records": "bodies/b8fc6a8e931a2016.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
