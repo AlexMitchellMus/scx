@@ -61703,6 +61703,15 @@ sampled: none. retries: none. slow-downs: none (work removed). solidcore bugs: n
 - Cost, instruction counts (`perf stat`, import + build of SolidCraft's two traced files): the cone file went from 8.42e9 to 9.17e7. The B-spline file went from 5.76e10 to 5.40e10 (-6%). Its remaining time is elsewhere (pcurve fits), not in these gaps. Added work: one more `Jet2` evaluation per point and piece on cones whose curve has a plane through the axis, and a second source on cancelling conics only.
 - sampled: none. retries: none. slow-downs: the extra cone-plane evaluation per point/piece (above; net faster on the traced files). solidcore bugs: none. pin-shape: none.
 
+## ledger-taper-1 slice 1 as built (12-06, area-ledger-taper1-1): PF2037, angle 0 is the straight extrusion
+
+- Pin: `solidcore-sweep` `sweep::extrude::extrude` takes `draft: Option<Draft>`; the ops edge passes `None` for `draft == 0.0`, and no draft goes to `create_linear_sweep` (no corner rule, no reading of a cubic as its chord).
+- scx before: `scx_taper::extrude` at angle 0 ran the drafted build (a region with a cubic took the `DraftWall` route at slope 0). On the drafted G1-spline L-step the blend after it then met a procedural wall and refused `ConcaveNxN{Faces}`; the straight route builds (PF2037). The rig already routed draft 0 to `scx_make::extrude`; direct callers of `scx_taper::extrude` (SolidCraft's swap) did not.
+- Port: `scx_taper::extrude` with `angle == 0.0` (either zero) returns `scx_make::extrude` of the region as given, its faces as `TaperFaces` (one end cap, no corners). Its error is the new typed `TaperError::Straight(MakeError)`, kind and name delegated. The resolution and span checks run first as before.
+- Mapping: `sweep::extrude::extrude` (draft `None` branch) -> `scx_taper::extrude::straight` (whole; ledger row note).
+- Tests: scx-taper `general::at_angle_zero_the_taper_is_the_straight_extrusion` (new): the L-step at 0 and -0 under all three corner rules gives `scx_make::extrude`'s walls and face count, no `DraftWall` face, one end, and volume `A h` with `A` in closed form (shoelace plus the cubic's exact Gauss-Legendre term). Removed: none. The rig has no angle-0 call into scx_taper, so t_rig cannot change.
+- Cost: the angle-0 call now runs the straight extrusion instead of the drafted build: less work; not measured.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## ledger-local-4 slice 2 as built (12-08, area-ledger-local4-2): the feature's own patch (PF1184 rest)
 
 - Pin -> scx: `feature_executive::build_patch` on the feature B-rep with `ExtendSurface` (`ext_surface_rebuild` with the feature's faces as the neighbours) -> `scx_local::defeature::own_closed`. Every other face of the feature's piece is deleted (`delete_by`, `Rebuild::Extend`), so the feature's faces run on to close the gap. The reach is the feature's, or the pin's automatic `feat_ext_dist` over the same loops.
