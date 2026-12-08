@@ -68,6 +68,18 @@
 //!   each new plane, and the wall between them, ruled along the normal as the pin rules it,
 //!   is the elliptic cylinder over them, the procedural extrusion of one rail onto the other
 //!   (exact, its rims' and seam's pcurves closed form), its seam a new edge as a band's.
+//!   Two faces of one sphere or one cone split by a circle about its axis (PF2020) step the
+//!   same way: the rails are the circle moved along the old surface's normal onto each new
+//!   surface (scaled about the sphere's centre, carried along the cone's normal lines), and
+//!   the wall between the two coaxial rails is the cone through them (a plane annulus for
+//!   rails in one plane, a sphere's great circle), exactly the pin's ruled wall, its seam a
+//!   new edge as a band's.
+//!
+//! - Or the edge is a ruling between two pieces of one cylinder (its side split along its
+//!   rulings, PF2018), each read by its tangent plane along the ruling; the new surfaces are
+//!   coaxial cylinders, so those planes stay parallel and the wall between the two rulings is
+//!   the radial plane strip. A disk piece's split line whose ends lie on side pieces of one
+//!   cylinder ends in the ruling where its plane wall meets that cylinder.
 //!
 //! - Or the edge is an open arc of a circle in the two faces' plane, both faces planes before
 //!   and after (an imprinted circle crossing a block's edge, PF1944). The pin rules its wall
@@ -105,7 +117,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, Extrusion, Plane, Procedural, Surface};
+use scx_surface::{Cone, Cylinder, Extrusion, Plane, Procedural, Sphere, Surface};
 
 use super::flip::{meet, place, plane, rewire};
 use super::{Work, absent};
@@ -186,6 +198,12 @@ enum RingWall {
     /// pin's own wall (`create_step_wall`, `create_ruled_surface` between the two rails),
     /// exactly the cylinder over the curve, closed across its seam with the rails' period.
     Ruled,
+    /// The cone between two coaxial circles of different radii on parallel planes (sphere or
+    /// cone faces, each circle the old one moved along the surface's normal): the first
+    /// rail's frame, its radius and the half-angle along the frame's z. The pin's ruled wall
+    /// between the two rails is exactly this cone (both rails on the normal lines through the
+    /// old circle, which meet the axis at one point).
+    Cone(Frame, Length, f64),
 }
 
 impl Ring {
@@ -848,6 +866,10 @@ impl Work<'_, '_> {
                 Surface::Cylinder(c),
                 Surface::Cylinder(d),
             ) => self.ring_on_cylinders(circle, [a, b], [c, d]),
+            (Surface::Sphere(_), Surface::Sphere(_), Surface::Sphere(_), Surface::Sphere(_))
+            | (Surface::Cone(_), Surface::Cone(_), Surface::Cone(_), Surface::Cone(_)) => {
+                self.ring_on_revolved(circle, [&o0, &o1], [n0, n1])
+            }
             _ => None,
         };
         self.ring_of(e, [f0, f1], v, interval, made)
@@ -999,6 +1021,126 @@ impl Work<'_, '_> {
                 .map(Curve::Circle)
         };
         Some(([rail(new[0])?, rail(new[1])?], RingWall::Annulus(frame)))
+    }
+
+    /// A ring between faces of one sphere or one cone (old surfaces `old`, new `new`, each new
+    /// one concentric or coaxial and parallel to the old) on a circle about its axis (PF2020):
+    /// the circle moved along the old surface's normal onto each new one, and the wall
+    /// between the two coaxial rails: the cone through them, the plane annulus where they lie
+    /// in one plane (a sphere's great circle), or the cylinder where they are of one radius.
+    /// `None` where the old faces are not one surface, the circle is not about its axis, or
+    /// the rails are one circle.
+    fn ring_on_revolved(
+        &self,
+        circle: &Circle,
+        old: [&Surface; 2],
+        new: [&Surface; 2],
+    ) -> Option<([Curve; 2], RingWall)> {
+        let one = match (old[0], old[1]) {
+            (Surface::Sphere(a), Surface::Sphere(b)) => self.one_sphere(a, b),
+            (Surface::Cone(a), Surface::Cone(b)) => self.one_cone(a, b),
+            _ => false,
+        };
+        if !one {
+            return None;
+        }
+        let rails = [
+            self.normal_rail(circle, old[0], new[0])?,
+            self.normal_rail(circle, old[1], new[1])?,
+        ];
+        let (fa, fb) = (*rails[0].frame(), *rails[1].frame());
+        let dh = (fb.origin() - fa.origin()).dot(*fa.z());
+        let dr = rails[1].radius().mm() - rails[0].radius().mm();
+        let wall = if dh.abs() <= self.tol {
+            if dr.abs() <= self.tol {
+                return None;
+            }
+            RingWall::Annulus(fa)
+        } else if dr.abs() <= self.tol {
+            RingWall::Band(fa, rails[0].radius())
+        } else {
+            RingWall::Cone(fa, rails[0].radius(), scx_num::fmath::atan(dr / dh))
+        };
+        Some((rails.map(Curve::Circle), wall))
+    }
+
+    /// Whether the spheres `a` and `b` are one sphere: one centre, radius and sense.
+    fn one_sphere(&self, a: &Sphere, b: &Sphere) -> bool {
+        a.frame().origin().distance(b.frame().origin()) <= self.tol
+            && (a.radius().mm() - b.radius().mm()).abs() <= self.tol
+            && a.sense() == b.sense()
+    }
+
+    /// Whether the cones `a` and `b` are one cone: one axis and apex, and one slope and
+    /// side of normal along it.
+    fn one_cone(&self, a: &Cone, b: &Cone) -> bool {
+        // Each cone's own axis `Z` (its frame's z in its sense, D14), along which its radius
+        // grows by its slope; the same cone run the other way has the slope negated.
+        let za = *a.frame().z() * a.sense().sign();
+        let zb = *b.frame().z() * b.sense().sign();
+        let reach =
+            a.radius().mm() + b.radius().mm() + a.frame().origin().distance(b.frame().origin());
+        za.cross(zb).length() * reach <= self.tol
+            && a.pole().point.distance(b.pole().point) <= self.tol
+            && (a.slope() * za.dot(zb) - b.slope()).abs() * reach <= self.tol
+            && a.sense() == b.sense()
+    }
+
+    /// The circle `circle` on the sphere or cone `old` moved along its normal onto `new`, the
+    /// same surface kind about the same axis (an offset): the sphere's circle scaled about the
+    /// centre, the cone's carried along the normal lines through it (they lie in the circle's
+    /// meridian planes), closed form. `None` where the circle is not about the surface's
+    /// axis, or the new circle would have no radius.
+    fn normal_rail(&self, circle: &Circle, old: &Surface, new: &Surface) -> Option<Circle> {
+        let frame = *circle.frame();
+        let r = circle.radius().mm();
+        let (centre, radius) = match (old, new) {
+            (Surface::Sphere(a), Surface::Sphere(b)) => {
+                let o = a.frame().origin();
+                let off = frame.origin() - o;
+                if off.cross(*frame.z()).length() > self.tol
+                    || b.frame().origin().distance(o) > self.tol
+                {
+                    return None;
+                }
+                let s = b.radius().mm() / a.radius().mm();
+                (o + off * s, r * s)
+            }
+            (Surface::Cone(a), Surface::Cone(b)) => {
+                let o = a.frame().origin();
+                // The cone's own axis `Z` (its frame's z in its sense, D14).
+                let za = *a.frame().z() * a.sense().sign();
+                let off = frame.origin() - o;
+                let reach = r + off.length();
+                if frame.z().cross(za).length() * reach > self.tol
+                    || off.cross(za).length() > self.tol
+                {
+                    return None;
+                }
+                // The old unit normal in the circle's meridian plane, along the radial
+                // direction and `Z`: `s (D - k Z) sign(rho)` up to length (`Cone::normal`'s
+                // `s D - k z`, in the cone's own axes).
+                let rho = a.radius().mm() + a.slope() * off.dot(za);
+                let side = a.sense().sign() * rho.signum() / scx_num::fmath::hypot(1.0, a.slope());
+                let (nd, nz) = (side, -a.slope() * side);
+                // Moved by `d` along it onto the new cone, radius `r_b + k_b v` at height
+                // `v` along the new cone's own axis.
+                let zb = *b.frame().z() * b.sense().sign();
+                let vb = (frame.origin() - b.frame().origin()).dot(zb);
+                let den = nd - b.slope() * nz * za.dot(zb);
+                if den.abs() <= f64::EPSILON {
+                    return None;
+                }
+                let d = (b.radius().mm() + b.slope() * vb - r) / den;
+                (frame.origin() + za * (nz * d), r + nd * d)
+            }
+            _ => return None,
+        };
+        if radius <= self.tol {
+            return None;
+        }
+        let at = Frame::new(centre, *frame.z(), *frame.x())?;
+        Circle::new(at, Length::from_mm(radius), circle.sense()).ok()
     }
 
     /// The plane a straight step reads for surface `s` along the old edge `at`: a plane's
@@ -1829,6 +1971,37 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
                 use_of(seam, Sense::Reversed),
             ];
             draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
+        }
+        RingWall::Cone(frame, radius, half_angle) => {
+            // The seam: a ruling from the vertex to the new one, at the period's start, as a
+            // band's. The cone faces the loop's normal: its sense flips the normal, with the
+            // half-angle negated to keep the same cone.
+            let seam = draft.add_edge(EdgeGeom::new(segment(high, low, s.edge)?, [r.v, w]))?;
+            draft.derive(seam, Origin::Vertex(r.v)).map_err(lineage)?;
+            let out = high - frame.origin();
+            let at =
+                Frame::new(frame.origin(), *frame.z(), out).ok_or_else(|| absent(s.edge.into()))?;
+            let cone =
+                Cone::new(at, radius, half_angle, Sense::Forward).map_err(LocalDefect::Surface)?;
+            let facing = cone
+                .normal(Point2::new(0.0, 0.0))
+                .is_some_and(|n| n.dot(normal) > 0.0);
+            let cone = if facing {
+                cone
+            } else {
+                Cone::new(at, radius, -half_angle, Sense::Reversed).map_err(LocalDefect::Surface)?
+            };
+            let uses = vec![
+                use_of(s.edge, s0.reversed()),
+                use_of(seam, Sense::Forward),
+                use_of(rail, s1.reversed()),
+                use_of(seam, Sense::Reversed),
+            ];
+            draft.add_face(FaceRecord::new(
+                Surface::Cone(cone),
+                sides_of,
+                vec![LoopRecord::new(uses)],
+            ))?
         }
         RingWall::Ruled => {
             // The seam as a slid wall's; the wall the ruled net between the rails

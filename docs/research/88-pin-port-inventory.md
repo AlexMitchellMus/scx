@@ -61150,3 +61150,30 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - sampled: none. retries: none. slow-downs: none expected: refused cases add one coaxial test per
   pair of cylinder supports, closed form; op cost vs the pin not measured.
 - solidcore bugs: none. pin-shape: none.
+## ledger-offset-41 port slice 2 as built (12-06): PF2020 ring steps between pieces of a sphere or a cone
+
+- Cause: `replace::step::ring_step` had arms for planes (and torus crests) and for cylinders
+  only. A sphere split by a circle (r5 imprinted by z > 2) refused every move
+  `TopologyChanges` (0/4), and a cone split by a circle (r5 -> r2 over 10, cut at z = 5) refused
+  `ConePastApex` (0/4: with no step, the vertex was placed where the two parallel cones
+  "meet"). The pin builds all eight.
+- Built: `Work::ring_on_revolved`: two pieces of one sphere (`one_sphere`) or one cone
+  (`one_cone`: one axis, apex, slope along it and sense) on a circle about the axis; each rail
+  is the circle moved along the old normal onto the new surface (`normal_rail`: the sphere's
+  scaled about the centre, the cone's carried along the normal lines in the meridian plane,
+  closed form); the wall between the two coaxial rails is the cone through them
+  (`RingWall::Cone`, built with a seam ruling as a band is, its sense set from the loop's
+  normal), or the plane annulus (rails in one plane: a sphere's great circle) or a cylinder
+  (rails of one radius). This is exactly the pin's ruled wall between the two offset circles.
+- Pin -> scx: `is_step_across_edge` (sphere and cone rings) -> `step::Work::ring_step` /
+  `ring_on_revolved`, still partial (PF2019 notched cylinder side left); `create_step_wall` ->
+  `step::build_ring` (`RingWall::Cone`), still partial.
+- Cases (truth = closed form; pin probe 12-08): sphere cap (solid angle 0.3) +-1:
+  637.952748189 / 446.943914851, rest 790.424711643 / 344.737433854 (two ball sectors), all
+  four built at the closed form; cone top piece +-1 511.798923870 / 332.661181415 (Pappus over
+  the meridian polygon), bottom piece 568.852857595 / 288.801936835, all four built.
+- Tests: offset_step_walls `a_ring_step_between_pieces_of_a_sphere_is_built`,
+  `a_ring_step_between_pieces_of_a_cone_is_built`. None removed.
+- sampled: none. retries: none. slow-downs: none expected: refused cases add one closed-form
+  test per closed circle between sphere or cone pieces; op cost vs the pin not measured.
+- solidcore bugs: none. pin-shape: none.
