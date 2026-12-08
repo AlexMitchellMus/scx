@@ -1,7 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 // Ported from solidcore `.../eval/forms_view_queries/native_face/enclosure.rs` (pin ba1011fe0d,
-// #26471). Changes: see the parent module. `curve_clear` comes with the trim clearance proof
-// (PF2163).
+// #26471). Changes: see the parent module.
 //! Outward bounds for trim and native join certificates: Bernstein extraction of a knot span
 //! by the interval blossom, applied once per control line, and a chart span's bounds over a
 //! parameter box evaluated directly from the stored net.
@@ -9,8 +8,39 @@
 use scx_num::budget::Budget;
 use scx_num::interval::Ivl;
 
+use super::bernstein::halve_curve;
 use super::prepare::TensorNet;
-use super::{Control, Homogeneous, MAX_CONTROLS, MAX_DEGREE, Result, bad, ivl, spend, zip};
+use super::{
+    Control, Homogeneous, MAX_CONTROLS, MAX_DEGREE, Result, bad, disjoint, ivl, spend, zip,
+};
+
+/// Whether an enclosed trim certainly misses the closed `rect` (left, bottom, right, top in
+/// uv), halving it up to 12 times.
+pub(super) fn curve_clear(
+    controls: &[Control],
+    rect: [f64; 4],
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<bool> {
+    spend(budget, controls.len())?;
+    let mut bounds: Option<[Ivl; 2]> = None;
+    for &[x, y, _, w] in controls {
+        let p = [x.div_ulp(w), y.div_ulp(w)];
+        if w.lo <= 0.0 || p.iter().any(|v| !v.is_finite()) {
+            return Err(bad("unresolved Form trim clearance bound"));
+        }
+        bounds = Some(bounds.map_or(p, |old| zip(old, p, Ivl::hull)));
+    }
+    let [x, y] = bounds.ok_or_else(|| bad("empty Form trim clearance bound"))?;
+    if disjoint([x.lo, y.lo, x.hi, y.hi], rect) {
+        return Ok(true);
+    }
+    if depth >= 12 || (rect[0] <= x.lo && x.hi <= rect[2] && rect[1] <= y.lo && y.hi <= rect[3]) {
+        return Ok(false);
+    }
+    let [a, b] = halve_curve(controls, budget)?;
+    Ok(curve_clear(&a, rect, budget, depth + 1)? && curve_clear(&b, rect, budget, depth + 1)?)
+}
 
 /// A closed rectangle inside one non-empty knot span of the net. De Boor's algorithm runs
 /// directly on the stored coefficients over the whole parameter interval, so every discarded

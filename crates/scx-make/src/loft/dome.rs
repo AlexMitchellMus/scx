@@ -108,6 +108,7 @@ pub fn loft_to_point_tangent(
     );
     cx.scratch.note_charged(budget.used());
     let plan = plan?;
+    plan.owe(cx);
     // Several walls are not refused: the module doc proves that they meet
     // only along the shared rulings and at the apex (PF1047).
     let wall = dome(&plan, apex)?;
