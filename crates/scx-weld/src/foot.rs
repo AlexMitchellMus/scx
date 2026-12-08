@@ -764,7 +764,7 @@ pub(crate) fn bead_between(
     run: &BeadRun,
     cuts: &[WallCut],
     carry: [f64; 2],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let zone = cx.doc.resolution().zone();
     let mut budget = cx.budget();
@@ -776,11 +776,79 @@ pub(crate) fn bead_between(
     joint.cuts = cuts.to_vec();
     let plan = joint.plan(run);
     joint.within.clone_from(&plan.within);
-    joint
-        .check(sagitta, &plan, true, &mut budget, cx)
-        .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
+    if let Err(refused) = joint.check(sagitta, &plan, true, &mut budget, cx) {
+        // a toe off its flat face over a round (an edge break, a bend): carried over it where
+        // nothing else shapes the bead (a flat crown, a whole run with square ends, no wall
+        // cut, not carried past a mitre); where the carry declines, the refusal. This is the
+        // pin's own retry after the foot blend's toes are refused (`beads_together` then
+        // `carried_beads`, #27217, RD83): recorded owed `Owed::PinRetry` where it builds. An
+        // error of the carry itself is this call's
+        let toe_off = matches!(
+            refused,
+            BeadError::Refused(BeadRefusal::ToeOffFace { .. } | BeadRefusal::LegPastFace { .. })
+        );
+        let plain = crown == Crown::Flat && run.is_whole() && cuts.is_empty() && carry == [0.0; 2];
+        if toe_off && plain {
+            let into = joint.ways_in(&mut budget, cx)?;
+            if let Some(bead) =
+                carried_between(parts, faces, l, into, curve, interval, cx, &mut budget)?
+            {
+                cx.scratch.owe(Owed::PinRetry, None);
+                return Ok(bead);
+            }
+        }
+        return Err(joint.ends_at_fit(refused, sagitta, &plan, &mut budget, cx));
+    }
     cx.stop.check()?;
     joint.build_carried(carry, sagitta, &plan, &mut budget, cx)
+}
+
+/// The bead between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along the straight
+/// `curve` over `interval`, a toe carried over the round its flat face runs on into
+/// ([`crate::carry::carried`]), each face's room read in closed form along its way in
+/// `into` ([`crate::carry::side_room`]). `None` where the joint is not straight between two
+/// planes or the carry does not apply.
+#[allow(clippy::too_many_arguments)]
+fn carried_between(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    legs: [Length; 2],
+    into: [Vec3; 2],
+    curve: &Curve,
+    interval: Extent1d,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Option<Bead>, BeadError> {
+    let approx = cx.doc.resolution().approx().mm();
+    let Some((start, _)) = curve.line_within(interval, approx) else {
+        return Ok(None);
+    };
+    let Some((len, along)) = (curve.point(interval.max()) - start).length_and_unit() else {
+        return Ok(None);
+    };
+    let along = along.as_vec();
+    let mut sides = Vec::with_capacity(2);
+    for ((body, id), (way, leg)) in parts.into_iter().zip(faces).zip(into.into_iter().zip(legs)) {
+        let Some(face) = body.face(id) else {
+            return Ok(None);
+        };
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            return Ok(None);
+        }
+        let ends = (start, along, len);
+        let room = crate::carry::side_room(body, id, ends, (way, leg.mm()), legs, budget, cx)?;
+        sides.push(crate::carry::CarrySide {
+            body,
+            face: id,
+            into: way,
+            leg: leg.mm(),
+            room,
+        });
+    }
+    let Ok(sides) = <[_; 2]>::try_from(sides) else {
+        return Ok(None);
+    };
+    crate::carry::carried(sides, start, along, len, cx, budget)
 }
 
 /// Whether `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` meet along `curve` over
@@ -1100,6 +1168,24 @@ impl Joint<'_> {
         let j = self.curve.jet::<1>(t, Approach::Above);
         let [d] = j.d;
         Some((j.point, d.normalized()?.as_vec()))
+    }
+
+    /// Each support's unit way into its face from the joint's middle, square to the joint,
+    /// on the side [`Joint::read_sides`] read (as [`faces_angle`] reads them).
+    fn ways_in(&self, budget: &mut Budget, cx: &Cx<'_>) -> Result<[Vec3; 2], BeadError> {
+        let zone = cx.doc.resolution().zone().mm();
+        let (root, tangent) = self
+            .root_at(0.5 * (self.lo + self.hi))
+            .ok_or(BeadError::Refused(BeadRefusal::JointCurve))?;
+        let (_, a, _) = self.read_support(0, root, tangent, None, zone, budget, cx)?;
+        let (_, b, _) = self.read_support(1, root, tangent, None, zone, budget, cx)?;
+        let [s1, s2] = self.supports.each_ref().map(|s| s.side);
+        let unit = |v: Vec3| {
+            v.normalized()
+                .map(scx_num::vector3d::UnitVec3::as_vec)
+                .ok_or(BeadError::Defect(BeadDefect::Station))
+        };
+        Ok([unit(a * s1)?, unit(b * s2)?])
     }
 
     /// Support `i`'s toe at the leg `z`, from the joint's direction into its face and then

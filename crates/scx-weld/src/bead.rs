@@ -439,7 +439,17 @@ pub(crate) fn bead_cut(
         );
     }
     let legs = section.legs();
-    for (side, leg) in [&first, &second].into_iter().zip(legs) {
+    // the first leg past its face, and each side's room (read up to that side)
+    let mut past: Option<BeadError> = None;
+    let mut rooms = [f64::INFINITY; 2];
+    // a leg past its flat face where the face runs on over a round is carried over it where
+    // nothing else shapes the bead (a flat crown, no wall cut, not carried past a mitre; the
+    // run is whole here): then the other side's room is read too
+    let plain = crown == Crown::Flat && cuts.is_empty() && carry == [0.0; 2];
+    for ((side, leg), space_of) in [&first, &second].into_iter().zip(legs).zip(&mut rooms) {
+        if past.is_some() && !plain {
+            break;
+        }
         cx.stop.check()?;
         let strip = Strip {
             start,
@@ -466,13 +476,33 @@ pub(crate) fn bead_cut(
                 space = room(&faces, chain, &strip, cuts, &mut budget)?;
             }
         }
-        if leg.mm() > space + zone.mm() {
-            return Err(refused(BeadRefusal::LegPastFace {
+        *space_of = space;
+        if leg.mm() > space + zone.mm() && past.is_none() {
+            past = Some(refused(BeadRefusal::LegPastFace {
                 face: side.face,
                 leg,
                 room: Length::from_mm(space),
             }));
         }
+    }
+    if let Some(past) = past {
+        // carried over the round, chosen from the closed-form room and the round's own
+        // surface, not after a failed build (the pin's `carried_beads`, #27217)
+        if plain {
+            let sides = [(&first, legs[0], rooms[0]), (&second, legs[1], rooms[1])].map(
+                |(s, leg, room)| crate::carry::CarrySide {
+                    body,
+                    face: s.face,
+                    into: s.into,
+                    leg: leg.mm(),
+                    room,
+                },
+            );
+            if let Some(bead) = crate::carry::carried(sides, start, along, len, cx, &mut budget)? {
+                return Ok(bead);
+            }
+        }
+        return Err(past);
     }
     cx.stop.check()?;
     // carried past the joint along its line (a mitre): the same section, from `carry[0]`
