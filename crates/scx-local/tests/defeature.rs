@@ -968,6 +968,66 @@ fn a_hole_under_a_curved_top_runs_on_there_and_is_capped_below() {
 }
 
 #[test]
+fn a_bore_under_a_cone_capped_at_its_top_loop_is_its_plug() {
+    // PF2113. A disc of revolution about `z`: radius 10, a bore of radius 2, the bottom flat at
+    // 0, the top a cone from z 5 at the rim to z 8 at the bore. The bore's top loop lies on the
+    // cone (a whole loop of no plane face): capped, it is a new disc at z 8 over the plug of
+    // radius 2; the bottom loop run on drops the bottom's hole. Truth: 2 pi int_2^10 r h dr
+    // with h = 5 + 3 (10 - r) / 8 is 2 pi (240 + 56) = 592 pi, and the plug fills r < 2 up
+    // to z 8: 32 pi.
+    let pts = [(2.0, 0.0), (10.0, 0.0), (10.0, 5.0), (2.0, 8.0)];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let bore = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            x.max().x < 2.5 && x.max().z > 7.5 && x.min().z < 0.5
+        })
+        .unwrap()
+        .id();
+    let cone = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cone(_)))
+        .unwrap()
+        .id();
+    let flat = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().max().z < 0.5)
+        .unwrap()
+        .id();
+    let truth = PI * 592.0;
+    close(vol(&b), truth);
+    let (top, bottom) = (loop_edge(&b, bore, cone), loop_edge(&b, bore, flat));
+    let f = Feature::extended(vec![bore])
+        .loop_closed_by(top, Rebuild::PlanarCap)
+        .loop_closed_by(bottom, Rebuild::Extend);
+    let done = run(&b, &[f]).unwrap();
+    close(vol(&done.body), truth + 32.0 * PI);
+    assert_eq!(class(&done.body), Class::Solid);
+    // The rim, the flat, the cone and the new disc.
+    assert_eq!(done.body.faces().len(), 4);
+    full_clean(&done.body);
+}
+
+#[test]
 fn a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named() {
     let (b, h0, h1) = two_holes();
     let m_top = b

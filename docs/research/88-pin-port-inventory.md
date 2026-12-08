@@ -62312,6 +62312,98 @@ Stacked on ledger-surface-2 slice 4 (area-ledger-surface2-4, held for PF2061): i
 - Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## ledger-ssi-20 slice 3 as built (12-06, area-ledger-ssi20-3): the march ends on a proved crossing node, not a copy of it (PF2110)
+
+- Where the field path refuses at a tangency, the touch-end step proves the node a crossing and the march runs from the survey's seeds with that node among its own (`m.nodes`). A branch arriving at the touch end made its node with `made_node`, which looked only among the nodes made on the way: in the turned frame of the exact saddle `z = xy` on a floor, the arrival made a second crossing node 1e-15 from the proved one, and the answer had two nodes for one (the analytic floor on main, either order).
+- `made_node` now takes a crossing node already proved within `NEAR * tol` of the arrival as that node (its index among the crossing nodes, as the branches number them).
+- Test: `general::tests::tangent::the_march_ends_at_a_proved_crossing_node_without_making_another` (both frames, both orders, analytic floor: one crossing node at the origin, four branches from it to the rims).
+- No pin function moves (scx's own touch-end step, PF1102). Sampled: none. Retries: none. Slow-downs: one distance test per proved node at each crossing made (none or one node in every case seen).
+## area ledger-local-6 port slice 3 as built (12-06, area-ledger-local6-3): PF2072, NURBS hole walls in a rim round's mouths
+
+- What: `delete::mouths` (#23106, a rim round bitten or pierced by holes) read a hole's wall only when it was a `Surface::Cylinder`, so a hole whose wall is a NURBS cylinder (an app handing its walls over as NURBS, #24675's frustum drilled at x = 0.85) fell through to `MixedLoops`. Now `mouths::ring` first reads each NURBS face round the gap's cycles whose material lies outside its normal (a hole's wall) through `scx_surface::recognize` over its uv box, within the run's zone. A wall proved a cylinder is put in `work.wide` for the reading and the heal, so `bitten`, `pierced`, `two_pierced` and `pierce` see the cylinder through `work.surface_of`. If the route builds, the wall is written on that cylinder (`Plan::exact`, applied with `Plan::wide` but never reverted to its own surface). If the route does not build, the wall is taken back out of `work.wide` and the later routes see the NURBS face as before. This follows `replace::continued`, which writes a recognized plane in place of a NURBS neighbour.
+- Pin: the pin's patch build does not ask for the wall's surface type. scx's mouths route does, so scx reads the exact surface the wall stands for and its mouths are the analytic ones. The answer is the same face count and volume as the analytic hole (the test compares them).
+- Mapping: no new pin function; PF2072 is a dispatch gap in a ported path (the mouths route reached only analytic walls).
+- Tests: scx-local tests/delete.rs `a_rim_round_bitten_or_pierced_by_a_nurbs_hole_deleted_gives_the_sharp_rim` covers a bitten case (x 17, r 2) and a pierced case (x 19, r 0.8). Each is compared with the closed form SHARP - pi r^2 10 and with the analytic hole's face counts, and no NURBS face may remain. Without the fix it refuses `MixedLoops`. scx-offset tests/offset_plain_holes.rs `a_nurbs_hole_through_the_round_is_refused_until_the_delete_reads_its_wall` is flipped to `a_nurbs_hole_through_the_round_is_drilled_up_to_the_moved_top` (the #24675 closed form `moved_volume(0.85)`). That removal is on purpose: the refusal it pinned is fixed.
+- Cost (whole test, instructions:u, one pinned core, best of 3, without -> with the change): analytic bitten rim round 3240297990 -> 3241071172 (+0.02%); bitten reach 1279765812 -> 1279771763 (+0.0005%). The new NURBS test (both cases, NURBS and analytic bodies built and deleted twice each) runs 2753787767; before, it was refused. Added work with no NURBS wall: one pass over the cycles' faces. With a NURBS wall: one `recognize` per wall.
+- sampled: none (`recognize` proves the deviation within the zone). retries: none. slow-downs: the figures above. solidcore bugs: none. pin-shape: none.
+
+## area ledger-local-6 port slice 4 as built (12-06, area-ledger-local6-4): PF2113, a cap's gate takes the box certificates
+
+- What: a deletion that adds a cap (`Rebuild::PlanarCap` on a loop) refused `MeetsOtherFaces` for any other face whose box met the heal's, with no certificate. The certificates were held to closures, because the closures' certificates speak about a neighbour's growth. Found with PF1184: a disc of revolution with an axial bore under a cone top, the bore's top loop capped, was refused on the disc's outer rim (a cylinder r 10 whose box holds the bore's). Two of the certificates speak only of boxes, not of growth, and they now apply to caps too: a surface that keeps out of every box the heal adds to (`misses_boxes`: a plane, sphere or cylinder, incl. a cylinder wider than the boxes) and a face whose exact NURBS image keeps out patch by patch (`net_apart`). The cap lies in its loop's box, which the deleted faces' box holds, so a face apart from those boxes meets no cap. Faces so certified also leave the near list; any face still met refuses as before.
+- Pin: the pin builds the cap patch and never rejects it on a contact (`SmFeatureExecutive::ValidatePatch`); scx keeps the gate and certifies.
+- Mapping: no new pin function; PF2113 is a gate gap on a ported path.
+- Tests: scx-local tests/defeature.rs `a_bore_under_a_cone_capped_at_its_top_loop_is_its_plug` (top loop capped, bottom run on: closed form 592 pi + the plug 32 pi, 4 faces, Full check clean). Before the change it refused `MeetsOtherFaces` on the rim. None removed. Test gap: no test of a cap whose box-met face truly crosses it (still refused, by the same certificates' failing).
+- Cost: none on cases that built before (the new reads run only where a cap's gate would have refused).
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+## ledger-blend-78 port slice 1 as built (12-06): PF2075 slight crease on a closed chain refused by name
+
+- **Case.** pt-59fe (pin #17105/#17016, the r 1 foot round of a boss through a lofted hull). The
+  closed foot edge 34 (faces: hull top 10, boss 14) is traced from its middle; the hull rail leaves
+  face 10 across the loft joints 31 (onto 8) and 33 (onto 12) mid-run, and comes back onto 10 past
+  them on the far side of the seam vertex. The joints are not smooth: the faces' normals there part
+  by 6.27e-6 rad (1e-6 to 1.6e-5 along the joint), so the ball rolling over one swings by
+  r * theta = 6.27e-6 mm (tol 5e-6). That swing is within the body's zone.
+- **Ruling (12-08, coordinator, PF2075 option (a)).** A crease crossing is a roll-on crossing only
+  where r * theta <= zone; past it the ball's piece on the crease edge is PF2115 (tier L). (b), the
+  pieces meeting with the gap recorded as accuracy, is a raised tolerance and not allowed.
+- **Built.** `leave::iso::iso` reads an exact iso pcurve whatever the use's recorded bound (that
+  bound is the edge curve against the pcurve's image, inside the body's resolution; `offer` still
+  holds the crossing to the edge within bound + accuracy), so the crossing is certified. A crossing
+  read on the iso line across an edge that is not smooth is marked `Leave::slight`. On a closed chain
+  a slight leave that stays mid-run (an Overflow::Leaves) is refused as
+  `TraceError::CreaseOnClosed { gap, zone }` (`trace_crease_on_closed`, Unsupported) in place of
+  `trace_undecided`; the message says whether the swing is past the zone (PF2115) or within it.
+- **Left (PF2075 proper).** pt-59fe is within the zone, so by the ruling its route is the closed-chain
+  roll-on: one chained roll-on from end 1 once round the run (pieces on 12, on 10 across the seam
+  vertex 24, split there where the spine is not periodic, and on 8), the last ending at the run's own
+  end-0 crossing one period on (the pin's a3fee0f975 seam wrap), the end-0 leave crossed by that chain.
+  `trace::roll_on::chained` / `next_of` exclude the run itself today, so a one-link closed chain has no
+  target; that arm is the next slice. pt-59fe stays a parity gap (pin builds) until then.
+- **Mapping.** pin `fillet_geom::p3::seam_wrap_start`, `sorted_insert_index` (#17105): ledger rows
+  stay `replaced` (the plan's roll-on pieces carry the order); the closed-chain arm is open under PF2075.
+- **Census.** rig: fillets/every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain #3 unsupported -> refused (blend_dropping; the pin refuses it too). fillets_pin_tests: pt-59fe trace_undecided -> trace_crease_on_closed (still
+  unsupported, pin=built). No other row moved. pt-5cba (a closed
+  chain with a slight crossing that ends where its leave is taken) stays built: the refusal is only at
+  the mid-run Leaves site.
+- **Cost.** The refusal reads one edge reading per slight mid-run leave on a closed chain; nothing on
+  other plans. pt-59fe refuses later than on main (its trace now certifies the crossing): not measured
+  per op, see the slice report.
+- sampled: none. retries: none. slow-downs: pt-59fe's refusal runs further than main's (trace
+  completes; not measured). solidcore bugs: none. pin-shape: none.
+## check-rig port slice 1 as built (12-06): PF2058, the rig checks results as SolidCraft does
+
+SolidCraft refuses a feature whose result fails `scx_check::check` at `Scope::Full`, read by
+the swap's rule (definite finding fails; undecided, out of budget, or a non-manifold vertex
+alone passes with a warning). The rig (`t_rig`) ran no check, and most tests run
+`scx_check::contract`, which skips the curve, trim and surface shape tests.
+
+- `scx_rig::check` (new): `verdict` (`Scope::Full`, read by that rule) and `kind` (a
+  finding's kind with no entity: `CurveShape:InnerPoles`, `SurfaceFlaw:DegenerateRow`, ...).
+  Library code, so SolidCraft's adapter can read results the same way.
+- `t_rig`: one site, `checked`, runs on each of the case's result bodies a call made (not
+  intermediates, not bodies left as recorded), under `CHECK_BUDGET` 2^24. A failing result
+  lands the whole-case line `check-fails #<i> <op> <kinds> <row>[ operand-fails]`, ranked
+  between differs and refused; `CHECK_ROWS` names the row for each op and kinds.
+  `operand-fails` says an operand of the call fails a check of a same kind too (the pin's
+  inherited-check exemption is SolidCraft's, not modelled here). stderr's `rig: checks`
+  line is the census. The stability test does not check.
+- `rig_check_slow.txt`: 124 cases whose result check took 10 s or more (PF2126) or did not
+  finish in 12 minutes (PF2125: every-hole-top-rim-r1-curvature,
+  cov-patch-g1-fills-a-240-deg-window-in-a-cylinder, g4-blend-curve-meets-planes) are not
+  checked unless `SCX_RIG_SLOW=1` or `SCX_RIG_ONLY` names them. The check's budget does not
+  bound its time: no check ran out even at 2^24 units (per-part shares turn undecided), and
+  checks ran 400-700 s (PF2125).
+- Census (1031 result checks, before the slow list): 863 clean, 149 warned, 19 fail.
+  Failing: blend_dropping CurveShape:Kink x10 (18823 family, PF2117); boolean
+  CurveShape:StartPoles+TrimShape:Sharp x2 (threads 017, 027, PF2118); boolean
+  CurveShape:InnerPoles (05-holes 008, PF2054); boolean EdgesWithinCoincidence (307,
+  PF2119); blend_dropping VerticesWithinCoincidence (16654 drum rim, PF2120);
+  SurfaceFlaw:SidesOverlap (14283, PF2121); SurfaceFlaw:NearlySingular (22151, PF2122);
+  loft SurfaceFlaw:DegenerateRow (04-spline 007, PF2123); loft FacesCross+RadialOrder
+  (2570, PF2124). All blessed as check-fails lines.
+- Tests: scx-rig `check::tests` (kinds, verdict reading), `a_square_prism_passes_solidcraft_s_check_clean`.
+- retries: none. slow-downs: the rig test gains the checks (CI time in the slice report).
+  sampled: none. solidcore bugs: none. pin-shape: none.
 ## ledger-sweep-14 slice 2 as built (12-08, area-ledger-sweep14-2): a cone's wall slid aslant
 
 - **A cone against the extrusion of its own rim** (`scx_ssi::analytic::oblique::own_circle`, now Cylinder or Cone; `cone_axis`). A rim circle of radius `R` square to the cone's axis, extruded along `E` (`w` across the axis, `e_z` along it, slope `kappa`), meets the cone in the rim itself and a second plane conic: `t = 2R (kappa e_z - c . w) / D` with `D = |w|^2 - kappa^2 e_z^2`, centre `o + (2 R kappa e_z / D) E`, semi-diameters `(2 R |w| / D) E - R w^` and `R (z x w^)`. The two cross at the silhouette, `cos phi = kappa e_z / |w|`. Where `D` is zero or the slide has no silhouette (`|kappa e_z / |w|| >= 1`) the arm gives no answer and the old dispatch runs. The cylinder branch is unchanged (bit-identical: `kappa = 0`). Dispatch: a new `(Procedural, Cone)` arm in `analytic::mod`, falling back to `coaxial` as before.
@@ -62374,3 +62466,20 @@ The left parts of the `empty_lens` and step-wall rows were probed on the pin (30
 - Tests: `tests/plane_sections.rs` planar nets: a strip along a sphere's equator knot line, a plane with a gap along it, a plane holding the equator to its rim, a plane along a torus's knot lines; each both orders, `intersect` refused, `intersect_sampled` answered owing nothing, samples within the certificate of both exact surfaces, ends at the closed forms' ends.
 - Retries: none (the form step is the existing sampled-call step; no new step). Sampled: fewer (the planar-side `FittedForm`s). Slow-downs: the torus pair +6.5%, above (SD215). Solidcore bugs: `kraw-nan-row-dropped` added to docs/12 (PF2066's pin side, from slice 2).
 - Left: PF2111 (a rim tangency read as two branches 6e-8 long, alike before), PF2112 (sphere field over a plane net), PF2114 (up front).
+## ssi42 port slice 1 as built (12-06, area-ssi42-1): PF1578 the screw wall's uv-line pcurve
+
+**Pin.** `procedural_sweep::cylinder_section::intersect` (#23611) returns, with each helix where a screw wall meets a coaxial cylinder, the wall's iso line as its uv curve (`uv_iso_curve: true`), so the flank's trim is a two-point line; the pin's test `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices` (solidcore-ops sweep.rs) asserts at least two such trims.
+
+**Finding: already covered, no code change.** `scx_ssi::analytic::screw::screw_cylinder` gives the curve only (63 §4.2), and the writer's `scx_surface::pcurve_standing` turns it into the row's uv line through its procedural iso branch (PF1135): a `Curve2::Line` on the flank, not a fit. The traced cases reach it: the PF970 thread on the shank (flank against the runout cylinder, radius 3.3234..., one root, one helix per pair) and the #23611 grooved rod (radius 4.2). The pin's wall is its net, so its line is exact; scx's wall is the screw's definition, which the net follows within `Screw::approx` (the lift is approximated, the rotation exact), so the line lifts onto the helix within that and the use records it certified (`PcurveOnSurface`, 4.7098834e-6 here, the wall's bound plus 2e-14 rounding). That is the true gap between the helix and the wall, not a looser answer: claiming it exact would be wrong. The other screw cases the pin's section answers are the same in scx (straight-span profile, crossing angle, coaxial within 1e-3 tol, whole-turn cylinder); scx also takes walls of less than a turn (beyond-pin, PF19-a4).
+
+| pin | scx |
+|---|---|
+| `cylinder_section::intersect`'s `uv_iso_curve` per helix | `scx_surface::pcurve_standing` procedural iso branch (PF1135), on the writer's call; certified within the wall's bound |
+
+**Tests.** Pin `screw_sweep_meets_a_coaxial_cylinder_along_exact_helices`: its volume and helix parts were ported (`scx-make` `screw_boolean::a_grooved_rod_meets_the_flanks_along_exact_helices`); its straight-trim part is ported now in the same test (each flank use of a rod helix is a `Curve2::Line`, its recorded bound within the wall's, the line lifting onto the helix within it at 65 points; at least two). Also covered: `screw_boolean::a_knurled_cap_unites_with_its_inner_thread` (PF104 note). Removed: none.
+
+retries: none. sampled: none. slow-downs: none (test and docs only). solidcore bugs: none. pin-shape: none. Ledger: `cylinder_section::intersect` note extended.
+## ledger-ssi-20 slice 4 as built (12-06, area-ledger-ssi20-4): the ulp operations at underflow and overflow (PF2067, tests only)
+
+- Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
+- Behaviour unchanged (it was sound; the test pins it). No pin function moves. Sampled: none. Retries: none. Slow-downs: none (test only).

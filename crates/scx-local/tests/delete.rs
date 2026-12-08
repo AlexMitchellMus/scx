@@ -1267,6 +1267,68 @@ fn a_rim_round_bitten_by_a_hole_deleted_gives_the_sharp_rim_and_the_whole_mouth(
     }
 }
 
+/// A drill (a cylinder made by `scx_make`) with its side turned into the exact NURBS image of
+/// its own, pcurves fitted: a hole whose wall an app hands over as NURBS.
+fn nurbs_sided(drill: &Brep) -> Brep {
+    let side: Vec<FaceId> = drill
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let (mut budget, stop, d) = (Budget::unlimited(), Stop::new(), doc());
+    let mut e = drill.edit();
+    for &f in &side {
+        let face = drill.face(f).unwrap();
+        let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        e.face_mut(f).unwrap().surface =
+            Surface::Nurbs(std::sync::Arc::new(n).with_smooth_periods());
+    }
+    for &f in &side {
+        e.write_pcurves_fitting(f, &d, &mut budget, &stop).unwrap();
+    }
+    e.finish(&d).map_err(|u| u.cause).unwrap().0
+}
+
+#[test]
+fn a_rim_round_bitten_or_pierced_by_a_nurbs_hole_deleted_gives_the_sharp_rim() {
+    // PF2072: the hole's wall a NURBS cylinder (the exact image of the analytic one). The
+    // mouths read it as the cylinder it is proved to be (`scx_surface::recognize`) and the wall
+    // is written on that cylinder: the result is the analytic hole's, faces and volume.
+    let part = rim_rounded(2.0);
+    // Bitten (the top's rim cut back by the hole) and pierced (the hole inside the round).
+    for (cx, cy, r) in [(17.0, 0.0, 2.0), (19.0, 0.0, 0.8)] {
+        let f = Frame::new(
+            Point3::new(cx, cy, 50.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let hole = scx_make::cylinder(&f, mm(r), mm(11.0), &mut PlainCx::new().cx(&doc()))
+            .unwrap()
+            .body;
+        let analytic = combine(&part, &hole, BooleanOp::Subtract);
+        let body = combine(&part, &nurbs_sided(&hole), BooleanOp::Subtract);
+        assert_eq!(
+            body.faces()
+                .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                .count(),
+            1,
+            "the hole's wall is NURBS at {cx}"
+        );
+        let round = tori(&body);
+        let want = SHARP - std::f64::consts::PI * r * r * 10.0;
+        let done = healed(&body, &round, want);
+        let plain = healed(&analytic, &tori(&analytic), want);
+        assert_eq!(counts(&done.body), counts(&plain.body), "at {cx}");
+        assert!(
+            done.body
+                .faces()
+                .all(|f| !matches!(f.surface(), Surface::Nurbs(_))),
+            "the wall is written on its cylinder at {cx}"
+        );
+    }
+}
+
 #[test]
 fn a_bitten_rim_round_s_faces_grow_within_their_reach() {
     // The rim round bitten by a hole: the side grows 2 up to the sharp rim, the top out to

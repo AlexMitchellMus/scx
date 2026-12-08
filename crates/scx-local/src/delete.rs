@@ -67,7 +67,9 @@
 //! [`DeleteUnsupported::MeetsOtherFaces`], unless it is a polygon certified clear of the heal
 //! (`clears`), a cylinder wider than the heal (`beyond`), or a face whose exact NURBS image
 //! keeps out of the heal's boxes patch by patch on its control net (`net_apart`, the pin's
-//! patch validation). A collapse's NURBS spoke runs on along its two faces' meet past its
+//! patch validation); a cap's gate takes only the box certificates, a surface keeping out of
+//! the boxes (`misses_boxes`) and `net_apart` (PF2113).
+//! A collapse's NURBS spoke runs on along its two faces' meet past its
 //! knots (`run_on`). The exact geometry reuses LO3's engine: the
 //! closed-form section of two surfaces, the curve-surface hit nearest the old point, and an
 //! edge's interval between moved ends (refused where the ends cross).
@@ -801,6 +803,9 @@ struct Plan {
     /// New collapsed edges (a sphere's pole), each on a new edge's end vertex: (index into
     /// `edges`, end slot).
     poles: Vec<(usize, usize)>,
+    /// NURBS faces written on the analytic surface they are proved to be within the zone
+    /// (`scx_surface::recognize`): a rim round's hole wall ([`mouths`], PF2072).
+    exact: BTreeMap<FaceId, Surface>,
 }
 
 /// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
@@ -1028,7 +1033,25 @@ fn plan(
         // closures' certificates (each about a neighbour's growth) do not speak for it, and a
         // face whose box meets its piece's is named.
         if cap && !meets.is_empty() {
-            return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
+            // Unless its surface keeps out of every box the cap and the heal add to (the
+            // deleted faces' and the pieces'): the cap lies in its loop's box, which the
+            // deleted faces' holds, so such a face meets none of it (PF2113: the rim of a
+            // disc whose bore is capped under a cone top).
+            let reached: Vec<Extent3d> = if split { zones.clone() } else { vec![hull] };
+            let mut apart = BTreeSet::new();
+            for &f in &meets {
+                let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+                if misses_boxes(face.surface(), held, &reached, work.tol)
+                    || net_apart(work, f, &reached, touch)?
+                {
+                    apart.insert(f);
+                }
+            }
+            meets.retain(|f| !apart.contains(f));
+            near.retain(|f| !apart.contains(f));
+            if !meets.is_empty() {
+                return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
+            }
         }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
@@ -7133,10 +7156,11 @@ fn apply(
         }
     }
     let mut touched = plan.touched.clone();
-    for (&f, x) in &plan.wide {
+    for (&f, x) in plan.wide.iter().chain(&plan.exact) {
         draft
             .edit_face(f, |rec| rec.surface = x.clone())
             .ok_or_else(|| absent(f.into()))?;
+        touched.insert(f);
     }
     for &f in root.keys() {
         let r = find(&root, f);

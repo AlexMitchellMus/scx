@@ -568,3 +568,52 @@ fn twisted_strips_cross_at_a_branch_point_their_curves_end_at() {
         }
     }
 }
+
+/// Row PF2110: the exact saddle against an analytic floor, in either order. The field path
+/// refuses at the origin, where a survey cut runs through it; the touch-end step proves the
+/// node a crossing and the march arrives at it from the four axes. Every arrival ends on that
+/// proved node: one crossing node, not a second made a rounding from it (in the turned frame
+/// the march made one 1e-15 from the proved node, as two nodes).
+#[test]
+fn the_march_ends_at_a_proved_crossing_node_without_making_another() {
+    for f in frames() {
+        let s = saddle(&f, 0.0);
+        let fl = (
+            Surface::Plane(Plane::new(f)),
+            Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap(),
+        );
+        for pair in [[&s, &fl], [&fl, &s]] {
+            let t = intersect(
+                &pair[0].0,
+                &pair[0].1,
+                &pair[1].0,
+                &pair[1].1,
+                ACC,
+                res(),
+                res().approx(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let [node] = t.nodes.as_slice() else {
+                panic!("{:?}", t.nodes);
+            };
+            assert_eq!(node.kind, NodeKind::Crossing);
+            assert!(near(node.point, place(&f, [0.0; 3]), TOL), "{node:?}");
+            assert_eq!(t.branches.len(), 4, "{:?}", t.branches);
+            for b in &t.branches {
+                let Ends::Open { start, end } = b.ends else {
+                    panic!("{:?}", b.ends);
+                };
+                assert!(
+                    matches!(
+                        (start, end),
+                        (End::Node(0), End::Rim(_)) | (End::Rim(_), End::Node(0))
+                    ),
+                    "{:?}",
+                    b.ends
+                );
+            }
+        }
+    }
+}

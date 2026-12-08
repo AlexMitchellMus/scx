@@ -18,7 +18,6 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{DeleteUnsupported, LocalCause, LocalError};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -26,7 +25,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, offset_faces};
+use scx_offset::{Join, offset_faces};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -383,24 +382,23 @@ fn a_nurbs_hole_clear_of_the_round_follows_the_moved_top() {
     );
 }
 
-/// Open (PF2072): the #24675 hole at x = 0.85 through the round, its wall a NURBS cylinder.
-/// The analytic bore builds by the pin's retry (above); here the rim round's deletion refuses
-/// first, because scx-local's mouths (#23106, a rim round with holes through it) read only
-/// analytic hole walls, so the gap's cycles fall to `MixedLoops`. Once PF2072 lets the delete
-/// take a NURBS wall, this builds to `moved_volume(0.85)` and the assertion flips.
+/// PF2072: the #24675 hole at x = 0.85 through the round, its wall a NURBS cylinder. The rim
+/// round's deletion reads the wall as the cylinder `scx_surface::recognize` proves it to be
+/// (scx-local's mouths, #23106, read only analytic walls and refused `MixedLoops`), so it
+/// builds as the analytic bore does, by the pin's retry, to the pin test's closed form.
 #[test]
-fn a_nurbs_hole_through_the_round_is_refused_until_the_delete_reads_its_wall() {
-    let body = frustum_with_nurbs_hole(0.85);
+fn a_nurbs_hole_through_the_round_is_drilled_up_to_the_moved_top() {
+    let c = 0.85;
+    let want = moved_volume(c);
+    let body = frustum_with_nurbs_hole(c);
     let top = flat_at(&body, 3.0);
-    let got = with_cx(|cx| offset_faces(&body, &[(top, mm(0.8))], Join::Extend, cx));
+    let got = with_cx(|cx| offset_faces(&body, &[(top, mm(0.8))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("the top moves up: {e:?}"));
+    assert_eq!(class(&got.body), Class::Solid);
+    let v = vol(&got.body);
     assert!(
-        matches!(
-            got,
-            Err(OffsetError::Local(LocalError::Unsupported(
-                LocalCause::Delete(DeleteUnsupported::MixedLoops { .. })
-            )))
-        ),
-        "PF2072: {:?}",
-        got.map(|d| vol(&d.body))
+        (v - want).abs() <= 1e-9 * want,
+        "volume {v:.13}, want {want:.13}, retried {}",
+        retried(&got.body)
     );
 }

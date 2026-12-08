@@ -38,11 +38,11 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
-use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve};
+use scx_surface::{Contact as Crossing, CurveSurfaceHit, Surface, intersect_curve, recognize};
 
 use super::{
     Bound, Carry, Held, Ins, NewEdge, NewLoop, OpenArc, Plan, Reach, Run, bound_use, box_corners,
@@ -359,17 +359,69 @@ pub(super) fn ring(
     plan: &mut Plan,
 ) -> Result<Option<Reach>, LocalError> {
     let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
-    let Some(gap) = read(work, &gone, cycles, rails, plan)? else {
+    // NURBS hole walls proved cylinders are read as those (PF2072); kept only where the
+    // route builds, and then written on them.
+    let walls = cylinder_walls(work, &gone, cycles)?;
+    for (f, s) in &walls {
+        work.wide.insert(*f, s.clone());
+    }
+    let healed = match read(work, &gone, cycles, rails, plan) {
+        Ok(Some(gap)) => heal(work, faces, &gone, &gap, reach, plan).map(|p| p.map(|p| (p, gap))),
+        other => other.map(|_| None),
+    };
+    if !matches!(healed, Ok(Some(_))) {
+        for f in walls.keys() {
+            work.wide.remove(f);
+        }
+    }
+    let Some((patch, gap)) = healed? else {
         return Ok(None);
     };
-    let Some(patch) = heal(work, faces, &gone, &gap, reach, plan)? else {
-        return Ok(None);
-    };
+    for (f, s) in walls {
+        work.wide.remove(&f);
+        plan.exact.insert(f, s);
+    }
     let mut reach = Reach::whole(patch);
     if gap.shaft.is_some() {
         reach.core = Core::of(work.body, faces)?;
     }
     Ok(Some(reach))
+}
+
+/// The NURBS faces round the gap's `cycles` (not deleted, each with its material outside its
+/// natural normal, as a hole's wall) that `scx_surface::recognize` proves a cylinder within
+/// the zone over their uv boxes: the walls [`read`] takes as cylinders. The pin reads a
+/// NURBS wall by its general sections; here it is the exact surface it stands for, so the
+/// mouths are laid on it (PF2072).
+fn cylinder_walls(
+    work: &mut Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    cycles: &[Vec<Bound>],
+) -> Result<BTreeMap<FaceId, Surface>, LocalError> {
+    let body = work.body;
+    let mut out = BTreeMap::new();
+    let Some(zone) = Accuracy::new(work.res.zone()) else {
+        return Ok(out);
+    };
+    let faces: BTreeSet<FaceId> = cycles.iter().flatten().map(|b| b.face).collect();
+    for f in faces {
+        if gone.contains(&f) {
+            continue;
+        }
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        if !matches!(face.surface(), Surface::Nurbs(_)) || !out_reversed(body, f)? {
+            continue;
+        }
+        let Some(over) = face.uv_box() else { continue };
+        let found = recognize(face.surface(), &over, zone, work.budget, work.stop)
+            .map_err(LocalDefect::Surface)?;
+        if let Some(found) = found
+            && let s @ Surface::Cylinder(_) = found.surface
+        {
+            out.insert(f, s);
+        }
+    }
+    Ok(out)
 }
 
 /// The last bound of each run of the cycle `c`.
@@ -533,8 +585,11 @@ impl Shaft {
 }
 
 /// Whether `f` is the wall of a round hole.
-fn hole_wall(body: &Brep, f: FaceId) -> Result<bool, LocalError> {
-    Ok(matches!(surface(body, f), Some(Surface::Cylinder(_))) && out_reversed(body, f)?)
+fn hole_wall(work: &Work<'_, '_>, f: FaceId) -> Result<bool, LocalError> {
+    Ok(
+        matches!(work.surface_of(f).ok(), Some(Surface::Cylinder(_)))
+            && out_reversed(work.body, f)?,
+    )
 }
 
 /// The hole that bites the face `on` (a plane, or the side): the cycle runs along `on` and
@@ -570,13 +625,13 @@ fn bitten(
     }
     let two = first.face != last.face;
     let ok = |f: FaceId| {
-        surface(body, f)
-            .is_some_and(|s| is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
+        work.surface_of(f)
+            .is_ok_and(|s| is_analytic(s) && !matches!(s, Surface::Sphere(_) | Surface::Torus(_)))
     };
     if !ok(first.face)
         || other.is_some_and(|f| !ok(f))
-        || ((other.is_none() || two) && !hole_wall(body, first.face)?)
-        || (two && !hole_wall(body, last.face)?)
+        || ((other.is_none() || two) && !hole_wall(work, first.face)?)
+        || (two && !hole_wall(work, last.face)?)
     {
         return Ok(None);
     }
@@ -703,7 +758,7 @@ fn pierced(
     if c.iter().any(|b| b.face != face) {
         return two_pierced(work, gone, c, rails, plan);
     }
-    if rails.contains(&face) || !hole_wall(body, face)? {
+    if rails.contains(&face) || !hole_wall(work, face)? {
         return Ok(None);
     }
     let mut seam = None;
@@ -753,7 +808,7 @@ fn two_pierced(
     if a == b || rails.contains(&a) || rails.contains(&b) {
         return Ok(None);
     }
-    if !hole_wall(work.body, a)? || !hole_wall(work.body, b)? {
+    if !hole_wall(work, a)? || !hole_wall(work, b)? {
         return Ok(None);
     }
     let Some(walls) = runs_of(c) else {
@@ -1378,7 +1433,7 @@ fn pierce<'m>(
         let start = nth(&wall.bounds, 0)?.from;
         let (Some(c), Some(Surface::Cylinder(s))) = (
             m.corners.iter().find(|c| c.vertex == start),
-            surface(body, wall.face),
+            work.surface_of(wall.face).ok().cloned(),
         ) else {
             return Ok(None);
         };
