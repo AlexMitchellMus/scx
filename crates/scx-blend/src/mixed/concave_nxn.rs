@@ -31,7 +31,10 @@
 //! is the patch's partials along it. Only the corner face's interior differs from the pin's.
 //! A NURBS `T` (row `PF1987`) is charted by its own parameters, as the pin interpolates the
 //! side in the face's `(u, v)` ([`OwnChart`]), and the side is composed with its Bezier
-//! patches exactly; a procedural `T` is refused ([`ConcaveNxNStep::Faces`]).
+//! patches exactly. A procedural `T` (row `PF2045`) is charted the same way through its
+//! definition's NURBS image over a window about the corner ([`OwnChart::procedural`]): exact
+//! where the definition has one, a drafted wall's certified fit within [`T_FIT_AIM`] of the
+//! corner's size; the other kinds are refused ([`ConcaveNxNStep::TFit`]).
 //!
 //! **The sides.** The corner face has four sides: a curve on `K` from `fb` to `fa`, `A`'s
 //! section from `fa` to `ta`, the conic from `ta` to `tb` on `T` (the pin's
@@ -125,8 +128,8 @@ pub enum ConcaveNxNStep {
         vertex: VertexId,
     },
     /// A pair of the rounds shares no single face, a round's face ends at the vertex are
-    /// not one each, or `T` is neither a plane, a cylinder, cone, sphere or torus, nor a
-    /// NURBS surface (a procedural `T`), or its chart is not built (a window reaching a
+    /// not one each, or `T` is neither a plane, a cylinder, cone, sphere or torus, a NURBS
+    /// surface nor a procedural surface, or its chart is not built (a window reaching a
     /// quarter turn or the axis; a NURBS `T`'s patches not read, or a point's foot on it not
     /// found).
     Faces,
@@ -160,6 +163,11 @@ pub enum ConcaveNxNStep {
     /// pin's fill, and `T` is curved: the fill reads its side in `T`'s own parameters, built
     /// for a plane `T` only (row `PF1664`).
     CurvedFill,
+    /// `T` is procedural and its definition has no NURBS image over the corner's window
+    /// certified within [`T_FIT_AIM`] of the corner's size (a sweep, an in-volume surface or an
+    /// offset, whose images are not built over a window; a drafted wall's fit stopping past
+    /// the aim), or the side leaves the window (row `PF2045`).
+    TFit,
     /// The patch's algebra refuses (a side's tangent off its neighbour's plane at a
     /// corner, twists that do not agree, a weight not positive).
     Patch {
@@ -181,6 +189,7 @@ impl ConcaveNxNStep {
             Self::NoRoom => "concave_nxn_no_room",
             Self::ChamferK { .. } => "concave_nxn_chamfer_k",
             Self::CurvedFill => "concave_nxn_curved_fill",
+            Self::TFit => "concave_nxn_t_fit",
             Self::Patch { .. } => "concave_nxn_patch",
         }
     }
@@ -324,7 +333,8 @@ pub(crate) fn corner(
             | Surface::Cone(_)
             | Surface::Sphere(_)
             | Surface::Torus(_)
-            | Surface::Nurbs(_),
+            | Surface::Nurbs(_)
+            | Surface::Procedural(_),
         ) => None,
         _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
@@ -366,6 +376,11 @@ pub(crate) fn corner(
         (Some(t @ Surface::Nurbs(_)), None) => {
             TChart::Own(OwnChart::new(t, &[ta, tb, vp], tol).ok_or(refuse(ConcaveNxNStep::Faces))?)
         }
+        // a procedural T (row PF2045): its own parameters, read through its definition's
+        // certified NURBS image over the corner's window
+        (Some(t @ Surface::Procedural(_)), None) => TChart::Own(
+            OwnChart::procedural(t, &[ta, tb, vp], tol).ok_or(refuse(ConcaveNxNStep::TFit))?,
+        ),
         (Some(t), None) => {
             TChart::Turn(TurnChart::new(t, &[ta, tb, vp]).ok_or(refuse(ConcaveNxNStep::Faces))?)
         }
@@ -391,6 +406,13 @@ pub(crate) fn corner(
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
         side_t = wr300_cubic(chart(tb)?, flat(tb, db)?, chart(ta)?, flat(ta, da)?, x)
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
+    }
+    // a procedural T's image is read over the window about the points only: the side must
+    // stay in it
+    if let TChart::Own(c) = &top_chart
+        && !c.holds(&side_t)
+    {
+        return Err(refuse(ConcaveNxNStep::TFit));
     }
 
     // the sides: K fb to fa (v = 0), T tb to ta (v = 1), B fb to tb (u = 0), A fa to ta (u = 1)
@@ -1041,7 +1063,16 @@ struct OwnChart {
     srf: Srf,
     at: Vec<(Point3, Point2)>,
     metric: [f64; 2],
+    /// A procedural `T`'s window ([`OwnChart::procedural`]): the box of `T`'s parameters
+    /// its image is read over.
+    window: Option<Extent2d>,
 }
+
+/// The aim of a procedural `T`'s image over a corner's window ([`OwnChart::procedural`]),
+/// times the corner's size `1 + max |x|`: the patch's first-order conditions hold its partials
+/// to `1e-9` of the size, which an image a thousand times nearer keeps; far inside any
+/// resolution's tolerance.
+const T_FIT_AIM: f64 = 1e-12;
 
 impl OwnChart {
     /// The chart of the NURBS surface `t` at `pts`. `None` for another surface, a surface
@@ -1075,7 +1106,74 @@ impl OwnChart {
                 srf,
                 at,
                 metric,
+                window: None,
             })
+    }
+
+    /// A procedural `T`'s chart (row `PF2045`): its own parameters, as [`OwnChart::new`]'s,
+    /// read through its definition's NURBS image at the same uv over a window about `pts`
+    /// ([`scx_surface::Procedural::fit_over`]: the exact image where there is one, else a fit
+    /// certified within [`T_FIT_AIM`] of the points' size). The window is the box of the
+    /// points' parameters on `T` (each foot within `tol`), widened by its own extent each way
+    /// within `T`'s net's box; the side, the interpolant between two of them, is checked to
+    /// stay in it ([`OwnChart::holds`]). The side's pcurve is exact on `T` and its curve, the
+    /// image's along it, within the fit's bound of `T`. `None` where a foot is not found or
+    /// `T` has no such image (a sweep, an in-volume surface, an offset; a fit stopping past
+    /// its aim).
+    fn procedural(t: &Surface, pts: &[Point3], tol: f64) -> Option<Self> {
+        let Surface::Procedural(q) = t else {
+            return None;
+        };
+        let mut uv = Vec::with_capacity(pts.len());
+        for &p in pts {
+            let foot = t
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .ok()?
+                .into_foot();
+            if foot.distance.is_nan() || foot.distance > tol {
+                return None;
+            }
+            uv.push(foot.at);
+        }
+        let have = q.net().domain();
+        let widened = |lo: f64, hi: f64, have: Extent1d| {
+            let pad = hi - lo;
+            Extent1d::new((lo - pad).max(have.min()), (hi + pad).min(have.max()))
+        };
+        let (u0, u1) = uv
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.x), b.max(p.x))
+            });
+        let (v0, v1) = uv
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| {
+                (a.min(p.y), b.max(p.y))
+            });
+        let window = Extent2d::from_intervals(
+            widened(u0, u1, have.x_interval())?,
+            widened(v0, v1, have.y_interval())?,
+        );
+        let size = 1.0
+            + pts
+                .iter()
+                .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+                .fold(0.0, f64::max);
+        let (image, _bound) = q.fit_over(&window, T_FIT_AIM * size).ok()?;
+        let mut chart = Self::new(&Surface::Nurbs(Arc::new(image)), pts, tol)?;
+        chart.window = Some(window);
+        Some(chart)
+    }
+
+    /// Whether `side` lies in the window a procedural `T`'s image is read over (its control
+    /// points do: the weights are positive), always for a NURBS `T`.
+    fn holds(&self, side: &TSide) -> bool {
+        let Some(w) = self.window else {
+            return true;
+        };
+        side.pieces.iter().flat_map(|(p, _)| p).all(|q| {
+            w.x_interval().contains_value(q.x, 0.0) && w.y_interval().contains_value(q.y, 0.0)
+        })
     }
 
     /// The parameters of `p`, one of the points the chart was built at.
