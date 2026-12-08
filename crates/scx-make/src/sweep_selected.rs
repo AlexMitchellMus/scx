@@ -560,7 +560,8 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
     Frame::new(origin, m, axis).map(|f| Surface::Plane(Plane::new(f)))
 }
 
-/// How a slide by `v` carries a face on a cylinder, a cone or a sphere across itself: proved
+/// How a slide by `v` carries a face on a cylinder, a cone, a sphere or a torus (along its
+/// axis) across itself: proved
 /// one way over the face, `+1` towards its front (its surface's normal) or `-1` away
 /// ([`Across::Way`]); otherwise cut on its characteristic ([`Across::Cut`]), the plane where
 /// `n . v` changes sign (a plane through a cylinder's axis square to the slide's part across
@@ -582,17 +583,36 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
 ///
 /// # Errors
 ///
-/// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus, whose line
-/// meets it four times, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
+/// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus slid other than
+/// along its axis, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
 /// for one with a pole (a collapsed edge) that is not proved to cross one way, or for one not
 /// proved to cross one way and with no characteristic (a cylinder slid along its axis, which
 /// slides along itself).
+///
+/// **A torus slid along its axis** is one to one the same way, though a line along the axis
+/// meets the torus up to four times: `n . z` has the sign of the point's height above the
+/// equators' plane (the tube's normal is `(p - c) / r`, `c` the tube's centre circle in that
+/// plane), so a face where `v . n` keeps one sign lies on one side of that plane, and each
+/// half of the torus is a graph over the annulus `R - r <= rho <= R + r` (height
+/// `sqrt(r^2 - (rho - R)^2)`), met once by a line along the axis. Its characteristic is the
+/// equators' plane (the pin's `characteristic` of a torus slid along its axis). A torus slid
+/// otherwise stays [`SweepSolidUnsupported::Surface`]: square to its axis it is cut on two
+/// tools (a plane and a cylinder), aslant on none (`sweep_envelope::torus_slides_aslant`).
 fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across, SweepSolidError> {
     let id = face.id();
-    if !matches!(
-        face.surface(),
-        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
-    ) {
+    // A torus slid along its axis: the plane of its equators.
+    let equators = match face.surface() {
+        Surface::Torus(t) if v.cross(t.frame().z().as_vec()).length() <= zone => {
+            Some(Surface::Plane(Plane::new(*t.frame())))
+        }
+        _ => None,
+    };
+    if equators.is_none()
+        && !matches!(
+            face.surface(),
+            Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+        )
+    {
         return Err(SweepSolidError::Unsupported(
             SweepSolidUnsupported::Surface { face: id },
         ));
@@ -619,6 +639,8 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         Ok(Across::Way(-1.0))
     } else if poled {
         Err(unproved())
+    } else if let Some(plane) = equators {
+        Ok(Across::Cut(plane))
     } else {
         let d = v * (1.0 / speed);
         crate::sweep_envelope::characteristic_one(face.surface(), d)
