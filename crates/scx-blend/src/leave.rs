@@ -287,6 +287,10 @@ pub(crate) enum Across<'a> {
     Analytic(&'a Surface),
     /// A NURBS surface: crossed where the rail's point is the surface's ([`patch`]).
     Nurbs(&'a Surface),
+    /// A blend's face, exactly its net ([`Surface::exact`]): crossed as that NURBS surface is
+    /// (row `PF2002`; the pin's blend faces are NURBS surfaces), with its fences where the
+    /// system cannot prove a crossing.
+    Net(Surface),
     /// A procedural surface: crossed as a NURBS one is ([`patch`], row `PF2016`); where no
     /// crossing with it is proved, only that there is none ([`Leaver::clear`]).
     Procedural(&'a Surface),
@@ -522,7 +526,12 @@ fn leave_fenced(
 
     // the NURBS faces across, each by its own certified system
     for (k, c) in candidates.iter().enumerate() {
-        if let Across::Nurbs(across) = c.across {
+        let across = match &c.across {
+            Across::Nurbs(s) => *s,
+            Across::Net(s) => s,
+            _ => continue,
+        };
+        {
             stop.check()?;
             match patch::root(&lv, c, across, bracket, budget, stop) {
                 Ok(Some(root)) => {
@@ -783,7 +792,13 @@ pub(crate) fn candidates_of(
                 .ok_or(TraceError::RegionUnproved { face: onto })?;
             let across = match across.surface() {
                 s @ Surface::Nurbs(_) => Across::Nurbs(s),
-                s @ Surface::Procedural(_) => Across::Procedural(s),
+                s @ Surface::Procedural(_) => {
+                    if let std::borrow::Cow::Owned(net) = s.exact() {
+                        Across::Net(net)
+                    } else {
+                        Across::Procedural(s)
+                    }
+                }
                 s => Across::Analytic(s),
             };
             out.push(Candidate {
