@@ -6795,8 +6795,25 @@ fn refuse_ends(
         for end in f.ends() {
             match end {
                 FaceEnd::Corner { vertex } => {
-                    let unsettled = plan.overflows().iter().find(|o| {
-                        matches!(o, Overflow::Unsettled { chain: c, run: r, .. } if *c == chain && *r == run)
+                    // an unsettled overflow is at the run's open ends (row PF2207): a corner
+                    // at an end whose crossings are read keeps its route, where every open
+                    // end is a corner of this face, which its own route answers for
+                    let corner_at = |v: VertexId| {
+                        f.ends()
+                            .iter()
+                            .any(|x| matches!(x, FaceEnd::Corner { vertex: c } if *c == v))
+                    };
+                    let unsettled = plan.overflows().iter().find(|o| match o {
+                        Overflow::Unsettled {
+                            chain: c,
+                            run: r,
+                            open,
+                            ..
+                        } if *c == chain && *r == run => open
+                            .iter()
+                            .flatten()
+                            .any(|&v| v == *vertex || !corner_at(v)),
+                        _ => false,
                     });
                     // a Mixed corner's rails run past their crossing, which ends them
                     // (row BL65): the leave there is the corner's; so at a 3x2 corner's

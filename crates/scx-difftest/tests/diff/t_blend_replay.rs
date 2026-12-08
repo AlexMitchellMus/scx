@@ -5477,8 +5477,8 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_build
 /// `a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_builds` with
 /// only the rounds that make it: `K` 0.3; the wall's edge at `V`, `T`'s top edge, the top
 /// of the step's end wall `x = 0`, `T`'s edge on it and the cube's top edge at `x = 5` 0.5
-/// (without that last one scx refuses `NoCrossing` where the pin builds: row PF2207). The pin
-/// (303f928276) builds 894.187172929939, 18 faces, valid.
+/// (without that last one: `a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds`).
+/// The pin (303f928276) builds 894.187172929939, 18 faces, valid.
 #[test]
 fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
     let b = upright_cylinder_step(-19.0, 20.0);
@@ -5501,4 +5501,34 @@ fn a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass() {
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
     split_corner_as_the_pin(&done, 18, 894.187_172_929_939);
+}
+
+/// Row `PF2207`: `a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass` with
+/// the cube's top edge at `x = 5` left sharp. The wall edge at `V` runs from the 3x2 corner
+/// at `V`, where in the second pass its rail on `T` meets the finished round's smooth seam
+/// with no certified crossing (the corner's, unsettled), to the top corner, now a mitre of
+/// its round and `T`'s top round. The overflow is at the open end alone: the top corner, whose
+/// crossings are read, is not refused for it. The pin (303f928276) builds 894.466910412561,
+/// 16 faces, valid.
+#[test]
+fn a_three_two_split_corner_with_the_cube_s_top_edge_sharp_builds() {
+    let b = upright_cylinder_step(-19.0, 20.0);
+    let wall = |x: f64| -19.0 + (400.0 - x * x).sqrt();
+    let kk = edge_at(&b, [2.5, wall(2.5), 0.0]).ok().unwrap();
+    let rest: Vec<EdgeId> = [
+        [5.0, wall(5.0), 2.0],
+        [2.5, wall(2.5), 5.0],
+        [0.0, 4.0, 5.0],
+        [0.0, 1.0, 2.5],
+    ]
+    .iter()
+    .map(|p| edge_at(&b, *p).ok().unwrap())
+    .collect();
+    let done = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    split_corner_as_the_pin(&done, 16, 894.466_910_412_561);
 }

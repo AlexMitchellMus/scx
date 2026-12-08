@@ -295,6 +295,10 @@ pub enum Overflow {
         run: usize,
         /// Why the leaves were not certified.
         cause: TraceError,
+        /// The run's end vertices where a rail has no certified crossing, at each end of the
+        /// run's edge (`None` at an end whose crossings are read): the overflow is at those
+        /// ends, and the run's other ends keep their leaves.
+        open: [Option<VertexId>; 2],
     },
     /// The section the chain ends on at `vertex` does not lie on its end face: the face's
     /// boundary meets it, or stands in the corner it cuts off (row `PF819`). Not in a
@@ -2275,6 +2279,8 @@ fn plan_body(
                             chain: index,
                             run: k,
                             cause,
+                            open: [0, 1]
+                                .map(|x| ev.get(x).copied().filter(|_| open.get(x) == Some(&true))),
                         });
                         // an end one of whose rails has no crossing is not known to run past
                         // the corner's faces by the other's: it is left open whole
