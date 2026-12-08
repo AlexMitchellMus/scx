@@ -323,21 +323,6 @@ const KNOWN: &[Known] = &[
         row: "PF2147",
     },
     Known {
-        case: "fillets_pin_tests:pt-009540615f8725b1#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-503e5099bde2e3e6#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-5a5cbcbba9bb4480#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
         case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
@@ -346,21 +331,6 @@ const KNOWN: &[Known] = &[
         case: "fillets_pin_tests:pt-5cba2cbe32c758ab#0",
         kinds: "CurveShape:InnerPoles",
         row: "PF2139",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-75ea6b53e39feb0e#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-877f051f11dac03a#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-940c46a7b9dee13d#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
     },
     Known {
         case: "fillets_pin_tests:pt-98ed21e074eb3200#0",
@@ -379,16 +349,6 @@ const KNOWN: &[Known] = &[
     },
     Known {
         case: "fillets_pin_tests:pt-b8454cf8d65fc3db#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-bb740b7d2ccb6979#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets_pin_tests:pt-dc456489be4d7775#0",
         kinds: "CurveShape:Kink",
         row: "PF2117",
     },
