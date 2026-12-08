@@ -1535,21 +1535,36 @@ fn side_leant(b: &Brep, side: FaceId, deg: f64) -> Result<Brep, LocalError> {
 }
 
 /// PF2012: [`a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`] with the
-/// boss cylinder's seam at its top, inside the region the leant side passes the boss's end:
-/// the seam's foot lands past its end, and the replacement refuses `GapDoesNotClose` on the
-/// wall. The result must not depend on where the seam lies.
+/// boss cylinder's seam at its top, inside the region the leant side passes the boss's end.
+/// The seam's foot would land past its end (main refused `GapDoesNotClose` on the wall), so
+/// the replacement turns the seam clear of that region first (`scx_local::seams::lens`): the
+/// result does not depend on where the seam lies. The pin refuses both (`LoopsCross`).
 #[test]
-#[ignore = "PF2012: a seam inside the lens refuses GapDoesNotClose"]
 fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
     let (b, side) = block_with_side_boss([0.0, 0.0, 1.0]);
     for deg in [20.0_f64, 30.0] {
         let truth = side_leant_truth(deg);
         let made = side_leant(&b, side, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
         assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert_eq!(made.faces().count(), 8, "{deg}");
         assert!(
             rel(vol(&made), truth) < 1e-9,
             "{deg}: {} want {truth}",
             vol(&made)
         );
+        let drafted = with_cx(|cx| {
+            scx_local::draft_faces(
+                &b,
+                &[side],
+                &scx_surface::Plane::new(up([0.0, 0.0, 0.0])),
+                scx_num::vector3d::UnitVec3::Z,
+                -deg.to_radians(),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{deg}: {e:?}"))
+        .body;
+        assert_eq!(class(&drafted), Class::Solid, "{deg}");
+        assert!(rel(vol(&drafted), truth) < 1e-9, "{deg}: {}", vol(&drafted));
     }
 }

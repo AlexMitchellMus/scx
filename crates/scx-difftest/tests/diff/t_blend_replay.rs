@@ -4864,3 +4864,51 @@ fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
         );
     }
 }
+
+/// Row `PF2004`: the 3x2 corner at `V = (x_A, 1, 0)` where `Eu`, the wall's meeting with
+/// the floor, is the cubic Bezier wall's traced curve (a NURBS fit that ends at `V`). The
+/// pin continues it past `V` by the faces' surfaces' intersection
+/// (`calc_edge_on_extended_edge_with_surfaces`, its `OnExtendEdge`); scx traces the same
+/// meeting through `V` ([`scx_ssi::general::intersect`]) and takes the side `fv2`-`fv0` and
+/// its pcurves from that branch. It was refused `mixed_3x2_unblended_not_line`. Only `K`
+/// (radius `k`) and `A` (0.5) are rounded; the pin's volumes are its probe's at 303f928276
+/// (12 faces each), and the plane wall (bulge 0, a line `Eu`) is the control.
+#[test]
+fn a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route() {
+    // (the bulge, A's x at y = 1, K, the pin's volume)
+    for (bulge, xa, k, pin) in [
+        (0.0, 5.0, 0.3, 899.829_875_287_140),
+        (0.0, 5.0, 1.0, 900.792_383_305_231),
+        (0.8, 5.581_010_334_772_289, 0.3, 935.711_758_334_224),
+        (0.8, 5.581_010_334_772_289, 1.0, 936.786_014_566_214),
+        (2.0, 6.452_525_836_930_723, 0.3, 989.533_480_471_984),
+        (2.0, 6.452_525_836_930_723, 1.0, 990.773_620_353_932),
+    ] {
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+            &cubic_wall(bulge),
+            BooleanOp::Intersect,
+        );
+        let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        let a = edge_at(&b, [xa, 1.0, 2.5]).ok().unwrap();
+        let done = blend_body(
+            &b,
+            &[round(&[a], 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{bulge} {k}");
+        assert!(f.is_clean(), "{bulge} {k}: {f:?}");
+        assert_eq!(done.faces().count(), 12, "{bulge} {k}");
+        let v = scx_volume(&done).unwrap();
+        // scx within 1.8e-7 of the pin on every body
+        assert!(
+            (v - pin).abs() <= 1e-6 * pin,
+            "{bulge} {k}: {v} against the pin's {pin}"
+        );
+    }
+}

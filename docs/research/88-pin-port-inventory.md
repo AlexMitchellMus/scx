@@ -60720,6 +60720,32 @@ The idea: keep each surface's nets shifted to the query (`shifted`, `D = w P - q
 - Parallel queries (par-gap-1): anything per surface added later is built once and then read-only (built before the queries fan out, or behind a `OnceLock`), never a map filled during queries. Per-query state (the patch index's `built` map, the heap, the incumbent) stays the query's own. A query then reads the same values whichever query built them, so the results keep their bits.
 - Also tried and dropped: four running maxima in `max_abs_coefficient` and a branch-free `is_finite`. They were bit-identical but took 1.2% more instructions on the body (30.21G -> 30.57G).
 
+## ledger-blend-64 port slice 2 as built (12-06, area-ledger-blend64-2, PF2004): a 3x2 corner on a free-form unblended edge
+
+The pin builds the 3x2 corner at `V` when `Eu` is a NURBS curve, here the cubic Bezier wall's traced meeting with the floor (bulge 0.8 and 2; only `K` and `A` rounded). It continues `Eu` past `V` with `calc_edge_on_extended_edge_with_surfaces`: the intersection of the two faces' (extended) surfaces, used as the `OnExtendEdge`. scx refused this case as `mixed_3x2_unblended_not_line`. `Eu`'s own curve is a C1 cubic fit whose domain ends exactly at `V`, so it cannot be its own continuation.
+
+The fix is `Unblended::continued`. Once both side rails' crossings are known (`across_side`, which does not need `Eu`), scx traces the faces' surfaces' meeting again through `V` (`scx_ssi::general::intersect`). Each surface's window is the uv box of the ball about `V` of twice the farther crossing's distance (`ball_box`), held to a bounded surface's own domain. The one branch through `V` becomes the curve: `fv0` and `fv2` are read along it, the side `fv2`-`fv0` is its piece, and the side's pcurve on the side face is the branch's own (within its certificate), not a closed form. Its end on `Eu`'s side is found from `Eu`'s tangent at `V`. Curve inversions on `Eu` now go through `Curve::invert_within` (a certified search for NURBS). It is the same call as before for lines and conics, so no built case does more work.
+
+Refusals, all named `mixed_3x2_unblended_not_line`:
+- no single branch passes through `V`;
+- the branch is square to `Eu` at `V`;
+- the trace owes a retry.
+
+The pin's `extended_sides` (a surface extended past its bounded domain) is not ported: no case reaches it, and the window is held to the domain, so a branch cut short there misses a crossing and refuses.
+
+| bulge | K | pin | scx |
+|---|---|---|---|
+| 0.8 | 0.3 | 935.711758334224 | 935.711695744 |
+| 0.8 | 1.0 | 936.786014566214 | 936.786183960 |
+| 2 | 0.3 | 989.533480471984 | 989.533421636 |
+| 2 | 1.0 | 990.773620353932 | 990.773745963 |
+
+The plane control (bulge 0, line `Eu`) is unchanged: 899.829914746 / 900.793121705 against the pin's 899.829875287140 / 900.792383305231. All bodies have 12 faces, as the pin's do. They are clean solids under scx_check.
+
+- Test: `a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route` (6 bodies, within 1e-6 relative of the pin).
+- Ledger: `calc_edge_on_extended_edge_with_surfaces` targets `Unblended::continued`; the notes on `calc_edge_on_extended_edge` and `make_3x2_mixed_corner_topology` are updated.
+
+sampled: none new; the trace's branch is certified (CurveToIntersection), and the 3x2 patch keeps its existing Owed::MixedCorner. retries: none. slow-downs: none on built cases (one SSI trace per previously refused corner). solidcore bugs: none. pin-shape: none.
 
 
 ## ledger-offset-37 port slice 1 as built (12-06, area-ledger-offset37-1): round lenses whose neighbours meet in an ellipse; PF2001
@@ -60784,3 +60810,15 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - Cost (instructions:u, 1140 census, both core types summed, one run each, slice 2 -> branch): 1.2093e12 -> 1.5152e12 (+25%). The extra is the iso view's silhouettes now traced instead of refused. The bound itself is one pass over the sliver's net.
 - Tests: scx-hlr `a_rational_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on` (a NURBS sphere whose box ends 2e-14 past each knot traces the same points as the box ending at the knot). None removed.
 - sampled: none. retries: none. slow-downs: 1140 +25% (more drawing done). solidcore bugs: none. pin-shape: none.
+
+## ledger-local-3 slice 2 as built (12-07, area-ledger-local3-2): PF2012, a seam inside the lens turned clear first
+
+- PF2012 (tier P): with the boss cylinder's seam inside the lens that a moved face cuts off (slice 1's side leant 20 or 30 degrees past a boss's end, the boss's frame x toward +z), the seam's foot was carried past its other end and the replacement refused `GapDoesNotClose` on the wall, while the same body with the seam below built at its closed form. A result must not depend on where a surface's seam lies.
+- Fix, up front in the replacement's seam step (research 80 `SE1d`, `scx_local::seams::clear`, which already turns each wrapping neighbour's seam clear of its own loops): `seams::lens` reads, for each wrapping neighbour `g` and each replaced face `f` beside it, the stretches of `g`'s other edges (not its seam, not on `f`) that stand behind `f`'s new surface by more than the zone (on `f`'s material side, `draft::out_side`), cut where each edge's curve meets the new surface (`intersect_curve` over the surface's extent across the body's box). Those stretches are where the wall's loop will cross itself and the lens be cut away. They go in a hull on `g`'s seam frame, and the seam is placed clear of both (`scx_brep::seam::seam_room_clear_of`, new: `room_beside` with `Region::Loops` and a band). Where there are none, or they are not read, the face is placed by its loops alone, as before.
+- The turn back (`seams::back`) leaves the wall on its turned seam, since its moved loop now crosses its input seam (`Kept`, no Owed).
+- pin -> scx: none (the pin refuses every variant, `LoopsCross { SharesEdge }`; docs/12 `side-drafted-past-boss-end-refused` updated). Ledger note of `resolve_crossing_loops_of_face` updated (the seam-in-lens gap closed).
+- tests: scx-offset `pin_move_pm1_8c::a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`, un-ignored and extended with the draft: `replace_faces` and `draft_faces` at 20 and 30 degrees, Solid, 8 faces, the closed form to 1e-9. Removed: none. Local: scx-offset and scx-local whole programs pass; t_rig passes.
+- Cost (op alone, instructions:u, best of 3 on one core, main box; slice 1 -> slice 2): offset 1 6.258M -> 6.266M, offset 3 33.463M -> 33.478M, draft 10 degrees 2.519M -> 2.534M, draft 30 degrees 23.574M -> 23.635M (+0.1% to +0.6%: the new surface's feet of the body's box corners and the curve-surface hits of each wall's far edges). The seam-on-top cases (refused before, built now): not measured.
+- sampled: none. retries: none. A lens not read (an inversion or a curve-surface intersection refused) places the seam by the loops alone, the route main took. This is decided before the replacement, and nothing is tried twice.
+- slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
+- solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.

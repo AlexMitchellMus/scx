@@ -2338,9 +2338,9 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 **The pin refuses to draft a side past the end of a boss standing on it, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 4 along +x on its side x = 20 (centre (20, 10, 5), out to x = 23); the side drafted about the floor (pull +z) to lean out `a` degrees, onto the plane `x = 20 + z tan a` (`scx_local::draft_faces`; the pin's draft, its local operation with the drafted plane). At 20 and 30 degrees the plane passes the boss's end for z > 8.24 and z > 5.20, so the boss wall's loop crosses itself.
 - The truth: the leant block and the boss past the plane. With `t = tan a`, `A = 3 - 5 t`, `s0 = A / t`, `r0 = sqrt(16 - s0^2)`: `4000 + 1000 t + A (s0 r0 + 16 asin(s0 / 4) + 8 pi) + (2/3) t r0^3` = 4423.5596042 at 20 degrees, 4604.9189680 at 30. At 10 degrees, where the plane stays inside the boss's end, both kernels build 4282.8076243.
 - The pin (303f928276, probe by ledger-local-3): refuses 20 and 30, `LoopsCross { SharesEdge }`, wherever the boss cylinder's seam lies.
-- scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. Where the boss's seam lies inside the region past the end, scx refuses `GapDoesNotClose` (PF2012).
+- scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. With the boss's seam inside the region past the end, scx builds the same (the seam turned clear of it first, PF2012, ledger-local-3 slice 2); before, it refused `GapDoesNotClose`.
 
-Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`.
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`, `a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`.
 
 ## Fixed in solidcore
 
