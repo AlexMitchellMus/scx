@@ -62396,3 +62396,8 @@ The left parts of the `empty_lens` and step-wall rows were probed on the pin (30
 - Tests added: `lenses_off_a_loft_rim_shell_as_the_pin`, `a_box_edge_notched_by_a_ball_shells_to_the_truth`, `steps_between_spline_or_torus_pieces_refuse_as_the_pin`. No tests removed.
 - No code changed. sampled: none. retries: none. slow-downs: none (no code). pin-shape: none.
 - `edgeuse_across_collapsed_face` stays parked until scx-blend builds the rounded spline prism.
+
+## ledger-ssi-20 slice 4 as built (12-06, area-ledger-ssi20-4): the ulp operations at underflow and overflow (PF2067, tests only)
+
+- Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
+- Behaviour unchanged (it was sound; the test pins it). No pin function moves. Sampled: none. Retries: none. Slow-downs: none (test only).
