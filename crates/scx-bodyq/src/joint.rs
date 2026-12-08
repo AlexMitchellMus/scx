@@ -370,6 +370,34 @@ pub fn convex_at_param(
     convex_on(body, edge, curve, t, Approach::Above, smooth)
 }
 
+/// The natural normal (not unit, not turned to the material) of `fin`'s face at the point
+/// `p` of `edge` (its curve's direction `tangent` there, at parameter `t`), enclosed: the
+/// closed-form field's foot, or for a face with no closed-form field (a NURBS face, a blend)
+/// its use's reading, its NURBS form at the pcurve's point (the pin's `face_use_normal`).
+/// `None` where it is not enclosed.
+///
+/// # Errors
+///
+/// Refused for a face the body does not have; those of the use's reading.
+pub(crate) fn natural_normal(
+    body: &Brep,
+    edge: EdgeId,
+    fin: scx_brep::Fin,
+    p: Vec3<Ivl>,
+    tangent: Vec3<Ivl>,
+    t: f64,
+) -> Result<Option<Vec3<Ivl>>, BodyqError> {
+    let face = body
+        .face(fin.face)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Face(fin.face),
+        }))?;
+    Ok(match Field::of(face.surface()) {
+        Some((field, sense)) => field.foot::<Ivl>(p).map(|f| f.n0 * Ivl::from(sense)),
+        None => crate::along::Side::net(body, edge, fin, 1.0)?.normal_at(p, tangent, t),
+    })
+}
+
 /// [`convex_at`]'s reading of `edge` at parameter `t` of its curve, the jet taken from
 /// `side`.
 fn convex_on(
@@ -413,14 +441,7 @@ fn convex_on(
         if front == back {
             return Ok(Err(Convexity::NoMaterial { face: fin.face }));
         }
-        // a face with no closed-form field (a NURBS face, a blend) is read through its use:
-        // its natural normal at the pcurve's point on its NURBS form, the pin's
-        // `face_use_normal`
-        let natural = match Field::of(face.surface()) {
-            Some((field, sense)) => field.foot::<Ivl>(p).map(|f| f.n0 * Ivl::from(sense)),
-            None => crate::along::Side::net(body, edge, fin, 1.0)?.normal_at(p, tangent, t),
-        };
-        let Some(natural) = natural else {
+        let Some(natural) = natural_normal(body, edge, fin, p, tangent, t)? else {
             return Ok(Err(Convexity::Undecided));
         };
         let into = if front { natural } else { neg(natural) };

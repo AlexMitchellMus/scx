@@ -223,7 +223,17 @@ fn an_ellipse_arc_comes_back_as_its_conic_pieces() {
             let back = checked(piece);
             assert_eq!(back.kind(), SegmentKind::Ellipse, "{piece:?}");
             let mid = back.point_at(0.5);
-            assert!(off_ellipse(centre, major, ratio, mid) < 1e-14, "{back:?}");
+            // A rounding bound, not a tolerance: the conic's ellipse is built from the apex
+            // (the pin's b162f86ea8: about 8 operations for the centre's offset and the
+            // displacements, 1 to place the centre, 2 to scale them, about 12 for the axes, 6
+            // to read the midpoint back: k = 32), each rounding within EPSILON of the
+            // ellipse's size `|centre| + |major|`; a point off by d leaves the implicit form
+            // off by about 2 d / minor. Measured 2.1e-14 against 6.1e-14 here (was a fixed
+            // 1e-14 for the world-sum construction); far inside the segment's resolution.
+            let scale = centre.to_vec().length() + major.length();
+            let rounding = 2.0 * 32.0 * f64::EPSILON * scale / (ratio * major.length());
+            let off = off_ellipse(centre, major, ratio, mid);
+            assert!(off < rounding, "{back:?}: {off} vs {rounding}");
             // a counter-clockwise arc bulges to the right of its chord
             let turn = (b - a).cross(mid - a);
             assert_eq!(turn < 0.0, sense == Sense::Forward, "{piece:?}");
