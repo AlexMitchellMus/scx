@@ -44,7 +44,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use super::build::LoftEnd;
 use super::build::{LoftCertificate, MAX_DEGREE, skin_between, squares_checked};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
-use super::error::{End, LoftDefect, LoftError, LoftRefusal};
+use super::draft::DraftEnd;
+use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, one_point};
 use super::leave::{Leave, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
@@ -61,6 +62,10 @@ use crate::{Made, PatchSide};
 use core::f64::consts::TAU;
 use scx_curve::{Circle, Closest, Curve};
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
+use scx_planar::edge_segments;
+use std::sync::Arc;
 
 /// The most curves the sections of a lofted sheet may have in all.
 pub const MAX_SECTION_CURVES: usize = 16_384;
@@ -159,7 +164,9 @@ pub fn loft_sheet(
 /// square end is square to its section's plane: the plane its control points lie in (the
 /// pin's `section_spans_plane`: a straight section spans none). With both ends free it is the
 /// cubic [`loft_sheet`] of the sections as given (the pin refuses that call; it is the free
-/// sheet, so it is built).
+/// sheet, so it is built). A drafted end ([`LoftEnd::Drafted`]) leans off its section's
+/// plane by the draft angle as the solid loft's does: the end row is read as proved lines
+/// and arcs of that plane, each knot span of it riding the piece it lies on.
 ///
 /// # Errors
 ///
@@ -167,7 +174,8 @@ pub fn loft_sheet(
 /// square end's weight or order, [`LoftRefusal::LeaveNotPlain`] for a [`LoftEnd::Leave`] that
 /// is not the default (leaves go through [`loft_sheet`]), [`LoftRefusal::SquareOffPlane`] for a
 /// square end whose section lies in no plane, and [`LoftRefusal::NoSide`] for one whose
-/// neighbour is not off that plane.
+/// neighbour is not off that plane; [`LoftRefusal::DraftNotExact`] for a drafted end whose
+/// section is open ([`DraftMiss::Open`]) or has a piece not proved a line or an arc.
 pub fn loft_sheet_with_ends(
     sections: &[Vec<PatchSide>],
     ends: [LoftEnd; 2],
@@ -175,14 +183,9 @@ pub fn loft_sheet_with_ends(
 ) -> Result<Made<LoftSheet>, MakeError> {
     squares_checked(ends)?;
     super::leave::plain_only(ends)?;
-    for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
-        if matches!(e, LoftEnd::Drafted { .. }) {
-            return Err(LoftError::Refused(LoftRefusal::DraftOnSheet { end }).into());
-        }
-    }
     let (chains, _) = chains(sections, MAX_DEGREE, [Leave::default(); 2], cx)?;
     let (rows, round) = rows(chains, Starts::Kept, cx.doc.resolution().zone().mm())?;
-    let square = ends.iter().any(|e| matches!(e, LoftEnd::Square { .. }));
+    let square = ends.iter().any(|e| e.conditioned().is_some());
     let how = if square {
         let normals = end_normals(&rows, ends)?;
         Some(Condition::Square(ends, normals))
@@ -203,7 +206,7 @@ fn end_normals(rows: &[Row], ends: [LoftEnd; 2]) -> Result<[Option<Vec3>; 2], Lo
             .into_iter()
             .zip(ends.into_iter().zip([rows.first(), rows.last()])),
     ) {
-        if !matches!(e, LoftEnd::Square { .. }) {
+        if e.conditioned().is_none() {
             continue;
         }
         let row = row.ok_or(LoftError::Defect(LoftDefect::Matching))?;
@@ -1551,8 +1554,21 @@ fn free_sheet(
     stop.check()?;
     let degree = degree.min(rows.len() - 1);
     let planes = planes(rows, round);
+    let drafts = match square {
+        Some((ends, normals)) if !across => {
+            drafted_ends(rows, &curves, ends, normals, round, zone)?
+        }
+        _ => [None, None],
+    };
     let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| match square {
-        Some((ends, normals)) => skin_between(normals, ends, [None, None], &wires, v, zone),
+        Some((ends, normals)) => skin_between(
+            normals,
+            ends,
+            drafts.each_ref().map(Option::as_ref),
+            &wires,
+            v,
+            zone,
+        ),
         None => Ok(skin(&wires, v, degree, &open)?),
     })?;
     Ok(FreeSheet {
@@ -1560,6 +1576,106 @@ fn free_sheet(
         v,
         made,
         across,
+    })
+}
+
+/// The drafted ends of `ends` as their riders take them ([`DraftEnd`]): each end row's curve
+/// (`curves`, the rows written on their own knots) and its pieces placed in the plane of its
+/// unit normal `normals` ([`placed_row`]); `None` at an end that is not drafted.
+///
+/// # Errors
+///
+/// [`LoftRefusal::DraftNotExact`] for a drafted end on open sections ([`DraftMiss::Open`]: a
+/// draft is outward from a loop's inside), and as [`placed_row`].
+fn drafted_ends(
+    rows: &[Row],
+    curves: &[NurbsCurve<3>],
+    ends: [LoftEnd; 2],
+    normals: [Option<Vec3>; 2],
+    round: bool,
+    zone: f64,
+) -> Result<[Option<DraftEnd>; 2], LoftError> {
+    let last = rows.len().saturating_sub(1);
+    let mut out = [None, None];
+    for (i, ((slot, end), (e, normal))) in out
+        .iter_mut()
+        .zip([End::Start, End::End])
+        .zip(ends.into_iter().zip(normals))
+        .enumerate()
+    {
+        if e.draft().is_none() {
+            continue;
+        }
+        if !round {
+            return Err(LoftError::Refused(LoftRefusal::DraftNotExact {
+                end,
+                why: DraftMiss::Open,
+            }));
+        }
+        let k = if i == 0 { 0 } else { last };
+        let defect = || LoftError::Defect(LoftDefect::Matching);
+        let (row, curve) = rows.get(k).zip(curves.get(k)).ok_or_else(defect)?;
+        let normal = normal.ok_or_else(defect)?;
+        *slot = Some(DraftEnd {
+            placed: placed_row(end, k, row, normal, zone)?,
+            curve: curve.clone(),
+        });
+    }
+    Ok(out)
+}
+
+/// A closed end row's pieces in the plane through it square to `normal`, as a solid loft's
+/// section is placed: piece `j` of the row (its curve over `[j, j + 1]`) read as the segments
+/// it is ([`edge_segments`]: a line or a circle arc proved within `zone`, never fitted, else the
+/// free-form segments of its spans), each from where the one before ended. The drafted end's
+/// rider reads them by type, or as [`Segment::exact_form`] proves them
+/// ([`draft`](super::draft)).
+///
+/// # Errors
+///
+/// [`LoftRefusal::DraftNotExact`] with [`DraftMiss::NotLineOrArc`] for a piece read as no
+/// segment, and those of [`pieces_in`].
+fn placed_row(
+    end: End,
+    section: usize,
+    row: &Row,
+    normal: Vec3,
+    zone: f64,
+) -> Result<Placed, LoftError> {
+    let defect = || LoftError::Defect(LoftDefect::Matching);
+    let origin = row
+        .plane
+        .map_or_else(|| super::runs::end(&row.curve, End::Start), |(m, _)| m);
+    let frame =
+        Frame::toward_first(origin, normal, &[Vec3::X, Vec3::Y, Vec3::Z]).ok_or_else(defect)?;
+    let curve = Curve::Nurbs(Arc::new(row.curve.clone()));
+    let local = |t: f64| {
+        let d = curve.point(t) - frame.origin();
+        Point2::new(d.dot(*frame.x()), d.dot(*frame.y()))
+    };
+    let count = row.sources.len();
+    let mut segments = Vec::with_capacity(count);
+    let mut from = local(0.0);
+    for j in 0..count {
+        let (a, b) = (j as f64, (j + 1) as f64);
+        let extent = Extent1d::new(a, b).ok_or_else(defect)?;
+        // the loop closes on its first point
+        let to = if j + 1 == count { local(0.0) } else { local(b) };
+        let read = edge_segments(&curve, extent, &frame, [from, to], zone).ok_or(
+            LoftError::Refused(LoftRefusal::DraftNotExact {
+                end,
+                why: DraftMiss::NotLineOrArc,
+            }),
+        )?;
+        segments.extend(read);
+        from = to;
+    }
+    Ok(Placed {
+        origin: frame.origin(),
+        a: *frame.x(),
+        s: *frame.y(),
+        n: *frame.z(),
+        pieces: pieces_in(section, &frame, &segments, *frame.x(), *frame.y())?,
     })
 }
 
