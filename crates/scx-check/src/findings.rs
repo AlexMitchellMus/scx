@@ -968,6 +968,66 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
     })
 }
 
+/// The gaps of the edges `edges` alone, as [`gaps`] asks them of each edge under
+/// [`Scope::Full`] (against its faces, its uses, its vertices and its own extent; no ratio
+/// limit): what an edit of those edges must leave clean, asked without paying for the rest
+/// of the body. An id the body does not have is passed over. `class` is the body's.
+///
+/// # Errors
+///
+/// As [`gaps`].
+pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let found = gaps::run_on(body, edges, &mut budget, cx.stop)?;
+    let (mut list, mut undecided) = (found.list, found.undecided);
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class: classify(body).0,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
+/// The shape tests alone of [`check`]'s [`Scope::Full`] (the pin's curve check, tests 1 to 15
+/// of `SmBSplineCurve::AssertValid` on each edge's NURBS curve, [`Finding::CurveShape`], and
+/// tests 11 and 13 on each use's NURBS UV trim, [`Finding::TrimShape`]), on the edges
+/// `edges` and their uses (every edge where it is empty). Where [`check`] lists an edge
+/// curve's first failure, this lists every one the curve check proves
+/// ([`ShapeCheck::failures`](scx_curve::ShapeCheck::failures): one per run for tests 12
+/// and 14), as the pin's cusp heal reads each failing parameter (`heal::curve_cusps`). The
+/// trims are read as [`check`] reads them. No gap, structure or crossing test is asked.
+/// `class` is the body's.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `cx.stop` is set; [`CheckError::Exhausted`] is never
+/// given (an edge that spends its share is listed as undecided; the trims' readings charge
+/// the budget as [`check`]'s do).
+pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
+    cx.stop.check().map_err(|_| CheckError::Cancelled)?;
+    let mut budget = cx.budget();
+    let only = (!edges.is_empty()).then_some(edges);
+    let mut list = trims::run_on(body, only, &mut budget, cx.stop)?;
+    let shaped = curves::run_on(body, only, true, &mut budget, cx.stop)?;
+    list.extend(shaped.list);
+    let mut undecided = shaped.undecided;
+    list.sort_by_key(gaps::finding_key);
+    undecided.sort_by_key(gaps::undecided_key);
+    Ok(Findings {
+        list,
+        undecided,
+        class: classify(body).0,
+        spent: Spent {
+            work: budget.used(),
+        },
+    })
+}
+
 /// Whether one vertex's ball or one edge's tube, at its recorded reach whatever its width,
 /// reaches an entity it does not bound (the pin's `vertex_ball_reaches` and
 /// `edge_tube_reaches_trimmed`, which `heal::bad_gaps` asks of each tolerance it grows):

@@ -51,6 +51,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::blend::Section;
 
+use super::boundaries;
+
 const BLESS: &str = "SCX_BLESS_DEFEATURE_REPLAY";
 const COUNT: &str = include_str!("defeature_replay_count.txt");
 const COUNT_FILE: &str = concat!(
@@ -205,6 +207,7 @@ fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
             }
         }
         Ok(b) => {
+            boundaries::look(&b);
             if w.refuses && w.vol.is_none() {
                 return Out::Differs("built_where_the_pin_refuses".to_owned());
             }
@@ -2934,7 +2937,10 @@ fn defeature_replay_count() {
             .map(|c| {
                 std::thread::Builder::new()
                     .stack_size(64 << 20)
-                    .spawn_scoped(s, || (c.id.clone(), guarded(&*c.run)))
+                    .spawn_scoped(s, || {
+                        boundaries::enter("defeature", &c.id);
+                        (c.id.clone(), guarded(&*c.run))
+                    })
                     .unwrap()
             })
             .collect();
@@ -2951,6 +2957,7 @@ fn defeature_replay_count() {
             .or_default() += 1;
     }
     println!("defeature replay: {} cases {tally:?}", rows.len());
+    let settled = boundaries::settle("defeature");
     if only.is_some() {
         print!("{text}");
         return;
@@ -2974,6 +2981,7 @@ fn defeature_replay_count() {
             bad.push(format!("{id}: recorded but not run"));
         }
     }
+    bad.extend(settled);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 

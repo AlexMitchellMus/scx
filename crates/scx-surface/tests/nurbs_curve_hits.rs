@@ -10,6 +10,8 @@
 //! - a NURBS line along a ruling of a bilinear patch is one overlap, clipped by the patch;
 //! - a cubic spline across a biquadratic plane crosses it at each root of its height, across
 //!   the knots of both;
+//! - a parabola touching a wall's bottom edge line in the plane of that edge touches it once;
+//!   a cubic crossing the edge line there at an inflection is not read as a touch (PF2048);
 //! - the budget and the stop end the search with their errors.
 
 #![allow(
@@ -691,5 +693,81 @@ fn a_patch_piece_thinner_than_the_knots_rounding_belongs_to_its_neighbour() {
             (uv.x - 1.0).abs() < 1e-12 && (uv.y - 0.25).abs() < 1e-12,
             "uv {uv:?}"
         );
+    }
+}
+
+/// The wall `y = 0` over `x in [-2, 2]`, `z in [0, 3]`: a bilinear patch, its bottom edge the
+/// `x` axis.
+fn upright_wall() -> (Surface, Extent2d) {
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [-2.0, 0.0, 0.0],
+        [-2.0, 0.0, 3.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.0, 3.0],
+    ];
+    let s = NurbsSurface::new(k(), k(), Net::new(2, 2, points).unwrap(), None).unwrap();
+    (
+        Surface::from(s),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    )
+}
+
+/// A curve in the plane `z = h` of the wall's bottom edge, `(x, k x^2, h)` (`touch`) or
+/// `(x, k x^3, h)` over `x in [-1, 1]` as one Bézier piece: the parabola touches the edge
+/// line at the origin from one side; the cubic crosses it there at an inflection, its
+/// distance `k x^3` to the wall changing sign with a turning point at the crossing (row
+/// PF2048: a rail crossing a wall's top edge line at a small angle).
+fn curve_on_bottom_edge(touch: bool, k: f64, h: f64) -> Curve {
+    if touch {
+        let points = vec![[-1.0, k, h], [0.0, -k, h], [1.0, k, h]];
+        nurbs(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], points, None)
+    } else {
+        let third = 1.0 / 3.0;
+        let points = vec![[-1.0, -k, h], [-third, k, h], [third, -k, h], [1.0, k, h]];
+        nurbs(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            points,
+            None,
+        )
+    }
+}
+
+/// A run whose feet lie on the wall's bottom edge line is a touch there only where the curve
+/// stays on one side of the wall past both of its ends (row PF2048): the parabola `k x^2`
+/// touches the edge line once at the origin, one Tangent; the cubic `k x^3` crosses it there
+/// and, its feet on the side line below the side (`h` far within the side's coincidence), is
+/// no touch: the run about the crossing holds the origin and is not read as a Tangent.
+#[test]
+fn a_curve_on_a_walls_edge_line_touches_it_only_where_it_stays_on_one_side() {
+    let (s, se) = upright_wall();
+    for k in [1e-3, 0.1] {
+        for h in [0.0, 1e-17, -1e-17, 1e-12, -1e-12] {
+            let got = points(&hits(&curve_on_bottom_edge(true, k, h), &s, &se).unwrap());
+            assert_eq!(got.len(), 1, "touch {k} {h}: {got:?}");
+            let (_, p, contact) = got[0];
+            assert_eq!(contact, Contact::Tangent, "touch {k} {h}");
+            // A tangent's place along the curve is good to sqrt(tol / k).
+            assert!(p.x.abs() <= 4.0 * (TOL / k).sqrt(), "touch {k} {h}: {p:?}");
+            // At and above the side the feet lie inside the extent, where a run with a turning
+            // point within `tol` reads as one Tangent whatever `delta`'s signs (the interior
+            // reading, not the edge rule); below it the feet lie on the side line.
+            if h >= 0.0 {
+                continue;
+            }
+            let got = hits(&curve_on_bottom_edge(false, k, h), &s, &se).unwrap();
+            let at_origin = |h: &CurveSurfaceHit| match h {
+                CurveSurfaceHit::Point { point, contact, .. } => {
+                    *contact != Contact::Tangent && point.x.abs() <= 4.0 * TOL
+                }
+                // the parameter is (x + 1) / 2
+                CurveSurfaceHit::Overlap { t } => t.min() <= 0.5 && 0.5 <= t.max(),
+            };
+            assert!(
+                got.len() == 1 && at_origin(&got[0]),
+                "crossing {k} {h}: {got:?}"
+            );
+        }
     }
 }

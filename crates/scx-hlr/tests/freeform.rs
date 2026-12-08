@@ -659,6 +659,85 @@ fn a_silhouette_along_the_rim_is_refused() {
     assert!((fmath::hypot(r.at.x, r.at.y) - 1.0).abs() < 1e-9 && r.at.x >= 0.0 && r.at.y >= 0.0);
 }
 
+/// A ruled sheet from the straight rim `(x0 + 2t - 1, lift t, 0)` to the parabola
+/// `(x0 + 2t - 1, (t - 0.3)² + lift t, 1)`, `s` across (degree 1) and `t` along (degree 2).
+fn ruled_from_a_straight_rim(x0: f64, lift: f64) -> Surface {
+    // `(t - 0.3)²` in Bernstein form: 0.09, 0.09 - 0.3, 0.49; `lift t`: 0, lift / 2, lift.
+    let lifted = [0.0, 0.5 * lift, lift];
+    let ys = [0.09, -0.21 + 0.5 * lift, 0.49 + lift];
+    let mut pts = Vec::new();
+    for (s, row) in [(0.0, lifted), (1.0, ys)] {
+        for (j, y) in row.into_iter().enumerate() {
+            pts.push([x0 - 1.0 + j as f64, y, s]);
+        }
+    }
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(2, 3, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// PF2116 (shell 16806's loft side seen along its straight rim): seen along `x`, the ruled
+/// sheet's straight rim `s = 0` is end on, so `n · x = -2 s (t - 0.3)` vanishes all along
+/// it, and the silhouette leaving it is the ruling `t = 0.3`, `(x0 - 0.4, 0, s)`. The rim's
+/// zero (its image a point) is divided out as a pole's: the ruling is traced whole, rim to
+/// rim, far from the origin too, where the field's rounding over the quotient was a strip
+/// past the accuracy over a zone around the junction far wider than a node square.
+#[test]
+fn a_silhouette_leaving_a_rim_seen_end_on_is_traced() {
+    for x0 in [0.0, 100.0, -3000.0] {
+        let s = ruled_from_a_straight_rim(x0, 0.0);
+        let got = trace(&s, &unit_square(), v(1.0, 0.0, 0.0), 1e-6);
+        assert_eq!(got.len(), 1, "{x0}");
+        let t = &got[0];
+        assert!(!t.closed());
+        for q in samples(t) {
+            let off = fmath::hypot(q.x - (x0 - 0.4), q.y);
+            assert!(
+                off <= 1e-6 && (-1e-6..=1.0 + 1e-6).contains(&q.z),
+                "{x0}: {q:?}"
+            );
+        }
+        let (a, b) = (t.point(t.range().min()), t.point(t.range().max()));
+        assert!(
+            (a.z.min(b.z)).abs() <= 1e-6 && (a.z.max(b.z) - 1.0).abs() <= 1e-6,
+            "{x0}"
+        );
+        assert!((t.length() - 1.0).abs() <= 1e-6, "{x0}: {}", t.length());
+    }
+}
+
+/// The rim turned off the sight by far more than the control data's rounding is no end-on
+/// edge: lifted by `lift t`, `n · x = -(lift + 2 s (t - 0.3))` is not zero on the rim, and
+/// the silhouette is the hyperbola `s = lift / (2 (0.3 - t))` running beside the rim.
+#[test]
+fn a_rim_off_the_sight_is_not_divided_out() {
+    let s = ruled_from_a_straight_rim(100.0, 1e-4);
+    let got = trace(&s, &unit_square(), v(1.0, 0.0, 0.0), 1e-6);
+    assert_eq!(got.len(), 1);
+    let c = &got[0];
+    for q in samples(c) {
+        let t = 0.5 * (q.x - 99.0);
+        assert!((1e-4 + 2.0 * q.z * (t - 0.3)).abs() <= 2e-6, "{q:?}");
+    }
+    // From the rim's end `t = 0` (just off the rim, at `s = lift / 0.6`) to the far rim.
+    let (a, b) = (c.point(c.range().min()), c.point(c.range().max()));
+    let (lo, hi) = if a.z < b.z { (a, b) } else { (b, a) };
+    assert!(
+        (lo.x - 99.0).abs() <= 1e-6 && (lo.z - 1e-4 / 0.6).abs() <= 1e-6,
+        "{lo:?}"
+    );
+    assert!(
+        (hi.z - 1.0).abs() <= 1e-6 && (hi.x - (99.0 + 0.6 - 1e-4)).abs() <= 1e-6,
+        "{hi:?}"
+    );
+}
+
 #[test]
 fn twice_gives_the_same_bits() {
     let s = sheet(
