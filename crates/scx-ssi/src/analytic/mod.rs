@@ -494,6 +494,12 @@ pub fn intersect(
         (Surface::Torus(_), Surface::Cylinder(_) | Surface::Torus(_))
         | (Surface::Cylinder(_), Surface::Torus(_)) => bend::meridian(a, ae, b, be, tol.mm())
             .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
+        // A cone and the extrusion of one of its circles (PF2021: a cone's wall slid aslant).
+        // perf: a definition match and a few dot products per pair of these kinds.
+        (Surface::Procedural(_), Surface::Cone(_)) | (Surface::Cone(_), Surface::Procedural(_)) => {
+            oblique::own_circle(a, ae, b, be, tol.mm())
+                .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
+        }
         _ => coaxial::coaxial(a, ae, b, be, tol),
     }
 }

@@ -20,6 +20,18 @@
 //! there ([`super::clip::Raw::branch_at`]), and the point is kept as a touch, as the plane
 //! sections keep their branch points. Elsewhere both conics are transversal.
 //!
+//! **A cone.** The same circle on a cone of slope `kappa` (its radius `R + kappa h` at the
+//! height `h` over the circle): a point of the extrusion is on the cone where
+//! `|R c + t w| = R + kappa t e_z`, `e_z = E . z`, so at `t = 0` or at
+//! `t = 2 R (kappa e_z - c . w) / D`, `D = |w|^2 - kappa^2 e_z^2`. That `t` is affine in `c`,
+//! so the second branch `o + R c + t E` is the affine image of the circle, the plane conic
+//! with centre `o + (2 R kappa e_z / D) E` and conjugate semi-diameters
+//! `(2 R |w| / D) E - R w^` and `R (z x w^)` (it is the ellipse above at `kappa = 0`). It
+//! meets the circle where `c . w = kappa e_z`, `cos phi = kappa e_z / |w|`: the silhouette of
+//! the cone along `E`, where `E` lies in its tangent plane (its normal is `c - kappa z`). A
+//! direction with `|kappa e_z| >= |w|` (no silhouette) or `D = 0` falls through. The other
+//! nappe's points of the squared equation lie past the apex, outside the face.
+//!
 //! The pair is taken when the extrusion's generator is a circle (square semi-diameters of
 //! one length within the rounding) lying on the cylinder within the tolerance: its centre's
 //! distance from the axis, its radius's difference from the cylinder's and its plane's tilt
@@ -36,7 +48,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closed, Cylinder, Definition, Extrusion, Generator, Surface};
+use scx_surface::{Closed, Cone, Cylinder, Definition, Extrusion, Generator, Surface};
 
 use super::Contact::Transversal;
 use super::Intersection;
@@ -147,8 +159,9 @@ impl Oblique {
     }
 }
 
-/// `a` over `ae` against `b` over `be` when one is a cylinder and the other the procedural
-/// extrusion of one of the cylinder's circles (module docs); `None` for any other pair.
+/// `a` over `ae` against `b` over `be` when one is a cylinder or a cone and the other the
+/// procedural extrusion of one of its circles (module docs, "A cone"); `None` for any other
+/// pair.
 pub(super) fn own_circle(
     a: &Surface,
     ae: &Extent2d,
@@ -156,16 +169,26 @@ pub(super) fn own_circle(
     be: &Extent2d,
     tol: f64,
 ) -> Option<Closed<Intersection>> {
-    let (extrusion_first, q, qe, c, cs, ce) = match (a, b) {
-        (Surface::Procedural(q), Surface::Cylinder(c)) => (true, q, ae, c, b, be),
-        (Surface::Cylinder(c), Surface::Procedural(q)) => (false, q, be, c, a, ae),
+    let (extrusion_first, q, qe, cs, ce) = match (a, b) {
+        (Surface::Procedural(q), Surface::Cylinder(_) | Surface::Cone(_)) => (true, q, ae, b, be),
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Procedural(q)) => (false, q, be, a, ae),
         _ => return None,
     };
     let Definition::Extrusion(e) = q.definition() else {
         return None;
     };
     let k = Oblique::of(e, qe)?;
-    let (axis, base, radius) = cylinder_axis(c);
+    let (axis, base, radius, slope) = match cs {
+        Surface::Cylinder(c) => {
+            let (axis, base, radius) = cylinder_axis(c);
+            (axis, base, radius, None)
+        }
+        Surface::Cone(c) => {
+            let (axis, base, radius, slope) = cone_axis(c);
+            (axis, base, radius, Some(slope))
+        }
+        _ => return None,
+    };
     let ez = k.along.dot(axis);
     let w = k.along - axis * ez;
     let wl = w.length();
@@ -181,7 +204,9 @@ pub(super) fn own_circle(
     let h = (o - base).dot(axis);
     let off = (o - base - axis * h).length();
     let tilt = k.z.cross(axis).length() * k.r;
-    let misfit = off + (k.r - radius).abs() + tilt;
+    // The surface's radius at the circle's height.
+    let here = slope.map_or(radius, |kappa| radius + kappa * h);
+    let misfit = off + (k.r - here).abs() + tilt;
     if misfit.is_nan() || misfit > tol {
         return None;
     }
@@ -194,17 +219,46 @@ pub(super) fn own_circle(
     }
     let wh = w * (1.0 / wl);
     let side = axis.cross(wh);
-    let lean = ez / wl;
     let mut found = Found::default();
     found.conic(o, k.x * k.r, k.y * k.r, true, Transversal);
-    found.conic(
-        o,
-        (wh + axis * (2.0 * lean)) * k.r,
-        side * k.r,
-        false,
-        Transversal,
-    );
-    found.branches.extend([o + side * k.r, o - side * k.r]);
+    match slope {
+        None => {
+            let lean = ez / wl;
+            found.conic(
+                o,
+                (wh + axis * (2.0 * lean)) * k.r,
+                side * k.r,
+                false,
+                Transversal,
+            );
+            found.branches.extend([o + side * k.r, o - side * k.r]);
+        }
+        Some(kappa) => {
+            // Module doc, "A cone": `t = 2 R (kappa e_z - |w| cos phi) / D`, an affine
+            // function of the circle's point, so the branch is a plane conic; it meets the
+            // circle where `cos phi = kappa e_z / |w|`, the silhouette along `E`.
+            let d = wl * wl - kappa * kappa * ez * ez;
+            let lean = kappa * ez / wl;
+            // `D = |w|^2 (1 - lean^2)`: no silhouette (or a NaN) leaves the arm.
+            if lean.is_nan() || lean.abs() >= 1.0 {
+                return None;
+            }
+            let r = k.r;
+            let centre = o + k.along * (2.0 * r * kappa * ez / d);
+            found.conic(
+                centre,
+                k.along * (2.0 * r * wl / d) - wh * r,
+                side * r,
+                false,
+                Transversal,
+            );
+            let across = (1.0 - lean * lean).sqrt();
+            let at = o + wh * (r * lean);
+            found
+                .branches
+                .extend([at + side * (r * across), at - side * (r * across)]);
+        }
+    }
     let cylinder = Part::of(cs, ce)?;
     let oblique = Part::oblique(k);
     let clip = if extrusion_first {
@@ -218,6 +272,17 @@ pub(super) fn own_circle(
 /// The cylinder's unit axis, the axis's origin and its radius.
 fn cylinder_axis(c: &Cylinder) -> (Vec3, Point3, f64) {
     (c.frame().z().as_vec(), c.frame().origin(), c.radius().mm())
+}
+
+/// The cone's unit axis (the way its radius grows by its slope, its sense applied), the
+/// axis's origin, its radius there and its slope.
+fn cone_axis(c: &Cone) -> (Vec3, Point3, f64, f64) {
+    (
+        c.frame().z().as_vec() * c.sense().sign(),
+        c.frame().origin(),
+        c.radius().mm(),
+        c.slope(),
+    )
 }
 
 #[cfg(test)]
