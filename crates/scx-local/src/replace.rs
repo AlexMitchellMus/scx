@@ -302,12 +302,27 @@ pub fn replace_faces(
         }
         None => done,
     };
-    // A curved face whose one loop crosses itself (a boss's wall whose foot rises past its own
-    // top rim, PF1998) is rebuilt with the lens cut off by its walls' meet.
     // perf: the uv loops of each curved face of one loop met again are read once more here
     // (loops_hold reads them again below), and a face found crossing itself pays the
     // meetings of each pair of its edges and one section.
-    let done = match crate::crossing::resolve_loops_crossing_themselves(&done.body, &touched, cx)? {
+    let (done, _) = themselves_resolved(done, &touched, cx)?;
+    loops_hold(&done.body, &touched)?;
+    Ok(done)
+}
+
+/// `done` with each curved face of one loop among `touched` whose loop crosses itself (a
+/// boss's wall whose foot rises past its own top rim, PF1998) rebuilt with the lens cut off by
+/// its walls' meet ([`crate::crossing::resolve_loops_crossing_themselves`]), and the faces so
+/// found but of a kind not rebuilt, left as they were. The pin's local operation resolves a
+/// face of one loop crossing itself whatever moved its faces (a face replaced, drafted or
+/// offset: `resolve_crossing_loops_of_face`'s one-loop arm).
+pub(crate) fn themselves_resolved(
+    done: Done<Replaced>,
+    touched: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, Vec<FaceId>), LocalError> {
+    let (made, left) = crate::crossing::resolve_loops_crossing_themselves(&done.body, touched, cx)?;
+    let done = match made {
         Some(r) => {
             let changes = done.changes.then(r.changes, &r.body, |o| o);
             let work = done.report.work.saturating_add(r.report.work);
@@ -315,8 +330,7 @@ pub fn replace_faces(
         }
         None => done,
     };
-    loops_hold(&done.body, &touched)?;
-    Ok(done)
+    Ok((done, left))
 }
 
 /// [`replace_faces`] (with `given` edges, [`replace_faces_given`]) for an offset, whose result
@@ -397,7 +411,7 @@ pub fn replace_faces_opened(
         Offsetting::Faces => (BTreeSet::new(), Pinches::Part),
         Offsetting::Body { open } => (open.clone(), Pinches::Kept),
     };
-    replace_judged(
+    let (done, touched) = replace_judged(
         body,
         with,
         (given, images),
@@ -405,8 +419,21 @@ pub fn replace_faces_opened(
         Finish::Crossing,
         opening,
         cx,
-    )
-    .map(|(done, _)| done)
+    )?;
+    if !matches!(offsetting, Offsetting::Faces) {
+        return Ok(done);
+    }
+    // The pin's local operation: a curved face of one loop whose loop crosses itself at two
+    // crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
+    // kind not rebuilt is refused as before, now after the finish.
+    // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
+    // on replace_faces' route), and a face found crossing itself pays the meetings of each
+    // pair of its edges and one section.
+    let (done, left) = themselves_resolved(done, &touched, cx)?;
+    match left.first() {
+        Some(&face) => Err(ReplaceRefusal::LoopCrossesItself { face }.into()),
+        None => Ok(done),
+    }
 }
 
 /// The public replacements, with the faces whose loops were met again: no loop check here,
@@ -1111,14 +1138,27 @@ fn replace_core(
     // traced rim run on round its cylinder past the wall's moved floor, winds a whole turn).
     // perf: the meetings of each pair of edges of each replaced curved face of one loop, per
     // offset (PF1888).
+    // The pin's local operation (an offset of faces, `Pinches::Part`) goes on with a loop
+    // crossing itself at exactly two crossings, the kind `crossing::itself` rebuilds after the
+    // finish (`replace_faces_opened`), as `replace_faces` does.
     if known.finish == Finish::Crossing {
+        let local = known.pinches == Pinches::Part;
         for &f in faces.iter().chain(&capping) {
             let Some(face) = draft.face(f) else {
                 continue;
             };
-            if face.loops().len() == 1
-                && crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
-            {
+            if face.loops().len() != 1 {
+                continue;
+            }
+            let crosses = if local {
+                !matches!(
+                    crate::crossing::draft_loop_crossings(face, res, &mut budget, cx.stop)?,
+                    0 | 2
+                )
+            } else {
+                crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
+            };
+            if crosses {
                 return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
             }
         }

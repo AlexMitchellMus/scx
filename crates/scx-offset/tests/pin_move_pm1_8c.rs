@@ -1387,3 +1387,169 @@ fn a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses() {
     assert_eq!(made.vertices().count(), 12);
     assert!(rel(vol(&made), truth) < 1e-9, "{} want {truth}", vol(&made));
 }
+
+/// The boss r 5 about (14, 10) of height 15 above the plane z = c + y t (PF1998's closed
+/// form, the plane under the boss top somewhere over its disk): with s = y - 10,
+/// A = 15 - c - 10 t and s0 = A / t, where the plane reaches the top, the integral of
+/// 2 sqrt(25 - s^2) (A - s t) over s in [-5, min(s0, 5)].
+fn boss_above(c: f64, t: f64) -> f64 {
+    let a = 15.0 - c - 10.0 * t;
+    let s0 = a / t;
+    if s0 >= 5.0 {
+        return 25.0 * PI * a;
+    }
+    let r0 = (25.0 - s0 * s0).sqrt();
+    let disk = s0 * r0 + 25.0 * asin(s0 / 5.0) + 25.0 * FRAC_PI_2;
+    a * disk + t * 2.0 / 3.0 * r0 * r0 * r0
+}
+
+/// PF1998 on the offset's route (the pin's local operation with the offset surface): a
+/// block's top turned 10 degrees past a boss r 5 at (14, 10), then offset 3 along its
+/// normal, rises past the boss top for y > 11.07, so the wall's loop crosses itself. The
+/// truth is the block under the moved plane and the boss above it (closed form,
+/// [`boss_above`]). Main refused it `TopologyChanges` (the replacement's early
+/// `LoopCrossesItself`); the pin refuses it `LoopsCross { SharesEdge }` (probe, docs/12
+/// `turned-top-past-boss-top-refused`). Offset 1 stays under the boss top (control).
+#[test]
+fn a_turned_top_offset_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
+    let b = op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&up([14.0, 10.0, 0.0]), 5.0, 15.0),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let turned = top_turned(&b, 10.0).unwrap();
+    let t = tan(10.0_f64.to_radians());
+    let (sn, cs) = sin_cos(10.0_f64.to_radians());
+    let top = plane_face(&turned, [0.0, 0.0, 10.0], [0.0, -sn, cs]).unwrap();
+    for (d, vertices) in [(1.0, 10), (3.0, 12)] {
+        let c = 10.0 + d / cs;
+        let truth = 400.0 * c + 4000.0 * t + boss_above(c, t);
+        let made = with_cx(|cx| offset_faces(&turned, &[(top, mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .body;
+        assert_eq!(class(&made), Class::Solid, "{d}");
+        assert_eq!(made.faces().count(), 8, "{d}");
+        // At 3 the two crossings join the block's ten.
+        assert_eq!(made.vertices().count(), vertices, "{d}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{d}: {} want {truth}",
+            vol(&made)
+        );
+    }
+}
+
+/// A block `20 x 20 x 10` with a boss r 4 along +x on its side x = 20 (centre (20, 10, 5),
+/// out to x = 23), the boss cylinder's seam toward `seam`.
+fn block_with_side_boss(seam: [f64; 3]) -> (Brep, FaceId) {
+    let along_x = Frame::new(
+        Point3::new(20.0, 10.0, 5.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(seam[0], seam[1], seam[2]),
+    )
+    .unwrap();
+    let b = op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&along_x, 4.0, 3.0),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let side = plane_face(&b, [20.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    (b, side)
+}
+
+/// The block and side boss of [`block_with_side_boss`] with the side on the plane
+/// x = 20 + z tan `deg`: the block 4000 + 1000 t, and the boss r 4 out past the plane, with
+/// s = z - 5, A = 3 - 5 t and s0 = A / t, the integral of 2 sqrt(16 - s^2) (A - s t) over
+/// s in [-4, s0].
+fn side_leant_truth(deg: f64) -> f64 {
+    let t = tan(deg.to_radians());
+    let a = 3.0 - 5.0 * t;
+    let s0 = a / t;
+    let r0 = (16.0 - s0 * s0).sqrt();
+    4000.0
+        + 1000.0 * t
+        + a * (s0 * r0 + 16.0 * asin(s0 / 4.0) + 8.0 * PI)
+        + t * 2.0 / 3.0 * r0 * r0 * r0
+}
+
+/// PF1998 on the draft's route: the side under a boss drafted about the floor so far (20 and
+/// 30 degrees out) that it passes the boss's end rim for z > 8.24 (z > 5.20), so the boss
+/// wall's loop crosses itself. The truth is the leant block and the boss past it
+/// ([`side_leant_truth`]); the draft builds what `replace_faces` builds with the same plane.
+/// Main refused it `LoopCrossesItself`; the pin's draft (its local operation with the drafted
+/// plane) refuses it `LoopsCross { SharesEdge }` (probe). The seam is put at the boss's
+/// bottom, away from the lens.
+#[test]
+fn a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses() {
+    let (b, side) = block_with_side_boss([0.0, 0.0, -1.0]);
+    let floor = scx_surface::Plane::new(up([0.0, 0.0, 0.0]));
+    for deg in [20.0_f64, 30.0] {
+        let truth = side_leant_truth(deg);
+        let made = with_cx(|cx| {
+            scx_local::draft_faces(
+                &b,
+                &[side],
+                &floor,
+                scx_num::vector3d::UnitVec3::Z,
+                -deg.to_radians(),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{deg}: {e:?}"))
+        .body;
+        assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert_eq!(made.faces().count(), 8, "{deg}");
+        assert_eq!(made.vertices().count(), 12, "{deg}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{deg}: {} want {truth}",
+            vol(&made)
+        );
+        let replaced = side_leant(&b, side, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        assert_eq!(class(&replaced), Class::Solid, "{deg}");
+        assert!(
+            rel(vol(&replaced), truth) < 1e-9,
+            "{deg}: {}",
+            vol(&replaced)
+        );
+    }
+}
+
+/// `b`'s side `side` (x = 20) replaced by the plane x = 20 + z tan `deg`.
+fn side_leant(b: &Brep, side: FaceId, deg: f64) -> Result<Brep, LocalError> {
+    let Surface::Plane(old) = b.face(side).unwrap().surface().clone() else {
+        panic!("the side is a plane")
+    };
+    let s = old.frame().z().as_vec().x.signum();
+    let (sn, cs) = sin_cos(deg.to_radians());
+    let frame = Frame::new(
+        Point3::new(20.0, 0.0, 0.0),
+        Vec3::new(cs * s, 0.0, -sn * s),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let with = [(side, Surface::Plane(scx_surface::Plane::new(frame)))];
+    with_cx(|cx| scx_local::replace_faces(b, &with, cx)).map(|d| d.body)
+}
+
+/// PF2012: [`a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`] with the
+/// boss cylinder's seam at its top, inside the region the leant side passes the boss's end:
+/// the seam's foot lands past its end, and the replacement refuses `GapDoesNotClose` on the
+/// wall. The result must not depend on where the seam lies.
+#[test]
+#[ignore = "PF2012: a seam inside the lens refuses GapDoesNotClose"]
+fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
+    let (b, side) = block_with_side_boss([0.0, 0.0, 1.0]);
+    for deg in [20.0_f64, 30.0] {
+        let truth = side_leant_truth(deg);
+        let made = side_leant(&b, side, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{deg}: {} want {truth}",
+            vol(&made)
+        );
+    }
+}
