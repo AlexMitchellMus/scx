@@ -60915,3 +60915,28 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - **Tests.** Added `a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette` and `a_cylinder_wall_slid_aslant_is_named`. Changed `a_curved_face_slid_not_one_way_is_named`: its frustum slid across is no longer refused, on purpose (it moved to the new test, which checks the build against the closed form). Removed: none.
 - **Cost.** Refused cases, whole test, instructions:u, best of 3, one core: aslant 230,589,954 -> 230,781,833 (+0.08%); `a_curved_face_slid_not_one_way_is_named` 361,527,614 -> 361,810,611 (+0.08%), both under the 0.5% noise bar. New builds: the pin refuses them, so there is no pin bar. The whole new test (three builds, each with a full check and a volume) is 5.66e9; the op alone was not measured on its own.
 - sampled: none. retries: none (`sense` reads inner points until one decides, the pin's `leads_by` read, not a retry). slow-downs: none measured on refused cases; the new builds are new work (split, two pieces, merge). solidcore bugs: `curved-face-slid-both-ways-unchecked` (new). pin-shape: none.
+
+## ledger-blend-66 slice 1 as built (12-08, area-ledger-blend66-1): equal chamfers joined across arcs meet on their common conic (PF1982)
+
+- Case: a plate 2 thick whose top outline runs an arc r50 into `v`, then an arc r40 turning `k` further; the two top edges are chamfered equally (`d`) and joined across the sharp side edge at `v`. Each chamfer is a cone. The first chamfer's section at `v` (a ruling of its cone) misses the second cone by about `d k / 8`, so past the resolution the joined end refused `Rib`. The pin builds a tolerant edge there; ruled 12-07: build the exact one.
+- New `scx_blend::cone_join`:
+  - `common_plane`: two cones whose axes are parallel and whose slopes agree up to sign have one quadratic part, so `G_A - G_B` is affine and they meet on a plane. The plane is taken only where, over a ball about the joint holding both runs' feet, the quadratic parts put it within `res.approx()` of the second cone.
+  - `conic_between`: the plane's section between two ends as one rational quadratic Bezier. The middle point is where the end tangents meet, read in the chord frame by slopes; the weight comes from the shoulder root (a stable quadratic). Where the meeting point is within `fine` (zone / 1024) of the chord, or the shoulder has no root, the chord is used.
+  - `Conic`: the arc's control data, kept by both runs and run from either end (`Conic::curve(from)`).
+- trace.rs, Join cut loop: where both runs are exact cones of one form (`cones_plane`), the ends come from `cones_ends`, and the conic is made once from the first link's rail ends and stored in both runs (`Run::cones_meet`).
+  - `cones_ends`, top rails: the two rails on the shared support (the plate's top) end where they cross, found by 2D Newton in that support's uv from their joint ends, stopped where the gap no longer shrinks.
+  - `cones_ends`, wall rails: these keep their ends at `v - d z`, checked on the plane within the run's tolerance.
+  - Plane bisection (`Run::crossings`) does not serve here: the plane is nearly tangent to both cones along the joint, so its distance cannot place the rails' ends.
+  - Other joins are unchanged (`join_plane` + `cut_at`).
+- geom.rs: `EndAt::JoinCut` on a run whose end `cones_meet` builds the rib from the stored conic (`cones_rib`). Its pcurve is `pcurve_of` the conic on the face's cone. One shared curve matters: with a conic per face, the nearly straight cases (k 1e-3, 3.4e-3) took a shoulder weight that was rounding on one face and the chord on the other. That gave one point set with two parametrisations, which `owe_between` read as `Unbounded`.
+- Tests:
+  - Un-ignored `chamfers_join_across_arcs::joined_chamfers_across_the_side_edge_build_as_the_pin`: all six pin cases (k 1e-3 to 0.1 degrees, d 0.1 to 1) build 8 faces, Solid under the Full check, at the pin's volume within 1e-9 relative (largest gap 4.4e-11, k 0.1 d 0.5).
+  - New unit tests in `cone_join::tests`:
+    - `equal_chamfers_on_arcs_meet_on_a_plane_through_both_ends`
+    - `the_conic_between_the_ends_lies_on_both_cones` (within 1e-13 of both cones, k up to 30 degrees)
+    - `cones_of_different_slopes_have_no_common_plane`
+    - `the_conic_runs_from_either_end_as_one_curve`
+- Ledger: `calc_join_section` stays ported; its target and note name `cone_join`. No row moves.
+- Cost: the six chamfer cases were refusals on main, so they have no before count. Every other Join cut adds two `Run::exact` reads (cones of one form only: the ball reach, one `about` pair). A matching pair adds a Newton solve of a few steps on the two top rails and one conic.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.

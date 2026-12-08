@@ -109,6 +109,7 @@ use scx_surface::{
 };
 
 use crate::closed::{Pole, constant2, constant3};
+use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
 use crate::plan::Seam;
 use crate::rib_march::Miss;
@@ -3337,6 +3338,18 @@ impl Ctx<'_> {
                     vertex,
                     rib: self.round_section(&surface, t, budget)?,
                 },
+                EndAt::JoinCut(vertex, _) if let Some(conic) = self.run.cones_meet(end) => {
+                    FaceEnd::Join {
+                        vertex,
+                        rib: self.cones_rib(
+                            &surface,
+                            &rails,
+                            end,
+                            (rails[0].face, conic),
+                            budget,
+                        )?,
+                    }
+                }
                 EndAt::JoinCut(vertex, frame) => FaceEnd::Join {
                     vertex,
                     rib: self.square_cut(
@@ -3764,6 +3777,45 @@ impl Ctx<'_> {
         .ok_or(general)?;
         let plane = Surface::Plane(Plane::new(frame));
         self.cut_through_on(surface, &re, f, (&plane, raw), p, None, budget)
+    }
+
+    /// The rib of a Join across a sharp side edge between two cones of one quadratic form
+    /// (row `PF1982`, [`Run::cones_meet`]): both links' rails end on the plane the cones
+    /// meet on, and the rib is `conic`, their common section there, made once at the trace
+    /// ([`crate::cone_join::conic_between`]) and run here from rail 0's end, so both faces
+    /// lift one curve. Its pcurve is the curve through the cone's chart, lifted within the
+    /// resolution. `f`, the face named in a refusal: [`GeomError::RibNeedsGeneral`] where the
+    /// surface is no cone or the conic gives no curve.
+    fn cones_rib(
+        &self,
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        end: usize,
+        (f, conic): (FaceId, Conic),
+        budget: &mut Budget,
+    ) -> Result<Rib, GeomError> {
+        budget.charge(1)?;
+        let general = GeomError::RibNeedsGeneral {
+            edge: self.edge(),
+            face: f,
+        };
+        if !matches!(surface, Surface::Cone(_)) {
+            return Err(general);
+        }
+        let from = rail_end(&rails[0], end);
+        let curve = Curve::Nurbs(Arc::new(conic.curve(from).ok_or(general)?));
+        let over = Extent1d::new(0.0, 1.0).ok_or(general)?;
+        let on_blend = self.pcurve(&curve, surface, over)?;
+        Ok(Rib {
+            grown: None,
+            curve,
+            over,
+            on_blend,
+            on_face: None,
+            sampled: None,
+            stands: None,
+            standoff: None,
+        })
     }
 
     /// An open end whose free edges lie on no one plane (row `BCE5-1`, the pin's
