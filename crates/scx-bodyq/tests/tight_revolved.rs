@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
-//! `tight_box` of faces on revolutions about a world axis (PF1689): the sides come from the
-//! generator in closed form, judged against the exact extremes of the revolved profile; a
-//! face that holds the generator's farthest point searches no cell of its own, and one that
-//! does not (half a turn, a skew generator) is still boxed to the truth.
+//! `tight_box` of faces on revolutions and screw sweeps about a world axis (PF1689): the
+//! sides come from the generator in closed form, judged against the exact extremes of the
+//! turned profile; a face that holds the generator's farthest point searches no cell of its
+//! own, and one that does not (half a turn, a skew generator) is still boxed to the truth.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
 use scx_bodyq::{TightBox, tight_body_boxes, tight_box_charged, tight_boxes};
@@ -21,7 +22,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{Procedural, Revolution, Surface};
+use scx_surface::{Procedural, Revolution, Screw, Surface, Sweep};
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -201,4 +202,105 @@ fn boxes(body: &Brep) -> TightBox {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let f = body.faces().next().unwrap();
     tight_boxes(body, Entity::Face(f.id()), &mut cx).unwrap()
+}
+
+/// One face on the screw sweep of `g` over `range` about the line through `origin` along
+/// `axis`, of `pitch` per turn, over the turn `turn` (radians), no radial law.
+fn screwed_sheet(
+    g: &Curve,
+    range: (f64, f64),
+    origin: [f64; 3],
+    axis: [f64; 3],
+    pitch: f64,
+    turn: (f64, f64),
+) -> Brep {
+    let doc = Document::default();
+    let m = Screw::new(
+        pt(origin),
+        v3(axis),
+        pitch,
+        Extent1d::new(turn.0, turn.1).unwrap(),
+        None,
+        doc.resolution(),
+    )
+    .unwrap();
+    let sw = Sweep::new(g, Extent1d::new(range.0, range.1).unwrap(), m).unwrap();
+    let v = sw.range();
+    let p = Procedural::new(sw).unwrap();
+    let over = Extent2d::from_bounds(turn.0, v.min(), turn.1, v.max()).unwrap();
+    // The screw's own net (within its bound of the definition: no exact NURBS image).
+    let net = p.net_over(&over).unwrap().0.clone();
+    let s = Surface::Procedural(Arc::new(p));
+    iso_sheet(&s, &net, box_loops(&over).unwrap(), true, doc)
+        .unwrap()
+        .0
+}
+
+/// A coil: the circle of radius 2 about `(20, 0, 0)` in `y = 0` screwed three turns about z
+/// at pitch 8. Its farthest points from the axis (22) are reached inside on the four sides
+/// across the axis; its heights are its end circles' (`-2` at the start, `24 + 2` at the
+/// end). The face adds no cell to its edges' work.
+#[test]
+fn a_coil_about_z_is_boxed_in_closed_form() {
+    let f = Frame::new(
+        pt([20.0, 0.0, 0.0]),
+        v3([0.0, -1.0, 0.0]),
+        v3([1.0, 0.0, 0.0]),
+    )
+    .unwrap();
+    let g = Curve::Circle(Circle::new(f, Length::from_mm(2.0), Sense::Forward).unwrap());
+    let body = screwed_sheet(
+        &g,
+        (0.0, TAU),
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        8.0,
+        (0.0, 3.0 * TAU),
+    );
+    let (got, work) = boxes_and_face_work(&body);
+    let truth = [-22.0, -22.0, -2.0, 22.0, 22.0, 26.0];
+    let tol = 1e-3 * zone(&body);
+    assert_box("coil", &got, truth, zone(&body) + 1e-9, tol);
+    assert_eq!(work, 0, "the face searches no cell");
+}
+
+/// A helical strip: the segment `(11, 2, 0)` to `(11, 2, 3)` screwed a turn and a half about
+/// the line through `(1, 2, 0)` along `-z` at pitch 4, so it sinks 6 as it turns: radius 10
+/// reached on all four sides across the axis, heights `-6` to `3`.
+#[test]
+fn a_strip_screwed_down_minus_z_is_boxed_in_closed_form() {
+    let g = Curve::Line(Line::through(pt([11.0, 2.0, 0.0]), pt([11.0, 2.0, 3.0])).unwrap());
+    let body = screwed_sheet(
+        &g,
+        (0.0, 1.0),
+        [1.0, 2.0, 0.0],
+        [0.0, 0.0, -1.0],
+        4.0,
+        (0.0, 3.0 * PI),
+    );
+    let (got, work) = boxes_and_face_work(&body);
+    let truth = [-9.0, -8.0, -6.0, 11.0, 12.0, 3.0];
+    let tol = 1e-3 * zone(&body);
+    assert_box("strip", &got, truth, zone(&body) + 1e-9, tol);
+    assert_eq!(work, 0, "the face searches no cell");
+}
+
+/// A quarter turn of the same strip about z through the origin from `(10, 0, 0)`: `+x` is
+/// the start line's, `+y` the end line's, `-x` and `-y` the axis side's (the generator's
+/// farthest point turned there lies outside the turn: searched, capped by the closed form).
+#[test]
+fn a_quarter_turn_screw_is_boxed_to_its_turn() {
+    let g = Curve::Line(Line::through(pt([10.0, 0.0, 0.0]), pt([10.0, 0.0, 3.0])).unwrap());
+    let body = screwed_sheet(
+        &g,
+        (0.0, 1.0),
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        4.0,
+        (0.0, 0.5 * PI),
+    );
+    let got = boxes(&body);
+    let truth = [0.0, 0.0, 0.0, 10.0, 10.0, 4.0];
+    let tol = 1e-3 * zone(&body);
+    assert_box("quarter screw", &got, truth, zone(&body) + 1e-9, tol);
 }
