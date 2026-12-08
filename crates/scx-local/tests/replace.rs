@@ -1357,6 +1357,43 @@ fn a_top_tilted_under_a_boss_top_builds_to_its_closed_form() {
     }
 }
 
+/// The pin refuses this valley top over the boss (docs/12 `valley-top-over-boss-refused`): the
+/// block's top replaced by the cylinder of radius 12 along x through (., 10, 25.5), its lower
+/// half `z = 25.5 - sqrt(144 - s^2)` (s = y - 10), lowest 13.5 under the boss top's 15. Truth:
+/// the block under the valley, `20 (20 * 25.5 - int_-10^10 sqrt(144 - s^2) ds)`, and the boss
+/// over it, `int_-5^5 2 sqrt(25 - s^2) (sqrt(144 - s^2) - 10.5) ds` (the valley stays under 15
+/// across the boss, `sqrt(144 - 25) > 10.5`); the last by Simpson in `s = 5 sin a`, where the
+/// integrand is smooth.
+#[test]
+fn a_valley_top_over_a_boss_builds_to_its_closed_form() {
+    let (b, top, _) = boss_under_a_tilted_top(0.0);
+    let (zc, r) = (25.5_f64, 12.0_f64);
+    let q = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * scx_num::fmath::asin(s / r));
+    let block = 20.0 * (20.0 * zc - (q(10.0) - q(-10.0)));
+    let h = zc - 15.0;
+    let g = |a: f64| {
+        let (sn, cs) = scx_num::fmath::sin_cos(a);
+        let s = 5.0 * sn;
+        2.0 * 25.0 * cs * cs * ((r * r - s * s).sqrt() - h)
+    };
+    let n = 2000;
+    let da = PI / f64::from(n);
+    let mut sum = g(-0.5 * PI) + g(0.5 * PI);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-0.5 * PI + da * f64::from(i));
+    }
+    let truth = block + sum * da / 3.0;
+    assert!((truth - 6133.1177).abs() < 1e-3, "{truth}");
+    let fr = Frame::new(Point3::new(-5.0, 10.0, zc), Vec3::X, Vec3::Z).unwrap();
+    let valley = Surface::Cylinder(Cylinder::new(fr, mm(r), Sense::Forward).unwrap());
+    let done = replace(&b, &[(top, valley)]).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(done.body.faces().count(), 8);
+    let v = vol(&done.body);
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
+}
+
 /// PF1981, PF1998: at 20 degrees the plane rises past the boss top for y > 13.74, so the
 /// wall's foot curve crosses its top rim in the wall's uv. It was built as a Solid of 5562.718
 /// against the truth's 5563.788 (wrong), then refused as the pin's local operation refuses it

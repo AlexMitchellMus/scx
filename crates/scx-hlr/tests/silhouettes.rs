@@ -21,8 +21,8 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_hlr::{
-    BadView, Branch, EdgeMeet, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve,
-    Silhouettes, Undecided, View, prepare, silhouettes,
+    BadView, Branch, EdgeMeet, Exactness, HlrError, OnFace, Refusal, Silhouette, SilhouetteCurve,
+    Silhouettes, Undecided, View, Why, prepare, silhouettes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -1433,4 +1433,102 @@ fn a_traced_silhouette_along_a_curved_pcurve_is_left_undecided() {
         )),
         "{on:?}"
     );
+}
+
+// ---- a silhouette along the face's rim (research 73 §34 in HLR) ------------------------------
+
+/// The paraboloid trimmed to the polygons `polys` in uv, one face each, every side a lifted
+/// straight pcurve (its edge a parabola), sides shared between polygons (the same two ends)
+/// made one edge used by both faces.
+fn paraboloid_polygons(polys: &[&[[f64; 2]]]) -> Brep {
+    let mut b = B::new();
+    let lift = |q: [f64; 2]| [q[0], q[1], q[0] * q[0] + q[1] * q[1]];
+    let mut verts: Vec<([f64; 2], VertexId)> = Vec::new();
+    let mut edges: Vec<([f64; 2], [f64; 2], EdgeId)> = Vec::new();
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    for poly in polys {
+        let mut uses = Vec::new();
+        for k in 0..poly.len() {
+            let (a, z) = (poly[k], poly[(k + 1) % poly.len()]);
+            let mut vertex = |q: [f64; 2]| {
+                if let Some((_, id)) = verts.iter().find(|(p, _)| *p == q) {
+                    *id
+                } else {
+                    let id = b.vertex(lift(q));
+                    verts.push((q, id));
+                    id
+                }
+            };
+            let (va, vz) = (vertex(a), vertex(z));
+            let (c3, c2) = lifted(&[a[0], z[0]], &[a[1], z[1]]);
+            if let Some((_, _, e)) = edges.iter().find(|(p, q, _)| *p == z && *q == a) {
+                let (_, back) = lifted(&[z[0], a[0]], &[z[1], a[1]]);
+                uses.push((*e, Sense::Reversed, back, unit));
+            } else {
+                let e = b.edge(c3, 0.0, 1.0, [va, vz]);
+                edges.push((a, z, e));
+                uses.push((e, Sense::Forward, c2, unit));
+            }
+        }
+        b.face_over(paraboloid(), uses);
+    }
+    finish(b.d)
+}
+
+/// Seen along x, the paraboloid's silhouette is the line `u = 0` (`n . d = -2 u`). On the
+/// square `[0, 0.5] x [-0.5, 0.5]` that line is the face's own drawn edge, the rim of its box:
+/// the trace answers the run along the rim as that edge (within an eighth of the accuracy),
+/// which the drawing draws anyway, so the face has no silhouette of its own and no refusal.
+/// Before, the face was refused `AlongEdge`.
+#[test]
+fn a_silhouette_along_a_drawn_rim_edge_is_that_edge() {
+    let body = paraboloid_polygons(&[&[[0.0, -0.5], [0.5, -0.5], [0.5, 0.5], [0.0, 0.5]]]);
+    let got = run(&body, &view(v(1.0, 0.0, 0.0)));
+    assert!(got.unsupported.is_empty(), "{:?}", got.unsupported);
+    assert!(got.curves.is_empty(), "{:?}", got.curves);
+    // Tilted a little off x the silhouette `u = (d_z / d_x) / 2` crosses the face inside
+    // (traced as before), and tilted the other way it misses the face.
+    for (dz, inside) in [(0.2, true), (-0.2, false)] {
+        let got = run(&body, &view(v(1.0, 0.0, dz)));
+        assert!(got.unsupported.is_empty(), "{dz}: {:?}", got.unsupported);
+        assert_eq!(got.curves.len(), usize::from(inside), "{dz}");
+        for c in &got.curves {
+            let SilhouetteCurve::Traced(t) = &c.curve else {
+                panic!("{dz}: {:?}", c.curve);
+            };
+            for k in 0..=8 {
+                let uv = t.uv_at(t.length() * f64::from(k) / 8.0);
+                assert!((uv.x - 0.5 * dz).abs() <= 1e-6, "{dz}: {uv:?}");
+            }
+        }
+    }
+}
+
+/// The triangle `(0.5, -0.5), (0.5, 0.5), (0, 0)` has the same box, but its region meets the
+/// box's rim `u = 0` only at a vertex: the run along the rim is no edge of the face, and the
+/// face stays refused by name.
+#[test]
+fn a_silhouette_along_a_box_rim_the_face_leaves_is_refused() {
+    let body = paraboloid_polygons(&[&[[0.5, -0.5], [0.5, 0.5], [0.0, 0.0]]]);
+    let got = run(&body, &view(v(1.0, 0.0, 0.0)));
+    assert!(got.curves.is_empty(), "{:?}", got.curves);
+    assert_eq!(got.unsupported.len(), 1, "{:?}", got.unsupported);
+    assert_eq!(got.unsupported[0].why, Why::Refused(Refusal::AlongEdge));
+}
+
+/// Two squares either side of `u = 0` share that edge, and both lie on one surface: the
+/// drawing does not draw an edge between faces of one surface, so the run along it would be
+/// lost; both faces stay refused by name.
+#[test]
+fn a_silhouette_along_an_edge_between_faces_of_one_surface_is_refused() {
+    let body = paraboloid_polygons(&[
+        &[[0.0, -0.5], [0.5, -0.5], [0.5, 0.5], [0.0, 0.5]],
+        &[[-0.5, -0.5], [0.0, -0.5], [0.0, 0.5], [-0.5, 0.5]],
+    ]);
+    let got = run(&body, &view(v(1.0, 0.0, 0.0)));
+    assert!(got.curves.is_empty(), "{:?}", got.curves);
+    assert_eq!(got.unsupported.len(), 2, "{:?}", got.unsupported);
+    for u in &got.unsupported {
+        assert_eq!(u.why, Why::Refused(Refusal::AlongEdge));
+    }
 }

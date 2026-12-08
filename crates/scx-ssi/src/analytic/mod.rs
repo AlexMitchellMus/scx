@@ -171,6 +171,10 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Closed, Plane, Surface};
 
+/// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
+/// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
+const TANGENT_SINE: f64 = 0.034_899_496_702_500_97;
+
 /// How the surfaces meet along a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contact {

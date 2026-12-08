@@ -317,6 +317,10 @@ pub enum DeleteUnsupported {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
     },
+    /// A feature's own faces, run on, close its gap on the side they face away from: the
+    /// feature was cut in and its own body ([`Rebuild::FromFeature`],
+    /// [`crate::FeatureBody::Extended`]) is a hollow, not yet built.
+    CutInOwnPatch,
 }
 
 /// How a deletion closes its gap: the pin's base rebuild type (`blend/feature_executive.rs`,
@@ -335,6 +339,11 @@ pub enum Rebuild {
     /// the faces, open along the edges they shared with the faces left, as
     /// [`crate::remove_faces`] gives it. A solid becomes a sheet.
     None,
+    /// The gap is closed by the feature's own faces running on past its loops, the pin's
+    /// `FromOtherBrep` with the feature B-rep rebuilt by `ExtendSurface`: the body less the
+    /// feature's own body ([`crate::defeature`]'s module docs). Only [`crate::defeature`] and
+    /// [`crate::separate`] take it; a deletion of faces alone closes as [`Rebuild::Extend`].
+    FromFeature,
 }
 
 /// `body` less `faces`, the gap left open ([`Rebuild::None`]): [`crate::remove_faces`]'s
