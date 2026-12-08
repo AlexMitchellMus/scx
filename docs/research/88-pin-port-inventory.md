@@ -62731,3 +62731,92 @@ No pin function: this is an scx-only HLR capability (area hlr has no open ledger
 - Tests: + scx-difftest `t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds`. Removed: none. The other split-corner tests and `t_rig` (SCX_RIG_ONLY=fillets) pass unchanged.
 - Cost: only split 3x2 corners reach `end_on_round`; the plane and cylinder cases have no roll-on there and take the same path. The new case (refused before either pass on main), op alone (the blend; the body made, less the run that stops before the blend), instructions:u on one pinned core: scx 3031.08 G (3031.10 G less 0.01 G), the pin's `blend` with SolidCraft's fixes 3335.53 G (3335.83 G less 0.30 G, best of 3), so scx is 0.91x the pin. The plan still traces the roll-on piece it then drops (one piece march at the corner): declared, not measured apart.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: the dropped piece's trace, as above. solidcore bugs: none. pin-shape: none.
+
+## repin-map-1 ledger slice 1 as built (12-08, area-repin-map-1): the ba1011fe0d ledger rows mapped
+
+- **What.** Ledger only (no code). Pin 303f928276 -> ba1011fe0d left 1,152 rows `unmapped` (new pin functions, after repin3's own rows) and 96 rows back at `partial` (body changed by a behaviour PR). Each new function was put under the first-parent merge that wrote most of its lines (git blame at ba1011fe0d), and each PR was judged once for all of its functions. Notes start `repin-map-1 (12-08):` and name the PR.
+- **Moves.** 1,165 rows: unmapped -> not-ported 617, replaced 266, not-needed 148, ported 106, partial 12, duplicate 3 (none left `unmapped`); partial -> ported 13. Rows main changed while this slice ran (RLF1-2, RLF1-3, RLF1-4) were kept as main has them.
+- **The 96 partial rows.** 15 now `ported`: refusal wording only (#26671, #27797), MitreFirst's turn count (#27140, RBL1-1), the tangent walk (#27683, RMK1-2), the drafted ellipse rim (#26881: scx's DraftWall keeps the profile's arc by construction), one guard moved out of `resolve_crossing_loops_of_face` (no behaviour PR), and the drafted and square ends built by RLF1-2 and RLF1-4 (`end_tangents_of` is `LoftEnd::conditioned`; `prepared` and `skin_leaving` make the drafted riders compatible with the sections; `leaves_of`; `loft_sheet`; and the two rows RLF1-4 moved). 81 stay `partial`, each note naming the row or group that holds the change: PF875, PF1049, PF1050, PF1051, PF1271, PF1272, PF1277, PF2087, PF2094, or a new group below.
+- **PF rows already filed.** Functions of PRs with a repin3 row point at it (`not-ported`, target PFxxxx): PF2081-PF2084, PF2087, PF2088, PF2094 (open; PF2083 has slice 1 built, RRP1-1, its rows are left for its later slices to move), and PF875, PF1049-PF1051, PF1272, PF1277, PF1280. Those of done rows are mapped: PF2078 and PF2080 (RLF1-2, RLF1-3, RLF1-4; the `walls_square` vector helpers are scx_num `Vec3`), PF2086 (RBL1-1), PF2092 and PF2093 (RMK1-2/3), PF2091 (#27489: the round walls are scx_make's up-front Axial wall, the section centroid is `loft::section::area_centroid` in closed form, the pin's shared-curve stitch is not needed).
+- **Speed, step and naming PRs.** The pin's own proof stores, content digests and check memos (#27649, #27947, #27706, #27626, #28369, #27658, #26250, #28003 and others) are `not-needed`: scx keeps no such cache. Fixed caps and stall stops (#27181, #27168, #28376, #27167) are replaced by the caller's `Budget`. Refusal wording is PI-core. Two real speed techniques are kept as tier-L groups (speed-loft-match #27066, speed-deform-jet2 #27905).
+- **Groups for the coordinator** (not-ported new functions, and partial rows whose change is not in any row; loc is the pin's function loc, so a partial row counts its whole function). "verify first": the PR's pin tests should be run on scx first (PF2090's parity table will show them), as scx's own design may already give the result. 
+
+| Group | not-ported fns (loc) | partial rows (loc) | total loc | scx home | verify first |
+|---|---|---|---|---|---|
+| PF2083 | 50 (2567) | 0 (0) | 2567 | the PF row | filed |
+| blend-profile-rim | 39 (1252) | 3 (700) | 1952 | scx-blend, scx-nurbs (planar offset) | yes |
+| trace-refit | 35 (1519) | 2 (312) | 1831 | scx-ssi, scx-surface (pcurve fit) | yes |
+| weld-legs | 16 (539) | 6 (898) | 1437 | scx-weld | yes |
+| repair-rollback | 18 (494) | 8 (732) | 1226 | scx-repair heal | yes |
+| blend-elbow-halves | 25 (1000) | 3 (189) | 1189 | scx-blend, scx-bodyq, scx-record history | yes |
+| make-loft-sweep-fixes | 10 (256) | 6 (912) | 1168 | scx-make | yes |
+| PF1272 | 7 (65) | 5 (1011) | 1076 | the PF row | filed |
+| boundary-3side | 2 (24) | 2 (1023) | 1047 | scx-surfacing (network) | yes |
+| forms-region-prepare | 27 (1016) | 0 (0) | 1016 | scx-forms (new view_queries::native_face, over scx_brep face and trims) | yes |
+| blend-setback-certify | 0 (0) | 4 (914) | 914 | scx-blend planar_fill | yes |
+| ssi-curve-kind | 0 (0) | 7 (904) | 904 | scx-ssi | yes |
+| mesh-repair-shell-nesting | 14 (846) | 0 (0) | 846 | scx-interchange::repair | yes |
+| blend-mixed-saddle | 15 (842) | 0 (0) | 842 | scx-blend corner | no (scx has no such corner, verified) |
+| repair-snap-ends | 16 (806) | 0 (0) | 806 | scx-repair | yes |
+| PF875 | 6 (235) | 6 (560) | 795 | the PF row | filed |
+| PF2081 | 21 (785) | 0 (0) | 785 | the PF row | filed |
+| weld-joints | 27 (715) | 1 (55) | 770 | scx-weld, scx-bodyq (contacts) | yes |
+| forms-face-visibility | 16 (751) | 0 (0) | 751 | scx-forms::view_queries | yes |
+| geom-25890 | 2 (30) | 3 (715) | 745 | scx-surface, scx-step | yes |
+| PF2094 | 21 (313) | 1 (431) | 744 | the PF row | filed |
+| PF2087 | 17 (246) | 1 (438) | 684 | the PF row | filed |
+| forms-region-enclosure | 37 (670) | 0 (0) | 670 | scx-forms (with scx_num::interval) | yes |
+| trim-gap-proofs | 4 (97) | 3 (514) | 611 | scx-surface (pcurve gap) | yes |
+| PF1277 | 4 (291) | 5 (313) | 604 | the PF row | filed |
+| PF2084 | 20 (574) | 0 (0) | 574 | the PF row | filed |
+| PF2082 | 11 (565) | 0 (0) | 565 | the PF row | filed |
+| local-reach-closed-bands | 0 (0) | 1 (433) | 433 | scx-local replace::reach | yes |
+| mesh-repair-ray-reading | 8 (425) | 0 (0) | 425 | scx-interchange::repair | yes |
+| PF1051 | 9 (121) | 5 (302) | 423 | the PF row | filed |
+| speed-loft-match | 15 (415) | 0 (0) | 415 | scx-make loft (tier L) | no (tier L) |
+| boolean-far-cylinders | 2 (73) | 1 (318) | 391 | scx-ssi / scx-surface (cone-cone) | yes |
+| trim-drop | 4 (127) | 1 (238) | 365 | scx-surface (pcurve drop) | yes |
+| step-half-rim | 7 (222) | 3 (128) | 350 | scx-step | yes |
+| blend-seam-notch | 7 (334) | 0 (0) | 334 | scx-blend, scx-surface (normal cone) | yes |
+| speed-deform-jet2 | 13 (299) | 0 (0) | 299 | scx-deform (tier L) | no (tier L) |
+| loose-step-join | 8 (294) | 0 (0) | 294 | scx-boolean, scx-step | yes |
+| boolean-self-touch-join | 9 (275) | 0 (0) | 275 | scx-boolean | yes |
+| PF1049 | 2 (16) | 2 (255) | 271 | the PF row | filed |
+| forms-region-screen | 13 (245) | 0 (0) | 245 | scx-forms::view_queries | yes |
+| bounded-solve-proof | 9 (203) | 0 (0) | 203 | scx-surface / scx-boolean classify | yes |
+| deform-directional | 0 (0) | 2 (199) | 199 | scx-deform | yes |
+| PF1271 | 0 (0) | 1 (192) | 192 | the PF row | filed |
+| ssi-c0-stall | 7 (184) | 0 (0) | 184 | scx-ssi | yes |
+| project-rational-joints | 7 (145) | 0 (0) | 145 | scx-nurbs (reduce) | yes |
+| PF1280 | 4 (130) | 0 (0) | 130 | the PF row | filed |
+| boolean-touch-end | 1 (128) | 0 (0) | 128 | scx-boolean classify | yes |
+| closed-spline-interp | 2 (128) | 0 (0) | 128 | scx-nurbs fit | yes |
+| sketch-projection-pieces | 0 (0) | 1 (123) | 123 | scx-planar (spline projection) | yes |
+| gn-held-pieces | 0 (0) | 4 (122) | 122 | scx-surface blend | yes |
+| check-hairline | 4 (118) | 0 (0) | 118 | scx-check, scx-repair | yes |
+| ssi-boundary-quadratic-seed | 0 (0) | 1 (114) | 114 | scx-ssi general::plane | yes |
+| mesh-level-smooth-normals | 2 (111) | 0 (0) | 111 | scx-mesh::levels (or scx-tess) | yes |
+| datum-plane-along-path | 2 (107) | 0 (0) | 107 | scx-algo::geom::datum | yes |
+| shell-split-sphere | 1 (104) | 0 (0) | 104 | scx-offset | yes |
+| face-net-read | 3 (81) | 1 (11) | 92 | scx-local::cvs | yes |
+| blend-split-face-box | 1 (90) | 0 (0) | 90 | scx-blend / scx-bodyq | yes |
+| hlr-folded-arc-split | 1 (86) | 0 (0) | 86 | scx-hlr::visibility | yes |
+| PF1278 | 1 (79) | 0 (0) | 79 | the PF row | filed |
+| PF2088 | 2 (78) | 0 (0) | 78 | the PF row | filed |
+| blend-end-two-face-wall | 2 (76) | 0 (0) | 76 | scx-blend corner | yes |
+| mesh-import-orient-like-source | 1 (8) | 1 (61) | 69 | scx-interchange::difference | yes |
+| crossing-ends-runs | 0 (0) | 2 (68) | 68 | scx-blend crossing_ends | yes |
+| PF1050 | 4 (50) | 0 (0) | 50 | the PF row | filed |
+| blend-mesh-face | 1 (40) | 0 (0) | 40 | scx-tess | yes |
+| weld-meet-read | 0 (0) | 1 (34) | 34 | scx-weld joints | yes |
+| surface-skew-plane | 1 (24) | 0 (0) | 24 | scx-surface / scx-step | yes |
+| draft-spline-plate | 1 (17) | 0 (0) | 17 | scx-offset (draft) | yes |
+| sketch-circle-piece-middle | 1 (14) | 0 (0) | 14 | scx-num::math | yes |
+| weld-record | 1 (13) | 0 (0) | 13 | scx-weld | yes |
+| loft-smooth-start | 1 (12) | 0 (0) | 12 | scx-make loft | yes |
+
+Totals: 617 not-ported functions and 93 partial rows in 71 groups, 34,589 pin loc (partial rows at their whole function's loc). PF1278 is closed (SO5-1, unreachable), yet #27200's one new function (79 loc) is a change to it; its row needs a look.
+
+- **Mapped but not read in full** (note says `unverified`): `closed_mesh_mass_properties` (scx has no mesh-direct inertia), the band-cut scan pieces under `scx_blend::room::room`, `snap_out`, `cone_and_torus_are_distinct`, `merge_boolean_with_driver_in`, `ruled_wall_from_offset`, `certify_curve_face_gaps`, `compute_point_values_on`, `global_point_solve_1_outcome`, and the mesh display helpers `is_flat_lit` and `triangle_sides` (`not-needed`).
+- **Not checked.** Dispatch (which scx callers reach each group) is not traced; each group row should start there. No PR in this range is cited in scx code except #25602, #27176, #27501, #27140 (the ported ones), so repin3's reading that PF2078-PF2094 are the only behaviour gaps is too narrow: the groups above are the rest.
+- sampled: none (ledger only). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
