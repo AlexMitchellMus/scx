@@ -1804,9 +1804,27 @@ fn on_arcs(a: Option<Arcs>, i: Ivl) -> Option<Vec<Ivl>> {
 }
 
 /// Whether a procedural surface is read by its own formula here: a revolution
-/// ([`revolution_arcs`]) or a one-piece path sweep ([`Procedural::one_piece_sweep_arcs`]).
+/// ([`revolution_arcs`]), a closed-form extrusion ([`extrusion_arcs`]) or a one-piece path
+/// sweep ([`Procedural::one_piece_sweep_arcs`]).
 fn own_formula(p: &Procedural) -> bool {
-    matches!(p.definition(), Definition::Revolution(_)) || p.one_piece_sweep_arcs().is_some()
+    matches!(p.definition(), Definition::Revolution(_))
+        || extrusion_arcs(p).is_some()
+        || p.one_piece_sweep_arcs().is_some()
+}
+
+/// The arcs an extrusion of a line or conic is cut at for its own formula `C(u) + v E`
+/// ([`Procedural::eval`]): the conic's quarter arcs in `u`, none in `v`. The formula holds
+/// at every `u` and `v` (a conic's turn is periodic, a line and the slide unbounded), so
+/// unlike the net it has no box a pcurve could leave: a slid arc cut on its silhouette has
+/// a rim pcurve at its range's end, which an enclosure a rounding wide leaves (row
+/// `PF2021`). `None` for any other definition or a NURBS generator.
+fn extrusion_arcs(p: &Procedural) -> Option<(Option<Arcs>, Option<Arcs>)> {
+    if !matches!(p.definition(), Definition::Extrusion(_)) {
+        return None;
+    }
+    p.closed_form()?;
+    let ((u, _), (v, _)) = p.cuts(1);
+    Some((u, v))
 }
 
 fn eval_jet(s: &Surface, u: Jet2, v: Jet2, near: Point2) -> Option<[Jet2; 3]> {
@@ -2320,8 +2338,9 @@ pub fn pcurve_edge_gap(
     }
     // A rim along a revolution's generator, cut at the generator's arcs: the definition's
     // own formula on each arc, as an analytic kind's (row `PF1620`).
+    // So is a closed-form extrusion's, everywhere (`C(u) + v E`, row `PF2021`).
     if let Surface::Procedural(p) = surface
-        && let Some(arcs) = revolution_arcs(p, pcurve, (lo, hi))
+        && let Some(arcs) = revolution_arcs(p, pcurve, (lo, hi)).or_else(|| extrusion_arcs(p))
     {
         let field = PcurveField {
             surface,

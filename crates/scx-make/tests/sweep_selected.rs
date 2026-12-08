@@ -562,27 +562,18 @@ fn a_cylinder_wall_slid_aslant_is_its_closed_form() {
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
-    // Every finding is a face between two solid cells, which a cellular body has by design,
-    // but for one each side: the silhouette ruling's slid wall, a plane tangent to the
-    // cylinder along that ruling, meets the top disc's rim tangentially at their shared
-    // vertex, so the rim lies within the allowance of the plane for about `sqrt(2 R
-    // allowed)` from it (5 um here), past the vertex's reach, which the check reads as
-    // shells touching. They touch only at the vertex (the rim is a circle, the plane its
-    // tangent).
-    let near_top = |p: Point3| {
-        let side = Vec3::new(-1.0, 3.0, 0.0) * (2.0 / 10.0_f64.sqrt());
-        let top = Point3::new(0.0, 0.0, 4.0);
-        ((p - top) - side).length().min(((p - top) + side).length()) < 1e-2
-    };
-    let mut touches = 0;
-    for f in &found.list {
-        match f {
-            scx_check::Finding::NotSolid { .. } => {}
-            scx_check::Finding::ShellsTouch { witness, .. } if near_top(*witness) => touches += 1,
-            other => panic!("{other:?}"),
-        }
-    }
-    assert!(touches <= 2, "{found:?}");
+    // Every finding is a face between two solid cells, which a cellular body has by design.
+    // The silhouette ruling's slid wall, a plane tangent to the cylinder along that ruling,
+    // meets the top disc's rim tangentially at their shared vertex: the rim lies within the
+    // allowance of the plane for about `sqrt(2 R allowed)` from it, which the check holds at
+    // the vertex (row PF2062), so it is no touch.
+    assert!(
+        found
+            .list
+            .iter()
+            .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+        "{found:?}"
+    );
     // `24 pi + 16 sqrt(10)` less the lens integral: about 112.80.
     let (r, h, a) = (2.0_f64, 4.0_f64, 10.0_f64.sqrt());
     let sum = PI * r * r * h + PI * r * r * 2.0 + 2.0 * r * h * a;

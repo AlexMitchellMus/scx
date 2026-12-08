@@ -406,6 +406,7 @@ pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
 
 /// A boundary edge of a face: its curve, interval and certified box, and its pcurve on the
 /// face (over the same interval).
+#[derive(Clone)]
 struct Bound<'a> {
     edge: EdgeId,
     curve: &'a Curve,
@@ -1997,6 +1998,7 @@ enum Target {
 }
 
 /// A span of a curve to score, and its pcurve where it is a face's boundary edge.
+#[derive(Clone, Copy)]
 struct Item<'a> {
     curve: &'a Curve,
     s0: f64,
@@ -2008,6 +2010,10 @@ struct Item<'a> {
     claim: f64,
     /// A traced branch's pcurves on the two faces and each one's residual against it.
     branch: Option<(&'a [Curve2; 2], [f64; 2])>,
+    /// A shared vertex this item's touch score is held below, with its radius, wider than
+    /// [`kept`]'s where the item is tangent there to a face's rim ([`Pair::tangent_hold`]);
+    /// none for the crossing.
+    hold: Option<(Point3, f64)>,
 }
 
 impl<'a> Item<'a> {
@@ -2021,6 +2027,7 @@ impl<'a> Item<'a> {
             uv: None,
             claim: 0.0,
             branch: None,
+            hold: None,
         }
     }
 }
@@ -2099,6 +2106,7 @@ impl Ord for Piece {
 }
 
 /// How a search ended.
+#[derive(Debug)]
 enum Outcome {
     Clean,
     Over { witness: Point3, depth: Bracket },
@@ -2665,6 +2673,10 @@ impl Pair<'_> {
         let m = 0.5 * (s0 + s1);
         let p = it.curve.point(m);
         let (v, slack, near) = self.score(p, it.target, budget, stop)?;
+        let v = match it.hold {
+            Some((at, r)) => held_below(v, p, at, r, self.offset),
+            None => v,
+        };
         let q = it.curve.enclose_over(s0, s1);
         let bx = [q.x, q.y, q.z];
         if !bx.iter().all(|c| c.is_finite()) {
@@ -2749,6 +2761,107 @@ impl Pair<'_> {
     /// Whether the shells touch (module doc): each of `points` scored alone (one unit each),
     /// then the search over `items`, every score lifted by [`Self::offset`]. A point whose
     /// bracket holds the threshold leaves the pair open when nothing else touches.
+    /// The hold of a touch item that is a line tangent at a shared vertex to a circle
+    /// bounding one face, both faces planes (row `PF2062`): the line within the circle's
+    /// plane, at the circle's radius from its centre within the vertex's radius `r_v`
+    /// ([`kept`]). A slid silhouette wall meets a disc's rim so, and the line stays within the
+    /// allowance of the disc for about `sqrt(2 R a)` from the vertex, past `r_v`: the contact
+    /// is the vertex's, not a touch. The hold's radius is `r_v + sqrt(b (2R + b))`, `b = 3
+    /// r_v`, plus `2 allowed` as [`kept`]'s: past it the line's points lie outside the circle
+    /// by more than `b` less the tangent's and the plane's slack (each at most `r_v`), and
+    /// further out the further from the vertex (the distance from a circle of a line in its
+    /// plane grows away from the line's foot of the centre).
+    ///
+    /// Held only where that face, near the vertex, is the disc: every boundary edge of it
+    /// ending at the vertex is an arc of that circle, every other one lies past the hold's
+    /// radius (its box), and the line's points at that radius either side are outside the
+    /// face. Any other item, an isolated point, a curved face or an ellipse keeps [`kept`]'s
+    /// radius, so a second touch near the vertex is still found. One unit per face edge
+    /// boxed is not charged (the boxes are the bounds'); the side test asks [`Self::sd`].
+    fn tangent_hold(
+        &self,
+        it: &Item<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Point3, f64)>, Halt> {
+        let Curve::Line(line) = it.curve else {
+            return Ok(None);
+        };
+        if !matches!(it.target, Target::Both)
+            || it.claim > 0.0
+            || !self
+                .faces
+                .iter()
+                .all(|f| matches!(f.surface(), Surface::Plane(_)))
+        {
+            return Ok(None);
+        }
+        let Some(u) = line.direction().normalized() else {
+            return Ok(None);
+        };
+        let u = u.as_vec();
+        let o = line.origin();
+        for &(q, rv) in &self.kept {
+            // The line's foot of the vertex, within its radius.
+            let foot = o + u * (q - o).dot(u);
+            if (foot - q).length() > rv {
+                continue;
+            }
+            for (k, bounds) in self.bounds.iter().enumerate() {
+                let ends_at = |b: &Bound<'_>| {
+                    [b.over.min(), b.over.max()]
+                        .iter()
+                        .any(|&t| (b.curve.point(t) - q).length() <= rv)
+                };
+                let mut circle = None;
+                let mut fits = true;
+                for b in bounds.iter().filter(|b| ends_at(b)) {
+                    match (b.curve, circle) {
+                        (Curve::Circle(c), None) => circle = Some(*c),
+                        (Curve::Circle(c), Some(c0)) => {
+                            let same = (c.frame().origin() - c0.frame().origin()).length() <= rv
+                                && (c.radius().mm() - c0.radius().mm()).abs() <= rv;
+                            fits &= same;
+                        }
+                        _ => fits = false,
+                    }
+                }
+                let (true, Some(c)) = (fits, circle) else {
+                    continue;
+                };
+                let (centre, n, big_r) =
+                    (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
+                // In the circle's plane and tangent to it, each within `r_v`.
+                let rho = (centre - foot - u * (centre - foot).dot(u)).length();
+                let b = 3.0 * rv;
+                let r = rv + (b * (2.0 * big_r + b)).sqrt();
+                if (foot - centre).dot(n).abs() > rv
+                    || u.dot(n).abs() * r > rv
+                    || (rho - big_r).abs() > rv
+                {
+                    continue;
+                }
+                // Nothing else of the face within the hold.
+                if bounds
+                    .iter()
+                    .any(|e| !ends_at(e) && box_lower(q, &e.bx) <= r)
+                {
+                    continue;
+                }
+                // The face is the disc there: the line's points at the radius lie outside it.
+                let mut outside = true;
+                for side in [-1.0, 1.0] {
+                    let (sd, _, _) = self.sd(k, foot + u * (side * r), budget, stop)?;
+                    outside &= sd.hi < 0.0;
+                }
+                if outside {
+                    return Ok(Some((q, r + 2.0 * self.allowed)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn touch(
         &self,
         items: &[Item<'_>],
@@ -2760,6 +2873,18 @@ impl Pair<'_> {
             depth: whole(),
             why,
         };
+        // Each item's tangent hold, if any (row PF2062); the points keep [`kept`]'s radii.
+        let mut own = Vec::with_capacity(items.len());
+        for it in items {
+            let hold = match self.tangent_hold(it, budget, stop) {
+                Ok(h) => h,
+                Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+                Err(Halt::Exhausted) => return Ok(open(Why::Exhausted)),
+                Err(Halt::Enclosure) => None,
+            };
+            own.push(Item { hold, ..*it });
+        }
+        let items = &own[..];
         let mut held = None;
         for &(p, claim) in points {
             stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -2896,6 +3021,15 @@ impl Pair<'_> {
             }
         }
     }
+}
+
+/// `v` held below `p`'s distance from `at` less `r`, lifted by `offset`, as
+/// [`Pair::lifted`] holds a score below a [`kept`] vertex (row `PF2062`).
+fn held_below(v: Ivl, p: Point3, at: Point3, r: f64, offset: f64) -> Ivl {
+    let d = (p - at).length();
+    // Rounded both ways by a few ulps of the distance.
+    let e = 8.0 * f64::EPSILON * (d + r);
+    Ivl::new(v.lo.min(d - r - e + offset), v.hi.min(d - r + e + offset))
 }
 
 /// A point box as three intervals.
@@ -3598,5 +3732,88 @@ mod tests {
         assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
         let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
         assert_eq!(bound(&inside), None);
+    }
+
+    /// Row PF2062: a line in a disc's plane tangent to its rim at a vertex the faces share
+    /// lies within the allowance of the disc for about `sqrt(2 R a)` from it, past the
+    /// vertex's radius: the touch search reports it, and the tangent hold holds it at the
+    /// vertex. A second item that truly touches the disc inside the hold's radius (a short
+    /// piece within it, well inside the disc) is still reported: the hold is the tangent
+    /// item's own.
+    #[test]
+    fn a_line_tangent_to_a_rim_at_a_shared_vertex_is_held_there_alone() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let Some(cap) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        else {
+            panic!("a cylinder has a cap")
+        };
+        let Some(bb) = bounds(cap) else {
+            panic!("the cap has edges")
+        };
+        let Some((Curve::Circle(rim), at)) = bb.first().map(|b| (b.curve, b.over.min())) else {
+            panic!("the cap's rim is a circle")
+        };
+        let (centre, n) = (rim.frame().origin(), rim.frame().z().as_vec());
+        let v = rim.point(at);
+        let Some(u) = n.cross(v - centre).normalized() else {
+            panic!("a tangent")
+        };
+        let (u, big_r) = (u.as_vec(), rim.radius().mm());
+        let allowed = 1e-5;
+        let rv = body.resolution().zone().mm() + 2.0 * allowed;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, cap],
+            bounds: [bb.clone(), bb],
+            caps: [cap, cap].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 2.0 * allowed,
+            kept: vec![(v, rv)],
+            corners: Vec::new(),
+            runs: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let reach = (2.0 * big_r * allowed).sqrt();
+        let Ok(tangent) = scx_curve::Line::new(v, u) else {
+            panic!("a line")
+        };
+        let tangent = Curve::Line(tangent);
+        let item = Item::on(&tangent, -10.0 * reach, 10.0 * reach);
+        // Without the hold, the band past the vertex's radius is a touch.
+        let bare = pair.search(&[item], allowed, &mut budget, &stop);
+        assert!(matches!(bare, Ok(Outcome::Over { .. })), "{bare:?}");
+        let hold = pair.tangent_hold(&item, &mut budget, &stop);
+        let Ok(Some((q, r))) = hold else {
+            panic!("{hold:?}")
+        };
+        assert_eq!(q, v);
+        assert!(r > reach && r < 10.0 * reach, "{r} vs {reach}");
+        let held = pair.touch(&[item], &[], &mut budget, &stop);
+        assert!(matches!(held, Ok(Outcome::Clean)), "{held:?}");
+        // A short piece a third of the hold's radius inside the disc, across the radius
+        // there: it is in the disc by far more than the allowance.
+        let inward = (centre - v)
+            .normalized()
+            .map(scx_num::math::UnitVec3::as_vec);
+        let Some(inward) = inward else {
+            panic!("inward")
+        };
+        let Ok(chord) = scx_curve::Line::new(v + inward * (r / 3.0), u) else {
+            panic!("a line")
+        };
+        let chord = Curve::Line(chord);
+        let second = Item::on(&chord, -r / 10.0, r / 10.0);
+        let both = pair.touch(&[item, second], &[], &mut budget, &stop);
+        assert!(matches!(both, Ok(Outcome::Over { .. })), "{both:?}");
     }
 }
