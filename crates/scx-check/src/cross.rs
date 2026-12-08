@@ -790,6 +790,12 @@ fn pair(
             }
             t.points.extend(points.iter().map(|p| (p.point, 0.0)));
         }
+        if let Some(Intersection::Coincident(pieces)) = &closed {
+            for o in pieces.iter().filter(|o| !o.has_width(a.surface(), allowed)) {
+                t.points
+                    .extend(o.on_a.iter().map(|&q| (a.surface().point(q), 0.0)));
+            }
+        }
         for tr in &traced {
             for br in &tr.branches {
                 if let CurveBound::ToSurfaces(d) = br.certificate.curve {
@@ -867,7 +873,12 @@ fn pair(
                 }
             }
         }
-        Some(Intersection::Coincident(_)) => coincident = true,
+        // Only a piece with width makes the faces one surface, as for the traced answer: a
+        // closed form's piece of no width (two extrusions of one circle meeting end to end
+        // along a ruling, PF2021) is a touch.
+        Some(Intersection::Coincident(pieces)) => {
+            coincident = pieces.iter().any(|o| o.has_width(a.surface(), allowed));
+        }
         _ => {}
     }
     for (curve, br, c) in &fitted {

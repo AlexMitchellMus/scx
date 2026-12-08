@@ -532,20 +532,20 @@ fn run_cut(body: &Brep, sel: &Selection<'_>, motion: &Motion) -> (Brep, Vec<scx_
 
 /// The cylinder of radius 2 and height 4 about z (the pin's probe `create_cylinder`), its
 /// wall slid aslant by `(3, 1, 2)`. The pin builds 17 faces whose own Level2 check fails 18
-/// times (docs/12 `curved-face-slid-both-ways-unchecked`). Not built here yet, by name: its
-/// pieces' rim walls are oblique extrusions of arcs, which the merge does not yet meet with
-/// the other piece's edges. The truth it is owed (docs/12): the union `U` of the
-/// cylinder `C` and what its wall `W` sweeps lies in `C + [0, 1] v`, which fills
-/// `|C| + |v| A`, `A` the cylinder's shadow along `v`: `16 pi + 2 (4 pi) + 2 R h sqrt(10)`
-/// (its ends `pi R^2` times `v_z`, its side `2 R h` times `v`'s part across the axis). A point
-/// of the sum outside `U` reaches `C` back along the slide only through the top (a point
-/// below the top meets the wall first): it lies at height `z` in `(4, 6]`, crossing the top
-/// at `t = (z - 4) / 2`, and both that crossing and its start `x - v` lie over the disc,
-/// so it lies over the lens of two discs `(1 - t) sqrt(10)` apart. Integrated, that is
-/// `(2 / sqrt(10)) int_0^sqrt(10) L(s) ds` with `L(s) = 2 R^2 acos(s / 2R) - (s / 2)
-/// sqrt(4 R^2 - s^2)`, whose antiderivative is closed.
+/// times (docs/12 `curved-face-slid-both-ways-unchecked`). Here the wall is cut on its
+/// silhouette and each piece sweeps its solid; the pieces' rim walls are oblique extrusions
+/// of arcs, met with the cylinder, its slid copy and each other in closed form (PF2021). The
+/// truth (docs/12): the union `U` of the cylinder `C` and what its wall `W` sweeps lies in
+/// `C + [0, 1] v`, which fills `|C| + |v| A`, `A` the cylinder's shadow along `v`:
+/// `16 pi + 2 (4 pi) + 2 R h sqrt(10)` (its ends `pi R^2` times `v_z`, its side `2 R h` times
+/// `v`'s part across the axis). A point of the sum outside `U` reaches `C` back along the
+/// slide only through the top (a point below the top meets the wall first): it lies at height
+/// `z` in `(4, 6]`, crossing the top at `t = (z - 4) / 2`, and both that crossing and its start
+/// `x - v` lie over the disc, so it lies over the lens of two discs `(1 - t) sqrt(10)` apart.
+/// Integrated, that is `(2 / sqrt(10)) int_0^sqrt(10) L(s) ds` with
+/// `L(s) = 2 R^2 acos(s / 2R) - (s / 2) sqrt(4 R^2 - s^2)`, whose antiderivative is closed.
 #[test]
-fn a_cylinder_wall_slid_aslant_is_named() {
+fn a_cylinder_wall_slid_aslant_is_its_closed_form() {
     let doc = doc();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -553,11 +553,37 @@ fn a_cylinder_wall_slid_aslant_is_named() {
     let made = cylinder(&frame, Length::from_mm(2.0), Length::from_mm(4.0), &mut cx).unwrap();
     let wall = made.faces.wall;
     let aslant = Motion::Translate(Vec3::new(3.0, 1.0, 2.0));
-    assert_eq!(
-        unsupported(run(&made.body, &faces(&[wall]), &aslant)),
-        SweepSolidUnsupported::CurvedSlide { face: wall }
-    );
-    // The owed volume, `24 pi + 16 sqrt(10)` less the lens integral: about 112.80.
+    let done = sweep_selected(&made.body, &faces(&[wall]), &aslant, &mut cx).unwrap();
+    let changes = done.changes();
+    for f in made.body.faces() {
+        assert!(done.body.face(f.id()).is_some() && !changes.faces.removed.contains(&f.id()));
+    }
+    let out = done.into_body();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    // Every finding is a face between two solid cells, which a cellular body has by design,
+    // but for one each side: the silhouette ruling's slid wall, a plane tangent to the
+    // cylinder along that ruling, meets the top disc's rim tangentially at their shared
+    // vertex, so the rim lies within the allowance of the plane for about `sqrt(2 R
+    // allowed)` from it (5 um here), past the vertex's reach, which the check reads as
+    // shells touching. They touch only at the vertex (the rim is a circle, the plane its
+    // tangent).
+    let near_top = |p: Point3| {
+        let side = Vec3::new(-1.0, 3.0, 0.0) * (2.0 / 10.0_f64.sqrt());
+        let top = Point3::new(0.0, 0.0, 4.0);
+        ((p - top) - side).length().min(((p - top) + side).length()) < 1e-2
+    };
+    let mut touches = 0;
+    for f in &found.list {
+        match f {
+            scx_check::Finding::NotSolid { .. } => {}
+            scx_check::Finding::ShellsTouch { witness, .. } if near_top(*witness) => touches += 1,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(touches <= 2, "{found:?}");
+    // `24 pi + 16 sqrt(10)` less the lens integral: about 112.80.
     let (r, h, a) = (2.0_f64, 4.0_f64, 10.0_f64.sqrt());
     let sum = PI * r * r * h + PI * r * r * 2.0 + 2.0 * r * h * a;
     let k = 4.0 * r * r;
@@ -565,7 +591,10 @@ fn a_cylinder_wall_slid_aslant_is_named() {
     let lens =
         2.0 * r * r * (a * scx_num::fmath::acos(a / (2.0 * r)) - (k - a * a).sqrt() + 2.0 * r)
             + (cube(k - a * a) - cube(k)) / 6.0;
-    assert!((sum - 2.0 / a * lens - 112.8).abs() < 0.01);
+    let truth = sum - 2.0 / a * lens;
+    assert!((truth - 112.8).abs() < 0.01);
+    assert!(solid_regions(&out) >= 3);
+    close(volume(&out), truth);
 }
 
 /// A curved face slid across itself both ways (the pin's `non_manifold_sweep` gives no

@@ -35,7 +35,14 @@ pub(super) struct Found {
 }
 
 impl Found {
-    fn conic(&mut self, c: Point3, a: Vec3, b: Vec3, circle: bool, contact: super::Contact) {
+    pub(super) fn conic(
+        &mut self,
+        c: Point3,
+        a: Vec3,
+        b: Vec3,
+        circle: bool,
+        contact: super::Contact,
+    ) {
         self.raws
             .push(Raw::new(Shape::Conic { c, a, b, circle }, contact));
     }

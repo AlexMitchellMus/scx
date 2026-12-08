@@ -15,6 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use super::oblique::Oblique;
 use super::section::hyperboloid::Hyperboloid;
 use super::{Contact, IntersectionCurve, IntersectionPoint};
 
@@ -390,6 +391,8 @@ enum Region {
     Hyperboloid(Hyperboloid),
     /// One part of a spindle torus ([`Spindle`]).
     Spindle(Spindle),
+    /// A circle's extrusion along a direction off its plane ([`Oblique`]).
+    Oblique(Oblique),
 }
 
 /// One part of a spindle torus (`small > big`, [`scx_surface::SpindlePart`]) over an
@@ -523,6 +526,7 @@ impl Region {
                 Point2::new(u, v)
             }
             Self::Hyperboloid(h) => h.step_of(p),
+            Self::Oblique(k) => k.step_of(p),
             Self::Spindle(k) => {
                 let [x, y, _] = k.axes.local(p);
                 Point2::new(fmath::atan2(y, x).rem_euclid(TAU), k.tube_angle(p))
@@ -545,6 +549,7 @@ impl Region {
         match self {
             Self::Plane(r) => r.contains(p, tol),
             Self::Hyperboloid(h) => h.contains(p, tol),
+            Self::Oblique(k) => k.contains(p, tol),
             Self::Spindle(k) => k.contains(p, tol),
             Self::Revolved { axes, kind, u, v } => {
                 let [x, y, z] = axes.local(p);
@@ -569,6 +574,7 @@ impl Region {
         match self {
             Self::Plane(r) => r.sides(out),
             Self::Hyperboloid(h) => h.sides(out),
+            Self::Oblique(k) => k.sides(out),
             // The tube-angle sides are the meridian's own, [`Raw::sides`].
             Self::Spindle(k) => around_sides(&k.axes, k.u, out),
             Self::Revolved { axes, kind, u, v } => {
@@ -628,6 +634,8 @@ enum Normal<'a> {
     Hyperboloid,
     /// A spindle torus part's, from the tube centre its region holds.
     Spindle,
+    /// A circle's extrusion's, from the circle its region holds.
+    Oblique,
 }
 
 /// One surface of a pair: its extent as a region and its normal.
@@ -651,6 +659,14 @@ impl<'a> Part<'a> {
         Self {
             normal: Normal::Hyperboloid,
             region: Region::Hyperboloid(h),
+        }
+    }
+
+    /// A circle's extrusion along a direction off its plane, over its extent.
+    pub(super) fn oblique(k: Oblique) -> Self {
+        Self {
+            normal: Normal::Oblique,
+            region: Region::Oblique(k),
         }
     }
 
@@ -686,6 +702,12 @@ impl<'a> Part<'a> {
             Normal::Spindle => {
                 return match &self.region {
                     Region::Spindle(k) => k.normal(p),
+                    _ => None,
+                };
+            }
+            Normal::Oblique => {
+                return match &self.region {
+                    Region::Oblique(k) => Some(k.normal(p)),
                     _ => None,
                 };
             }
