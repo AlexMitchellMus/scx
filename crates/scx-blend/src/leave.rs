@@ -13,11 +13,13 @@
 //!    and the surface's own parameters, steps 2 to 4 of [`patch`] (row `BL7n`). Where that
 //!    system cannot prove the crossing of a smooth seam (a double root), the edge's
 //!    [`fence`] is read in its place as an analytic face across, and the leave is
-//!    [`Leave::smooth`] (row `BL47`). A procedural face across (an earlier round's net) has no
-//!    crossing here either: its edge is passed over where the rail is proved clear of it over
-//!    the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is not. A
-//!    procedural support is traced as any other, its patches enclosed from its definition
-//!    (row `PF1739`).
+//!    [`Leave::smooth`] (row `BL47`). A procedural face across (an earlier round's net, a
+//!    drafted wall) is crossed as a NURBS one is, by the same system, its patch enclosing its
+//!    definition (row `PF2016`: an L-step's rail crossing onto a drafted cubic wall). Its
+//!    edge where no crossing is proved is passed over only where the rail is proved clear of
+//!    it over the window ([`Leaver::clear`]), and is [`TraceError::Procedural`] where it is
+//!    not. A procedural support is traced as any other, its patches enclosed from its
+//!    definition (row `PF1739`).
 //! 2. **Window.** The bracket, widened back towards the face by its own width and then
 //!    doubled (at most [`WIDEN`] times) until some candidate's `g` has a proved sign at
 //!    both ends that differs: the inside end of the trace's bracket may be only near the
@@ -285,9 +287,9 @@ pub(crate) enum Across<'a> {
     Analytic(&'a Surface),
     /// A NURBS surface: crossed where the rail's point is the surface's ([`patch`]).
     Nurbs(&'a Surface),
-    /// A procedural surface: no crossing with it is certified, only that there is none
-    /// ([`Leaver::clear`]).
-    Procedural,
+    /// A procedural surface: crossed as a NURBS one is ([`patch`], row `PF2016`); where no
+    /// crossing with it is proved, only that there is none ([`Leaver::clear`]).
+    Procedural(&'a Surface),
     /// The rail's own face across one of its sharp seams ([`seam`], row `PF1930`): crossed
     /// where the rail's foot crosses one of the seam's iso lines.
     Seam,
@@ -639,14 +641,48 @@ fn leave_fenced(
     }
 
     // the first crossing is the one found, or there is none, only where no procedural face's
-    // edge is met before it
+    // edge is met before it: each procedural face's edge the rail is proved clear of over the
+    // window to the first crossing found (or the bracket) takes no system, as before row
+    // PF2016; any other is crossed by the NURBS faces' system, its patch enclosing the
+    // definition ([`patch`]), and is [`TraceError::Procedural`] where no crossing is proved.
+    // A crossing found here moves the window, so the faces passed over are then proved clear
+    // of the new one
     let [a, b] = [bracket[0].min(bracket[1]), bracket[0].max(bracket[1])];
-    let met = best
-        .as_ref()
-        .map_or_else(|| Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)));
-    for c in &candidates {
-        if matches!(c.across, Across::Procedural) && !lv.clear(c, met, budget)? {
-            return Err(TraceError::Procedural { face: c.onto });
+    let met_of = |best: &Option<Best>| {
+        best.as_ref()
+            .map_or_else(|| Ivl::new(a, b), |found| found.root.t.hull(Ivl::new(a, b)))
+    };
+    let mut crossed: Vec<usize> = Vec::new();
+    for (k, c) in candidates.iter().enumerate() {
+        let Across::Procedural(across) = c.across else {
+            continue;
+        };
+        if lv.clear(c, met_of(&best), budget)? {
+            continue;
+        }
+        stop.check()?;
+        let procedural = TraceError::Procedural { face: c.onto };
+        match patch::root(&lv, c, across, bracket, budget, stop) {
+            Ok(Some(root)) => {
+                // a crossing off this edge is of the surface elsewhere: the edge is still met
+                if !lv.offer(&mut best, k, c, root, end, budget, stop)? {
+                    return Err(procedural);
+                }
+                crossed.push(k);
+            }
+            Ok(None) | Err(TraceError::Undecided { .. }) => return Err(procedural),
+            Err(e) => return Err(e),
+        }
+    }
+    if !crossed.is_empty() {
+        let met = met_of(&best);
+        for (k, c) in candidates.iter().enumerate() {
+            if matches!(c.across, Across::Procedural(_))
+                && !crossed.contains(&k)
+                && !lv.clear(c, met, budget)?
+            {
+                return Err(TraceError::Procedural { face: c.onto });
+            }
         }
     }
     let Some(Best {
@@ -747,7 +783,7 @@ pub(crate) fn candidates_of(
                 .ok_or(TraceError::RegionUnproved { face: onto })?;
             let across = match across.surface() {
                 s @ Surface::Nurbs(_) => Across::Nurbs(s),
-                Surface::Procedural(_) => Across::Procedural,
+                s @ Surface::Procedural(_) => Across::Procedural(s),
                 s => Across::Analytic(s),
             };
             out.push(Candidate {
