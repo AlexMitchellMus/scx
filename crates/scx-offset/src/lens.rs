@@ -69,7 +69,10 @@
 //! enclosures of the surface halved down to the resolution ([`spline_lens`], [`keeps_off`]);
 //! for the cylinder of radius 10 and height 20 less a degree-2 loft through circles about the
 //! vertical through `(-30, 0)` (radius 11 at `z = -1`, 15 at 11, 23 at 23), from about
-//! `d ≈ 0.98` (the moved rim keeps about 0.0088 more than `d` at `d = 1`).
+//! `d ≈ 0.98` (the moved rim keeps about 0.0088 more than `d` at `d = 1`). Where the
+//! neighbours are a plane at a slant to a cylinder's or cone's axis their meet is an ellipse
+//! ([`meet_oval`]), read the same way by a lower bound exact at its nearest point
+//! ([`Oval::below`], ledger-offset-42).
 //!
 //! A face the asked planes close as they pass it, by the pin's offset of faces' reading
 //! ([`crate::passes::closes`]: a chamfer beside a block's top lowered past it), is no lens
@@ -99,12 +102,12 @@
 //! mated before the offset, the event decided from the closed-form meet and proved on the
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
-//! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
-//! not meet in a circle; a round lens whose meet is neither a circle nor a plane's ellipse on
-//! a cylinder or cone; a strip on a
-//! curved face; a concave lens (a notch's
-//! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
-//! pairs; and a collapsed face of other shapes.
+//! up-front test takes. Not built: a lens on a torus, or beside one (the pin refuses those
+//! past their event too: ledger-offset-28 slice 2, ledger-offset-42 slice 1); a lens on a
+//! NURBS face whose neighbours meet in neither a circle nor a plane's ellipse; a round lens
+//! whose meet is neither a circle nor a plane's ellipse on a cylinder or cone; a strip on a
+//! curved face; a concave lens (a notch's ceiling: the shell builds the pin's slotted frustum
+//! by its own route); other neighbour pairs; and a collapsed face of other shapes.
 
 use std::collections::BTreeSet;
 
@@ -795,6 +798,89 @@ struct Oval {
     b: Vec3,
 }
 
+/// A NURBS lens's moved meet ([`spline_lens`]): a circle, read by its closed-form distance
+/// ([`Ring::gap`]), or an ellipse ([`Oval::gap`]).
+#[derive(Clone, Copy)]
+enum Meet {
+    Ring(Ring),
+    Oval(Oval),
+}
+
+impl Meet {
+    /// A lower bound on the curve's distance from the box `[lo, hi]`.
+    fn gap(self, lo: Point3, hi: Point3) -> f64 {
+        match self {
+            Meet::Ring(ring) => ring.gap(lo, hi),
+            Meet::Oval(oval) => oval.gap(lo, hi),
+        }
+    }
+}
+
+impl Oval {
+    /// A lower bound on the curve's distance from the box `[lo, hi]`: its distance from the
+    /// box's middle `p` bounded from below ([`Oval::below`]), less half the box's diagonal (every
+    /// point of the box is within that of `p`).
+    fn gap(self, lo: Point3, hi: Point3) -> f64 {
+        self.below(lo + (hi - lo) * 0.5) - 0.5 * (hi - lo).length()
+    }
+
+    /// A lower bound on the distance of `p` from the curve, exact at its nearest point (an
+    /// ellipse `c + a cos θ + b sin θ`, `a` and `b` square; a circle where they are of one
+    /// length). With `h` the height of `p` off the curve's plane and `q` its foot there, the
+    /// distance squared to any point `x` of the curve is `h² + |q - x|²`, so it is at least
+    /// `h² + g²` for any `g` at most `q`'s distance from the curve in the plane:
+    /// - outside, the region the ellipse bounds is convex and lies behind the line tangent at any
+    ///   of its points `e(θ)`, so `q`'s distance is at least `(q - e(θ))·ν(θ)` for the outward
+    ///   normal `ν`; at the nearest point it is the distance itself, so `θ` is taken there, by
+    ///   Newton steps on `(e(θ) - q)·e'(θ) = 0` from `q`'s own angle on the scaled circle; any
+    ///   `θ` gives a bound, so the steps' accuracy is only its tightness;
+    /// - inside, at `s` of the way out from the centre along a ray (`s < 1`), the region holds the
+    ///   disc of radius `(1 - s) B` about `q` (`B` the shorter semi-axis: the convex hull of the
+    ///   disc of radius `B` about the centre and the point the ray meets the curve), so `q` is at
+    ///   least that from the curve.
+    fn below(self, p: Point3) -> f64 {
+        let Oval { c, a, b } = self;
+        let (big_a, big_b) = (a.length(), b.length());
+        let (Some(ua), Some(ub)) = (a.normalized(), b.normalized()) else {
+            return 0.0;
+        };
+        let (ua, ub) = (ua.as_vec(), ub.as_vec());
+        let v = p - c;
+        let (x, y) = (v.dot(ua), v.dot(ub));
+        let h = (v - ua * x - ub * y).length();
+        let s = ((x / big_a) * (x / big_a) + (y / big_b) * (y / big_b)).sqrt();
+        let flat = if s < 1.0 {
+            (1.0 - s) * big_a.min(big_b)
+        } else {
+            // Newton's steps while they shrink: they stop at the root to rounding, and any `t`
+            // they end on gives a bound.
+            let mut t = scx_num::fmath::atan2(y / big_b, x / big_a);
+            let mut last = f64::INFINITY;
+            loop {
+                let (sn, co) = scx_num::fmath::sin_cos(t);
+                let squeeze = big_b * big_b - big_a * big_a;
+                let f = squeeze * sn * co + big_a * x * sn - big_b * y * co;
+                let df = squeeze * (co * co - sn * sn) + big_a * x * co + big_b * y * sn;
+                let step = f / df;
+                if step.is_nan() || step.abs() >= last {
+                    break;
+                }
+                t -= step;
+                last = step.abs();
+            }
+            let (sn, co) = scx_num::fmath::sin_cos(t);
+            let (nx, ny) = (big_b * co, big_a * sn);
+            let norm = scx_num::fmath::hypot(nx, ny);
+            if norm <= 0.0 {
+                0.0
+            } else {
+                (((x - big_a * co) * nx + (y - big_b * sn) * ny) / norm).max(0.0)
+            }
+        };
+        (h * h + flat * flat).sqrt()
+    }
+}
+
 /// The moved neighbours' meet `C' = N1' ∩ N2'` where it is an ellipse, not a circle: a plane
 /// at a slant to a cylinder's or cone's axis (neither along nor square to it; [`moved`] leaves
 /// out a plane along the axis), [`section_oval`]. `None` for other pairs, a circle
@@ -863,10 +949,11 @@ fn section_oval(
 }
 
 /// The side of the lens `f` on a NURBS surface `net`, moved in by `asks`, where its offset is
-/// empty: its neighbours' meet a circle ([`meet_circle`]) that, once moved, keeps at least the
-/// lens's own move `keep` from the face (within the resolution), shown by a certified lower
-/// bound ([`keeps_off`] with [`Ring::gap`]). There is no closed form for a NURBS lens, so the
-/// face is read over its whole parameter box: the surface there holds the face, so a bound on
+/// empty: its neighbours' meet a circle ([`meet_circle`]) or an ellipse ([`meet_oval`];
+/// ledger-offset-42) that, once moved, keeps at least the lens's own move `keep` from the face
+/// (within the resolution), shown by a certified lower bound ([`keeps_off`] with
+/// [`Meet::gap`]). There is no closed form for a NURBS lens, so the face is read over its
+/// whole parameter box: the surface there holds the face, so a bound on
 /// the box is a bound on the face (a part of the surface outside the face that comes nearer
 /// leaves the lens to the face-by-face offset). `None` for a lens not moved in, other
 /// neighbours, or a meet not shown clear.
@@ -897,13 +984,20 @@ fn spline_lens(
     let Some(pair) = lens_of(f) else {
         return Ok(None);
     };
-    let Some(ring) = meet_circle(body, pair, asks) else {
-        return Ok(None);
+    // A circle (a plane across a round neighbour's axis, or a sphere) or an ellipse (a plane at
+    // a slant to a cylinder's or cone's axis), by the neighbours' kinds: the two never both
+    // read.
+    let meet = match meet_circle(body, pair, asks) {
+        Some(ring) => Meet::Ring(ring),
+        None => match meet_oval(body, pair, asks) {
+            Some(oval) => Meet::Oval(oval),
+            None => return Ok(None),
+        },
     };
     let Some(uv) = f.uv_box().and_then(|b| b.intersect(net.domain())) else {
         return Ok(None);
     };
-    let clear = keeps_off(net, uv, (keep - tol, tol), |lo, hi| ring.gap(lo, hi), cx)?;
+    let clear = keeps_off(net, uv, (keep - tol, tol), |lo, hi| meet.gap(lo, hi), cx)?;
     Ok(clear.then(|| Side::Spline {
         net: Box::new(net.clone()),
         uv,
@@ -1134,7 +1228,7 @@ impl Ring {
     /// A lower bound on the circle's distance from the box `[lo, hi]`: its distance from the
     /// box's middle `p`, `√(h² + (ρ - r)²)` with `h` and `ρ` the parts of `p - c` along and
     /// across `m`, less half the box's diagonal (every point of the box is within that of
-    /// `p`).
+    /// `p`). The closed form [`Oval::gap`] reaches by Newton's steps, kept for its speed.
     fn gap(self, lo: Point3, hi: Point3) -> f64 {
         let Ring { c, m, r } = self;
         let p = lo + (hi - lo) * 0.5;
@@ -1598,6 +1692,72 @@ mod tests {
         assert!(matches!(keeps(least - 1e-4, 1e-5), Ok(Kept::Clear(_))));
         assert_eq!(keeps(least + 1e-4, 1e-5), Ok(Kept::Below));
         assert_eq!(keeps(least - 1e-4, 1e-3), Ok(Kept::Unknown));
+    }
+
+    /// The lower bound on a point's distance from an ellipse (ledger-offset-42): the ellipse a
+    /// plane tilted 20° cuts from a cylinder of radius 10, against a brute force (4000 samples
+    /// refined by golden section): never above it, and within 1e-9 of it for points outside
+    /// the ellipse's region (on or off its plane); inside, at least `(1 - s)` times the shorter
+    /// semi-axis; a circle's is exact.
+    #[test]
+    fn an_ellipses_distance_is_bounded_from_below() {
+        let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
+        let m = Vec3::new(s, 0.0, c);
+        let oval = section_oval(m, 20.0 * c, (Point3::ORIGIN, Vec3::Z), (10.0, 0.0), 1e-9).unwrap();
+        // The nearest of 4000 samples, then golden-section steps over the samples beside it
+        // (the distance is unimodal there), to rounding.
+        let brute = |p: Point3| {
+            let at = |t: f64| {
+                let (sn, co) = scx_num::fmath::sin_cos(t);
+                (oval.c + oval.a * co + oval.b * sn - p).length()
+            };
+            let step = core::f64::consts::TAU / 4000.0;
+            let best = (0..4000)
+                .map(|i| f64::from(i) * step)
+                .min_by(|s, t| at(*s).total_cmp(&at(*t)))
+                .unwrap();
+            let (mut lo, mut hi) = (best - step, best + step);
+            let g = 0.5 * (5.0_f64.sqrt() - 1.0);
+            for _ in 0..200 {
+                let (u, v) = (hi - g * (hi - lo), lo + g * (hi - lo));
+                if at(u) < at(v) {
+                    hi = v;
+                } else {
+                    lo = u;
+                }
+            }
+            at(0.5 * (lo + hi)).min(at(best))
+        };
+        let up = m * 3.0;
+        for (p, outside) in [
+            (oval.c + oval.a * 1.3, true),
+            (oval.c + oval.b * 1.2 + oval.a * 0.4, true),
+            (oval.c + oval.a * 0.9 + oval.b * 0.9 + up, true),
+            (oval.c + oval.a * -2.0 + oval.b * 0.1 - up, true),
+            (oval.c + oval.a * 0.5 + oval.b * 0.2, false),
+            (oval.c + oval.b * 0.7 + up, false),
+        ] {
+            let (lower, truth) = (oval.below(p), brute(p));
+            assert!(lower <= truth + 1e-12, "{p:?}: {lower} above {truth}");
+            if outside {
+                assert!(truth - lower < 1e-9, "{p:?}: {lower} against {truth}");
+            } else {
+                assert!(lower > 0.5 * truth, "{p:?}: {lower} against {truth}");
+            }
+        }
+        let ring = Ring {
+            c: Point3::new(1.0, 2.0, 3.0),
+            m: Vec3::Z,
+            r: 4.0,
+        }
+        .oval(Vec3::X)
+        .unwrap();
+        for (p, want) in [
+            (Point3::new(1.0, 9.0, 7.0), 5.0),
+            (Point3::new(2.0, 2.0, 3.0), 3.0),
+        ] {
+            assert!((ring.below(p) - want).abs() < 1e-12, "{p:?}");
+        }
     }
 
     /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
