@@ -2289,8 +2289,9 @@ pub fn turn_back(
     Ok(out)
 }
 
-/// A cylinder's or cone's own seam that runs through holes of its face, cut across them
-/// where it crosses each (row `PF2138`): what [`turn_back`] does to a seam carried whole,
+/// A cylinder's, cone's or sphere's own seam that runs through holes of its face, cut across
+/// them where it crosses each (row `PF2138`; the sphere's meridian as the pin's
+/// `seams_back` turns a sphere's seam back too): what [`turn_back`] does to a seam carried whole,
 /// for a face that was never turned. A blend whose band runs across such a seam (the pin
 /// turns a cylinder's seam out of the band and back after, solidcore#3459, `seams_back`)
 /// leaves the face its seam whole and the band's rail a hole the seam passes through: a
@@ -2302,8 +2303,8 @@ pub fn turn_back(
 /// face's edges that end where the seam does) meet it only at its ends. A split keeps each
 /// use's pcurve as the restriction of the one it had, so the faces across the holes keep
 /// theirs; the face's own are written again on its surface. `false`, the draft unchanged,
-/// where the face is not a cylinder or cone with a seam and a hole the seam crosses so
-/// decided.
+/// where the face is not a cylinder, cone or sphere with a seam and a hole the seam crosses
+/// so decided.
 ///
 /// # Errors
 ///
@@ -2320,7 +2321,11 @@ pub fn cut_across_holes(
     };
     let was = f.surface().clone();
     let rec = f.record();
-    if !matches!(was, Surface::Cylinder(_) | Surface::Cone(_)) || rec.loops.len() < 2 {
+    if !matches!(
+        was,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+    ) || rec.loops.len() < 2
+    {
         return Ok(false);
     }
     let used: Vec<EdgeId> = rec
