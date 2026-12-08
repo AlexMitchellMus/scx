@@ -1143,6 +1143,75 @@ fn a_split_spline_arc_joins_back_as_a_circle() {
 }
 
 #[test]
+fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
+    // PF2139 (ruled 12-06): the joint knot of two exact pieces whose removal moves the curve a
+    // hair (rounding, here a control point of the second piece moved 1e-13 in the plate's
+    // plane) comes out, and its certified removal bound is the joined edge's record. Before,
+    // an exact pair kept a joint that moved anything, and that span failed Full's InnerPoles.
+    let (mut d, _, ids) = line_and_arc_plate(true);
+    let ends = d.edge(ids[1]).unwrap().ends();
+    let EdgeShape::Curve { interval, .. } = d.edge(ids[1]).unwrap().shape().unwrap().clone() else {
+        panic!("a curve");
+    };
+    let (v, b) = d.split_edge(ids[1], interval.mid()).unwrap();
+    let g = d.edge_mut(b).unwrap();
+    let EdgeShape::Curve {
+        curve,
+        interval: iv,
+    } = g.shape.clone()
+    else {
+        panic!("a curve")
+    };
+    let own = curve.nurbs_over(iv).unwrap();
+    let mut points = own.points().to_vec();
+    let mid = points.len() / 2;
+    points[mid][0] += 1e-13;
+    let nudged = scx_nurbs::NurbsCurve::new(
+        own.knot_vector().clone(),
+        points,
+        own.weights().map(<[f64]>::to_vec),
+    )
+    .unwrap();
+    g.shape = EdgeShape::Curve {
+        interval: nudged.domain(),
+        curve: Curve::Nurbs(Arc::new(nudged)),
+    };
+    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
+    assert_eq!(d.edge(kept).unwrap().ends(), ends);
+    let EdgeShape::Curve { curve, interval } = d.edge(kept).unwrap().shape().unwrap().clone()
+    else {
+        panic!("a curve");
+    };
+    let Curve::Nurbs(n) = &curve else {
+        panic!("{curve:?}")
+    };
+    // the joint is gone: the quarter arc's one span, no interior knot
+    let (lo, hi) = (n.domain().min(), n.domain().max());
+    assert!(
+        n.knots().iter().all(|&k| k == lo || k == hi),
+        "{:?}",
+        n.knots()
+    );
+    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+    let Basis::Certified(c) = rec.basis else {
+        panic!("{rec:?}")
+    };
+    assert_eq!(c.bound, rec.acc.length());
+    let bound = rec.acc.length().mm();
+    assert!(
+        bound > 0.0 && bound <= 1e-3 * doc().resolution().zone().mm(),
+        "{bound}"
+    );
+    // the joined curve lies within its record of the arc it was split from
+    for i in 0..=64 {
+        let p = curve.point(interval.min() + interval.length() * f64::from(i) / 64.0);
+        let off = (p.distance(Point3::new(1.0, 1.0, 0.0)) - 1.0).abs();
+        assert!(off <= bound + 1e-15, "{off} past {bound}");
+    }
+    checked(&d);
+}
+
+#[test]
 fn a_longer_circle_does_not_take_a_line() {
     // The same plate with the arc a circle: the pin keeps the longer edge, the arc, and an
     // ellipse joins only an arc of itself (`Ellipse::join_with`), so the pair is left, the

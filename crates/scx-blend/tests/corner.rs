@@ -876,6 +876,8 @@ fn the_suitcase_corner_is_bit_equal_run_to_run() {
     assert_eq!(vol(&a.done.body).to_bits(), vol(&b.done.body).to_bits());
 }
 
+/// The corner classifier sends these to the setback fill; the two with an equal pair are
+/// saddle corners (row `PF2160`) and build in two passes with no fill, the third is filled.
 #[test]
 fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
     let body = block();
@@ -885,19 +887,22 @@ fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
         (
             vec![ask(vec![x, y], 1.0), ask(vec![z], 1.5)],
             SetbackWhy::SpindleTorus,
+            0,
         ),
         // the odd round smaller
         (
             vec![ask(vec![x, y], 2.0), ask(vec![z], 1.0)],
             SetbackWhy::UnequalSizes,
+            0,
         ),
         // no two equal
         (
             vec![ask(vec![x], 1.0), ask(vec![y], 2.0), ask(vec![z], 3.0)],
             SetbackWhy::UnequalSizes,
+            1,
         ),
     ];
-    for (asks, why) in cases {
+    for (asks, why, fills) in cases {
         let plan = planned(&body, &asks);
         let corner = plan
             .corners()
@@ -914,7 +919,7 @@ fn unequal_rounds_off_the_suitcase_go_to_the_vertex_blend_and_are_filled() {
         );
         let out = run(&body, &asks).unwrap();
         sound(&out.done.body);
-        assert_eq!(out.fills.len(), 1);
+        assert_eq!(out.fills.len(), fills);
     }
 }
 
