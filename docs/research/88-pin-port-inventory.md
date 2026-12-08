@@ -61124,6 +61124,32 @@ sampled: none. retries: none (the graded cut is sized from the proved band befor
 - Cost: the six chamfer cases were refusals on main, so they have no before count. Every other Join cut adds two `Run::exact` reads (cones of one form only: the ball reach, one `about` pair). A matching pair adds a Newton solve of a few steps on the two top rails and one conic.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.
+## ledger-offset-41 port slice 1 as built (12-06): PF2018 steps between pieces of a cylinder split along rulings
+
+- Cause: `replace::step` read a step edge's two faces by their tangent planes and treated a pair
+  of round (cylinder) supports as no step (`(Some(_), Some(_)) => false`). A cylinder imprinted
+  with a block (side split along the rulings at y = +-5, top and bottom along x = 0) refused every
+  move `TopologyChanges` (0/14), though the pin builds all 14.
+- Built: two pieces of one cylinder (coaxial, one radius and sense) whose new surfaces are both
+  coaxial cylinders (an offset keeps the axis) step along the ruling; the wall is the radial plane
+  strip between the old and new rulings, exact (the pin's ruled wall between the two rulings).
+  A disk piece's straight split line whose ends lie on side pieces of one cylinder ends in the
+  ruling where the plane wall meets that cylinder (`four_edge_end`, via `wall_ruling`), and a
+  straight edge's two ends may lie on one curved side (`steps`).
+- Pin -> scx: `is_step_across_edge` -> `step::Work::steps` (+ `one_cylinder`, `coaxial`), still
+  partial; `create_step_wall` -> `step::build` (plane strip wall), still partial.
+- Cases (truth = closed form: a side piece spanning a fraction t of a turn adds
+  `t pi ((5 + d)^2 - 25) 10`, a disk half `d 25 pi / 2`; pin probe 12-08 on its `offset_faces`):
+  ruled cylinder (block x > 0 through it), every face +-1: half 958.185759345 / 644.026493986,
+  quarters 871.791961371 / 714.712328692, disk halves 824.668071567 / 746.128255228; all 14 built
+  (were 0/14), matching the pin. Notched cylinder (block x > 0, z > 5): the top halves and the
+  bottom +-1 build (824.668071567 / 746.128255228, 863.937979737 / 706.858347058); its side
+  pieces are still refused (PF2019, next slice).
+- Tests: offset_step_walls `steps_between_pieces_of_a_cylinder_split_along_rulings_are_built`,
+  `disk_steps_beside_a_notched_cylinder_side_are_built`. None removed.
+- sampled: none. retries: none. slow-downs: none expected: refused cases add one coaxial test per
+  pair of cylinder supports, closed form; op cost vs the pin not measured.
+- solidcore bugs: none. pin-shape: none.
 
 ## sc-eef-gaps port slice 1 as built (12-08, area-sc-eef-gaps-1): micro edges within their accuracy, gaps inside the file's uncertainty (PF2030, PF2029)
 
