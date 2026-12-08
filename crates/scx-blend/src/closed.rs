@@ -768,6 +768,7 @@ pub(crate) fn run(
                         onto: c.onto,
                         vertex,
                         smooth: false,
+                        slight: false,
                         owed: None,
                     });
                     let bracket = [h.t - dir * h.delta, h.t + dir * h.delta];
