@@ -691,10 +691,44 @@ pub fn heal_cusps(
         return Err(RepairError::Cause(RepairCause::OtherDocument));
     }
     cx.stop.check().map_err(|_| RepairError::Cancelled)?;
-    let mark = cx.scratch.owed_mark();
     let found = scx_check::shapes(body, &[], cx).map_err(checked)?;
-    let mut work = found.spent.work;
-    let items = items(&found);
+    let work = found.spent.work;
+    heal_found(body, &found, work, on_failure, cx)
+}
+
+/// [`heal_cusps`] on the findings `found` of the caller's own check of `body`: the items are
+/// its [`Finding::CurveShape`] radius failures (test 14) and [`Finding::TrimShape`]
+/// [`TrimFault::Sharp`] failures (test 13), as [`scx_check::check`] under
+/// [`Scope::Full`](scx_check::Scope::Full) or [`scx_check::shapes`] lists them; every other
+/// finding is ignored, and none of the body is checked again before the edits (the caller
+/// paid for that reading). A finding of another body gives no edit or a refused one.
+///
+/// # Errors
+///
+/// As [`heal_cusps`].
+pub fn heal_cusps_found(
+    body: &Brep,
+    found: &Findings,
+    on_failure: OnItemFailure,
+    cx: &mut Cx<'_>,
+) -> Result<Done<CuspCause>, RepairError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(RepairError::Cause(RepairCause::OtherDocument));
+    }
+    cx.stop.check().map_err(|_| RepairError::Cancelled)?;
+    heal_found(body, found, 0, on_failure, cx)
+}
+
+/// The heal of [`heal_cusps`] on `found`, `work` already spent reading it.
+fn heal_found(
+    body: &Brep,
+    found: &Findings,
+    mut work: u64,
+    on_failure: OnItemFailure,
+    cx: &mut Cx<'_>,
+) -> Result<Done<CuspCause>, RepairError> {
+    let mark = cx.scratch.owed_mark();
+    let items = items(found);
     let mut d = body.edit();
     let mut cur = body.clone();
     let mut mended = false;
@@ -704,7 +738,7 @@ pub fn heal_cusps(
         let gaps = scx_check::edge_gaps(&cur, &[cusp.edge], cx).map_err(checked)?;
         work = work.saturating_add(gaps.spent.work);
         let before = Before {
-            trims: trim_faults(&found, &[cusp.edge]),
+            trims: trim_faults(found, &[cusp.edge]),
             gaps: (gaps.list.len(), gaps.undecided.len()),
         };
         let mut cause = CuspCause::NotCertified { edge: cusp.edge };
@@ -804,7 +838,7 @@ pub fn heal_cusps(
         work = work.saturating_add(refound.spent.work);
         &refound
     } else {
-        &found
+        found
     };
     for (k, sharp) in sharp_trims(read).iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
