@@ -53,7 +53,7 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
     Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
-    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between,
+    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, is_tee, joints_between,
     joints_found_between, meet_angle, meet_read,
 };
 
@@ -2930,4 +2930,41 @@ fn a_leg_past_a_rounded_edge_runs_on_over_the_round_between_two_parts() {
             "{name}: a part changed"
         );
     }
+}
+
+#[test]
+fn a_web_inside_its_plate_is_a_tee_and_one_on_its_end_a_corner() {
+    // pin #27600: a T where one part's foot ends inside the other's face, either way round;
+    // at a corner joint the other part ends past the foot too.
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let plate = slab([0.0; 3], [100.0, LENGTH, 10.0]);
+    let top = face_through(&plate, Point3::new(30.0, 50.0, 10.0), Vec3::Z);
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for (x0, tee) in [(45.0, true), (90.0, false), (0.0, false)] {
+        let web = slab([x0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+        // the web's side facing the plate's middle at the joint
+        let (wx, n) = if x0 > 50.0 {
+            (x0, -Vec3::X)
+        } else {
+            (x0 + 10.0, Vec3::X)
+        };
+        let side = face_through(&web, Point3::new(wx, 50.0, 35.0), n);
+        let at = Point3::new(wx, 50.0, 10.0);
+        for (parts, faces) in [([&web, &plate], [side, top]), ([&plate, &web], [top, side])] {
+            let got = is_tee(parts, faces, at, mm(1.0), &mut cx).unwrap();
+            assert_eq!(got, tee, "web at {x0}");
+        }
+    }
+    // a point off the faces by more than the reach is no T; a reach of 0 is refused
+    let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+    let side = face_through(&web, Point3::new(45.0, 50.0, 35.0), -Vec3::X);
+    let off = Point3::new(45.0, 50.0, 30.0);
+    assert!(!is_tee([&web, &plate], [side, top], off, mm(1.0), &mut cx).unwrap());
+    assert_eq!(
+        is_tee([&web, &plate], [side, top], off, mm(0.0), &mut cx),
+        Err(JointError::BadReach)
+    );
 }

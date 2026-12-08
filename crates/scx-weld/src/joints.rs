@@ -101,6 +101,8 @@ pub enum JointError {
     Search,
     /// A joint's curve has no length over the joint (no form of it there to measure).
     NoLength,
+    /// A reach that is not finite and above 0 ([`crate::is_tee`]).
+    BadReach,
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the work.
@@ -126,6 +128,7 @@ impl JointError {
             Self::OverlapInPart => "overlap_in_part",
             Self::Search => "search",
             Self::NoLength => "no_length",
+            Self::BadReach => "bad_reach",
             Self::NotJoint => "not_joint",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
@@ -142,7 +145,7 @@ impl fmt::Display for JointError {
 impl std::error::Error for JointError {}
 
 /// The reads this module makes return only these of a bead's errors.
-fn from_read(e: &BeadError, face: FaceId) -> JointError {
+pub(crate) fn from_read(e: &BeadError, face: FaceId) -> JointError {
     match *e {
         BeadError::Exhausted(x) => JointError::Exhausted(x),
         BeadError::Stopped => JointError::Stopped,
@@ -733,7 +736,11 @@ fn joint_ends(joint: &FaceJoint) -> Result<([Point3; 2], f64), JointError> {
 }
 
 /// The checks [`joints_between`] and [`between_angle`] make first.
-fn check_parts(parts: [&Brep; 2], faces: [FaceId; 2], cx: &Cx<'_>) -> Result<(), JointError> {
+pub(crate) fn check_parts(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    cx: &Cx<'_>,
+) -> Result<(), JointError> {
     let res = cx.doc.resolution();
     if parts.iter().any(|b| b.resolution() != res) {
         return Err(JointError::OtherDocument);
