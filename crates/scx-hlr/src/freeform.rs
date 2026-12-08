@@ -408,13 +408,12 @@ fn strip(s: &Surface, u0: f64, u1: f64) -> Option<Surface> {
 /// Such a strip comes from a face's parameter box ending a rounding past a knot: its
 /// Bézier cell is a few ulps wide, its partial across is below the net's rounding, and its
 /// field `g` is within its bound everywhere, which the trace would read as a region seen
-/// edge-on. The bound is exact where the surface has degree 1 along the strip (a ruled
-/// strip, as a thread's flank): at each `t`, the point lies on the segment between its two
-/// columns' curves, each within the hull of that column's control points, so it lies within
-/// the largest distance of a control point from its column's rim point of the rim polygon,
-/// which is the rim curve itself. Of another degree, nothing is dropped. Any silhouette in
-/// the strip then lies within `floor` (the trace's own floor, a sixty-fourth of the
-/// accuracy) of the surface's iso-curve at the rim of the face's box.
+/// edge-on. The bound ([`thin_strip`]) holds at any degree with positive weights: where the
+/// surface has degree 1 along the strip (a ruled strip, as a thread's flank) it is the
+/// hull bound alone; otherwise (a lofted tube's quarter ending a rounding past its knot)
+/// the weights across the strip add a skew term. Any silhouette in the strip then lies
+/// within `floor` (the trace's own floor, a sixty-fourth of the accuracy) of the surface's
+/// iso-curve at the rim of the face's box.
 fn thin_ends(s: &Surface, cuts: &mut Vec<f64>, other: &[f64], axis: ParamAxis, floor: f64) {
     let (Some(&o0), Some(&o1)) = (other.first(), other.last()) else {
         return;
@@ -450,48 +449,71 @@ fn thin_ends(s: &Surface, cuts: &mut Vec<f64>, other: &[f64], axis: ParamAxis, f
 }
 
 /// How far the surface over `over`, a strip across `axis`, lies at most from its rim
-/// iso-curve (the far one when `far`): the largest distance of a control point from the
-/// rim control point of its row along `axis` ([`thin_ends`]). `None` unless the surface has
-/// degree 1 along the other direction and positive weights.
+/// iso-curve (the far one when `far`). `None` unless every weight is positive and finite.
+///
+/// Write `P_im` for the control points, `i` along the strip and `m` across it, `r_i` the rim
+/// point of row `i`, `w_im` the weights. At a fixed parameter `t` across, the surface is the
+/// rational curve along the strip with points `C_i(t)` and weights `W_i(t) = Σ_m B_m(t) w_im`,
+/// where `C_i(t)` is a convex combination of row `i`'s points, so within `wide` (the largest
+/// `|P_im - r_i|`) of `r_i`. A point `S = Σ λ_i C_i` is then within `wide` of `Σ λ_i r_i`.
+///
+/// - Of degree 1 along the strip, `Σ λ_i r_i` lies on the rim polygon's segment, which is the
+///   rim curve itself: the bound is `wide`.
+/// - Of another degree, the rim curve at the same parameter is `Σ μ_i r_i`, `μ` the rim
+///   weights' basis. With `δ` the largest `|w_im / w_i,rim - 1|` (below 1), each
+///   `λ_i / μ_i` is within `(1 ± δ) / (1 ∓ δ)`, and since `Σ (λ_i - μ_i) = 0`, the two
+///   differ by at most `2δ / (1 - δ)` times `spread`, the largest `|r_i - r_0|` (as
+///   [`sight_ruled`]'s skew term). The control data's rounding is added as there.
 fn thin_strip(s: &Surface, over: &Extent2d, axis: ParamAxis, far: bool) -> Option<f64> {
     let n = s.to_nurbs(over).ok()?;
     let along = match axis {
         ParamAxis::U => ParamAxis::V,
         ParamAxis::V => ParamAxis::U,
     };
-    if n.degree(along) != 1 {
-        return None;
-    }
-    if n.weights()
-        .is_some_and(|w| w.points().iter().any(|&x| !(x > 0.0 && x.is_finite())))
-    {
+    let weights = n.weights();
+    if weights.is_some_and(|w| w.points().iter().any(|&x| !(x > 0.0 && x.is_finite()))) {
         return None;
     }
     let net = n.points();
     let (rows, cols) = (net.nrows(), net.ncols());
-    let at = |i: usize, j: usize| net.get(i, j).copied();
-    let mut wide = 0.0_f64;
-    match axis {
-        // rows run along u: each column `j` against its rim row
-        ParamAxis::U => {
-            let rim = if far { rows.checked_sub(1)? } else { 0 };
-            for j in 0..cols {
-                let r = at(rim, j)?;
-                for i in 0..rows {
-                    wide = wide.max(dist(at(i, j)?, r));
-                }
-            }
-        }
-        ParamAxis::V => {
-            let rim = if far { cols.checked_sub(1)? } else { 0 };
-            for i in 0..rows {
-                let r = at(i, rim)?;
-                for j in 0..cols {
-                    wide = wide.max(dist(at(i, j)?, r));
-                }
-            }
+    // `(i, m)`: the `m`-th point across the strip of row `i` along it, as (row, column) of
+    // the net, whose rows run along `u`
+    let (lines, len) = match axis {
+        ParamAxis::U => (cols, rows),
+        ParamAxis::V => (rows, cols),
+    };
+    let rim = if far { len.checked_sub(1)? } else { 0 };
+    let at = |i: usize, m: usize| match axis {
+        ParamAxis::U => (m, i),
+        ParamAxis::V => (i, m),
+    };
+    let point = |ij: (usize, usize)| net.get(ij.0, ij.1).copied();
+    let weight = |ij: (usize, usize)| match weights {
+        Some(w) => w.get(ij.0, ij.1).copied(),
+        None => Some(1.0),
+    };
+    let r0 = point(at(0, rim))?;
+    let (mut wide, mut skew, mut spread, mut reach) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    for i in 0..lines {
+        let r = point(at(i, rim))?;
+        let wr = weight(at(i, rim))?;
+        spread = spread.max(dist(r, r0));
+        for m in 0..len {
+            let q = point(at(i, m))?;
+            wide = wide.max(dist(q, r));
+            skew = skew.max((weight(at(i, m))? / wr - 1.0).abs());
+            reach = reach.max(q[0].abs().max(q[1].abs()).max(q[2].abs()));
         }
     }
+    let wide = if n.degree(along) == 1 {
+        wide
+    } else {
+        if skew >= 1.0 {
+            return None;
+        }
+        let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+        up(wide + 2.0 * skew / (1.0 - skew) * spread + gamma(40 + 8 * (p + q)) * 4.0 * reach)
+    };
     wide.is_finite().then_some(wide)
 }
 

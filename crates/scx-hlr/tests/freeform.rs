@@ -29,7 +29,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Sphere, Surface};
 use scx_testkit::bodies::made::torus;
 
@@ -453,6 +453,50 @@ fn a_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on() {
                 "{k}: {x0} {x1}"
             );
             assert_eq!(t.curve().points(), base[0].curve().points(), "{k}");
+        }
+    }
+}
+
+/// The same sliver on a surface of degree 2 along it, rational (a lofted tube's quarter
+/// whose box ends a rounding past its knot, the census's sweeps 1140): the weights across
+/// the sliver differ by a rounding, so it lies within the floor of its rim and is left out.
+/// The sphere's great circle is traced from the knot, as over the box from the knot itself.
+#[test]
+fn a_rational_sliver_cell_at_the_box_s_end_is_no_region_seen_edge_on() {
+    let sphere =
+        Surface::Sphere(Sphere::new(tilted(p(1.0, -2.0, 3.0)), mm(2.5), Sense::Forward).unwrap());
+    let Surface::Nurbs(n) = nurbs_of(&sphere, &unit_square()) else {
+        panic!("a NURBS sphere")
+    };
+    let s = Surface::Nurbs(n.clone());
+    let dom = n.domain();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let (lo, hi) = match axis {
+            ParamAxis::U => (n.domain().x_min(), n.domain().x_max()),
+            ParamAxis::V => (n.domain().y_min(), n.domain().y_max()),
+        };
+        let knots: Vec<f64> = n
+            .knot_vector(axis)
+            .breakpoints()
+            .map(|(k, _)| k)
+            .filter(|&k| k > lo && k < hi)
+            .collect();
+        assert!(!knots.is_empty(), "{axis:?}");
+        for &k in &knots {
+            for (a, b, e0, e1) in [(lo, k + 2e-14, lo, k), (k - 2e-14, hi, k, hi)] {
+                let boxed = |a: f64, b: f64| match axis {
+                    ParamAxis::U => Extent2d::from_bounds(a, dom.y_min(), b, dom.y_max()).unwrap(),
+                    ParamAxis::V => Extent2d::from_bounds(dom.x_min(), a, dom.x_max(), b).unwrap(),
+                };
+                for d in [v(0.0, 0.0, -1.0), v(0.0, 1.0, 0.0), v(-1.0, 1.0, -1.0)] {
+                    let got = trace(&s, &boxed(a, b), d, 1e-6);
+                    let base = trace(&s, &boxed(e0, e1), d, 1e-6);
+                    assert_eq!(got.len(), base.len(), "{axis:?} {k} {d:?}");
+                    for (g, b) in got.iter().zip(&base) {
+                        assert_eq!(g.curve().points(), b.curve().points(), "{axis:?} {k} {d:?}");
+                    }
+                }
+            }
         }
     }
 }
