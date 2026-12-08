@@ -38,6 +38,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`blend-split-spoke-caps-by-body-history`](#blend-split-spoke-caps-by-body-history): two rounds ending apart at an opening's corner get other faces, or a refusal, when the same body was read back from its record.
 - [`blend-separate-ends-turned-fit-short`](#blend-separate-ends-turned-fit-short): two foot blends ending apart at an opening's corner fit a little short of the rim once the body is turned off the world axes.
 - [`part-island-under-removed-lump-placed-outside`](#part-island-under-removed-lump-placed-outside): the part of a body that leaves out a lump puts a lump nested inside it in the outside.
+- [`torus-block-boolean-volume`](#torus-block-boolean-volume): a box met with, or less, a large torus whose tube crosses it gives a body of the wrong volume.
 - [`near-tangent-boolean-wrong-solid`](#near-tangent-boolean-wrong-solid): booleans of bodies that almost touch give a wrong volume or area.
 - [`near-parallel-boxes-union-and-intersection-swapped`](#near-parallel-boxes-union-and-intersection-swapped): two boxes a few microradians apart get a union smaller than either and an intersection bigger than either.
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
@@ -84,6 +85,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coaxial-surfaces-misclassified`](#coaxial-surfaces-misclassified): coaxial surfaces that touch are called crossing, or coincident where they only overlap.
 - [`boundary-range-ratio-drops-shared-edge`](#boundary-range-ratio-drops-shared-edge): a side two NURBS patches share exactly is dropped from their intersection, leaving one touch point.
 - [`flat-contact-misread`](#flat-contact-misread): a NURBS patch touching a plane to fourth order is answered with nothing, or a line of such contact with two touch points.
+- [`odd-order-crossing-line-off-and-doubled`](#odd-order-crossing-line-off-and-doubled): a wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.
 - [`antiparallel-planes-called-coincident`](#antiparallel-planes-called-coincident): two parallel planes facing opposite ways are called the same plane, however far apart.
 - [`best-fit-plane-ignores-points-below`](#best-fit-plane-ignores-points-below): a set of points bent below its plane passes as planar.
 - [`profile-crossing-missed-when-nearly-parallel`](#profile-crossing-missed-when-nearly-parallel): two profile lines crossing at a very small angle are treated as parallel.
@@ -224,6 +226,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`slant-run-out-far-past-vertex-fails`](#slant-run-out-far-past-vertex-fails): a round whose rail ends on its side edge's line far past the vertex fails, though nearer ends build.
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
+- [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
 
 ## Wrong solids
 
@@ -871,6 +874,17 @@ Evidence: a pin probe at the current pin `303f928276`.
 
 Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (research 88, "kc-make10 slice 1 as built").
 
+### `torus-block-boolean-volume`
+
+**A box met with, or less, a large torus whose tube crosses it gives a body of the wrong volume.**
+
+- Input: the box `[-10, 18] x [-7.9, 17.9] x [29, 65]` and the solid torus of core radius 200 and tube 50 about the upright axis through `(-240, 17.9, 29)` (`create_torus` at the origin, moved by `Axis2Placement` to that point, `z` up), met with `boolean_intersection`.
+- The truth: the box's part within 50 of the core circle, integrated over `y` and `z` with each `x` run exact (the tube's section at height `z` is the ring between `R - s` and `R + s`, `s = sqrt(50^2 - (z - 29)^2)`): 13751.7306 (midpoint rule 400, 800, 1600 per side: 13751.7403, .7331, .7312; Richardson .7306). The torus alone is right (9869604.401 = `2 pi^2 R r^2`).
+- The pin (303f928276, probe, `brep_volume`): 15611.209. The box less the torus centred at `(260, 17.9, 29)` (its tube's outer side through `(10, 17.9, 29)`) is 21527.255, truth 22515.882 (26006.4 less the meeting 3490.518 by the same integral). With core 100, and with a chamfer wedge joined to the box first, the same: 22092.536 against scx 22721.991 (no independent integral for that one).
+- scx (`scx_boolean::boolean`, `scx_make::torus`): 13751.730632 for the meeting, at the truth; the bodies with the wedge at scx's 22721.991 (core 100).
+
+Evidence: pin probe at 303f928276 by ledger-blend-67 (research 88, "ledger-blend-67 port slice 2 as built"); scx-blend tests/short_end.rs `a_torus_as_the_end_face_at_the_short_end` (the bodies, rounds checked by an independent integral).
+
 ## Wrong intersections, projections and sections
 
 ### `curve-on-surface-false-overlap`
@@ -1037,6 +1051,17 @@ Evidence: a probe of the application's `sweep_sheet` at pin `303f928276` (resear
 - scx: the point.
 - Evidence: `pin_truths::e2_intersect_with_infinite_line`.
 - Seen: current pin.
+
+### `odd-order-crossing-line-off-and-doubled`
+
+**A wall crossing a cylinder along a line where their normals are parallel is placed up to 7e-5 off the line, and in one operand order traced twice.**
+
+- Input: the cubic Bezier wall `x = 10 - y^2 / 20 + c y^3` (`y = -3 + 7.1 u`) extruded 20 along `z`, against the cylinder of radius 10 about `z` over 1 radian each side of `x`, at tolerance 1e-6, `c = +-0.01`.
+- Truth: on the cylinder `x = 10 - y^2 / 20 - y^4 / 8000 - ...`, so the gap is `c y^3 + y^4 / 8000 + ...`: one crossing line `x = 10, y = 0`, where the normals are parallel (a crossing of the third order), 20 long.
+- solidcore: `global_surface_intersect` gives a `Tangent` curve whose points stand up to 6.9e-5 (`c = 0.01`) and 5.7e-5 (`c = -0.01`) from `y = 0`, where the gap is below the rounding. With the cylinder first and `c = 0.01`, it gives two `Tangent` curves, the second running back over the first.
+- scx: the closed extrusion route places the line at the simple zero of the gap's second derivative, `y = 0` to 1e-12, one `Tangent` line in either order (row PF2036). Before PF2036 it was a `Transversal` line 2.6e-5 off.
+- Evidence: `scx-ssi` `tests/tangent.rs::a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line`; a pin probe of the same pair (`Surface::global_surface_intersect`, both orders).
+- Seen: pin 303f928276.
 
 ## Hidden lines
 
@@ -2398,6 +2423,24 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 - scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. With the boss's seam inside the region past the end, scx builds the same (the seam turned clear of it first, PF2012, ledger-local-3 slice 2); before, it refused `GapDoesNotClose`.
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`, `a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`.
+
+### `g2-block-shell-inside-its-curvature-refused`
+
+**A convex block rounded G2 and r1 along its top, shelled inward by 1.5, is refused `Collapses`, though no face's least radius of curvature is under 1.5.** The block `30 x 20 x 10`, its front top edge rounded G2 (the pin's `Blend::Curvature`, size 4), then its other top edges r1, shelled closed inward by `t` (rows PF2002, ledger-offset-39 slice 2).
+- The truth: the body is convex, so shelling it by `t` takes away its inner parallel body, the points at least `t` inside, which is a solid wherever `t` is under every face's least radius of curvature; here the G2 face's, about 2.41, is the least, and the r1 rounds collapse to edges. No closed form or independent volume yet: scx's cavity at 1.5 less its cavity at 2 lies between the inner block's areas swept over 0.5 without and with the rounds (600 to 767 mm^3), which is all that is checked.
+- The pin (303f928276, probe by ledger-offset-36): t 2 builds (cavity 2473.3334963843072); t 1.5 refuses `Collapses`; t 3 refuses `WallFolds` (past 2.41, as scx).
+- scx: builds t 1.5 as a Solid within that bound, and t 2 at the pin's cavity to 1.4e-9.
+
+Evidence: scx-offset tests/offset_drop.rs `a_g2_front_block_shells_inward_on_the_g2_round_s_net`.
+
+### `valley-top-over-boss-refused`
+
+**The pin refuses to replace a block's top by a valley cylinder under the top of a boss standing on it, though the result is a valid solid.** The block `20 x 20 x 10` with the boss r 5 at (14, 10) from z 0 to 15 of `turned-top-past-boss-top-refused`, its top (z = 10) replaced by the cylinder of radius 12 along x through (., 10, 25.5) (`scx_local::replace_faces`; the pin's `local_operation` with the cylinder). The valley's lower half `z = 25.5 - sqrt(144 - (y - 10)^2)` runs from 13.5 under the boss to 18.87 at the block's sides, and stays under the boss top across the boss, so the boss wall keeps one foot curve and nothing crosses.
+- The truth: the block under the valley and the boss over it. With `s = y - 10`: `20 (20 * 25.5 - int_-10^10 sqrt(144 - s^2) ds) + int_-5^5 2 sqrt(25 - s^2) (sqrt(144 - s^2) - 10.5) ds` = 6133.1177 (the first in closed form, the second by Simpson in `s = 5 sin a`).
+- The pin (303f928276, probe by ledger-local-4): refuses it, `SplitAtEdgeEnd` (offset step_gaps, at (15, 10, 10)), with the cylinder either way round. Raised to axis height 26.2 it refuses the same; at 27, where the valley passes the boss top, `LoopsCross { Unmerged }`. With the axis along y, or the boss seam turned 30 or 45 degrees, it refuses `LoopGapUncertified` or `Unsound`.
+- scx: builds a Solid with 8 faces at the truth to 1e-9, with the cylinder either way round.
+
+Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_closed_form`.
 
 ## Fixed in solidcore
 

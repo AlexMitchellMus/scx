@@ -39,7 +39,15 @@
 //! The scx tangency rule (as in [`super`]) then reads the pieces in order:
 //! - **A run of band pieces between clear pieces on opposite sides** is a crossing. Its
 //!   ruling is at the root of `d`, found by bisection between the run's ends, where the
-//!   signs are known. Contact: `Transversal`.
+//!   signs are known. Contact: `Transversal`, or `Tangent` where the normals there stand
+//!   within the tangent angle (the pin's 2 degrees, as in [`super::extruded`]): a crossing
+//!   of odd order `k >= 3`, where `d` is flat to the order `k - 1` and its root is
+//!   ill-conditioned (a cubic `d = c y^3` is below the rounding over `|y| <= 4.6e-5` at
+//!   `c = 0.01` and radius 10). Its ruling is the simple zero of `h^(k - 1)`, `h` the
+//!   distance's smooth form (`n . (G - p0)`, or `|R|^2 - r^2` with `R` the offset from the
+//!   axis, from the profile's derivatives by Leibniz's rule), for `k` 3 or 5, where that
+//!   changes sign over the run, the zero is simple and `d` there is within the slack (row
+//!   PF2036).
 //! - **A run between clear pieces on one side** is one tangent ruling at its deepest point
 //!   (the least `|d|` among the run's piece ends and middles). The surfaces part there by no
 //!   more than the tolerance. Contact: `Tangent`.
@@ -72,7 +80,7 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use super::clip::{Clip, Part};
 use super::section::Order;
-use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
+use super::{Contact, Intersection, IntersectionCurve, IntersectionPoint, TANGENT_SINE};
 
 /// The relative rounding allowed each bound's terms, as [`super::extruded`]'s.
 const REL_SLACK: f64 = 1e-12;
@@ -85,6 +93,10 @@ const MIN_SPLIT: f64 = 1.0 / 1_073_741_824.0;
 
 /// The most halvings of a crossing's bisection (each halves the bracket).
 const BISECTIONS: usize = 128;
+
+/// The orders `m` of `h^(m)` a tangent crossing is placed by: the crossings of odd order
+/// `k = m + 1`, 3 and 5 (module docs).
+const PLACING: [usize; 2] = [2, 4];
 
 fn pt(p: [f64; 3]) -> Point3 {
     Point3::new(p[0], p[1], p[2])
@@ -274,6 +286,35 @@ impl Other<'_> {
         }
     }
 
+    /// `h^(m)(p)` for `m >= 1`, where `h` is a function of the profile point with the signs
+    /// and zeros of the signed distance, and `g[i]` the profile's `i`th derivative at `p`
+    /// (`g[0]` the point): `n . G^(m)` for a plane; for a cylinder, `h = R . R - r^2` with
+    /// `R` the offset from the axis, `h^(m) = sum C(m, i) R^(i) . R^(m - i)` (Leibniz).
+    /// `None` where `g` is too short.
+    fn power(self, g: &[Vec3], m: usize) -> Option<f64> {
+        match self {
+            Self::Plane(k) => Some(Vec3::from(k.frame().z()).dot(*g.get(m)?)),
+            Self::Cylinder(c) => {
+                let z = Vec3::from(c.frame().z());
+                let r = |i: usize| -> Option<Vec3> {
+                    let v = *g.get(i)?;
+                    Some(if i == 0 {
+                        radial(c, Point3::new(v.x, v.y, v.z))
+                    } else {
+                        v - z * v.dot(z)
+                    })
+                };
+                let mut sum = 0.0;
+                let mut binom = 1.0;
+                for i in 0..=m {
+                    sum += binom * r(i)?.dot(r(m - i)?);
+                    binom = binom * (m - i) as f64 / (i + 1) as f64;
+                }
+                Some(sum)
+            }
+        }
+    }
+
     /// The scale of the surface's own data, for the rounding.
     fn scale(self) -> f64 {
         let (o, r) = match self {
@@ -387,8 +428,57 @@ fn meet(
             None
         })
     };
+    // A crossing (a run of band pieces between opposite sides) is at the root of `d`. Where
+    // the normals there stand within the tangent angle (the pin's rule, as `extruded`'s) it is
+    // a tangent crossing, of odd order `k >= 3`: `d` and its first `k - 1` derivatives vanish
+    // at it, so its root is ill-conditioned (any point where `|d|` is below its rounding
+    // passes), while `h^(k - 1)` has a simple zero exactly there. The ruling is placed at
+    // the first such zero, `k` 3 then 5, where `h^(k - 1)` changes sign over the run, the zero
+    // is simple (`h^(k)` of one sign there and at the ends, and not small at it) and `d`
+    // there is within `w`; else it is left at the root of `d`.
+    let power = |q: f64, m: usize| -> Option<f64> {
+        let d: [[f64; 3]; 6] = sw.profile.derivs::<6>(q, Approach::Above).ok()?;
+        let mut v = d.map(vc);
+        if let Some(v0) = v.first_mut() {
+            *v0 += shift;
+        }
+        other.power(&v, m)
+    };
+    let crossing = |a: f64, b: f64| -> Option<(f64, Contact)> {
+        let p = root(&f, a, b)?;
+        let (nn, no) = (sw.normal(p)?, other.normal(g(p)?)?);
+        let sine = nn.cross(no).length() / (nn.length() * no.length());
+        // (a NaN is no tangent)
+        let tangent = matches!(
+            sine.partial_cmp(&TANGENT_SINE),
+            Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+        );
+        if !tangent {
+            return Some((p, Contact::Transversal));
+        }
+        for m in PLACING {
+            let hm = |q: f64| power(q, m);
+            let (ha, hb) = (hm(a)?, hm(b)?);
+            if ha == 0.0 || hb == 0.0 || (ha > 0.0) == (hb > 0.0) {
+                continue;
+            }
+            let q = root(&hm, a, b)?;
+            // A simple zero: `h^(m + 1)` of one sign at the ends and the zero, and there no
+            // less than half its least end value (a zero of higher order, as `h''`'s of an
+            // order-5 crossing, is as ill-conditioned as `d`'s; the next `m` places it).
+            let [ea, eq, eb] = [a, q, b].map(|x| power(x, m + 1));
+            let (ea, eq, eb) = (ea?, eq?, eb?);
+            let simple = (ea > 0.0) == (eq > 0.0)
+                && (eq > 0.0) == (eb > 0.0)
+                && eq.abs() >= 0.5 * ea.abs().min(eb.abs());
+            if simple && f(q)?.abs() <= w {
+                return Some((q, Contact::Tangent));
+            }
+        }
+        Some((p, Contact::Tangent))
+    };
     let pieces = cut(&sw.profile, p0, p1, classify)?;
-    let rulings = rulings(&pieces, [p0, p1], &f, w)?;
+    let rulings = rulings(&pieces, [p0, p1], &f, w, &crossing)?;
     let mut curves = Vec::new();
     let mut points = Vec::new();
     let clip = Clip::new(part, part, tol);
@@ -507,6 +597,7 @@ fn rulings(
     [p0, p1]: [f64; 2],
     f: &dyn Fn(f64) -> Option<f64>,
     w: f64,
+    crossing_at: &dyn Fn(f64, f64) -> Option<(f64, Contact)>,
 ) -> Option<Vec<(f64, Contact)>> {
     let side = |i: Option<usize>| match i.and_then(|i| pieces.get(i)) {
         Some((_, Class::Clear { positive, .. })) => Some(*positive),
@@ -554,7 +645,7 @@ fn rulings(
             _ => return None,
         };
         out.push(match crossing {
-            Some((a, b)) => (root(f, a, b)?, Contact::Transversal),
+            Some((a, b)) => crossing_at(a, b)?,
             None => (deepest(pieces.get(start..i)?, f)?, Contact::Tangent),
         });
     }
