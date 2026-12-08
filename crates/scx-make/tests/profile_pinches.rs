@@ -1312,3 +1312,47 @@ fn an_ellipse_hole_tangent_to_a_side_is_a_pinch() {
     assert!(rel(v, want) < 1e-9, "{v} {want}");
     assert_eq!(counts, [11, 26, 16]);
 }
+
+/// The ellipse hole and the cubic hole tangent to the rectangle's side at the pinch
+/// ([`an_ellipse_hole_tangent_to_a_side_is_a_pinch`],
+/// [`a_cubic_hole_tangent_to_a_side_is_a_pinch`]) swept along one straight line square to
+/// the profile: one solid of volume `A l` passing the full check with nothing undecided, the
+/// plane and the curved wall tangent along the pinch's upright read by the wall's section
+/// (PF2061), whatever surface the sweep gives the wall.
+#[test]
+fn tangent_curve_holes_swept_along_a_line_are_decided() {
+    let doc = doc();
+    let mut ellipse = split_rectangle();
+    let c = [2.0, 1.0];
+    ellipse.push(quarter(c, [2.0, 0.0], [0.5, 0.0], [0.5, 1.0]));
+    ellipse.push(quarter(c, [0.5, 1.0], [0.5, 2.0], [2.0, 2.0]));
+    ellipse.push(quarter(c, [2.0, 2.0], [3.5, 2.0], [3.5, 1.0]));
+    ellipse.push(quarter(c, [3.5, 1.0], [3.5, 0.0], [2.0, 0.0]));
+    let mut cubics = split_rectangle();
+    cubics.push(cubic([[2.0, 0.0], [1.0, 0.0], [1.0, 1.5], [1.5, 2.0]]));
+    cubics.push(line([1.5, 2.0, 0.0], [2.5, 2.0, 0.0]));
+    cubics.push(cubic([[2.5, 2.0], [3.0, 1.5], [3.0, 0.0], [2.0, 0.0]]));
+    let mut failed = Vec::new();
+    for (name, drawn) in [("ellipse", ellipse), ("cubics", cubics)] {
+        let (region, plane) = region_of(&drawn, doc);
+        let path = path_from(&plane, &[[0.0, 0.0, 5.0]]);
+        let m = sweep(
+            &region,
+            &plane,
+            &path,
+            &PathFrame::Shaped(Shape::PLAIN),
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        match checked_solid(&m.body, doc) {
+            Ok((_, v)) => {
+                let want = 5.0 * green(&drawn).abs();
+                if rel(v, want) > 1e-9 {
+                    failed.push(format!("{name}: volume {v} want {want}"));
+                }
+            }
+            Err(e) => failed.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}

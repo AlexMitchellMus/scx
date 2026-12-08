@@ -62083,3 +62083,27 @@ sampled: none. retries: none. slow-downs: none (one scan of the findings after t
 - solidcore bugs: none. pin-shape: none.
 - Left: procedural extrusions (`Surface::Procedural` `Definition::Extrusion`) and NURBS walls whose
   rulings are not along the edge still stay `Why::Tangent`; no case reaches them yet.
+
+## check-ties-1 slice 2 as built (12-06, area-check-ties-2)
+
+- **What.** PF2061 continued: the tie reading of slice 1 now also takes (a) a `Surface::Procedural`
+  extrusion whose net is certified (`Definition::Extrusion`, `NetProof::Certified { bound }`): its
+  section is read through the net and `bound` is added to the section's error; (b) a NURBS wall whose
+  ruling pairs agree only to rounding (a sweep along a line): `NurbsSurface::extrusion_spread` gives
+  the first translation and the largest Cartesian offset of the others, and that spread is added to the
+  error too. `extrusion_within(tol)` is now written on top of `extrusion_spread` (same answers).
+- **Route.** Unchanged from slice 1: one sizing read, the bound over the covered stretch, one bounded
+  read that decides. The stretch is now bracketed by the first knot past the foot whose chord reaches
+  it, then halved inside that span (a closed net, as for a full conic, has zero chord at its far end).
+- **Mapping.** No new pin function (beyond the pin, which reads planes and cylinders only). Ledger note
+  appended on `assert_valid::tangent_sections::section`; state unchanged (ported).
+- **Tests.** scx-check `radial::sections`: `a_procedural_extrusion_is_read_through_its_net` (a NURBS
+  generator and a conic generator through `Extrusion::from_generator`; osculating circle against the
+  closed form). scx-make profile_pinches: `tangent_curve_holes_swept_along_a_line_are_decided` (the
+  ellipse and cubic profiles swept along a line, nothing undecided, volume = length x profile area).
+  None removed.
+- **Cost** (instructions:u, one core, best of 3, whole test binary run of the one test): new swept test
+  808,609,972 (sweep, Boolean and Full check; before it was left undecided, the tie read alone not
+  measured); the two extruded tangent tests unchanged from slice 1 (539,307,110 and 352,631,677).
+- sampled: none. retries: none. slow-downs: none beyond the new decided reads. solidcore bugs: none.
+  pin-shape: none.

@@ -24,9 +24,11 @@
 //! ([`within_contact_tol`]).
 //!
 //! **Extruded curves (PF2061, not the pin's).** A NURBS face that is an extrusion along the
-//! edge's direction ([`NurbsSurface::extrusion_axis`]: an extruded ellipse, conic or spline
-//! wall) has as its section the generator carried along the axis onto the section plane,
-//! exactly: an affine image of a rational curve is the curve of the images of its control
+//! edge's direction ([`NurbsSurface::extrusion_spread`]: an extruded or swept ellipse,
+//! conic or spline wall, to within the spread of its translations, which joins the bound; a
+//! procedural extrusion through its net, which lies within its certified bound of it, that
+//! bound joining it too) has as its section the generator carried along the axis onto the
+//! section plane, exactly: an affine image of a rational curve is the curve of the images of its control
 //! points, weights kept ([`SectionCurve`]). Its gaps have no closed form, so the reading
 //! takes the section's osculating circle at the foot (a line where the curvature is zero) in
 //! its place, with a certified bound `err` on how far the true section lies from it over the
@@ -58,7 +60,7 @@ use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Definition, NetProof, Surface};
 
 use super::{Edgewise, MAX_PIECES, NARROW};
 
@@ -578,6 +580,10 @@ pub(super) struct SectionCurve {
     u: f64,
     /// The side the face leaves the foot on: [`Approach::Above`] towards larger `u`.
     side: Approach,
+    /// How far the face lies from the surface the section was taken of: `0` for a NURBS
+    /// face, a procedural extrusion's certified net bound ([`NetProof::Certified`]) for one
+    /// read through its net.
+    off: f64,
 }
 
 impl SectionCurve {
@@ -686,26 +692,40 @@ pub(super) fn section(
             let centre = Vec2::new(w.dot(e1), w.dot(e2));
             exact(circle(centre, r, side)?, max_dimension(o) + r)
         }
-        Surface::Nurbs(n) => curve_section(n, p, [t, e1, e2], uv, side),
+        Surface::Nurbs(n) => curve_section(n, 0.0, p, [t, e1, e2], uv, side),
+        // A procedural extrusion is read through its net, at the same `uv`, which lies within
+        // the certified bound of it (an unproven net is not read).
+        Surface::Procedural(q) => match (q.definition(), q.proof()) {
+            (Definition::Extrusion(_), NetProof::Certified { bound }) if bound.is_finite() => {
+                curve_section(q.net(), bound, p, [t, e1, e2], uv, side)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
 
 /// The section of a NURBS surface that is an extrusion along `t` (to [`AXIS_LEAN`], as a
-/// cylinder's axis): its generator, the iso curve across the rulings at their first
-/// parameter, each control point carried along the extrusion onto the plane through `p`
+/// cylinder's axis), to within its pairs' spread ([`NurbsSurface::extrusion_spread`]: a
+/// swept or lofted net's translations differ by rounding): its generator, the iso curve
+/// across the rulings at their first parameter, each control point carried along the
+/// first translation onto the plane through `p`
 /// square to `t` (weights kept), its foot at the fin's `uv`; read by its osculating circle
-/// there, or the tangent line where the curvature is zero. `None` where the surface is no
-/// such extrusion, the foot is at the end the face would leave past, or the curve has no
-/// tangent there.
+/// there, or the tangent line where the curvature is zero. `off` is how far the face lies
+/// from `n` (a procedural extrusion's net bound, `0` for a NURBS face); with the spread it
+/// is carried into the bound ([`deviation`]). `None` where the surface is no such extrusion, the foot is at the
+/// end the face would leave past, or the curve has no tangent there.
 fn curve_section(
     n: &NurbsSurface<3>,
+    off: f64,
     p: Point3,
     [t, e1, e2]: [Vec3; 3],
     uv: Point2,
     side: impl Fn(Vec2) -> Option<f64>,
 ) -> Option<Cut> {
-    let a = n.extrusion_axis()?;
+    // The net lies within `spread` of its first row swept by its first translation `d`.
+    let (d, spread) = n.extrusion_spread()?;
+    let a = d.normalized()?.as_vec();
     if a.cross(t).length() > AXIS_LEAN {
         return None;
     }
@@ -792,6 +812,7 @@ fn curve_section(
             curve,
             u,
             side: leaving,
+            off: off + spread,
         }),
     })
 }
@@ -819,19 +840,49 @@ fn gap_over(a: &Section, c: &SectionCurve, lo: f64, hi: f64) -> Ivl {
 
 /// How far the curve `c` lies from its reading `a` (its osculating circle or tangent line)
 /// over the stretch from its foot out to `stretch` (chord from the foot), and the step on
-/// `a` the stretch is known to cover: `(err, covered)`. The stretch ends at the first
-/// parameter found by halving (at most [`NARROW`] times) whose chord is at least `stretch`,
-/// or the curve's end. Its pieces are halved while their enclosure ([`gap_over`]) is wider
+/// `a` the stretch is known to cover: `(err, covered)`. The stretch ends at a parameter
+/// whose chord is at least `stretch`, found by halving (at most [`NARROW`] times) inside
+/// the first knot span that reaches it, or at the curve's end. Its pieces are halved while their enclosure ([`gap_over`]) is wider
 /// than `reach`, up to [`MAX_PIECES`] pieces; a wide enclosure only makes `err` larger.
 /// Every point of the stretch is within `err` of `a`, and, the curve's projection onto `a`
 /// being continuous, every point of `a` from its foot out to `covered` is within `err` of
-/// the stretch. `None` where a point or bound is not finite.
+/// the stretch. `err` includes the curve's `off`, the face's own distance from the surface
+/// the curve was read from. `None` where a point or bound is not finite.
 fn deviation(a: &Section, c: &SectionCurve, stretch: f64, reach: f64) -> Option<(f64, f64)> {
     let foot = c.at(c.u)?;
     let chord = |u: f64| c.at(u).map(|q| (q - foot).length());
-    let mut end = c.far_end();
-    if chord(end)? >= stretch {
-        let (mut near, mut far) = (c.u, end);
+    // The bracket: the first knot past the foot on the leaving side (then the domain's
+    // end) whose chord reaches the stretch; a closed curve comes back to its foot at its end.
+    let ahead = |k: f64| {
+        if c.side == Approach::Above {
+            k > c.u
+        } else {
+            k < c.u
+        }
+    };
+    let mut marks: Vec<f64> = c
+        .curve
+        .knots()
+        .iter()
+        .copied()
+        .filter(|&k| ahead(k))
+        .collect();
+    if c.side == Approach::Below {
+        marks.reverse();
+    }
+    marks.dedup();
+    let (mut before, mut end) = (c.u, c.far_end());
+    let mut reached = false;
+    for k in marks {
+        if chord(k)? >= stretch {
+            end = k;
+            reached = true;
+            break;
+        }
+        before = k;
+    }
+    if reached {
+        let (mut near, mut far) = (before, end);
         for _ in 0..NARROW {
             let mid = 0.5 * (near + far);
             if mid == near || mid == far {
@@ -863,6 +914,8 @@ fn deviation(a: &Section, c: &SectionCurve, stretch: f64, reach: f64) -> Option<
             err = err.max(g.mag());
         }
     }
+    // The face itself lies `off` farther (a procedural extrusion's net bound).
+    let err = err + c.off;
     let covered = chord(end)? - err - (a.foot() - foot).length();
     (err.is_finite() && covered.is_finite()).then_some((err, covered))
 }
@@ -1426,5 +1479,72 @@ mod tests {
             most = most.max(cut.section.gap(q).abs());
         }
         assert!(most > 0.0 && most <= err, "{most:e} against {err:e}");
+    }
+
+    /// The elliptic wall's section at `(2, 0, 0.5)` leaving towards `-x`, of `surface`.
+    fn cut_of(surface: &Surface) -> Option<Cut> {
+        let frame = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        section(
+            surface,
+            Point3::new(2.0, 0.0, 0.5),
+            frame,
+            Vec3::new(-1.0, 0.0, 0.0),
+            Point2::new(0.0, 0.5),
+        )
+    }
+
+    /// The quarter ellipse of [`elliptic_wall`] as a procedural extrusion, its generator a
+    /// NURBS curve and a conic (`(2, 1) + a cos t + b sin t`, `a = (0, -1)`, `b = (-1.5, 0)`,
+    /// one quarter arc): read through its net like the NURBS wall, by the osculating circle
+    /// of radius `a^2 / b = 2.25` above the edge point, the net's certified bound carried as
+    /// the face's own distance and into the deviation bound.
+    #[test]
+    fn a_procedural_extrusion_is_read_through_its_net() {
+        use scx_surface::{Extrusion, Generator, Procedural};
+        let wall = elliptic_wall();
+        let generator = wall.iso(ParamAxis::V, 0.0).unwrap();
+        let unit = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let nurbs = Extrusion::from_generator(
+            &Generator::Nurbs(std::sync::Arc::new(generator)),
+            unit,
+            z,
+            unit,
+        )
+        .unwrap();
+        let conic = Extrusion::from_generator(
+            &Generator::Conic {
+                origin: Point3::new(2.0, 1.0, 0.0),
+                a: Vec3::new(0.0, -1.0, 0.0),
+                b: Vec3::new(-1.5, 0.0, 0.0),
+            },
+            unit,
+            z,
+            unit,
+        )
+        .unwrap();
+        for ext in [nurbs, conic] {
+            let q = Procedural::new(ext).unwrap();
+            let NetProof::Certified { bound } = q.proof() else {
+                panic!("{:?}", q.proof());
+            };
+            let cut = cut_of(&Surface::Procedural(std::sync::Arc::new(q))).unwrap();
+            let curve = cut.curve.as_ref().unwrap();
+            assert_eq!(curve.off, bound);
+            let Section::Circle { centre, r, .. } = cut.section else {
+                panic!("{:?}", cut.section);
+            };
+            assert!((r - 2.25).abs() <= 1e-9, "{r}");
+            assert!(
+                centre.x.abs() <= 1e-9 && (centre.y - 2.25).abs() <= 1e-9,
+                "{centre:?}"
+            );
+            let (err, _) = deviation(&cut.section, curve, 0.02, 1e-9).unwrap();
+            assert!(err >= bound && err < 1e-8 + bound, "{err:e} {bound:e}");
+        }
     }
 }
