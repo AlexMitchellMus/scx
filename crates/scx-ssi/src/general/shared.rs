@@ -45,10 +45,10 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
+use scx_surface::no_width::{WEIGHT_SPLITS, weight_halves};
 
 use super::net::up;
 use super::traced::{Branch, Certificate, CurveBound, End, Ends, OnSurface, Rim, Traced};
-use super::zeros::{WEIGHT_SPLITS, weight_halves};
 use crate::error::SsiError;
 
 /// The most box pairs the proof tests before it gives up and leaves the pair to the survey.
@@ -395,7 +395,7 @@ impl<'s> Shared<'s> {
 /// An upper bound on the sum of the lengths of `n`'s two partials over `d`.
 ///
 /// A rational surface whose weights the enclosure cannot prove positive over the whole box is
-/// bisected as [`derivative_bounds`](super::zeros::derivative_bounds) bisects it, and the
+/// bisected as [`scx_surface::no_width::partial_bounds`] bisects it, and the
 /// halves' bounds joined.
 pub(super) fn slope(n: &NurbsSurface<3>, d: &Extent2d) -> Option<f64> {
     let whole = [
