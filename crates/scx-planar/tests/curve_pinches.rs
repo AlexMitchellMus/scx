@@ -215,3 +215,99 @@ fn the_boolean_refuses_a_pinched_operand() {
     .unwrap_err();
     assert_eq!(e, RegionBooleanError::Pinched);
 }
+
+fn p2(a: [f64; 2]) -> Point2 {
+    Point2::new(a[0], a[1])
+}
+
+fn seg_cubic(p: [[f64; 2]; 4]) -> Segment {
+    Segment::Cubic {
+        start: p2(p[0]),
+        c1: p2(p[1]),
+        c2: p2(p[2]),
+        end: p2(p[3]),
+    }
+}
+
+/// The area a cubic's chord cuts off on its left, `1/2 \int (x dy - y dx)` less the chord's
+/// share, by three-point Gauss-Legendre (exact: the integrand has degree 5).
+fn cubic_green(p: [[f64; 2]; 4]) -> f64 {
+    let at = |t: f64| {
+        let u = 1.0 - t;
+        let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let d = [
+            -3.0 * u * u,
+            3.0 * u * u - 6.0 * u * t,
+            6.0 * u * t - 3.0 * t * t,
+            3.0 * t * t,
+        ];
+        let f = |w: [f64; 4], i: usize| (0..4).map(|j| w[j] * p[j][i]).sum::<f64>();
+        f(b, 0) * f(d, 1) - f(b, 1) * f(d, 0)
+    };
+    let r = 0.6f64.sqrt();
+    [(-r, 5.0 / 9.0), (0.0, 8.0 / 9.0), (r, 5.0 / 9.0)]
+        .iter()
+        .map(|&(x, w)| 0.25 * w * at(0.5 * (x + 1.0)))
+        .sum()
+}
+
+/// The ellipse arc about `(6.5, 5)`, semi-axes 1.5 along x and 1 along y, from `a` to `b`.
+fn half_ellipse(a: [f64; 2], b: [f64; 2], sense: Sense) -> Segment {
+    Segment::Ellipse {
+        centre: p2([6.5, 5.0]),
+        major: scx_num::vector2d::Vec2::new(1.5, 0.0),
+        ratio: 1.0 / 1.5,
+        start: p2(a),
+        end: p2(b),
+        sense,
+    }
+}
+
+/// Two holes meeting at a vertex whose rays are cubics and ellipse arcs (the pin's
+/// `join_touching_loops` joins them whatever their curves, WR-405): a leaf of two cubics
+/// leaving the pinch along `(-1, ±2)` and an ellipse leaving it upright, each wedge clear of
+/// the other, the rays read by bisection past the joint's reach. Built with the pinch, its
+/// area the square
+/// less the leaf (Green's theorem over the cubics, exact) and the ellipse `1.5 pi`. An
+/// ellipse round the leaf's rays that the leaf crosses further out is refused.
+#[test]
+fn holes_of_cubics_and_ellipse_arcs_meeting_at_a_vertex_are_a_pinch() {
+    let outer = poly(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]);
+    let upper = [[5.0, 5.0], [4.0, 7.0], [2.0, 7.0], [2.0, 5.0]];
+    let lower = [[2.0, 5.0], [2.0, 3.0], [4.0, 3.0], [5.0, 5.0]];
+    let leaf = vec![seg_cubic(upper), seg_cubic(lower)];
+    let ellipse = vec![
+        half_ellipse([5.0, 5.0], [8.0, 5.0], Sense::Reversed),
+        half_ellipse([8.0, 5.0], [5.0, 5.0], Sense::Reversed),
+    ];
+    let r = Region::with_pinches(outer.clone(), vec![leaf.clone(), ellipse], res()).unwrap();
+    assert_eq!(r.pinches(), &[Point2::new(5.0, 5.0)]);
+    // the leaf runs counter-clockwise, its chords' shares cancelling round the loop
+    let leaf_area = cubic_green(upper) + cubic_green(lower);
+    // each half: the integral of 6 t (1 - t) times 3 ((1 - t)^2 + 4 t (1 - t)), 33 / 10
+    assert!(rel(leaf_area, 33.0 / 5.0) < 1e-14, "{leaf_area}");
+    let want = 100.0 - leaf_area - 1.5 * PI;
+    assert!(rel(r.area(), want) < 1e-12, "{} {want}", r.area());
+    // an ellipse (semi-axes 0.75 along x, 1.5 along y) leaving the pinch upright to the
+    // left: its wedge holds the leaf's rays, and the leaf, reaching x = 2, crosses it
+    let left = |a: [f64; 2], b: [f64; 2], sense| Segment::Ellipse {
+        centre: p2([4.25, 5.0]),
+        major: scx_num::vector2d::Vec2::new(0.75, 0.0),
+        ratio: 2.0,
+        start: p2(a),
+        end: p2(b),
+        sense,
+    };
+    let across = vec![
+        left([5.0, 5.0], [3.5, 5.0], Sense::Forward),
+        left([3.5, 5.0], [5.0, 5.0], Sense::Forward),
+    ];
+    let e = Region::with_pinches(outer, vec![leaf, across], res()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PlanarError::Touching { .. } | PlanarError::Crossing { .. }
+        ),
+        "{e:?}"
+    );
+}

@@ -1562,7 +1562,8 @@ fn rib(
 /// `PF2005`, [`after`]): `Eu` a sharp convex edge, so the concave round (the first pass's) is
 /// the cross round (the pin's `cross_uses_convex_fillet`), and one [`after`] continues past
 /// `V` ([`unblended`]: a line, a conic between analytic faces, or a free-form meeting traced
-/// on); the common face a plane; the concave round a cylinder along a line. Decided from the
+/// on); the concave round a cylinder along a line; the common face a plane or a cylinder
+/// along the concave round. Decided from the
 /// asked plan before either pass is drawn; any other split corner keeps
 /// [`ThreeTwoStep::SplitAcrossPasses`].
 pub(crate) fn splits_buildable(
@@ -1597,20 +1598,28 @@ pub(crate) fn splits_buildable(
         (Some(Bend::Convex), Some(Bend::Concave)) => edges[1],
         _ => return Ok(false),
     };
-    let cyl = crate::runout::run_of(plan, concave)
+    let Some(axis) = crate::runout::run_of(plan, concave)
         .and_then(|(r, _)| r.exact())
-        .is_some_and(|s| matches!(s.surface(), Surface::Cylinder(_)));
-    if !cyl {
+        .and_then(|s| match s.surface() {
+            Surface::Cylinder(c) => Some(c.frame().z()),
+            _ => None,
+        })
+    else {
         return Ok(false);
-    }
+    };
     let (Ok(f0), Ok(f1)) = (run_faces(plan, edges[0]), run_faces(plan, edges[1])) else {
         return Ok(false);
     };
     let Some(top) = f0.iter().copied().find(|f| f1.contains(f)) else {
         return Ok(false);
     };
-    if !matches!(surface(body, top), Some(Surface::Plane(_))) {
-        return Ok(false);
+    // T a plane, or a cylinder along the finished round (its rail on T a ruling, which
+    // `after` crosses in the plane through the ruling and T's axis)
+    match surface(body, top) {
+        Some(Surface::Plane(_)) => {}
+        Some(Surface::Cylinder(t))
+            if t.frame().z().as_vec().cross(axis.as_vec()).length() <= size => {}
+        _ => return Ok(false),
     }
     // Eu sharp and convex: the pin's cross round is then the concave one
     match crate::plan::character(body, eu, size.max(1e-3), budget, stop) {
@@ -1634,8 +1643,9 @@ pub(crate) fn splits_buildable(
 /// round is cut along its rib `fv1`-`fv0` (a contact on it), the side face takes `Eu`'s
 /// continuation `fv2`-`fv0`, and the pin's three-sided patch fills between, as [`corner`]
 /// builds it. The arc collapses onto `fv0` and goes; the finished round's rail on `T`
-/// re-ends at `fv1`. Only the shape [`splits_buildable`] passes reaches here: a plane `T`, a
-/// cylinder for the finished round.
+/// re-ends at `fv1`. Only the shape [`splits_buildable`] passes reaches here: a cylinder for
+/// the finished round, `T` a plane or a cylinder along it (its rail on `T` a ruling, the
+/// convex round's rail crossed in the plane through the ruling and `T`'s axis).
 ///
 /// # Errors
 ///
@@ -1697,10 +1707,13 @@ pub(crate) fn after(
     } else {
         (arc, rail_t, side, top)
     };
-    let Some(Surface::Plane(top_plane)) = surface(body, top) else {
-        return Err(faces_bad());
+    // T a plane, or a cylinder ([`splits_buildable`]): for a cylinder no plane of T, its
+    // rails crossed in the plane through the finished round's ruling and T's axis
+    let frame = match surface(body, top) {
+        Some(Surface::Plane(top_plane)) => Some(*top_plane.frame()),
+        Some(Surface::Cylinder(_)) => None,
+        _ => return Err(faces_bad()),
     };
-    let frame = *top_plane.frame();
     // fv0: the arc's end away from w, where the finished round's side rail meets Eu
     let fv0_id = body
         .edge(arc)
@@ -1770,8 +1783,15 @@ pub(crate) fn after(
         })
     };
     let wp = body.vertex(w).ok_or_else(faces_bad)?.point();
-    let fc = flat(&t_curve, &frame, tol).ok_or_else(no_fv1)?;
-    let fv1 = if let Some(fe) = flat(&re.rails[1].0, &frame, tol) {
+    let flats = frame.and_then(|frame| {
+        let fc = flat(&t_curve, &frame, tol)?;
+        let fe = flat(&re.rails[1].0, &frame, tol)?;
+        Some((frame, fc, fe))
+    });
+    if frame.is_some_and(|frame| flat(&t_curve, &frame, tol).is_none()) {
+        return Err(no_fv1());
+    }
+    let fv1 = if let Some((frame, fc, fe)) = flats {
         let mut fv1s: Vec<Point3> = crossings(fc, fe)
             .into_iter()
             .filter_map(|p| lift(&t_curve, fc, &frame, p))
@@ -1782,6 +1802,17 @@ pub(crate) fn after(
     } else {
         let Curve::Line(line) = &t_curve else {
             return Err(no_fv1());
+        };
+        // the plane the rail is crossed in: T's own, or on a cylinder T the plane through
+        // the ruling and the axis, whose normal there is T's along the whole ruling
+        let frame = match (frame, surface(body, top)) {
+            (Some(frame), _) => frame,
+            (None, Some(Surface::Cylinder(t))) => {
+                let (c, a) = (t.frame().origin(), t.frame().z().as_vec());
+                let r = line.origin() - c;
+                Frame::new(line.origin(), r - a * r.dot(a), line.direction()).ok_or_else(no_fv1)?
+            }
+            _ => return Err(no_fv1()),
         };
         let p = across_line(&re.on_top, line, &frame, wp, tol, budget, stop)?.ok_or_else(no_fv1)?;
         if !inside(&(t_curve.clone(), t_over), p, tol) {

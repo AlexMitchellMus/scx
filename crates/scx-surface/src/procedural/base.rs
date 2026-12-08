@@ -239,14 +239,23 @@ fn inner_breaks(p: &Procedural, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
     };
     let [fu, fv] = flip;
     let flipped = if axis == ParamAxis::V { fv } else { fu };
-    if flipped {
-        breaks(base, axis, over.negated())
-            .into_iter()
-            .map(|t| -t)
-            .collect()
-    } else {
-        breaks(base, axis, over)
+    through_flip(over, flipped, |o| breaks(base, axis, o))
+}
+
+/// What `of` finds over `over` in a base's own parameter, read in a kind's parameter that runs
+/// against the base's where `flip` (`t` is the base's `-t`): `of` asked over the negated box,
+/// its parameters negated, in increasing order.
+pub(crate) fn through_flip(
+    over: Extent1d,
+    flip: bool,
+    of: impl FnOnce(Extent1d) -> Vec<f64>,
+) -> Vec<f64> {
+    if !flip {
+        return of(over);
     }
+    let mut out: Vec<f64> = of(over.negated()).into_iter().map(|t| -t).collect();
+    out.sort_by(f64::total_cmp);
+    out
 }
 
 /// `d` run the other way: `t` in it exactly when `-t` is in the result.

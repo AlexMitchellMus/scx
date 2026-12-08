@@ -14,16 +14,18 @@
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{
-    CurveSurfaceHit, Extrusion, Procedural, Surface, intersect_curve, reads_exactly,
+    Aim, CurveSurfaceHit, Extrusion, Procedural, Surface, intersect_curve, pcurve_edge_gap,
+    reads_exactly,
 };
 
 fn range(rng: &mut Rng, lo: f64, hi: f64) -> f64 {
@@ -222,4 +224,36 @@ fn an_arc_meets_its_neighbours_wall_at_its_end() {
         }),
         "{found:?}"
     );
+}
+
+/// Row PF2021: a ruling at the end of the wall's turn (a slid arc cut on its silhouette),
+/// its pcurve a rounding either side of the range's end, is within roundings of the wall.
+/// Read through the net, the pcurve's enclosure left the net's box and the gap was
+/// unbounded (the slot across a mirror or a scale in scx-make's relations); the
+/// definition's own `C(u) + v E` has no box.
+#[test]
+fn a_ruling_at_the_turns_end_is_on_the_wall() {
+    let (s, se) = wall([0.3, 1.1]);
+    let u0 = se.min().x;
+    for u in [u0.next_down(), u0, u0.next_up(), se.max().x.next_up()] {
+        let (a, b) = (s.point(Point2::new(u, V[0])), s.point(Point2::new(u, V[1])));
+        let edge = Curve::Line(Line::new(a, b - a).unwrap());
+        let pcurve =
+            Curve2::Line(Line2::new(Point2::new(u, V[0]), Vec2::new(0.0, V[1] - V[0])).unwrap());
+        let mut budget = Budget::new(1 << 20);
+        let got = pcurve_edge_gap(
+            &s,
+            &pcurve,
+            &edge,
+            &Extent1d::new(0.0, 1.0).unwrap(),
+            Aim::Decide {
+                allowance: 1e-5,
+                width: 1e-6,
+            },
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(got.upper() < 1e-12, "{u}: {got:?}");
+    }
 }

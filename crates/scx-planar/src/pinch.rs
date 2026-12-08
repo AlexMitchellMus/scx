@@ -28,7 +28,11 @@
 //!   vertex are ordered by where they go past it, as the trace orders them
 //!   (`boolean::leave_same_way`).
 //!
-//! A ray that is an ellipse arc or a cubic, or one that ends before the circle, leaves the
+//! A ray that is an ellipse arc, a conic, a cubic or a Bézier is read the same way, its
+//! crossing of the circle enclosed by bisection on its parameter
+//! ([`crate::general::first_crossing`]), the circle's radius from the reach the contact
+//! test gives the curve ([`crate::general::reach`]: its largest radius of curvature, or its
+//! box's). A ray that ends before the circle, or whose crossing is not proved, leaves the
 //! order undecided: the pinch is refused as a touch.
 
 use scx_num::certified::{Verdict, gamma};
@@ -116,22 +120,19 @@ pub(crate) fn check_wedges(
             let at = |segment: usize| SegmentRef { in_loop, segment };
             through.push((at(i), at(j), out, back));
         }
-        let radius = |s: &Segment| match *s {
-            Segment::Arc { centre, start, .. } => centre.distance(start),
-            Segment::Circle { radius, .. } => radius,
-            _ => 0.0,
-        };
         let rmax = through
             .iter()
-            .flat_map(|(_, _, o, b)| [radius(o), radius(b)])
+            .flat_map(|(_, _, o, b)| [reach(o, res), reach(b, res)])
             .fold(0.0_f64, f64::max);
         // perf: two ray points per loop at each pinch and a pair test per two loops there;
         // regions with no pinch do none of it
         let s = Iv::exact(2.0 * joint_reach(rmax, res));
         let mut rays = Vec::with_capacity(through.len());
         for (out_ref, back_ref, out, back) in &through {
-            let (Some(a), Some(b)) = (ray_point(out, p, true, s), ray_point(back, p, false, s))
-            else {
+            let (Some(a), Some(b)) = (
+                ray_point(out, p, true, s, res),
+                ray_point(back, p, false, s, res),
+            ) else {
                 return Err(touching(*out_ref, *back_ref, &through));
             };
             rays.push(Rays {
@@ -209,10 +210,19 @@ fn between(a: IP, b: IP, x: IP) -> Verdict {
     }
 }
 
+/// How far from a pinch the rays of `seg` stay within the resolution of their tangents,
+/// squared over it: the radius the contact test reads for the joint's reach
+/// ([`crate::general::reach`]: 0 for a line, an arc's radius band, a general curve's bound).
+fn reach(seg: &Segment, res: f64) -> f64 {
+    crate::general::reach(&Shape::new(seg), res)
+}
+
 /// Where the ray along `seg` from the pinch `p` (its start when `leaving`, else its end, run
-/// back) crosses the circle of radius `s` about `p`, enclosed; `None` where the segment ends
-/// before the circle or is no line, arc or circle.
-fn ray_point(seg: &Segment, p: Point2, leaving: bool, s: Iv) -> Option<IP> {
+/// back) crosses the circle of radius `s` about `p`, enclosed: in closed form for a line, an
+/// arc or a circle, by bisection to an eighth of `res` for the other kinds
+/// ([`crate::general::first_crossing`]); `None` where the segment ends before the circle or
+/// the crossing is not proved.
+fn ray_point(seg: &Segment, p: Point2, leaving: bool, s: Iv, res: f64) -> Option<IP> {
     let ip = IP::exact(p);
     match *seg {
         Segment::Line { start, end } => {
@@ -251,7 +261,10 @@ fn ray_point(seg: &Segment, p: Point2, leaving: bool, s: Iv) -> Option<IP> {
             }
             Some(ic.add(turned))
         }
-        _ => None,
+        Segment::Ellipse { .. }
+        | Segment::Cubic { .. }
+        | Segment::Conic { .. }
+        | Segment::Bezier(_) => crate::general::first_crossing(seg, p, leaving, s, res),
     }
 }
 
@@ -308,17 +321,15 @@ pub(crate) fn order(loops: &[&[Segment]], p: Point2, res: f64) -> Result<Vec<Ray
             back,
         ));
     }
-    let radius = |s: &Segment| match *s {
-        Segment::Arc { centre, start, .. } => centre.distance(start),
-        Segment::Circle { radius, .. } => radius,
-        _ => 0.0,
-    };
-    let rmax = rays.iter().map(|(_, s)| radius(s)).fold(0.0_f64, f64::max);
+    let rmax = rays
+        .iter()
+        .map(|(_, s)| reach(s, res))
+        .fold(0.0_f64, f64::max);
     let s = Iv::exact(2.0 * joint_reach(rmax, res));
     let ip = IP::exact(p);
     let mut dirs: Vec<(Ray, IP)> = Vec::with_capacity(rays.len());
     for (ray, seg) in &rays {
-        let q = ray_point(seg, p, ray.leaving, s).ok_or_else(undecided)?;
+        let q = ray_point(seg, p, ray.leaving, s, res).ok_or_else(undecided)?;
         dirs.push((*ray, q.sub(ip)));
     }
     let Some(&(_, r0)) = dirs.first() else {
@@ -422,8 +433,11 @@ pub(crate) fn ring(loops: &[&[Segment]], pinches: &[Point2]) -> Option<Point2> {
 /// `| |p - c| - r |`, an arc's the same where `p` lies within its turn, else its nearer end's.
 /// Rounding is [`gamma`]`(16)` of the magnitudes involved (`p`'s and the piece's coordinates
 /// and radius): the point and the distance are each a chain of fewer than eight rounded
-/// operations (a circle's seam, a foot, a hypot, a difference). An ellipse arc or a cubic
-/// within the zone of `p` (its control hull's box) is not read in closed form: `false`.
+/// operations (a circle's seam, a foot, a hypot, a difference). An ellipse arc, a conic, a
+/// cubic or a Bézier whose control box comes within the zone of `p` is read by enclosures
+/// ([`crate::general::apart_or_touching`]): `p` one of its ends, proved farther than the
+/// zone, or a piece of it proved within the same rounding (its box's farthest corner, the
+/// box's magnitude its own); otherwise `false`.
 pub(crate) fn touches_to_rounding(p: Point2, pieces: &[Segment], zone: f64) -> bool {
     let mag = |q: Point2| q.x.abs().max(q.y.abs());
     let d = |a: Point2, b: Point2| scx_num::fmath::hypot(b.x - a.x, b.y - a.y);
@@ -468,7 +482,13 @@ pub(crate) fn touches_to_rounding(p: Point2, pieces: &[Segment], zone: f64) -> b
             | Segment::Cubic { .. }
             | Segment::Conic { .. }
             | Segment::Bezier(_) => {
-                return crate::bounds::segment_control_box_dist2(s, p) > zone * zone;
+                if crate::bounds::segment_control_box_dist2(s, p) > zone * zone {
+                    return true;
+                }
+                let b = crate::general::bbox(s);
+                let scale = b.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+                let rounding = gamma(16) * (mag(p) + scale);
+                return crate::general::apart_or_touching(s, p, zone, rounding);
             }
         };
         gap > zone || gap <= gamma(16) * (mag(p) + scale)

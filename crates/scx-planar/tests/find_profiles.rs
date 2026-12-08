@@ -858,3 +858,70 @@ fn a_conic_closed_by_its_end_tangents_is_one_profile() {
         );
     }
 }
+
+/// An ellipse (semi-axes 1.5 and 1 about `(2, c)`) drawn as two arcs seamed at `(2, c - 1)`.
+fn ellipse_seamed_below(c: f64) -> [Segment; 2] {
+    let arc = |a: (f64, f64), b: (f64, f64)| Segment::Ellipse {
+        centre: p(2.0, c),
+        major: scx_num::vector2d::Vec2::new(1.5, 0.0),
+        ratio: 1.0 / 1.5,
+        start: p(a.0, a.1),
+        end: p(b.0, b.1),
+        sense: Sense::Forward,
+    };
+    [
+        arc((2.0, c - 1.0), (2.0, c + 1.0)),
+        arc((2.0, c + 1.0), (2.0, c - 1.0)),
+    ]
+}
+
+/// The pin joins loops touching at a shared vertex whatever their curves
+/// (`p2::join_touching_loops`, WR-405). An ellipse seamed where it touches the rectangle's
+/// side, and a leaf of two cubics cornered there, are pinched holes of the rectangle, and
+/// profiles of their own: the touch is proved at the curves' ends. The pin's areas (probe at
+/// pin 303f928276, the same profiles extruded): `12 - 1.5 pi` and 9.75. The ellipse lifted
+/// `1e-9` clear, under the zone but above rounding, is refused by name, as a circle is
+/// (PF1155 ruling 4).
+#[test]
+fn an_ellipse_or_cubics_touching_a_side_at_their_ends_are_pinched_holes() {
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.extend(ellipse_seamed_below(1.0));
+    let found = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let a = areas(&found.profiles);
+    assert!(
+        close(a[0], 1.5 * PI, 1e-12) && close(a[1], 12.0 - 1.5 * PI, 1e-12),
+        "{a:?}"
+    );
+    let holed = found
+        .profiles
+        .iter()
+        .find(|q| q.region.holes().len() == 1)
+        .unwrap();
+    assert_eq!(holed.region.pinches(), &[p(2.0, 0.0)]);
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.push(Segment::Cubic {
+        start: p(2.0, 0.0),
+        c1: p(1.0, 0.5),
+        c2: p(1.0, 2.0),
+        end: p(2.0, 2.0),
+    });
+    pieces.push(Segment::Cubic {
+        start: p(2.0, 2.0),
+        c1: p(3.0, 2.0),
+        c2: p(3.0, 0.5),
+        end: p(2.0, 0.0),
+    });
+    let found = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let a = areas(&found.profiles);
+    assert!(
+        close(a[0], 2.25, 1e-12) && close(a[1], 9.75, 1e-12),
+        "{a:?}"
+    );
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.extend(ellipse_seamed_below(1.0 + 1e-9));
+    let e = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        ProfilesError::Arrangement(scx_planar::RegionBooleanError::Pinched).to_string()
+    );
+}
