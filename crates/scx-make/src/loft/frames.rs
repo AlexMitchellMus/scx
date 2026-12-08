@@ -106,6 +106,7 @@ pub fn loft_end_frames(
     );
     cx.scratch.note_charged(budget.used());
     let plan = plan?;
+    plan.owe(cx);
     Ok(frames(
         &plan.curves,
         &plan.v,

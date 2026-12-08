@@ -41,7 +41,7 @@ pt-06bd6d73b8746f03#0 built - pin=built -
 pt-06c6fd40e41cc632#0 built - pin=built -
 pt-06e3ed7e3a1a9822#0 built - pin=built -
 pt-06f84329d5ac5d72#0 built MISSED pin=refused owed=PinRetry
-pt-070317a705827738#0 unsupported - pin=built blend_rail_at_seam
+pt-070317a705827738#0 refused - pin=built blend_too_large
 pt-070443ea7a4dc97c#0 built - pin=built -
 pt-071ccc2375fb681a#0 built - pin=built -
 pt-07459d7b2fc7fcee#0 built - pin=built -

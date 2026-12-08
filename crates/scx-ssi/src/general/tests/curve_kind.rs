@@ -1,0 +1,305 @@
+// Written for solidcorex. Apache-2.0.
+//! How the surfaces meet along a curve is what the route that proved it claims, and a curve
+//! that turns at a crease is marched through it.
+//!
+//! - the pin's `proved_curve_kind_survives_curve_fitting` (#27159): a shallow crossing (a
+//!   sphere of radius 1000 cut `1e-4` below its top, `sin` of the angle `4.47e-4`) is
+//!   [`Contact::Transversal`] on every route (the closed form, the field path in both orders,
+//!   the march), a cylinder on a plane along a ruling is [`Contact::Tangent`], and two
+//!   overlapping squares of one plane are coincident, never a curve. scx reads the contact
+//!   from the branch's certificate (`Branch::contact`), never from sampled normals;
+//! - a degree-1 net folded along a knot line (`z = |x|`) against a sphere: the curve turns
+//!   where it crosses the fold, and the march goes through the turn (row PF2261, the pin's
+//!   `corner_at_stall`, #26561; before it the march stalled there), as the field path does;
+//! - the same net unfolded (a plane whose parameter speed jumps at the knot, no turn) marches
+//!   as any other plane.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
+
+use core::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_surface::{Cylinder, Plane, Sphere, Surface};
+
+use super::frame;
+use crate::analytic::{Contact, Intersection};
+use crate::general::{Ends, NodeKind, Traced};
+use crate::{Answer, SsiError, intersect};
+
+type Patch = (Surface, Extent2d);
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn acc() -> [Accuracy; 2] {
+    let a = Accuracy::new(mm(1e-9)).unwrap();
+    [a, a]
+}
+
+fn res() -> Resolution {
+    Resolution::new(mm(1e-9)).unwrap()
+}
+
+fn zone() -> Length {
+    scx_num::units::coincident(res(), acc()[0], acc()[1])
+}
+
+fn rect(u0: f64, v0: f64, u1: f64, v1: f64) -> Extent2d {
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+}
+
+fn nurbs((s, e): &Patch) -> Patch {
+    (Surface::Nurbs(Arc::new(s.to_nurbs(e).unwrap())), *e)
+}
+
+fn ask(a: &Patch, b: &Patch) -> Result<Answer, SsiError> {
+    let mut budget = Budget::unlimited();
+    intersect(
+        &a.0,
+        &a.1,
+        &b.0,
+        &b.1,
+        acc(),
+        res(),
+        zone(),
+        &mut budget,
+        &Stop::new(),
+    )
+}
+
+fn traced(a: &Patch, b: &Patch) -> Traced {
+    match ask(a, b) {
+        Ok(Answer::Traced(t)) => t,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Points of each branch, 32 per span.
+fn points(t: &Traced) -> Vec<Point3> {
+    t.branches
+        .iter()
+        .flat_map(|b| {
+            let mut ks = b.curve.knots().to_vec();
+            ks.dedup();
+            let ts: Vec<f64> = ks
+                .windows(2)
+                .flat_map(|w| (0..=32).map(move |i| w[0] + (w[1] - w[0]) * f64::from(i) / 32.0))
+                .collect();
+            ts.into_iter().map(move |u| {
+                let [x, y, z] = b.curve.point(u, Approach::Above).unwrap();
+                Point3::new(x, y, z)
+            })
+        })
+        .collect()
+}
+
+/// The sphere of radius 1000 about the origin over a small patch about `(1000, 0, 0)`
+/// (`u = 1/8`, `v = 1/2` with its `x` axis along `(1, -1, 0)`), and the plane `x = 1000 - 1e-4`.
+fn shallow() -> [Patch; 2] {
+    let s = Sphere::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, -1.0, 0.0]),
+        mm(1000.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let p = Plane::new(frame(
+        [1000.0 - 1e-4, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ));
+    [
+        (
+            Surface::Sphere(s),
+            rect(0.125 - 3e-4, 0.5 - 3e-4, 0.125 + 3e-4, 0.5 + 3e-4),
+        ),
+        (Surface::Plane(p), rect(-1.0, -1.0, 1.0, 1.0)),
+    ]
+}
+
+/// The pin's shallow crossing: a circle of radius `sqrt(h (2R - h))` in the plane, crossing
+/// on every route.
+#[test]
+fn a_shallow_crossing_is_transversal_on_every_route() {
+    let [s, p] = shallow();
+    let r = (1e-4_f64 * (2000.0 - 1e-4)).sqrt();
+    match ask(&s, &p).unwrap() {
+        Answer::Closed(Intersection::Pieces { curves, points }) => {
+            assert!(!curves.is_empty() && points.is_empty());
+            assert!(curves.iter().all(|c| c.contact == Contact::Transversal));
+        }
+        other => panic!("{other:?}"),
+    }
+    for (a, b) in [
+        (nurbs(&s), p.clone()),
+        (p.clone(), nurbs(&s)),
+        (nurbs(&s), nurbs(&p)),
+    ] {
+        let t = traced(&a, &b);
+        assert_eq!(t.branches.len(), 1, "{:?}", t.branches);
+        assert!(
+            t.branches
+                .iter()
+                .all(|b| b.contact() == Contact::Transversal)
+        );
+        assert!(t.branches.iter().all(|b| b.ends == Ends::Closed));
+        for q in points(&t) {
+            let off = (q.x - (1000.0 - 1e-4))
+                .abs()
+                .max((fmath::hypot(q.y, q.z) - r).abs());
+            assert!(off <= 1e-6, "{q:?} {off}");
+        }
+    }
+}
+
+/// The pin's true tangent: the unit cylinder about `z` on the plane `x = 1`, along the ruling
+/// `(1, 0, z)`, tangent, whether the cylinder is its own or its NURBS image (the closed form
+/// answers both). Two NURBS sides leave the contact to the tangent pass: refused at its valley.
+#[test]
+fn a_cylinder_on_its_tangent_plane_is_tangent() {
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let c = (
+        Surface::Cylinder(c),
+        rect(FRAC_PI_2 - 0.5, -1.0, FRAC_PI_2 + 0.5, 1.0),
+    );
+    let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let p = (Surface::Plane(p), rect(-2.0, -2.0, 2.0, 2.0));
+    for a in [c.clone(), nurbs(&c)] {
+        match ask(&a, &p).unwrap() {
+            Answer::Closed(Intersection::Pieces { curves, .. }) => {
+                assert!(!curves.is_empty());
+                assert!(curves.iter().all(|c| c.contact == Contact::Tangent));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(matches!(
+        ask(&nurbs(&c), &nurbs(&p)),
+        Err(SsiError::Untraced { .. })
+    ));
+}
+
+/// The pin's region boundary: two squares of the plane `z = 0` overlapping in `[1, 2]^2` are
+/// one surface there, a coincident piece, not a curve.
+#[test]
+fn overlapping_squares_of_one_plane_are_coincident_not_a_curve() {
+    let q = |o: f64| {
+        (
+            Surface::Plane(Plane::new(frame(
+                [o, o, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            ))),
+            rect(0.0, 0.0, 2.0, 2.0),
+        )
+    };
+    let (a, b) = (q(0.0), q(1.0));
+    for a in [a.clone(), nurbs(&a)] {
+        match ask(&a, &b).unwrap() {
+            Answer::Closed(Intersection::Coincident(o)) => assert_eq!(o.len(), 1),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A degree-1 net over `u` in `[0, 2]`, `v` (= `y`) in `[-2, 2]`, through the profile
+/// `(x, z)` points at `u = 0, 1, 2`.
+fn profile(p: [(f64, f64); 3]) -> Patch {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+    let pts = p
+        .iter()
+        .flat_map(|&(x, z)| [[x, -2.0, z], [x, 2.0, z]])
+        .collect();
+    let n = NurbsSurface::new(ku, kv, Net::new(3, 2, pts).unwrap(), None).unwrap();
+    (Surface::Nurbs(Arc::new(n)), rect(0.0, -2.0, 2.0, 2.0))
+}
+
+/// The sphere of radius 1.7 about `(0, 0, 1.5)`, its poles on `y`: over its whole uv.
+fn ball() -> Patch {
+    let s = Sphere::new(
+        frame([0.0, 0.0, 1.5], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        mm(1.7),
+        Sense::Forward,
+    )
+    .unwrap();
+    (Surface::Sphere(s), rect(0.0, 0.0, 1.0, 1.0))
+}
+
+/// The answer's curve is one loop on the sphere and on `surface`, cut only at the sphere's
+/// seam (two seam nodes, at `z = 1.5`).
+fn one_loop_on(t: &Traced, surface: impl Fn(Point3) -> f64) {
+    assert!(
+        t.nodes.iter().all(|n| n.kind == NodeKind::Seam),
+        "{:?}",
+        t.nodes
+    );
+    assert!(
+        t.nodes.iter().all(|n| (n.point.z - 1.5).abs() <= 1e-6),
+        "{:?}",
+        t.nodes
+    );
+    assert_eq!(t.branches.len(), t.nodes.len().max(1), "{:?}", t.branches);
+    assert!(
+        t.branches
+            .iter()
+            .all(|b| b.contact() == Contact::Transversal)
+    );
+    for q in points(t) {
+        let on_ball = ((q - Point3::new(0.0, 0.0, 1.5)).length() - 1.7).abs();
+        assert!(on_ball.max(surface(q).abs()) <= 1e-6, "{q:?}");
+    }
+}
+
+/// The fold `z = |x|` against the ball: the curve, a circle on each wall, turns where it
+/// crosses the fold at `(0, +-0.8, 0)` (`0.8^2 + 1.5^2 = 1.7^2`). The march goes through each
+/// turn, in either order of the operands, as the field path does (row PF2261; it stalled at
+/// `(0, -0.8, 0)` before). The fold points are on the curve.
+#[test]
+fn a_curve_turning_at_a_fold_is_marched_through_it() {
+    let fold = profile([(-2.0, 2.0), (0.0, 0.0), (2.0, 2.0)]);
+    let b = ball();
+    let wall = |q: Point3| q.z - q.x.abs();
+    for (x, y) in [
+        (fold.clone(), b.clone()),
+        (b.clone(), fold.clone()),
+        (fold.clone(), nurbs(&b)),
+        (nurbs(&b), fold.clone()),
+    ] {
+        let t = traced(&x, &y);
+        one_loop_on(&t, wall);
+        for y in [-0.8, 0.8] {
+            let at = Point3::new(0.0, y, 0.0);
+            assert!(
+                points(&t).iter().any(|q| (*q - at).length() <= 1e-6),
+                "no point at {at:?}"
+            );
+        }
+    }
+}
+
+/// The plane `z = 1 - x / 2` on the same knots, its parameter speed jumping at `u = 1` (the
+/// profile's points at `x = -2, -1, 2`): no turn there, so no corner; the march crosses the
+/// knot line as any step does.
+#[test]
+fn a_knot_line_without_a_turn_is_marched_as_before() {
+    let plane = profile([(-2.0, 2.0), (-1.0, 1.5), (2.0, 0.0)]);
+    let b = ball();
+    let wall = |q: Point3| q.z - (1.0 - 0.5 * q.x);
+    for (x, y) in [(plane.clone(), nurbs(&b)), (nurbs(&b), plane.clone())] {
+        one_loop_on(&traced(&x, &y), wall);
+    }
+}

@@ -8,7 +8,9 @@
 //!   when it is not between two faces, when it is smooth (its faces meet within the angle all
 //!   along it, [`tangent_all_along`]: a seam among them), or when it turns over (proved convex
 //!   at the vertex where the edge it continues is proved concave, or the reverse,
-//!   [`convex_at`]).
+//!   [`convex_at`]). A closed edge through a shared vertex leaves it both ways, and joins
+//!   where either way continues the edge (row PF2209: the pin's Boolean splits such an edge
+//!   where another edge meets it, and its walk runs on into the pieces; scx keeps it whole).
 //! - [`curve_chain`]: the curve chain a path, rail or boundary pick stands for. The faces play
 //!   no part (a one-face edge or a smooth edge joins like any other); at a vertex where more
 //!   than one edge continues the edge arriving there the chain does not go on (a branch:
@@ -43,7 +45,7 @@ use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BodyqError, BodyqRefusal};
 use crate::face_chain::{Doubt, Undecided};
-use crate::joint::{Convexity, Turn, convex_at, turn_at};
+use crate::joint::{Convexity, Missing, Turn, convex_at, convex_at_param, least_turn_at, turn_at};
 use crate::tangent::{Tangency, tangent_all_along};
 
 /// The edges of a tangent chain.
@@ -150,8 +152,23 @@ fn at_vertex(body: &Brep, v: VertexId) -> Vec<EdgeId> {
         .map_or_else(Vec::new, |x| x.edges().map(scx_brep::Edge::id).collect())
 }
 
-/// Whether `f` continues `e` at `v` within `angle` (an end with no direction does not).
+/// Whether `f` continues `e` at `v` within `angle` (an end with no direction does not). A
+/// closed edge through `v` is read both ways ([`least_turn_at`]): the pin's Boolean splits
+/// such an edge where another edge meets it, and its walk runs on into the pieces (row
+/// PF2209).
 fn continues(
+    body: &Brep,
+    e: EdgeId,
+    f: EdgeId,
+    v: VertexId,
+    angle: f64,
+) -> Result<bool, BodyqError> {
+    Ok(least_turn_at(body, e, f, v)?.is_some_and(|a| a < angle))
+}
+
+/// Whether `f` continues `e` at `v` within `angle` as one curve (the [`curve_chain`] walk: a
+/// closed edge continues nothing).
+fn continues_as_curve(
     body: &Brep,
     e: EdgeId,
     f: EdgeId,
@@ -161,16 +178,26 @@ fn continues(
     Ok(matches!(turn_at(body, e, f, v)?, Turn::Angle(a) if a < angle))
 }
 
-/// An edge's convexity at a vertex as the walk reads it: `Ok(Some(convex))` proved,
-/// `Ok(None)` no side to turn over from (tangent faces, undecided, no material, no end,
-/// fewer than two faces), `Err(doubt)` not read.
+/// An edge's convexity at a vertex as the walk reads it (a closed edge at its start):
+/// `Ok(Some(convex))` proved, `Ok(None)` no side to turn over from (tangent faces, undecided,
+/// no material, no end, fewer than two faces), `Err(doubt)` not read.
 fn side(
     body: &Brep,
     e: EdgeId,
     v: VertexId,
     angle: f64,
 ) -> Result<Result<Option<bool>, Doubt>, BodyqError> {
-    Ok(Ok(match convex_at(body, e, v, angle) {
+    // a closed edge has no end to name: it is read at its start, its one vertex (row PF2209)
+    let read = match convex_at(body, e, v, angle) {
+        Ok(Convexity::NoEnd(Missing::Closed)) => match body.edge(e).map(scx_brep::Edge::shape) {
+            Some(scx_brep::EdgeShape::Curve { interval, .. }) => {
+                convex_at_param(body, e, interval.min(), angle)
+            }
+            _ => Ok(Convexity::NoEnd(Missing::Closed)),
+        },
+        other => other,
+    };
+    Ok(Ok(match read {
         Ok(Convexity::Convex) => Some(true),
         Ok(Convexity::Concave) => Some(false),
         Ok(_)
@@ -320,7 +347,7 @@ pub fn curve_chain(
             stop.check()?;
             let mut onward = Vec::new();
             for f in at_vertex(body, v) {
-                if f != e && continues(body, e, f, v, angle)? {
+                if f != e && continues_as_curve(body, e, f, v, angle)? {
                     onward.push(f);
                 }
             }

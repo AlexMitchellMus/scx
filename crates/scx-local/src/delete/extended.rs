@@ -90,8 +90,8 @@
 //! ([`feature_patch`]).
 //!
 //! Not yet: a NURBS or procedural face round its whole turn alone
-//! ([`lone_turn`]: refused as the pin's open piece); a whole-turn cylinder alone on its gap,
-//! or a whole-turn face with others on its surface; neighbours on one surface that touch; a
+//! ([`lone_turn`]: refused as the pin's open piece, as is a whole-turn cylinder alone on its
+//! gap); a whole-turn face with others on its surface; neighbours on one surface that touch; a
 //! disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1430,6 +1430,13 @@ fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
 /// (`open_piece_limit`). Decided from the extension's sides ([`extend_sides`]: two closed,
 /// two extended), without building the band (PF1228, `single_loop_circle_defillet_2`: a
 /// fillet's foot ring). A collapsed side (a pole the band could close at) is not judged here.
+///
+/// A cylinder face round its whole turn, its loop crossing the seam, likewise: the pin's
+/// `analytic_extended_sides` leaves the closed turn and grows it along its axis alone (as
+/// [`turned`]), so the band beyond the gap ends in a rim out at the extension, off the loop,
+/// and no other ring meets it (a boss's wall alone round its foot, the base taken off). No
+/// pole: a cylinder's generator has none. A circle square to the axis is `Unbounded` before
+/// this is asked (`super::unbounded`).
 pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     let Some(first) = c.first() else {
         return Ok(false);
@@ -1441,8 +1448,13 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
         .face(first.face)
         .ok_or_else(|| absent(first.face.into()))?;
     let surface = face.surface();
-    if !matches!(surface, Surface::Nurbs(_)) || seam_uses(face.record()).is_none() {
+    if seam_uses(face.record()).is_none() {
         return Ok(false);
+    }
+    match surface {
+        Surface::Cylinder(_) => return Ok(true),
+        Surface::Nurbs(_) => {}
+        _ => return Ok(false),
     }
     let grown = extend_sides(surface, ContinueAs::Tangent, extension(body, c)?)?;
     for o in grown.owed {

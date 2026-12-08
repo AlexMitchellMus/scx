@@ -236,7 +236,7 @@ ladder/06-threads/005-internal-m10-through#6 built truth+pin pin=built
 ladder/06-threads/006-external-m10-into-chamfer#6 built truth+pin pin=built
 ladder/06-threads/007-external-m10-at-filleted-shoulder#6 built truth+pin pin=built
 ladder/06-threads/008-multi-start-thread#6 built truth+pin pin=built
-ladder/06-threads/009-thread-runout-length#6 built sampled owed=ScxRetry pin=built
+ladder/06-threads/009-thread-runout-length#6 built truth+pin pin=built
 ladder/06-threads/010-part-threaded-boss#6 built truth+pin pin=built
 ladder/06-threads/011-external-tr20x4#6 built truth+pin pin=built
 ladder/06-threads/012-external-acme-3-4-6#6 built truth+pin pin=built
@@ -303,7 +303,7 @@ sweeps/2552-thread-groove-cut-by-a-square-coil-in-a-bore#6 built sampled owed=Nu
 sweeps/271-loft-cut-with-targets-keeps-the-bystander#7 built pin pin=built
 sweeps/2820-pipe-cut-oblique-hole-through-a-block#6 built truth+pin pin=built
 sweeps/2862-three-pipes-meeting-at-one-point#6 built truth+pin pin=built
-sweeps/2891-twisted-sweep-cut-through-a-tube#6 built sampled owed=RunAlongSampled pin=built
+sweeps/2891-twisted-sweep-cut-through-a-tube#6 built truth+pin pin=built
 sweeps/3006-second-sweep-from-a-plane-along-a-closed-path#6 built truth+pin pin=built
 sweeps/3088-coil-thread-joined-flush-with-a-cylinder#6 built truth+pin pin=built
 sweeps/3156-revolve-join-end-faces-flush-with-a-face#6 built truth+pin pin=built
@@ -382,7 +382,7 @@ threads/2209-m44x1.5-thread-on-flange-hub#6 built truth+pin pin=built
 threads/2406-modelled-m8-thread-in-6.8mm-pilot-hole#6 built truth+pin pin=built
 threads/2526-three-modelled-threads-in-one-body#6 built truth+pin pin=built
 threads/2822-modelled-thread-in-filleted-cube#6 built truth+pin pin=built
-threads/3311-two-tapped-holes-both-modelled-threaded#6 built sampled owed=ScxRetry pin=built
+threads/3311-two-tapped-holes-both-modelled-threaded#6 built truth+pin pin=built
 threads/3368-faceted-prism-pocket-cut-and-boss-join#6 built truth+pin pin=built
 threads/3368-faceted-prism-with-bore-and-cross-hole#6 built truth+pin pin=built
 threads/3368-two-faceted-prisms-cut-then-joined#6 built truth+pin pin=built

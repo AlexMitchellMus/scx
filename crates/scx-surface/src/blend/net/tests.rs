@@ -1504,3 +1504,182 @@ fn a_revolution_net_runs_on_past_a_turn() {
         }
     }
 }
+
+// ------------------------------------------------------------------- the walled net
+
+/// The pin's blob (`wall_plane` tests): a closed cubic profile, counter-clockwise from `+z`
+/// with a C0 seam, pushed from `z = -5` to the plane `z = 0`, moved by `at`; rounded by 1
+/// inside under the plane (the top edge of a boss rounded). The spine is the profile in the
+/// plane.
+fn blob(at: Vec3) -> Blend {
+    let pts = [
+        (10.0, 0.0),
+        (10.0, 6.0),
+        (4.0, 9.0),
+        (-6.0, 8.0),
+        (-10.0, 0.0),
+        (-7.0, -8.0),
+        (3.0, -9.0),
+        (10.0, -6.0),
+        (10.0, 0.0),
+    ];
+    let knots = vec![
+        0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0, 6.0,
+    ];
+    let p = |x: f64, y: f64, z: f64| [x + at.x, y + at.y, z + at.z];
+    let mut cps = Vec::new();
+    for &(x, y) in &pts {
+        cps.push(p(x, y, -5.0));
+        cps.push(p(x, y, 0.0));
+    }
+    let wall = NurbsSurface::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(pts.len(), 2, cps).unwrap(),
+        None,
+    )
+    .unwrap();
+    let spine = NurbsCurve::new(
+        KnotVector::new(3, knots.clone()).unwrap(),
+        pts.iter().map(|&(x, y)| p(x, y, 0.0)).collect(),
+        None,
+    )
+    .unwrap();
+    // the rails: the profile in the plane's uv, the wall's top line
+    let o = Point3::new(at.x, at.y, at.z);
+    let top = plane(o, Vec3::new(0.0, 0.0, 1.0));
+    let Surface::Plane(pl) = &top else {
+        unreachable!()
+    };
+    let uv: Vec<[f64; 2]> = pts
+        .iter()
+        .map(|&(x, y)| {
+            let q = pl.frame().to_local(Point3::new(x + at.x, y + at.y, at.z));
+            [q.x, q.y]
+        })
+        .collect();
+    let on_plane = Curve2::Nurbs(Arc::new(
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), uv, None).unwrap(),
+    ));
+    let on_wall = Curve2::Line(Line2::new(Point2::new(0.0, 1.0), Vec2::new(1.0, 0.0)).unwrap());
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(wall))),
+                Side::Back,
+                on_wall,
+            ),
+            Support::new(Arc::new(top), Side::Back, on_plane),
+        ],
+        Curve::Nurbs(Arc::new(spine)),
+        Size::Constant(mm(1.0)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// The walled net of the blob (row PF2149): quintic along `u`, every span certified within
+/// the tolerance, and every point of it on the ball's circle about the closed form's centre
+/// (the truth: the centre is `c + a r n + b r N`, here inside the blob and below the plane),
+/// within its bound.
+#[test]
+fn a_walled_round_is_its_closed_form_within_its_bound() {
+    let b = blob(Vec3::new(0.0, 0.0, 0.0));
+    let along = run(0.0, 6.0);
+    assert!(b.walled(along).is_some());
+    let n = net(&b, along, 1e-3);
+    assert_eq!(n.net().knot_vector(ParamAxis::U).degree(), 5);
+    let bound = n.bound().unwrap();
+    assert!(bound <= 1e-3, "{bound}");
+    let Curve::Nurbs(spine) = b.spine() else {
+        unreachable!()
+    };
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for i in 0..=240 {
+        let t = 6.0 * f64::from(i) / 240.0;
+        let [x, y, w] = spine.point(t, Approach::Above).unwrap();
+        let [_, d] = spine.derivs::<2>(t, Approach::Above).unwrap();
+        let c = Vec3::new(x, y, w);
+        let big_n = z
+            .cross(Vec3::new(d[0], d[1], d[2]))
+            .normalized()
+            .unwrap()
+            .as_vec();
+        // inside (left of the counter-clockwise profile) and below the plane
+        let centre = c - z + big_n;
+        for v in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let [px, py, pz] = n.net().point([t, v], ABOVE).unwrap();
+            let p = Vec3::new(px, py, pz);
+            let off = ((p - centre).length() - 1.0).abs();
+            assert!(off <= bound, "t {t} v {v}: {off} over {bound}");
+            // in the spine's normal plane
+            assert!(
+                (p - c)
+                    .dot(Vec3::new(d[0], d[1], d[2]).normalized().unwrap().as_vec())
+                    .abs()
+                    <= bound
+            );
+        }
+    }
+}
+
+/// The pin's `a_closed_form_round_is_proved_again_by_its_own_certificate`: the walled net
+/// reads back as itself, its bounds proved again by its own certificate, and so does the
+/// same round far from the origin.
+#[test]
+fn a_walled_net_is_proved_again_by_its_own_certificate() {
+    for at in [Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0e3, -2.5e3, 7.0e2)] {
+        let b = blob(at);
+        let n = net(&b, run(0.0, 6.0), 1e-3);
+        assert_eq!(n.net().knot_vector(ParamAxis::U).degree(), 5);
+        assert!(n.bound().is_some_and(|x| x <= 1e-3));
+        assert_eq!(stored(&n).as_ref(), Ok(&n), "at {at:?}");
+    }
+}
+
+/// The pin's `a_closed_form_net_moved_off_its_definition_is_refused`: a plane-row control
+/// point moved in the plane by twice the tolerance is not proved on reading back (the pin
+/// moved it by ten of the net's bounds; here a read-back span is proved against its
+/// allowance, the tolerance, as the Hermite net's).
+#[test]
+fn a_walled_net_moved_off_its_definition_is_refused() {
+    let b = blob(Vec3::new(0.0, 0.0, 0.0));
+    let n = net(&b, run(0.0, 6.0), 1e-3);
+    let s = n.net();
+    let (wp, w) = (s.weighted_points().unwrap(), s.weights().unwrap());
+    let mut pts = wp.points().to_vec();
+    // the middle row's plane foot (the plane is support 1, its foot the last column)
+    let i = 3 * (pts.len() / 6) + 2;
+    pts[i][0] += 2.0e-3;
+    let moved = NurbsSurface::from_homogeneous(
+        s.knot_vector(ParamAxis::U).clone(),
+        s.knot_vector(ParamAxis::V).clone(),
+        Net::new(pts.len() / 3, 3, pts).unwrap(),
+        Net::new(w.points().len() / 3, 3, w.points().to_vec()).unwrap(),
+    )
+    .unwrap();
+    let got = BlendNet::from_parts(NetParts {
+        net: moved,
+        ..parts(&n)
+    });
+    assert!(matches!(got, Err(NetError::NotProved { .. })), "{got:?}");
+}
+
+/// A run past the spine's domain, or a fit other than exact, keeps the Hermite net.
+#[test]
+fn a_walled_round_past_its_spine_keeps_the_hermite_net() {
+    let b = blob(Vec3::new(0.0, 0.0, 0.0));
+    assert!(b.walled(run(-0.1, 6.0)).is_none());
+    let n = net(&b, run(0.5, 1.5), 1e-3);
+    assert_eq!(n.net().knot_vector(ParamAxis::U).degree(), 5);
+    let reduced = b
+        .to_nurbs(
+            run(0.5, 1.5),
+            1e-3,
+            NetFit::Reduce { bound: 1e-2 },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(reduced.net().knot_vector(ParamAxis::U).degree(), 3);
+}

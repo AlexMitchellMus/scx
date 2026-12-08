@@ -164,9 +164,14 @@ const MIN_W: f64 = 1e-9;
 
 impl Projection {
     fn clip(self, point: Point3) -> [f64; 4] {
+        self.clip_homogeneous([point.x, point.y, point.z, 1.0])
+    }
+
+    /// The clip coordinates of the homogeneous world point `world`.
+    pub(crate) fn clip_homogeneous(self, world: [f64; 4]) -> [f64; 4] {
         self.matrix
             .into_iter()
-            .zip([point.x, point.y, point.z, 1.0])
+            .zip(world)
             .fold([0.0; 4], |mut out, (col, v)| {
                 for (result, value) in out.iter_mut().zip(col) {
                     *result += value * v;

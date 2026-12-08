@@ -121,9 +121,7 @@ pub(super) fn loft_rails_within(
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
     let mut plan = Plan::new(sections, how, &crossed, *doc, budget, stop)?;
-    if let Some(owed) = plan.retried {
-        cx.scratch.owe(owed, None);
-    }
+    plan.owe(cx);
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
         plan.plain = plan.skin(&plan.curves, &plan.v)?;
@@ -192,9 +190,7 @@ fn loft_rails_to_point_within(
         budget,
         stop,
     )?;
-    if let Some(owed) = plan.retried {
-        cx.scratch.owe(owed, None);
-    }
+    plan.owe(cx);
     let res = doc.resolution().zone().mm();
     let guides = Railed::new(&plan, rails, crossed, fit, res, budget, stop)?;
     guided(&plan, &guides, tolerance, cx, budget)

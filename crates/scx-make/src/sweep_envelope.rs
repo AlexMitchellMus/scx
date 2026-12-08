@@ -139,7 +139,7 @@ pub(crate) fn slide(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, Swee
 /// each piece once: the pin's `prism_embeds` for a slid torus piece). A torus slid aslant
 /// has no tool ([`torus_slides_aslant`]). The tools are unbounded: [`Tool::Surface`] cuts
 /// only where one crosses the face.
-fn characteristic(surface: &Surface, d: Vec3) -> Vec<Surface> {
+pub(crate) fn characteristic(surface: &Surface, d: Vec3) -> Vec<Surface> {
     characteristic_one(surface, d)
         .into_iter()
         .chain(torus_tools(surface, d).into_iter().flatten())

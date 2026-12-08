@@ -311,6 +311,7 @@ use self::corner::Local;
 
 mod band;
 mod corner;
+mod fan;
 mod narrow;
 mod side;
 
@@ -2013,8 +2014,9 @@ struct Item<'a> {
     branch: Option<(&'a [Curve2; 2], [f64; 2])>,
     /// A shared vertex this item's touch score is held below, with its radius, wider than
     /// [`kept`]'s where the item is tangent there to a face's rim ([`Pair::tangent_hold`]);
-    /// none for the crossing.
-    hold: Option<(Point3, f64)>,
+    /// none for the crossing. A second one where the item passes two vertices a fan holds
+    /// ([`Pair::fan_hold`]).
+    hold: [Option<(Point3, f64)>; 2],
 }
 
 impl<'a> Item<'a> {
@@ -2028,7 +2030,7 @@ impl<'a> Item<'a> {
             uv: None,
             claim: 0.0,
             branch: None,
-            hold: None,
+            hold: [None; 2],
         }
     }
 }
@@ -2674,10 +2676,11 @@ impl Pair<'_> {
         let m = 0.5 * (s0 + s1);
         let p = it.curve.point(m);
         let (v, slack, near) = self.score(p, it.target, budget, stop)?;
-        let v = match it.hold {
-            Some((at, r)) => held_below(v, p, at, r, self.offset),
-            None => v,
-        };
+        let v = it
+            .hold
+            .iter()
+            .flatten()
+            .fold(v, |v, &(at, r)| held_below(v, p, at, r, self.offset));
         let q = it.curve.enclose_over(s0, s1);
         let bx = [q.x, q.y, q.z];
         if !bx.iter().all(|c| c.is_finite()) {
@@ -2919,14 +2922,18 @@ impl Pair<'_> {
             depth: whole(),
             why,
         };
-        // Each item's tangent hold, if any (row PF2062); the points keep [`kept`]'s radii.
+        // Each item's tangent hold, if any (rows PF2062 and PF2206, [`fan`]); the points keep
+        // [`kept`]'s radii.
         let mut own = Vec::with_capacity(items.len());
         for it in items {
-            let hold = match self.tangent_hold(it, budget, stop) {
+            let hold = match self.tangent_hold(it, budget, stop).and_then(|h| match h {
+                Some(h) => Ok([Some(h), None]),
+                None => self.fan_hold(it, budget, stop),
+            }) {
                 Ok(h) => h,
                 Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
                 Err(Halt::Exhausted) => return Ok(open(Why::Exhausted)),
-                Err(Halt::Enclosure) => None,
+                Err(Halt::Enclosure) => [None; 2],
             };
             own.push(Item { hold, ..*it });
         }

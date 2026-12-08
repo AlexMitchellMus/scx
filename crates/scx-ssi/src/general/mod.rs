@@ -97,6 +97,7 @@ use scx_surface::Surface;
 use crate::error::{SingularKind, SsiError};
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
+pub use tube::{TouchingLoop, touching_loop};
 
 /// Where `a` over `ae` meets `b` over `be`, by the general method (module docs). The
 /// extents are in each surface's uv (research 63 D13); the tolerance is

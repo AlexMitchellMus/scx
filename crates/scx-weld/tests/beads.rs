@@ -53,8 +53,8 @@ use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_weld::{
     Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
-    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between,
-    joints_found_between, meet_angle,
+    JointError, JointFailure, Legs, Weld, bead, beads, between_angle, is_tee, joints_between,
+    joints_found_between, meet_angle, meet_read,
 };
 
 const LEG: f64 = 6.0;
@@ -2496,6 +2496,32 @@ fn a_weld_stops_where_the_part_under_it_ends() {
                 (angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-9,
                 "{name} {from}: {angle}"
             );
+            let read = meet_read([&web, &base], [side, top], &cx)
+                .unwrap_or_else(|e| panic!("{name} {from}: {e:?}"))
+                .unwrap_or_else(|| panic!("{name} {from}: no joint found"));
+            assert_eq!(read.angle, angle, "{name} {from}");
+            assert_eq!(read.joints, 1, "{name} {from}");
+            assert_eq!(read.cut_short, f.cut_short.into_iter().collect::<Vec<_>>());
+            // the joint runs over the base's length, ending where it ends (to the zone where
+            // cut short, the stretch's ends; else the edge's own)
+            let ends = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+            let off = |[p, q]: [Point3; 2]| p.distance(ends[0]).max(q.distance(ends[1]));
+            let reach = if from < 0.0 { zone() } else { 1e-9 };
+            assert!(
+                off(read.ends).min(off([read.ends[1], read.ends[0]])) <= reach,
+                "{name} {from}: {:?}",
+                read.ends
+            );
+            assert!(
+                (read.length - read.ends[0].distance(read.ends[1])).abs() <= 1e-9,
+                "{name} {from}: {}",
+                read.length
+            );
+            assert!(
+                (read.length - LENGTH).abs() <= reach,
+                "{name} {from}: {}",
+                read.length
+            );
             if from < 0.0 {
                 let Some(c) = f.cut_short else {
                     panic!("{name}: {f:?}")
@@ -2552,4 +2578,393 @@ fn a_weld_stops_where_the_part_under_it_ends() {
             );
         }
     }
+}
+
+/// Pin #27265 / #27563 (`MeetRead::joints`): a web standing across a square opening in the
+/// plate under it (the opening 20 by 20, the web's foot crossing its middle) meets the
+/// plate along two stretches of its foot, each cut short at the opening (40 of the foot's
+/// 100, closed form to the zone): [`meet_read`] counts both, gives the first one's ends
+/// (40 apart, one where the foot starts, one at the opening) and its length, square. A web
+/// standing off the plate meets it along no edge: no read. In place and turned.
+#[test]
+fn meet_read_counts_the_stretches_round_an_opening() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let plate = slab([0.0; 3], [100.0, LENGTH, 10.0]);
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let opened = boolean(
+            &plate,
+            &slab([40.0, 40.0, -5.0], [20.0, 20.0, 20.0]),
+            BooleanOp::Subtract,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let base = turned(&opened, &turn);
+        let web = turned(&slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let side = face_through(&web, at(45.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(30.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let read = meet_read([&web, &base], [side, top], &cx)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .unwrap_or_else(|| panic!("{name}: no joint found"));
+        assert_eq!(read.joints, 2, "{name}: {read:?}");
+        assert!(
+            (read.angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-9,
+            "{name}: {}",
+            read.angle
+        );
+        let [a, b] = &read.cut_short[..] else {
+            panic!("{name}: {read:?}")
+        };
+        for c in [a, b] {
+            assert!((c.length - 40.0).abs() <= zone(), "{name}: {c:?}");
+            assert!((c.edge_length - LENGTH).abs() <= 1e-9, "{name}: {c:?}");
+            assert_eq!(c.owed, None, "{name}");
+        }
+        assert!(
+            (read.length - 40.0).abs() <= zone(),
+            "{name}: {}",
+            read.length
+        );
+        let [p, q] = read.ends;
+        assert!(
+            (p.distance(q) - read.length).abs() <= 1e-9,
+            "{name}: {:?}",
+            read.ends
+        );
+        // one end where the foot starts or ends, the other at the opening's near side
+        let foot = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+        let opening = [at(45.0, 40.0, 10.0), at(45.0, 60.0, 10.0)];
+        let near = |p: Point3, set: [Point3; 2]| set.iter().any(|e| p.distance(*e) <= zone());
+        assert!(
+            (near(p, foot) && near(q, opening)) || (near(q, foot) && near(p, opening)),
+            "{name}: {:?}",
+            read.ends
+        );
+        let apart = turned(&slab([200.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let far_side = face_through(&apart, at(200.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        assert_eq!(
+            meet_read([&apart, &base], [far_side, top], &cx),
+            Ok(None),
+            "{name}"
+        );
+    }
+}
+
+/// A web standing at x = 45 on a base's top (z = 10), 10 thick and 8 high, its side flat up
+/// to z = 15 and then turning over a round of radius 3 (centre x = 48, z = 15) into its top
+/// at z = 18: the profile extruded along y over [`LENGTH`], its round an exact cylinder.
+fn rounded_web() -> Brep {
+    let d = doc();
+    let p = Point2::new;
+    let outer = vec![
+        Segment::line(p(45.0, 10.0), p(55.0, 10.0)),
+        Segment::line(p(55.0, 10.0), p(55.0, 18.0)),
+        Segment::line(p(55.0, 18.0), p(48.0, 18.0)),
+        Segment::arc(
+            p(48.0, 15.0),
+            p(48.0, 18.0),
+            p(45.0, 15.0),
+            scx_num::frame::Sense::Forward,
+        ),
+        Segment::line(p(45.0, 15.0), p(45.0, 10.0)),
+    ];
+    let region = Region::new(outer, Vec::new(), d.resolution()).unwrap();
+    // x along x, y along z: the frame's z is -y, so the extrusion runs from y = LENGTH to 0
+    let frame = Frame::new(Point3::new(0.0, LENGTH, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    extrude(
+        &region,
+        &frame,
+        Span::new(Length::ZERO, mm(LENGTH)),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap()
+    .body
+}
+
+/// The section of the flat bead of legs [`LEG`] at the foot of [`rounded_web`]: the leg up
+/// the web runs on over the round, its toe on it [`LEG`] from the root. Its area: the
+/// quadrilateral root, toe on the base, toe on the round, the round's start, less the
+/// round's segment under its chord (the pin's `section_over_the_round`, its halving kept as
+/// the independent oracle).
+fn section_over_the_round() -> f64 {
+    let (a, r) = (5.0_f64, 3.0_f64);
+    let toe = |phi: f64| {
+        let (s, c) = fmath::sin_cos(phi);
+        [45.0 + r * (1.0 - c), 10.0 + a + r * s]
+    };
+    let reach = |phi: f64| {
+        let [x, z] = toe(phi);
+        fmath::hypot(x - 45.0, z - 10.0)
+    };
+    let (mut lo, mut hi) = (0.0, core::f64::consts::FRAC_PI_2);
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if reach(mid) < LEG {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let phi = 0.5 * (lo + hi);
+    let corners = [[45.0, 10.0], [39.0, 10.0], toe(phi), [45.0, 15.0]];
+    let mut twice = 0.0;
+    for (i, p) in corners.iter().enumerate() {
+        let q = corners[(i + 1) % corners.len()];
+        twice += p[0] * q[1] - q[0] * p[1];
+    }
+    0.5 * f64::abs(twice) - 0.5 * r * r * (phi - fmath::sin_cos(phi).0)
+}
+
+/// Pin #27217 / T201 (`a_leg_past_a_rounded_edge_runs_on_over_the_round`, its one-part
+/// half): the rounded web united with a base, welded at its foot with legs 6: the leg up the
+/// web runs past the flat side (5) and on over the round, instead of being refused. The bead
+/// is [`section_over_the_round`] along the joint (the pin's 1e-6 relative; here the section
+/// is exact, so to the mass's accuracy), solid and Full-check clean; a point above where a
+/// leg of 5 ends is inside, one of the round's material under the chord to the toe is not
+/// (the bead follows the round). A leg of 10 (past the round, at most sqrt(3^2 + 8^2) = 8.54
+/// from the root) is refused with the room on the flat side, 5. In a batch with a second
+/// joint at the foot of a sharp-topped web 4 high asked for legs of 10, the refusal is the
+/// second's, with its own room (4). The part never changes.
+#[test]
+fn a_leg_past_a_rounded_edge_runs_on_over_the_round() {
+    let want = section_over_the_round() * LENGTH;
+    let t = union(&slab([0.0; 3], [100.0, LENGTH, 10.0]), &rounded_web());
+    let before = scx_record::encode(&t).unwrap();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mark = cx.scratch.owed_mark();
+    let j = BeadJoint::Edge {
+        part: 0,
+        joint: joint(e, LEG, LEG),
+    };
+    let got = alone(beads(&[&t], &[j], Crown::Flat, &BeadRun::whole(), &mut cx)).unwrap();
+    // the round's trim (lines along the axis, circles at the joint's ends) is read in
+    // closed form: nothing owed
+    let owed: Vec<_> = cx
+        .scratch
+        .take_owed(mark)
+        .into_iter()
+        .map(|o| o.owed)
+        .collect();
+    assert!(owed.is_empty(), "{owed:?}");
+    let [bead] = &got[..] else { panic!("{got:?}") };
+    let body = &bead.done.body;
+    assert_eq!(class(body), Class::Solid);
+    let full = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    let v = volume(body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
+    let solid_at = |q: [f64; 3]| {
+        let got = scx_bodyq::classify_point(
+            body,
+            Point3::new(q[0], q[1], q[2]),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        match got {
+            scx_bodyq::PointClass::In(r) => r != scx_brep::RegionId::OUTSIDE,
+            other => panic!("{q:?} {other:?}"),
+        }
+    };
+    assert!(solid_at([43.0, 50.0, 12.0]));
+    assert!(solid_at([44.5, 50.0, 15.2]));
+    assert!(!solid_at([45.06, 50.0, 15.5]));
+    // which of the bead's faces lie on the round: one wall per leg's strip, one on the round
+    assert_eq!(bead.faces.crowns.len(), 1);
+    assert_eq!(
+        bead.faces.sides.iter().map(Vec::len).sum::<usize>(),
+        3,
+        "{:?}",
+        bead.faces
+    );
+    // legs of 10 (the one up the web past the round): refused with the flat side's room
+    let past = run(&t, &[joint(e, 10.0, 10.0)], Crown::Flat);
+    let web_side = face_on(&t, e, [45.0, 50.0, 12.0]);
+    let mut room = None;
+    if let Err(BeadsError::Joints(f)) = &past
+        && let [
+            JointFailure {
+                error: BeadError::Refused(BeadRefusal::LegPastFace { face, room: r, .. }),
+                ..
+            },
+        ] = &f[..]
+    {
+        assert_eq!(*face, web_side);
+        room = Some(r.mm());
+    }
+    let Some(room) = room else {
+        panic!("a leg past the round gave {past:?}")
+    };
+    assert!((room - 5.0).abs() <= zone(), "fits at {room}");
+    // a batch: that joint carries, a second at a sharp-topped web 4 high blocks with its own
+    let two = union(&t, &slab([80.0, 0.0, 10.0], [5.0, LENGTH, 4.0]));
+    let a = edge_at(&two, [45.0, 50.0, 10.0]);
+    let b = edge_at(&two, [80.0, 50.0, 10.0]);
+    match run(
+        &two,
+        &[joint(a, LEG, LEG), joint(b, 10.0, 10.0)],
+        Crown::Flat,
+    ) {
+        Err(BeadsError::Joints(f)) => {
+            let [
+                JointFailure {
+                    joint: 1,
+                    error: BeadError::Refused(BeadRefusal::LegPastFace { room, .. }),
+                },
+            ] = &f[..]
+            else {
+                panic!("batch: {f:?}")
+            };
+            assert!((room.mm() - 4.0).abs() <= zone(), "batch: fits at {room:?}");
+        }
+        got => panic!("batch: {:?}", got.map(|_| "beads")),
+    }
+    assert_eq!(scx_record::encode(&t).unwrap(), before, "the part changed");
+}
+
+/// Pin #27217 / T201 (`a_leg_past_a_rounded_edge_runs_on_over_the_round`, its two-part
+/// half): the rounded web and the base as two parts, welded where the web's side meets the
+/// base's top with legs 6: the foot blend refuses the toe off the web's flat side and the
+/// pin's own carry builds the bead over the round instead (owed `PinRetry`, RD83), the same
+/// section as on one part (exact, to the mass's accuracy), solid and Full-check clean, the
+/// point under the chord over the round outside it. Legs of 10 (past the round) stay refused,
+/// owing nothing. In place and turned by 37 degrees about z and about (1, 2, 3), read back
+/// from their records; neither part changes.
+#[test]
+fn a_leg_past_a_rounded_edge_runs_on_over_the_round_between_two_parts() {
+    let want = section_over_the_round() * LENGTH;
+    let d = doc();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let web = turned(&rounded_web(), &turn);
+        let base = turned(&slab([0.0; 3], [100.0, LENGTH, 10.0]), &turn);
+        let before = [
+            scx_record::encode(&web).unwrap(),
+            scx_record::encode(&base).unwrap(),
+        ];
+        let side = face_through(&web, at(45.0, 50.0, 12.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(30.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let [p, q] = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+        let j = |l: [f64; 2]| line_joint([0, 1], [side, top], [p.x, p.y, p.z], [q.x, q.y, q.z], l);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let mark = cx.scratch.owed_mark();
+        let got = alone(beads(
+            &[&web, &base],
+            &[j([LEG; 2])],
+            Crown::Flat,
+            &BeadRun::whole(),
+            &mut cx,
+        ))
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let owed: Vec<_> = cx
+            .scratch
+            .take_owed(mark)
+            .into_iter()
+            .map(|o| o.owed)
+            .collect();
+        assert_eq!(owed, [scx_num::cert::Owed::PinRetry], "{name}");
+        let [bead] = &got[..] else {
+            panic!("{name}: {got:?}")
+        };
+        let body = &bead.done.body;
+        assert_eq!(class(body), Class::Solid, "{name}");
+        let full = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+        assert!(full.is_clean(), "{name}: {full:?}");
+        let v = volume(body);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{name}: {v} against {want}"
+        );
+        let solid_at = |p: Point3| match scx_bodyq::classify_point(
+            body,
+            p,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        {
+            scx_bodyq::PointClass::In(r) => r != scx_brep::RegionId::OUTSIDE,
+            other => panic!("{name}: {p:?} {other:?}"),
+        };
+        assert!(solid_at(at(44.5, 50.0, 15.2)), "{name}");
+        assert!(!solid_at(at(45.06, 50.0, 15.5)), "{name}");
+        // legs of 10 up the web: past the round, refused, nothing carried or owed
+        let mark = cx.scratch.owed_mark();
+        let past = beads(
+            &[&web, &base],
+            &[j([10.0, LEG])],
+            Crown::Flat,
+            &BeadRun::whole(),
+            &mut cx,
+        );
+        assert!(
+            matches!(&past, Err(BeadsError::Joints(f)) if matches!(f[..], [JointFailure {
+                error: BeadError::Refused(
+                    BeadRefusal::ToeOffFace { .. } | BeadRefusal::LegPastFace { .. }
+                ),
+                ..
+            }])),
+            "{name}: {past:?}"
+        );
+        assert!(cx.scratch.take_owed(mark).is_empty(), "{name}");
+        assert_eq!(
+            [
+                scx_record::encode(&web).unwrap(),
+                scx_record::encode(&base).unwrap()
+            ],
+            before,
+            "{name}: a part changed"
+        );
+    }
+}
+
+#[test]
+fn a_web_inside_its_plate_is_a_tee_and_one_on_its_end_a_corner() {
+    // pin #27600: a T where one part's foot ends inside the other's face, either way round;
+    // at a corner joint the other part ends past the foot too.
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let plate = slab([0.0; 3], [100.0, LENGTH, 10.0]);
+    let top = face_through(&plate, Point3::new(30.0, 50.0, 10.0), Vec3::Z);
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    for (x0, tee) in [(45.0, true), (90.0, false), (0.0, false)] {
+        let web = slab([x0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+        // the web's side facing the plate's middle at the joint
+        let (wx, n) = if x0 > 50.0 {
+            (x0, -Vec3::X)
+        } else {
+            (x0 + 10.0, Vec3::X)
+        };
+        let side = face_through(&web, Point3::new(wx, 50.0, 35.0), n);
+        let at = Point3::new(wx, 50.0, 10.0);
+        for (parts, faces) in [([&web, &plate], [side, top]), ([&plate, &web], [top, side])] {
+            let got = is_tee(parts, faces, at, mm(1.0), &mut cx).unwrap();
+            assert_eq!(got, tee, "web at {x0}");
+        }
+    }
+    // a point off the faces by more than the reach is no T; a reach of 0 is refused
+    let web = slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]);
+    let side = face_through(&web, Point3::new(45.0, 50.0, 35.0), -Vec3::X);
+    let off = Point3::new(45.0, 50.0, 30.0);
+    assert!(!is_tee([&web, &plate], [side, top], off, mm(1.0), &mut cx).unwrap());
+    assert_eq!(
+        is_tee([&web, &plate], [side, top], off, mm(0.0), &mut cx),
+        Err(JointError::BadReach)
+    );
 }

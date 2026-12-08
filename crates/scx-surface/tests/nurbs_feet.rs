@@ -126,6 +126,12 @@ fn every_point_of_a_strip_with_its_net_off_the_surface_is_found_on_it() {
 /// The pin's #18325 surface: control point `(0.01 i, 0.01 j, z[i][j])`, row 0 collapsed to the
 /// point `(0, 0)` in x and y, biquadratic on interior knots `0.1116` and `0.4809`.
 fn collapsed_row() -> NurbsSurface<3> {
+    row_net(1.0, |_, _, z| [0.0, 0.0, z])
+}
+
+/// The #18325 net scaled by `scale`, row 0's points `row0(i, j, z)` (`i` is 0 there; not
+/// scaled).
+fn row_net(scale: f64, row0: impl Fn(usize, usize, f64) -> [f64; 3]) -> NurbsSurface<3> {
     let z = [
         [
             -0.018312366950226835,
@@ -155,12 +161,11 @@ fn collapsed_row() -> NurbsSurface<3> {
     let mut pts = Vec::new();
     for (i, row) in z.iter().enumerate() {
         for (j, &h) in row.iter().enumerate() {
-            let (x, y) = if i == 0 {
-                (0.0, 0.0)
+            pts.push(if i == 0 {
+                row0(i, j, h)
             } else {
-                (0.01 * i as f64, 0.01 * j as f64)
-            };
-            pts.push([x, y, h]);
+                [0.01 * i as f64, 0.01 * j as f64, h].map(|x| x * scale)
+            });
         }
     }
     let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.1116114584111405, 1.0, 1.0, 1.0]).unwrap();
@@ -392,5 +397,88 @@ fn an_arc_across_a_cylinder_forms_seam_on_its_own_angle_zero_fits_within_the_aim
             let d = (s.point(pc.point(t)) - arc.point(t)).length();
             assert!(d <= aim, "u0 {u0} at {t}: {d}");
         }
+    }
+}
+
+/// The #18325 net 1000 times over (tens of mm, as a cap is) with its `u = 0` row
+/// `[0, side y_j, 0]`: a side about `side` long (a fitted cap's corner, SolidCraft eef-2
+/// PF2216, where it was 2e-9).
+fn short_row(side: f64, y: [f64; 4]) -> NurbsSurface<3> {
+    row_net(1000.0, |_, j, _| [0.0, side * y[j], 0.0])
+}
+
+/// A straight side: its points evenly along y.
+const STRAIGHT: [f64; 4] = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0];
+
+/// A side that runs out and back through its start: `S(0, 0)` is also `S(0, 1)` and a
+/// point between, so the inverse of the start has three answers along the side.
+const BACK: [f64; 4] = [0.0, 1.0, -1.0, 0.0];
+
+/// The pcurve fitted on `n` to its iso line `v = c` over `u` in `[0, 1]`, at the default
+/// resolution, sampled at `ts` (denser near the start).
+fn fit_along(n: &NurbsSurface<3>, c: f64) -> Vec<(f64, Point2)> {
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let edge = Curve::Nurbs(Arc::new(n.iso(ParamAxis::V, c).unwrap()));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let fit = spline_pcurve(
+        &edge,
+        &s,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        PcurveAim::within(res.approx().mm()),
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let pc = fit.curve();
+    (0..=400)
+        .map(|i| {
+            let t = (f64::from(i) / 400.0).powi(3);
+            (t, pc.point(t))
+        })
+        .collect()
+}
+
+/// An edge leaving a side that is one point to the resolution (1e-6 long, past the old
+/// `1e-9` ratio of partials): its pcurve is its own iso line `v = c` (truth: the edge is
+/// that line at its own parameter), from the side's `v` the edge tends to, not whatever
+/// `v` along the side the inverse lands on there. A start elsewhere on the side is within
+/// the aim in 3D but sends the trim's uv round a hook back to `v = c` (TrimShape, sharp).
+#[test]
+fn an_edge_leaving_a_pole_to_the_resolution_starts_on_its_own_line() {
+    let n = short_row(1e-6, BACK);
+    for c in [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0] {
+        for (t, got) in fit_along(&n, c) {
+            assert!(
+                (got - Point2::new(t, c)).length() <= 1e-6,
+                "v = {c} at {t}: {got:?}"
+            );
+        }
+    }
+}
+
+/// The negative: a side 1e-4 long, short but past the resolution, is no pole. An edge
+/// along that side keeps its own ends exactly (a pole's end would take its `v` from a
+/// point along the edge instead).
+#[test]
+fn an_edge_along_a_short_side_past_the_resolution_keeps_its_own_ends() {
+    let n = short_row(1e-4, STRAIGHT);
+    let s = Surface::Nurbs(Arc::new(n.clone()));
+    let edge = Curve::Nurbs(Arc::new(n.iso(ParamAxis::U, 0.0).unwrap()));
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let fit = spline_pcurve(
+        &edge,
+        &s,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        PcurveAim::within(res.approx().mm()),
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let pc = fit.curve();
+    for (t, want) in [(0.0, Point2::new(0.0, 0.0)), (1.0, Point2::new(0.0, 1.0))] {
+        let got = pc.point(t);
+        assert!((got - want).length() <= 1e-9, "at {t}: {got:?}");
     }
 }
