@@ -2552,7 +2552,9 @@ fn capped(
 ///
 /// # Errors
 ///
-/// [`DeleteUnsupported::LoopRebuild`] for a cycle neither route takes: on one deleted face,
+/// [`DeleteRefusal::GapDoesNotClose`] ([`NoClosure::NotEnclosed`]) for a cycle along one
+/// deleted face round its whole turn whose extension keeps an open piece, as the pin
+/// (PF2133: a bore's rim). [`DeleteUnsupported::LoopRebuild`] for a cycle neither route takes: on one deleted face,
 /// not the whole of one of its inner loops, or whose loop reversed bounds no region of the
 /// face's surface; over rings [`extended::feature_patch`] does not take. It names the loop's
 /// edge `loops` gives, or else the cycle's first. The extended branch's refusals as
@@ -2588,6 +2590,18 @@ fn own_capped(
             // Over several deleted faces, or on a face's outer loop: the pin's extended branch
             // (PF2134 step 2).
             let along = along_gone(body, gone, c)?.ok_or_else(owed)?;
+            // One deleted face round a cylinder's or NURBS surface's whole turn, its loop
+            // crossing the seam (a bore's wall, the cycle one of its rims): the pin's patch is
+            // that face extended along its open direction less itself, and the band beyond the
+            // rim ends in a rim off the loop, an open piece (`open_piece_limit`, `NotEnclosed`).
+            // Decided up front, as for a lone neighbour ([`extended::lone_turn`]).
+            if extended::lone_turn(body, &along, cx)? {
+                return Err(DeleteRefusal::GapDoesNotClose {
+                    faces: faces.to_vec(),
+                    why: NoClosure::NotEnclosed,
+                }
+                .into());
+            }
             let b =
                 extended::feature_patch(work, faces, &along, edge, plan, cx)?.ok_or_else(owed)?;
             cover = Some(cover.map_or(b, |x| x.union(b)));

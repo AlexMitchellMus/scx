@@ -1437,6 +1437,9 @@ fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
 /// and no other ring meets it (a boss's wall alone round its foot, the base taken off). No
 /// pole: a cylinder's generator has none. A circle square to the axis is `Unbounded` before
 /// this is asked (`super::unbounded`).
+///
+/// The same holds for a cycle read along one deleted face (the feature's own patch, the pin's
+/// per-loop `FromOtherBrep`, PF2133): the face's ring is the pin's whole patch there.
 pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     let Some(first) = c.first() else {
         return Ok(false);
