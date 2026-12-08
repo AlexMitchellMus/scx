@@ -62034,6 +62034,49 @@ sampled: none. retries: none. slow-downs: none (one scan of the findings after t
 - Tests: `t_offset_inputs::a_roof_lens_kept_shells_to_the_truth` (the quadrature truth and the pin, each to 1e-9; 8 faces). scx-surface and scx-offset test programs pass unchanged. Removed: none.
 - sampled: none. retries: none. slow-downs: +23% on this case, declared `// perf:` at the fit. solidcore bugs: none. pin-shape: none.
 
+## ledger-offset-45 port slice 1 as built (12-06, area-ledger-offset45-1): crossing loops of any curve kind in a plane face
+
+Area offset (successor of ledger-offset-44). Pin: `crossing_loops::cut_at_crossings_refusing_touch`
+finds the crossings of an offset face's loops with `global_curve_intersect` on every pair of
+edge uses, whatever their curves; scx's `resolve_face` met only lines and circles in closed
+form, and a plane face holding a whole ellipse was not read at all (`use_segment` has no whole
+ellipse), so the step never ran there.
+
+- Case: the block `[-15, 15]^2 x [0, 10]` less a through hole of radius 3 leaning 0.3 rad from
+  `z` towards `x` through `(10, 0, 5)` (the top and the bottom meet it in whole ellipses), the
+  hole's face offset by `d`. Widened by 1 or 2.5 it breaks through the side `x = 15` at the
+  top: the top's ellipse loop crosses its outer loop. The pin builds both, 8476.001183277564
+  and 8048.276617573947; main refused `TopologyChanges`. scx now builds both to the pin's
+  digits and to the closed form `9000 - integral a r (pi - acos h + h sqrt(1 - h^2)) dz` within
+  1e-9, class Solid, 7 faces. Widened by 4 the hole also breaks through the side at the bottom:
+  the pin refuses (`LoopsCross Unmerged`), scx refuses `TopologyChanges` (parity). The upright
+  hole widened past the side by 2.5 or 4 is refused by both (parity, unchanged).
+- Mapping:
+  - `crossing_loops::cut_at_crossings_refusing_touch -> scx_local::crossing::resolve_face` step 1
+    and `curve_crossings` (partial): a pair that is not two lines or circles is met by
+    `scx_curve::Curve::meetings` within the zone, as the pin's `global_curve_intersect`; an
+    unproved answer, an overlap (the pin's `RunAlong`), a touch (tangents within
+    `PARALLEL_ANGLE_RAD`, the pin's `Touch`) or a meet within the zone of an edge end (the pin's
+    `AtLoopVertex`) leaves the face for the gate to refuse, as before. Lines and circles keep the
+    closed form. Left: crossing loops of a curved face (the pin reads any face's loops in uv).
+  - `p2::OffsetExecutive::do_extended_offset -> scx_offset::join::offset_faces` (replaced): the
+    driver's arms are each on their own row (listed in ledger-offset-34); none is left in the
+    driver. Dispatch checked by the case above: the extended offset of a moved hole reaches the
+    crossing-loop step through `join::extended`.
+  - `scx_local::loops::plane_use_pieces` reads a whole ellipse as its two half arcs, so the
+    region check and the crossing step read faces that hold one; `crossing::loops_cross` takes
+    two loops touching at a segment other than a line or an arc as crossing (a region reads such
+    a segment only as apart or touching) and `resolve_face` decides.
+- Cost (instructions:u, one pinned core, best of 3, main box, op only = run less the run that
+  skips the op): d 1: main refused 13.5M, branch built 24.1M, pin 7805M (0.003x); d 2.5: main
+  refused 11.9M, branch built 23.9M, pin 9856M; d 4 (refused by both): main 18.4M, branch 47.1M
+  (2.56x main, SD211; the crossing step now runs on both faces before the gate refuses), pin 3847M.
+- Tests: `crossing_lenses::a_leaning_hole_widened_through_the_side_cuts_the_tops_ellipse`
+  (closed form and pin at 1 and 2.5, refusal at 4). Removed: none.
+- sampled: none (an unproved meeting leaves the face). retries: none. slow-downs: the refused
+  d 4 case 18.4M -> 47.1M (2.56x main), declared as SD211; a plane face with a whole ellipse, a conic or a
+  spline edge touching another loop now pays the meetings of its edge pairs. solidcore bugs:
+  none. pin-shape: none.
 ## ledger-offset-46 port slice 1 as built (12-08, area-ledger-offset46-1): a ring band clears a NURBS bore; move_onto ported
 
 - `offset_faces::holes::cylinder_of` -> `scx_offset::holes::wall_of` (still partial, PF2072). The probe the LO10 note asked for: the #24675 frustum (r 2 to 1, 3 high, top rim rounded 0.1) drilled by a hole r 0.12 whose side is the exact NURBS image of its cylinder (periodic, `with_smooth_periods`), top moved up 0.8. At c 0.50 (hole clear of the round) main refused `MeetsOtherFaces{bore}` when the rim round came off: PF1841's coaxial ring band (`scx_local` delete `Band::misses`) clears only an analytic cylinder or ball. `Band::clears` now also reads a NURBS or procedural face on the exact NURBS image of its surface over its uv box (`Band::net_inside`): with every weight positive the face lies in its control points' hull, and the distance from the axis is convex, so its greatest value over the hull is at a control point; a face whose control points all lie under the band's `lo` (less `tol`) keeps out of the heal. Certified, no new tolerance, one pass over the control points. The c 0.50 case builds to the pin test's closed form (23.80798967807229, 1e-9). At c 0.85 (hole through the round) the round's deletion still refuses `MixedLoops`: `scx_local` delete/mouths (#23106, a rim round with holes through it) reads only analytic hole walls, so the NURBS wall gets no mouth (PF2072, given to ledger-local-6). wall_of is not reached there yet.
