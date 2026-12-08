@@ -743,6 +743,19 @@ fn unnamed_crossings(
                 if named {
                     continue;
                 }
+                let held: Vec<&Contact> = found.contacts.iter().chain(&out).collect();
+                if crate::points::touch_of_vertex(
+                    ops,
+                    &held,
+                    s.side,
+                    s.edge,
+                    (g, t2),
+                    r,
+                    budget,
+                    stop,
+                )? {
+                    continue;
+                }
                 out.push(
                     Contact::of(
                         s.side,
