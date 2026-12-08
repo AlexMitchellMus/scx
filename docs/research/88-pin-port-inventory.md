@@ -62659,6 +62659,28 @@ sampled: none. retries: none (an earlier ask of the existing `off_surface` decis
 - pin -> scx: no new mapping. This is the pin's Auto fallback, already `replaced by corner::swept::classify` (ShortRound).
 - Tests: + scx-blend `swept_turn::auto_mitres_a_turn_beside_a_round_exactly_its_radius_long`. Both cases are checked against the all-mitred closed form `60000 - 12.5 w d - (200 + 2 d) r^2 (1 - pi/4) + 8 r^3 (5/6 - pi/4)`. The pin's answer is its mitre (the Auto fallback). The pin was not run; the closed form is the truth. Mitre gives the same volume. Swept asked is refused by name.
 - sampled: none. retries: none. slow-downs: none (one more comparison bound). solidcore bugs: none. pin-shape: none.
+## ledger-misc-8 port slice 1 as built (12-06, area-ledger-misc8-1): PF2116, edges seen end on divided out of the silhouette field
+
+No pin function: this is an scx-only HLR capability (area hlr has no open ledger rows). The pin samples `n · d` on a grid.
+- **Route (b), a tighter field bound, is not enough.** First, the control data's rounding was carried through `field`'s products and derivatives (each coordinate as a `Bounded`, in place of the `24 sqrt 3 p q max W max |H|^2` size term). Then the net was also centred. 16806's `g` rounding fell from about 1.5e-8 to 4.5e-10. The refusals only moved closer to the junction, and the floor stayed just over tol/8 (6.26e-7 to 6.38e-7). The strip is `err / |h_t (t - t*)|`, which grows without bound toward the junction `t*`. At these figures the zone past the bar is about 1e-2 in space, while a node square is 2.5e-6, so route (a) (a junction node covering the zone) falls short too: its window `sqrt(err / h_t)` is about 1e-4. Neither change is kept.
+- **Cause and fix (route c, coordinator 12-08).** Every refused rim on 16806 (b7, b2) is the loft's straight rectangle side seen along itself: the cell's edge row of control points lies on one line along the sight. The rim's tangent is then along the sight, so `n · d` vanishes on it exactly (`g = s h`). The rim is a silhouette whose image is a point. `freeform::seen_end_on` proves the property for each edge not already collapsed: every control point lies within the control data's rounding (`gamma(32 + 8 (p + q))` of the reach, the bound `snap_collapsed` uses for poles) of the line through the row's first point along `d`. The distance is enclosed in outward-rounded interval arithmetic, with `d` not assumed unit. `field` then divides such an edge out with `divide`, as it does a pole's edge. The quotient's zeros are the silhouettes leaving the rim. An edge not proved end on keeps the undivided field (`a_rim_off_the_sight_is_not_divided_out`).
+- **Census** (`t_hlr::hlr_census`, main 11cb754f7 vs branch, same host), pending lines:
+  - shell 60 -> 37: 16806 b7 (13) and b2 (10) are gone; lines 5403 -> 5411;
+  - sweeps 39 -> 31: 3936 b6 (8) is gone; lines 8091 -> 8041;
+  - fillets 289 -> 284: 12034 b1 (5) is gone; lines 26380 -> 26382;
+  - surfaces 0 -> 0, 732 lines.
+  
+  No case gains a pending line or an error.
+- **Lines that are gone** (sweeps -50, from case-by-case runs): 561 (-12), 2552 (-26) and 3088 (-14) lose only silhouettes traced along a coil's straight profile side seen along the axis. Each is 4 long in space, and its image is at most 1.1e-14 across, a point. 3936 gains 2 lines, 16806 8 and 12034 2: the silhouettes leaving the rim, which were pending before.
+- **Tests** (scx-hlr `tests/freeform.rs`):
+  - `a_silhouette_leaving_a_rim_seen_end_on_is_traced` checks the ruled sheet from the straight rim `(x0 + 2t - 1, 0, 0)` to the parabola, seen along x, at x0 0, 100 and -3000. Its silhouette is the ruling `t = 0.3` to 1e-6, length 1, from rim to rim. It fails on main (refused).
+  - `a_rim_off_the_sight_is_not_divided_out` checks the same sheet with its rim lifted by `1e-4 t`. The silhouette is the hyperbola `1e-4 + 2 s (t - 0.3) = 0` beside the rim, traced with its ends.
+  - None removed.
+- **Cost** (HLR census alone, instructions:u, one pinned core, best of 3, main 11cb754f7 vs branch):
+  - shell/16806: 46.138e9 -> 25.096e9 (-45.6%). This more than makes up for SD213's +7.3% (the rim saddle split toward the junction no longer runs there).
+  - sweeps/561: 96.660e9 -> 6.063e9 (-93.7%). The rim spans along the end-on profile side are no longer traced.
+  - sweeps/1140: 707.240e9 -> 707.263e9 (+0.003%). This is the interval end-on test, four edges per cell.
+- sampled: none. The end-on property is proved to the control data's rounding, as a pole's collapse is. retries: none. slow-downs: +0.003% on 1140 (the end-on test in every cell); no other case measured slower. solidcore bugs: none. pin-shape: none.
 
 ## PF2048 as built (12-08, area-ledger-ssi19-1): a touch along an extent's edge line reads one Tangent
 
