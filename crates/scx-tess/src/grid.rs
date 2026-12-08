@@ -862,19 +862,162 @@ impl Crease {
     }
 }
 
-/// The C0 knot lines of `net` strictly inside the box `(lo, hi)`, `u` lines first.
-fn creases_of(net: &NurbsSurface<3>, lo: Point2, hi: Point2) -> Vec<Crease> {
-    let mut out = Vec::new();
+/// The C0 knot lines of `net` strictly inside the box `(lo, hi)` that stay creases, `u` lines
+/// first, and what the others charge (row PF1817).
+///
+/// A knot line of multiplicity at least the degree is C0 by its knots, but the surface itself
+/// may still be C1 across it: a net of rational arcs joined at double knots (a screw flank's
+/// sections) is C0 only as a homogeneous net. Where the jump `J` of the partial across the line
+/// is proved small ([`kink`]), the line is no crease: a triangle across it sees the surface as a
+/// C1 one plus a hinge of slope jump `J`, whose affine interpolation errs by at most `J w / 4`
+/// over a width `w` across the line (the hinge is convex along each segment, and `t (w - t) / w`
+/// is at most `w / 4`). The lines' charges, summed at the box's width, go to the gap, and their
+/// jumps to the partials' slopes (`apart`), whose tilt the angle bound charges. Where one line
+/// cannot be bounded, or the sum would pass `budget` ([`MERGE`] of the chord, the share a merged
+/// net may move, [`coarse`]; `None` waives none), every line stays a crease, as before.
+fn creases_of(
+    net: &NurbsSurface<3>,
+    lo: Point2,
+    hi: Point2,
+    budget: Option<f64>,
+) -> (Vec<Crease>, f64, Apart) {
+    let mut lines = Vec::new();
     for (axis, a, b) in [(ParamAxis::U, lo.x, hi.x), (ParamAxis::V, lo.y, hi.y)] {
         let degree = net.degree(axis);
-        out.extend(
+        lines.extend(
             net.knot_vector(axis)
                 .breakpoints()
                 .filter(|&(k, mult)| k > a && k < b && mult >= degree)
-                .map(|(at, _)| Crease { axis, at }),
+                .map(|(at, mult)| {
+                    let jump = (budget.is_some() && mult == degree)
+                        .then(|| kink(net, axis, at))
+                        .flatten();
+                    (Crease { axis, at }, jump)
+                }),
         );
     }
-    out
+    // A triangle may cross every line in the box: the hinges' errors and jumps add.
+    let mut gap = Ivl::from(0.0);
+    let (mut su, mut sv) = (Ivl::from(0.0), Ivl::from(0.0));
+    for (crease, jump) in &lines {
+        let Some(j) = jump else {
+            return (
+                lines.into_iter().map(|(c, _)| c).collect(),
+                0.0,
+                Apart::ZERO,
+            );
+        };
+        let (slope, width) = match crease.axis {
+            ParamAxis::U => (&mut su, hi.x - lo.x),
+            ParamAxis::V => (&mut sv, hi.y - lo.y),
+        };
+        gap = gap + Ivl::from(*j) * Ivl::from(width) / Ivl::from(4.0);
+        *slope = *slope + Ivl::from(*j);
+    }
+    if lines.is_empty() || !budget.is_some_and(|b| gap.hi <= b) {
+        return (
+            lines.into_iter().map(|(c, _)| c).collect(),
+            0.0,
+            Apart::ZERO,
+        );
+    }
+    let apart = Apart {
+        slopes: [su.hi, sv.hi],
+        // The mixed partial jumps across the lines too, unbounded here, as a merged net's.
+        twist: f64::INFINITY,
+    };
+    (Vec::new(), gap.hi, apart)
+}
+
+/// An upper bound on the jump of `net`'s partial along `axis` across its knot line `axis = at`
+/// (multiplicity the degree `p`, so its middle row `i` of control points is on the surface),
+/// or `None` where it cannot be bounded (a weight not positive).
+///
+/// The homogeneous partial from each side has the rows `p (Pw[i] - Pw[i-1]) / dl` and
+/// `p (Pw[i+1] - Pw[i]) / dr` (`dl`, `dr` the spans either side), so its jump along the line
+/// is `D = sum N_j d_j`, `d_j` their difference in row `j`. The rational partial's jump is
+/// `(D_xyz - S D_w) / W`. With `e_j = d_j,xyz - d_j,w P[i][j]` and `mu_j = d_j,w / w[i][j]`,
+/// `D_xyz - S D_w = sum N_j e_j + sum N_j w[i][j] (mu_j - mu) (P[i][j] - S)` for any constant
+/// `mu` (the `mu` terms sum to `mu (A - S W) = 0`), and `S` lies in the hull of row `i`:
+/// `|jump| <= max_j |e_j| / w[i][j] + max_j |mu_j - mu| diam(row i)`, in outward-rounded
+/// interval arithmetic. A polynomial net has `w = 1`, `d_j,w = 0`.
+fn kink(net: &NurbsSurface<3>, axis: ParamAxis, at: f64) -> Option<f64> {
+    let p = net.degree(axis);
+    let knots = net.knot_vector(axis).knots();
+    let first = knots.iter().position(|&k| k == at)?;
+    let i = first.checked_sub(1)?;
+    let dl = at - *knots.get(i)?;
+    let dr = *knots.get(i + p + 1)? - at;
+    if dl.is_nan() || dr.is_nan() || dl <= 0.0 || dr <= 0.0 {
+        return None;
+    }
+    let points = net.points();
+    let weights = net.weights();
+    let along = match axis {
+        ParamAxis::U => points.ncols(),
+        ParamAxis::V => points.nrows(),
+    };
+    let at_ij = |across: usize, j: usize| match axis {
+        ParamAxis::U => (across, j),
+        ParamAxis::V => (j, across),
+    };
+    // (homogeneous point, weight, point) of control `across` in row `j`
+    let control = |across: usize, j: usize| -> Option<([Ivl; 3], Ivl, [f64; 3])> {
+        let (r, c) = at_ij(across, j);
+        let pt = *points.get(r, c)?;
+        let w = match weights {
+            Some(w) => *w.get(r, c)?,
+            None => 1.0,
+        };
+        if w.is_nan() || w <= 0.0 {
+            return None;
+        }
+        let wi = Ivl::from(w);
+        Some((pt.map(|x| Ivl::from(x) * wi), wi, pt))
+    };
+    let (cl, cr) = (
+        Ivl::from(p as f64) / Ivl::from(dl),
+        Ivl::from(p as f64) / Ivl::from(dr),
+    );
+    let mut e_most = 0.0_f64;
+    let mut mus = Vec::with_capacity(along);
+    let (mut lo_pt, mut hi_pt) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for j in 0..along {
+        let (a, wa, _) = control(i.checked_sub(1)?, j)?;
+        let (m, wm, pm) = control(i, j)?;
+        let (b, wb, _) = control(i + 1, j)?;
+        let d_w = cr * (wb - wm) - cl * (wm - wa);
+        let mut e2 = 0.0_f64;
+        for (((((a, m), b), p), low), high) in a
+            .iter()
+            .zip(&m)
+            .zip(&b)
+            .zip(&pm)
+            .zip(&mut lo_pt)
+            .zip(&mut hi_pt)
+        {
+            let d = cr * (*b - *m) - cl * (*m - *a);
+            let e = d - d_w * Ivl::from(*p);
+            let mag = e.lo.abs().max(e.hi.abs());
+            e2 += mag * mag;
+            *low = low.min(*p);
+            *high = high.max(*p);
+        }
+        let e = (Ivl::from(sqrt(e2)) * Ivl::from(1.0 + 4.0 * f64::EPSILON) / wm).hi;
+        e_most = e_most.max(e);
+        mus.push(d_w / wm);
+    }
+    let mu_lo = mus.iter().map(|m| m.lo).fold(f64::INFINITY, f64::min);
+    let mu_hi = mus.iter().map(|m| m.hi).fold(f64::NEG_INFINITY, f64::max);
+    let spread = (Ivl::from(mu_hi) - Ivl::from(mu_lo)).hi;
+    let squares: f64 = hi_pt
+        .iter()
+        .zip(&lo_pt)
+        .map(|(h, l)| (h - l) * (h - l))
+        .sum();
+    let diam = sqrt(squares) * (1.0 + 8.0 * f64::EPSILON);
+    let j = (Ivl::from(e_most) + Ivl::from(spread) * Ivl::from(diam)).hi;
+    j.is_finite().then_some(j)
 }
 
 /// The breaks of `knots` strictly inside `(lo, hi)`, with `lo` and `hi`.
@@ -1061,6 +1204,13 @@ impl Grid {
         };
         let net = read.as_deref().unwrap_or(net);
         let chord = spec.chord().mm();
+        // A C0 knot line the surface is proved C1 across is no crease: its hinge is charged
+        // to the gap and its jump to the partials (row PF1817). Not beside a pole, whose
+        // turn bound ([`pole_turn`]) reads the net's own mixed partial, not one within a jump.
+        let poles = poles_of(net, lo, hi);
+        let budget = poles.is_empty().then_some(MERGE * chord);
+        let (creases, hinge, kinks) = creases_of(net, lo, hi, budget);
+        delta += hinge;
         if 2.0 * delta >= 0.5 * chord {
             return None;
         }
@@ -1075,12 +1225,8 @@ impl Grid {
             edge: spec.edge_length().map(scx_num::units::Length::mm),
             ask: spec.ask(),
             angle: spec.angle(),
-            poles: if own {
-                poles_of(net, lo, hi)
-            } else {
-                Vec::new()
-            },
-            creases: creases_of(net, lo, hi),
+            poles: if own { poles } else { Vec::new() },
+            creases,
             scale,
             aspect: 1.0,
             mesh: scale,
@@ -1088,7 +1234,7 @@ impl Grid {
             hi,
             delta,
             read: None,
-            apart: apart.unwrap_or(Apart::ZERO).scaled(scale),
+            apart: apart.unwrap_or(Apart::ZERO).plus(kinks).scaled(scale),
             us: Vec::new(),
             vs: Vec::new(),
             m: Vec::new(),
@@ -2700,14 +2846,17 @@ mod tests {
         let uv = (Point2::new(28.0, 0.0), Point2::new(36.0, 1.0));
         // The rows apart by the stated closure: arcs merged, the net's own arcs
         // (a chord too small to merge at), and beside a pole, where the merged net has no tilt.
-        for (top, chord, merged) in [(1.0, 1.0, true), (1.0, 1e-3, false), (0.0, 1.0, false)] {
+        // The mixed partial is unbounded where arcs are merged, and where the net's own arcs'
+        // knot lines are no creases (PF1817: the arcs are C1 across them, the cut's copies
+        // within `off`); beside the pole no line is waived.
+        for (top, chord, unbounded) in [(1.0, 1.0, true), (1.0, 1e-3, true), (0.0, 1.0, false)] {
             let off = 5e-8;
             let g = Grid::over_box(&round(off, top), uv, &spec(chord)).unwrap();
             let least = [3.0 * off / g.scale.0, off / g.scale.1];
             for (s, l) in g.apart.slopes.iter().zip(least) {
                 assert!(*s >= l, "{top} {chord}: {s} under {l}");
             }
-            assert_eq!(g.apart.twist.is_infinite(), merged, "{top} {chord}");
+            assert_eq!(g.apart.twist.is_infinite(), unbounded, "{top} {chord}");
             assert!(g.m.iter().all(|b| b.tilt > 0.0), "{top} {chord}");
         }
         // Equal rows are charged nothing.
@@ -2742,5 +2891,101 @@ mod tests {
         let g = Grid::over_box(&s, uv, &spec).unwrap();
         assert_eq!(g.us.first().copied(), Some(0.6), "{:?}", g.us);
         assert_eq!(g.us.last().copied(), Some(1.4), "{:?}", g.us);
+    }
+
+    /// A cylinder of radius 10 and height 5 whose sections are four rational quarter arcs on
+    /// double knots, with `bend` applied to each arc's middle control point and weight.
+    fn quarter_arcs(bend: impl Fn(usize, [f64; 2], f64) -> ([f64; 2], f64)) -> NurbsSurface<3> {
+        let (mut pts, mut ws) = (Vec::new(), Vec::new());
+        for k in 0..9 {
+            let a = core::f64::consts::FRAC_PI_4 * k as f64;
+            let (r, w) = if k % 2 == 1 {
+                (
+                    10.0 * core::f64::consts::SQRT_2,
+                    core::f64::consts::FRAC_1_SQRT_2,
+                )
+            } else {
+                (10.0, 1.0)
+            };
+            let (s, c) = scx_num::fmath::sin_cos(a);
+            let (xy, w) = if k % 2 == 1 {
+                bend(k / 2, [r * c, r * s], w)
+            } else {
+                ([r * c, r * s], w)
+            };
+            for z in [0.0, 5.0] {
+                pts.push([xy[0], xy[1], z]);
+                ws.push(w);
+            }
+        }
+        NurbsSurface::new(
+            KnotVector::new(
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(9, 2, pts).unwrap(),
+            Some(Net::new(9, 2, ws).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// The largest jump of `net`'s `u` partial across `u = at` over a few `v`.
+    fn sampled_jump(net: &NurbsSurface<3>, at: f64) -> f64 {
+        let mut most = 0.0_f64;
+        for i in 0..=8 {
+            let uv = [at, f64::from(i) / 8.0];
+            let below = net
+                .jet::<1>(uv, [Approach::Below, Approach::Above])
+                .unwrap();
+            let above = net
+                .jet::<1>(uv, [Approach::Above, Approach::Above])
+                .unwrap();
+            let (l, r) = (below.get(1, 0).unwrap(), above.get(1, 0).unwrap());
+            most = most.max(hypot(hypot(l[0] - r[0], l[1] - r[1]), l[2] - r[2]));
+        }
+        most
+    }
+
+    /// PF1817: a C0 knot line the surface is C1 across is no crease. The rational quarter
+    /// arcs of a circle on double knots (a sweep's sections) are C1 in their parameter: their
+    /// lines' jump bound is rounding, so none is a crease, and what they charge is a rounding
+    /// share of the chord. Arcs of another speed (a middle weight changed: G1 only) or bent
+    /// to a corner keep their lines as creases, and the bound holds the jump sampled from the
+    /// two one-sided partials either way.
+    #[test]
+    fn a_knot_line_the_surface_is_smooth_across_is_no_crease() {
+        let (lo, hi) = (Point2::new(0.0, 0.0), Point2::new(4.0, 1.0));
+        let round = quarter_arcs(|_, xy, w| (xy, w));
+        for at in [1.0, 2.0, 3.0] {
+            let j = kink(&round, ParamAxis::U, at).unwrap();
+            assert!(j < 1e-12, "{at}: {j}");
+        }
+        let (creases, gap, apart) = creases_of(&round, lo, hi, Some(MERGE * 0.01));
+        assert!(creases.is_empty(), "{creases:?}");
+        assert!(gap > 0.0 && gap < 1e-12, "{gap}");
+        assert!(
+            apart.slopes[0] < 1e-11 && apart.slopes[1] == 0.0,
+            "{apart:?}"
+        );
+        // No budget (a pole in the box): every line stays.
+        assert_eq!(creases_of(&round, lo, hi, None).0.len(), 3);
+        let slower = quarter_arcs(|k, xy, w| (xy, if k == 1 { 0.5 } else { w }));
+        let cornered = quarter_arcs(|k, xy, w| (if k == 2 { [xy[0] * 1.5, xy[1]] } else { xy }, w));
+        for (name, net) in [("slower", slower), ("cornered", cornered)] {
+            let (creases, gap, _) = creases_of(&net, lo, hi, Some(MERGE * 0.01));
+            assert_eq!(creases.len(), 3, "{name}");
+            assert_eq!(gap, 0.0, "{name}");
+            for at in [1.0, 2.0, 3.0] {
+                let (j, seen) = (
+                    kink(&net, ParamAxis::U, at).unwrap(),
+                    sampled_jump(&net, at),
+                );
+                assert!(j >= seen, "{name} {at}: bound {j} under {seen}");
+            }
+            let worst = [1.0, 2.0, 3.0].map(|at| sampled_jump(&net, at));
+            assert!(worst.iter().any(|&w| w > 1.0), "{name}: {worst:?}");
+        }
     }
 }
