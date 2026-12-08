@@ -61821,3 +61821,13 @@ Census of the open kernel-level ops rows (app-level rows deferred by OP4 left al
 - `solidcore_ops::face_surface::planar_tensor` -> replaced. Its kernel piece is `PlanarTensor::{of, parameter_curve, parameter_box}`. scx-brep has no in-place surface rewrite, by design: a builder writes the plane face directly. The one pin caller is SolidCraft's T-spline sheet builder, adapted at the swap (DC-516).
 - Tests: `sweep_screw::a_slanted_rod_screwed_is_refused_by_name` (ScrewFace, and the two ScrewCrosses parity cases), `a_slanted_rod_screwed_has_the_flux_volume` (ignored, PF2053; it checks the closed form against the pin's answer, then the build).
 - sampled: none. retries: none. slow-downs: none (no kernel code).
+
+
+## area ledger-fill-3 port slice 2 as built (12-06, area-ledger-fill3-2): PF1825, a family of one curve with held curves
+
+- **Mapping.** pin `build` with `nu = nv = 1` (one conditioned curve) and with `nv = 1` across conditioned u-curves -> `scx_make::patch::gordon::gordon_across_within` and `network`: across one v-curve the u-curves run whole, each turned as the one before. They are crossed all at ends or all partway (pin `network_params` with one crossing -> `gordon::crossed_once`, now shared with `lone`). The common parameter is their mean. pin `place_nodes` with one crossing partway -> `gordon::nodes` `[0, x, 1]` (`crossed_at` maps nodes to crossings). pin `lerp_between` -> the shift is constant before the first crossing as after the last. pin `Across` with a lone value and no derivatives (zero slope) -> constant across at degree 1 (`rows_across`, `pi`, the correction in `across::network_holds`). Held both ways with one curve a way stays refused (pin `ConditionsBothWays`).
+- **Answers** (pin probe on 303f928276):
+  - Built, same as the pin: held 1x1 line from the edge (at y = 0 or 3; also given as v) area 60; strength 2 area 60 (pin 59.9999063 by its fit); 1x1 S-curve either way, and 2x1 S with the held curve first or last, the S-sheet 68.2111208; 2x1 and 3x1 lines across, 60.
+  - Refused, same as the pin: G2 (`CurvatureOff`); a line before the edge (`MustStartOn`); opposite ends (`CrossOppositeEnds`); end and partway (`CrossEndAndPartway`); held inside (`ConditionInside`, scx `InnerHeld`).
+- **Tests.** Added `one_curve_across_a_held_curve_and_held_curves_across_one` (scx-surfacing bridge); helpers `s_back`, `on_s_sheet`, `on_rectangle` (the slice 1 test now uses them). Removed on purpose: the slice 1 assertion that held 1x1 is refused (`Curves{1,1}`); it now builds.
+- sampled: none new. retries: none. slow-downs: none (new work only for a family of one curve). solidcore bugs: none. pin-shape: none.
