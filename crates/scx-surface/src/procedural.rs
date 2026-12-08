@@ -67,7 +67,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::Curve;
-use scx_curve::arcs::Arcs;
+use scx_curve::arcs::{ArcTrig, Arcs};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -2207,16 +2207,36 @@ impl Procedural {
 /// truncated series in `u` to the jet's order: the generator is read once per `u`, and each
 /// `v` along it costs one product and one sum. The jet from it is [`Procedural::jet`]'s, bit
 /// for bit, since that reads its wall through this too.
+///
+/// The series are stored to the order the jet asks (a first-order jet in a series of total
+/// order 1, a second-order one in order 2), not to [`series::MAX`]: the work of each series
+/// operation grows with the storage, and reading the generator was most of the cost of a
+/// wall's mass (PF1689). A first-order line is seeded from the generator's own jet
+/// ([`DraftWall::column_first`]); a higher one reads the generator in a dual of series.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct WallLine {
-    g: Point3<series::Ser<f64>>,
-    w: Vec3<series::Ser<f64>>,
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one a line of samples, held on the stack while they are read: no allocation"
+)]
+pub(crate) enum WallLine {
+    /// Stored to total order 1 (a jet of order 0 or 1).
+    First(Line<2>),
+    /// Stored to total order 2.
+    Second(Line<3>),
+    /// Stored to [`series::MAX`].
+    Full(Line<{ series::MAX + 1 }>),
 }
 
-impl WallLine {
-    fn of<const D: usize>(wall: &DraftWall, u: f64, side: Approach) -> Self {
-        let order = D.min(series::MAX);
-        let u_ser = series::Ser::<f64>::variable(u, 1.0, 0, order);
+/// [`WallLine`]'s generator point and rise, as series stored to total order `W - 1`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Line<const W: usize> {
+    g: Point3<series::Ser<f64, W>>,
+    w: Vec3<series::Ser<f64, W>>,
+}
+
+impl<const W: usize> Line<W> {
+    fn of(wall: &DraftWall, u: f64, side: Approach, order: usize) -> Self {
+        let u_ser = series::Ser::<f64, W>::variable(u, 1.0, 0, order);
         let near = if side == Approach::Below {
             u.next_down()
         } else {
@@ -2226,9 +2246,8 @@ impl WallLine {
         Self { g, w }
     }
 
-    fn jet<const D: usize>(&self, wall: &DraftWall, v: f64) -> SurfaceJet<Vec3, D> {
-        let order = D.min(series::MAX);
-        let v = series::Ser::<f64>::variable(v, 1.0, 1, order);
+    fn jet<const D: usize>(&self, wall: &DraftWall, v: f64, order: usize) -> SurfaceJet<Vec3, D> {
+        let v = series::Ser::<f64, W>::variable(v, 1.0, 1, order);
         let p = wall.at(self.g, self.w, v);
         SurfaceJet::from_fn(|i, j| {
             if i + j > series::MAX {
@@ -2236,6 +2255,37 @@ impl WallLine {
             }
             Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
         })
+    }
+}
+
+impl WallLine {
+    fn of<const D: usize>(wall: &DraftWall, u: f64, side: Approach) -> Self {
+        let order = D.min(series::MAX);
+        match order {
+            0 | 1 => {
+                let (g, w) = wall.column_first(u, side);
+                Self::First(Line { g, w })
+            }
+            2 => Self::Second(Line::of(wall, u, side, order)),
+            _ => Self::Full(Line::of(wall, u, side, order)),
+        }
+    }
+
+    fn jet<const D: usize>(&self, wall: &DraftWall, v: f64) -> SurfaceJet<Vec3, D> {
+        let order = D.min(series::MAX);
+        match self {
+            Self::First(l) => {
+                let [p, su, sv] = wall.at_first(l.g, l.w, v);
+                SurfaceJet::from_fn(|i, j| match (i, j) {
+                    (0, 0) => p,
+                    (1, 0) => su,
+                    (0, 1) => sv,
+                    _ => Vec3::splat(f64::NAN),
+                })
+            }
+            Self::Second(l) => l.jet::<D>(wall, v, order),
+            Self::Full(l) => l.jet::<D>(wall, v, order),
+        }
     }
 }
 
@@ -2284,6 +2334,42 @@ impl Procedural {
                 motion: Motion::Screw(s),
                 ..
             }) => Some(screw_jet(s, u, side, g)),
+            _ => None,
+        }
+    }
+
+    /// The turn at `u` ([`TurnAt`]) for [`Procedural::jet_from_profile_at`]; `None` for a
+    /// kind with no profile jet, or a screw's order past what it keeps.
+    pub(crate) fn turn_at<const D: usize>(&self, u: f64, side: Approach) -> Option<TurnAt<D>> {
+        match &self.def {
+            Definition::Revolution(_) => Some(TurnAt::Revolution(TURN.trig::<D>(u, side))),
+            Definition::Sweep(Sweep {
+                motion: Motion::Screw(s),
+                ..
+            }) => s.turns(u, side, D).map(TurnAt::Screw),
+            _ => None,
+        }
+    }
+
+    /// [`Procedural::jet_from_profile`] at the `u` and side `turn` was read at
+    /// ([`Procedural::turn_at`]), bit for bit; `None` for a kind with no such profile, or a
+    /// turn of another kind.
+    pub(crate) fn jet_from_profile_at<const D: usize>(
+        &self,
+        turn: &TurnAt<D>,
+        g: &CurveJet<D>,
+    ) -> Option<SurfaceJet<Vec3, D>> {
+        match (&self.def, turn) {
+            (Definition::Revolution(r), TurnAt::Revolution(tu)) => {
+                Some(revolution_jet_at(r, tu, g))
+            }
+            (
+                Definition::Sweep(Sweep {
+                    motion: Motion::Screw(s),
+                    ..
+                }),
+                TurnAt::Screw(t),
+            ) => Some(screw_jet_with(s, g, |i, j, pj| s.partial_on(t, i, j, pj))),
             _ => None,
         }
     }
@@ -2835,8 +2921,16 @@ fn revolution_jet<const D: usize>(
     side: Approach,
     g: &CurveJet<D>,
 ) -> SurfaceJet<Vec3, D> {
+    revolution_jet_at(r, &TURN.trig::<D>(u, side), g)
+}
+
+/// [`revolution_jet`] from the turn's trig at `u`, read once.
+fn revolution_jet_at<const D: usize>(
+    r: &Revolution,
+    tu: &ArcTrig<D>,
+    g: &CurveJet<D>,
+) -> SurfaceJet<Vec3, D> {
     let zero = Vec3::splat(0.0);
-    let tu = TURN.trig::<D>(u, side);
     let z = r.axis.as_vec();
     let w0 = g.point - r.origin;
     SurfaceJet::from_fn(|i, j| {
@@ -2863,14 +2957,37 @@ fn screw_jet<const D: usize>(
     side: Approach,
     g: &CurveJet<D>,
 ) -> SurfaceJet<Vec3, D> {
+    screw_jet_with(s, g, |i, j, pj| s.partial(u, side, i, j, pj))
+}
+
+/// [`screw_jet`] with the term `S^(i, j)` from `P^(j)` read by `partial`.
+fn screw_jet_with<const D: usize>(
+    s: &Screw,
+    g: &CurveJet<D>,
+    partial: impl Fn(usize, usize, Vec3) -> Vec3,
+) -> SurfaceJet<Vec3, D> {
     let zero = Vec3::splat(0.0);
     SurfaceJet::from_fn(|i, j| {
         let pj = match j.checked_sub(1) {
             None => g.point - s.origin(),
             Some(k) => g.d.get(k).copied().unwrap_or(zero),
         };
-        s.partial(u, side, i, j, pj)
+        partial(i, j, pj)
     })
+}
+
+/// A turned kind's turn at one `u`, read once for a run of samples there
+/// ([`Procedural::turn_at`]): a revolution's trig, a screw's `u` derivatives.
+#[derive(Debug, Clone, Copy)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one a line of samples, held on the stack while they are read: no allocation"
+)]
+pub(crate) enum TurnAt<const D: usize> {
+    /// A revolution's.
+    Revolution(ArcTrig<D>),
+    /// A screw sweep's.
+    Screw(screw::Turns),
 }
 
 #[cfg(test)]
@@ -3532,6 +3649,55 @@ mod tests {
             ),
         );
         vec![a, b, coil]
+    }
+
+    /// Along an iso-`u` line a screw sweep's turn is read once (PF1689: a coil's mass read a
+    /// tangent, a sine and cosine and an arctangent at every inner sample), and a
+    /// revolution's trig: every jet from the line is the surface's own to the bit, to the
+    /// first and the second order, at the stations from either side and between them, with
+    /// a law and without.
+    #[test]
+    fn an_iso_u_line_reads_a_turned_kinds_jet_bit_for_bit() {
+        fn check<const D: usize>(p: &Procedural, us: &[f64]) -> usize {
+            let sides = [Approach::Below, Approach::Above];
+            let surface = Surface::Procedural(Arc::new(p.clone()));
+            let mut jets = surface.jets::<D>();
+            let mut n = 0;
+            for &u in us {
+                for su in sides {
+                    let mut line = jets.iso_u(u, su);
+                    for v in [0.0, 0.3, 0.5, 1.0] {
+                        for sv in sides {
+                            let got = line.jet(v, sv);
+                            let want = p.jet::<D>(Point2::new(u, v), [su, sv]);
+                            for i in 0..=D {
+                                for j in 0..=D - i {
+                                    let (g, w) = (got.get(i, j).unwrap(), want.get(i, j).unwrap());
+                                    assert_eq!(
+                                        [g.x, g.y, g.z].map(f64::to_bits),
+                                        [w.x, w.y, w.z].map(f64::to_bits),
+                                        "({u}, {v}) {su:?} {sv:?} ({i}, {j})"
+                                    );
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            n
+        }
+        let mut n = 0;
+        for p in sweeps() {
+            let m = the_screw(&p);
+            let mut us: Vec<f64> = m.stations().to_vec();
+            let turn = m.turn();
+            us.extend([0.37, 0.61].map(|f| turn.min() + f * (turn.max() - turn.min())));
+            n += check::<1>(&p, &us) + check::<2>(&p, &us);
+        }
+        let r = rev(&bezier(), ext(0.0, 1.0));
+        n += check::<1>(&r, &[0.0, 0.25, 0.4, 1.0]) + check::<2>(&r, &[0.0, 0.25, 0.4, 1.0]);
+        assert!(n > 1000, "{n}");
     }
 
     /// The screw of a point is the helix, and of a line along the axis the cylinder: on the
