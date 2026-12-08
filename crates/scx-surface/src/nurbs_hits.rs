@@ -54,11 +54,15 @@
 //!   that leaves the surface's extent marks an edge. A foot box wholly within the coincidence
 //!   of a side of the extent, read in the uv ([`crate::no_width`]), is kept as on the side,
 //!   not dropped as past it (row PF2008): an arc tangent to the surface along the extent's
-//!   edge line is found whichever way its feet round across the side. The edge mark stays
-//!   the extent's own: where the feet lie on the side the touch reads as an overlap about it
-//!   (an edge rule from the foot's motion across the side is PF2048). A curve lying along
-//!   the patch's edge within `tol` stops being cut where `|delta|` plus its feet's reach
-//!   past the patch is within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
+//!   edge line is found whichever way its feet round across the side. A run with a possible
+//!   turning point whose feet stay on the side line, and that reaches neither the curve's
+//!   end, nor a crease, nor past the side (a stretch's feet past the side's coincidence, or
+//!   the next piece of `t` dropped for feet past it) at either end, is a touch along the edge
+//!   line: read as one, not as an overlap about it (row PF2048). A run that does reach one of
+//!   those at one end lies along the edge line to there, and its feet on the side end it at
+//!   the edge at the other too. A curve lying along the patch's edge within `tol` stops being
+//!   cut where `|delta|` plus its feet's reach past the patch is within `tol`, else at the
+//!   floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
@@ -958,11 +962,32 @@ struct Stretch {
     /// A `t` and a `uv` near the foot there.
     at: f64,
     uv: Point2,
-    /// Its feet reach past the surface's extent.
-    edge: bool,
+    /// Where its feet reach against the surface's extent.
+    feet: Feet,
     /// Its feet reach a crease of the surface inside the extent: a knot line where the
     /// surface is only C0 by its knots ([`Search::at_crease`]).
     crease: bool,
+}
+
+/// Where a stretch's feet reach against the surface's extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feet {
+    /// Within the extent.
+    Inside,
+    /// Past the extent only within the coincidence of a side, read in the uv
+    /// ([`Search::on_clip`]): they lie on the side line, so the curve has not left the extent
+    /// there. A run of such stretches that reaches nothing else at either end is a touch
+    /// along the edge line, not an overlap (row PF2048, [`Search::answer`]).
+    OnSide,
+    /// Past the extent.
+    Past,
+}
+
+impl Stretch {
+    /// Its feet reach past the surface's extent (on a side line or beyond).
+    fn edge(&self) -> bool {
+        self.feet != Feet::Inside
+    }
 }
 
 /// The surface and patch enclosed over a box, for Krawczyk on `F = S - C`.
@@ -1011,6 +1036,10 @@ struct Search<'a> {
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
+    /// The pieces of `t` dropped because their feet lie wholly past a side of the extent,
+    /// beyond its coincidence ([`Search::feet`]): a run whose end touches one leaves the
+    /// extent there (row PF2048).
+    exits: Vec<Ivl>,
     /// The pieces kept so far whose feet left their patch ([`ALONG_PIECES`]).
     along: u32,
     /// The coincidence in the uv over each job's clip ([`no_width::slack`]): a foot within it
@@ -1108,6 +1137,7 @@ impl<'a> Search<'a> {
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
+            exits: Vec::new(),
             along: 0,
         })
     }
@@ -1850,7 +1880,7 @@ impl<'a> Search<'a> {
             near: 0.0,
             at: s,
             uv,
-            edge: false,
+            feet: Feet::Inside,
             crease: false,
         });
         true
@@ -1935,7 +1965,7 @@ impl<'a> Search<'a> {
             near: 0.0,
             at,
             uv,
-            edge: false,
+            feet: Feet::Inside,
             crease: false,
         });
         true
@@ -1976,7 +2006,7 @@ impl<'a> Search<'a> {
             near: 0.0,
             at: t,
             uv,
-            edge: false,
+            feet: Feet::Inside,
             crease,
         });
     }
@@ -2016,6 +2046,9 @@ impl<'a> Search<'a> {
             // coincidence of an extent side (on the side, PF2008); one that only reaches
             // into that band may lie past it and is dropped, as before.
             if !meets(&k, &job.clip) && !within(&k, &self.on_clip(job, job.clip)) {
+                if self.past_side(&k, &self.on_clip(job, self.clip)) {
+                    self.exits.push(t);
+                }
                 continue;
             }
             let tm = t.mid();
@@ -2039,11 +2072,17 @@ impl<'a> Search<'a> {
                 stack.push((lo, sub));
                 continue;
             }
-            let edge = !within(&k, &self.clip);
+            let feet = if within(&k, &self.clip) {
+                Feet::Inside
+            } else if within(&k, &self.on_clip(job, self.clip)) {
+                Feet::OnSide
+            } else {
+                Feet::Past
+            };
             let crease = self.at_crease(k);
             let uv = Point2::new(km[0].mid(), km[1].mid());
             if excludes_zero(slope) {
-                self.monotone(job, y, t, k, slope, (edge, crease), budget)?;
+                self.monotone(job, y, t, k, slope, (feet, crease), budget)?;
                 continue;
             }
             let near_all = delta.lo >= -self.tol && delta.hi <= self.tol;
@@ -2061,7 +2100,7 @@ impl<'a> Search<'a> {
                     near: dm.mig(),
                     at: tm,
                     uv,
-                    edge,
+                    feet,
                     crease,
                 });
                 continue;
@@ -2269,7 +2308,7 @@ impl<'a> Search<'a> {
         t: Ivl,
         k: [Ivl; 2],
         slope: Ivl,
-        (edge, crease): (bool, bool),
+        (feet, crease): (Feet, bool),
         budget: &mut Budget,
     ) -> Result<(), Halt> {
         let hint = k.map(Ivl::mid);
@@ -2310,7 +2349,7 @@ impl<'a> Search<'a> {
             near: dlo.mig().min(dhi.mig()),
             at: 0.5 * (a + b),
             uv: Point2::new(hint[0], hint[1]),
-            edge,
+            feet,
             crease,
         });
         Ok(())
@@ -2448,14 +2487,22 @@ impl<'a> Search<'a> {
             // How the run ends on one side: at the curve's end or the extent's edge, at a
             // crease (the surface turning away: the overlap ends at the crossing found there,
             // else at the crease's stretch), or neither.
-            let side = |at_lo: bool| -> Option<Option<f64>> {
+            // `on_side`: whether a stretch whose feet lie on a side line within its
+            // coincidence ends the run at the edge, as every edge stretch does; else only
+            // feet past the side's coincidence or an exit do (PF2048, below).
+            let side = |at_lo: bool, on_side: bool| -> Option<Option<f64>> {
                 let bound = if at_lo { lo } else { hi };
                 let end = !self.closed && reaches(run, at_lo);
                 let last = || {
                     run.iter()
                         .filter(move |s| if at_lo { s.lo <= bound } else { s.hi >= bound })
                 };
-                if end || last().any(|s| s.edge) {
+                let edge = if on_side {
+                    last().any(Stretch::edge)
+                } else {
+                    last().any(|s| s.feet == Feet::Past) || self.exits_at(bound, at_lo)
+                };
+                if end || edge {
                     return Some(None);
                 }
                 if !last().any(|s| s.crease) {
@@ -2478,7 +2525,17 @@ impl<'a> Search<'a> {
                 let t2 = t + TAU;
                 (lo..=hi).contains(&t) || (wraps && (lo..=hi).contains(&t2))
             };
-            let (s_lo, s_hi) = (side(true), side(false));
+            // A run with a possible turning point whose feet lie on a side line of the extent
+            // within its coincidence and that reaches neither the curve's end, nor past the
+            // side, nor a crease at either end is a touch along the edge line, not an overlap (row PF2048: an arc tangent
+            // to a wall along its bottom edge line). One that leaves the extent or ends at a
+            // crease at one end runs along the edge line to there, and its feet on the side
+            // line end it at the edge at the other end too, as before (PF1793: a round's
+            // profile edge lying along a face's side from its corner).
+            let (s_lo, s_hi) = match (side(true, false), side(false, false)) {
+                (None, None) if run.iter().any(|s| s.turning) => (None, None),
+                _ => (side(true, true), side(false, true)),
+            };
             if whole
                 || (s_lo.is_some() && s_hi.is_some() && !self.only_a_crossing(run, &roots, inside))
             {
@@ -2512,7 +2569,7 @@ impl<'a> Search<'a> {
             let any = roots.iter().any(|r| inside(r.t));
             if !any {
                 let open_end = !self.closed && (reaches(run, true) || reaches(run, false));
-                let edge = run.iter().any(|s| s.edge);
+                let edge = run.iter().any(Stretch::edge);
                 if open_end && !edge {
                     let t = if reaches(run, true) { lo_end } else { hi_end };
                     if let Some(r) = run.first() {
@@ -2532,6 +2589,42 @@ impl<'a> Search<'a> {
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
         Ok(hits)
+    }
+
+    /// Whether the feet `k` reach past a side of `grown` (the extent with its sides'
+    /// coincidence) that is no seam: past a side where the surface closes on itself
+    /// ([`Self::seams`], the clip's side on the domain's end) the feet are on the surface
+    /// across the seam, and the curve has not left it.
+    fn past_side(&self, k: &[Ivl; 2], grown: &[Ivl; 2]) -> bool {
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        (0..2).any(|a| {
+            let (Some(x), Some(g), Some(c), Some(e)) =
+                (k.get(a), grown.get(a), self.clip.get(a), ends.get(a))
+            else {
+                return false;
+            };
+            let seam = self.seams.get(a).copied().flatten().is_some();
+            (x.lo < g.lo && !(seam && c.lo <= e.min()))
+                || (x.hi > g.hi && !(seam && c.hi >= e.max()))
+        })
+    }
+
+    /// Whether a run whose low (`at_lo`) or high end is `bound` goes on past a side of the
+    /// extent there: a piece of `t` whose feet lie wholly past the side ([`Search::exits`])
+    /// starts (or ends) where the run ends. A run whose feet lie on the side line within its
+    /// coincidence and that ends because the curve turns away from the surface touches none:
+    /// an arc tangent to a wall along its bottom edge line is one touch, not an overlap about
+    /// it (row PF2048). A closed curve's run read across its start is also tried a turn back.
+    fn exits_at(&self, bound: f64, at_lo: bool) -> bool {
+        let touch = TOUCH_REL * (bound.abs() + 1.0);
+        let meets_end = |b: f64| {
+            self.exits.iter().any(|e| {
+                let end = if at_lo { e.hi } else { e.lo };
+                (end - b).abs() <= touch || (e.lo <= b && b <= e.hi)
+            })
+        };
+        meets_end(bound) || (self.closed && meets_end(bound - TAU))
     }
 
     /// Whether a run that reaches the curve's ends or the extent's edge on both sides is no
