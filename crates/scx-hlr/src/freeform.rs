@@ -23,7 +23,7 @@
 //! Bernstein form: the quotient has the same zeros inside the cell and the edge is no
 //! longer a zero.
 //!
-//! **Subdivision.** The trace is `scx-ssi`'s zero-set trace ([`trace_zeros`], the core of its
+//! **Subdivision.** The trace is `scx-ssi`'s zero-set trace ([`trace_zeros_on_rim`], the core of its
 //! field path). Each cell's square is classified:
 //!
 //! - every coefficient of `g` past its bound and of one sign: no silhouette there (the
@@ -32,7 +32,12 @@
 //!   ([`Refusal::EdgeOn`]), unless the whole surface was first proved an extrusion along the
 //!   sight (below);
 //! - an edge of the square on the face's parameter rim within the bound: the silhouette may
-//!   run along the rim, refused ([`Refusal::AlongEdge`]);
+//!   run along the rim. Where the field is strictly monotone along the edge, or crosses it
+//!   only at simple zeros more than the accuracy apart, the silhouette crosses the rim and
+//!   the square goes on. Where the quotient off the edge is strictly signed and bounds every
+//!   zero of the square within an eighth of the accuracy of the edge (research 73 §34, as
+//!   the field path), the square is a rim span; otherwise it is refused
+//!   ([`Refusal::AlongEdge`]);
 //! - `g_t` (or `g_s`) of one sign: at most one root on each column (row), a graph square;
 //! - otherwise split in four, down to a square smaller than a sixty-fourth of the accuracy,
 //!   where it is refused ([`Refusal::Unresolved`]).
@@ -63,6 +68,15 @@
 //! of a boundary point of the face, so it has no silhouette beyond its own edges
 //! ([`along_sight`]); as the analytic path's cylinder seen along its axis, none is returned.
 //!
+//! **Rim runs.** A rim span's zeros lie within an eighth of the accuracy of the rim
+//! isocurve. On a face, that is no silhouette of its own only where the rim is the face's
+//! drawn edge: the span must be covered by pcurves of edges the face uses once, drawn (not a
+//! seam, not between two faces of one surface), each lying on the rim's isocurve. The
+//! silhouette there is then the edge, within the span's strip, and is drawn as the edge. A
+//! span not so covered (the face's region leaves its box's rim there, or the edge is not
+//! drawn) is refused ([`Refusal::AlongEdge`]); over a bare surface
+//! ([`trace_silhouettes`]) every span is.
+//!
 //! **Completeness.** Every square is dropped by its sign or traced, so no piece of the
 //! silhouette is missed, however small; there is no sampling grid.
 
@@ -82,7 +96,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_ssi::general::{Interrupted, StallWhy, ZeroChain, trace_zeros};
+use scx_ssi::general::{Interrupted, StallWhy, ZeroChain, ZeroRim, trace_zeros_on_rim};
 use scx_surface::Surface;
 
 use crate::error::HlrError;
@@ -255,6 +269,51 @@ pub fn trace_silhouettes(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Vec<TracedSilhouette>, Refused>, HlrError> {
+    Ok(
+        trace_on_rim(surface, over, sight, accuracy, budget, stop)?.and_then(|t| {
+            match t.rims.first() {
+                // Over a bare surface no edge draws the rim.
+                Some(r) => Err(Refused {
+                    why: Refusal::AlongEdge,
+                    at: surface.point(rim_mid(over, r)),
+                }),
+                None => Ok(t.curves),
+            }
+        }),
+    )
+}
+
+/// A trace whose silhouette may run along the rim of the traced parameters: the curves, and
+/// the spans of the rim along which the silhouette runs ([`trace_zeros_on_rim`]), each of
+/// whose zeros lies within an eighth of the accuracy (in space) of the rim isocurve of the
+/// extent asked for (or within a sixty-fourth more, where a rim strip thinner than that was
+/// left out and the trace's rim is the knot inside it).
+pub(crate) struct OnRim {
+    pub(crate) curves: Vec<TracedSilhouette>,
+    pub(crate) rims: Vec<ZeroRim>,
+}
+
+/// The middle of the rim span `r` on the side of `over`.
+fn rim_mid(over: &Extent2d, r: &ZeroRim) -> Point2 {
+    let fixed = r.side.fixed_on(over);
+    let mid = 0.5 * (r.along.min() + r.along.max());
+    if r.side.is_u() {
+        Point2::new(fixed, mid)
+    } else {
+        Point2::new(mid, fixed)
+    }
+}
+
+/// [`trace_silhouettes`] with the silhouette's runs along the rim answered as rim spans
+/// ([`OnRim`]), which are the caller's to answer.
+pub(crate) fn trace_on_rim(
+    surface: &Surface,
+    over: &Extent2d,
+    sight: UnitVec3,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<OnRim, Refused>, HlrError> {
     let refused = |why, at| Ok(Err(Refused { why, at }));
     let Ok(whole) = surface.to_nurbs(over) else {
         return refused(Refusal::NoForm, surface.point(over.mid()));
@@ -262,7 +321,10 @@ pub fn trace_silhouettes(
     let floor = accuracy.length().mm() / 64.0;
     // An extrusion along the sight has no silhouette beyond its edges (module docs).
     if along_sight(&whole, *sight, floor) {
-        return Ok(Ok(Vec::new()));
+        return Ok(Ok(OnRim {
+            curves: Vec::new(),
+            rims: Vec::new(),
+        }));
     }
     let mut us = breaks(&whole, ParamAxis::U, over.x_min(), over.x_max());
     let mut vs = breaks(&whole, ParamAxis::V, over.y_min(), over.y_max());
@@ -294,8 +356,8 @@ pub fn trace_silhouettes(
             cells.push((uv, g));
         }
     }
-    let chains = match trace_zeros(surface, over, cells, accuracy.length(), budget, stop) {
-        Ok(Ok(c)) => c,
+    let traced = match trace_zeros_on_rim(surface, over, cells, accuracy.length(), budget, stop) {
+        Ok(Ok(t)) => t,
         Ok(Err(stall)) => {
             let why = match stall.why {
                 StallWhy::EdgeOn => Refusal::EdgeOn,
@@ -308,10 +370,14 @@ pub fn trace_silhouettes(
         Err(Interrupted::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
         Err(Interrupted::Stopped) => return Err(HlrError::Stopped),
     };
-    Ok(Ok(chains
-        .into_iter()
-        .filter_map(|chain| output(surface, chain))
-        .collect()))
+    Ok(Ok(OnRim {
+        curves: traced
+            .chains
+            .into_iter()
+            .filter_map(|chain| output(surface, chain))
+            .collect(),
+        rims: traced.rims,
+    }))
 }
 
 /// Whether `n` is proved an extrusion along the sight `d` (unit) within `floor`: its rulings
@@ -842,7 +908,7 @@ impl Run<'_, '_> {
         let Some(over) = uv.intersect(n.domain()) else {
             return Ok(Err(Why::Freeform));
         };
-        let traced = match trace_silhouettes(
+        let traced = match trace_on_rim(
             face.surface(),
             &over,
             view.d(),
@@ -853,6 +919,17 @@ impl Run<'_, '_> {
             Ok(t) => t,
             Err(r) => return Ok(Err(Why::Refused(r.why))),
         };
+        // A run along the rim is the face's own edge, drawn anyway, only where the rim is
+        // proved to be that edge (module docs, rim runs).
+        let floor = tol.recognition().length().mm() / 64.0;
+        if !traced
+            .rims
+            .iter()
+            .all(|r| rim_is_drawn_edge(face, &over, r, floor))
+        {
+            return Ok(Err(Why::Refused(Refusal::AlongEdge)));
+        }
+        let traced = traced.curves;
         let bounds = boundary(face);
         let d = view.d().as_vec();
         let mut out = Vec::with_capacity(traced.len());
@@ -1260,6 +1337,90 @@ fn add_meet(meets: &mut Vec<EdgeMeet>, edge: EdgeId, at: Option<f64>, span: Exte
     {
         meets.push(EdgeMeet { edge, t });
     }
+}
+
+/// Whether the rim span `r` on the side of `over` (the face's uv box within its surface's
+/// domain) is covered by drawn edges of `face` lying along that side, within `floor` (the
+/// trace's floor, a sixty-fourth of the accuracy) in space: edges the face uses once,
+/// drawn ([`crate::visibility::drawn_between`]), each pcurve running along the side's
+/// isocurve (a line through its two ends, or a NURBS pcurve with positive weights, which
+/// lies in its control points' hull), together reaching over the span.
+///
+/// The face's box is its pcurves' enclosure, rounded outward, so the side lies a few
+/// roundings off the pcurve: the largest gap across, from the pcurve's points to the side,
+/// times the bound of the surface's partial across ([`ZeroRim::speed`]), is how far the
+/// side's isocurve lies from the edge in space, and must be within `floor`; so must each
+/// stretch of the span no pcurve reaches (at its ends, the same rounding), times the partial
+/// along. A pcurve covers at least the stretch between its two ends, as it runs along the
+/// side continuously.
+///
+/// Then every zero in the span's squares lies within the span's strip (an eighth of the
+/// accuracy) and three `floor`s (the gaps across and along, and a thin rim strip left out
+/// of the trace) of the edge, within a quarter of the accuracy: the silhouette there is
+/// drawn as the edge, so
+/// it adds no curve. Otherwise (the face's region leaves its box's rim there, or the edge
+/// is not drawn: a seam, or between two faces of one surface) it is refused as before.
+fn rim_is_drawn_edge(face: scx_brep::Face<'_>, over: &Extent2d, r: &ZeroRim, floor: f64) -> bool {
+    use scx_num::interval::Ivl;
+    let fixed = r.side.fixed_on(over);
+    let u = r.side.is_u();
+    let across = |p: Point2| if u { p.x } else { p.y };
+    let along = |p: Point2| if u { p.y } else { p.x };
+    let [su, sv] = r.speed;
+    let (speed_across, speed_along) = if u { (su, sv) } else { (sv, su) };
+    // Whether a parameter gap `g` is within `floor` in space at `speed`.
+    let small = |g: f64, speed: f64| (Ivl::from(g.abs()) * Ivl::from(speed)).hi <= floor;
+    let mut count: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for w in face.uses() {
+        *count.entry(w.edge().id()).or_insert(0) += 1;
+    }
+    let mut covered: Vec<(f64, f64)> = Vec::new();
+    for w in face.uses() {
+        let edge = w.edge();
+        if count.get(&edge.id()) != Some(&1) {
+            continue;
+        }
+        let around: Vec<scx_brep::Face<'_>> = edge.uses().map(scx_brep::Use::face).collect();
+        if !crate::visibility::drawn_between(&around) {
+            continue;
+        }
+        let scx_brep::UseGeom::Pcurve { curve, interval } = w.geom() else {
+            continue;
+        };
+        let near = |p: Point2| {
+            small(
+                (Ivl::from(across(p)) - Ivl::from(fixed)).mag(),
+                speed_across,
+            )
+        };
+        let lies = match curve {
+            Curve2::Line(_) => [interval.min(), interval.max()]
+                .into_iter()
+                .all(|t| near(curve.point(t))),
+            Curve2::Nurbs(n) => {
+                n.weights()
+                    .is_none_or(|ws| ws.iter().all(|&x| x > 0.0 && x.is_finite()))
+                    && n.points().iter().all(|&[x, y]| near(Point2::new(x, y)))
+            }
+            _ => false,
+        };
+        if lies {
+            let (a, b) = (
+                along(curve.point(interval.min())),
+                along(curve.point(interval.max())),
+            );
+            covered.push((a.min(b), a.max(b)));
+        }
+    }
+    covered.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut reach = r.along.min();
+    for (a, b) in covered {
+        if a > reach && !small(a - reach, speed_along) {
+            return false;
+        }
+        reach = reach.max(b);
+    }
+    reach >= r.along.max() || small(r.along.max() - reach, speed_along)
 }
 
 /// The face's boundary in uv: each pcurve of an edge it uses once, as segments when a line
