@@ -10,6 +10,8 @@
 //! screen space ([`BoundsIndex`]), the projected nearest points of a segment or curve, and
 //! the rays and biases that decide whether a picked point is visible.
 
+pub mod native_face;
+
 use crate::curves::PinUnit as _;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
