@@ -690,7 +690,7 @@ pub(crate) fn replace_open(
     // (the pin's `clear_sphere_poles`); the placement is kept.
     let placed = crate::seams::poles::clear(body, with, &replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = match crate::seams::clear(body, &replaced, cx) {
+    let (done, touched) = match crate::seams::clear(body, with, &replaced, cx) {
         None => replace_parting(body, with, &mut known, cx)?,
         Some(cleared) => {
             let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
@@ -3871,7 +3871,7 @@ fn nearest_piece(
 }
 
 /// A direction's working range over feet from `lo` to `hi`, grown by `m`.
-fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d> {
+pub(crate) fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d> {
     match d {
         ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
         ParamDomain::Bounded(e) => Some(e),

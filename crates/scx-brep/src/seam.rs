@@ -1284,6 +1284,17 @@ pub fn seam_room_beside(body: &Brep, face: FaceId, band: &Hull) -> Result<SeamRo
     room_beside(body, face, &Region::Features, band)
 }
 
+/// [`seam_room`] of [`Region::Loops`], clear as well of `band`, a hull built on the face's
+/// [`seam_frame`]: a stretch of the face a caller is about to cut away (a replacement's lens,
+/// where a moved face passes the face's far rim). The gap is the widest that is clear of both.
+///
+/// # Errors
+///
+/// As [`seam_room`].
+pub fn seam_room_clear_of(body: &Brep, face: FaceId, band: &Hull) -> Result<SeamRoom, SeamError> {
+    room_beside(body, face, &Region::Loops, band)
+}
+
 /// [`seam_room`]; `band` ([`seam_room_beside`]) is read for a region of the face's own only.
 fn room_beside(
     body: &Brep,
