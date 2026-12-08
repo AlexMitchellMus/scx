@@ -94,9 +94,9 @@ pub enum RegionBooleanError {
     TouchAtResolution,
     /// A traced loop touches itself, or a hole its outer loop, at a point (a disc tangent
     /// inside a square's side leaves the square less the disc pinched at the touch): the
-    /// outline is decided, but a region holds no such loop. An operand with a pinch
-    /// (`Region::with_pinches`) is refused the same way: the arrangement does not take one
-    /// yet.
+    /// outline is decided, but a region holds no such loop. (The Boolean arranges an
+    /// operand with a pinch, `Region::with_pinches`, and keeps a result's pinch where it is
+    /// an operand's; any other it answers [`RegionBooleanError::Undecided`].)
     Pinched,
 }
 
@@ -174,6 +174,12 @@ pub const CHORDED: Basis = Basis::Sampled {
 /// union. An empty answer is an empty list. The answer's order follows the boundaries'
 /// order, so it is deterministic. Work is a budget unit per pair of atoms crossed, as
 /// [`crossings`] counts it.
+///
+/// An operand may have pinches ([`Region::with_pinches`]: a hole touching the outer loop or
+/// another hole at one point), as the pin's operands may be loops passing a point twice
+/// (`p2::join_touching_loops`). A result's loops meeting at such a pinch are kept as a
+/// pinched region, or as regions touching there; a result's loop passing any other point
+/// twice is undecided, as before.
 ///
 /// # Errors
 ///
@@ -263,10 +269,15 @@ fn arrange_boolean(
     stop: &Stop,
     ask: Ask,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
-    // an operand with a pinch (`Region::with_pinches`) is not arranged yet
-    if a.iter().chain(b).any(|r| !r.pinches().is_empty()) {
-        return Err(RegionBooleanError::Pinched);
-    }
+    // The operands' pinches (`Region::with_pinches`): the pin joins each into one loop
+    // passing it twice (`p2::join_touching_loops`) and arranges that.
+    let mut given: Vec<Point2> = a
+        .iter()
+        .chain(b)
+        .flat_map(|r| r.pinches().iter().copied())
+        .collect();
+    given.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    given.dedup();
     let chord = ask != Ask::Exact;
     let tracked = ask == Ask::Sources;
     let general = a.iter().chain(b).any(|r| {
@@ -317,15 +328,25 @@ fn arrange_boolean(
     let arrangement = arrange(&atoms, &cuts, &sides, res, table.len())?;
     let kept = select(&arrangement, op);
     let loops = trace(&kept, Touches::Crossings, res.zone().mm(), &|_, _| None)?;
-    // A pinch here is a meet within the resolution the crossings found: undecided, as
-    // before profiles learnt touches.
+    // A loop passing a vertex twice is cut there only at an operand's pinch, where the
+    // operand's loops already meet exactly. Any other is a meet within the resolution the
+    // crossings found: undecided, as before profiles learnt touches.
+    let loops = if given.is_empty() {
+        loops
+    } else {
+        let (split, repeats) = split_at_repeats(loops);
+        if !repeats.iter().all(|p| given.contains(p)) {
+            return Err(RegionBooleanError::Undecided);
+        }
+        split
+    };
     let built = regions(
         &loops,
         &single_exits(&kept),
         Unplaced::Refuse,
         Touches::Crossings,
         res,
-        &|segs, _, _| {
+        &|segs, _, breaks| {
             let segs = seamed(segs, a, b);
             if origins.is_empty() {
                 Restored {
@@ -333,10 +354,10 @@ fn arrange_boolean(
                     from: None,
                 }
             } else {
-                exact_loop_on(&segs, &origins, res.zone().mm(), &[])
+                exact_loop_on(&segs, &origins, res.zone().mm(), breaks)
             }
         },
-        &[],
+        &given,
     )
     .map_err(|e| match e {
         RegionBooleanError::Pinched => RegionBooleanError::Undecided,
@@ -542,7 +563,12 @@ fn chorded_region(
     };
     let outer = flat(r.outer().segments());
     let holes = r.holes().iter().map(|h| flat(h.segments())).collect();
-    Region::new(outer, holes, res).map_err(|_| RegionBooleanError::Undecided)
+    if r.pinches().is_empty() {
+        Region::new(outer, holes, res)
+    } else {
+        Region::with_pinches(outer, holes, res)
+    }
+    .map_err(|_| RegionBooleanError::Undecided)
 }
 
 /// Whether `a` and `b` share area: their [`boolean_chorded`] intersection at `res` is not empty.
@@ -2265,6 +2291,7 @@ pub(crate) fn ring(
     through: &BTreeSet<usize>,
     touches: Touches,
     zone: f64,
+    pinched: &[Point2],
 ) -> Result<Ring, RegionBooleanError> {
     let defect = || RegionBooleanError::Defect;
     let n = lp.len();
@@ -2290,12 +2317,14 @@ pub(crate) fn ring(
     let tracked = lp.iter().any(|k| !k.srcs.is_empty());
     // One curve all the way round: a whole circle. With decided touches (profiles), also one
     // broken only where it meets another curve at one point; the region boolean keeps such a
-    // loop as before (a degenerate arc, so undecided).
-    let Some(first) = joined
-        .iter()
-        .position(|j| !j)
-        .filter(|_| touches == Touches::Crossings || joined.iter().filter(|j| !**j).count() > 1)
-    else {
+    // loop as before (a degenerate arc, so undecided), but where that point is one of an
+    // operand's pinches (`pinched`), where the operand's own circle met it.
+    let one_break = |i: usize| {
+        joined.iter().filter(|j| !**j).count() == 1
+            && (touches == Touches::Decided
+                || lp.get(i).is_some_and(|k| pinched.contains(&k.from.at)))
+    };
+    let Some(first) = joined.iter().position(|j| !j).filter(|&i| !one_break(i)) else {
         let (segs, provs) = match lp.first().map(|k| k.geo) {
             Some(Geo::Arc { c, r, ccw }) => {
                 let sense = if ccw { Sense::Forward } else { Sense::Reversed };
@@ -2457,7 +2486,7 @@ pub(crate) fn regions(
     let zone = res.zone().mm();
     let rings = loops
         .iter()
-        .map(|lp| ring(lp, through, touches, zone))
+        .map(|lp| ring(lp, through, touches, zone, pinched))
         .collect::<Result<Vec<_>, _>>()?;
     let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
     let has_holes = !holes.is_empty();
