@@ -354,6 +354,19 @@ pub enum InsertError {
         /// Why.
         cause: scx_brep::seam::SeamError,
     },
+    /// The round between two plane faces that only touch at a vertex of the chain was not cut
+    /// ahead of the chain's rounds (row `PF2082`, the pin's `touching_faces_first` and its
+    /// `CornerUnsupported` there): the cut would take other material, or did not finish.
+    /// The corner is not rounded another way: rounded together, the four rounds meet there in
+    /// a corner no rolling ball makes.
+    Touching {
+        /// The vertex the faces touch at.
+        vertex: VertexId,
+        /// Its point.
+        at: Point3,
+        /// Why.
+        cause: crate::touching_faces::TouchingError,
+    },
     /// A corner no builder here takes: a join onto a cliff other than a plane cliff
     /// (`BL12`), an end that runs out or
     /// a smooth end with no plane cap (`BL10`), or an end the geometry left to the corner step at a
@@ -782,6 +795,7 @@ impl InsertError {
             Self::Flatten { cause, .. }
             | Self::Fans { cause, .. }
             | Self::ClosedTurn { cause, .. } => cause.kind(),
+            Self::Touching { cause, .. } => cause.kind(),
             Self::Trim { .. }
             | Self::CornerSolve { .. }
             | Self::Rib { .. }
@@ -811,6 +825,7 @@ impl InsertError {
             Self::Fans { .. } => "blend_fans",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
+            Self::Touching { .. } => "blend_touching_faces",
             Self::Corner { .. } => "blend_corner",
             Self::CliffTouch { .. } => "blend_cliff_touch",
             Self::RailsCross { .. } => "blend_rails_cross",
@@ -1031,6 +1046,10 @@ impl fmt::Display for InsertError {
                 f,
                 "the closed edge meeting itself at an angle is not split in two: {cause} (row PF1930)"
             ),
+            Self::Touching { cause, .. } => write!(
+                f,
+                "two flat faces only touch at this corner, and the round between them, which the edges' rounds end on, is not cut ahead of them: {cause} (row PF2082)"
+            ),
             Self::Flatten { cause, .. } => write!(
                 f,
                 "the NURBS planes at the corner at the vertex are not put on their planes: {cause} (row BL60)"
@@ -1207,6 +1226,22 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub fn blend_with(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    // rounds whose chain passes a vertex where two plane faces only touch: the round between
+    // those faces cut first, then the chain on what it left (row `PF2082`, pin #26813)
+    if let Some(made) = crate::touching_faces::first(body, asks, opts, cx)? {
+        return Ok(made);
+    }
+    blend_past_touching(body, asks, opts, cx)
+}
+
+/// [`blend_with`] past the cut of a round between touching faces: the pin's
+/// `blend_impl_in` with its turns taken (`InTurn::Yes`), `MitreFirst`'s arm included.
+pub(crate) fn blend_past_touching(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -7396,6 +7431,21 @@ impl Insert<'_> {
         // the ends whose rail ends past its side edge's far end (the pin's #15767), with
         // their cuts
         let mut turned: Vec<(VertexId, TurnedBack, OnFace)> = Vec::new();
+        // a plain Join whose one side's section is a closed form and the other's a fit (a
+        // still ball's meridian beside a round's sampled end, row PF2208) shares the closed
+        // form: the fit's face takes its pcurve on it by fitting, the closed form's face could
+        // not take one on the fit
+        let exact_joins: Vec<(VertexId, &Rib)> = all
+            .iter()
+            .flatten()
+            .flat_map(BlendFace::ends)
+            .filter_map(|end| match end {
+                FaceEnd::Join { vertex, rib } if !matches!(rib.curve(), Curve::Nurbs(_)) => {
+                    Some((*vertex, rib))
+                }
+                _ => None,
+            })
+            .collect();
         for (c, got) in all.iter().enumerate() {
             let mut chain_ribs = Vec::with_capacity(got.len());
             for (r, f) in got.iter().enumerate() {
@@ -7412,6 +7462,14 @@ impl Insert<'_> {
                     }
                     *slot = Some(match end {
                         FaceEnd::Join { vertex, rib } => {
+                            let rib = if matches!(rib.curve(), Curve::Nurbs(_)) {
+                                exact_joins
+                                    .iter()
+                                    .find(|(v, _)| v == vertex)
+                                    .map_or(rib, |&(_, exact)| exact)
+                            } else {
+                                rib
+                            };
                             let id = self.shared(*vertex, None, rib)?;
                             self.joined.push(id);
                             id

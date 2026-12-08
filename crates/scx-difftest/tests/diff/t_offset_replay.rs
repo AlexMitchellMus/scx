@@ -2098,7 +2098,7 @@ fn offset_replay() {
     }
     let got = format!("{summary}{out}");
     if std::env::var(BLESS).is_ok() {
-        std::fs::write(COUNT_FILE, &got).expect("bless");
+        super::bless::write(COUNT_FILE, &got);
         return;
     }
     for l in got.lines().filter(|l| !l.starts_with('#')) {
