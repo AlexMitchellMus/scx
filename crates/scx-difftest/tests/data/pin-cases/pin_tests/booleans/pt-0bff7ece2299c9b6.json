@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-0bff7ece2299c9b6",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::both_flat_face_loops_of_a_notched_half_torus_round"
+  ],
+  "records": "bodies/7749bdef724f8db9.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

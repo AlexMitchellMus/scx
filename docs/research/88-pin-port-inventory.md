@@ -63038,6 +63038,16 @@ On 16 SolidCraft extracts:
 - Tests: + `t_blend_replay::a_three_two_split_corner_on_a_torus_round_takes_the_second_pass`, + `a_three_two_split_corner_on_an_upright_cylinder_takes_the_second_pass`, + `a_three_two_corner_split_across_the_mixed_passes_on_an_upright_cylinder_builds` (slow tier); `a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds` moved to the slow tier. Removed: none.
 - sampled: none new (`Owed::MixedCorner` as before). retries: none. slow-downs: the upright small form at 2.0x the pin (above), not yet split out by part. solidcore bugs: none. pin-shape: none.
 
+## repin-tests-1 slice 1 as built (12-06, area-repin-tests-1): PF2090, the pin's own tests re-captured at ba1011fe0d
+
+- `scx-pin-capture` (unchanged since repin3-1) was run over every capture test target (`ops`, `boolean`, `fixes`, `issue_3012_filleted_boxes_apart`, `issue_3045_round_at_plate_arc_end`, `round_between_crossing_cylinders`) at the pin. All the pin's tests pass there (1031 + 137 + 5; 14 ignored).
+- fillets: 1702 blend calls captured. 1241 are cases we already hold (66 of them gain test names, and the new pin's source line); 447 are new; 14 were made only on threads a test spawns and are left out, as parity-rec1 did. 28 held cases were not made again (their tests' inputs changed at the pin); they stay, with their 08ddd4cd09 source line, since they are still inputs the pin answers. Many new cases come from tests that were already at 303f928276: the corpus had not been captured since 08ddd4cd09.
+- booleans: the first committed capture, 1327 Boolean and union calls (24 thread-only left out). parity-rec1's 1087 uncaptured old-pin cases are superseded.
+- The pin's answers are recorded (`record fillets_pin_tests booleans_pin_tests`), and scx's blessed. No existing count row moved.
+- `booleans_pin_tests_count.txt` now carries the cause, as the fillets count does: scx's reason where it does not build, else `owed=` and a `differs=` bucket where both build and the volumes part by more than `SAME`. The gate still reads only the first two words.
+- New fillets rows: 322 built/built, 14 built where the pin refuses, 27 refused on both sides. 66 are gaps where the pin builds and scx does not (20 setback NotPlanar, PF2082; the rest triaged in slice 2), plus 3 MISSED.
+- New booleans rows: 1219 built/built (none differs by more than `SAME`), 6 built where the pin refuses. 100 are gaps where the pin builds (40 failed, 23 refused, 26 unsupported, 11 records scx does not open). They are triaged in slice 2.
+- sampled: none added (the count lines list owed kinds of existing code). retries: none. slow-downs: none in the kernel; CI's difftest job runs about 2000 more calls (times in the slice report). solidcore bugs: none yet (triage in slice 2). pin-shape: none.
 
 ## repin-group4 port slice 1 as built (12-06, area-repin-group4-1): PF2156 and PF2165, a native face prepared for exact region selection
 

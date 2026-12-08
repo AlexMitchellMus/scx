@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-8bd89928f9cc0235",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::a_cube_on_a_void_is_kept_out_by_a_difference_and_shares_nothing_with_it",
+    "solidcore-ops/tests/boolean.rs::a_union_that_fills_a_void_is_the_whole_box",
+    "solidcore-ops/tests/boolean.rs::union_all_shuffled_chain_and_hub_spokes_preserve_volume_and_validity"
+  ],
+  "records": "bodies/772f95a9a8610ef9.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

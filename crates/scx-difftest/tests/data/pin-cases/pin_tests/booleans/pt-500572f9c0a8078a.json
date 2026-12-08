@@ -1,0 +1,47 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-500572f9c0a8078a",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_ledge_chain_whose_arc_overflows_away_from_the_cliff_keeps_its_refusal",
+    "solidcore-ops/tests/blend.rs::a_ledge_twin_of_four_edges_rolls_over_in_one_call",
+    "solidcore-ops/tests/blend.rs::a_ledge_twin_rolls_over_where_a_corner_of_three_picks_loses_its_split",
+    "solidcore-ops/tests/blend.rs::a_ledge_twin_whose_roll_over_does_not_build_keeps_its_refusal",
+    "solidcore-ops/tests/blend.rs::a_seam_from_a_corner_that_keeps_its_splits_stays_where_the_other_end_s_come_out",
+    "solidcore-ops/tests/blend.rs::a_stair_rounded_convex_first_rolls_its_concave_chain_over_the_round",
+    "solidcore-ops/tests/blend.rs::an_oversized_ledge_chain_keeps_its_refusal",
+    "solidcore-ops/tests/blend.rs::only_an_overflow_across_the_cliffs_rim_at_v_is_the_roll_overs",
+    "solidcore-ops/tests/blend.rs::only_the_corner_at_v_looks_across_the_cliffs_seam",
+    "solidcore-ops/tests/blend.rs::only_the_ledges_chain_is_the_roll_overs_second_pass"
+  ],
+  "records": "bodies/55f6a444d031f7e5.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

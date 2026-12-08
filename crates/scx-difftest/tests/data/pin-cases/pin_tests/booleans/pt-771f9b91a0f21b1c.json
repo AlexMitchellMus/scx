@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-771f9b91a0f21b1c",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_round_past_its_walls_keeps_its_refusal",
+    "solidcore-ops/tests/blend.rs::a_pocket_floor_with_rounded_corners_is_rounded_as_before",
+    "solidcore-ops/tests/blend.rs::only_the_ledges_chain_is_the_roll_overs_second_pass"
+  ],
+  "records": "bodies/cd28bfbbd74743e0.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
