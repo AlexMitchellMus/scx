@@ -23,7 +23,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, asin, cos};
+use scx_num::fmath::{acos, asin, cos, sin, tan};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -457,7 +457,7 @@ fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
 /// radians from `z` towards `x` through `(10, 0, 5)`, and the hole's face: the top and the
 /// bottom meet the hole in whole ellipses.
 fn leaning_hole(r: f64) -> (Brep, FaceId) {
-    let (s, c) = (0.3_f64.sin(), 0.3_f64.cos());
+    let (s, c) = (sin(0.3), cos(0.3));
     let axis = Frame::new(
         Point3::new(10.0 - 20.0 * s, 0.0, 5.0 - 20.0 * c),
         Vec3::new(s, 0.0, c),
@@ -490,7 +490,7 @@ fn leaning_hole(r: f64) -> (Brep, FaceId) {
 /// cut by the side `x = 15` where it reaches past it (the segment of the unit disc at
 /// `h = (15 - x) / a`), so `9000 - integral_0^10 a r (pi - acos h + h sqrt(1 - h^2)) dz`.
 fn leaning_hole_volume(r: f64) -> f64 {
-    let (a, t) = (r / 0.3_f64.cos(), 0.3_f64.tan());
+    let (a, t) = (r / cos(0.3), tan(0.3));
     let area = |z: f64| {
         let h = ((15.0 - (10.0 + (z - 5.0) * t)) / a).clamp(-1.0, 1.0);
         a * r * (PI - acos(h) + h * (1.0 - h * h).sqrt())

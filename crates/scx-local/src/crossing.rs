@@ -154,6 +154,9 @@ pub fn resolve_crossing_loops(
 }
 
 /// Whether plane face `f`'s loops are proved to cross one another (not one loop itself).
+// perf: loops touching at an ellipse's, a conic's or a spline's segment count as crossing, so
+// [`resolve_face`] pays their edges' meetings even where the face is refused after (SD211: a
+// leaning hole widened through both of a block's sides refuses at 2.56x main).
 pub(crate) fn loops_cross(body: &Brep, f: FaceId) -> bool {
     body.face(f).is_some_and(|face| {
         face.loops().len() >= 2
