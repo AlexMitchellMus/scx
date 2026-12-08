@@ -628,3 +628,65 @@ fn mitre_first_refused_both_ways_reports_the_size_refusal() {
     assert_eq!(first, go(TurnChoice::Mitre));
     assert_eq!(first, go(TurnChoice::Auto));
 }
+
+/// Row `PF2130`: the 60 x 40 x 25 block less a notch `w` wide and `d` deep through its top's
+/// `+y` edge (12.5 deep), the top's outer loop rounded `r`, where the notch's sides are
+/// exactly `r` long (`d = r`). The pin's Auto falls back to the mitre where its swept turns
+/// do not build, so its answer is the mitre's; scx's Auto now mitres those turns up front
+/// ([`scx_blend::SweptRefusal::ShortRound`] takes a round exactly its radius long), where
+/// it refused `CornerSolve` at the notch. Truth, every corner mitred (as the notched loop
+/// above, with the outline `200 + 2 d` long: six convex corners and two reflex ones keep
+/// the inward offset's perimeter `L0 - 8 t`):
+/// `60000 - 12.5 w d - (200 + 2 d) r^2 (1 - pi/4) + 8 r^3 (5/6 - pi/4)`.
+#[test]
+fn auto_mitres_a_turn_beside_a_round_exactly_its_radius_long() {
+    for (w, d, r) in [(8.0, 1.0, 1.0), (12.0, 6.0, 6.0)] {
+        let h: f64 = w / 2.0;
+        let b = op(
+            &bx([-30.0, -20.0, 0.0], [60.0, 40.0, 25.0]),
+            &bx([-h, 20.0 - d, 12.5], [w, d + 1.0, 13.0]),
+            BooleanOp::Subtract,
+        );
+        let at = [
+            [0.0, -20.0, 25.0],
+            [30.0, 0.0, 25.0],
+            [-30.0, 0.0, 25.0],
+            [-(30.0 + h) / 2.0, 20.0, 25.0],
+            [(30.0 + h) / 2.0, 20.0, 25.0],
+            [0.0, 20.0 - d, 25.0],
+            [-h, 20.0 - d / 2.0, 25.0],
+            [h, 20.0 - d / 2.0, 25.0],
+        ];
+        let blend = |turn| {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let opts = BlendOptions {
+                turn,
+                ..BlendOptions::default()
+            };
+            blend_with(&b, &round(edges_at(&b, &at), r), &opts, &mut cx)
+        };
+        let want = 60000.0 - 12.5 * w * d - (200.0 + 2.0 * d) * r * r * A + 8.0 * r * r * r * M;
+        let auto = blend(TurnChoice::Auto)
+            .unwrap_or_else(|e| panic!("w {w} r {r}: {e:?}"))
+            .done
+            .body;
+        sound(&auto);
+        assert!(tori(&auto).is_empty(), "w {w} r {r}");
+        let v = vol(&auto);
+        assert!(rel(v, want) < 1e-9, "w {w} r {r}: {v} against {want}");
+        let mitre = blend(TurnChoice::Mitre).unwrap().done.body;
+        assert!(
+            rel(vol(&mitre), want) < 1e-9,
+            "w {w} r {r}: mitre {}",
+            vol(&mitre)
+        );
+        // swept asked at those notch corners: refused by name
+        let e = blend(TurnChoice::Swept).unwrap_err();
+        assert!(
+            matches!(e, InsertError::TurnRefused { .. }),
+            "w {w} r {r}: {e:?}"
+        );
+    }
+}

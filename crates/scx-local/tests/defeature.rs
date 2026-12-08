@@ -45,6 +45,13 @@ fn full_clean(b: &Brep) {
     assert_eq!(f.class, Class::Solid);
 }
 
+/// A sheet passes the Full check with no finding and nothing undecided.
+fn sheet_clean(b: &Brep) {
+    let f = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
+    assert_eq!(f.class, Class::Sheet);
+}
+
 fn close(a: f64, b: f64) {
     assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
 }
@@ -1063,7 +1070,7 @@ fn a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named() {
     );
     let err = run(
         &b,
-        &[Feature::extended(vec![h0]).loop_closed_by(near, Rebuild::None)],
+        &[Feature::extended(vec![h0]).loop_closed_by(near, Rebuild::FromFeature)],
     )
     .unwrap_err();
     assert_eq!(
@@ -1072,4 +1079,134 @@ fn a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named() {
             scx_local::DeleteUnsupported::LoopRebuild { edge: near }
         ))
     );
+}
+
+/// PF2132: one loop of a hole left open (the pin's per-loop `None`, an empty patch in
+/// `build_patch`) while the other closes, run on or capped, under a gap closed or left open:
+/// the plate less the hole's wall with the bottom's hole filled, open round the top rim alone.
+/// The top keeps its hole loop, its rim edge on the top alone; the bottom loses its hole loop.
+/// The plate's own body is empty, as the pin's open feature B-rep has no volume.
+#[test]
+fn a_hole_left_open_at_its_top_loop_closes_at_the_bottom_alone() {
+    let (b, h0, _) = two_holes();
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| {
+                let x = f.bounding_box().unwrap();
+                x.min().z > z - 0.5 && x.max().z < z + 0.5
+            })
+            .unwrap()
+            .id()
+    };
+    let (top, bottom) = (at(10.0), at(0.0));
+    let (up, down) = (loop_edge(&b, h0, top), loop_edge(&b, h0, bottom));
+    let loops = |id: FaceId, d: &Brep| d.face(id).unwrap().record().loops.len();
+    for f in [
+        Feature::extended(vec![h0]).loop_closed_by(up, Rebuild::None),
+        Feature::capped(vec![h0]).loop_closed_by(up, Rebuild::None),
+        Feature {
+            rebuild: Rebuild::None,
+            ..Feature::extended(vec![h0])
+        }
+        .loop_closed_by(down, Rebuild::Extend),
+        Feature {
+            rebuild: Rebuild::None,
+            ..Feature::extended(vec![h0])
+        }
+        .loop_closed_by(down, Rebuild::PlanarCap)
+        .loop_closed_by(up, Rebuild::None),
+    ] {
+        let done = run(&b, std::slice::from_ref(&f)).unwrap();
+        let d = &done.body;
+        assert!(done.report.skipped.is_empty());
+        assert_eq!(class(d), Class::Sheet);
+        assert_eq!(d.faces().len(), b.faces().len() - 1);
+        assert!(d.face(h0).is_none());
+        assert_eq!((loops(top, d), loops(bottom, d)), (3, 2));
+        // The top rim is the one edge on a face alone.
+        let lone: Vec<_> = d.edges().filter(|e| e.fins().count() == 1).collect();
+        assert_eq!(lone.len(), 1);
+        assert_eq!(lone[0].id(), up);
+        sheet_clean(d);
+        let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+        assert_eq!(class(&s.base.body), Class::Sheet);
+        assert_eq!((s.filled.faces().len(), s.stood.faces().len()), (0, 0));
+    }
+}
+
+/// PF2113's other side: a cap that truly crosses another face is still refused. A plate
+/// 20 x 20 x 10 with a through bore of radius 3, and a pin of radius 0.5 standing in the bore,
+/// clear of it (a second lump, z 8 to 12). Capping the bore's top loop puts a disc at z 10
+/// through the pin's side; no certificate keeps them apart, so the deletion is refused naming
+/// the pin's side.
+#[test]
+fn a_cap_through_a_pin_standing_in_the_bore_is_refused() {
+    let p = Point2::new;
+    let plate = extrude(
+        square(20.0),
+        vec![vec![Segment::circle(p(10.0, 10.0), 3.0, Sense::Reversed)]],
+        10.0,
+    );
+    let pin_region = Region::new(
+        vec![Segment::circle(p(10.0, 10.0), 0.5, Sense::Forward)],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let pin = scx_make::extrude(
+        &pin_region,
+        &plain(),
+        Span::new(mm(8.0), mm(12.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let b = with_cx(|cx| {
+        scx_boolean::boolean(&plate.body, &pin.body, scx_boolean::BooleanOp::Union, cx)
+    })
+    .unwrap()
+    .body;
+    let truth = 4000.0 - 90.0 * PI + 4.0 * 0.25 * PI;
+    close(vol(&b), truth);
+    let bore = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            matches!(f.surface(), scx_surface::Surface::Cylinder(_)) && x.max().x > 12.5
+        })
+        .unwrap()
+        .id();
+    let side = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            matches!(f.surface(), scx_surface::Surface::Cylinder(_)) && x.max().x < 11.0
+        })
+        .unwrap()
+        .id();
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| {
+                let x = f.bounding_box().unwrap();
+                x.min().z > z - 0.5 && x.max().z < z + 0.5 && x.max().x > 15.0
+            })
+            .unwrap()
+            .id()
+    };
+    let down = loop_edge(&b, bore, at(0.0));
+    let err = run(
+        &b,
+        &[Feature::capped(vec![bore]).loop_closed_by(down, Rebuild::Extend)],
+    )
+    .unwrap_err();
+    let crossed = LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::PatchIntersectsFace {
+        face: side,
+    }));
+    assert_eq!(err, crossed);
+    // The top run on over the bore crosses the pin as well.
+    let err = run(
+        &b,
+        &[Feature::extended(vec![bore]).loop_closed_by(down, Rebuild::PlanarCap)],
+    )
+    .unwrap_err();
+    assert_eq!(err, crossed);
 }

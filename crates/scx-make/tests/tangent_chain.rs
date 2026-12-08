@@ -116,7 +116,7 @@ fn chain(body: &Brep, pick: EdgeId) -> scx_bodyq::EdgeChain {
         body,
         &[pick],
         &[],
-        ANGLE,
+        scx_bodyq::ChainAngles::one(ANGLE),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

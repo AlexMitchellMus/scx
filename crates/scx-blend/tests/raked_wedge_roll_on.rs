@@ -68,7 +68,7 @@ fn round(b: &Brep, points: &[[f64; 3]], r: f64, chain: bool) -> Brep {
             b,
             &seeds,
             &[],
-            0.5f64.to_radians(),
+            scx_bodyq::ChainAngles::one(0.5f64.to_radians()),
             &mut Budget::unlimited(),
             &Stop::new(),
         )

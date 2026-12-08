@@ -109,6 +109,7 @@ mod comb;
 mod contact;
 mod continuity;
 mod convex_along;
+mod crease;
 mod curvature;
 mod cylinder_wall;
 mod edge_chain;
@@ -144,6 +145,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod section_nearest;
 mod sheet_seam;
 mod shell_side;
 mod side;
@@ -170,12 +172,13 @@ pub use contact::{
 };
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use convex_along::{ConvexAlong, convex_along};
+pub use crease::{CreaseTurns, crease_closings, crease_turns, cylinders_touch};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{
     WallFrame, Wave, Wrap, angle_about, circle_round_axis, ellipse_on_wall, height_along,
     line_along_axis, wall_frame,
 };
-pub use edge_chain::{EdgeChain, curve_chain, tangent_edge_chain};
+pub use edge_chain::{ChainAngles, EdgeChain, curve_chain, tangent_edge_chain};
 pub use edge_contacts::{
     EdgeOnFace, FacePlane, FlushEdges, OpenStretch, SideEdge, edges_on_faces, flush_edges,
     open_stretches, side_edges,
@@ -241,6 +244,9 @@ pub use round_joint::{
     CircleJoints, Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder,
     along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
     circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
+};
+pub use section_nearest::{
+    SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{ShellSide, shell_box, shell_side};
