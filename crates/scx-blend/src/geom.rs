@@ -1613,6 +1613,28 @@ impl Crossed {
         Ok(best.map(|b| (b.2, b.3)))
     }
 
+    /// Where this edge's curve passes through rail end `q`, within `reach` (row `PF2040`):
+    /// the edge meets the round there, at the rail's end, whether or not that is inside
+    /// `wide`. `None` where it passes farther off.
+    ///
+    /// The round runs on tangent to the rail's face, so an edge of that face's that runs
+    /// through the rail's end on to the next end face touches the round there rather than
+    /// crossing it, and the crossing search ([`Self::nearest`]) need not see it. Brett's U
+    /// part's slot wall cut through a rounded block's corner (half-width 40.1): the rail on
+    /// the top round ends on its smooth seam with the corner sphere, a circle in the back
+    /// wall's plane, and the back wall's short arc on the sphere is that circle.
+    fn through(
+        &self,
+        cx: &Ctx<'_>,
+        q: Point3,
+        reach: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<(f64, Point3)>, GeomError> {
+        let i = crate::foot::on_curve(self.curve.invert_within(q, None, budget, cx.stop))?;
+        let f = i.foot();
+        Ok((f.distance <= reach).then_some((f.at, q)))
+    }
+
     /// Whether crossing `hit` (`None`: none in reach) of this edge, at the round's end
     /// vertex, lies past its end `far` (0 its start) by more than `reach`: the cuts meet beyond
     /// that vertex (row `PF1003`).
@@ -4132,9 +4154,29 @@ impl Ctx<'_> {
         let mut re = re;
         let continued;
         let mut surface = surface;
+        let reach = 4.0 * self.tol + self.run.bound();
         let mut best = Vec::with_capacity(along.len());
         for a in &along {
             best.push(a.nearest(self, surface, &re, mid, budget)?);
+        }
+        // where the search finds none, an end edge whose curve passes through its rail's end
+        // (row `PF2040`, `Crossed::through`) meets the round there: the rail's face is left
+        // whole (row `BL14j` below). Only the first edge can meet rail 0's end and the last
+        // rail 1's; an edge through both is no chain, and is left as it was
+        let n = along.len();
+        for (j, (b, a)) in best.iter_mut().zip(&along).enumerate() {
+            if b.is_some() {
+                continue;
+            }
+            let mut on = Vec::with_capacity(2);
+            for (tip, side) in q.iter().zip([j == 0, j + 1 == n]) {
+                if side && let Some(hit) = a.through(self, *tip, reach, budget)? {
+                    on.push(hit);
+                }
+            }
+            if let [hit] = on[..] {
+                *b = Some(hit);
+            }
         }
         if best.iter().any(Option::is_none) {
             let grown =
@@ -4163,7 +4205,6 @@ impl Ctx<'_> {
         // crosses the faces round that vertex in its place, as the pin's insertion cuts the
         // round by every face it crosses. Their edges are away from the corner, so this is
         // asked once. Where those cuts are not made either, the end is answered as before
-        let reach = 4.0 * self.tol + self.run.bound();
         for (i, (b, a)) in best.iter().zip(&along).enumerate() {
             if a.away {
                 continue;
