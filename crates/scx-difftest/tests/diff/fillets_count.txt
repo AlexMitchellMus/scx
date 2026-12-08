@@ -326,7 +326,7 @@ report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 built t
 report-fillet-corner-after-round-running-into-cylinder#3 built truth pin=built -
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 built - pin=built -
 report-peg-concave-chamfer-d2#3 built truth pin=built -
-report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=RailEnd
+report-peg-concave-round-r3-then-front-round-r1-5#3 built sampled pin=built owed=VanishingNet
 report-peg-concave-round-then-front-round-r2#3 built sampled pin=built owed=VanishingNet
 report-peg-front-and-concave-chamfers-together-d2#3 built - pin=built -
 report-peg-front-and-concave-rounds-together-r2#5 built - pin=built -

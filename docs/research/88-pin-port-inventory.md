@@ -61272,3 +61272,22 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
 - sampled: none. retries: none. slow-downs: none (the clear test is the same compare against a
   smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
   this). pin-shape: none.
+
+## ledger-blend-66 slice 2 as built (12-08, area-ledger-blend66-2): a rail's exit within the vanishing end's tolerance ball is no exit (PF1594, pt-ded741b9)
+
+- Case: the pin's `issue_2952_tee_equal::rounds_the_half_ellipse_r_quarter` (pt-ded741b979b07c15): the equal pipes' tee, R 8, the half ellipse x = z rounded 0.25. The round fades out at both crossings (0, +-8, 0), where the pipes touch. r 1 (pt-38ac98e3) built on main; r 0.25 was refused `trace_rail` (Krawczyk proves no box at t = pi - 1.6e-7).
+- Cause (probed): toward the end at t = pi, the march's exit test found rail 0 leaving its face in [pi - 1.79e-7, pi - 1.77e-7], its foot 1.4e-6 from the end vertex, where the face's boundary (the other half ellipse) runs into that vertex. The next step was then refused. The leg's certified closing piece from t = pi - 3.4e-3 (kept as `Back` when its rails read near the boundary) was not used, because the leg's exits no longer matched the ones it was kept under, and `last_long` stops at an exit.
+- Fix, `Tracer::in_end_ball` (trace.rs, the march's exit loop): toward a vanishing end (`TraceEnd::Vanishes`), an exit whose station has the rail's foot within the run's tolerance of the end's vertex is dropped. That is the closing piece's own end-ball rule (`Tracer::closing_on_faces` takes a piece `Near` the boundary once within the tolerance of the end's foot): inside the ball the side is not decided and the rail ends at the vertex anyway. The leg then closes from the kept piece (`close_from_back`, proved on its faces at BACK_DEPTH), as the r 1 call and the other end of the same edge already did. The pin closes its trace at the TangentPoint (`c3_trace_start`).
+- Results:
+  - pt-ded741b9 built, certified, at the pin's volume (no `differs`).
+  - scx-blend `closing_on_a_seam` (the same tee built in scx, six seam placements): r 0.25 added to TRUTHS. Truth 10698.517414490: the fill integrated over the normal planes of the centres' path, `|c'| - w . c'' / |c'|` over the section between the ball and the pipes, by Gauss' rule of 30 and of 50 points on pieces graded toward the ends. The two rules agree to 1e-15 and reproduce the r 1 and r 2 truths to 1e-8. All six placements build Solid under the contract, nothing sampled, within 1e-7, and both tests pass.
+  - fillets_pin_tests (all 1269 rows run, sharded): only two rows move. pt-ded741b9 goes to built. pt-c968874193b59312 is refused before and after, as the pin refuses it; its cause changes from `geom_past_side_edge` (fits 0.977) to `geom_passes_over_end_face` (fits 0.987). rig_count: no change.
+  - fillets corpus `report-peg-concave-round-r3-then-front-round-r1-5#3`: still built and sampled. Its owed tag moves from RailEnd to VanishingNet, because a rail end found inside the vanishing end's ball is now the closing piece's. V 9440.033709 against the pin's 9440.033737 (3e-9).
+- Cost (op alone, instructions:u, one pinned core, best of 3; scx: the scx-blend tee, one edge, blend minus no blend; pin: probe on the recorded tee b12, the three edges of the half ellipse, blend minus no blend):
+  - r 0.25: scx 27.73G, pin 0.99G (28x).
+  - r 1 (unchanged by this slice): scx 8.13G, pin 0.98G (8.3x).
+  - Profile: mostly net certification (`net::ser` series) toward the vanishing ends, the SD46 family. Declared, not fixed here.
+  - Work added by the fix: one distance per exit found on a leg toward a vanishing end.
+- Ledger: `c3_trace_start` stays ported, with a note. No row moves.
+
+sampled: none new (the peg case's VanishingNet is the existing tag). retries: none. slow-downs: pt-ded741b9 built at 28x the pin's op (new SD row asked). solidcore bugs: none. pin-shape: none.
