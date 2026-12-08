@@ -18,7 +18,7 @@
 //!   collapsed edge neither) has a point in the band: each edge's span and each of the
 //!   joint's pieces between its breaks are paired, and each pair cleared in intervals, else
 //!   the longer of the two halved. A pair is cleared where every point of the edge's piece
-//!   is farther than the leg from the joint's piece, or in no station plane of it (`(c −
+//!   is farther than `z − η` (the band's far side) from the joint's piece, or in no station plane of it (`(c −
 //!   e)·e′` keeps its sign), or the joint's piece is in an end's margin; else where the
 //!   station's parameter `t*(τ)` of each point `c(τ)` of the edge's piece is the only root in
 //!   the joint's piece (interval Newton on `g = (c − e)·e′`, `g_t = (c − e)·e″ − |e′|²` of
@@ -42,7 +42,12 @@
 //! changes the rounding only); a support the proof cannot enclose (a procedural surface)
 //! has no cover, so the pin's `StripCover::widen` (a procedural blend's net's bound) has no
 //! use here: the stations a cover is asked over are widened by the edge's pad alone
-//! ([`StripRoots::widened`]).
+//! ([`StripRoots::widened`]). The first test clears a pair whose points are all farther than
+//! `z − η` from the joint's piece, not the pin's `z` (row PF1845): either bound proves the
+//! pair out of the band, and with the pin's an edge at exactly the leg (a toe on the face's
+//! edge, a web as high as the leg tried) is never cleared where an edge piece's stations
+//! touch a joint piece's end: the two are halved in step, the stations' image never fits the
+//! widened piece, and the pair is halved down to rounding, the strip left not proved.
 
 use scx_brep::op::Cx;
 use scx_brep::{EdgeId, EdgeShape};
@@ -426,7 +431,8 @@ impl Joint<'_> {
         let (c, [c1]) = (over.point.to_vec(), over.d);
         let (j, [d]) = (along.point.to_vec(), along.d);
         let w = c - j;
-        if ivl_least(w) > z || w.norm().hi < eta || band.in_margin(Ivl::new(ta, tb), span) {
+        // farther than the band's far side `z − η` (not the pin's `z`, PF1845: module docs)
+        if ivl_least(w) > z - eta || w.norm().hi < eta || band.in_margin(Ivl::new(ta, tb), span) {
             return Ok(StripPair::Clear);
         }
         let g = w.dot(d);

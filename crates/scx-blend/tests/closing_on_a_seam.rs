@@ -48,8 +48,16 @@ fn placements() -> [(&'static str, Vec3, Vec3); 6] {
 /// `pi R² (40 + 20) - 8 R³ / 3` and what the ball leaves uncovered. That is the divergence
 /// theorem over the ball's contact arcs about the centres `((R+r) cos t, (R+r) sin t,
 /// (R+r) cos t)` and the two pipes between them and the edge, by Gauss' rule of 30 and of 50
-/// points a side, which agree.
-const TRUTHS: [(f64, f64); 2] = [(1.0, 10_700.529_988_909), (2.0, 10_706.909_673_490)];
+/// points a side, which agree. At r 0.25 (the pin's `rounds_the_half_ellipse_r_quarter`,
+/// #2952) a rail meets its face's boundary within the tolerance of the vertex it closes at
+/// (1.4e-6 off it): the fill over the normal planes of the centres' path, `|c'| - w . c'' /
+/// |c'|` over the section between the ball and the pipes, by Gauss' rule of 30 and of 50
+/// points on pieces graded toward the ends, which agree to 1e-15 (and give r 1 and 2 to 1e-8).
+const TRUTHS: [(f64, f64); 3] = [
+    (1.0, 10_700.529_988_909),
+    (2.0, 10_706.909_673_490),
+    (0.25, 10_698.517_414_490),
+];
 
 /// `f` in a context of its own.
 fn within<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {

@@ -852,8 +852,10 @@ fn a_cylinder_end_passes_through_4_and_64_guides() {
     assert_eq!(dome.len(), MAX_FILL_POINTS);
     let (_, _, v) = iso_through(&b, &at, &dome, Continuity::G0, 5);
     // 2.0e-4 of the volume over the pin's (1.29 mm^3), every guide passed (1.3e-6 here,
-    // 4.2e-6 the pin's): the fairing's balance against 64 guide rows differs from the pin's,
-    // as on the five-sided window G0 (scx-repair g1_window); not yet explained.
+    // 4.2e-6 the pin's). Both fills are right: here 8 x 8 spans pass every guide. The pin's
+    // nearest foot is on the patch of its nearest grid sample, and there it reports a guide
+    // 0.119 off a fill passing within 2.1e-6, so it halves to 16 x 16 spans
+    // (bug:fill-point-foot-on-first-grid-patch, row PF2022).
     assert!((v - 6_401.236_000_681_8).abs() <= 3e-4 * v, "dome {v}");
 }
 
@@ -1330,10 +1332,10 @@ fn a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill() {
         .collect();
     let (b, at) = top_of(&pentagon);
     let (_, _, v) = iso_through(&b, &at, &[Point3::new(0.5, -0.5, 3.0)], Continuity::G0, 5);
-    // 3.2e-8 off: the fill's tolerance here is 1e-6 of the vertices' box diagonal, the
-    // pin's of their enclosing ball's diameter (2.77e-5 against 2.01e-5), and the guide's
-    // weight scales with it; at the pin's tolerance the volume is 5e-9 off.
-    assert!((v - 584.122_801_842_8).abs() <= 5e-8 * v, "pentagon {v}");
+    // 5.0e-9 off: the fill's tolerance is 1e-6 of the vertices' enclosing ball's diameter,
+    // as the pin's (PF2023; with their box diagonal, 2.77e-5 against 2.01e-5, it was 3.2e-8
+    // off, the guide's weight scaling with the tolerance).
+    assert!((v - 584.122_801_842_8).abs() <= 6e-9 * v, "pentagon {v}");
 }
 
 /// A top whose side on `y = 0` is two edges (five edges, four corners) G1 through a guide

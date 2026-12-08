@@ -14,6 +14,8 @@ publish.workspace = true
 # control points a heal moves and cuts, and whose Approach is the side the rebuild
 # reads a NURBS normal from.
 scx-brep = { path = "../scx-brep" }
+# The vertices' enclosing ball, the size a fill's tolerance is taken from (PF2023).
+scx-algo = { path = "../scx-algo" }
 # The gaps an edge is held over and the clearance of its raised tube are the check's
 # (`hold_gaps`, the pin's `heal::bad_gaps`).
 scx-check = { path = "../scx-check" }

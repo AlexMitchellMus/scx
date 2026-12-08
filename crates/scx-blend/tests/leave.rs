@@ -589,3 +589,31 @@ fn a_rail_passes_a_procedural_face_it_is_clear_of_by_the_tolerance() {
         "{near:?}"
     );
 }
+
+/// Row `PF2016`: the block's end faces rewritten as lines' extrusions, procedural surfaces
+/// with no implicit form, are left at the plane's closed forms, each crossing certified by
+/// the system a NURBS face across takes (it was [`TraceError::Procedural`]).
+#[test]
+fn procedural_end_faces_are_left_where_their_planes_are() {
+    let mut body = block();
+    let run = run_of(&body, edge_at(&body, Point3::new(5.0, 0.0, 10.0)), 1.0);
+    let mut ends: Vec<FaceId> = Vec::new();
+    for lv in leaves_of(&body, &run).unwrap() {
+        if !ends.contains(&lv.onto()) {
+            ends.push(lv.onto());
+        }
+    }
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    for f in &ends {
+        body = as_extrusion(&body, *f);
+    }
+    let (_, got) = check(&body, Point3::new(5.0, 0.0, 10.0), 1.0, |cap| {
+        if cap {
+            pair(5.0, 5.0, 1.0, 10.0)
+        } else {
+            pair(5.0, 5.0, 0.0, 9.0)
+        }
+    });
+    onto_all(&body, &got, |s| matches!(s, Surface::Procedural(_)));
+    assert!(got.iter().all(|l| l.vertex().is_none()), "{got:?}");
+}
