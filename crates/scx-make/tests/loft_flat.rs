@@ -125,7 +125,13 @@ fn a_turned_top_or_a_square_end_keeps_the_skin() {
     let square_end = lofted(
         Section::new(level_y(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level_y(8.0), square(3.0, 0.0, 0.0)),
-        &Loft::new().with_ends(LoftEnd::Square { weight: 1.0 }, LoftEnd::Free),
+        &Loft::new().with_ends(
+            LoftEnd::Square {
+                weight: 1.0,
+                order: 1,
+            },
+            LoftEnd::Free,
+        ),
     );
     assert_eq!(planes(&square_end.body), 2, "a square end bends the walls");
 }

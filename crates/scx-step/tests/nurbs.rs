@@ -80,8 +80,14 @@ fn shifted_squares() -> Brep {
             Section::new(level(8.0), square(5.0, 11.0, 5.0)),
         ],
         &Loft::new().with_ends(
-            LoftEnd::Square { weight: 1.2 },
-            LoftEnd::Square { weight: 0.6 },
+            LoftEnd::Square {
+                weight: 1.2,
+                order: 1,
+            },
+            LoftEnd::Square {
+                weight: 0.6,
+                order: 1,
+            },
         ),
     )
 }
