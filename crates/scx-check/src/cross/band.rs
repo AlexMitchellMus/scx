@@ -437,16 +437,13 @@ fn band_of(
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let edge = body.edge(e)?;
-    if edge.fins().len() != 2 {
-        return None;
-    }
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
     // At a smooth joint the faces part at second order; the band there is as wide as at the
     // smoothest crease, a choice of method like `APART` (the proof holds at any width).
     let zone = body.resolution().zone().mm();
-    let theta = crate::parting(edge, zone)?;
+    let theta = crate::parting(edge, faces.map(Face::id), zone)?;
     let reach = APART * allowed / fmath::sin(theta.min(core::f64::consts::PI - crate::SMOOTH));
     let (t0, t1) = (interval.min(), interval.max());
     let mut sides = Vec::with_capacity(2);

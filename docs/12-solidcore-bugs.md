@@ -55,6 +55,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`body-minus-itself-is-invalid-empty`](#body-minus-itself-is-invalid-empty): subtracting a body from itself gives a body solidcore's own check rejects.
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 - [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
+- [`slid-edge-self-crossing-unchecked`](#slid-edge-self-crossing-unchecked): an edge slid along a direction it crosses itself along is built as a sheet that crosses itself.
 - [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
@@ -667,6 +668,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: returns a body of one face with an area of 7e-15. Its own check finds two faults in it.
 - scx: refuses it (`LoftRefusal::Folded`).
 - Evidence: `scx-make/tests/loft_sheet.rs::bad_sections_are_refused`; research 88, "PF123 slice 1 as built".
+- Seen: current pin.
+
+### `slid-edge-self-crossing-unchecked`
+
+**An edge slid along a direction it crosses itself along is built as a sheet that crosses itself.**
+
+- Input: a wire of the cubic Bezier through the control points (0, 0, 0), (3, 3, 0), (-1, 3, 0), (2, 0, 0), slid 3 along +z (`non_manifold_sweep` with the edge selected, with and without merging).
+- Truth: the curve's `y = 9 t (1 - t)` and `x = 9 t - 21 t^2 + 14 t^3` take the same values at the two parameters with `t (1 - t) = 1/7`, `t = (1 -+ sqrt(3/7)) / 2`, both at (1, 9/7). Seen along z the curve crosses itself there, so its extrusion crosses itself along the whole ruling x = 1, y = 9/7, z in [0, 3]: no face.
+- solidcore (303f928276, probe by ledger-sweep-10): builds one face, and its own check at `CheckLevel::Level2` reports no failure. Cause: `check_curve_sweep` (`trans_sweep_geometry.rs`) asks only whether the curve's tangent lies along the slide anywhere; nothing asks whether the curve meets itself seen along the slide.
+- scx: refuses it (`SweepSolidUnsupported::SlidEdge`): a slid edge is built only where it is proved one way across its chord, a convex chain of conics, or simple span by span seen along the slide (`sweep_selected::slid_form`).
+- Evidence: `crates/scx-make/tests/sweep_selected.rs::a_wire_that_crosses_itself_seen_along_the_slide_is_named`; research 88, ledger-sweep-9 slice 2 and ledger-sweep-10 slice 1.
 - Seen: current pin.
 
 ### `loft-crosses-its-own-end`
@@ -2301,6 +2313,34 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_top_turned_past_a_tangent_boss_
 - Under Suspected: the truth is a pointwise check of the built surface, not a closed form of the volume.
 
 Evidence: scx-blend tests/convex_turn_walls.rs `the_oblique_four_edge_round_builds_past_the_pins_sizes` (ledger-blend-55 slice 3).
+
+### `slanted-rim-notch-shell-refused`
+
+**The pin refuses to shell a cylinder whose rim is notched at a slant, or whose tilted top is notched by a ball, once the offset passes (or nears) the point where the notch's lens goes.** Two families (rows PF2001 and ledger-offset-37 slice 1):
+- The cylinder of radius 10 and height 20 less the cylinder of radius 4 whose axis runs through `(-12, 0, 22)` along `(0, -sin a, cos a)`, shelled closed by `d`. The pin (303f928276, probe) builds to `d = 3.5` and refuses from 4: at `a = 60°` `EdgeVanishes` at 4 and 5, `LoopGapUncertified` at 6; at `a = 70°` `LoopGapUncertified` at 4, 5 and 6. (At 80° it builds every depth.)
+- The cylinder of radius 10 about `z` from `z = 0`, cut by the plane through `(0, 0, 20)` tilted 20° about `y`, less the ball of radius 4 about `(-13, 0, 24)`, shelled closed. The pin builds 1 and 2 and refuses 2.5, 3, 3.5, 4 and 5, `LoopGapUncertified`; with a cylinder or a cone notch in the same place it builds every depth.
+- The truth: shelling closed by `d` takes away the body's inward offset, which is the moved (eroded) cylinder less the notch grown by `d` (the points at least `d` from the notch); built independently with the booleans at every depth, and past the event, where the grown notch misses the moved body, the moved body alone in closed form (`pi (10 - d)^2 (20 - 2d)` for the first family). The lens goes at `d ≈ 5.0869` (60°) and `d ≈ 3.9105` (70°), and between 2 and 2.5 for the ball.
+- scx: builds every refused depth to the truth to 1e-9, Class::Solid (60°: 4, 4.5, 4.9, 5 to 5.086 just short of the event, 5.5, 6; 70°: 3.85, 3.9, 4, 5, 6; ball: 2.5 to 5). Just short of the 60° event scx refused typed (`TopologyChanges`) until PF2011 (ledger-offset-37 slice 2).
+
+Evidence: scx-offset tests/offset_topology.rs `a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes`, `a_rim_meeting_its_top_in_an_ellipse_notched_shelled_past_its_offset_goes`.
+
+### `turned-top-offset-past-boss-top-refused`
+
+**The pin refuses to offset a turned top past the top of a boss standing on it, though the result is a valid solid.** The block and boss at (14, 10) of `turned-top-past-boss-top-refused`, the top first turned 10 degrees (both kernels build that), then offset `d` along its normal (`scx_offset::offset_faces`, `Join::Extend`; the pin's `local_operation` with the offset plane). At `d = 3` the plane `z = c + y tan 10 deg`, `c = 10 + 3 / cos 10 deg`, rises past the boss top for y > 11.07, so the boss wall's loop crosses itself.
+- The truth: the block under the plane and the boss above it. With `t = tan 10 deg`, `A = 15 - c - 10 t`, `s0 = A / t`, `r0 = sqrt(25 - s0^2)`: `400 c + 4000 t + A (s0 r0 + 25 asin(s0 / 5) + 25 pi / 2) + (2/3) t r0^3` = 5947.0172466.
+- The pin (303f928276, probe by ledger-local-3): refuses it, `LoopsCross { SharesEdge }`. At `d = 1`, where the plane stays under the boss top, both build 5285.9393429.
+- scx: builds a Solid with 8 faces and 12 vertices at the truth to 1e-9 (PF1998's cut on the offset's route, ledger-local-3 slice 1). Main refused it `TopologyChanges`.
+
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_top_cuts_the_wall_where_its_loop_crosses`.
+
+### `side-drafted-past-boss-end-refused`
+
+**The pin refuses to draft a side past the end of a boss standing on it, though the result is a valid solid.** A block `20 x 20 x 10` united with a boss r 4 along +x on its side x = 20 (centre (20, 10, 5), out to x = 23); the side drafted about the floor (pull +z) to lean out `a` degrees, onto the plane `x = 20 + z tan a` (`scx_local::draft_faces`; the pin's draft, its local operation with the drafted plane). At 20 and 30 degrees the plane passes the boss's end for z > 8.24 and z > 5.20, so the boss wall's loop crosses itself.
+- The truth: the leant block and the boss past the plane. With `t = tan a`, `A = 3 - 5 t`, `s0 = A / t`, `r0 = sqrt(16 - s0^2)`: `4000 + 1000 t + A (s0 r0 + 16 asin(s0 / 4) + 8 pi) + (2/3) t r0^3` = 4423.5596042 at 20 degrees, 4604.9189680 at 30. At 10 degrees, where the plane stays inside the boss's end, both kernels build 4282.8076243.
+- The pin (303f928276, probe by ledger-local-3): refuses 20 and 30, `LoopsCross { SharesEdge }`, wherever the boss cylinder's seam lies.
+- scx: builds both as Solids with 8 faces and 12 vertices at the truth to 1e-9, through the draft and through `replace_faces` with the same plane (ledger-local-3 slice 1). Main refused the draft `LoopCrossesItself`. Where the boss's seam lies inside the region past the end, scx refuses `GapDoesNotClose` (PF2012).
+
+Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`.
 
 ## Fixed in solidcore
 

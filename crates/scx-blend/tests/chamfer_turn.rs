@@ -490,17 +490,21 @@ fn an_arc_and_the_upright_at_its_end_mitre_across_the_wall() {
                 let c = judge(&body, &want, None, 1e-9);
                 assert!(matches!(c, Curve::Hyperbola(_)), "{c:?}");
             }
-            // a little more on the front, and the rails reach the top's edge apart
+            // a little more on the front, and the rails reach the top's edge apart, the
+            // plane the deeper: it is cut by the top in a line (row `BL22b`, as the pin
+            // builds it; `the_arc_and_the_upright_build_whichever_is_deeper` holds the pin's
+            // volumes), taking a little more than the meeting chamfers
             let apart = chamfered(
                 &part,
                 &[(arc, on, [e, d]), (up, front, [a + 1e-3, b])],
                 None,
-            );
+            )
+            .unwrap_or_else(|e| panic!("{} apart: {e:?}", want.name));
+            let (v, meet) = (mass(&apart), want.volume);
             assert!(
-                matches!(apart, Err(InsertError::Corner { .. })),
-                "{}: {:?}",
-                want.name,
-                apart.err()
+                v < meet && meet - v < 5e-2,
+                "{}: {v} against {meet}",
+                want.name
             );
         }
     }
@@ -832,5 +836,51 @@ fn a_mitre_stays_on_the_flat_ring_it_crosses() {
             "{off}: {:?}",
             ring.body
         );
+    }
+}
+
+/// Row `BL22b`: the arc's chamfer (a cone) and the upright's (a plane) on the wall, of one
+/// pair of distances as SolidCraft asks them (1 along the top and the upright's face named
+/// first, `second` on the other), so their rails reach the top's front edge apart either way
+/// round. The deeper is cut by the other's side face, a plane: the cone by the front on a
+/// generator, the plane by the top in a line. The pin builds every one (its recorded
+/// volumes, `chamfer_sides` on the same part at pin 303f928276, 8 faces); scx builds the
+/// same solid to 1e-12 of them. Before the row, the plane the deeper was refused (`Corner`).
+#[test]
+fn the_arc_and_the_upright_build_whichever_is_deeper() {
+    // (wall, second distance, the pin's volumes with the upright's first distance on the
+    // front and on the wall)
+    let pin = [
+        (Wall::Hollow, 0.5, [1603.108046247867, 1603.279219124819]),
+        (Wall::Hollow, 1.0, [1599.260012011655, 1599.260012011655]),
+        (Wall::Hollow, 2.0, [1593.288698646500, 1591.763966007650]),
+        (Wall::Crown, 0.5, [343.063926131948, 342.916182150014]),
+        (Wall::Crown, 1.0, [338.308530276891, 338.308530276891]),
+        (Wall::Crown, 2.0, [327.250585353768, 328.105754942356]),
+    ];
+    for (wall, d2, want) in pin {
+        let part = arc_and_front(wall, 3.0);
+        let mid = FRAC_PI_4 / 2.0;
+        let arc = Point3::new(R * fmath::cos(mid), R * fmath::sin(mid), H);
+        let up = Point3::new(R, 0.0, 0.5 * H);
+        let (on, front) = (plane_at(&part, 2, H), plane_at(&part, 1, 0.0));
+        let side = part
+            .edge(edge_at(&part, up))
+            .unwrap()
+            .fins()
+            .map(|f| f.face)
+            .find(|&f| f != front)
+            .unwrap();
+        for (along, want) in [front, side].into_iter().zip(want) {
+            let name = format!("{wall:?} {d2} {along:?}");
+            let body = chamfered(&part, &[(arc, on, [1.0, d2]), (up, along, [1.0, d2])], None)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let v = mass(&body);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{name}: {v} against {want}"
+            );
+            assert_eq!(body.faces().count(), 8, "{name}");
+        }
     }
 }

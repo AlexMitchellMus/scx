@@ -55,7 +55,9 @@ use crate::replace::{NewCurve, Work};
 
 /// `body` with each curved face of one loop among `faces` whose loop crosses itself rebuilt
 /// where one lens of it is cut off by its walls' meet (module docs), one face at a time;
-/// `None` when no face is rebuilt. A face of a kind not built is left as it is.
+/// `None` when no face is rebuilt. A face of a kind not built is left as it is, and named in
+/// the second part (in `faces`' order), for a caller with no check of the loops after
+/// (an offset's replacement) to refuse.
 ///
 /// # Errors
 ///
@@ -65,14 +67,16 @@ pub(crate) fn resolve_loops_crossing_themselves(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<Option<Done<Resolved>>, LocalError> {
+) -> Result<(Option<Done<Resolved>>, Vec<FaceId>), LocalError> {
     let mut made: Option<Done<Resolved>> = None;
+    let mut left = Vec::new();
     for &f in faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
         if !crate::replace::uv_loop_crosses_itself(now, f) {
             continue;
         }
         let Some(next) = resolve_face(now, f, cx)? else {
+            left.push(f);
             continue;
         };
         made = Some(match made {
@@ -84,7 +88,7 @@ pub(crate) fn resolve_loops_crossing_themselves(
             }
         });
     }
-    Ok(made)
+    Ok((made, left))
 }
 
 /// Face `f`'s self-crossing loop rebuilt, or `None` for a kind not built (module docs).

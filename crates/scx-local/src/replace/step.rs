@@ -68,6 +68,16 @@
 //!   (one side plane crossed twice). A mitre end, or a round read by its tangent plane, leaves
 //!   the arc refused.
 //!
+//! - Or the edge is a NURBS curve in the two faces' plane (its control polygon there, so its
+//!   hull holds it), both faces planes before and after: closed (one vertex, an imprinted
+//!   spline profile inside a face) or open (crossing a block's edge). The rails are the curve,
+//!   over the edge's interval, carried along the normal onto each new plane, and the wall is
+//!   the pin's own: the ruled NURBS net between the two rails (`create_step_wall`'s
+//!   `create_ruled_surface`, here [`scx_make::ruled_net`]), exactly the cylinder over the
+//!   curve, its side rows the rails to the bit. A closed wall is closed across its seam (a new
+//!   edge, as a band's) with the period proved from the rails' closure; an open one's ends
+//!   close as an ellipse arc's do, up the wall's rulings in the side.
+//!
 //! Anything else (another curve or surface, an end of another shape) leaves the edge
 //! refused as before.
 
@@ -114,7 +124,8 @@ pub(super) struct Ring {
     /// The vertex; it stays with the first face's rail.
     v: VertexId,
     /// The rails, on the first face's new surface and on the second's, both run as the
-    /// edge ran and over its interval: circles, or ellipses (a [`RingWall::Slid`] wall).
+    /// edge ran and over its interval: circles, ellipses (a [`RingWall::Slid`] wall), or
+    /// NURBS curves (a [`RingWall::Ruled`] wall).
     rails: [Curve; 2],
     interval: Extent1d,
     /// The second face's own edges at the vertex (its seam), which go to the new vertex.
@@ -159,6 +170,11 @@ enum RingWall {
     /// extrusion of the conic itself (the pin's ruled wall between the two trimmed rails,
     /// which for an ellipse moved along its plane's normal is that cylinder).
     Slid,
+    /// The ruled NURBS wall between two closed NURBS rails of one knot vector on parallel
+    /// planes (plane faces), the second the first carried along the planes' normal: the
+    /// pin's own wall (`create_step_wall`, `create_ruled_surface` between the two rails),
+    /// exactly the cylinder over the curve, closed across its seam with the rails' period.
+    Ruled,
 }
 
 impl Ring {
@@ -303,6 +319,8 @@ impl Straight {
                 ));
             }
             Some((Curve::Ellipse(c), _)) => return Some(Wall::Slid(*c.frame().z())),
+            // A NURBS curve in the faces' old plane: its wall is slid along the normal.
+            Some((Curve::Nurbs(_), _)) => return Some(Wall::Slid(self.planes[0].1)),
             Some(_) => return None,
             None => {}
         }
@@ -320,6 +338,9 @@ fn rails(
     planes: [(Point3, Vec3); 2],
     low: [Point3; 2],
 ) -> Option<Rails> {
+    if let Curve::Nurbs(n) = c {
+        return nurbs_rails(n, interval, planes);
+    }
     let (Some(r0), Some(r1)) = (carried(c, planes[0].0), carried(c, planes[1].0)) else {
         return None;
     };
@@ -334,6 +355,70 @@ fn rails(
         high: interval,
         low,
     })
+}
+
+/// An open NURBS arc's rails: the curve over `interval` (the pin's trimmed NURBS curve,
+/// `edge_create_trimmed_nurbs_curve`) carried along the planes' normal onto each new plane
+/// `planes`, both over the piece's own domain, `interval`. The step's ends lie on the wall's
+/// rulings through the old ends ([`Work::slid_ruling`], the only end line of a slid wall), so
+/// the corners on the second rail are its ends: the second rail's interval is the first's.
+/// `None` where the piece cannot be cut or carried.
+fn nurbs_rails(
+    n: &scx_nurbs::NurbsCurve<3>,
+    interval: Extent1d,
+    planes: [(Point3, Vec3); 2],
+) -> Option<Rails> {
+    let piece = Curve::Nurbs(std::sync::Arc::new(n.trimmed(interval).ok()?));
+    let at = piece.point(interval.min());
+    let z = *planes[0].1.normalized()?;
+    let moved = |q: Point3| {
+        let by = scx_num::math::Affine::translation(z * (q - at).dot(z));
+        piece.transformed(&by).ok().map(|(c, _)| c)
+    };
+    Some(Rails {
+        curves: [moved(planes[0].0)?, moved(planes[1].0)?],
+        high: interval,
+        low: interval,
+    })
+}
+
+/// Whether the NURBS curve `c` lies on the plane `p` (a point and its normal) within `tol`
+/// (every control point does, so its hull, which holds the curve, does too), and the normal
+/// `moved` of the planes it is carried onto is the plane's over the hull's reach, so the
+/// curve carried along it lies on them. `false` for another curve.
+fn hull_on(c: &Curve, p: (Point3, Vec3), moved: Vec3, tol: f64) -> bool {
+    let (Curve::Nurbs(n), Some(z), Some(m)) = (c, p.1.normalized(), moved.normalized()) else {
+        return false;
+    };
+    let hull = n.points().iter().map(|q| Point3::new(q[0], q[1], q[2]));
+    let mut reach = 0.0_f64;
+    for q in hull {
+        if (q - p.0).dot(*z).abs() > tol {
+            return false;
+        }
+        reach = reach.max(q.distance(p.0));
+    }
+    z.cross(*m).length() * reach <= tol
+}
+
+/// The ruled NURBS wall between two NURBS rails of one knot vector, the second the first
+/// carried along a direction (the pin's `create_step_wall`: `create_ruled_surface` between
+/// the two trimmed rails): the net from `rails[0]` at `v = 0` to `rails[1]` at `v = 1`, or the
+/// other way round where `flip`, so it faces `S_u x S_v` or against it. Its side rows are the
+/// rails to the bit ([`scx_make::ruled_net`]), and a closed pair's period across the seam
+/// is proved from their closure ([`NurbsSurface::with_smooth_periods`]).
+// perf: an open wall's result check (the offset gate's faces_cross, interval enclosures of
+// the net against its plane neighbours) is about half of the op, which runs 0.95-2.87x the
+// pin's on the open blob cases (refused before); slow-down row SD193.
+fn ruled_wall(rails: [&Curve; 2], flip: bool, edge: EdgeId) -> Result<Surface, LocalError> {
+    let (Curve::Nurbs(r0), Curve::Nurbs(r1)) = (rails[0], rails[1]) else {
+        return Err(absent(edge.into()));
+    };
+    let rows = if flip { [&**r1, &**r0] } else { [&**r0, &**r1] };
+    let net = scx_make::ruled_net(rows, [0.0, 1.0]).map_err(LocalDefect::Make)?;
+    Ok(Surface::Nurbs(
+        std::sync::Arc::new(net).with_smooth_periods(),
+    ))
 }
 
 /// The frame of a circle or an ellipse, and its reach from its centre (its larger semi-axis);
@@ -452,8 +537,10 @@ impl Work<'_, '_> {
                 continue;
             };
             if ends[0] == ends[1] {
-                if matches!(curve, Curve::Circle(_) | Curve::Ellipse(_))
-                    && let Some(step) = self.ring_step(e, curve, *interval)?
+                if matches!(
+                    curve,
+                    Curve::Circle(_) | Curve::Ellipse(_) | Curve::Nurbs(_)
+                ) && let Some(step) = self.ring_step(e, curve, *interval)?
                 {
                     out.push(step);
                 }
@@ -541,7 +628,9 @@ impl Work<'_, '_> {
         };
         let arc = match curve {
             Curve::Line(_) => None,
-            Curve::Circle(_) | Curve::Ellipse(_) => Some((curve.clone(), *interval)),
+            Curve::Circle(_) | Curve::Ellipse(_) | Curve::Nurbs(_) => {
+                Some((curve.clone(), *interval))
+            }
             _ => return Ok(None),
         };
         if ends[0] == ends[1] {
@@ -573,21 +662,23 @@ impl Work<'_, '_> {
             return Ok(None);
         }
         // An arc: both faces planes before and after (no round read by its tangent plane),
-        // the circle in the old plane.
+        // the circle or ellipse in the old plane, or a NURBS curve's control polygon there
+        // (its hull holds it).
         if let Some((c, _)) = &arc {
             let flat = |s: Option<&Surface>| matches!(s, Some(Surface::Plane(_)));
-            let Some((frame, r)) = conic_frame(c) else {
-                return Ok(None);
+            let in_plane = match conic_frame(c) {
+                Some((frame, r)) => {
+                    o0.1.normalized()
+                        .is_some_and(|n| frame.z().cross(*n).length() * r <= self.tol)
+                        && (frame.origin() - o0.0).dot(o0.1).abs() <= self.tol
+                }
+                None => hull_on(c, o0, n0.1, self.tol),
             };
-            let square =
-                o0.1.normalized()
-                    .is_some_and(|n| frame.z().cross(*n).length() * r <= self.tol);
             if !flat(body.face(f0).map(scx_brep::Face::surface))
                 || !flat(body.face(f1).map(scx_brep::Face::surface))
                 || !flat(Some(self.surface_of(f0)?))
                 || !flat(Some(self.surface_of(f1)?))
-                || !square
-                || (frame.origin() - o0.0).dot(o0.1).abs() > self.tol
+                || !in_plane
             {
                 return Ok(None);
             }
@@ -678,6 +769,16 @@ impl Work<'_, '_> {
                 let made = match (plane(&o0), plane(&o1), plane(n0), plane(n1)) {
                     (Some(a), Some(b), Some(c), Some(d)) => {
                         self.ring_on_planes(curve, interval, [a, b], [c, d])
+                    }
+                    _ => None,
+                };
+                return self.ring_of(e, [f0, f1], v, interval, made);
+            }
+            // A NURBS curve: two faces of one plane, planes after too, as an ellipse.
+            Curve::Nurbs(_) => {
+                let made = match (plane(&o0), plane(&o1), plane(n0), plane(n1)) {
+                    (Some(a), Some(b), Some(c), Some(d)) => {
+                        self.ring_on_planes_ruled(curve, interval, [a, b], [c, d])
                     }
                     _ => None,
                 };
@@ -789,6 +890,41 @@ impl Work<'_, '_> {
             _ => RingWall::Slid,
         };
         Some((rails, wall))
+    }
+
+    /// A ring of a closed NURBS curve `rail` between faces of one plane (old planes `old`, new
+    /// `new`) moved apart along it: the curve carried along the plane's normal onto each new
+    /// plane, and the wall between them the pin's ruled wall between the two rails
+    /// (`create_step_wall`; [`RingWall::Ruled`]), exact. The curve lies on the old plane
+    /// where its control polygon does, within the tolerance (its hull holds it); `None`
+    /// otherwise, where the edge runs over less than the curve's whole domain, or where the
+    /// planes are not as a ring's.
+    fn ring_on_planes_ruled(
+        &self,
+        rail: &Curve,
+        interval: Extent1d,
+        old: [(Point3, Vec3); 2],
+        new: [(Point3, Vec3); 2],
+    ) -> Option<([Curve; 2], RingWall)> {
+        let Curve::Nurbs(nurbs) = rail else {
+            return None;
+        };
+        if nurbs.domain() != interval {
+            return None;
+        }
+        let at = [rail.point(interval.min()), rail.point(interval.mid())];
+        if !self.one_plane(old[0], old[1], at) || !self.apart(new[0], new[1], at) {
+            return None;
+        }
+        if !hull_on(rail, old[0], new[0].1, self.tol) {
+            return None;
+        }
+        let n = *old[0].1.normalized()?;
+        let carried = |q: Point3| {
+            let by = scx_num::math::Affine::translation(n * (q - at[0]).dot(n));
+            rail.transformed(&by).ok().map(|(c, _)| c)
+        };
+        Some(([carried(new[0].0)?, carried(new[1].0)?], RingWall::Ruled))
     }
 
     /// A ring between faces of one cylinder (old cylinders `old`, new `new`) on a circle
@@ -1520,6 +1656,22 @@ fn build_ring(draft: &mut Draft, s: &Step, r: &Ring) -> Result<FaceId, LocalErro
             ];
             draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
         }
+        RingWall::Ruled => {
+            // The seam as a slid wall's; the wall the ruled net between the rails
+            // ([`ruled_wall`]), facing the loop's normal.
+            let seam = draft.add_edge(EdgeGeom::new(segment(high, low, s.edge)?, [r.v, w]))?;
+            draft.derive(seam, Origin::Vertex(r.v)).map_err(lineage)?;
+            let g0 = r.rails[0].jet::<1>(r.interval.min(), Approach::Above).d[0];
+            let flip = g0.cross(low - high).dot(normal) < 0.0;
+            let wall = ruled_wall([&r.rails[0], &r.rails[1]], flip, s.edge)?;
+            let uses = vec![
+                use_of(s.edge, s0.reversed()),
+                use_of(seam, Sense::Forward),
+                use_of(rail, s1.reversed()),
+                use_of(seam, Sense::Reversed),
+            ];
+            draft.add_face(FaceRecord::new(wall, sides_of, vec![LoopRecord::new(uses)]))?
+        }
     };
     draft.derive(face, Origin::Edge(s.edge)).map_err(lineage)?;
     hand_over_fin(draft, s, rail, s1)?;
@@ -1644,6 +1796,14 @@ fn build_open(
 /// as a ring's ([`build_ring`]).
 fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Surface, LocalError> {
     let [rail, _] = &r.curves;
+    // A NURBS arc's rails run over the edge's interval, `a` at its start ([`nurbs_rails`]);
+    // its wall is the ruled net between them, facing the loop's normal ([`ruled_wall`]).
+    if let Curve::Nurbs(_) = rail {
+        let g = rail.jet::<1>(r.high.min(), Approach::Above).d[0];
+        let t = if s0 == Sense::Forward { -g } else { g };
+        let flip = g.cross(a.low - a.high).dot(t.cross(a.low - a.high)) < 0.0;
+        return ruled_wall([&r.curves[0], &r.curves[1]], flip, edge);
+    }
     let g = rail.jet::<1>(angle(rail, a.high), Approach::Above).d[0];
     let t = if s0 == Sense::Forward { -g } else { g };
     let normal = t.cross(a.low - a.high);

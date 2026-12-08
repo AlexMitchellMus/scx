@@ -55,7 +55,11 @@
 //! cylinder of radius 4 along `y` through `(-12, 0, 22)`, from `d = (4 - 2√2)/(√2 - 1) ≈ 2.828`.
 //! A cone's axis not along the circle's, or a cylinder's at a slant to it, has no closed form;
 //! its least level is bounded by a certified search over the circle's angle ([`keeps_level`],
-//! ledger-offset-34 slices 2 and 3).
+//! ledger-offset-34 slices 2 and 3). Where the neighbours are a plane at a slant to a cylinder's
+//! axis their meet is an ellipse, not a circle ([`meet_oval`]), and the same search reads it
+//! for a sphere, cylinder or cone lens (ledger-offset-37 slice 1): for the cylinder of radius
+//! 10 cut by the plane through `(0, 0, 20)` tilted 20° about `y`, less the cylinder of radius
+//! 4 along `y` through `(-13, 0, 24)`, the lens goes between `d = 2` and `2.5`.
 //!
 //! **A lens on a NURBS face** (research 88 "offset-exec5 slice 1 as built"), its neighbours'
 //! meet a circle: there is no closed form, so the moved meet is shown to keep the lens's own
@@ -94,8 +98,8 @@
 //! result. The pin's `empty::collapsed` removes, after the offset, a plane face whose straight
 //! edges' hull is a line within the tolerance; here such a face is a strip or a lens that the
 //! up-front test takes. Not built: a lens on a torus, or on a NURBS face whose neighbours do
-//! not meet in a circle; a round lens whose meet
-//! is not a circle; a strip on a
+//! not meet in a circle; a round lens whose meet is neither a circle nor a cylinder's ellipse;
+//! a strip on a
 //! curved face; a concave lens (a notch's
 //! ceiling: the shell builds the pin's slotted frustum by its own route); other neighbour
 //! pairs; and a collapsed face of other shapes.
@@ -652,33 +656,37 @@ fn hollow_lens(
     let Some(pair) = lens_of(f) else {
         return Ok(None);
     };
-    let (Some(first), Some(last)) = (meet_circle(body, pair, &[]), meet_circle(body, pair, asks))
-    else {
-        return Ok(None);
-    };
-    // Whether the circle keeps at or above `floor` from `about`: in closed form, or searched.
-    let read = |ring: Ring, floor: f64| -> Result<Kept, OffsetError> {
-        match about {
-            About::Cone(q, w, k) if !w.is_parallel_to(ring.m, EFF_ZERO_RAD) => {
-                keeps_level(ring, (q, w, k), floor, tol, cx)
-            }
-            About::Line(q, w)
-                if !w.is_parallel_to(ring.m, EFF_ZERO_RAD)
-                    && !w.is_perpendicular_to(ring.m, EFF_ZERO_RAD) =>
-            {
-                keeps_level(ring, (q, w, 0.0), floor, tol, cx)
-            }
-            _ => Ok(match ring.near(about) {
-                Some((d, u)) if d >= floor => Kept::Clear(u),
-                Some(_) => Kept::Below,
-                None => Kept::Unknown,
-            }),
+    // The meet before and after the move: a circle, read in closed form where one exists and
+    // searched otherwise, or an ellipse (a plane at a slant to a cylinder), always searched.
+    let read = |asks: &[(FaceId, Length)], floor: f64| -> Result<Kept, OffsetError> {
+        let search = |oval: Option<Oval>| match oval {
+            Some(oval) => keeps_level(oval, about, floor, tol, cx),
+            None => Ok(Kept::Unknown),
+        };
+        if let Some(ring) = meet_circle(body, pair, asks) {
+            return match about {
+                About::Cone(_, w, _) if !w.is_parallel_to(ring.m, EFF_ZERO_RAD) => {
+                    search(ring.oval(w))
+                }
+                About::Line(_, w)
+                    if !w.is_parallel_to(ring.m, EFF_ZERO_RAD)
+                        && !w.is_perpendicular_to(ring.m, EFF_ZERO_RAD) =>
+                {
+                    search(ring.oval(w))
+                }
+                _ => Ok(match ring.near(about) {
+                    Some((d, u)) if d >= floor => Kept::Clear(u),
+                    Some(_) => Kept::Below,
+                    None => Kept::Unknown,
+                }),
+            };
         }
+        search(meet_oval(body, pair, asks))
     };
-    if read(first, radius - tol)? != Kept::Below {
+    if read(&[], radius - tol)? != Kept::Below {
         return Ok(None);
     }
-    let Kept::Clear(u) = read(last, moved - tol)? else {
+    let Kept::Clear(u) = read(asks, moved - tol)? else {
         return Ok(None);
     };
     let (n, level) = about.tangent(u, moved);
@@ -697,74 +705,128 @@ enum Kept {
     Unknown,
 }
 
-/// Whether the level `ρ - k t` round the circle `ring` keeps at or above `floor` (`ρ` the
-/// distance from the axis through `q` along the unit `w`, not along the circle's normal, `t`
-/// the height along it; `k = 0` for a cylinder), for a cone lens whose axis is not along its
-/// rim's, or a cylinder lens whose axis is at a slant to it (ledger-offset-34 slices 2 and 3):
-/// [`Kept::Below`] at the first point found below, [`Kept::Clear`] where a certified lower
-/// bound shows every point at or above, else [`Kept::Unknown`].
+/// Whether the level `ρ - k t` round the closed curve `oval` keeps at or above `floor` (`ρ`
+/// the distance from the axis through `q` along the unit `w`, `t` the height along it; `k = 0`
+/// for a cylinder; for a centre, the distance from it): [`Kept::Below`] at the first point found
+/// below, [`Kept::Clear`] where a certified lower bound shows every point at or above, else
+/// [`Kept::Unknown`]. It reads a cone lens whose axis is not along its rim's, or a cylinder lens
+/// whose axis is at a slant to it (ledger-offset-34 slices 2 and 3), and any round lens whose
+/// neighbours meet in an ellipse (ledger-offset-37 slice 1).
 ///
-/// There is no closed form: the level's turning points round the circle are the roots of a
+/// There is no closed form: the level's turning points round a circle are the roots of a
 /// quartic in `cos θ` (for a cone square to the circle, `(a sin θ)² = k² (a² + b²) cos² θ`
-/// with `a = v·e + r cos θ`, `b = v·m`; at a slant, a trigonometric polynomial of higher degree),
-/// and a root missed or misplaced would decide the lens wrongly. So the circle's angle is halved,
-/// branch and bound: the level is Lipschitz in space with constant `√(1 + k²)` (its gradient is
-/// the unit direction away from the axis plus `-k w`, square to it), and an arc of angle `Δ`
-/// lies within `r Δ / 2` of its middle point along the circle, so over the arc the level is at
-/// least its value there less `√(1 + k²) r Δ / 2`. An arc whose bound reaches `floor` is
-/// done; one whose bound would fall within `tol / 2` of its middle's value without reaching
-/// it is not shown. This refines by a stated error bound (not a retry), one unit of budget per
-/// arc, and stops as soon as the answer is known.
+/// with `a = v·e + r cos θ`, `b = v·m`; at a slant, or round an ellipse, a trigonometric
+/// polynomial of higher degree), and a root missed or misplaced would decide the lens wrongly.
+/// So the curve's angle is halved, branch and bound: the level is Lipschitz in space with
+/// constant `√(1 + k²)` (its gradient is the unit direction away from the axis plus `-k w`,
+/// square to it; 1 for a centre), and an arc of angle `Δ` of `c + a cos θ + b sin θ` lies within
+/// `max(|a|, |b|) Δ / 2` of its middle point along the curve (its speed is at most the longer
+/// semi-axis), so over the arc the level is at least its value there less
+/// `√(1 + k²) max(|a|, |b|) Δ / 2`. An arc whose bound reaches `floor` is done; one whose bound
+/// would fall within `tol / 2` of its middle's value without reaching it is not shown. This
+/// refines by a stated error bound (not a retry), one unit of budget per arc, and stops as
+/// soon as the answer is known.
 ///
 /// # Errors
 ///
 /// [`OffsetError::Stopped`]; [`OffsetError::Exhausted`] where the budget runs out.
 fn keeps_level(
-    ring: Ring,
-    (q, w, k): (Point3, Vec3, f64),
+    oval: Oval,
+    about: About,
     floor: f64,
     tol: f64,
     cx: &Cx<'_>,
 ) -> Result<Kept, OffsetError> {
-    let Ring { c, m, r } = ring;
-    let Some(e) = m.cross(w).normalized().map(scx_num::math::UnitVec3::as_vec) else {
-        return Ok(Kept::Unknown);
-    };
-    let f = m.cross(e);
+    let Oval { c, a, b } = oval;
     let at = |theta: f64| {
         let (s, co) = scx_num::fmath::sin_cos(theta);
-        c + (e * co + f * s) * r
+        c + a * co + b * s
     };
-    let cone = About::Cone(q, w, k);
-    let lip = (1.0 + k * k).sqrt() * r;
+    let slope = match about {
+        About::Cone(_, _, k) => (1.0 + k * k).sqrt(),
+        About::Point(_) | About::Line(..) => 1.0,
+    };
+    let lip = slope * a.length().max(b.length());
     let mut budget = cx.budget();
     let (mut best, mut best_at) = (f64::INFINITY, 0.0);
     let mut arcs = vec![(0.0, core::f64::consts::TAU)];
-    while let Some((a, b)) = arcs.pop() {
+    while let Some((lo, hi)) = arcs.pop() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
-        let mid = 0.5 * (a + b);
-        let level = cone.from(at(mid));
+        let mid = 0.5 * (lo + hi);
+        let level = about.from(at(mid));
         if level < floor {
             return Ok(Kept::Below);
         }
         if level < best {
             (best, best_at) = (level, mid);
         }
-        let reach = lip * 0.5 * (b - a);
+        let reach = lip * 0.5 * (hi - lo);
         if level - reach >= floor {
             continue;
         }
-        if reach <= 0.5 * tol || !(a < mid && mid < b) {
+        if reach <= 0.5 * tol || !(lo < mid && mid < hi) {
             return Ok(Kept::Unknown);
         }
-        arcs.push((a, mid));
-        arcs.push((mid, b));
+        arcs.push((lo, mid));
+        arcs.push((mid, hi));
     }
-    let v = at(best_at) - q;
-    Ok(match (v - w * w.dot(v)).normalized() {
+    let toward = match about {
+        About::Point(o) => at(best_at) - o,
+        About::Line(q, w) | About::Cone(q, w, _) => {
+            let v = at(best_at) - q;
+            v - w * w.dot(v)
+        }
+    };
+    Ok(match toward.normalized() {
         Some(u) => Kept::Clear(u.as_vec()),
         None => Kept::Unknown,
+    })
+}
+
+/// A closed curve `c + a cos θ + b sin θ` (`a` and `b` square: an ellipse, or a circle where
+/// they are of one length), searched by [`keeps_level`].
+#[derive(Clone, Copy, Debug)]
+struct Oval {
+    c: Point3,
+    a: Vec3,
+    b: Vec3,
+}
+
+/// The moved neighbours' meet `C' = N1' ∩ N2'` where it is an ellipse, not a circle: a plane
+/// at a slant to a cylinder's axis (neither along nor square to it; [`moved`] leaves out a plane
+/// along the axis). With the axis `z` through `o`, the radius `a` and the plane's unit normal `m`
+/// at level `L`, the ellipse's centre is the axis's point on the plane, `o + z (L - m·o)/(m·z)`,
+/// its semi-minor axis `a e` along `e = m × z` (unit: square to the axis, in the plane) and its
+/// semi-major axis `(a / |m·z|) (m × e)` (in the plane, square to `e`: its part square to `z` is
+/// `|m·z|` long, so every point lies `a` from the axis). `None` for other pairs, a circle
+/// ([`meet_circle`]), a cone (its section is off-centre: not read), or a radius at or under the
+/// resolution.
+fn meet_oval(body: &Brep, pair: [FaceId; 2], asks: &[(FaceId, Length)]) -> Option<Oval> {
+    let Moved { m, level, round } = moved(body, pair, asks)?;
+    let tol = body.resolution().xsect().mm();
+    let Round::Axial { o, z, a, k } = round else {
+        return None;
+    };
+    if k != 0.0 || a <= tol {
+        return None;
+    }
+    section_oval(m, level, (o, z), a)
+}
+
+/// The section of the cylinder of radius `a` about the axis `z` through `o` by the plane
+/// `m·p = level` at a slant to it ([`meet_oval`]); `None` for a plane square to the axis (a
+/// circle) or along it.
+fn section_oval(m: Vec3, level: f64, (o, z): (Point3, Vec3), a: f64) -> Option<Oval> {
+    if m.is_parallel_to(z, EFF_ZERO_RAD) || m.is_perpendicular_to(z, EFF_ZERO_RAD) {
+        return None;
+    }
+    let mz = m.dot(z);
+    let e = m.cross(z).normalized()?.as_vec();
+    Some(Oval {
+        c: o + z * ((level - m.dot(o.to_vec())) / mz),
+        a: e * a,
+        b: m.cross(e) * (a / mz.abs()),
     })
 }
 
@@ -1025,6 +1087,18 @@ struct Ring {
 }
 
 impl Ring {
+    /// The circle as an [`Oval`] whose angle starts along `m × w` (`w` an axis not along `m`).
+    /// `None` where `w` is along `m`.
+    fn oval(self, w: Vec3) -> Option<Oval> {
+        let Ring { c, m, r } = self;
+        let e = m.cross(w).normalized()?.as_vec();
+        Some(Oval {
+            c,
+            a: e * r,
+            b: m.cross(e) * r,
+        })
+    }
+
     /// A lower bound on the circle's distance from the box `[lo, hi]`: its distance from the
     /// box's middle `p`, `√(h² + (ρ - r)²)` with `h` and `ρ` the parts of `p - c` along and
     /// across `m`, less half the box's diagonal (every point of the box is within that of
@@ -1401,7 +1475,8 @@ mod tests {
                     cone.from(Point3::new(7.0 * co, 7.0 * s, 17.0))
                 })
                 .fold(f64::INFINITY, f64::min);
-            let mut keeps = |floor, tol| keeps_level(ring, (q, w, k), floor, tol, &plain.cx(&doc));
+            let oval = ring.oval(w).unwrap();
+            let mut keeps = |floor, tol| keeps_level(oval, cone, floor, tol, &plain.cx(&doc));
             let Ok(Kept::Clear(u)) = keeps(least - 1e-4, 1e-5) else {
                 panic!("{w:?}: not clear below {least}");
             };
@@ -1412,14 +1487,48 @@ mod tests {
         let mut spent = PlainCx::with_budget(0);
         assert_eq!(
             keeps_level(
-                ring,
-                (Point3::ORIGIN, Vec3::Y, 0.05),
+                ring.oval(Vec3::Y).unwrap(),
+                About::Cone(Point3::ORIGIN, Vec3::Y, 0.05),
                 0.0,
                 1e-5,
                 &spent.cx(&doc)
             ),
             Err(OffsetError::Exhausted)
         );
+    }
+
+    /// The ellipse a plane at a slant cuts from a cylinder (ledger-offset-37): every point lies
+    /// on the plane and the radius from the axis; and the certified search round it against a
+    /// line axis at a slant agrees with a 200 000-point brute force: clear 1e-4 below its least
+    /// distance, below 1e-4 above it, undecided at a resolution of 1e-3.
+    #[test]
+    fn an_ellipse_cut_from_a_cylinder_and_its_distance_from_a_line() {
+        let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
+        let m = Vec3::new(s, 0.0, c);
+        let level = m.dot(Vec3::new(0.0, 0.0, 15.0));
+        let oval = section_oval(m, level, (Point3::new(1.0, 2.0, 0.0), Vec3::Z), 5.0).unwrap();
+        let at = |t: f64| {
+            let (s, co) = scx_num::fmath::sin_cos(t);
+            oval.c + oval.a * co + oval.b * s
+        };
+        let axis = About::Line(Point3::new(1.0, 2.0, 0.0), Vec3::Z);
+        for i in 0..64 {
+            let p = at(f64::from(i) * core::f64::consts::TAU / 64.0);
+            assert!((m.dot(p.to_vec()) - level).abs() < 1e-12, "{p:?}");
+            assert!((axis.from(p) - 5.0).abs() < 1e-12, "{p:?}");
+        }
+        assert!(section_oval(Vec3::Z, 15.0, (Point3::ORIGIN, Vec3::Z), 5.0).is_none());
+        let (s, co) = scx_num::fmath::sin_cos(60.0_f64.to_radians());
+        let about = About::Line(Point3::new(-12.0, 0.0, 22.0), Vec3::new(0.0, -s, co));
+        let least = (0..200_000)
+            .map(|i| about.from(at(f64::from(i) * core::f64::consts::TAU / 200_000.0)))
+            .fold(f64::INFINITY, f64::min);
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let mut keeps = |floor, tol| keeps_level(oval, about, floor, tol, &plain.cx(&doc));
+        assert!(matches!(keeps(least - 1e-4, 1e-5), Ok(Kept::Clear(_))));
+        assert_eq!(keeps(least + 1e-4, 1e-5), Ok(Kept::Below));
+        assert_eq!(keeps(least - 1e-4, 1e-3), Ok(Kept::Unknown));
     }
 
     /// PF1651: the certified search on a flat patch (`z = 0` over `[0, 10]²`, a bilinear net)
