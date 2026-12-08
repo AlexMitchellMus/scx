@@ -1,0 +1,48 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b2"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-04f2e97c27b221dd",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/bead.rs::a_bead_on_a_turned_tee_is_the_bead_in_place",
+    "solidcore-ops/tests/bead.rs::a_convex_bead_adds_its_segment_and_a_concave_one_takes_it",
+    "solidcore-ops/tests/bead.rs::a_flat_bead_is_its_triangle_along_the_edge_and_leaves_the_tee",
+    "solidcore-ops/tests/bead.rs::a_leg_past_its_face_is_refused_with_the_leg_that_fits_and_its_face",
+    "solidcore-ops/tests/bead.rs::a_sagitta_past_its_bound_is_refused_with_the_sagitta_that_builds",
+    "solidcore-ops/tests/bead.rs::a_sagitta_too_large_for_several_joints_is_refused_with_the_smallest_fit",
+    "solidcore-ops/tests/bead.rs::a_toe_across_a_split_face_runs_on_onto_the_next_piece",
+    "solidcore-ops/tests/bead.rs::bad_arguments_are_refused",
+    "solidcore-ops/tests/bead.rs::beads_on_one_part_are_one_body",
+    "solidcore-ops/tests/bead.rs::one_call_lays_beads_on_two_bodies_and_leaves_both",
+    "solidcore-ops/tests/bead.rs::one_weld_s_beads_are_one_body_sized_by_legs_or_throat_along_spans",
+    "solidcore-ops/tests/bead.rs::the_first_leg_runs_along_the_first_face_named",
+    "solidcore-ops/tests/bead.rs::the_kernel_s_refusals_of_its_input_come_through_with_its_reasons"
+  ],
+  "records": "bodies/3dc4a01fb594cd2e.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

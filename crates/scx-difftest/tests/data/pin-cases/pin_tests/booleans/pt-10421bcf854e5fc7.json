@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-10421bcf854e5fc7",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::a_hole_whose_wall_passes_a_hair_from_an_extruded_splines_seam_leaves_one_valid_body",
+    "solidcore-ops/tests/boolean.rs::issue_19680s_second_hole_is_cut_beside_the_first_holes_thin_wall"
+  ],
+  "records": "bodies/30540dfe384c8cd2.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

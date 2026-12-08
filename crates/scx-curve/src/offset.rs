@@ -33,11 +33,21 @@
 //! - A circle whose offset radius is smaller than the accuracy: the pin made a point curve;
 //!   scx has no point curve, so the circle of that radius is made, or refused by
 //!   [`Circle::new`] at the pin's `EFF_ZERO`.
+//!
+//! **Methods** ([`OffsetMethod`], ruled 12-08 for PF2149: one planar-offset home). The
+//! default, [`OffsetMethod::Fit`], is the route above. [`OffsetMethod::Hermite`] is the pin's
+//! `nurbs::planar_offset` (#27558, [`hermite`]): for a polynomial NURBS curve lying in a plane
+//! square to the normal, one compact quintic on the curve's own parameter, each of the curve's
+//! knots among its knots, proved by a Bernstein certificate. The blend's closed-form round
+//! between a plane and an extruded wall takes it for its plane row.
+
+pub mod hermite;
 
 use core::fmt;
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -68,6 +78,22 @@ pub struct PlanarOffset {
     /// A bound, every rounding counted, on the distance from the offset's point at
     /// `map.to_form(t)` to the exact offset of the curve's point at `t`.
     pub bound: f64,
+    /// What the offset owes: [`Owed::PinRetry`] where [`OffsetMethod::Hermite`]'s refit took
+    /// the pin's second budget or kept the dense fit (RD80); `None` otherwise.
+    pub owed: Option<Owed>,
+}
+
+/// How [`Curve::planar_offset_by`] makes a curve's offset (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum OffsetMethod {
+    /// Lines and circles exactly, any other curve's NURBS form fitted as a cubic by the
+    /// certified fit ([`Curve::planar_offset`]).
+    #[default]
+    Fit,
+    /// The pin's compact quintic ([`hermite`]) of a polynomial NURBS form lying in a plane
+    /// square to the normal, on the form's own parameter with every knot of it held.
+    Hermite,
 }
 
 /// Why a curve has no offset in a plane.
@@ -101,6 +127,13 @@ pub enum OffsetError {
     },
     /// The fit failed.
     Fit(FitError),
+    /// [`OffsetMethod::Hermite`] made no fit, by name.
+    Hermite(hermite::Refusal),
+    /// [`OffsetMethod::Hermite`] was asked of a curve not in a plane square to the normal.
+    NotPlanar {
+        /// How far its control points stand off one such plane.
+        off: f64,
+    },
     /// The fit was not proved within the accuracy.
     NotWithin {
         /// Why the fit's search stopped.
@@ -129,6 +162,8 @@ impl OffsetError {
             Self::Direction { .. } => "offset_direction",
             Self::Kink { .. } => "offset_kink",
             Self::Fit(e) => e.name(),
+            Self::Hermite(r) => r.name(),
+            Self::NotPlanar { .. } => "offset_not_planar",
             Self::NotWithin { .. } => "offset_not_within",
         }
     }
@@ -152,6 +187,10 @@ impl fmt::Display for OffsetError {
                 write!(f, "the offset jumps by {jump} at the tangent break {at}")
             }
             Self::Fit(e) => e.fmt(f),
+            Self::Hermite(r) => write!(f, "the offset has no quintic fit: {}", r.name()),
+            Self::NotPlanar { off } => {
+                write!(f, "the curve stands {off} off a plane square to the normal")
+            }
             Self::NotWithin { ended, bound } => {
                 write!(f, "the offset's fit reached {bound}: {ended}")
             }
@@ -254,6 +293,7 @@ impl Curve {
             over,
             map: FormMap::Same,
             bound,
+            owed: None,
         };
         match self {
             Self::Line(l) => {
@@ -277,6 +317,120 @@ impl Curve {
             }
             _ => self.fitted_offset(over, n, distance, within, budget, stop),
         }
+    }
+
+    /// [`Curve::planar_offset`] by the method `method` ([`OffsetMethod`]); the default method
+    /// is [`Curve::planar_offset`] itself.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::planar_offset`]; for [`OffsetMethod::Hermite`] also
+    /// [`OffsetError::Hermite`] (a form not polynomial, an offset that folds, too many spans,
+    /// a fit not proved) and [`OffsetError::NotPlanar`].
+    pub fn planar_offset_by(
+        &self,
+        over: Extent1d,
+        normal: UnitVec3,
+        distance: f64,
+        within: f64,
+        method: OffsetMethod,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> crate::Result<PlanarOffset> {
+        match method {
+            OffsetMethod::Fit => self.planar_offset(over, normal, distance, within, budget, stop),
+            OffsetMethod::Hermite => self.hermite_offset(over, normal, distance, within, budget),
+        }
+    }
+
+    /// [`OffsetMethod::Hermite`]: the polynomial NURBS form read in the plane's coordinates
+    /// `(ex, ey)` (`ey = n x ex`, so the right of `C'` seen from `n` is `(y', -x')`), fitted
+    /// there ([`hermite::fit_offset`]) and set back at the form's height. The bound adds the
+    /// form's rounding (as the default route), the frame's two dot products and the lift
+    /// back (`gamma(6)` of the reach), and how far the form's control points stand off its
+    /// first point's plane (the exact offset point keeps the curve point's height; the fit
+    /// is set at one height). That spread must be within the rounding, else
+    /// [`OffsetError::NotPlanar`].
+    fn hermite_offset(
+        &self,
+        over: Extent1d,
+        normal: UnitVec3,
+        distance: f64,
+        within: f64,
+        budget: &mut Budget,
+    ) -> crate::Result<PlanarOffset> {
+        if !distance.is_finite() || distance == 0.0 {
+            return Err(OffsetError::Distance { distance }.into());
+        }
+        let form = self.nurbs_form(over)?;
+        let curve = form.curve.as_ref();
+        if curve.weights().is_some() {
+            return Err(OffsetError::Hermite(hermite::Refusal::Profile).into());
+        }
+        let n = normal.as_vec();
+        let pts = curve.points();
+        let reach = pts.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs())) + distance.abs();
+        let rounding = point_rounding(curve.degree(), reach) + gamma(6) * reach;
+        let aim_within = within - rounding;
+        if !(within.is_finite() && aim_within > 0.0) {
+            return Err(OffsetError::Accuracy { within, rounding }.into());
+        }
+        let o = pts
+            .first()
+            .map(|&[x, y, z]| Vec3::new(x, y, z))
+            .ok_or(OffsetError::Hermite(hermite::Refusal::Profile))?;
+        // the plane's first axis: the world axis least along the normal, made square to it
+        let axis = if n.x.abs() <= n.y.abs() && n.x.abs() <= n.z.abs() {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else if n.y.abs() <= n.z.abs() {
+            Vec3::new(0.0, 1.0, 0.0)
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
+        let ex = n
+            .cross(axis)
+            .cross(n)
+            .normalized()
+            .ok_or_else(|| OffsetError::Direction { at: over.min() })?
+            .as_vec();
+        let ey = n.cross(ex);
+        let mut off = 0.0_f64;
+        let flat: Vec<[f64; 2]> = pts
+            .iter()
+            .map(|&[x, y, z]| {
+                let r = Vec3::new(x, y, z) - o;
+                off = off.max(r.dot(n).abs());
+                [r.dot(ex), r.dot(ey)]
+            })
+            .collect();
+        if off > rounding {
+            return Err(OffsetError::NotPlanar { off }.into());
+        }
+        let plane = NurbsCurve::new(curve.knot_vector().clone(), flat, None)?;
+        let pieces =
+            hermite::pieces(&plane).ok_or(OffsetError::Hermite(hermite::Refusal::Profile))?;
+        let fit =
+            hermite::fit_offset(&pieces, distance, aim_within, budget).map_err(|e| match e {
+                hermite::NoFit::Refused(r) => CurveError::from(OffsetError::Hermite(r)),
+                hermite::NoFit::Exhausted(x) => CurveError::Exhausted(x),
+            })?;
+        let lifted: Vec<[f64; 3]> = fit
+            .curve
+            .points()
+            .iter()
+            .map(|&[x, y]| {
+                let q = o + ex * x + ey * y;
+                [q.x, q.y, q.z]
+            })
+            .collect();
+        let lifted = NurbsCurve::new(fit.curve.knot_vector().clone(), lifted, None)?;
+        Ok(PlanarOffset {
+            curve: Curve::Nurbs(Arc::new(lifted)),
+            over: curve.domain(),
+            map: form.map,
+            bound: fit.bound + rounding + off,
+            owed: fit.retried.then_some(Owed::PinRetry),
+        })
     }
 
     /// The offset of the curve's NURBS form, fitted (module docs).
@@ -361,6 +515,7 @@ impl Curve {
             over: domain,
             map: form.map,
             bound: fitted.bound + rounding,
+            owed: None,
         })
     }
 }

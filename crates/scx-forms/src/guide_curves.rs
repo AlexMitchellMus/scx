@@ -116,9 +116,22 @@ fn spline_record(
 /// each side, then each interior knot raised to multiplicity `p`.
 fn restrict_spline(
     curve: &NurbsCurve<3>,
-    range @ [low, high]: [f64; 2],
+    range: [f64; 2],
     budget: &mut Budget,
 ) -> Result<Vec<Vec<Homogeneous>>> {
+    Ok(restrict_pieces(curve, range, budget)?
+        .into_iter()
+        .map(|piece| piece.controls)
+        .collect())
+}
+
+/// [`restrict_spline`]'s pieces with their parameter intervals on `curve` (the pin's
+/// `restrict_bezier_spans`).
+pub(crate) fn restrict_pieces(
+    curve: &NurbsCurve<3>,
+    range @ [low, high]: [f64; 2],
+    budget: &mut Budget,
+) -> Result<Vec<BezierPiece>> {
     let degree = curve.degree();
     let knots = curve.knots();
     let controls = homogeneous_points(curve);
@@ -129,7 +142,7 @@ fn restrict_spline(
         || controls.len() > MAX_CONTROLS
         || controls.iter().any(|point| {
             !point.iter().all(|v| v.is_finite())
-                || point.get(3).is_none_or(|w| *w <= f64::MIN_POSITIVE)
+                || point.get(3).is_none_or(|w| *w < f64::MIN_POSITIVE)
         })
         || knots.get(degree).is_none_or(|value| low < *value)
         || knots.get(controls.len()).is_none_or(|value| high > *value)
@@ -170,10 +183,7 @@ fn restrict_spline(
         }
         piece = piece.insert_knot_direct(value, missing)?;
     }
-    Ok(bezier_pieces(&piece, budget)?
-        .into_iter()
-        .map(|piece| piece.controls)
-        .collect())
+    bezier_pieces(&piece, budget)
 }
 
 /// A rational Bézier span and its source parameter interval.

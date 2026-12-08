@@ -22,7 +22,8 @@ use crate::segment::Segment;
 /// gets `pi` or `-pi` with the matching correction and the sum is the same either way.
 /// Each term is within a few ulps of its angle for any `p` off the segment, so the sum is
 /// rounded to the nearest whole turn when within a quarter turn of it.
-pub(crate) fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
+#[must_use]
+pub fn winding(segments: &[Segment], p: Point2) -> Option<i64> {
     let mut sum = 0.0;
     let mut comp = 0.0;
     for seg in segments {

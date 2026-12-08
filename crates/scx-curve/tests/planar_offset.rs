@@ -235,3 +235,89 @@ fn a_corner_that_opens_the_offset_is_refused() {
         Err(CurveError::Offset(OffsetError::Accuracy { .. }))
     ));
 }
+
+/// The pin's compact quintic (#27558, `OffsetMethod::Hermite`) of a two-span cubic lying in
+/// a tilted plane: within its bound of the exact offset at the same parameter, on the
+/// curve's own parameter with each of its knots among the fit's, and with fewer control
+/// points than the default cubic fit within the same accuracy. Both sides, and the pin's
+/// refusal past a radius of curvature by name.
+#[test]
+fn the_hermite_method_is_one_compact_quintic_on_the_curves_parameter() {
+    use scx_curve::OffsetMethod;
+    let n = Vec3::new(0.3, -0.2, 1.0).normalized().unwrap();
+    let nv = n.as_vec();
+    let ex = nv
+        .cross(Vec3::new(1.0, 0.0, 0.0))
+        .cross(nv)
+        .normalized()
+        .unwrap()
+        .as_vec();
+    let ey = nv.cross(ex);
+    let o = Point3::new(5.0, -3.0, 2.0);
+    let flat = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [20.0, 10.0],
+        [30.0, 10.0],
+        [40.0, 0.0],
+    ];
+    let pts: Vec<[f64; 3]> = flat
+        .iter()
+        .map(|&[x, y]| (o + ex * x + ey * y).to_array())
+        .collect();
+    let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, pts, None).unwrap()));
+    let over = ext(0.0, 1.0);
+    for d in [2.0, -2.0] {
+        let off = c
+            .planar_offset_by(
+                over,
+                n,
+                d,
+                1e-6,
+                OffsetMethod::Hermite,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        assert!(off.bound <= 1e-6, "{}", off.bound);
+        let Curve::Nurbs(q) = &off.curve else {
+            panic!("a NURBS curve")
+        };
+        assert_eq!(q.degree(), 5);
+        assert!(q.knots().contains(&0.5));
+        for i in 0..=400 {
+            let t = f64::from(i) / 400.0;
+            let got = off.curve.point(off.map.to_form(t));
+            let want = exact(&c, t, nv, d);
+            assert!(
+                (got - want).length() <= off.bound,
+                "t {t}: {}",
+                (got - want).length()
+            );
+        }
+        let fit = check(&c, over, n, d, 1e-6);
+        let Curve::Nurbs(f) = &fit.curve else {
+            panic!("a NURBS curve")
+        };
+        assert!(
+            q.points().len() < f.points().len(),
+            "{} vs {}",
+            q.points().len(),
+            f.points().len()
+        );
+    }
+    let folds = c.planar_offset_by(
+        over,
+        n,
+        50.0,
+        1e-6,
+        OffsetMethod::Hermite,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    assert!(
+        matches!(folds, Err(CurveError::Offset(OffsetError::Hermite(_)))),
+        "{folds:?}"
+    );
+}

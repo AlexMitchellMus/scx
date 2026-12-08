@@ -11,8 +11,16 @@
 //!   both, and no accuracy grew.
 //! - **A hairpin.** A cubic Bezier `(0,0) (0.7,h) (0.3,h) (1,0)` on `[0, 1]`, its tip's
 //!   radius below the tolerance. At `h = 200` spreading it over its length clears it; at
-//!   `h = 2000` no edit of this slice (trim, reparametrize, split) does: the heal refuses
-//!   it, `Skip` lists it and leaves the body as it was.
+//!   `h = 2000` no edit does: the heal refuses it, `Skip` lists it and leaves the body as
+//!   it was.
+//! - **The pin's 3D cusp.** A bump at the middle of an edge along `x`: within tolerance it
+//!   heals, far outside it is refused.
+//! - **The pin's foldback hook.** A hook at an edge's end: its curve heals, then its
+//!   pcurve's sharp turn (the 2D trim path).
+//! - **The pin's 2D spike.** A pcurve with a hairpin on a straight edge: the pcurve is rebuilt
+//!   from its trace.
+//! - **A sharp end.** A Bezier turning sharply at its end: the edge is split and every piece
+//!   passes (`split_sharp_ends`).
 //! - **Nothing to heal** and **cancelled**: a smooth sheet is left unchanged; a set stop is
 //!   `Cancelled`.
 
@@ -31,8 +39,9 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, RegionId,
     ShellRecord, UseGeom, VertexId, VertexRecord,
 };
+use scx_check::TrimFault;
 use scx_check::{Finding, Findings};
-use scx_curve::{Curve, Line, ShapeTest};
+use scx_curve::{Curve, Curve2, Line, ShapeTest};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -61,6 +70,18 @@ fn cubic(points: [[f64; 3]; 4], t_max: f64) -> Curve {
 /// `corners[1]`, over `interval`) and straight edges through the other corners back to the
 /// first; every vertex, edge and use of accuracy `acc`.
 fn sheet(first: Curve, interval: Extent1d, corners: &[Point3], acc: f64) -> Brep {
+    sheet_with(first, None, interval, corners, acc)
+}
+
+/// [`sheet`] with the first edge's pcurve given (`None`: the curve projected onto the plane,
+/// which on `z = 0` is the curve's own `x` and `y`).
+fn sheet_with(
+    first: Curve,
+    first_pc: Option<Curve2>,
+    interval: Extent1d,
+    corners: &[Point3],
+    acc: f64,
+) -> Brep {
     let mut d = Draft::new();
     let outer = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
     let vs: Vec<VertexId> = corners
@@ -93,7 +114,10 @@ fn sheet(first: Curve, interval: Extent1d, corners: &[Point3], acc: f64) -> Brep
         );
         g.accuracy = recorded(acc);
         let e = d.add_edge(g).unwrap();
-        let c2 = pcurve_of(&curve, &surface, over, res).unwrap();
+        let c2 = match (&first_pc, k) {
+            (Some(pc), 0) => pc.clone(),
+            _ => pcurve_of(&curve, &surface, over, res).unwrap(),
+        };
         let mut u = EdgeUse::new(
             e,
             Sense::Forward,
@@ -170,15 +194,27 @@ fn radius_fails(f: &Findings) -> usize {
         .count()
 }
 
+/// Every vertex and edge kept has its accuracy as before; one the heal made (a split's) has
+/// none above the largest before.
 fn no_accuracy_grew(before: &Brep, after: &Brep) {
     let mm = |r: Option<&Recorded>| r.map(|r| r.acc.length().mm());
+    let most = before
+        .vertices()
+        .map(|v| mm(v.accuracy()))
+        .chain(before.edges().map(|e| mm(e.accuracy())))
+        .flatten()
+        .fold(0.0, f64::max);
+    let check = |now: Option<f64>, was: Option<Option<f64>>, id: String| match was {
+        Some(was) => assert_eq!(now, was, "{id}"),
+        None => assert!(now.is_none_or(|a| a <= most), "{id}: {now:?} > {most}"),
+    };
     for v in after.vertices() {
-        let was = before.vertex(v.id()).unwrap();
-        assert_eq!(mm(v.accuracy()), mm(was.accuracy()), "{}", v.id());
+        let was = before.vertex(v.id()).map(|w| mm(w.accuracy()));
+        check(mm(v.accuracy()), was, v.id().to_string());
     }
     for e in after.edges() {
-        let was = before.edge(e.id()).unwrap();
-        assert_eq!(mm(e.accuracy()), mm(was.accuracy()), "{}", e.id());
+        let was = before.edge(e.id()).map(|w| mm(w.accuracy()));
+        check(mm(e.accuracy()), was, e.id().to_string());
     }
 }
 
@@ -267,9 +303,9 @@ fn a_hairpin_on_a_short_domain_is_reparametrized() {
 }
 
 /// `h = 2000`: the tip's radius (`1.7e-5`) is below the tolerance even over the curve's
-/// length; no edit of this slice (trim, reparametrize, split) clears it (the refit is a
-/// later slice). `Skip` lists it and leaves the body as it was; `Stop` refuses with the
-/// cause.
+/// length; no edit clears it (a refit, bridge or least-squares fit within half the edge's
+/// tolerance cannot round a tip `2000` high). `Skip` lists it and leaves the body as it was;
+/// `Stop` refuses with the cause.
 #[test]
 fn a_sharp_hairpin_is_refused() {
     let b = hairpin(2000.0);
@@ -297,4 +333,331 @@ fn a_cancelled_heal_returns_cancelled() {
     stop.set();
     let e = run(&b, &stop, |b, cx| heal_cusps(b, OnItemFailure::Stop, cx)).unwrap_err();
     assert_eq!(e, RepairError::Cancelled);
+}
+
+/// A spline curve of degree 3 on `knots` through `points` (in `z = 0`).
+fn spline(knots: Vec<f64>, points: Vec<[f64; 3]>) -> Curve {
+    let kv = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()))
+}
+
+/// The pin's 3D cusp (`heal_curve_cusps_heals_3d_cusp_and_refuses_out_of_tolerance_cusp`):
+/// the edge from `(0, 0, 0)` to `(10, 0, 0)` a cubic on `[0, s]` with a bump of height
+/// `amplitude` at its middle over a cluster of knots, in the sheet's plane (towards the
+/// face; the pin's is off its bottom face, so here no face gap comes with it), its pcurve
+/// the straight line as the pin's, every accuracy `acc`.
+fn bump_sheet(amplitude: f64, acc: f64, s: f64) -> Brep {
+    let lerp = |t: f64| [10.0 * t, 0.0, 0.0];
+    let bump = |t: f64, dy: f64| [10.0 * t, dy, 0.0];
+    let knots: Vec<f64> = [
+        0.0, 0.0, 0.0, 0.0, 0.25, 0.4999, 0.49995, 0.5, 0.50005, 0.5001, 0.75, 1.0, 1.0, 1.0, 1.0,
+    ]
+    .iter()
+    .map(|k| k * s)
+    .collect();
+    let points = vec![
+        lerp(0.0),
+        lerp(0.08),
+        lerp(0.20),
+        lerp(0.35),
+        bump(0.4999, 0.3 * amplitude),
+        bump(0.5, amplitude),
+        bump(0.5001, 0.3 * amplitude),
+        lerp(0.65),
+        lerp(0.80),
+        lerp(0.92),
+        lerp(1.0),
+    ];
+    sheet_with(
+        spline(knots, points),
+        None,
+        Extent1d::new(0.0, s).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.0, 0.0),
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ],
+        acc,
+    )
+}
+
+fn gaps(b: &Brep) -> Findings {
+    run(b, &Stop::new(), |b, cx| scx_check::edge_gaps(b, &[], cx)).unwrap()
+}
+
+/// The pin's foldback hook (`heal_curve_cusps_bridges_near_endpoint_foldback_hook_and_syncs_trim`):
+/// the unit edge along `x` a cubic on `[-0.1, 0]` whose stem reaches `x = 0.996`, turns
+/// sharply at `x = 1.0035` and comes back to `(1, 0, 0)`, in the sheet's plane (the pin's is
+/// off its bottom face), accuracy `1e-2`.
+fn hook_sheet() -> Brep {
+    let at = |s: f64, dy: f64| [s, dy, 0.0];
+    let knots = vec![
+        -0.1, -0.1, -0.1, -0.1, -0.02, -0.02, -0.004, -0.004, -0.002, -0.002, 0.0, 0.0, 0.0, 0.0,
+    ];
+    let points = vec![
+        at(0.0, 0.0),
+        at(0.28, 0.0),
+        at(0.62, 0.0),
+        at(0.95, 0.0),
+        at(0.985, 0.0),
+        at(0.998, 0.0005),
+        at(1.0035, 0.0009),
+        at(1.0025, 0.0006),
+        at(1.001, 0.0002),
+        at(1.0, 0.0),
+    ];
+    sheet(
+        spline(knots, points),
+        Extent1d::new(-0.1, 0.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(1.0, 0.0, 0.0),
+            Point3::new(1.0, 1.0, 0.0),
+            Point3::new(0.0, 1.0, 0.0),
+        ],
+        1e-2,
+    )
+}
+
+/// A cubic Bezier `(0,0) (5,0) (10,0) (10,0.01)` on `[0, 1]`: it runs along `x` and turns up
+/// over its last hundredth, slowing to `|C'(1)| = 0.03` there, its radius at the end
+/// `|C'|^3 / |C' x C''| = 3e-5`, below the whole curve's tolerance (about `1e-3`) but not
+/// below a short end piece's.
+fn sharp_end_sheet() -> Brep {
+    let c = cubic(
+        [
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 0.01, 0.0],
+        ],
+        1.0,
+    );
+    sheet(
+        c,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        &[
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(10.0, 0.01, 0.0),
+            Point3::new(0.0, 5.0, 0.0),
+        ],
+        1e-6,
+    )
+}
+
+/// The pin's 3D cusp heals: a bump of `1.5e-3` on `[0, 1]` at accuracy `5e-3` fails test 14
+/// (its radius at the bump is below the tolerance over `[0, 1]`); healed, every edge passes the
+/// shape tests and no gap opened, no accuracy grew.
+#[test]
+fn a_3d_cusp_within_tolerance_heals() {
+    let b = bump_sheet(1.5e-3, 5e-3, 1.0);
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(!done.changes.is_empty());
+    assert!(shapes(&done.body).is_clean(), "{:?}", shapes(&done.body));
+    assert!(gaps(&done.body).is_clean());
+    no_accuracy_grew(&b, &done.body);
+}
+
+/// The pin's foldback hook, the test-gaps case of a test 14 failure with a trim fault on the
+/// same edge: the curve's hook at its end is bridged or refitted within the edge's tolerance
+/// (test 14 passes after, no gap opened, the edge count and interval kept, a later edit
+/// owing the pin's retry); then the pcurve's own sharp turn is rebuilt by the 2D path (the
+/// pin's trim sync): every shape test passes.
+#[test]
+fn a_foldback_hook_heals_its_curve_and_trim() {
+    let b = hook_sheet();
+    let before = shapes(&b);
+    assert!(radius_fails(&before) >= 1, "{before:?}");
+    let sharp = |f: &Findings| {
+        f.list
+            .iter()
+            .filter(|x| {
+                matches!(
+                    x,
+                    Finding::TrimShape {
+                        fault: TrimFault::Sharp,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(sharp(&before), 1, "{before:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    let after = shapes(&done.body);
+    assert_eq!(radius_fails(&after), 0, "{after:?}");
+    assert_eq!(sharp(&after), 0, "{after:?}");
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    let e = b.edges().next().unwrap().id();
+    let EdgeShape::Curve { interval, .. } = done.body.edge(e).unwrap().shape() else {
+        panic!()
+    };
+    assert_eq!(*interval, Extent1d::new(-0.1, 0.0).unwrap());
+    no_accuracy_grew(&b, &done.body);
+}
+
+/// The test-gaps case of a split that certifies: the sharp end of
+/// [`sharp_end_sheet`] fails test 14 against the whole curve; the heal cuts the edge (here
+/// into three: the check's failure place, then the end piece `split_sharp_ends` cuts off),
+/// and every piece passes, no gap opened, no accuracy grew.
+#[test]
+fn a_sharp_end_is_split_off() {
+    let b = sharp_end_sheet();
+    assert!(radius_fails(&shapes(&b)) >= 1);
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(done.body.edges().len() > b.edges().len());
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    no_accuracy_grew(&b, &done.body);
+}
+
+/// The pin's 3D cusp refused: a bump of `0.05` at accuracy `1e-4` is far outside what any
+/// edit may move the curve by; `Skip` lists it and leaves the body as it was. Slow (SD223:
+/// the check on the split's pieces, whose radius is near their tolerance); the CI case of a
+/// refusal is [`a_sharp_hairpin_is_refused`].
+#[test]
+#[ignore = "about 60-95 s in the test profile (SD223): CI's slow tier"]
+fn a_3d_cusp_beyond_tolerance_is_refused() {
+    let b = bump_sheet(0.05, 1e-4, 1.0);
+    let before = shapes(&b);
+    assert!(radius_fails(&before) >= 1, "{before:?}");
+    let done = run(&b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Skip, cx)
+    })
+    .unwrap();
+    assert_eq!(done.report.skipped.len(), 1, "{:?}", done.report.skipped);
+    assert!(done.changes.is_empty());
+}
+
+/// The pin's 2D spike (`heal_curve_cusps_rebuilds_2d_uv_trim_spike_on_box_and_pole_surface`,
+/// its box face): the edge from `(0, 0, 0)` to `(10, 0, 0)` a cubic over `[0, 1]` on a
+/// cluster of knots at `t = 0.5`; its pcurve the same cubic in `(u, v) = (x, y)` but for a
+/// hairpin of height `2e-3` at the cluster, every accuracy `5e-3` (the spike within it, so
+/// no gap fails, but its radius fails the trim test). The pin's edge is the line, its pcurve
+/// not on the same parameter; here the edge is the pcurve's own image less the spike. With
+/// `s` the domain is `[0, s]` and the cluster `w` times as wide.
+fn spike_sheet(s: f64, w: f64) -> Brep {
+    let knots: Vec<f64> = [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.25,
+        0.5 - 1e-4 * w,
+        0.5 - 2e-5 * w,
+        0.5,
+        0.5 + 2e-5 * w,
+        0.5 + 1e-4 * w,
+        0.75,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+    ]
+    .iter()
+    .map(|k| k * s)
+    .collect();
+    let xs = [
+        0.0,
+        0.08,
+        0.20,
+        0.35,
+        0.5 - 1e-4 * w,
+        0.5,
+        0.5 + 1e-4 * w,
+        0.65,
+        0.80,
+        0.92,
+        1.0,
+    ];
+    let points: Vec<[f64; 2]> = xs
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| [10.0 * x, if i == 5 { 2e-3 } else { 0.0 }])
+        .collect();
+    let edge: Vec<[f64; 3]> = xs.iter().map(|&x| [10.0 * x, 0.0, 0.0]).collect();
+    let kv = KnotVector::new(3, knots.clone()).unwrap();
+    let pc = Curve2::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
+    let a = Point3::new(0.0, 0.0, 0.0);
+    let b = Point3::new(10.0, 0.0, 0.0);
+    sheet_with(
+        spline(knots, edge),
+        Some(pc),
+        Extent1d::new(0.0, s).unwrap(),
+        &[
+            a,
+            b,
+            Point3::new(10.0, 10.0, 0.0),
+            Point3::new(0.0, 10.0, 0.0),
+        ],
+        5e-3,
+    )
+}
+
+fn sharp_trims(f: &Findings) -> usize {
+    f.list
+        .iter()
+        .filter(|x| {
+            matches!(
+                x,
+                Finding::TrimShape {
+                    fault: TrimFault::Sharp,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// The pin's 2D spike heals: the trim test 13 fails before; healed (on `[0, 1]`, by the
+/// reparametrization onto the edge's length, as the pin's first try), every shape test
+/// passes, no gap opened, no accuracy grew, the edge count kept.
+#[test]
+fn a_2d_trim_spike_heals() {
+    let b = spike_sheet(1.0, 1.0);
+    heals_the_spike(&b);
+}
+
+/// The spike on `[0, 10]` (no reparametrization applies), ten times narrower so that test 13
+/// still fails: the pcurve is rebuilt from its trace (a least-squares cubic), on the same
+/// interval, and every shape test passes.
+#[test]
+fn a_2d_trim_spike_is_rebuilt() {
+    let b = spike_sheet(10.0, 0.1);
+    let done = heals_the_spike(&b);
+    let e = b.edges().next().unwrap().id();
+    let EdgeShape::Curve { interval, .. } = done.body.edge(e).unwrap().shape() else {
+        panic!()
+    };
+    assert_eq!(*interval, Extent1d::new(0.0, 10.0).unwrap());
+}
+
+fn heals_the_spike(b: &Brep) -> scx_brep::op::Done<scx_repair::CuspCause> {
+    let before = shapes(b);
+    assert_eq!(sharp_trims(&before), 1, "{before:?}");
+    let done = run(b, &Stop::new(), |b, cx| {
+        heal_cusps(b, OnItemFailure::Stop, cx)
+    })
+    .unwrap();
+    assert!(!done.changes.is_empty());
+    let after = shapes(&done.body);
+    assert!(after.is_clean(), "{after:?}");
+    assert!(gaps(&done.body).is_clean());
+    assert_eq!(done.body.edges().len(), b.edges().len());
+    no_accuracy_grew(b, &done.body);
+    done
 }

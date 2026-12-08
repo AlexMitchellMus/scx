@@ -1,0 +1,66 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 1
+            },
+            {
+              "index": 3
+            },
+            {
+              "index": 5
+            },
+            {
+              "index": 7
+            },
+            {
+              "index": 2
+            },
+            {
+              "index": 4
+            },
+            {
+              "index": 6
+            },
+            {
+              "index": 0
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          1.1
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-4c10d4637db8c89f",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_overflow_first.rs::a_plate_s_whole_top_rounded_past_its_thickness_is_trimmed_at_its_bottom"
+  ],
+  "records": "bodies/712f6eaa3dbfcf73.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

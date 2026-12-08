@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-5ecb974d3a648e9f",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::post_foot_blends_check_clearance_when_the_rail_coordinate_rounds",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_do_not_report_a_limit_with_an_obstructed_sweep",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_keep_their_clearance_after_rotation"
+  ],
+  "records": "bodies/caf6d0172065f6bf.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

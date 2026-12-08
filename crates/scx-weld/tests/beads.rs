@@ -2289,3 +2289,169 @@ fn a_toe_past_a_low_web_with_a_hole_names_a_leg_the_faces_hold() {
     let bead = the_bead(&[&web, &base], on([fit, LEG]));
     close_to(volume(&bead.done.body), 0.5 * fit * LEG * 100.0, 1e-9);
 }
+
+/// `body` with the edges of a block from x = -5 to 42 (z from 5 to 15, past the body along y)
+/// imprinted on it: a top at z = 10 from x = 0 is split in two along x = 42.
+fn split_at_42(body: &Brep) -> Brep {
+    let d = doc();
+    let block = slab([-5.0, -1.0, 5.0], [47.0, LENGTH + 2.0, 10.0]);
+    let done = scx_boolean::imprint(
+        body,
+        &block,
+        scx_boolean::Imprint::Edges,
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    assert!(!done.changes.is_empty(), "the imprint split no face");
+    done.body
+}
+
+/// The turns of the split-face cases (the pin's `SPLIT_TURNS`, T205): none, 37 degrees about
+/// z, and 37 degrees about (1, 2, 3) with a shift.
+fn split_turns() -> [(&'static str, Affine); 3] {
+    let deg37 = 37.0_f64.to_radians();
+    [
+        ("in place", Affine::IDENTITY),
+        (
+            "z",
+            Affine::rotation(Point3::ORIGIN, Vec3::Z, deg37).unwrap(),
+        ),
+        (
+            "(1, 2, 3)",
+            Affine::translation(Vec3::new(10.0, -20.0, 5.0))
+                * Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), deg37).unwrap(),
+        ),
+    ]
+}
+
+/// `body` moved by `turn` and read back from its record, as SolidCraft holds a moved part
+/// (the pin's `turned`, T216).
+fn turned(body: &Brep, turn: &Affine) -> Brep {
+    let d = doc();
+    let mut e = body.edit();
+    e.transform(turn, &d).unwrap();
+    let moved = e.finish(&d).unwrap().0;
+    let bytes = scx_record::encode(&moved).unwrap();
+    scx_record::decode(&bytes, &d, scx_record::Limits::default()).unwrap()
+}
+
+/// The planar face of `body` through `q` with normal `n` (either way round) that holds `q`.
+fn face_through(body: &Brep, q: Point3, n: Vec3) -> FaceId {
+    let mut budget = Budget::unlimited();
+    body.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => {
+                let z = p.frame().z().as_vec();
+                (q - p.frame().origin()).dot(z).abs() < 1e-9
+                    && z.cross(n).length() < 1e-9
+                    && scx_bodyq::face_contains(body, f.id(), q, &mut budget, &Stop::new()).unwrap()
+            }
+            _ => false,
+        })
+        .map_or_else(|| panic!("no face at {q:?}"), scx_brep::Face::id)
+}
+
+/// Pin #27211 T205 (`a_toe_across_a_split_face_runs_on_onto_the_next_piece`): a toe that
+/// crosses a split of its face runs on onto the next piece. The tee's base top beside the web
+/// is split 3 mm from the joint (an imprint along x = 42): a bead of legs 6 is the triangle on
+/// the whole top, and a leg past the whole top is refused with the room on it, 45 (exact, as
+/// on a top of one face, [`a_leg_past_its_face_names_the_room`]). The same on the tee turned by
+/// 37 degrees about z and about (1, 2, 3) and read back from its record, where the pieces'
+/// planes agree only to the turn's rounding; the part is only read.
+#[test]
+fn a_toe_across_a_split_face_runs_on_onto_the_next_piece() {
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let t = turned(&split_at_42(&tee()), &turn);
+        let before = scx_record::encode(&t).unwrap();
+        let q = at(45.0, 50.0, 10.0);
+        let e = edge_at(&t, [q.x, q.y, q.z]);
+        let base = face_through(&t, at(44.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let j = |a: f64, b: f64| Joint {
+            along: Some(base),
+            ..joint(e, a, b)
+        };
+        let got = run(&t, &[j(LEG, LEG)], Crown::Flat).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        for v in solid(&got) {
+            close_to(v, LEG * LEG / 2.0 * LENGTH, 1e-9);
+        }
+        let Err(BeadsError::Joints(all)) = run(&t, &[j(60.0, LEG)], Crown::Flat) else {
+            panic!("{name}")
+        };
+        let BeadError::Refused(BeadRefusal::LegPastFace { face, room, .. }) = &all[0].error else {
+            panic!("{name}: {all:?}")
+        };
+        assert_eq!(*face, base, "{name}");
+        assert!((room.mm() - 45.0).abs() <= zone(), "{name}: room {room:?}");
+        assert_eq!(
+            scx_record::encode(&t).unwrap(),
+            before,
+            "{name}: the tee changed"
+        );
+    }
+}
+
+/// Pin #27211 T205 between two parts (`a_weld_between_two_parts_runs_on_across_a_split_face`):
+/// a web standing on a base whose top is split 3 mm beside the web (an imprint along x = 42),
+/// the web's side and the base's top piece under the web welded along x = 45. The toe along
+/// the base crosses the split onto the other piece: the bead is the triangle along the joint
+/// (40 inside it, 38 past its toe), and a leg past the whole top is refused with the leg that
+/// fits on it, 45 within the resolution's zone (the toe on the top's far edge). In place and
+/// with both parts turned by 37 degrees about z and about (1, 2, 3) and read back from their
+/// records; neither part changes.
+#[test]
+fn a_weld_between_two_parts_runs_on_across_a_split_face() {
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let web = turned(&slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let base = turned(&split_at_42(&slab([0.0; 3], [100.0, LENGTH, 10.0])), &turn);
+        let side = face_through(&web, at(45.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(70.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let before = [
+            scx_record::encode(&web).unwrap(),
+            scx_record::encode(&base).unwrap(),
+        ];
+        let (a, b) = (at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0));
+        let j = |l: [f64; 2]| line_joint([0, 1], [side, top], [a.x, a.y, a.z], [b.x, b.y, b.z], l);
+        let got =
+            run_on(&[&web, &base], &[j([LEG, LEG])]).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let [bead] = &got[..] else { panic!("{name}") };
+        assert_eq!(class(&bead.done.body), Class::Solid, "{name}");
+        let v = volume(&bead.done.body);
+        assert!((v - LEG * LEG / 2.0 * LENGTH).abs() <= 1e-5, "{name}: {v}");
+        let solid_at = |p: Point3| {
+            let got = scx_bodyq::classify_point(
+                &bead.done.body,
+                p,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            match got {
+                scx_bodyq::PointClass::In(r) => r != scx_brep::RegionId::OUTSIDE,
+                other => panic!("{name}: {p:?} {other:?}"),
+            }
+        };
+        assert!(solid_at(at(40.0, 50.0, 10.5)), "{name}: inside the toe");
+        assert!(!solid_at(at(38.0, 50.0, 10.5)), "{name}: past the toe");
+        let Err(BeadsError::Joints(all)) = run_on(&[&web, &base], &[j([LEG, 60.0])]) else {
+            panic!("{name}")
+        };
+        let BeadError::Refused(BeadRefusal::ToeOffFace { face, room, .. }) = &all[0].error else {
+            panic!("{name}: {all:?}")
+        };
+        assert_eq!(*face, top, "{name}");
+        assert!(
+            (room.mm() - 45.0).abs() <= zone(),
+            "{name}: fits at {room:?}"
+        );
+        assert_eq!(
+            [
+                scx_record::encode(&web).unwrap(),
+                scx_record::encode(&base).unwrap()
+            ],
+            before,
+            "{name}: a part changed"
+        );
+    }
+}
