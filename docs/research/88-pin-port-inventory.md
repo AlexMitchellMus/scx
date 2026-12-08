@@ -62338,3 +62338,13 @@ sampled: none. retries: none (the local field is chosen from the square's own fl
   - Viviani: refused before, now built (the first build's figures: 10.8 ms / 1,555 units refused, 27.7 ms / 33,027 units built).
 - Tests: the gate tests are the three CI failures above, and scx-ssi passes 462/462. Nothing removed.
 - sampled: none. retries: none. The remade field is computed and then left unused where it does not place the node (152k squares in the six thick shell). This is a choice made up front from the square's own test, not a retry after a refusal; declared here and at the site (`// perf:`). slow-downs: six thick shell +2.85% instructions (SD row asked); rounds +0.01%; Viviani refused -> built. solidcore bugs: none. pin-shape: none.
+## ledger-offset-48 slice 1 as built (12-06, area-ledger-offset48-1): what is left of the offset lens and step rows is parity
+
+The left parts of the `empty_lens` and step-wall rows were probed on the pin (303f928276), and scx gives the same answer on the pin's own bodies (scx-difftest `t_offset_inputs`, five new records):
+- Lenses whose neighbours are a plane and a spline: a loft rim notched by a cylinder (`loft_notch_lens`) or cut flat (`loft_flat_lens`). scx matches the pin within 6e-8 up to the event (2.8 and 1.7). Past it both refuse: the pin `EdgeVanishes`, scx `TopologyChanges`. Truth is beyond the pin: PF2128 (tier L), docs/12 `spline-rim-lens-shell-refused`.
+- A box edge notched by a ball (a lens whose spokes are on a line): scx already builds every `d` to the closed form (Full check Solid). The pin refuses at 0.5 and from 1.5 on: docs/12 `box-edge-ball-notch-shell-refused`.
+- Steps between pieces of one spline (an extruded NURBS blob split at z = 5) or of a torus split off its crest: the pin refuses every piece moved by ±1 (`ReachUncertified`), and scx refuses `TopologyChanges`. Parity. Truth: PF2129 (tier L), docs/12 `split-spline-face-offset-refused`.
+- Ledger: `is_step_across_edge` and `create_step_wall` are now ported. The `empty_lens` rows stay partial: two spline neighbours were not probed, and the spokes on two curves are not reached by any probe.
+- Tests added: `lenses_off_a_loft_rim_shell_as_the_pin`, `a_box_edge_notched_by_a_ball_shells_to_the_truth`, `steps_between_spline_or_torus_pieces_refuse_as_the_pin`. No tests removed.
+- No code changed. sampled: none. retries: none. slow-downs: none (no code). pin-shape: none.
+- `edgeuse_across_collapsed_face` stays parked until scx-blend builds the rounded spline prism.
