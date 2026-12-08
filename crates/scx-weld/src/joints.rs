@@ -99,6 +99,8 @@ pub enum JointError {
     NotJoint,
     /// The nearest point of a joint's curve to another joint's end could not be found.
     Search,
+    /// A joint's curve has no length over the joint (no form of it there to measure).
+    NoLength,
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the work.
@@ -123,6 +125,7 @@ impl JointError {
             Self::SameFace { .. } => "same_face",
             Self::OverlapInPart => "overlap_in_part",
             Self::Search => "search",
+            Self::NoLength => "no_length",
             Self::NotJoint => "not_joint",
             Self::Exhausted(_) => "exhausted",
             Self::Stopped => "stopped",
@@ -661,6 +664,72 @@ pub fn meet_angle(
         Some(j) => between_angle(parts, faces, j, cx).map(Some),
         None => Ok(None),
     }
+}
+
+/// What [`meet_read`] reads where two faces meet (the pin's `MeetRead`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeetRead {
+    /// The angle (radians, in `(0, π)`) between the faces at the middle of the first joint
+    /// found ([`between_angle`]).
+    pub angle: f64,
+    /// The joints found that are cut short where a part ends, in the joints' order.
+    pub cut_short: Vec<CutShort>,
+    /// The first joint's start and end: its curve at the low and the high end of its
+    /// interval, the order its spans count from.
+    pub ends: [Point3; 2],
+    /// The first joint's length along its curve between [`MeetRead::ends`]: where a part
+    /// ends first, only the stretch the faces meet along.
+    pub length: f64,
+    /// How many joints the faces meet along: more than one where an edge meets the other
+    /// face along several stretches (an opening in a plate under a web), or along several
+    /// edges.
+    pub joints: usize,
+}
+
+/// How closely [`meet_read`] reads the first joint's length: the width of its certified
+/// bracket asked (the pin's `JOINT_LENGTH_ACCURACY`, 1e-12, in `solidcore_ops::bead`).
+const JOINT_LENGTH_ACCURACY: f64 = 1e-12;
+
+/// The joints between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]`
+/// ([`joints_found_between`]) read for a weld (the pin's `meet_read`, #27265 and #27563):
+/// the angle at the middle of the first joint, the joints cut short where a part ends, the
+/// first joint's ends and length, and how many joints there are; `None` where the faces meet
+/// along no edge of either. The length is the middle of a certified bracket asked no wider
+/// than the pin's 1e-12; a line's and a circle's are closed forms.
+///
+/// # Errors
+///
+/// Those of [`joints_found_between`] and [`between_angle`]; [`JointError::NoLength`] where
+/// the first joint's curve has no length over it.
+pub fn meet_read(
+    parts: [&Brep; 2],
+    faces: [FaceId; 2],
+    cx: &Cx<'_>,
+) -> Result<Option<MeetRead>, JointError> {
+    let found = joints_found_between(parts, faces, cx)?;
+    let Some(first) = found.first() else {
+        return Ok(None);
+    };
+    let angle = between_angle(parts, faces, &first.joint, cx)?;
+    let (ends, length) = joint_ends(&first.joint)?;
+    Ok(Some(MeetRead {
+        angle,
+        cut_short: found.iter().filter_map(|j| j.cut_short).collect(),
+        ends,
+        length,
+        joints: found.len(),
+    }))
+}
+
+/// The start and the end of `joint` over its interval, and its length between them along
+/// its curve (the pin's `joint_ends`).
+fn joint_ends(joint: &FaceJoint) -> Result<([Point3; 2], f64), JointError> {
+    let FaceJoint { curve, interval } = joint;
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    let b = curve
+        .length_bracket(*interval, JOINT_LENGTH_ACCURACY)
+        .map_err(|_| JointError::NoLength)?;
+    Ok((ends, 0.5 * (b.lower + b.upper)))
 }
 
 /// The checks [`joints_between`] and [`between_angle`] make first.
