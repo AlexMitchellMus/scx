@@ -16,7 +16,8 @@
 //! (the record does not open, or the call does not map). The truth is the case's hand-derived
 //! `expected.volume_mm3` within its `tolerance` (the rig's rule), judged on the case's last step
 //! where that is its one blend or makes its one result; a case whose expected outcome is a refusal takes a
-//! refusal as correct. [`TRUTHS`] has the volumes worked out here where a case names none.
+//! refusal as correct, and one that takes a body or a refusal (`solid_or_refused`) a refusal
+//! saying its `refusal` words. [`TRUTHS`] has the volumes worked out here where a case names none.
 //!
 //! **The gate.** This is the progress count, not the step-9 gate: the test fails when a call
 //! lands worse than `fillets_count.txt` records (a built call no longer built, a truth met
@@ -304,6 +305,9 @@ struct Call {
     truth: Option<(f64, Json)>,
     /// The case expects a refusal.
     refusal_expected: bool,
+    /// The case takes a body or a refusal (`solid_or_refused`): the words a refusal it takes
+    /// says (its `refusal`, empty for any).
+    refusal_accepted: Option<String>,
 }
 
 /// How one side lands.
@@ -417,6 +421,14 @@ fn verdict(c: &Call, l: &Land) -> Verdict {
         // an open sheet is never a case's measured result: no volume truth judges it
         Land::Opened { .. } if c.refusal_expected => Verdict::Missed,
         Land::Refused(_) if c.refusal_expected => Verdict::Met,
+        Land::Refused(w)
+            if c
+                .refusal_accepted
+                .as_deref()
+                .is_some_and(|t| w.contains(t)) =>
+        {
+            Verdict::Met
+        }
         _ => Verdict::None,
     }
 }
@@ -564,6 +576,8 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
             .collect();
         let e = &case["expected"];
         let refusal_expected = e["outcome"].as_str() == Some("refused");
+        let refusal_accepted = (e["outcome"].as_str() == Some("solid_or_refused"))
+            .then(|| e["refusal"].as_str().unwrap_or("").to_owned());
         for (i, s) in steps.iter().enumerate() {
             let op = s["op"].as_str().unwrap_or("").to_owned();
             let input = s["inputs"][0].as_str().unwrap_or("").to_owned();
@@ -604,6 +618,7 @@ fn calls_in(dir: &Path, want: impl Fn(&str) -> bool) -> Vec<Call> {
                 trusted: case["bodies"][rec]["trusted"].as_bool().unwrap_or(true),
                 truth,
                 refusal_expected,
+                refusal_accepted: refusal_accepted.clone(),
             });
         }
     }
@@ -1412,6 +1427,7 @@ fn scaled(c: &Call, s: f64) -> Call {
         trusted: c.trusted,
         truth: None,
         refusal_expected: c.refusal_expected,
+        refusal_accepted: c.refusal_accepted.clone(),
     }
 }
 
