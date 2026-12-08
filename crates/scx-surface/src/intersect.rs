@@ -97,6 +97,7 @@ mod meridian;
 mod nurbs_curve;
 mod ruling;
 mod screw_wall;
+mod upright_wall;
 
 pub(crate) use ruling::ruling_pcurve;
 
@@ -227,6 +228,15 @@ pub fn intersect_curve(
         return l.hits(ce, se, res);
     }
     if let Surface::Procedural(q) = s
+        && let Some(w) = upright_wall::UprightWall::of(c, ce, q)
+    {
+        // A line along a screw's axis against its wall of a circle or ellipse: the conic's
+        // points at the line's distance from the axis, turned onto it (PF2053).
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        return w.hits(ce, se, res, budget, stop);
+    }
+    if let Surface::Procedural(q) = s
         && let Some(w) = cylinder_wall::CylinderWall::of(c, q)
     {
         // A circle against a screw's wall of a line along its axis: the circle against the
@@ -284,7 +294,7 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// screw's axis or a circle in a plane square to it against the screw's sweep of a circle
 /// square to the axis, or a circle not about the axis against a screw's sweep of a line along
 /// it (PF1917), or a NURBS curve or conic that is a screw sweep's generator at an end of its
-/// turn (PF2053). A caller that would read a procedural
+/// turn, or a line along a screw's axis against its sweep of a circle or ellipse (PF2053). A caller that would read a procedural
 /// face through its net reads such a face as itself for that curve.
 #[must_use]
 pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
@@ -295,6 +305,7 @@ pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
             || helix_wall::HelixWall::of(c, q).is_some()
             || level_wall::LevelWall::of(c, ce, q).is_some()
             || cylinder_wall::CylinderWall::of(c, q).is_some()
+            || upright_wall::UprightWall::of(c, ce, q).is_some()
             || generator::OnGenerator::of(c, ce, q).is_some())
 }
 
