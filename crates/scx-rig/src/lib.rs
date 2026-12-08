@@ -10,6 +10,8 @@
 //!   body, with the record's own entity order kept so a traced pick by index can be read;
 //! - [`profile`]: a traced profile (lines, arcs, cubic NURBS) placed in a plane as scx
 //!   segments;
+//! - [`check::verdict`]: a result checked at `Scope::Full` and read as SolidCraft reads it
+//!   (what fails, what passes with a warning);
 //! - [`ops::run`]: one traced operation run through scx, each op's doc line naming the scx
 //!   call it maps to. An op with no scx home lands [`Land::Unsupported`] as
 //!   `op <name>`: each is a gap of the swap from solidcore to scx.
@@ -18,6 +20,7 @@
 //! to scx needs the same mapping.
 
 pub mod blend;
+pub mod check;
 pub mod json;
 pub mod ops;
 pub mod pick;

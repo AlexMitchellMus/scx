@@ -13,6 +13,7 @@ scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-curve = { path = "../scx-curve" }
 scx-brep = { path = "../scx-brep" }
+scx-check = { path = "../scx-check" }
 scx-planar = { path = "../scx-planar" }
 scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
