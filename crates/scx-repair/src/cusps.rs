@@ -33,8 +33,18 @@
 //!    quarter, two fifths and a tenth of the edge's tolerance; G1 bridges over hooks and
 //!    cusps; least-squares cubics on 8, 16 and 32 spans), the uses' pcurves kept. The pin
 //!    rebuilds a pcurve the new curve leaves (`sync_trims_for_replaced_3d_curve`, through its
-//!    2D trim rebuild): that comes with the 2D path (PF2083 slice 3); until then a candidate
-//!    whose pcurves the check does not certify is refused.
+//!    2D trim rebuild); here a candidate whose pcurves the check does not certify is refused
+//!    (the rebuild on drift is not ported yet), and the 2D path after mends sharp trims.
+//!
+//! **The 2D path** (PF2083 slice 3, the pin's `heal_2d_uv_trim_cusps`), after every edge:
+//! each use whose NURBS pcurve fails the trim check's radius test (test 13,
+//! [`TrimFault::Sharp`]), read again where the 3D path mended an edge. The edge is
+//! reparametrized as in edit 2 (the pin's first try), else the use's pcurve replaced by each
+//! fit of [`trim2d`] in the pin's order. Each is kept only when the body finishes and, on
+//! the edge, that trim passes every shape test, no other trim fails one it passed, the curve
+//! fails no test it passed (nothing undecided), and the gaps leave no more findings and no
+//! more undecided gaps than the edge had (the pin accepts a fit within the original's sampled
+//! gap, which may exceed the edge's tolerance).
 //!
 //! **Certified on the check's questions** (as RP1 and RP2, not the pin's `GAP_SHARE`): an
 //! edit is kept only when the body with it finishes and, on the edges it touched:
@@ -59,17 +69,19 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, Skipped, settle};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
-use scx_check::{Finding, Findings, Undecided};
+use scx_check::{Finding, Findings, TrimFault, Undecided};
 use scx_curve::{Curve, Curve2, ParamShift, PropertyError, ShapeTest, split_sharp_ends};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
+use scx_num::frame::Sense;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use crate::error::{CuspCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
 
 mod refit;
+mod trim2d;
 
 /// The pin's snap of a split parameter onto a knot: within this share of the interval's
 /// length (`try_split_3d_cusp_edge`'s `1e-7 * (hi - lo)`).
@@ -504,6 +516,136 @@ fn attempt(
     }
 }
 
+/// One item of the 2D path: a use of `edge` on `face` whose pcurve fails the trim radius
+/// test, at these parameters.
+struct SharpTrim {
+    face: FaceId,
+    edge: EdgeId,
+    at: Vec<f64>,
+}
+
+/// The items of the 2D path in `found` (each `(face, edge)` failing the trim radius test, its
+/// parameters in order).
+fn sharp_trims(found: &Findings) -> Vec<SharpTrim> {
+    let mut out: Vec<SharpTrim> = Vec::new();
+    for f in &found.list {
+        let Finding::TrimShape {
+            face,
+            edge,
+            fault: TrimFault::Sharp,
+            at,
+            ..
+        } = *f
+        else {
+            continue;
+        };
+        match out.iter_mut().find(|c| c.face == face && c.edge == edge) {
+            Some(c) => c.at.push(at),
+            None => out.push(SharpTrim {
+                face,
+                edge,
+                at: vec![at],
+            }),
+        }
+    }
+    out.sort_by_key(|c| (c.edge, c.face));
+    for c in &mut out {
+        c.at.sort_by(f64::total_cmp);
+        c.at.dedup();
+    }
+    out
+}
+
+/// The uses of the item's edge on its face with a NURBS pcurve over the edge's interval: the
+/// use's sense and pcurve.
+fn sharp_uses(body: &Brep, sharp: &SharpTrim) -> Vec<(Sense, NurbsCurve<2>)> {
+    let Some(edge) = body.edge(sharp.edge) else {
+        return Vec::new();
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Vec::new();
+    };
+    edge.uses()
+        .filter(|u| u.face().id() == sharp.face)
+        .filter_map(|u| match u.geom() {
+            UseGeom::Pcurve {
+                curve: Curve2::Nurbs(pc),
+                interval: over,
+            } if over == interval => Some((u.sense(), (**pc).clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `found` has a curve shape finding on `edge`.
+fn curve_faults(found: &Findings, edge: EdgeId) -> bool {
+    found
+        .list
+        .iter()
+        .any(|f| matches!(f, Finding::CurveShape { edge: e, .. } if *e == edge))
+}
+
+/// What an item of the 2D path read before any edit: its edge's trim shape failures, whether
+/// its curve failed a shape test, and its gaps' counts.
+struct TrimBefore {
+    trims: Vec<(FaceId, EdgeId)>,
+    curve: bool,
+    gaps: (usize, usize),
+}
+
+/// `trial`, an edit of the item's use that touched `touched`, finished and certified: the
+/// item's trim passes every shape test, no other trim of the edge fails one it passed, the
+/// curve fails no test it passed, and the edge's gaps leave no more findings and no more
+/// undecided gaps than it had. The draft and its body where it passes, else `None` with
+/// `cause` set.
+fn attempt_trim(
+    trial: Draft,
+    touched: &[EdgeId],
+    sharp: &SharpTrim,
+    before: &TrimBefore,
+    cx: &mut Cx<'_>,
+    work: &mut u64,
+    cause: &mut CuspCause,
+) -> Result<Option<(Draft, Brep)>, RepairError> {
+    let edge = sharp.edge;
+    let tb = match trial.clone().finish(cx.doc) {
+        Ok((tb, _)) => tb,
+        Err(u) => {
+            *cause = CuspCause::Finish {
+                edge,
+                cause: Box::new(u.cause),
+            };
+            return Ok(None);
+        }
+    };
+    let shapes = scx_check::shapes(&tb, touched, cx).map_err(checked)?;
+    *work = work.saturating_add(shapes.spent.work);
+    let trims = trim_faults(&shapes, touched);
+    let trims_ok = trims
+        .iter()
+        .all(|t| *t != (sharp.face, edge) && before.trims.contains(t));
+    if !trims_ok {
+        *cause = CuspCause::TrimFails { edge };
+        return Ok(None);
+    }
+    let curve_open = touched.iter().any(|&e| curve_faults(&shapes, e))
+        || shapes
+            .undecided
+            .iter()
+            .any(|u| matches!(u, Undecided::CurveShape { .. }));
+    if !before.curve && curve_open {
+        *cause = CuspCause::StillFails { edge };
+        return Ok(None);
+    }
+    let gaps = scx_check::edge_gaps(&tb, touched, cx).map_err(checked)?;
+    *work = work.saturating_add(gaps.spent.work);
+    if gaps.list.len() > before.gaps.0 || gaps.undecided.len() > before.gaps.1 {
+        *cause = CuspCause::NotCertified { edge };
+        return Ok(None);
+    }
+    Ok(Some((trial, tb)))
+}
+
 /// The split plan, the budget's and the stop's ends as the heal's errors; no cut for any
 /// other failure of the check (the pin's analyses failing leave the curve as it is).
 fn planned(plan: Result<Vec<f64>, PropertyError>) -> Result<Vec<f64>, RepairError> {
@@ -637,6 +779,120 @@ pub fn heal_cusps(
                 // an edit past the first one asked: the pin's fallback ran (RD78)
                 cx.scratch
                     .owe(Owed::PinRetry, Some(Entity::Edge(cusp.edge)));
+            }
+            d = trial;
+            cur = tb;
+            mended = true;
+            continue;
+        }
+        if on_failure == OnItemFailure::Stop {
+            return Err(RepairError::Cause(RepairCause::Cusps(cause)));
+        }
+        failed.push(Skipped {
+            item,
+            round: 1,
+            cause,
+        });
+    }
+    // The 2D path (PF2083 slice 3): each use whose pcurve fails the trim radius test, read
+    // on the body as the 3D path left it.
+    // perf: where the 3D path mended an edge, the shape tests are read again over every edge
+    // (SD223)
+    let refound;
+    let read = if mended {
+        refound = scx_check::shapes(&cur, &[], cx).map_err(checked)?;
+        work = work.saturating_add(refound.spent.work);
+        &refound
+    } else {
+        &found
+    };
+    for (k, sharp) in sharp_trims(read).iter().enumerate() {
+        cx.stop.check().map_err(|_| RepairError::Cancelled)?;
+        let item = items.len() + k;
+        let gaps = scx_check::edge_gaps(&cur, &[sharp.edge], cx).map_err(checked)?;
+        work = work.saturating_add(gaps.spent.work);
+        let before = TrimBefore {
+            trims: trim_faults(read, &[sharp.edge]),
+            curve: curve_faults(read, sharp.edge),
+            gaps: (gaps.list.len(), gaps.undecided.len()),
+        };
+        let mut cause = CuspCause::TrimFails { edge: sharp.edge };
+        let mut asked = 0usize;
+        let mut kept = None;
+        // the pin's `try_reparameterize_edge_cusp` with the use, then the rebuild
+        let mut trial = d.clone();
+        if let Some(touched) = reparametrize(&mut trial, &cur, sharp.edge) {
+            asked += 1;
+            kept = attempt_trim(trial, &touched, sharp, &before, cx, &mut work, &mut cause)?;
+        }
+        if kept.is_none() {
+            for (sense, pc) in sharp_uses(&cur, sharp) {
+                let Some(face) = cur.face(sharp.face) else {
+                    break;
+                };
+                let Some((curve, interval)) = cur.edge(sharp.edge).and_then(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+                    EdgeShape::Collapsed => None,
+                }) else {
+                    break;
+                };
+                let tol = crate::heal::reach(
+                    cur.edge(sharp.edge).and_then(scx_brep::Edge::accuracy),
+                    cur.resolution(),
+                );
+                let surface = face.surface().clone();
+                let src = trim2d::Source {
+                    surface: &surface,
+                    curve: &curve,
+                    interval,
+                    tol,
+                };
+                let stop = cx.stop;
+                let mut budget = cx.budget();
+                let mut accept = |cand: NurbsCurve<2>| -> Result<bool, RepairError> {
+                    let mut trial = d.clone();
+                    let pc = Curve2::Nurbs(Arc::new(cand));
+                    trial.edit_face(sharp.face, |f| {
+                        for l in &mut f.loops {
+                            for u in &mut l.uses {
+                                if u.edge == sharp.edge && u.sense == sense {
+                                    u.geom = UseGeom::Pcurve {
+                                        curve: pc.clone(),
+                                        interval,
+                                    };
+                                }
+                            }
+                        }
+                    });
+                    asked += 1;
+                    let got = attempt_trim(
+                        trial,
+                        &[sharp.edge],
+                        sharp,
+                        &before,
+                        cx,
+                        &mut work,
+                        &mut cause,
+                    )?;
+                    let ok = got.is_some();
+                    kept = got;
+                    Ok(ok)
+                };
+                // perf: each fit pays the full certify on the edge, up to 4 spans for each
+                // of 2 traces and the fallback, after the traces' surface inversions
+                let took =
+                    trim2d::candidates(&src, &pc, &sharp.at, &mut budget, stop, &mut accept)?;
+                work = work.saturating_add(budget.used());
+                if took {
+                    break;
+                }
+            }
+        }
+        if let Some((trial, tb)) = kept {
+            if asked > 1 {
+                // a candidate past the first one asked: the pin's fallback ran (RD78)
+                cx.scratch
+                    .owe(Owed::PinRetry, Some(Entity::Edge(sharp.edge)));
             }
             d = trial;
             cur = tb;

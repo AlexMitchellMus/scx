@@ -16,8 +16,8 @@
 //! | refusals of a number not finite or a weight not positive | none: a built [`NurbsCurve`] has neither |
 //! | a 2D rational curve refused | fitted as any rational curve |
 //!
-//! Nothing at the pin calls `fit_shared_knots` yet (its construction of a family of curves on
-//! one dense knot vector is to come); it is ported for parity.
+//! At the pin (ba1011fe0d) the planar offset's refit calls it (`nurbs::planar_offset`,
+//! #27558); here `scx_curve`'s `offset::hermite` does.
 //!
 //! **What for.** A construction that writes several curves on one dense knot vector (the rows
 //! of a surface's net, its edges and their curves on other surfaces, all cubic Hermite pieces
