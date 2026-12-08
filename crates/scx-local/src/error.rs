@@ -566,6 +566,9 @@ impl fmt::Display for DeleteUnsupported {
             Self::PlanarCap { .. } => {
                 f.write_str("a planar cap's cycle has no control hull to show its plane on")
             }
+            Self::CutInOwnPatch => {
+                f.write_str("a cut-in feature's own faces close its gap: its hollow is not built")
+            }
         }
     }
 }

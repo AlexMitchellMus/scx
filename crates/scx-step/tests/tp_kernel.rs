@@ -1197,9 +1197,9 @@ fn a_refused_solid_with_a_cavity_comes_in_as_surfaces() {
 /// out are the body's faces, each once. At this commit `rod_doubled_edge` comes in as a sheet
 /// of 4 faces (3 refused alone and left out) and `closed-spline-cylinder` as a sheet of 3 (the
 /// face its refusal names left out, the pin's first round, though it builds alone), with no
-/// retry round. `ruled-spline-patch-reparametrised` (1 face left out) and
-/// `rounded-cube-conic-corners` (13) come in as sheets too, but take 11 s and 32 s (their
-/// refused builds alone take 6 s and 13 s), so they are not run here.
+/// retry round. `rounded-cube-conic-corners` (13 faces left out) comes in as a sheet too, but
+/// takes longer, so it is not run here; `ruled-spline-patch-reparametrised` builds as its solid
+/// (row PF2027), as the pin builds it.
 #[test]
 fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
     let mut sheets = 0;
@@ -1270,15 +1270,15 @@ fn refused_fixture_bodies_come_in_as_sheets_of_their_faces() {
 
 /// The pin's first left-out round (PF1642 slice 2, `surface_part`): the face a solid's
 /// refusal names is left out with that refusal as its cause, and the rest come in as one sheet,
-/// with no retry round. `ruled-spline-patch-reparametrised`'s solid is refused for a face whose
-/// pcurve does not fit; that face is left out and the other five come in. (This test read
-/// `closed-spline-cylinder`, whose named face built alone; that fixture now builds as its
-/// solid, [`the_closed_spline_cylinder_is_its_cylinder`], so no committed fixture shows a named
-/// face that builds alone: coord test-gaps.)
+/// with no retry round. `rod_doubled_edge`'s solid is refused for a face that waits on its
+/// seam; that face is left out with that cause, and the faces that build alone come in. (This
+/// test read `closed-spline-cylinder`, whose named face built alone, then
+/// `ruled-spline-patch-reparametrised`, one face left out; both fixtures now build as their
+/// solids, as the pin builds them (row PF2027 for the second), so no committed fixture shows a
+/// named face that builds alone: coord test-gaps.)
 #[test]
 fn the_face_a_solids_refusal_names_is_left_out_with_that_refusal() {
-    let p =
-        "../scx-difftest/tests/data/pin-cases/step-fixtures/ruled-spline-patch-reparametrised.step";
+    let p = "../scx-difftest/tests/data/pin-cases/step-fixtures/rod_doubled_edge.step";
     let ex = parse(&std::fs::read_to_string(p).unwrap())
         .unwrap()
         .exchange;
@@ -1291,8 +1291,6 @@ fn the_face_a_solids_refusal_names_is_left_out_with_that_refusal() {
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let s = imp.built[0].surfaces.as_ref().unwrap();
     assert_eq!(s.retries, 0);
-    assert_eq!(s.left_out.len(), 1, "{:?}", s.left_out);
-    assert_eq!(s.left_out[0].why, why);
     let face = imp.read.bodies[0]
         .shells
         .iter()
@@ -1300,8 +1298,9 @@ fn the_face_a_solids_refusal_names_is_left_out_with_that_refusal() {
         .find(|f| f.entity == entity || f.surface == entity)
         .unwrap()
         .entity;
-    assert_eq!(s.left_out[0].entity, face);
-    assert_eq!(imp.built[0].faces.len(), 5);
+    let named = s.left_out.iter().find(|u| u.entity == face);
+    assert_eq!(named.map(|u| &u.why), Some(&why), "{:?}", s.left_out);
+    assert!(!imp.built[0].faces.is_empty());
 }
 
 /// `closed-spline-cylinder`: a cylinder of radius 1 and height 2 whose two walls are the halves
@@ -1335,6 +1334,31 @@ fn the_closed_spline_cylinder_is_its_cylinder() {
     .unwrap()
     .value;
     assert!((v - 2.0 * PI).abs() < 1e-9, "{v}");
+}
+
+/// `ruled-spline-patch-reparametrised`: a 40 x 10 block whose top is ruled (degree 1 across)
+/// between two cubic splines at y = 0 and y = 10 with the same x control points, on a plane
+/// floor at z = 0 and four plane walls. It builds as its solid, as the pin builds it (it was
+/// refused at its edge gap at the zone, which ran on to the budget: row PF2027). Its volume is
+/// the top's integral `10 * int (z0(v) + z1(v)) / 2 * x'(v) dv`, per knot span a polynomial
+/// of degree 5, so 5-point Gauss on each span is exact: 3200.2015873820897.
+#[test]
+fn the_ruled_spline_patch_block_is_its_solid() {
+    let p =
+        "../scx-difftest/tests/data/pin-cases/step-fixtures/ruled-spline-patch-reparametrised.step";
+    let ex = parse(&std::fs::read_to_string(p).unwrap())
+        .unwrap()
+        .exchange;
+    let imp = imported(&ex);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let [b] = imp.built.as_slice() else {
+        panic!("{} bodies", imp.built.len())
+    };
+    assert_eq!(b.kind, scx_step::SolidOrSheet::Solid);
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert_eq!(b.body.faces().len(), 6);
+    let v = vol(b);
+    assert!((v - 3_200.201_587_382_09).abs() < 1e-7, "{v}");
 }
 
 /// The file's one body built from `text`, with no findings ([`built`]).

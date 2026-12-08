@@ -964,6 +964,28 @@ fn ruled_cylinder(zcut: f64) -> Brep {
     )
     .unwrap()
     .body;
+    ruled(&body, zcut)
+}
+
+/// A cone r5 -> r2 over height 10 imprinted as [`ruled_cylinder`]: its side split along the
+/// rulings at `y = 0` (and its seam at `x > 0` where the block reaches it), its disks along
+/// `x = 0`.
+fn ruled_cone(zcut: f64) -> Brep {
+    let doc = Document::default();
+    let body = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(5.0), mm(2.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    ruled(&body, zcut)
+}
+
+/// `body` imprinted with the block `x > 0` from `z = zcut` up.
+fn ruled(body: &Brep, zcut: f64) -> Brep {
+    let doc = Document::default();
     let tool = scx_make::block(
         &at([0.0, -10.0, zcut]),
         [10.0, 20.0, 20.0].map(mm),
@@ -971,7 +993,7 @@ fn ruled_cylinder(zcut: f64) -> Brep {
     )
     .unwrap()
     .body;
-    with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+    with_cx(|cx| scx_boolean::imprint(body, &tool, scx_boolean::Imprint::Edges, cx))
         .unwrap()
         .body
 }
@@ -1047,6 +1069,39 @@ fn disk_steps_beside_a_notched_cylinder_side_are_built() {
         }
     }
     assert_eq!(halves, 2);
+}
+
+/// The side pieces of a cylinder with a notch piece cut off its side (PF2019, the block
+/// `x > 0, z > 5` imprinted: the notch split by the seam at `x = 5` into two quarters, the
+/// rest of the side round below `z = 5` and half round above). A piece moved out or in by 1
+/// steps along its rulings (the radial plane strip) and along the arc at `z = 5` (the plane
+/// annulus sector between the old arc at the two radii); the steps meet at corners where
+/// the ruling meets the arc, and at the seam's end where the arc steps meet the seam's (the
+/// mitre, the lower seam going to the new vertex). Closed form: a piece spanning a turn
+/// fraction `t` over height `h` adds `t h pi ((5 + d)^2 - 25)` (a quarter `t h = 5 / 4`, the
+/// rest `10 / 2 + 5 = 7.5`). The pin builds all six (probe, 12-08): quarters 828.595062384 /
+/// 750.055246045, the rest 1044.579557319 / 573.340659280.
+#[test]
+fn side_steps_of_a_notched_cylinder_are_built() {
+    let b = ruled_cylinder(5.0);
+    let base = 250.0 * PI;
+    let mut sides = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let face = b.face(f).unwrap();
+        let Surface::Cylinder(_) = face.surface() else {
+            continue;
+        };
+        sides += 1;
+        let notch = face.uses().all(|u| u.start().point().z > 4.0);
+        let (th, faces) = if notch { (1.25, 9) } else { (7.5, 9) };
+        for d in [1.0, -1.0] {
+            let want = base + th * PI * ((5.0 + d) * (5.0 + d) - 25.0);
+            let what = format!("{f:?} (notch {notch}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+    assert_eq!(sides, 3);
 }
 
 /// `body` imprinted with the slab `z > z0` (a 20 x 20 block from `z0` up).
@@ -1159,4 +1214,135 @@ fn a_ring_step_between_pieces_of_a_cone_is_built() {
         }
     }
     assert_eq!(cones, 2);
+}
+
+/// The volume change of a cone r5 -> r2 over height 10 (`V0`) with its side moved by `d`
+/// along the normal, by Pappus: the side's line carried along the unit normal
+/// `(1, 0.3) / sqrt(1.09)`, meeting the disks' planes at radius `5 + d sqrt(1.09)` and
+/// `2 + d sqrt(1.09)`. With `split`, the change below and above `z = split` apart, the two
+/// parts parted by the normal line through the side's point there.
+fn cone_side_gain(d: f64, split: Option<f64>) -> [f64; 2] {
+    let q = 1.09_f64.sqrt();
+    let v0 = revolved(&[(0.0, 0.0), (5.0, 0.0), (2.0, 10.0), (0.0, 10.0)]);
+    let Some(z) = split else {
+        let all = revolved(&[
+            (0.0, 0.0),
+            (5.0 + d * q, 0.0),
+            (2.0 + d * q, 10.0),
+            (0.0, 10.0),
+        ]);
+        return [all - v0, 0.0];
+    };
+    let r = 5.0 - 0.3 * z;
+    let p = (r + d / q, z + 0.3 * d / q);
+    let below = revolved(&[
+        (0.0, 0.0),
+        (5.0 + d * q, 0.0),
+        p,
+        (r, z),
+        (2.0, 10.0),
+        (0.0, 10.0),
+    ]);
+    let above = revolved(&[
+        (0.0, 0.0),
+        (5.0, 0.0),
+        (r, z),
+        p,
+        (2.0 + d * q, 10.0),
+        (0.0, 10.0),
+    ]);
+    [below - v0, above - v0]
+}
+
+/// The volume change of the same cone with its bottom (`top` false) or top disk moved out by
+/// `d`: the frustum carried on to the new plane.
+fn cone_disk_gain(d: f64, top: bool) -> f64 {
+    let v0 = revolved(&[(0.0, 0.0), (5.0, 0.0), (2.0, 10.0), (0.0, 10.0)]);
+    let moved = if top {
+        [
+            (0.0, 0.0),
+            (5.0, 0.0),
+            (2.0 - 0.3 * d, 10.0 + d),
+            (0.0, 10.0 + d),
+        ]
+    } else {
+        [(0.0, -d), (5.0 + 0.3 * d, -d), (2.0, 10.0), (0.0, 10.0)]
+    };
+    revolved(&moved) - v0
+}
+
+/// Steps between pieces of one cone split along rulings (PF2018 for cones, the pin's
+/// `is_step_across_edge` / `create_step_wall`): a cone r5 -> r2 over height 10 imprinted with
+/// the block `x > 0`, its side split into a half and two quarters (the seam between them) and
+/// its disks into halves. Every face moved out or in by 1: a side piece's rulings step to the
+/// plane strip through the axis between the old and new cone (the pin's ruled wall between
+/// the two moved rulings), a disk half's split line steps with ends on the side's pieces of
+/// one cone. Closed form: a side piece spanning a fraction `t` of a turn changes the volume by
+/// `t` times the whole side's move ([`cone_side_gain`]), a disk half by half the disk's
+/// ([`cone_disk_gain`]). The pin builds only the bottom halves moved out (probe, 12-08:
+/// 450.080271517, as here) and refuses the rest as not a manifold solid; scx builds all 14.
+#[test]
+fn steps_between_pieces_of_a_cone_split_along_rulings_are_built() {
+    let b = ruled_cone(-5.0);
+    assert_eq!(b.faces().count(), 7);
+    let v0 = revolved(&[(0.0, 0.0), (5.0, 0.0), (2.0, 10.0), (0.0, 10.0)]);
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        for d in [1.0, -1.0] {
+            let (want, faces) = match b.face(f).unwrap().surface() {
+                Surface::Cone(_) => (v0 + turn_of(&b, f) * cone_side_gain(d, None)[0], 9),
+                Surface::Plane(p) => {
+                    let top = p.frame().origin().z > 5.0;
+                    (v0 + 0.5 * cone_disk_gain(d, top), 8)
+                }
+                other => panic!("unexpected face {other:?}"),
+            };
+            let what = format!("{f:?} by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+}
+
+/// A cone with a notch piece cut off its side (PF2019 for cones: the block `x > 0, z > 5`
+/// imprinted, the notch split by the seam into two quarters, the rest of the side round below
+/// `z = 5` and half round above, the top in halves). A side piece steps along its rulings
+/// (the plane strip through the axis) and along the arc at `z = 5` (the cone of normal lines
+/// between the arc carried along the normal onto each new cone), meeting at corners and at the
+/// seam's mitre; the top halves step along `x = 0`. Closed form ([`cone_side_gain`] parted at
+/// `z = 5`, [`cone_disk_gain`]): a quarter changes by a quarter of the part above, the rest by
+/// the part below and half the part above, a top half by half the top's move, the bottom by
+/// the bottom's. The pin builds only the bottom (probe, 12-08: 491.753498066 / 334.485369828,
+/// as here) and refuses the rest as not a manifold solid; scx builds all 12.
+#[test]
+fn steps_of_a_notched_cone_are_built() {
+    let b = ruled_cone(5.0);
+    assert_eq!(b.faces().count(), 6);
+    let v0 = revolved(&[(0.0, 0.0), (5.0, 0.0), (2.0, 10.0), (0.0, 10.0)]);
+    let mut quarters = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let face = b.face(f).unwrap();
+        let quarter = face.uses().all(|u| u.start().point().z > 4.0);
+        quarters += usize::from(quarter && matches!(face.surface(), Surface::Cone(_)));
+        for d in [1.0, -1.0] {
+            let (want, faces) = match face.surface() {
+                Surface::Cone(_) => {
+                    let [below, above] = cone_side_gain(d, Some(5.0));
+                    if quarter {
+                        (v0 + 0.25 * above, 9)
+                    } else {
+                        (v0 + below + 0.5 * above, 10)
+                    }
+                }
+                Surface::Plane(p) if p.frame().origin().z > 5.0 => {
+                    (v0 + 0.5 * cone_disk_gain(d, true), 7)
+                }
+                Surface::Plane(_) => (v0 + cone_disk_gain(d, false), 6),
+                other => panic!("unexpected face {other:?}"),
+            };
+            let what = format!("{f:?} by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+    assert_eq!(quarters, 2);
 }

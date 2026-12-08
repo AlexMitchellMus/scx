@@ -80,6 +80,8 @@ mod extend;
 mod onto_seam;
 mod passes;
 mod seam;
+#[cfg(test)]
+mod tests;
 mod touching;
 mod walls;
 
@@ -995,9 +997,19 @@ impl<'a> Assembler<'a> {
             cause => BuildError::Gap { entity, cause },
         };
         // Past the zone, or undecided at it, the bracket to record, asked of the same search
-        // as the zone's question (row SD157).
+        // as the zone's question (row SD157). The zone is decided, or left straddled once the
+        // bracket is as narrow as the one recorded: the search's points are padded for the
+        // recorded width, so a gap within that padding of the zone is never decided against it,
+        // and asking on ran to the build's whole budget (row PF2027).
         let past = |b: Bracket| b.exceeds(zone) != Some(false);
-        match run((Aim::Against(zone), Aim::Width(0.5 * zone), &past)) {
+        match run((
+            Aim::Decide {
+                allowance: zone,
+                width: 0.5 * zone,
+            },
+            Aim::Width(0.5 * zone),
+            &past,
+        )) {
             Ok((first, then)) => Ok(then.map(|b| b.upper().max(first.lower()))),
             Err(GapError::Undecided {
                 reached,
