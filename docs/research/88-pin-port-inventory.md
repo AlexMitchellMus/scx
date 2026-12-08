@@ -63231,6 +63231,58 @@ On 16 SolidCraft extracts:
 - **Cost (instructions:u, best of 3, one pinned core, against slice 1).** `a_web_on_a_base_meets_it_along_its_foot` 3,977,203 -> 4,056,307 (+2.0%); `a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint` 6,202,493 -> 6,264,211 (+1.0%). Without the box and off-plane rules these were 62x and 52x (every refused edge read at stations, as the pin does). The cut case was refused before (no joint). Pin op not measured.
 - sampled: `JointStretchSampled` (170) on the station route (any edge other than a line in a planar face's plane); recorded on `CutShort::owed`. retries: none. slow-downs: +2.0% / +1.0% as above. solidcore bugs: none. pin-shape: none.
 
+## g2-fair-1 PF2143 landscape (12-08, area-g2-fair1-1): the G2 setback fill's saddles after PF2073, parked at tier L
+
+- **Question.** After PF2073 (speed `min(spoke, room)`, hull rows on the side columns), the order-2 setback fill (`scx_blend::planar_fill`) is hook-free, but its setback patches saddle deeper at and below the default setback. Is there a speed law that stays hook-free and saddles no deeper than before PF2073? Ruled 12-08 (coordinator): none found, so PF2143 is parked at tier L with the G2 fill research (PF2047, PF2211, PF2213). This section is where that research starts.
+- **Metric.** The least Gaussian curvature times r^2 of the box corner's unit nets (`planar_fill::tests::box_corner`, equal r, setback f r), on a 17 x 17 grid of each patch, from central differences of `HomNet::first`. Figures are given as setback patches / interior parts; they are the same at r 2 and r 5. The grid includes the patch corners, where the interior parts meet the faces to second order, so K = 0 there and an interior minimum is never above 0 (prints as -0.000). The 88 g2-hook-1 table's +0.054 at 1.5r therefore came from a grid without those points. In this metric:
+
+  | f | pin speed, no hull rows (pre-PF2073; hooks) | main (PF2073) |
+  |---|---|---|
+  | 1.25 | deg 5: -2.206 / -8.0e-4 | deg 5: -6.03 / -0.680 |
+  | 1.5 | deg 6: -0.456 / -1.07e-2 | deg 5: -1.344 / -0.041 |
+  | 2 | deg 5: -0.493 / ~0 | deg 5: -0.296 / 0 |
+  | 3 | deg 5: -0.113 / 0 | deg 5: -0.056 / 0 |
+
+- **Cause.** The patch's u-speed is mismatched along it. At u = 0 it runs at the round's speed a = room (0.25 r at 1.25r, 0.5 r at 1.5r). At u = 1 it runs at F's field derivative, 0.81 r and 0.96 r (measured). The pin's two ends roughly match: 0.82 r -> 0.70 r and 1.02 r -> 0.89 r, because a = spoke. Thin-plate energy then bends the patch to absorb the acceleration, which gives the saddle.
+- **Lever 1, speed `a = min(spoke, k room)`** (k = 2.5 is the exact hull cap: row 2 reaches the other rail's line). Each figure is the least degree that builds.
+  - k 1.25: 1.25r -4.02 / -0.787, 1.5r -0.918 / -0.069.
+  - k 1.5: 1.5r -0.673 / -0.111; 1.25r turns back at every degree, so it is refused.
+  - k 2 and 2.5: 1.5r turns back, 1.25r may fold.
+  - k 0.5 and 0.75 (slower): worse everywhere (1.25r -20.5 and -10.1).
+  - A G2-free tangential acceleration on row 2 (row 2 at `min(0.4 spoke, room)` with a = room) turns back from 2r down.
+  - Speed alone cannot reach the target.
+- **Lever 2, degree.** At main's speed, the interior map at degree 6 gives:
+  - 1.25r -1.58 / -0.204, 1.5r -0.297 / ~0, 2r -0.044, 3r -0.011.
+  - Every setback-patch figure is shallower than pre-PF2073. The interior parts at 1.25r are deeper (-0.204 against -8e-4).
+  - Degree 5 is nearly fully constrained: 63 unknowns against 54 face conditions, about 9 free directions, against about 30 at degree 6.
+  - Degrees 8 and 9 are worse (1.5r -1.68 and -2.39). The bending energy falls as the degree rises, but the saddle depth does not.
+  - Degree 7 turns back at 1.25r and 1.5r.
+- **Lever 3, the interior side's speed `lam`.**
+  - G2 lets the rows from F be `value + 0.4 lam F_s + 0.05 lam^2 F_ss` (and `0.2 lam F_s`), instead of lam = 1. This reparametrises the patch across the interior side by a constant, so the jets still meet to second order.
+  - It is the strongest lever. Least degree that builds, at main's speed:
+
+  | lam | 1.25r | 1.5r | 2r |
+  |---|---|---|---|
+  | 0.2 | deg 6 -7.48 / -0.079 | -0.211 | -0.017 |
+  | 0.3-0.4 | turns back | -0.153 to -0.071 | -0.025 to -0.014 |
+  | 0.45-0.65 | turns back | deg 6 -0.93 to -0.66 (deg 5 turns back) | -0.009 to -0.008 |
+  | 0.7 | turns back | -0.042 | -0.007 |
+  | 0.75 | deg 6 -4.01 / ~0 | -0.059 | -0.007 |
+  | 0.85 | deg 6 -2.95 / -0.011 | -0.519 | -0.095 |
+  | 1 (main) | -6.03 / -0.680 | -1.344 / -0.041 | -0.296 |
+
+  The interior parts stay at ~0 for lam <= 0.85. The bad windows come from `net_turns_back` (the pin's body test). In the setback patches, column 0 (the side on the face) steps back from row 2 to row 3: -0.017 of the chord at lam 0.5, 1.5r. That is the control net, not a fold of the surface.
+  - The derived law, lam = a / spoke (match the two ends' speeds, the pin's own premise), lands in both windows: 0.51 at 1.5r, and 0.31 at 1.25r, which is refused. No derived constant is robust, and a fallback after the refusal would be a new retry.
+  - 1.25r builds only for lam >= 0.75. None of these levers, alone or combined (k 0.5 to 1.25 x lam 0.5 to 1.2 at every degree), reaches -2.21 / -8e-4 there. The closest are: k 1, lam 0.9, degree 6 at -2.48 / -0.072; k 1.25, lam 1.2, degree 6 at -0.56 / -0.56.
+- **Hook-free throughout.** Every variant that builds keeps the hull rows: crossing 0, with no inflection on any side.
+- **One design for all four rows?** PF2143 is this order-2 setback fill. PF2047, PF2211 and PF2213 are scx-surfacing's matched G2 fill (`patch_loop`): there, the angle near short sides, the bulge past the box planes (the pin too, `g2-fill-bulges-past-planes`), and the check left undecided where it bulges.
+  - Both fills are fair by least energy under hard conditions. Both fail where that energy is a poor proxy for the shape asked: saddle depth here, staying inside the planes there.
+  - One design could serve all four: a fill whose programme carries
+    - the containment as linear hull rows, as PF2073 does for the rails (here the rails' lines; there each plane the corner lies inside),
+    - and an objective that is reparametrisation-aware, with the free speeds (here a and lam) either as unknowns of a staged programme or matched from the geometry.
+  - What is still open: keeping `net_turns_back` monotone as a linear row (column steps along the chord), so the windows above become constraints rather than refusals.
+- **Probe.** An ignored unit test with environment switches for k, lam and the per-degree nets (not committed). Its diff, as against main c182140ed, is kept with the coordinator's notes as `coord/notes/g2-fair-probe.patch`.
+- Tests: none added or removed (docs only). sampled: none. retries: none. slow-downs: none (no code). solidcore bugs: none new (the pin's hook is `bug:g2-setback-fill-hooks`). pin-shape: none.
 ## repin-blend-3 slice 1 as built (12-06, area-repin-blend3-1): PF2209 a tangent chain runs on into a closed edge
 
 - **What.** pin ops `tangent::edge_walk` (#27683) on kernel `query::edge_turn::turn_at` and `convex_at` -> `scx_bodyq::tangent_edge_chain`. Both pin reads are `None` for a closed edge (which end is meant is not said), so the pin's walk never enters one; it does not meet one where it matters because its Boolean splits a rim at a point where another edge meets it (SolidCraft #26813's flat touching a cone's rim). scx's Boolean leaves that rim one closed edge through the vertex, so the chain stopped at the outline and the rim was left sharp. Now a closed edge leaves its one vertex both ways: `continues` takes the least turn over the senses of both edges (`joint::least_turn_at`; an edge with two ends has one sense, so its turn is `turn_at`'s, the same arithmetic), and a closed edge's convexity at the vertex is read at its start (`convex_at_param`), as the pin reads each split piece at the vertex. The chain is then the pin's chain with the rim whole in place of its two pieces. `curve_chain` (a path pick) is unchanged: a closed edge continues nothing there, as the pin's `curve_chain_ordered`.
