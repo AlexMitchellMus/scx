@@ -103,7 +103,7 @@ use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
 use crate::error::MakeError;
-use crate::nurbs_form::{FormFault, exact_form};
+use crate::nurbs_form::{FormFault, ellipse_form, exact_form};
 
 pub use join::G1_ANGLE;
 
@@ -1033,7 +1033,12 @@ fn form_of(
     if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
         return Err(PatchError::Refused(PatchRefusal::Interval(k)));
     }
-    let f = exact_form(&s.curve, s.interval).map_err(|f| match f {
+    let f = match &s.curve {
+        // The pin's held form of an ellipse's edge: its arc as made (row PF1849).
+        Curve::Ellipse(e) => ellipse_form(e, s.interval),
+        c => exact_form(c, s.interval),
+    }
+    .map_err(|f| match f {
         FormFault::Nurbs(e) => PatchError::Compatible(e),
         FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
         FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),

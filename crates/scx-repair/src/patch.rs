@@ -1242,10 +1242,26 @@ fn place_matched(
     // perf: a crown is new work where it was refused before (PF1848, SD153): the box top G1
     // crowned 0.25 takes 1.69e8 instructions per patch_edges against the pin's 0.83e8
     // (2.03x), the cylinder end ring 4.74e9 against 1.46e9 (3.24x).
-    if crowned
-        || ((!g2 || !points.is_empty())
-            && !stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?)
-    {
+    // G0 through points (row PF1849): the pin's general fill wherever it lays the loop out,
+    // a height field or not (`patch_edges_report` sends every spec but the plain one to
+    // `general_fill`): the regular pentagon top through a point is its five patches about the
+    // centre, the cylinder's end through the ring of guides its ring. A loop it lays out no
+    // way (fewer than three corners on other than four pieces, which the pin refuses) keeps
+    // the matched height field where it stands as one, decided from the corners before any
+    // fill.
+    // perf: new work where the matched field built before (PF1849), instructions per
+    // patch_edges against the pin's patch_edges_report: see research 88 "ledger-fill-1
+    // slice 1".
+    let g0_points = continuity == Continuity::G0 && !points.is_empty();
+    'general: {
+        if !(crowned
+            || g0_points
+            || ((!g2 || !points.is_empty())
+                && !stands_as_height_field(n, &mut stations)
+                    .map_err(|e| failed(e, edges.clone()))?))
+        {
+            break 'general;
+        }
         // Through points, or at G1 (PF1910), on a loop no height field takes: the pin's
         // general fill (`fill_iso::iso_fill`, row PF1799), its layout decided here from the
         // loop before any fill; loops with no layout here are the caller's.
@@ -1295,6 +1311,13 @@ fn place_matched(
                         corners: piece_corner.iter().filter(|c| **c).count(),
                     }),
                 }));
+            }
+            // G0 through points with no layout: the matched height field where the loop
+            // stands as one.
+            if g0_points
+                && stands_as_height_field(n, &mut stations).map_err(|e| failed(e, edges.clone()))?
+            {
+                break 'general;
             }
             return Ok(None);
         };
