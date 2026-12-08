@@ -134,6 +134,67 @@ pub(crate) fn piece(
     }
 }
 
+/// Row `PF2010`: whether the whole `piece` of a roll-on across both seams joins `next` at
+/// `at.vertex` though its kept face (slot `kept`) is not `next`'s: `next`'s edge ends at the
+/// vertex, its faces are the piece's with the kept one replaced by the face across a smooth
+/// edge of it there, and the piece's ball at the join is `next`'s ball at its end there
+/// (centre and both feet within the tolerance and the two stations' bounds). The kept foot is
+/// then on both faces, on their seam: the kept rail reaches its seam at the join itself, so
+/// no second piece is left to roll on across it. A seam crossed before the join is the
+/// march's exit (the two-piece route); a foot short of the seam at the join is not one ball
+/// with `next`'s.
+///
+/// # Errors
+///
+/// As [`smooth_at`], and the budget's.
+#[allow(clippy::too_many_arguments)]
+fn joins_across_kept_seam(
+    body: &Brep,
+    piece: &Run,
+    next: &Run,
+    kept: usize,
+    at: Crossing,
+    tol: f64,
+    scale: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let (pf, nf) = (piece.faces(), next.faces());
+    let other = 1 - kept;
+    let (kf, g) = (*pick(&pf, kept), *pick(&nf, kept));
+    if kf == g || pick(&pf, other) != pick(&nf, other) {
+        return Ok(false);
+    }
+    let Some(j) = body
+        .edge(next.edge())
+        .and_then(|x| x.ends().iter().position(|v| *v == at.vertex))
+    else {
+        return Ok(false);
+    };
+    if !smooth_at(body, kf, g, at.vertex, scale, budget, stop)? {
+        return Ok(false);
+    }
+    let ball = |run: &Run, t: f64| {
+        let [s0, s1] = run.blend().supports();
+        run.blend()
+            .station_from(t, [s0.rail().point(t), s1.rail().point(t)])
+            .ok()
+    };
+    let (Some(&tp), Some(&tn)) = (piece.lims.get(at.end), next.lims.get(j)) else {
+        return Ok(false);
+    };
+    budget.charge(2)?;
+    let (Some(a), Some(b)) = (ball(piece, tp), ball(next, tn)) else {
+        return Ok(false);
+    };
+    let near = tol + a.bound() + b.bound();
+    Ok((a.centre() - b.centre()).length() <= near
+        && a.feet()
+            .iter()
+            .zip(b.feet())
+            .all(|(p, q)| (*p - q).length() <= near))
+}
+
 /// Whether `next` runs on `face` though its edge is not on it: it rolled over whole onto that
 /// face ([`crate::tangent_roll`], row `PF1495`).
 fn rolled_onto(body: &Brep, next: &Run, face: FaceId) -> bool {
@@ -521,7 +582,9 @@ const MOST_PIECES: usize = 8;
 /// before the join. The rail that crosses first rolls on at `at`; on that piece the kept rail
 /// crosses its own seam ([`march_piece`]'s `kept_may_leave`) and rolls on there in turn, so
 /// the last piece runs on both faces of the next link. A piece whose rolled-on rail leaves
-/// again (the `BL16u` chain) is not this roll-on.
+/// again (the `BL16u` chain) is not this roll-on. Where the kept rail reaches its own seam
+/// exactly at the join (row `PF2010`, [`joins_across_kept_seam`]), the piece is the last one
+/// and the link at the join runs on the rolled-on face and the face across that seam.
 ///
 /// # Errors
 ///
@@ -580,6 +643,37 @@ pub(crate) fn chained(
                         .edge(r.edge())
                         .is_some_and(|x| x.ends().contains(&at.vertex))
             });
+            // row PF2010: across both seams, the kept rail may reach its own seam exactly at
+            // the join (an inner corner round whose tangent seam ends at the join's vertex):
+            // the piece then joins the link on the rolled-on face and the face across that
+            // seam, where the two balls are one
+            let next = match next {
+                Some(n) => Some(n),
+                None if across => {
+                    let mut found = None;
+                    for (i, r) in runs.iter().enumerate() {
+                        if i != k
+                            && r.edge() != first.edge()
+                            && joins_across_kept_seam(
+                                body,
+                                &m.run,
+                                r,
+                                1 - swap,
+                                at,
+                                tol,
+                                scale,
+                                budget,
+                                stop,
+                            )?
+                        {
+                            found = Some(i);
+                            break;
+                        }
+                    }
+                    found
+                }
+                None => None,
+            };
             pieces.push((at, boundary, m.run));
             return Ok(next.map(|n| (pieces, n)));
         }
