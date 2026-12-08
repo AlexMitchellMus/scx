@@ -61124,3 +61124,14 @@ sampled: none. retries: none (the graded cut is sized from the proved band befor
 - Cost: the six chamfer cases were refusals on main, so they have no before count. Every other Join cut adds two `Run::exact` reads (cones of one form only: the ball reach, one `about` pair). A matching pair adds a Newton solve of a few steps on the two top rails and one conic.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.
+
+## step-perf3 slice 1 as built (12-08, area step-perf3): a gap search's middle under its lower end needs no global search (SD157)
+
+Ruled 12-07, SD157 option (2) in the form built: a search point whose decision an upper bound already settles needs no certified global inversion; build/refuse decisions and geometry identical, recorded certified brackets may move.
+- `scx_surface::gap::Field::under` (default `None`) and its NURBS form `CurveToNurbs::under`: before a middle point of the edge-face gap search (`Search::run`) is evaluated in full, Newton alone (`nurbs_invert::local_foot`, from the neighbours' feet joined linearly in uv, clamped to the domain) finds a surface point; `|C(t) - S(uv)|` enclosed in intervals bounds the point's distance above. Where that is at most the search's largest lower end, the middle can raise neither end of the bracket, so `(0, upper)` and that point stand for it. Otherwise the middle is evaluated as before.
+- Why it stays certified: the lower end never moves (a full evaluation's lower end is at most the distance, so at most the floor too); the upper end never rises; the piece bounds (`held`, `linear_gap`) hold for any surface point, so a Newton point as a mark keeps them bounds. The search only skips the lower bound it would not have used.
+- Not a retry: a sufficient test decided before the full evaluation, whose negative answer is not a failure; the full evaluation is the one route for every point it does not settle (the shape ruling (2) describes). Declared here in case the vet reads it otherwise.
+- Results: the SD157 body builds the same 150 faces; its dump differs only in 58 recorded pcurve bounds (each written twice), all in the last 1e-13 relative digits (24 tighter, 34 looser), every one certified. scx-step tests, t_step_replay and t_rig unchanged.
+- Cost (instructions:u, best of 3, pinned core): the SD157 body 30.54G -> 21.72G (-28.9%); the pin's run is 18.09G (1.20x). Budget units charged on the body 3.08M -> 2.11M.
+- Tests added (scx-surface gap tests): `a_middle_under_the_largest_lower_end_is_settled_by_newton_alone`, `a_middle_over_the_largest_lower_end_falls_through_to_the_full_search`, `a_rising_line_over_a_patch_is_bracketed_with_its_middles_settled`. None removed.
+- sampled: none. retries: none (see above). slow-downs: none; a middle not settled costs one Newton run more than before (counted in the body's figure). solidcore bugs: none. pin-shape: none.
