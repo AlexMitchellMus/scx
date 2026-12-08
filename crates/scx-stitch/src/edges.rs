@@ -935,6 +935,8 @@ impl Build<'_> {
     /// joined within, plus `gone`'s own reach from its faces. Where `keep`'s curve has no
     /// exact pcurve on such a face, the use gets its projection's, with the certified gap
     /// recorded as its bound (74 §40); a gap past the kept edge's reach raises that too.
+    /// Where `gone` is the same curve as `keep` over the same interval, its faces' uses
+    /// stay as they are (row PF2024).
     #[allow(clippy::too_many_arguments)]
     fn glue(
         &mut self,
@@ -1020,6 +1022,27 @@ impl Build<'_> {
         self.draft
             .merge_edge(a, s)
             .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+        // The same curve over the same interval: the faces of `gone` keep their uses as
+        // they are, each pcurve written for these very bits, with its recorded bound (the
+        // pin's glue keeps the deleted edge's trims, `edit_glue_edges`). Nothing is
+        // projected or fitted again; the kept edge reaches as far as those bounds.
+        if !reversed && ek.curve == eg.curve && pk.interval == pg.interval {
+            let zone = doc.resolution().zone().mm();
+            let mut far = zone;
+            for &f in &faces {
+                let face = self
+                    .draft
+                    .face(f)
+                    .ok_or(StitchError::Defect(StitchDefect::Draft))?;
+                for u in face.record().loops.iter().flat_map(|l| l.uses.iter()) {
+                    if let (true, Some(b)) = (u.edge == s, u.bound.as_ref()) {
+                        far = far.max(b.acc.length().mm());
+                    }
+                }
+            }
+            self.raise_edge(s, far, zone, warnings, raised)?;
+            return Ok((s, [s0, s1]));
+        }
         let mut worst: Option<f64> = None;
         let cancelled = |c: &PcurveWriteError| {
             matches!(
