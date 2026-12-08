@@ -248,8 +248,14 @@ fn refused_ellipse_parameters_keep_the_exact_rational_controls() {
     assert_eq!(e.cause, PathCause::SplineControlEncoding);
 }
 
+/// A quarter of an ellipse at C = 2^52, where the coordinates' cells are 1 wide, is
+/// recognised (the pin's b162f86ea8: the displacements built from the apex, where the
+/// certificate bounds them; before, it was declined and kept as its rational spline): the
+/// public conversion writes the exact ellipse, centre (C+1, 0), semi-axes 3 and 2, and its ends
+/// are the source's to within half a cell. This follows the pin's b162f86ea8, whose updated
+/// recognition test expects the same quarter recognised.
 #[test]
-fn a_translated_conic_keeps_its_rational_definition_in_public_conversion() {
+fn a_translated_conic_converts_to_its_exact_ellipse_far_from_the_origin() {
     let c = fmath::powi(2.0, 52);
     let w = 0.5_f64.sqrt();
     let (a, apex, b) = (p(c + 4.0, 0.0), p(c + 4.0, 2.0), p(c + 1.0, 2.0));
@@ -272,20 +278,29 @@ fn a_translated_conic_keeps_its_rational_definition_in_public_conversion() {
                 PathStyle::Exact,
                 scalar_encoding(Some),
             )
-            .expect("a finite conic keeps its rational definition");
-            assert_eq!(
-                shapes,
-                vec![
-                    PathShape::Line(p(0.0, 0.0), start),
-                    PathShape::Spline {
-                        degree: 2,
-                        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-                        ctrl: vec![start, apex, end],
-                        weights: Some(vec![1.0, w, 1.0]),
-                    },
-                ],
-                "refusing an unrepresentable ellipse must not lose or move source geometry"
-            );
+            .expect("a finite conic converts");
+            assert_eq!(shapes.len(), 2, "{shapes:?}");
+            assert_eq!(shapes[0], PathShape::Line(p(0.0, 0.0), start));
+            let PathShape::Ellipse {
+                c: centre,
+                major,
+                ratio,
+                t0,
+                t1,
+            } = shapes[1].clone()
+            else {
+                panic!("the far quarter is its ellipse: {shapes:?}");
+            };
+            assert!((major.length() - 3.0).abs() < 1e-12, "{shapes:?}");
+            assert!((ratio - 2.0 / 3.0).abs() < 1e-12, "{shapes:?}");
+            let at = |t: f64| {
+                let (s, k) = fmath::sin_cos(t);
+                centre + major * k + Vec2::new(-major.y, major.x) * (ratio * s)
+            };
+            // DXF's ELLIPSE runs counter-clockwise: a clockwise piece's ends come swapped
+            let ends = [at(t0), at(t1)];
+            let on = |q: Point2| ends.iter().any(|e| e.distance(q) <= 0.5);
+            assert!(on(start) && on(end), "{shapes:?}");
         }
     }
 }

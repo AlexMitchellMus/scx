@@ -38,7 +38,7 @@
 //! The work charged is one unit per reading; the bound runs only on a trim with a reading
 //! below its tolerance, at most once per test.
 
-use scx_brep::{Brep, Edge, Use, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, Use, UseGeom};
 use scx_curve::{Curve2, zero_speed_stretch};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -349,6 +349,16 @@ pub(crate) fn run(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Finding>, CheckError> {
+    run_on(body, None, budget, stop)
+}
+
+/// [`run`] on the uses of the edges `only` (all where `None`).
+pub(crate) fn run_on(
+    body: &Brep,
+    only: Option<&[EdgeId]>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Finding>, CheckError> {
     let mut out = Vec::new();
     for face in body.faces() {
         let surface = face.surface();
@@ -361,8 +371,11 @@ pub(crate) fn run(
                 else {
                     continue;
                 };
-                stop.check().map_err(|_| CheckError::Cancelled)?;
                 let edge = u.edge().id();
+                if only.is_some_and(|o| !o.contains(&edge)) {
+                    continue;
+                }
+                stop.check().map_err(|_| CheckError::Cancelled)?;
                 let tangent = |end| tangent_end(u, trim, *interval, end);
                 out.extend(
                     faults(trim, surface, tangent, budget)?

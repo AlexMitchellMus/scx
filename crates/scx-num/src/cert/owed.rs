@@ -94,4 +94,5 @@ owed_kinds! {
     RailBand = 165, "band", "solidcore::blend::fillet_executive::session::<SessionObjects as SolverGeometryAccess>::geometry_bands_clear_other_rails";
     SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect";
     BoundaryPlaneMeetings = 167, "plane_meets", "solidcore::intersect::surface_intersector::p2::SurfaceIntersector::do_boundary_plane_test";
+    CreaseTurns = 168, "crease_turns", "none";
 }

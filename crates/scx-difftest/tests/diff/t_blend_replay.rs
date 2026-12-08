@@ -4859,6 +4859,80 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
     }
 }
 
+/// The 10 cube about the origin less an L-step whose floor is the cylinder about the line
+/// `x = 0, z = -20` (along `y`) of radius 20 through the origin, a dome, from `y = 1` on, its
+/// wall `T` the plane `y = 1` from `x = 0` on (`three_two_split_on_a_dome`).
+fn dome_floor_step() -> Brep {
+    let p = Point2::new;
+    let doc = Document::default();
+    let (r, xe) = (20.0_f64, 5.5_f64);
+    let ze = (r * r - xe * xe).sqrt() - r;
+    let profile = vec![
+        Segment::arc(p(0.0, -r), p(0.0, 0.0), p(xe, ze), Sense::Reversed),
+        Segment::line(p(xe, ze), p(xe, 7.0)),
+        Segment::line(p(xe, 7.0), p(0.0, 7.0)),
+        Segment::line(p(0.0, 7.0), p(0.0, 0.0)),
+    ];
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    // local (x, z) at y = 7, extruded to y = 1
+    let on = Frame::new(
+        Point3::new(0.0, 7.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let notch = scx_make::extrude(
+        &region,
+        &on,
+        Span::new(mm(0.0), mm(6.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    minus(&bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]), &notch)
+}
+
+/// `a_three_two_corner_split_across_the_mixed_passes_builds` on a dome floor
+/// (`dome_floor_step`): `K`, the step's floor edge on `y = 1` (an arc), rounded 0.3, so the
+/// finished round is a torus; `Eu`, the cube's edge on the floor at `x = 5`, sharp; every
+/// other edge 0.5. The 3x2 corner at `V = (5, 1, z)` falls across BL11's passes, which the
+/// pin builds (its probe at 303f928276: 47 faces, valid; `K` 1 it refuses `NoRoom`).
+#[test]
+fn a_three_two_corner_split_across_the_mixed_passes_on_a_torus_round_builds() {
+    let pin = 889.582_871_428_769;
+    let b = dome_floor_step();
+    let z = |x: f64| (400.0 - x * x).sqrt() - 20.0;
+    let kk = edge_at(&b, [2.5, 1.0, z(2.5)]).ok().unwrap();
+    let eu = edge_at(&b, [5.0, 2.796_875, z(5.0)]).ok().unwrap();
+    let rest: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+            e.id() != kk && e.id() != eu && !(fs.len() == 2 && fs[0] == fs[1])
+        })
+        .map(|e| e.id())
+        .collect();
+    let got = blend_body(
+        &b,
+        &[round(&rest, 0.5), round(&[kk], 0.3)],
+        &BlendOptions::default(),
+    );
+    let done = got.unwrap_or_else(|e| panic!("{e:?}"));
+    let doc = Document::default();
+    let found = |scope| scx_check::check(&done, &mut PlainCx::new().cx(&doc), scope).unwrap();
+    let f = found(scx_check::Scope::Import);
+    assert_eq!(f.class, scx_check::Class::Solid);
+    assert!(f.is_clean(), "{f:?}");
+    // newly built: no finding in full; the pairs it leaves undecided (the patch against its
+    // neighbours, and the other corners' as on the cylinder T's body on main) are not
+    // findings
+    let full = found(scx_check::Scope::Full);
+    assert!(full.list.is_empty(), "{full:?}");
+    assert_eq!(done.faces().count(), 47, "the pin's face count");
+    let v = scx_volume(&done).unwrap();
+    assert!((v - pin).abs() <= 1e-5 * pin, "{v} against the pin's {pin}");
+}
+
 /// Row `PF1987`: the concave N x N corner on a NURBS `T`, a cubic Bezier wall from
 /// `(5, -5.5)` to `(5, 5.5)` with inner points `(5 + bulge, -2)`, `(5 + bulge, 2)` extruded
 /// along `z`, less the L-step as `curved_step`: the side interpolated in `T`'s own

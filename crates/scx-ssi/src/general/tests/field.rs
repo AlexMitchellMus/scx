@@ -2346,3 +2346,60 @@ fn a_plane_through_a_torus_at_its_major_radius_is_traced_across_the_top() {
         assert!(nearest < 1e-3, "{u1} {v1}: {nearest}");
     }
 }
+
+/// PF2112 (the pr28313 probe's tiny plane): a plane face 0.01 wide standing across a NURBS
+/// plane 100 wide meets it along a segment 0.01 long, from `(37.13, 41.29, 0)` to
+/// `(37.14, 41.29, 0)`. The field side is the small face: the net's one arc runs the whole
+/// line `y = 41.29` across the net, both its ends far past the face's opposite sides, and
+/// the dyadic tries along it, `100 / 64` apart, never met the face, so the answer was empty.
+/// The bisection across those two sides finds the face; the segment is kept at its truth,
+/// either order and with the large plane analytic and the small one NURBS too.
+#[test]
+fn a_face_far_narrower_than_the_nets_arc_keeps_its_segment() {
+    let big = (
+        Surface::Plane(Plane::new(frame(
+            [0.0; 3],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ))),
+        rect(0.0, 0.0, 100.0, 100.0),
+    );
+    let tiny = (
+        Surface::Plane(Plane::new(frame(
+            [37.13, 41.29, -0.005],
+            [0.0, -1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ))),
+        rect(0.0, 0.0, 0.01, 0.01),
+    );
+    let (a, b) = (p3([37.13, 41.29, 0.0]), p3([37.14, 41.29, 0.0]));
+    let pairs = [
+        [tiny.clone(), nurbs(&big.0, big.1)],
+        [nurbs(&big.0, big.1), tiny.clone()],
+        [big.clone(), nurbs(&tiny.0, tiny.1)],
+        [nurbs(&tiny.0, tiny.1), big.clone()],
+    ];
+    for (k, pair) in pairs.iter().enumerate() {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        let [br] = t.branches.as_slice() else {
+            panic!("{k}: {} branches", t.branches.len());
+        };
+        assert!(t.nodes.is_empty() && t.touches.is_empty(), "{k}");
+        let bound = br.certificate.curve.to_surfaces().mm().max(ACC);
+        let d = br.curve.domain();
+        let ends = [
+            p3(br.curve.point(d.min(), Approach::Above).unwrap()),
+            p3(br.curve.point(d.max(), Approach::Below).unwrap()),
+        ];
+        let fit = |x: Point3, y: Point3| dist(x, a) <= bound && dist(y, b) <= bound;
+        assert!(
+            fit(ends[0], ends[1]) || fit(ends[1], ends[0]),
+            "{k}: {ends:?}"
+        );
+        for i in 0..=100_u32 {
+            let s = d.min() + (d.max() - d.min()) * f64::from(i) / 100.0;
+            let p = p3(br.curve.point(s, Approach::Above).unwrap());
+            assert!(point_segment(p, a, b) <= bound, "{k}: {p:?}");
+        }
+    }
+}

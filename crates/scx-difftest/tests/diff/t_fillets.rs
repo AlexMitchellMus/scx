@@ -107,13 +107,25 @@ const HANGS: [(&str, &str); 0] = [];
 /// PF911 took `cov-fillet-g2-oblique-three-edge-corner#3` off this list and [`DIFFERS`]: its G2 corner is the pin's
 /// order-2 fill now, at the pin's volume, its runs' sections exact for their own angles
 /// (`oblique-g2-corner-weight` in docs/12; the corner patch's truth is PF1011).
-const KNOWN: [(&str, &str); 0] = [];
+///
+/// repin3: the two chamfers below miss the truths their cases took at ba1011fe0d, where the
+/// pin measures a chamfer's distance along a face that curves in the section (#25592).
+const KNOWN: [(&str, &str); 2] = [
+    (
+        "11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0",
+        "PF2094",
+    ),
+    ("cov-fillet-section-chamfer-pipe-on-plate-2#3", "PF2094"),
+];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 4] = [
+const DIFFERS: [(&str, &str); 5] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
+    // the pin measures a chamfer's distance along a face that curves in the section since
+    // #25592 (ba1011fe0d), and these cases' truths moved with it; scx measures it straight
+    ("4702-chamfer-slot-wall-edge-on-outer-cylinder#3", "PF2094"),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",
@@ -1924,6 +1936,7 @@ fn pin_tests_fillets_progress() {
         .join("fillets_pin_tests_outcomes.txt");
     std::fs::write(&out, &table).unwrap();
     eprintln!("fillets pin tests: {} calls", rows.len());
+    let checks = super::checks::settle("fillets_pin_tests");
     if std::env::var_os(BLESS).is_some() {
         std::fs::write(PT_BLESS_FILE, &count).unwrap();
         return;
@@ -1956,6 +1969,7 @@ fn pin_tests_fillets_progress() {
             )
         })
         .collect();
+    let fails: Vec<String> = fails.into_iter().chain(checks).collect();
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 

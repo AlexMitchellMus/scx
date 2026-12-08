@@ -624,8 +624,14 @@ pub fn two_cubes() -> (Brep, Lump, Lump) {
 /// `body` with every face's surface rewritten as the NURBS image of it over the face's uv
 /// box, in the same uv, so the pcurves still hold.
 pub fn nurbs_twin(body: &Brep) -> Brep {
+    nurbs_twin_but(body, &[])
+}
+
+/// [`nurbs_twin`] with the faces `keep` left as they are.
+pub fn nurbs_twin_but(body: &Brep, keep: &[FaceId]) -> Brep {
     let swaps: Vec<(FaceId, Surface)> = body
         .faces()
+        .filter(|f| !keep.contains(&f.id()))
         .map(|f| {
             let b = f.uv_box().expect("a uv box");
             // The box of a seam face starts a rounding below the domain and may end a

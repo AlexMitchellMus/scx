@@ -300,12 +300,30 @@ impl March<'_, '_> {
                         // An end on the line to within the rounding of its point is that
                         // cut, found without the corrector, which cannot solve at a node
                         // where the surfaces are tangent (row PF1102).
-                        let m = if self.on_line(&a, k, axis, at) {
-                            Some(a)
+                        let (m, solved) = if self.on_line(&a, k, axis, at) {
+                            (Some(a), false)
                         } else if self.on_line(&b_in, k, axis, at) {
-                            Some(b_in)
+                            (Some(b_in), false)
                         } else {
-                            self.knot_vert(&a, &b_in, k, axis, at)?
+                            (self.knot_vert(&a, &b_in, k, axis, at)?, true)
+                        };
+                        // An inner vertex (no node) within the resolution of the cut the
+                        // corrector solved is replaced by that cut, its point and tangent
+                        // solved on the line with it: moving only its parameter there, up
+                        // to the resolution, would leave its point off the surface by as
+                        // much, past the residual's bar, so its spans never prove (PF2131:
+                        // a bore's rim vertex 9.7e-6 from a quarter-arc knot line of the
+                        // bore was `Uncertified`, and the field path wrote the whole rim as
+                        // 4,227 chords). A run's end stays where its rim or node put it,
+                        // and so does a vertex already on a knot line (`on_a_line`): two
+                        // lines within the resolution would otherwise trade it back and
+                        // forth for ever.
+                        let inner = |j: usize, v: &Vert| {
+                            solved
+                                && j > 0
+                                && j + 1 < vs.len()
+                                && v.node.is_none()
+                                && !self.on_a_line(v)
                         };
                         match m {
                             // A cut within the resolution of an end is that end (points
@@ -315,6 +333,9 @@ impl March<'_, '_> {
                             // never a span of no length (research 80 `OF3n`).
                             Some(m) if (m.p - a.p).length() <= self.res => {
                                 if let Some(l) = out_v.last_mut() {
+                                    if inner(i, &a) {
+                                        *l = m;
+                                    }
                                     set_coord(&mut l.uv, k, axis, at);
                                     l.sided = false;
                                 }
@@ -333,7 +354,11 @@ impl March<'_, '_> {
                                 out_s.push(Span { proved: None, ..*s });
                             }
                             Some(m) if (b.p - m.p).length() <= self.res => {
+                                let swap = inner(i + 1, &b);
                                 if let Some(n) = vs.get_mut(i + 1) {
+                                    if swap {
+                                        *n = m;
+                                    }
                                     set_coord(&mut n.uv, k, axis, at);
                                     n.sided = false;
                                 }
@@ -898,6 +923,34 @@ impl March<'_, '_> {
             }
         }
         best.map(|(_, x)| x)
+    }
+
+    /// Whether `v` lies exactly on a knot line of either surface that [`Self::straddle`]
+    /// cuts at (strictly inside the domain, the surface less than three times
+    /// differentiable across it).
+    fn on_a_line(&self, v: &Vert) -> bool {
+        (0..2).any(|k| {
+            let Some(n) = self.side(k).n.as_deref() else {
+                return false;
+            };
+            let d = n.domain();
+            [(0, ParamAxis::U), (1, ParamAxis::V)]
+                .into_iter()
+                .any(|(axis, pa)| {
+                    let kv = n.knot_vector(pa);
+                    let (lo, hi) = if axis == 0 {
+                        (d.x_min(), d.x_max())
+                    } else {
+                        (d.y_min(), d.y_max())
+                    };
+                    let x = coord(&v.uv, k, axis);
+                    x > lo
+                        && x < hi
+                        && kv
+                            .breakpoints()
+                            .any(|(at, mult)| at == x && kv.degree().saturating_sub(mult) < 3)
+                })
+        })
     }
 
     /// The vertex where the span from `a` to `b` crosses the knot line `at` of surface `k`

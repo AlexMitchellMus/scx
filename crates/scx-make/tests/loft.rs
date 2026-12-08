@@ -102,7 +102,7 @@ fn centroid(m: &Mass) -> Point3 {
 }
 
 fn square_end(weight: f64) -> LoftEnd {
-    LoftEnd::Square { weight }
+    LoftEnd::Square { weight, order: 1 }
 }
 
 /// The 5-point Gauss-Legendre rule on `[0, 1]`: exact for polynomials of degree 9.
@@ -162,7 +162,7 @@ fn path(a: f64, b: f64, d: [Option<f64>; 2], s: f64) -> (f64, f64) {
 
 fn weights(ends: [LoftEnd; 2]) -> [Option<f64>; 2] {
     ends.map(|e| match e {
-        LoftEnd::Square { weight } => Some(weight),
+        LoftEnd::Square { weight, .. } | LoftEnd::Drafted { weight, .. } => Some(weight),
         LoftEnd::Free | LoftEnd::Leave(_) => None,
     })
 }
@@ -1120,4 +1120,176 @@ fn a_loft_from_a_circle_through_upright_ellipses_and_a_flat_slot_is_valid() {
     );
     assert_eq!(m.faces.walls.len(), 6);
     assert!(m.faces.sources.iter().all(|s| s.len() == 6));
+}
+
+// ops `tests/sweep.rs::a_loft_square_end_of_order_two_or_three_keeps_the_straight_loft`
+// (#27501): where the straight way from each point to the next section is square to the planes,
+// it leaves at that way's speed with no bend and no change of bend, so it meets every
+// condition, and each column's interpolant is unique in its spline space, which holds the
+// straight line. Two stacked squares make the box and three stacked circles the cylinder at
+// every order.
+#[test]
+fn a_square_end_of_order_two_or_three_keeps_the_straight_loft() {
+    let order = |weight: f64, order: usize| LoftEnd::Square { weight, order };
+    let squares = [
+        Section::new(level(0.0), square(5.0, 5.0, 5.0)),
+        Section::new(level(7.0), square(5.0, 5.0, 5.0)),
+    ];
+    let rings: Vec<Section> = [0.0, 5.0, 12.0]
+        .iter()
+        .map(|&z| Section::new(level(z), circle(5.0)))
+        .collect();
+    for ends in [
+        [order(1.0, 2), order(1.0, 2)],
+        [order(1.0, 3), order(1.0, 3)],
+        [order(1.0, 2), LoftEnd::Free],
+        [order(1.0, 1), order(1.0, 3)],
+        [LoftEnd::Free, order(1.0, 3)],
+    ] {
+        let how = Loft::new().with_ends(ends[0], ends[1]);
+        let m = made(&squares, &how);
+        assert_valid(&m.body);
+        assert_eq!(m.body.faces().len(), 6, "{ends:?}");
+        assert_near(measure(&m.body).volume, 700.0, 1e-9, "box");
+        let m = made(&rings, &how);
+        assert_valid(&m.body);
+        assert_near(measure(&m.body).volume, 25.0 * PI * 12.0, 1e-9, "cylinder");
+    }
+}
+
+/// A coordinate of a corner's path from `a` to `b` through two sections with both ends square
+/// of order 2 and end derivatives `d0`, `d1`: the clamped cubic on the knots `0 0 0 0 1/3 2/3 1 1 1
+/// 1` (the parameters `0 0 0 1 1 1` averaged three at a time), its control points from the end
+/// conditions by hand. At the start `C'(0) = 9 (c1 - c0) = d0` and `C''(0) = 18 (3 (c2 - c1) / 2 -
+/// 3 (c1 - c0)) = 0`, so `c1 = a + d0 / 9`, `c2 = a + d0 / 3`; the end alike.
+fn order_two_path(a: f64, b: f64, d0: f64, d1: f64) -> NurbsCurve<1> {
+    let t = 1.0 / 3.0;
+    let knots =
+        KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, t, 2.0 * t, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![
+        [a],
+        [a + d0 / 9.0],
+        [a + d0 / 3.0],
+        [b - d1 / 3.0],
+        [b - d1 / 9.0],
+        [b],
+    ];
+    NurbsCurve::new(knots, points, None).unwrap()
+}
+
+// ops `tests/sweep.rs::a_loft_square_end_of_order_two_or_three_keeps_the_straight_loft`, its
+// flare (#27501): between a small and a large square the walls leave and arrive square at every
+// order, each order a valid solid of its own volume. Order 2 at both ends is checked against its
+// closed form: the cross-section at `s` is the square of half-side `h(s)` at `z(s)`, each a
+// coordinate of the corner's path ([`order_two_path`]), so `V = int 4 h^2 z' ds`, a polynomial
+// of degree 8 on each third, taken exactly by Gauss-Legendre.
+#[test]
+fn a_flare_with_square_ends_of_each_order_has_its_own_volume() {
+    let sections = [
+        Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+        Section::new(level(12.0), square(10.0, 0.0, 0.0)),
+    ];
+    let order = |o: usize| LoftEnd::Square {
+        weight: 1.0,
+        order: o,
+    };
+    let volumes: Vec<f64> = (1..=3)
+        .map(|o| {
+            let m = made(&sections, &Loft::new().with_ends(order(o), order(o)));
+            assert_valid(&m.body);
+            measure(&m.body).volume
+        })
+        .collect();
+    assert!(
+        volumes.windows(2).all(|w| (w[0] - w[1]).abs() > 1e-6),
+        "{volumes:?}"
+    );
+    assert_near(
+        volumes[0],
+        scaled_volume([square_end(1.0); 2]),
+        1e-8,
+        "order 1",
+    );
+    let c = 194.0_f64.sqrt();
+    let h = order_two_path(5.0, 10.0, 0.0, 0.0);
+    let z = order_two_path(0.0, 12.0, c, c);
+    let third = 1.0 / 3.0;
+    let want: f64 = (0..3)
+        .map(|k| {
+            let lo = f64::from(k) * third;
+            third
+                * gauss(|s| {
+                    let x = lo + s * third;
+                    let hv = h.point(x, Approach::Above).unwrap()[0];
+                    let [_, dz] = z.derivs::<2>(x, Approach::Above).unwrap();
+                    4.0 * hv * hv * dz[0]
+                })
+        })
+        .sum();
+    assert_near(volumes[1], want, 1e-8, "order 2");
+    // Order 3 against the pin's answer (ba1011fe0d, `loft_with_ends` with these ends, its
+    // volume at 1e-12): 2917.989047520021. The pin's order 2 is 2900.041201514698, the closed
+    // form above.
+    assert_near(volumes[2], 2_917.989_047_520_021, 1e-9, "order 3");
+}
+
+// The pin's drafted ends (#27691) on two lofts, against its volumes (ba1011fe0d,
+// `loft_with_ends` with these ends, volume at 1e-12): the flare above drafted 5 degrees out
+// at the start and 3 in at the end, each order a valid solid; and a circle of radius 10 to
+// one of radius 5 two aside and 20 up, drafted 5 in at the start and 8 out at the end.
+#[test]
+fn drafted_ends_have_the_pin_s_volumes() {
+    let drafted = |a: f64, o: usize| LoftEnd::Drafted {
+        angle: a.to_radians(),
+        weight: 1.0,
+        order: o,
+    };
+    let flare = [
+        Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+        Section::new(level(12.0), square(10.0, 0.0, 0.0)),
+    ];
+    for (o, pin) in [
+        (1, 2_872.230_738_474_745),
+        (2, 2_914.363_905_331_809),
+        (3, 2_930.138_841_793_579),
+    ] {
+        let m = made(
+            &flare,
+            &Loft::new().with_ends(drafted(5.0, o), drafted(-3.0, o)),
+        );
+        assert_valid(&m.body);
+        assert_near(
+            measure(&m.body).volume,
+            pin,
+            1e-9,
+            &format!("flare order {o}"),
+        );
+    }
+    let off = Frame::new(
+        Point3::new(2.0, 0.0, 20.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cone = [
+        Section::new(level(0.0), circle(10.0)),
+        Section::new(off, circle(5.0)),
+    ];
+    for (o0, o1, pin) in [
+        (1, 1, 3_785.145_719_364_129),
+        (2, 3, 3_698.262_071_253_766),
+        (3, 2, 3_970.819_543_798_647),
+    ] {
+        let m = made(
+            &cone,
+            &Loft::new().with_ends(drafted(-5.0, o0), drafted(8.0, o1)),
+        );
+        assert_valid(&m.body);
+        assert_near(
+            measure(&m.body).volume,
+            pin,
+            1e-9,
+            &format!("cone {o0}{o1}"),
+        );
+    }
 }

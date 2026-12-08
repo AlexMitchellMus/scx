@@ -37,9 +37,10 @@
 //! **The check** (PF2058): SolidCraft refuses a feature whose result fails
 //! `scx_check::check` at `Scope::Full`, read by the swap's rule (`scx_rig::check::verdict`: a
 //! definite finding fails; undecided, out of budget, or a non-manifold vertex alone passes
-//! with a warning). Each result body of the case that a call made is checked so, at this one
-//! site ([`checked`]), under [`CHECK_BUDGET`]; a body that fails lands the case `check-fails`
-//! (before its volume is judged). Bodies left as recorded and intermediate bodies are not
+//! with a warning). Each result body of the case that a call made is checked so, at the one
+//! site [`checked`] (`checks.rs`, shared with the suites), under its budget; a body that
+//! fails lands the case `check-fails` (before its volume is judged). Bodies left as recorded
+//! and intermediate bodies are not
 //! checked. stderr's `rig: checks` line is the census: bodies checked, how they read, the
 //! failing kinds by op, and the slowest checks; a check taking 10 s or more is named. A case
 //! on the check's slow list (`rig_check_slow.txt`, each line naming its cost row: its result's
@@ -91,6 +92,8 @@ use scx_num::budget::Stop;
 use scx_rig::Operand;
 use scx_rig::check::Verdict;
 
+use super::checks::checked;
+
 const BLESS: &str = "SCX_BLESS_RIG";
 const ONLY: &str = "SCX_RIG_ONLY";
 const SLOW: &str = "SCX_RIG_SLOW";
@@ -100,9 +103,6 @@ const COUNT: &str = include_str!("rig_count.txt");
 const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/rig_count.txt");
 /// Each call's budget, as `t_fillets` gives a blend.
 const BUDGET: u64 = 1_000_000_000;
-/// Each result check's budget: a check that runs out reads as undecided, passing with a
-/// warning (the swap's rule), so this bounds the rig's time, not what fails.
-const CHECK_BUDGET: u64 = 1 << 24;
 /// The check's slow list: `<case> <row>: <why>` per line, cases whose result check takes
 /// 10 s or more (the budget does not bound it), not checked unless `SCX_RIG_SLOW=1` or
 /// `SCX_RIG_ONLY` names the case.
@@ -180,21 +180,6 @@ fn call(
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
     guarded(|| scx_rig::ops::run_all(op, &params, ins, &mut cx).map(|r| r.bodies))
-}
-
-/// SolidCraft's check of `body` (`scx_rig::check::verdict`: `Scope::Full`, under
-/// [`CHECK_BUDGET`]): the one site where the rig checks a result. A check that panics or errs
-/// reads as failing, named `check_panicked` or by its error.
-fn checked(body: &Brep, doc: &Document) -> Verdict {
-    let settings = Settings::new().with_budget(CHECK_BUDGET);
-    let mut scratch = Scratch::new();
-    let stop = Stop::new();
-    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
-    match catch_unwind(AssertUnwindSafe(|| scx_rig::check::verdict(body, &mut cx))) {
-        Ok(Ok(v)) => v,
-        Ok(Err(e)) => Verdict::Fails(vec![format!("check_{}", e.name())]),
-        Err(_) => Verdict::Fails(vec!["check_panicked".to_owned()]),
-    }
 }
 
 /// What checking the cases' results came to (the `rig: checks` census).
@@ -569,7 +554,6 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("blend_dropping", "CurveShape:Kink", "PF2117"),
     ("boolean", "CurveShape:StartPoles,TrimShape:Sharp", "PF2118"),
-    ("boolean", "CurveShape:InnerPoles", "PF2054"),
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("blend_dropping", "VerticesWithinCoincidence", "PF2120"),
     ("blend_dropping", "SurfaceFlaw:SidesOverlap", "PF2121"),
