@@ -33,12 +33,12 @@ use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, cmax};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::algebraic::Fitted;
+use super::algebraic::{Fitted, PROOF};
 use super::axial::Axial;
 use super::net::{Net, scale_inexact, up};
 
@@ -80,6 +80,10 @@ pub struct Implicit {
     shape: Shape,
     /// `|M M^T - I|`, the largest entry, an upper bound.
     eta: f64,
+    /// How far the surface the form stands for may lie from the form's zero set, proved: a
+    /// planar NURBS patch's control points' distance from its plane ([`Implicit::planar`],
+    /// row PF2068); 0 for the analytic kinds.
+    slack: f64,
 }
 
 impl Implicit {
@@ -166,6 +170,106 @@ impl Implicit {
             rows,
             shape,
             eta,
+            slack: 0.0,
+        })
+    }
+
+    /// The plane of a NURBS patch over `e` whose control points all lie in one plane, to the
+    /// pin's fit check (row PF2068): the pin fits a degree-1 form to every pair of NURBS
+    /// patches up front (`patches::algebraic`, taken at a residual within [`PROOF`] of the
+    /// patch's scale), which scx takes only on the Sampled tier (`Owed::FittedForm`). A plane
+    /// is proved here instead: every weight is positive and finite (else `None`, up front),
+    /// so each point of the patch is a convex combination of its control points, and lies no
+    /// farther from the plane than the farthest of them; that distance, enclosed, is the
+    /// form's [`slack`](Self::shift). The plane passes through the control points' centre,
+    /// spanned by the one farthest from it and the one farthest off that line.
+    ///
+    /// `None` too for a patch with a side collapsed to a point (the field path finds a field
+    /// side's pole from its period, which a NURBS patch has not: `algebraic::wraps`), and
+    /// where the control points span no plane.
+    ///
+    /// Taken at the sampled call's form step (`algebraic::trace`), whose answer on it owes
+    /// nothing; [`intersect`](super::intersect) does not take it up front yet (row PF2114: the
+    /// field path over a NURBS side still misses what the march finds on some pairs).
+    pub(crate) fn planar(s: &Surface, e: &Extent2d) -> Option<Self> {
+        let Surface::Nurbs(_) = s else {
+            return None;
+        };
+        let n = s.to_nurbs(e).ok()?;
+        if let Some(w) = n.weights()
+            && !w.points().iter().all(|&w| w.is_finite() && w > 0.0)
+        {
+            return None;
+        }
+        let points: Vec<Vec3> = n
+            .points()
+            .points()
+            .iter()
+            .map(|p| Vec3::new(p[0], p[1], p[2]))
+            .collect();
+        if !points
+            .iter()
+            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite())
+        {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let count = points.len() as f64;
+        let centre = points
+            .iter()
+            .fold(Vec3::new(0.0, 0.0, 0.0), |c, p| c + *p / count);
+        let length = points
+            .iter()
+            .fold(0.0_f64, |m, p| cmax(m, (*p - centre).length()));
+        if !(length.is_finite() && length > 0.0) {
+            return None;
+        }
+        let a = *points
+            .iter()
+            .max_by(|p, q| (**p - centre).length().total_cmp(&(**q - centre).length()))?
+            - centre;
+        let b = *points.iter().max_by(|p, q| {
+            a.cross(**p - centre)
+                .length()
+                .total_cmp(&a.cross(**q - centre).length())
+        })? - centre;
+        let z = a.cross(b).normalized()?.as_vec();
+        let x = a.normalized()?.as_vec();
+        let y = z.cross(x).normalized()?.as_vec();
+        let x = y.cross(z);
+        let rows = [[x.x, x.y, x.z], [y.x, y.y, y.z], [z.x, z.y, z.z]];
+        let mut eta = 0.0_f64;
+        for (i, r) in rows.iter().enumerate() {
+            for (j, q) in rows.iter().enumerate() {
+                let d = r.iter().zip(q).fold(Ivl::from(0.0), |s, (p, q)| {
+                    s + Ivl::from(*p) * Ivl::from(*q)
+                });
+                let d = if i == j { d - Ivl::from(1.0) } else { d };
+                eta = eta.max(d.mag());
+            }
+        }
+        // The distance of each control point from the zero set of `z . (x - centre)`: that
+        // value over `|z|`, at least `1 - eta`.
+        let zi = [Ivl::from(z.x), Ivl::from(z.y), Ivl::from(z.z)];
+        let mut off = 0.0_f64;
+        for p in &points {
+            let d = zi[0] * (Ivl::from(p.x) - Ivl::from(centre.x))
+                + zi[1] * (Ivl::from(p.y) - Ivl::from(centre.y))
+                + zi[2] * (Ivl::from(p.z) - Ivl::from(centre.z));
+            off = cmax(off, d.mag());
+        }
+        let norm = Ivl::from(1.0) - Ivl::from(eta);
+        let slack = (Ivl::from(off) / norm).hi;
+        let flat = slack.is_finite() && norm.lo > 0.0 && slack <= PROOF * length && eta <= 1e-6;
+        if !flat || super::algebraic::wraps(s, e, slack) {
+            return None;
+        }
+        Some(Self {
+            origin: [centre.x, centre.y, centre.z],
+            rows,
+            shape: Shape::Plane,
+            eta,
+            slack,
         })
     }
 
@@ -198,6 +302,7 @@ impl Implicit {
                 shift,
             },
             eta: 0.0,
+            slack: 0.0,
         })
     }
 
@@ -421,7 +526,7 @@ impl Implicit {
             Shape::Fitted { shift, .. } => *shift,
             _ => 0.0,
         };
-        up(up(4.0 * self.eta * rho) * 3.0 + fit)
+        up(up(up(4.0 * self.eta * rho) * 3.0 + fit) + self.slack)
     }
 
     /// The largest distance from the origin to a point of `b`, an upper bound.

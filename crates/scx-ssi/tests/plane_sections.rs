@@ -998,3 +998,150 @@ fn a_narrow_wall_past_the_tangent_line_keeps_its_crossing() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Planar nets (row PF2068): a plane cut along a knot line or rim of a NURBS net.
+
+/// The NURBS form of a side over its extent.
+fn net(s: &Side) -> Surface {
+    Surface::Nurbs(std::sync::Arc::new(s.surface.to_nurbs(&s.extent).unwrap()))
+}
+
+/// `general::intersect_sampled` on the NURBS forms of `a` and `b`, both orders, where
+/// `general::intersect` refuses (the survey sees a piece's edge lie in the other surface;
+/// the up-front route is row PF2114): answered on the planar net's proved plane, owing
+/// nothing (before: `FittedForm`), with as many branches as `branches`; every branch's
+/// samples lie on both exact surfaces (`on`: the distance of a point from each, closed
+/// form) within its certificate's bound, and every branch end lies within the coincidence
+/// of one of `ends` (the closed forms' answer on the analytic kinds).
+fn planar_net(
+    name: &str,
+    a: &Side,
+    b: &Side,
+    branches: usize,
+    on: impl Fn(Point3) -> [f64; 2],
+    ends: &[Point3],
+) {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::units::coincident;
+    use scx_nurbs::Approach;
+    use scx_ssi::general;
+    let tol = 1e-6;
+    let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+    let zone = coincident(res, acc, acc);
+    let (na, nb) = (net(a), net(b));
+    for (x, xe, y, ye, ord) in [
+        (&na, &a.extent, &nb, &b.extent, "ab"),
+        (&nb, &b.extent, &na, &a.extent, "ba"),
+    ] {
+        let (b, s) = (&mut Budget::unlimited(), &Stop::new());
+        let proved = general::intersect(x, xe, y, ye, [acc, acc], res, zone, b, s);
+        assert!(
+            matches!(proved, Err(scx_ssi::SsiError::Unresolved { .. })),
+            "{name} {ord}: {proved:?}"
+        );
+        {
+            let (b, s) = (&mut Budget::unlimited(), &Stop::new());
+            let (t, owed) = general::intersect_sampled(x, xe, y, ye, [acc, acc], res, zone, b, s)
+                .unwrap_or_else(|e| panic!("{name} {ord}: {e:?}"));
+            assert_eq!(owed, None, "{name} {ord}");
+            assert_eq!(t.branches.len(), branches, "{name} {ord}");
+            for br in &t.branches {
+                let bound = br.certificate.curve.to_surfaces().mm().max(zone.mm());
+                let d = br.curve.domain();
+                for k in 0..=32 {
+                    let at = d.min() + (d.max() - d.min()) * f64::from(k) / 32.0;
+                    let p = Point3::from(br.curve.point(at, Approach::Above).unwrap());
+                    let [da, db] = on(p);
+                    assert!(
+                        da <= bound && db <= bound,
+                        "{name} {ord} {p:?}: {da} {db} > {bound}"
+                    );
+                }
+                for end in [d.min(), d.max()] {
+                    let p = Point3::from(br.curve.point(end, Approach::Above).unwrap());
+                    assert!(
+                        ends.iter().any(|e| e.distance(p) <= tol),
+                        "{name} {ord}: end {p:?} not in {ends:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The distances of `p` from the sphere of radius `r` about the origin and the plane `z = 0`.
+fn sphere_and_floor(r: f64) -> impl Fn(Point3) -> [f64; 2] {
+    move |p: Point3| {
+        [
+            ((p.x * p.x + p.y * p.y + p.z * p.z).sqrt() - r).abs(),
+            p.z.abs(),
+        ]
+    }
+}
+
+/// A plane strip `z = 0` across a rational sphere's equator, which is the knot line `v = 0`
+/// of its NURBS form: the two short arcs of the equator inside the strip, as the closed
+/// forms give them (the NURBS pair refused Unresolved before).
+#[test]
+fn a_strip_along_a_spheres_equator_knot_line() {
+    let s10 = sphere(world(), 10.0, Sense::Forward, TURN, [-FRAC_PI_2, FRAC_PI_2]);
+    let strip = plane_side(world(), [3.713, 3.723], [-12.0, 12.0]);
+    let y = |x: f64| (100.0 - x * x).sqrt();
+    let ends = [3.713, 3.723]
+        .map(|x| [p(x, y(x), 0.0), p(x, -y(x), 0.0)])
+        .concat();
+    planar_net("strip", &strip, &s10, 2, sphere_and_floor(10.0), &ends);
+}
+
+/// A plane `z = 0` that leaves a 0.283 mm gap at `y < -9.999`: the equator but the gap's
+/// arc, cut at the sphere's seam (the NURBS form's rim `u = 0`) into two branches.
+#[test]
+fn a_plane_with_a_gap_along_a_spheres_equator_knot_line() {
+    let s10 = sphere(world(), 10.0, Sense::Forward, TURN, [-FRAC_PI_2, FRAC_PI_2]);
+    let gap = plane_side(world(), [-12.0, 12.0], [-9.999, 12.0]);
+    let x = (100.0_f64 - 9.999 * 9.999).sqrt();
+    let ends = [p(10.0, 0.0, 0.0), p(x, -9.999, 0.0), p(-x, -9.999, 0.0)];
+    planar_net("gap", &gap, &s10, 2, sphere_and_floor(10.0), &ends);
+}
+
+/// The plane `z = 0` over `x <= 1` holds a unit sphere's whole equator, touching its own
+/// rim at `(1, 0, 0)`: one closed branch.
+#[test]
+fn a_plane_holding_a_spheres_equator_to_its_rim() {
+    let s1 = sphere(world(), 1.0, Sense::Forward, TURN, [-FRAC_PI_2, FRAC_PI_2]);
+    let tan_in = plane_side(world(), [-5.0, 1.0], [-5.0, 5.0]);
+    planar_net(
+        "tan-in",
+        &tan_in,
+        &s1,
+        1,
+        sphere_and_floor(1.0),
+        &[p(1.0, 0.0, 0.0)],
+    );
+}
+
+/// The plane `x = 0` across the upper outer quarter tube of a torus (R 10, r 2): its two
+/// meridian quarters lie along the knot lines `u = pi/2`, `3 pi/2` of the NURBS form and end
+/// on its rims `v = 0` (at `(0, +-12, 0)`) and `v = pi/2`.
+#[test]
+fn a_plane_along_a_torus_knot_line() {
+    let tor = torus(world(), 10.0, 2.0, Sense::Forward, TURN, [0.0, FRAC_PI_2]);
+    let xp = plane_side(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        [-100.0, 100.0],
+        [-100.0, 100.0],
+    );
+    let on = |q: Point3| {
+        let rho = (q.x * q.x + q.y * q.y).sqrt() - 10.0;
+        [((rho * rho + q.z * q.z).sqrt() - 2.0).abs(), q.x.abs()]
+    };
+    let ends = [
+        p(0.0, 12.0, 0.0),
+        p(0.0, 10.0, 2.0),
+        p(0.0, -12.0, 0.0),
+        p(0.0, -10.0, 2.0),
+    ];
+    planar_net("torus-ridge", &tor, &xp, 2, on, &ends);
+}

@@ -495,10 +495,11 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
     // On the line of contact: where the gap is within the coincidence, |x - 1/2| is at most
     // its fourth root.
     assert!((p.x - 0.5).abs() <= 1e-2 && p.z.abs() <= 1e-9, "{p:?}");
-    // Sampled, the line is traced from side to side: through the fitted form, whose field
-    // path proves it a contact curve of the fourth order (row SM12, the pin's
-    // `trace2d::contact_curve`, which the pin's own retry reaches the same way). Before
-    // SM12 the tangent pass traced it (row PF1072).
+    // Sampled, the line is traced from side to side: through the plane net's proved form
+    // (row PF2068; before, a fitted form owing `FittedForm`), whose field path proves it a
+    // contact curve of the fourth order (row SM12, the pin's `trace2d::contact_curve`, which
+    // the pin's own retry reaches the same way). Before SM12 the tangent pass traced it (row
+    // PF1072).
     let mut ends: Vec<[u64; 3]> = Vec::new();
     for (a, b) in [(&quartic, &plane), (&plane, &quartic)] {
         let (got, owed) = intersect_sampled(
@@ -513,7 +514,7 @@ fn a_contact_of_order_four_along_a_line_is_refused_certified_and_traced_sampled(
             &Stop::new(),
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(owed, Some(Owed::FittedForm));
+        assert_eq!(owed, None);
         assert!(got.touches.is_empty(), "{got:?}");
         let [br] = got.branches.as_slice() else {
             panic!("{got:?}");
@@ -761,12 +762,17 @@ fn rational_patch(
 
 /// The rational patch `z = h(y)` over the unit square, heights `z(i, j)` and the weights of
 /// [`rational_patch`], against the plane `z = 0`, both orders: `intersect` refuses
-/// (`Unresolved`), `intersect_sampled` answers one branch with the owed `want`. Every height
+/// (`Unresolved`), `intersect_sampled` answers one branch with the owed `want` (none where it
+/// is traced against the plane net's proved form, row PF2068). Every height
 /// is non negative and the first row's (`y = 0`) is zero, so the patch's numerator is positive
 /// for `y > 0` whatever the weights: the plane meets it exactly along the side `y = 0`,
 /// `x` in `[0, 1]`, the truth. Returns each answer's curve's `x` range and its largest
 /// distance from that line.
-fn along_a_plane(d: usize, z: impl Fn(usize, usize) -> f64, want: Owed) -> Vec<(f64, f64, f64)> {
+fn along_a_plane(
+    d: usize,
+    z: impl Fn(usize, usize) -> f64,
+    want: Option<Owed>,
+) -> Vec<(f64, f64, f64)> {
     let plane = bezier_strip(&[
         [[-0.5, -0.5, 0.0], [-0.5, 1.5, 0.0]],
         [[1.5, -0.5, 0.0], [1.5, 1.5, 0.0]],
@@ -800,7 +806,7 @@ fn along_a_plane(d: usize, z: impl Fn(usize, usize) -> f64, want: Owed) -> Vec<(
             &Stop::new(),
         )
         .unwrap_or_else(|e| panic!("{e:?}"));
-        assert_eq!(owed, Some(want));
+        assert_eq!(owed, want);
         assert!(got.touches.is_empty(), "{got:?}");
         let [br] = got.branches.as_slice() else {
             panic!("{got:?}");
@@ -828,7 +834,7 @@ fn along_a_plane(d: usize, z: impl Fn(usize, usize) -> f64, want: Owed) -> Vec<(
 #[test]
 fn a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_sampled() {
     type Height = fn(usize, usize) -> f64;
-    let cases: [(&str, usize, Height, Owed); 2] = [
+    let cases: [(&str, usize, Height, Option<Owed>); 2] = [
         // z = y^2 up to the weights: the boundary step's route
         (
             "quadratic rise, degree 4",
@@ -840,14 +846,15 @@ fn a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_s
                     0.0
                 }
             },
-            Owed::BoundaryCurve,
+            Some(Owed::BoundaryCurve),
         ),
         // a quartic rise that varies along x
         (
             "quartic rise varying along x, degree 5",
             5,
             |i, j| if j >= 4 { 0.3 + 0.1 * i as f64 } else { 0.0 },
-            Owed::FittedForm,
+            // the plane net's proved form (row PF2068; before, a fitted one: `FittedForm`)
+            None,
         ),
     ];
     for (name, d, z, want) in cases {
@@ -862,14 +869,15 @@ fn a_rational_patch_whose_side_lies_along_a_plane_is_refused_proved_and_traced_s
 }
 
 /// The same, for a patch whose height rises linearly (degree 4, rational; it lies on the
-/// plane `z = y / 2`): the fitted-form route crosses the plane along the patch's side, and
-/// the crossing is cut at the patch's ends, `x` from 0 to 1, as the pin's (row PF1818).
+/// plane `z = y / 2`): the form route (the plane net's proved plane, row PF2068) crosses the
+/// plane along the patch's side, and the crossing is cut at the patch's ends, `x` from 0 to
+/// 1, as the pin's (row PF1818).
 /// Before, the crossing ran the plane's whole width, `x` from -0.5 to 1.5, off the patch
 /// past its ends: a point past a NURBS field side's end read as on it, and the chord
 /// between the two ends, both along the side, was not seen to cross the patch.
 #[test]
 fn a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side() {
-    for (k, (lo, hi, off)) in along_a_plane(4, |_, j| j as f64 / 8.0, Owed::FittedForm)
+    for (k, (lo, hi, off)) in along_a_plane(4, |_, j| j as f64 / 8.0, None)
         .into_iter()
         .enumerate()
     {

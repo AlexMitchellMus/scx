@@ -2479,6 +2479,15 @@ Evidence: scx-local tests/defeature.rs `a_dome_s_own_body_is_the_ball_its_sphere
 
 Evidence: pin probe (the body cut into quarters by booleans with boxes) and `scx-difftest t_blend_replay::a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill` (research 88, "ledger-blend-75 slice 1 as built").
 
+### `kraw-nan-row-dropped`
+
+**The pin's Krawczyk contraction drops a row of `C` with a NaN end, so its norm `q` can read below 1 and a box be proved that nothing bounds.** `contraction` (the fork's `sm_GnEncloseOver` order) takes `q = max_i sum_j |C_ij|` with `cmax`, which like `std::max` keeps a NaN only on its left: a NaN row met after a finite one, or an entry whose high end only is NaN (through `Ivl::mag`), is lost. A latent proof hole: no geometry case is known to reach it (over `Ivl` a NaN Jacobian entry widens its entry of `C` to the whole line), but the pin's recorded difftest inputs do, 320 of `kz_operator`'s and `kz_taylor`'s (a caller-built `C`, a Taylor model's range).
+- The truth: a row with a NaN end has no bound, so `q` is unknown and the contraction proves nothing.
+- The pin: `q` is the largest finite row; the NaN row is dropped.
+- scx: `q` is NaN once any row is (`mag_or_nan`, `worst`), and a NaN `q` fails every `q < 1` test (PF2066, research 88, "ledger-ssi-20 slice 2 as built").
+
+Evidence: `scx_algo::krawczyk::tests::an_unbounded_entry_proves_no_contraction`; scx-difftest t_kraw `operator_better` and `taylor_better` label each recorded input where scx's norm is the NaN and the rest is the pin's to the bit.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.
