@@ -1,0 +1,93 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 22
+            },
+            {
+              "index": 5
+            },
+            {
+              "index": 23
+            },
+            {
+              "index": 10
+            },
+            {
+              "index": 6
+            },
+            {
+              "index": 8
+            },
+            {
+              "index": 3
+            },
+            {
+              "index": 38
+            },
+            {
+              "index": 14
+            },
+            {
+              "index": 33
+            },
+            {
+              "index": 1
+            },
+            {
+              "index": 37
+            },
+            {
+              "index": 9
+            },
+            {
+              "index": 32
+            },
+            {
+              "index": 36
+            },
+            {
+              "index": 27
+            },
+            {
+              "index": 34
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          0.854
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-d9128fea1f75aa7b",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/round_on_noisy_cylinders.rs::rounds_as_the_exact_wedge_does"
+  ],
+  "records": "bodies/fc4b3ea29b202c0d.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

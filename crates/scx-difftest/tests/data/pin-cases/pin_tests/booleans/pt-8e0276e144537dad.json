@@ -1,0 +1,44 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-8e0276e144537dad",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_edge_on_a_tube_is_the_roll_overs_concave_chain",
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_round_built_off_the_tube_s_seam_leaves_the_seam_on_its_ruling",
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_round_that_stays_on_the_root_rounds_adds_the_closed_form",
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_rolls_over_the_root_rounds",
+    "solidcore-ops/tests/tangent_rollover.rs::a_fin_top_round_whose_seam_lies_in_the_fin_s_side_stays_refused_at_0_93",
+    "solidcore-ops/tests/tangent_rollover.rs::a_seam_turned_off_the_chain_and_back_leaves_the_body_as_it_was",
+    "solidcore-ops/tests/tangent_rollover.rs::the_chain_is_taken_off_a_seam_only_where_the_round_has_no_whole_section_there"
+  ],
+  "records": "bodies/860683113e2625d9.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

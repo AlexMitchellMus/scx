@@ -35,11 +35,13 @@
   "case": "pt-a587528e95ca7367",
   "expected": {},
   "from_pin_test": [
-    "solidcore-ops/tests/tangent_rollover.rs::a_lone_round_between_two_cylinders_rolls_over_the_seam_of_one"
+    "solidcore-ops/tests/tangent_rollover.rs::a_lone_round_between_two_cylinders_rolls_over_the_seam_of_one",
+    "solidcore-ops/tests/tangent_rollover.rs::reported_tangent_rollover_cases_still_build"
   ],
   "records": "bodies/fa10a1c3eeb8610f.bodies.json.gz",
   "sources": [
-    "solidcore pin 08ddd4cd09 tests"
+    "solidcore pin 08ddd4cd09 tests",
+    "solidcore pin ba1011fe0d tests"
   ],
   "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
 }

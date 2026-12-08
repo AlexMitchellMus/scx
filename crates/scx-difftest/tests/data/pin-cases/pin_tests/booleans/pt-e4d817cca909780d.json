@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-e4d817cca909780d",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::collinear_chamfers_either_side_of_a_groove_run_out_together",
+    "solidcore-ops/tests/blend.rs::collinear_edges_share_a_run_out_only_as_one_prism"
+  ],
+  "records": "bodies/54d073bd36eb07c7.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

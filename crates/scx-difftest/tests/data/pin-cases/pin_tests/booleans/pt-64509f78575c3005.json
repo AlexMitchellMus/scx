@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-64509f78575c3005",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_seam_band.rs::a_refused_round_beside_the_pins_seam_refuses_as_its_twin_and_leaves_the_body",
+    "solidcore-ops/tests/blend_seam_band.rs::chamfer_0_8_beside_the_pins_seam_equals_its_twin",
+    "solidcore-ops/tests/blend_seam_band.rs::round_r0_6_beside_the_pins_seam_equals_its_twin"
+  ],
+  "records": "bodies/9a669c0920947577.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
