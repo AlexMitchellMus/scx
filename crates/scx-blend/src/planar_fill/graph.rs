@@ -53,7 +53,7 @@ const ACROSS: usize = 3;
 /// The degree tried first, and the greatest.
 const TOP: usize = 9;
 /// The programme's tolerance (the pin's).
-const QP_TOL: f64 = 1.0e-13;
+pub(super) const QP_TOL: f64 = 1.0e-13;
 
 /// The G1 fill ([`graph_fill`]): the setback patches in the sides' order, then the interior
 /// parts, part `m` at face `m`.

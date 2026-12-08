@@ -83,9 +83,15 @@
 //! alone on a gap of one closed edge (a ball's flat) runs on to its pole ([`pole`]), from
 //! `close`'s one-neighbour arm.
 //!
+//! **The feature's own patch** (PF2134 step 2): a cycle closed by [`crate::Rebuild::FromFeature`]
+//! over several deleted faces takes the same rings, but of the deleted faces along it (the
+//! pin's per-loop `FromOtherBrep`, `ext_surface_rebuild` over the feature's loop edges), and
+//! each kept piece becomes a face of its own instead of a neighbour's growth
+//! ([`feature_patch`]).
+//!
 //! Not yet: a NURBS or procedural face round its whole turn alone
-//! ([`lone_turn`]: refused as the pin's open piece); a whole-turn cylinder alone on its gap,
-//! or a whole-turn face with others on its surface; neighbours on one surface that touch; a
+//! ([`lone_turn`]: refused as the pin's open piece, as is a whole-turn cylinder alone on its
+//! gap); a whole-turn face with others on its surface; neighbours on one surface that touch; a
 //! disc sharing its surface with another neighbour.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,16 +161,34 @@ struct Side {
     forward: bool,
 }
 
-/// Plans the closure of cycle `c` by its neighbours extended (module docs); the patch's reach,
-/// its kept pieces' boxes one by one (the gate's zones, each piece with the deleted faces it
-/// meets), or `None` where the cycle is not one this closure takes.
-pub(super) fn close(
+/// The rings of a cycle's faces, cut by each other, and the pieces kept (module docs, steps 1
+/// to 4), for the closure that then writes them: by the neighbours ([`close`]) or by the
+/// deleted faces ([`feature_patch`]).
+struct Trimmed {
+    runs: Vec<super::Run>,
+    rings: Vec<Ring>,
+    /// The ring each run's face lies on.
+    ring_of: Vec<usize>,
+    /// Each ring, cut.
+    cut: Vec<Brep>,
+    /// Each ring's kept pieces, each by its sides, each side marked when it lies on the gap.
+    kept: Vec<Vec<Vec<(Side, bool)>>>,
+    /// Each ring's kept pieces' faces in `cut`, in `kept`'s order.
+    piece_faces: Vec<Vec<FaceId>>,
+    across: Vec<Across>,
+    /// Each kept piece's box, in the frame the delete holds its boxes in.
+    parts: Vec<Extent3d>,
+}
+
+/// Steps 1 to 4 of the module docs over cycle `c`, read along each bound's face (its `face`,
+/// the ring's): `None` where the cycle is not one the rings take; refused as the pin's open
+/// piece where a kept piece runs on.
+fn trimmed(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
-    plan: &mut Plan,
     cx: &mut Cx<'_>,
-) -> Result<Option<Reach>, LocalError> {
+) -> Result<Option<Trimmed>, LocalError> {
     let body = work.body;
     let tol = work.tol;
     let Some(runs) = runs_of(c) else {
@@ -228,9 +252,6 @@ pub(super) fn close(
     {
         return Ok(None);
     }
-    let point = |v: VertexId| -> Result<Point3, LocalError> {
-        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
-    };
     // The gap edges (the pin's loop curves) and the extension distance: twice the largest
     // side of their box (`extension_distance` with no distance asked).
     let gap = bound_curves(body, c)?;
@@ -444,6 +465,46 @@ pub(super) fn close(
     if open_any {
         return Err(refuse(NoClosure::NotEnclosed));
     }
+    Ok(Some(Trimmed {
+        runs,
+        rings,
+        ring_of,
+        cut,
+        kept,
+        piece_faces,
+        across,
+        parts,
+    }))
+}
+
+/// Plans the closure of cycle `c` by its neighbours extended (module docs); the patch's reach,
+/// its kept pieces' boxes one by one (the gate's zones, each piece with the deleted faces it
+/// meets), or `None` where the cycle is not one this closure takes.
+pub(super) fn close(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    c: &[Bound],
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Reach>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let Some(Trimmed {
+        runs,
+        rings,
+        ring_of,
+        cut,
+        kept,
+        piece_faces,
+        across,
+        parts,
+    }) = trimmed(work, faces, c, cx)?
+    else {
+        return Ok(None);
+    };
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
     // 5. Each neighbour's run replaced by its pieces' boundary off the gap.
     let mut ends: Vec<(VertexId, Point3)> = Vec::new();
     for b in c {
@@ -611,6 +672,160 @@ pub(super) fn close(
         pieces: cut.into_iter().zip(piece_faces).collect(),
         band: None,
     }))
+}
+
+/// Plans the closure of cycle `c` by the feature's own patch over the deleted faces along it:
+/// the pin's per-loop `FromOtherBrep` patch where the loop runs over several feature faces
+/// (`build_patch` to `ext_surface_rebuild`, its extended branch, then `trim_patches`; PF2134
+/// step 2). The rings are the deleted faces' along the cycle (`along`, the cycle read along
+/// them), each extended less itself, or the disc of the inner loop it holds the gap on, cut by
+/// each other and kept by the gap (module docs, steps 1 to 4: [`trimmed`]). Each kept piece is
+/// then a face of its own (a [`super::CapOn::Piece`] cap), not a neighbour's growth: the pin
+/// stitches the patch's faces into the base. A piece's gap sides are the gap's edges, which
+/// stay; its sides across another piece are new edges, each shared by the two. Its sides are
+/// its deleted face's, swapped (the material left lies across the surface from the feature's,
+/// as [`super::own_capped`]). What it adds is its kept pieces' boxes together; `None` where the
+/// cycle is not one the rings take.
+///
+/// # Errors
+///
+/// As [`trimmed`]; [`DeleteUnsupported::LoopRebuild`] (naming `edge`) where a gap edge is cut
+/// short on a piece (its sides on the gap are not whole gap edges).
+pub(super) fn feature_patch(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    along: &[Bound],
+    edge: EdgeId,
+    plan: &mut Plan,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Extent3d>, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let Some(t) = trimmed(work, faces, along, cx)? else {
+        return Ok(None);
+    };
+    let point = |v: VertexId| -> Result<Point3, LocalError> {
+        Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+    };
+    // The gap's edges, each with its ends' points and middle.
+    let mut gap: Vec<(EdgeId, Point3, Point3, Point3)> = Vec::with_capacity(along.len());
+    let mut ends: Vec<(VertexId, Point3)> = Vec::new();
+    for b in along {
+        let e = bound_use(body, b)?.edge;
+        let g = body.edge(e).ok_or_else(|| absent(e.into()))?.geometry();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            return Ok(None);
+        };
+        let [v0, v1] = g.ends;
+        let mid = curve.point(0.5 * (interval.min() + interval.max()));
+        gap.push((e, point(v0)?, point(v1)?, mid));
+        for v in [v0, v1] {
+            if !ends.iter().any(|(w, _)| *w == v) {
+                ends.push((v, point(v)?));
+            }
+        }
+    }
+    let curves = bound_curves(body, along)?;
+    let placeholder = nth(along, 0)?.from;
+    let base = plan.edges.len();
+    // New edges made so far: their ends' points (from the curve's start) and middle.
+    let mut made: Vec<(Point3, Point3, Point3)> = Vec::new();
+    let mut fresh: Vec<(Point3, Vec<(usize, usize)>)> = Vec::new();
+    let mut caps = Vec::new();
+    for (i, pfs) in t.piece_faces.iter().enumerate() {
+        let sheet = nth(&t.cut, i)?;
+        // The deleted face the ring is of: its sides, swapped.
+        let of = t
+            .runs
+            .iter()
+            .zip(&t.ring_of)
+            .find(|(_, k)| **k == i)
+            .map(|(r, _)| r.face)
+            .ok_or(LocalDefect::Boundary)?;
+        let rec = body.face(of).ok_or_else(|| absent(of.into()))?.record();
+        let sides = [rec.sides[1], rec.sides[0]];
+        for &pf in pfs {
+            let piece = sheet.face(pf).ok_or_else(|| absent(pf.into()))?;
+            let mut loops = Vec::with_capacity(piece.record().loops.len());
+            let mut old = Vec::new();
+            for l in &piece.record().loops {
+                let mut lp = Vec::with_capacity(l.uses.len());
+                for u in &l.uses {
+                    let g = sheet
+                        .edge(u.edge)
+                        .ok_or_else(|| absent(u.edge.into()))?
+                        .geometry();
+                    let EdgeShape::Curve { curve, interval } = &g.shape else {
+                        return Err(LocalDefect::Boundary.into());
+                    };
+                    let p = |v: VertexId| -> Result<Point3, LocalError> {
+                        Ok(sheet.vertex(v).ok_or_else(|| absent(v.into()))?.point())
+                    };
+                    let (p0, p1) = (p(g.ends[0])?, p(g.ends[1])?);
+                    let mid = curve.point(0.5 * (interval.min() + interval.max()));
+                    let near = |a: Point3, b: Point3| a.distance(b) <= tol;
+                    // A gap edge, whole: the piece uses it as it runs from its start.
+                    if let Some(&(e, q0, q1, _)) = gap.iter().find(|(_, q0, q1, qm)| {
+                        near(*qm, mid)
+                            && ((near(*q0, p0) && near(*q1, p1))
+                                || (near(*q0, p1) && near(*q1, p0)))
+                    }) {
+                        let fwd = near(q0, p0) && near(q1, p1);
+                        let sense = if fwd { u.sense } else { u.sense.reversed() };
+                        lp.push((Ins::Old(e), sense));
+                        old.push((e, sense));
+                        continue;
+                    }
+                    // A side on the gap that is no whole gap edge: the cut split it.
+                    for (c, ivl) in &curves {
+                        let ft = work.foot_within(c, mid, Some(ivl))?;
+                        if matches!(ft, Inversion::Inside(_)) && ft.foot().distance <= tol {
+                            return Err(DeleteUnsupported::LoopRebuild { edge }.into());
+                        }
+                    }
+                    let known = made.iter().position(|&(q0, q1, qm)| {
+                        near(qm, mid)
+                            && ((near(q0, p0) && near(q1, p1)) || (near(q0, p1) && near(q1, p0)))
+                    });
+                    let (idx, fwd) = if let Some(idx) = known {
+                        let (q0, ..) = *nth(&made, idx)?;
+                        (idx, near(q0, p0))
+                    } else {
+                        let idx = made.len();
+                        let mut vs = [placeholder; 2];
+                        for (slot, q) in [p0, p1].into_iter().enumerate() {
+                            if let Some((v, _)) = ends.iter().find(|(_, w)| near(*w, q)) {
+                                if let Some(x) = vs.get_mut(slot) {
+                                    *x = *v;
+                                }
+                            } else if let Some(f) = fresh.iter_mut().find(|f| near(f.0, q)) {
+                                f.1.push((base + idx, slot));
+                            } else {
+                                fresh.push((q, vec![(base + idx, slot)]));
+                            }
+                        }
+                        made.push((p0, p1, mid));
+                        plan.edges.push((curve.clone(), *interval, vs));
+                        (idx, true)
+                    };
+                    let sense = if fwd { u.sense } else { u.sense.reversed() };
+                    lp.push((Ins::New(base + idx), sense));
+                }
+                loops.push(lp);
+            }
+            caps.push(super::Cap {
+                on: super::CapOn::Piece(piece.surface().clone(), loops),
+                sides,
+                uses: old,
+                of,
+            });
+        }
+    }
+    plan.fresh.extend(fresh);
+    plan.caps.extend(caps);
+    let mut parts = t.parts.into_iter();
+    let first = parts.next().ok_or(LocalDefect::NoBox)?;
+    Ok(Some(parts.fold(first, Extent3d::union)))
 }
 
 /// Whether rings `r` meet smooth all along `curve` over `ivl`, their oriented normals within
@@ -1215,6 +1430,13 @@ fn seam_uses(rec: &scx_brep::FaceRecord) -> Option<(usize, usize)> {
 /// (`open_piece_limit`). Decided from the extension's sides ([`extend_sides`]: two closed,
 /// two extended), without building the band (PF1228, `single_loop_circle_defillet_2`: a
 /// fillet's foot ring). A collapsed side (a pole the band could close at) is not judged here.
+///
+/// A cylinder face round its whole turn, its loop crossing the seam, likewise: the pin's
+/// `analytic_extended_sides` leaves the closed turn and grows it along its axis alone (as
+/// [`turned`]), so the band beyond the gap ends in a rim out at the extension, off the loop,
+/// and no other ring meets it (a boss's wall alone round its foot, the base taken off). No
+/// pole: a cylinder's generator has none. A circle square to the axis is `Unbounded` before
+/// this is asked (`super::unbounded`).
 pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<bool, LocalError> {
     let Some(first) = c.first() else {
         return Ok(false);
@@ -1226,8 +1448,13 @@ pub(super) fn lone_turn(body: &Brep, c: &[Bound], cx: &mut Cx<'_>) -> Result<boo
         .face(first.face)
         .ok_or_else(|| absent(first.face.into()))?;
     let surface = face.surface();
-    if !matches!(surface, Surface::Nurbs(_)) || seam_uses(face.record()).is_none() {
+    if seam_uses(face.record()).is_none() {
         return Ok(false);
+    }
+    match surface {
+        Surface::Cylinder(_) => return Ok(true),
+        Surface::Nurbs(_) => {}
+        _ => return Ok(false),
     }
     let grown = extend_sides(surface, ContinueAs::Tangent, extension(body, c)?)?;
     for o in grown.owed {

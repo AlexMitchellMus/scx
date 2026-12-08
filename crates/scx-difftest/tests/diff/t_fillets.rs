@@ -104,9 +104,10 @@ const HANGS: [(&str, &str); 0] = [];
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
 ///
-/// PF911 took `cov-fillet-g2-oblique-three-edge-corner#3` off this list and [`DIFFERS`]: its G2 corner is the pin's
-/// order-2 fill now, at the pin's volume, its runs' sections exact for their own angles
-/// (`oblique-g2-corner-weight` in docs/12; the corner patch's truth is PF1011).
+/// PF911 took `cov-fillet-g2-oblique-three-edge-corner#3` off this list: its G2 corner is the
+/// pin's order-2 fill, its runs' sections exact for their own angles (`oblique-g2-corner-weight`
+/// in docs/12; the corner patch's truth is PF1011). Since PF2073 it is in [`DIFFERS`]: its
+/// rounds run into the fill only as far as their rails' room, where the pin's hook.
 ///
 /// PF2094 took the two chamfers that missed their truths at the re-pin to ba1011fe0d off this
 /// list: scx measures a chamfer's distance along a face that curves in the section, as the
@@ -116,8 +117,13 @@ const KNOWN: [(&str, &str); 0] = [];
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
 /// and judge its answer against the truth before adding one.
-const DIFFERS: [(&str, &str); 4] = [
+const DIFFERS: [(&str, &str); 6] = [
     ("1207-fillet-bar-top-edge-and-boss-arc-together#3", "PF1119"),
+    ("cov-fillet-g2-mixed-corner#0", "bug:g2-setback-fill-hooks"),
+    (
+        "cov-fillet-g2-oblique-three-edge-corner#3",
+        "bug:g2-setback-fill-hooks",
+    ),
     (
         "every-pocket-floor-and-rim-edges-r2#3",
         "bug:mitred-round-turn",
@@ -1242,6 +1248,8 @@ const PT_BLESS_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/diff/fillets_pin_tests_count.txt"
 );
+// PF2280: pt-070317a705827738#0 is recorded as refused blend_too_large though the pin builds it
+// and scx built it before 184673b47 (LSS21-1, scx-ssi rim_touch): a regression, to be restored.
 const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
 
 /// Records the pin's landing on every captured pin-test call (the recorder's

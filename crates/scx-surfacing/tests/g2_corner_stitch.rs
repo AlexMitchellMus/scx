@@ -48,6 +48,17 @@ fn vol(b: &Brep) -> f64 {
 /// A `size` block from the origin, its three edges at the far corner rounded at `r` and
 /// set back there by `setback`, along x, y and z, left open: the sheet and its hole's edges.
 fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>) {
+    open_corner_at(size, r, setback, false)
+}
+
+/// [`open_corner`], each setback named at the far corner's vertex where `at_vertex` (as
+/// SolidCraft names a G2 corner's setback).
+fn open_corner_at(
+    size: [f64; 3],
+    r: f64,
+    setback: [f64; 3],
+    at_vertex: bool,
+) -> (Brep, Vec<EdgeId>) {
     let doc = Document::default();
     let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
         .unwrap()
@@ -64,6 +75,10 @@ fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>)
             .id()
     };
     let [x, y, z] = size;
+    let corner = b
+        .vertices()
+        .find(|v| (v.point() - Point3::new(x, y, z)).length() < 1e-9)
+        .map(scx_brep::Vertex::id);
     let es = vec![
         at(Point3::new(x / 2.0, y, z)),
         at(Point3::new(x, y / 2.0, z)),
@@ -80,7 +95,7 @@ fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>)
             .zip(setback)
             .map(|(&edge, s)| scx_blend::SetBack {
                 edge,
-                vertex: None,
+                vertex: at_vertex.then_some(corner).flatten(),
                 distance: mm(s),
             })
             .collect(),
@@ -170,24 +185,18 @@ fn the_r3_cube_corner_stitches_to_the_patched_body() {
     patched_then_stitched([20.0, 20.0, 20.0], 3.0, [4.5; 3]);
 }
 
-/// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
-/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
-/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
-/// columns were laid as their span cells, past the enclosure's cell cap.
-#[test]
-fn eight_corners_patched_then_stitched() {
+/// A `size` block with every edge rounded at `r`, its eight corners set back `setback` and
+/// left open, each hole patched G2 on the body the last patch returned: the open sheet and
+/// the closed body.
+fn eight_corners(size: [f64; 3], r: f64, setback: f64) -> (Brep, Brep) {
     let doc = Document::default();
-    let b = scx_make::block(
-        &Frame::WORLD,
-        [60.0, 40.0, 20.0].map(mm),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body;
+    let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let es: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
     let ask = scx_blend::BlendAsk {
         edges: es.clone(),
-        size: scx_blend::Size::Radius(mm(5.0)),
+        size: scx_blend::Size::Radius(mm(r)),
         section: Section::Circle,
     };
     let opts = scx_blend::BlendOptions {
@@ -196,7 +205,7 @@ fn eight_corners_patched_then_stitched() {
             .map(|&edge| scx_blend::SetBack {
                 edge,
                 vertex: None,
-                distance: mm(7.5),
+                distance: mm(setback),
             })
             .collect(),
         ..scx_blend::BlendOptions::default()
@@ -219,6 +228,17 @@ fn eight_corners_patched_then_stitched() {
         .done
         .body;
     }
+    (sheet, body)
+}
+
+/// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
+/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
+/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
+/// columns were laid as their span cells, past the enclosure's cell cap.
+#[test]
+fn eight_corners_patched_then_stitched() {
+    let doc = Document::default();
+    let (sheet, body) = eight_corners([60.0, 40.0, 20.0], 5.0, 7.5);
     assert!(open_edges(&body).is_empty());
     let kept: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
     let faces = scx_local::remove_faces(&body, &kept, &mut PlainCx::new().cx(&doc))
@@ -278,4 +298,71 @@ fn the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds() {
         "{deviation} {angle} {curvature}"
     );
     patched_then_stitched([40.0, 30.0, 20.0], 3.0, [3.8; 3]);
+}
+
+/// PF2210: a 30 x 20 x 10 block, every edge rounded at 2, its eight corners set back 3,
+/// each patched G2 on the body the last patch returned. The eighth patch closes the body and
+/// its orienting stitch decides the volume sign: a closed solid of 12 + 6 + 8 faces. It
+/// differs from the rolling ball's rounded block (closed form below) only inside the eight
+/// corners' 3 mm cubes, so its volume lies within 8 x 27 of that block's.
+#[test]
+fn eight_small_corners_patched_close_a_solid() {
+    let (_, body) = eight_corners([30.0, 20.0, 10.0], 2.0, 3.0);
+    assert!(open_edges(&body).is_empty());
+    assert!(body.regions().any(scx_brep::Region::is_solid));
+    assert_eq!(body.faces().count(), 12 + 6 + 8);
+    let (r, [a, b, c]) = (2.0f64, [26.0f64, 16.0, 6.0]);
+    let pi = std::f64::consts::PI;
+    let ball = a * b * c
+        + 2.0 * r * (a * b + b * c + a * c)
+        + pi * r * r * (a + b + c)
+        + 4.0 / 3.0 * pi * r * r * r;
+    let v = vol(&body);
+    assert!((v - ball).abs() < 8.0 * 27.0, "{v} {ball}");
+}
+
+/// Row PF2211 (`bug:g2-fill-bulges-past-planes`): the body is convex and the patch meets each
+/// of the box's planes tangentially, so inside its trim it reaches past none of them, up to
+/// rounding. Read on the patch's exact surface over a 400 x 400 grid of its uv box, points
+/// inside the trim only. The pin's fill (303f928276) fails this by the same amounts as scx's
+/// (up to 1.3e-3 at setback 12): ignored until PF2211 (tier L) keeps the fill inside.
+#[test]
+#[ignore = "PF2211: the matched G2 fill bulges past the box planes, as the pin's does"]
+fn a_long_setback_keeps_the_g2_patch_inside_the_box_planes() {
+    let mut wrong = Vec::new();
+    for s in [7.5, 11.0, 12.0, 13.0, 14.0, 15.0] {
+        let doc = Document::default();
+        let (sheet, hole) = open_corner_at([60.0, 40.0, 20.0], 5.0, [s; 3], true);
+        let p = patch_loop(
+            &sheet,
+            &hole,
+            Continuity::G2,
+            &[],
+            0.0,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let f = p.done.body.face(p.holes[0].faces[0]).unwrap();
+        let bx = f.uv_extent().unwrap();
+        let (a, b) = (bx.min(), bx.max());
+        let n = 400;
+        let mut past = f64::NEG_INFINITY;
+        for i in 0..=n {
+            for j in 0..=n {
+                let uv = scx_num::vector2d::Point2::new(
+                    a.x + (b.x - a.x) * f64::from(i) / f64::from(n),
+                    a.y + (b.y - a.y) * f64::from(j) / f64::from(n),
+                );
+                if f.contains_uv(uv) != Some(scx_brep::UvSide::Inside) {
+                    continue;
+                }
+                let q = f.surface().point(uv);
+                past = past.max((q.x - 60.0).max(q.y - 40.0).max(q.z - 20.0));
+            }
+        }
+        if past > 1e-9 {
+            wrong.push((s, past));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

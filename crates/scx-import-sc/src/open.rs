@@ -24,8 +24,15 @@
 //!   ([`Want::Solid`] when the record has a solid region). What stitch cannot heal is refused
 //!   with its cause ([`OpenCause::Stitch`]); nothing else is repaired (86 Q14).
 //!
+//! A body that opens as written but touches itself along a line saved as two copies, each
+//! end a vertex of its own (the pin's two solids touching, #26967), has the copies joined
+//! into one edge of four fins by [`join_touching`] (all or nothing, certified gaps only), so a
+//! Boolean meeting it does not find two vertices within coincidence. A body with no such
+//! copies is returned as it was built.
+//!
 //! Names are ids (86 R21): [`Opened::index`] is the id each record entity was built with, and
-//! [`Opened::changes`] maps those ids through the heal (empty where nothing was stitched).
+//! [`Opened::changes`] maps those ids through the heal (empty where nothing was stitched or
+//! joined).
 
 use core::fmt;
 use std::borrow::Cow;
@@ -40,7 +47,7 @@ use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
-use scx_stitch::{NoItems, StitchError, StitchReport, Want, sew};
+use scx_stitch::{NoItems, StitchError, StitchReport, Want, join_touching, sew};
 
 use crate::build::{BuildCause, BuildError, Built, FormFace, Index, Layout, Stored, build_as};
 use crate::record::{Brep as Record, Site, StructureCause};
@@ -104,7 +111,9 @@ pub struct Opened {
     pub index: RecordIndex,
     /// The build's ids mapped to the body's: empty unless the body was stitched, when it is
     /// the stitch's changes (faces, edges and vertices; regions and shells are the stitch's
-    /// own).
+    /// own), or had copies of a self-touching line joined
+    /// ([`join_touching`](scx_stitch::join_touching), each copy and end vertex absorbed into
+    /// the one kept, with a [`Coincident`](WarningKind::Coincident) warning on each kept).
     pub changes: Changes,
     /// The raises the heal made (by the build's ids, before any stitch), the stitch's own,
     /// their warnings, and the work.
@@ -282,16 +291,19 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
     };
     let (body, index, forms, stored, fitted, turned, changes, stitched, mut report) =
         if let Some((body, index, forms, stored, fitted, turned)) = exact {
+            // Copies of one line where the body touches itself, each end a vertex of its
+            // own (the pin's saved self-touch, #26967), are one edge of four fins: the
+            // join is made here, once, so that operands are finished bodies.
+            let touching = join_touching(&body, cx).map_err(|e| OpenError {
+                site: None,
+                cause: OpenCause::Stitch(e),
+            })?;
+            let (body, changes, report) = match touching {
+                Some(t) => (t.done.body, t.done.changes, t.done.report),
+                None => (body, Changes::default(), Report::empty(0)),
+            };
             (
-                body,
-                index,
-                forms,
-                stored,
-                fitted,
-                turned,
-                Changes::default(),
-                None,
-                Report::empty(0),
+                body, index, forms, stored, fitted, turned, changes, None, report,
             )
         } else {
             // Built again as sheets, stitched and oriented. The ids are the same in both
