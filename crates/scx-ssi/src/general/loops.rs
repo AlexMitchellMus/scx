@@ -146,6 +146,21 @@
 //! the tolerance, leaves the pair to the solve as before. The split only changes which pairs
 //! are asked, never what is answered: every part is surveyed by the same proofs.
 //!
+//! # A crest off the intersection
+//!
+//! A sheet whose crest line has its tangent planes parallel to the other surface's, away from
+//! it (a parabolic sheet extruded along a line, against a plane: row PF2285), gives the
+//! critical system a line of roots, not points, so the solve of a pair holding the crest stalls
+//! at the resolution, and halving the whole pair never proves it apart, since it also holds
+//! the crossings. The stalled box itself is then read: when a lower bound of the gap
+//! `|S_A - S_B|` over it is above the tolerance, its critical points are off the intersection,
+//! and while the larger piece is longer than that gap the pair is split as one no proof
+//! settles, as in "Split before the sweep". The pieces near the crest shrink until their boxes
+//! are proved apart from the other piece, and those near the crossings until their proofs
+//! settle them. A box within the tolerance (a curve of contacts) keeps the refusal, and so
+//! does a pair already no longer than the gap, which goes to the halving above. The split only
+//! changes which pairs are asked, never what is answered.
+//!
 //! # Seeds
 //!
 //! Each piece's four edges (u low, u high, v low, v high: [`Side`]) are intersected with the
@@ -961,7 +976,9 @@ impl<'s> Survey<'s> {
         // The trial solve (module docs, "Apart before the solve"); a caller's budget below the
         // trial's is the trial's limit, so running out there is the caller's.
         let mut trial = Budget::new(TRIAL.min(budget.remaining()));
-        let tried = solve::roots(&sys, start, floor, &mut trial, stop);
+        let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+        let mut stalled = None;
+        let tried = self.critical_roots(&sys, start, &mut stalled, &mut trial, stop);
         let past = matches!(tried, Err(SsiError::Budget(_))) && trial.limit() == TRIAL;
         budget.charge(if past { TRIAL } else { trial.used() })?;
         let roots = match tried {
@@ -973,11 +990,25 @@ impl<'s> Survey<'s> {
                 // proved apart by their boxes, so the pair is halved (module docs, "Split
                 // before the sweep").
                 if let Some(gap) = self.critical_gap(&sys, &start, budget, stop)?
-                    && p.a.bbox.max_length().max(p.b.bbox.max_length()) > gap.max(floor)
+                    && size > gap.max(floor)
                 {
                     return Ok(Err(larger(p)));
                 }
-                solve::roots(&sys, start, floor, budget, stop)?
+                match self.critical_roots(&sys, start, &mut stalled, budget, stop) {
+                    Err(SsiError::Unresolved { .. })
+                        if stalled.is_some_and(|gap: f64| size > gap.max(floor)) =>
+                    {
+                        return Ok(Err(larger(p)));
+                    }
+                    r => r?,
+                }
+            }
+            // A stalled box whose critical points are proved off the intersection, in pieces
+            // larger than that gap (module docs, "A crest off the intersection", row PF2285).
+            Err(SsiError::Unresolved { .. })
+                if stalled.is_some_and(|gap: f64| size > gap.max(floor)) =>
+            {
+                return Ok(Err(larger(p)));
             }
             r => r?,
         };
@@ -993,6 +1024,30 @@ impl<'s> Survey<'s> {
             points.push(c);
         }
         Ok(Ok(Some(Loops::Critical { across, points })))
+    }
+
+    /// The critical system's roots over `start`, as [`solve::roots`]; a box at the resolution
+    /// that the solve cannot decide is refused as there, with `stalled` set to a lower bound of
+    /// the gap `|S_A - S_B|` over it when that bound is above the tolerance (module docs, "A
+    /// crest off the intersection"). The bound is read from the box alone: no other box is
+    /// solved and the refusal is kept.
+    fn critical_roots(
+        &self,
+        sys: &Crit<'_>,
+        start: [Ivl; 4],
+        stalled: &mut Option<f64>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<ProvedRoot<4>>, SsiError> {
+        let tol = self.found.tolerance();
+        *stalled = None;
+        solve::roots_deciding(sys, start, self.found.floor(), budget, stop, |x, _| {
+            *stalled = sys.jets(x).and_then(|(a, b)| {
+                let gap = (a.p - b.p).norm().lo;
+                (gap.is_finite() && gap > tol).then_some(gap)
+            });
+            Ok(None)
+        })
     }
 
     /// A lower bound of the gap `|S_A - S_B|` at a critical point the search finds from the

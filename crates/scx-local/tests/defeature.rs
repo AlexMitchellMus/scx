@@ -1589,3 +1589,89 @@ fn a_rod_off_under_a_boss_on_its_rim_closes_the_foot_on_the_wall_and_the_end() {
         }))
     );
 }
+
+/// A cone standing on a drum, made in one turn about `z`: the drum of radius 8 from z 0 to 10,
+/// the cone from radius `rb` at z 10 to `rt` at z `10 + h`, closed by a disc. The drum's faces
+/// (its bottom, its wall and the ring at z 10) and the cone face.
+fn cone_on_drum(rb: f64, rt: f64, h: f64) -> (Brep, Vec<FaceId>, FaceId) {
+    let pts = [
+        (0.0, 0.0),
+        (8.0, 0.0),
+        (8.0, 10.0),
+        (rb, 10.0),
+        (rt, 10.0 + h),
+        (0.0, 10.0 + h),
+    ];
+    let p: Vec<Point2> = pts.iter().map(|&(x, y)| Point2::new(x, y)).collect();
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = scx_num::frame::Frame::new(
+        scx_num::vector3d::Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let drum: Vec<FaceId> = b
+        .faces()
+        .filter(|f| f.bounding_box().unwrap().max().z < 10.5)
+        .map(scx_brep::Face::id)
+        .collect();
+    let cone = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cone(_)))
+        .unwrap()
+        .id();
+    (b, drum, cone)
+}
+
+/// The pin's `ext_surface_rebuild` on a cone alone round its whole turn (the drum under it
+/// taken off, the gap the cone's foot circle): the pin extends the cone along its rulings, so the band beyond
+/// the foot runs to the apex where the cone narrows that way, and widens without end the
+/// other way. Pin (ba1011fe0d, the same cones on a 20 x 20 x 10 box): radius 2 to 4 over 4
+/// builds 134.04128655312684 (the whole cone from its apex at z 6: 128 pi / 3), 3 faces;
+/// radius 3 to 1 over 4 refuses `NotEnclosed` (extended by 12). Capped, both close by the disc.
+/// Radius 2 to 4 over 40 the pin refuses `NotEnclosed` (extended by 8, short of the apex 40
+/// below the foot); scx runs it on to the apex, as a ball's flat runs on to its pole (beyond
+/// the pin): the cone from z -30 to 50, 1280 pi / 3.
+#[test]
+fn a_cone_alone_on_its_gap_runs_on_to_its_apex_or_is_not_enclosed() {
+    for (rb, rt, h, truth) in [
+        (2.0, 4.0, 4.0, 128.0 * PI / 3.0),
+        (2.0, 4.0, 40.0, 1280.0 * PI / 3.0),
+    ] {
+        let (b, drum, cone) = cone_on_drum(rb, rt, h);
+        assert_eq!(drum.len(), 3);
+        let done = run(&b, &[Feature::extended(drum.clone())]).unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 2);
+        assert!(done.body.face(cone).is_some());
+        full_clean(&done.body);
+    }
+    let (b, drum, _) = cone_on_drum(3.0, 1.0, 4.0);
+    assert_eq!(
+        run(&b, &[Feature::extended(drum.clone())]).unwrap_err(),
+        not_enclosed(&drum)
+    );
+    // Capped by the foot's plane: the frustum, pi h (rb^2 + rb rt + rt^2) / 3 (the pin's
+    // 54.45427266222308 for this one).
+    for (rb, rt) in [(3.0, 1.0), (2.0, 4.0)] {
+        let (b, drum, _) = cone_on_drum(rb, rt, 4.0);
+        let done = run(&b, &[Feature::capped(drum)]).unwrap();
+        close(
+            vol(&done.body),
+            PI * 4.0 * (rb * rb + rb * rt + rt * rt) / 3.0,
+        );
+        full_clean(&done.body);
+    }
+}

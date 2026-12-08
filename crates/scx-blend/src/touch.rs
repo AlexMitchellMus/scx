@@ -141,6 +141,16 @@ pub(crate) enum TouchError {
     /// Every pair that crosses does so past free ends of both blends' edges (the pin's
     /// `bands_crossing_past_ends`, #22798), in the order judged: none crosses elsewhere.
     PastEnds(Vec<Cross>),
+    /// The band test's crossings of a rail and a band's rail ([`rail_in_band`]) are not read:
+    /// the curves' meeting search refused for a cause other than the budget or a stop (only a
+    /// range that is not finite or a NURBS weight that is not positive), as the pin propagates
+    /// `curve_crossings`' error.
+    Crossings {
+        /// The support the two rails lie on.
+        face: FaceId,
+        /// The search's cause.
+        cause: CurveError,
+    },
     Exhausted(Exhausted),
     Stopped,
 }
@@ -407,6 +417,75 @@ pub(crate) fn band_clear(
         .all(|x| piece_boxes(x.curve, x.over).is_some_and(|ys| apart_from(&ys, apart + margin)))
 }
 
+/// Whether no point of `rail` can lie inside the band of a straight `band` rail beside `run`
+/// as [`rail_in_band`] judges a point (row `PF2286`): the closed form of the band test where
+/// the band's rail is a line, proved on certified boxes, so a pass needs no samples and owes
+/// no [`Owed::RailBand`](scx_num::cert::Owed::RailBand).
+///
+/// With `a + s u` the band's line, `m` the unit normal of `u` toward the run's first point
+/// and `n` the unit normal of both, a point `p` whose nearest point `r` of the rail's kept
+/// part is inside that part has `p - r = d m + h n`, `d = (p - a)·m`, `h = (p - a)·n`. Every
+/// chord [`rail_in_band`] measures `p` along runs from such an `r` to a point `q` of the run
+/// (its foot on the run, or, past an end of the band's own edge, from the line's point across
+/// from that end to the end: [`past_end_inside`]), and `p` is inside only where
+/// `(p - r)·c / |c| > tol`. Where every point of the run has `(q - a)·m >= 0`, `m·c >= 0`, so
+/// `(p - r)·c / |c| <= max(d, 0) + |h|`. So where that is at most `tol` over the whole rail,
+/// no point of it is inside, and the corner wedge ([`in_corner_wedge`]) is read only for one
+/// that is. Both forms are linear in the point, so certified piece boxes
+/// ([`BAND_PIECES`] a curve) bound them. False where the band's rail is not a line, a piece
+/// cannot be enclosed, or a bound is not met: the samples then judge the pair.
+///
+/// perf: 32 enclosures of the rail and of each run edge, a handful of interval products each.
+pub(crate) fn straight_band_clear(
+    rail: &FaceRail,
+    band: &FaceRail,
+    run: &[RunEdge<'_>],
+    tol: f64,
+) -> bool {
+    let Curve::Line(line) = band.curve() else {
+        return false;
+    };
+    let Some(first) = run.first() else {
+        return false;
+    };
+    let iv = |p: Point3| p.map(Ivl::from);
+    let boxed = |x: &Extent3d| {
+        let (lo, hi) = (x.min(), x.max());
+        Point3::new(
+            Ivl::new(lo.x, hi.x),
+            Ivl::new(lo.y, hi.y),
+            Ivl::new(lo.z, hi.z),
+        )
+    };
+    let a = iv(line.origin());
+    let d = line.direction();
+    let u = Vec3::new(Ivl::from(d.x), Ivl::from(d.y), Ivl::from(d.z));
+    // `m` along the part of `w` normal to `u`, `n` normal to both: exact up to the
+    // intervals' rounding
+    let w = iv(first.ends[0]) - a;
+    let m = w * u.dot(u) - u * u.dot(w);
+    let n = u.cross(m);
+    let (nm, nn) = (m.dot(m).sqrt(), n.dot(n).sqrt());
+    if !(nm.lo > 0.0 && nn.lo > 0.0) {
+        return false;
+    }
+    let toward = |x: &Extent3d| (boxed(x) - a).dot(m);
+    let run_on_side = run.iter().all(|x| {
+        piece_boxes(x.curve, x.over).is_some_and(|ys| ys.iter().all(|y| toward(y).lo >= 0.0))
+    });
+    if !run_on_side {
+        return false;
+    }
+    piece_boxes(rail.curve(), rail.over()).is_some_and(|xs| {
+        xs.iter().all(|x| {
+            let from = boxed(x) - a;
+            let (across, off) = (from.dot(m) / nm, from.dot(n) / nn);
+            let bound = Ivl::from(across.hi.max(0.0)) + Ivl::from(off.mag());
+            bound.hi <= tol
+        })
+    })
+}
+
 /// A sound bound on the band's width over `band`: no point of the band rail lies farther
 /// than it from the run (the pin's `band_reach_bound`, its first part, #16645). The rail is
 /// enclosed on [`BAND_PIECES`] pieces and each piece is bounded by its farthest distance to
@@ -487,11 +566,14 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
 /// between that blend's rail `band` and its run `run` (its edge and the edges of its tangent
 /// chain that meet it).
 ///
-/// The pin's samples: `rail` at fifteen points, its sixteenths, and (#18178, row `PF1970`)
-/// the middle of each piece of the rail between consecutive `cuts`, the parameters on `rail`
-/// where it meets `band` ([`meetings`]; the pin cuts at the rails' `curve_crossings`), so a
-/// piece that dips into the band between two samples is read at its deepest stretch. For
-/// each sample `p`:
+/// The pin's samples: `rail` at fifteen points, its sixteenths, and (#18178, rows `PF1970`,
+/// `PF2278`) the middle of each piece of the rail between consecutive places where it meets
+/// `band`'s rail within `tol`, as the pin cuts at the rails' `curve_crossings`: every point
+/// of [`Curve::meetings`] (the pin's `global_curve_intersect`), and the start of each stretch
+/// they share. So a piece that dips into the band between two samples is read at its middle,
+/// past the rail. The meetings are the curves' own, not [`meetings`]': that search keeps one
+/// meeting per pair, and refuses rails it finds crossing before this test runs, so a dip it
+/// steps over is found here or nowhere. For each sample `p`:
 /// - `e` is `p`'s foot on the run. Where it is at an end of the run that is not an end of the
 ///   band's own edge (`own`: its two ends, `None` for a closed edge), `p` is beside the band,
 ///   not across it (#18563). Where it is at an end of the band's own edge and the band's
@@ -508,18 +590,24 @@ pub(crate) fn band_width_bound(band: &FaceRail, run: &[RunEdge<'_>]) -> Option<f
 ///
 /// Sampled: a rail can dip into the band between samples, so a pass owes
 /// [`Owed::RailBand`](scx_num::cert::Owed::RailBand), which the caller records; a refusal
-/// from a sample stands as the pin's.
+/// from a sample stands as the pin's. The cuts are found, not always proved
+/// ([`Meetings::proved`](scx_curve::Meetings)): a meeting they miss leaves its piece read at
+/// the samples only, which the same `RailBand` owes.
 ///
 /// # Errors
 ///
-/// A stop or a spent budget. A drop that fails otherwise (only a NURBS weight that is not
-/// positive, which no rail has) leaves that sample unread, as the pin's failed drop does.
+/// A stop or a spent budget; [`TouchError::Crossings`] where the meeting search refuses
+/// otherwise. A drop that fails otherwise (only a NURBS weight that is not positive, which no
+/// rail has) leaves that sample unread, as the pin's failed drop does.
+///
+/// perf: one [`Curve::meetings`] of the two rails over their kept parts, within `tol` (the
+/// pin's `curve_crossings`; it skips it where the rails' boxes lie further apart than
+/// `tol + margin`, which the meeting search's own hull halving answers at its first step).
 pub(crate) fn rail_in_band(
     rail: &FaceRail,
     band: &FaceRail,
     run: &[RunEdge<'_>],
     own: Option<[Point3; 2]>,
-    cuts: &[f64],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -556,10 +644,32 @@ pub(crate) fn rail_in_band(
     }
     let over = rail.over();
     // the pin's samples, and (#18178) the middle of each piece of the rail between the
-    // points where it meets the band's rail
+    // places where it meets the band's rail (the pin's `curve_crossings`: each point, and
+    // each shared stretch by its start)
     let mut at: Vec<f64> = (1..BAND_SAMPLES)
         .map(|s| over.min() + over.length() * (f64::from(s) / f64::from(BAND_SAMPLES)))
         .collect();
+    let cuts: Vec<f64> = match rail
+        .curve()
+        .meetings(over, band.curve(), kept, tol, budget, stop)
+    {
+        Ok(met) => met
+            .meets
+            .iter()
+            .map(|m| match m {
+                scx_curve::Meeting::Point { t, .. } => t[0],
+                scx_curve::Meeting::Overlap { over, .. } => over[0].min(),
+            })
+            .collect(),
+        Err(CurveError::Exhausted(x)) => return Err(TouchError::Exhausted(x)),
+        Err(CurveError::Stopped) => return Err(TouchError::Stopped),
+        Err(cause) => {
+            return Err(TouchError::Crossings {
+                face: rail.face(),
+                cause,
+            });
+        }
+    };
     if !cuts.is_empty() {
         let mut ends = vec![over.min()];
         ends.extend(
@@ -1482,7 +1592,7 @@ mod tests {
     use super::{
         Extent1d, FaceId, FaceRail, Meeting, Point3, RunEdge, Sampled, Stop, Surface, Vec3,
         band_width_bound, in_corner_wedge, judge, misses_line, one_circle, only_touch,
-        rail_in_band, runs_along,
+        rail_in_band, runs_along, straight_band_clear,
     };
     use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::frame::{Frame, Sense};
@@ -1841,6 +1951,62 @@ mod tests {
         assert!(wide < 2.0 + 1e-12, "{wide}");
     }
 
+    /// The closed form of the band test on a straight band (row `PF2286`), the band between
+    /// the rail at y = 2 and its edge at y = 0: a rail wholly at or past the band's rail (y = 3,
+    /// a rail leaning out from y = 2, an arc above it) is proved clear and the samples agree;
+    /// one that dips into the band by more than `tol` anywhere (y = 1, a slanted rail ending
+    /// at y = 1.5, an arc about `(50, 11.98)` dipping 0.02 between samples) is not, nor a band
+    /// whose rail is not a line. A rail on the band's rail within `tol` is clear.
+    #[test]
+    fn a_straight_band_is_read_in_closed_form() {
+        use core::f64::consts::PI;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(100.0, 2.0));
+        let tol = 1e-6;
+        let samples = |a: &FaceRail| {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+            rail_in_band(a, &band, &run, own, tol, &mut budget, &Stop::new())
+                .ok()
+                .unwrap()
+        };
+        let arc_about = |cy: f64| {
+            let frame = Frame::new(
+                p(50.0, cy),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let c =
+                Curve::Circle(Circle::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+            rail(c, 1.5 * PI - 1.1, 1.5 * PI + 2.1)
+        };
+        for clear in [
+            line(p(20.0, 3.0), p(80.0, 3.0)),
+            line(p(20.0, 2.0), p(80.0, 9.0)),
+            line(p(20.0, 2.0 - 0.5 * tol), p(80.0, 2.0)),
+            arc_about(12.5),
+        ] {
+            assert!(straight_band_clear(&clear, &band, &run, tol));
+            assert!(samples(&clear).is_empty());
+        }
+        for dips in [
+            line(p(20.0, 1.0), p(80.0, 1.0)),
+            line(p(20.0, 3.0), p(80.0, 1.5)),
+            arc_about(11.98),
+        ] {
+            assert!(!straight_band_clear(&dips, &band, &run, tol));
+        }
+        let curved = arc(50.0, 0.25 * PI, 0.75 * PI);
+        assert!(!straight_band_clear(
+            &line(p(20.0, 30.0), p(80.0, 30.0)),
+            &curved,
+            &run,
+            tol
+        ));
+    }
+
     /// The band between the rail at y = 2 and its edge at y = 0: a rail at y = 1 beside the
     /// edge is inside at every sample; one at y = 3, outside the band, and one past the
     /// edge's end, beside the band (the pin's #18563), at none.
@@ -1852,7 +2018,7 @@ mod tests {
         let read = |a: &FaceRail| {
             let mut budget = scx_num::budget::Budget::unlimited();
             let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
-            rail_in_band(a, &band, &run, own, &[], 1e-6, &mut budget, &Stop::new())
+            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };
@@ -1864,14 +2030,16 @@ mod tests {
         assert!(read(&line(p(110.0, 1.0), p(150.0, 1.0))).is_empty());
     }
 
-    /// The pin's crossing pieces (#18178): an arc of radius 10 about `(50, 11.98)` dips 0.02
-    /// into the band between the rail at y = 2 and its edge at y = 0, over a stretch shorter
-    /// than the samples' spacing, so the fifteen samples (which straddle the dip, 0.1 either
-    /// side of its middle) miss it. With the arc cut where it meets the band's rail (its
-    /// crossings, `acos 0.998` either side of its lowest point), the middle of the piece
-    /// between them is inside, 0.02 past the rail. An arc about `(50, 12)` touching the rail at
-    /// its lowest point, cut there, is inside nowhere: each piece's middle lies outside the
-    /// band, so a tangent touch is on the band's edge, not across it.
+    /// The pin's crossing pieces (#18178, rows PF1970, PF2278): an arc of radius 10 about
+    /// `(50, 11.98)` dips 0.02 into the band between the rail at y = 2 and its edge at y = 0,
+    /// over a stretch shorter than the samples' spacing, so the fifteen samples (which
+    /// straddle the dip, 0.1 either side of its middle) miss it. The band test cuts the arc
+    /// where it meets the band's rail (its crossings, `acos 0.998` either side of its lowest
+    /// point, found by the curves' own meeting search), so the middle of the piece between
+    /// them is inside, 0.02 past the rail. An arc about `(50, 12)` touching the rail at its
+    /// lowest point, cut there, is inside nowhere: each piece's middle lies outside the band,
+    /// so a tangent touch is on the band's edge, not across it. An arc about `(50, 12.02)`,
+    /// clear of the rail, has no cuts and is inside nowhere.
     #[test]
     fn a_dip_between_the_samples_is_found_at_the_middle_of_its_piece() {
         use core::f64::consts::PI;
@@ -1891,23 +2059,77 @@ mod tests {
             // sixteenths 0.2 apart, the lowest point (3 pi / 2) halfway between two
             rail(c, 1.5 * PI - 1.1, 1.5 * PI + 2.1)
         };
-        let read = |a: &FaceRail, cuts: &[f64]| {
+        let read = |a: &FaceRail| {
             let mut budget = scx_num::budget::Budget::unlimited();
-            rail_in_band(a, &band, &run, own, cuts, 1e-6, &mut budget, &Stop::new())
+            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };
-        let dip = arc_about(11.98);
-        assert!(read(&dip, &[]).is_empty());
-        let half = scx_num::fmath::acos(0.998);
-        let inside = read(&dip, &[1.5 * PI - half, 1.5 * PI + half]);
+        let inside = read(&arc_about(11.98));
         let [x] = &inside[..] else {
             panic!("{}", inside.len());
         };
-        assert!((x.point - p(50.0, 1.98)).length() < 1e-12, "{:?}", x.point);
+        assert!((x.point - p(50.0, 1.98)).length() < 1e-9, "{:?}", x.point);
         assert!((x.width - 2.0).abs() < 1e-12, "{}", x.width);
-        let touch = arc_about(12.0);
-        assert!(read(&touch, &[1.5 * PI]).is_empty());
+        assert!(read(&arc_about(12.0)).is_empty());
+        assert!(read(&arc_about(12.02)).is_empty());
+    }
+
+    /// Row PF2278 (the pin cuts at every `curve_crossings` point, #18178): a rail that
+    /// touches the band's rail once and, further on, dips into the band over a notch shorter
+    /// than any sample spacing. The rail is a polyline from `(10, 4)` down to the touch at
+    /// `(30, 2)`, then up the slope `y = 2 + 0.002 (x - 30)` with a notch to `(55, 1.98)`, 0.02
+    /// past the band's rail at y = 2 over 0.2 either side. The meetings' search
+    /// ([`judge`]) steps over both: its nearest samples lie on the slope, away from the
+    /// touch, and no point there comes within the reach, so the pair is left open (it owes
+    /// `RailMeetings`), neither met nor crossing, and row PF1970's cuts (at the meetings'
+    /// one meeting) are none: the samples alone miss the notch and the blend built. Cut at
+    /// every place the rails meet within `tol`, as the pin cuts, the piece between the
+    /// notch's two crossings has its middle at the notch's tip, inside the band by 0.02, and
+    /// the blend is refused there, as the pin refuses it.
+    #[test]
+    fn a_dip_the_meetings_step_over_is_found_between_its_crossings() {
+        use std::sync::Arc;
+        let edge = Curve::Line(Line::new(p(0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)).unwrap());
+        let run = edge_run(&edge);
+        let band = line(p(0.0, 2.0), p(100.0, 2.0));
+        let own = Some([p(0.0, 0.0), p(100.0, 0.0)]);
+        let slope = |x: f64| [x, 2.0 + 0.002 * (x - 30.0), 0.0];
+        let points = vec![
+            [10.0, 4.0, 0.0],
+            [30.0, 2.0, 0.0],
+            slope(54.9),
+            [55.0, 1.98, 0.0],
+            slope(55.1),
+            slope(90.0),
+        ];
+        // the notch over [0.53, 0.535]: clear of every sample of both searches (sixteenths,
+        // and the meetings' 32 points, k / 31)
+        let knots =
+            scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.26, 0.53, 0.5325, 0.535, 1.0, 1.0])
+                .unwrap();
+        let notched = rail(
+            Curve::Nurbs(Arc::new(
+                scx_nurbs::NurbsCurve::new(knots, points, None).unwrap(),
+            )),
+            0.0,
+            1.0,
+        );
+        // the meetings' search refines its nearest samples, on the slope, finds nothing
+        // within the reach there and judges nothing across: the pair is left open
+        assert!(matches!(both(&notched, &band), Ok(None)));
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let inside = rail_in_band(&notched, &band, &run, own, 1e-6, &mut budget, &Stop::new())
+            .ok()
+            .unwrap();
+        let [x] = &inside[..] else {
+            panic!("{}", inside.len());
+        };
+        // the crossings lie a little unevenly about the tip (the slope), so the middle is
+        // beside it, still 0.0199 past the rail
+        assert!((x.point - p(55.0, 1.98)).length() < 1e-3, "{:?}", x.point);
+        assert!(x.point.y < 2.0 - 0.0199, "{:?}", x.point);
+        assert!((x.width - 2.0).abs() < 1e-12, "{}", x.width);
     }
 
     /// The pin's past-end band (#18563, `inside_band_past_run_end`): where the band's rail
@@ -1923,7 +2145,7 @@ mod tests {
         let band = line(p(0.0, 2.0), p(120.0, 2.0));
         let read = |a: &FaceRail, own: Option<[Point3; 2]>| {
             let mut budget = scx_num::budget::Budget::unlimited();
-            rail_in_band(a, &band, &run, own, &[], 1e-6, &mut budget, &Stop::new())
+            rail_in_band(a, &band, &run, own, 1e-6, &mut budget, &Stop::new())
                 .ok()
                 .unwrap()
         };

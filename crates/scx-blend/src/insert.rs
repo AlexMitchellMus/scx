@@ -77,7 +77,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided,
+    VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -589,6 +589,15 @@ pub enum InsertError {
         /// The query's cause.
         cause: scx_bodyq::BodyqError,
     },
+    /// Where a rail meets another blend's band rail on their support (the band test's cuts,
+    /// row `PF2278`) could not be searched: the curves' meeting search refused for a cause
+    /// other than the budget or a stop, as the pin propagates `curve_crossings`' error.
+    BandCrossings {
+        /// The support.
+        face: FaceId,
+        /// The search's cause.
+        cause: CurveError,
+    },
     /// A support the blend consumes (its rails meet the edge across, row `BL33`) whose
     /// strip between two coincident edges has more loops in it, or a face with a loop in the
     /// strip a blend takes off it (a hole's mouth, row `PF677`): the rounds would swallow what
@@ -779,6 +788,7 @@ impl InsertError {
             Self::EndFaces { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
+            Self::BandCrossings { cause, .. } => cause.kind(),
             Self::Mitre { cause, .. } => cause.kind(),
             Self::Crease { cause, .. } => cause.kind(),
             Self::Kept { cause, .. } => cause.kind(),
@@ -832,6 +842,7 @@ impl InsertError {
             Self::Mitre { .. } => "blend_mitre",
             Self::Geom { cause, .. } => cause.name(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.name(),
+            Self::BandCrossings { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "blend_unbounded",
             Self::AtSeam { .. } => "blend_rail_at_seam",
             Self::Trim { .. } => "blend_trim",
@@ -1068,6 +1079,10 @@ impl fmt::Display for InsertError {
             Self::BandSample { cause, .. } => write!(
                 f,
                 "a point of the band check cannot be placed on or off its face: {cause}"
+            ),
+            Self::BandCrossings { cause, .. } => write!(
+                f,
+                "where a rail meets another round's band on its face cannot be searched: {cause}"
             ),
             Self::Consumed { loops, .. } => {
                 write!(
@@ -7075,6 +7090,66 @@ enum PastEndBand {
     FreeEnd,
 }
 
+/// How far `edge` stands from its faces, for the band test's tolerance (the pin's accuracy of
+/// a blend's edge, `fillet_executive/p2.rs:821-830`, row `PF2279`): the accuracy the edge
+/// records ([`crate::chain::accuracy`]), except one taken from a file and not measured
+/// ([`Basis::Stated`], an imported record's stored tolerance) past the zone. The pin measures
+/// such an edge's gap from its faces (`parameters_edge_gap`) and takes it, at least the
+/// B-rep's tolerance and never more than the stored one: so here the largest certified gap
+/// of the edge's curve from each face's surface ([`scx_surface::curve_surface_gap`], to the
+/// zone), at least the zone, at most the stated accuracy. A recorded accuracy of any other
+/// basis is the gap scx measured or proved when it made or read the edge.
+///
+/// Where no gap is bounded on a face (a procedural surface whose net is not certified, a
+/// range that is not finite: [`GapError`](scx_surface::GapError) other than a stop or the
+/// budget), that face bounds nothing and the stated accuracy stands, as the pin's
+/// `parameters_edge_gap` takes the stored tolerance where it measures no use. This is the
+/// pin's own route for an unmeasured edge, not a second try: no gap is searched again.
+///
+/// perf: one certified gap search per face of each blended edge whose stated accuracy is
+/// past the zone (only bodies read from records that state tolerances); none otherwise.
+fn band_accuracy(
+    body: &Brep,
+    edge: scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let recorded = crate::chain::accuracy(body, edge);
+    let stated = edge
+        .accuracy()
+        .is_some_and(|r| matches!(r.basis, Basis::Stated));
+    if !stated || recorded <= zone {
+        return Ok(recorded);
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(recorded);
+    };
+    let mut gap = None::<f64>;
+    for u in edge.uses() {
+        let upper = match scx_surface::curve_surface_gap(
+            curve,
+            interval,
+            u.face().surface(),
+            Aim::Width(zone),
+            budget,
+            stop,
+        ) {
+            Ok(b) => b.upper(),
+            Err(GapError::Undecided { reached, why }) => match why {
+                Short::Exhausted(x) => return Err(InsertError::Exhausted(x)),
+                Short::Stopped => return Err(InsertError::Stopped),
+                // a bracket cut as fine as floating point (or a search inside the gap that
+                // failed) still bounds the gap from above
+                _ => reached.upper(),
+            },
+            Err(_) => f64::INFINITY,
+        };
+        gap = Some(gap.map_or(upper, |g: f64| g.max(upper)));
+    }
+    Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
+}
+
 /// A rail whose end or meetings rest on samples (row `PF853`): its chain, face and rail, the
 /// end whose vertex records it, how far that vertex is from the edge it ends on, and the
 /// proof owed.
@@ -8514,10 +8589,10 @@ impl Insert<'_> {
     /// (`bands_fit`, the pin's `refuse_overlapping_bands`), as it sizes rails that cross.
     /// Pairs whose edges share a vertex (a chain's neighbours, a corner's) are the corner's
     /// and the meetings'. Each band is judged against its run: its edge and the edges of its
-    /// chain that meet it (#18823). Rails that meet ([`crate::touch::meetings`]: they touch,
-    /// or run together, without crossing) are read too, at the pin's samples and at the
-    /// middle of each piece the meetings cut the rail into (#18178, row `PF1970`, the pin's
-    /// pieces between `curve_crossings`): a piece that dips into the band between samples
+    /// chain that meet it (#18823). Each rail is read at the pin's samples and at the middle
+    /// of each piece its meetings with the band's rail within `tol` cut it into (#18178, rows
+    /// `PF1970`, `PF2278`, the pin's pieces between `curve_crossings`; [`Curve::meetings`]
+    /// in [`crate::touch::rail_in_band`]): a piece that dips into the band between samples
     /// refuses; a tangent touch or a shared run lies on the band's rail, not past it into the
     /// band by more than `tol`, so it does not.
     ///
@@ -8530,20 +8605,22 @@ impl Insert<'_> {
     ///
     /// A pair is read only where its boxes leave room for a sample inside (the pin's prune,
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
-    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A rail read at samples that
+    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
+    /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
+    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
     /// `tol` is the pin's (`band_rails`): its largest solver tolerance, [`TOL_FACTOR`] times
     /// each blended edge's accuracy; `apart` is ten of it.
     ///
-    /// perf: per pair of rails on one support that the boxes leave, 15 samples (and one per
-    /// piece of a met rail) with up to four drops each on the run's edges and the band's rail,
-    /// closed form for lines and circles.
+    /// perf: per pair of rails on one support that the boxes leave, one meeting search of
+    /// the two rails within `tol` and 15 samples (and one per piece the meetings cut) with up
+    /// to four drops each on the run's edges and the band's rail, closed form for lines and
+    /// circles.
     fn bands_clear(
         &mut self,
         all: &[Vec<BlendFace>],
-        meetings: &crate::touch::Met,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let body = self.body;
@@ -8554,13 +8631,12 @@ impl Insert<'_> {
             .collect();
         let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
         // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
-        // `approx_tol_3d`, `TOL_FACTOR` times the recorded accuracy of each blend's edge
-        // (p2.rs:831), at least the zone
-        let tol = blended
-            .iter()
-            .filter_map(|&e| body.edge(e))
-            .map(|e| TOL_FACTOR * crate::chain::accuracy(body, e))
-            .fold(TOL_FACTOR * body.resolution().zone().mm(), f64::max);
+        // `approx_tol_3d`, `TOL_FACTOR` times the accuracy of each blend's edge (p2.rs:821-831,
+        // [`band_accuracy`]), at least the zone
+        let mut tol = TOL_FACTOR * body.resolution().zone().mm();
+        for e in blended.iter().filter_map(|&e| body.edge(e)) {
+            tol = tol.max(TOL_FACTOR * band_accuracy(body, e, budget, self.stop)?);
+        }
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
@@ -8569,26 +8645,6 @@ impl Insert<'_> {
                 return None;
             };
             Some(((curve, *interval), [edge.start().id(), edge.end().id()]))
-        };
-        // (#18178) the parameters on rail `a` where it meets rail `b`
-        let met_at = |a: [usize; 3], b: [usize; 3]| -> Vec<f64> {
-            meetings
-                .at
-                .iter()
-                .filter_map(|m| {
-                    let (x, y) = (
-                        [m.a.chain, m.a.face, m.a.rail],
-                        [m.b.chain, m.b.face, m.b.rail],
-                    );
-                    if x == a && y == b {
-                        Some(m.a.t)
-                    } else if x == b && y == a {
-                        Some(m.b.t)
-                    } else {
-                        None
-                    }
-                })
-                .collect()
         };
         // an end where two blended edges meet (the pin's `corner_ends`, #21749)
         let corner = |q: Point3| {
@@ -8610,7 +8666,7 @@ impl Insert<'_> {
         let mut crossing: Vec<([EdgeId; 2], FaceId, Point3)> = Vec::new();
         let mut sampled: Vec<[usize; 3]> = Vec::new();
         for &(ca, fa, a) in &faces {
-            for &(cb, fb, b) in &faces {
+            for &(cb, _, b) in &faces {
                 let (Some((_, ends_a)), Some((_, ends_b))) = (edge_of(a.edge()), edge_of(b.edge()))
                 else {
                     continue;
@@ -8662,7 +8718,7 @@ impl Insert<'_> {
                     ((ends[0] - ends[1]).length() > tol).then_some(ends)
                 });
                 for (ia, ra) in a.rails().iter().enumerate() {
-                    for (ib, rb) in b.rails().iter().enumerate() {
+                    for rb in b.rails() {
                         if ra.face() != rb.face() || ra.is_pole() || rb.is_pole() {
                             continue;
                         }
@@ -8672,20 +8728,22 @@ impl Insert<'_> {
                         {
                             continue;
                         }
-                        let inside = crate::touch::rail_in_band(
-                            ra,
-                            rb,
-                            &run,
-                            own,
-                            &met_at([ca, fa, ia], [cb, fb, ib]),
-                            tol,
-                            budget,
-                            self.stop,
-                        )
-                        .map_err(|e| match e {
-                            TouchError::Exhausted(x) => InsertError::Exhausted(x),
-                            _ => InsertError::Stopped,
-                        })?;
+                        // (PF2286) a straight band's rail: the closed form, no samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
+                            continue;
+                        }
+                        let inside =
+                            crate::touch::rail_in_band(ra, rb, &run, own, tol, budget, self.stop)
+                                .map_err(|e| match e {
+                                TouchError::Exhausted(x) => InsertError::Exhausted(x),
+                                TouchError::Crossings { face, cause } => {
+                                    InsertError::BandCrossings { face, cause }
+                                }
+                                // the band test judges no pair of rails for crossing
+                                TouchError::Cross(_)
+                                | TouchError::PastEnds(_)
+                                | TouchError::Stopped => InsertError::Stopped,
+                            })?;
                         let edges = [a.edge(), b.edge()];
                         // whether a sample inside the band lies on rail `a`'s face
                         let mut counted = false;
@@ -8922,6 +8980,9 @@ impl Insert<'_> {
                 .map_err(|e| match e {
                     TouchError::Exhausted(x) => InsertError::Exhausted(x),
                     TouchError::Stopped => InsertError::Stopped,
+                    TouchError::Crossings { face, cause } => {
+                        InsertError::BandCrossings { face, cause }
+                    }
                     TouchError::Cross(x) => match x.faces.map(edge) {
                         [Some(a), Some(b)] => InsertError::BandsCross {
                             edges: [a, b],
@@ -8956,7 +9017,7 @@ impl Insert<'_> {
                         }
                     }
                 })?;
-        self.bands_clear(all, &meetings, budget)?;
+        self.bands_clear(all, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does
         for rail in meetings.open.into_iter().flatten() {
@@ -11176,7 +11237,13 @@ impl Insert<'_> {
                 }
                 let joined = self.joined.contains(&edge);
                 let reach = if joined { self.res.xsect() } else { zone };
-                match between_samples(face.surface(), pc, curve, *interval, zone, reach) {
+                // an edge that is not joined reads only whether it is within the reach
+                let between = if joined {
+                    between_samples(face.surface(), pc, curve, *interval, zone, reach)
+                } else {
+                    within_reach(face.surface(), pc, curve, *interval, zone, reach)
+                };
+                match between {
                     Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
                     // only splines come here
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
@@ -15247,6 +15314,47 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge
+    /// of the exact cube of 10 lies on its faces. With nothing recorded it is within the zone;
+    /// with a loose accuracy taken from a file (1e-3, `Basis::Stated`, a record's stored
+    /// tolerance) its gap from its faces is measured, so it is the zone again, as the pin's
+    /// measured gap, at least the B-rep's tolerance, is; an accuracy scx measured itself
+    /// (`Basis::Measured`) is kept.
+    #[test]
+    fn a_stated_edge_accuracy_is_measured_for_the_band_test() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::Accuracy;
+        use std::sync::Arc;
+        let doc = Document::default();
+        let cube =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let zone = cube.resolution().zone().mm();
+        let e = cube.edges().next().unwrap().id();
+        let with = |basis: Basis| {
+            let mut d = cube.edit();
+            d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                basis,
+            }));
+            d.finish(&doc).unwrap().0
+        };
+        let read = |b: &Brep| {
+            let edge = b.edge(e).unwrap();
+            super::band_accuracy(b, edge, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert_eq!(read(&cube), zone);
+        let stated = with(Basis::Stated);
+        assert_eq!(
+            crate::chain::accuracy(&stated, stated.edge(e).unwrap()),
+            1e-3
+        );
+        assert_eq!(read(&stated), zone);
+        assert_eq!(read(&with(Basis::Measured)), 1e-3);
+    }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row
     /// `PF2086`): where both the mitre and Auto's turns are refused, `MitreFirst` reports the
