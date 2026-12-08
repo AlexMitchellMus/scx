@@ -45,6 +45,28 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
     arcs.and_then(|a| a.breaks(lo, hi)).unwrap_or_default()
 }
 
+/// The lines that bound a trim window's cell across `dir` (PF2015): [`surface_breaks`]
+/// with a NURBS surface's knots on `lo` or `hi` too. A face whose trim reaches a knot at its
+/// extent's end lies on one side of it, and a sample there is read from that side
+/// ([`crate::face`]'s `Cell::read`), not from the net's span past it, whose derivatives
+/// jump where the knot is a crease.
+pub(crate) fn cell_lines(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
+    let Some(n) = crate::patch::net_of(s) else {
+        return surface_breaks(s, dir, lo, hi);
+    };
+    let axis = match dir {
+        Dir::U => ParamAxis::U,
+        Dir::V => ParamAxis::V,
+    };
+    let mut out: Vec<f64> = Vec::new();
+    for &k in n.knots(axis) {
+        if lo <= k && k <= hi && out.last().is_none_or(|&l| l < k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
 /// A span of `v` this small a part of its face's `v` range is short: far below any feature,
 /// far above the rounding of a trim that runs along a line.
 pub(crate) const SHORT: f64 = 1e-9;

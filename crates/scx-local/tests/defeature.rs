@@ -583,3 +583,170 @@ fn the_default_reach_refuses_a_ring_whose_supports_must_grow_past_it() {
     close(vol(&done.body), 2.0 * PI * 121.0 * 1.1 / 3.0);
     assert_eq!(class(&done.body), Class::Solid);
 }
+
+/// A disc of radius 4 from y = -5 to 0 (the revolve's axis), raised by a cap of the sphere of
+/// radius sqrt(10) about (0, -1) meeting the top in the circle of radius 3; and the cap.
+fn domed_plate() -> (Brep, FaceId) {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    let p = Point2::new;
+    let r = 10f64.sqrt();
+    let region = Region::new(
+        vec![
+            Segment::line(p(0.0, -5.0), p(4.0, -5.0)),
+            Segment::line(p(4.0, -5.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), p(3.0, 0.0)),
+            Segment::arc(p(0.0, -1.0), p(3.0, 0.0), p(0.0, -1.0 + r), Sense::Forward),
+            Segment::line(p(0.0, -1.0 + r), p(0.0, -5.0)),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let scx_make::Wall::Face(cap) = m.faces.walls[0][3] else {
+        panic!()
+    };
+    (m.body, cap)
+}
+
+/// The same disc with a dimple of the sphere of radius sqrt(10) about (0, 1) sunk in its
+/// top; and the dimple.
+fn dimpled_plate() -> (Brep, FaceId) {
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::{Point3, Vec3};
+    let p = Point2::new;
+    let r = 10f64.sqrt();
+    let region = Region::new(
+        vec![
+            Segment::line(p(0.0, -5.0), p(4.0, -5.0)),
+            Segment::line(p(4.0, -5.0), p(4.0, 0.0)),
+            Segment::line(p(4.0, 0.0), p(3.0, 0.0)),
+            Segment::arc(p(0.0, 1.0), p(3.0, 0.0), p(0.0, 1.0 - r), Sense::Reversed),
+            Segment::line(p(0.0, 1.0 - r), p(0.0, -5.0)),
+        ],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(
+        &region,
+        &up,
+        scx_make::Turn::Full,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let scx_make::Wall::Face(cap) = m.faces.walls[0][3] else {
+        panic!()
+    };
+    (m.body, cap)
+}
+
+/// The ball of radius sqrt(10), whose cap stood out: `4/3 pi r^3`. The cap is `pi h^2 (3r - h)/3`
+/// with `h = r - 1`.
+fn ball_and_cap() -> (f64, f64) {
+    let r = 10f64.sqrt();
+    let h = r - 1.0;
+    (4.0 / 3.0 * PI * r * r * r, PI * h * h * (3.0 * r - h) / 3.0)
+}
+
+/// PF1184: a dome's own body closed by its own face run on (the pin's feature `ExtendSurface`)
+/// is the whole ball, and the base its default patch leaves is the plain disc.
+#[test]
+fn a_dome_s_own_body_is_the_ball_its_sphere_closes() {
+    let (b, cap) = domed_plate();
+    let (ball, capv) = ball_and_cap();
+    close(vol(&b), PI * 16.0 * 5.0 + capv);
+    let f = Feature {
+        body: FeatureBody::Extended,
+        ..Feature::capped(vec![cap])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.base.body), PI * 16.0 * 5.0);
+    close(vol(&s.stood), ball);
+    assert_eq!(class(&s.stood), Class::Solid);
+    assert_eq!(s.filled.faces().len(), 0);
+}
+
+/// PF1184: a dome taken off by its own patch (the pin's base `FromOtherBrep` over the feature's
+/// `ExtendSurface`) leaves the disc less the ball's part below the top: the sphere run on
+/// closes the gap inside the disc.
+#[test]
+fn a_dome_off_by_its_own_patch_leaves_the_ball_s_hollow() {
+    let (b, cap) = domed_plate();
+    let (ball, capv) = ball_and_cap();
+    let f = Feature {
+        rebuild: Rebuild::FromFeature,
+        ..Feature::extended(vec![cap])
+    };
+    let done = run(&b, std::slice::from_ref(&f)).unwrap();
+    close(vol(&done.body), PI * 16.0 * 5.0 - (ball - capv));
+    assert_eq!(class(&done.body), Class::Solid);
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.stood), ball);
+}
+
+/// PF1184: a bore's own face run on does not close the hole's gap (the pin's "do not enclose
+/// it"): its own body is left open, and a base closed by it is refused.
+#[test]
+fn a_bore_s_own_patch_does_not_close_so_its_body_is_open() {
+    let (b, h0, _) = two_holes();
+    let f = Feature {
+        body: FeatureBody::Extended,
+        ..Feature::capped(vec![h0])
+    };
+    let s = with_cx(|cx| separate(&b, &f, cx)).unwrap();
+    close(vol(&s.base.body), 2000.0 - PI * 40.0);
+    assert_eq!((s.filled.faces().len(), s.stood.faces().len()), (0, 0));
+    let f = Feature {
+        rebuild: Rebuild::FromFeature,
+        ..Feature::capped(vec![h0])
+    };
+    let err = run(&b, &[f]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose { .. }))
+        ),
+        "{err:?}"
+    );
+}
+
+/// PF1184: a dimple's own face run on closes the ball on the side the face looks away from:
+/// its body is a hollow, which is not built yet.
+#[test]
+fn a_dimple_s_own_patch_is_a_hollow_not_built_yet() {
+    let (b, dimple) = dimpled_plate();
+    let f = Feature {
+        rebuild: Rebuild::FromFeature,
+        ..Feature::extended(vec![dimple])
+    };
+    let err = run(&b, &[f]).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LocalError::Unsupported(scx_local::LocalCause::Delete(
+                scx_local::DeleteUnsupported::CutInOwnPatch
+            ))
+        ),
+        "{err:?}"
+    );
+}

@@ -54,14 +54,11 @@ use scx_surface::Plane;
 use super::super::section::Order;
 use super::super::{Contact, Intersection, IntersectionCurve, IntersectionPoint};
 use super::{REL_SLACK, Sweep, region};
+use crate::analytic::TANGENT_SINE;
 
 /// The pieces the searches of one answer may look at (the pin's `PIECE_BUDGET`, the share
 /// of its patch's searches).
 const PIECE_BUDGET: u64 = 4000;
-
-/// The sine of the angle within which a crossing is a tangent: `sin 2deg` (the pin's
-/// `deg2rad(2.0)` with `is_perpendicular_to`).
-const TANGENT_SINE: f64 = 0.034_899_496_702_500_97;
 
 /// Whether the sweep runs along the plane: `E` square to `n` within `EFF_ZERO_SQRT` (the
 /// pin's `sweep_parallel_to_plane`, `is_perpendicular_to` with that angle).

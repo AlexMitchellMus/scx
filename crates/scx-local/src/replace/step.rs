@@ -75,21 +75,27 @@
 //!   rails in one plane, a sphere's great circle), exactly the pin's ruled wall, its seam a
 //!   new edge as a band's.
 //!
-//! - Or the edge is a ruling between two pieces of one cylinder (its side split along its
-//!   rulings, PF2018), each read by its tangent plane along the ruling; the new surfaces are
-//!   coaxial cylinders, so those planes stay parallel and the wall between the two rulings is
-//!   the radial plane strip. A disk piece's split line whose ends lie on side pieces of one
-//!   cylinder ends in the ruling where its plane wall meets that cylinder.
+//! - Or the edge is a ruling between two pieces of one cylinder or one cone (its side split
+//!   along its rulings, PF2018), each read by its tangent plane along the ruling; the new
+//!   surfaces are coaxial cylinders or parallel cones, so those planes stay parallel and the
+//!   wall between the two rulings is the plane strip through the axis. A disk piece's split
+//!   line whose ends lie on side pieces of one cylinder or cone ends in the ruling where its
+//!   plane wall meets that surface.
 //!
 //! - Or the edge is an open arc of a circle about the axis between two pieces of one cylinder
-//!   (a notch cut off a cylinder's side, PF2019), the new surfaces coaxial cylinders: the
-//!   rails are the arc at each new radius and the wall the plane annulus sector between them
-//!   (the pin's ruled wall between the two offset arcs, exact). Each end is a corner (the
+//!   or one cone (a notch cut off its side, PF2019), the new surfaces coaxial cylinders or
+//!   parallel cones, or an open arc of any circle between two pieces of one sphere (a
+//!   meridian, or a notch's arc), the new spheres concentric: the rails are the arc carried
+//!   along the normal onto each new surface and the wall the plane annulus sector (cylinder,
+//!   sphere's great circle) or the cone of normal lines (cone, sphere's small circle) between
+//!   them (the pin's ruled wall between the two offset arcs, exact). Where such steps mitre at
+//!   a sphere's pole, its collapsed edge goes with the first face and a new one stays at the
+//!   old pole for the others ([`split_pole`]). Each end is a corner (the
 //!   ruling step up the notch's side, between the same faces) or a mitre (a ruling step from
 //!   one of its faces, or another such arc, and the edge between their other faces, with at
 //!   most one face's own edge, a seam, which goes to the new vertex unless it is the shared
-//!   face's); its corners are the old end carried radially onto each new cylinder, where the
-//!   two walls' line (both planes through that radial line) meets them. A corner's two steps
+//!   face's); its corners are the old end carried along the normal onto each new surface, the
+//!   arc's normal line there, which lies in every wall through the end. A corner's two steps
 //!   keep their edges with the face that moves where only one does, else with the face of
 //!   smaller id.
 //!
@@ -243,6 +249,8 @@ pub(super) struct End {
     pub(super) between: [EdgeId; 2],
     /// A four-edge end's fourth edge, where it now ends at the new vertex.
     pub(super) lowered: Option<EdgeId>,
+    /// At a mitre on a sphere's pole, its collapsed edge ([`split_pole`]).
+    pub(super) pole: Option<EdgeId>,
     /// A mitre or corner end's other step (its edge, the first face's edge here): the new
     /// vertex and the edge up the end are both steps' (module docs). At a corner end it is
     /// also `second`: the other step's own edge, which keeps the vertex.
@@ -386,10 +394,23 @@ impl Straight {
     }
 }
 
-/// A step's faces and its wall plane (a point and its normal), [`Work::plane_wall`].
-type PlaneWall = ([FaceId; 2], (Point3, Vec3));
+/// The step across an edge another step's end meets ([`Work::across`]): a straight step's
+/// faces and wall plane (a point and its normal), or an arc between revolved pieces.
+enum Across {
+    Plane([FaceId; 2], (Point3, Vec3)),
+    Arc(RevArc),
+}
 
-/// A cylinder arc step's end ([`Work::cyl_arc_step`]): a corner onto the step across `x`, or a
+impl Across {
+    fn faces(&self) -> [FaceId; 2] {
+        match self {
+            Self::Plane(f, _) => *f,
+            Self::Arc(a) => a.faces,
+        }
+    }
+}
+
+/// An arc step's end ([`Work::rev_arc_step`]): a corner onto the step across `x`, or a
 /// mitre onto the step across `x` (sharing face `g`, its other face `h`) with the mitre `y`
 /// and a face's own edge `own` that goes to the new vertex.
 enum ArcEnd {
@@ -403,13 +424,28 @@ enum ArcEnd {
     },
 }
 
-/// An open arc between two pieces of one cylinder ([`Work::cyl_arc`]): its faces as its
-/// fins run, the circle and interval, and each face's new radius.
-struct CylArc {
+/// An open arc between two pieces of one cylinder or cone ([`Work::rev_arc`]): its faces,
+/// its interval, and its rails on each face's new surface (in the faces' order), circles
+/// about the axis run as the arc ran.
+#[derive(Clone, Copy)]
+struct RevArc {
     faces: [FaceId; 2],
-    circle: Circle,
     interval: Extent1d,
-    radii: [Length; 2],
+    rails: [Circle; 2],
+}
+
+impl RevArc {
+    /// The rails' points at the angle of `p` about their axis: the old point at that angle
+    /// moved along the normal onto each new surface. `None` for `p` on the axis.
+    fn corners(&self, p: Point3) -> Option<[Point3; 2]> {
+        let at = |c: &Circle| {
+            let (o, z) = (c.frame().origin(), *c.frame().z());
+            let off = p - o;
+            let radial = (off - z * off.dot(z)).normalized()?;
+            Some(o + *radial * c.radius().mm())
+        };
+        Some([at(&self.rails[0])?, at(&self.rails[1])?])
+    }
 }
 
 /// An arc's rails: its circle or ellipse `c` (over `interval`) carried along the axis onto
@@ -630,7 +666,7 @@ impl Work<'_, '_> {
             }
             let Some(mut st) = self.straight(e)? else {
                 // An arc between pieces of one cylinder (PF2019).
-                if let Some(step) = self.cyl_arc_step(e)? {
+                if let Some(step) = self.rev_arc_step(e)? {
                     out.push(step);
                 }
                 continue;
@@ -833,7 +869,7 @@ impl Work<'_, '_> {
                 continue;
             }
             if self.straight(x)?.is_some_and(|s| s.faces.contains(&g))
-                || self.cyl_arc(x)?.is_some_and(|c| c.faces.contains(&g))
+                || self.rev_arc(x)?.is_some_and(|c| c.faces.contains(&g))
             {
                 return Ok(Some(g));
             }
@@ -1116,6 +1152,19 @@ impl Work<'_, '_> {
             && a.sense() == b.sense()
     }
 
+    /// Whether the cone `b` is parallel to the cone `a` (an offset of it): one axis and one
+    /// slope along it, its normals' side the same.
+    fn parallel_cone(&self, a: &Cone, b: &Cone) -> bool {
+        let za = *a.frame().z() * a.sense().sign();
+        let zb = *b.frame().z() * b.sense().sign();
+        let off = b.frame().origin() - a.frame().origin();
+        let reach = a.radius().mm() + b.radius().mm() + off.length();
+        za.cross(zb).length() * reach <= self.tol
+            && off.cross(za).length() <= self.tol
+            && (a.slope() * za.dot(zb) - b.slope()).abs() * reach <= self.tol
+            && a.sense() == b.sense()
+    }
+
     /// Whether the cones `a` and `b` are one cone: one axis and apex, and one slope and
     /// side of normal along it.
     fn one_cone(&self, a: &Cone, b: &Cone) -> bool {
@@ -1206,6 +1255,21 @@ impl Work<'_, '_> {
                 let radial = *(at[0] - foot).normalized()?;
                 Some((foot + radial * c.radius().mm(), radial * c.sense().sign()))
             }
+            // A cone's tangent plane along its ruling at the edge's angle about the axis: its
+            // normal is the same all along the ruling, and an offset cone's ruling there has
+            // it too, so the moved plane is parallel (PF2018's cone, as a cylinder's).
+            Surface::Cone(c) => {
+                let (o, z) = (c.frame().origin(), *c.frame().z());
+                let zc = z * c.sense().sign();
+                let foot = o + zc * (at[0] - o).dot(zc);
+                let radial = *(at[0] - foot).normalized()?;
+                let ruling = *(radial * c.slope() + zc).normalized()?;
+                if ruling.cross(at[1] - at[0]).length() > self.tol {
+                    return None;
+                }
+                let n = *(radial * c.sense().sign() - z * c.slope()).normalized()?;
+                Some((o + radial * c.radius().mm(), n))
+            }
             _ => plane(s),
         }
     }
@@ -1253,6 +1317,28 @@ impl Work<'_, '_> {
             crate::motion::beside_round(old, new, round, at, self.tol)
                 == Some(crate::motion::Beside::Step)
         };
+        // Two pieces of one cone split along a ruling, read by their tangent planes there as
+        // a cylinder's are: the new surfaces cones parallel to the old about its axis. A cone
+        // beside a plane is no step.
+        let cone = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Cone(c)) => Some(c),
+            _ => None,
+        };
+        if cone(a).is_some() || cone(b).is_some() {
+            let new = |f: FaceId| match self.new.get(&f) {
+                Some(Surface::Cone(c)) => Some(c),
+                Some(_) => None,
+                None => cone(f),
+            };
+            return match (cone(a), cone(b), new(a), new(b)) {
+                (Some(oa), Some(ob), Some(na), Some(nb)) => {
+                    self.one_cone(oa, ob)
+                        && self.parallel_cone(oa, na)
+                        && self.parallel_cone(oa, nb)
+                }
+                _ => false,
+            };
+        }
         match (round(a), round(b)) {
             (None, None) => true,
             (Some(r), None) => {
@@ -1380,7 +1466,7 @@ impl Work<'_, '_> {
             let Wall::Plane(wall) = wall else {
                 return Ok(None);
             };
-            let Some((_, w)) = self.plane_wall(first)? else {
+            let Some(across) = self.across(first)? else {
                 return Ok(None);
             };
             // The own edge goes to the new vertex unless it is the shared face's.
@@ -1399,7 +1485,7 @@ impl Work<'_, '_> {
                 }
                 None => None,
             };
-            let Some(line) = self.planes_line(w, wall, at) else {
+            let Some(line) = self.up_line(&across, Wall::Plane(wall), at, vx.point()) else {
                 return Ok(None);
             };
             let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol))
@@ -1412,6 +1498,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, second],
                 lowered,
+                pole: None,
                 mitre: Some(first),
                 high,
                 low,
@@ -1433,6 +1520,7 @@ impl Work<'_, '_> {
             second,
             between: [first, second],
             lowered: None,
+            pole: None,
             mitre: None,
             high,
             low,
@@ -1467,15 +1555,28 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// The collapsed edge at `v` (a pole), if any.
+    fn pole_at(&self, v: VertexId) -> Result<Option<EdgeId>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        Ok(vx
+            .edges()
+            .find(|x| matches!(x.geometry().shape, EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id))
+    }
+
     /// The edges at `v` other than `e`: those between two faces, and each face's own edges
-    /// there (all its fins on one face, a cylinder's seam).
+    /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out.
     fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let mut rest = Vec::new();
         let mut own = Vec::new();
         for x in vx.edges() {
             let id = x.id();
-            if id == e || rest.contains(&id) || own.contains(&id) {
+            if id == e
+                || rest.contains(&id)
+                || own.contains(&id)
+                || matches!(x.geometry().shape, EdgeShape::Collapsed)
+            {
                 continue;
             }
             let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
@@ -1488,20 +1589,37 @@ impl Work<'_, '_> {
         Ok((rest, own))
     }
 
-    /// The faces of the step across `x` and its wall, where that wall is a plane: a straight
-    /// step's plane through the edge, or a cylinder arc's plane of its circle. `None` for any
-    /// other edge.
-    fn plane_wall(&self, x: EdgeId) -> Result<Option<PlaneWall>, LocalError> {
+    /// The step across `x` another step's end may meet (module docs): a straight step with a
+    /// plane wall, or an arc between pieces of one cylinder or cone. `None` for any other
+    /// edge.
+    fn across(&self, x: EdgeId) -> Result<Option<Across>, LocalError> {
         if let Some(st) = self.straight(x)? {
             return Ok(match st.wall() {
-                Some(Wall::Plane(w)) if st.arc.is_none() => Some((st.faces, w)),
+                Some(Wall::Plane(w)) if st.arc.is_none() => Some(Across::Plane(st.faces, w)),
                 _ => None,
             });
         }
-        Ok(self.cyl_arc(x)?.map(|c| {
-            let f = *c.circle.frame();
-            (c.faces, (f.origin(), *f.z()))
-        }))
+        Ok(self.rev_arc(x)?.map(Across::Arc))
+    }
+
+    /// The line up a step's end at the old vertex `old` where it meets the step `across`: a
+    /// plane wall's line with this step's plane wall `wall`, or an arc's normal line there
+    /// (its rails' points at the vertex's angle; it lies in every wall through the end).
+    fn up_line(
+        &self,
+        across: &Across,
+        wall: Wall,
+        at: [Point3; 2],
+        old: Point3,
+    ) -> Option<(Point3, Vec3)> {
+        match (across, wall) {
+            (Across::Plane(_, wx), Wall::Plane(w)) => self.planes_line(*wx, w, at),
+            (Across::Arc(a), _) => {
+                let [p, q] = a.corners(old)?;
+                Some((p, q - p))
+            }
+            _ => None,
+        }
     }
 
     /// The order a corner's two steps keep their faces in (module docs): the face that moves
@@ -1515,10 +1633,11 @@ impl Work<'_, '_> {
         }
     }
 
-    /// The open arc `e` between two pieces of one cylinder (PF2019, module docs): a circle
-    /// square to the axis, centred on it, of the cylinder's radius, whose faces' new surfaces
-    /// are cylinders about the same axis of radii apart. `None` for any other edge.
-    fn cyl_arc(&self, e: EdgeId) -> Result<Option<CylArc>, LocalError> {
+    /// The open arc `e` about the axis between two pieces of one cylinder or one cone
+    /// (PF2019, module docs), whose faces' new surfaces are parallel to the old about the same
+    /// axis and apart there: its rails, the arc moved along the normal onto each new surface.
+    /// `None` for any other edge.
+    fn rev_arc(&self, e: EdgeId) -> Result<Option<RevArc>, LocalError> {
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let ends = edge.geometry().ends;
@@ -1539,53 +1658,79 @@ impl Work<'_, '_> {
         if f0 == f1 {
             return Ok(None);
         }
-        let cyl = |s: Option<&Surface>| match s {
-            Some(Surface::Cylinder(c)) => Some(*c),
-            _ => None,
-        };
-        let old = |f: FaceId| cyl(body.face(f).map(scx_brep::Face::surface));
+        let old = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
         let (Some(o0), Some(o1)) = (old(f0), old(f1)) else {
             return Ok(None);
         };
-        let (Some(n0), Some(n1)) = (
-            cyl(Some(self.surface_of(f0)?)),
-            cyl(Some(self.surface_of(f1)?)),
-        ) else {
+        let (n0, n1) = (self.surface_of(f0)?, self.surface_of(f1)?);
+        let frame = *circle.frame();
+        let rails = match (o0, o1, n0, n1) {
+            (
+                Surface::Cylinder(a),
+                Surface::Cylinder(b),
+                Surface::Cylinder(c),
+                Surface::Cylinder(d),
+            ) => {
+                let (o, z) = (a.frame().origin(), *a.frame().z());
+                let off = frame.origin() - o;
+                let reach = circle.radius().mm() + off.length();
+                if !self.one_cylinder(a, b)
+                    || !self.coaxial(a, c)
+                    || !self.coaxial(a, d)
+                    || frame.z().cross(z).length() * reach > self.tol
+                    || off.cross(z).length() > self.tol
+                    || (circle.radius().mm() - a.radius().mm()).abs() > self.tol
+                {
+                    return Ok(None);
+                }
+                let rail = |r: Length| Circle::new(frame, r, circle.sense()).ok();
+                [rail(c.radius()), rail(d.radius())]
+            }
+            (Surface::Sphere(a), Surface::Sphere(b), Surface::Sphere(_), Surface::Sphere(_))
+                if self.one_sphere(a, b) =>
+            {
+                [
+                    self.normal_rail(circle, o0, n0),
+                    self.normal_rail(circle, o1, n1),
+                ]
+            }
+            (Surface::Cone(a), Surface::Cone(b), Surface::Cone(c), Surface::Cone(d)) => {
+                if !self.one_cone(a, b) || !self.parallel_cone(a, c) || !self.parallel_cone(a, d) {
+                    return Ok(None);
+                }
+                [
+                    self.normal_rail(circle, o0, n0),
+                    self.normal_rail(circle, o1, n1),
+                ]
+            }
+            _ => return Ok(None),
+        };
+        let [Some(r0), Some(r1)] = rails else {
             return Ok(None);
         };
-        let frame = *circle.frame();
-        let (o, z) = (o0.frame().origin(), *o0.frame().z());
-        let off = frame.origin() - o;
-        let reach = circle.radius().mm() + off.length();
-        if !self.one_cylinder(&o0, &o1)
-            || !self.coaxial(&o0, &n0)
-            || !self.coaxial(&o0, &n1)
-            || frame.z().cross(z).length() * reach > self.tol
-            || off.cross(z).length() > self.tol
-            || (circle.radius().mm() - o0.radius().mm()).abs() > self.tol
-            || (n0.radius().mm() - n1.radius().mm()).abs() <= self.tol
-        {
+        let apart = r0.frame().origin().distance(r1.frame().origin())
+            + (r0.radius().mm() - r1.radius().mm()).abs();
+        if apart <= self.tol {
             return Ok(None);
         }
-        Ok(Some(CylArc {
+        Ok(Some(RevArc {
             faces: [f0, f1],
-            circle: *circle,
             interval: *interval,
-            radii: [n0.radius(), n1.radius()],
+            rails: [r0, r1],
         }))
     }
 
-    /// The step across the cylinder arc `e` ([`Self::cyl_arc`]), its wall the plane annulus
-    /// sector between the old circle at each face's new radius (the pin's ruled wall between
-    /// the two offset arcs, exact). Each end is a corner (one other edge, a step with a plane
+    /// The step across the arc `e` between revolved pieces ([`Self::rev_arc`]), its wall the
+    /// plane annulus sector or cone between its rails ([`arc_wall`], the pin's ruled wall
+    /// between the two offset arcs, exact). Each end is a corner (one other edge, a step with a plane
     /// wall between the same faces) or a mitre (a step with a plane wall from one of the
     /// faces, and the edge between its other face and the arc's other face, with at most one
-    /// face's own edge besides); its corners are the old end carried radially onto each new
-    /// cylinder, where both walls (planes through the axis's radial line there) meet them.
+    /// face's own edge besides); its corners are the old end carried along the normal onto each
+    /// new surface ([`RevArc::corners`]).
     /// `None` for any other end, or ends wanting the faces in different orders.
-    fn cyl_arc_step(&self, e: EdgeId) -> Result<Option<Step>, LocalError> {
+    fn rev_arc_step(&self, e: EdgeId) -> Result<Option<Step>, LocalError> {
         let body = self.body;
-        let Some(ca) = self.cyl_arc(e)? else {
+        let Some(ca) = self.rev_arc(e)? else {
             return Ok(None);
         };
         let ends = body
@@ -1604,7 +1749,7 @@ impl Work<'_, '_> {
             let (rest, own) = self.at_vertex(e, v)?;
             let (shape, want) = match (&rest[..], &own[..]) {
                 ([x], []) => {
-                    if faces_of(*x) != pair || self.plane_wall(*x)?.is_none() {
+                    if faces_of(*x) != pair || self.across(*x)?.is_none() {
                         return Ok(None);
                     }
                     (ArcEnd::Corner(*x), self.corner_order(ca.faces))
@@ -1612,7 +1757,7 @@ impl Work<'_, '_> {
                 ([p, q], own) if own.len() <= 1 => {
                     let mut found = None;
                     for (x, y) in [(*p, *q), (*q, *p)] {
-                        let Some((fx, _)) = self.plane_wall(x)? else {
+                        let Some(fx) = self.across(x)?.map(|a| a.faces()) else {
                             continue;
                         };
                         let shared: Vec<FaceId> =
@@ -1660,23 +1805,23 @@ impl Work<'_, '_> {
         let Some(faces) = order else {
             return Ok(None);
         };
-        let radius = |f: FaceId| {
-            if f == ca.faces[0] {
-                ca.radii[0]
-            } else {
-                ca.radii[1]
-            }
+        // The rails in the faces' order.
+        let rails = if faces == ca.faces {
+            ca.rails
+        } else {
+            [ca.rails[1], ca.rails[0]]
         };
-        let (r0, r1) = (radius(faces[0]), radius(faces[1]));
-        let frame = *ca.circle.frame();
-        let o = frame.origin();
+        let arc = RevArc {
+            faces,
+            interval: ca.interval,
+            rails,
+        };
         let mut out = Vec::with_capacity(2);
         for (v, shape) in shapes {
             let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
-            let Some(out_dir) = (p - o).normalized() else {
+            let Some([high, low]) = arc.corners(p) else {
                 return Ok(None);
             };
-            let (high, low) = (o + *out_dir * r0.mm(), o + *out_dir * r1.mm());
             out.push(match shape {
                 ArcEnd::Corner(x) => End {
                     v,
@@ -1684,6 +1829,7 @@ impl Work<'_, '_> {
                     second: x,
                     between: [x, x],
                     lowered: None,
+                    pole: None,
                     mitre: Some(x),
                     high,
                     low,
@@ -1696,6 +1842,7 @@ impl Work<'_, '_> {
                         second: y,
                         between: [x, y],
                         lowered: own,
+                        pole: self.pole_at(v)?,
                         mitre: Some(x),
                         high,
                         low,
@@ -1706,23 +1853,15 @@ impl Work<'_, '_> {
         let [a, b] = out[..] else {
             return Ok(None);
         };
-        let rail = |r: Length| {
-            Circle::new(frame, r, ca.circle.sense())
-                .ok()
-                .map(Curve::Circle)
-        };
-        let (Some(c0), Some(c1)) = (rail(r0), rail(r1)) else {
-            return Ok(None);
-        };
         Ok(Some(Step {
             edge: e,
             faces,
             kind: Kind::Open(
                 [a, b],
                 Some(Rails {
-                    curves: [c0, c1],
-                    high: ca.interval,
-                    low: ca.interval,
+                    curves: arc.rails.map(Curve::Circle),
+                    high: arc.interval,
+                    low: arc.interval,
                 }),
             ),
         }))
@@ -1744,13 +1883,14 @@ impl Work<'_, '_> {
         let Wall::Plane(w) = wall else {
             return Ok(None);
         };
-        let Some((theirs, wx)) = self.plane_wall(x)? else {
+        let Some(across) = self.across(x)? else {
             return Ok(None);
         };
-        if BTreeSet::from(theirs) != BTreeSet::from(faces) {
+        if BTreeSet::from(across.faces()) != BTreeSet::from(faces) {
             return Ok(None);
         }
-        let Some(line) = self.planes_line(wx, w, at) else {
+        let old = self.body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+        let Some(line) = self.up_line(&across, Wall::Plane(w), at, old) else {
             return Ok(None);
         };
         let [p0, p1] = planes;
@@ -1763,6 +1903,7 @@ impl Work<'_, '_> {
             second: x,
             between: [x, x],
             lowered: None,
+            pole: None,
             mitre: Some(x),
             high,
             low,
@@ -1857,6 +1998,25 @@ impl Work<'_, '_> {
 
     /// The end `v` of a step where four edges meet (module docs): `others` the three besides
     /// the step edge; `None` where the end is not one this step closes.
+    /// The ruling of the cone `c` in the plane `cut` through its axis, on the side of the
+    /// axis the old vertex `old` is on: from the cone's circle at `v = 0` along `k D + Z`.
+    /// Exact. `None` for a plane not through the axis, or an old vertex over the axis.
+    fn cone_ruling(&self, c: &Cone, cut: (Point3, Vec3), old: Point3) -> Option<(Point3, Vec3)> {
+        let n = *cut.1.normalized()?;
+        let (o, zc) = (c.frame().origin(), *c.frame().z() * c.sense().sign());
+        let reach = c.radius().mm() + (old - o).length();
+        if zc.dot(n).abs() * reach > self.tol || (o - cut.0).dot(n).abs() > self.tol {
+            return None;
+        }
+        let foot = o + zc * (old - o).dot(zc);
+        let off = old - foot;
+        if off.length() <= self.tol {
+            return None;
+        }
+        let radial = *off.normalized()?;
+        Some((o + radial * c.radius().mm(), radial * c.slope() + zc))
+    }
+
     /// How edge `x` leaves its end `v`: its first and second derivatives there as a curve
     /// run out of `v`; `None` for a closed edge, one not at `v` or with no curve.
     fn leaving(&self, x: EdgeId, v: VertexId) -> Option<[Vec3; 2]> {
@@ -1933,6 +2093,7 @@ impl Work<'_, '_> {
                 second,
                 between: [second, mid],
                 lowered: None,
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -1944,6 +2105,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, mid],
                 lowered: Some(mid),
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2038,6 +2200,14 @@ impl Work<'_, '_> {
                 let axis = (c.frame().origin(), *c.frame().z());
                 self.wall_ruling(axis, c.radius().mm(), w, planes, old)
             }
+            // Or one cone split along a ruling, a plane wall through its axis: the wall meets
+            // it in the ruling on the old vertex's side of the axis.
+            (_, _, Surface::Cone(c), Surface::Cone(d)) if self.one_cone(c, d) => {
+                let Wall::Plane(w) = wall else {
+                    return Ok(None);
+                };
+                self.cone_ruling(c, w, old)
+            }
             _ => return Ok(None),
         };
         let Some(line) = line else {
@@ -2078,6 +2248,7 @@ impl Work<'_, '_> {
                 second,
                 between: [second, mid],
                 lowered: None,
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2089,6 +2260,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, mid],
                 lowered: Some(mid),
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2122,6 +2294,9 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
             if let Some(m) = x.lowered {
                 rewire(draft, x.v, w, Some(m))?;
             }
+            if let Some(p) = x.pole {
+                split_pole(draft, p, w, s.faces[0], s.edge)?;
+            }
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
             mitres.insert(x.v, (w, up));
@@ -2132,6 +2307,59 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
         walls.push(build_one(draft, s, &mitres)?);
     }
     Ok(walls)
+}
+
+/// At a mitre's vertex that is a pole (a sphere's meridians meeting there, PF2018 for
+/// spheres), its collapsed edge `old`: it stays at the vertex (moved with the first face,
+/// `keep`) for that face, and the other faces' uses and fins go to a new collapsed edge at the
+/// new vertex `w`, their pole staying put.
+fn split_pole(
+    draft: &mut Draft,
+    old: EdgeId,
+    w: VertexId,
+    keep: FaceId,
+    edge: EdgeId,
+) -> Result<(), LocalError> {
+    let others: Vec<FaceId> = draft
+        .edge(old)
+        .ok_or_else(|| absent(old.into()))?
+        .fins()
+        .map(|f| f.face)
+        .filter(|&f| f != keep)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [w, w]))?;
+    draft
+        .derive(pole, Origin::Edge(old))
+        .map_err(|_| absent(edge.into()))?;
+    let mut moved = Vec::new();
+    draft
+        .adjacency_mut(old)
+        .ok_or_else(|| absent(old.into()))?
+        .fins
+        .retain(|f| {
+            let goes = others.contains(&f.face);
+            if goes {
+                moved.push(*f);
+            }
+            !goes
+        });
+    draft
+        .adjacency_mut(pole)
+        .ok_or_else(|| absent(pole.into()))?
+        .fins
+        .extend(moved);
+    for &f in &others {
+        let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
+        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+            if u.edge == old {
+                u.edge = pole;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each mitre end's vertex, with the new vertex and the edge up the end there.
@@ -2477,6 +2705,10 @@ fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Surface, Local
     // plane annulus sector between them, facing the loop's normal.
     if let [Curve::Circle(h), Curve::Circle(l)] = &r.curves
         && h.radius() != l.radius()
+        && (l.frame().origin() - h.frame().origin())
+            .dot(*h.frame().z())
+            .abs()
+            <= f64::EPSILON * (1.0 + h.radius().mm())
     {
         let z = *h.frame().z();
         let z = if normal.dot(z) >= 0.0 { z } else { -z };
@@ -2496,6 +2728,29 @@ fn arc_wall(r: &Rails, a: End, s0: Sense, edge: EdgeId) -> Result<Surface, Local
     let mid = high.point(0.5 * (r.low.min() + r.low.max()));
     let seam = foot(mid) - mid;
     let frame = Frame::new(o, z, seam).ok_or_else(|| absent(edge.into()))?;
+    // Coaxial rails at two heights and radii (an arc between pieces of one cone): the cone
+    // through them, facing the loop's normal at the end, its sense flipping the normal with
+    // the half-angle negated to keep the same cone (as a ring's, [`build_ring`]).
+    if let [_, Curve::Circle(low)] = &r.curves {
+        let dh = (low.frame().origin() - o).dot(z);
+        let dr = low.radius().mm() - high.radius().mm();
+        if dh.abs() > f64::EPSILON * (1.0 + high.radius().mm()) && dr != 0.0 {
+            let half = scx_num::fmath::atan(dr / dh);
+            let u = scx_num::fmath::atan2(out.dot(*frame.y()), out.dot(*frame.x()));
+            let cone = Cone::new(frame, high.radius(), half, Sense::Forward)
+                .map_err(LocalDefect::Surface)?;
+            let facing = cone
+                .normal(Point2::new(u, 0.0))
+                .is_some_and(|n| n.dot(normal) > 0.0);
+            let cone = if facing {
+                cone
+            } else {
+                Cone::new(frame, high.radius(), -half, Sense::Reversed)
+                    .map_err(LocalDefect::Surface)?
+            };
+            return Ok(Surface::Cone(cone));
+        }
+    }
     let sense = if out.dot(normal) > 0.0 {
         Sense::Forward
     } else {

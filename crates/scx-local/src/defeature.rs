@@ -34,20 +34,28 @@
 //! patch: either way no material lies between the two, so `filled` and `stood` are empty, as
 //! the pin's open feature B-rep has no volume.
 //!
-//! Not ported: the feature body's own rebuild (`feature_rb_type`: the pin closes the feature
-//! B-rep by its own patch; scx's is the difference of the two bodies, closed by the Boolean);
-//! crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
+//! A feature's own patch (the pin's `ExtendSurface` on the feature B-rep, `ext_surface_rebuild`
+//! with the feature's faces as the neighbours) is built by deleting every other face of the
+//! feature's piece, so the feature's faces run on to close the gap (`own_closed`). It is the
+//! feature's body for [`FeatureBody::Extended`] (left open where the faces do not close the
+//! gap, as the pin leaves its feature B-rep unrebuilt), and with [`Rebuild::FromFeature`] (the
+//! pin's base `FromOtherBrep`) the base is the body less that feature body: refused where the
+//! faces do not close the gap, as the pin's call is. A feature cut in whose own faces close
+//! the gap encloses a hollow ([`DeleteUnsupported::CutInOwnPatch`], not built yet).
+//!
+//! Not ported: per-loop rebuild types and a feature capped by planes under another base patch
+//! (PF1184); crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, Draft, EdgeId, FaceId};
+use scx_brep::{Brep, Draft, EdgeId, FaceId, FinishCause, OrientationCause};
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 
 use scx_boolean::{BooleanError, BooleanOp};
 
-use crate::delete::{DeleteRefusal, Deleted, Rebuild, delete_by};
+use crate::delete::{DeleteRefusal, DeleteUnsupported, Deleted, Rebuild, delete_by};
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::replace::absent;
 
@@ -76,9 +84,15 @@ pub enum FeatureBody {
     #[default]
     FromBase,
     /// Left open, the pin's `None` (an empty patch): the feature's faces enclose nothing, so
-    /// [`Separated::filled`] and [`Separated::stood`] are empty. A feature from an open base
-    /// ([`Rebuild::None`]) is open whatever this says: the base's patch is empty.
+    /// [`Separated::filled`] and [`Separated::stood`] are empty. A feature closed by an open
+    /// base's patch ([`Rebuild::None`] with [`FeatureBody::FromBase`]) is open too: that patch
+    /// is empty.
     Open,
+    /// By the feature's own faces running on past its loops, the pin's `ExtendSurface` on the
+    /// feature B-rep (`ext_surface_rebuild` with the feature's faces as the neighbours):
+    /// `own_closed`. Where they do not close the gap the body is left open, as the pin
+    /// leaves the feature B-rep unrebuilt.
+    Extended,
 }
 
 impl Feature {
@@ -199,8 +213,7 @@ pub fn defeature(
     let mut work = 0_u64;
     for (item, feature) in features.iter().enumerate() {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        let (reach, strict) = reach_of(now, feature);
-        match delete_by(now, &feature.faces, &reach, strict, feature.rebuild, cx) {
+        match off(now, feature, cx) {
             Ok(next) => {
                 work = work.saturating_add(next.report.work);
                 let mut raised = next.report.raised;
@@ -257,20 +270,35 @@ pub struct Separated {
 /// The deletion's, as [`crate::delete_faces`]; [`LocalError::Boolean`] for a Boolean that
 /// does not finish, its cause as it is.
 pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separated, LocalError> {
-    let (reach, strict) = reach_of(body, feature);
-    let base = delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx)?;
-    if feature.rebuild == Rebuild::None || feature.body == FeatureBody::Open {
-        // An open base or feature body encloses nothing (module docs).
-        let empty = || {
-            Draft::new()
-                .finish(cx.doc)
-                .map(|(b, _)| b)
-                .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))
+    let base = off(body, feature, cx)?;
+    let empty = |cx: &mut Cx<'_>| {
+        Draft::new()
+            .finish(cx.doc)
+            .map(|(b, _)| b)
+            .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))
+    };
+    let open_base = feature.rebuild == Rebuild::None && feature.body == FeatureBody::FromBase;
+    if open_base || feature.body == FeatureBody::Open {
+        // An open base's patch, or an open feature body, encloses nothing (module docs).
+        return Ok(Separated {
+            filled: empty(cx)?,
+            stood: empty(cx)?,
+            base,
+        });
+    }
+    if feature.body == FeatureBody::Extended && feature.rebuild != Rebuild::FromFeature {
+        // The feature's own patch, not the base's: its body is what its faces close.
+        let (filled, stood) = match own_closed(body, feature, cx) {
+            Ok(Own::Stood(f)) => (empty(cx)?, f),
+            Ok(Own::CutIn) => return Err(DeleteUnsupported::CutInOwnPatch.into()),
+            // the pin's feature B-rep left unrebuilt: open, no volume
+            Err(LocalError::Refused(_)) => (empty(cx)?, empty(cx)?),
+            Err(e) => return Err(e),
         };
         return Ok(Separated {
-            filled: empty()?,
-            stood: empty()?,
             base,
+            filled,
+            stood,
         });
     }
     let filled = less(&base.body, body, cx)?;
@@ -280,6 +308,99 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
         filled,
         stood,
     })
+}
+
+/// `feature` taken off `body`: its gap closed by [`delete_by`] as its [`Rebuild`] says, or for
+/// [`Rebuild::FromFeature`] by the feature's own patch (`own_closed`): the body less the
+/// feature's own body, which the feature stood out with.
+fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError> {
+    if feature.rebuild != Rebuild::FromFeature {
+        let (reach, strict) = reach_of(body, feature);
+        return delete_by(body, &feature.faces, &reach, strict, feature.rebuild, cx);
+    }
+    let own = match own_closed(body, feature, cx)? {
+        Own::Stood(own) => own,
+        Own::CutIn => return Err(DeleteUnsupported::CutInOwnPatch.into()),
+    };
+    match scx_boolean::boolean(body, &own, BooleanOp::Subtract, cx) {
+        Ok(done) => Ok(Done::new(
+            done.body,
+            done.changes,
+            Report::new(
+                done.report.warnings,
+                Vec::new(),
+                done.report.raised,
+                done.report.work,
+            ),
+        )),
+        Err(BooleanError::Cancelled) => Err(LocalError::Stopped),
+        Err(e) => Err(LocalError::Boolean(e)),
+    }
+}
+
+/// A feature's own body closed by its own faces (`own_closed`).
+enum Own {
+    /// The material the feature stood out with, closed by its faces run on.
+    Stood(Brep),
+    /// The faces run on close a gap on the side they face away from: the feature was cut in,
+    /// and its body is a hollow, not yet built (the pin's feature B-rep of a cut-in feature).
+    CutIn,
+}
+
+/// `feature`'s own body closed by its faces running on past its loops: the pin's
+/// `ext_surface_rebuild` on the feature B-rep, whose gap neighbours are the feature's faces.
+/// Here every other face of the feature's piece of `body` is deleted ([`delete_by`],
+/// [`Rebuild::Extend`]), so the feature's faces are the neighbours that close the gap; the
+/// reach is the feature's, or the pin's automatic distance (`feat_ext_dist`) over the same
+/// loops. The finish reads the side the closure encloses: an inward shell is
+/// [`Own::CutIn`].
+///
+/// # Errors
+///
+/// The deletion's: a refusal where the faces do not close the gap (the pin's "do not
+/// enclose it").
+fn own_closed(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Own, LocalError> {
+    let rest = rest_of(body, &feature.faces)?;
+    let mut reach = BTreeMap::new();
+    let strict = feature.reach.is_some();
+    let r = match feature.reach {
+        Some(r) => Some(r),
+        None => loop_box(body, &feature.faces).map(|b| Length::from_mm(2.0 * b.max_length())),
+    };
+    if let Some(r) = r {
+        reach = neighbours(body, &rest, r);
+    }
+    match delete_by(body, &rest, &reach, strict, Rebuild::Extend, cx) {
+        Ok(done) => Ok(Own::Stood(done.body)),
+        Err(LocalError::Defect(LocalDefect::Finish(FinishCause::Orientation(
+            OrientationCause::Inward { .. },
+        )))) => Ok(Own::CutIn),
+        Err(e) => Err(e),
+    }
+}
+
+/// The faces of `faces`' piece of `body` (those reached from them across edges) not among
+/// them; [`LocalRefusal::NoFace`] for a face not in `body`.
+fn rest_of(body: &Brep, faces: &[FaceId]) -> Result<Vec<FaceId>, LocalError> {
+    if let Some(&f) = faces.iter().find(|&&f| body.face(f).is_none()) {
+        return Err(LocalRefusal::NoFace(f).into());
+    }
+    let mine: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut reached = mine.clone();
+    let mut todo: Vec<FaceId> = faces.to_vec();
+    while let Some(f) = todo.pop() {
+        let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+        for u in face.uses() {
+            let e = u.record().edge;
+            let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
+            for fin in edge.fins() {
+                if reached.insert(fin.face) {
+                    todo.push(fin.face);
+                }
+            }
+        }
+    }
+    Ok(reached.difference(&mine).copied().collect())
 }
 
 /// `a` less `b`.
@@ -299,14 +420,22 @@ fn reach_of(body: &Brep, feature: &Feature) -> (BTreeMap<FaceId, Length>, bool) 
     if let Some(r) = feature.reach {
         return (neighbours(body, &feature.faces, r), true);
     }
+    let reach = loop_box(body, &feature.faces).map_or_else(BTreeMap::new, |b| {
+        neighbours(body, &feature.faces, Length::from_mm(2.0 * b.max_length()))
+    });
+    (reach, false)
+}
+
+/// The box of the edges `faces` share with the faces left, their loops.
+fn loop_box(body: &Brep, faces: &[FaceId]) -> Option<Extent3d> {
     let mut loop_box: Option<Extent3d> = None;
-    for &f in &feature.faces {
+    for &f in faces {
         let Some(face) = body.face(f) else { continue };
         for u in face.uses() {
             let Some(edge) = body.edge(u.record().edge) else {
                 continue;
             };
-            if edge.fins().all(|fin| feature.faces.contains(&fin.face)) {
+            if edge.fins().all(|fin| faces.contains(&fin.face)) {
                 continue;
             }
             if let Some(b) = edge.bounding_box() {
@@ -314,10 +443,7 @@ fn reach_of(body: &Brep, feature: &Feature) -> (BTreeMap<FaceId, Length>, bool) 
             }
         }
     }
-    let reach = loop_box.map_or_else(BTreeMap::new, |b| {
-        neighbours(body, &feature.faces, Length::from_mm(2.0 * b.max_length()))
-    });
-    (reach, false)
+    loop_box
 }
 
 /// Each face sharing an edge with `faces` and not among them, with `reach`.

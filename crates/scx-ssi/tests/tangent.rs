@@ -1031,3 +1031,60 @@ fn a_wall_touching_a_cylinder_to_the_fourth_order_is_a_contact_to_the_resolution
         );
     }
 }
+
+/// Row PF2036: the walls `x = 10 - y^2 / 20 + c y^3` (an order-3 crossing) and `x = 10 - y^2
+/// / 20 - y^4 / 8000 + c y^5` (order 5) extruded along the cylinder r 10's axis go to the
+/// closed extrusion route. The truth is the line x = 10, y = 0, where the normals are
+/// parallel: one tangent line, 20 long. The route's root of the distance alone stood
+/// anywhere where `c y^3` is below the rounding (2.6e-5 off, `Transversal`); the pin's
+/// (303f928276) is `Tangent` up to 7e-5 off, and twice in one order
+/// (`bug:odd-order-crossing-line-off-and-doubled`). The cubic with `c < 0` falls through to
+/// the field path (a near piece of the profile stands apart from the band, the route's
+/// loose bound) and is traced there; the quintic with `c < 0` is refused there, so it is
+/// not asked here.
+#[test]
+fn a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line() {
+    let c = bar();
+    for (name, a) in [
+        ("cubic", vec![0.0, 0.0, -0.05, 0.01]),
+        ("cubic -", vec![0.0, 0.0, -0.05, -0.01]),
+        ("quintic", vec![0.0, 0.0, -0.05, 0.0, -1.0 / 8000.0, 0.01]),
+    ] {
+        let flat = vec![0.0; a.len()];
+        let w = wall_of(&a, &flat, 0.0);
+        for (order, f) in [
+            ("wall first", (name, (&w.0, w.1), (&c.surface, c.extent))),
+            (
+                "cylinder first",
+                (name, (&c.surface, c.extent), (&w.0, w.1)),
+            ),
+        ] {
+            let (r, _) = ask(&f);
+            let Ok(Answer::Closed(Intersection::Pieces { curves, points })) = &r else {
+                let r = r.map(|a| match a {
+                    Answer::Traced(t) => t.branches,
+                    other @ Answer::Closed(_) => panic!("{name}: {other:?}"),
+                });
+                on_the_line(name, &r);
+                continue;
+            };
+            let [curve] = curves.as_slice() else {
+                panic!("{name} {order}: {curves:?}")
+            };
+            assert!(points.is_empty(), "{name} {order}: {points:?}");
+            assert_eq!(curve.contact, Contact::Tangent, "{name} {order}");
+            assert!(
+                (curve.span.max() - curve.span.min() - 20.0).abs() <= 1e-9,
+                "{name} {order}: {:?}",
+                curve.span
+            );
+            for t in [curve.span.min(), curve.span.max()] {
+                let q = curve.curve.point(t);
+                assert!(
+                    (q.x - 10.0).abs() <= 1e-12 && q.y.abs() <= 1e-12,
+                    "{name} {order}: {q:?}"
+                );
+            }
+        }
+    }
+}

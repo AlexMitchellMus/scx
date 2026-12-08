@@ -910,16 +910,17 @@ impl Patch {
 
 /// The hull of `span(i, j)` (a span's range of `(z0 - z) (x_u y_v - x_v y_u)`, [`span_g`])
 /// over the knot spans of `n` that the box `[u] x [v]` meets. `None` where the box reaches
-/// past the knots, meets more than [`MAX_PATCHES`] spans, or a span's range cannot be read.
+/// past the knots, meets more than `cap` spans, or a span's range cannot be read.
 fn net_range(
     n: &NurbsSurface<3>,
     u: Ivl,
     v: Ivl,
+    cap: usize,
     mut span: impl FnMut(usize, usize) -> Option<Ivl>,
 ) -> Option<Ivl> {
     let su = spans_over(n.knot_vector(ParamAxis::U), u)?;
     let sv = spans_over(n.knot_vector(ParamAxis::V), v)?;
-    if su.len() * sv.len() > MAX_PATCHES {
+    if su.len() * sv.len() > cap {
         return None;
     }
     let mut out: Option<Ivl> = None;
@@ -1572,7 +1573,10 @@ impl<'a> Engine<'a, '_> {
     /// value over `[base, v(t)]`, so it lies in `(t1 - t0) u' (v - base) g` with `u'` and `v`
     /// the trim's enclosures over the column and `g` the hull of the knot spans' ranges the
     /// column's box meets ([`net_range`], [`span_g`]), as [`Engine::slivers`] reads its parts.
-    /// `None` off a net, past the knots, over more than [`MAX_PATCHES`] spans, or not finite.
+    /// Every span the box meets is read, however many (row PF2039): a column of a dense net
+    /// (a 128 x 128 span fill) is one cell, its spans' ranges each read once and kept, where
+    /// laying its span cells at the start would pass [`CELL_BUDGET`] on a few such faces.
+    /// `None` off a net, past the knots, or not finite.
     fn column_bound(&mut self, face: usize, piece: usize, t0: f64, t1: f64) -> Option<Ivl> {
         let f = self.set.faces.get(face)?;
         let net = patch::net_of(f.face.surface())?;
@@ -1583,7 +1587,7 @@ impl<'a> Engine<'a, '_> {
         let du = c.get(1)?[0];
         let rise = v - Ivl::from(base);
         let spans = &mut self.spans;
-        let g = net_range(net, u, v.hull(Ivl::from(base)), |i, j| {
+        let g = net_range(net, u, v.hull(Ivl::from(base)), usize::MAX, |i, j| {
             *spans
                 .entry((face, i, j))
                 .or_insert_with(|| span_g(net, i, j, flux))
@@ -1958,7 +1962,7 @@ impl<'a> Engine<'a, '_> {
             };
             let (va, vb) = (at(ends.0), at(ends.1));
             let spans = &mut self.spans;
-            let g = net_range(net, uq, span_range(va, vb, s0, s1), |i, j| {
+            let g = net_range(net, uq, span_range(va, vb, s0, s1), MAX_PATCHES, |i, j| {
                 *spans
                     .entry((face, i, j))
                     .or_insert_with(|| span_g(net, i, j, flux))
@@ -3607,6 +3611,11 @@ mod tests {
 
     /// The seed-0 block with its top face a bumped cubic net of 6 x 6 knot spans.
     fn bumped_block() -> Brep {
+        bumped_block_of(6)
+    }
+
+    /// [`bumped_block`] with `spans` knot spans each way on its top.
+    fn bumped_block_of(spans: u32) -> Brep {
         use scx_nurbs_surface::Net;
         use std::sync::Arc;
         let doc = scx_brep::Document::default();
@@ -3629,7 +3638,6 @@ mod tests {
             .cross(at(0.0, 1.0) - at(0.0, 0.0))
             .normalized()
             .unwrap();
-        let spans = 6;
         let unit: Vec<f64> = {
             let mut k = vec![0.0; 4];
             k.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
@@ -3665,6 +3673,68 @@ mod tests {
         .unwrap();
         rec.surface = Surface::Nurbs(Arc::new(net));
         d.finish(&doc).map_err(|u| u.cause).unwrap().0
+    }
+
+    /// PF2039: a net face whose columns each meet more than [`MAX_PATCHES`] knot spans (100
+    /// each way) still starts as one column cell each, not as its span cells, and each
+    /// column's bound holds its span cells; the sign is decided, and holds the volume.
+    #[test]
+    fn a_column_over_many_spans_is_one_cell() {
+        let b = bumped_block_of(100);
+        let faces = body_weights(&b);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let spans = build(
+            prepare(&faces, Nets::Refused, false).unwrap(),
+            Meter::new(&mut budget, &stop),
+            Start::Spans,
+        )
+        .unwrap()
+        .cells
+        .len();
+        let mut e = build(
+            prepare(&faces, Nets::Refused, false).unwrap(),
+            Meter::new(&mut budget, &stop),
+            Start::Columns,
+        )
+        .unwrap();
+        let columns: Vec<Cell> = e
+            .cells
+            .iter()
+            .copied()
+            .filter(|c| matches!(c.kind, Kind::Column { .. }))
+            .collect();
+        assert!(
+            !columns.is_empty() && e.cells.len() * 10 < spans,
+            "{} {} {spans}",
+            columns.len(),
+            e.cells.len()
+        );
+        for c in columns {
+            let Kind::Column { face, piece } = c.kind else {
+                unreachable!()
+            };
+            let cells = e.column_cells(face, piece, c.t0, c.t1, 0).unwrap();
+            let sum = cells.iter().fold(Ivl::from(0.0), |a, x| a + x.value);
+            assert!(
+                sum.lo <= c.value.hi && c.value.lo <= sum.hi,
+                "column {face} {piece}: {:?} against its spans' {sum:?}",
+                c.value
+            );
+        }
+        let w = enclose_volume(&b, 1e-6, &mut budget, &stop).unwrap();
+        let shell = b
+            .regions()
+            .find(|r| r.is_solid())
+            .unwrap()
+            .shells()
+            .next()
+            .unwrap()
+            .id();
+        let sign = volume_signed(&b, shell, &mut Scratch::new(), &mut budget, &stop).unwrap();
+        assert!(
+            w.lo > 0.0 && sign.lo > 0.0 && sign.lo <= w.lo && w.hi <= sign.hi,
+            "{sign:?} against {w:?}"
+        );
     }
 
     /// SD143: a sign laid by [`Start::Columns`] starts a net face's columns as one cell each,
@@ -4318,9 +4388,13 @@ mod tests {
         assert_eq!(spans_over(ku, Ivl::new(0.1, 0.2)), Some(vec![2]));
         assert_eq!(spans_over(ku, Ivl::new(0.9, 1.0 + 1e-12)), None);
         let flux = Flux::z(0.2);
-        let both = net_range(&n, Ivl::new(0.49, 0.51), Ivl::new(0.0, 1.0), |i, j| {
-            span_g(&n, i, j, flux)
-        })
+        let both = net_range(
+            &n,
+            Ivl::new(0.49, 0.51),
+            Ivl::new(0.0, 1.0),
+            MAX_PATCHES,
+            |i, j| span_g(&n, i, j, flux),
+        )
         .unwrap();
         let one = span_g(&n, 2, 1, flux)
             .unwrap()
