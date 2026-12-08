@@ -1459,7 +1459,9 @@ impl<'a> Search<'a> {
     /// A tight box about the foot in `y` of the point at `t`, from `hint`.
     ///
     /// Three boxes, in a fixed order, each holding the foot the caller proved in `y`: the box
-    /// about Newton's foot where it lies in `y`, then `y` itself tightened
+    /// about Newton's foot met with `y` (a `y` narrower than that box across a side the feet
+    /// lie on, as a curve level with a wall's top edge has, keeps the box; row PF2009), then
+    /// `y` itself tightened
     /// ([`Self::foot_tight`]), then the hull of the two. Where the curve's feet run along a
     /// parameter line, `y` is as narrow there as its rounding and no proof closes inside it,
     /// which the hull is for. Refinement, not a retry (rf2 ruling, 12-05):
@@ -1478,7 +1480,7 @@ impl<'a> Search<'a> {
             })
         });
         about
-            .filter(|b| within(b, &y))
+            .and_then(|b| held_in(b, y))
             .and_then(|b| self.foot_over(job, b, ts))
             .or_else(|| self.foot_tight(job, y, ts))
             .or_else(|| {
@@ -1486,6 +1488,36 @@ impl<'a> Search<'a> {
                 let k = self.foot_over(job, [bu.hull(yu), bv.hull(yv)], ts)?;
                 held_in(k, y)
             })
+    }
+
+    /// A tighter box than `k` holding the one foot in `k` of every `t` in `ts`, for a piece
+    /// whose foot box reaches past the patch's clip (row PF2009): the hull of the proved feet
+    /// of `ts`'s ends and middle ([`Self::foot_at`]), grown each way by half its own width and
+    /// met with `k`, proved by [`Self::foot_tight`]. `None` where any step proves nothing.
+    ///
+    /// A box proved over a wide `y` keeps most of that width when the operator contracts
+    /// slowly there (a curve along the patch's top edge whose foot box spans half the patch
+    /// across it: the image shrinks by about a tenth a step and the tightening stops), so
+    /// `delta` over the piece is as wide as the patch, the piece is never far nor near, and
+    /// a stretch within `tol` along the edge is cut to the floor until [`ALONG_PIECES`]. The
+    /// box only narrows where the foot lies: the same certified Krawczyk test, with no looser
+    /// terms, over a box inside `k`, which holds the piece's one foot (rf2 ruling, 12-05:
+    /// refinement, not a retry; one box, stated up front).
+    fn foot_along(&self, job: &Job, k: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
+        let hint = k.map(Ivl::mid);
+        let [a, b, c] = [ts.lo, ts.mid(), ts.hi].map(|t| self.foot_at(job, k, t, hint));
+        let feet = [a?, b?, c?];
+        let side = |i: usize| -> Option<Ivl> {
+            let (lo, hi) = feet
+                .iter()
+                .try_fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), f| {
+                    f.get(i).map(|x| (lo.min(x.lo), hi.max(x.hi)))
+                })?;
+            let pad = 0.5 * (hi - lo);
+            Some(Ivl::new(lo - pad, hi + pad))
+        };
+        let box_ = held_in([side(0)?, side(1)?], k)?;
+        self.foot_tight(job, box_, ts)
     }
 
     /// Newton's foot of the curve's point at `t` on the patch's polynomial, from `hint`.
@@ -1946,6 +1978,15 @@ impl<'a> Search<'a> {
                 stack.push((hi, y));
                 stack.push((lo, y));
                 continue;
+            };
+            // perf: three feet and one more proof per piece whose foot box leaves the clip
+            // (the nurbs_hits tests +2.9% instructions, up to 1.9x on a 23M-unit line along
+            // a straight side; row PF2009). Where the narrower box proves nothing, the piece
+            // keeps the box already proved: no other route is taken.
+            let k = if within(&k, &job.clip) {
+                k
+            } else {
+                self.foot_along(job, k, t).unwrap_or(k)
             };
             // the one foot over `t` lies in `k`: a sub-piece searches only
             // the box around it, not the whole of `y`
