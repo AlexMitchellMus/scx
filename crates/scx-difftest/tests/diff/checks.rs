@@ -98,52 +98,7 @@ const KNOWN: &[Known] = &[
         row: "PF2120",
     },
     Known {
-        case: "fillets:18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
         case: "fillets:18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
-        case: "fillets:18823-chamfer-slot-wall-edge-running-on-into-a-round#3",
         kinds: "CurveShape:Kink",
         row: "PF2117",
     },
