@@ -157,7 +157,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use super::loops::{Critical, Seed};
@@ -2260,6 +2260,8 @@ impl March<'_, '_> {
             verts.push(v);
             last_h = Some(h);
         }
+        // A start on a crease reads the piece the curve heads into (row PF2261).
+        st = self.headed(&st, sign);
         let fr0 = frame(&st).ok_or_else(|| stalled(st.p, last_h.unwrap_or(0.0)))?;
         verts.push(Self::vert(&st, &fr0, sign));
         let mut run_start = start;
@@ -2339,22 +2341,37 @@ impl March<'_, '_> {
                 }
                 h = 0.5 * dist;
             }
+            // A crease ahead where the curve turns (the pin's `corner_at_stall`, #26561): the
+            // step ends on the knot line, and the walk goes on from the same point read from
+            // the piece beyond it, one branch with a corner there (`Vert::arrive`). Decided
+            // from the geometry before the step, not after a failed one: no step can cross a
+            // turn wider than `COS_TURN` allows, and the march stalled there before.
+            // perf: a scan of the C0 knot lines per step on a NURBS side (scx-ssi tests/march
+            // +0.03% instructions).
+            let turned = self.corner(&st, &fr, sign, h);
             // One step: a point inside, or the point where the curve leaves an extent.
-            let (next, exit) = loop {
+            let (next, exit) = if let Some((came, _)) = turned {
                 self.budget.charge(1)?;
                 self.stop.check()?;
                 self.tries += 1;
-                if self.tries > MAX_MARCH_TRIES {
-                    return Err(stalled(st.p, h));
-                }
-                if h.partial_cmp(&self.res)
-                    .is_none_or(core::cmp::Ordering::is_lt)
-                {
-                    return Err(stalled(st.p, h));
-                }
-                match self.step(&st, &fr, sign, h) {
-                    Some(r) if !self.seed_beside(&st, &fr, &r.0, sign) => break r,
-                    _ => h *= 0.5,
+                (came, None)
+            } else {
+                loop {
+                    self.budget.charge(1)?;
+                    self.stop.check()?;
+                    self.tries += 1;
+                    if self.tries > MAX_MARCH_TRIES {
+                        return Err(stalled(st.p, h));
+                    }
+                    if h.partial_cmp(&self.res)
+                        .is_none_or(core::cmp::Ordering::is_lt)
+                    {
+                        return Err(stalled(st.p, h));
+                    }
+                    match self.step(&st, &fr, sign, h) {
+                        Some(r) if !self.seed_beside(&st, &fr, &r.0, sign) => break r,
+                        _ => h *= 0.5,
+                    }
                 }
             };
             // A step that lands within a touch end's reach has arrived: the arc ends on it,
@@ -2527,10 +2544,177 @@ impl March<'_, '_> {
                     return Ok(runs);
                 }
             }
-            st = next;
+            st = turned.map_or(next, |(_, goes)| goes);
             last_h = Some(h);
             steps += 1;
         }
+    }
+
+    /// `st` read from the side of each surface's pieces the curve heads into, along `sign`
+    /// times its tangent, where `st` lies on a crease ([`Self::creases_at`]): the first of the
+    /// readings (the piece above before the one below, on each line in turn) whose tangent's uv
+    /// velocity leaves each line into the piece it reads. Elsewhere, or where no reading
+    /// does (the curve runs along the line), `st` as it is.
+    fn headed(&self, st: &State, sign: f64) -> State {
+        let on = self.creases_at(&st.uv);
+        if on.is_empty() {
+            return *st;
+        }
+        let [ua, ub] = st.uv;
+        let base = [self.side(0).sides_at(ua), self.side(1).sides_at(ub)];
+        let below = |pick: u32, bit: usize| (pick >> bit) & 1 == 1;
+        for pick in 0..(1_u32 << on.len()) {
+            let mut sides = base;
+            for (bit, &(k, axis)) in on.iter().enumerate() {
+                if let Some(s) = sides.get_mut(k).and_then(|s| s.get_mut(axis)) {
+                    *s = if below(pick, bit) {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                }
+            }
+            let Some(cand) = self.state_from(st.uv, sides) else {
+                continue;
+            };
+            let Some(fr) = frame(&cand) else { continue };
+            let heads = on.iter().enumerate().all(|(bit, &(k, axis))| {
+                let w = fr
+                    .vel
+                    .get(k)
+                    .map_or(0.0, |v| if axis == 0 { v.x } else { v.y })
+                    * sign;
+                if below(pick, bit) { w < 0.0 } else { w > 0.0 }
+            });
+            if heads {
+                return cand;
+            }
+        }
+        *st
+    }
+
+    /// The point at `uv` with each surface read from the pieces `sides` names.
+    fn state_from(&self, uv: [Point2; 2], sides: [[Approach; 2]; 2]) -> Option<State> {
+        let [ua, ub] = uv;
+        let [sa, sb] = sides;
+        let ja = self.side(0).eval_from(ua, sa)?;
+        let jb = self.side(1).eval_from(ub, sb)?;
+        Some(State::new(uv, &[ja, jb]))
+    }
+
+    /// Surface `k`'s knot values on `axis` across which it may only be continuous (the
+    /// multiplicity at least the degree), strictly inside its domain and its extent: the
+    /// candidate creases. Empty for a side that is not NURBS.
+    fn knot_lines(&self, k: usize, axis: usize) -> Vec<f64> {
+        let sd = self.side(k);
+        let Surface::Nurbs(n) = sd.s else {
+            return Vec::new();
+        };
+        let kv = n.knot_vector(if axis == 0 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        });
+        let d = kv.domain();
+        let (lo, hi) = (sd.lo(axis).max(d.min()), sd.hi(axis).min(d.max()));
+        kv.breakpoints()
+            .filter(|&(at, mult)| mult >= kv.degree() && at > lo && at < hi)
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// The creases `uv` lies on, as (surface, axis): knot lines ([`Self::knot_lines`])
+    /// across which the surface's first partials jump there ([`Self::jumps`]).
+    fn creases_at(&self, uv: &[Point2; 2]) -> Vec<(usize, usize)> {
+        let mut on = Vec::new();
+        for k in 0..2 {
+            for axis in 0..2 {
+                let x = coord(uv, k, axis);
+                if self.knot_lines(k, axis).contains(&x) && self.jumps(k, axis, *uv) {
+                    on.push((k, axis));
+                }
+            }
+        }
+        on
+    }
+
+    /// The first crease the uv line from `a` to `b` reaches past `a` (up to `b`): surface,
+    /// axis, the line's value and the fraction along the line.
+    fn crease_between(&self, a: &[Point2; 2], b: &[Point2; 2]) -> Option<(usize, usize, f64, f64)> {
+        let mut best: Option<(usize, usize, f64, f64)> = None;
+        let [ua, ub] = *a;
+        let [pa, pb] = *b;
+        for k in 0..2 {
+            for axis in 0..2 {
+                let (x0, x1) = (coord(a, k, axis), coord(b, k, axis));
+                if x1 == x0 {
+                    continue;
+                }
+                for at in self.knot_lines(k, axis) {
+                    let lam = (at - x0) / (x1 - x0);
+                    if !(lam > 0.0 && lam <= 1.0) || best.is_some_and(|(.., l)| l <= lam) {
+                        continue;
+                    }
+                    let mut uv = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
+                    set_coord(&mut uv, k, axis, at);
+                    if self.jumps(k, axis, uv) {
+                        best = Some((k, axis, at, lam));
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Where the step of `h` from `st` (frame `fr`, along `sign`) reaches a crease
+    /// ([`Self::crease_between`]) at which the curve turns by more than a step may
+    /// (`COS_TURN`), and goes on across it: the point on the line read from the piece `st` lies
+    /// on, and the same point read from the pieces the curve heads into ([`Self::headed`]).
+    /// The point is solved with the line's coordinate held, as an exit on an extent edge is.
+    /// `None` where no crease lies within the step, the point does not solve within the
+    /// step's reach, the curve turns no more than a step may (the step crosses as any other),
+    /// or does not leave the line into the far piece.
+    fn corner(&self, st: &State, fr: &Frame, sign: f64, h: f64) -> Option<(State, State)> {
+        let [va, vb] = fr.vel;
+        let [ua, ub] = st.uv;
+        let pred = [ua + va * (h * sign), ub + vb * (h * sign)];
+        let (k, axis, at, lam) = self.crease_between(&st.uv, &pred)?;
+        let [pa, pb] = pred;
+        let guess = [ua + (pa - ua) * lam, ub + (pb - ub) * lam];
+        let Corr::Done(on) = self.correct(guess, Fix::Edge { k, axis, at }) else {
+            return None;
+        };
+        let from = if coord(&st.uv, k, axis) < at {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let [oa, ob] = on.uv;
+        let mut sides = [self.side(0).sides_at(oa), self.side(1).sides_at(ob)];
+        if let Some(s) = sides.get_mut(k).and_then(|s| s.get_mut(axis)) {
+            *s = from;
+        }
+        let came = self.state_from(on.uv, sides)?;
+        let cfr = frame(&came)?;
+        let goes = self.headed(&on, sign);
+        let gfr = frame(&goes)?;
+        let w = gfr
+            .vel
+            .get(k)
+            .map_or(0.0, |v| if axis == 0 { v.x } else { v.y })
+            * sign;
+        let across = if from == Approach::Below {
+            w > 0.0
+        } else {
+            w < 0.0
+        };
+        let d = came.p - st.p;
+        let ok = across
+            && gfr.t.dot(cfr.t) < COS_TURN
+            && d.length() <= 2.0 * h
+            && d.dot(fr.t * sign) > 0.0
+            && self.inside(&came.uv);
+        ok.then_some((came, goes))
     }
 
     /// The corner seed an arc that leaves surface `k`'s extent across `axis` at `e`, with
