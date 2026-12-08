@@ -2378,6 +2378,46 @@ impl Procedural {
         crate::to_nurbs::restrict(&n, over)
     }
 
+    /// A NURBS image of the definition over `over`, in the same uv, and the certified bound of
+    /// its gap from the definition at the same uv: the exact image ([`Procedural::to_nurbs`])
+    /// at bound 0 where there is one; for a drafted wall, its cubic fit over `over` alone
+    /// aimed at `within` (row `PF2045`: a corner patch on the wall reads its partials along a
+    /// side, which the whole wall's net, aimed at the resolution, holds only to its bound over
+    /// its cells' size).
+    ///
+    /// # Errors
+    ///
+    /// [`Procedural::to_nurbs`]'s, so [`ProceduralError::Inexact`] for a sweep, an in-volume
+    /// surface and an offset; for a drafted wall, [`SurfaceError::OutsideDomain`] for `over`
+    /// past its box, [`SurfaceError::Procedural`] over the fit's refusals, and
+    /// [`ProceduralError::Inexact`] with the bound reached where the certificate stops past
+    /// `within`.
+    pub fn fit_over(
+        &self,
+        over: &Extent2d,
+        within: f64,
+    ) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+        let Definition::DraftWall(w) = &self.def else {
+            return self.to_nurbs(over).map(|n| (n, 0.0));
+        };
+        let have = self.net.domain();
+        for (axis, want, have) in [
+            (ParamAxis::U, over.x_interval(), have.x_interval()),
+            (ParamAxis::V, over.y_interval(), have.y_interval()),
+        ] {
+            let (min, max) = (want.min(), want.max());
+            if !(have.min() <= min && max <= have.max()) {
+                return Err(SurfaceError::OutsideDomain { axis, min, max });
+            }
+        }
+        let (net, bound, ended) =
+            draft::fit_over(w, *over, within).map_err(SurfaceError::Procedural)?;
+        if ended != Ended::Within {
+            return Err(SurfaceError::Procedural(ProceduralError::Inexact { bound }));
+        }
+        Ok((net, bound))
+    }
+
     /// The nearest point of the surface to `p`, placed against `domain` (`None`: the net's
     /// box): the net's foot, and for a sweep (whose net is not exact) that foot polished on
     /// the definition by Newton steps within the net's box, each kept only where it comes
