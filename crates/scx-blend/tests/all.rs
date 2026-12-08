@@ -49,6 +49,7 @@ mod closed_cliff;
 mod closing_on_a_seam;
 mod concave_rim_cliff;
 mod cone_chamfer;
+mod cone_rim_beside_seam;
 mod cone_wall;
 mod consumed;
 mod convex_turn_walls;

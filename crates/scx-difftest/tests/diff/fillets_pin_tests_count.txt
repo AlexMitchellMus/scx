@@ -52,7 +52,7 @@ pt-0812e97cdc637ec3#0 built - pin=built -
 pt-0858ea9f86bf9707#0 built - pin=built -
 pt-085dd3592e7d0eb9#0 built - pin=built -
 pt-08656c40dea68b9b#0 built - pin=built -
-pt-08816c407045d0c7#0 failed - pin=built blend_trim
+pt-08816c407045d0c7#0 built sampled pin=built owed=SideFaceTurn
 pt-088ce3ee5229fc10#0 built - pin=built -
 pt-08a61de7793f8314#0 built - pin=built -
 pt-0949faaf6094a54a#0 built sampled pin=built owed=ScxRetry
@@ -105,7 +105,7 @@ pt-127d6db721637f81#0 setback - pin=built NotPlanar
 pt-128cdf59638d50aa#0 built - pin=built -
 pt-12944424e9925128#0 unsupported - pin=built BL16: blend_unrolled Corner
 pt-12ee861be470f4e1#0 built - pin=built -
-pt-12faf6610de5ecca#0 failed - pin=built blend_trim
+pt-12faf6610de5ecca#0 built sampled pin=built owed=SideFaceTurn
 pt-130e05ba6695fcbb#0 built - pin=built -
 pt-1336caa09a2d8fb3#0 built - pin=built -
 pt-13494bec1c2e4148#0 built - pin=built -
@@ -520,7 +520,7 @@ pt-52942b8decc258f8#0 built sampled pin=built owed=SideFaceTurn
 pt-52e3d8b163a89463#0 built - pin=built -
 pt-52f987ca40c29c53#0 built - pin=built -
 pt-53069cfcdc91f1c9#0 built - pin=built -
-pt-530c9e6df9a9ebb5#0 failed - pin=built blend_trim
+pt-530c9e6df9a9ebb5#0 built sampled pin=built owed=RibTangentEnd
 pt-5328f2c67b58f667#0 built - pin=built -
 pt-533bcb95a680e92f#0 built - pin=built -
 pt-535c0ebe3b8b3b72#0 built - pin=built -
@@ -679,7 +679,7 @@ pt-66197eecf85b9978#0 built truth pin=refused -
 pt-66300e06a28183d2#0 built - pin=built -
 pt-66cbaf1639d3bf45#0 built - pin=built -
 pt-66d7685b28cb15de#0 built - pin=built -
-pt-66e5015f87adf87a#0 failed - pin=built blend_trim
+pt-66e5015f87adf87a#0 built sampled pin=built owed=RibTangentEnd
 pt-67430608837336e5#0 refused - pin=refused blend_too_large
 pt-6764373fd24a18a8#0 built - pin=built -
 pt-676f3d9c3b46ca90#0 built sampled pin=built owed=PinRetry
@@ -731,7 +731,7 @@ pt-6e3aa9ace04cd6d5#0 built - pin=built -
 pt-6e46063a6bb6c956#0 built - pin=built -
 pt-6e5d258e1af3042c#0 built - pin=built -
 pt-6e60bd2851519a4e#0 refused - pin=refused blend_too_large
-pt-6e645a755b397327#0 refused - pin=built blend_too_large
+pt-6e645a755b397327#0 built - pin=built -
 pt-6e66a1b9e7cc757a#0 refused - pin=refused blend_breaks_through
 pt-6e894bd5d3e80804#0 built - pin=built -
 pt-6eadeba5b1b97d2e#0 built sampled pin=built owed=RailMeetings
@@ -935,7 +935,7 @@ pt-8cace4039a399a26#0 built - pin=built -
 pt-8d024e2f5657e09f#0 built - pin=built - differs=1e-4
 pt-8d2b4ab9148ffae9#0 built - pin=built -
 pt-8d47ecfd8f612c0f#0 built - pin=built -
-pt-8d4cd735be913f3f#0 failed - pin=built blend_trim
+pt-8d4cd735be913f3f#0 built sampled pin=built owed=RibTangentEnd
 pt-8d7d8d4e98d8552b#0 unsupported - pin=refused BL12: blend_corner Join(Cliff)
 pt-8d7ecf58cf5a4970#0 built - pin=built -
 pt-8d93a82a4c1a99ea#0 built - pin=built -
@@ -1262,7 +1262,7 @@ pt-bab5ba7e466b1415#0 built sampled pin=built owed=RibTrace
 pt-baba5fd72096d235#0 refused - pin=refused blend_breaks_through
 pt-bac5d6e398b3ce20#0 built sampled pin=built owed=RibTrace
 pt-bac8e6ead49a6121#0 built - pin=built -
-pt-badcaf29a00188c4#0 failed - pin=built blend_trim
+pt-badcaf29a00188c4#0 built sampled pin=built owed=SideFaceTurn
 pt-bb22e7451faf2132#0 built - pin=built -
 pt-bb259223c077cc13#0 built - pin=built -
 pt-bb2d761deeb08922#0 built - pin=built -
@@ -1438,7 +1438,7 @@ pt-d3d552efd42424e6#0 built - pin=built -
 pt-d4054754e9ea163a#0 built - pin=built -
 pt-d41b6662e219d8e2#0 built - pin=built -
 pt-d43f7e3b2bd65d58#0 built - pin=built -
-pt-d4472afa06841416#0 failed - pin=built blend_trim
+pt-d4472afa06841416#0 built sampled pin=built owed=SideFaceTurn
 pt-d47556ba8637743b#0 built - pin=built -
 pt-d490d2d2a975f2e7#0 refused - pin=refused blend_setback_fill
 pt-d493c21795ba0b64#0 built - pin=built -
@@ -1448,7 +1448,7 @@ pt-d5d9932650037cde#0 built - pin=built -
 pt-d5da46607a697618#0 built - pin=built -
 pt-d5fc488fc3d2d2ba#0 built - pin=built -
 pt-d64685953a8c0f13#0 built - pin=built -
-pt-d66b5135e8493222#0 refused - pin=built blend_too_large
+pt-d66b5135e8493222#0 built - pin=built -
 pt-d6dd43addec00565#0 built sampled pin=built owed=RailBand
 pt-d72ff6829290da2e#0 setback - pin=built NotPlanar
 pt-d73f95d060f02de2#0 built - pin=built -
@@ -1545,7 +1545,7 @@ pt-e5748284c62679f6#0 setback - pin=built NotPlanar
 pt-e58f13d23a8affb8#0 refused - pin=refused blend_too_large
 pt-e5926edb5af6563e#0 built sampled pin=built owed=PinRetry
 pt-e595736dfe53bb2d#0 refused - pin=refused plan_trace trace_rolls_past_end (every position of the rolling ball on the edge's faces lies past an end of the edge (at (0.0000000000000004163336342344337, 41.42678590025888, 4.5)): a radius below 1.9406862682775246 has a section between the ends)
-pt-e5ef562dccd715f8#0 failed - pin=built blend_trim
+pt-e5ef562dccd715f8#0 built sampled pin=built owed=SideFaceTurn
 pt-e6611f647c6d8b60#0 built - pin=built -
 pt-e6aecb6f71ea0ee4#0 built - pin=built -
 pt-e6c65d5958312ddd#0 built - pin=built -

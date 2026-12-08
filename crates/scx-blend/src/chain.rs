@@ -1037,22 +1037,31 @@ pub(crate) fn across_seam_vertex(
     e: EdgeId,
     v: VertexId,
 ) -> Result<Option<EdgeId>, TraceError> {
-    Ok(seam_step(body, e, v)?.map(|s| s.next))
+    Ok(seam_step(body, e, v, false)?.map(|s| s.next))
 }
 
-/// One step of a side edge continued across a seam's vertex ([`across_seam_vertex`]).
+/// One step of a side edge continued across a seam's vertex ([`across_seam_vertex`]), or
+/// across a bare vertex a turned seam left ([`side_chain`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SeamStep {
     /// The seam's vertex the step crosses.
     pub at: VertexId,
-    /// The seam that ends there (both its sides on one face).
-    pub seam: EdgeId,
+    /// The seam that ends there (both its sides on one face); `None` at a bare vertex, where
+    /// the seam that split the side edge was turned off it before the blend (row `PF2218`).
+    pub seam: Option<EdgeId>,
     /// The edge that continues the one before it across `at`.
     pub next: EdgeId,
 }
 
-/// [`across_seam_vertex`] with the seam it crosses.
-fn seam_step(body: &Brep, e: EdgeId, v: VertexId) -> Result<Option<SeamStep>, TraceError> {
+/// [`across_seam_vertex`] with the seam it crosses. With `bare`, also the edge that continues
+/// `e` across a vertex that holds only `e` and that edge, between the same two faces, running
+/// on ([`side_chain`]'s steps; row `PF2218`).
+fn seam_step(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    bare: bool,
+) -> Result<Option<SeamStep>, TraceError> {
     let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     if ea.start().id() == ea.end().id() || (ea.start().id() != v && ea.end().id() != v) {
         return Ok(None);
@@ -1073,20 +1082,20 @@ fn seam_step(body: &Brep, e: EdgeId, v: VertexId) -> Result<Option<SeamStep>, Tr
         .map(scx_brep::Edge::id)
         .filter(|&x| x != e)
         .collect();
-    if others.len() != 2 {
-        return Ok(None);
-    }
-    let (mut next, mut seam) = (None, None);
-    for x in others {
-        let one = matches!(faces(x).as_deref(), Some(&[a, b]) if a == b && (a == f || a == g));
-        if one {
-            seam = Some(x);
-        } else {
-            next = Some(x);
+    let (n, seam) = match *others.as_slice() {
+        // a bare vertex: the seam that split the side edge was turned off it (`seam::lift`),
+        // and the join of its two pieces refused (two fitted curves whose ends differ by a
+        // rounding, which an edge with no recorded accuracy cannot take)
+        [n] if bare => (n, None),
+        [x0, x1] => {
+            let one = |x: EdgeId| matches!(faces(x).as_deref(), Some(&[a, b]) if a == b && (a == f || a == g));
+            match (one(x0), one(x1)) {
+                (true, false) => (x1, Some(x0)),
+                (false, true) => (x0, Some(x1)),
+                _ => return Ok(None),
+            }
         }
-    }
-    let (Some(n), Some(seam)) = (next, seam) else {
-        return Ok(None);
+        _ => return Ok(None),
     };
     let en = body.edge(n).ok_or(TraceError::NoEdge { edge: n })?;
     let same = faces(n).is_some_and(|fs| fs.len() == 2 && fs.contains(&f) && fs.contains(&g));
@@ -1103,9 +1112,11 @@ fn seam_step(body: &Brep, e: EdgeId, v: VertexId) -> Result<Option<SeamStep>, Tr
 /// Side edge `e` at a corner's vertex `v` continued from its far end across seams'
 /// vertices ([`across_seam_vertex`]), step by step up to [`SEAM_STEPS`] (the pin's
 /// `side_edge_chain_to`, the fork's 63c7962, as `calc_rail_int_edgeuse` walks it to find a
-/// rail's end past the side edge's far end). Empty where `e` is closed, does not end at
-/// `v`, or its far end is no seam's vertex; the walk stops where it comes back to an edge
-/// it took.
+/// rail's end past the side edge's far end). A bare vertex between two pieces of the side
+/// edge, where a seam turned off before the blend left it (`seam::lift`, row `PF2218`), is
+/// stepped across as the pin steps across that seam's vertex. Empty where `e` is closed,
+/// does not end at `v`, or its far end is no seam's vertex or bare vertex; the walk stops
+/// where it comes back to an edge it took.
 pub(crate) fn side_chain(body: &Brep, e: EdgeId, v: VertexId) -> Result<Vec<SeamStep>, TraceError> {
     let ea = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
     let mut at = match [ea.start().id(), ea.end().id()] {
@@ -1117,7 +1128,7 @@ pub(crate) fn side_chain(body: &Brep, e: EdgeId, v: VertexId) -> Result<Vec<Seam
     let mut steps: Vec<SeamStep> = Vec::new();
     let mut cur = e;
     for _ in 0..SEAM_STEPS {
-        let Some(s) = seam_step(body, cur, at)? else {
+        let Some(s) = seam_step(body, cur, at, true)? else {
             break;
         };
         if s.next == e || steps.iter().any(|t| t.next == s.next) {
@@ -1545,5 +1556,59 @@ mod tests {
         for tilt in [2.0e-9, -2.0e-9, 1.0e-7] {
             assert_eq!(runs_on(&with_top(tilt), line, arc, v), Ok(false), "{tilt}");
         }
+    }
+
+    /// Row `PF2218`: a side edge split by a bare vertex (two pieces between the same two
+    /// faces, nothing else there, as a seam turned off them leaves) is continued across it by
+    /// the side edge's walk ([`side_chain`]), with no seam; the chain's run-on across seams'
+    /// vertices ([`across_seam_vertex`]) does not take it, as the pin's does not. A block's
+    /// corner (three edges, none a seam) is no step.
+    #[test]
+    fn a_side_edge_runs_on_across_a_bare_vertex() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+
+        let doc = Document::default();
+        let made = scx_make::block(
+            &Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap();
+        let body = made.body;
+        // a vertical edge: its ends 10 apart in z
+        let up = body
+            .edges()
+            .find(|e| {
+                let [a, b] = e.ends().map(|v| body.vertex(v).unwrap().point());
+                (a.z - b.z).abs() > 9.0
+            })
+            .unwrap();
+        let (e, [lo, hi]) = (up.id(), up.ends());
+        assert!(side_chain(&body, e, lo).unwrap().is_empty());
+        let EdgeShape::Curve { interval, .. } = up.shape() else {
+            panic!("no curve");
+        };
+        let mut draft = body.edit();
+        let (w, piece) = draft.split_edge(e, interval.mid()).unwrap();
+        let split = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        // the split edge's id keeps one piece; the walk from its far end crosses `w`
+        let (first, other) = if split.edge(e).unwrap().ends().contains(&lo) {
+            (e, piece)
+        } else {
+            (piece, e)
+        };
+        let steps = side_chain(&split, first, lo).unwrap();
+        assert_eq!(
+            steps,
+            vec![SeamStep {
+                at: w,
+                seam: None,
+                next: other,
+            }]
+        );
+        assert_eq!(across_seam_vertex(&split, first, w), Ok(None));
+        assert!(split.edge(other).unwrap().ends().contains(&hi));
     }
 }

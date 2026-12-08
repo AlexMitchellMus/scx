@@ -2932,6 +2932,207 @@ fn a_leg_past_a_rounded_edge_runs_on_over_the_round_between_two_parts() {
     }
 }
 
+/// Every owed kind the call recorded since `mark`, in order.
+fn owed_since(cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Vec<scx_num::cert::Owed> {
+    cx.scratch
+        .take_owed(mark)
+        .into_iter()
+        .map(|o| o.owed)
+        .collect()
+}
+
+/// Whether `q` is in a solid region of `body`.
+fn solid_at(body: &Brep, q: Point3) -> bool {
+    match scx_bodyq::classify_point(body, q, &mut Budget::unlimited(), &Stop::new()).unwrap() {
+        scx_bodyq::PointClass::In(r) => r != scx_brep::RegionId::OUTSIDE,
+        other => panic!("{q:?} {other:?}"),
+    }
+}
+
+/// PF2273 (pin #27217's `carried_beads` over spans): the rounded web's foot welded in two
+/// spans, `[0.1, 0.3]` and `[0.7, 0.9]` of the joint (either way along it, y in [10, 30]
+/// and [70, 90]), legs 6: as the pin, each span's bead is
+/// carried over the round (the foot blend's toes refused off the web's flat side, then the
+/// pin's carry, owed `PinRetry`, RD83), one body of two lumps: the volume is
+/// [`section_over_the_round`] times the spans' length (0.4 of [`LENGTH`]), solid and
+/// Full-check clean, two crowns, three side faces and two end caps per span. A point over
+/// the round inside a span is the bead's, one in the gap between the spans is not, and the
+/// round's material under the chord is not. On one part and between the web and the base as
+/// two parts, turned too; legs of 10 (past the round) stay refused owing nothing; no part
+/// changes.
+#[test]
+fn intermittent_beads_run_on_over_the_round() {
+    let want = section_over_the_round() * 0.4 * LENGTH;
+    let spans = BeadRun::new(&[(0.1, 0.3), (0.7, 0.9)], [BeadEnd::Square; 2]).unwrap();
+    let d = doc();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    let check = |name: &str,
+                 got: Result<Vec<Bead>, BeadsError>,
+                 at: &dyn Fn(f64, f64, f64) -> Point3,
+                 cx: &mut Cx<'_>| {
+        let [bead] = &got.unwrap_or_else(|e| panic!("{name}: {e:?}"))[..] else {
+            panic!("{name}: not one bead")
+        };
+        let body = &bead.done.body;
+        assert_eq!(class(body), Class::Solid, "{name}");
+        assert_eq!(body.lumps().count(), 2, "{name}");
+        let full = scx_check::check(body, cx, Scope::Full).unwrap();
+        assert!(full.is_clean(), "{name}: {full:?}");
+        let v = volume(body);
+        assert!(
+            (v - want).abs() <= 1e-9 * want,
+            "{name}: {v} against {want}"
+        );
+        assert_eq!(bead.faces.crowns.len(), 2, "{name}");
+        assert_eq!(
+            bead.faces.sides.iter().map(Vec::len).sum::<usize>(),
+            6,
+            "{name}"
+        );
+        assert_eq!(bead.faces.ends.len(), 4, "{name}");
+        assert!(solid_at(body, at(44.5, 20.0, 15.2)), "{name}");
+        assert!(solid_at(body, at(44.5, 80.0, 15.2)), "{name}");
+        assert!(!solid_at(body, at(44.5, 50.0, 15.2)), "{name}: the gap");
+        assert!(
+            !solid_at(body, at(45.06, 80.0, 15.5)),
+            "{name}: under the chord"
+        );
+    };
+    // one part
+    let t = union(&slab([0.0; 3], [100.0, LENGTH, 10.0]), &rounded_web());
+    let before = scx_record::encode(&t).unwrap();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mark = cx.scratch.owed_mark();
+    let j = BeadJoint::Edge {
+        part: 0,
+        joint: joint(e, LEG, LEG),
+    };
+    let got = alone(beads(&[&t], &[j], Crown::Flat, &spans, &mut cx));
+    assert_eq!(owed_since(&mut cx, mark), [scx_num::cert::Owed::PinRetry]);
+    check("one part", got, &|x, y, z| Point3::new(x, y, z), &mut cx);
+    let mark = cx.scratch.owed_mark();
+    let past = BeadJoint::Edge {
+        part: 0,
+        joint: joint(e, 10.0, 10.0),
+    };
+    let refused = beads(&[&t], &[past], Crown::Flat, &spans, &mut cx);
+    assert!(
+        matches!(&refused, Err(BeadsError::Joints(f)) if matches!(f[..], [JointFailure {
+            error: BeadError::Refused(BeadRefusal::ToeOffFace { .. } | BeadRefusal::LegPastFace { .. }),
+            ..
+        }])),
+        "{refused:?}"
+    );
+    assert!(owed_since(&mut cx, mark).is_empty());
+    assert_eq!(scx_record::encode(&t).unwrap(), before, "the part changed");
+    // two parts, in place and turned
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let web = turned(&rounded_web(), &turn);
+        let base = turned(&slab([0.0; 3], [100.0, LENGTH, 10.0]), &turn);
+        let side = face_through(&web, at(45.0, 50.0, 12.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(30.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let [p, q] = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+        let j = |l: [f64; 2]| line_joint([0, 1], [side, top], [p.x, p.y, p.z], [q.x, q.y, q.z], l);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let mark = cx.scratch.owed_mark();
+        let got = alone(beads(
+            &[&web, &base],
+            &[j([LEG; 2])],
+            Crown::Flat,
+            &spans,
+            &mut cx,
+        ));
+        assert_eq!(
+            owed_since(&mut cx, mark),
+            [scx_num::cert::Owed::PinRetry],
+            "{name}"
+        );
+        check(name, got, &at, &mut cx);
+        let mark = cx.scratch.owed_mark();
+        let past = beads(
+            &[&web, &base],
+            &[j([10.0, LEG])],
+            Crown::Flat,
+            &spans,
+            &mut cx,
+        );
+        assert!(past.is_err(), "{name}: {:?}", past.map(|_| "beads"));
+        assert!(owed_since(&mut cx, mark).is_empty(), "{name}");
+    }
+}
+
+/// The rounded web with a slot across its top over y in [40, 60], its floor the plane at the
+/// height of the round's point 45 degrees from the side: the round keeps its band from the
+/// side up to there, and its trim now has arcs square to the axis at y = 40 and 60, inside
+/// the joint (and a line at 45 degrees between them).
+fn slotted_rounded_web() -> Brep {
+    let floor = 15.0 + 3.0 * fmath::sin_cos(core::f64::consts::FRAC_PI_4).0;
+    difference(
+        &rounded_web(),
+        &slab([40.0, 40.0, floor], [20.0, 20.0, 5.0]),
+    )
+}
+
+/// Test gap #27217 / PF2151 (`carry::band_held`'s station fallback, Owed 171): on the slotted
+/// rounded web the round's trim has circles inside the joint's length, which the closed form
+/// does not read, so the band from the side to the toe (about 19 degrees round, under the
+/// slot's 45) is read at the pin's stations: the bead is built as on the plain web (the
+/// same volume, solid, Full-check clean) and owes `CarriedRoundSampled`. Over spans that keep
+/// clear of the slot's arcs (`[0.0, 0.3]` and `[0.7, 1.0]`) the closed form reads it and
+/// nothing is owed but the carry's `PinRetry`.
+#[test]
+fn a_round_trimmed_inside_the_joint_is_read_at_stations() {
+    let t = union(
+        &slab([0.0; 3], [100.0, LENGTH, 10.0]),
+        &slotted_rounded_web(),
+    );
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let d = doc();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let j = || BeadJoint::Edge {
+        part: 0,
+        joint: joint(e, LEG, LEG),
+    };
+    let mark = cx.scratch.owed_mark();
+    let got = alone(beads(
+        &[&t],
+        &[j()],
+        Crown::Flat,
+        &BeadRun::whole(),
+        &mut cx,
+    ))
+    .unwrap();
+    assert_eq!(
+        owed_since(&mut cx, mark),
+        [scx_num::cert::Owed::CarriedRoundSampled]
+    );
+    let [bead] = &got[..] else { panic!("{got:?}") };
+    let body = &bead.done.body;
+    assert_eq!(class(body), Class::Solid);
+    let full = scx_check::check(body, &mut cx, Scope::Full).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    let want = section_over_the_round() * LENGTH;
+    let v = volume(body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
+    // spans clear of the slot: the closed form
+    let clear = BeadRun::new(&[(0.0, 0.3), (0.7, 1.0)], [BeadEnd::Square; 2]).unwrap();
+    let mark = cx.scratch.owed_mark();
+    let got = alone(beads(&[&t], &[j()], Crown::Flat, &clear, &mut cx)).unwrap();
+    assert_eq!(owed_since(&mut cx, mark), [scx_num::cert::Owed::PinRetry]);
+    let [bead] = &got[..] else { panic!("{got:?}") };
+    let want = section_over_the_round() * 0.6 * LENGTH;
+    let v = volume(&bead.done.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} against {want}");
+}
+
 #[test]
 fn a_web_inside_its_plate_is_a_tee_and_one_on_its_end_a_corner() {
     // pin #27600: a T where one part's foot ends inside the other's face, either way round;

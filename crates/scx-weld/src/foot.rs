@@ -438,7 +438,7 @@ pub(crate) fn bead_along(
     planar: Planar,
     cuts: &[WallCut],
     carry: [f64; 2],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Bead, BeadError> {
     let zone = cx.doc.resolution().zone();
     let mut budget = cx.budget();
@@ -460,14 +460,64 @@ pub(crate) fn bead_along(
         // the planar bead read the corner
         Planar::Fits => {}
     }
-    joint
-        .check(sagitta, &plan, read, &mut budget, cx)
-        .map_err(|e| joint.ends_at_fit(e, sagitta, &plan, &mut budget, cx))?;
+    if let Err(refused) = joint.check(sagitta, &plan, read, &mut budget, cx) {
+        // a toe off its flat face over a round: carried over it where nothing else shapes
+        // the bead, the pin's retry ([`Joint::carried_after`])
+        if let Some(bead) =
+            joint.carried_after(&refused, (crown, run, carry), legs, &mut budget, cx)?
+        {
+            return Ok(bead);
+        }
+        return Err(joint.ends_at_fit(refused, sagitta, &plan, &mut budget, cx));
+    }
     cx.stop.check()?;
     joint.build_carried(carry, sagitta, &plan, &mut budget, cx)
 }
 
 impl<'a> Joint<'a> {
+    /// After the toes are `refused` off a flat face over a round (an edge break, a bend): the
+    /// bead carried over it ([`carried_between`]) where nothing else shapes it (`(crown, run,
+    /// carry)`: a flat crown, every span square at both ends, no wall cut, not carried past a
+    /// mitre); intermittent spans are carried too, each its own extrusion. `None` where the
+    /// refusal is another or the carry declines: the caller's refusal stands. This is the
+    /// pin's own retry after the foot blend's toes are refused (`beads_together` then
+    /// `carried_beads`, #27217, RD83): recorded owed [`Owed::PinRetry`] where it builds. An
+    /// error of the carry itself is this call's.
+    fn carried_after(
+        &self,
+        refused: &BeadError,
+        (crown, run, carry): (Crown, &BeadRun, [f64; 2]),
+        legs: [Length; 2],
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Bead>, BeadError> {
+        let toe_off = matches!(
+            refused,
+            BeadError::Refused(BeadRefusal::ToeOffFace { .. } | BeadRefusal::LegPastFace { .. })
+        );
+        let plain =
+            crown == Crown::Flat && run.square_ended() && self.cuts.is_empty() && carry == [0.0; 2];
+        let Some(interval) = Extent1d::new(self.lo, self.hi).filter(|_| toe_off && plain) else {
+            return Ok(None);
+        };
+        let into = self.ways_in(budget, cx)?;
+        let [s0, s1] = &self.supports;
+        let bead = carried_between(
+            [s0.body, s1.body],
+            [s0.face, s1.face],
+            legs,
+            into,
+            (self.curve, interval),
+            run.spans(),
+            cx,
+            budget,
+        )?;
+        if bead.is_some() {
+            cx.scratch.owe(Owed::PinRetry, None);
+        }
+        Ok(bead)
+    }
+
     /// [`Joint::build`] with the bead carried `by[0]` past the joint's start and `by[1]` past
     /// its end along its own line (a mitre's, the pin's `FootBlend::carried_past`): the
     /// stations past the joint lie on the same planes (each support's surface, over every
@@ -777,25 +827,12 @@ pub(crate) fn bead_between(
     let plan = joint.plan(run);
     joint.within.clone_from(&plan.within);
     if let Err(refused) = joint.check(sagitta, &plan, true, &mut budget, cx) {
-        // a toe off its flat face over a round (an edge break, a bend): carried over it where
-        // nothing else shapes the bead (a flat crown, a whole run with square ends, no wall
-        // cut, not carried past a mitre); where the carry declines, the refusal. This is the
-        // pin's own retry after the foot blend's toes are refused (`beads_together` then
-        // `carried_beads`, #27217, RD83): recorded owed `Owed::PinRetry` where it builds. An
-        // error of the carry itself is this call's
-        let toe_off = matches!(
-            refused,
-            BeadError::Refused(BeadRefusal::ToeOffFace { .. } | BeadRefusal::LegPastFace { .. })
-        );
-        let plain = crown == Crown::Flat && run.is_whole() && cuts.is_empty() && carry == [0.0; 2];
-        if toe_off && plain {
-            let into = joint.ways_in(&mut budget, cx)?;
-            if let Some(bead) =
-                carried_between(parts, faces, l, into, curve, interval, cx, &mut budget)?
-            {
-                cx.scratch.owe(Owed::PinRetry, None);
-                return Ok(bead);
-            }
+        // a toe off its flat face over a round: carried over it where nothing else shapes
+        // the bead, the pin's retry ([`Joint::carried_after`])
+        if let Some(bead) =
+            joint.carried_after(&refused, (crown, run, carry), l, &mut budget, cx)?
+        {
+            return Ok(bead);
         }
         return Err(joint.ends_at_fit(refused, sagitta, &plan, &mut budget, cx));
     }
@@ -804,18 +841,18 @@ pub(crate) fn bead_between(
 }
 
 /// The bead between `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` along the straight
-/// `curve` over `interval`, a toe carried over the round its flat face runs on into
-/// ([`crate::carry::carried`]), each face's room read in closed form along its way in
-/// `into` ([`crate::carry::side_room`]). `None` where the joint is not straight between two
-/// planes or the carry does not apply.
+/// `curve` over `interval`, over `spans` (fractions of its length), a toe carried over the
+/// round its flat face runs on into ([`crate::carry::carried`]), each face's room read in
+/// closed form along its way in `into` over the spans ([`crate::carry::side_room`]). `None`
+/// where the joint is not straight between two planes or the carry does not apply.
 #[allow(clippy::too_many_arguments)]
 fn carried_between(
     parts: [&Brep; 2],
     faces: [FaceId; 2],
     legs: [Length; 2],
     into: [Vec3; 2],
-    curve: &Curve,
-    interval: Extent1d,
+    (curve, interval): (&Curve, Extent1d),
+    spans: &[BeadSpan],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Bead>, BeadError> {
@@ -827,6 +864,11 @@ fn carried_between(
         return Ok(None);
     };
     let along = along.as_vec();
+    // a straight joint's fractions of its length are fractions along it
+    let places: Vec<[f64; 2]> = spans
+        .iter()
+        .map(|s| [s.from() * len, s.to() * len])
+        .collect();
     let mut sides = Vec::with_capacity(2);
     for ((body, id), (way, leg)) in parts.into_iter().zip(faces).zip(into.into_iter().zip(legs)) {
         let Some(face) = body.face(id) else {
@@ -835,8 +877,9 @@ fn carried_between(
         if !matches!(face.surface(), Surface::Plane(_)) {
             return Ok(None);
         }
-        let ends = (start, along, len);
-        let room = crate::carry::side_room(body, id, ends, (way, leg.mm()), legs, budget, cx)?;
+        let ends = (start, along);
+        let room =
+            crate::carry::side_room(body, id, ends, &places, (way, leg.mm()), legs, budget, cx)?;
         sides.push(crate::carry::CarrySide {
             body,
             face: id,
@@ -848,7 +891,7 @@ fn carried_between(
     let Ok(sides) = <[_; 2]>::try_from(sides) else {
         return Ok(None);
     };
-    crate::carry::carried(sides, start, along, len, cx, budget)
+    crate::carry::carried(sides, start, along, len, &places, cx, budget)
 }
 
 /// Whether `faces[0]` of `parts[0]` and `faces[1]` of `parts[1]` meet along `curve` over

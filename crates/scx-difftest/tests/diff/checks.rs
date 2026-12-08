@@ -304,11 +304,6 @@ const KNOWN: &[Known] = &[
         row: "PF2139",
     },
     Known {
-        case: "fillets_pin_tests:pt-98ed21e074eb3200#0",
-        kinds: "CurveShape:InnerPoles",
-        row: "PF2139",
-    },
-    Known {
         case: "fillets_pin_tests:pt-9972ef444af579b4#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",
