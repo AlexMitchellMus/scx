@@ -2602,6 +2602,12 @@ fn own_capped(
                 }
                 .into());
             }
+            // A sphere's or cone's face round its whole turn, the cycle one of its rims: the
+            // band beyond it runs to the pole or apex and closes there.
+            if let Some(b) = extended::own_pole(work, &along, plan, cx)? {
+                cover = Some(cover.map_or(b, |x| x.union(b)));
+                continue;
+            }
             let b =
                 extended::feature_patch(work, faces, &along, edge, plan, cx)?.ok_or_else(owed)?;
             cover = Some(cover.map_or(b, |x| x.union(b)));
@@ -7372,7 +7378,7 @@ fn apply(
                         let e = match ins {
                             Ins::Old(e) => e,
                             Ins::New(i) => *nth(&new_ids, i)?,
-                            Ins::Pole(_) => return Err(LocalDefect::Boundary.into()),
+                            Ins::Pole(k) => *nth(&pole_ids, k)?,
                         };
                         lp.push(EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)));
                     }
