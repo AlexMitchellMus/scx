@@ -40,7 +40,8 @@ fn net(ku: Vec<f64>, du: usize, kv: Vec<f64>, rows: usize, pts: Vec<[f64; 3]>) -
 /// The sheet `x = 4 t (1 - t) (1 - k v)`, `y = v`, `z = 2 t` over `[0, 1]^2`, `k = 1 - top / 2`:
 /// its sides at `v = 0` and `v = 1` are polynomial quadratics whose `x` turns at `t = 1/2`. At
 /// `top = 1.6` it is tapered along `v` (`k = 1/5`), so that no line of it has its tangent plane
-/// parallel to the plane's; at `top = 2` it is straight, and refuses at its crest (row PF2285).
+/// parallel to the plane's; at `top = 2` it is straight, its crest a line of tangent planes
+/// parallel to the plane's (row PF2285).
 /// And the plane `x = 0.7` as a bilinear net, `y` in `[-1, 2]`, `z` in `[-1, 3]`.
 fn sheet_and_plane(top: f64) -> [(Surface, Extent2d); 2] {
     let sheet = net(
@@ -83,10 +84,10 @@ fn a_quadratic_side_crossing_a_grid_plane_twice_starts_one_branch_at_each() {
 
 /// The straight sheet (`x = 4 t (1 - t)` at every `v`): its crest line `t = 1/2` has its tangent
 /// planes parallel to the plane's, `0.3` from it, so the critical system's roots there are a
-/// line, not points, and the pair is refused `Unresolved` at the crest's end (row PF2285). The
-/// truth is the two lines `x = 0.7` at the roots of `4 t (1 - t) = 0.7`, each one branch.
+/// line, not points: the stalled box's gap is proved above the tolerance, so the pair is split
+/// until the crest's pieces are apart from the plane (row PF2285). The truth is the two lines
+/// `x = 0.7` at the roots of `4 t (1 - t) = 0.7`, each one branch.
 #[test]
-#[ignore = "row PF2285: a crest of parallel tangent planes far from the plane refuses"]
 fn a_straight_quadratic_sheet_crossing_a_grid_plane_is_two_lines() {
     two_branches_on_truth(2.0);
 }

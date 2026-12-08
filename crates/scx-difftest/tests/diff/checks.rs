@@ -294,11 +294,6 @@ const KNOWN: &[Known] = &[
         row: "PF2122",
     },
     Known {
-        case: "fillets:24512-round-end-misses-tangency-by-1e-4-rad#5",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2147",
-    },
-    Known {
         case: "fillets_pin_tests:pt-5b3b0eddc1937785#0",
         kinds: "SurfaceFlaw:NearlySingular",
         row: "PF2122",

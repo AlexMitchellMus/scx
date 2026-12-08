@@ -1701,16 +1701,24 @@ fn runs(
     Ok(result)
 }
 
-/// A crossing run cut off by the field side's extent that lies within the coincidence `tol`
-/// of one point, as a touch there (row PF2111, the depth rule: 04 R73 Q3, a contact within
-/// the coincidence is a touch). Where a curve runs tangent to the extent's side and meets it
-/// at one point, the run inside is where its feet round to inside, `sqrt(eps)` of the
-/// curve's radius long either way, not a curve. Every vertex lies within its bound of the
-/// intersection and every chord within the sag, so every point of the true piece lies
-/// within the vertices' box's diagonal, the largest bound and the sag of the middle vertex;
-/// when that sum is within `tol`, the piece is within the coincidence of that vertex.
+/// A crossing run cut off by the field side's extent that grazes one of its sides and lies
+/// within the coincidence `tol` of one point, as a touch there (row PF2111, the depth rule:
+/// 04 R73 Q3, a contact within the coincidence is a touch). Where a curve runs tangent to the
+/// extent's side and meets it at one point, the run inside is where its feet round to inside,
+/// `sqrt(eps)` of the curve's radius long either way, not a curve. Every vertex lies within
+/// its bound of the intersection and every chord within the sag, so every point of the true
+/// piece lies within the vertices' box's diagonal, the largest bound and the sag of the middle
+/// vertex; when that sum is within `tol`, the piece is within the coincidence of that vertex.
+///
+/// A graze is told from a short real crossing by the side function, not by the run's length
+/// (PF2280): the run must end on the field side's rim on one side only ([`rim_side`]), and no
+/// vertex of it may lie inside that side by more than its own bound ([`off_side`]). A run cut
+/// at two sides clips the extent's corner; a run with a vertex provably inside crosses the
+/// side (the side function is zero at the cut and changes sign across it); either is a curve
+/// the neighbours' pieces end on, kept as a branch however short.
+///
 /// `None` for a closed run, a run ending at a node or a seam, a run with no end on the field
-/// side's rim, or a longer one.
+/// side's rim, a crossing, or a longer one.
 fn rim_touch(
     out: &Out<'_>,
     run: &[Placed],
@@ -1733,6 +1741,15 @@ fn rim_touch(
     if span.is_nan() || span > tol {
         return None;
     }
+    let mut sides = cuts
+        .iter()
+        .zip([run.first()?, run.last()?])
+        .filter(|(c, _)| matches!(c, Cut::RimField))
+        .map(|(_, v)| rim_side(v.q, out.fe));
+    let side = sides.next()?;
+    if sides.any(|s| s != side) || run.iter().any(|v| off_side(out, v, side)) {
+        return None;
+    }
     let mid = run.get(run.len() / 2)?;
     Some(Touch {
         point: mid.p,
@@ -1742,6 +1759,52 @@ fn rim_touch(
             [mid.q, mid.uv]
         },
     })
+}
+
+/// The side of the field side's extent `fe` that `q` is nearest in its parameter: 0 and 1
+/// its `u` sides (least, greatest), 2 and 3 its `v` sides, as [`Out::on_rim`] reads it.
+fn rim_side(q: Point2, fe: &Extent2d) -> usize {
+    [
+        (q.x - fe.x_min()).abs(),
+        (fe.x_max() - q.x).abs(),
+        (q.y - fe.y_min()).abs(),
+        (fe.y_max() - q.y).abs(),
+    ]
+    .into_iter()
+    .enumerate()
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map_or(0, |(k, _)| k)
+}
+
+/// Whether the vertex `v` lies inside the field side's extent, away from its side `side`
+/// ([`rim_side`]'s numbering), by more than its bound: the side function there is positive,
+/// beyond doubt. The distance is the foot's parameter gap to the side times the part of the
+/// across partial normal to the side's (the distance to the side's tangent line, to first
+/// order in that gap, which on a run within the coincidence is below the rounding of the
+/// bound it is compared with); the bound is the vertex's own (its distance to the
+/// intersection, its foot's residual) plus the rounding of its coordinates.
+fn off_side(out: &Out<'_>, v: &Placed, side: usize) -> bool {
+    let e = out.fe;
+    let (u_side, at, toward) = match side {
+        0 => (true, e.x_min(), Approach::Above),
+        1 => (true, e.x_max(), Approach::Below),
+        2 => (false, e.y_min(), Approach::Above),
+        _ => (false, e.y_max(), Approach::Below),
+    };
+    let j = out.fs.jet::<1>(v.q, [toward; 2]);
+    let (du, dv) = (j.get(1, 0), j.get(0, 1));
+    let (Some(across), Some(along)) = (if u_side { (du, dv) } else { (dv, du) }) else {
+        return false;
+    };
+    let aa = along.dot(along);
+    let normal = if aa > 0.0 {
+        across - along * (across.dot(along) / aa)
+    } else {
+        across
+    };
+    let gap = (if u_side { v.q.x } else { v.q.y } - at).abs() * normal.length();
+    let rounding = gamma(16) * v.p.max_dimension().max(1.0);
+    gap > up(up(v.err + v.residual) + rounding)
 }
 
 /// The field side's periods: its domain's, or, for a NURBS side (a fitted form's) whose

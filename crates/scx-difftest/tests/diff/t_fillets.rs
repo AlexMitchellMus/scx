@@ -1865,7 +1865,7 @@ fn fillets_corpus_progress() {
     eprintln!("fillets: {} calls; scx {by:?}; pin {pin_by:?}", rows.len());
     fails.extend(boundaries::settle("fillets"));
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(COUNT_FILE, &count).unwrap();
+        super::bless::write(COUNT_FILE, &count);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
@@ -1949,7 +1949,7 @@ fn pin_tests_fillets_progress() {
     eprintln!("fillets pin tests: {} calls", rows.len());
     let checks = super::checks::settle("fillets_pin_tests");
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(PT_BLESS_FILE, &count).unwrap();
+        super::bless::write(PT_BLESS_FILE, &count);
         return;
     }
     let blessed: BTreeMap<&str, (&str, &str)> = PT_COUNT

@@ -103,6 +103,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::knee::Knee;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, Fin, ShellId, UseProof, VertexId};
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
@@ -749,6 +750,10 @@ pub struct Findings {
     pub class: Class,
     /// The work spent.
     pub spent: Spent,
+    /// The radius readings of tests 13 and 14 passed over as the definition's own knee where
+    /// two faces cross nearly tangent ([`Knee`], PF2147): proved by the edge's certificate and
+    /// the faces' closed forms, not defects. Empty outside [`Scope::Full`] and [`shapes`].
+    pub knees: Vec<Knee>,
 }
 
 impl Findings {
@@ -787,6 +792,7 @@ pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -825,6 +831,7 @@ pub fn faces_cross_new(
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -862,6 +869,7 @@ pub fn faces_cross_except(
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -890,6 +898,7 @@ pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -965,6 +974,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -990,6 +1000,7 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -1012,8 +1023,9 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
     let mut budget = cx.budget();
     let only = (!edges.is_empty()).then_some(edges);
-    let mut list = trims::run_on(body, only, &mut budget, cx.stop)?;
-    let shaped = curves::run_on(body, only, true, &mut budget, cx.stop)?;
+    let mut knees = Vec::new();
+    let mut list = trims::run_on(body, only, &mut knees, &mut budget, cx.stop)?;
+    let shaped = curves::run_on(body, only, true, &mut knees, &mut budget, cx.stop)?;
     list.extend(shaped.list);
     let mut undecided = shaped.undecided;
     list.sort_by_key(gaps::finding_key);
@@ -1025,6 +1037,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         spent: Spent {
             work: budget.used(),
         },
+        knees,
     })
 }
 
@@ -1053,6 +1066,7 @@ pub fn tube_clearance(
         spent: Spent {
             work: budget.used(),
         },
+        knees: Vec::new(),
     })
 }
 
@@ -1112,6 +1126,7 @@ pub fn check_proved(
     undecided.extend(twins.undecided);
     undecided.extend(tubes.undecided);
     undecided.extend(order.undecided);
+    let mut knees = Vec::new();
     if scope == Scope::Full {
         let crossed = cross::run(body, true, &mut budget, cx.stop)?;
         list.extend(crossed.list);
@@ -1119,8 +1134,8 @@ pub fn check_proved(
         let looped = loops::run(body, &mut budget, cx.stop)?;
         list.extend(looped.list);
         undecided.extend(looped.undecided);
-        list.extend(trims::run(body, &mut budget, cx.stop)?);
-        let shaped = curves::run(body, &mut budget, cx.stop)?;
+        list.extend(trims::run(body, &mut knees, &mut budget, cx.stop)?);
+        let shaped = curves::run(body, &mut knees, &mut budget, cx.stop)?;
         list.extend(shaped.list);
         undecided.extend(shaped.undecided);
     }
@@ -1133,5 +1148,6 @@ pub fn check_proved(
         spent: Spent {
             work: budget.used(),
         },
+        knees,
     })
 }

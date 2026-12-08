@@ -1863,7 +1863,7 @@ fn corners(b: Extent3d) -> [Point3; 8] {
 /// A Boolean's changes with each origin naming its tool (operand 1) replaced by what `of`
 /// says that entity stands for, and the tool's coincidences dropped: the edit then names only
 /// the body it edited.
-fn operand_origins(mut c: Changes, of: impl Fn(Entity) -> Vec<Origin>) -> Changes {
+pub(crate) fn operand_origins(mut c: Changes, of: impl Fn(Entity) -> Vec<Origin>) -> Changes {
     let map = |os: &[Origin]| -> Vec<Origin> {
         let mut out: Vec<Origin> = os
             .iter()

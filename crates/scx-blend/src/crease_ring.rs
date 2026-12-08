@@ -111,9 +111,26 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
             _ => None,
         })
         .collect();
-    let [_] = walls.as_slice() else {
+    let [(k, cyl)] = walls.as_slice() else {
         return None;
     };
+    // the other support a plane square to the cylinder's axis: the round is the section
+    // turned about the axis, a torus, which the crease trim builds exact and trims at the
+    // planar walls past the face's rims (row PF2225, [`crate::crease`]'s `fill_walls`)
+    let axis = Vec3::from(cyl.frame().z());
+    let flat = run
+        .blend()
+        .supports()
+        .get(1 - *k)
+        .is_some_and(|s| match s.surface() {
+            Surface::Plane(p) => {
+                Vec3::from(p.frame().z()).cross(axis).length() <= crate::fill_past_rim::SQUARE
+            }
+            _ => false,
+        });
+    if flat {
+        return None;
+    }
     Some(Taken {
         faces: run.faces(),
         ask: one.ask(),

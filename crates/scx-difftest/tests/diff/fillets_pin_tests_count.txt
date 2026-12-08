@@ -27,7 +27,7 @@ pt-047fc483e758f665#0 unsupported - pin=refused BL16: blend_unrolled Concave
 pt-04920f54ab5e0910#0 built - pin=built -
 pt-049e68b9d4bfd594#0 built sampled pin=built owed=RailBand
 pt-04a84a31d1c7d123#0 built - pin=built -
-pt-04b37d2c717d0bad#0 setback - pin=refused NotPlanar
+pt-04b37d2c717d0bad#0 refused - pin=refused blend_touching_faces
 pt-04bcbd76f0bda4a1#0 built - pin=built -
 pt-053405f2beab25e3#0 built - pin=built -
 pt-053cbd96a6325a8a#0 built - pin=built -
@@ -41,7 +41,7 @@ pt-06bd6d73b8746f03#0 built - pin=built -
 pt-06c6fd40e41cc632#0 built - pin=built -
 pt-06e3ed7e3a1a9822#0 built - pin=built -
 pt-06f84329d5ac5d72#0 built MISSED pin=refused owed=PinRetry
-pt-070317a705827738#0 refused - pin=built blend_too_large
+pt-070317a705827738#0 built - pin=built -
 pt-070443ea7a4dc97c#0 built - pin=built -
 pt-071ccc2375fb681a#0 built - pin=built -
 pt-07459d7b2fc7fcee#0 built - pin=built -
@@ -778,7 +778,7 @@ pt-7407d83beabd8334#0 built - pin=built -
 pt-7438911b37def134#0 unsupported - pin=built blend_unbounded
 pt-744e341c91cd7350#0 refused - pin=refused blend_too_large
 pt-74603f5d28a16da3#0 built - pin=refused -
-pt-747b9a6030ae77ca#0 refused - pin=built blend_too_large
+pt-747b9a6030ae77ca#0 built - pin=built -
 pt-74a9006e8fb38ef0#0 built - pin=built -
 pt-751ef05897c6ed66#0 built sampled pin=built owed=RibTrace
 pt-7534e0574680aa00#0 built - pin=built -

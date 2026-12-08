@@ -1068,17 +1068,45 @@ fn a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named() {
             edge: near
         }))
     );
-    let err = run(
-        &b,
-        &[Feature::extended(vec![h0]).loop_closed_by(near, Rebuild::FromFeature)],
-    )
-    .unwrap_err();
-    assert_eq!(
-        err,
-        LocalError::Unsupported(scx_local::LocalCause::Delete(
-            scx_local::DeleteUnsupported::LoopRebuild { edge: near }
-        ))
-    );
+}
+
+/// PF2133: a bore's rim closed by the bore's own patch (the pin's per-loop `FromOtherBrep`).
+/// The bore's wall is round its whole turn, its loop crossing the seam: the pin's patch is the
+/// wall extended along its axis less itself, a band beyond the rim open at its far end, so the
+/// pin refuses `NotEnclosed` (extended by 8, at the rim edge), whatever the other loop and the
+/// feature's own rebuild are (pin probe on the same plate). Refused so, up front.
+#[test]
+fn a_bore_s_rim_closed_by_the_bore_s_own_patch_is_not_enclosed() {
+    let (b, h0, _) = two_holes();
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| {
+                let x = f.bounding_box().unwrap();
+                x.min().z > z - 0.5 && x.max().z < z + 0.5
+            })
+            .unwrap()
+            .id()
+    };
+    let (up, down) = (loop_edge(&b, h0, at(10.0)), loop_edge(&b, h0, at(0.0)));
+    let not_enclosed = LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+        faces: vec![h0],
+        why: NoClosure::NotEnclosed,
+    }));
+    for f in [
+        Feature::extended(vec![h0]).loop_closed_by(up, Rebuild::FromFeature),
+        Feature::extended(vec![h0])
+            .loop_closed_by(up, Rebuild::FromFeature)
+            .loop_closed_by(down, Rebuild::PlanarCap),
+        Feature::capped(vec![h0]).loop_closed_by(up, Rebuild::FromFeature),
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(vec![h0])
+        }
+        .loop_closed_by(up, Rebuild::FromFeature)
+        .loop_closed_by(down, Rebuild::FromFeature),
+    ] {
+        assert_eq!(run(&b, &[f]).unwrap_err(), not_enclosed);
+    }
 }
 
 /// PF2132: one loop of a hole left open (the pin's per-loop `None`, an empty patch in

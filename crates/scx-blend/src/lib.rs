@@ -148,6 +148,7 @@ mod tangent_split;
 mod tight;
 mod too_small;
 mod touch;
+mod touching_faces;
 mod trace;
 mod turn;
 mod turned_back;
@@ -199,6 +200,7 @@ pub use setback::{
 };
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use tangent_roll::ROLL_BASIS;
+pub use touching_faces::TouchingError;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
 pub use turn::SectionMiss;
 pub use two_distance::two_distance_conic;
