@@ -1048,3 +1048,115 @@ fn disk_steps_beside_a_notched_cylinder_side_are_built() {
     }
     assert_eq!(halves, 2);
 }
+
+/// `body` imprinted with the slab `z > z0` (a 20 x 20 block from `z0` up).
+fn split_at(body: &Brep, z0: f64) -> Brep {
+    let doc = Document::default();
+    let tool = scx_make::block(
+        &at([-10.0, -10.0, z0]),
+        [20.0, 20.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// The volume `2 pi` times the first moment about the axis of the meridian polygon `p`
+/// (radius, height), by Pappus.
+fn revolved(p: &[(f64, f64)]) -> f64 {
+    let mut s = 0.0;
+    for (i, &(x0, y0)) in p.iter().enumerate() {
+        let (x1, y1) = p[(i + 1) % p.len()];
+        s += (x0 + x1) * (x0 * y1 - x1 * y0);
+    }
+    (2.0 * PI * s / 6.0).abs()
+}
+
+/// A ring step between the two pieces of a sphere split by a circle (PF2020): an r5 sphere
+/// imprinted by `z > 2`, the cap or the rest moved out or in by 1. The rails are the circle
+/// scaled about the centre onto each new sphere and the wall the cone through the centre
+/// between them (the pin's ruled wall between the two offset circles), so the solid is two
+/// ball sectors: the cap's solid angle is 0.3 of the sphere (`(1 - 2/5) / 2`), and a piece
+/// moved by `d` holds its share of the r`(5 + d)` ball. The pin builds all four (probe,
+/// 12-08): cap 637.952748189 / 446.943914851, rest 790.424711643 / 344.737433854.
+#[test]
+fn a_ring_step_between_pieces_of_a_sphere_is_built() {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = split_at(&ball, 2.0);
+    assert_eq!(b.faces().count(), 2);
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let cap = b.face(f).unwrap().uses().all(|u| u.start().point().z > 1.0);
+        let share = if cap { 0.3 } else { 0.7 };
+        for d in [1.0, -1.0] {
+            let want = share * ball(5.0 + d) + (1.0 - share) * ball(5.0);
+            let what = format!("{f:?} (cap {cap}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, 3, &what);
+        }
+    }
+}
+
+/// A ring step between the two pieces of a cone split by a circle (PF2020): a cone r5 -> r2
+/// over height 10 imprinted by `z > 5` (the circle of radius 3.5), each piece moved out or in
+/// by 1. The rails are the circle carried along the cone's normal onto each new cone and the
+/// wall the cone of normal lines between them (the pin's ruled wall), its disk extended to
+/// the moved cone. Closed form by Pappus over the meridian polygon: the moved side's line is
+/// the old one carried by `d` along the unit normal `(1, 0.3) / sqrt(1.09)`, meeting its
+/// disk's plane at radius `5 + d sqrt(1.09)` (bottom) or `2 + d sqrt(1.09)` (top). The pin
+/// builds all eight (probe, 12-08: the top piece 511.798923870 / 332.661181415).
+#[test]
+fn a_ring_step_between_pieces_of_a_cone_is_built() {
+    let doc = Document::default();
+    let cone = scx_make::cone(
+        &at([0.0; 3]),
+        [mm(5.0), mm(2.0)],
+        mm(10.0),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let b = split_at(&cone, 5.0);
+    assert_eq!(b.faces().count(), 4);
+    let q = 1.09_f64.sqrt();
+    let mut cones = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let Surface::Cone(_) = b.face(f).unwrap().surface() else {
+            continue;
+        };
+        cones += 1;
+        let top = b.face(f).unwrap().uses().any(|u| u.start().point().z > 6.0);
+        for d in [1.0, -1.0] {
+            let p = (3.5 + d / q, 5.0 + 0.3 * d / q);
+            let want = if top {
+                revolved(&[
+                    (0.0, 0.0),
+                    (5.0, 0.0),
+                    (3.5, 5.0),
+                    p,
+                    (2.0 + d * q, 10.0),
+                    (0.0, 10.0),
+                ])
+            } else {
+                revolved(&[
+                    (0.0, 0.0),
+                    (5.0 + d * q, 0.0),
+                    p,
+                    (3.5, 5.0),
+                    (2.0, 10.0),
+                    (0.0, 10.0),
+                ])
+            };
+            let what = format!("{f:?} (top {top}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, 5, &what);
+        }
+    }
+    assert_eq!(cones, 2);
+}
