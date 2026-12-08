@@ -1346,3 +1346,81 @@ fn steps_of_a_notched_cone_are_built() {
     }
     assert_eq!(quarters, 2);
 }
+
+/// The middles of face `f`'s edges (its poles left out).
+fn edge_mids(b: &Brep, f: FaceId) -> Vec<Point3> {
+    b.face(f)
+        .unwrap()
+        .uses()
+        .filter_map(|u| match u.edge().shape() {
+            EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+            EdgeShape::Collapsed => None,
+        })
+        .collect()
+}
+
+/// An r5 sphere imprinted with the block `x > 0` from `z = zcut` up.
+fn ruled_sphere(zcut: f64) -> Brep {
+    let doc = Document::default();
+    let ball = scx_make::sphere(&at([0.0; 3]), mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    ruled(&ball, zcut)
+}
+
+/// Steps along meridians between pieces of one sphere (PF2018 for spheres): an r5 sphere
+/// imprinted with the block `x > 0`, its face split into the half `x < 0` and two quarters
+/// (the seam between them), every piece pole to pole. A piece moved out or in by 1 steps along
+/// its meridians: the rails are the meridian scaled about the centre onto each new sphere,
+/// the wall the plane sector between them; at each pole the steps meet in a mitre whose line
+/// up the end is the axis, the pole's collapsed edge going with the moved piece and a new one
+/// staying for the others. Every wall runs through the centre, so a piece spanning a share `t`
+/// of the solid angle holds `t` of the r`(5 + d)` ball and `1 - t` of the r5 one. The pin
+/// builds all six at these volumes (probe, 12-08): half 714.188729916 / 395.840674352,
+/// quarters 618.893752757 / 459.719724975. Moving the half, its two walls are one plane and
+/// come out as one face (4 faces; the pin keeps 5).
+#[test]
+fn meridian_steps_between_pieces_of_a_sphere_are_built() {
+    let b = ruled_sphere(-10.0);
+    assert_eq!(b.faces().count(), 3);
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let quarter = edge_mids(&b, f).iter().any(|p| p.x > 1.0);
+        let (t, faces) = if quarter { (0.25, 5) } else { (0.5, 4) };
+        for d in [1.0, -1.0] {
+            let want = t * ball(5.0 + d) + (1.0 - t) * ball(5.0);
+            let what = format!("{f:?} (quarter {quarter}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, faces, &what);
+        }
+    }
+}
+
+/// A sphere with a notch piece cut off it (the block `x > 0, z > 2` imprinted: the notch split
+/// by the seam into two pieces, the rest pole to pole). A piece moved by 1 steps along the arc
+/// at `z = 2` (the cone of normal lines through the centre between the arc scaled onto each
+/// new sphere) and along the meridians, meeting at corners where a meridian meets the arc, at
+/// the seam's mitre and at the pole. The cap above `z = 2` is 0.3 of the solid angle, the notch
+/// half of it, so a notch piece spans 0.075 and the rest 0.85; a piece spanning `t` holds `t`
+/// of the r`(5 + d)` ball and `1 - t` of the r5 one. The pin builds all six at these volumes
+/// (probe, 12-08): the rest 847.601697939 / 306.410003480, notch pieces 552.187268746 /
+/// 504.435060411.
+#[test]
+fn steps_of_a_notched_sphere_are_built() {
+    let b = ruled_sphere(2.0);
+    assert_eq!(b.faces().count(), 3);
+    let ball = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    let mut notch = 0;
+    for f in b.faces().map(scx_brep::Face::id).collect::<Vec<_>>() {
+        let piece = edge_mids(&b, f).iter().all(|p| p.z > 1.9);
+        notch += usize::from(piece);
+        let t = if piece { 0.075 } else { 0.85 };
+        for d in [1.0, -1.0] {
+            let want = t * ball(5.0 + d) + (1.0 - t) * ball(5.0);
+            let what = format!("{f:?} (notch {piece}) by {d}");
+            let got = moved(&b, f, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, want, 6, &what);
+        }
+    }
+    assert_eq!(notch, 2);
+}
