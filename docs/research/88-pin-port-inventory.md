@@ -63699,3 +63699,34 @@ The adversarial review of PF1970 (LB48-1) found its #18178 cuts reach nothing in
 - census: fillets corpus and pin-test fillet counts blessed with main's scx-blend and with
   this slice's are identical (every line that moved against the committed counts is drift
   on main); rig `fillets/` shows no line worse than `rig_count.txt`.
+
+## band-cuts-1 slice 2 as built (12-06, area-band-cuts-1-2): the band tolerance measures a stated edge accuracy (PF2279)
+
+- question: is an edge's recorded accuracy always measured? No. `Basis::Stated` is written by
+  scx-import-sc (a SolidCraft document's record tolerance) and by scx-stitch's rebase, and is
+  never measured; STEP reads and scx's own ops record measured or certified gaps. So a loose
+  stored tolerance reached the band tolerance (`TOL_FACTOR * chain::accuracy`) unmeasured,
+  where the pin (set_fillet_parameters, `p2.rs:821-830`) takes the edge's measured gap from
+  its faces, at least the B-rep tolerance and at most the stored one. After the swap every
+  SolidCraft document reaches this path.
+- mapping: the p2.rs:821-830 accuracy and `parameters_edge_gap` ->
+  `insert::band_accuracy` (whole): a Stated accuracy past the zone is replaced by the largest
+  certified gap of the edge's curve from each use's face surface
+  (`scx_surface::curve_surface_gap`, aimed at the zone's width), at least the zone, at most the
+  stated value. Any other basis keeps `chain::accuracy` (already a measured gap).
+- ledger: also retargets `api_intersectors::curve_crossings` and `crossings_with_kind` to
+  `scx_curve::Curve::meetings` (they named `scx_surface::intersect::intersect_curve`).
+- tests: `insert::tests::a_stated_edge_accuracy_is_measured_for_the_band_test` (new; a block of
+  10 from the testkit: no record -> zone; Stated 1e-3 -> `chain::accuracy` 1e-3 but the band
+  accuracy the zone, the exact edge's gap; Measured 1e-3 -> 1e-3). No test removed. A body
+  test (a WR-542 round with a Stated 1e-3 edge) was tried and dropped before commit: another
+  check refuses it first, so it passed with and without this change.
+- sampled: none (the gap is a certified bracket's upper end).
+- retries: none. Where no face bounds a gap (a surface without a certified net, a range not
+  finite) the stated value stands, as the pin's `parameters_edge_gap` takes the stored
+  tolerance where it measures no use: the pin's own route, nothing searched twice.
+- slow-downs: one certified gap search per face of each blended edge whose stated accuracy is
+  past the zone; none for any other edge. scx-blend `all` filtered `bands_cross::`,
+  `touching_rails::`, `rails_along::`, `bands_past_end::` (instructions:u, same host): 646.91G,
+  19.057G, 965.05G, 5.7609G before; 646.92G, 19.057G, 963.95G, 5.7609G after (no test body
+  carries a Stated edge).

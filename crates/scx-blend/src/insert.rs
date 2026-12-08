@@ -7055,6 +7055,66 @@ enum PastEndBand {
     FreeEnd,
 }
 
+/// How far `edge` stands from its faces, for the band test's tolerance (the pin's accuracy of
+/// a blend's edge, `fillet_executive/p2.rs:821-830`, row `PF2279`): the accuracy the edge
+/// records ([`crate::chain::accuracy`]), except one taken from a file and not measured
+/// ([`Basis::Stated`], an imported record's stored tolerance) past the zone. The pin measures
+/// such an edge's gap from its faces (`parameters_edge_gap`) and takes it, at least the
+/// B-rep's tolerance and never more than the stored one: so here the largest certified gap
+/// of the edge's curve from each face's surface ([`scx_surface::curve_surface_gap`], to the
+/// zone), at least the zone, at most the stated accuracy. A recorded accuracy of any other
+/// basis is the gap scx measured or proved when it made or read the edge.
+///
+/// Where no gap is bounded on a face (a procedural surface whose net is not certified, a
+/// range that is not finite: [`GapError`](scx_surface::GapError) other than a stop or the
+/// budget), that face bounds nothing and the stated accuracy stands, as the pin's
+/// `parameters_edge_gap` takes the stored tolerance where it measures no use. This is the
+/// pin's own route for an unmeasured edge, not a second try: no gap is searched again.
+///
+/// perf: one certified gap search per face of each blended edge whose stated accuracy is
+/// past the zone (only bodies read from records that state tolerances); none otherwise.
+fn band_accuracy(
+    body: &Brep,
+    edge: scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let recorded = crate::chain::accuracy(body, edge);
+    let stated = edge
+        .accuracy()
+        .is_some_and(|r| matches!(r.basis, Basis::Stated));
+    if !stated || recorded <= zone {
+        return Ok(recorded);
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(recorded);
+    };
+    let mut gap = None::<f64>;
+    for u in edge.uses() {
+        let upper = match scx_surface::curve_surface_gap(
+            curve,
+            interval,
+            u.face().surface(),
+            Aim::Width(zone),
+            budget,
+            stop,
+        ) {
+            Ok(b) => b.upper(),
+            Err(GapError::Undecided { reached, why }) => match why {
+                Short::Exhausted(x) => return Err(InsertError::Exhausted(x)),
+                Short::Stopped => return Err(InsertError::Stopped),
+                // a bracket cut as fine as floating point (or a search inside the gap that
+                // failed) still bounds the gap from above
+                _ => reached.upper(),
+            },
+            Err(_) => f64::INFINITY,
+        };
+        gap = Some(gap.map_or(upper, |g: f64| g.max(upper)));
+    }
+    Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
+}
+
 /// A rail whose end or meetings rest on samples (row `PF853`): its chain, face and rail, the
 /// end whose vertex records it, how far that vertex is from the edge it ends on, and the
 /// proof owed.
@@ -8511,13 +8571,12 @@ impl Insert<'_> {
             .collect();
         let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
         // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
-        // `approx_tol_3d`, `TOL_FACTOR` times the recorded accuracy of each blend's edge
-        // (p2.rs:831), at least the zone
-        let tol = blended
-            .iter()
-            .filter_map(|&e| body.edge(e))
-            .map(|e| TOL_FACTOR * crate::chain::accuracy(body, e))
-            .fold(TOL_FACTOR * body.resolution().zone().mm(), f64::max);
+        // `approx_tol_3d`, `TOL_FACTOR` times the accuracy of each blend's edge (p2.rs:821-831,
+        // [`band_accuracy`]), at least the zone
+        let mut tol = TOL_FACTOR * body.resolution().zone().mm();
+        for e in blended.iter().filter_map(|&e| body.edge(e)) {
+            tol = tol.max(TOL_FACTOR * band_accuracy(body, e, budget, self.stop)?);
+        }
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
@@ -15185,6 +15244,47 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge
+    /// of the exact cube of 10 lies on its faces. With nothing recorded it is within the zone;
+    /// with a loose accuracy taken from a file (1e-3, `Basis::Stated`, a record's stored
+    /// tolerance) its gap from its faces is measured, so it is the zone again, as the pin's
+    /// measured gap, at least the B-rep's tolerance, is; an accuracy scx measured itself
+    /// (`Basis::Measured`) is kept.
+    #[test]
+    fn a_stated_edge_accuracy_is_measured_for_the_band_test() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::Accuracy;
+        use std::sync::Arc;
+        let doc = Document::default();
+        let cube =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let zone = cube.resolution().zone().mm();
+        let e = cube.edges().next().unwrap().id();
+        let with = |basis: Basis| {
+            let mut d = cube.edit();
+            d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                basis,
+            }));
+            d.finish(&doc).unwrap().0
+        };
+        let read = |b: &Brep| {
+            let edge = b.edge(e).unwrap();
+            super::band_accuracy(b, edge, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert_eq!(read(&cube), zone);
+        let stated = with(Basis::Stated);
+        assert_eq!(
+            crate::chain::accuracy(&stated, stated.edge(e).unwrap()),
+            1e-3
+        );
+        assert_eq!(read(&stated), zone);
+        assert_eq!(read(&with(Basis::Measured)), 1e-3);
+    }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row
     /// `PF2086`): where both the mitre and Auto's turns are refused, `MitreFirst` reports the
