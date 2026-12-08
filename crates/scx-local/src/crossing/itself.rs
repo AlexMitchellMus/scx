@@ -38,7 +38,7 @@
 //! face, and a section with no piece, or more than one, holding both crossings, or a closed
 //! one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin};
@@ -50,14 +50,17 @@ use scx_surface::Surface;
 use super::{
     Crossing, Resolved, Stretch, absent, chained, cut_at, rerouted, unwritten, use_tangent,
 };
+
 use crate::error::{LocalDefect, LocalError};
-use crate::replace::{NewCurve, Work};
+use crate::replace::{NewCurve, ReplaceRefusal, Verdict, Work};
 
 /// `body` with each curved face of one loop among `faces` whose loop crosses itself rebuilt
 /// where one lens of it is cut off by its walls' meet (module docs), one face at a time;
 /// `None` when no face is rebuilt. A face of a kind not built is left as it is, and named in
-/// the second part (in `faces`' order), for a caller with no check of the loops after
-/// (an offset's replacement) to refuse.
+/// [`Itself::left`] (in `faces`' order), for a caller with no check of the loops after
+/// (an offset's replacement) to refuse. Where no face is rebuilt, the [`Verdict`] read on
+/// each other face of one loop not on a plane is kept ([`Itself::read`]), for the check of
+/// the loops after to take instead of reading it again (SD192).
 ///
 /// # Errors
 ///
@@ -67,12 +70,17 @@ pub(crate) fn resolve_loops_crossing_themselves(
     body: &Brep,
     faces: &BTreeSet<FaceId>,
     cx: &mut Cx<'_>,
-) -> Result<(Option<Done<Resolved>>, Vec<FaceId>), LocalError> {
+) -> Result<(Option<Done<Resolved>>, Itself), LocalError> {
     let mut made: Option<Done<Resolved>> = None;
     let mut left = Vec::new();
+    let mut read = BTreeMap::new();
     for &f in faces {
         let now = made.as_ref().map_or(body, |d| &d.body);
-        if !crate::replace::uv_loop_crosses_itself(now, f) {
+        let Some(verdict) = crate::replace::one_loop_verdict(now, f) else {
+            continue;
+        };
+        if verdict != Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f }) {
+            read.insert(f, verdict);
             continue;
         }
         let Some(next) = resolve_face(now, f, cx)? else {
@@ -88,7 +96,19 @@ pub(crate) fn resolve_loops_crossing_themselves(
             }
         });
     }
-    Ok((made, left))
+    // A rebuilt face changes its neighbours' edges: what was read before is not kept.
+    if made.is_some() {
+        read.clear();
+    }
+    Ok((made, Itself { left, read }))
+}
+
+/// What [`resolve_loops_crossing_themselves`] found besides the faces it rebuilt.
+pub(crate) struct Itself {
+    /// The faces found crossing themselves but of a kind not rebuilt.
+    pub(crate) left: Vec<FaceId>,
+    /// The verdicts read on the faces not found crossing themselves, where none was rebuilt.
+    pub(crate) read: BTreeMap<FaceId, Verdict>,
 }
 
 /// Face `f`'s self-crossing loop rebuilt, or `None` for a kind not built (module docs).
@@ -295,16 +315,16 @@ fn resolve_face(
     let (pa, pb) = (a.record().point, b.record().point);
     let mut work = Work {
         body,
-        new: std::collections::BTreeMap::new(),
+        new: BTreeMap::new(),
         res,
         tol: res.xsect().mm(),
         budget: &mut budget,
         stop,
         calls: 0,
         carry: None,
-        given: std::collections::BTreeMap::new(),
-        images: std::collections::BTreeMap::new(),
-        wide: std::collections::BTreeMap::new(),
+        given: BTreeMap::new(),
+        images: BTreeMap::new(),
+        wide: BTreeMap::new(),
         no_wide: false,
         feet: crate::feet::Feet::default(),
         sampled: None,

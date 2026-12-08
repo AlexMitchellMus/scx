@@ -96,7 +96,7 @@ use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 use crate::motion::TANGENT_ANGLE;
 use crate::replace::{
     Finish, Known, ReplaceRefusal, ReplaceUnsupported, Trace, Work, absent, is_analytic,
-    loops_hold, replace_open,
+    loops_hold_read, replace_open,
 };
 use crate::roof::roof_draft;
 
@@ -412,12 +412,13 @@ pub fn draft_faces(
     // A curved face whose one loop now crosses itself (a boss's wall whose foot, carried
     // across by a drafted side, passes its own end rim) is rebuilt as by `replace_faces`
     // (PF1998); one of a kind not rebuilt is refused by `loops_hold` below.
-    // perf: the uv loops of each curved face of one loop met again are read once more here.
-    let (replaced, _) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
+    // perf: a face found crossing itself pays the meetings of each pair of its edges and one
+    // section; the uv loops read here are taken by loops_hold where nothing was rebuilt.
+    let (replaced, found) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.
-    loops_hold(&replaced.body, &touched)?;
+    loops_hold_read(&replaced.body, &touched, &found.read)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,

@@ -733,3 +733,220 @@ fn a_step_across_an_open_nurbs_arc_on_a_plane_is_built() {
         held(&got, 12000.0 + area * d, 9, &what);
     }
 }
+
+/// A 40 x 30 x 10 block imprinted (edges) with the box `[10, x1] x [10, 20] x [5, 15]`: the
+/// top split by the box's outline into its piece and the rest, and where `x1` passes the side
+/// `x = 40`, that side split too by the box's outline (two lines up from z = 5 and the line
+/// at z = 5 between them). The pieces' loops turn at notch corners where two of the
+/// imprint's edges meet, both steps between the same two faces when a piece moves.
+fn rect_block(x1: f64) -> Brep {
+    let body = scx_make::block(
+        &at([0.0; 3]),
+        [40.0, 30.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let tool = scx_make::block(
+        &at([10.0, 10.0, 5.0]),
+        [x1 - 10.0, 10.0, 10.0].map(mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::imprint(&body, &tool, scx_boolean::Imprint::Edges, cx))
+        .unwrap()
+        .body
+}
+
+/// The plane face through `on` facing `normal` whose loops lie inside the box `[lo, hi]`
+/// (`inside`), or the one whose loops do not (the rest of that plane).
+fn plane_piece(
+    b: &Brep,
+    on: [f64; 3],
+    normal: [f64; 3],
+    lo: [f64; 3],
+    hi: [f64; 3],
+    inside: bool,
+) -> FaceId {
+    let n = Vec3::new(normal[0], normal[1], normal[2]);
+    let q = Point3::new(on[0], on[1], on[2]);
+    let pieces: Vec<FaceId> = b
+        .faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(p) => {
+                (p.frame().origin() - q).dot(n).abs() < 1e-9 && p.frame().z().as_vec().dot(n) > 0.5
+            }
+            _ => false,
+        })
+        .filter(|f| {
+            let within = f.uses().all(|u| {
+                let p = u.start().point();
+                (0..3).all(|i| {
+                    let c = [p.x, p.y, p.z][i];
+                    c >= lo[i] - 1e-9 && c <= hi[i] + 1e-9
+                })
+            });
+            within == inside
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(pieces.len(), 1, "one piece through {on:?} inside {inside}");
+    pieces[0]
+}
+
+/// Steps closed at notch corners, where the moved piece's loop turns between two step edges
+/// of the same two faces (PF2013; the pin closes the two walls' gap there,
+/// `step_gaps::close_loop_gap`, and splits the edges across at the walls' corners,
+/// `split_edges_at_step_corners`): the rect block with the box across the side `x = 40`. The
+/// top piece `[10, 40] x [10, 20]`, the rest of the top, the side piece `[10, 20] x [5, 10]`
+/// and the rest of the side, each moved up or down 2, add or take off the piece's area times
+/// 2, 11 faces. The pin builds all eight (probed on the pin's ops `offset_faces`): 12600 /
+/// 11400, 13800 / 10200, 12100 / 11900, 12500 / 11500.
+#[test]
+fn steps_meeting_at_notch_corners_are_built() {
+    // (name, a point on the plane and its normal, the piece's box, inside, area)
+    let cases = [
+        (
+            "top piece",
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0],
+            [10.0, 10.0, 10.0],
+            [40.0, 20.0, 10.0],
+            true,
+            300.0,
+        ),
+        (
+            "top rest",
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 1.0],
+            [10.0, 10.0, 10.0],
+            [40.0, 20.0, 10.0],
+            false,
+            900.0,
+        ),
+        (
+            "side piece",
+            [40.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [40.0, 10.0, 5.0],
+            [40.0, 20.0, 10.0],
+            true,
+            50.0,
+        ),
+        (
+            "side rest",
+            [40.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [40.0, 10.0, 5.0],
+            [40.0, 20.0, 10.0],
+            false,
+            250.0,
+        ),
+    ];
+    for (name, on, normal, lo, hi, inside, area) in cases {
+        for d in [2.0, -2.0] {
+            let b = rect_block(45.0);
+            let what = format!("{name} by {d}");
+            let piece = plane_piece(&b, on, normal, lo, hi, inside);
+            let got = moved(&b, piece, d).unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, 12000.0 + area * d, 11, &what);
+        }
+    }
+}
+
+/// Notch corners on a side cut by an imprinted NURBS prism (PF2013): the blobbed block about
+/// `(36, 15)` has its side `x = 40` split by the blob's two rulings up from z = 5 and the line
+/// at z = 5 between them. The side piece moved out or in 2, or the rest of the side out 2,
+/// adds or takes off the piece's area times 2 (its width the blob's chord at x = 40, its
+/// height 5), 11 faces. The pin builds those three (probed on the pin's ops `offset_faces`):
+/// 12083.705498608 / 11916.294501392 for the piece, 12516.294501392 for the rest. The rest
+/// moved in 2 runs the top's arc ends across the moved side: the pin refuses it
+/// (`LoopsCross`), and scx refuses it as a change of topology.
+#[test]
+fn steps_meeting_at_notch_corners_under_a_nurbs_arc_are_built() {
+    let (a, b) = (crossing(&BLOB[0], 4.0), crossing(&BLOB[3], 4.0));
+    let chord = bezier(&BLOB[0], a).0[1] - bezier(&BLOB[3], b).0[1];
+    let piece = 5.0 * chord;
+    assert!(
+        (12000.0 + 2.0 * piece - 12083.705498608).abs() < 1e-9 * 12000.0,
+        "side piece area {piece}"
+    );
+    let side = |b: &Brep, inside| {
+        plane_piece(
+            b,
+            [40.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [40.0, 0.0, 5.0],
+            [40.0, 30.0, 10.0],
+            inside,
+        )
+    };
+    for (inside, d, area) in [
+        (true, 2.0, piece),
+        (true, -2.0, piece),
+        (false, 2.0, 300.0 - piece),
+    ] {
+        let b = blobbed_block(36.0);
+        let what = format!("blob side piece {inside} by {d}");
+        let got = moved(&b, side(&b, inside), d).unwrap_or_else(|e| panic!("{what}: {e}"));
+        held(&got, 12000.0 + area * d, 11, &what);
+    }
+    let b = blobbed_block(36.0);
+    let refused = moved(&b, side(&b, false), -2.0).unwrap_err();
+    assert!(
+        refused.contains("TopologyChanges"),
+        "blob side rest by -2: {refused}"
+    );
+}
+
+/// Notch corners on a side cut by an imprinted cylinder (PF2013): the arced block about
+/// `(cx, 15)` has its side `x = 40` split by the circle's two rulings up from z = 5 and the
+/// line at z = 5 between them. The side piece or the rest of the side moved out or in 2 adds
+/// or takes off the piece's area times 2 (the piece's width the circle's chord at x = 40,
+/// its height 5), 11 faces. The pin (probed on its ops `offset_faces`) builds all but two,
+/// each within 1e-9 of the closed form: at 40, 12160, and the rest 12440 / 11560; at 36,
+/// 12138.564064606 / 11861.435935394, and the rest 12461.435935394. Where the moved face's
+/// arc end at the top would run into the strip the step opens (the piece moved in at 40, the
+/// rest moved in at 36), the pin refuses `LoopsCross`, and scx refuses it as a change of
+/// topology.
+#[test]
+fn steps_meeting_at_notch_corners_under_an_arc_are_built() {
+    let side = |b: &Brep, inside| {
+        plane_piece(
+            b,
+            [40.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [40.0, 0.0, 5.0],
+            [40.0, 30.0, 10.0],
+            inside,
+        )
+    };
+    for (cx, inside, d, built) in [
+        (40.0, true, 2.0, true),
+        (40.0, true, -2.0, false),
+        (40.0, false, 2.0, true),
+        (40.0, false, -2.0, true),
+        (36.0, true, 2.0, true),
+        (36.0, true, -2.0, true),
+        (36.0, false, 2.0, true),
+        (36.0, false, -2.0, false),
+    ] {
+        let chord = 2.0 * (64.0f64 - (40.0 - cx) * (40.0 - cx)).sqrt();
+        let area = if inside {
+            5.0 * chord
+        } else {
+            300.0 - 5.0 * chord
+        };
+        let b = arced_block(cx, 15.0);
+        let what = format!("arc at {cx} side piece {inside} by {d}");
+        let got = moved(&b, side(&b, inside), d);
+        if built {
+            let got = got.unwrap_or_else(|e| panic!("{what}: {e}"));
+            held(&got, 12000.0 + area * d, 11, &what);
+        } else {
+            let refused = got.err().unwrap_or_else(|| panic!("{what}: built"));
+            assert!(refused.contains("TopologyChanges"), "{what}: {refused}");
+        }
+    }
+}

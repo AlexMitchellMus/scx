@@ -87,6 +87,7 @@ mod closed_turn;
 mod cone_wall;
 mod corner;
 mod crease;
+mod crease_end;
 mod crease_net;
 mod crease_ring;
 mod crease_trim;

@@ -3,7 +3,7 @@
 //! NURBS surfaces from given curves (`ruled`, `coons`, `n_sided`), and the skin's form of a
 //! circle's arc for the loft ([`skin_form`]).
 
-use scx_curve::{Circle, Curve, CurveError};
+use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_nurbs::conic::DEFAULT_ANGLE_TOL;
@@ -47,17 +47,8 @@ pub(crate) fn skin_form(curve: &Curve, interval: Extent1d) -> Result<NurbsCurve<
         return exact_form(curve, interval);
     };
     let form = circle_form(c, interval)?;
-    let (t0, t1) = (interval.min(), interval.max());
     // the form's knots run over [0, 1]: its ends exactly the interval's
-    let knots = form
-        .knots()
-        .iter()
-        .map(|&u| match u {
-            _ if u <= 0.0 => t0,
-            _ if u >= 1.0 => t1,
-            _ => t0 + u * (t1 - t0),
-        })
-        .collect();
+    let knots = on_interval(&form, interval);
     let knots = KnotVector::new(form.degree(), knots).map_err(FormFault::Nurbs)?;
     let weights = form.weights().map(<[f64]>::to_vec);
     NurbsCurve::new(knots, form.points().to_vec(), weights).map_err(FormFault::Nurbs)
@@ -85,6 +76,57 @@ pub(crate) fn circle_form(c: &Circle, interval: Extent1d) -> Result<NurbsCurve<3
     };
     NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
         .map_err(|_| FormFault::Interval)
+}
+
+/// The rational quadratic form of ellipse `e` over `interval` with its knots over `[0, 1]`:
+/// [`circle_form`]'s arc of the unit circle over the same angles (equal spans of at most a
+/// quarter turn), its control points stretched onto the ellipse's axes (an affine map, exact on
+/// a rational curve with its weights kept).
+///
+/// # Errors
+///
+/// [`FormFault::Interval`] when the arc has no form.
+pub(crate) fn ellipse_form(e: &Ellipse, interval: Extent1d) -> Result<NurbsCurve<3>, FormFault> {
+    let frame = e.frame();
+    let (x, y) = (frame.x().as_vec(), frame.y().as_vec());
+    let y = match e.sense() {
+        Sense::Forward => y,
+        Sense::Reversed => -y,
+    };
+    let arc = CircularArc {
+        center: [0.0; 3],
+        x: [1.0, 0.0, 0.0],
+        y: [0.0, 1.0, 0.0],
+        radius: 1.0,
+        start: interval.min().to_degrees(),
+        end: interval.max().to_degrees(),
+    };
+    let unit = NurbsCurve::circular_arc(&arc, DEFAULT_ANGLE_TOL, ConicDegree::Quadratic)
+        .map_err(|_| FormFault::Interval)?;
+    let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
+    let o = frame.origin();
+    let points = unit
+        .points()
+        .iter()
+        .map(|q| (o + x * (a * q[0]) + y * (b * q[1])).to_array())
+        .collect();
+    let weights = unit.weights().map(<[f64]>::to_vec);
+    let knots = on_interval(&unit, interval);
+    let knots = KnotVector::new(unit.degree(), knots).map_err(FormFault::Nurbs)?;
+    NurbsCurve::new(knots, points, weights).map_err(FormFault::Nurbs)
+}
+
+/// `form`'s knots (over `[0, 1]`) carried onto `interval`, its ends exactly the interval's.
+fn on_interval(form: &NurbsCurve<3>, interval: Extent1d) -> Vec<f64> {
+    let (t0, t1) = (interval.min(), interval.max());
+    form.knots()
+        .iter()
+        .map(|&u| match u {
+            _ if u <= 0.0 => t0,
+            _ if u >= 1.0 => t1,
+            _ => t0 + u * (t1 - t0),
+        })
+        .collect()
 }
 
 #[cfg(test)]

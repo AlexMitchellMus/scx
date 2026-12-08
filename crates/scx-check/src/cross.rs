@@ -169,7 +169,9 @@
 //! along the joint and the intersector refuses; the ball's shared-edge case (`corner`, "A
 //! shared edge decides its own band") bounds the points along the edge inside it, and the
 //! ball reaches at least as far as the run (its sizing only, `corner::local`'s `least`), so
-//! its hole takes the run out of the asks and the bands' parts alike. At other vertices of
+//! its hole takes the run out of the asks and the bands' parts alike. The search's balls
+//! ("Shared corners") reach as far too (row `PF1983`): a branch the asks still traced in the
+//! run, beside the hole, is decided by the ball that sized it. At other vertices of
 //! a shared edge the bands decide what lies near the joint, and no ball is proved. A blend
 //! face is read as its exact net here too ("Blend faces"): the same points, so the ball is
 //! the face's. A pair asked as a procedural surface is refused at its first ask, so no ball
@@ -576,8 +578,10 @@ fn pair(
     } else {
         None
     };
-    let traced: Vec<Traced> = if closed.is_some() {
-        Vec::new()
+    // The traced answer, and how far the bands' dropped tube end runs reach from each of
+    // [`corners`] (0 where none, and where nothing is traced).
+    let (traced, runs): (Vec<Traced>, Vec<f64>) = if closed.is_some() {
+        (Vec::new(), Vec::new())
     } else {
         let within = Length::from_mm(allowed * WITHIN);
         // The rim strips (module doc): two units, one a face.
@@ -642,6 +646,7 @@ fn pair(
                 [&nets[0], &nets[1]],
                 [ea, eb],
                 [&ends[0], &ends[1]],
+                [&ba, &bb],
                 &shared,
                 allowed,
                 budget,
@@ -683,20 +688,15 @@ fn pair(
         // A procedural surface asked as itself is refused at the first ask, before any work
         // (module doc, "Blend faces"): no hole would save an ask, so no ball is proved.
         let refused_at_once = [sa, sb].iter().any(|s| matches!(s, Surface::Procedural(_)));
-        for k in corners(body, a, b).into_iter().filter(|_| !refused_at_once) {
-            let least = bands
-                .iter()
-                .filter_map(|(e, strips)| Some((body.edge(*e)?, strips)))
-                .flat_map(|(e, strips)| {
-                    let [start, end] = [e.start().id(), e.end().id()];
-                    strips.iter().flat_map(move |s| {
-                        let [d0, d1] = s.dropped();
-                        [(start, d0), (end, d1)]
-                    })
-                })
-                .filter(|&(v, _)| v == k.vertex)
-                .map(|(_, d)| d)
-                .fold(0.0, f64::max);
+        let runs: Vec<f64> = corners(body, a, b)
+            .iter()
+            .map(|k| dropped_at(body, &bands, k.vertex))
+            .collect();
+        for (k, &least) in corners(body, a, b)
+            .iter()
+            .zip(&runs)
+            .filter(|_| !refused_at_once)
+        {
             // With a shared edge, only a vertex a tube drops an end run at is left to the asks
             // near the joint; elsewhere the bands decide it and the ball would save no ask.
             // perf: a ball proved at every shared-edge vertex cost the blend room checks of
@@ -765,7 +765,7 @@ fn pair(
                 }
             }
         }
-        all
+        (all, runs)
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
@@ -829,6 +829,7 @@ fn pair(
         offset: 0.0,
         kept: Vec::new(),
         corners: corners(body, a, b),
+        runs,
         claim: fitted
             .iter()
             .map(|(_, _, c)| claim_of(*c))
@@ -1020,6 +1021,24 @@ fn pair(
         }),
     }
     Ok(())
+}
+
+/// How far the dropped end runs of the tubes in `bands` reach from `vertex` (`band::Strip::
+/// dropped`), the largest over the bands' edges that end there; 0 where none does.
+fn dropped_at(body: &Brep, bands: &[(EdgeId, [band::Strip; 2])], vertex: VertexId) -> f64 {
+    bands
+        .iter()
+        .filter_map(|(e, strips)| Some((body.edge(*e)?, strips)))
+        .flat_map(|(e, strips)| {
+            let [start, end] = [e.start().id(), e.end().id()];
+            strips.iter().flat_map(move |s| {
+                let [d0, d1] = s.dropped();
+                [(start, d0), (end, d1)]
+            })
+        })
+        .filter(|&(v, _)| v == vertex)
+        .map(|(_, d)| d)
+        .fold(0.0, f64::max)
 }
 
 /// Whether the certified boxes of `s[0]` over `e[0]` and `s[1]` over `e[1]`
@@ -2112,6 +2131,11 @@ struct Pair<'a> {
     /// The vertices both faces use ([`corners`]): no crossing point scores more than its
     /// distance from one plus its gap.
     corners: Vec<Corner>,
+    /// How far the bands' dropped tube end runs reach from each corner (in the order of
+    /// `corners`; none where nothing was traced): the least a ball there reaches, in the
+    /// search as before the asks (row `PF1983`), so a branch the asks traced in a run is
+    /// decided by the ball that sized its hole.
+    runs: Vec<f64>,
     /// The largest claim of the pair's traced branches, the one [`corner::local`]'s ball is
     /// sized against.
     claim: f64,
@@ -2561,7 +2585,8 @@ impl Pair<'_> {
             };
             self.corners
                 .iter()
-                .map(|k| {
+                .enumerate()
+                .map(|(i, k)| {
                     corner::local(
                         self.body,
                         self.faces,
@@ -2571,7 +2596,7 @@ impl Pair<'_> {
                         k.gap,
                         self.allowed,
                         self.claim,
-                        0.0,
+                        self.runs.get(i).copied().unwrap_or(0.0),
                     )
                 })
                 .collect()
@@ -3070,6 +3095,7 @@ mod tests {
             offset: 0.0,
             kept: Vec::new(),
             corners: Vec::new(),
+            runs: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };
@@ -3139,6 +3165,7 @@ mod tests {
                 offset: 0.0,
                 kept: Vec::new(),
                 corners,
+                runs: Vec::new(),
                 claim: item.claim,
                 locals: OnceCell::new(),
             }
@@ -3537,6 +3564,7 @@ mod tests {
             offset: 0.0,
             kept: Vec::new(),
             corners: Vec::new(),
+            runs: Vec::new(),
             claim: 0.0,
             locals: OnceCell::new(),
         };

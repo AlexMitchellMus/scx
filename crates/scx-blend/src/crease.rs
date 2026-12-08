@@ -186,6 +186,7 @@ use scx_surface::blend::{
 use scx_surface::{ProceduralError, Surface, pcurve_of};
 
 use crate::chain::{decide_sides, read};
+use crate::crease_end::EndWall;
 use crate::flat::{Flats, line_of};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
@@ -481,23 +482,14 @@ struct Cut {
     /// At a vertex of four edges capped on one planar end face alone ([`short_face`]), the
     /// other end face where it is curved: the order of the two was read from its tangent plane
     /// at the vertex, so the region must leave it whole (checked after the Boolean, [`take`]).
-    /// Capped on a cylindrical end face ([`end_wall`]), the planar one beside it, alike.
+    /// Capped on a curved end face ([`end_wall`]), the planar one beside it, alike.
     beside: Option<FaceId>,
-    /// At a vertex of four edges whose rails reach a cylindrical end face first ([`end_wall`],
-    /// row PF1997): the plane stands past the vertex as far as the cylinder curves away from
-    /// its tangent plane there over the section, and the region less the solid cylinder is
-    /// the round ended on that face's surface continued.
+    /// At a vertex of four edges whose rails reach a curved end face first ([`end_wall`],
+    /// rows PF1997, PF2014): the plane stands past the vertex where the face's surface ends
+    /// every line of the region, and the region less the solid that surface bounds (or kept
+    /// inside it) is the round ended on that face's surface continued
+    /// ([`crate::crease_end`]).
     end_wall: Option<EndWall>,
-}
-
-/// The solid cylinder a region is cut on at a cylindrical end face ([`Cut::end_wall`]): its
-/// axis through `foot` (the end vertex's foot on it) along `axis`, `x` square to it.
-#[derive(Clone, Copy)]
-struct EndWall {
-    foot: Point3,
-    axis: Vec3,
-    x: Vec3,
-    radius: f64,
 }
 
 /// At a turn of two circular rounds of unequal radii ([`crossed`], row `PF1438`): the
@@ -3017,20 +3009,19 @@ fn plane_cap(r: &Round, v: VertexId, at: Point3, g: FaceId, n: Vec3) -> Option<C
 }
 
 /// The cut of the straight round `r` at its end vertex `v` (at `at`, a vertex of four edges)
-/// whose rails reach the curved end face `g` first ([`short_face`], row PF1997): the round
-/// ends on `g`'s surface continued, as the pin cuts a round at an open end by the end face's
-/// surface continued as itself (`cut_fillet_at_open_end` with `continued_surface`). The
-/// region is not run on past `g` ([`run_on`]): past the end face lies the rest of the body
-/// (here the upright whose end it is), which a run-on region would cut. It is cut instead by
-/// the plane square to the edge past `v` by the most the cylinder falls away from its tangent
-/// plane at `v` within the section's reach `w` of the edge, `R - sqrt(R^2 - w^2)`, so every
-/// point of the region outside the cylinder is kept, and then less the solid cylinder
-/// ([`EndWall`], in [`region`]). The other end face `other` must be left whole
-/// ([`Cut::beside`]). Only a cylinder on whose outside the edge runs to `v` (its distance from
-/// the axis growing along the edge away from `v`, so the whole straight edge stays outside
-/// it) under a straight round on plane supports is taken; another surface, a round on a
-/// wall, a section reaching past the radius or an edge from inside the cylinder is `None`
-/// (the end is crowded, as before).
+/// whose rails reach the curved end face `g` first ([`short_face`], rows PF1997, PF2014): the
+/// round ends on `g`'s surface continued, as the pin cuts a round at an open end by the end
+/// face's surface continued as itself (`cut_fillet_at_open_end` with `continued_surface`).
+/// The region is not run on past `g` ([`run_on`]): past the end face lies the rest of the
+/// body (here the upright whose end it is), which a run-on region would cut. It is cut
+/// instead by the plane square to the edge where `g`'s surface ends every line of the
+/// region along the edge, then less the solid that surface bounds, or kept inside it, as the
+/// edge runs outside or inside it ([`crate::crease_end`], in [`region`]). The section's hull
+/// is the triangle of the edge and the feet, widened on a wall support by the wall's bulge
+/// as [`region`]'s slab is. The other end face `other` must be left whole
+/// ([`Cut::beside`]). Only a straight round of one section is taken, on a cylinder, cone or
+/// sphere; another surface, or a surface that does not end every line of the region, is
+/// `None` (the end is crowded, as before).
 fn end_wall(
     body: &Brep,
     r: &Round,
@@ -3039,30 +3030,29 @@ fn end_wall(
     g: FaceId,
     other: FaceId,
 ) -> Option<Cut> {
-    let Some(Surface::Cylinder(c)) = body.face(g).map(scx_brep::Face::surface) else {
-        return None;
-    };
-    if r.turned.is_some() || r.taper.is_some() || r.walls.iter().any(Option::is_some) {
+    let s = body.face(g).map(scx_brep::Face::surface)?;
+    if r.turned.is_some() || r.taper.is_some() {
         return None;
     }
     let (d, [fa, fb], _) = at_end(r, v);
-    let radius = c.radius().mm();
-    let axis: Vec3 = c.frame().z().into();
-    let rel = at - c.frame().origin();
-    let across = rel - axis * rel.dot(axis);
-    if across.dot(d - axis * d.dot(axis)) <= 0.0 {
-        return None;
-    }
-    // the section's parallelogram ([`region`], no wall's bulge on plane supports) lies within
-    // the sum of its sides, each a twentieth of the larger wider, of the edge
-    let (sa, sb) = (fa.length(), fb.length());
-    let w = sa + sb + 0.1 * sa.max(sb);
-    if w >= radius {
-        return None;
-    }
-    let fall = radius - (radius * radius - w * w).sqrt();
+    let bulge = bulge(r)?;
+    // the section's hull: the triangle of the edge and the feet, or on a wall support the
+    // parallelogram on them widened by the bulge
+    let hull = if bulge > 0.0 {
+        let (ua, ub) = (unit(fa)?, unit(fb)?);
+        let (sa, sb) = (fa.length() + bulge, fb.length() + bulge);
+        [
+            (ua + ub) * -bulge,
+            ua * sa - ub * bulge,
+            ua * sa + ub * sb,
+            ub * sb - ua * bulge,
+        ]
+    } else {
+        [Vec3::new(0.0, 0.0, 0.0), fa, fb, fb]
+    };
+    let (wall, plane) = EndWall::cut(s, at, d, hull)?;
     Some(Cut {
-        at: at - d * fall,
+        at: at + d * plane,
         normal: d,
         past: None,
         cliff: None,
@@ -3071,13 +3061,26 @@ fn end_wall(
         crossing: None,
         wall: None,
         beside: Some(other),
-        end_wall: Some(EndWall {
-            foot: at - across,
-            axis,
-            x: unit(across)?,
-            radius,
-        }),
+        end_wall: Some(wall),
     })
+}
+
+/// How far a wall support's arc stands out of the section's parallelogram along either side
+/// (0 on plane supports): its sagitta over its chord, the foot, over the sine of the angle
+/// between the feet. `None` where the feet run together.
+fn bulge(r: &Round) -> Option<f64> {
+    let (ua, ub) = (unit(r.feet[0])?, unit(r.feet[1])?);
+    let mut bulge = 0.0_f64;
+    for w in r.walls.iter().flatten() {
+        let chord = r.feet.get(w.k).map_or(0.0, |f| f.length());
+        let sag = w.radius - (w.radius * w.radius - 0.25 * chord * chord).max(0.0).sqrt();
+        let sin = ua.cross(ub).length();
+        if sin.partial_cmp(&1e-9) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        bulge = bulge.max(sag / sin);
+    }
+    Some(bulge)
 }
 
 /// The cut of `r` at its end vertex `v` (at `at`) where its edge runs on tangentially into an
@@ -4585,17 +4588,10 @@ fn region(
         return Ok(Err(RollWhy::Section));
     };
     // a wall's arc lies within its sagitta of its chord, the foot: that far out along either
-    // side of the parallelogram, the sagitta over the sine of the angle between them
-    let mut bulge = 0.0_f64;
-    for w in r.walls.iter().flatten() {
-        let chord = r.feet.get(w.k).map_or(0.0, |f| f.length());
-        let sag = w.radius - (w.radius * w.radius - 0.25 * chord * chord).max(0.0).sqrt();
-        let sin = ua.cross(ub).length();
-        if sin.partial_cmp(&1e-9) != Some(core::cmp::Ordering::Greater) {
-            return Ok(Err(RollWhy::Section));
-        }
-        bulge = bulge.max(sag / sin);
-    }
+    // side of the parallelogram ([`bulge`])
+    let Some(bulge) = bulge(r) else {
+        return Ok(Err(RollWhy::Section));
+    };
     // a parallelogram about the section, a little wider: the slab's lines along the edge
     let eps = 0.05 * size + bulge;
     let (sa, sb) = (fa.length(), fb.length());
@@ -4713,31 +4709,27 @@ fn region(
     let mut w = boolean(&prism, &slab, BooleanOp::Intersect, cx)
         .map_err(CreaseError::Boolean)?
         .body;
-    // an end on a cylindrical end face ([`end_wall`]): less the solid cylinder, as long as the
-    // region along its axis and a unit past each end
-    for e in cuts.iter().filter_map(|c| c.end_wall) {
+    // an end on a curved end face ([`end_wall`]): less the solid its surface bounds, or kept
+    // inside it, made as long as the region along its axis
+    for (c, (far, v)) in cuts.iter().zip(cuts.iter().rev().zip(r.ends)) {
+        let Some(e) = c.end_wall else {
+            continue;
+        };
+        if !e.holds(far.at, far.normal) {
+            return Ok(Err(RollWhy::Crowded { vertex: v }));
+        }
         let Some(b) = w.bounding_box() else {
             return Ok(Err(RollWhy::Section));
         };
-        let (lo, hi) =
-            b.corners()
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
-                    let t = (*q - e.foot).dot(e.axis);
-                    (lo.min(t), hi.max(t))
-                });
-        let Some(frame) = Frame::new(e.foot + e.axis * (lo - 1.0), e.axis, e.x) else {
+        let Some(solid) = e.solid.made(&b, cx).map_err(CreaseError::Make)? else {
             return Ok(Err(RollWhy::Section));
         };
-        let solid = scx_make::cylinder(
-            &frame,
-            Length::from_mm(e.radius),
-            Length::from_mm(hi - lo + 2.0),
-            cx,
-        )
-        .map_err(CreaseError::Make)?
-        .body;
-        w = boolean(&w, &solid, BooleanOp::Subtract, cx)
+        let op = if e.inside {
+            BooleanOp::Intersect
+        } else {
+            BooleanOp::Subtract
+        };
+        w = boolean(&w, &solid, op, cx)
             .map_err(CreaseError::Boolean)?
             .body;
     }
@@ -4753,7 +4745,7 @@ fn region(
 
 /// The apex of `c`, the unit axis from it along the nappe that holds `c`'s circle, and the
 /// radius's growth per unit length along that axis.
-fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
+pub(crate) fn apex_axis(c: &scx_surface::Cone) -> Option<(Point3, Vec3, f64)> {
     let k = c.slope();
     if !(k.is_finite() && k != 0.0) {
         return None;
