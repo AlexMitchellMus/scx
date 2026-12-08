@@ -106,6 +106,7 @@ mod error;
 mod findings;
 mod gaps;
 mod health;
+mod knee;
 mod largest_gap;
 mod loops;
 mod nest;
@@ -139,6 +140,7 @@ pub use findings::{
     edge_gaps, faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs, gaps,
     loops_cross, shapes, tube_clearance,
 };
+pub use knee::{Knee, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
 /// What [`contract`] does with an edge of more than two fins (see the crate doc); defined
 /// in scx-brep beside the proof a contract keeps on a body ([`ContractProof`]).

@@ -15,13 +15,16 @@
 //! `TOE_PIECES + 1` roots), recorded sampled, owed [`Owed::CarriedRoundSampled`]. The bead's
 //! face is the chord between the toes, proved clear of each face and round over its whole
 //! length ([`chord_clear`], exact: a line against a half-plane and a circle). The bead is
-//! the section extruded along the joint: its walls on the round are exact cylinders.
+//! the section extruded along the joint: its walls on the round are exact cylinders. A weld
+//! in spans (intermittent) is read over its spans only and built one extrusion per span, the
+//! spans apart along the joint, joined as one body ([`scx_brep::compound`]; the pin unions
+//! its per-span bodies).
 
 use scx_bodyq::face_contains;
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, PartError, compound};
 use scx_curve::Curve;
-use scx_make::{Span, extrude};
+use scx_make::{Defect, MakeError, Span, extrude};
 use scx_num::budget::Budget;
 use scx_num::cert::Owed;
 use scx_num::fmath;
@@ -78,9 +81,11 @@ pub(crate) struct CarrySide<'a> {
 }
 
 /// The flat bead along the straight joint from `start` along the unit `along` over `len`
-/// between `sides`, a toe carried over the round its flat face runs on into where its leg
-/// is past the face (the pin's `carried_beads`). `others` are faces a round may not be (the
-/// other side's face on one part). `None` where the carry does not apply: a toe past its face
+/// between `sides`, over `spans` (each `[from, to]`, lengths from `start` along the joint,
+/// in order and apart; `[[0, len]]` for the whole joint), a toe carried over the round its
+/// flat face runs on into where its leg is past the face (the pin's `carried_beads`). Each
+/// side's room is read over the spans ([`side_room`]). The round may not be the other side's
+/// face on one part. `None` where the carry does not apply: a toe past its face
 /// with no round tangent to it there, a leg past the round's reach, a round that does not hold
 /// the arc to the toe at every station read, no toe carried, or a chord that cuts into a
 /// face or a round. The parts are only read.
@@ -94,18 +99,27 @@ pub(crate) fn carried(
     start: Point3,
     along: Vec3,
     len: f64,
+    spans: &[[f64; 2]],
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Option<Bead>, BeadError> {
     let zone = cx.doc.resolution().zone().mm();
+    if spans.is_empty() {
+        return Ok(None);
+    }
     let [s0, s1] = sides;
     // each face's way toward the bead, square to its own way in
     let toward = |u: Vec3, v: Vec3| (v - u * u.dot(v)).normalized().map(UnitVec3::as_vec);
     let (Some(m0), Some(m1)) = (toward(s0.into, s1.into), toward(s1.into, s0.into)) else {
         return Ok(None);
     };
-    let roots: Vec<Point3> = (0..=TOE_PIECES)
-        .map(|j| start + along * (len * f64::from(j) / f64::from(TOE_PIECES)))
+    // the pin's roots: each span's ends and `TOE_PIECES - 1` between
+    let roots: Vec<Point3> = spans
+        .iter()
+        .flat_map(|&[a, b]| {
+            (0..=TOE_PIECES)
+                .map(move |j| start + along * (a + (b - a) * f64::from(j) / f64::from(TOE_PIECES)))
+        })
         .collect();
     let others = [s1.face, s0.face];
     let mut toes = Vec::with_capacity(2);
@@ -118,6 +132,7 @@ pub(crate) fn carried(
             start,
             along,
             len,
+            spans,
             zone,
         };
         let Some((t, read)) = toe(side, m, &road, skip, &roots, budget, cx)? else {
@@ -143,13 +158,15 @@ pub(crate) fn carried(
         // a round's face held the arc to the toe only at the stations read
         cx.scratch.owe(Owed::CarriedRoundSampled, None);
     }
-    build([t0, t1], start, along, s0.into, len, cx, budget).map(Some)
+    build([t0, t1], start, along, s0.into, spans, cx, budget).map(Some)
 }
 
-/// The room on `face` of `body` for the leg `leg` along the unit `into` from the straight joint `(start,
-/// along, len)` (the planar bead's, [`crate::room`] over the face and, where the leg is past
-/// it, the faces a toe runs on onto past a split, [`crate::onward`]): the face's edges along
-/// the joint (within the zone of its line at both ends) are the joint's own.
+/// The room on `face` of `body` for the leg `leg` along the unit `into` from the straight
+/// joint from `start` along the unit `along` over `spans` (as [`carried`]'s: the least of each span's strip; the pin
+/// finds where the face ends at its roots in the spans only) (the planar bead's,
+/// [`crate::room`] over the face and, where the leg is past it, the faces a toe runs on onto
+/// past a split, [`crate::onward`]): the face's edges along the joint (within the zone of
+/// its line at both ends) are the joint's own.
 ///
 /// # Errors
 ///
@@ -157,7 +174,8 @@ pub(crate) fn carried(
 pub(crate) fn side_room(
     body: &Brep,
     face: FaceId,
-    (start, along, len): (Point3, Vec3, f64),
+    (start, along): (Point3, Vec3),
+    spans: &[[f64; 2]],
     (into, leg): (Vec3, f64),
     legs: [Length; 2],
     budget: &mut Budget,
@@ -185,35 +203,44 @@ pub(crate) fn side_room(
             EdgeShape::Collapsed => None,
         })
         .collect();
-    let strip = Strip {
-        start,
-        along,
-        into,
-        len,
-        zone,
-        slack: crate::corner::slack(legs.map(Length::mm)),
-        approx: res.approx().mm(),
+    let strips: Vec<Strip> = spans
+        .iter()
+        .map(|&[a, b]| Strip {
+            start: start + along * a,
+            along,
+            into,
+            len: b - a,
+            zone,
+            slack: crate::corner::slack(legs.map(Length::mm)),
+            approx: res.approx().mm(),
+        })
+        .collect();
+    let least = |faces: &[scx_brep::Face<'_>], budget: &mut Budget| {
+        strips.iter().try_fold(f64::INFINITY, |most, strip| {
+            room(faces, &chain, strip, &[], budget).map(|r| most.min(r))
+        })
     };
-    let mut space = room(&[f], &chain, &strip, &[], budget)?;
+    let mut space = least(&[f], budget)?;
     if leg > space + zone {
         let onward = crate::onward::onward(body, face, budget, cx.stop)?;
         if !onward.is_empty() {
             let faces: Vec<_> = core::iter::once(f)
                 .chain(onward.iter().filter_map(|&g| body.face(g)))
                 .collect();
-            space = room(&faces, &chain, &strip, &[], budget)?;
+            space = least(&faces, budget)?;
         }
     }
     Ok(space)
 }
 
 /// The joint a carried bead runs along: from `start` along the unit `along` over `len`,
-/// read to the resolution's `zone`.
+/// the bead over `spans` of it ([`carried`]'s), read to the resolution's `zone`.
 #[derive(Debug, Clone, Copy)]
-struct Road {
+struct Road<'a> {
     start: Point3,
     along: Vec3,
     len: f64,
+    spans: &'a [[f64; 2]],
     zone: f64,
 }
 
@@ -239,7 +266,7 @@ enum Held {
 fn toe(
     side: CarrySide<'_>,
     m: Vec3,
-    road: &Road,
+    road: &Road<'_>,
     skip: &[FaceId],
     roots: &[Point3],
     budget: &mut Budget,
@@ -328,15 +355,15 @@ fn toe(
 }
 
 /// Whether face `g` of `body` (a cylinder about `round`'s centre along the joint) holds the
-/// band of its surface from where the flat face leaves it (angle 0) round to `turn`, over the
-/// joint's whole length, in closed form: `Some` where every edge of `g` is a line along the
-/// axis or a circle square to it (a round's trim), so the band's interior is crossed by an
-/// edge exactly when a line's angle lies inside `(0, turn)` over the joint, or a circle's
-/// plane inside the joint's length; with no edge crossing it, the band lies wholly in or
-/// wholly out of the face, read at its middle (`face_contains`). An edge on the band's own
-/// rim (the tangent line at angle 0, a circle at the joint's ends) does not cross it.
-/// `None` where an edge is of another kind, or a circle lies inside the joint's length (its
-/// arc's angles not read here): the caller reads the band at stations.
+/// band of its surface from where the flat face leaves it (angle 0) round to `turn`, over
+/// each of the road's spans, in closed form: `Some` where every edge of `g` is a line along
+/// the axis or a circle square to it (a round's trim), so a span's band is crossed by an
+/// edge exactly when a line's angle lies inside `(0, turn)` over the span, or a circle's
+/// plane inside the span's length; with no edge crossing it, a span's band lies wholly in or
+/// wholly out of the face, read at its middle (`face_contains`). An edge on a band's own rim
+/// (the tangent line at angle 0, a circle at a span's ends) does not cross it, nor does one
+/// between spans. `None` where an edge is of another kind, or a circle lies inside a span's
+/// length (its arc's angles not read here): the caller reads the band at stations.
 #[allow(clippy::too_many_arguments)]
 fn band_held(
     body: &Brep,
@@ -344,15 +371,16 @@ fn band_held(
     round: &Round,
     [u, m]: [Vec3; 2],
     turn: f64,
-    road: &Road,
+    road: &Road<'_>,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<bool>, BeadError> {
     let Road {
         start,
         along,
-        len,
+        spans,
         zone,
+        ..
     } = *road;
     let Some(face) = body.face(g) else {
         return Ok(None);
@@ -382,13 +410,14 @@ fn band_held(
             {
                 let theta = angle(p);
                 let (lo, hi) = (place(p).min(place(q)), place(p).max(place(q)));
-                if theta > slack && theta < turn - slack && hi > zone && lo < len - zone {
+                let over = spans.iter().any(|&[a, b]| hi > a + zone && lo < b - zone);
+                if theta > slack && theta < turn - slack && over {
                     return Ok(Some(false));
                 }
             }
             Curve::Circle(c) if c.frame().z().as_vec().cross(along).length() <= EFF_ZERO_RAD => {
                 let at = place(c.frame().origin());
-                if at > zone && at < len - zone {
+                if spans.iter().any(|&[a, b]| at > a + zone && at < b - zone) {
                     return Ok(None);
                 }
             }
@@ -396,10 +425,14 @@ fn band_held(
         }
     }
     let (s, co) = fmath::sin_cos(0.5 * turn);
-    let middle = start + along * (0.5 * len) + round.from + (m * (co - 1.0) + u * s) * round.radius;
-    face_contains(body, g, middle, budget, cx.stop)
-        .map(Some)
-        .map_err(of_bodyq)
+    let across = round.from + (m * (co - 1.0) + u * s) * round.radius;
+    for &[a, b] in spans {
+        let middle = start + along * (0.5 * (a + b)) + across;
+        if !face_contains(body, g, middle, budget, cx.stop).map_err(of_bodyq)? {
+            return Ok(Some(false));
+        }
+    }
+    Ok(Some(true))
 }
 
 /// The angle round a circle of `radius`, tangent at its start to a face `a` from the root
@@ -477,14 +510,17 @@ fn chord_clear([p0, p1]: [Vec3; 2], toe: &Toe, [u, m]: [Vec3; 2], tol: f64) -> b
 }
 
 /// The carried bead's section (the root, each leg's strip and round, the chord between the
-/// toes) extruded along the joint from `start` over `len`, in the frame of the first side's
-/// way in `x`, as the planar bead's ([`crate::bead`]'s `build`).
+/// toes) extruded along the joint from `start` over each of `spans` ([`carried`]'s), in the
+/// frame of the first side's way in `x`, as the planar bead's ([`crate::bead`]'s `build`).
+/// Several spans are apart along the joint (those that meet were merged,
+/// [`crate::BeadRun::new`]), so their extrusions are joined as they are
+/// ([`scx_brep::compound`]), each span's faces in order: its sides and crown, its two ends.
 fn build(
     toes: [Toe; 2],
     start: Point3,
     along: Vec3,
     x: Vec3,
-    len: f64,
+    spans: &[[f64; 2]],
     cx: &mut Cx<'_>,
     budget: &Budget,
 ) -> Result<Bead, BeadError> {
@@ -540,31 +576,72 @@ fn build(
     let count = outer.len();
     let region = Region::new(outer, Vec::new(), cx.doc.resolution())
         .map_err(|e| defect(BeadDefect::Section(e)))?;
-    let made = extrude(
-        &region,
-        &frame,
-        Span::new(Length::ZERO, Length::from_mm(len)),
-        cx,
-    )
-    .map_err(|e| defect(BeadDefect::Build(e)))?;
-    let walls = made
-        .faces
-        .walls
-        .first()
-        .filter(|w| w.len() == count)
-        .ok_or_else(|| defect(BeadDefect::Frame))?;
-    let faces = BeadFaces {
-        crowns: walls.get(first).into_iter().copied().collect(),
-        sides: [
-            walls.get(..first).unwrap_or_default().to_vec(),
-            walls.get(first + 1..).unwrap_or_default().to_vec(),
-        ],
-        ends: vec![made.faces.start, made.faces.end],
+    let mut bodies = Vec::with_capacity(spans.len());
+    let mut faces = BeadFaces {
+        crowns: Vec::new(),
+        sides: [Vec::new(), Vec::new()],
+        ends: Vec::new(),
+    };
+    for &[a, b] in spans {
+        let made = extrude(
+            &region,
+            &frame,
+            Span::new(Length::from_mm(a), Length::from_mm(b)),
+            cx,
+        )
+        .map_err(|e| defect(BeadDefect::Build(e)))?;
+        let walls = made
+            .faces
+            .walls
+            .first()
+            .filter(|w| w.len() == count)
+            .ok_or_else(|| defect(BeadDefect::Frame))?;
+        let own = BeadFaces {
+            crowns: walls.get(first).into_iter().copied().collect(),
+            sides: [
+                walls.get(..first).unwrap_or_default().to_vec(),
+                walls.get(first + 1..).unwrap_or_default().to_vec(),
+            ],
+            ends: vec![made.faces.start, made.faces.end],
+        };
+        bodies.push((made.body, own));
+    }
+    let body = if bodies.len() == 1 {
+        let (body, own) = bodies.pop().ok_or_else(|| defect(BeadDefect::Frame))?;
+        faces = own;
+        body
+    } else {
+        let refs: Vec<&Brep> = bodies.iter().map(|(b, _)| b).collect();
+        let (joined, maps) = compound(&refs, cx.doc).map_err(|e| defect(joined_defect(e)))?;
+        for ((_, own), map) in bodies.iter().zip(&maps) {
+            let moved = |ids: &[FaceId]| -> Result<Vec<FaceId>, BeadError> {
+                ids.iter()
+                    .map(|&f| map.face(f).ok_or_else(|| defect(BeadDefect::Frame)))
+                    .collect()
+            };
+            faces.crowns.extend(moved(&own.crowns)?);
+            for (all, mine) in faces.sides.iter_mut().zip(&own.sides) {
+                all.extend(moved(mine)?);
+            }
+            faces.ends.extend(moved(&own.ends)?);
+        }
+        joined
     };
     Ok(Bead {
-        done: Done::new(made.body, Changes::default(), Report::empty(budget.used())),
+        done: Done::new(body, Changes::default(), Report::empty(budget.used())),
         faces,
         section: None,
+    })
+}
+
+/// The defect of joining a carried bead's spans ([`scx_brep::compound`]): a table run out,
+/// or the joined body not finishing (the spans are apart, so it finishes).
+fn joined_defect(e: PartError) -> BeadDefect {
+    BeadDefect::Build(match e {
+        PartError::TableFull(t) => MakeError::Full(t),
+        PartError::Unfinished(u) => MakeError::Defect(Defect::Finish(u.cause)),
+        // compound neither picks a region nor removes material around one
+        _ => MakeError::Defect(Defect::NoSolid),
     })
 }
 

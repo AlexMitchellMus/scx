@@ -24,6 +24,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface};
@@ -207,11 +208,8 @@ fn overlapping_squares_of_one_plane_are_coincident_not_a_curve() {
         )
     };
     let (a, b) = (q(0.0), q(1.0));
-    for a in [a.clone(), nurbs(&a)] {
-        match ask(&a, &b).unwrap() {
-            Answer::Closed(Intersection::Coincident(o)) => assert_eq!(o.len(), 1),
-            other => panic!("{other:?}"),
-        }
+    for (a, b) in [(a.clone(), b.clone()), (nurbs(&a), b.clone())] {
+        assert_eq!(coincident(&a, &b).len(), 1);
     }
 }
 
@@ -302,4 +300,90 @@ fn a_knot_line_without_a_turn_is_marched_as_before() {
     for (x, y) in [(plane.clone(), nurbs(&b)), (nurbs(&b), plane.clone())] {
         one_loop_on(&traced(&x, &y), wall);
     }
+}
+
+/// The pin's grazing ends (#27908, `two_coplanar_squares_sharing_an_edge_graze_in_that_edge`):
+/// two unit squares of the plane `z = 0` sharing the edge `y = 1`, `0 <= x <= 1`, meet in that
+/// edge alone, and the normals are parallel all along it, at its ends too. The pin answered it
+/// with a tangent curve once an end whose point it could not type stopped failing the test;
+/// here the two are one surface, so the answer is the coincident piece they share, the edge,
+/// with nothing to type at its ends: on each square the overlap runs between the edge's ends.
+/// Plane and plane, and either side as its NURBS image (both:
+/// [`two_nurbs_squares_of_one_plane_are_coincident`]).
+#[test]
+fn coplanar_squares_sharing_an_edge_are_coincident_along_it() {
+    squares_sharing_an_edge(false);
+}
+
+/// Both sides of the two pairs above as NURBS: the same coincident pieces as plane and plane.
+/// Row PF2277: two NURBS patches of one plane refuse `Singular` here.
+#[test]
+#[ignore = "row PF2277: two NURBS patches of one plane refuse Singular"]
+fn two_nurbs_squares_of_one_plane_are_coincident() {
+    squares_sharing_an_edge(true);
+    let q = |o: f64| {
+        (
+            Surface::Plane(Plane::new(frame(
+                [o, o, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            ))),
+            rect(0.0, 0.0, 2.0, 2.0),
+        )
+    };
+    let (a, b) = (q(0.0), q(1.0));
+    assert_eq!(coincident(&nurbs(&a), &nurbs(&b)).len(), 1);
+}
+
+/// [`coplanar_squares_sharing_an_edge_are_coincident_along_it`]: plane and plane and either
+/// side as NURBS, or (`both`) both sides as NURBS.
+fn squares_sharing_an_edge(both: bool) {
+    let q = |o: f64| {
+        (
+            Surface::Plane(Plane::new(frame(
+                [0.0, o, 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+            ))),
+            rect(0.0, 0.0, 1.0, 1.0),
+        )
+    };
+    let (a, b) = (q(0.0), q(1.0));
+    let pairs = if both {
+        vec![(nurbs(&a), nurbs(&b))]
+    } else {
+        vec![
+            (a.clone(), b.clone()),
+            (nurbs(&a), b.clone()),
+            (a.clone(), nurbs(&b)),
+        ]
+    };
+    for (x, y) in pairs {
+        let o = coincident(&x, &y);
+        assert_eq!(o.len(), 1, "{o:?}");
+        assert_eq!(
+            ends(&o[0].on_a),
+            [Point2::new(0.0, 1.0), Point2::new(1.0, 1.0)]
+        );
+        assert_eq!(
+            ends(&o[0].on_b),
+            [Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)]
+        );
+    }
+}
+
+/// The pair's coincident pieces, which must be all of the answer.
+fn coincident(a: &Patch, b: &Patch) -> Vec<crate::analytic::Overlap> {
+    match ask(a, b).unwrap() {
+        Answer::Closed(Intersection::Coincident(o)) => o,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The distinct points of a polygon, by `x` then `y`.
+fn ends(p: &[Point2]) -> Vec<Point2> {
+    let mut e = p.to_vec();
+    e.sort_by(|p, q| p.x.total_cmp(&q.x).then(p.y.total_cmp(&q.y)));
+    e.dedup();
+    e
 }

@@ -11535,7 +11535,8 @@ impl Insert<'_> {
                 continue;
             }
             for s in self.seam_steps_to(x, v, q, budget)? {
-                let Some(seam) = self.draft.edge(s.seam) else {
+                // a bare vertex has no seam for the rail to cross
+                let Some(seam) = s.seam.and_then(|e| self.draft.edge(e)) else {
                     continue;
                 };
                 if !seam.fins().all(|fin| fin.face == r.face()) {
@@ -11556,8 +11557,8 @@ impl Insert<'_> {
                     &curve, &interval, r, &support, self.reach, None, budget, self.stop,
                 )?
                 .filter(|(t, _)| over.min() < *t && *t < over.max())
-                .ok_or(InsertError::Trim {
-                    edge: s.seam,
+                .ok_or_else(|| InsertError::Trim {
+                    edge: seam.id(),
                     vertex: s.at,
                 })?;
                 let places = r
@@ -11641,39 +11642,44 @@ impl Insert<'_> {
         // waits for the turned-back cap, which crosses it
         let mut capped = Vec::new();
         for s in &steps {
-            if key != v && !self.crossed_at(s.seam, key, budget)? {
-                capped.push(*s);
+            if let Some(seam) = s.seam
+                && key != v
+                && !self.crossed_at(seam, key, budget)?
+            {
+                capped.push((seam, s.at));
             }
         }
-        for s in steps.iter().filter(|s| !capped.contains(s)) {
+        // each seam the rail crosses re-ends there; a bare vertex (no seam) has none
+        for (seam, at) in steps.iter().filter_map(|s| Some((s.seam?, s.at))) {
+            if capped.contains(&(seam, at)) {
+                continue;
+            }
+            let trim = InsertError::Trim {
+                edge: seam,
+                vertex: at,
+            };
             let k = self
                 .draft
-                .edge(s.seam)
-                .and_then(|e| e.ends().iter().position(|&w| w == s.at))
-                .ok_or(InsertError::Trim {
-                    edge: s.seam,
-                    vertex: s.at,
-                })?;
-            self.reend(s.seam, s.at, key, budget)?;
+                .edge(seam)
+                .and_then(|e| e.ends().iter().position(|&w| w == at))
+                .ok_or_else(|| trim.clone())?;
+            self.reend(seam, at, key, budget)?;
             let q = self
                 .draft
-                .edge(s.seam)
+                .edge(seam)
                 .and_then(|e| e.ends().get(k).copied())
-                .ok_or(InsertError::Trim {
-                    edge: s.seam,
-                    vertex: s.at,
-                })?;
-            self.carry_seam(s.seam, q)?;
+                .ok_or(trim)?;
+            self.carry_seam(seam, q)?;
         }
         self.reend(last.next, last.at, key, budget)?;
         for s in &steps {
-            if capped.contains(s) {
-                self.capped.push((s.seam, s.at));
+            if s.seam.is_some_and(|seam| capped.contains(&(seam, s.at))) {
                 continue;
             }
             self.pass_on(s.at, v);
             self.draft.remove_vertex(s.at);
         }
+        self.capped.extend(capped);
         Ok(true)
     }
 

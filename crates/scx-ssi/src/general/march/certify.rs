@@ -805,11 +805,16 @@ impl March<'_, '_> {
             bez2(ua, va, ub, vb, delta)
         });
         let [pa, pb] = &pc;
-        let on = match (
-            self.residual(0, a, b, pa, &c, delta),
-            self.residual(1, a, b, pb, &c, delta),
-        ) {
-            (Some(x), Some(y)) if x <= RESIDUAL * self.tol && y <= RESIDUAL * self.tol => [x, y],
+        // The second surface's residual only where the first's
+        // passed (either failing splits the span alike).
+        let bar = RESIDUAL * self.tol;
+        let first = self.residual(0, a, b, pa, &c, delta).filter(|&x| x <= bar);
+        let second = match first {
+            Some(_) => self.residual(1, a, b, pb, &c, delta),
+            None => None,
+        };
+        let on = match (first, second) {
+            (Some(x), Some(y)) if x <= bar && y <= bar => [x, y],
             _ => {
                 return Verdict::Split {
                     conceded: None,
