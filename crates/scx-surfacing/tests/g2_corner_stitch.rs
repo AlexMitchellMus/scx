@@ -11,7 +11,8 @@
 //!   on a small budget and gives the same closed body `patch_loop` gives: ten faces, every
 //!   edge used twice, the check clean, and the same volume.
 //! - Every edge of the block rounded and all eight corners patched G2 the same way, then
-//!   stitched (row PF2039, ignored until the volume sign decides it).
+//!   stitched: the eight 128 x 128 span patches' volume sign is decided within the
+//!   enclosure's cell cap (row PF2039).
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -168,11 +169,10 @@ fn the_r3_cube_corner_stitches_to_the_patched_body() {
 }
 
 /// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
-/// open, each patched G2; the eight patches' faces stitched back onto the sheet. The last
-/// patch's closing stitch refuses the volume sign undecided: eight 128 x 128 span patches
-/// pass the volume enclosure's cell cap (row PF2039).
+/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
+/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
+/// columns were laid as their span cells, past the enclosure's cell cap.
 #[test]
-#[ignore = "PF2039"]
 fn eight_corners_patched_then_stitched() {
     let doc = Document::default();
     let b = scx_make::block(

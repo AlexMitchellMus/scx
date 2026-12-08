@@ -61448,3 +61448,14 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - ledger: no row moves (`fill_iso` has no ledger keys).
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
+
+## sc-eef-stitch slice 2 as built (12-06, area-sc-eef-stitch-2): a net column over many spans is one cell (PF2039)
+
+- Case: every edge of a 60 x 40 x 20 block rounded r 5, all eight corners set back 7.5, opened (`scx_blend::blend_open`) and patched G2 one by one (`scx_repair::patch_loop`, eight 128 x 128 span patches). The last patch's closing stitch refused "f0: volume sign waits on undecided" (`SignUndecided`).
+- Cause: `scx-mass` `enclose.rs` lays a net face's columns (`Start::Columns`) as one cell each, bounded by `column_bound` from its knot spans' nets. That bound read the spans through `net_range`, which gave up past `MAX_PATCHES` (64) spans, so each column of a 128-span patch was laid as its span cells instead: about 29k cells a patch. Eight patches passed `CELL_BUDGET` before refining, with the strips still whole, and the sign was (-inf, inf).
+- Fix: `net_range` takes its span cap from the caller. `column_bound` reads every span the column's box meets, however many: each span's range is read once and the hull kept, a true enclosure of the column (the same bound as for fewer spans). The slivers' caller keeps `MAX_PATCHES`. No budget, tolerance or cap is raised.
+- pin -> scx: none (scx-only machinery: the pin's sign is SMLib's mass integral). Ledger: no row moves.
+- Tests: `enclose::tests::a_column_over_many_spans_is_one_cell` (a block bumped by a 100 x 100 span net top: its columns start as one cell each, ten times fewer cells than the span start, each column's bound holds its span cells, and the sign decides and holds `enclose_volume`). Before the fix no column was laid. `g2_corner_stitch.rs` `eight_corners_patched_then_stitched` is no longer ignored and passes in about 21 s. Removed: none.
+- Cost (instructions:u, one core, best of 3): `a_net_column_holds_its_spans_and_refines_into_them` (6 spans a column, under the cap) 800,532 before, 800,701 after (unchanged). `the_r5_corner_set_back_7_5_stitches_to_the_patched_body` 130.8e9 before, 65.2e9 after. `eight_corners_patched_then_stitched` (one run) 622.9e9 before (refused), 480.0e9 after (built).
+
+sampled: none. retries: none. slow-downs: none (a column past 64 spans now reads its spans once where it laid every span cell). solidcore bugs: none. pin-shape: none.
