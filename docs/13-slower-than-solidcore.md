@@ -690,6 +690,16 @@ scx `area-blend-pf7-2` (PF1800 merged in) against solidcore 303f928276: user-mod
 
 **Follow-up:** a post-parity speed row for (1), to be filed by the coordinator.
 
+### SD194: #19680 run-on hole through an extruded spline's seam (PF1861, 12-06)
+
+The w = 0 run-on hole (`seam_strip_19680`), refused before PF1861, now builds at 2.63x the pin's
+op (instructions:u, op alone, best of 3): scx 5,137M against the pin's 1,955M. The field trace
+splits toward the rim span along the seam (`zeros::Cell::rim_settles`). The same part's w = 1e-5
+hole, whose route PF1861 does not change, is already 2.36x the pin (10,099M against 4,277M), so
+most of the cost is in the near-seam boolean, not the split.
+
+**Ideas left:** profile w = 1e-5 and w = 0 together, since they share the cost.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
@@ -1221,6 +1231,22 @@ Main refused all four (`TopologyChanges`), so no case got slower. The closed blo
 **Where the time goes** (perf, blob piece down 2): about half is the offset gate's result check (`scx_offset::join::gated` -> `scx_check::findings::faces_cross`), interval enclosures of the ruled NURBS wall (`NurbsSurface::piece_in`, `homogeneous`, `ders_basis`) against its plane neighbours. The pin checks no crossing there.
 
 **Ideas left:** (1) the wall is an exact extrusion: a closed-form cross test of a ruled net between a curve carried along a direction and the planes it stands on (its rulings along the planes' normal) would skip the enclosures; (2) as SD190, narrow the pairs the gate reads to the faces the step made and their neighbours.
+
+### A foot box along a patch's side narrowed about its feet (ledger-num-2 slice 1, 2026-12-08, SD197)
+
+scx `area-ledger-num2-1` against main, user-mode instructions on one pinned core, the scx-surface test program filtered to each test. `Search::feet` proves again, over `foot_along`, every piece of t whose foot box leaves the patch's clip (row PF2009: three proved feet and one more Krawczyk proof per such piece). The nurbs_hits tests without the new one: 35.85G -> 36.88G (+2.9%). lb56's rail against the inner wall: 101.66G (Undecided) -> 8.51G (decided).
+
+| Test | main | branch | Ratio |
+|---|---|---|---|
+| a_circle_grazing_an_oblique_cylinder_within_tol_touches_it_once | 16.87G | 17.66G | 1.05 |
+| a_circle_grazing_the_cylinder_on_its_edge_touches_it_once | 296M | 341M | 1.15 |
+| a_line_tangent_to_the_cylinder_touches_it_once | 332M | 435M | 1.31 |
+| a_line_along_a_straight_side_of_degree_two_and_past_it_overlaps_it_there | 65M | 97M | 1.49 |
+| a_line_on_a_patch_up_to_its_crease_overlaps_it_to_the_crease | 46M | 80M | 1.75 |
+| a_line_whose_feet_run_to_the_side_of_their_box_crosses_a_thread_band | 49M | 87M | 1.78 |
+| a_line_beside_a_straight_side_of_degree_two_is_no_overlap | 23M | 43M | 1.92 |
+
+**Ideas left:** (1) narrow only the pieces whose `delta` the old box leaves undecided (neither far nor near), so pieces that the old box already decides skip it; (2) carry each piece's narrowed box down to its halves, so it is proved once rather than once per level.
 
 ## Known, not accepted
 

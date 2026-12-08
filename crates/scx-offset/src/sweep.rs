@@ -37,6 +37,10 @@ use scx_surface::patch::Jet;
 
 use crate::error::OffsetError;
 
+mod affine;
+
+use affine::Lin;
+
 /// The most times a cell is halved, about a thousandth of a sheet each way, and the most
 /// pairs asked: a parabolic trough thickened to 0.975 of its least radius takes 30 000, to
 /// 0.75 of it 200.
@@ -113,6 +117,14 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
     if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
+fn meet3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(meet(a.x, b.x), meet(a.y, b.y), meet(a.z, b.z))
+}
+
+fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z))
+}
+
 fn apart(a: Ivl, b: Ivl) -> bool {
     a.hi < b.lo || b.hi < a.lo
 }
@@ -138,6 +150,79 @@ impl Frame {
         })
     }
 
+    /// The frame over a box from first-order models of the surface's partials ([`Lin`]):
+    /// each partial's value at the box's middle (`centre`, the jet there) moved by its own
+    /// derivatives over the box (`j`'s, and `third`, the third partials `S_uuu`, `S_uuv`,
+    /// `S_uvv`, `S_vvv` over the box; without them the second partials are taken as `j`'s
+    /// over the box), `half` each way. `None` where the normal's length is not known to be
+    /// positive over the box (row `PF1954`).
+    fn modelled(
+        j: &Jet,
+        centre: &Jet,
+        third: Option<[Vec3<Ivl>; 4]>,
+        half: [Ivl; 2],
+    ) -> Option<Self> {
+        let model = |c: Vec3<Ivl>, a: Vec3<Ivl>, b: Vec3<Ivl>| {
+            Vec3::new(
+                Lin::new(c.x, a.x, b.x, half),
+                Lin::new(c.y, a.y, b.y, half),
+                Lin::new(c.z, a.z, b.z, half),
+            )
+        };
+        let zero = Vec3::new(Ivl::from(0.0), Ivl::from(0.0), Ivl::from(0.0));
+        let (suu, suv, svv) = match third {
+            Some([uuu, uuv, uvv, vvv]) => (
+                model(centre.suu, uuu, uuv),
+                model(centre.suv, uuv, uvv),
+                model(centre.svv, uvv, vvv),
+            ),
+            None => (
+                model(j.suu, zero, zero),
+                model(j.suv, zero, zero),
+                model(j.svv, zero, zero),
+            ),
+        };
+        let su = model(centre.su, j.suu, j.suv);
+        let sv = model(centre.sv, j.suv, j.svv);
+        let n = su.cross(sv);
+        let over = n.dot(n).sqrt()?.recip()?;
+        let normal = n.map(|x| x * over);
+        let turn = |m: Vec3<Lin>| {
+            let lean = normal.dot(m);
+            (m - normal.map(|x| x * lean)).map(|x| x * over)
+        };
+        let nu = suu.cross(sv) + su.cross(suv);
+        let nv = suv.cross(sv) + su.cross(svv);
+        let range = |v: Vec3<Lin>| v.map(|x| x.range());
+        Some(Self {
+            tangents: [range(su), range(sv)],
+            normal: range(normal),
+            turns: [range(turn(nu)), range(turn(nv))],
+        })
+    }
+
+    /// The meet of two enclosures of one frame, part by part.
+    fn met(self, o: Self) -> Self {
+        let [p, q] = self.tangents;
+        let [r, s] = self.turns;
+        Self {
+            tangents: [meet3(p, o.tangents[0]), meet3(q, o.tangents[1])],
+            normal: meet3(self.normal, o.normal),
+            turns: [meet3(r, o.turns[0]), meet3(s, o.turns[1])],
+        }
+    }
+
+    /// The frame over the union of two boxes from each box's.
+    fn hull(self, b: Self) -> Self {
+        let [p, q] = self.tangents;
+        let [r, s] = self.turns;
+        Self {
+            tangents: [hull3(p, b.tangents[0]), hull3(q, b.tangents[1])],
+            normal: hull3(self.normal, b.normal),
+            turns: [hull3(r, b.turns[0]), hull3(s, b.turns[1])],
+        }
+    }
+
     /// The frame with its normal narrowed to the meet of the box's and `centre`'s (the normal
     /// at the box's middle) moved by the turns over the box, `half` each way from it: each
     /// an enclosure of the normal over the box (the mean value theorem), so their meet is
@@ -147,11 +232,7 @@ impl Frame {
         let [du, dv] = half;
         let moved = centre + times(tu, du) + times(tv, dv);
         Self {
-            normal: Vec3::new(
-                meet(self.normal.x, moved.x),
-                meet(self.normal.y, moved.y),
-                meet(self.normal.z, moved.z),
-            ),
+            normal: meet3(self.normal, moved),
             ..self
         }
     }
@@ -205,6 +286,34 @@ impl Sweep<'_> {
             .jet_over(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?)
     }
 
+    /// The third partials `S_uuu`, `S_uuv`, `S_uvv`, `S_vvv` over a box.
+    fn third_over(&self, uv: [Ivl; 2]) -> Option<[Vec3<Ivl>; 4]> {
+        let [u, v] = uv;
+        let j = self
+            .surface
+            .jet4_over(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?)?;
+        let at = |i, k| j.get(i, k).map(|[x, y, z]| Vec3::new(x, y, z));
+        Some([at(3, 0)?, at(2, 1)?, at(1, 2)?, at(0, 3)?])
+    }
+
+    /// The frame over a box from its jet `j`, met with its model from the jet at its middle,
+    /// `centre`, where that is known ([`Frame::modelled`]); then its normal narrowed by the
+    /// middle's ([`Frame::narrowed`]). `None` where the normal is not known to be.
+    fn narrowed(&self, uv: [Ivl; 2], j: &Jet, centre: Option<&Jet>) -> Option<Frame> {
+        let f = Frame::of(j)?;
+        let Some(c) = centre else { return Some(f) };
+        let half = uv.map(|x| x - Ivl::from(x.mid()));
+        let f = Frame::modelled(j, c, self.third_over(uv), half).map_or(f, |g| f.met(g));
+        Some(Frame::of(c).map_or(f, |c| f.narrowed(c.normal, half)))
+    }
+
+    /// [`Sweep::narrowed`] over a box, its jets read here.
+    fn narrowed_over(&self, uv: [Ivl; 2]) -> Option<Frame> {
+        let j = self.box_over(uv)?;
+        let centre = self.box_over(uv.map(|x| Ivl::from(x.mid())));
+        self.narrowed(uv, &j, centre.as_ref())
+    }
+
     fn cell(&mut self, uv: [Ivl; 2], halvings: u32) -> Option<usize> {
         let j = self.box_over(uv)?;
         let (a, b) = (mag(j.su), mag(j.sv));
@@ -222,11 +331,7 @@ impl Sweep<'_> {
             at: middle.p,
             bends,
             room,
-            over: Frame::of(&j).map(|f| {
-                centre.map_or(f, |c| {
-                    f.narrowed(c.normal, uv.map(|x| x - Ivl::from(x.mid())))
-                })
-            }),
+            over: self.narrowed(uv, &j, Some(&middle)),
             up: centre.map(|f| f.normal),
         });
         Some(self.cells.len() - 1)
@@ -284,20 +389,75 @@ impl Sweep<'_> {
         ]
     }
 
-    /// Whether `P` is one to one over a box round both cells.
+    /// The frame over the box round two cells: the hull of the cells' own frames and of the
+    /// rest of the box's, cut into the rectangles the cells' sides make, each narrowed as a
+    /// cell's is ([`Sweep::narrowed_over`]). Each holds the derivative at every point of its
+    /// part, so the hull holds it over the box (row `PF1954`).
+    // perf: per joined pair, up to seven gap rectangles each read two jets, the third
+    // partials and a modelled frame (PF1954); the hood corner, refused at 11.9G per side,
+    // builds at 165G (most of it the proof's box jets and interval work); t_rig 15513 flat.
+    fn covered(&self, a: &Cell, b: &Cell) -> Option<Frame> {
+        let lines = |x: Ivl, y: Ivl| {
+            let mut l = [x.lo, x.hi, y.lo, y.hi];
+            l.sort_by(f64::total_cmp);
+            l
+        };
+        let inside = |p: [Ivl; 2], c: &Cell| {
+            let within = |x: Ivl, y: Ivl| y.lo <= x.lo && x.hi <= y.hi;
+            within(p[0], c.uv[0]) && within(p[1], c.uv[1])
+        };
+        let ([au, av], [bu, bv]) = (a.uv, b.uv);
+        let (us, vs) = (lines(au, bu), lines(av, bv));
+        let mut frame: Option<Frame> = None;
+        for u in us.windows(2) {
+            for v in vs.windows(2) {
+                let (&[u0, u1], &[v0, v1]) = (u, v) else {
+                    return None;
+                };
+                if u0 == u1 || v0 == v1 {
+                    continue;
+                }
+                let part = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
+                let f = if inside(part, a) {
+                    a.over?
+                } else if inside(part, b) {
+                    b.over?
+                } else {
+                    self.narrowed_over(part)?
+                };
+                frame = Some(frame.map_or(f, |g| g.hull(f)));
+            }
+        }
+        frame
+    }
+
+    /// Whether `P` is one to one over a box round both cells (module docs): over the box
+    /// round them, its frame [`Sweep::covered`]; in a closed parameter, over the boxes run
+    /// across the seam, each box's frame as it is. Over the whole box round them the turns of
+    /// a twisted strip came back far too wide for cells near each other ever to prove
+    /// together (row `PF1954`).
     fn joined(&self, a: &Cell, b: &Cell) -> bool {
+        if self
+            .covered(a, b)
+            .is_some_and(|f| f.is_regular(self.heights))
+        {
+            return true;
+        }
         let us = self.round(0, a.uv[0], b.uv[0]);
         let vs = self.round(1, a.uv[1], b.uv[1]);
-        us.iter().flatten().any(|u| {
-            vs.iter().flatten().any(|v| {
-                let parts = distinct(u)
-                    .iter()
-                    .flat_map(|x| distinct(v).iter().map(|y| self.box_over([*x, *y])));
-                parts
-                    .reduce(|a, b| Some(a?.hull(&b?)))
-                    .flatten()
-                    .and_then(|j| Frame::of(&j))
-                    .is_some_and(|f| f.is_regular(self.heights))
+        us.iter().enumerate().any(|(i, u)| {
+            vs.iter().enumerate().any(|(k, v)| {
+                let (Some(u), Some(v)) = (u, v) else {
+                    return false;
+                };
+                (i, k) != (0, 0)
+                    && distinct(u)
+                        .iter()
+                        .flat_map(|x| distinct(v).iter().map(|y| self.box_over([*x, *y])))
+                        .reduce(|a, b| Some(a?.hull(&b?)))
+                        .flatten()
+                        .and_then(|j| Frame::of(&j))
+                        .is_some_and(|f| f.is_regular(self.heights))
             })
         })
     }
@@ -310,21 +470,29 @@ impl Sweep<'_> {
         let line = mid(b.at) - mid(a.at);
         let up = mid(f.normal) + mid(g.normal);
         let lean = line.dot(up) / up.dot(up);
-        [line - up * lean, line].into_iter().any(|d| {
-            // The normal over the cell: the box's narrowed by the middle's ([`Frame::narrowed`]),
-            // met again with the middle's moved along `d` alone, which keeps the dependence.
-            let reach = |c: &Cell, f: &Frame| {
-                let [u, v] = c.uv.map(|x| x - Ivl::from(x.mid()));
-                let [p, q] = f.tangents;
-                let boxed = along(d, f.normal);
-                let leans = c.up.map_or(boxed, |n| {
-                    let [tu, tv] = f.turns;
-                    meet(boxed, along(d, n) + along(d, tu) * u + along(d, tv) * v)
-                });
-                along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights
-            };
-            apart(reach(a, &f), reach(b, &g))
-        })
+        // Square to the mean normal and to one mean tangent: along it a cell reaches by its
+        // extent in the other parameter alone. Where the tangents lean together (a twisted
+        // strip) the line of the middles also takes each cell's extent in the parameter the
+        // two do not differ in, and only these part cells near each other (row `PF1954`).
+        let ([fu, fv], [gu, gv]) = (f.tangents, g.tangents);
+        let (su, sv) = (mid(fu) + mid(gu), mid(fv) + mid(gv));
+        [line - up * lean, line, sv.cross(up), up.cross(su)]
+            .into_iter()
+            .any(|d| {
+                // The normal over the cell: the box's narrowed by the middle's ([`Frame::narrowed`]),
+                // met again with the middle's moved along `d` alone, which keeps the dependence.
+                let reach = |c: &Cell, f: &Frame| {
+                    let [u, v] = c.uv.map(|x| x - Ivl::from(x.mid()));
+                    let [p, q] = f.tangents;
+                    let boxed = along(d, f.normal);
+                    let leans = c.up.map_or(boxed, |n| {
+                        let [tu, tv] = f.turns;
+                        meet(boxed, along(d, n) + along(d, tu) * u + along(d, tv) * v)
+                    });
+                    along(d, c.at) + along(d, p) * u + along(d, q) * v + leans * self.heights
+                };
+                apart(reach(a, &f), reach(b, &g))
+            })
     }
 
     /// The sheet's derivatives at a uv and its point.
@@ -581,5 +749,72 @@ mod tests {
             "{n:?} {:?}",
             boxed.normal
         );
+    }
+
+    /// A twisted rational strip (a hyperbolic paraboloid's ruled patch, weighted): the
+    /// modelled frame of a box (row `PF1954`) holds the frame at every sampled point of it,
+    /// and its turns are narrower than the box's own.
+    #[test]
+    fn a_modelled_frame_encloses_the_box_and_its_turns_are_tighter() {
+        let pts: Vec<[f64; 3]> = vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 5.0, 1.0],
+            [0.0, 10.0, 0.0],
+            [10.0, 0.0, 3.0],
+            [10.0, 5.0, 6.0],
+            [10.0, 10.0, 9.0],
+        ];
+        let s = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            Net::new(2, 3, pts).unwrap(),
+            Some(Net::new(2, 3, vec![1.0, 0.8, 1.0, 1.0, 0.7, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(s));
+        let b = [0.3, 0.2, 0.42, 0.35];
+        let (um, vm) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let half = [
+            Ivl::new(b[0], b[2]) - Ivl::from(um),
+            Ivl::new(b[1], b[3]) - Ivl::from(vm),
+        ];
+        let boxed = jet(&s, b);
+        let third = s
+            .jet4_over(Extent2d::from_bounds(b[0], b[1], b[2], b[3]).unwrap())
+            .unwrap();
+        let at3 = |i, k| {
+            let [x, y, z] = third.get(i, k).unwrap();
+            Vec3::new(x, y, z)
+        };
+        let third = [at3(3, 0), at3(2, 1), at3(1, 2), at3(0, 3)];
+        let centre = jet(&s, [um, vm, um, vm]);
+        let f = Frame::modelled(&boxed, &centre, Some(third), half).unwrap();
+        let raw = Frame::of(&boxed).unwrap();
+        let inside = |c: Vec3<Ivl>, x: Vec3| {
+            [(c.x, x.x), (c.y, x.y), (c.z, x.z)]
+                .iter()
+                .all(|(c, x)| c.lo <= *x && *x <= c.hi)
+        };
+        for i in 0..=10 {
+            for k in 0..=10 {
+                let u = b[0] + (b[2] - b[0]) * f64::from(i) / 10.0;
+                let v = b[1] + (b[3] - b[1]) * f64::from(k) / 10.0;
+                let p = Frame::of(&jet(&s, [u, v, u, v])).unwrap();
+                assert!(inside(f.normal, mid(p.normal)), "normal at {u}, {v}");
+                assert!(inside(f.tangents[0], mid(p.tangents[0])), "su at {u}, {v}");
+                assert!(inside(f.tangents[1], mid(p.tangents[1])), "sv at {u}, {v}");
+                assert!(inside(f.turns[0], mid(p.turns[0])), "tu at {u}, {v}");
+                assert!(inside(f.turns[1], mid(p.turns[1])), "tv at {u}, {v}");
+            }
+        }
+        let width = |v: Vec3<Ivl>| (v.x.hi - v.x.lo) + (v.y.hi - v.y.lo) + (v.z.hi - v.z.lo);
+        for k in 0..2 {
+            assert!(
+                width(f.turns[k]) < width(raw.turns[k]),
+                "{:?} {:?}",
+                f.turns[k],
+                raw.turns[k]
+            );
+        }
     }
 }
