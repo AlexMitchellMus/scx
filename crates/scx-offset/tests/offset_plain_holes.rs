@@ -11,12 +11,14 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
+use scx_local::{DeleteUnsupported, LocalCause, LocalError};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -24,7 +26,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, offset_faces};
+use scx_offset::{Join, OffsetError, offset_faces};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -296,5 +298,109 @@ fn a_hole_clear_of_the_round_follows_the_moved_top() {
     assert!(
         (v - want).abs() <= 1e-9 * want,
         "volume {v:.13}, want {want:.13}"
+    );
+}
+
+/// The frustum of [`frustum_with_hole`] with its hole drilled by a cylinder whose side is the
+/// exact NURBS image of its own (periodic, as scx makes and reads every closed NURBS face), as
+/// an app that hands its walls over as NURBS drills it: the hole's wall a NURBS face.
+fn frustum_with_nurbs_hole(c: f64) -> Brep {
+    let part = scx_make::cone(
+        &up([0.0; 3], 0.0),
+        [mm(2.0), mm(1.0)],
+        mm(3.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let rim = edges(&part, |p| {
+        (p.z - 3.0).abs() < 1e-7 && (fmath::hypot(p.x, p.y) - 1.0).abs() < 1e-7
+    });
+    let ask = BlendAsk {
+        edges: rim,
+        section: Section::Circle,
+        size: Size::Radius(mm(0.1)),
+    };
+    let rounded = with_cx(|cx| blend(&part, &[ask], cx)).unwrap().done.body;
+    let drill = scx_make::cylinder(
+        &up([c, 0.0, 2.0], 0.6131),
+        mm(0.12),
+        mm(1.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let side: Vec<FaceId> = drill
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let (mut budget, stop, doc) = (Budget::unlimited(), Stop::new(), Document::default());
+    let mut d = drill.edit();
+    for &f in &side {
+        let face = drill.face(f).unwrap();
+        let n = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+        d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(n).with_smooth_periods());
+    }
+    for &f in &side {
+        d.write_pcurves_fitting(f, &doc, &mut budget, &stop)
+            .unwrap();
+    }
+    let drill = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let body = with_cx(|cx| boolean(&rounded, &drill, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    assert_eq!(class(&body), Class::Solid, "c {c}: the drilled frustum");
+    assert_eq!(
+        body.faces()
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+            .count(),
+        1,
+        "c {c}: the hole's wall is NURBS"
+    );
+    body
+}
+
+/// PF1841 with a NURBS bore: the frustum's hole at x = 0.50, clear of the round, its wall a
+/// NURBS cylinder. Taking the rim round off, the delete's band clears the bore by its control
+/// points (they lie within 0.5 + 2 * 0.12 of the axis, inside the round's annulus from 0.9),
+/// so the top moves up as with the analytic bore, to the pin test's closed form. Main refused
+/// it `MeetsOtherFaces` on the bore (the band read only analytic cylinders).
+#[test]
+fn a_nurbs_hole_clear_of_the_round_follows_the_moved_top() {
+    let c = 0.50;
+    let want = moved_volume(c);
+    let body = frustum_with_nurbs_hole(c);
+    let top = flat_at(&body, 3.0);
+    let got = with_cx(|cx| offset_faces(&body, &[(top, mm(0.8))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("the top moves up: {e:?}"));
+    assert_eq!(class(&got.body), Class::Solid);
+    assert!(!retried(&got.body), "no retry");
+    let v = vol(&got.body);
+    assert!(
+        (v - want).abs() <= 1e-9 * want,
+        "volume {v:.13}, want {want:.13}"
+    );
+}
+
+/// Open (PF2072): the #24675 hole at x = 0.85 through the round, its wall a NURBS cylinder.
+/// The analytic bore builds by the pin's retry (above); here the rim round's deletion refuses
+/// first, because scx-local's mouths (#23106, a rim round with holes through it) read only
+/// analytic hole walls, so the gap's cycles fall to `MixedLoops`. Once PF2072 lets the delete
+/// take a NURBS wall, this builds to `moved_volume(0.85)` and the assertion flips.
+#[test]
+fn a_nurbs_hole_through_the_round_is_refused_until_the_delete_reads_its_wall() {
+    let body = frustum_with_nurbs_hole(0.85);
+    let top = flat_at(&body, 3.0);
+    let got = with_cx(|cx| offset_faces(&body, &[(top, mm(0.8))], Join::Extend, cx));
+    assert!(
+        matches!(
+            got,
+            Err(OffsetError::Local(LocalError::Unsupported(
+                LocalCause::Delete(DeleteUnsupported::MixedLoops { .. })
+            )))
+        ),
+        "PF2072: {:?}",
+        got.map(|d| vol(&d.body))
     );
 }
