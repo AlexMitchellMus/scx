@@ -610,6 +610,7 @@ mod region;
 mod rim_curves;
 mod rim_graze;
 mod rim_point;
+mod rim_seed;
 mod rims;
 mod saddles;
 mod shared;
