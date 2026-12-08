@@ -145,6 +145,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod section_nearest;
 mod sheet_seam;
 mod shell_side;
 mod side;
@@ -242,6 +243,9 @@ pub use round_joint::{
     CircleJoints, Conic2, Coverage, Ellipse3, JointBands, JointCircle, PlaneCylinder,
     along_axis_to_plane, area_left, band_coverage, circle_joint_bands, circle_off_plane,
     circle_on_plane, ellipse_in_frame, join_on_circles, onto_cylinder, plane_meets_cylinder,
+};
+pub use section_nearest::{
+    SectionNearest, SurfacePair, faces_nearest_in_section, nearest_in_plane,
 };
 pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use shell_side::{ShellSide, shell_box, shell_side};
