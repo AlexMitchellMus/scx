@@ -175,8 +175,11 @@ fn t_minus_sin(t: f64) -> f64 {
     }
 }
 
-/// `true` when the loop's area, with its bound, is proved positive or negative.
-pub(crate) fn orientation(segments: &[Segment]) -> Option<bool> {
+/// Whether the closed loop `segments` turns counter-clockwise (`true`) or clockwise
+/// (`false`): its signed area, with the bound on its rounding, proved positive or negative;
+/// `None` where the bound does not decide it.
+#[must_use]
+pub fn orientation(segments: &[Segment]) -> Option<bool> {
     let (a, bound) = signed_area(segments);
     let iv = Iv(scx_num::interval::Ivl::new(a - bound, a + bound));
     match (iv.pos(), iv.neg_sign()) {

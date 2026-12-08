@@ -241,6 +241,7 @@ mod turned_over_sides;
 mod twisted_sweep;
 mod two_distance_conic;
 mod two_end_faces;
+mod u_rim_roll_on;
 mod unequal_join_chain;
 mod unequal_turn;
 mod vertex_chamfer;

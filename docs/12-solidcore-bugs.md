@@ -137,6 +137,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
 - [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
 - [`line-bezier-box-from-its-ends`](#line-bezier-box-from-its-ends): the box of one straight Bezier span is the box of its ends, though a quartic or higher span can run past them.
+- [`fill-point-foot-on-first-grid-patch`](#fill-point-foot-on-first-grid-patch): the general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.
 
 **Solver, boxes and queries**
 
@@ -205,6 +206,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`mitre-rails-cross-behind-refused`](#mitre-rails-cross-behind-refused): two rounds of unequal radii mitred at an obtuse corner, whose rails cross behind the vertex along one of them, are refused, though the turn is valid.
 - [`split-ruling-chamfer-one-cone-face`](#split-ruling-chamfer-one-cone-face): an equal chamfer on a cone's ruling split in two leaves two cone faces in solidcore and one in scx, at the same volume.
 - [`g2-turn-refused`](#g2-turn-refused): two curvature-continuous rounds turning at a sharp edge are refused in solidcore, though their mitre is valid; scx builds the mitre.
+- [`u-rim-roll-on-across-a-seam`](#u-rim-roll-on-across-a-seam): a round along the whole rim of a U slot cut through a block rounded all over, whose ball rolls from the slot's inner corner rounds onto the block's rounds, is refused (fillet corner error) though it is valid; scx builds it.
 
 **Suspected**
 
@@ -1411,6 +1413,25 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 - Evidence: by reading `nurbs/b_spline_curve/p2.rs` (`calculate_bounding_box_onto`, "if line then recompute from start,end"); the closed form above.
 - Seen: current pin, by reading.
 
+### `fill-point-foot-on-first-grid-patch`
+
+**The general fill measures and holds a point at the foot on the patch nearest on a coarse grid, not at the point's nearest foot, so it reports a miss of 0.12 where its fill passes within 2.1e-6 and refines for nothing.**
+
+- Input: the general fill (`fill_iso::iso_fill`, G0 through points) of two loops.
+  - A cylinder's end (radius 10, 20 high) through an 8 x 8 grid of 64 guides on the dome `21 - r^2 / 64`.
+  - A five-sided window in a cylinder of radius 10 through `(10.5, 0, 20)`, half a millimetre out from the wall at the window's middle.
+- Truth: the distance from each point to the pin's own patches. It is found from the 24 x 24 grid's nearest sample on every patch, followed by Gauss-Newton on that patch, and the least over the patches is taken.
+- solidcore: `nearest` takes the patch of the nearest grid sample, then runs Gauss-Newton only on that patch, clamped to its square.
+  - The dome at 8 x 8 spans: the pin reports a guide 0.119 off its fill, but the fill passes every guide within 2.14e-6 (tolerance 2e-5). The pin halves to 16 x 16 spans (1412 free points against 388) and stops there at 4.23e-6. Its volume is 6401.2360006818.
+  - The window, where the point sits by the centre that all five patches share: the pin's grid sample is the centre, so it takes patch 0. Gauss-Newton there stops on the patch's edge (v = 1), 9.19e-6 from the point. The nearest foot is inside the next patch, 8.83e-6 away. Each round's point row is written at that foot, so the fill differs. Its volume is 12592.1030332365.
+- scx: runs Gauss-Newton on every patch and takes the nearest foot (`scx_make::patch::iso::nearest`, ledger-fill-1).
+  - The dome stops at 8 x 8 spans with every guide within 1.27e-6, volume 6402.5234 (2.0e-4 over the pin's).
+  - The window stops at 2 x 2 spans as the pin does, with the point within 8.75e-6, volume 12591.5468 (4.4e-5 under the pin's).
+  - Each fill passes its points and meets its tolerances. The volumes differ only because a fill through a few points is not unique.
+  - With the pin's `nearest` in scx, the dome came out 6400.828 (6.4e-5 under the pin's) and the pentagon top no longer matched the pin.
+- Evidence: scx-surfacing tests/fill.rs `a_cylinder_end_passes_through_4_and_64_guides`; scx-repair tests/g1_window.rs `a_five_sided_window_patched_through_a_point_at_g0_and_g1` (row PF2022, ledger-fill-2 slice 3, probe of the pin's `iso_fill` printing both feet each round).
+- Seen: pin 303f928276.
+
 ## Solver, boxes and queries
 
 ### `global-solver-reads-wrong-objects`
@@ -1837,6 +1858,17 @@ Evidence: `crates/scx-blend/tests/cone_wall.rs` (`chamfers_leaving_a_split_rulin
 - scx: builds the mitre at the closed form under Mitre (row `PF1971`) and Auto (row `PF1969`, ruling 12-07), no fill, every rail proved G2. Before PF1969, Auto took the n-sided setback fill, which is tangent only (a curvature jump of 3.35/mm at a seam under a G2 ask); a setback asked at such a turn is refused, as the pin refuses it.
 
 Evidence: `crates/scx-blend/tests/g2_turn_mitre.rs`; research 88, "ledger-blend-51 slice 3 as built".
+
+### `u-rim-roll-on-across-a-seam`
+
+**A constant round along the whole rim of a U slot in a block rounded all over, where the ball rolls on from the slot's inner corner rounds onto the block's rounds across their smooth seams: solidcore refuses it; scx builds it.**
+
+- Input (SolidCraft, row `PF2010`): the block `[-50, 50] x [-50, 50] x [0, 20]`, every edge rounded 10 (so each side is a half cylinder and each corner a half ball); the slot `x > -40, |y| < 40` cut through it; the slot's two inner corners at `x = -40` rounded 22; then the rim loop (14 edges, one tangent chain at 0.5 degrees, picked at `(45, -40, 18.66)`) rounded 2.
+- Truth: every edge of the part that is not smooth is on that loop and every face's curvature radius is at least 10 (convex) or 22 (concave), so the rounded part is the part's opening by a ball of radius 2. Its removed volume, by an independent column integral of that opening (the eroded part is the square grown by 8 less the slot grown by 2; Richardson from grid steps 0.02 and 0.01, error under 0.01): 587.958. The part's volume is closed form, `19360 + 25480 pi / 3` = 46042.5936045.
+- Pin (303f928276, probe, the same part and chain): refuses, `BlendFailed` 1001 (fillet executive: "Fillet Corner Error: Unable to Compute Geometry"), as for Brett's design. With the slot 79.8 or 79 wide (the walls just inside the block's round seams, leaving a top strip 0.1 or 0.5 wide) it refuses the same way; scx refuses those too (`TooLarge` at the strip), a gap of both kernels.
+- scx: builds a Solid (full check clean) taking off 587.9631, 0.005 from the truth (row `PF2010`: at each inner corner end the kept rail reaches its own smooth seam exactly at the join, and the last piece joins the straight wall's run there). Main refused it `RollOn`.
+
+Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_rolling_ball_s_volume`; research 88, "ledger-blend-63 slice 2 as built". Current pin.
 
 ## Suspected
 

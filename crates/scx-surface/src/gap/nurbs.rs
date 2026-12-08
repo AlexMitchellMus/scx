@@ -1072,8 +1072,7 @@ impl Field for CurveToNurbs<'_> {
                 .map_err(short)?;
         let foot = inv.foot();
         let uv = foot.at;
-        let s = point_over(self.n, [Ivl::from(uv.x), Ivl::from(uv.y)]).unwrap_or([Ivl::whole(); 3]);
-        let g = norm(sub3(c, s));
+        let Foot { s, g, .. } = self.held_at(c, uv);
         // The query's distance from the true `C(t)`; the search's gap for this query; how
         // far the search's own distance (in doubles, at its rounded point) may sit below
         // the true one at its foot.
@@ -1091,9 +1090,51 @@ impl Field for CurveToNurbs<'_> {
     fn over(&self, a: (f64, Foot), b: (f64, Foot), _: &mut Budget, _: &Stop) -> Result<f64, Short> {
         Ok(self.piece(a, b))
     }
+
+    /// Newton alone ([`nurbs_invert::local_foot`]) from the `uv` of the neighbours' feet
+    /// joined linearly: any point of the surface bounds the nearest distance above, so where
+    /// `|C(t) - S(uv)|` is at most `floor` the point is shown under it without the global
+    /// search that [`Field::at`] runs to bound it below. Its mark is that point, which the
+    /// piece bounds may use as they use a foot (each holds for any point of the surface). A
+    /// `floor` below zero is never met (a distance is not negative): no work is done.
+    fn under(
+        &self,
+        t: f64,
+        (ta, fa): (f64, Foot),
+        (tb, fb): (f64, Foot),
+        floor: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Bracket, Foot)>, Short> {
+        if floor.is_nan() || floor < 0.0 {
+            return Ok(None);
+        }
+        budget.charge(1).map_err(Short::Exhausted)?;
+        let k = (t - ta) / (tb - ta);
+        let seed = Point2::new(
+            fa.uv.x + (fb.uv.x - fa.uv.x) * k,
+            fa.uv.y + (fb.uv.y - fa.uv.y) * k,
+        );
+        let q = self.curve.point(t);
+        let Some((uv, _)) =
+            nurbs_invert::local_foot(self.n, q, seed, budget, stop).map_err(short)?
+        else {
+            return Ok(None);
+        };
+        let c = ivl3(self.curve.point_over(Ivl::from(t)));
+        let foot = self.held_at(c, uv);
+        Ok((foot.g.hi <= floor).then(|| (bracket(0.0, foot.g.hi), foot)))
+    }
 }
 
 impl CurveToNurbs<'_> {
+    /// The mark of `C(t)`, enclosed as `c`, held at the surface's point at `uv`.
+    fn held_at(&self, c: [Ivl; 3], uv: Point2) -> Foot {
+        let s = point_over(self.n, [Ivl::from(uv.x), Ivl::from(uv.y)]).unwrap_or([Ivl::whole(); 3]);
+        let g = norm(sub3(c, s));
+        Foot { uv, s, c, g }
+    }
+
     /// [`Field::over`]'s bound, which does no work to charge.
     fn piece(&self, (ta, fa): (f64, Foot), (tb, fb): (f64, Foot)) -> f64 {
         let h = tb - ta;
