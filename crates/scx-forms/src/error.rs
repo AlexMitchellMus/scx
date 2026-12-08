@@ -32,6 +32,8 @@ pub enum FormsError {
     },
     /// The work budget ran out.
     Exhausted(Exhausted),
+    /// The caller stopped the query (the pin's `Form selection cancelled`).
+    Cancelled,
     /// The shared Coons blend refused.
     Coons(CoonsError),
     /// A NURBS surface could not be built or evaluated.
@@ -58,6 +60,7 @@ impl FormsError {
             Self::Invalid { .. } => ErrorKind::Refused,
             Self::TooLarge { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Cancelled => ErrorKind::Cancelled,
             Self::Coons(e) => e.kind(),
             Self::Surface(e) => e.kind(),
             Self::Nurbs(e) => e.kind(),
@@ -75,6 +78,7 @@ impl FormsError {
             Self::Invalid { .. } => "forms_invalid",
             Self::TooLarge { .. } => "forms_too_large",
             Self::Exhausted(_) => "forms_exhausted",
+            Self::Cancelled => "forms_cancelled",
             Self::Coons(_) => "forms_coons",
             Self::Surface(_) => "forms_surface",
             Self::Nurbs(_) => "forms_nurbs",
@@ -92,6 +96,7 @@ impl fmt::Display for FormsError {
             Self::Invalid { op, why } => write!(f, "{op}: {why}"),
             Self::TooLarge { op } => write!(f, "{op}: the answer exceeds its size limit"),
             Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Cancelled => f.write_str("Form selection cancelled"),
             Self::Coons(e) => write!(f, "{e}"),
             Self::Surface(e) => write!(f, "{e}"),
             Self::Nurbs(e) => write!(f, "{e}"),

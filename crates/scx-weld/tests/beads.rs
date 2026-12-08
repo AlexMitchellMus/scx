@@ -54,7 +54,7 @@ use scx_surface::Surface;
 use scx_weld::{
     Bead, BeadEnd, BeadError, BeadJoint, BeadRefusal, BeadRun, BeadsError, Crown, FaceJoint, Joint,
     JointError, JointFailure, Legs, Weld, bead, beads, between_angle, joints_between,
-    joints_found_between, meet_angle,
+    joints_found_between, meet_angle, meet_read,
 };
 
 const LEG: f64 = 6.0;
@@ -2496,6 +2496,32 @@ fn a_weld_stops_where_the_part_under_it_ends() {
                 (angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-9,
                 "{name} {from}: {angle}"
             );
+            let read = meet_read([&web, &base], [side, top], &cx)
+                .unwrap_or_else(|e| panic!("{name} {from}: {e:?}"))
+                .unwrap_or_else(|| panic!("{name} {from}: no joint found"));
+            assert_eq!(read.angle, angle, "{name} {from}");
+            assert_eq!(read.joints, 1, "{name} {from}");
+            assert_eq!(read.cut_short, f.cut_short.into_iter().collect::<Vec<_>>());
+            // the joint runs over the base's length, ending where it ends (to the zone where
+            // cut short, the stretch's ends; else the edge's own)
+            let ends = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+            let off = |[p, q]: [Point3; 2]| p.distance(ends[0]).max(q.distance(ends[1]));
+            let reach = if from < 0.0 { zone() } else { 1e-9 };
+            assert!(
+                off(read.ends).min(off([read.ends[1], read.ends[0]])) <= reach,
+                "{name} {from}: {:?}",
+                read.ends
+            );
+            assert!(
+                (read.length - read.ends[0].distance(read.ends[1])).abs() <= 1e-9,
+                "{name} {from}: {}",
+                read.length
+            );
+            assert!(
+                (read.length - LENGTH).abs() <= reach,
+                "{name} {from}: {}",
+                read.length
+            );
             if from < 0.0 {
                 let Some(c) = f.cut_short else {
                     panic!("{name}: {f:?}")
@@ -2551,5 +2577,81 @@ fn a_weld_stops_where_the_part_under_it_ends() {
                 "{name} {from}: a part changed"
             );
         }
+    }
+}
+
+/// Pin #27265 / #27563 (`MeetRead::joints`): a web standing across a square opening in the
+/// plate under it (the opening 20 by 20, the web's foot crossing its middle) meets the
+/// plate along two stretches of its foot, each cut short at the opening (40 of the foot's
+/// 100, closed form to the zone): [`meet_read`] counts both, gives the first one's ends
+/// (40 apart, one where the foot starts, one at the opening) and its length, square. A web
+/// standing off the plate meets it along no edge: no read. In place and turned.
+#[test]
+fn meet_read_counts_the_stretches_round_an_opening() {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    for (name, turn) in split_turns() {
+        let at = |x: f64, y: f64, z: f64| turn.apply(Point3::new(x, y, z));
+        let plate = slab([0.0; 3], [100.0, LENGTH, 10.0]);
+        let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let opened = boolean(
+            &plate,
+            &slab([40.0, 40.0, -5.0], [20.0, 20.0, 20.0]),
+            BooleanOp::Subtract,
+            &mut cx,
+        )
+        .unwrap()
+        .body;
+        let base = turned(&opened, &turn);
+        let web = turned(&slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let side = face_through(&web, at(45.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        let top = face_through(&base, at(30.0, 50.0, 10.0), turn.apply_vec(Vec3::Z));
+        let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+        let read = meet_read([&web, &base], [side, top], &cx)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .unwrap_or_else(|| panic!("{name}: no joint found"));
+        assert_eq!(read.joints, 2, "{name}: {read:?}");
+        assert!(
+            (read.angle - core::f64::consts::FRAC_PI_2).abs() <= 1e-9,
+            "{name}: {}",
+            read.angle
+        );
+        let [a, b] = &read.cut_short[..] else {
+            panic!("{name}: {read:?}")
+        };
+        for c in [a, b] {
+            assert!((c.length - 40.0).abs() <= zone(), "{name}: {c:?}");
+            assert!((c.edge_length - LENGTH).abs() <= 1e-9, "{name}: {c:?}");
+            assert_eq!(c.owed, None, "{name}");
+        }
+        assert!(
+            (read.length - 40.0).abs() <= zone(),
+            "{name}: {}",
+            read.length
+        );
+        let [p, q] = read.ends;
+        assert!(
+            (p.distance(q) - read.length).abs() <= 1e-9,
+            "{name}: {:?}",
+            read.ends
+        );
+        // one end where the foot starts or ends, the other at the opening's near side
+        let foot = [at(45.0, 0.0, 10.0), at(45.0, LENGTH, 10.0)];
+        let opening = [at(45.0, 40.0, 10.0), at(45.0, 60.0, 10.0)];
+        let near = |p: Point3, set: [Point3; 2]| set.iter().any(|e| p.distance(*e) <= zone());
+        assert!(
+            (near(p, foot) && near(q, opening)) || (near(q, foot) && near(p, opening)),
+            "{name}: {:?}",
+            read.ends
+        );
+        let apart = turned(&slab([200.0, 0.0, 10.0], [10.0, LENGTH, 50.0]), &turn);
+        let far_side = face_through(&apart, at(200.0, 50.0, 35.0), turn.apply_vec(Vec3::X));
+        assert_eq!(
+            meet_read([&apart, &base], [far_side, top], &cx),
+            Ok(None),
+            "{name}"
+        );
     }
 }
