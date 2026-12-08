@@ -101,8 +101,11 @@ impl std::error::Error for NurbsSegmentsError {}
 ///   over its end weights' geometric mean, the pin's `Seg2::Conic`).
 ///
 /// Each span starts exactly where the one before ends (the cut curve shares the point), so the
-/// segments make one chain from the curve's start to its end. A curve of one span is one
-/// segment. Weights that are all equal make a polynomial curve.
+/// segments make one chain from the curve's start to its end. A polynomial span whose tangent
+/// turns a half turn or more is halved, up to four times, until each part turns less (a
+/// [`Region`](crate::Region) refuses a general segment that does not, `Degenerate::Turns`);
+/// otherwise a curve of one span is one segment. Weights that are all equal make a polynomial
+/// curve.
 ///
 /// # Errors
 ///
@@ -120,17 +123,19 @@ pub fn nurbs_segments(curve: &NurbsCurve<2>) -> Result<Vec<Segment>, NurbsSegmen
         return Err(NurbsSegmentsError::Degree { degree });
     }
     let spans = scx_nurbs::bezier::bezier_spans(curve).ok_or(NurbsSegmentsError::NotClamped)?;
-    spans
-        .iter()
-        .enumerate()
-        .map(|(index, span)| {
-            let pts: Vec<Point2> = span
-                .iter()
-                .map(|&(h, w)| Point2::new(h[0] / w, h[1] / w))
-                .collect();
-            span_segment(span, &pts, rational).ok_or(NurbsSegmentsError::Span { index })
-        })
-        .collect()
+    let mut out = Vec::with_capacity(spans.len());
+    for (index, span) in spans.iter().enumerate() {
+        let pts: Vec<Point2> = span
+            .iter()
+            .map(|&(h, w)| Point2::new(h[0] / w, h[1] / w))
+            .collect();
+        let seg = span_segment(span, &pts, rational).ok_or(NurbsSegmentsError::Span { index })?;
+        // A polynomial span whose tangent turns a half turn or more (a U-turn drawn as one
+        // cubic, which the pin takes as one curve) is halved until each part turns less, as
+        // a Region takes a general segment; its parts are spans of the same curve.
+        crate::profiles::halves(seg, crate::profiles::HALVINGS, &mut out);
+    }
+    Ok(out)
 }
 
 /// One Bézier span (homogeneous control points `span`, Euclidean `pts`) as its segment.
