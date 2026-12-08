@@ -19,7 +19,9 @@
 //!   through the corners of the faces they bound. A face whose loops pass the vertex more
 //!   than once, not at a seam's end, has no say in that (its corners may join either way),
 //!   and its loops are joined again within each fan: one loop through the vertex twice
-//!   becomes two.
+//!   becomes two, where they are loops the face can have (the pin's `cut_pinched_loop`
+//!   orientation test, [`keeps_pinch`]); two lobes of the face meeting there keep their one
+//!   loop, and the face joins its fans as any face does.
 //!
 //! The split changes no geometry. The replacement then moves each side on its own, and every
 //! face that held a parted vertex is proved to bound a region ([`Judge::Proved`]): walls that
@@ -43,6 +45,7 @@ use scx_surface::Surface;
 
 use crate::draft::out_side;
 use crate::error::LocalDefect;
+use crate::loops::Turning;
 
 /// A body with the touches of its replaced faces parted.
 pub(crate) struct Parted {
@@ -65,6 +68,11 @@ pub(crate) struct Ring {
     next: Vec<usize>,
     /// The loop each use came from.
     from: Vec<usize>,
+    /// Each use's place in that loop.
+    at: Vec<usize>,
+    /// A use of the piece that is the outer loop, where an outer loop cut in two was read
+    /// as one outer and one inner piece ([`keeps_pinch`]).
+    outer: Option<usize>,
     cut: bool,
 }
 
@@ -203,7 +211,7 @@ pub(crate) fn part(
     }
     let mut split: Vec<Vec<VertexId>> = Vec::new();
     for &v in &at {
-        let fans = fans(v, &ends, &mut rings)?;
+        let fans = fans(body, v, &ends, &mut rings)?;
         if fans.len() < 2 {
             continue;
         }
@@ -330,6 +338,7 @@ fn passed_twice(body: &Brep, at: &BTreeSet<VertexId>) -> Option<BTreeSet<VertexI
 /// first. The loops of a face that passes `v` in more than one of them are joined again
 /// within each. `None` where such a face's passes do not pair up in a fan.
 pub(crate) fn fans(
+    body: &Brep,
     v: VertexId,
     ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     rings: &mut BTreeMap<FaceId, Ring>,
@@ -353,7 +362,7 @@ pub(crate) fn fans(
     };
     // Each face's passes through the vertex: a use that stops there and the one after it.
     let mut pinched: Vec<(FaceId, Vec<usize>)> = Vec::new();
-    for (&f, ring) in rings.iter() {
+    for (&f, ring) in rings.iter_mut() {
         let passes = ring.passes(v, ends);
         let mut met: BTreeSet<End> = BTreeSet::new();
         let mut seam = false;
@@ -363,7 +372,7 @@ pub(crate) fn fans(
             seam |= !met.insert(end_of(a, false));
             seam |= !met.insert(end_of(b, true));
         }
-        if passes.len() > 1 && !seam {
+        if passes.len() > 1 && !seam && !keeps_pinch(body, f, ring, &passes) {
             pinched.push((f, passes));
             continue;
         }
@@ -399,6 +408,108 @@ pub(crate) fn fans(
         by.entry(f).or_default().push(end);
     }
     Some(by.into_values().collect())
+}
+
+/// Whether face `f`'s loop through the vertex twice (its passes `passes`, ring indices) is
+/// left as it is, not cut there: the pin's `cut_pinched_loop` orientation test. A loop cut in
+/// two is one the face can have only where an outer loop comes apart into one outer and one
+/// inner loop, or an inner loop into two inner ones, read from the turning of the two pieces
+/// in the face's plane or uv against the loop's own ([`crate::loops::use_pieces`]). Two
+/// outer pieces (two lobes of the face meeting at the point), or pieces read whose turning
+/// the bound does not decide, keep the pinch: the face's corners there are joined as any
+/// face's, so the vertex parts only where the other faces part it. Pieces not read are cut. Where an outer loop is cut, the outer piece is
+/// noted in `ring` for [`Ring::write`]. Passes of two loops (already apart) and a vertex
+/// passed three times or more are cut as before.
+/// [`keeps_pinch`]'s reading of a pinch: the turning of the whole loop and of its two pieces,
+/// and the pieces (ring indices).
+struct Read {
+    turns: [Turning; 3],
+    pieces: [Vec<usize>; 2],
+}
+
+fn keeps_pinch(body: &Brep, f: FaceId, ring: &mut Ring, passes: &[usize]) -> bool {
+    let &[p, q] = passes else {
+        return false;
+    };
+    let (Some(&l), Some(&lq)) = (ring.from.get(p), ring.from.get(q)) else {
+        return false;
+    };
+    if l != lq {
+        return false;
+    }
+    // The piece after pass `a` up to and including pass `b`.
+    let piece = |a: usize, b: usize| -> Option<Vec<usize>> {
+        let mut out = Vec::new();
+        let mut i = *ring.next.get(a)?;
+        loop {
+            out.push(i);
+            if i == b {
+                return Some(out);
+            }
+            if out.len() > ring.uses.len() {
+                return None;
+            }
+            i = *ring.next.get(i)?;
+        }
+    };
+    let zone = body.resolution().zone().mm();
+    let read = || -> Option<Read> {
+        let face = body.face(f)?;
+        let pieces = crate::loops::use_pieces(face, zone)?;
+        let (one, other) = (piece(p, q)?, piece(q, p)?);
+        let segs = |ix: &[usize]| -> Option<Vec<&Vec<scx_planar::Segment>>> {
+            ix.iter()
+                .map(|&i| pieces.get(*ring.from.get(i)?)?.get(*ring.at.get(i)?))
+                .collect()
+        };
+        let whole: Vec<usize> = one.iter().chain(&other).copied().collect();
+        let whole = crate::loops::chain_turning(segs(&whole)?, zone)?;
+        let a = crate::loops::chain_turning(segs(&one)?, zone)?;
+        let b = crate::loops::chain_turning(segs(&other)?, zone)?;
+        Some(Read {
+            turns: [whole, a, b],
+            pieces: [one, other],
+        })
+    };
+    // Pieces scx cannot read (a pcurve of another kind, a piece that does not close in uv
+    // across a seam) are cut as before: the pin reads their uv trim curves where scx has no
+    // segments, so leaving them would refuse what the pin cuts.
+    let Some(Read {
+        turns,
+        pieces: [one, other],
+    }) = read()
+    else {
+        return false;
+    };
+    // Read but not decided: the pin's `Unknown`, kept.
+    if turns.contains(&Turning::Undecided) {
+        return true;
+    }
+    let [whole, a, b] = turns;
+    // The record's first loop is the outer one, and of its pieces where it was cut at
+    // another vertex, the one noted outer; an outer loop turns as `outer`.
+    let is_outer = l == 0
+        && ring
+            .outer
+            .is_none_or(|o| one.contains(&o) || other.contains(&o));
+    let outer = match (is_outer, whole) {
+        (true, t) => t,
+        (false, Turning::Left) => Turning::Right,
+        (false, _) => Turning::Left,
+    };
+    if !is_outer {
+        return !(a != outer && b != outer);
+    }
+    if a == b {
+        return true;
+    }
+    ring.outer = if a == outer {
+        one.first()
+    } else {
+        other.first()
+    }
+    .copied();
+    false
 }
 
 /// A vertex of its own at `v` for each fan past the first, made from it with its point and
@@ -453,6 +564,8 @@ impl Ring {
             was: Vec::new(),
             next: Vec::new(),
             from: Vec::new(),
+            at: Vec::new(),
+            outer: None,
             cut: false,
         };
         for (l, lp) in face.loops.iter().enumerate() {
@@ -467,6 +580,7 @@ impl Ring {
                 ring.uses.push(u);
                 ring.next.push(first + (i + 1) % lp.uses.len());
                 ring.from.push(l);
+                ring.at.push(i);
             }
         }
         ring
@@ -487,8 +601,8 @@ impl Ring {
     }
 
     /// Writes the loops to `face` where they changed, the outer one first: of the pieces of
-    /// an outer loop cut up, the widest. `None` where a face not on a plane has its first
-    /// loop cut up.
+    /// an outer loop cut up, the one [`keeps_pinch`] read as outer, else the widest. `None`
+    /// where a face not on a plane has its first loop cut up and no piece read as outer.
     pub(crate) fn write(&self, body: &Brep, draft: &mut Draft, face: FaceId) -> Option<()> {
         if !self.cut {
             return Some(());
@@ -507,7 +621,12 @@ impl Ring {
             }
         }
         let outer = loops.iter().filter(|(l, _)| *l == 0).count();
-        if outer > 1 {
+        let read = self
+            .outer
+            .and_then(|o| loops.iter().take(outer).position(|(_, lp)| lp.contains(&o)));
+        if let Some(k) = read.filter(|_| outer > 1) {
+            loops.swap(0, k);
+        } else if outer > 1 {
             if !matches!(body.face(face)?.surface(), Surface::Plane(_)) {
                 return None;
             }
