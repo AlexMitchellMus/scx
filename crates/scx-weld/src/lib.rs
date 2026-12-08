@@ -60,6 +60,7 @@ mod run;
 mod section;
 mod stretch;
 mod symbol;
+mod tee;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{BeadJoint, BeadsError, CornerBuild, Leaning, Weld, beads, beads_with};
@@ -72,3 +73,4 @@ pub use joints::{
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};
 pub use symbol::{Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height};
+pub use tee::{TEE_PROBE, is_tee};
