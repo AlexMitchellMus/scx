@@ -60720,6 +60720,32 @@ The idea: keep each surface's nets shifted to the query (`shifted`, `D = w P - q
 - Parallel queries (par-gap-1): anything per surface added later is built once and then read-only (built before the queries fan out, or behind a `OnceLock`), never a map filled during queries. Per-query state (the patch index's `built` map, the heap, the incumbent) stays the query's own. A query then reads the same values whichever query built them, so the results keep their bits.
 - Also tried and dropped: four running maxima in `max_abs_coefficient` and a branch-free `is_finite`. They were bit-identical but took 1.2% more instructions on the body (30.21G -> 30.57G).
 
+## ledger-blend-64 port slice 2 as built (12-06, area-ledger-blend64-2, PF2004): a 3x2 corner on a free-form unblended edge
+
+The pin builds the 3x2 corner at `V` when `Eu` is a NURBS curve, here the cubic Bezier wall's traced meeting with the floor (bulge 0.8 and 2; only `K` and `A` rounded). It continues `Eu` past `V` with `calc_edge_on_extended_edge_with_surfaces`: the intersection of the two faces' (extended) surfaces, used as the `OnExtendEdge`. scx refused this case as `mixed_3x2_unblended_not_line`. `Eu`'s own curve is a C1 cubic fit whose domain ends exactly at `V`, so it cannot be its own continuation.
+
+The fix is `Unblended::continued`. Once both side rails' crossings are known (`across_side`, which does not need `Eu`), scx traces the faces' surfaces' meeting again through `V` (`scx_ssi::general::intersect`). Each surface's window is the uv box of the ball about `V` of twice the farther crossing's distance (`ball_box`), held to a bounded surface's own domain. The one branch through `V` becomes the curve: `fv0` and `fv2` are read along it, the side `fv2`-`fv0` is its piece, and the side's pcurve on the side face is the branch's own (within its certificate), not a closed form. Its end on `Eu`'s side is found from `Eu`'s tangent at `V`. Curve inversions on `Eu` now go through `Curve::invert_within` (a certified search for NURBS). It is the same call as before for lines and conics, so no built case does more work.
+
+Refusals, all named `mixed_3x2_unblended_not_line`:
+- no single branch passes through `V`;
+- the branch is square to `Eu` at `V`;
+- the trace owes a retry.
+
+The pin's `extended_sides` (a surface extended past its bounded domain) is not ported: no case reaches it, and the window is held to the domain, so a branch cut short there misses a crossing and refuses.
+
+| bulge | K | pin | scx |
+|---|---|---|---|
+| 0.8 | 0.3 | 935.711758334224 | 935.711695744 |
+| 0.8 | 1.0 | 936.786014566214 | 936.786183960 |
+| 2 | 0.3 | 989.533480471984 | 989.533421636 |
+| 2 | 1.0 | 990.773620353932 | 990.773745963 |
+
+The plane control (bulge 0, line `Eu`) is unchanged: 899.829914746 / 900.793121705 against the pin's 899.829875287140 / 900.792383305231. All bodies have 12 faces, as the pin's do. They are clean solids under scx_check.
+
+- Test: `a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route` (6 bodies, within 1e-6 relative of the pin).
+- Ledger: `calc_edge_on_extended_edge_with_surfaces` targets `Unblended::continued`; the notes on `calc_edge_on_extended_edge` and `make_3x2_mixed_corner_topology` are updated.
+
+sampled: none new; the trace's branch is certified (CurveToIntersection), and the 3x2 patch keeps its existing Owed::MixedCorner. retries: none. slow-downs: none on built cases (one SSI trace per previously refused corner). solidcore bugs: none. pin-shape: none.
 
 
 ## ledger-offset-37 port slice 1 as built (12-06, area-ledger-offset37-1): round lenses whose neighbours meet in an ellipse; PF2001
