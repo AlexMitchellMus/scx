@@ -1299,6 +1299,75 @@ fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
     }
 }
 
+/// [`tilted_notched_on`] the frustum of radius `10 - z/20`, notched about `(-12, 0, 23)`, shelled
+/// closed (ledger-offset-37 slice 3): the top meets the side in an ellipse off the frustum's
+/// axis. Every depth is the body less the moved frustum less the grown notch, built
+/// independently; scx builds each to it, Solid. The lens goes between `d = 2.5` and `3`. The
+/// pin (303f928276) builds the cylinder and cone notches at every depth (its volumes here, to
+/// 1e-9) and the ball to 2.5, refusing it from 3 (`LoopGapUncertified`, docs/12
+/// `slanted-rim-notch-shell-refused`).
+#[test]
+fn a_frustum_meeting_its_top_in_an_ellipse_notched_shelled_past_its_offset_goes() {
+    let at = Point3::new(-12.0, 0.0, 23.0);
+    for (notch, pins) in [
+        (
+            Notch::Cylinder,
+            [
+                1593.6476422218343,
+                2856.8410710889502,
+                3376.657767994591,
+                3828.110152078319,
+                4215.787116169847,
+                5044.669015824893,
+            ],
+        ),
+        (
+            Notch::Cone,
+            [
+                1593.5645647441966,
+                2856.695170378406,
+                3376.492037720497,
+                3827.940765733768,
+                4215.617729825295,
+                5044.499629480341,
+            ],
+        ),
+        (
+            Notch::Ball,
+            [
+                1595.953641772111,
+                2860.0493392061217,
+                3379.958318095887,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+            ],
+        ),
+    ] {
+        let b = tilted_notched_on(0.05, at, notch, 0.0);
+        assert_eq!(b.faces().len(), 4);
+        let whole = vol(&b);
+        for (d, pin) in [1.0, 2.0, 2.5, 3.0, 3.5, 5.0].into_iter().zip(pins) {
+            let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{notch:?} {d}: {e:?}"));
+            let v = vol(&done.body);
+            close(v, whole - vol(&tilted_notched_on(0.05, at, notch, d)));
+            if !pin.is_nan() {
+                assert!(
+                    (v - pin).abs() <= 1e-9 * pin,
+                    "{notch:?} {d}: the pin's {pin}, scx {v}"
+                );
+            }
+            assert_eq!(class(&done.body), Class::Solid);
+            assert_eq!(
+                done.body.faces().len(),
+                if d < 2.75 { 8 } else { 7 },
+                "{notch:?} {d}"
+            );
+        }
+    }
+}
+
 /// The tool notching the rim of [`tilted_notched`]: a cylinder of radius 4 along `y`, the cone
 /// of radius `4 - y/20` about the same line, or the ball of radius 4, all about `(-13, 0, 24)`.
 #[derive(Clone, Copy, Debug)]
@@ -1313,14 +1382,33 @@ enum Notch {
 /// `notch` grown by `d` (the cone's radius by `d √1.0025`): a notch in the rim where the top
 /// meets the side in an ellipse, not a circle (ledger-offset-37).
 fn tilted_notched(notch: Notch, d: f64) -> Brep {
-    let cyl = scx_make::cylinder(
-        &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
-        mm(10.0 - d),
-        mm(40.0 - 2.0 * d),
-        &mut PlainCx::new().cx(&doc()),
-    )
-    .unwrap()
-    .body;
+    tilted_notched_on(0.0, Point3::new(-13.0, 0.0, 24.0), notch, d)
+}
+
+/// [`tilted_notched`] on the frustum of radius `10 - k z` (`k = 0`, the cylinder), the notch
+/// about `at`; moved in by `d`, the frustum's radius shrinks by `d √(1 + k²)`.
+fn tilted_notched_on(k: f64, at: Point3, notch: Notch, d: f64) -> Brep {
+    let frame = Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap();
+    let sink = d * (1.0 + k * k).sqrt();
+    let cyl = if k == 0.0 {
+        scx_make::cylinder(
+            &frame,
+            mm(10.0 - d),
+            mm(40.0 - 2.0 * d),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
+    } else {
+        scx_make::cone(
+            &frame,
+            [mm(10.0 - k * d - sink), mm(10.0 - k * (40.0 - d) - sink)],
+            mm(40.0 - 2.0 * d),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body
+    };
     let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
     let (n, u) = (Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s));
     let corner = Point3::new(0.0, 0.0, 20.0) - n * d - u * 50.0 - Vec3::Y * 50.0;
@@ -1335,7 +1423,6 @@ fn tilted_notched(notch: Notch, d: f64) -> Brep {
         with_cx(|cx| scx_boolean::boolean(&cyl, &cutter, scx_boolean::BooleanOp::Subtract, cx))
             .unwrap()
             .body;
-    let at = Point3::new(-13.0, 0.0, 24.0);
     let tool = match notch {
         Notch::Cylinder => {
             scx_make::cylinder(
