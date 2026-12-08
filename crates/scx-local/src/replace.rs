@@ -1977,7 +1977,8 @@ impl Work<'_, '_> {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             if matches!(edge.geometry().shape, EdgeShape::Collapsed) {
                 let at = edge.geometry().ends[0];
-                if matches!(placing.get(&at), Some(Placing::Hit) | None) {
+                // A pole a step's end places (a mitre of meridian steps) stays a pole there.
+                if !fixed.contains(&at) && matches!(placing.get(&at), Some(Placing::Hit) | None) {
                     let Some(g) = self.pole_leaves(at, e)? else {
                         return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
                     };

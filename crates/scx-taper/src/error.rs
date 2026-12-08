@@ -28,6 +28,9 @@ pub enum TaperError {
     Full(TableFull),
     /// The caller stopped the constructor.
     Stopped(Stopped),
+    /// At angle 0, the straight extrusion ([`scx_make::extrude`], the pin's route for an
+    /// undrafted `extrude`) was not made, with its own cause.
+    Straight(scx_make::MakeError),
 }
 
 /// What is wrong with the input.
@@ -164,6 +167,7 @@ impl TaperError {
             Self::Defect(_) => ErrorKind::Defect,
             Self::Full(_) => ErrorKind::Exhausted,
             Self::Stopped(e) => e.kind(),
+            Self::Straight(e) => e.kind(),
         }
     }
 
@@ -193,6 +197,7 @@ impl TaperError {
             },
             Self::Full(_) => "Full",
             Self::Stopped(e) => e.name(),
+            Self::Straight(e) => e.name(),
         }
     }
 }
@@ -254,6 +259,7 @@ impl fmt::Display for TaperError {
             }
             Self::Full(e) => write!(f, "{e}"),
             Self::Stopped(_) => write!(f, "the construction was stopped"),
+            Self::Straight(e) => write!(f, "the straight extrusion: {e}"),
         }
     }
 }

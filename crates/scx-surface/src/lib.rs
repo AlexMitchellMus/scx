@@ -124,6 +124,7 @@ mod intersect;
 mod invert;
 mod iso;
 mod meet;
+pub mod no_width;
 mod normal_angle;
 mod nurbs_hits;
 mod nurbs_invert;

@@ -4120,26 +4120,34 @@ impl std::error::Error for SetbackError {
 /// NURBS curve proved to lie on one ([`crate::flat::line_of`], row `PT12`).
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
     let bad = SetbackError::NotLine { edge: e };
-    let edge = body.edge(e).ok_or(bad)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Err(bad);
-    };
-    let tol = body.resolution().approx().mm();
-    if crate::flat::line_of(curve, *interval, tol).is_none() {
-        return Err(bad);
-    }
-    let [a, b] = edge.ends();
-    let (from, to) = if a == v { (a, b) } else { (b, a) };
-    let p = |x: VertexId| body.vertex(x).map(scx_brep::Vertex::point);
-    let (Some(p0), Some(p1)) = (p(from), p(to)) else {
-        return Err(bad);
-    };
-    let dir = (p1 - p0).normalized().ok_or(bad)?.as_vec();
+    let (dir, edge) = line_away(body, e, v).ok_or(bad)?;
     let fins: Vec<_> = edge.fins().collect();
     let [f0, f1] = fins.as_slice() else {
         return Err(bad);
     };
     Ok((dir, [f0.face, f1.face]))
+}
+
+/// The unit direction of line edge `e` away from its end `v`, and the edge: a line, or a
+/// NURBS curve proved to lie on one ([`crate::flat::line_of`], row `PT12`). The direction is
+/// the line's own, turned toward the edge's other end, as the pin's `sm_SbAwayFrom` takes
+/// the curve's end tangent: not the chord between the vertices, which a tolerant vertex
+/// (one an intersection placed off the line within its accuracy) tilts off the faces' line
+/// (row PF2044).
+pub(crate) fn line_away(body: &Brep, e: EdgeId, v: VertexId) -> Option<(Vec3, scx_brep::Edge<'_>)> {
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (_, dir) = crate::flat::line_of(curve, *interval, body.resolution().approx().mm())?;
+    let [a, b] = edge.ends();
+    let to = if a == v { b } else { a };
+    let chord = body.vertex(to)?.point() - body.vertex(v)?.point();
+    let along = dir.dot(chord);
+    if !(along.abs() > 0.0) {
+        return None;
+    }
+    Some((if along > 0.0 { dir } else { dir * -1.0 }, edge))
 }
 
 /// The edge of `face` other than `e` that ends at `v`.

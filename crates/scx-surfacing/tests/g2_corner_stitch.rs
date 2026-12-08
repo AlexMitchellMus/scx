@@ -11,7 +11,10 @@
 //!   on a small budget and gives the same closed body `patch_loop` gives: ten faces, every
 //!   edge used twice, the check clean, and the same volume.
 //! - Every edge of the block rounded and all eight corners patched G2 the same way, then
-//!   stitched (row PF2039, ignored until the volume sign decides it).
+//!   stitched: the eight 128 x 128 span patches' volume sign is decided within the
+//!   enclosure's cell cap (row PF2039).
+//! - Row PF2026: set back just past the open corner's least (r 3 at 3.57), the G2 fill
+//!   misses only the normal angle, as the pin's does; set back 3.8 it builds.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
@@ -168,11 +171,10 @@ fn the_r3_cube_corner_stitches_to_the_patched_body() {
 }
 
 /// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
-/// open, each patched G2; the eight patches' faces stitched back onto the sheet. The last
-/// patch's closing stitch refuses the volume sign undecided: eight 128 x 128 span patches
-/// pass the volume enclosure's cell cap (row PF2039).
+/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
+/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
+/// columns were laid as their span cells, past the enclosure's cell cap.
 #[test]
-#[ignore = "PF2039"]
 fn eight_corners_patched_then_stitched() {
     let doc = Document::default();
     let b = scx_make::block(
@@ -235,4 +237,45 @@ fn eight_corners_patched_then_stitched() {
     assert!(open_edges(s).is_empty());
     let (vs, vb) = (vol(s), vol(&body));
     assert!((vs - vb).abs() <= 1e-9 * vb, "{vs} {vb}");
+}
+
+/// PF2026: the 40 x 30 x 20 block's corner rounded r 3, set back 3.57 (just past the 3.5595
+/// the open corner's own fill needs): the hole opens, and the G2 fill refuses `MatchShort`
+/// on the normal angle alone (0.0555 degrees against the 0.05 asked; its distance and
+/// curvature are within theirs), the pin's `fillet_g2_corners` refusing the same numbers;
+/// set back 3.8, as the pin, the patch builds.
+#[test]
+fn the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds() {
+    let doc = Document::default();
+    let (sheet, hole) = open_corner([40.0, 30.0, 20.0], 3.0, [3.57; 3]);
+    let e = patch_loop(
+        &sheet,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .err()
+    .unwrap();
+    let scx_repair::RepairError::Cause(scx_repair::RepairCause::Patch(
+        scx_repair::PatchCause::Patch {
+            cause:
+                scx_make::PatchError::Unsupported(scx_make::PatchUnsupported::MatchShort {
+                    deviation,
+                    angle,
+                    curvature,
+                }),
+            ..
+        },
+    )) = e
+    else {
+        panic!("{e:?}")
+    };
+    let tol = 0.05f64.to_radians();
+    assert!(
+        angle > tol && angle < 1.2 * tol && deviation < 5e-5 && curvature < 5e-3 / 3.0,
+        "{deviation} {angle} {curvature}"
+    );
+    patched_then_stitched([40.0, 30.0, 20.0], 3.0, [3.8; 3]);
 }

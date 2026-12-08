@@ -508,3 +508,90 @@ fn the_fine_thread_over_three_turns_has_the_pins_volume() {
     let pin = 1_960.956_419_978_455_6;
     assert!((v - pin).abs() <= 1e-6 * pin, "{v} against the pin's {pin}");
 }
+
+/// The rod at `x = d` (radius `r`, from `z = 0` to `2 top`) cut by the plane through
+/// `(d, 0, top)` whose normal leans `phi` from `+z` toward `+y`: its top is an ellipse.
+fn slanted_rod(d: f64, r: f64, top: f64, phi: f64) -> Brep {
+    let (s, c) = scx_num::fmath::sin_cos(phi);
+    let z = Vec3::new(0.0, s, c);
+    let y = Vec3::new(0.0, c, -s);
+    let o = Point3::new(d, 0.0, top) - z * 20.0 - Vec3::X * 10.0 - y * 10.0;
+    let at = Frame::new(o, z, Vec3::X).unwrap();
+    let cutter = block(&at, [mm(20.0); 3], &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    boolean_of(&rod(d, r, 2.0 * top), &cutter, BooleanOp::Intersect)
+}
+
+/// The slanted rod's swept volume under a screw about z by `theta` rising `rise`, where each
+/// helix meets it in one interval and its whole cap leads: its volume `pi r^2 top` (the cap's
+/// mean height over the disc is `top`) plus `theta` times the flux of the velocity per radian
+/// through its front faces. The side's front half (`y > 0`, where `n . t = d sin psi`) gives
+/// `d r (2 top - (pi / 2) r tan phi)`; the cap (area `pi r^2 / cos phi`, `n . t` linear, its
+/// value at the centroid `(d, 0, top)` being `d sin phi + c cos phi` for the lead `c`) gives
+/// `pi r^2 (d tan phi + c)`. The pin builds 7.564437069743 at `d = 3`, `r = 0.5`,
+/// `top = 1`, 15 degrees, a quarter turn rising 2.
+fn slanted_truth(d: f64, r: f64, top: f64, phi: f64, theta: f64, rise: f64) -> f64 {
+    use core::f64::consts::PI;
+    PI * r * r * top
+        + theta * d * r * (2.0 * top + PI / 2.0 * r * scx_num::fmath::tan(phi))
+        + PI * r * r * rise
+}
+
+/// A front piece with an edge that is neither a line nor a circle square to the axis (the
+/// slanted rod's elliptic rim) is refused up front, `ScrewFace`; the pin builds it, its
+/// screw wall fitted (row PF2053). Where the lead does not outrun the cap's lean
+/// (`c cos phi <= reach sin phi`) both refuse: the pin's `screw_prism_embeds`; scx's
+/// `ScrewCrosses` for the cap, or `ScrewFace` first where a side piece with the rim is read
+/// before it (once PF2053 lifts `ScrewFace`, these stay refused `ScrewCrosses`).
+#[test]
+fn a_slanted_rod_screwed_is_refused_by_name() {
+    let body = slanted_rod(3.0, 0.5, 1.0, 15f64.to_radians());
+    let theta = 90f64.to_radians();
+    let r = sweep(&body, screw(theta, 2.0 * TAU / theta));
+    assert!(
+        matches!(
+            r,
+            Err(SweepSolidError::Unsupported(
+                SweepSolidUnsupported::ScrewFace { .. }
+            ))
+        ),
+        "{r:?}"
+    );
+    for (phi, deg, rise) in [(20.0, 90.0, 1.0), (10.0, 45.0, 0.5)] {
+        let body = slanted_rod(5.0, 1.0, 1.5, f64::to_radians(phi));
+        let theta = f64::to_radians(deg);
+        let r = sweep(&body, screw(theta, rise * TAU / theta));
+        assert!(
+            matches!(
+                r,
+                Err(SweepSolidError::Unsupported(
+                    SweepSolidUnsupported::ScrewCrosses { .. }
+                        | SweepSolidUnsupported::ScrewFace { .. }
+                ))
+            ),
+            "{phi}: {r:?}"
+        );
+    }
+}
+
+/// The slanted rod screwed builds to its flux volume, the pin's (row PF2053).
+#[test]
+#[ignore = "PF2053: the screw wall of an edge other than a line or a level circle"]
+fn a_slanted_rod_screwed_has_the_flux_volume() {
+    let (phi, theta) = (15f64.to_radians(), 90f64.to_radians());
+    let truth = slanted_truth(3.0, 0.5, 1.0, phi, theta, 2.0);
+    let pin = 7.564_437_069_743;
+    assert!(
+        (truth - pin).abs() <= 1e-9 * pin,
+        "{truth} against the pin's {pin}"
+    );
+    let s = sweep(
+        &slanted_rod(3.0, 0.5, 1.0, phi),
+        screw(theta, 2.0 * TAU / theta),
+    )
+    .unwrap();
+    assert_eq!(s.route, Route::ScrewFaces);
+    let v = volume(&s.body);
+    assert!((v - truth).abs() <= 1e-8 * truth, "{v} against {truth}");
+}

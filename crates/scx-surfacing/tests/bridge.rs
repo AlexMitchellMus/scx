@@ -581,13 +581,36 @@ fn a_grid_of_curves_makes_a_gordon_plane() {
     near(area_of(&made.body), 100.0, 1e-7);
 }
 
+/// One curve across two (the pin's network with one crossing curve, swapped so the two are
+/// the u-curves): the lines `y = 0` and `y = 6` from `x = 0` to `10` and the line `x = 5`
+/// across them, either way round, make the rectangle of area 60; the two lines given as `v`
+/// only are their loft, the same rectangle.
+#[test]
+fn one_curve_across_two_and_curves_one_way_as_v_build() {
+    let a = || pts(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]);
+    let b = || pts(&[(0.0, 6.0, 0.0), (10.0, 6.0, 0.0)]);
+    let mid = || pts(&[(5.0, 0.0, 0.0), (5.0, 6.0, 0.0)]);
+    for made in [
+        surface(&[a(), b()], &[mid()]).unwrap(),
+        surface(&[mid()], &[a(), b()]).unwrap(),
+        surface(&[], &[a(), b()]).unwrap(),
+    ] {
+        near(area_of(&made.body), 60.0, 1e-8);
+    }
+}
+
 #[test]
 fn a_boundary_surface_refuses_what_it_does_not_build_by_name() {
     let line = || pts(&[(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)]);
     let other = || pts(&[(0.0, 5.0, 0.0), (10.0, 5.0, 0.0)]);
+    // One curve each way (the pin's `OneCurve`); a curve with none across.
     assert_eq!(
-        surface(&[line()], &[line(), other()]).unwrap_err(),
-        BridgeError::Curves { us: 1, vs: 2 }
+        surface(&[line()], &[other()]).unwrap_err(),
+        BridgeError::Curves { us: 1, vs: 1 }
+    );
+    assert_eq!(
+        surface(&[line()], &[]).unwrap_err(),
+        BridgeError::Curves { us: 1, vs: 0 }
     );
     let mut g1 = line();
     g1.order = EndOrder::G1;
@@ -1993,31 +2016,176 @@ fn a_fillet_with_a_joint_anywhere_lofts_to_its_ruled_surface() {
     }
 }
 
-/// The pin builds a network of one conditioned curve crossed by two (its
-/// `a_strength_on_a_single_conditioned_curve`: the edge on the plane `z = 0` held with strength
-/// `sigma`, two lines across it); `boundary_surface` takes 2 and 2 or at least 2 each way, so
-/// the shape is refused by name before any curve's strength is read: the same refusal at every
-/// strength, one the surface could not take (`0`, a negative, not a number) as much as the
-/// pin's `0.5`, `2` and `3`. The pin builds this network; scx's bridge does not take one
-/// curve a way (a gap of capability, recorded in the test-gaps row).
+/// `S_v` of the sheet's one face at `(u, w)`.
+fn s_v(made: &Made<FaceId>, u: f64, w: f64) -> Vec3 {
+    let f = made.body.face(made.faces).unwrap();
+    let uv = scx_num::vector2d::Point2::new(u, w);
+    f.surface()
+        .jet::<1>(uv, [Approach::Above; 2])
+        .get(0, 1)
+        .unwrap()
+}
+
+/// The pin's `a_strength_on_a_single_conditioned_curve` (row PF1825): one held curve, the
+/// edge `x = 10` of the plane `z = 0`, crossed by two lines that start on it, `(10, 0, 0)` to
+/// `(20, 0, 0)` and `(10, 6, 0)` to `(20, 8, 0)`. With no neighbour the held field is the
+/// lines' own derivative, `D_l' phi'`, and a strength scales the lines' speed at the edge
+/// (their placements' end factor), so `S_v` along the edge at strength `sigma` is `sigma`
+/// times strength 1's (the pin's bar, 1e-9 of it), and the surface is the lines' bilinear
+/// patch at every strength: flat, of area `10 (6 + 8) / 2 = 70`. A strength out of range is
+/// refused before the network is read.
 #[test]
-fn a_strength_on_a_single_held_curve_is_refused_by_shape_before_it_is_read() {
+fn a_strength_on_a_single_held_curve_scales_its_cross_derivative() {
     let a = flat(0.0, 10.0, 0.0);
-    let cross = |x0: f64, x1: f64| pts(&[(x0, 0.0, 0.0), (x1, 10.0, 0.0)]);
-    for sigma in [0.5, 2.0, 3.0, 0.0, -1.0, f64::NAN] {
+    let net = |sigma: f64| {
+        let mut edge = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
+        edge.strength = sigma;
+        held_network(
+            &[edge],
+            &[
+                pts(&[(10.0, 0.0, 0.0), (20.0, 0.0, 0.0)]),
+                pts(&[(10.0, 6.0, 0.0), (20.0, 8.0, 0.0)]),
+            ],
+        )
+    };
+    let one = net(1.0);
+    for sigma in [1.0, 0.5, 2.0, 3.0] {
+        let s = net(sigma);
+        near(area_of(&s.body), 70.0, 1e-6);
+        let mut worst = 0.0_f64;
+        for k in 0..=20 {
+            let u = f64::from(k) / 20.0;
+            let (d, d1) = (s_v(&s, u, 0.0), s_v(&one, u, 0.0));
+            worst = worst.max((d - d1 * sigma).length() / (sigma * d1.length()));
+            for j in 0..=8 {
+                let q = on(&s, u, f64::from(j) / 8.0);
+                assert!(q.z.abs() <= 1e-9, "{q:?} off the plane at strength {sigma}");
+            }
+        }
+        assert!(worst < 1e-9, "strength {sigma}: {worst:e}");
+    }
+    for sigma in [0.0, -1.0, f64::NAN] {
         let mut edge = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
         edge.strength = sigma;
         let r = boundary_surface(
             &[edge],
-            &[cross(0.0, 0.0), cross(10.0, 12.0)],
+            &[
+                pts(&[(10.0, 0.0, 0.0), (20.0, 0.0, 0.0)]),
+                pts(&[(10.0, 6.0, 0.0), (20.0, 8.0, 0.0)]),
+            ],
             &mut PlainCx::new().cx(&doc()),
         );
-        assert_eq!(
-            r.unwrap_err(),
-            BridgeError::Curves { us: 1, vs: 2 },
-            "strength {sigma}"
+        assert!(
+            matches!(
+                r,
+                Err(BridgeError::Patch(scx_make::PatchError::Refused(
+                    scx_make::PatchRefusal::StrengthOutOfRange { curve: 0, .. }
+                )))
+            ),
+            "strength {sigma}: {r:?}"
         );
     }
+}
+
+/// The S-curves `z = 5 smoothstep((x - 10) / 10)` at `y = 0` and `y = 6` (the second given
+/// from its far end) across the one held edge `x = 10` of the plane `z = 0` (row PF1825): the
+/// surface is the S-curve swept along `y` (`L1 - T` vanishes, the curves being one shape),
+/// its normal along the edge is `+-z` (held G1), and its area is `6` times the S-curve's
+/// length. Held G2 the S-curves' curvature at the edge (30 / 100) is not the plane's: refused
+/// naming the first curve across. A line across the edge partway is refused as not starting
+/// on it (the pin's `MustStartOn`). The pin builds the S-sheet (area 68.2111208 by its
+/// probe's quadrature), refuses G2 as `CurvatureOff` and the line as `MustStartOn`.
+#[test]
+fn a_single_held_curve_takes_the_curves_across_it() {
+    let a = flat(0.0, 10.0, 0.0);
+    let edge = |order| held(&a, p(10.0, 3.0, 0.0), order);
+    let back = {
+        let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let third = 10.0 / 3.0;
+        let c = scx_nurbs::NurbsCurve::new(
+            knots.unwrap(),
+            vec![
+                [20.0, 6.0, 5.0],
+                [20.0 - third, 6.0, 5.0],
+                [10.0 + third, 6.0, 0.0],
+                [10.0, 6.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(c)), 0.0, 1.0)
+    };
+    let made = held_network(&[edge(EndOrder::G1)], &[s_curve(0.0), back.clone()]);
+    // the S-curve's length: |D'(t)| = sqrt(100 + 900 t^2 (1 - t)^2), Simpson's rule
+    let steps = 2000;
+    let speed = |t: f64| (100.0 + 900.0 * (t * (1.0 - t)).powi(2)).sqrt();
+    let mut length = speed(0.0) + speed(1.0);
+    for i in 1..steps {
+        let t = f64::from(i) / f64::from(steps);
+        length += speed(t) * if i % 2 == 1 { 4.0 } else { 2.0 };
+    }
+    length /= 3.0 * f64::from(steps);
+    near(area_of(&made.body), 6.0 * length, 1e-6);
+    for i in 0..=8 {
+        let u = f64::from(i) / 8.0;
+        let (n, _) = across(&made, u, 0.0);
+        assert!(
+            n.cross(v(0.0, 0.0, 1.0)).length() <= 1e-6,
+            "normal {n:?} at {u}"
+        );
+        for j in 0..=8 {
+            let q = on(&made, u, f64::from(j) / 8.0);
+            let s = (q.x - 10.0) / 10.0;
+            let z = 5.0 * s * s * (3.0 - 2.0 * s);
+            assert!((q.z - z).abs() <= 1e-6, "{q:?} off the S-sheet");
+        }
+    }
+    let run = |u: &[BoundaryCurve], w: &[BoundaryCurve]| {
+        boundary_surface(u, w, &mut PlainCx::new().cx(&doc())).unwrap_err()
+    };
+    let refused = |r| BridgeError::Patch(scx_make::PatchError::Refused(r));
+    assert_eq!(
+        run(&[edge(EndOrder::G2)], &[s_curve(0.0), back]),
+        refused(scx_make::PatchRefusal::CrossCurvature { curve: 1 })
+    );
+    assert_eq!(
+        run(
+            &[edge(EndOrder::G1)],
+            &[
+                pts(&[(10.0, 0.0, 0.0), (20.0, 0.0, 0.0)]),
+                pts(&[(5.0, 6.0, 0.0), (20.0, 6.0, 0.0)]),
+            ]
+        ),
+        refused(scx_make::PatchRefusal::MustStartOn { v: 2, u: 0 })
+    );
+    // Held G2 to the cylinder of radius 10 (its open edge x = 0, y = 10), the arcs at z = 0
+    // and z = 6 running on from it by 0.6: the surface is that piece of the cylinder, of area
+    // 6 r 0.6 = 36, its normal curvature across the edge -1/R.
+    let r = 10.0;
+    let c = quarter(r);
+    let made = held_network(
+        &[held(&c, p(0.0, r, 3.0), EndOrder::G2)],
+        &[arc(r, 0.0, 0.6), arc(r, 6.0, 0.6)],
+    );
+    near(area_of(&made.body), 36.0, 1e-6);
+    for i in 0..=8 {
+        let u = f64::from(i) / 8.0;
+        let (n, bend) = across(&made, u, 0.0);
+        let k = bend * n.dot(v(0.0, 1.0, 0.0)).signum();
+        assert!((k + 1.0 / r).abs() <= 1e-3 / r, "curvature {k} at {u}");
+        for j in 0..=8 {
+            let q = on(&made, u, f64::from(j) / 8.0);
+            assert!((q.x.hypot(q.y) - r).abs() <= 1e-6, "{q:?} off the cylinder");
+        }
+    }
+    // One held curve with one curve across is not built yet.
+    assert_eq!(
+        run(
+            &[edge(EndOrder::G1)],
+            &[pts(&[(10.0, 0.0, 0.0), (20.0, 0.0, 0.0)])]
+        ),
+        refused(scx_make::PatchRefusal::Curves { us: 1, vs: 1 })
+    );
 }
 
 /// The least of `|S_u x S_v| / |S_u|` over a grid (21 along, 801 across): the section's speed
