@@ -21,6 +21,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "cad-geom"
+version = "0.1.0"
+dependencies = [
+ "cad-nurbs",
+ "cad-values",
+ "serde",
+]
+
+[[package]]
+name = "cad-nurbs"
+version = "0.1.0"
+
+[[package]]
+name = "cad-refusals"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "cad-values"
 version = "0.1.0"
 dependencies = [
@@ -187,6 +207,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-planar",
  "scx-ssi",
+ "scx-stitch",
  "scx-surface",
 ]
 
@@ -255,6 +276,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-forms"
+version = "0.1.0"
+dependencies = [
+ "scx-curve",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
@@ -318,6 +350,7 @@ dependencies = [
  "scx-boolean",
  "scx-brep",
  "scx-curve",
+ "scx-forms",
  "scx-hlr",
  "scx-num",
  "scx-nurbs",
@@ -503,9 +536,11 @@ dependencies = [
 name = "scx-repair"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-forms",
  "scx-make",
  "scx-num",
  "scx-nurbs",
@@ -541,10 +576,15 @@ name = "scx-sheetmetal"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-brep",
  "scx-curve",
+ "scx-make",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
+ "scx-stitch",
+ "scx-surface",
 ]
 
 [[package]]
@@ -581,6 +621,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-p21",
  "scx-repair",
+ "scx-ssi",
  "scx-stitch",
  "scx-surface",
 ]
@@ -758,10 +799,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "solidcore-failure"
+version = "0.1.0"
+
+[[package]]
 name = "solidcore-kernel"
 version = "1.0.1"
 dependencies = [
+ "cad-geom",
+ "cad-nurbs",
+ "cad-refusals",
  "serde",
+ "solidcore-failure",
  "spade",
  "thiserror",
 ]
@@ -779,6 +828,9 @@ dependencies = [
 name = "solidcore-ops"
 version = "0.1.0"
 dependencies = [
+ "cad-geom",
+ "cad-nurbs",
+ "cad-refusals",
  "serde",
  "solidcore",
  "solidcore-convert",
