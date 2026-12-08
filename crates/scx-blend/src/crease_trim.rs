@@ -986,23 +986,50 @@ pub(crate) fn slab(all: &[Point3], c0: Cut, c1: Cut, cx: &mut Cx<'_>) -> Option<
         let (qx, qy) = ((*p - centre).dot(x), (*p - centre).dot(y));
         (lx, hx, ly, hy) = (lx.min(qx), hx.max(qx), ly.min(qy), hy.max(qy));
     }
+    // where along the side through `base` each cut meets it
+    let meet = |base: Point3, c: &Cut| {
+        let den = z.dot(c.normal);
+        let t = (c.at - base).dot(c.normal) / den;
+        (den.abs() > 1e-9 && t.is_finite()).then_some(t)
+    };
+    // how far the end cut stands past the start cut along the side through `base`
+    let length = |base: Point3| Some(meet(base, &c1)? - meet(base, &c0)?);
     let pad = 0.5 * (hx - lx).max(hy - ly) + 1.0;
-    let quad = [
-        x * (lx - pad) + y * (ly - pad),
-        x * (hx + pad) + y * (ly - pad),
-        x * (hx + pad) + y * (hy + pad),
-        x * (lx - pad) + y * (hy + pad),
-    ];
+    // cuts that are not parallel meet in a line, past which the sides would run backwards: a
+    // side of the quad whose full pad would reach it is padded half way to where its
+    // corners' length is zero instead (row PF1986: the end faces of a quarter turn at right
+    // angles); every slab that built before keeps its full pad
+    let dirs = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let box_corner = |k: usize| {
+        let (sx, sy) = dirs.get(k).copied().unwrap_or((0.0, 0.0));
+        let qx = if sx < 0.0 { lx } else { hx };
+        let qy = if sy < 0.0 { ly } else { hy };
+        (qx, qy, sx, sy)
+    };
+    let mut pads = [pad; 4];
+    for (k, p) in pads.iter_mut().enumerate() {
+        let (qx, qy, sx, sy) = box_corner(k);
+        let at = |d: f64| length(centre + x * (qx + sx * d) + y * (qy + sy * d));
+        let (Some(l0), Some(l1)) = (at(0.0), at(1.0)) else {
+            return None;
+        };
+        let slope = l1 - l0;
+        if slope < 0.0 && l0 > 0.0 && l0 + slope * pad <= 0.0 {
+            *p = 0.5 * l0 / -slope;
+        }
+    }
+    let quad: Vec<Vec3> = (0..4)
+        .map(|k| {
+            let (qx, qy, sx, sy) = box_corner(k);
+            let d = pads.get(k).copied().unwrap_or(pad);
+            x * (qx + sx * d) + y * (qy + sy * d)
+        })
+        .collect();
     let mut corners = Vec::with_capacity(8);
     for c in [c0, c1] {
         for q in &quad {
             let base = centre + *q;
-            let den = z.dot(c.normal);
-            let t = (c.at - base).dot(c.normal) / den;
-            if !(den.abs() > 1e-9 && t.is_finite()) {
-                return None;
-            }
-            corners.push(base + z * t);
+            corners.push(base + z * meet(base, &c)?);
         }
     }
     // the start cut's corners before the end cut's along the slab

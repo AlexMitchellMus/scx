@@ -16,6 +16,7 @@ mod curves_on_surfaces;
 mod drop_truth;
 mod eval_tp;
 mod extend;
+mod extrusion_hits;
 mod facing_trough;
 mod gap_curves_tp;
 mod gap_truth;
