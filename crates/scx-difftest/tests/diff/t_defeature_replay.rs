@@ -2535,9 +2535,8 @@ const FE_PIN: &str = "feature_executive_pin.json";
 /// through [`scx_local::defeature`]: the base's volume after the call against the pin's
 /// (`match-pin`), a refusal where the pin's `do_defeature` fails (`refused-by-name`), and the
 /// kept features against the pin's. One rebuild for every loop is what scx has (rows
-/// `add_feature*`, ruled 12-05): a script with per-loop types, or a feature `PlanarCap` under
-/// a base other than `PlanarCap`, is not replayed, owed by PF1184; so are scripts that put
-/// attributes on the solid first.
+/// `add_feature*`, ruled 12-05): a script with per-loop types is not replayed, owed by
+/// PF1184; so are scripts that put attributes on the solid first.
 fn executive_fixture_cases(cs: &mut Vec<Case>) {
     let path = format!(
         "{}/tests/data/defeature-inputs/{FE_PIN}",
@@ -2591,7 +2590,8 @@ fn fe_rebuild(base: u64, feat: u64) -> Option<(Rebuild, FeatureBody)> {
         (_, 0) => Some((base, FeatureBody::Open)),
         // the feature's own surfaces extended (ext_surface_rebuild on the feature B-rep)
         (_, 2) => Some((base, FeatureBody::Extended)),
-        // the feature capped by planes under another base patch: owed (PF1184)
+        // the feature capped by its own planes under another base patch
+        (_, 1) => Some((base, FeatureBody::Capped)),
         _ => None,
     }
 }
