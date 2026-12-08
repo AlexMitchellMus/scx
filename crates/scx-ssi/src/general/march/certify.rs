@@ -577,7 +577,7 @@ impl March<'_, '_> {
     /// Whether surface `k`'s first partials at `uv` differ across its knot line there on
     /// `axis` by more than [`JUMP`] of their size: a line of multiplicity the degree where
     /// the surface is in fact smooth (a rational arc's joint) is no turn.
-    fn jumps(&self, k: usize, axis: usize, uv: [Point2; 2]) -> bool {
+    pub(super) fn jumps(&self, k: usize, axis: usize, uv: [Point2; 2]) -> bool {
         let sd = self.side(k);
         let Some(&at) = uv.get(k) else { return false };
         let (mut lo, mut hi) = (sd.sides_at(at), sd.sides_at(at));

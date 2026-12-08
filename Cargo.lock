@@ -231,6 +231,7 @@ version = "0.1.0"
 dependencies = [
  "scx-brep",
  "scx-curve",
+ "scx-forms",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
@@ -806,6 +807,7 @@ dependencies = [
  "scx-offset",
  "scx-paths",
  "scx-planar",
+ "scx-repair",
  "scx-stitch",
  "scx-surface",
  "scx-taper",

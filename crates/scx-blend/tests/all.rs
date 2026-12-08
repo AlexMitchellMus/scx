@@ -222,6 +222,7 @@ mod swept_rounded_block;
 mod swept_turn;
 mod tab_ring_mitre;
 mod taken_whole;
+mod tangent_chain_closed_edge;
 mod tangent_chain_wide_faces;
 mod tangent_end_any_size;
 mod tangent_rollover;

@@ -39,7 +39,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, Size};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, FaceId};
 use scx_local::{DeleteRefusal, Feature, FeatureBody, LocalError, LocalRefusal, Rebuild};
 use scx_make::{Span, Turn, Wall};
 use scx_num::budget::{Budget, Stop};
@@ -190,8 +190,29 @@ fn err_name(e: &LocalError) -> String {
     out
 }
 
-fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
-    match r {
+/// A result with the operand and changes the operation built it from, when the case ran it
+/// through [`delete`] or [`defeat_features`]: its check is read less what it inherits from the
+/// operand (PF2140/PF2144).
+struct Built {
+    body: Brep,
+    from: Option<(Brep, Changes)>,
+}
+
+impl From<Brep> for Built {
+    fn from(body: Brep) -> Self {
+        Self { body, from: None }
+    }
+}
+
+impl std::ops::Deref for Built {
+    type Target = Brep;
+    fn deref(&self) -> &Brep {
+        &self.body
+    }
+}
+
+fn judge<B: Into<Built>>(r: Result<B, LocalError>, w: &Want) -> Out {
+    match r.map(Into::into) {
         Err(e) => {
             let name = err_name(&e);
             match e.kind() {
@@ -206,8 +227,11 @@ fn judge(r: Result<Brep, LocalError>, w: &Want) -> Out {
                 _ => Out::Differs(format!("error_{name}")),
             }
         }
-        Ok(b) => {
-            boundaries::look(&b);
+        Ok(Built { body: b, from }) => {
+            match &from {
+                Some((operand, changes)) => boundaries::look_from(&b, operand, changes),
+                None => boundaries::look(&b),
+            }
             if w.refuses && w.vol.is_none() {
                 return Out::Differs("built_where_the_pin_refuses".to_owned());
             }
@@ -294,11 +318,14 @@ fn area(b: &Brep) -> Result<f64, String> {
     .map_err(|e| e.to_string())
 }
 
-fn delete(b: &Brep, faces: &[FaceId]) -> Result<Brep, LocalError> {
+fn delete(b: &Brep, faces: &[FaceId]) -> Result<Built, LocalError> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_local::delete_faces(b, faces, &mut cx).map(|d| d.body)
+    scx_local::delete_faces(b, faces, &mut cx).map(|d| Built {
+        body: d.body,
+        from: Some((b.clone(), d.changes)),
+    })
 }
 
 /// The pin's feature executive (`FeatureExecutive::do_defeature`) on `features`, each its
@@ -309,7 +336,7 @@ fn defeat(
     f: &[FaceId],
     features: &[(&[usize], Rebuild)],
     stop: &Stop,
-) -> R<Result<(Brep, Vec<usize>), LocalError>> {
+) -> R<Result<(Built, Vec<usize>), LocalError>> {
     let mut fs = Vec::with_capacity(features.len());
     for &(ix, rebuild) in features {
         let faces = ix.iter().map(|&i| picked_face(f, i)).collect::<R<_>>()?;
@@ -326,12 +353,18 @@ fn defeat_features(
     b: &Brep,
     fs: &[Feature],
     stop: &Stop,
-) -> Result<(Brep, Vec<usize>), LocalError> {
+) -> Result<(Built, Vec<usize>), LocalError> {
     let doc = Document::default();
     let (settings, mut scratch) = (Settings::new(), Scratch::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-    scx_local::defeature(b, fs, &mut cx)
-        .map(|d| (d.body, d.report.skipped.iter().map(|k| k.item).collect()))
+    scx_local::defeature(b, fs, &mut cx).map(|d| {
+        let kept = d.report.skipped.iter().map(|k| k.item).collect();
+        let built = Built {
+            body: d.body,
+            from: Some((b.clone(), d.changes)),
+        };
+        (built, kept)
+    })
 }
 
 /// The pin's `remove_two`: the blocked and the free groove as two features of one call, in
@@ -364,7 +397,7 @@ fn two_grooves(
 }
 
 /// [`judge`] of a defeature that keeps the features `kept` (by index) and builds `want`.
-fn judge_kept(r: Result<(Brep, Vec<usize>), LocalError>, kept: &[usize], want: &Want) -> Out {
+fn judge_kept(r: Result<(Built, Vec<usize>), LocalError>, kept: &[usize], want: &Want) -> Out {
     match r {
         Ok((_, k)) if k != kept => Out::Differs(format!("kept_{k:?}").replace(' ', "")),
         r => judge(r.map(|(b, _)| b), want),
