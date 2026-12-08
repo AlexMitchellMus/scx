@@ -622,7 +622,7 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// The diagonal of the pin's `CalculateBoundingBox` of the curve (module docs): one span of
 /// degree 2 or 3 halved at its middle (in homogeneous coordinates, as the pin splits it),
 /// otherwise the control points' box `lo`, `hi`.
-fn box_diagonal(c: &NurbsCurve<3>, lo: Point3, hi: Point3) -> f64 {
+pub(crate) fn box_diagonal(c: &NurbsCurve<3>, lo: Point3, hi: Point3) -> f64 {
     let p = c.degree();
     if !(2..=3).contains(&p) || c.knots().len() != 2 * (p + 1) {
         return (hi - lo).length();
