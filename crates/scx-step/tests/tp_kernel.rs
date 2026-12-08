@@ -928,6 +928,11 @@ fn a_refused_solid_with_no_face_to_import_stays_refused() {
 /// plane facing up, the face against it), its wall, and its lid on the plane `lid_z` (10
 /// where the lid's rim lies on it), under this file's context.
 fn can_with_its_lid_at(lid_z: f64) -> Exchange {
+    can_within(lid_z, 1e-7)
+}
+
+/// [`can_with_its_lid_at`] in a context that states `uncertainty` mm.
+fn can_within(lid_z: f64, uncertainty: f64) -> Exchange {
     let mut w = W {
         s: format!(
             "#1=CARTESIAN_POINT('',(0.,0.,0.));
@@ -970,7 +975,7 @@ fn can_with_its_lid_at(lid_z: f64) -> Exchange {
         ),
         n: 100,
     };
-    w.rep(&[22], 1e-7, false);
+    w.rep(&[22], uncertainty, false);
     exchange(&w.s)
 }
 
@@ -1050,6 +1055,35 @@ fn hollow_can_with_its_lid_at(lid_z: f64) -> Exchange {
 /// leave open: the solid's volume would be 250 pi or 287.5 pi by how it is measured). With
 /// the option it comes in as its bottom and wall, the lid left out and named, their area
 /// exact; the existing patch closes the can again at the rim, a solid of the can's volume.
+/// Row PF2029: the size limit on an edge's gap (`GapPastBody`, PF1659) holds a raise, not
+/// the file's own accuracy. The can's lid 0.05 mm above its rim is past what a can 17 mm
+/// across carries as a raise (0.05 x 1000 > 17.3), and is refused where the file states
+/// 1e-7 mm; where the file states 0.1 mm, every entity is asserted only to that, the gap is
+/// within it, no raise is made, and the can is built (as the pin builds it): the rim records
+/// the gap as its accuracy, and the volume lies between the two readings of the lid.
+#[test]
+fn a_gap_within_the_files_uncertainty_is_not_held_to_the_bodys_size() {
+    let fine = imported(&can_within(10.05, 1e-7));
+    assert!(
+        matches!(
+            fine.unbuilt.first().map(|u| &u.why),
+            Some(BuildError::GapPastBody { entity: 35, .. })
+        ),
+        "{:?}",
+        fine.unbuilt
+    );
+    let coarse = imported(&can_within(10.05, 0.1));
+    assert!(coarse.unbuilt.is_empty(), "{:?}", coarse.unbuilt);
+    let b = &coarse.built[0];
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    let v = vol(b);
+    // 25 pi x 10 at the rim, 25 pi x 10.05 at the lid's plane.
+    assert!(
+        (250.0 * PI - 1e-6..=251.25 * PI + 1e-6).contains(&v),
+        "volume {v}"
+    );
+}
+
 #[test]
 fn a_refused_solid_comes_in_as_a_surface_body_of_the_faces_that_read() {
     let whole = imported_as_surfaces(&can_with_its_lid_at(10.0));

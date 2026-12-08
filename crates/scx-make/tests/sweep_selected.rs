@@ -631,20 +631,54 @@ fn a_curved_face_slid_not_one_way_is_named() {
     );
 }
 
-/// Not built yet, by name: a face turned about an axis off its plane that carries part of
-/// it across one way and part the other (or by a whole turn), a curve turned about an axis
-/// no plane through which holds it, and a screw.
+/// A face turned about an axis off its plane that carries part of it across one way and
+/// part the other (the pin's `non_manifold_rotational_sweep` refuses each of these turns of
+/// the bottom, `NotOneFoot` in its point classification, probed at 303f928276): the face is
+/// cut on the plane through the axis where the crossing rate `f(p) = (p - o) . (n x a)`
+/// changes sign, and each piece sweeps the solid between it and its turned copy, kept as
+/// overlapping cells with the body.
+///
+/// The cube's bottom turned by `t` about the line `y = 5, z = -3` along x is cut on `y = 5`,
+/// whose wall is the cylinder of radius `d = 3` about the axis. In the section square to x,
+/// about the axis, a point of the bottom at radius `r` (from `d` to `R = sqrt(34)`) lies at
+/// the angle `s = asin(d / r)` from the bottom's line on the near half (`y > 5`) and `pi - s`
+/// on the far half; the two halves sweep the arcs `[s - t, s]` and `[pi - s - t, pi - s]` at
+/// that radius (for `t` negative; the mirror for `t` positive), the far half's reaching into
+/// the cube exactly where it passes above the line, `(s, pi - s)`. Their union outside the
+/// cube is an arc of length `|t|` at every radius (`2 |t|` less the overlap `max(0, 2 s + |t| -
+/// pi)` less the part inside, `min(pi - 2 s, |t|)`), while `|t| <= 2`: so the union fills
+/// `1000 + 10 |t| (R^2 - d^2) / 2 = 1000 + 125 |t|`, an annular sector's prism.
+#[test]
+fn a_face_turned_both_ways_about_an_axis_off_its_plane_is_cut_where_it_changes_way() {
+    let b = cube(10.0);
+    let bottom = [face_on(&b, Vec3::Z, 0.0)];
+    for t in [-1.0, 1.5, -2.0] {
+        let straddling = Motion::Turn {
+            origin: Point3::new(0.0, 5.0, -3.0),
+            axis: Vec3::X,
+            angle: t,
+        };
+        let (out, undecided) = run_cut(&b, &faces(&bottom), &straddling);
+        assert!(undecided.is_empty(), "{undecided:?}");
+        assert!(solid_regions(&out) >= 3);
+        close(volume(&out), 1000.0 + 125.0 * f64::abs(t));
+    }
+}
+
+/// Not built yet, by name: a face turned about an axis off its plane that meets it, or by a
+/// whole turn, a curve turned about an axis no plane through which holds it, and a screw.
 #[test]
 fn what_is_not_swept_yet_is_named() {
     let b = cube(10.0);
     let bottom = [face_on(&b, Vec3::Z, 0.0)];
-    let straddling = Motion::Turn {
-        origin: Point3::new(0.0, 5.0, -3.0),
-        axis: Vec3::X,
+    // the axis meets the bottom at (8, 5, 0)
+    let through = Motion::Turn {
+        origin: Point3::new(5.0, 5.0, -3.0),
+        axis: Vec3::new(1.0, 0.0, 1.0),
         angle: -1.0,
     };
     assert!(matches!(
-        unsupported(run(&b, &faces(&bottom), &straddling)),
+        unsupported(run(&b, &faces(&bottom), &through)),
         SweepSolidUnsupported::OffMeridian { .. }
     ));
     let whole = Motion::Turn {
