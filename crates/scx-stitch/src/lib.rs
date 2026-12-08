@@ -37,6 +37,7 @@ mod report;
 mod single;
 mod sliver;
 mod stitch;
+mod touch;
 
 pub use error::{
     EdgePending, NestingPending, SignPending, SolidFault, StitchDefect, StitchError, StitchRefusal,
@@ -49,3 +50,4 @@ pub use rebase::{PastResolution, RebaseReport, Rebased, rebase};
 pub use report::{Identified, Joined, Left, NoItems, Split, StitchReport, Stitched, Want};
 pub use single::{Sewn, gather, open_edges, sew, sew_within};
 pub use stitch::stitch;
+pub use touch::{Touching, join_touching};
