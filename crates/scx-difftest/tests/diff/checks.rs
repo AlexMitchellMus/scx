@@ -54,16 +54,6 @@ const KNOWN: &[Known] = &[
         row: "PF2137",
     },
     Known {
-        case: "booleans:ladder/06-threads/017-external-m10-chamfered-tip#6",
-        kinds: "CurveShape:StartPoles,TrimShape:Sharp",
-        row: "PF2118",
-    },
-    Known {
-        case: "booleans:ladder/06-threads/027-external-m10-chamfered-start#6",
-        kinds: "CurveShape:StartPoles,TrimShape:Sharp",
-        row: "PF2118",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-0a77922038bcab23#0",
         kinds: "FacesCross",
         row: "PF2248",
@@ -159,19 +149,9 @@ const KNOWN: &[Known] = &[
         row: "PF2247",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-8ec4be732b75016d#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-8f99631baf9fdf77#0",
         kinds: "FacesCross",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-94450c048be15c36#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-9c19f36768014df7#0",
@@ -209,19 +189,9 @@ const KNOWN: &[Known] = &[
         row: "PF2247",
     },
     Known {
-        case: "booleans_pin_tests:pin_tests/pt-d0c1b872bc75d682#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
-    },
-    Known {
         case: "booleans_pin_tests:pin_tests/pt-dc102e433564da72#0",
         kinds: "FacesCross",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-def55c5d0b2efbbc#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-e3b8ba4b776e5d7e#0",
@@ -237,11 +207,6 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
-    },
-    Known {
-        case: "booleans_pin_tests:pin_tests/pt-fa401199e2a07f04#0",
-        kinds: "CurveShape:StartPoles",
-        row: "PF2247",
     },
     Known {
         case: "booleans_pin_tests:pin_tests/pt-fb7205c3721bc004#0",
