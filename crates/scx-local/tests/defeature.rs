@@ -1395,3 +1395,138 @@ fn a_rod_off_under_a_boss_closes_the_boss_s_foot_on_its_own_cylinder() {
         }))
     );
 }
+
+/// PF2134 step 2: a box taken off under a boss standing out of its edge (the boss's axis
+/// `(0, 1, 1)/sqrt 2` through the middle of the top edge along x), the boss's foot a loop over
+/// two feature faces, the top and the back, on the outer loop of each. The pin's per-loop
+/// `FromOtherBrep` patch (`ext_surface_rebuild`): each face's plane extended, less the face, the
+/// two cut by each other along the edge's line, the pieces on the foot kept: the boss's foot a
+/// V on the two planes. Truth: over the disc of radius 3 across the axis, at `s` along
+/// `(0, -1, 1)/sqrt 2`, the boss runs from `t = -|s|` to `t = 8` along the axis, so its volume
+/// is `pi 9 8 + int |s| = 72 pi + 4 r^3 / 3 = 72 pi + 36`. The pin (ba1011fe0d) builds
+/// 262.1946710584652, 4 faces; extended it refuses `NotEnclosed`, capped `LoopNotPlanar`. The
+/// gap closed by the feature's own body with no loops of its own (the Boolean route) is the
+/// same boss.
+#[test]
+fn a_box_off_under_a_boss_on_its_edge_closes_the_foot_on_both_faces_extended() {
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let bx = extrude(square(20.0), vec![], 10.0);
+    let axis = Vec3::new(0.0, s, s);
+    let boss = rod(
+        scx_num::vector3d::Point3::new(10.0, 20.0 - 4.0 * s, 10.0 - 4.0 * s),
+        axis,
+        Vec3::new(1.0, 0.0, 0.0),
+        3.0,
+        12.0,
+    );
+    let b = union(&bx.body, &boss);
+    let truth = 72.0 * PI + 36.0;
+    close(vol(&b), 4000.0 + truth);
+    let is_boss = |f: &scx_brep::Face<'_>| f.bounding_box().unwrap().max().y > 20.5;
+    let gone = faces_but(&b, is_boss);
+    assert_eq!(gone.len(), 6);
+    let wall = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let foot = b
+        .edges()
+        .find(|e| {
+            let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            fs.contains(&wall) && fs.iter().any(|f| gone.contains(f))
+        })
+        .unwrap()
+        .id();
+    for f in [
+        Feature::extended(gone.clone()).loop_closed_by(foot, Rebuild::FromFeature),
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        }
+        .loop_closed_by(foot, Rebuild::FromFeature),
+        // No loops of its own: the feature's own body taken off by the Boolean.
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        },
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+        close(vol(&done.body), truth);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+    let err = run(
+        &b,
+        &[Feature::extended(gone.clone()).loop_closed_by(foot, Rebuild::PlanarCap)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopNotPlanar {
+            faces: gone.clone()
+        }))
+    );
+}
+
+/// PF2134 step 2 on a curved face: a rod of radius 5 along x taken off under a boss of radius
+/// 2 standing out of its rim at `(10, 0, 5)` (the boss's axis `(1, 0, 1)/sqrt 2`), the boss's
+/// foot a loop over the rod's wall and its end, on the outer loop of each: the wall's ring a
+/// cylinder band grown round and along, the end's a plane, cut by each other along the rim.
+/// The boss alone; its volume is the union's less the rod's (the boss outside the rod), and the
+/// pin's (ba1011fe0d) 87.0395484840678, 4 faces.
+#[test]
+fn a_rod_off_under_a_boss_on_its_rim_closes_the_foot_on_the_wall_and_the_end() {
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let rod_b = rod(
+        scx_num::vector3d::Point3::new(-10.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        5.0,
+        20.0,
+    );
+    let boss = rod(
+        scx_num::vector3d::Point3::new(10.0 - 3.0 * s, 0.0, 5.0 - 3.0 * s),
+        Vec3::new(s, 0.0, s),
+        Vec3::new(0.0, 1.0, 0.0),
+        2.0,
+        9.0,
+    );
+    let b = union(&rod_b, &boss);
+    let out = vol(&b) - 500.0 * PI;
+    let pin = 87.039_548_484_067_8;
+    assert!((out - pin).abs() <= 1e-9 * pin, "{out} != {pin}");
+    let is_boss = |f: &scx_brep::Face<'_>| {
+        let x = f.bounding_box().unwrap();
+        x.max().x > 10.5 || x.max().z > 5.5
+    };
+    let gone = faces_but(&b, is_boss);
+    assert_eq!(gone.len(), 3);
+    let wall = b
+        .faces()
+        .find(|f| is_boss(f) && matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let foot = b
+        .edges()
+        .find(|e| {
+            let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            fs.contains(&wall) && fs.iter().any(|f| gone.contains(f))
+        })
+        .unwrap()
+        .id();
+    for f in [
+        Feature::extended(gone.clone()).loop_closed_by(foot, Rebuild::FromFeature),
+        Feature {
+            rebuild: Rebuild::FromFeature,
+            ..Feature::extended(gone.clone())
+        },
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        assert!(done.report.skipped.is_empty(), "{:?}", done.report.skipped);
+        close(vol(&done.body), out);
+        assert_eq!(done.body.faces().len(), 4);
+        full_clean(&done.body);
+    }
+}
