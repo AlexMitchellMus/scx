@@ -1043,7 +1043,7 @@ fn pin_tests_booleans_progress() {
     eprintln!("booleans pin tests: {} calls", rows.len());
     let checks = super::checks::settle("booleans_pin_tests");
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(PT_COUNT_FILE, &count).unwrap();
+        super::bless::write(PT_COUNT_FILE, &count);
         return;
     }
     let blessed: BTreeMap<&str, &str> = PT_COUNT
@@ -1199,7 +1199,7 @@ fn booleans_corpus_progress() {
     eprintln!("booleans: {} calls; scx {by:?}", rows.len());
     fails.extend(boundaries::settle("booleans"));
     if std::env::var_os(BLESS).is_some() {
-        std::fs::write(COUNT_FILE, &count).unwrap();
+        super::bless::write(COUNT_FILE, &count);
         assert!(fails.is_empty(), "{}", fails.join("\n"));
         return;
     }
