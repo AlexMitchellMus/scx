@@ -269,9 +269,9 @@ pub enum DeleteUnsupported {
         /// The runs of the cycle.
         count: usize,
     },
-    /// A loop's own rebuild [`Rebuild::FromFeature`], or one given where the gap as a whole is
-    /// closed by the feature's own body: the pin's per-loop `FromOtherBrep` and its per-loop
-    /// types under a `FromOtherBrep` base (`build_patch`) are owed (PF2133, PF2134).
+    /// A cycle closed by the feature's own patch ([`Rebuild::FromFeature`], for the cycle or
+    /// under it) that is not the whole of one inner loop of one deleted face: the pin's
+    /// `FromOtherBrep` patch over several feature faces run on past the loop is owed (PF2133).
     LoopRebuild {
         /// The loop's edge.
         edge: EdgeId,
@@ -361,6 +361,9 @@ pub enum Rebuild {
     /// `FromOtherBrep` with the feature B-rep rebuilt by `ExtendSurface`: the body less the
     /// feature's own body ([`crate::defeature`]'s module docs). Only [`crate::defeature`] and
     /// [`crate::separate`] take it; a deletion of faces alone closes as [`Rebuild::Extend`].
+    /// With loops of their own ([`crate::Feature::loop_closed_by`]), each cycle it closes is
+    /// the deleted face's own surface inside it, where the cycle is one of that face's inner
+    /// loops (the pin's per-loop `FromOtherBrep`, PF2133, PF2134).
     FromFeature,
 }
 
@@ -457,12 +460,6 @@ pub(crate) fn delete_facing(
     facing: Facing,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<Deleted>, bool), LocalError> {
-    // A loop of its own is run on, capped or left open, under a gap closed or left open
-    // either way; the feature's own patch per loop is owed (PF2133, PF2134).
-    let own = |r: Rebuild| matches!(r, Rebuild::Extend | Rebuild::PlanarCap | Rebuild::None);
-    if let Some(&(edge, _)) = loops.iter().find(|(_, r)| !own(*r) || !own(rebuild)) {
-        return Err(DeleteUnsupported::LoopRebuild { edge }.into());
-    }
     for (&f, l) in reach {
         if body.face(f).is_none() {
             return Err(LocalRefusal::NoFace(f).into());
@@ -850,17 +847,30 @@ fn cycle_rebuilds(
     Ok(out.into_iter().map(|r| r.unwrap_or(rebuild)).collect())
 }
 
-/// A planar cap: a new plane face over a gap cycle, on its gap edges, which stay.
+/// A cap: a new face over a gap cycle, on its gap edges, which stay.
 #[derive(Debug)]
 struct Cap {
-    /// The plane's frame, its normal the way out once the loop is read ([`apply`]).
-    frame: Frame,
+    /// What it lies on.
+    on: CapOn,
     /// The shells on each side: front (the way out), then back.
     sides: [ShellId; 2],
     /// The loop: the gap edges in turn, each used the way the deleted face used it.
     uses: Vec<(EdgeId, Sense)>,
     /// The deleted face along the cycle's first gap edge, named for the cap's refusals.
     of: FaceId,
+}
+
+/// The surface a [`Cap`] lies on.
+#[derive(Debug)]
+enum CapOn {
+    /// A plane through the cycle ([`Rebuild::PlanarCap`]): its frame, the normal the way out
+    /// once the loop is read ([`apply`]).
+    Plane(Frame),
+    /// The deleted face's own surface inside the cycle, one of its inner loops
+    /// ([`own_capped`]): the surface, and the loop's uses as the face had them, reversed, so
+    /// the region inside it is bounded about the surface's natural normal and each pcurve is
+    /// the face's own.
+    Own(Surface, Vec<EdgeUse>),
 }
 
 /// The gap cycles of each piece, then the closure of each.
@@ -881,7 +891,8 @@ fn plan(
     let rebuilds = cycle_rebuilds(body, &cycles, rebuild, loops)?;
     let piece = pieces(body, gone)?;
     let mut by_piece: BTreeMap<usize, Vec<Vec<Bound>>> = BTreeMap::new();
-    let mut capped_cycles: BTreeSet<(usize, usize)> = BTreeSet::new();
+    // The cycles capped, each with how: by a plane, or on its deleted face's own surface.
+    let mut capped_cycles: BTreeMap<(usize, usize), Rebuild> = BTreeMap::new();
     let mut plan = Plan::default();
     for (c, r) in cycles.into_iter().zip(rebuilds) {
         let first = c.first().copied().ok_or(LocalDefect::Boundary)?;
@@ -898,8 +909,8 @@ fn plan(
             continue;
         }
         let list = by_piece.entry(p).or_default();
-        if r == Rebuild::PlanarCap {
-            capped_cycles.insert((p, list.len()));
+        if matches!(r, Rebuild::PlanarCap | Rebuild::FromFeature) {
+            capped_cycles.insert((p, list.len()), r);
         }
         list.push(c);
     }
@@ -914,18 +925,32 @@ fn plan(
         work.held = Held::of(body, &faces);
         let held = work.held;
         let caps = plan.caps.len();
-        let (to_cap, to_run): (Vec<_>, Vec<_>) = cycles
-            .iter()
-            .enumerate()
-            .partition(|(i, _)| capped_cycles.contains(&(*p, *i)));
-        let added = if to_run.is_empty() {
-            capped(work, &faces, cycles, (reach, strict), &mut plan, cx)?
+        let of = |want: Option<Rebuild>| -> Vec<Vec<Bound>> {
+            cycles
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| capped_cycles.get(&(*p, *i)).copied() == want)
+                .map(|(_, c)| c.clone())
+                .collect()
+        };
+        // A cycle closed by its deleted face's own surface (the pin's per-loop
+        // `FromOtherBrep`, PF2133), each on its own; the rest as before.
+        let to_own = of(Some(Rebuild::FromFeature));
+        let (to_cap, to_run) = (of(Some(Rebuild::PlanarCap)), of(None));
+        let rest: Vec<Vec<Bound>> = to_cap.iter().chain(&to_run).cloned().collect();
+        let own = if to_own.is_empty() {
+            None
+        } else {
+            Some(own_capped(work, gone, &to_own, loops, &mut plan)?)
+        };
+        let added = if rest.is_empty() {
+            Reach::whole(own.ok_or(LocalDefect::Boundary)?)
+        } else if to_run.is_empty() {
+            capped(work, &faces, &rest, (reach, strict), &mut plan, cx)?
         } else if !to_cap.is_empty() {
             // Loops of their own kinds (PF1184): the capped cycles as a cap closes them, the
             // others as the run-on does, each on the faces' piece; what they add together is
             // one box over both, as a cap over a plane's own loop and others gives it.
-            let to_cap: Vec<Vec<Bound>> = to_cap.into_iter().map(|(_, c)| c.clone()).collect();
-            let to_run: Vec<Vec<Bound>> = to_run.into_iter().map(|(_, c)| c.clone()).collect();
             let a = capped(work, &faces, &to_cap, (reach, strict), &mut plan, cx)?;
             let b = close(work, &faces, &to_run, (reach, strict), &mut plan, cx)?;
             let mut parts = a.parts.into_iter().chain(b.parts);
@@ -933,8 +958,8 @@ fn plan(
             Reach::whole(parts.fold(first, Extent3d::union))
         } else {
             let tol = work.tol;
-            match close(work, &faces, cycles, (reach, strict), &mut plan, cx) {
-                Err(e) if no_meet(&e) && never_closes(body, &faces, cycles, tol)? => {
+            match close(work, &faces, &rest, (reach, strict), &mut plan, cx) {
+                Err(e) if no_meet(&e) && never_closes(body, &faces, &rest, tol)? => {
                     return Err(DeleteRefusal::GapDoesNotClose {
                         faces: faces.clone(),
                         why: NoClosure::NotEnclosed,
@@ -943,6 +968,13 @@ fn plan(
                 }
                 r => r?,
             }
+        };
+        // A cycle on its deleted face's own surface adds that face's box to the others'.
+        let added = match own {
+            Some(o) if !rest.is_empty() => {
+                Reach::whole(added.parts.iter().fold(o, |a, b| a.union(*b)))
+            }
+            _ => added,
         };
         let cap = plan.caps.len() > caps;
         let mut hull = *nth(&added.parts, 0)?;
@@ -2475,7 +2507,7 @@ fn capped(
         let frame =
             Frame::new(plane.origin, normal, across.as_vec()).ok_or(LocalDefect::Boundary)?;
         caps.push(Cap {
-            frame,
+            on: CapOn::Plane(frame),
             sides,
             uses,
             of,
@@ -2491,6 +2523,81 @@ fn capped(
     }
     plan.caps.extend(caps);
     Ok(Reach::whole(cover))
+}
+
+/// The caps of `cycles`, each on its deleted face's own surface: the pin's per-loop
+/// `FromOtherBrep` patch (`build_patch` to `ext_surface_rebuild` over the feature B-rep's loop
+/// edges) where the loop is an inner loop of one feature face, which it copies with that loop
+/// flipped to its outer loop and the others dropped (PF2133). The face's region with the hole
+/// filled is where the face and the patch lie, so the face's box holds what the cap adds.
+///
+/// # Errors
+///
+/// [`DeleteUnsupported::LoopRebuild`] for a cycle that is not the whole of one inner loop of
+/// one deleted face, or whose loop reversed bounds no region of the face's surface: the pin's
+/// patch over several feature faces run on past the loop is owed (PF2133 step 2). It names the
+/// loop's edge `loops` gives, or else the cycle's first.
+fn own_capped(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    cycles: &[Vec<Bound>],
+    loops: &[(EdgeId, Rebuild)],
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let mut cover: Option<Extent3d> = None;
+    for c in cycles {
+        let edges = c
+            .iter()
+            .map(|b| bound_use(body, b).map(|u| u.edge))
+            .collect::<Result<BTreeSet<EdgeId>, _>>()?;
+        let first = *nth(c, 0)?;
+        let edge = loops
+            .iter()
+            .map(|l| l.0)
+            .find(|e| edges.contains(e))
+            .map_or_else(|| bound_use(body, &first).map(|u| u.edge), Ok)?;
+        let owed = || LocalError::from(DeleteUnsupported::LoopRebuild { edge });
+        let of = gap_face(body, gone, first)?;
+        let face = body.face(of).ok_or_else(|| absent(of.into()))?;
+        let rec = face.record();
+        let lp = rec
+            .loops
+            .iter()
+            .skip(1)
+            .find(|l| l.uses.len() == edges.len() && l.uses.iter().all(|u| edges.contains(&u.edge)))
+            .ok_or_else(owed)?;
+        let uses: Vec<EdgeUse> = lp
+            .uses
+            .iter()
+            .rev()
+            .map(|u| {
+                let mut u = u.clone();
+                u.sense = u.sense.reversed();
+                u
+            })
+            .collect();
+        // The material left lies across the face's surface from the feature's: the sides
+        // swap.
+        let sides = [rec.sides[1], rec.sides[0]];
+        let made = FaceRecord::new(
+            rec.surface.clone(),
+            sides,
+            vec![LoopRecord::new(uses.clone())],
+        );
+        if made.is_bounded_region() != Some(true) {
+            return Err(owed());
+        }
+        let b = gap_box(body, work.held, of)?;
+        cover = Some(cover.map_or(b, |x| x.union(b)));
+        plan.caps.push(Cap {
+            sides,
+            uses: uses.iter().map(|u| (u.edge, u.sense)).collect(),
+            on: CapOn::Own(rec.surface.clone(), uses),
+            of,
+        });
+    }
+    cover.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// Whether `e` is a gap refused because two of its neighbours do not meet.
@@ -7146,17 +7253,30 @@ fn apply(
     }
     let mut caps = Vec::with_capacity(plan.caps.len());
     for cap in &plan.caps {
-        let lp = cap
-            .uses
-            .iter()
-            .map(|&(e, sense)| EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)))
-            .collect();
-        let rec = FaceRecord::new(
-            Surface::Plane(Plane::new(cap.frame)),
-            cap.sides,
-            vec![LoopRecord::new(lp)],
-        );
-        caps.push((draft.add_face(rec).map_err(LocalDefect::Full)?, cap));
+        let rec = match &cap.on {
+            CapOn::Plane(frame) => {
+                let lp = cap
+                    .uses
+                    .iter()
+                    .map(|&(e, sense)| EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)))
+                    .collect();
+                FaceRecord::new(
+                    Surface::Plane(Plane::new(*frame)),
+                    cap.sides,
+                    vec![LoopRecord::new(lp)],
+                )
+            }
+            // Its loop and pcurves are the deleted face's, as they were: nothing to write.
+            CapOn::Own(surface, lp) => FaceRecord::new(
+                surface.clone(),
+                cap.sides,
+                vec![LoopRecord::new(lp.clone())],
+            ),
+        };
+        let f = draft.add_face(rec).map_err(LocalDefect::Full)?;
+        if let CapOn::Plane(frame) = cap.on {
+            caps.push((f, cap, frame));
+        }
     }
     // Fused groups: each face takes its group's least face's surface (one set, exactly), so
     // the heal's merge on equal surfaces joins them across the kept edges.
@@ -7202,13 +7322,13 @@ fn apply(
     // A cap's loop runs counter-clockwise about the way out (its uses are the deleted face's
     // read the way out), so its region is bounded about that normal: a loop that bounds a
     // hole about the plane's normal turns the plane over.
-    for (f, cap) in caps {
+    for (f, cap, frame) in caps {
         pcurves(&mut draft, f, plan, cx, &mut budget, &mut raised)?;
         let rec = draft.face(f).ok_or_else(|| absent(f.into()))?.record();
         match rec.is_bounded_region() {
             Some(true) => {}
             Some(false) => {
-                let turned = Surface::Plane(Plane::new(cap.frame.half_turn_about_x()));
+                let turned = Surface::Plane(Plane::new(frame.half_turn_about_x()));
                 draft
                     .edit_face(f, |r| r.surface = turned)
                     .ok_or_else(|| absent(f.into()))?;

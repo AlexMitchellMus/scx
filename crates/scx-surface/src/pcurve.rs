@@ -566,10 +566,13 @@ pub fn phased_helix(
     );
     // The edge's ends are its vertices, placed within `reach` of the helix: their angles may
     // stand past the second's turn by up to `reach` over the helix's radius (the end spans
-    // reach past the turn, exactly as the definition does).
+    // reach past the turn, exactly as the definition does). A point on the axis is its own
+    // path at every angle, so no angle stands past it (the limit of `reach / radius`).
     let radius = (w - along).length();
     let past = if radius > 0.0 {
         reach / radius
+    } else if radius == 0.0 {
+        f64::INFINITY
     } else {
         f64::NAN
     };
