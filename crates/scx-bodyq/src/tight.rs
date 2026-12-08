@@ -54,6 +54,7 @@
 //! once, so a budget stops at the same place warm or cold. Only a finished answer is kept.
 //! The body is `&Brep` and nothing is written to it.
 
+use core::f64::consts::TAU;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -62,6 +63,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -69,10 +71,11 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::hash::mix;
 use scx_num::interval::{Ivl, round_down, round_up};
+use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Definition, Generator, Surface};
+use scx_surface::{Definition, Generator, Motion, RadialLaw, Revolution, Screw, Surface};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 
@@ -935,32 +938,44 @@ impl Run<'_> {
         sides.boxes().ok_or(fail)
     }
 
-    /// The six sides' interiors (by [`slot`]) of a face on a revolution about a world axis
-    /// `k` (PF1689), from the generator `G(v)` over the face's `v`. The surface turns `G`
-    /// about the axis through `O`, so:
-    /// - along `k` its coordinate is `G`'s own at every `u`: the generator's largest
-    ///   `sign * G_k` bounds the side;
+    /// The six sides' interiors (by [`slot`]) of a face on a revolution, or on a screw sweep
+    /// with no radial law, about a world axis `k` (PF1689), from the generator `G(v)` over
+    /// the face's `v`. The surface turns `G` about the axis through `O` (a screw lifting it by
+    /// `pitch / 2 pi` per radian along the axis as it turns), so:
+    /// - along `k` its coordinate is `G`'s own plus the lift, which depends on the turn
+    ///   alone: the generator's largest `sign * G_k` plus the lift's largest over the face's
+    ///   turn (at an end of it) bounds the side;
     /// - along `i != k` it is `O_i` plus a part of the generator's distance from the axis, so
     ///   the side is at most `sign * O_i + hypot(A, B)`, for `A` and `B` the generator's
     ///   largest `|G_i - O_i|` and `|G_j - O_j|` (four 1-D maxima, the same for the four
     ///   sides; exact where the generator lies in a plane through the axis, as a profile
-    ///   revolved does).
+    ///   revolved or screwed does).
     ///
     /// Each bound is proved ([`Run::generator_max`]). A float search ([`locate`]) finds the
     /// generator's best `v` and the turn that carries that point onto the side; the point's
     /// value counts as reached, and the bound as the side, only where it is within `tol` of
-    /// the bound and the face's region holds the point inside. Otherwise the face is searched
+    /// the bound and the face's region holds the point (inside, or on its boundary: a
+    /// screw's heights are reached at the ends of its turn). Otherwise the face is searched
     /// with the bound as its cap: a turn's largest need not be unique (the circle of `u`
-    /// along `k`, two `v` of one height), so a point outside proves nothing. `None` for any
-    /// other face, or one whose `v` passes the generator's range.
+    /// along `k`, two `v` of one height, a screw's many turns), so a point outside proves
+    /// nothing. `None` for any other face, or one on a NURBS generator whose `v` is periodic
+    /// or leaves its range.
     fn revolved(&mut self, face: Face<'_>, uv: Extent2d, tol: f64) -> Res<Option<[Interior; 6]>> {
         let Surface::Procedural(p) = face.surface() else {
             return Ok(None);
         };
-        let Definition::Revolution(r) = p.definition() else {
-            return Ok(None);
+        let (turned, generator, range) = match p.definition() {
+            Definition::Revolution(r) => (Turned::Revolution(r), r.generator(), r.range()),
+            Definition::Sweep(s) => match s.motion() {
+                Motion::Screw(m) if m.law().is_none_or(RadialLaw::is_nought) => {
+                    (Turned::Screw(m), s.generator(), s.range())
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
         };
-        let z = r.axis().as_vec();
+        let (o, z) = turned.origin_axis();
+        let z = z.as_vec();
         let zc = [z.x, z.y, z.z];
         let Some(k) = (0..3).find(|&a| zc.get(a).is_some_and(|c| c.abs() == 1.0)) else {
             return Ok(None);
@@ -969,12 +984,53 @@ impl Run<'_> {
         if pick(z.x, z.y, z.z, i) != 0.0 || pick(z.x, z.y, z.z, j) != 0.0 {
             return Ok(None);
         }
-        let vr = uv.y_interval();
-        let range = r.range();
-        if !(range.min() <= vr.min() && vr.max() <= range.max()) {
-            return Ok(None);
-        }
-        let generator = r.generator();
+        // The face's `v`: its uv box, rounded outward. A line's and a conic's closed forms
+        // hold past the range (a conic's turn repeats); a NURBS generator's points lie in
+        // its range where that direction is bounded, so the box is met with it.
+        let vr = match (&generator, p.domain().v) {
+            (Generator::Line { .. } | Generator::Conic { .. }, _) => uv.y_interval(),
+            (Generator::Nurbs(_), ParamDomain::Bounded(_)) => {
+                match uv.y_interval().intersect(range) {
+                    Some(vr) => vr,
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let (u0, u1) = (uv.min().x, uv.max().x);
+        // The turn over the face and the lift's largest along `sign * k` (none on a
+        // revolution).
+        let turn = match turned {
+            Turned::Revolution(_) => None,
+            Turned::Screw(m) => {
+                let (t0, t1) = (m.turn_at(u0), m.turn_at(u1));
+                if !(t0.is_finite() && t1.is_finite() && t0 <= t1) {
+                    return Ok(None);
+                }
+                Some((m, t0, t1))
+            }
+        };
+        let lift_max = |sign: f64| -> Option<f64> {
+            let Some((m, t0, t1)) = turn else {
+                return Some(0.0);
+            };
+            // `sign * k . z * pitch / 2 pi * theta` at the turn's ends. At a station the
+            // angle is the parameter itself (`theta(t_i) = t_i`); elsewhere it is widened
+            // past the rounding of `Screw::turn_at`: `m + 2 atan(a (t - m))` with `|m| <=
+            // |theta| + pi`, a sum, a product and an arctangent, each within a rounding or
+            // two of `|theta| + pi`; eight of `|theta| + 4` hold them.
+            let tau = Ivl::from(TAU).join_padded(Ivl::from(TAU), TAU * f64::EPSILON);
+            let rate = Ivl::from(sign * pick(z.x, z.y, z.z, k) * m.pitch()) / tau;
+            let end = |(u, t): (f64, f64)| {
+                if m.stations().binary_search_by(|s| s.total_cmp(&u)).is_ok() {
+                    return (rate * Ivl::from(u)).hi;
+                }
+                let w = round_up(8.0 * f64::EPSILON * (t.abs() + 4.0));
+                (rate * Ivl::new(round_down(t - w), round_up(t + w))).hi
+            };
+            let top = end((u0, t0)).max(end((u1, t1)));
+            top.is_finite().then_some(top)
+        };
         let mut g = [0.0; 6];
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -987,7 +1043,6 @@ impl Run<'_> {
                 *at = t;
             }
         }
-        let o = r.origin();
         let oc = |a: usize| pick(o.x, o.y, o.z, a);
         // The generator's largest distance from the axis, proved: `hypot(A, B)`.
         let far = |a: usize| {
@@ -1016,27 +1071,37 @@ impl Run<'_> {
             };
             let x = s.point(q);
             let value = sign * pick(x.x, x.y, x.z, axis);
+            // A point on the boundary (within the rounding: `Near`) is the face's too.
             let held = value.is_finite()
                 && top - value <= tol
-                && face.contains_uv(q) == Some(UvSide::Inside);
+                && matches!(face.contains_uv(q), Some(UvSide::Inside | UvSide::Near));
             Interior::Peak {
                 top,
                 at: held.then_some(UvSide::Inside),
                 value,
             }
         };
-        let (u0, u1) = (uv.min().x, uv.max().x);
         let mut out = [Interior::Search; 6];
         for sign in [1.0, -1.0] {
+            let (Some(&top), Some(lifted), Some(side)) = (
+                g.get(slot(k, sign)),
+                lift_max(sign),
+                out.get_mut(slot(k, sign)),
+            ) else {
+                continue;
+            };
+            let top = widened_up((Ivl::from(top) + Ivl::from(lifted)).hi);
             let v = locate(vr, |v| {
                 at(v).map_or(f64::NAN, |q| sign * pick(q.x, q.y, q.z, k))
             });
-            let q = v.map(|v| Point2::new(0.5 * (u0 + u1), v));
-            let (Some(&top), Some(side)) = (g.get(slot(k, sign)), out.get_mut(slot(k, sign)))
-            else {
-                continue;
+            // On a revolution every `u` reaches it; on a screw the end of the turn that
+            // lifts it most.
+            let u = match turn {
+                None => 0.5 * (u0 + u1),
+                Some(_) if sign * pick(z.x, z.y, z.z, k) * turned.pitch() >= 0.0 => u1,
+                Some(_) => u0,
             };
-            *side = peak(widened_up(top), q, k, sign);
+            *side = peak(top, v.map(|v| Point2::new(u, v)), k, sign);
         }
         let v = locate(vr, |v| at(v).map_or(f64::NAN, from_axis));
         let w = v.and_then(|v| at(v).map(|q| (v, q - o)));
@@ -1053,9 +1118,20 @@ impl Run<'_> {
                         Vec3::new(0.0, 0.0, sign),
                         axis,
                     );
-                    let u = TURN.of_direction(radial.dot(d), z.cross(radial).dot(d));
-                    // The face's copy of it: a turn is periodic over `[0, 1]`.
-                    let u = u0 + (u - u0).rem_euclid(1.0);
+                    let (c, sn) = (radial.dot(d), z.cross(radial).dot(d));
+                    let u = match turn {
+                        // A turn is periodic over `[0, 1]`: the face's copy of it.
+                        None => u0 + (TURN.of_direction(c, sn) - u0).rem_euclid(1.0),
+                        // The first whole-turn copy of the angle in the face's turn.
+                        Some((m, t0, t1)) => {
+                            let phi = fmath::atan2(sn, c);
+                            let theta = phi + TAU * ((t0 - phi) / TAU).ceil();
+                            if theta > t1 {
+                                return None;
+                            }
+                            m.param_at(theta)
+                        }
+                    };
                     (u.is_finite() && u <= u1).then(|| Point2::new(u, v))
                 });
                 if let Some(side) = out.get_mut(slot(axis, sign)) {
@@ -1386,6 +1462,32 @@ enum Interior {
     Search,
 }
 
+/// A surface that turns a generator about an axis ([`Run::revolved`]).
+#[derive(Clone, Copy)]
+enum Turned<'a> {
+    /// A revolution: `u` the turn in the quarter-arc parameter ([`TURN`]).
+    Revolution(&'a Revolution),
+    /// A screw sweep with no radial law: `u` the net's parameter of the turn in radians.
+    Screw(&'a Screw),
+}
+
+impl Turned<'_> {
+    fn origin_axis(self) -> (Point3, UnitVec3) {
+        match self {
+            Self::Revolution(r) => (r.origin(), r.axis()),
+            Self::Screw(m) => (m.origin(), m.axis()),
+        }
+    }
+
+    /// The rise per whole turn along the axis.
+    fn pitch(self) -> f64 {
+        match self {
+            Self::Revolution(_) => 0.0,
+            Self::Screw(m) => m.pitch(),
+        }
+    }
+}
+
 /// What [`hull_scan`] reads off a B-spline's spans.
 struct HullScan {
     /// The largest enclosure's top of the coordinate at the knots strictly inside the
@@ -1611,8 +1713,8 @@ fn conic_peak(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<Pea
     let (xa, ya) = (pick(x.x, x.y, x.z, axis), pick(y.x, y.y, y.z, axis));
     let (p, q) = (sign * a * xa, sign * b * turn * ya);
     let t = fmath::atan2(q, p);
-    let k = ((iv.min() - PEAK_SLOP - t) / std::f64::consts::TAU).ceil();
-    let at = t + k * std::f64::consts::TAU;
+    let k = ((iv.min() - PEAK_SLOP - t) / TAU).ceil();
+    let at = t + k * TAU;
     if at.is_nan() {
         return None;
     }
