@@ -62885,6 +62885,19 @@ Totals: 617 not-ported functions and 93 partial rows in 71 groups, 34,589 pin lo
 - **Not checked.** Dispatch (which scx callers reach each group) is not traced; each group row should start there. No PR in this range is cited in scx code except #25602, #27176, #27501, #27140 (the ported ones), so repin3's reading that PF2078-PF2094 are the only behaviour gaps is too narrow: the groups above are the rest.
 - sampled: none (ledger only). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+### PF2135 as built (12-06, sc-eef-bore-2 slice 2)
+
+**Case.** The PF2131 sweep's one failure: the R20 cylinder less an R0.8 bore along `x`, its axis 7 off along `y`, both seams turned 5.2476 rad. On main the boolean refused `SsiPair Cylinder x Cylinder, Uncertified` at the far rim's start.
+
+**Cause.** The trace closed the far rim as a loop starting 1.9e-4 past the bore's periodic seam, so the loop crossed the seam only on its closing pair (last vertex back to first). The field path's seam cuts (`field::runs`, `seam_jumps`) read only the chain's own consecutive pairs, never the closing one, so the loop was not cut at the seam and went to the march's proof as one run whose first chord crossed the period. There `through_thirds` guessed the thirds' uv a whole period apart (0.0002 to 4.97 on a 5.03 period), and the corrector put a vertex back near the start with its tangent reversed. Spans around it would not prove (`Uncertified` at depth 7, 9.3e-6 long), so the run went to the dense fallback (PF1216). Its certificate missed the bar, `refit` could not take it, and the boolean's `faceface::traced` refused it.
+
+**Fix** (`scx-ssi` `general/field.rs`, `runs`). For a loop with every vertex inside, the closing pair is read as one more chord: if it jumps the seam, its index joins the jumps. The existing loop path then reads the loop from that seam and cuts it there, as it already did when the jump fell between two inner vertices. The march then proves both arcs. The pin builds this case (its check passes it, as in the PF2131 pin sweep above).
+
+**Sweep.** 288 of 288 pass.
+
+**Tests.** Added `cross_bore::a_bore_whose_rim_starts_just_past_its_seam_is_cut_there` (full check, contract, every NURBS edge under 400 spans). The PF2131 test's span check is now the shared `smooth` helper. No tests removed. The code is scx's own field path, so there are no pin tests to port.
+
+sampled: none. retries: none (the run no longer reaches the PF1216 fallback). slow-downs: none (one seam test of two vertices per loop). solidcore bugs: none. pin-shape: none. Ledger: no rows (scx's own field path).
 ## mass / bodyq port slice 2 as built (12-06, mass-perf4, area-mass-perf4-2): PF1689, a wall's line and a screw's turn read once per line
 
 - Case: PF1689's speed list (SolidCraft's drafted and screwed parts), measured first against the pin for `mass` and `tight_body_box`. The worst mass was the smooth tapered circle (four cubics, 5 degrees out, 10 high): 15.7x the pin at 1e-6. The profile put about 76% of it in `SurfaceJets<1>::iso_u` -> `DraftWall::column`, reading the generator in a dual of series stored to `series::MAX` (7 x 7 coefficients) where the inner integral asks the first order.

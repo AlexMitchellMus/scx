@@ -115,6 +115,12 @@ fn a_thin_bore_with_its_seams_turned_keeps_its_rims_smooth() {
     let (s, c) = fmath::sin_cos(3.6768);
     let body = bore([c, s], 0.8, [0.0, 0.0]);
     passes(&body, "seam 3.6768 rb 0.8");
+    smooth(&body);
+}
+
+/// Holds every NURBS edge of `body` under 400 spans: a rim the march proved is about a
+/// hundred, the dense fallback's chords thousands.
+fn smooth(body: &Brep) {
     for e in body.edges() {
         if let EdgeShape::Curve {
             curve: Curve::Nurbs(n),
@@ -131,6 +137,19 @@ fn a_thin_bore_with_its_seams_turned_keeps_its_rims_smooth() {
             );
         }
     }
+}
+
+/// PF2135: an R0.8 bore 7 off the axis, both seams turned 5.2476 rad. The trace started the
+/// far rim's loop 1.9e-4 past the bore's seam, so the loop crossed the seam only from its
+/// last vertex back to its first, a pair the seam cuts did not read: uncut, the march's proof
+/// guessed points across that chord a whole period apart and refused, and the dense fallback
+/// missed the bar (`Uncertified`). The loop is now cut at the seam there.
+#[test]
+fn a_bore_whose_rim_starts_just_past_its_seam_is_cut_there() {
+    let (s, c) = fmath::sin_cos(5.2476);
+    let body = bore([c, s], 0.8, [7.0, 0.0]);
+    passes(&body, "seam 5.2476 rb 0.8 off (7, 0)");
+    smooth(&body);
 }
 
 /// The bore at 24 seam turns, three radii and four placements (288 Booleans), each held to
