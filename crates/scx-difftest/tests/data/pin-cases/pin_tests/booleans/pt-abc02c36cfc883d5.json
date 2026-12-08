@@ -1,0 +1,38 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-abc02c36cfc883d5",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::curved_pockets_touching_along_a_vertical_spline_edge_cut_after_round_trip"
+  ],
+  "records": "bodies/6b6de9e5cf62fa20.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

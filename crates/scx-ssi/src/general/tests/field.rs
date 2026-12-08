@@ -2403,3 +2403,130 @@ fn a_face_far_narrower_than_the_nets_arc_keeps_its_segment() {
         }
     }
 }
+
+/// The unit sphere about the origin, whole, and the face of the plane `z = 0` over `x` in
+/// `[x0, x1]`, `y` in `[-5, 5]`: the plane holds the sphere's equator, and the face the part
+/// of it with `x >= x0` (pr28313's tan-out and tan-in at `x0 = 1` and `x1 = 1`).
+fn equator_and_face(x0: f64, x1: f64) -> [(Surface, Extent2d); 2] {
+    let z = [0.0, 0.0, 1.0];
+    let k = Sphere::new(frame([0.0; 3], z, [1.0, 0.0, 0.0]), mm(1.0), Sense::Forward).unwrap();
+    let e = Extent2d::spanning(
+        k.from_step(Point2::new(0.0, -FRAC_PI_2)),
+        k.from_step(Point2::new(TAU, FRAC_PI_2)),
+    )
+    .unwrap();
+    let face = (
+        Surface::Plane(Plane::new(frame([0.0; 3], z, [1.0, 0.0, 0.0]))),
+        rect(x0, -5.0, x1, 5.0),
+    );
+    [(Surface::Sphere(k), e), face]
+}
+
+/// The four pairings of `equator_and_face`: one side a NURBS net, the other analytic, each
+/// order. The first two trace the sphere as the field over the face's net, the last two
+/// the face's plane over the sphere's net.
+fn equator_pairs(x0: f64, x1: f64) -> [[(Surface, Extent2d); 2]; 4] {
+    let [s, f] = equator_and_face(x0, x1);
+    [
+        [s.clone(), nurbs(&f.0, f.1)],
+        [nurbs(&f.0, f.1), s.clone()],
+        [f.clone(), nurbs(&s.0, s.1)],
+        [nurbs(&s.0, s.1), f],
+    ]
+}
+
+/// The one touch at `(1, 0, 0)`, its uv on each side lifting there.
+fn touches_at_the_point(k: usize, pair: &[(Surface, Extent2d); 2], t: &Traced) {
+    assert!(t.branches.is_empty() && t.nodes.is_empty(), "{k}: {t:?}");
+    let [touch] = t.touches.as_slice() else {
+        panic!("{k}: {} touches", t.touches.len());
+    };
+    let truth = p3([1.0, 0.0, 0.0]);
+    assert!(dist(touch.point, truth) <= ACC, "{k}: {touch:?}");
+    for ((s, e), uv) in pair.iter().zip(touch.uv) {
+        assert!(e.contains_point(uv, 0.0), "{k}: {uv:?}");
+        assert!(dist(s.point(uv), truth) <= ACC, "{k}: {uv:?}");
+    }
+}
+
+/// PF2112 and PF2111 (the pr28313 probe's tan-out): the unit sphere meets the plane `z = 0`
+/// in its equator, which the face `x >= 1` of the plane holds at one point, `(1, 0, 0)`, on
+/// its side. The truth is that point, a touch, in all four pairings.
+///
+/// - The sphere's field over the face's net (PF2112): the net's squares on its side `x = 1`
+///   are graphs (`g_u > 0`), the side's field `v^2` a double zero at a square's corner, so no
+///   sign changed and the answer was empty. The squares' least point lies on the rim, past
+///   which no square lies, and the critical test now proves the touch there.
+/// - The plane's field over the sphere's net (PF2111): the equator is traced on the net and
+///   cut where the face ends; the pieces left were where the feet round to inside the face,
+///   two branches `1.3e-8` and `1.5e-8` long from the net's side at `(1, 0, 0)`. A piece cut
+///   by the face's side that lies within the coincidence of one point is now that touch.
+///
+/// The pin (303f928276) answers no curves (its default SMLib route); its own `ssi` route
+/// two crossing curves `1.5e-4` long (`rim-graze-point-dropped`).
+#[test]
+fn an_equator_touching_a_faces_side_is_one_touch() {
+    for (k, pair) in equator_pairs(1.0, 5.0).iter().enumerate() {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        touches_at_the_point(k, pair, &t);
+    }
+}
+
+/// The same equator against faces whose side moves across `x = 1`: in by `1e-3`, `1e-7` and
+/// `1e-9` it crosses the side at `(x0, +-sqrt(1 - x0^2), 0)`, `4.5e-5` from the old point at
+/// the least, and its arc is kept, ends at the truth; out by `1e-3` the faces do not meet.
+/// The face ending at `x = 1` from the other side holds the whole equator. Each as on main.
+#[test]
+fn an_equator_crossing_or_clearing_a_faces_side_is_traced_as_before() {
+    for x0 in [0.999_f64, 1.0 - 1e-7, 1.0 - 1e-9] {
+        let y0 = (1.0 - x0 * x0).sqrt();
+        let ends = [p3([x0, y0, 0.0]), p3([x0, -y0, 0.0])];
+        for (k, pair) in equator_pairs(x0, 5.0).iter().enumerate() {
+            let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+            assert!(
+                t.touches.is_empty() && !t.branches.is_empty(),
+                "{x0} {k}: {t:?}"
+            );
+            let mut met = [false; 2];
+            for b in &t.branches {
+                let bound = b.certificate.curve.to_surfaces().mm().max(ACC);
+                let d = b.curve.domain();
+                for i in 0..=50_u32 {
+                    let s = d.min() + (d.max() - d.min()) * f64::from(i) / 50.0;
+                    let p = p3(b.curve.point(s, Approach::Above).unwrap());
+                    let r = fmath::hypot(p.x, p.y);
+                    assert!(
+                        (r - 1.0).abs() <= bound && p.z.abs() <= bound,
+                        "{x0} {k}: {p:?}"
+                    );
+                    assert!(p.x >= x0 - bound, "{x0} {k}: {p:?}");
+                    for (m, e) in met.iter_mut().zip(ends) {
+                        *m |= dist(p, e) <= bound;
+                    }
+                }
+            }
+            assert!(met.iter().all(|&m| m), "{x0} {k}: {met:?}");
+        }
+    }
+    for (k, pair) in equator_pairs(1.001, 5.0).iter().enumerate() {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        assert!(t.is_empty(), "{k}: {t:?}");
+    }
+    for (k, pair) in equator_pairs(-5.0, 1.0).iter().enumerate() {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        assert!(t.touches.is_empty() && !t.branches.is_empty(), "{k}: {t:?}");
+        let length: f64 = t
+            .branches
+            .iter()
+            .map(|b| {
+                let d = b.curve.domain();
+                let at = |i: u32| {
+                    let s = d.min() + (d.max() - d.min()) * f64::from(i) / 400.0;
+                    p3(b.curve.point(s, Approach::Above).unwrap())
+                };
+                (0..400_u32).map(|i| dist(at(i), at(i + 1))).sum::<f64>()
+            })
+            .sum();
+        assert!((length - TAU).abs() <= 1e-3, "{k}: {length}");
+    }
+}

@@ -1,0 +1,36 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b2"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-46f70275f0f1460c",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::wedges_of_a_grooved_ring_unite_and_wedges_apart_pair_no_faces"
+  ],
+  "records": "bodies/0c93503d5e7feb7c.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-e20f58623a305783",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::adjacent_rounds_at_four_edge_step_corner_refuse_as_corner_unsupported",
+    "solidcore-ops/tests/blend.rs::smooth_end_across_sloped_step_builds_without_crossed_faces"
+  ],
+  "records": "bodies/a6d8df4592175092.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

@@ -57,6 +57,7 @@ mod onward;
 mod room;
 mod run;
 mod section;
+mod stretch;
 mod symbol;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
@@ -64,7 +65,8 @@ pub use beads::{BeadJoint, BeadsError, CornerBuild, Leaning, Weld, beads, beads_
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joints::{
-    FaceJoint, JointError, between_angle, inside_corners, joints_between, meet_angle, pair_angle,
+    CutShort, FaceJoint, FoundJoint, JointError, between_angle, inside_corners, joints_between,
+    joints_found_between, meet_angle, pair_angle,
 };
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};

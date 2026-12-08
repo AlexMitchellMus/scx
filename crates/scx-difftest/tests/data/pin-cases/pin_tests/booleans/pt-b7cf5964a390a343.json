@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-b7cf5964a390a343",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::pocket_with_hole_at_its_corner::filling_a_pocket_whose_corner_a_hole_reaches_joins",
+    "solidcore-ops/tests/boolean.rs::pocket_with_hole_at_its_corner::filling_a_pocket_whose_corner_a_hole_reaches_joins_after_a_record_round_trip",
+    "solidcore-ops/tests/boolean.rs::pocket_with_hole_at_its_corner::filling_a_pocket_without_the_hole_joins"
+  ],
+  "records": "bodies/8c6de787d09505b5.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

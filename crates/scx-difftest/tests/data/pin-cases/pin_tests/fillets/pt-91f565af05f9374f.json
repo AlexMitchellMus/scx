@@ -44,12 +44,14 @@
   "case": "pt-91f565af05f9374f",
   "expected": {},
   "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::mitre_first_turns_are_the_mitre_where_it_builds",
     "solidcore-ops/tests/blend.rs::rounds_turn_as_asked_on_the_body_s_own_indices",
     "solidcore-ops/tests/blend.rs::rounds_turn_round_a_boss_edge_mitred_or_swept"
   ],
   "records": "bodies/731a68b08db1d052.bodies.json.gz",
   "sources": [
-    "solidcore pin 08ddd4cd09 tests"
+    "solidcore pin 08ddd4cd09 tests",
+    "solidcore pin ba1011fe0d tests"
   ],
   "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
 }
