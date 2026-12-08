@@ -61290,4 +61290,47 @@ sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's 
   - Work added by the fix: one distance per exit found on a leg toward a vanishing end.
 - Ledger: `c3_trace_start` stays ported, with a note. No row moves.
 
-sampled: none new (the peg case's VanishingNet is the existing tag). retries: none. slow-downs: pt-ded741b9 built at 28x the pin's op (new SD row asked). solidcore bugs: none. pin-shape: none.
+sampled: none new (the peg case's VanishingNet is the existing tag). retries: none. slow-downs: pt-ded741b9 built at 28x the pin's op (SD202). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-66 slice 3 diagnosis (12-08, not built): the raked wedge's trace_stalled (PF1602, pt-97156f8c, pt-f3e98520)
+
+The pin test `round_on_noisy_cylinders::rounds_as_the_exact_wedge_does` rounds the outline
+of both ends of the raked wedge at r 0.854 (exact and noisy cylinders). scx refuses both
+with `trace_stalled` on edge 34 (exact) or 37 (noisy), at t = 0.85508 or 0.85514.
+
+- The edge is where the r 1.2 round along the bottom front (axis x) meets the r 4 corner
+  round (axis z). The two cylinders touch, tangentially, at the edge's far end. The march
+  runs from the middle (t 1.716) toward t = 0.
+- Rail 0 leaves face 9 (the r 1.2 round) across its smooth seam with the top plane z = 22
+  at t = 1.5983. The march then carries that foot on the cylinder continued, which is
+  correct up to here: the exit is recorded and `open[0]` turns false.
+- On the continued cylinder, the centre path turns square to the edge's planes at
+  t* = 0.8550804. There the plane is tangent to the offset cylinders' meeting curve:
+  `T . (m0 x m1) = 0`, with T the edge's tangent and m0, m1 the support normals at the
+  feet. On the far side t rises again. This is a limit point of the sections, not the
+  planes' fold that `planes_may_fold` and `Tracer::folds` test: `kappa (x - c) . N` is
+  0.437 there, and `|C'|` is 1.
+- The station Jacobian goes singular, so the knot's contraction (`RailKnot::rate`, read over
+  its 1/1024 probe box) grows without bound. It is 3.2e7 at n = 2048 and 6.5e11 at
+  n = 30720. Once the probe box's u-radius passes about 0.36, the continued arc's interval
+  form blows to 1e6. The step `CONTRACTION / rate` then creeps to `MAX_SPANS`, so no knot
+  ever lands past t* and the fold test never fires.
+- The pin rolls the ball onto the top plane at the seam (the roll-on). The geometry past
+  1.5983 on the continued cylinder is not the round's.
+- Tried, and left unbuilt:
+  - Forcing the centre-curve route (`planes_may_fold` true) refuses with `Folds` at
+    t = 0: the open centre spine starts in the edge's plane at ta, where this branch has
+    no section.
+  - Sampling `centre_distances` at eighths of the link gives far = 1.34, but
+    `kappa far < 1` everywhere, so there are still no zeros.
+  - Ending the leg at the stall once a rail has exited (as PF1087's creep past an end
+    does) passes the march. The plan then refuses: on the exact wedge `rolled` is Some
+    (`onto_links`) but `to_ends` is empty, so `run.stall(0)` refuses. Letting `rolled`
+    settle the stall moves the exact case to `trace_roll_on`; the noisy case's edge 37 has
+    no `rolled` and stays stalled.
+- What a build needs: after a rail's exit across a smooth seam inside the edge, the leg
+  ends at the roll-on, and the rest of the link runs on the swapped support (the plane).
+  The pin's `c3` roll-on does this. It should not march on through the continued
+  cylinder's limit point. This is plan-level roll-on work (the #2406 / PF1002 family),
+  not a step-rule change. Left open in PF1602.
+
