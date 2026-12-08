@@ -182,7 +182,7 @@ fn torus_tools(surface: &Surface, d: Vec3) -> Option<Vec<Surface>> {
 }
 
 /// [`characteristic`] for a cylinder, cone or sphere: the one plane.
-fn characteristic_one(surface: &Surface, d: Vec3) -> Option<Surface> {
+pub(crate) fn characteristic_one(surface: &Surface, d: Vec3) -> Option<Surface> {
     let plane = |origin: Point3, normal: Vec3| {
         let seed = if normal.x.abs() < 0.6 {
             Vec3::X

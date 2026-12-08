@@ -872,6 +872,10 @@ enum Along {
     Edge(RimSpan),
     /// Along two edges meeting at a corner of the cell.
     Corner([RimSpan; 2]),
+    /// Along one edge, whose quotient off it is strictly signed on the edge itself, with the
+    /// strip it bounds there within the bar, but not signed over the whole square (another
+    /// zero lies across it): the quarters by the edge settle it as a [`RimSpan`] (row PF1861).
+    Settles,
 }
 
 /// A span of a cell's rim edge that is the zero set of every square it bounds (research
@@ -1165,11 +1169,21 @@ impl<R: Rules> Cell<'_, R> {
             // the two branches through (or beside) that point, which cross the rim and do
             // not run along it. Split towards a node square on the rim (PF1148: a crossing
             // node on the net side's rim).
-            Some(Err(_)) if R::CRITICAL && q.saddle() => {
+            Some(Ok(Along::Settles) | Err(_)) if R::CRITICAL && q.saddle() => {
                 if let Some(b) = bbox
                     && diagonal(&b) <= 0.5 * self.tol
                 {
                     return Ok((Class::Node(b), bbox));
+                }
+                return Ok((Class::Split, bbox));
+            }
+            // perf: SD194, #19680's w = 0 hole builds at 2.63x the pin (refused before).
+            // Split towards the edge's span while the square is above the floor: the strip is
+            // already within the bar (`rim_settles`), so only the quotient's sign across the
+            // square is left, and the quarters by the edge leave the other zero behind.
+            Some(Ok(Along::Settles)) => {
+                if self.rules.at_floor(self.size(q), bbox.as_ref()) {
+                    return Err(self.stall(StallWhy::AlongRim, q, bbox));
                 }
                 return Ok((Class::Split, bbox));
             }
@@ -1282,6 +1296,9 @@ impl<R: Rules> Cell<'_, R> {
                 if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
                     continue;
                 }
+                if self.rim_settles(q, k) {
+                    return Some(Ok(Along::Settles));
+                }
             }
             return Some(Err(k));
         }
@@ -1311,6 +1328,49 @@ impl<R: Rules> Cell<'_, R> {
             sign,
         };
         Some([span(k, [t0, t1]), span(k2, [s0, s1])])
+    }
+
+    /// Whether the zeros of `q` run along its rim edge `k` with the field leaving the edge at a
+    /// signed rate all along it, so that a split settles them as a span: the quotient off the
+    /// edge ([`quotient`]) restricted to the edge is strictly signed past its rounding, and the
+    /// strip it bounds there, `(max |g0| + err) / min |h on the edge|` times the side in space,
+    /// is within [`rim_span`](Self::rim_span)'s bar, although the quotient is not signed over
+    /// the whole square. That strip does not shrink as the square is halved (the quotient
+    /// shrinks with the side), so a strip wider than the bar is refused here, not split toward
+    /// (a small joint whose walls meet at a small angle along the rim). Row PF1861: a hole's
+    /// wall through an extruded spline's seam meets the spline wall along the seam (the rim)
+    /// and again about 0.038 away across the piece, so the quotient over the whole piece holds
+    /// that second zero.
+    fn rim_settles(&self, q: &Square, k: usize) -> bool {
+        self.edge_strip(q, k)
+            .is_some_and(|strip| !strip.is_nan() && strip <= 0.125 * self.tol)
+    }
+
+    /// The strip [`rim_settles`](Self::rim_settles) reads: `None` where the quotient is not
+    /// signed on the edge.
+    fn edge_strip(&self, q: &Square, k: usize) -> Option<f64> {
+        let (first, h) = quotient(&q.g, k)?;
+        let (_, m) = h.f.degrees();
+        let on_edge = Bounded {
+            f: Bernstein2::new(0, m, row(&h.f, 0)).ok()?,
+            err: h.err,
+        };
+        let sign = strict_sign(&on_edge)?;
+        let r = range(&on_edge);
+        let least = if sign > 0 { r.lo } else { -r.hi };
+        let g0 = first.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let side = q.side() as f64 / SCALE;
+        let (jac, len) = if k < 2 {
+            (self.j.first().copied()?, self.uv.x_length())
+        } else {
+            (self.j.get(1).copied()?, self.uv.y_length())
+        };
+        let strip = (((Ivl::from(g0) + Ivl::from(q.g.err)) / Ivl::from(least))
+            * Ivl::from(side)
+            * Ivl::from(len)
+            * Ivl::from(jac))
+        .hi;
+        Some(strip)
     }
 
     /// The rim span of `q` along its rim edge `k` (research 73 §34), or `None` when the

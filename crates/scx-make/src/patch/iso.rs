@@ -1696,8 +1696,10 @@ impl Quilt {
                 .work
                 .point(0.5, Approach::Above)
                 .map_err(PatchError::Compatible)?;
-            let w = m[3];
-            spokes.push(line([m[0] / w, m[1] / w, m[2] / w, 1.0], lift(centre))?);
+            // From the middle as the halves end there, its weight theirs (the pin's
+            // `line(*m, ..)`): a spoke starting at weight 1 would meet the halves' Coons
+            // corner at another weight, and the patch's side would leave the edge (row PF1849).
+            spokes.push(line(m, lift(centre))?);
         }
         // Space k runs along spoke k: patch k's along v (side k - 1's second half, spoke k)
         // and patch k + 1's along u (side k + 1's first half, spoke k).
@@ -2967,29 +2969,55 @@ fn measure(
     Ok((r, most))
 }
 
-/// The patch and parameters of the quilt's point nearest `p`: the nearest of a grid on
-/// every patch, then Gauss-Newton inside that patch's square (the pin's `nearest`).
+/// The patch and parameters of the quilt's point nearest `p`: on every patch the nearest
+/// of a grid, then Gauss-Newton inside that patch's square; the nearest of the patches'
+/// feet (ties to the first patch).
+///
+/// The pin's `nearest` runs Gauss-Newton only in the patch of the nearest grid point of all
+/// (row PF1849). Where `p` stands over a patch beside a seam, that grid point may be on the
+/// seam, which both patches hold, and rounding picks the patch: in the wrong one the foot is
+/// clamped to the seam, not the nearest point of the quilt, and the point's rows then pull
+/// the seam towards `p` (the regular pentagon top G0 through `(0.5, -0.5, 3)` moved its
+/// centre by 0.1 that way). Each patch's own foot, the nearest taken, is the quilt's nearest
+/// point wherever the pin's is, and also where the seam's rounding goes the other way.
+// perf: Gauss-Newton on every patch, not one: at most 30 steps of three evaluations a
+// patch, against the grid's 625 evaluations a patch it follows.
 fn nearest(quilt: &Quilt, p: Point3) -> (usize, [f64; 2]) {
     let n = NEAREST_GRID;
     let target = p.to_vec();
     let mut best = (f64::INFINITY, 0usize, [0.5, 0.5]);
     for (k, patch) in quilt.patches.iter().enumerate() {
+        let mut start = (f64::INFINITY, [0.5, 0.5]);
         for i in 0..=n {
             for j in 0..=n {
                 let uv = [i as f64 / n as f64, j as f64 / n as f64];
                 if let Ok(q) = patch.eval(uv, [0, 0]) {
                     let d = (q - target).length();
-                    if d < best.0 {
-                        best = (d, k, uv);
+                    if d < start.0 {
+                        start = (d, uv);
                     }
                 }
             }
         }
+        if !start.0.is_finite() {
+            continue;
+        }
+        let uv = foot_in(patch, target, start.1);
+        let Ok(q) = patch.eval(uv, [0, 0]) else {
+            continue;
+        };
+        let d = (q - target).length();
+        if d < best.0 {
+            best = (d, k, uv);
+        }
     }
-    let (_, k, [mut u, mut v]) = best;
-    let Some(patch) = quilt.patches.get(k) else {
-        return (k, [u, v]);
-    };
+    (best.1, best.2)
+}
+
+/// Gauss-Newton from `uv` towards the foot of `target` on `patch`, kept in its square (the
+/// pin's `nearest`'s steps): the last parameters reached.
+fn foot_in(patch: &Patch, target: Vec3, uv: [f64; 2]) -> [f64; 2] {
+    let [mut u, mut v] = uv;
     for _ in 0..30 {
         let (Ok(q), Ok(a), Ok(b)) = (
             patch.eval([u, v], [0, 0]),
@@ -3008,7 +3036,7 @@ fn nearest(quilt: &Quilt, p: Point3) -> (usize, [f64; 2]) {
         u = (u - (bb * ga - ab * gb) / det).clamp(0.0, 1.0);
         v = (v - (aa * gb - ab * ga) / det).clamp(0.0, 1.0);
     }
-    (k, [u, v])
+    [u, v]
 }
 
 /// Whether the patch folds back on itself: on a grid its normal reverses between

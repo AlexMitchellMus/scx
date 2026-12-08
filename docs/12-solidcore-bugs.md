@@ -56,6 +56,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`point-in-solid-wrong-near-boundary`](#point-in-solid-wrong-near-boundary): points clearly outside a solid, but close to it, are called inside.
 - [`loft-sheet-crosses-itself`](#loft-sheet-crosses-itself): a lofted sheet whose sections run against each other is built as a face that crosses itself.
 - [`slid-edge-self-crossing-unchecked`](#slid-edge-self-crossing-unchecked): an edge slid along a direction it crosses itself along is built as a sheet that crosses itself.
+- [`curved-face-slid-both-ways-unchecked`](#curved-face-slid-both-ways-unchecked): a curved face slid so that it crosses itself both ways is built as an invalid body, or refused where a rim's tangent runs along the slide.
 - [`loft-crosses-its-own-end`](#loft-crosses-its-own-end): a loft whose second section is far to the side and close above the first comes out with its walls through its own end face.
 - [`loft-shape-depends-on-place`](#loft-shape-depends-on-place): a loft through a circle and squares has another shape when it is moved.
 - [`crease-read-at-three-parameters`](#crease-read-at-three-parameters): a lofted sheet with a 20 degree crease is made one face, because the crease is looked for at three points.
@@ -679,6 +680,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (303f928276, probe by ledger-sweep-10): builds one face, and its own check at `CheckLevel::Level2` reports no failure. Cause: `check_curve_sweep` (`trans_sweep_geometry.rs`) asks only whether the curve's tangent lies along the slide anywhere; nothing asks whether the curve meets itself seen along the slide.
 - scx: refuses it (`SweepSolidUnsupported::SlidEdge`): a slid edge is built only where it is proved one way across its chord, a convex chain of conics, or simple span by span seen along the slide (`sweep_selected::slid_form`).
 - Evidence: `crates/scx-make/tests/sweep_selected.rs::a_wire_that_crosses_itself_seen_along_the_slide_is_named`; research 88, ledger-sweep-9 slice 2 and ledger-sweep-10 slice 1.
+- Seen: current pin.
+
+### `curved-face-slid-both-ways-unchecked`
+
+**A curved face slid so that the slide crosses it one way on one part and the other way on another is built as an invalid body, or refused where a rim's tangent runs along the slide.**
+
+- Input: `non_manifold_sweep` of a cylinder's whole wall (radius 2, height 4, axis z, `create_cylinder`) slid by (3, 1, 2); the same wall slid by (3, 0, 0), square to its axis; a sphere of radius 2 slid 3 up.
+- Truth: the swept set is the union of what the face's two parts sweep, cut where `n . v` changes sign (its characteristic: here the two rulings square to the slide's part across the axis). With the body, the aslant slide fills `24 pi + 16 sqrt(10) - (2 / sqrt(10)) int_0^sqrt(10) L(s) ds` (about 112.80; `L` the area of the lens of two discs of radius 2 at distance `s`), and the slide square to the axis by `d` fills `h (pi R^2 + 2 R d)` (every height's section is the disc's stadium).
+- solidcore (303f928276, probe by ledger-sweep-10): aslant it builds 17 faces from the face, its slid copy and its edges' walls without cutting the face, volume 50.2655 (the cylinder's own), and its own `CheckLevel::Level2` check reports 18 failures. Square to the axis and the sphere slid up it refuses `CurveTangentToSweep` (a rim circle's, or the seam's, tangent lies along the slide), though the swept set is plain.
+- scx: a face on a cylinder, cone or sphere not proved one way is cut on its characteristic and each way's pieces sweep their own solid, kept as overlapping cells with the body (`sweep_selected::cut_pieces`): the cylinder and the frustum slid square to their axes build at the closed forms. Where a piece's wall would be other than a plane or a cylinder (the aslant cylinder's rims sweep oblique extrusions, which the merge does not yet meet with the other piece's edges), and a face with a pole (the sphere), it refuses `SweepSolidUnsupported::CurvedSlide` before building anything.
+- Evidence: `crates/scx-make/tests/sweep_selected.rs::a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette`, `a_cylinder_wall_slid_aslant_is_named`; research 88, ledger-sweep-11 slice 1.
 - Seen: current pin.
 
 ### `loft-crosses-its-own-end`

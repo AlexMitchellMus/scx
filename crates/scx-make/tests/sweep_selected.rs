@@ -498,17 +498,121 @@ fn a_curved_slide_ends_by_the_contexts_budget() {
     assert_eq!(err.kind(), scx_num::error::ErrorKind::Exhausted, "{err:?}");
 }
 
-/// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
-/// along it), a cone's wall slid across its axis (it crosses one way on one side, the other
-/// way on the other), and a torus (a line meets it four times).
+/// [`run`] for a curved face the slide carries across itself both ways: the body's face is
+/// cut on its characteristic where the pieces' solids stand on it, so its own faces may be
+/// split (into pieces one of which keeps the id); none is removed. Also the full check's
+/// undecided list.
+fn run_cut(body: &Brep, sel: &Selection<'_>, motion: &Motion) -> (Brep, Vec<scx_check::Undecided>) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = sweep_selected(body, sel, motion, &mut cx).unwrap();
+    let changes = done.changes();
+    for f in body.faces() {
+        let id = f.id();
+        assert!(done.body.face(id).is_some(), "face {id:?} lost");
+        assert!(!changes.faces.removed.contains(&id));
+    }
+    let out = done.into_body();
+    // The full check (the testkit's radial order reads first-order normals only, and the
+    // silhouette wall is tangent to the face's pieces on their cut edge): every finding is
+    // a face between two solid cells, which a cellular body has by design.
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found
+            .list
+            .iter()
+            .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+        "{found:?}"
+    );
+    (out, found.undecided)
+}
+
+/// The cylinder of radius 2 and height 4 about z (the pin's probe `create_cylinder`), its
+/// wall slid aslant by `(3, 1, 2)`. The pin builds 17 faces whose own Level2 check fails 18
+/// times (docs/12 `curved-face-slid-both-ways-unchecked`). Not built here yet, by name: its
+/// pieces' rim walls are oblique extrusions of arcs, which the merge does not yet meet with
+/// the other piece's edges. The truth it is owed (docs/12): the union `U` of the
+/// cylinder `C` and what its wall `W` sweeps lies in `C + [0, 1] v`, which fills
+/// `|C| + |v| A`, `A` the cylinder's shadow along `v`: `16 pi + 2 (4 pi) + 2 R h sqrt(10)`
+/// (its ends `pi R^2` times `v_z`, its side `2 R h` times `v`'s part across the axis). A point
+/// of the sum outside `U` reaches `C` back along the slide only through the top (a point
+/// below the top meets the wall first): it lies at height `z` in `(4, 6]`, crossing the top
+/// at `t = (z - 4) / 2`, and both that crossing and its start `x - v` lie over the disc,
+/// so it lies over the lens of two discs `(1 - t) sqrt(10)` apart. Integrated, that is
+/// `(2 / sqrt(10)) int_0^sqrt(10) L(s) ds` with `L(s) = 2 R^2 acos(s / 2R) - (s / 2)
+/// sqrt(4 R^2 - s^2)`, whose antiderivative is closed.
 #[test]
-fn a_curved_face_slid_not_one_way_is_named() {
-    let (b, wall) = frustum([10.0, 5.0]);
-    let across = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+fn a_cylinder_wall_slid_aslant_is_named() {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let made = cylinder(&frame, Length::from_mm(2.0), Length::from_mm(4.0), &mut cx).unwrap();
+    let wall = made.faces.wall;
+    let aslant = Motion::Translate(Vec3::new(3.0, 1.0, 2.0));
     assert_eq!(
-        unsupported(run(&b, &faces(&[wall]), &across)),
+        unsupported(run(&made.body, &faces(&[wall]), &aslant)),
         SweepSolidUnsupported::CurvedSlide { face: wall }
     );
+    // The owed volume, `24 pi + 16 sqrt(10)` less the lens integral: about 112.80.
+    let (r, h, a) = (2.0_f64, 4.0_f64, 10.0_f64.sqrt());
+    let sum = PI * r * r * h + PI * r * r * 2.0 + 2.0 * r * h * a;
+    let k = 4.0 * r * r;
+    let cube = |x: f64| x * x.sqrt();
+    let lens =
+        2.0 * r * r * (a * scx_num::fmath::acos(a / (2.0 * r)) - (k - a * a).sqrt() + 2.0 * r)
+            + (cube(k - a * a) - cube(k)) / 6.0;
+    assert!((sum - 2.0 / a * lens - 112.8).abs() < 0.01);
+}
+
+/// A curved face slid across itself both ways (the pin's `non_manifold_sweep` gives no
+/// solid there, docs/12 `curved-face-slid-both-ways-unchecked`, or refuses where an edge's
+/// tangent runs along the slide): the face is cut on its characteristic, the plane where
+/// `n . v` changes sign, and each piece sweeps the solid between it and its slid copy; the
+/// pieces' solids overlap, and the cells keep their union with the body. A slide square to
+/// the axis keeps every point at its height, so each cross-section of the union at height
+/// `z` is the section of the body (a disc of radius `r(z)`) united with what its rim circle
+/// sweeps: the disc's stadium, `pi r^2 + 2 r d` for a slide of length `d` (the rim sweeps the
+/// stadium less the lens where the disc and its slid copy overlap, inside the disc). So a
+/// cylinder of radius `R` and height `h` fills `h (pi R^2 + 2 R d)`, and a frustum of radii
+/// `R` and `r` the frustum's own volume plus `2 d` times `h (R + r) / 2`.
+#[test]
+fn a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette() {
+    let (c, side) = frustum([5.0, 5.0]);
+    for d in [4.0, 12.0] {
+        let across = Motion::Translate(Vec3::new(d, 0.0, 0.0));
+        let (out, undecided) = run_cut(&c, &faces(&[side]), &across);
+        assert!(undecided.is_empty(), "{undecided:?}");
+        assert!(solid_regions(&out) >= 3);
+        close(volume(&out), 10.0 * (25.0 * PI + 10.0 * d));
+    }
+    let (b, wall) = frustum([10.0, 5.0]);
+    let across = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+    let (out, undecided) = run_cut(&b, &faces(&[wall]), &across);
+    // The plane wall leaves each silhouette ruling (and its slid copy) tangent to the cone's
+    // pieces: the full check does not yet order fins that leave in one direction on an
+    // edge of three or more (`Why::Tangent`), which it names rather than guesses.
+    assert_eq!(undecided.len(), 4, "{undecided:?}");
+    assert!(undecided.iter().all(|u| matches!(
+        u,
+        scx_check::Undecided::RadialOrder {
+            why: scx_check::Why::Tangent,
+            ..
+        }
+    )));
+    close(
+        volume(&out),
+        PI * 10.0 * 175.0 / 3.0 + 2.0 * 5.0 * 10.0 * 15.0 / 2.0,
+    );
+}
+
+/// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
+/// along it), and a torus (a line meets it four times).
+#[test]
+fn a_curved_face_slid_not_one_way_is_named() {
     let (c, side) = frustum([5.0, 5.0]);
     let up = Motion::Translate(Vec3::new(0.0, 0.0, 5.0));
     assert_eq!(
