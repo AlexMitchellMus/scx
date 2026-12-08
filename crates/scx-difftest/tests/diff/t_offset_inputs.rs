@@ -105,3 +105,109 @@ fn a_nurbs_lens_with_its_material_outside_shelled_past_its_offset_goes() {
         );
     }
 }
+
+/// ledger-offset-42: a lens on the loft's spline off the rim of a cylinder's slanted top (the
+/// plane tilted 20° about `y`), its material outside, so its neighbours meet in an ellipse, not
+/// a circle. Shelled closed by `d`, the pin (303f928276) builds every `d`, dropping the lens
+/// from 0.75 on (seven faces); main refused `TopologyChanges` there (`spline_lens` read only a
+/// circle meet). Now the moved ellipse's bound (`Oval::below` in `scx_offset::lens`) shows
+/// the lens's offset empty, and the shell is the pin's to 1e-9 at every `d`, Solid, the same
+/// bytes twice.
+#[test]
+fn a_nurbs_lens_off_a_slanted_top_shelled_past_its_offset_goes() {
+    let body = opened("oval_nurbs_lens");
+    assert_eq!(body.faces().len(), 4);
+    let doc = Document::default();
+    for (d, pin, faces) in [
+        (0.5, 793.439808708931, 8),
+        (0.75, 1157.877191172615, 7),
+        (1.0, 1501.504908647576, 7),
+        (1.5, 2128.753636033798, 7),
+        (2.0, 2680.046423580319, 7),
+        (3.0, 3574.218596331409, 7),
+    ] {
+        let done = shell(&body, d);
+        let v = vol(&done);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{d}: {v} against the pin's {pin}"
+        );
+        assert_eq!(done.faces().len(), faces, "{d}");
+        let class = scx_check::check(&done, &mut PlainCx::new().cx(&doc), Scope::Import)
+            .unwrap()
+            .class;
+        assert_eq!(class, Class::Solid, "{d}");
+        assert_eq!(
+            scx_record::encode(&done).unwrap(),
+            scx_record::encode(&shell(&body, d)).unwrap(),
+            "{d}: the same bytes twice"
+        );
+    }
+}
+
+/// ledger-offset-42: lenses whose neighbours are a plane and a torus. The torus of major radius
+/// 20 and minor radius 5 about `z` cut flat at `z = 3` (a sharp rim), notched on that rim by a
+/// ball of radius 2 or a cylinder of radius 2 along `y`, both about `(24, 0, 3)`. Shelled closed
+/// by `d`, short of the notch's event both build as the pin's (to 1e-9). At `d = 1` the pin
+/// refuses both (`EdgeVanishes`; docs/12 `torus-rim-notch-shell-refused`); scx builds the
+/// ball's to the truth (the torus of minor radius 4 below `z = 2` less the ball of radius 3,
+/// integrated over the torus's section: 3384.2519, within 4e-4 between 80 and 320 panels) and
+/// refuses the cylinder's typed (`TopologyChanges`), as on main: the torus lenses were parity
+/// already (ledger-offset-28 slice 2), and these pin the plane-torus neighbours.
+#[test]
+fn lenses_on_a_torus_rim_shell_as_the_pin() {
+    let doc = Document::default();
+    for (name, pins) in [
+        (
+            "donut_ball_notch",
+            [
+                (0.5, 1794.084867911030),
+                (0.75, 2614.717981414701),
+                (0.9, 3082.579516265143),
+            ],
+        ),
+        (
+            "donut_cyl_notch",
+            [
+                (0.5, 1790.054382797627),
+                (0.75, 2608.120907602071),
+                (0.9, 3074.321616777685),
+            ],
+        ),
+    ] {
+        let body = opened(name);
+        assert_eq!(body.faces().len(), 4, "{name}");
+        for (d, pin) in pins {
+            let done = shell(&body, d);
+            let v = vol(&done);
+            assert!(
+                (v - pin).abs() <= 1e-9 * pin,
+                "{name} {d}: {v} against the pin's {pin}"
+            );
+            assert_eq!(done.faces().len(), 8, "{name} {d}");
+        }
+    }
+    let ball = shell(&opened("donut_ball_notch"), 1.0);
+    let truth = 3384.2519;
+    assert!((vol(&ball) - truth).abs() <= 1e-3, "{}", vol(&ball));
+    let class = scx_check::check(&ball, &mut PlainCx::new().cx(&doc), Scope::Import)
+        .unwrap()
+        .class;
+    assert_eq!(class, Class::Solid);
+    let cyl = scx_offset::shell(
+        &opened("donut_cyl_notch"),
+        &[],
+        Length::from_mm(-1.0),
+        Join::Extend,
+        &mut PlainCx::new().cx(&doc),
+    );
+    assert!(
+        matches!(
+            cyl,
+            Err(scx_offset::OffsetError::Unsupported(
+                scx_offset::OffsetUnsupported::TopologyChanges { .. }
+            ))
+        ),
+        "{cyl:?}"
+    );
+}

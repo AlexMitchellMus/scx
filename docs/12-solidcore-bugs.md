@@ -2389,3 +2389,11 @@ The fixes were checked only as being in the pin's history. Our own reproductions
 - The truth: the ball rolls from the floor onto the tab's or rib's top edge, as with cylinder ends. The round adds the section `P F Q` less the ball's segment, and each line along the edge crosses the body between the end surfaces: drafted ring 0.2028187763, 0.2765622427, 0.4475091301; ball 6.1037269359, 9.9610568802 (quadrature over the arc, closed form along the edge).
 - The pin: refused.
 - scx: builds each round at the truth to 1e-9 (edge_contact tests, ledger-blend-34 slice 1). Main refused them too (`Unrolled`, `Concave`).
+
+### `torus-rim-notch-shell-refused`
+
+**The pin refuses to shell a torus cut flat and notched on its sharp rim once the offset nears the notch's event, though the shell is a valid solid.** The torus of major radius 20 and minor radius 5 about `z`, less the half-space above `z = 3`, notched on the rim by the ball of radius 2 about `(24, 0, 3)` (ledger-offset-42 slice 1), shelled closed by `d`. The pin (303f928276, probe) builds 0.25 to 0.9 and refuses from 1 (`EdgeVanishes` at 1, `LoopGapUncertified` from 1.5); the same rim notched by the cylinder of radius 2 along `y` refuses from 1 too (`EdgeVanishes`, then `NotManifoldSolid`).
+- The truth: the shell takes away the body's inward offset, the torus of minor radius `5 - d` below `z = 3 - d` less the ball of radius `2 + d`; at `d = 1` its volume left is 3384.2519 (Gauss-Legendre over the torus's section, the ball's angular share in closed form; 80 and 320 panels agree to 4e-4).
+- scx: builds the ball's `d = 1` at 3384.25186, Class::Solid (as main did); refuses 1.25 on (`EndsPassed`) and the cylinder's from 1 (`TopologyChanges`, then `SeamPassed`), where the pin refuses too.
+
+Evidence: scx-difftest t_offset_inputs `lenses_on_a_torus_rim_shell_as_the_pin`.
