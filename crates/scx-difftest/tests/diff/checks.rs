@@ -15,13 +15,19 @@
 //! on stderr. `SCX_CHECKS=1` prints every failing body's findings' kinds as they come.
 //! Each suite's census line, `<suite> checks: ...`, gives the bodies checked, how they read,
 //! the checks' summed time and the slowest.
+//!
+//! A suite that hands over the operation's operand and changes ([`look_from`], through
+//! `boundaries::look_from`) has its result read less what it inherits from the operand
+//! ([`scx_rig::check::verdict_from`], the pin's exemption, PF2140/PF2144): the census line
+//! names each case's inherited counts (untouched, by pcurve, by trim), and a carried finding worse than the operand's is
+//! printed with both values and still fails.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Changes, Document};
 use scx_num::budget::Stop;
 use scx_rig::check::Verdict;
 
@@ -273,31 +279,6 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
     },
     Known {
-        case: "defeature:feature_executive/generated::single_face_fillet1019_3",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2144",
-    },
-    Known {
-        case: "defeature:feature_executive/generated::single_face_fillet1019_8",
-        kinds: "CurveShape:Radius",
-        row: "PF2144",
-    },
-    Known {
-        case: "defeature:issue_3218_defeature_limits.rs::a_feature_per_fillet_of_fillet1019_takes_off_the_bottom_fillet",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2144",
-    },
-    Known {
-        case: "defeature:issue_3218_defeature_limits.rs::a_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF2144",
-    },
-    Known {
-        case: "defeature:issue_3218_defeature_limits.rs::a_top_fillet_ending_on_a_tangent_fillet_comes_off_to_the_rolling_ball_body",
-        kinds: "CurveShape:Radius",
-        row: "PF2144",
-    },
-    Known {
         case: "fillets:14283-chamfer-tangent-bore-edges#3",
         kinds: "SurfaceFlaw:SidesOverlap",
         row: "PF2121",
@@ -348,11 +329,6 @@ const KNOWN: &[Known] = &[
         row: "PF2140",
     },
     Known {
-        case: "fillets_pin_tests:pt-b8454cf8d65fc3db#0",
-        kinds: "CurveShape:Kink",
-        row: "PF2117",
-    },
-    Known {
         case: "fillets_pin_tests:pt-e80367ff40f5f541#0",
         kinds: "SurfaceFlaw:InternalPole,TrimShape:Sharp",
         row: "PF2141",
@@ -379,6 +355,66 @@ pub fn checked(body: &Brep, doc: &Document) -> Verdict {
     }
 }
 
+/// The findings a result inherits from its operand, by route ([`scx_rig::check::Inherited`]).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Waived {
+    /// On entities the edit left untouched.
+    pub untouched: usize,
+    /// Trims whose pcurves are bit-identical to the operand's.
+    pub by_pcurve: usize,
+    /// Wide edges the edit only trimmed.
+    pub by_trim: usize,
+}
+
+impl Waived {
+    fn any(self) -> bool {
+        self.untouched + self.by_pcurve + self.by_trim > 0
+    }
+}
+
+/// [`checked`] of `body`, the result of an operation on `operand` that changed `changes`, less
+/// what it inherits ([`scx_rig::check::verdict_from`]): the verdict, what it inherits, and the
+/// carried findings that got worse, each `operand's -> result's`.
+pub fn checked_from(
+    body: &Brep,
+    operand: &Brep,
+    changes: &Changes,
+    doc: &Document,
+) -> (Verdict, Waived, Vec<String>) {
+    let settings = Settings::new().with_budget(CHECK_BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    let read = catch_unwind(AssertUnwindSafe(|| {
+        scx_rig::check::verdict_from(body, operand, changes, &mut cx)
+    }));
+    match read {
+        Ok(Ok(r)) => {
+            let rises = r
+                .rises
+                .iter()
+                .map(|(w, n)| format!("{w:?} -> {n:?}"))
+                .collect();
+            let waived = Waived {
+                untouched: r.inherited,
+                by_pcurve: r.by_pcurve,
+                by_trim: r.by_trim,
+            };
+            (r.verdict, waived, rises)
+        }
+        Ok(Err(e)) => (
+            Verdict::Fails(vec![format!("check_{}", e.name())]),
+            Waived::default(),
+            Vec::new(),
+        ),
+        Err(_) => (
+            Verdict::Fails(vec!["check_panicked".to_owned()]),
+            Waived::default(),
+            Vec::new(),
+        ),
+    }
+}
+
 /// What checking one suite's bodies came to.
 #[derive(Default)]
 struct Seen {
@@ -397,6 +433,13 @@ struct Seen {
     secs: f64,
     /// The slowest checks: (seconds, case), the five slowest kept.
     slowest: Vec<(f64, String)>,
+    /// Findings taken off as inherited from the operand, untouched, by case (only cases with
+    /// any).
+    inherited: BTreeMap<String, usize>,
+    /// Trims inherited by their bit-identical pcurves, by case.
+    by_pcurve: BTreeMap<String, usize>,
+    /// Wide edges inherited as trims of the operand's, by case.
+    by_trim: BTreeMap<String, usize>,
 }
 
 static SEEN: Mutex<BTreeMap<&'static str, Seen>> = Mutex::new(BTreeMap::new());
@@ -409,8 +452,18 @@ fn slow_listed(suite: &str, case: &str) -> bool {
 }
 
 /// Checks a body suite `suite` built in case `case`, keeping how it reads for [`settle`].
-#[allow(clippy::disallowed_types)] // the census and slow-check lines read the wall clock; no verdict depends on them
 pub fn look(suite: &'static str, case: &str, body: &Brep) {
+    looked(suite, case, body, None);
+}
+
+/// [`look`] at a body an operation built from `operand`, changing `changes`: read less what
+/// it inherits from the operand ([`checked_from`]).
+pub fn look_from(suite: &'static str, case: &str, body: &Brep, operand: &Brep, changes: &Changes) {
+    looked(suite, case, body, Some((operand, changes)));
+}
+
+#[allow(clippy::disallowed_types)] // the census and slow-check lines read the wall clock; no verdict depends on them
+fn looked(suite: &'static str, case: &str, body: &Brep, from: Option<(&Brep, &Changes)>) {
     if slow_listed(suite, case) && std::env::var_os(SLOW).is_none() {
         let mut all = SEEN.lock().unwrap();
         let seen = all.entry(suite).or_default();
@@ -420,8 +473,14 @@ pub fn look(suite: &'static str, case: &str, body: &Brep) {
     }
     let doc = Document::with_resolution(body.resolution());
     let t = std::time::Instant::now();
-    let v = checked(body, &doc);
+    let (v, inherited, rises) = match from {
+        Some((operand, changes)) => checked_from(body, operand, changes, &doc),
+        None => (checked(body, &doc), Waived::default(), Vec::new()),
+    };
     let secs = t.elapsed().as_secs_f64();
+    for r in &rises {
+        eprintln!("checks: {suite}:{case}: a carried finding got worse: {r}");
+    }
     if secs >= 10.0 {
         eprintln!("checks: slow check {suite}:{case}: {secs:.0} s");
     }
@@ -434,6 +493,17 @@ pub fn look(suite: &'static str, case: &str, body: &Brep) {
     seen.slowest
         .sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     seen.slowest.truncate(5);
+    if inherited.any() {
+        for (n, map) in [
+            (inherited.untouched, &mut seen.inherited),
+            (inherited.by_pcurve, &mut seen.by_pcurve),
+            (inherited.by_trim, &mut seen.by_trim),
+        ] {
+            if n > 0 {
+                *map.entry(case.to_owned()).or_default() += n;
+            }
+        }
+    }
     match v {
         Verdict::Clean => seen.clean += 1,
         Verdict::Warned { .. } => seen.warned += 1,
@@ -454,7 +524,7 @@ pub fn settle(suite: &'static str) -> Vec<String> {
         return Vec::new();
     };
     eprintln!(
-        "{suite} checks: {} bodies ({} slow-listed, not checked; {:.0} s; slowest {:?}): {} clean, {} warned, {} fail; failing {:?}",
+        "{suite} checks: {} bodies ({} slow-listed, not checked; {:.0} s; slowest {:?}): {} clean, {} warned, {} fail; failing {:?}; inherited {:?}; inherited-by-pcurve {:?}; inherited-by-trim {:?}",
         seen.bodies,
         seen.skipped,
         seen.secs,
@@ -462,7 +532,10 @@ pub fn settle(suite: &'static str) -> Vec<String> {
         seen.clean,
         seen.warned,
         seen.fails.values().sum::<usize>(),
-        seen.fails
+        seen.fails,
+        seen.inherited,
+        seen.by_pcurve,
+        seen.by_trim
     );
     judged(suite, seen, KNOWN)
 }
