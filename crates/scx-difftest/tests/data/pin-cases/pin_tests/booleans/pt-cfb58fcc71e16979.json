@@ -1,0 +1,47 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-cfb58fcc71e16979",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_corner_round_whose_cap_edge_crosses_a_slot_in_the_side_is_refused_as_on_main",
+    "solidcore-ops/tests/tangent_rollover.rs::a_corner_round_whose_rail_ends_on_the_top_s_edge_builds",
+    "solidcore-ops/tests/tangent_rollover.rs::a_corner_round_whose_rail_ends_past_the_top_under_the_foot_round_builds",
+    "solidcore-ops/tests/tangent_rollover.rs::a_corner_round_whose_rail_ends_past_w_off_the_side_is_refused_as_on_main",
+    "solidcore-ops/tests/tangent_rollover.rs::a_corner_round_whose_rail_meets_the_top_next_to_w_builds_where_the_rounds_meet",
+    "solidcore-ops/tests/tangent_rollover.rs::a_rim_round_partly_on_the_top_rolls_onto_the_foot_round_partway",
+    "solidcore-ops/tests/tangent_rollover.rs::a_rim_round_whose_rail_lies_wholly_on_the_foot_round_rolls_onto_it",
+    "solidcore-ops/tests/tangent_rollover.rs::a_rim_round_whose_top_reaches_the_contact_between_sections_is_not_built",
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_rolled_onto_a_taller_boss_ends_inside_the_boss_face",
+    "solidcore-ops/tests/tangent_rollover.rs::reported_tangent_rollover_cases_still_build"
+  ],
+  "records": "bodies/387629b43df8e022.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

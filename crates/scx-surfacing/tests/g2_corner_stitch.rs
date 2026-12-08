@@ -170,24 +170,18 @@ fn the_r3_cube_corner_stitches_to_the_patched_body() {
     patched_then_stitched([20.0, 20.0, 20.0], 3.0, [4.5; 3]);
 }
 
-/// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
-/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
-/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
-/// columns were laid as their span cells, past the enclosure's cell cap.
-#[test]
-fn eight_corners_patched_then_stitched() {
+/// A `size` block with every edge rounded at `r`, its eight corners set back `setback` and
+/// left open, each hole patched G2 on the body the last patch returned: the open sheet and
+/// the closed body.
+fn eight_corners(size: [f64; 3], r: f64, setback: f64) -> (Brep, Brep) {
     let doc = Document::default();
-    let b = scx_make::block(
-        &Frame::WORLD,
-        [60.0, 40.0, 20.0].map(mm),
-        &mut PlainCx::new().cx(&doc),
-    )
-    .unwrap()
-    .body;
+    let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
     let es: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
     let ask = scx_blend::BlendAsk {
         edges: es.clone(),
-        size: scx_blend::Size::Radius(mm(5.0)),
+        size: scx_blend::Size::Radius(mm(r)),
         section: Section::Circle,
     };
     let opts = scx_blend::BlendOptions {
@@ -196,7 +190,7 @@ fn eight_corners_patched_then_stitched() {
             .map(|&edge| scx_blend::SetBack {
                 edge,
                 vertex: None,
-                distance: mm(7.5),
+                distance: mm(setback),
             })
             .collect(),
         ..scx_blend::BlendOptions::default()
@@ -219,6 +213,17 @@ fn eight_corners_patched_then_stitched() {
         .done
         .body;
     }
+    (sheet, body)
+}
+
+/// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
+/// open, each patched G2; the eight patches' faces stitched back onto the sheet. Before
+/// PF2039 the last patch's closing stitch refused the volume sign undecided: each patch's
+/// columns were laid as their span cells, past the enclosure's cell cap.
+#[test]
+fn eight_corners_patched_then_stitched() {
+    let doc = Document::default();
+    let (sheet, body) = eight_corners([60.0, 40.0, 20.0], 5.0, 7.5);
     assert!(open_edges(&body).is_empty());
     let kept: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
     let faces = scx_local::remove_faces(&body, &kept, &mut PlainCx::new().cx(&doc))
@@ -278,4 +283,25 @@ fn the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds() {
         "{deviation} {angle} {curvature}"
     );
     patched_then_stitched([40.0, 30.0, 20.0], 3.0, [3.8; 3]);
+}
+
+/// PF2210: a 30 x 20 x 10 block, every edge rounded at 2, its eight corners set back 3,
+/// each patched G2 on the body the last patch returned. The eighth patch closes the body and
+/// its orienting stitch decides the volume sign: a closed solid of 12 + 6 + 8 faces. It
+/// differs from the rolling ball's rounded block (closed form below) only inside the eight
+/// corners' 3 mm cubes, so its volume lies within 8 x 27 of that block's.
+#[test]
+fn eight_small_corners_patched_close_a_solid() {
+    let (_, body) = eight_corners([30.0, 20.0, 10.0], 2.0, 3.0);
+    assert!(open_edges(&body).is_empty());
+    assert!(body.regions().any(scx_brep::Region::is_solid));
+    assert_eq!(body.faces().count(), 12 + 6 + 8);
+    let (r, [a, b, c]) = (2.0f64, [26.0f64, 16.0, 6.0]);
+    let pi = std::f64::consts::PI;
+    let ball = a * b * c
+        + 2.0 * r * (a * b + b * c + a * c)
+        + pi * r * r * (a + b + c)
+        + 4.0 / 3.0 * pi * r * r * r;
+    let v = vol(&body);
+    assert!((v - ball).abs() < 8.0 * 27.0, "{v} {ball}");
 }

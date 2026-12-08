@@ -1,0 +1,54 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-41dfc7e6504aedac",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::post_foot_blends_at_a_triangular_opening",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_certify_the_limit_with_a_rounded_vertex",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_check_clearance_when_the_rail_coordinate_rounds",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_clear_a_distant_cylindrical_bore_after_rotation",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_clear_a_distant_ramped_pocket_after_rotation",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_clear_distant_pockets_at_the_same_level_after_rotation",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_do_not_report_a_fit_below_section_resolution",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_do_not_report_a_limit_with_an_obstructed_sweep",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_end_separately_with_auto_turns",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_keep_the_mitre_without_a_through_cut",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_keep_their_clearance_after_rotation",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_leave_the_body_intact_when_the_opening_is_too_short",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_refuse_a_floor_trim_shifted_into_the_sweep",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_report_a_usable_limit_after_rotation",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_report_the_shortest_support_across_independent_pairs",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_stop_at_a_through_cut_corner",
+    "solidcore-ops/tests/blend.rs::post_foot_blends_stop_at_two_independent_cutout_corners_in_one_call"
+  ],
+  "records": "bodies/0b826d2b15f8b1d9.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

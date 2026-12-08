@@ -1,0 +1,41 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-cf8fc60f03bfe24c",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend.rs::a_flat_touching_a_cone_s_rim_is_refused_where_the_cut_would_take_other_material",
+    "solidcore-ops/tests/blend.rs::a_flat_touching_a_cone_s_rim_rounds_with_it_at_large_radii",
+    "solidcore-ops/tests/blend.rs::a_flat_touching_a_cone_s_rim_rounds_with_it_at_middle_radii",
+    "solidcore-ops/tests/blend.rs::a_flat_touching_a_cone_s_rim_rounds_with_it_at_small_radii"
+  ],
+  "records": "bodies/85a9f7b8b82183b7.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

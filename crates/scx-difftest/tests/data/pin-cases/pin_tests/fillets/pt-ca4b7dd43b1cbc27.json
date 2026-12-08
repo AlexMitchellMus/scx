@@ -1,0 +1,45 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 30
+            }
+          ]
+        },
+        "kind": "chamfer",
+        "sizes": [
+          0.4
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-ca4b7dd43b1cbc27",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_crossing.rs::chamfers_overlapping_near_free_ends_build_as_two_features_do"
+  ],
+  "records": "bodies/01cba299bfb9ccec.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

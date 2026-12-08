@@ -424,3 +424,280 @@ fn a_void_turned_inside_out_is_refused_exactly_and_reversed_in_place_by_a_heal()
     assert_eq!(o.index.faces, right.index.faces);
     near(measures(&o.body).0, (1.0 - 1e-3) / 6.0, 1e-12, "volume");
 }
+
+/// The eight corners of the box `lo` to `hi`, bottom then top, each counter-clockwise from `lo`.
+fn corners(lo: [f64; 3], hi: [f64; 3]) -> [[f64; 3]; 8] {
+    let [x0, y0, z0] = lo;
+    let [x1, y1, z1] = hi;
+    [
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y1, z0],
+        [x0, y1, z0],
+        [x0, y0, z1],
+        [x1, y0, z1],
+        [x1, y1, z1],
+        [x0, y1, z1],
+    ]
+}
+
+/// A box's six faces over the corners at `at..at + 8`, normals out of the material.
+fn box_cycles(at: usize) -> Vec<Vec<usize>> {
+    [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [3, 7, 6, 2],
+        [0, 4, 7, 3],
+        [1, 2, 6, 5],
+    ]
+    .iter()
+    .map(|c| c.iter().map(|i| i + at).collect())
+    .collect()
+}
+
+/// Boxes as one record, a shell and a solid region each, every box with vertices and edges of
+/// its own: the form the pin's record round trip gives two solids touching (#26967).
+fn boxes(each: &[([f64; 3], [f64; 3])]) -> record::Brep {
+    let points: Vec<[f64; 3]> = each.iter().flat_map(|&(lo, hi)| corners(lo, hi)).collect();
+    let cycles: Vec<Vec<Vec<usize>>> = (0..each.len()).map(|k| box_cycles(8 * k)).collect();
+    let shells: Vec<Vec<&[usize]>> = cycles
+        .iter()
+        .map(|s| s.iter().map(Vec::as_slice).collect())
+        .collect();
+    let shells: Vec<&[&[usize]]> = shells.iter().map(Vec::as_slice).collect();
+    let n = u32::try_from(each.len()).unwrap();
+    let mut regions = vec![infinite((0..n).collect())];
+    regions.extend((0..n).map(|s| Region {
+        shells: vec![s],
+        void: false,
+    }));
+    faceted(&points, &shells, regions)
+}
+
+/// The union of the opened `a` and `b`.
+fn united(a: &record::Brep, b: &record::Brep) -> Brep {
+    let a = opened(a, Trust::Exact).unwrap().body;
+    let b = opened(b, Trust::Exact).unwrap().body;
+    run(|cx| {
+        scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// [faces, edges, vertices].
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// #26967 (pin test `a_join_filling_a_notch_beside_a_self_touch_line_with_split_ends_is_one_solid`):
+/// a wall [0, 1] x [0, 10] x [0, 10] and a floor plate [1, 11] x [0, 10] x [-1, 0] saved as the
+/// pin saves their union, two shells touching along the line x = 1, z = 0 with a copy of it and
+/// vertices at its ends each. A block [0, 1] x [0, 10] x [-5, 0] joined under the wall fills the
+/// notch beside the line: one solid of 100 + 100 + 50 = 250, a prism along y over an 8-sided
+/// section, 10 faces, 24 edges and 16 vertices, as the pin builds it.
+#[test]
+fn a_join_filling_a_notch_beside_a_self_touch_line_with_split_ends_is_one_solid() {
+    let housing = boxes(&[
+        ([0., 0., 0.], [1., 10., 10.]),
+        ([1., 0., -1.], [11., 10., 0.]),
+    ]);
+    let at = |q: [f64; 3]| housing.vertices.iter().filter(|v| v.point == q).count();
+    assert_eq!((at([1., 0., 0.]), at([1., 10., 0.])), (2, 2));
+    // Opened, the copies are one edge of four fins and each end one vertex, warned.
+    let o = opened(&housing, Trust::Exact).unwrap();
+    assert_eq!(counts(&o.body), [12, 23, 14]);
+    let line = o.body.edges().filter(|e| e.fins().len() == 4).count();
+    assert_eq!(line, 1, "one edge of four fins");
+    let coincident = |o: &Opened| {
+        o.report
+            .warnings
+            .iter()
+            .filter(|w| w.kind == WarningKind::Coincident)
+            .count()
+    };
+    assert_eq!(coincident(&o), 3, "the edge and its two ends");
+    let block = boxes(&[([0., 0., -5.], [1., 10., 0.])]);
+    let r = united(&housing, &block);
+    near(measures(&r).0, 250.0, 1e-9, "volume");
+    assert_eq!(r.regions().count(), 2, "the outside and one solid");
+    assert_eq!(counts(&r), [10, 24, 16]);
+}
+
+/// #26967 (pin test `coincident_vertices_of_bodies_touching_at_a_point_are_not_glued`): two unit
+/// cubes saved touching at the corner (1, 1, 1), a vertex each there; a box under the first
+/// keeps both, still touching through two vertices: 12 faces, 24 edges, 16 vertices, volume 3.
+#[test]
+fn coincident_vertices_of_bodies_touching_at_a_point_are_not_glued() {
+    let o = opened(
+        &boxes(&[([0.; 3], [1.; 3]), ([1.; 3], [2.; 3])]),
+        Trust::Exact,
+    )
+    .unwrap();
+    assert!(
+        o.changes.is_empty() && o.report.warnings.is_empty(),
+        "{o:?}"
+    );
+    let pair = boxes(&[([0.; 3], [1.; 3]), ([1.; 3], [2.; 3])]);
+    let under = boxes(&[([0., 0., -1.], [1., 1., 0.])]);
+    let r = united(&pair, &under);
+    near(measures(&r).0, 3.0, 1e-9, "volume");
+    assert_eq!(counts(&r), [12, 24, 16]);
+}
+
+/// The largest recorded accuracy among `b`'s edges along the line `y = 0, z = 10` (mm; 0 for
+/// exact ones), and how many there are.
+fn along_top_front(b: &Brep) -> (f64, usize) {
+    let on = |p: Point3| p.y.abs() < 1e-9 && (p.z - 10.0).abs() < 1e-2;
+    b.edges()
+        .filter(|e| {
+            let (s, t) = (e.start().point(), e.end().point());
+            on(s) && on(t)
+        })
+        .fold((0.0_f64, 0), |(m, n), e| {
+            let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+            (m.max(acc), n + 1)
+        })
+}
+
+/// #26422 (pin test `rebuilding_a_trim_does_not_raise_its_edge_again`): an imported part's
+/// loose edge, the cube [0, 10]^3's edge along x at y = 0, z = 10 lifted 3e-3 off the top
+/// with its accuracy and its ends' at the gap (its uses projected onto the two faces, each
+/// bound the certified gap), cut by one block after another that each
+/// split it. The pin raised such an edge to twice its trim's distance on every rebuild of the
+/// trim (7.6e-3, 1.5e-2, 2.8e-2) until the long edges of a rounding fell within tolerance of
+/// each other. Here every piece keeps an accuracy within its certified gap (at most the lift
+/// and the zone), however often it is cut.
+#[test]
+fn cutting_a_loose_edge_again_and_again_does_not_raise_it() {
+    let gap = 3e-3;
+    let cube = opened(&boxes(&[([0.; 3], [10.; 3])]), Trust::Exact)
+        .unwrap()
+        .body;
+    let mut body = lifted_front(&cube, gap);
+    let zone = Document::default().resolution().zone().mm();
+    let mut rounds = Vec::new();
+    for x in [4.0, 7.0, 1.0, 5.5] {
+        let block = boxes(&[([x, -1., 9.], [x + 1., 1., 11.])]);
+        let block = opened(&block, Trust::Exact).unwrap().body;
+        body = run(|cx| {
+            scx_boolean::boolean(&body, &block, scx_boolean::BooleanOp::Union, cx)
+                .unwrap()
+                .body
+        });
+        rounds.push(along_top_front(&body));
+    }
+    // each cut adds two pieces of the edge, outside the blocks' spans
+    assert_eq!(
+        rounds.iter().map(|r| r.1).collect::<Vec<_>>(),
+        [2, 3, 4, 5],
+        "{rounds:?}"
+    );
+    assert!(
+        rounds.iter().all(|&(acc, _)| acc <= reach(gap) + zone),
+        "an edge raised past its gap: {rounds:?}"
+    );
+    // 1000, and 3 more for each block's part outside the cube (to the lift's sliver)
+    near(measures(&body).0, 1012.0, 0.1, "volume");
+}
+
+/// The largest coincidence of two vertices within the resolution, in a body as large as
+/// `size`: the Boolean's rule the join reads.
+fn coincidence(size: f64) -> f64 {
+    let res = Document::default().resolution();
+    let zero = scx_num::units::Accuracy::ZERO;
+    scx_num::tol::coincidence_reach_3d(res, zero, zero, size).mm()
+}
+
+/// #26967's copies kept apart: the floor plate moved off the wall by twice the coincidence,
+/// so neither end is one point. The body opens as written, nothing joined or warned.
+#[test]
+fn copies_twice_the_coincidence_apart_are_not_joined() {
+    let d = 2.0 * coincidence(11.0 + 1.0);
+    let housing = boxes(&[
+        ([0., 0., 0.], [1., 10., 10.]),
+        ([1. + d, 0., -1.], [11. + d, 10., 0.]),
+    ]);
+    let o = opened(&housing, Trust::Exact).unwrap();
+    assert_eq!(counts(&o.body), [12, 24, 16]);
+    assert!(
+        o.changes.is_empty() && o.report.warnings.is_empty(),
+        "{o:?}"
+    );
+}
+
+/// #26967's line half shared: the floor plate runs only half the wall's length, so the two
+/// edges along x = 1, z = 0 share one end and not the other. That is no pair of copies (the
+/// pin's partial overlap, left alone): the body opens as written.
+#[test]
+fn a_line_shared_over_part_of_its_length_is_not_joined() {
+    let housing = boxes(&[
+        ([0., 0., 0.], [1., 10., 10.]),
+        ([1., 0., -1.], [11., 5., 0.]),
+    ]);
+    let o = opened(&housing, Trust::Exact).unwrap();
+    assert_eq!(counts(&o.body), [12, 24, 16]);
+    assert!(
+        o.changes.is_empty() && o.report.warnings.is_empty(),
+        "{o:?}"
+    );
+}
+
+/// `cube`'s edge along x at y = 0, z = 10 lifted `gap` up, its accuracy and its ends' at
+/// [`reach`] of it (`Measured`), its uses on the top and the front projected within that.
+fn lifted_front(cube: &Brep, gap: f64) -> Brep {
+    use scx_brep::EdgeShape;
+    use scx_curve::{Curve, Line};
+    use scx_num::cert::Recorded;
+    use scx_num::units::{Accuracy, Length};
+    use std::sync::Arc;
+    let on = |p: Point3| p.y == 0.0 && p.z == 10.0;
+    let front = cube
+        .edges()
+        .find(|e| on(e.start().point()) && on(e.end().point()))
+        .unwrap();
+    let (id, ends) = (front.id(), front.ends());
+    let faces: Vec<_> = front.fins().map(|f| f.face).collect();
+    let EdgeShape::Curve {
+        curve: Curve::Line(l),
+        ..
+    } = front.shape()
+    else {
+        panic!("a line");
+    };
+    let up = scx_num::vector3d::Vec3::new(0.0, 0.0, gap);
+    let lifted = Line::new(l.origin() + up, l.direction()).unwrap();
+    let rec = Arc::new(Recorded {
+        acc: Accuracy::new(Length::from_mm(reach(gap))).unwrap(),
+        basis: Basis::Measured,
+    });
+    let mut d = cube.edit();
+    let g = d.edge_mut(id).unwrap();
+    if let EdgeShape::Curve { curve, .. } = &mut g.shape {
+        *curve = Curve::Line(lifted);
+    }
+    g.accuracy = Some(Arc::clone(&rec));
+    for v in ends {
+        d.vertex_mut(v).unwrap().accuracy = Some(Arc::clone(&rec));
+    }
+    run(|cx| {
+        for f in faces {
+            let mut budget = scx_num::budget::Budget::unlimited();
+            d.write_pcurves_projecting(
+                f,
+                cx.doc,
+                Length::from_mm(reach(gap)),
+                &mut budget,
+                cx.stop,
+            )
+            .unwrap();
+        }
+    });
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A lift's reach: the lift and a hundredth more, so that the lift's rounding is within it.
+fn reach(gap: f64) -> f64 {
+    1.01 * gap
+}

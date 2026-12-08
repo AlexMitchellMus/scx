@@ -39,12 +39,14 @@
   "case": "pt-2cbf1fd638fbb8a0",
   "expected": {},
   "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::reported_tangent_rollover_cases_still_build",
     "solidcore-ops/tests/tangent_rollover.rs::slot_roots_beside_a_hole_s_seam_have_their_bands_checked",
     "solidcore-ops/tests/tangent_rollover.rs::slot_roots_beside_a_hole_s_seam_round_in_one_fillet"
   ],
   "records": "bodies/7feca2da2cdbbbd5.bodies.json.gz",
   "sources": [
-    "solidcore pin 08ddd4cd09 tests"
+    "solidcore pin 08ddd4cd09 tests",
+    "solidcore pin ba1011fe0d tests"
   ],
   "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
 }
