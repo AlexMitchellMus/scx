@@ -166,6 +166,7 @@ fn loft_guided_within(
     super::leave::plain_only(how.ends)?;
     check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    plan.owe(cx);
     guided(&plan, guides, tolerance, cx, budget)
 }
 

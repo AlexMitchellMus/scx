@@ -12,6 +12,9 @@ autotests = false
 [dependencies]
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+# The exact region proofs on a native face (`native_face`, the pin's #26471): this crate reads
+# the body, scx-forms (below scx-brep in layers.txt) holds the geometry.
+scx-forms = { path = "../scx-forms" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-num = { path = "../scx-num" }
 # `Collapse`, the answer of `Surface::collapse` (the pole test, research 88 PT64b).

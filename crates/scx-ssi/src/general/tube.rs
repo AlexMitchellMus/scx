@@ -1125,6 +1125,41 @@ fn touching_pieces(p: &Pair<'_>) -> SquarePieces {
     (cuts, specs)
 }
 
+/// A touching pair's crossing loop (module docs, "Touching") as its nodes see it: through
+/// both nodes, leaving each along the cylinder's axis, and in the plane square to the torus's
+/// axis it stands towards the torus's axis by exactly `coefficient X^2` at `X` along `axis`
+/// from the node (`Y - c = -sign(c) r sin^2 phi`, `X = 2 sqrt(R r) sin phi`). Read by the
+/// checker's fan holds (row PF2206).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchingLoop {
+    /// The nodes, on the torus's top and bottom circles.
+    pub nodes: [Point3; 2],
+    /// The cylinder's axis, unit.
+    pub axis: Vec3,
+    /// The unit direction from the torus's axis through the nodes, square to both axes.
+    pub out: Vec3,
+    /// `1 / (4 R)`.
+    pub coefficient: f64,
+}
+
+/// The crossing loop of a torus and a cylinder that touch along a meridian (module docs,
+/// "Touching": the equalities exact); `None` for any other pair.
+#[must_use]
+pub fn touching_loop(a: &Surface, b: &Surface) -> Option<TouchingLoop> {
+    let p = Pair::of(a, b)?;
+    let Form::Touching { cu, .. } = p.form else {
+        return None;
+    };
+    let u = p.zt.cross(p.zk).normalized()?.as_vec();
+    let c = p.ot + u * cu;
+    Some(TouchingLoop {
+        nodes: [c + p.zt * p.small, c - p.zt * p.small],
+        axis: p.zk,
+        out: u * cu.signum(),
+        coefficient: 0.25 / p.big,
+    })
+}
+
 /// Whether the pair is this module's and its curves meet a tangency (a node, or a touch
 /// within the gap of its level): `None` for any other pair. A pair without one is
 /// transversal everywhere, which the general method traces with far fewer vertices, so it

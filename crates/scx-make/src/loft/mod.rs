@@ -16,6 +16,7 @@ mod dome;
 mod draft;
 mod error;
 mod flat;
+mod folds;
 mod frames;
 mod free;
 mod g1;

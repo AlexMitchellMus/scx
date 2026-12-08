@@ -61,7 +61,7 @@ use super::{boundaries, sampled};
 use scx_blend::{BlendAsk, BlendOptions, InsertError, OpenError};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Changes, Document};
 use scx_import_sc::Opened;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -767,8 +767,8 @@ fn scx_run(c: &Call) -> Land {
     if c.op == "blend_setback_open" {
         return scx_opened(c);
     }
-    let land = scx_built(c, |body, work, asks, cx, input| {
-        boundaries::look(&body);
+    let land = scx_built_from(c, |body, changes, work, asks, cx, input| {
+        boundaries::look_from(&body, input, changes);
         let contract = keeps_contract(&body, input, cx)
             .and_then(|()| forward::check(&body, one_size(asks), ZONE_DEFAULT));
         Land::Built {
@@ -799,7 +799,7 @@ fn scx_opened(c: &Call) -> Land {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     match scx_blend::blend_open(&o.body, &asks, &opts, &mut cx) {
         Ok(b) => {
-            boundaries::look(&b.done.body);
+            boundaries::look_from(&b.done.body, &o.body, &b.done.changes);
             Land::Opened {
                 area: scx_area(&b.done.body),
                 holes: b.holes.len(),
@@ -846,6 +846,16 @@ fn scx_built<T>(
     c: &Call,
     read: impl FnOnce(Brep, u64, &[BlendAsk], &mut Cx, &Brep) -> T,
 ) -> Result<T, Land> {
+    scx_built_from(c, |body, _, work, asks, cx, input| {
+        read(body, work, asks, cx, input)
+    })
+}
+
+/// [`scx_built`], handing `read` the operation's changes too.
+fn scx_built_from<T>(
+    c: &Call,
+    read: impl FnOnce(Brep, &Changes, u64, &[BlendAsk], &mut Cx, &Brep) -> T,
+) -> Result<T, Land> {
     let o = open(&c.record).map_err(Land::Input)?;
     let (asks, opts) = asks(c, &o)?;
     let doc = Document::default();
@@ -856,6 +866,7 @@ fn scx_built<T>(
     match scx_blend::blend_with(&o.body, &asks, &opts, &mut cx) {
         Ok(b) => Ok(read(
             b.done.body,
+            &b.done.changes,
             b.done.report.work,
             &asks,
             &mut cx,
@@ -1248,6 +1259,8 @@ const PT_BLESS_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/diff/fillets_pin_tests_count.txt"
 );
+// PF2280: pt-070317a705827738#0 is recorded as refused blend_too_large though the pin builds it
+// and scx built it before 184673b47 (LSS21-1, scx-ssi rim_touch): a regression, to be restored.
 const PT_COUNT: &str = include_str!("fillets_pin_tests_count.txt");
 
 /// Records the pin's landing on every captured pin-test call (the recorder's

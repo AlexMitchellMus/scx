@@ -1229,18 +1229,21 @@ fn cone_on(base: [f64; 3], r0: f64, r1: f64, h: f64) -> Brep {
 
 /// A boss of radius 0.12 and height 0.24 joined on the top face (z = 3, a rim of radius 1) of a
 /// frustum of radii 2 and 1, at x = 0.88001, so that it overhangs the rim by exactly the contact
-/// tolerance (1e-5): one valid solid, the frustum and the boss less nothing.
+/// tolerance (1e-5): one valid solid, the frustum and the boss less nothing, in either order.
+/// The boss's top circle past the uv box's cut lies on the rim's arc within the coincidence,
+/// which carries the span to the point the circles touch at (`circle_on_arc`, PF2233).
 #[test]
 fn a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins() {
     let mut log = Log::default();
     let frustum = cone_on([0.0; 3], 2.0, 1.0, 3.0);
     let boss = rod([0.88001, 0.0, 3.0], 0.12, 0.24);
-    if let Some(u) = log.ans("boss", &frustum, &boss, BooleanOp::Union) {
-        let want = PI * 3.0 * (4.0 + 2.0 + 1.0) / 3.0 + PI * 0.12 * 0.12 * 0.24;
-        one_solid_of(&u, want, "boss");
+    let want = PI * 3.0 * (4.0 + 2.0 + 1.0) / 3.0 + PI * 0.12 * 0.12 * 0.24;
+    for (a, b, what) in [(&frustum, &boss, "boss"), (&boss, &frustum, "boss first")] {
+        if let Some(u) = log.ans(what, a, b, BooleanOp::Union) {
+            one_solid_of(&u, want, what);
+        }
     }
-    // Its defects, each to be cleared by a row proposed in research 81's "PR1j as built".
-    log.expect_known(&[], &[("boss Union", "LooseSpan")]);
+    log.expect(&[], true);
 }
 
 /// The radius 2 ball cut flat at z = 1.2 (a cap edge of radius 1.6), less a notch of radius 0.19

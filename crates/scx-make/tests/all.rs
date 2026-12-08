@@ -2,6 +2,7 @@
 //! All of this crate's integration tests as one test program: each file of `tests/` is a module
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
+mod bead_on_bead;
 mod blended_revolve;
 mod block;
 mod circle_seam;
@@ -59,6 +60,7 @@ mod loft_sources;
 mod loft_spirals;
 mod loft_to_point;
 mod loft_walls;
+mod loft_walls_fold;
 mod mixed_split;
 mod near_tangent_cubic_wall;
 mod nurbs_sheet_stitch;
