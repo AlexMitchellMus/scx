@@ -62545,6 +62545,20 @@ sampled: none. retries: none (an earlier ask of the existing `off_surface` decis
 - **Rig.** No arm: SolidCraft reaches the wedge through `kernel-solidcore::build::wedge`, not a traced smlib op, so no trace records it.
 - API (swap-time): `scx_make::{wedge, WedgeFaces}`, `Refusal::WedgeTop`. The adapter passes the corner as the frame origin with world axes, `size` and the spans in mm.
 - sampled: none. retries: none. slow-downs: none (new op; it costs one `polyhedron` call on 6 rings). solidcore bugs: none. pin-shape: none.
+## area ledger-local-7 port slice 1 as built (12-06, area-ledger-local7-1): PF2132, a loop left open
+
+- What: the pin's per-loop `None` (`build_patch` saves an empty patch, so that loop stays open while the others are patched). `Feature::loop_closed_by(edge, Rebuild::None)` now builds: the gap cycle holding `edge` is left open and the other cycles close as they say (run on or capped). The same holds the other way round: a feature whose rebuild is `None`, with some loops run on or capped. `delete::plan` puts each left cycle's gap edges in `Plan::left` and its piece's faces in `Plan::opened`; `apply` keeps those edges (each on its neighbour alone) as it keeps a cap's. The regions on the two sides of the opened piece's faces are merged, and the shells are read again from the draft (`remove::reshell_draft`), as `remove_faces` does. To make that possible, `remove::reshell` was split into a read-only `shells_of` over a `Topo` trait, implemented for `Brep` and `Draft`, and a `write_shells` step. `remove_faces` keeps its behaviour. `separate` gives an empty feature body when the base is so opened (the pin's open feature B-rep has no volume).
+- Still `DeleteUnsupported::LoopRebuild`: a per-loop `FromFeature` (PF2133), and per-loop types under a `FromFeature` base (PF2134).
+- Mapping: pin `feature_executive::build_patch` (the `RebuildBrepType::None` branch) -> `scx_local::delete::plan` / `apply` (`Plan::left`, `Plan::opened`): whole for `None`. `take_off` stays partial (PF2133, PF2134, per-loop feature types, join_patches).
+- Tests (scx-local tests/defeature.rs):
+  - `a_hole_left_open_at_its_top_loop_closes_at_the_bottom_alone`: four forms (Extend or PlanarCap base with the top loop None; a None base with the bottom loop Extend or PlanarCap). Each gives a sheet with the plate's faces less the hole wall, the top keeping its hole loop and the bottom losing its own, the top rim the only edge on one face, Full check clean, and an empty feature body from `separate`.
+  - `a_cap_through_a_pin_standing_in_the_bore_is_refused` (the PF2113 test gap): a pin lump standing in a bore across the cap plane. Capping the top loop is refused `PatchIntersectsFace` on the pin's side, and so is running the top on.
+  - Changed: `a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named` now asserts `LoopRebuild` for a per-loop `FromFeature` (per-loop `None` builds now).
+  - Removed: none.
+  - No pin test uses per-loop types (the replay's per-loop row count is 0).
+- Gate note: a piece opened by a left loop still runs the closed-gap gate over the deleted faces' whole box. In the bore-with-a-pin body, the bottom loop alone closed with the top left open is refused `MeetsOtherFaces` on the pin, though truth (and the pin's per-loop `validate_patch`) has the bottom disc clear of it. That is conservative, not wrong. A gate over only what the closed cycles add is a follow-up (row requested).
+- Cost: no new work on paths with no loop left open. `remove_faces` reads its faces and shells into lists once (O(faces), no new pass); not measured per op.
+- sampled: none. retries: none. slow-downs: not measured (no added pass; the list collection in reshell is O(faces)). solidcore bugs: none. pin-shape: none.
 
 ## repin3 make/loft port slice 1 as built (12-06, area-repin3-loft-1): square loft ends of order 2 and 3 (PF2079, pin #27501)
 

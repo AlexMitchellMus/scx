@@ -29,8 +29,8 @@
 //! feature was cut in (the body after less the body before) and the material it stood out with
 //! (the body before less the body after), each by [`scx_boolean::boolean`].
 //!
-//! A base left open ([`Rebuild::None`], the pin's `None`) is open where the feature's faces
-//! were, and a feature body left open ([`FeatureBody::Open`]) is the faces with an empty
+//! A base left open ([`Rebuild::None`], the pin's `None`, for the gap or one loop of it) is open
+//! where the feature's faces were, and a feature body left open ([`FeatureBody::Open`]) is the faces with an empty
 //! patch: either way no material lies between the two, so `filled` and `stood` are empty, as
 //! the pin's open feature B-rep has no volume.
 //!
@@ -51,10 +51,12 @@
 //! and a base closed by it ([`Rebuild::FromFeature`]) is the body with the hollow added.
 //!
 //! A loop may close otherwise than the feature's rebuild says ([`Feature::loop_closed_by`], the
-//! pin's per-loop `base_rb_type`): capped or run on, under a gap closed either way.
+//! pin's per-loop `base_rb_type`): capped, run on or left open (the pin's empty patch), under a
+//! gap closed or left open either way.
 //!
-//! Not ported (PF1184): a per-loop `None` or `FromOtherBrep`, per-loop feature rebuild types,
-//! and crossing patches joined (`trimmed_crossing_base_patches`, `join_patches`).
+//! Not ported: a per-loop `FromOtherBrep` and per-loop types under a `FromOtherBrep` base
+//! (PF2133, PF2134), per-loop feature rebuild types, and crossing patches joined
+//! (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -142,8 +144,10 @@ impl Feature {
     /// This feature with the gap cycle holding `edge` (one of its loop edges) closed as
     /// `rebuild` says, whatever [`Self::rebuild`] says for the others: the pin's per-loop
     /// rebuild type (`add_feature_with_loops`, `set_base_rb_types`). A loop may be capped
-    /// ([`Rebuild::PlanarCap`]) or run on ([`Rebuild::Extend`]) under a gap closed either way;
-    /// the pin's per-loop `None` and `FromOtherBrep` are owed (PF1184,
+    /// ([`Rebuild::PlanarCap`]), run on ([`Rebuild::Extend`]) or left open ([`Rebuild::None`],
+    /// the pin's empty patch: the body is open there) under a gap closed or left open either
+    /// way; the pin's per-loop `FromOtherBrep`, and per-loop types under a `FromOtherBrep` base,
+    /// are owed (PF2133, PF2134,
     /// [`DeleteUnsupported::LoopRebuild`](crate::delete::DeleteUnsupported::LoopRebuild)).
     /// An edge on no gap cycle is refused ([`DeleteRefusal::NotALoopEdge`]), as are two edges
     /// of one cycle given different rebuilds ([`DeleteRefusal::LoopRebuildsDiffer`]).
@@ -313,7 +317,12 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
             .map(|(b, _)| b)
             .map_err(|u| LocalError::Defect(LocalDefect::Finish(u.cause)))
     };
-    let open_base = feature.rebuild == Rebuild::None && feature.body == FeatureBody::FromBase;
+    // A base left open (the whole gap, or a loop of it, PF2132) has an edge on one face.
+    let left =
+        feature.rebuild == Rebuild::None || feature.loops.iter().any(|l| l.1 == Rebuild::None);
+    let open_base = feature.body == FeatureBody::FromBase
+        && left
+        && base.body.edges().any(|e| e.fins().count() == 1);
     if open_base || feature.body == FeatureBody::Open {
         // An open base's patch, or an open feature body, encloses nothing (module docs).
         return Ok(Separated {
