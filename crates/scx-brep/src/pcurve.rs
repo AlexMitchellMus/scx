@@ -69,8 +69,8 @@ use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short,
-    Standing, Surface, pcurve_edge_gap, pcurve_of_projection, pcurve_standing, spline_off_plane,
-    spline_pcurve, standing_of,
+    Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_of_projection, pcurve_standing,
+    spline_off_plane, spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -2188,6 +2188,24 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         Curve2::Line(l) => Line2::new(l.origin() + d, l.direction())
             .ok()
             .map(Curve2::Line),
+        // A single arc's map is relative to its middle (`offset`, [`AngleLine2::on_arc`]): a
+        // whole period moves that, and the angle stays where it is.
+        Curve2::AngleLine(a) if a.arcs().is_mobius() => {
+            let (own, other) = match a.axis() {
+                AngleAxis::U => (d.x, d.y),
+                AngleAxis::V => (d.y, d.x),
+            };
+            AngleLine2::on_arc(
+                a.arcs(),
+                a.offset() + own,
+                a.axis(),
+                a.start(),
+                a.sense(),
+                a.other() + other,
+            )
+            .ok()
+            .map(Curve2::AngleLine)
+        }
         Curve2::AngleLine(a) => {
             // The angle moves by whole turns, the other coordinate by the period itself.
             let (turns, other) = match a.axis() {
@@ -2814,6 +2832,42 @@ impl Fitter<'_> {
         Some(fit)
     }
 
+    /// How far `curve` is off `surface` over `interval`, certified within `sum` (D10's sum,
+    /// the edge's reach and the zone), from the fit's `bracket`: the fit decides its gap
+    /// against its own aim only, so where that bracket still straddles `sum` the gap is
+    /// asked against `sum` itself. The bracket's upper end where it is within `sum`;
+    /// [`FitCause::OffSurface`] with the bracket reached where the curve is off past `sum`,
+    /// or is `sum` to within the search's width.
+    // perf: a second gap search, from the start rather than carried on from the fit's
+    // (`curve_surface_gap_then`): it runs only where the fit refused the curve off its
+    // surface with a bracket straddling `sum`, a refusal before (PF2028).
+    fn off_by(
+        &mut self,
+        curve: &Curve,
+        surface: &Surface,
+        interval: Extent1d,
+        bracket: Bracket,
+        sum: f64,
+    ) -> Result<f64, FitCause> {
+        match bracket.exceeds(sum) {
+            Some(false) => return Ok(bracket.upper()),
+            Some(true) => return Err(FitCause::OffSurface { bracket }),
+            None => {}
+        }
+        let aim = Aim::near(sum);
+        match curve_surface_gap(curve, &interval, surface, aim, self.budget, self.stop) {
+            Ok(b)
+            | Err(GapError::Undecided {
+                reached: b,
+                why: Short::Precision,
+            }) => match b.exceeds(sum) {
+                Some(false) => Ok(b.upper()),
+                _ => Err(FitCause::OffSurface { bracket: b }),
+            },
+            Err(e) => Err(FitCause::from_fit(&PcurveFitError::from(e))),
+        }
+    }
+
     /// `curve`'s pcurve on `surface` over `interval`, fitted to D10's aim: the
     /// approximation tolerance (half the zone) plus the edge's recorded accuracy (a face
     /// records none: its surface is exact). A curve off the surface by a certified `G` within the edge's reach and
@@ -2852,11 +2906,11 @@ impl Fitter<'_> {
                 Err(PcurveFitError::Missed { fit, .. }) if fit.bound.is_finite() => {
                     break (*fit, false);
                 }
-                Err(PcurveFitError::OffSurface { bracket })
-                    if first && bracket.upper() <= t.re + t.zone =>
-                {
+                Err(PcurveFitError::OffSurface { bracket }) if first => {
                     first = false;
-                    g = bracket.upper();
+                    g = self
+                        .off_by(curve, surface, interval, bracket, t.re + t.zone)
+                        .map_err(fail)?;
                 }
                 Err(PcurveFitError::CrossesPole { at }) => {
                     return Err(PcurveWriteError::CrossesPole { edge, at });
