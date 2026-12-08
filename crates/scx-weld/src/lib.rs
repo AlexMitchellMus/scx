@@ -49,6 +49,7 @@
 
 mod bead;
 mod beads;
+mod carry;
 mod corner;
 mod error;
 mod foot;
@@ -59,15 +60,17 @@ mod run;
 mod section;
 mod stretch;
 mod symbol;
+mod tee;
 
 pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
 pub use beads::{BeadJoint, BeadsError, CornerBuild, Leaning, Weld, beads, beads_with};
 pub use corner::{CornerWhy, OutsideCorner};
 pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported, JointFailure};
 pub use joints::{
-    CutShort, FaceJoint, FoundJoint, JointError, between_angle, inside_corners, joints_between,
-    joints_found_between, meet_angle, pair_angle,
+    CutShort, FaceJoint, FoundJoint, JointError, MeetRead, between_angle, inside_corners,
+    joints_between, joints_found_between, meet_angle, meet_read, pair_angle,
 };
 pub use run::{BeadEnd, BeadRun, BeadSpan};
 pub use section::{Crown, Legs, Section};
 pub use symbol::{Facing, Input, Side, SymbolError, WeldContour, contour_mark, v_groove_height};
+pub use tee::{TEE_PROBE, is_tee};

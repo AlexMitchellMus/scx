@@ -36,8 +36,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::op::Scratch;
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId,
-    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
+    Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, FinOrderError,
+    RegionId, ShellId, ShellRecord, UvSide, VertexId,
 };
 use scx_curve::{Circle, Curve};
 use scx_mass::{MassError, Sign, volume_sign};
@@ -49,16 +49,12 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
 const TIED: f64 = 1e-9;
-
-/// The relative rounding of a curvature from an analytic surface's second partials.
-const CURVATURE_SLACK: f64 = 1e-9;
 
 const fn defect() -> BooleanError {
     BooleanError::Defect(BooleanDefect::Build)
@@ -68,142 +64,26 @@ const fn non_manifold(at: Entity) -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::NonManifold { at })
 }
 
-/// Lists the fins of `edge` (three or more) counter-clockwise about its direction. An odd
-/// count is a defect unless `free` (a lamina or a sheet may end at the edge); `zone` is the
-/// body's resolution, how far a lift may stand from the edge where none is recorded.
+/// Lists the fins of `edge` (three or more) counter-clockwise about its direction
+/// ([`Draft::order_fins`], the one radial rule). An odd count is a defect unless `free` (a
+/// lamina or a sheet may end at the edge); `zone` is the body's resolution, how far a lift
+/// may stand from the edge where none is recorded. Bends that tie are faces agreeing to
+/// second order across the edge, so the result may meet itself inside a face:
+/// [`BooleanUnsupported::NonManifold`].
 pub fn order_fins(
     draft: &mut Draft,
     edge: EdgeId,
     free: bool,
     zone: f64,
 ) -> Result<(), BooleanError> {
-    let order = radial(draft, edge, free, zone)?;
-    draft.adjacency_mut(edge).ok_or_else(defect)?.fins = order;
-    Ok(())
-}
-
-/// How a fin's face leaves the edge at its middle.
-#[derive(Debug, Clone, Copy)]
-struct Leaving {
-    fin: Fin,
-    /// The counter-clockwise angle of `d = σ N × T` from the first fin's.
-    angle: f64,
-    /// The face's bend toward the counter-clockwise side past `d`: its normal curvature
-    /// along `d`, with the use's sense. Larger is further counter-clockwise.
-    bend: f64,
-    /// The face's largest principal curvature, which bounds how far `bend` can move.
-    kmax: f64,
-}
-
-/// The fins of `edge` in radial order. Faces leaving in one direction (tangent along the
-/// edge, BO22, to within what the lift's distance from the edge can turn them) are
-/// ordered by their bends: past the edge the one bending further
-/// counter-clockwise lies further counter-clockwise, as scx-brep's radial check reads it.
-/// Bends that tie within what the lift's distance from the edge can move them are faces
-/// that agree to second order across the edge, so the result may meet itself inside a
-/// face: [`BooleanUnsupported::NonManifold`].
-fn radial(draft: &Draft, edge: EdgeId, free: bool, zone: f64) -> Result<Vec<Fin>, BooleanError> {
     let e = draft.edge(edge).ok_or_else(defect)?;
     if !free && e.fins().len() % 2 == 1 {
         return Err(defect());
     }
-    let Some(EdgeShape::Curve { curve, interval }) = e.shape() else {
-        return Err(defect());
-    };
-    let rho = e.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
-    let s = 0.5 * (interval.min() + interval.max());
-    let tan = curve
-        .tangent_dir(s, Approach::Above)
-        .ok_or_else(defect)?
-        .as_vec();
-    let refuse = || non_manifold(Entity::Edge(edge));
-    let mut leaving: Vec<Leaving> = Vec::with_capacity(e.fins().len());
-    let mut e1 = None;
-    for u in e.uses() {
-        let u = u.ok_or_else(defect)?;
-        let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
-            return Err(defect());
-        };
-        let uv = pc.point(s);
-        let surface = u.face().surface();
-        let n = surface
-            .normal(uv, [Approach::Above; 2])
-            .ok_or_else(refuse)?
-            .as_vec();
-        let d = (n.cross(tan) * u.sense().sign())
-            .normalized()
-            .ok_or_else(refuse)?
-            .as_vec();
-        let bend = surface
-            .normal_curvature(uv, [Approach::Above; 2], d)
-            .ok_or_else(refuse)?;
-        let e1 = *e1.get_or_insert(d);
-        let a = fmath::atan2(d.dot(tan.cross(e1)), d.dot(e1));
-        let angle = if a < 0.0 { a + TAU } else { a };
-        leaving.push(Leaving {
-            fin: u.fin(),
-            angle,
-            bend: bend.along * u.sense().sign(),
-            kmax: bend.largest,
-        });
-    }
-    // Start past the widest gap, so no run of tied directions wraps round the start.
-    leaving.sort_by(|x, y| x.angle.total_cmp(&y.angle));
-    let n = leaving.len();
-    let gap = |i: usize| -> f64 {
-        let (Some(a), Some(b)) = (leaving.get(i), leaving.get((i + 1) % n)) else {
-            return 0.0;
-        };
-        let g = b.angle - a.angle;
-        if i + 1 == n { g + TAU } else { g }
-    };
-    let widest = (0..n)
-        .max_by(|&i, &j| gap(i).total_cmp(&gap(j)))
-        .ok_or_else(defect)?;
-    if gap(widest) <= TIED {
-        return Err(refuse());
-    }
-    leaving.rotate_left((widest + 1) % n);
-    let base = leaving.first().map_or(0.0, |l| l.angle);
-    for l in &mut leaving {
-        let a = l.angle - base;
-        l.angle = if a < 0.0 { a + TAU } else { a };
-    }
-    // Runs of tied directions, each ordered by bend.
-    let mut order = Vec::with_capacity(n);
-    let mut run: Vec<Leaving> = Vec::new();
-    for (i, l) in leaving.iter().enumerate() {
-        run.push(*l);
-        // Moving the sample by `rho` turns each face's `d` by about its `kmax rho`, so
-        // directions within the pair's spread, `2 kmax rho + TIED / 2` per fin (scx-check's
-        // radial spread, one rule for both), leave in one direction at the body's
-        // resolution: #9216's r 3.5 wall, its circle 2.6e-8 off the pinch, leaves 7.4e-9 off
-        // the slit's plane (PF1670). Their bends order them wherever it matters: where a
-        // direction gap `a` and a bend gap `b` disagree, the faces stand at most `a^2 / 2b`
-        // apart, and with `a <= 2 (kx + ky) rho` and `b` past the slack below that is
-        // within `rho`.
-        if leaving
-            .get(i + 1)
-            .is_some_and(|m| m.angle - l.angle <= TIED + 2.0 * (l.kmax + m.kmax) * rho)
-        {
-            continue;
-        }
-        run.sort_by(|x, y| x.bend.total_cmp(&y.bend));
-        for w in run.windows(2) {
-            if let [x, y] = w {
-                // Moving the sample by `rho` turns `d` by `kmax rho` and moves the bend by
-                // about twice `kmax^2 rho`; doubled again for the change of curvature
-                // along the surface, plus the curvatures' rounding.
-                let k = x.kmax.max(y.kmax).max(x.bend.abs()).max(y.bend.abs());
-                let slack = 4.0 * (x.kmax * x.kmax + y.kmax * y.kmax) * rho + CURVATURE_SLACK * k;
-                if y.bend - x.bend <= slack {
-                    return Err(refuse());
-                }
-            }
-        }
-        order.extend(run.drain(..).map(|l| l.fin));
-    }
-    Ok(order)
+    draft.order_fins(edge, zone).map_err(|cause| match cause {
+        FinOrderError::Tied { .. } => non_manifold(Entity::Edge(edge)),
+        _ => defect(),
+    })
 }
 
 /// The face side a fin's sector comes after, turning about the edge: a forward use's

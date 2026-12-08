@@ -910,6 +910,9 @@ fn untrim_face(p: &Json, inputs: &[Operand<'_>], cx: &mut Cx<'_>) -> Result<Ran,
 /// `boolean` and `boolean_tagged` (op: union, subtract or intersect) of two operands:
 /// `scx_boolean::boolean`. The tags SolidCraft puts on `boolean_tagged`'s operands name its
 /// faces' features; scx's result keeps its own face history, so the op is the Boolean alone.
+/// As the pin's ops Boolean, each operand's edges lying within a vertex accuracy of the other
+/// are squeezed first, the second operand against the first and then the first against it
+/// (`scx_repair::squeezed_into`, PF1853: the caller's call, not the Boolean's).
 fn boolean(op: &str, p: &Json, inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran, Land> {
     let kind = match get(p, "op").as_str() {
         Some("union") => BooleanOp::Union,
@@ -920,7 +923,17 @@ fn boolean(op: &str, p: &Json, inputs: &[&Brep], cx: &mut Cx<'_>) -> Result<Ran,
     let [a, b] = inputs else {
         return Err(input(op, "two operands"));
     };
-    booleaned(scx_boolean::boolean(a, b, kind, cx))
+    let b = squeezed(b, a, cx)?;
+    let a = squeezed(a, &b, cx)?;
+    booleaned(scx_boolean::boolean(&a, &b, kind, cx))
+}
+
+/// `body` with its edges inside `other`'s vertex accuracies squeezed (PF1853); unchanged when
+/// none is.
+fn squeezed(body: &Brep, other: &Brep, cx: &mut Cx<'_>) -> Result<Brep, Land> {
+    scx_repair::squeezed_into(body, other, cx)
+        .map(|d| d.body)
+        .map_err(|e| landed(e.kind(), &format!("squeeze {}", e.name())))
 }
 
 /// `union_all` of every operand: `scx_boolean::boolean_all` union.

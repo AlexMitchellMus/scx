@@ -32,6 +32,39 @@ impl TrimPiece {
         }
     }
 
+    /// The straight piece from `start` to `end` in uv, each end an outward enclosure of its
+    /// coordinates: a degree-1 restriction whose nominal ends are the enclosures' midpoints.
+    ///
+    /// # Errors
+    ///
+    /// [`FormsError::Invalid`] for an end that is not finite.
+    pub fn segment(start: [Ivl; 2], end: [Ivl; 2]) -> Result<Self> {
+        let ends = [start, end];
+        if ends.iter().flatten().any(|x| !x.is_finite() || x.lo > x.hi) {
+            return Err(bad("unresolved native Form trim endpoint"));
+        }
+        let bounds: Vec<Control> = ends
+            .iter()
+            .map(|[u, v]| [*u, *v, ivl::ZERO, ivl::at(1.0)])
+            .collect();
+        let nominal: Vec<Homogeneous> = ends
+            .iter()
+            .map(|[u, v]| {
+                [
+                    u.mid().clamp(u.lo, u.hi),
+                    v.mid().clamp(v.lo, v.hi),
+                    0.0,
+                    1.0,
+                ]
+            })
+            .collect();
+        let exact = ends.iter().flatten().all(|x| x.lo == x.hi);
+        Ok(Self {
+            nominal,
+            bounds: (!exact).then_some(bounds),
+        })
+    }
+
     /// The piece with its parameter reversed, its enclosure too.
     pub fn reverse(&mut self) {
         self.nominal.reverse();

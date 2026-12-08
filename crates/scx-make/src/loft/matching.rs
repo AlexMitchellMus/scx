@@ -73,10 +73,10 @@ pub fn matched_sections(
     let Matched {
         placed,
         joins,
-        retried,
+        owed,
         ..
     } = made?;
-    if let Some(owed) = retried {
+    for owed in owed {
         cx.scratch.owe(owed, None);
     }
     let from = piece_sources(sections, &placed)?;

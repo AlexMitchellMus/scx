@@ -10,7 +10,8 @@
 //! another order, which must say the same. `SCX_BOUNDARIES=1` prints every finding and
 //! undecided pair in full.
 //!
-//! [`look`] also hands each body to [`checks::look`], which checks it as SolidCraft does
+//! [`look`] also hands each body to [`checks::look`] ([`look_from`], with the operation's
+//! operand and changes, to [`checks::look_from`]), which checks it as SolidCraft does
 //! (PF2058), and [`settle`] adds what [`checks::settle`] returns.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +20,8 @@ use std::thread::{self, ThreadId};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, FaceId, FaceRecord, LoopRecord, RegionId, ShellId, ShellRecord,
-    VertexId,
+    Brep, Changes, Document, Draft, EdgeId, FaceId, FaceRecord, LoopRecord, RegionId, ShellId,
+    ShellRecord, VertexId,
 };
 use scx_check::{Finding, Findings, Undecided};
 use scx_num::budget::Stop;
@@ -65,12 +66,25 @@ pub fn enter(suite: &'static str, case: &str) {
 
 /// Asks a body the case built. Nothing outside a named case (a test of its own) is kept.
 pub fn look(body: &Brep) {
+    looked(body, None);
+}
+
+/// [`look`] at a body an operation built from `operand`, changing `changes`: its check is
+/// read less what it inherits from the operand ([`checks::look_from`]).
+pub fn look_from(body: &Brep, operand: &Brep, changes: &Changes) {
+    looked(body, Some((operand, changes)));
+}
+
+fn looked(body: &Brep, from: Option<(&Brep, &Changes)>) {
     let me = thread::current().id();
     let runs = RUNS.lock().unwrap().clone();
     let Some((_, suite, case)) = runs.into_iter().find(|(t, ..)| *t == me) else {
         return;
     };
-    checks::look(suite, &case, body);
+    match from {
+        Some((operand, changes)) => checks::look_from(suite, &case, body, operand, changes),
+        None => checks::look(suite, &case, body),
+    }
     let told = ask(body);
     let turned = (!told.is_clean()).then(|| {
         let (other, edges, faces) = turned(body);
