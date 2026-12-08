@@ -925,3 +925,118 @@ fn an_ellipse_or_cubics_touching_a_side_at_their_ends_are_pinched_holes() {
         ProfilesError::Arrangement(scx_planar::RegionBooleanError::Pinched).to_string()
     );
 }
+
+/// An ellipse of semi-axes 1.5 and 1 about `c`, its major axis turned `turn` degrees, drawn
+/// as two arcs seamed at `seam` and half a turn on (degrees of its own angle).
+fn ellipse_turned(c: Point2, turn: f64, seam: f64) -> [Segment; 2] {
+    let (s, k) = fmath::sin_cos(turn.to_radians());
+    let major = scx_num::vector2d::Vec2::new(1.5 * k, 1.5 * s);
+    let at = |phi: f64| {
+        let (sp, cp) = fmath::sin_cos(phi.to_radians());
+        p(
+            c.x + cp * major.x - sp * major.y / 1.5,
+            c.y + cp * major.y + sp * major.x / 1.5,
+        )
+    };
+    let arc = |a: f64, b: f64| Segment::Ellipse {
+        centre: c,
+        major,
+        ratio: 1.0 / 1.5,
+        start: at(a),
+        end: at(b),
+        sense: Sense::Forward,
+    };
+    [arc(seam, seam + 180.0), arc(seam + 180.0, seam + 360.0)]
+}
+
+/// The pin's sketch joins a hole touching the frame's side part way along a curve only where
+/// one of its chord points falls on the side (probe at pin 303f928276: an ellipse touching at
+/// its axis end builds, `12 - 1.5 pi`; the same ellipse turned 30 degrees finds no profile at
+/// all). Here the tangent point is found wherever it lies and is a pinch of the frame less the
+/// hole: the ellipse seamed away from the touch, upright and turned, and a parabola closed by
+/// a line.
+#[test]
+fn a_curve_touching_a_side_part_way_along_is_a_pinched_hole() {
+    for (turn, seam) in [(0.0, 70.0), (0.0, 0.0), (30.0, 10.0), (-55.0, 200.0)] {
+        let (s, k) = fmath::sin_cos(f64::to_radians(turn));
+        let lift = (2.25 * s * s + k * k).sqrt();
+        let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+        pieces.extend(ellipse_turned(p(2.0, lift), turn, seam));
+        let case = format!("turn {turn}, seam {seam}");
+        let found = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new())
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        let a = areas(&found.profiles);
+        assert_eq!(a.len(), 2, "{case}: {a:?}");
+        assert!(
+            close(a[0], 1.5 * PI, 1e-12) && close(a[1], 12.0 - 1.5 * PI, 1e-12),
+            "{case}: {a:?}"
+        );
+        let holed = found
+            .profiles
+            .iter()
+            .find(|q| q.region.holes().len() == 1)
+            .unwrap_or_else(|| panic!("{case}"));
+        let at = holed.region.pinches();
+        assert_eq!(at.len(), 1, "{case}");
+        // The ellipse's lowest point: x = 2 + 1.5 (cos t k - sin t s / 1.5) at tan t = -s/(1.5 k)
+        assert!(at[0].y.abs() <= 1e-15, "{case}: {at:?}");
+        assert!(found.basis.is_none(), "{case}");
+    }
+}
+
+/// A cubic `y = (1 - 2t)^2` closed by the line `y = 1` touches the frame's side at its lowest
+/// point `(2, 0)`, `t = 1/2`: the frame less the lens (`48 int t^2 (1 - t)^2 = 1.6`) pinched
+/// there, and the lens (the pin's sketch finds no touch: its frame keeps the lens as a hole
+/// touching the side, which fails the pin's check once extruded). The same ellipse as above
+/// standing on the side from outside cuts the side at the touch, a vertex of the frame, and is
+/// a profile of its own; lifted `1e-9` clear, under the zone but above rounding, it is
+/// refused by name (PF1155 ruling 4).
+#[test]
+fn a_cubic_touching_a_side_part_way_along_is_a_pinched_hole() {
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.push(Segment::Cubic {
+        start: p(1.0, 1.0),
+        c1: p(1.0, -1.0 / 3.0),
+        c2: p(3.0, -1.0 / 3.0),
+        end: p(3.0, 1.0),
+    });
+    pieces.push(line((3.0, 1.0), (1.0, 1.0)));
+    let found = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let a = areas(&found.profiles);
+    assert!(close(a[0], 1.6, 1e-12) && close(a[1], 10.4, 1e-12), "{a:?}");
+    let at = found
+        .profiles
+        .iter()
+        .find(|q| q.region.holes().len() == 1)
+        .unwrap()
+        .region
+        .pinches();
+    assert_eq!(at.len(), 1);
+    assert!(
+        (at[0].x - 2.0).abs() <= 1e-15 && at[0].y.abs() <= 1e-15,
+        "{at:?}"
+    );
+    assert!(found.basis.is_none());
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.extend(ellipse_turned(p(2.0, -1.0), 0.0, 70.0));
+    let found = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let a = areas(&found.profiles);
+    assert!(
+        close(a[0], 1.5 * PI, 1e-12) && close(a[1], 12.0, 1e-12),
+        "{a:?}"
+    );
+    let frame = found
+        .profiles
+        .iter()
+        .find(|q| close(q.region.area(), 12.0, 1e-12))
+        .unwrap();
+    assert_eq!(frame.region.outer().segments().len(), 5);
+    assert!(found.profiles.iter().all(|q| q.region.pinches().is_empty()));
+    let mut pieces = rect(0.0, 0.0, 4.0, 3.0);
+    pieces.extend(ellipse_turned(p(2.0, 1.0 + 1e-9), 0.0, 70.0));
+    let e = find_profiles(&pieces, res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        ProfilesError::Arrangement(scx_planar::RegionBooleanError::Pinched).to_string()
+    );
+}

@@ -66,11 +66,14 @@ pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Seg
 }
 
 /// Each use of each loop of plane face `face` as its plane segments: one for a line, a circle
-/// or an ellipse arc ([`use_segment`]), a polynomial NURBS edge's Bezier spans over the edge's
-/// interval; with `arcs`, a rational quadratic NURBS edge proved within `arcs` of a circle's
+/// or an ellipse arc ([`use_segment`]), two for a whole ellipse, a polynomial NURBS edge's
+/// Bezier spans over the edge's interval; with `arcs`, a rational quadratic NURBS edge proved within `arcs` of a circle's
 /// arc ([`Curve::as_arc`]) as that arc. `None` when the face is not on a plane or an edge is
 /// of another kind.
-fn plane_use_pieces(face: Face<'_>, arcs: Option<f64>) -> Option<Vec<Vec<Vec<Segment>>>> {
+pub(crate) fn plane_use_pieces(
+    face: Face<'_>,
+    arcs: Option<f64>,
+) -> Option<Vec<Vec<Vec<Segment>>>> {
     pieces_with(face, arcs, |u| {
         let (a, b) = (u.start(), u.end());
         let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
@@ -128,6 +131,15 @@ fn pieces_with<'a, S: Stage>(
                         spans
                     }
                 }
+            } else if let (Curve::Ellipse(_), true) = (curve, closed) {
+                // A whole ellipse is two arcs (`Segment::Ellipse`): from the use's vertex to
+                // the point half its parameter round, and back.
+                let half = curve.point(interval.mid());
+                let [s, e] = points;
+                vec![
+                    use_segment(curve, u.sense(), [s, half], false, fr)?,
+                    use_segment(curve, u.sense(), [half, e], false, fr)?,
+                ]
             } else {
                 vec![use_segment(curve, u.sense(), points, closed, fr)?]
             };

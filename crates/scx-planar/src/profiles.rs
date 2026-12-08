@@ -135,22 +135,32 @@ pub fn find_profiles(
     let mut origins: Vec<Origin> = Vec::new();
     let mut all: Vec<Atom> = Vec::new();
     let zone = res.zone().mm();
+    // The lines, arcs and circles a general piece may touch part way along: its chords are
+    // cut at each such tangent point (`touch_split`), so the touch is a vertex.
+    let plain: Vec<Segment> = joined
+        .chains
+        .iter()
+        .flat_map(|c| c.segments.iter().copied())
+        .filter(|s| !s.is_general())
+        .collect();
     for chain in &joined.chains {
         for (seg, m) in chain.segments.iter().zip(&chain.members) {
             if wrapped_by_join(seg, pieces_in.get(m.piece), zone) {
                 continue;
             }
             if seg.is_general() {
-                let n = chords(seg);
+                let cuts = chord_params(
+                    chords(seg),
+                    &crate::touch_split::touch_params(seg, &plain, zone),
+                );
                 let mut a = seg.start();
-                for i in 1..=n {
-                    let s1 = i as f64 / n as f64;
+                for (&s0, &s1) in cuts.iter().zip(cuts.iter().skip(1)) {
                     let b = at(seg, s1);
                     all.extend(Atom::split(Segment::line(a, b), Which::A, origins.len()));
                     origins.push(Origin::Chord {
                         piece: m.piece,
                         seg: *seg,
-                        s0: (i - 1) as f64 / n as f64,
+                        s0,
                         s1,
                     });
                     a = b;
@@ -225,7 +235,7 @@ pub fn find_profiles(
         Unplaced::Drop,
         Touches::Decided,
         res,
-        &|segs, faces| exact_loop(segs, faces, &origins, zone),
+        &|segs, faces, breaks| exact_loop(segs, faces, &origins, zone, breaks),
         &pinched,
     )
     .map_err(|e| match e {
@@ -389,6 +399,24 @@ pub(crate) fn chords(seg: &Segment) -> usize {
     }
 }
 
+/// The chord ends of a general piece in `n` chords, `0` to `1`, with each of `touches` (its
+/// tangent points, ascending in `(0, 1)`) among them: a touch within a quarter chord of an
+/// even cut takes that cut's place, else it is a cut of its own.
+fn chord_params(n: usize, touches: &[f64]) -> Vec<f64> {
+    let step = 1.0 / n as f64;
+    let mut cuts: Vec<f64> = (0..=n).map(|i| i as f64 * step).collect();
+    for &t in touches {
+        let i = (t / step).round() as usize;
+        match cuts.get_mut(i) {
+            Some(c) if i > 0 && i < n && (t - *c).abs() <= 0.25 * step => *c = t,
+            _ => cuts.push(t),
+        }
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    cuts
+}
+
 /// The point of `seg` at `s`, its own ends exactly at 0 and 1.
 pub(crate) fn at(seg: &Segment, s: f64) -> Point2 {
     if s <= 0.0 {
@@ -432,20 +460,35 @@ enum Item {
 /// between where it meets its neighbours (the pin's "sample, cut, restore exact":
 /// `restore_exact`, `refine_crossing`, `exact_between`); `faces` are the flat pieces on it.
 /// [`Region::new`] checks the result.
-fn exact_loop(segs: &[Segment], faces: &[usize], origins: &[Origin], zone: f64) -> Restored {
+///
+/// A run is not carried on through `breaks` (the pinches): a curve passing a pinch part way
+/// along (a tangent point [`crate::touch_split`] found) keeps its vertex there.
+fn exact_loop(
+    segs: &[Segment],
+    faces: &[usize],
+    origins: &[Origin],
+    zone: f64,
+    breaks: &[Point2],
+) -> Restored {
     let chords: Vec<Origin> = faces
         .iter()
         .filter_map(|&f| origins.get(f).copied())
         .filter(|o| matches!(o, Origin::Chord { .. }))
         .collect();
-    exact_loop_on(segs, &chords, zone)
+    exact_loop_on(segs, &chords, zone, breaks)
 }
 
 /// [`exact_loop`] against `chords` (all `Origin::Chord`) that the loop may lie on, however
 /// they were gathered: a region Boolean gives every chord of both operands.
 ///
 /// With the segments, for each, the traced segments it was made from ([`Restored::from`]).
-pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> Restored {
+/// No run is carried on through a vertex of `breaks`.
+pub(crate) fn exact_loop_on(
+    segs: &[Segment],
+    chords: &[Origin],
+    zone: f64,
+    breaks: &[Point2],
+) -> Restored {
     let as_traced = || Restored {
         segs: segs.to_vec(),
         from: None,
@@ -455,10 +498,11 @@ pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> R
     }
     let tags: Vec<Option<Run>> = segs.iter().map(|s| on_chords(s, chords, zone)).collect();
     let n = segs.len();
+    let at_break = |i: usize| segs.get(i).is_some_and(|s| breaks.contains(&s.start()));
     let joins = |i: usize| -> bool {
         let prev = tags.get((i + n - 1) % n).copied().flatten();
         let cur = tags.get(i).copied().flatten();
-        matches!((prev, cur), (Some(p), Some(c)) if p.continues(&c))
+        !at_break(i) && matches!((prev, cur), (Some(p), Some(c)) if p.continues(&c))
     };
     // A loop all of one piece has no place to start a run; it is left as chords, which a
     // general piece (a cubic within a half turn, an ellipse arc short of a turn) never is.
@@ -474,7 +518,7 @@ pub(crate) fn exact_loop_on(segs: &[Segment], chords: &[Origin], zone: f64) -> R
             continue;
         };
         match (tag, items.last_mut()) {
-            (Some(t), Some(Item::Run(r))) if r.continues(&t) => {
+            (Some(t), Some(Item::Run(r))) if !at_break(i) && r.continues(&t) => {
                 r.b = t.b;
                 if let Some(span) = spans.last_mut() {
                     span.1 += 1;
