@@ -98,7 +98,7 @@ pub fn loft_connectors(
     let made = matched(sections, to, zone, &mut budget, cx.stop);
     cx.scratch.note_charged(budget.used());
     let made = made?;
-    if let Some(owed) = made.retried {
+    for &owed in &made.owed {
         cx.scratch.owe(owed, None);
     }
     let mut shown: Vec<Connector> = (0..made.placed.first().map_or(0, |p| p.pieces.len()))

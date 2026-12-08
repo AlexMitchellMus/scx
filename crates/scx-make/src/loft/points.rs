@@ -173,6 +173,9 @@ pub fn loft_paired_points(
         let made = matched(sections, to, res, &mut budget, cx.stop);
         cx.scratch.note_charged(budget.used());
         let made = made?;
+        for &owed in &made.owed {
+            cx.scratch.owe(owed, None);
+        }
         let (wires, _) = nurbs::walled(&made.placed, made.joins.as_deref(), None, res)?;
         (0..wires.count()).filter_map(|k| wires.curve(k)).collect()
     } else {
