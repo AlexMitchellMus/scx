@@ -98,7 +98,7 @@ impl Curve {
                     (t0, t1),
                     &ends,
                     Ivl::from(r) * Ivl::from(b) * span(t0, t1),
-                )?
+                )
                 .with_length(self, over)?
             }
             Self::Ellipse(e) => {
@@ -110,7 +110,7 @@ impl Curve {
                     (t0, t1),
                     &ends,
                     Ivl::from(a) * Ivl::from(b) * span(t0, t1),
-                )?
+                )
                 .with_length(self, over)?
             }
             Self::Hyperbola(h) => {
@@ -122,7 +122,7 @@ impl Curve {
                     (t0, t1),
                     &ends,
                     Ivl::from(a) * Ivl::from(b) * span(t0, t1),
-                )?
+                )
                 .with_length(self, over)?
             }
             Self::Parabola(p) => {
@@ -132,7 +132,7 @@ impl Curve {
                 let k = Ivl::from(0.0)
                     - Ivl::from(a) * Ivl::from(b) * (cube(t1) - cube(t0)) / Ivl::from(3.0);
                 let ends = |t: Ivl| p.point_over(t);
-                conic(p.frame(), about, (t0, t1), &ends, k)?.with_length(self, over)?
+                conic(p.frame(), about, (t0, t1), &ends, k).with_length(self, over)?
             }
             Self::Nurbs(n) => polynomial(n, about, over)?,
         };
@@ -156,16 +156,16 @@ fn conic(
     (t0, t1): (f64, f64),
     point_over: &dyn Fn(Ivl) -> Point3<Ivl>,
     k: Ivl,
-) -> Option<AreaPart> {
+) -> AreaPart {
     let o = lift(frame.origin() - about);
     let chord = point_over(Ivl::from(t1)) - point_over(Ivl::from(t0));
     let turn = lift(frame.x().as_vec()).cross(lift(frame.y().as_vec())) * k;
     let (twice_area, rounding) = settled(o.cross(chord) + turn);
-    Some(AreaPart {
+    AreaPart {
         twice_area,
         rounding,
         length: 0.0,
-    })
+    }
 }
 
 impl AreaPart {
