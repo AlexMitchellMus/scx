@@ -463,6 +463,9 @@ pub fn spline_pcurve(
         surface,
         curve,
         width: straddle(off, within),
+        over,
+        asked: false,
+        last: f64::INFINITY,
     };
     let kinks = curve_kinks(curve, over, aim.degree);
     let net = match surface {
@@ -506,8 +509,11 @@ pub fn spline_pcurve(
     if fitted.ended == Ended::Within {
         return Ok(fit);
     }
-    // A search that ends short on a curve off the surface past the aim is refused for that.
-    off_surface(curve, over, surface, within, budget, stop)?;
+    // A search that ends short on a curve off the surface past the aim is refused for that
+    // (unless the search has asked already, and found it not off).
+    if !gap.asked {
+        off_surface(curve, over, surface, within, budget, stop)?;
+    }
     Err(PcurveFitError::Missed {
         ended: fitted.ended,
         fit: Box::new(fit),
@@ -1549,6 +1555,13 @@ struct EdgeGap<'a> {
     curve: &'a Curve,
     /// The width at which a bracket that straddles the aim ends ([`straddle`]).
     width: f64,
+    /// The whole interval fitted (all pieces): what [`off_surface`] is asked over.
+    over: Extent1d,
+    /// Whether [`off_surface`] has been asked during the search ([`EdgeGap::stalls`]); it
+    /// answered not off, or the search would have ended.
+    asked: bool,
+    /// The largest distance seen in the round before ([`EdgeGap::seen`]).
+    last: f64,
 }
 
 /// The samples inside each span at which a round is first looked at.
@@ -1556,29 +1569,69 @@ const SEEN: u32 = 16;
 
 impl EdgeGap<'_> {
     /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
-    /// the pcurve and the edge, less its rounding: a distance the span is known to reach.
+    /// the pcurve and the edge, less its rounding: a distance the span is known to reach;
+    /// and the parameter it was seen at.
     fn seen(
         &self,
         pcurve: &Curve2,
         span: &Extent1d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<f64, PcurveFitError> {
+    ) -> Result<(f64, f64), PcurveFitError> {
         stop.check().map_err(|_| PcurveFitError::Stopped)?;
         budget
             .charge(u64::from(SEEN))
             .map_err(PcurveFitError::Exhausted)?;
-        let mut most = 0.0_f64;
+        let mut most = (0.0_f64, span.min());
         for i in 1..=SEEN {
             let s = (f64::from(i) - 0.5) / f64::from(SEEN);
             let t = span.min() * (1.0 - s) + span.max() * s;
             let (p, q) = (self.surface.point(pcurve.point(t)), self.curve.point(t));
             let d = (p - q).length();
-            if d.is_finite() {
-                most = most.max(d - point_rounding(p, q));
+            if d.is_finite() && d - point_rounding(p, q) > most.0 {
+                most = (d - point_rounding(p, q), t);
             }
         }
         Ok(most)
+    }
+
+    /// [`PcurveFitError::OffSurface`] where a round is seen past the aim, by less than
+    /// [`CLOSE`] of it and no less than the round before (the halving gained nothing), at a
+    /// parameter `t` where the edge itself is
+    /// off the surface past it (the fit's image there no nearer the edge than the surface
+    /// is, so no halving brings the span within): the search would halve about that point
+    /// to its cap or its rounding (PF2028, SD208). The edge's point is first looked at against the surface's point nearest it
+    /// (Newton from the fit's foot on a NURBS face, the closed form on an analytic one; a
+    /// procedural face is not looked at); only where that point is farther than the aim is
+    /// [`off_surface`] asked, over the whole interval, and at most once a search: an edge
+    /// not off is fitted on as before.
+    // perf: one foot a round that gained nothing, and at most one gap search a fit, only where
+    // the edge is seen off past the aim (the search ended short and asked the same gap after
+    // it before).
+    fn stalls(
+        &mut self,
+        pcurve: &Curve2,
+        t: f64,
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), PcurveFitError> {
+        if self.asked {
+            return Ok(());
+        }
+        let p = self.curve.point(t);
+        let foot = match self.surface {
+            Surface::Nurbs(n) => local_foot(n, p, pcurve.point(t), budget, stop)?.map(|f| f.1),
+            Surface::Procedural(_) => None,
+            s => {
+                Some((s.point(s.invert(p, None, None, budget, stop)?.into_foot().at) - p).length())
+            }
+        };
+        if !foot.is_some_and(|d| d > within * (1.0 - AT_AIM)) {
+            return Ok(());
+        }
+        self.asked = true;
+        off_surface(self.curve, self.over, self.surface, within, budget, stop)
     }
 }
 
@@ -1598,10 +1651,23 @@ impl SpanCertificate<2> for EdgeGap<'_> {
         // search halves the span seen furthest past, so the round is not certified (its
         // bounds are left infinite, which they are).
         let mut seen = Vec::with_capacity(spans.len());
+        let mut worst = (f64::NEG_INFINITY, 0.0);
         for span in spans {
-            seen.push(self.seen(&pcurve, span, budget, stop)?);
+            let (d, t) = self.seen(&pcurve, span, budget, stop)?;
+            if d > worst.0 {
+                worst = (d, t);
+            }
+            seen.push(d);
         }
-        if seen.iter().any(|&d| d > within) {
+        // A round seen past the aim by less than [`CLOSE`] of it, and no less than the round
+        // before: the halving gained nothing there, so the edge itself may be off past the
+        // aim (a fit far past it is still being refined).
+        let stalled = worst.0 > within && worst.0 <= within * (1.0 + CLOSE) && worst.0 >= self.last;
+        self.last = worst.0;
+        if stalled {
+            self.stalls(&pcurve, worst.1, within, budget, stop)?;
+        }
+        if worst.0 > within {
             return Ok(seen
                 .into_iter()
                 .map(|lower| Certified {
