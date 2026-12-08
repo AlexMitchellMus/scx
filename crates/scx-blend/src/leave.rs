@@ -100,6 +100,10 @@ pub struct Leave {
     pub(crate) onto: FaceId,
     pub(crate) vertex: Option<VertexId>,
     pub(crate) smooth: bool,
+    /// Whether the crossing is a slight crease (row `PF2075`): the square system could not
+    /// prove it (a near double root) and it was read on the support's iso line across an edge
+    /// whose faces meet at a kink, not smooth.
+    pub(crate) slight: bool,
     /// The proof owed where the crossing is found at samples, not certified (row `PF1144`'s
     /// meeting with a side edge, [`scx_num::cert::Owed::RailEnd`]); `None` for a certified crossing.
     pub(crate) owed: Option<scx_num::cert::Owed>,
@@ -510,6 +514,8 @@ fn leave_fenced(
     let mut best: Option<Best> = None;
     // the candidates read across their fences
     let mut fenced: Vec<usize> = Vec::new();
+    // the candidates read on the support's iso line across a slight kink (row PF2075)
+    let mut kinked: Vec<usize> = Vec::new();
 
     // the analytic faces across, by the sign of their forms along the rail
     let mut owned: Vec<(usize, Implicit)> = Vec::new();
@@ -576,6 +582,8 @@ fn leave_fenced(
                     };
                     if smooth {
                         fenced.push(k);
+                    } else if matches!(gauge, Gauge::Iso { .. }) {
+                        kinked.push(k);
                     }
                     match lv.by_forms(
                         &candidates,
@@ -733,6 +741,7 @@ fn leave_fenced(
         onto: c.onto,
         vertex,
         smooth: fenced.contains(&k),
+        slight: kinked.contains(&k),
         owed: None,
     })
 }

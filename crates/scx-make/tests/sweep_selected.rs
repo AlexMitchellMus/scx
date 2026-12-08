@@ -2012,3 +2012,76 @@ fn a_wire_that_crosses_itself_seen_along_the_slide_is_named() {
         SweepSolidUnsupported::SlidEdge { .. }
     ));
 }
+
+/// A frustum's wall slid aslant (radii 4 and 2, height 10, slid by `(3, 1, 2)`): the wall is
+/// cut on its silhouette and its rims' extrusions meet the cone in two plane conics each
+/// (scx-ssi's own-circle arm). With `w` the slide's length across the axis, `e` along it and
+/// `k` the cone's slope, the union of the frustum `K` and its swept wall fills `vol(K)`, the
+/// wall's silhouette band `h (R0 + R1) (w sqrt(1 - l^2) - k e acos(l))` for `l = k e / w`, the
+/// top disc's prism `pi R1^2 e`, less `e` times the integral over `t` in `[0, 1]` of the lens
+/// where the top disc meets the wall's section at height `h + t e` (radius `R1 + k t e`, centre
+/// `t w` across). For `k = 0` this is the cylinder's closed form above to the last digit; the
+/// lens integral is smooth, taken here by Gauss-Legendre to rounding.
+#[test]
+fn a_cone_wall_slid_aslant_is_its_closed_form() {
+    let (b, wall) = frustum([4.0, 2.0]);
+    let aslant = Motion::Translate(Vec3::new(3.0, 1.0, 2.0));
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = sweep_selected(&b, &faces(&[wall]), &aslant, &mut cx)
+        .unwrap()
+        .into_body();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    // Every finding is a face between two solid cells, which a cellular body has by design.
+    assert!(
+        found
+            .list
+            .iter()
+            .all(|f| matches!(f, scx_check::Finding::NotSolid { .. })),
+        "{found:?}"
+    );
+    let (r0, r1, h, e, w) = (4.0_f64, 2.0_f64, 10.0_f64, 2.0_f64, 10.0_f64.sqrt());
+    let k = (r1 - r0) / h;
+    let l = k * e / w;
+    let acos = scx_num::fmath::acos;
+    let lens = |a: f64, b: f64, d: f64| {
+        let (p, q) = (
+            (d * d + a * a - b * b) / (2.0 * d * a),
+            (d * d + b * b - a * a) / (2.0 * d * b),
+        );
+        let s = (-d + a + b) * (d + a - b) * (d - a + b) * (d + a + b);
+        a * a * acos(p) + b * b * acos(q) - s.max(0.0).sqrt() / 2.0
+    };
+    // Five-point Gauss-Legendre on 400 panels.
+    let nodes = [
+        (0.0, 128.0 / 225.0),
+        (0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (-0.538_469_310_105_683_1, 0.478_628_670_499_366_5),
+        (0.906_179_845_938_664, 0.236_926_885_056_189_1),
+        (-0.906_179_845_938_664, 0.236_926_885_056_189_1),
+    ];
+    let n = 400;
+    let integral: f64 = (0..n)
+        .map(|i| {
+            let c = (f64::from(i) + 0.5) / f64::from(n);
+            nodes
+                .iter()
+                .map(|&(x, wt)| {
+                    let t = c + x / (2.0 * f64::from(n));
+                    wt * lens(r1, r1 - k * e * t, t * w)
+                })
+                .sum::<f64>()
+                / (2.0 * f64::from(n))
+        })
+        .sum();
+    let truth = PI * h * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0
+        + h * (r0 + r1) * (w * (1.0 - l * l).sqrt() - k * e * acos(l))
+        + PI * r1 * r1 * e
+        - e * integral;
+    assert!((truth - 532.457_648_833_894).abs() < 1e-9, "{truth}");
+    assert!(solid_regions(&out) >= 3);
+    close(volume(&out), truth);
+}
