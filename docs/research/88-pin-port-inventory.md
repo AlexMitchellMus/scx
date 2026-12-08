@@ -63231,6 +63231,67 @@ On 16 SolidCraft extracts:
 - **Cost (instructions:u, best of 3, one pinned core, against slice 1).** `a_web_on_a_base_meets_it_along_its_foot` 3,977,203 -> 4,056,307 (+2.0%); `a_rod_meets_its_plate_round_its_foot_and_a_shared_line_is_one_joint` 6,202,493 -> 6,264,211 (+1.0%). Without the box and off-plane rules these were 62x and 52x (every refused edge read at stations, as the pin does). The cut case was refused before (no joint). Pin op not measured.
 - sampled: `JointStretchSampled` (170) on the station route (any edge other than a line in a planar face's plane); recorded on `CutShort::owed`. retries: none. slow-downs: +2.0% / +1.0% as above. solidcore bugs: none. pin-shape: none.
 
+## repin-group-5 blend port slice 1 as built (12-08, area-repin-group5-1): PF2160, the mixed saddle corner (pin #26824, 88f26488b8, 7b734a1394)
+
+- **What.** A valence-3 corner of three plane rounds where one round is odd is built in two passes. The odd round is the one of unique convexity, or, at a same-convexity corner, the one unique radius beside an equal pair. The odd round goes first (mitred), then the pair's pieces, with the tangent arc the first pass left on their shared face. The corner is then a torus of the pair's radius about the odd round's axis: major radius R + r (mixed), R - r (same convexity, R > r), or the tight corner bridge (PF102) where R < r.
+- **Plan** (`corner::saddle::saddle`, the pin's `mixed_saddle_plan`). It reads the plan's corners (`Plan::corners`, kind Meet/Mixed, no other edges). It applies the pin's proofs as written:
+  - each edge is a line between two planes;
+  - the odd edge is square to the shared face (1e-6);
+  - the half wedge's sine and cosine are both above 1e-4;
+  - a mixed corner must be past the fold, `R >= r sin / (1 - sin)`;
+  - the setback `R cot` is inside each pair edge by ten tolerances;
+  - the odd-end and pair-not-odd filters;
+  - the crowding sums along every pair and odd edge.
+  Equal triples stay on the ball, and three distinct radii stay on the setback fill.
+- **Passes** (`insert::saddle_first`, the pin's `mixed_saddle_passes` and `prepare_second_pass`).
+  - The asks are split by edge. The first pass is `blend_once` on the odd edges.
+  - Each other edge's pieces come from the first pass's `Changes` (`left_of`, shared with `overflow_first`), keeping their sizes, sections and turn rules.
+  - The arcs come from `saddle_arc` (the pin's `find_arc_chain`): a direct edge between a made face and a face both pairs bound, else a breadth-first run of such edges. Each arc joins its pair's ask and takes pair[0]'s turn rule.
+  - Made faces are named back to the asked edges, with arc faces named by their pair edge. The changes compose by `Changes::then`.
+- **No arc.** The pin answers `NoRoom` here. scx answers `InsertError::Full` with a can't-happen comment (coordinator ruling): once the first pass has built, the odd round meets the shared plane in a wall-to-wall arc at `R cot` along each pair edge, and the room proofs keep a piece of each pair edge past it.
+- **Tight bridge fix, own commit** (`tight::on_face`). A rail end `U_i` that lies on its wall's edge could fall a rounding outside the wall's uv loops, so the room proof read it as off the wall. kite 45 R 0.5 then refused `TooTight` in the second pass. A non-strict `Outside` is now settled by `scx_bodyq::face_contains`: within coincidence of one of the face's edges counts as on the face.
+- **Pin -> scx.**
+  - `mixed_saddle_plan` -> `corner::saddle::saddle`.
+  - `shared_face_of` -> `saddle::shared_face`.
+  - `is_plane`, `is_straight_manifold`, `planar_face_pair`, `clamp_unit` -> read in `saddle::candidate`.
+  - `edge_length` -> `saddle`.
+  - `find_arc_chain` -> `insert::saddle_arc`.
+  - `mixed_saddle_passes`, `first_pass`, `prepare_second_pass` -> `insert::saddle_first`.
+  - `tag_before_first`, `tag_first_pass_faces`, `take_first_pass_faces` -> `insert::left_of` and `Blended::made` (no attributes).
+  - `reserve`: not needed.
+- **Results** (Pappus closed forms from the pin's tests).
+  - Boss on a plate past the fold was the one-pass ConcaveNxN patch: 45 R2 2.6e-4 off, 45 R3 4.4e-4, 60 R2 2.0e-6. It is now an exact torus: 1.1e-16, 2.3e-16, 0.
+  - Same-convexity kites R > r (7 wedges) were the setback fill, up to 5e-4 off, and 30 degrees refused `Fill Planar(NotCertified)`. They are now exact, at most 2.4e-16, with `[10, 22, 14]` as the pin.
+  - R < r now builds on every wedge (30 degrees refused before) with the pin's `[10, 21, 13]` (curve edges; scx keeps the pole as a collapsed edge).
+  - Cube (2, 2, 3): was the 15-face fill, 1.3e-4 off; now 10 faces, exact.
+  - Notches are unchanged (exact before).
+  - All are Full-check clean (no findings). The same-convexity bodies keep 1-2 undecided pairs (procedural spindle torus or tight patch against its neighbours, `SsiRefused`), which pass with a warning under the 12-06 mapping.
+- **Not fixed: PF2253** (tier P). Boss 45 R1 is below the fold, so both kernels keep one pass. The pin is exact there, while scx's PF1712 one-pass patch is 4.1e-7 off. Its test asserts the truth and is ignored on PF2253.
+- **Cost** (instructions:u, the op alone, same host).
+  - Cube (2, 2, 3): main 54.16e9 (the setback fill), now 0.876e9 (62x fewer). The pin takes 0.525e9, so scx is 1.67x the pin.
+  - Corners the saddle declines run the saddle scan only: (2, 2, 2) ball 9.04e6 -> 9.05e6 (+5e3), and (2, 3, 4) setback 61.683e9 -> 61.683e9 (+6e3).
+- **Census.** blend_replay (all) and t_rig fillets/: no line moves, either from the saddle passes or from the tight fix.
+  - blend_replay's drafted-spline step corner (0.5, 0.5, K, all concave) is re-captured against the current pin: its probe at ba1011fe0d takes the saddle passes too, giving 13 faces (the 303f928276 pin's one-pass setback gave 18), and scx matches its volumes within 1e-9.
+  - fillets pin_tests, re-blessed:
+    - About 40 rows lose their differs (now equal to the pin).
+    - Five ScxRetry rows are now exact, and pt-66197eec goes from sampled to truth.
+    - pt-4e7148cb goes from refused to built exact.
+    - pt-546daa1e and pt-a3c4a19f go from refused to built Sampled RailBand.
+    - pt-747b9a60 goes from failed to refused blend_too_large.
+    - The pt-070317a7 line is left as main has it (PF2280, a main-wide move this branch does not own).
+  - 16 rows go from exact to Sampled RailBand: the pin test `same_convexity_valence3_unequal_radii_exact_corners`, kites with R < r and a pocket.
+    - The new bodies match the pin and Pappus; the old exact-tagged ones were the setback, 1e-4..1e-2 off.
+    - The record is Sampled because for R < r, pass 2 fills the arc with the tight patch, so the two pair-piece rounds are two chains that share no vertex.
+    - Their straight rails on the shared face come within the band prune's reach, and `bands_clear` reads them at samples (the PF1940 site).
+    - PF2286 (tier P) owes the closed form for a straight rail against a straight band.
+    - The rows: 0f9096fb11969558 186afd8434ea1115 3f6b12ca506f4361 44a9ac321149d726 5d15dafa28871b8e 5dc59f2019e81603 5dfe25dc6faa0d9b 616cfdd339c208c2 63c9730d5caefe57 6431e16cd9777ac8 9ecde5ae981c34e9 a49c343304c7d40f aac9a175300f2db0 b77293b139cc8232 bff6e1ecb2035e58 cb52cc8dd37b5b7d.
+- **Tests.**
+  - Added `mixed_saddle::{notch_corners_are_exact_tori, boss_corners_past_the_fold_are_exact_tori, same_convexity_kite_corners, cube_corner_with_an_equal_pair_is_an_exact_torus, pocket_corners_build}`.
+  - Added `boss_corner_below_the_fold_meets_pappus`, ignored on PF2253.
+  - Added `tight_on_wall_edge::a_rail_end_on_its_wall_s_edge_is_on_the_wall` (refused on main).
+  - Added unit tests: the pin's five `mixed_saddle_plan` tests (the mismatched-sizes one is not portable: an scx ask holds one size) and the fold test.
+  - Removed: none.
+- sampled: `RailBand` on R < r saddle corners (the existing PF1940 site, reached now that the pair's rounds are two chains beside the tight patch): 16 pin_tests rows as above, closed form owed on PF2286. retries: none (the passes are chosen from the plan up front, never after a refusal). slow-downs: none measured (the scan is +5e3 instructions on declined corners). solidcore bugs: none. pin-shape: none.
 ## g2-fair-1 PF2143 landscape (12-08, area-g2-fair1-1): the G2 setback fill's saddles after PF2073, parked at tier L
 
 - **Question.** After PF2073 (speed `min(spoke, room)`, hull rows on the side columns), the order-2 setback fill (`scx_blend::planar_fill`) is hook-free, but its setback patches saddle deeper at and below the default setback. Is there a speed law that stays hook-free and saddles no deeper than before PF2073? Ruled 12-08 (coordinator): none found, so PF2143 is parked at tier L with the G2 fill research (PF2047, PF2211, PF2213). This section is where that research starts.
