@@ -317,7 +317,10 @@ fn a_round_flat_on_the_plane_beside_its_knife_edge_is_meshed_again() {
 /// With the NURBS lattice spaced per direction (PF1805, PF1808) the rail points beside the tip
 /// move again: at the finer chord no face is left, and at the coarser one face 7 is left at
 /// 0.0898 rad where face 5 was left at 0.1167. That sliver is sharper than the pin's 0.117
-/// there, still named narrow; bringing it back above the pin's is owed by PF1820.
+/// there, still named narrow; bringing it back above the pin's is owed by PF1820. With the
+/// round's knot lines it is C1 across no longer creases (PF1817), the rails take no crease
+/// breaks and no face is left at either chord: every triangle is shaped to the asked 0.2 rad,
+/// past the pin's 0.117.
 ///
 /// [tee]: cov-junction-tee-equal-round
 #[test]
@@ -330,7 +333,7 @@ fn a_round_with_a_sharp_tip_is_shaped_to_an_end() {
         // Each face left, its sharpest angle to 1e-4 rad: with the pin's narrow rule (PF727)
         // the slivers beside the tip lower than the chord are left as they are, named narrow,
         // as the pin leaves them (its sharpest there 0.117 rad).
-        let left: [(f64, &[(_, f64)]); 2] = [(0.005, &[]), (0.02, &[(7, 0.0898)])];
+        let left: [(f64, &[(_, f64)]); 2] = [(0.005, &[]), (0.02, &[])];
         for (share, left) in left {
             let spec = scx_tess::TessSpec::new(super::mm(share * d), b.resolution())
                 .unwrap()
