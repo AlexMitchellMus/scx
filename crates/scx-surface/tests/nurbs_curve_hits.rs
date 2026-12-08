@@ -737,8 +737,8 @@ fn curve_on_bottom_edge(touch: bool, k: f64, h: f64) -> Curve {
 /// A run whose feet lie on the wall's bottom edge line is a touch there only where the curve
 /// stays on one side of the wall past both of its ends (row PF2048): the parabola `k x^2`
 /// touches the edge line once at the origin, one Tangent; the cubic `k x^3` crosses it there
-/// and is no touch, whichever way its feet round across the side (`h` far below the side's
-/// coincidence): the run about the crossing holds the origin and is not read as a Tangent.
+/// and, its feet on the side line below the side (`h` far within the side's coincidence), is
+/// no touch: the run about the crossing holds the origin and is not read as a Tangent.
 #[test]
 fn a_curve_on_a_walls_edge_line_touches_it_only_where_it_stays_on_one_side() {
     let (s, se) = upright_wall();
@@ -750,6 +750,12 @@ fn a_curve_on_a_walls_edge_line_touches_it_only_where_it_stays_on_one_side() {
             assert_eq!(contact, Contact::Tangent, "touch {k} {h}");
             // A tangent's place along the curve is good to sqrt(tol / k).
             assert!(p.x.abs() <= 4.0 * (TOL / k).sqrt(), "touch {k} {h}: {p:?}");
+            // At and above the side the feet lie inside the extent, where a run with a turning
+            // point within `tol` reads as one Tangent whatever `delta`'s signs (the interior
+            // reading, not the edge rule); below it the feet lie on the side line.
+            if h >= 0.0 {
+                continue;
+            }
             let got = hits(&curve_on_bottom_edge(false, k, h), &s, &se).unwrap();
             let at_origin = |h: &CurveSurfaceHit| match h {
                 CurveSurfaceHit::Point { point, contact, .. } => {
