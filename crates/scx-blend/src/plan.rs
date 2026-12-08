@@ -664,6 +664,29 @@ fn across_both(body: &Brep, runs: &[Run], k: usize, next: usize, at: Crossing) -
     !shares && on_onto
 }
 
+/// Row `PF2075`: the refusal of `run`'s rail leaving its closed chain's face across the slight
+/// crease of `l`: the ball of size `size` swings over it by `size` times the angle between the
+/// faces' normals at the crossing, read against the body's zone.
+fn crease_on_closed(
+    body: &Brep,
+    run: &Run,
+    l: &Leave,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<TraceError, TraceError> {
+    let r = read(body, l.edge(), l.at(), budget, stop)?;
+    let [a, b] = r.n;
+    let turn = fmath::atan2(a.cross(b).length(), a.dot(b));
+    Ok(TraceError::CreaseOnClosed {
+        edge: run.edge(),
+        boundary: l.edge(),
+        face: l.onto(),
+        gap: size * turn,
+        zone: body.resolution().zone().mm(),
+    })
+}
+
 /// The seams of a chained roll-on's `pieces` past run `k` (rows `BL16u`, `PF1929`), the first
 /// piece face `piece`, each traced into `rolled`, the last onto run `next` at the join.
 fn chained_seams(
@@ -2301,6 +2324,17 @@ fn plan_body(
                             }
                             None => false,
                         };
+                        // row PF2075 (ruled 12-08): a rail of a closed chain that leaves
+                        // partway across a slight crease rolls over it; neither the ball's
+                        // piece on the crease edge (PF2115) nor the roll-on round the closed
+                        // chain is built, so it is refused by name, the ball's swing there
+                        // against the zone in the cause
+                        if !ends_there && chain.is_closed() && l.slight && !l.smooth() {
+                            let size = a.size.scale().mm();
+                            let refused = crease_on_closed(body, run, l, size, budget, stop)
+                                .map_err(|cause| PlanError::trace(ask, cause))?;
+                            return Err(PlanError::trace(ask, refused));
+                        }
                         if !ends_there {
                             overflows.push(Overflow::Leaves {
                                 chain: index,
@@ -4014,6 +4048,7 @@ fn beyond_end_section(
         onto,
         vertex: None,
         smooth: false,
+        slight: false,
         owed: Some(scx_num::cert::Owed::RailEnd),
     }))
 }

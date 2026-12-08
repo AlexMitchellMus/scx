@@ -62302,3 +62302,39 @@ Stacked on ledger-surface-2 slice 4 (area-ledger-surface2-4, held for PF2061): i
 - Cost: none on cases that built before (a plane `T` takes the same path). On the new case the crossing is one Newton on a rail, as on a plane `T` with a traced rail.
 - Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-78 port slice 1 as built (12-06): PF2075 slight crease on a closed chain refused by name
+
+- **Case.** pt-59fe (pin #17105/#17016, the r 1 foot round of a boss through a lofted hull). The
+  closed foot edge 34 (faces: hull top 10, boss 14) is traced from its middle; the hull rail leaves
+  face 10 across the loft joints 31 (onto 8) and 33 (onto 12) mid-run, and comes back onto 10 past
+  them on the far side of the seam vertex. The joints are not smooth: the faces' normals there part
+  by 6.27e-6 rad (1e-6 to 1.6e-5 along the joint), so the ball rolling over one swings by
+  r * theta = 6.27e-6 mm (tol 5e-6). That swing is within the body's zone.
+- **Ruling (12-08, coordinator, PF2075 option (a)).** A crease crossing is a roll-on crossing only
+  where r * theta <= zone; past it the ball's piece on the crease edge is PF2115 (tier L). (b), the
+  pieces meeting with the gap recorded as accuracy, is a raised tolerance and not allowed.
+- **Built.** `leave::iso::iso` reads an exact iso pcurve whatever the use's recorded bound (that
+  bound is the edge curve against the pcurve's image, inside the body's resolution; `offer` still
+  holds the crossing to the edge within bound + accuracy), so the crossing is certified. A crossing
+  read on the iso line across an edge that is not smooth is marked `Leave::slight`. On a closed chain
+  a slight leave that stays mid-run (an Overflow::Leaves) is refused as
+  `TraceError::CreaseOnClosed { gap, zone }` (`trace_crease_on_closed`, Unsupported) in place of
+  `trace_undecided`; the message says whether the swing is past the zone (PF2115) or within it.
+- **Left (PF2075 proper).** pt-59fe is within the zone, so by the ruling its route is the closed-chain
+  roll-on: one chained roll-on from end 1 once round the run (pieces on 12, on 10 across the seam
+  vertex 24, split there where the spine is not periodic, and on 8), the last ending at the run's own
+  end-0 crossing one period on (the pin's a3fee0f975 seam wrap), the end-0 leave crossed by that chain.
+  `trace::roll_on::chained` / `next_of` exclude the run itself today, so a one-link closed chain has no
+  target; that arm is the next slice. pt-59fe stays a parity gap (pin builds) until then.
+- **Mapping.** pin `fillet_geom::p3::seam_wrap_start`, `sorted_insert_index` (#17105): ledger rows
+  stay `replaced` (the plan's roll-on pieces carry the order); the closed-chain arm is open under PF2075.
+- **Census.** rig: fillets/every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain #3 unsupported -> refused (blend_dropping; the pin refuses it too). fillets_pin_tests: pt-59fe trace_undecided -> trace_crease_on_closed (still
+  unsupported, pin=built). No other row moved. pt-5cba (a closed
+  chain with a slight crossing that ends where its leave is taken) stays built: the refusal is only at
+  the mid-run Leaves site.
+- **Cost.** The refusal reads one edge reading per slight mid-run leave on a closed chain; nothing on
+  other plans. pt-59fe refuses later than on main (its trace now certifies the crossing): not measured
+  per op, see the slice report.
+- sampled: none. retries: none. slow-downs: pt-59fe's refusal runs further than main's (trace
+  completes; not measured). solidcore bugs: none. pin-shape: none.
