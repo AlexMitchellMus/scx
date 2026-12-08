@@ -61821,3 +61821,23 @@ Census of the open kernel-level ops rows (app-level rows deferred by OP4 left al
 - `solidcore_ops::face_surface::planar_tensor` -> replaced. Its kernel piece is `PlanarTensor::{of, parameter_curve, parameter_box}`. scx-brep has no in-place surface rewrite, by design: a builder writes the plane face directly. The one pin caller is SolidCraft's T-spline sheet builder, adapted at the swap (DC-516).
 - Tests: `sweep_screw::a_slanted_rod_screwed_is_refused_by_name` (ScrewFace, and the two ScrewCrosses parity cases), `a_slanted_rod_screwed_has_the_flux_volume` (ignored, PF2053; it checks the closed form against the pin's answer, then the build).
 - sampled: none. retries: none. slow-downs: none (no kernel code).
+
+## ledger-local-5 slice 1 as built (12-06, area-ledger-local5-1): a feature's own body capped, the cut-in hollow, and PF2060
+
+- Mapping:
+  - `blend/feature_executive.rs::FeatureExecutive::take_off` -> `scx_local::defeature::{defeature, separate}` (partial: per-loop rebuild types and `join_patches` are left). The feature's body capped by its own loops' planes under any base rebuild (the pin's feature `PlanarCap`) is `FeatureBody::Capped`. It is `own_closed` with each gap cycle capped.
+  - `rebuild_brep` / `stitch_and_orient` on the feature B-rep of a feature cut in -> `scx_local::delete::delete_facing` (`Facing::Either`) + `scx_brep::Draft::turn_inside_out`. Before the finish, a solid region whose shells all enclose a negative volume (`shells_enclose`, the orientation check's own rules) has its faces turned over, with their sides kept. That is the hollow, the right way out. `separate` gives it as `filled`; a base closed by it (`Rebuild::FromFeature`) is the body united with it. `DeleteUnsupported::CutInOwnPatch` is removed on purpose: nothing refuses with it now.
+  - PF2060: `delete.rs::filled_clear` takes a cylinder neighbour that holds every deleted face strictly inside its solid cylinder (`in_tube`, exact, the mirror of `in_ball`). A dimple sunk by a disc's wall came off as `MeetsOtherFaces` before; it now comes off as the pin does.
+- Pin probe (303f928276; disc r 4 and 6, dome and dimple of the ball of radius sqrt 10, every rebuild pair):
+  - The base volumes, the feature caps (35.8618594539) and the balls (132.4611768773) all match scx.
+  - The one difference is (ExtendSurface, ExtendSurface), where the pin leaves the feature B-rep open: docs/12 `feature-body-skipped-after-base-extension`.
+- Replay: `fe_rebuild` maps the feature `PlanarCap` under other bases to `Capped`. No golden case has that pair, so the count file is unchanged and `defeature_replay_count` passes.
+- Tests (scx-local tests/defeature.rs):
+  - added: `a_dimple_s_own_patch_closes_the_ball_it_was_cut_from`, `a_feature_capped_by_its_own_planes_is_its_cap`, `a_bore_capped_by_its_own_planes_is_the_cylinder_it_was_cut_from`, `a_dimple_by_the_wall_comes_off_to_the_plain_disc` (PF2060, 80 pi). Each new build passes the Full check clean.
+  - removed on purpose: `a_dimple_s_own_patch_is_a_hollow_not_built_yet`. It proved the CutInOwnPatch refusal, which is now a build.
+- Cost: instructions:u of whole tests, best of 3, one core, main -> branch.
+  - The dome's own body, which now carries the region-sign pass: 415152290 -> 415714411 (+0.14%).
+  - The dome off by its own patch: 320289590 -> 320543266 (+0.08%).
+  - Two holes capped, the bore separated, the bore's own patch, the groove and the tip: each within +0.01%.
+  - The PF2060 dimple refused on main and builds now. The pin's op was not measured against it.
+- sampled: none. retries: none. The turn is decided by the region's sign before the finish, as the pin's `stitch_and_orient` decides it, not after a refusal. slow-downs: one `shells_enclose` pass per own closure (the figures above). solidcore bugs: `feature-body-skipped-after-base-extension`. pin-shape: none.

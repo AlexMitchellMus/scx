@@ -317,10 +317,6 @@ pub enum DeleteUnsupported {
         /// The deleted faces of the piece, ascending.
         faces: Vec<FaceId>,
     },
-    /// A feature's own faces, run on, close its gap on the side they face away from: the
-    /// feature was cut in and its own body ([`Rebuild::FromFeature`],
-    /// [`crate::FeatureBody::Extended`]) is a hollow, not yet built.
-    CutInOwnPatch,
 }
 
 /// How a deletion closes its gap: the pin's base rebuild type (`blend/feature_executive.rs`,
@@ -412,6 +408,32 @@ pub(crate) fn delete_by(
     rebuild: Rebuild,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Deleted>, LocalError> {
+    delete_facing(body, faces, reach, strict, rebuild, Facing::Out, cx).map(|(done, _)| done)
+}
+
+/// Which way the body a closure leaves may face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Facing {
+    /// Out, as the body was: a closure that encloses the side its faces look away from is
+    /// refused at the finish (an inward shell).
+    Out,
+    /// Either way: a solid region the closure leaves inside out is turned the right way out
+    /// ([`Draft::turn_inside_out`], the pin's `stitch_and_orient`), for a feature's own body
+    /// closed round its hollow ([`crate::defeature`]).
+    Either,
+}
+
+/// [`delete_by`] with the closure's body facing as `facing` says, and whether a region was
+/// turned the right way out.
+pub(crate) fn delete_facing(
+    body: &Brep,
+    faces: &[FaceId],
+    reach: &BTreeMap<FaceId, Length>,
+    strict: bool,
+    rebuild: Rebuild,
+    facing: Facing,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Deleted>, bool), LocalError> {
     for (&f, l) in reach {
         if body.face(f).is_none() {
             return Err(LocalRefusal::NoFace(f).into());
@@ -440,7 +462,7 @@ pub(crate) fn delete_by(
         return Err(LocalRefusal::EveryFace.into());
     }
     if rebuild == Rebuild::None {
-        return left_open(body, faces, cx);
+        return left_open(body, faces, cx).map(|done| (done, false));
     }
     let wired = body
         .shells()
@@ -477,7 +499,7 @@ pub(crate) fn delete_by(
     // the loops it leaves to be checked once built.
     let made = plan(&mut work, &gone, reach, strict, rebuild, cx)
         .map_err(lift)
-        .and_then(|plan| match apply(body, &gone, &plan, cx) {
+        .and_then(|plan| match apply(body, &gone, &plan, facing, cx) {
             Ok(made) => {
                 let crossed = plan
                     .apart
@@ -512,7 +534,7 @@ pub(crate) fn delete_by(
                 && let Some(done) =
                     crate::wedge::heal_by_wedge(body, face, |f| out_reversed(body, f), tol, cx)?
             {
-                return Ok(done);
+                return Ok((done, false));
             }
             return Err(e);
         }
@@ -522,11 +544,14 @@ pub(crate) fn delete_by(
         Err(e) => return Err(e),
     };
     let calls = work.calls;
-    let (made, changes, raised) = made?;
-    Ok(Done::new(
-        made,
-        changes,
-        Report::new(Vec::new(), Vec::new(), raised, calls),
+    let (made, changes, raised, turned) = made?;
+    Ok((
+        Done::new(
+            made,
+            changes,
+            Report::new(Vec::new(), Vec::new(), raised, calls),
+        ),
+        turned,
     ))
 }
 
@@ -1376,6 +1401,8 @@ fn patch_meets(
 /// - a cylinder `f`, when `gone` is one cylinder face and planes whose edges all lie on it
 ///   (a hole's wall and floor), so the hull lies in that cylinder's tube over its box's reach
 ///   along the axis, and the tube's axis there keeps more than both radii from `f`'s axis.
+/// - a cylinder `f`, when every face of `gone` lies strictly inside its solid cylinder (a
+///   dimple sunk in a disc's top, near its wall: PF2060, [`in_tube`]).
 /// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
 ///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
 ///
@@ -1426,7 +1453,7 @@ fn filled_clear(
             ball.frame().origin(),
             ball.radius().mm() - tol,
         )),
-        Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol)),
+        Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol) || in_tube(&faces, other, tol)),
         Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
         _ => Ok(false),
     }
@@ -1485,6 +1512,33 @@ fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: 
     };
     let near = (w + u * t).length();
     near > radius + other.radius().mm() + tol
+}
+
+/// Whether every face of `faces` (each with its box's corners) lies strictly within `other`'s
+/// radius less `tol` of its axis ([`filled_clear`]): the filled material is then inside the
+/// open solid cylinder and `other`'s surface keeps out of it. A face's farthest distance from
+/// the axis is bounded in closed form: a sphere's by its centre's distance plus its radius, a
+/// cylinder's along the same axis direction by its axis's distance plus its radius, and every
+/// face's by its box's corners (the distance from a line is convex), the least bound taken.
+fn in_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: f64) -> bool {
+    let o = other.frame().origin();
+    let b = other.frame().z().as_vec();
+    let off = |p: Point3| {
+        let w = p - o;
+        (w - b * w.dot(b)).length()
+    };
+    let reach = other.radius().mm() - tol;
+    faces.iter().all(|(gf, corners)| {
+        let boxed = corners.iter().map(|p| off(*p)).fold(0.0, f64::max);
+        let own = match gf.surface() {
+            Surface::Sphere(ball) => off(ball.frame().origin()) + ball.radius().mm(),
+            Surface::Cylinder(c) if c.frame().z().as_vec().cross(b).length() == 0.0 => {
+                off(c.frame().origin()) + c.radius().mm()
+            }
+            _ => f64::INFINITY,
+        };
+        boxed.min(own) < reach
+    })
 }
 
 /// A hole's tube: the points within `radius` of the axis segment `o + t a`, `t` in
@@ -6745,8 +6799,9 @@ fn apply(
     body: &Brep,
     gone: &BTreeSet<FaceId>,
     plan: &Plan,
+    facing: Facing,
     cx: &mut Cx<'_>,
-) -> Result<(Brep, scx_brep::Changes, Vec<Raise>), LocalError> {
+) -> Result<(Brep, scx_brep::Changes, Vec<Raise>, bool), LocalError> {
     let mut draft = body.edit();
     // New edges first, so the loops can use them.
     let mut new_ids = Vec::new();
@@ -7022,10 +7077,20 @@ fn apply(
         .map_err(LocalDefect::Absent)?;
     // caps on separate rims can leave the body in lumps (the pin's PlanarCap, PF1196)
     draft.split_lumps().map_err(LocalDefect::Full)?;
+    // A feature's own faces closed round its hollow face into it: the region they bound is
+    // turned the right way out, decided by the orientation check's own volume sign before the
+    // finish (the pin orients its feature B-rep so, `stitch_and_orient`), not after a refusal.
+    let turned = match facing {
+        Facing::Out => false,
+        Facing::Either => !draft
+            .turn_inside_out(cx.doc)
+            .map_err(LocalDefect::Reverse)?
+            .is_empty(),
+    };
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|u| LocalDefect::Finish(u.cause))?;
-    Ok((made, changes, raised))
+    Ok((made, changes, raised, turned))
 }
 
 /// Writes face `f`'s pcurves: fitted where [`fitted`] says, else exact.
