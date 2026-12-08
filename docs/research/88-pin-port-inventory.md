@@ -61124,3 +61124,30 @@ sampled: none. retries: none (the graded cut is sized from the proved band befor
 - Cost: the six chamfer cases were refusals on main, so they have no before count. Every other Join cut adds two `Run::exact` reads (cones of one form only: the ball reach, one `about` pair). A matching pair adds a Newton solve of a few steps on the two top rails and one conic.
 
 sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.
+
+## ledger-fill-2 slice 1 as built (12-06, area-ledger-fill2-1): PF2023, the fill's size is the vertices' enclosing ball
+
+- **Mapping.**
+  - pin `geom::ball` (`Ball`, `Ball::enclosing`, `through`, `with_center`, `circumcentre3`,
+    `circumcentre4`, `smallest_holding`, `shuffle`) -> `scx_algo::geom::ball` (whole: Welzl's
+    smallest enclosing ball, the same fixed shuffle, the pin's `ROUNDING` and degeneracy limits).
+  - pin `kernel::fill::placed_size` -> the size in `scx_repair::patch::place_matched` (whole: the
+    vertices' enclosing ball's diameter, the box diagonal for a body with no vertices).
+    `face_tolerance` is then the pin's, `1e-6` of that size, at least `1e-5` mm. The pin's
+    `planarity_tolerance` (1e-7 of the same size) has no scx counterpart: scx's plane fill is
+    decided by a certified zone (`plane_of`), not a size-relative tolerance.
+- **Why.** The box diagonal changes with a rigid motion and is never smaller than the ball's
+  diameter, so scx sampled its fills to a looser tolerance than the pin (2.77e-5 against
+  2.01e-5 on the pentagon top).
+- **Answers (pin 303f928276, G0 through points):** pentagon top 3.2e-8 -> 5.0e-9 off the pin;
+  five-sided window 4.7e-5 -> 4.4e-5 under (PF2022 stays open); cylinder ring (1.5e-7) and
+  dome of 64 guides (2.0e-4) unchanged.
+- **Tests.** Added `scx_algo::geom::ball::tests` (the pin's three: brute-force agreement over
+  39 clouds, known balls including degenerate sets, invariance under a rigid motion and under
+  crowding). Tightened `fill::a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill` from
+  5e-8 to 6e-9 of the pin's volume; comment updated in `g1_window`. Removed: none.
+- ledger: no row moves; the pin's geom and kernel crates (SolidCraft side) have no ledger keys.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none.
+- slow-downs: the size is now Welzl over the body's vertices (expected O(n), a few passes)
+  once per matched or iso fill, where it was one box pass; not measured in instructions (the
+  fill itself is orders of magnitude larger).
