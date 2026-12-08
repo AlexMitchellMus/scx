@@ -1,0 +1,238 @@
+// Written for solidcorex. Apache-2.0.
+//! A G2 box corner (SolidCraft's `fillet_g2_corners`, rows PF2024, PF2025): a block rounded on
+//! the three edges at one corner, the corner set back and left open (`blend_open`), its hole
+//! patched G2 by `patch_loop`.
+//!
+//! - `patch_loop`'s closed body is the sheet edited in place: every face, edge and vertex of
+//!   the sheet keeps its id, the patch's face is the one created entity of its kind, nothing
+//!   is removed, and the hole's edges stay whole (the matched fill keeps them).
+//! - The patch's face taken alone (`remove_faces` of the sheet's faces) shares the sheet's
+//!   rim curves bit for bit; `stitch(&[sheet, patch face], Closed)` joins them in seconds
+//!   on a small budget and gives the same closed body `patch_loop` gives: ten faces, every
+//!   edge used twice, the check clean, and the same volume.
+//! - Every edge of the block rounded and all eight corners patched G2 the same way, then
+//!   stitched (row PF2039, ignored until the volume sign decides it).
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use scx_brep::op::PlainCx;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::Point3;
+use scx_repair::{Continuity, Fill, patch_loop};
+use scx_stitch::{Want, open_edges, stitch};
+use scx_surface::blend::Section;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// A `size` block from the origin, its three edges at the far corner rounded at `r` and
+/// set back there by `setback`, along x, y and z, left open: the sheet and its hole's edges.
+fn open_corner(size: [f64; 3], r: f64, setback: [f64; 3]) -> (Brep, Vec<EdgeId>) {
+    let doc = Document::default();
+    let b = scx_make::block(&Frame::WORLD, size.map(mm), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let at = |p: Point3| {
+        b.edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - p).length() < 1e-6
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let [x, y, z] = size;
+    let es = vec![
+        at(Point3::new(x / 2.0, y, z)),
+        at(Point3::new(x, y / 2.0, z)),
+        at(Point3::new(x, y, z / 2.0)),
+    ];
+    let ask = scx_blend::BlendAsk {
+        edges: es.clone(),
+        size: scx_blend::Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let opts = scx_blend::BlendOptions {
+        setbacks: es
+            .iter()
+            .zip(setback)
+            .map(|(&edge, s)| scx_blend::SetBack {
+                edge,
+                vertex: None,
+                distance: mm(s),
+            })
+            .collect(),
+        ..scx_blend::BlendOptions::default()
+    };
+    let o = scx_blend::blend_open(&b, &[ask], &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(o.holes.len(), 1);
+    let edges = o.holes[0].edges.iter().map(|x| x.edge).collect();
+    (o.done.body, edges)
+}
+
+/// The corner patched G2, its sheet's ids checked kept; then the patch's face stitched onto
+/// the sheet, checked to be the same closed body.
+fn patched_then_stitched(size: [f64; 3], r: f64, setback: [f64; 3]) {
+    let doc = Document::default();
+    let (sheet, hole) = open_corner(size, r, setback);
+    let p = patch_loop(
+        &sheet,
+        &hole,
+        Continuity::G2,
+        &[],
+        0.0,
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    let body = &p.done.body;
+    assert!(open_edges(body).is_empty());
+    let h = &p.holes[0];
+    assert_eq!((h.fill, h.faces.len()), (Fill::Matched, 1));
+    // PF2024: the sheet's entities keep their ids; the patch's face is the one new face.
+    let ch = &p.done.changes;
+    for f in sheet.faces() {
+        assert!(body.face(f.id()).is_some(), "face {} lost", f.id());
+    }
+    for e in sheet.edges() {
+        assert!(body.edge(e.id()).is_some(), "edge {} lost", e.id());
+    }
+    for v in sheet.vertices() {
+        assert!(body.vertex(v.id()).is_some(), "vertex {} lost", v.id());
+    }
+    let made: Vec<FaceId> = ch.faces.created.iter().map(|c| c.0).collect();
+    assert_eq!(made, h.faces);
+    assert!(ch.faces.removed.is_empty() && ch.edges.removed.is_empty());
+    assert!(ch.edges.split.is_empty() && ch.edges.created.is_empty());
+    assert_eq!(body.faces().count(), sheet.faces().count() + 1);
+
+    // PF2025: the patch's face alone, stitched back onto the sheet.
+    let kept: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+    let face = scx_local::remove_faces(body, &kept, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(face.faces().count(), 1);
+    // A small budget: the joins keep the patch's own uses, so nothing is fitted again.
+    let st = stitch(
+        &[&sheet, &face],
+        Want::Closed,
+        &mut PlainCx::with_budget(1 << 22).cx(&doc),
+    )
+    .unwrap();
+    let s = &st.done.body;
+    assert_eq!(s.faces().count(), body.faces().count());
+    assert!(open_edges(s).is_empty());
+    assert_eq!(st.report.joined.len(), hole.len());
+    let clean =
+        scx_check::check(s, &mut PlainCx::new().cx(&doc), scx_check::Scope::Import).unwrap();
+    assert!(clean.list.is_empty(), "{clean:?}");
+    let (vs, vb) = (vol(s), vol(body));
+    assert!((vs - vb).abs() <= 1e-9 * vb, "{vs} {vb}");
+}
+
+/// SolidCraft's corner: 60 x 40 x 20, r 5, set back 7.5 (1.5 r).
+#[test]
+fn the_r5_corner_set_back_7_5_stitches_to_the_patched_body() {
+    patched_then_stitched([60.0, 40.0, 20.0], 5.0, [7.5; 3]);
+}
+
+/// The same corner set back 11 along its long edges and 8 up its short one.
+#[test]
+fn the_r5_corner_set_back_11_stitches_to_the_patched_body() {
+    patched_then_stitched([60.0, 40.0, 20.0], 5.0, [11.0, 11.0, 8.0]);
+}
+
+/// A 20 mm cube's corner, r 3, set back 4.5.
+#[test]
+fn the_r3_cube_corner_stitches_to_the_patched_body() {
+    patched_then_stitched([20.0, 20.0, 20.0], 3.0, [4.5; 3]);
+}
+
+/// Every edge of a 60 x 40 x 20 block rounded at 5, its eight corners set back 7.5 and left
+/// open, each patched G2; the eight patches' faces stitched back onto the sheet. The last
+/// patch's closing stitch refuses the volume sign undecided: eight 128 x 128 span patches
+/// pass the volume enclosure's cell cap (row PF2039).
+#[test]
+#[ignore = "PF2039"]
+fn eight_corners_patched_then_stitched() {
+    let doc = Document::default();
+    let b = scx_make::block(
+        &Frame::WORLD,
+        [60.0, 40.0, 20.0].map(mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let es: Vec<EdgeId> = b.edges().map(scx_brep::Edge::id).collect();
+    let ask = scx_blend::BlendAsk {
+        edges: es.clone(),
+        size: scx_blend::Size::Radius(mm(5.0)),
+        section: Section::Circle,
+    };
+    let opts = scx_blend::BlendOptions {
+        setbacks: es
+            .iter()
+            .map(|&edge| scx_blend::SetBack {
+                edge,
+                vertex: None,
+                distance: mm(7.5),
+            })
+            .collect(),
+        ..scx_blend::BlendOptions::default()
+    };
+    let o = scx_blend::blend_open(&b, &[ask], &opts, &mut PlainCx::new().cx(&doc)).unwrap();
+    assert_eq!(o.holes.len(), 8);
+    let sheet = o.done.body;
+    let mut body = sheet.clone();
+    for h in &o.holes {
+        let edges: Vec<EdgeId> = h.edges.iter().map(|x| x.edge).collect();
+        body = patch_loop(
+            &body,
+            &edges,
+            Continuity::G2,
+            &[],
+            0.0,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .done
+        .body;
+    }
+    assert!(open_edges(&body).is_empty());
+    let kept: Vec<FaceId> = sheet.faces().map(scx_brep::Face::id).collect();
+    let faces = scx_local::remove_faces(&body, &kept, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .done
+        .body;
+    assert_eq!(faces.faces().count(), 8);
+    let st = stitch(
+        &[&sheet, &faces],
+        Want::Closed,
+        &mut PlainCx::with_budget(1 << 24).cx(&doc),
+    )
+    .unwrap();
+    let s = &st.done.body;
+    assert_eq!(s.faces().count(), body.faces().count());
+    assert!(open_edges(s).is_empty());
+    let (vs, vb) = (vol(s), vol(&body));
+    assert!((vs - vb).abs() <= 1e-9 * vb, "{vs} {vb}");
+}

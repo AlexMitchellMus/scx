@@ -94,15 +94,22 @@ pub(super) fn fence(
     let o = frame.origin();
     let off = |q: scx_num::vector3d::Point3| (q - o).dot(n).abs() <= c.accuracy;
     let surface = match c.curve {
-        // a straight spline, as an import writes a line, is one (row PF898)
+        // a straight spline, as an import writes a line, is one (row PF898); so is a spline
+        // of higher degree whose control points lie on its chord to the edge's accuracy and
+        // run one way (a blend's rail on a plane, the iso line of its net: row PF2002), as
+        // the strong convex hull holds the curve within that of the chord
         Curve::Line(_) | Curve::Nurbs(_) => {
-            let l = c.curve.as_line()?;
-            let d = l.direction().normalized()?.as_vec();
-            if d.dot(n).abs() > ALONG || !off(l.origin()) {
+            let (o, d) = if let Some(l) = c.curve.as_line() {
+                (l.origin(), l.direction().normalized()?.as_vec())
+            } else {
+                let over = scx_num::extent1d::Extent1d::new(c.interval[0], c.interval[1])?;
+                c.curve.line_within(over, c.accuracy)?
+            };
+            if d.dot(n).abs() > ALONG || !off(o) {
                 return None;
             }
             // the plane through the line holding n: its normal is d x n
-            let f = Frame::new(l.origin(), d.cross(n), n)?;
+            let f = Frame::new(o, d.cross(n), n)?;
             Surface::Plane(Plane::new(f))
         }
         Curve::Circle(k) => {
