@@ -690,6 +690,16 @@ scx `area-blend-pf7-2` (PF1800 merged in) against solidcore 303f928276: user-mod
 
 **Follow-up:** a post-parity speed row for (1), to be filed by the coordinator.
 
+### SD194: #19680 run-on hole through an extruded spline's seam (PF1861, 12-06)
+
+The w = 0 run-on hole (`seam_strip_19680`), refused before PF1861, now builds at 2.63x the pin's
+op (instructions:u, op alone, best of 3): scx 5,137M against the pin's 1,955M. The field trace
+splits toward the rim span along the seam (`zeros::Cell::rim_settles`). The same part's w = 1e-5
+hole, whose route PF1861 does not change, is already 2.36x the pin (10,099M against 4,277M), so
+most of the cost is in the near-seam boolean, not the split.
+
+**Ideas left:** profile w = 1e-5 and w = 0 together, since they share the cost.
+
 ## Refused cases that cost more than before
 
 scx refuses these before and after the change named, and the refusal now takes longer. They are here
