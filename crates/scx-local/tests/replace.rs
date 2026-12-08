@@ -1394,6 +1394,44 @@ fn a_valley_top_over_a_boss_builds_to_its_closed_form() {
     assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
 }
 
+/// A valley top deep enough over the boss that its sides rise past the boss top on both
+/// sides of the boss: the cylinder of radius 12 along x through (., 10, 26.5), its lower half
+/// `z = 26.5 - sqrt(144 - s^2)` (s = y - 10), lowest 14.5 under the boss top's 15, and 15
+/// at `|s| = s_h = sqrt(144 - 11.5^2)` (3.43, inside the boss's 5). The wall's foot crosses
+/// its top rim four times: two lenses (the foot above the rim at `s > s_h` and `s < -s_h`),
+/// each cut along the valley's and the boss top's section `s = ±s_h`, and the wall comes
+/// apart into the two pieces between them, about `x = 14 ± 5` (each lens pinches the wall's
+/// band; the pin's one face per region). Truth: the block under the valley,
+/// `20 (20 * 26.5 - int_-10^10 sqrt(144 - s^2) ds)`, and the boss between the valley and 15,
+/// `int_-s_h^s_h 2 sqrt(25 - s^2) (15 - 26.5 + sqrt(144 - s^2)) ds` by Simpson (smooth on
+/// it). Beyond the pin, which refuses the valley top over a boss (docs/12
+/// `valley-top-over-boss-refused`).
+#[test]
+fn a_valley_top_past_a_boss_top_on_both_sides_cuts_two_lenses() {
+    let (b, top, _) = boss_under_a_tilted_top(0.0);
+    let (zc, r) = (26.5_f64, 12.0_f64);
+    let q = |s: f64| 0.5 * (s * (r * r - s * s).sqrt() + r * r * scx_num::fmath::asin(s / r));
+    let block = 20.0 * (20.0 * zc - (q(10.0) - q(-10.0)));
+    let sh = (r * r - (zc - 15.0) * (zc - 15.0)).sqrt();
+    let g = |s: f64| 2.0 * (25.0 - s * s).sqrt() * (15.0 - zc + (r * r - s * s).sqrt());
+    let n = 2000;
+    let ds = 2.0 * sh / f64::from(n);
+    let mut sum = g(-sh) + g(sh);
+    for i in 1..n {
+        let w = if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += w * g(-sh + ds * f64::from(i));
+    }
+    let truth = block + sum * ds / 3.0;
+    let fr = Frame::new(Point3::new(-5.0, 10.0, zc), Vec3::X, Vec3::Z).unwrap();
+    let valley = Surface::Cylinder(Cylinder::new(fr, mm(r), Sense::Forward).unwrap());
+    let done = replace(&b, &[(top, valley)]).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    // the block's six, the boss top, and the wall in two pieces
+    assert_eq!(done.body.faces().count(), 9);
+    let v = vol(&done.body);
+    assert!((v - truth).abs() <= 1e-9 * truth, "{v} vs {truth}");
+}
+
 /// PF1981, PF1998: at 20 degrees the plane rises past the boss top for y > 13.74, so the
 /// wall's foot curve crosses its top rim in the wall's uv. It was built as a Solid of 5562.718
 /// against the truth's 5563.788 (wrong), then refused as the pin's local operation refuses it

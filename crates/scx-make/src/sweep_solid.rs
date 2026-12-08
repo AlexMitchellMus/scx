@@ -364,8 +364,9 @@ pub enum SweepSolidUnsupported {
     /// Under a screw, a face the screw route does not take: not on a plane, sphere, cylinder,
     /// cone or torus; a cylinder, cone or torus whose characteristic is no plane (an axis not
     /// parallel to the screw's, or a cone or torus about a parallel one off it: the pin's
-    /// `ScrewOffAxis`); or a front piece with an edge other than a line or a circle about the
-    /// screw's axis, whose screw wall the union does not read yet (PF1917).
+    /// `ScrewOffAxis`); or a front piece with an edge other than a line, a level circle, or a
+    /// circle or ellipse whose plane the screw's lead outruns, whose screw wall the union does
+    /// not read yet (PF1917, PF2053).
     ScrewFace {
         /// The face.
         face: FaceId,

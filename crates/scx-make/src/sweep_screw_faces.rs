@@ -119,8 +119,11 @@ pub(crate) fn screw(body: &Brep, h: &Helical, cx: &mut Cx<'_>) -> Result<Swept, 
 /// (a level arc: `scx_surface`'s closed forms of a level or upright curve against a level
 /// circle's screw wall, and of a circle against an upright line's, PF1917; two pieces of one
 /// level line or circle, as a characteristic cut leaves on a rim two front pieces share,
-/// meet in `scx_ssi`'s closed form, PF1939); a seam stands no wall. The wall of any other
-/// curve is refused up front, before anything is built.
+/// meet in `scx_ssi`'s closed form, PF1939), or any other circle or ellipse whose plane the
+/// lead outruns (`scx_surface::screw_outruns_lean`: its wall meets its plane only on it, so the
+/// union reads the conic, the rest of its conic and the upright lines' walls against it by
+/// closed forms, PF2053: the slanted rod's elliptic rim); a seam stands no wall. The wall of
+/// any other curve is refused up front, before anything is built.
 ///
 /// # Errors
 ///
@@ -144,7 +147,11 @@ fn read(face: Face<'_>, h: &Helical) -> Result<(), SweepSolidError> {
                 EdgeShape::Curve {
                     curve: Curve::Circle(c),
                     ..
-                } => about(c.frame(), h).is_some(),
+                } if about(c.frame(), h).is_some() => true,
+                EdgeShape::Curve {
+                    curve: c @ (Curve::Circle(_) | Curve::Ellipse(_)),
+                    interval,
+                } => scx_surface::screw_outruns_lean(c, interval, h.origin, h.axis, h.per_radian),
                 EdgeShape::Curve { .. } => false,
             }
     });

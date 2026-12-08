@@ -284,6 +284,18 @@ impl Curve2 {
                 let d = l.direction();
                 Line2::new(l.origin() - d * by, d * k).ok().map(Self::Line)
             }
+            // A single arc's line keeps its middle's parameter, which only `on_arc` takes;
+            // its other coordinate is constant.
+            Self::AngleLine(l) if k == 1.0 && l.arcs().is_mobius() => AngleLine2::on_arc(
+                l.arcs(),
+                l.offset(),
+                l.axis(),
+                l.start() - l.sense().sign() * by,
+                l.sense(),
+                l.other(),
+            )
+            .ok()
+            .map(Self::AngleLine),
             Self::AngleLine(l) if k == 1.0 => AngleLine2::new(
                 l.arcs(),
                 l.axis(),
@@ -375,6 +387,29 @@ mod tests {
 
     fn analytic(c: &Curve) -> bool {
         !matches!(c, Curve::Nurbs(_))
+    }
+
+    /// A single arc's angle line on a shifted parameter keeps its arc and its middle's
+    /// parameter: the same points, `t` moved by the shift (PF2028; a rebuild through
+    /// `AngleLine2::new` refused it).
+    #[test]
+    fn a_single_arc_line_is_reparametrized() {
+        let one = crate::arcs::Arcs::mobius(1.4).unwrap();
+        for axis in [crate::AngleAxis::U, crate::AngleAxis::V] {
+            for sense in [Sense::Forward, Sense::Reversed] {
+                let l = AngleLine2::on_arc(one, 0.7, axis, -0.3, sense, 2.5).unwrap();
+                let c = Curve2::AngleLine(l);
+                let by = 0.25;
+                let r = c.reparametrized(ParamShift::new(by)).unwrap();
+                for t in [-0.5, -0.1, 0.0, 0.2, 0.6] {
+                    let (p, q) = (c.point(t), r.point(t + by));
+                    assert!(
+                        (p - q).length() <= 4.0 * EPS,
+                        "{axis:?} {sense:?} {t}: {p:?} {q:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
