@@ -7,3 +7,15 @@ cylinder of radius 10 and height 20 standing on the origin (`make_cylinder`) les
 15 at z = 11 and 23 at z = 23, degree 2, capped. The loft's side is a rational spline; the
 cut leaves a lens on it off the cylinder's top rim, its material outside.
 These files are read by `t_offset_inputs`. Do not edit.
+
+`oval_nurbs_lens.json.gz` (ledger-offset-42), made the same way: the cylinder of radius 10 and
+height 40 standing on the origin, less the half-space above the plane through (-10, 0, 20)
+tilted 20 degrees about y (a box turned about that point), less the same degree-2 loft as
+`nurbs_lens`. The cut leaves a lens on the loft's spline off the slanted top's rim (its
+neighbours meet in an ellipse), its material outside.
+
+`donut_ball_notch.json.gz` and `donut_cyl_notch.json.gz` (ledger-offset-42): the torus of major
+radius 20 and minor radius 5 about z less the half-space above z = 3 (a sharp rim where the
+flat top meets the torus), notched on that rim by the ball of radius 2 about (24, 0, 3), or by
+the cylinder of radius 2 along y through (24, 0, 3): a lens whose neighbours are a plane and a
+torus.
