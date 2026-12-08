@@ -62312,6 +62312,40 @@ Stacked on ledger-surface-2 slice 4 (area-ledger-surface2-4, held for PF2061): i
 - Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 
+## check-rig port slice 1 as built (12-06): PF2058, the rig checks results as SolidCraft does
+
+SolidCraft refuses a feature whose result fails `scx_check::check` at `Scope::Full`, read by
+the swap's rule (definite finding fails; undecided, out of budget, or a non-manifold vertex
+alone passes with a warning). The rig (`t_rig`) ran no check, and most tests run
+`scx_check::contract`, which skips the curve, trim and surface shape tests.
+
+- `scx_rig::check` (new): `verdict` (`Scope::Full`, read by that rule) and `kind` (a
+  finding's kind with no entity: `CurveShape:InnerPoles`, `SurfaceFlaw:DegenerateRow`, ...).
+  Library code, so SolidCraft's adapter can read results the same way.
+- `t_rig`: one site, `checked`, runs on each of the case's result bodies a call made (not
+  intermediates, not bodies left as recorded), under `CHECK_BUDGET` 2^24. A failing result
+  lands the whole-case line `check-fails #<i> <op> <kinds> <row>[ operand-fails]`, ranked
+  between differs and refused; `CHECK_ROWS` names the row for each op and kinds.
+  `operand-fails` says an operand of the call fails a check of a same kind too (the pin's
+  inherited-check exemption is SolidCraft's, not modelled here). stderr's `rig: checks`
+  line is the census. The stability test does not check.
+- `rig_check_slow.txt`: 124 cases whose result check took 10 s or more (PF2126) or did not
+  finish in 12 minutes (PF2125: every-hole-top-rim-r1-curvature,
+  cov-patch-g1-fills-a-240-deg-window-in-a-cylinder, g4-blend-curve-meets-planes) are not
+  checked unless `SCX_RIG_SLOW=1` or `SCX_RIG_ONLY` names them. The check's budget does not
+  bound its time: no check ran out even at 2^24 units (per-part shares turn undecided), and
+  checks ran 400-700 s (PF2125).
+- Census (1031 result checks, before the slow list): 863 clean, 149 warned, 19 fail.
+  Failing: blend_dropping CurveShape:Kink x10 (18823 family, PF2117); boolean
+  CurveShape:StartPoles+TrimShape:Sharp x2 (threads 017, 027, PF2118); boolean
+  CurveShape:InnerPoles (05-holes 008, PF2054); boolean EdgesWithinCoincidence (307,
+  PF2119); blend_dropping VerticesWithinCoincidence (16654 drum rim, PF2120);
+  SurfaceFlaw:SidesOverlap (14283, PF2121); SurfaceFlaw:NearlySingular (22151, PF2122);
+  loft SurfaceFlaw:DegenerateRow (04-spline 007, PF2123); loft FacesCross+RadialOrder
+  (2570, PF2124). All blessed as check-fails lines.
+- Tests: scx-rig `check::tests` (kinds, verdict reading), `a_square_prism_passes_solidcraft_s_check_clean`.
+- retries: none. slow-downs: the rig test gains the checks (CI time in the slice report).
+  sampled: none. solidcore bugs: none. pin-shape: none.
 ## ledger-sweep-14 slice 2 as built (12-08, area-ledger-sweep14-2): a cone's wall slid aslant
 
 - **A cone against the extrusion of its own rim** (`scx_ssi::analytic::oblique::own_circle`, now Cylinder or Cone; `cone_axis`). A rim circle of radius `R` square to the cone's axis, extruded along `E` (`w` across the axis, `e_z` along it, slope `kappa`), meets the cone in the rim itself and a second plane conic: `t = 2R (kappa e_z - c . w) / D` with `D = |w|^2 - kappa^2 e_z^2`, centre `o + (2 R kappa e_z / D) E`, semi-diameters `(2 R |w| / D) E - R w^` and `R (z x w^)`. The two cross at the silhouette, `cos phi = kappa e_z / |w|`. Where `D` is zero or the slide has no silhouette (`|kappa e_z / |w|| >= 1`) the arm gives no answer and the old dispatch runs. The cylinder branch is unchanged (bit-identical: `kappa = 0`). Dispatch: a new `(Procedural, Cone)` arm in `analytic::mod`, falling back to `coaxial` as before.
