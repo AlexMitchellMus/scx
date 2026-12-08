@@ -5735,6 +5735,9 @@ fn once_routed(
             chain,
             &got,
         )?;
+        for owed in got.iter().filter_map(BlendFace::net_retried) {
+            cx.scratch.owe(owed, None);
+        }
         all.push(got);
         blends_of.push(blends);
     }

@@ -534,3 +534,48 @@ fn a_touching_pair_over_whole_surfaces_gives_the_circle_and_the_loop() {
         }
     }
 }
+
+/// Row PF2206: the touching pair's loop as its nodes see it (`general::touching_loop`): the
+/// two nodes, the lead's axis, the way out from the tube's axis and `1 / (4 R)`; every
+/// vertex of a crossing branch stands towards the tube's axis by exactly that times the
+/// square of its run along the lead (`z = y^2 / 40`), and the pair in either order reads the
+/// same loop. A lead a hair off the tangent is no touching pair.
+#[test]
+fn a_touching_pairs_loop_is_a_parabola_seen_from_its_nodes() {
+    let (lead, tube) = (lead(), lead_tube());
+    let Some(l) = scx_ssi::general::touching_loop(&lead.0, &tube.0) else {
+        panic!("a touching pair")
+    };
+    assert_eq!(scx_ssi::general::touching_loop(&tube.0, &lead.0), Some(l));
+    let has = |q: Point3| l.nodes.iter().any(|n| (*n - q).length() <= 1e-12);
+    assert!(
+        has(Point3::new(22.0, 0.0, 0.0)) && has(Point3::new(18.0, 0.0, 0.0)),
+        "{l:?}"
+    );
+    assert!(l.axis.cross(Vec3::Y).length() <= 1e-15, "{l:?}");
+    assert!((l.out + Vec3::Z).length() <= 1e-15, "{l:?}");
+    assert_eq!(l.coefficient, 0.025);
+    let t = traced_pair(&lead, &tube, 1e-5);
+    let mut seen = 0;
+    for b in &t.branches {
+        if matches!(b.certificate.curve, CurveBound::ToSurfaces(_)) {
+            continue;
+        }
+        for w in b.curve.knots().windows(2) {
+            let p = b.curve.point(w[0], scx_nurbs::Approach::Above).unwrap();
+            assert!((p[2] - l.coefficient * p[1] * p[1]).abs() <= 1e-12, "{p:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 2);
+    let off = Cylinder::new(
+        Frame::new(Point3::new(20.0, -10.0, 1e-9), Vec3::Y, -Vec3::X).unwrap(),
+        Length::from_mm(2.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    assert_eq!(
+        scx_ssi::general::touching_loop(&Surface::Cylinder(off), &tube.0),
+        None
+    );
+}

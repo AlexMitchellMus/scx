@@ -195,7 +195,7 @@ fn span_rows(
     r: &Revolved,
     section: &[(Point2, f64)],
     arc: [(f64, f64, f64); 3],
-) -> ([Vec<Hom<f64>>; 4], f64) {
+) -> (Vec<Vec<Hom<f64>>>, f64) {
     let g = gamma(OPS);
     let mut d_x = 0.0_f64;
     let mut d_w = 0.0_f64;
@@ -231,7 +231,7 @@ fn span_rows(
             })
             .collect()
     };
-    let rows = [h0.clone(), mix(h0, h1), mix(h2, h1), h2.clone()];
+    let rows = vec![h0.clone(), mix(h0, h1), mix(h2, h1), h2.clone()];
     // the elevated rows' weights are convex combinations of the quadratic's: no less
     let bound = (d_x + reach * d_w) / least;
     (rows, bound)

@@ -35,8 +35,22 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
-/// The largest turn of the tangent over one step, in radians.
-const TURN: f64 = 0.1;
+/// The largest turn of the tangent over one step, in radians: 0.9 degree, so that the chord
+/// before a state and the one after it ([`CHORD_COS`]) can always be brought within it by a
+/// shorter step (it was 0.1, PF2117).
+const TURN: f64 = 0.015_707_963_267_948_967;
+
+/// The most a chord closing on a tangent end may leave the march's tangent ([`close`]), in
+/// radians: the step's old bound, kept there, where the surfaces' normals close up.
+const CLOSE_TURN: f64 = 0.1;
+
+/// The least cosine between a marched step's chord and the one before it (0.9 degree). The
+/// rib is a polyline, so each inner state is a corner, and Full's check fails a corner over
+/// one degree (`AssertValid` test 8, [`scx_curve::COSINE_TOL`]; PF2117): a short rib of a
+/// small radius, whose step [`march`] caps at an eighth of its chord before the sag binds,
+/// turned 1.17 degrees at each state. The tenth of a degree short of the check keeps its
+/// enclosure of the corner off the bound.
+const CHORD_COS: f64 = 0.999_876_632_481_660_6;
 
 /// How many chords long the march may run before it is taken to be on another piece.
 const LONG: f64 = 8.0;
@@ -1352,7 +1366,7 @@ const CLOSE_PIECES: f64 = 16.0;
 
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), and the
-/// chord must leave `cur` within [`TURN`] of the march's tangent `t`. It is cut into
+/// chord must leave `cur` within [`CLOSE_TURN`] of the march's tangent `t`. It is cut into
 /// `pieces` equal pieces, checked once ([`close_in`]).
 /// Returns the states after `cur` to the end, each with its largest distance.
 fn close(
@@ -1364,7 +1378,7 @@ fn close(
 ) -> Option<Vec<(State, f64)>> {
     let c = last.p - cur.p;
     let d = c.length();
-    if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(TURN) {
+    if d.is_nan() || d <= 0.0 || c.dot(t) <= d * fmath::cos(CLOSE_TURN) {
         return None;
     }
     let (ua, a) = pair.foot(0, cur.uv[0], last.p)?;
@@ -1482,6 +1496,14 @@ fn march(
         retried: false,
     };
     let mut run = 0.0;
+    // the last chord's direction, for [`CHORD_COS`]
+    let mut was: Option<Vec3> = None;
+    let bends = |was: Option<Vec3>, a: Point3, b: Point3| {
+        was.is_some_and(|w| {
+            let d = b - a;
+            w.dot(d).partial_cmp(&(CHORD_COS * d.length())) != Some(std::cmp::Ordering::Greater)
+        })
+    };
     loop {
         budget.charge(1)?;
         stop.check()?;
@@ -1513,6 +1535,7 @@ fn march(
                 ((st.p - last.p).length() <= tol).then_some(st)
             })();
             if t.dot(tl) > fmath::cos(TURN)
+                && !bends(was, cur.p, last.p)
                 && let Some(end) = landed
                 && let Some(c) = pair.chord(&cur, &end, t)
             {
@@ -1530,7 +1553,9 @@ fn march(
             let st = pair.correct(guess, cur.p + t * h, t)?;
             let tn = st.tangent(t)?;
             let step = (st.p - cur.p).length();
-            if !(t.dot(tn) > fmath::cos(TURN) && step <= 2.0 * h && step > 0.25 * h) {
+            if !(t.dot(tn) > fmath::cos(TURN) && step <= 2.0 * h && step > 0.25 * h)
+                || bends(was, cur.p, st.p)
+            {
                 return None;
             }
             let c = pair.chord(&cur, &st, t)?;
@@ -1540,7 +1565,11 @@ fn march(
             Some((st, tn, c))
         })();
         if let Some((st, tn, c)) = next {
-            run += (st.p - cur.p).length();
+            // perf: a step turning more than CHORD_COS allows is halved (PF2117), so a rib of
+            // small radius takes more steps
+            let d = st.p - cur.p;
+            was = (d.length() > 0.0).then(|| d / d.length());
+            run += d.length();
             rib.push(st, c.on, c.gap);
             cur = st;
             t = tn;
@@ -1802,6 +1831,53 @@ mod tests {
             let q = a.point(Point2::new(uv[0], uv[1]));
             assert!((q - Point3::new(p[0], p[1], p[2])).length() <= 1e-9);
         }
+    }
+
+    /// A short rib round a small radius (PF2117: a half torus's notched rim, its side ribs
+    /// 0.014 mm long round 0.084 mm) turns sixteen degrees in about as many chords as its step
+    /// cap allows: every corner of the polyline stays within Full's one degree (test 8).
+    #[test]
+    fn a_short_rib_round_a_small_radius_turns_under_a_degree_at_each_corner() {
+        // a tolerance at which the sag lets the steps reach the cap (old: a 1.257 degree corner)
+        let (r, tol) = (0.084, 1e-5);
+        let a = cylinder(r);
+        let b = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, -0.5, 1.0));
+        let at = |deg: f64| {
+            let (s, c) = fmath::sin_cos(deg.to_radians());
+            Point3::new(r * c, r * s, 0.5 * r * s)
+        };
+        let ends = [feet(&a, &b, at(-8.0)), feet(&a, &b, at(8.0))];
+        let mut budget = Budget::new(1_000_000);
+        let m = between(
+            &a,
+            &b,
+            [None, None],
+            ends,
+            tol,
+            1e-6,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap();
+        let Curve::Nurbs(c) = &m.curve else {
+            panic!("a polyline")
+        };
+        let pts: Vec<Point3> = c
+            .points()
+            .iter()
+            .map(|v| Point3::new(v[0], v[1], v[2]))
+            .collect();
+        assert!(pts.len() > 9, "{} states", pts.len());
+        for w in pts.windows(3) {
+            let (d0, d1) = (w[1] - w[0], w[2] - w[1]);
+            let cos = d0.dot(d1) / (d0.length() * d1.length());
+            assert!(
+                cos > scx_curve::COSINE_TOL,
+                "a corner of {:.3} degrees",
+                fmath::acos(cos).to_degrees()
+            );
+        }
+        assert!(m.gap <= tol);
     }
 
     /// Quartics that are nothing at both ends, read at [`READ`]: the figure is at least the

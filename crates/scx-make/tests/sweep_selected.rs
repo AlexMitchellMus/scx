@@ -630,8 +630,8 @@ fn a_curved_face_slid_across_its_axis_is_cut_on_its_silhouette() {
 }
 
 /// Curved faces not slid yet, by name: a cylinder's wall slid along its axis (the slide runs
-/// along it), and a torus slid aslant or square to its axis (no one tool cuts it into
-/// pieces each line along the slide meets once).
+/// along it), and a torus slid aslant (no tool cuts it into pieces each line along the slide
+/// meets once).
 #[test]
 fn a_curved_face_slid_not_one_way_is_named() {
     let (c, side) = frustum([5.0, 5.0]);
@@ -646,12 +646,11 @@ fn a_curved_face_slid_not_one_way_is_named() {
     let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let t = torus(&frame, Length::from_mm(10.0), Length::from_mm(2.0), &mut cx).unwrap();
     let ring = t.faces.face;
-    for v in [Vec3::new(1.0, 0.0, 5.0), Vec3::new(5.0, 0.0, 0.0)] {
-        assert_eq!(
-            unsupported(run(&t.body, &faces(&[ring]), &Motion::Translate(v))),
-            SweepSolidUnsupported::Surface { face: ring }
-        );
-    }
+    let aslant = Motion::Translate(Vec3::new(1.0, 0.0, 5.0));
+    assert_eq!(
+        unsupported(run(&t.body, &faces(&[ring]), &aslant)),
+        SweepSolidUnsupported::Surface { face: ring }
+    );
 }
 
 /// Asserts that every finding of the Full check of a cellular sweep is `NotSolid`.
@@ -694,6 +693,91 @@ fn a_torus_slid_along_its_axis_is_cut_on_its_equators() {
             2.0 * PI * PI * 10.0 * 4.0 + 4.0 * PI * 10.0 * 2.0 * h.abs(),
         );
     }
+}
+
+/// A ring torus (`R = 10`, `r = 2`) slid square to its axis by `h` both ways across it: the
+/// face is cut on the meridian plane square to the slide and on the cylinder of radius `R`
+/// (the top and bottom circles), and each of the four parts (met once by each line along
+/// the slide) sweeps its own solid.
+///
+/// Truth: a line along x at height `z` and offset `y` meets the torus where `R - s <= rho <=
+/// R + s`, `s = sqrt(r^2 - z^2)`: in one segment where `|y| >= a = R - s`, which the slide
+/// lengthens by `|h|`, and in two segments a gap `2 sqrt(a^2 - y^2)` apart where `|y| < a`,
+/// which it lengthens by `|h| + min(|h|, gap)`. So the union is the torus, `2 pi^2 R r^2`,
+/// plus `|h|` times the shadow, `4 R r + pi r^2`, plus `int I(s) dz` with `I = int min(|h|,
+/// gap) dy = |h| y0 + pi a^2 - 2 a^2 asin(y0 / a)`, `y0 = sqrt(max(0, a^2 - h^2 / 4))`,
+/// taken over `z = r sin t` by Gauss-Legendre.
+fn torus_slid_square(h: f64) -> (Brep, FaceId, f64) {
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let (big_r, r) = (10.0, 2.0);
+    let t = torus(&frame, Length::from_mm(big_r), Length::from_mm(r), &mut cx).unwrap();
+    let l = h.abs();
+    let gap = |t: f64| {
+        let s = r * scx_num::fmath::cos(t);
+        let a = big_r - s;
+        let y0 = (a * a - l * l / 4.0).max(0.0).sqrt();
+        (l * y0 + PI * a * a - 2.0 * a * a * scx_num::fmath::asin(y0 / a)) * s
+    };
+    let want = 2.0 * PI * PI * big_r * r * r
+        + l * (4.0 * big_r * r + PI * r * r)
+        + gauss(gap, -FRAC_PI_2, FRAC_PI_2, 64);
+    (t.body, t.faces.face, want)
+}
+
+/// [`torus_slid_square`] past the hole (`h = 30`): the four parts' solids meet the closed
+/// form. The Full check of the result runs in the slow tier
+/// ([`a_torus_slid_square_to_its_axis_checks_clean`]).
+#[test]
+fn a_torus_slid_square_to_its_axis_is_cut_into_four() {
+    let (body, ring, want) = torus_slid_square(30.0);
+    let slide = Motion::Translate(Vec3::new(30.0, 0.0, 0.0));
+    let doc = doc();
+    let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = sweep_selected(&body, &faces(&[ring]), &slide, &mut cx).unwrap();
+    // The ring face is cut into its four parts (split), never removed.
+    assert!(done.body.face(ring).is_some());
+    assert!(!done.changes().faces.removed.contains(&ring));
+    close(volume(&done.into_body()), want);
+}
+
+/// [`torus_slid_square`] both ways (`h = 30`, `-26`) through the Full check: every finding
+/// is a face between two solid cells, the pieces' contacts at the top and bottom circles'
+/// points over the slide held at those vertices (row `PF2206`). About 30 s an `h`.
+#[test]
+#[ignore = "Full check of the slid torus, 30 s an h: CI's slow tier"]
+fn a_torus_slid_square_to_its_axis_checks_clean() {
+    for h in [30.0_f64, -26.0] {
+        let (body, ring, want) = torus_slid_square(h);
+        let (out, _) = run_cut(
+            &body,
+            &faces(&[ring]),
+            &Motion::Translate(Vec3::new(h, 0.0, 0.0)),
+        );
+        close(volume(&out), want);
+    }
+}
+
+/// [`torus_slid_square`] by less than the hole (`h = 5`): the parts' solids overlap in two
+/// tori of one size side by side, whose union the boolean refuses at their tangent nodes
+/// (row `PF2246`): named, not built.
+#[test]
+fn a_torus_slid_square_by_less_than_its_hole_is_named() {
+    let (body, ring, _) = torus_slid_square(5.0);
+    let slide = Motion::Translate(Vec3::new(5.0, 0.0, 0.0));
+    let r = run(&body, &faces(&[ring]), &slide);
+    assert!(
+        matches!(
+            r,
+            Err(SweepSolidError::Boolean(scx_boolean::BooleanError::Defect(
+                scx_boolean::BooleanDefect::UndecidedSpan { .. }
+            )))
+        ),
+        "{r:?}"
+    );
 }
 
 /// The upper half of a ring torus's tube (`R = 10`, `r = 2`, over the plane annulus `y = 0`,

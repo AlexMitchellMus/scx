@@ -370,10 +370,11 @@ fn normals(face: Face<'_>) -> Result<(Vec3, Option<Vec3>), SweepSolidError> {
 enum Across {
     /// One way over the whole face: `+1` towards its front, `-1` away.
     Way(f64),
-    /// Both ways: the face is cut on this plane, its characteristic under the slide (where
-    /// `n . v` changes sign, `sweep_envelope`'s `characteristic`), and each piece crosses
-    /// one way.
-    Cut(Surface),
+    /// Both ways: the face is cut on these surfaces, its characteristic under the slide
+    /// (where `n . v` changes sign, `sweep_envelope`'s `characteristic`: one plane, or for
+    /// a torus slid square to its axis a plane and a cylinder), and each piece crosses one
+    /// way.
+    Cut(Vec<Surface>),
 }
 
 /// The refusals of a face, before anything is built, and for a curved face slid how it
@@ -465,7 +466,7 @@ fn check_face(
                 for u in face.uses() {
                     wall(u.edge(), origin, axis, zone)?;
                 }
-                return Ok(cut.map(Across::Cut));
+                return Ok(cut.map(|plane| Across::Cut(vec![plane])));
             }
         }
     }
@@ -583,8 +584,8 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
 ///
 /// # Errors
 ///
-/// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus slid other than
-/// along its axis, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
+/// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus slid aslant, a
+/// NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
 /// for one with a pole (a collapsed edge) that is not proved to cross one way, or for one not
 /// proved to cross one way and with no characteristic (a cylinder slid along its axis, which
 /// slides along itself).
@@ -595,19 +596,32 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
 /// plane), so a face where `v . n` keeps one sign lies on one side of that plane, and each
 /// half of the torus is a graph over the annulus `R - r <= rho <= R + r` (height
 /// `sqrt(r^2 - (rho - R)^2)`), met once by a line along the axis. Its characteristic is the
-/// equators' plane (the pin's `characteristic` of a torus slid along its axis). A torus slid
-/// otherwise stays [`SweepSolidUnsupported::Surface`]: square to its axis it is cut on two
-/// tools (a plane and a cylinder), aslant on none (`sweep_envelope::torus_slides_aslant`).
+/// equators' plane (the pin's `characteristic` of a torus slid along its axis).
+///
+/// **A torus slid square to its axis**, along `x` in its frame: at the angles `u` about the
+/// axis and `v` about the tube, `n = cos v (cos u, sin u, 0) + sin v z`, so `n . x =
+/// cos u cos v` changes sign on the meridian plane through the axis square to `x` (`cos u =
+/// 0`) and on the top and bottom circles (`cos v = 0`, on the cylinder of radius `R` about
+/// the axis): the pin's two tools. A face where `v . n` keeps one sign lies in one of the
+/// four parts these part the torus into (outer or inner half, `x` either sign), and a line
+/// along `x` at height `h` and offset `y` meets each part once, at `rho = R +- sqrt(r^2 -
+/// h^2)` and `x = +- sqrt(rho^2 - y^2)` (the pin's `prism_embeds` for a slid torus piece).
+/// A torus slid aslant stays [`SweepSolidUnsupported::Surface`]: its silhouette is a curve
+/// of degree eight, which no tool cuts (`sweep_envelope::torus_slides_aslant`), and a face
+/// that it crosses one way is not proved met once by each line.
 fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across, SweepSolidError> {
     let id = face.id();
-    // A torus slid along its axis: the plane of its equators.
-    let equators = match face.surface() {
-        Surface::Torus(t) if v.cross(t.frame().z().as_vec()).length() <= zone => {
-            Some(Surface::Plane(Plane::new(*t.frame())))
+    // A torus slid along or square to its axis: its characteristic's tools.
+    let speed = v.length();
+    let torus = match face.surface() {
+        Surface::Torus(_) => {
+            let d = v * (1.0 / speed);
+            (!crate::sweep_envelope::torus_slides_aslant(face.surface(), d))
+                .then(|| crate::sweep_envelope::characteristic(face.surface(), d))
         }
         _ => None,
     };
-    if equators.is_none()
+    if torus.is_none()
         && !matches!(
             face.surface(),
             Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
@@ -632,19 +646,18 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         .normal_angle_over(uv, v, &mut outside, &mut cx.budget(), cx.stop)
         .map_err(MakeError::from)?
         .ok_or_else(unproved)?;
-    let speed = v.length();
     if speed * fmath::cos(hi) > zone {
         Ok(Across::Way(1.0))
     } else if speed * fmath::cos(lo) < -zone {
         Ok(Across::Way(-1.0))
     } else if poled {
         Err(unproved())
-    } else if let Some(plane) = equators {
-        Ok(Across::Cut(plane))
+    } else if let Some(tools) = torus {
+        Ok(Across::Cut(tools))
     } else {
         let d = v * (1.0 / speed);
         crate::sweep_envelope::characteristic_one(face.surface(), d)
-            .map(Across::Cut)
+            .map(|plane| Across::Cut(vec![plane]))
             .ok_or_else(unproved)
     }
 }
@@ -2025,7 +2038,7 @@ fn face_piece(
     match step {
         Move::Slide(v) => match across {
             Some(Across::Way(sign)) => Ok(vec![moved_piece(face, step, sign, cx)?]),
-            Some(Across::Cut(plane)) => cut_pieces(body, face, step, &plane, cx),
+            Some(Across::Cut(tools)) => cut_pieces(body, face, step, &tools, cx),
             None => Ok(vec![prism(face, v, cx)?.ok_or(
                 SweepSolidError::Defect {
                     why: "a checked face's prism is flat",
@@ -2037,8 +2050,8 @@ fn face_piece(
             axis,
             angle,
         } => {
-            if let Some(Across::Cut(plane)) = across {
-                return cut_pieces(body, face, step, &plane, cx);
+            if let Some(Across::Cut(tools)) = across {
+                return cut_pieces(body, face, step, &tools, cx);
             }
             let (n, _) = normals(face)?;
             let zone = cx.doc.resolution().zone().mm();
@@ -2077,7 +2090,7 @@ fn face_piece(
 
 /// The solids of a face of `body` that the move carries across itself both ways: a curved
 /// face slid ([`slid_across`]) or a planar face turned about an axis off its plane
-/// ([`straddled`]). The face is cut on `plane` (in a copy of `body`), where the move changes
+/// ([`straddled`]). The face is cut on `tools` (in a copy of `body`), where the move changes
 /// way: its characteristic under a slide (where `n . v` changes sign), the plane through the
 /// axis where the crossing rate `f` changes sign under a turn. Each patch of pieces moving one
 /// way then sweeps the solid between it and its moved copy ([`moved_patch`]); the patches'
@@ -2102,7 +2115,7 @@ fn cut_pieces(
     body: &Brep,
     face: Face<'_>,
     step: Move,
-    plane: &Surface,
+    tools: &[Surface],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Brep>, SweepSolidError> {
     let id = face.id();
@@ -2110,7 +2123,8 @@ fn cut_pieces(
         Move::Slide(_) => SweepSolidUnsupported::CurvedSlide { face: id },
         Move::Turn { .. } => SweepSolidUnsupported::OffMeridian { face: id },
     };
-    let cut = split_faces(body, &[id], &[Tool::Surface(plane)], cx)?;
+    let tools: Vec<Tool<'_>> = tools.iter().map(Tool::Surface).collect();
+    let cut = split_faces(body, &[id], &tools, cx)?;
     let ids = cut
         .changes
         .faces
