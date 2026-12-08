@@ -2764,6 +2764,7 @@ fn executive_fixture_run(c: &serde_json::Value, truth: Option<f64>) -> R<Out> {
                 rebuild,
                 reach: None,
                 body,
+                loops: Vec::new(),
             }
         } else {
             let ix: Vec<usize> = if kind == "loops" {
