@@ -67,8 +67,10 @@ use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::CompatibleCurves;
 use scx_nurbs::fit::End as Held;
+use scx_nurbs::fit::averaging_repeated;
 use scx_nurbs_surface::fit::Edge;
-use scx_nurbs_surface::skin::{Skin, Skinned, skin};
+use scx_nurbs_surface::fit::SurfaceFitError;
+use scx_nurbs_surface::skin::{Skin, SkinError, Skinned, skin, skin_open_on};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
@@ -86,8 +88,13 @@ use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
 use crate::sweep::rail::Rail;
 
-/// The highest degree of a skin across its sections.
+/// The highest degree of a skin across its sections, but for a square end of order 3 (degree
+/// `SQUARE_MOST_ORDER + 1`).
 pub(super) const MAX_DEGREE: usize = 3;
+
+/// The most derivatives across its section a [`LoftEnd::Square`] fixes: G3 (the pin's
+/// `SQUARE_MOST_ORDER`).
+pub const SQUARE_MOST_ORDER: usize = 3;
 
 /// How a loft leaves an end section.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -96,10 +103,16 @@ pub enum LoftEnd {
     #[default]
     Free,
     /// Square to the section's plane, with this weight on the boundary derivative (a finite
-    /// number above 0; 1 is the pin's plain square end).
+    /// number above 0; 1 is the pin's plain square end). `order` is how many derivatives across
+    /// the section it fixes (#27501): 1 the direction alone, tangent (G1) to the section's prism
+    /// square to its plane (an extrusion of it); 2 also no bend across the section, curvature
+    /// continuous (G2) with that prism; 3 also no change of that bend (G3). Orders past 1 make
+    /// the skin of degree 3 (order 2) or 4 (order 3) across the sections.
     Square {
         /// The weight.
         weight: f64,
+        /// The derivatives across the section fixed, 1 to [`SQUARE_MOST_ORDER`].
+        order: usize,
     },
     /// The free loft's derivative across the section turned and scaled ([`Leave`]). With
     /// either end a leave that is not the default, both ends are conditioned (a free end as
@@ -471,13 +484,16 @@ impl Plan {
         stop: &Stop,
     ) -> Result<Self, LoftError> {
         for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
-            if let LoftEnd::Square { weight } = e
-                && !(weight.is_finite() && weight > 0.0)
-            {
-                return Err(LoftError::Refused(LoftRefusal::Weight {
-                    end,
-                    value: weight,
-                }));
+            if let LoftEnd::Square { weight, order } = e {
+                if !(weight.is_finite() && weight > 0.0) {
+                    return Err(LoftError::Refused(LoftRefusal::Weight {
+                        end,
+                        value: weight,
+                    }));
+                }
+                if !(1..=SQUARE_MOST_ORDER).contains(&order) {
+                    return Err(LoftError::Refused(LoftRefusal::Order { end, order }));
+                }
             }
         }
         leave::leaves_of(ends)?;
@@ -727,11 +743,10 @@ fn skin_between(
     res: f64,
 ) -> Result<Skinned<3>, LoftError> {
     let count = wires.count();
-    let squares = ends
-        .iter()
-        .filter(|e| matches!(e, LoftEnd::Square { .. }))
-        .count();
-    let degree = (count + squares).saturating_sub(1).min(MAX_DEGREE);
+    let orders = ends.map(|e| match e {
+        LoftEnd::Square { order, .. } => order,
+        _ => 0,
+    });
     let last = count.saturating_sub(1);
     let start = held(End::Start, placed, ends, wires, v, [0, 1], res)?;
     let end = held(
@@ -743,7 +758,23 @@ fn skin_between(
         [last, last.saturating_sub(1)],
         res,
     )?;
-    Ok(skin(wires, v, degree, &Skin::Open { start, end })?)
+    // A tangent alone at each end is the skin as it always was; a higher order fixes the
+    // derivatives past the first too, on the pin's knots with each end's parameter repeated
+    // once per derivative, of degree `max(3, order + 1)` (`skin_through_hermite`).
+    let [o0, o1] = orders;
+    if o0.max(o1) <= 1 {
+        let squares = o0 + o1;
+        let degree = (count + squares).saturating_sub(1).min(MAX_DEGREE);
+        return Ok(skin(wires, v, degree, &Skin::Open { start, end })?);
+    }
+    let degree = (o0.max(o1) + 1).max(MAX_DEGREE);
+    let knots = averaging_repeated(v, degree, o0, o1).map_err(|e| {
+        SkinError::Fit(SurfaceFitError::Fit {
+            axis: ParamAxis::V,
+            cause: e,
+        })
+    })?;
+    Ok(skin_open_on(wires, v, &knots, &start, &end)?)
 }
 
 /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
@@ -760,8 +791,8 @@ fn held(
         End::Start => (0, placed.first()),
         End::End => (1, placed.last()),
     };
-    let weight = match ends.get(i) {
-        Some(LoftEnd::Square { weight }) => *weight,
+    let (weight, order) = match ends.get(i) {
+        Some(LoftEnd::Square { weight, order }) => (*weight, *order),
         _ => return Ok(Edge::Point),
     };
     let bad = || LoftError::Defect(LoftDefect::Matching);
@@ -793,8 +824,18 @@ fn held(
             let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
             let s = weight * d / dv;
             if s.is_finite() && weight * d * f64::EPSILON <= res {
-                Ok(Held::Tangent {
-                    d1: [dir.x * s, dir.y * s, dir.z * s],
+                // Past the first, the derivatives across the end are 0: the row leaves on the
+                // straight prism through the section to that order (G2, G3; the pin's
+                // `skin_through_hermite`).
+                let d1 = [dir.x * s, dir.y * s, dir.z * s];
+                Ok(match order {
+                    1 => Held::Tangent { d1 },
+                    2 => Held::Curvature { d1, d2: [0.0; 3] },
+                    _ => Held::Hermite {
+                        d1,
+                        d2: [0.0; 3],
+                        d3: [0.0; 3],
+                    },
                 })
             } else {
                 Err(LoftError::Refused(LoftRefusal::Weight {

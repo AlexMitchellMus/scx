@@ -52,7 +52,7 @@ fn run(
     sections: &[Section],
     weight: f64,
 ) -> Result<scx_make::Made<LoftFaces>, scx_make::MakeError> {
-    let end = LoftEnd::Square { weight };
+    let end = LoftEnd::Square { weight, order: 1 };
     loft(
         sections,
         &Loft::new().with_ends(end, end),
@@ -233,9 +233,138 @@ fn an_overflowing_end_is_refused_not_made() {
         );
         let only_end = loft(
             &sections,
-            &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Square { weight: w }),
+            &Loft::new().with_ends(
+                LoftEnd::Free,
+                LoftEnd::Square {
+                    weight: w,
+                    order: 1,
+                },
+            ),
             &mut PlainCx::new().cx(&Document::default()),
         );
         assert_eq!(weight(only_end.unwrap_err()), (End::End, w), "w {w}");
     }
+}
+
+/// A square end of `order` with `weight`.
+fn square_of(weight: f64, order: usize) -> LoftEnd {
+    LoftEnd::Square { weight, order }
+}
+
+/// The derivatives along `v` of `s` at `(u, v)`, to the third.
+fn across(s: &NurbsSurface<3>, u: f64, v: f64) -> [Vec3; 4] {
+    let d = s.domain();
+    let sides = [side(u, d.x_min(), d.x_max()), side(v, d.y_min(), d.y_max())];
+    let j = s.jet::<3>([u, v], sides).unwrap();
+    [0, 1, 2, 3].map(|k| Vec3::from_array(j.get(0, k).unwrap()))
+}
+
+// The pin's `skin_ends::higher_orders_leave_on_the_prism` (#27501): circles (rational rows) at
+// z = 0, 3 and 7, the last larger; the start fixes two derivatives, the end three. Along the
+// whole of both end sections the skin leaves along z with no bend across the section (G2 with
+// the prism, the extrusion of the section along z), and at the end with no change of that
+// bend either (G3). The skin is quartic across the sections (degree order + 1).
+#[test]
+fn higher_orders_leave_on_the_prism() {
+    let sections = [
+        Section::new(level(0.0), circle(2.0)),
+        Section::new(level(3.0), circle(2.0)),
+        Section::new(level(7.0), circle(3.0)),
+    ];
+    let m = loft(
+        &sections,
+        &Loft::new().with_ends(square_of(0.7, 2), square_of(1.2, 3)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    assert!(!m.faces.walls.is_empty());
+    for &f in &m.faces.walls {
+        let s = nurbs_of(&m.body, f);
+        assert!(s.weights().is_some(), "the circle rows are rational");
+        assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::V), 4);
+        let d = s.domain();
+        for k in 0..=8 {
+            let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(k) / 8.0;
+            let [_, d1, d2, _] = across(&s, u, d.y_min());
+            assert_along_z(d1, &format!("start at u {u}"));
+            assert!(d2.length() <= 1e-9 * d1.length(), "start {u}: {d2:?}");
+            // (the third is free at the start: two derivatives fixed)
+            let [_, d1, d2, d3] = across(&s, u, d.y_max());
+            assert_along_z(d1, &format!("end at u {u}"));
+            assert!(d2.length() <= 1e-9 * d1.length(), "end {u}: {d2:?}");
+            assert!(d3.length() <= 1e-9 * d1.length(), "end {u}: {d3:?}");
+        }
+    }
+}
+
+// The pin's `skin_ends::a_second_order_end_keeps_the_tangent_s_length` (#27501): squares 4
+// apart and 3 aside (every corner's chord 5); the start fixes two derivatives with weight 0.9,
+// the end one with weight 1.8. The first derivative is the weight times the corner's speed (its
+// chord over the parameter range) along z at both ends, as with a tangent alone; the second
+// vanishes at the start.
+#[test]
+fn a_second_order_end_keeps_the_tangent_s_length() {
+    let sections = [
+        Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+        Section::new(level(4.0), square(5.0, 3.0, 0.0)),
+    ];
+    let m = loft(
+        &sections,
+        &Loft::new().with_ends(square_of(0.9, 2), square_of(1.8, 1)),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let mut bent = 0;
+    for &f in &m.faces.walls {
+        // The walls along x are flat, so planes (WR-782).
+        let Some(s) = skin_of(&m.body, f) else {
+            continue;
+        };
+        bent += 1;
+        assert_eq!(s.degree(scx_nurbs_surface::ParamAxis::V), 3);
+        let d = s.domain();
+        let range = d.y_max() - d.y_min();
+        for u in [d.x_min(), d.mid().x, d.x_max()] {
+            let [_, d1, d2, _] = across(&s, u, d.y_min());
+            assert_along_z(d1, "start");
+            assert!((d1.length() * range - 0.9 * 5.0).abs() < 1e-9, "{d1:?}");
+            assert!(d2.length() * range * range < 1e-9, "{d2:?}");
+            let [_, d1, _, _] = across(&s, u, d.y_max());
+            assert_along_z(d1, "end");
+            assert!((d1.length() * range - 1.8 * 5.0).abs() < 1e-9, "{d1:?}");
+        }
+    }
+    assert_eq!(bent, 2);
+}
+
+// The pin's `skin_ends::an_order_outside_one_to_three_is_refused` and ops
+// `a_loft_s_hostile_ends_are_refused` (#27501): an order outside 1 to 3 is refused by name at
+// either end, before any skin.
+#[test]
+fn an_order_outside_one_to_three_is_refused() {
+    let sections = [
+        Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+        Section::new(level(5.0), square(5.0, 0.0, 0.0)),
+    ];
+    for order in [0, 4, usize::MAX] {
+        for (ends, which) in [
+            ([square_of(1.0, order), LoftEnd::Free], End::Start),
+            ([square_of(1.0, 1), square_of(1.0, order)], End::End),
+        ] {
+            let e = loft(
+                &sections,
+                &Loft::new().with_ends(ends[0], ends[1]),
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_err();
+            match e {
+                scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Order {
+                    end,
+                    order: o,
+                })) => assert_eq!((end, o), (which, order)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(scx_make::loft::SQUARE_MOST_ORDER, 3);
 }

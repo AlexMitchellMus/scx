@@ -416,6 +416,35 @@ fn averaging_follows_the_book() {
     assert!(k.is_clamped());
 }
 
+/// The pin's `hermite_knots_average_the_parameters_with_each_end_repeated` (#27501).
+#[test]
+fn averaging_repeated_takes_each_end_once_per_derivative() {
+    // Two sections, two derivatives at each end, cubic: the parameters 0 0 0 1 1 1 give the
+    // interior knots (0 + 0 + 1) / 3 and (0 + 1 + 1) / 3.
+    let k = averaging_repeated(&[0.0, 1.0], 3, 2, 2).unwrap();
+    let third = 1.0 / 3.0;
+    assert_eq!(
+        k.knots(),
+        [0.0, 0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0, 1.0]
+    );
+    // Three sections, three derivatives at the start, quartic: 0 0 0 0 0.25 1, so the one
+    // interior knot is (0 + 0 + 0 + 0.25) / 4.
+    let k = averaging_repeated(&[0.0, 0.25, 1.0], 4, 3, 0).unwrap();
+    assert_eq!(k.knots().len(), 6 + 4 + 1);
+    assert_eq!(k.knots().get(5), Some(&0.0625));
+    // Up to one derivative at an end it is the book's vector.
+    let t = [0.0, 0.2, 0.5, 0.75, 1.0];
+    for (a, b) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        assert_eq!(averaging_repeated(&t, 3, a, b), averaging(&t, 3, a, b));
+    }
+    // As many derivatives as the degree would put a knot on the end; parameters that do not
+    // increase have no interpolant.
+    assert!(averaging_repeated(&[0.0, 1.0], 3, 3, 0).is_err());
+    assert!(averaging_repeated(&[0.0, 0.0], 3, 2, 0).is_err());
+    assert!(averaging_repeated(&[0.0, f64::NAN], 3, 2, 0).is_err());
+    assert!(averaging_repeated(&[0.0], 3, 2, 0).is_err());
+}
+
 #[test]
 fn refusals_are_typed() {
     let t = [0.0, 0.5, 1.0];
