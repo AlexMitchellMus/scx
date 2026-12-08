@@ -51,12 +51,14 @@
 //!   and the stretch within `tol` bounded by the slope), or turning (`delta'` holds 0 and
 //!   either `delta` is within `tol` over all of it or its curve length is down to the floor:
 //!   a possible turning point). A foot that leaves the patch is followed to the floor; one
-//!   that leaves the surface's extent marks an edge. A foot within the coincidence of a side
-//!   of the extent, read in the uv ([`crate::no_width`]), is on the side, not past it (row
-//!   PF2008): an arc tangent to the surface along the extent's edge line is one touch
-//!   whichever way its feet round across the side. A curve lying along the patch's edge
-//!   within `tol` stops being cut where `|delta|` plus its feet's reach past the patch is
-//!   within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
+//!   that leaves the surface's extent marks an edge. A foot box wholly within the coincidence
+//!   of a side of the extent, read in the uv ([`crate::no_width`]), is kept as on the side,
+//!   not dropped as past it (row PF2008): an arc tangent to the surface along the extent's
+//!   edge line is found whichever way its feet round across the side. The edge mark stays
+//!   the extent's own: where the feet lie on the side the touch reads as an overlap about it
+//!   (an edge rule from the foot's motion across the side is PF2048). A curve lying along
+//!   the patch's edge within `tol` stops being cut where `|delta|` plus its feet's reach
+//!   past the patch is within `tol`, else at the floor; past [`ALONG_PIECES`] such pieces in one call it is
 //!   undecided, not walked to the budget's end. A box whose `(U, V, T)` lies in one already
 //!   proved is skipped.
 //! - **Undecided.** A box whose image is down to `tol` and is neither dropped, proved nor
@@ -2010,7 +2012,10 @@ impl<'a> Search<'a> {
             let [gu, gv] = grow(&k);
             let [yu, yv] = y;
             let sub = [meet(yu, gu), meet(yv, gv)];
-            if !meets(&k, &job.clip) && !meets(&k, &self.on_clip(job, job.clip)) {
+            // A foot box past the clip is kept only where it lies wholly within the
+            // coincidence of an extent side (on the side, PF2008); one that only reaches
+            // into that band may lie past it and is dropped, as before.
+            if !meets(&k, &job.clip) && !within(&k, &self.on_clip(job, job.clip)) {
                 continue;
             }
             let tm = t.mid();
@@ -2034,7 +2039,7 @@ impl<'a> Search<'a> {
                 stack.push((lo, sub));
                 continue;
             }
-            let edge = !within(&k, &self.clip) && !within(&k, &self.on_clip(job, self.clip));
+            let edge = !within(&k, &self.clip);
             let crease = self.at_crease(k);
             let uv = Point2::new(km[0].mid(), km[1].mid());
             if excludes_zero(slope) {
@@ -2209,11 +2214,10 @@ impl<'a> Search<'a> {
 
     /// `c` with each side that lies on a side of the clip moved out by the coincidence in the
     /// uv there (a part of no width, [`no_width::slack`], as `scx-ssi` takes a piece's
-    /// extent): a foot that far past the extent's side is on the side, not past it. So a curve
-    /// that touches the surface along the extent's edge line reads the same whichever way its
-    /// feet round across the side (row PF2008: an arc at order 2 to a wall along its bottom
-    /// edge, its feet at `v = -1e-17` or `+7e-17`, is one tangent touch, not an overlap ending
-    /// at the edge). The sides inside the clip, between patches, stay as they are.
+    /// extent): a foot box wholly that far past the extent's side is on the side, not past it.
+    /// So a curve that touches the surface along the extent's edge line is not lost where its
+    /// feet round past the side (row PF2008: an arc at order 2 to a wall along its bottom edge,
+    /// its feet at `v = -1e-17`). The sides inside the clip, between patches, stay as they are.
     fn on_clip(&self, job: &Job, c: [Ivl; 2]) -> [Ivl; 2] {
         // perf: one enclosure of the patch's partials over a job's clip per search, taken only
         // where a foot's box passes a side of its job's clip.

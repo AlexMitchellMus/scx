@@ -61512,3 +61512,22 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
   - traced_wall r 2 passes with 37b1d0ee0 applied (local) and without.
   - Removed: none.
 - ledger: no row moves (the curve-surface reading is scx's own; the pin answers this pair through `global_curve_intersect` by tolerance). sampled: none. retries: none. slow-downs: one partials enclosure per job clip a foot box passes, cached per search (`// perf:` at `on_clip`). solidcore bugs: none. pin-shape: none.
+
+### ledger-ssi-14 slice 1, rework (12-08): variant G (coordinator ruling 12-08, option 1)
+
+- **Why the rework.** The first tip failed CI on three tests.
+  - `pf1793::a_g2_round_less_the_body_it_was_carried_on_is_the_round_s_material` was broken by the band in the edge flag. The curve runs along side `u = 12` and leaves across `v = -1`. Its feet just past `v = -1` lay inside the band, lost their edge mark, and the run end read "not decided".
+  - `screw_boolean::a_rod_on_a_round_threads_start_face_shares_its_rim` and `sweep_general::a_turn_with_a_slide_along_its_axis_is_the_screw` were broken by `meets` on the grown clip in the dropped-outside test. It kept a foot box `u` in `[-2.5e-6, -1.2e-6]` that reached only partly into a band of 1.7e-6.
+- **Now.**
+  - The edge flag is main's (`!within(k, clip)`).
+  - A foot box past the clip is kept only where it lies wholly within the side's band (`within` the grown clip).
+  - The pending hand-off keeps the band.
+  - This differs from ruling (a), which named the edge flag and the dropped-outside test. The band cannot tell a curve on the side line (the touch) from one crossing the side, so it may not clear the edge mark.
+- **Results.**
+  - The three tests pass.
+  - With offset-32's G1R (37b1d0ee0), `traced_wall::a_round_on_a_traced_wall_takes_the_true_corner` (r 2) and both `spline_prism_rim` tests pass. On main with G1R alone, traced_wall fails.
+- **Unit test** `an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once`.
+  - Above the side it reads one Tangent.
+  - At and below the side it reads one hit holding the touch: an overlap of about `+-sqrt(2 tol r)` about it. Main reads `h = 0` the same way, and reads below the side as no hit, so the touch was missed.
+  - The truth there (one Tangent) is `an_arc_touching_a_wall_on_its_bottom_edge_line_is_one_tangent`, `#[ignore = "PF2048"]`. PF2048 (tier P) is an edge rule from the foot's motion across the side.
+- Removed tests: none. The old unit test is split into the two above.
