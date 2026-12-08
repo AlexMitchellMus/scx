@@ -5281,8 +5281,10 @@ fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
 
 /// The step's three concave edges at its inner corner `(0, 1, 0)` rounded, the two along `y`
 /// and `z` 0.5 and `K` (along `x`, from the corner to the drafted spline wall) `k`, as the
-/// pin builds them (its probe at 303f928276, same profile and draft, `DraftCorner::Tangent`;
-/// its check valid). `K`'s far end is a vertex the boolean placed on the spline wall, off
+/// pin builds them (its probe at ba1011fe0d, same profile and draft, `DraftCorner::Tangent`;
+/// its check valid). The corner is two equal rounds and a third of another radius, all
+/// concave, so the pin (#26824, row PF2160) and scx build `K` first and the pair in a second
+/// pass: 13 faces (the pin at 303f928276 set the corner back in one pass, 18). `K`'s far end is a vertex the boolean placed on the spline wall, off
 /// `K`'s line by its accuracy (9.5e-9 at draft -0.05): the setback directions at the corner
 /// are the lines' own, not the chords to the far vertices, as the pin's `sm_SbAwayFrom` (row
 /// PF2044)
@@ -5293,10 +5295,10 @@ fn step_by_drafted_spline(draft: f64, bulge: f64) -> Brep {
 fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
     // (draft, bulge, K, the pin's volume)
     for (draft, bulge, k, pin) in [
-        (-0.05, 2.0, 0.3, 1_033.287_945_477_304),
-        (-0.05, 2.0, 1.0, 1_034.640_035_326_102),
-        (-0.05, 0.0, 1.0, 923.161_434_334_252),
-        (0.0, 2.0, 1.0, 1_013.008_651_073_629),
+        (-0.05, 2.0, 0.3, 1_033.283_532_830_361),
+        (-0.05, 2.0, 1.0, 1_034.586_792_898_896),
+        (-0.05, 0.0, 1.0, 923.108_191_907_046),
+        (0.0, 2.0, 1.0, 1_012.955_408_646_423),
     ] {
         let at = format!("draft {draft} bulge {bulge} K {k}");
         let b = step_by_drafted_spline(draft, bulge);
@@ -5334,7 +5336,7 @@ fn a_step_corner_beside_a_drafted_spline_wall_is_set_back_along_its_lines() {
             )),
             "{at}: {f:?}"
         );
-        assert_eq!(done.faces().count(), 18, "{at}: the pin's 18 faces");
+        assert_eq!(done.faces().count(), 13, "{at}: the pin's 13 faces");
         let v = scx_volume(&done).unwrap();
         assert!(
             (v - pin).abs() <= 1e-9 * pin,
