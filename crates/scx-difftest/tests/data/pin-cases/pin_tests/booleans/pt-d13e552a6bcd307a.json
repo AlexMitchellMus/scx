@@ -1,0 +1,41 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1",
+        "b2"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b3"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-d13e552a6bcd307a",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/bead.rs::a_leg_past_a_rounded_edge_runs_on_over_the_round"
+  ],
+  "records": "bodies/07017bd8fb467637.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

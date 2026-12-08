@@ -1,0 +1,50 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 6
+            }
+          ]
+        },
+        "kind": "chamfer",
+        "sizes": [
+          2.0
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-a0bad0f98e67d661",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_chamfer_corner.rs::a_facet_corner_of_three_chamfers_is_not_split_across_passes",
+    "solidcore-ops/tests/blend_chamfer_corner.rs::a_top_edge_built_alone_ends_on_a_corner_of_three_chamfers",
+    "solidcore-ops/tests/blend_chamfer_corner.rs::a_two_distance_top_chamfer_after_the_upright_one_builds",
+    "solidcore-ops/tests/blend_chamfer_corner.rs::one_top_chamfer_after_the_upright_one_builds_as_both_at_once",
+    "solidcore-ops/tests/blend_chamfer_corner.rs::top_chamfers_after_one_upright_chamfer_build_as_all_at_once",
+    "solidcore-ops/tests/blend_chamfer_corner.rs::top_chamfers_of_other_distances_after_an_upright_chamfer_build_as_all_at_once"
+  ],
+  "records": "bodies/ab8488542c7ac429.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "union"
+      }
+    }
+  ],
+  "case": "pt-dd05ac2af7f178ea",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/issue_2843_round_on_tangent_line.rs::the_chamfer_ends_on_the_end_disc",
+    "solidcore-ops/tests/issue_2843_round_on_tangent_line.rs::the_round_ends_on_the_end_disc"
+  ],
+  "records": "bodies/738b6e6e5ec2f5ac.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

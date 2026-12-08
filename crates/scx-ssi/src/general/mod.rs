@@ -42,6 +42,7 @@
 
 mod algebraic;
 pub mod axial;
+mod closed_walk;
 mod coincide;
 mod field;
 mod flat;
@@ -59,6 +60,7 @@ mod region;
 mod rim_curves;
 mod rim_point;
 mod rims;
+mod ring_pair;
 mod sampled;
 mod shared;
 mod solve;
@@ -147,14 +149,15 @@ pub fn intersect(
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
 /// method does not: a ring torus and a cylinder on parallel axes off the torus's axis, or on
-/// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723). The
+/// square axes of the tube's radius (the `tube` module, research 80 `BL15s`, PF1723), or two
+/// ring tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205). The
 /// form holds the whole curves, so such a pair is answered over any extents, a crease's
 /// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
 /// Decided from the surfaces alone.
 #[must_use]
 pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length) -> bool {
     let bar = within.mm().min(res.approx().mm());
-    tube::tangent(a, b, res.approx().mm(), bar).is_some()
+    tube::tangent(a, b, res.approx().mm(), bar).is_some() || ring_pair::tangent(a, b)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -279,6 +282,13 @@ fn intersect_here(
     // answers first, with far fewer vertices, and the closed form only where it refuses
     // (80 BL15s-perf as built).
     let bar = within.mm().min(res.approx().mm());
+    // Two ring tori of one size on parallel axes, centres level (PF2205): the closed form,
+    // its four tangent nodes refuse the general method.
+    if ring_pair::tangent(a, b)
+        && let Some(t) = ring_pair::closed(a, ae, b, be, bar)
+    {
+        return Ok(t);
+    }
     let closed = || tube::closed(a, ae, b, be, res.approx().mm(), bar);
     match tube::tangent(a, b, res.approx().mm(), bar) {
         Some(true) => match closed() {

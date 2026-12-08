@@ -1,0 +1,41 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b2": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1",
+        "b2"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b3"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-20cf2ded050cfb73",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::mirrored_tabs_join_opposite_curved_wall_of_hollow_cylinder"
+  ],
+  "records": "bodies/975500bbdd25a49d.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

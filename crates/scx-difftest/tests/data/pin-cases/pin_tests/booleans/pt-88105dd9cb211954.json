@@ -1,0 +1,40 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "subtract"
+      }
+    }
+  ],
+  "case": "pt-88105dd9cb211954",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_whose_roll_over_crosses_the_end_face_stays_refused_naming_the_radius_reaching_its_side_edge",
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_whose_rolled_rail_cannot_be_rolled_is_refused_naming_the_radius_on_the_wall",
+    "solidcore-ops/tests/tangent_rollover.rs::a_round_whose_wall_contact_crosses_a_tangent_edge_partway_rolls_onto_the_cylinder"
+  ],
+  "records": "bodies/515cb2ab937300ee.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

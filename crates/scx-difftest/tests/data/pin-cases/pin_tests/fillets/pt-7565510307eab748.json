@@ -1,0 +1,73 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0"
+      ],
+      "op": "blend_dropping",
+      "outputs": [
+        "b1"
+      ],
+      "params": {
+        "edges": {
+          "kind": "edge",
+          "picked": [
+            {
+              "index": 17
+            },
+            {
+              "index": 14
+            },
+            {
+              "index": 22
+            },
+            {
+              "index": 8
+            },
+            {
+              "index": 0
+            },
+            {
+              "index": 19
+            },
+            {
+              "index": 11
+            },
+            {
+              "index": 4
+            }
+          ]
+        },
+        "kind": "round",
+        "sizes": [
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815,
+          0.35999999999999815
+        ],
+        "turn": "mitre"
+      }
+    }
+  ],
+  "case": "pt-7565510307eab748",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/blend_room.rs::a_crease_round_too_large_for_a_narrow_strip_is_refused_with_few_polls"
+  ],
+  "records": "bodies/01a0f48f1c152cbf.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

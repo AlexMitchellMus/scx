@@ -1,0 +1,39 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "boolean",
+      "outputs": [
+        "b2"
+      ],
+      "params": {
+        "op": "intersect"
+      }
+    }
+  ],
+  "case": "pt-3bd26e44237e54df",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/boolean.rs::each_traced_wedge_intersected_with_the_grooved_target_is_the_intersect_either_way_round",
+    "solidcore-ops/tests/boolean.rs::each_traced_wedge_less_the_grooved_target_leaves_the_part_of_the_wedge_outside_it"
+  ],
+  "records": "bodies/611de140e16f36fb.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}

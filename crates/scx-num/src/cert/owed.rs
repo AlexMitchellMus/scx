@@ -95,4 +95,5 @@ owed_kinds! {
     SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect";
     BoundaryPlaneMeetings = 167, "plane_meets", "solidcore::intersect::surface_intersector::p2::SurfaceIntersector::do_boundary_plane_test";
     CreaseTurns = 168, "crease_turns", "none";
+    JointStretchSampled = 170, "joint_stretch", "solidcore::blend::weld_bead::stretches_on";
 }
