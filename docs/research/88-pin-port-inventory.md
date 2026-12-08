@@ -62492,3 +62492,32 @@ retries: none. sampled: none. slow-downs: none (test and docs only). solidcore b
 - Not fixed, still PF2112: tan-out, an analytic sphere `r = 1` over a NURBS plane net `x` in `[1, 5]`, which touches the net's rim at `(1, 0, 0)`. The truth is a touch. The trace's squares at the rim are graphs (`g_u > 0`) whose edge zero is a double zero at a square corner, so no sign changes and no touch is reported, and the answer is empty. This needs a rim-touch test in the graph squares, the same family as PF2111 (two tiny branches at a NURBS sphere's equator rim).
 - Test: `general::tests::field::a_face_far_narrower_than_the_nets_arc_keeps_its_segment`. It fails on main (no branches). No tests removed.
 - Mapping: none (`crossed` is scx's own, QK3c). Sampled: none. Retries: none (bisection inside one existing step, no new attempt after a refusal). Slow-downs: none measured (see above). Solidcore bugs: none. Pin-shape: none.
+## repin-blend-1 port slice 1 as built (12-06, repin3, area-repin3-blend-1): MitreFirst turn; PF2059 test split
+
+- **PF2059 test split (CI time).** The concave N x N curved-T fill test now runs as three `#[test]` fns, so nextest runs them in parallel. They share the helpers `pf2059_slot` and `pf2059_case` (in `t_blend_replay`): `a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill` (RR20 r1.0, Full plus mirrors), `a_concave_nxn_corner_on_a_cylinder_with_no_rail_leaving_matches_the_pin` (RR20 r0.5) and `a_concave_nxn_corner_on_a_tight_cylinder_is_refused` (RR10). Same assertions as before.
+- **PF2086 `TurnChoice::MitreFirst`** (pin #27140). The pin's `Turn::MitreFirst` is now `TurnChoice::MitreFirst`. Rank: Mitre < MitreFirst < Auto < Swept, as the pin's `max_turn`.
+  - `blend_with`: where any turn is MitreFirst (`BlendOptions::any_mitre_first`), the blend runs first with each MitreFirst made Mitre (`mitre_first_as`).
+  - Where that is refused (not Exhausted or Stopped) and every ask is a circular round, the whole blend runs again on the untouched body with Auto's turns. This is the pin's own retry, the MitreFirst arm of `blend_impl_in`: RD77, `Owed::PinRetry` recorded on the result. Where both are refused the answer is `larger_fit` (two TooLarge: the larger `fits`; else the mitre's).
+  - Chamfers are mitred. A corner that reads MitreFirst alone reads it as the mitre.
+  - scx-rig reads turn `mitre-first`.
+- pin -> scx:
+  - `solidcore-ops blend.rs::blend_impl_in` (MitreFirst arm) -> `scx_blend::insert::blend_with` (whole).
+  - `larger_fit` -> `insert::larger_fit` (whole).
+  - `any_mitre_first` -> `BlendOptions::any_mitre_first` (whole).
+  - `mitre_first_as` -> `BlendOptions::mitre_first_as` + `TurnChoice::mitre_first_as` (whole).
+  - No ledger rows exist yet for the new pin's functions (repin3 adds them).
+- **Tests.**
+  - Pin tests ported: ops `blend.rs::mitre_first_turns_are_the_mitre_where_it_builds` -> scx-blend `swept_turn::mitre_first_turns_are_the_mitre_where_it_builds` (bitwise equal to Mitre, same warnings); ops `src/blend/tests.rs::mitre_first_reports_the_larger_fit_of_two_size_refusals` -> `insert::tests::` same name.
+  - Added: `swept_turn::mitre_first_refused_both_ways_reports_the_size_refusal` (pocket r6: the retry path, both refused, TooLarge fits 4.99).
+  - No case found where the mitre refuses and Auto builds (probed boss/pocket r 2-8, notched blocks). Found instead: scx's Auto refuses notch corners the mitre builds (PF2130).
+- sampled: none. retries: `insert.rs` `blend_with` MitreFirst arm, the pin's own (RD77, `Owed::PinRetry`). slow-downs: where the mitre is refused under MitreFirst the blend runs twice (`// perf:` at the site, RD77). There is no extra work for any other turn, since the first test is `any_mitre_first`. solidcore bugs: none. pin-shape: the whole-blend retry is the pin's shape; the scx-idiom alternative (decide per corner up front) is not possible because the mitre's refusal is known only after the blend.
+
+## repin-make-1 slice 1 as built (12-06, area-repin3-make-1): PF2085, the wedge primitive (repin3)
+
+- **Mapping.** pin (ba1011fe0d, #27239) `solidcore::primitive::api_primitives::create_wedge` + `solidcore_ops::body::make_wedge` -> `scx_make::wedge` (whole). `planar_polyhedron` -> `scx_make::polyhedron` (duplicate of: it builds the plane faces with known topology and proves the rings flat, closed and outward, so no stitch is needed).
+- **Shape.** `wedge(frame, size: [Length; 3], top_x: [Length; 2], top_z: [Length; 2], cx) -> Made<WedgeFaces>`. It keeps the pin's convention: the base is on the frame's `y = 0`, the top on `y = size y`, and the spans are measured along the frame's x and z from its origin. The corners are merged where they are equal, as in the pin, so a collapsed span drops the top and gives 5 faces, 9 edges and 6 vertices. `WedgeFaces { base, top: Option, sides: [z = 0, z = dz, x = 0, x = dx] }`. The pin's rings run clockwise (its stitch orients them afterwards); here they are reversed, since `polyhedron` takes them outward as given.
+- **Refusals.** `Refusal::Size` for a size (as `block`). The new `Refusal::WedgeTop` ("wedge_top") covers spans that are not finite and ordered, both spans collapsed, or a span wider than nothing but not wider than the resolution. That last case differs from the pin, which builds a top edge that short; such an edge is not above the body's own accuracy. Valid tops build.
+- **Tests** (scx-make `wedge::`, 10): all 8 pin `wedge.rs` tests are ported. The prismatoid closed-form volume is checked to 1e-9 with counts. The extrude comparison (triangle, trapezoid, slanted block) checks volume and counts. Placement, the refusals and the Full check are covered too, and every built body passes contract plus `scx_check::check(Full)` with no findings. Added: `a_flared_wedge_has_the_prismatoid_volume` (spans past the box, from the pin's doc) and `the_faces_are_named_by_role`. Removed: none.
+- **Rig.** No arm: SolidCraft reaches the wedge through `kernel-solidcore::build::wedge`, not a traced smlib op, so no trace records it.
+- API (swap-time): `scx_make::{wedge, WedgeFaces}`, `Refusal::WedgeTop`. The adapter passes the corner as the frame origin with world axes, `size` and the spans in mm.
+- sampled: none. retries: none. slow-downs: none (new op; it costs one `polyhedron` call on 6 rings). solidcore bugs: none. pin-shape: none.
