@@ -33,13 +33,14 @@ use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots
 use scx_algo::box_tree::BoxTree;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_nurbs_surface::{About, EnclosureCause, NurbsSurface, NurbsSurfaceError};
+use scx_nurbs_surface::{About, NurbsSurface};
 use scx_surface::Surface;
 
 use super::flat::FlatEdges;
@@ -124,6 +125,9 @@ pub enum Interrupted {
 /// rim of `over` is open there; one inside is closed. The cells must tile their union, and
 /// adjacent cells must share whole edges' grid (as the Bézier cells of one surface do).
 ///
+/// A zero set that may run along the rim of `over` is refused ([`StallWhy::AlongRim`]);
+/// [`trace_zeros_on_rim`] answers it.
+///
 /// Charges one unit of the budget per square classified.
 ///
 /// # Errors
@@ -138,10 +142,117 @@ pub fn trace_zeros(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted> {
+    Ok(trace_with::<false>(surface, over, cells, tol, budget, stop)?.map(|t| t.chains))
+}
+
+/// [`trace_zeros`], with a zero set along the rim of `over` answered as the rim (research 73
+/// §34, as the field path's rules [`Rules::RIM`]): a square on the rim whose field is within
+/// its rounding all along the rim edge, with the quotient off the edge strictly signed, has
+/// every zero within an eighth of `tol` (in space) of that edge, and is returned as a
+/// [`ZeroRim`] span, not a chain; a rim edge along which the field is strictly monotone, or
+/// crossed at isolated simple zeros more than `tol` apart, is crossed, not run along. A chain
+/// that leaves the rim into the cells ends on the rim, as any chain ending there. The spans
+/// are the caller's to answer: they are zeros, within their strip of the rim, that no chain
+/// holds.
+///
+/// Charges one unit of the budget per square classified.
+///
+/// # Errors
+///
+/// As [`trace_zeros`].
+pub fn trace_zeros_on_rim(
+    surface: &Surface,
+    over: &Extent2d,
+    cells: impl IntoIterator<Item = (Extent2d, Bounded)>,
+    tol: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<ZeroTrace, Stall>, Interrupted> {
+    trace_with::<true>(surface, over, cells, tol, budget, stop)
+}
+
+/// What [`trace_zeros_on_rim`] finds: the chains, and the spans of the rim that are zeros.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZeroTrace {
+    /// The traced chains, as [`trace_zeros`] gives them.
+    pub chains: Vec<ZeroChain>,
+    /// The spans of the traced extent's rim along which the zero set runs, in the cells'
+    /// order, abutting spans of one side merged.
+    pub rims: Vec<ZeroRim>,
+}
+
+/// A span of the traced extent's rim along which the zero set runs: every zero of the
+/// squares it bounds lies within `strip` (in space) of the rim isocurve over `along`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZeroRim {
+    /// The side of the extent.
+    pub side: RimSide,
+    /// The span along the side, in the other parameter.
+    pub along: Extent1d,
+    /// How far from the rim isocurve (in space, an upper bound) the zeros may lie.
+    pub strip: f64,
+    /// Upper bounds of `|S_u|` and `|S_v|` over the span's cells, to carry a distance in
+    /// the parameters into space.
+    pub speed: [f64; 2],
+}
+
+/// A side of a parameter extent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RimSide {
+    /// `u` at its least.
+    ULow,
+    /// `u` at its most.
+    UHigh,
+    /// `v` at its least.
+    VLow,
+    /// `v` at its most.
+    VHigh,
+}
+
+impl RimSide {
+    /// The side of a cell's edge `k` (`s = 0`, `s = 1`, `t = 0`, `t = 1`).
+    const fn of_edge(k: usize) -> Self {
+        match k {
+            0 => Self::ULow,
+            1 => Self::UHigh,
+            2 => Self::VLow,
+            _ => Self::VHigh,
+        }
+    }
+
+    /// Whether the side is one of `u` (so it runs along `v`).
+    #[must_use]
+    pub const fn is_u(self) -> bool {
+        matches!(self, Self::ULow | Self::UHigh)
+    }
+
+    /// The side's fixed parameter on `e`.
+    #[must_use]
+    pub fn fixed_on(self, e: &Extent2d) -> f64 {
+        match self {
+            Self::ULow => e.x_min(),
+            Self::UHigh => e.x_max(),
+            Self::VLow => e.y_min(),
+            Self::VHigh => e.y_max(),
+        }
+    }
+}
+
+/// The trace under the plain rules, with rim spans answered when `RIM` ([`trace_zeros`],
+/// [`trace_zeros_on_rim`]).
+fn trace_with<const RIM: bool>(
+    surface: &Surface,
+    over: &Extent2d,
+    cells: impl IntoIterator<Item = (Extent2d, Bounded)>,
+    tol: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<ZeroTrace, Stall>, Interrupted> {
     let tol = tol.mm();
-    let plain = Plain { floor: tol / 64.0 };
+    let plain = Plain::<RIM> { floor: tol / 64.0 };
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
+    let mut spans: Vec<ZeroRim> = Vec::new();
     let stall = |s: StallAt| Stall {
         why: s.why,
         at: s.uv,
@@ -179,6 +290,7 @@ pub fn trace_zeros(
             Ok(out) => {
                 arcs.extend(out.arcs);
                 ports.extend(out.ports);
+                spans.extend(out.rims.iter().filter_map(|r| zero_rim(&uv, r, j)));
             }
             Err(Halt::Stall(s)) => return Ok(Err(stall(s))),
             Err(Halt::Exhausted(e)) => return Err(Interrupted::Exhausted(e)),
@@ -215,7 +327,52 @@ pub fn trace_zeros(
             sag: chain.sag,
         });
     }
-    Ok(Ok(out))
+    Ok(Ok(ZeroTrace {
+        chains: out,
+        rims: merge_rims(spans),
+    }))
+}
+
+/// A cell's rim span in the surface's uv, with the cell's bounds `j` of `|S_u|`, `|S_v|`.
+fn zero_rim(uv: &Extent2d, r: &RimSpan, j: [f64; 2]) -> Option<ZeroRim> {
+    let side = RimSide::of_edge(r.edge);
+    let (lo, hi) = if side.is_u() {
+        (uv.y_min(), uv.y_max())
+    } else {
+        (uv.x_min(), uv.x_max())
+    };
+    let [a, b] = r.along;
+    Some(ZeroRim {
+        side,
+        along: Extent1d::new(lerp(lo, hi, a), lerp(lo, hi, b))?,
+        strip: r.strip,
+        speed: j,
+    })
+}
+
+/// The spans sorted by side and place, those of one side whose ends are the same bits (as
+/// the cells' and squares' edges are) merged, each keeping the larger strip and speeds.
+fn merge_rims(mut spans: Vec<ZeroRim>) -> Vec<ZeroRim> {
+    spans.sort_by(|x, y| {
+        x.side
+            .cmp(&y.side)
+            .then(x.along.min().total_cmp(&y.along.min()))
+    });
+    let mut out: Vec<ZeroRim> = Vec::with_capacity(spans.len());
+    for s in spans {
+        if let Some(m) = out.last_mut()
+            && m.side == s.side
+            && m.along.max() == s.along.min()
+            && let Some(along) = Extent1d::new(m.along.min(), s.along.max())
+        {
+            m.along = along;
+            m.strip = m.strip.max(s.strip);
+            m.speed = [m.speed[0].max(s.speed[0]), m.speed[1].max(s.speed[1])];
+            continue;
+        }
+        out.push(s);
+    }
+    out
 }
 
 /// Which of the cell `uv`'s edges (`s = 0`, `s = 1`, `t = 0`, `t = 1`) lie on the rim of
@@ -229,15 +386,18 @@ pub(super) fn rim(uv: &Extent2d, over: &Extent2d) -> [bool; 4] {
     ]
 }
 
-/// The rules of [`trace_zeros`]: no weights, no margins; a square is dropped when `g` is
-/// strictly signed and refused when every coefficient is within its bound.
-struct Plain {
+/// The rules of [`trace_zeros`] (and, with `RIM`, of [`trace_zeros_on_rim`]): no weights,
+/// no margins; a square is dropped when `g` is strictly signed and refused when every
+/// coefficient is within its bound.
+struct Plain<const RIM: bool> {
     /// The size (an estimate from the partials' bounds) below which a square is refused.
     floor: f64,
 }
 
-impl Rules for Plain {
+impl<const RIM: bool> Rules for Plain<RIM> {
     type Error = Infallible;
+
+    const RIM: bool = RIM;
 
     fn screen(
         &self,
@@ -2554,24 +2714,13 @@ fn split_into<R: Rules>(
     Ok(())
 }
 
-/// `|S_u|`, `|S_v|` and the largest second partial over `uv`, upper bounds.
-///
-/// A rational surface whose weights the enclosure cannot prove positive over the whole box
-/// (a wide box of a high-degree net) is bisected, [`WEIGHT_SPLITS`] times at most, and the
-/// halves' bounds joined: each half's bounds hold over it, so their larger holds over both.
-pub(super) fn derivative_bounds(s: &Surface, uv: &Extent2d) -> Option<([f64; 2], f64)> {
-    cell_bounds(s, uv).map(|(_, j, d2)| (j, d2))
-}
-
-/// [`derivative_bounds`] with the surface's NURBS form over `uv` they were taken from.
+/// `|S_u|`, `|S_v|` and the largest second partial over `uv`, upper bounds
+/// ([`scx_surface::no_width::partial_bounds`]), with the surface's NURBS form over `uv`
+/// they were taken from.
 pub(super) fn cell_bounds(s: &Surface, uv: &Extent2d) -> Option<(NurbsSurface<3>, [f64; 2], f64)> {
     let n = s.to_nurbs(uv).ok()?;
-    let whole = [
-        Ivl::new(uv.x_min(), uv.x_max()),
-        Ivl::new(uv.y_min(), uv.y_max()),
-    ];
-    let ([ju, jv], d2) = jet_bounds(&n, whole, whole, WEIGHT_SPLITS)?;
-    (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some((n, [up(ju), up(jv)], up(d2)))
+    let (j, d2) = scx_surface::no_width::partial_bounds(&n, uv)?;
+    Some((n, j, d2))
 }
 
 /// A bound of `|x''|` for a curve `x(sigma) = S(u(sigma), v(sigma))` on the surface `n`
@@ -2604,56 +2753,6 @@ pub(super) fn path_bend(
         .hi
         .max(Vec3::new(cx, cy, cz).norm().hi);
     bend.is_finite().then_some(up(bend))
-}
-
-/// How many times [`derivative_bounds`] halves a box whose weights are not proved positive.
-pub(super) const WEIGHT_SPLITS: u32 = 6;
-
-/// [`derivative_bounds`]' norms over `b`, before rounding up, halving `b` across its wider
-/// side (relative to `whole`) where the weights are not proved positive, `depth` times at
-/// most.
-fn jet_bounds(
-    n: &NurbsSurface<3>,
-    b: [Ivl; 2],
-    whole: [Ivl; 2],
-    depth: u32,
-) -> Option<([f64; 2], f64)> {
-    match n.partials_over::<2>(b, 0, About::Middle) {
-        Ok(jet) => {
-            let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
-            let ju = norm(jet.get(1, 0))?;
-            let jv = norm(jet.get(0, 1))?;
-            let d2 = norm(jet.get(2, 0))?
-                .max(norm(jet.get(1, 1))?)
-                .max(norm(jet.get(0, 2))?);
-            // Not finite (NaN included) is no bound: refused here, so the joins below
-            // never drop one.
-            (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some(([ju, jv], d2))
-        }
-        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
-            if depth > 0 =>
-        {
-            let halves = weight_halves(b, whole);
-            let ([au, av], ad) = jet_bounds(n, halves[0], whole, depth - 1)?;
-            let ([bu, bv], bd) = jet_bounds(n, halves[1], whole, depth - 1)?;
-            Some(([au.max(bu), av.max(bv)], ad.max(bd)))
-        }
-        Err(_) => None,
-    }
-}
-
-/// `b` halved across its wider side, relative to `whole`: the split of a box whose weights
-/// the enclosure cannot prove positive.
-pub(super) fn weight_halves(b: [Ivl; 2], whole: [Ivl; 2]) -> [[Ivl; 2]; 2] {
-    let [u, v] = b;
-    let rel = |x: Ivl, w: Ivl| (x.hi - x.lo) / (w.hi - w.lo).max(f64::MIN_POSITIVE);
-    if rel(u, whole[0]) >= rel(v, whole[1]) {
-        let m = u.mid();
-        [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
-    } else {
-        let m = v.mid();
-        [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
-    }
 }
 
 // ---------------------------------------------------------------------------------------

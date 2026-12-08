@@ -84,9 +84,13 @@
 //!
 //! - Or the edge is an open arc of a circle about the axis between two pieces of one cylinder
 //!   or one cone (a notch cut off its side, PF2019), the new surfaces coaxial cylinders or
-//!   parallel cones: the rails are the arc carried along the normal onto each new surface and
-//!   the wall the plane annulus sector (cylinder) or the cone of normal lines (cone) between
-//!   them (the pin's ruled wall between the two offset arcs, exact). Each end is a corner (the
+//!   parallel cones, or an open arc of any circle between two pieces of one sphere (a
+//!   meridian, or a notch's arc), the new spheres concentric: the rails are the arc carried
+//!   along the normal onto each new surface and the wall the plane annulus sector (cylinder,
+//!   sphere's great circle) or the cone of normal lines (cone, sphere's small circle) between
+//!   them (the pin's ruled wall between the two offset arcs, exact). Where such steps mitre at
+//!   a sphere's pole, its collapsed edge goes with the first face and a new one stays at the
+//!   old pole for the others ([`split_pole`]). Each end is a corner (the
 //!   ruling step up the notch's side, between the same faces) or a mitre (a ruling step from
 //!   one of its faces, or another such arc, and the edge between their other faces, with at
 //!   most one face's own edge, a seam, which goes to the new vertex unless it is the shared
@@ -245,6 +249,8 @@ pub(super) struct End {
     pub(super) between: [EdgeId; 2],
     /// A four-edge end's fourth edge, where it now ends at the new vertex.
     pub(super) lowered: Option<EdgeId>,
+    /// At a mitre on a sphere's pole, its collapsed edge ([`split_pole`]).
+    pub(super) pole: Option<EdgeId>,
     /// A mitre or corner end's other step (its edge, the first face's edge here): the new
     /// vertex and the edge up the end are both steps' (module docs). At a corner end it is
     /// also `second`: the other step's own edge, which keeps the vertex.
@@ -1492,6 +1498,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, second],
                 lowered,
+                pole: None,
                 mitre: Some(first),
                 high,
                 low,
@@ -1513,6 +1520,7 @@ impl Work<'_, '_> {
             second,
             between: [first, second],
             lowered: None,
+            pole: None,
             mitre: None,
             high,
             low,
@@ -1547,15 +1555,28 @@ impl Work<'_, '_> {
         Ok(false)
     }
 
+    /// The collapsed edge at `v` (a pole), if any.
+    fn pole_at(&self, v: VertexId) -> Result<Option<EdgeId>, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        Ok(vx
+            .edges()
+            .find(|x| matches!(x.geometry().shape, EdgeShape::Collapsed))
+            .map(scx_brep::Edge::id))
+    }
+
     /// The edges at `v` other than `e`: those between two faces, and each face's own edges
-    /// there (all its fins on one face, a cylinder's seam).
+    /// there (all its fins on one face, a cylinder's seam); poles (collapsed edges) left out.
     fn at_vertex(&self, e: EdgeId, v: VertexId) -> Result<(Vec<EdgeId>, Vec<EdgeId>), LocalError> {
         let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let mut rest = Vec::new();
         let mut own = Vec::new();
         for x in vx.edges() {
             let id = x.id();
-            if id == e || rest.contains(&id) || own.contains(&id) {
+            if id == e
+                || rest.contains(&id)
+                || own.contains(&id)
+                || matches!(x.geometry().shape, EdgeShape::Collapsed)
+            {
                 continue;
             }
             let fs: BTreeSet<FaceId> = x.fins().map(|f| f.face).collect();
@@ -1664,6 +1685,14 @@ impl Work<'_, '_> {
                 }
                 let rail = |r: Length| Circle::new(frame, r, circle.sense()).ok();
                 [rail(c.radius()), rail(d.radius())]
+            }
+            (Surface::Sphere(a), Surface::Sphere(b), Surface::Sphere(_), Surface::Sphere(_))
+                if self.one_sphere(a, b) =>
+            {
+                [
+                    self.normal_rail(circle, o0, n0),
+                    self.normal_rail(circle, o1, n1),
+                ]
             }
             (Surface::Cone(a), Surface::Cone(b), Surface::Cone(c), Surface::Cone(d)) => {
                 if !self.one_cone(a, b) || !self.parallel_cone(a, c) || !self.parallel_cone(a, d) {
@@ -1800,6 +1829,7 @@ impl Work<'_, '_> {
                     second: x,
                     between: [x, x],
                     lowered: None,
+                    pole: None,
                     mitre: Some(x),
                     high,
                     low,
@@ -1812,6 +1842,7 @@ impl Work<'_, '_> {
                         second: y,
                         between: [x, y],
                         lowered: own,
+                        pole: self.pole_at(v)?,
                         mitre: Some(x),
                         high,
                         low,
@@ -1872,6 +1903,7 @@ impl Work<'_, '_> {
             second: x,
             between: [x, x],
             lowered: None,
+            pole: None,
             mitre: Some(x),
             high,
             low,
@@ -2061,6 +2093,7 @@ impl Work<'_, '_> {
                 second,
                 between: [second, mid],
                 lowered: None,
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2072,6 +2105,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, mid],
                 lowered: Some(mid),
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2214,6 +2248,7 @@ impl Work<'_, '_> {
                 second,
                 between: [second, mid],
                 lowered: None,
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2225,6 +2260,7 @@ impl Work<'_, '_> {
                 second,
                 between: [first, mid],
                 lowered: Some(mid),
+                pole: None,
                 mitre: None,
                 high,
                 low,
@@ -2258,6 +2294,9 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
             if let Some(m) = x.lowered {
                 rewire(draft, x.v, w, Some(m))?;
             }
+            if let Some(p) = x.pole {
+                split_pole(draft, p, w, s.faces[0], s.edge)?;
+            }
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
             mitres.insert(x.v, (w, up));
@@ -2268,6 +2307,59 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
         walls.push(build_one(draft, s, &mitres)?);
     }
     Ok(walls)
+}
+
+/// At a mitre's vertex that is a pole (a sphere's meridians meeting there, PF2018 for
+/// spheres), its collapsed edge `old`: it stays at the vertex (moved with the first face,
+/// `keep`) for that face, and the other faces' uses and fins go to a new collapsed edge at the
+/// new vertex `w`, their pole staying put.
+fn split_pole(
+    draft: &mut Draft,
+    old: EdgeId,
+    w: VertexId,
+    keep: FaceId,
+    edge: EdgeId,
+) -> Result<(), LocalError> {
+    let others: Vec<FaceId> = draft
+        .edge(old)
+        .ok_or_else(|| absent(old.into()))?
+        .fins()
+        .map(|f| f.face)
+        .filter(|&f| f != keep)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [w, w]))?;
+    draft
+        .derive(pole, Origin::Edge(old))
+        .map_err(|_| absent(edge.into()))?;
+    let mut moved = Vec::new();
+    draft
+        .adjacency_mut(old)
+        .ok_or_else(|| absent(old.into()))?
+        .fins
+        .retain(|f| {
+            let goes = others.contains(&f.face);
+            if goes {
+                moved.push(*f);
+            }
+            !goes
+        });
+    draft
+        .adjacency_mut(pole)
+        .ok_or_else(|| absent(pole.into()))?
+        .fins
+        .extend(moved);
+    for &f in &others {
+        let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
+        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+            if u.edge == old {
+                u.edge = pole;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Each mitre end's vertex, with the new vertex and the edge up the end there.

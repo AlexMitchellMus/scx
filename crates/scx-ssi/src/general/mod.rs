@@ -77,7 +77,10 @@ pub use traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Touch, Traced,
 };
-pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
+pub use zeros::{
+    Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
+    trace_zeros_on_rim,
+};
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};

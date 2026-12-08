@@ -1027,3 +1027,82 @@ fn a_drafted_loop_of_cubics_is_boxed_in_a_few_cells() {
         );
     }
 }
+
+/// The L-step G1 profile of PF2037: a line, a cubic tangent to it and to the next line at
+/// its ends, and two lines, at `z = 0`.
+fn l_step() -> (Vec<Segment>, [Point2; 4]) {
+    let (bulge, s) = (2.0, f64::sqrt(241.0));
+    let q = [
+        p(5.0, -8.0),
+        p(5.0 + bulge, -8.0),
+        p(5.0 + bulge * 15.0 / s, 8.0 - bulge * 4.0 / s),
+        p(5.0, 8.0),
+    ];
+    let outer = vec![
+        Segment::line(p(-10.0, -8.0), q[0]),
+        Segment::cubic(q[0], q[1], q[2], q[3]),
+        Segment::line(q[3], p(-10.0, 12.0)),
+        Segment::line(p(-10.0, 12.0), p(-10.0, -8.0)),
+    ];
+    (outer, q)
+}
+
+/// At angle 0 (either sign of zero) the taper is the straight extrusion, as the pin routes
+/// an undrafted `extrude` to its linear sweep (PF2037): the same faces as
+/// `scx_make::extrude`, one end cap, no corners, and the volume `A h` with `A` the
+/// profile's area (the lines' shoelace terms and the cubic's exact Gauss-Legendre term).
+#[test]
+fn at_angle_zero_the_taper_is_the_straight_extrusion() {
+    let (outer, q) = l_step();
+    let r = region(outer, vec![]);
+    let h = 12.0;
+    let lines = [
+        (p(-10.0, -8.0), q[0]),
+        (q[3], p(-10.0, 12.0)),
+        (p(-10.0, 12.0), p(-10.0, -8.0)),
+    ];
+    let area = lines
+        .iter()
+        .map(|(a, b)| (a.x * b.y - a.y * b.x) / 2.0)
+        .sum::<f64>()
+        + cubic_area_length(q).0;
+    let doc = doc();
+    let straight = scx_make::extrude(
+        &r,
+        &plain(),
+        Span::new(Length::ZERO, Length::from_mm(h)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap();
+    for angle in [0.0, -0.0] {
+        for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+            let m = extrude(
+                &r,
+                &plain(),
+                Span::new(Length::ZERO, Length::from_mm(h)),
+                Taper::new(angle, corner),
+                &mut PlainCx::new().cx(&doc),
+            )
+            .unwrap();
+            assert_eq!(m.faces.ends.len(), 1);
+            assert!(m.faces.corners.is_empty());
+            assert_eq!(m.faces.walls, straight.faces.walls);
+            assert_eq!(m.body.faces().len(), straight.body.faces().len());
+            for f in m.body.faces() {
+                assert!(
+                    !matches!(f.surface(), scx_surface::Surface::Procedural(w)
+                        if matches!(w.definition(), scx_surface::Definition::DraftWall(_))),
+                    "{:?}",
+                    f.id()
+                );
+            }
+            close(
+                volume(&m.body, Point3::new(-2.0, 2.0, h / 2.0)),
+                area * h,
+                REL,
+            );
+        }
+    }
+    // the closed solid check, once
+    let _ = built(&r, &plain(), [0.0, h], 0.0);
+}
