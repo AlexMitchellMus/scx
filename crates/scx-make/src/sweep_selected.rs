@@ -406,7 +406,8 @@ fn check_face(
             ));
         }
         for u in face.uses() {
-            if !seam(face, u.edge().id()) {
+            let pole = matches!(u.edge().shape(), EdgeShape::Collapsed);
+            if !pole && !seam(face, u.edge().id()) {
                 slid_wall(u.edge(), v, zone)?;
             }
         }
@@ -583,9 +584,9 @@ fn straddled(face: Face<'_>, n: Vec3, origin: Point3, axis: Vec3, zone: f64) -> 
 ///
 /// [`SweepSolidUnsupported::Surface`] for a face on another surface (a torus, whose line
 /// meets it four times, a NURBS or procedural surface), [`SweepSolidUnsupported::CurvedSlide`]
-/// for one with a pole (a collapsed edge, whose point would sweep a path inside the piece),
-/// or not proved to cross one way and with no characteristic (a cylinder slid along its
-/// axis, which slides along itself).
+/// for one with a pole (a collapsed edge) that is not proved to cross one way, or for one not
+/// proved to cross one way and with no characteristic (a cylinder slid along its axis, which
+/// slides along itself).
 fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across, SweepSolidError> {
     let id = face.id();
     if !matches!(
@@ -597,12 +598,13 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         ));
     }
     let unproved = || SweepSolidError::Unsupported(SweepSolidUnsupported::CurvedSlide { face: id });
-    if face
+    // A pole (a collapsed edge) of a face slid one way is a point of the face's inside that
+    // the slide carries off the face (`v . n` is not zero there): its path lies inside the
+    // piece and stands no wall ([`moved_patch`]'s pole). A face cut on its characteristic
+    // with a pole stays refused by name.
+    let poled = face
         .uses()
-        .any(|u| !matches!(u.edge().shape(), EdgeShape::Curve { .. }))
-    {
-        return Err(unproved());
-    }
+        .any(|u| !matches!(u.edge().shape(), EdgeShape::Curve { .. }));
     let uv = face.uv_box().ok_or_else(unproved)?;
     let mut outside = |cell| face.side_of_cell(cell) == Some(UvSide::Outside);
     let [lo, hi] = face
@@ -615,6 +617,8 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
         Ok(Across::Way(1.0))
     } else if speed * fmath::cos(lo) < -zone {
         Ok(Across::Way(-1.0))
+    } else if poled {
+        Err(unproved())
     } else {
         let d = v * (1.0 / speed);
         crate::sweep_envelope::characteristic_one(face.surface(), d)

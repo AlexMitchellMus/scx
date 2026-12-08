@@ -137,7 +137,7 @@ pub(super) fn leaves_of(ends: [LoftEnd; 2]) -> Result<Option<[Leave; 2]>, LoftEr
         match end {
             LoftEnd::Leave(l) => *slot = l,
             LoftEnd::Free => {}
-            LoftEnd::Square { .. } => {
+            LoftEnd::Square { .. } | LoftEnd::Drafted { .. } => {
                 return Err(LoftError::Refused(LoftRefusal::LeaveBesideSquare));
             }
         }
@@ -344,7 +344,7 @@ fn span_swept(
 /// The plane through `points` (a unit normal, either way round) when they all lie within
 /// [`PLANE_TOL`] of it: through their mean, spanned by the farthest point from it and the
 /// point that turns farthest from that.
-fn plane_of(points: &[Vec3]) -> Option<Vec3> {
+pub(super) fn plane_of(points: &[Vec3]) -> Option<Vec3> {
     let n = points.len();
     if n < 3 {
         return None;
