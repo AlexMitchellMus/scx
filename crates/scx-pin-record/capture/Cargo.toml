@@ -25,39 +25,45 @@ solidcore-record = { path = "../../../.scx-pin/solidcore/crates/solidcore-record
 solidcore-convert = { path = "../../../.scx-pin/solidcore/crates/solidcore-convert" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-log = "0.4"
 flate2 = "1.1"
 
 [features]
 # solidcore-ops' feature, off, so its test files build as they do at the pin.
 profile = []
 
-# solidcore-ops' integration tests as the pin builds them: one binary of every file in tests/.
+# solidcore-ops' integration tests as the pin builds them (its edition, 2021): one binary of every file
+# in tests/.
 [[test]]
 name = "ops"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/ops/main.rs"
+edition = "2021"
 
 # The files that are test targets of their own at the pin (the rig corpus runner and the SSI
 # corpus left out: they make no test-built call).
 [[test]]
 name = "boolean"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/boolean.rs"
+edition = "2021"
 
 [[test]]
 name = "fixes"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/fixes.rs"
+edition = "2021"
 
 [[test]]
 name = "issue_3012_filleted_boxes_apart"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/issue_3012_filleted_boxes_apart.rs"
+edition = "2021"
 
 [[test]]
 name = "issue_3045_round_at_plate_arc_end"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/issue_3045_round_at_plate_arc_end.rs"
+edition = "2021"
 
 [[test]]
 name = "round_between_crossing_cylinders"
 path = "../../../.scx-pin/solidcore/crates/solidcore-ops/tests/round_between_crossing_cylinders.rs"
+edition = "2021"
 
 # Its own workspace, as the recorder's.
 [workspace]

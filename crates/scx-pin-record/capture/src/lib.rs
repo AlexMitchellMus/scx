@@ -197,7 +197,7 @@ pub(crate) fn write_case(area: &str, op: &str, params: Value, records: &[&Value]
         "case": name,
         "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)",
         "from_pin_test": tests,
-        "sources": ["solidcore pin 303f928276 tests"],
+        "sources": ["solidcore pin ba1011fe0d tests"],
         "bodies": names
             .iter()
             .map(|n| (n.clone(), json!({ "keeping_splines": false, "trusted": true })))
@@ -225,6 +225,7 @@ fn turn_word(t: Turn) -> &'static str {
         Turn::Mitre => "mitre",
         Turn::Swept => "swept",
         Turn::Auto => "auto",
+        Turn::MitreFirst => "mitre-first",
     }
 }
 

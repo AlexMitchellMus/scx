@@ -1002,3 +1002,65 @@ fn a_curve_leaving_a_nearly_collapsed_side_fits_within_each_aim() {
         );
     }
 }
+
+/// A cubic along `x` over `[0, 1]` (`x = t`, the Greville abscissae as its `x`) lifted off
+/// the plane `z = 0` to `lift` over `[a, b]` (its control points there), on 1000 even spans:
+/// `z` is `lift` wherever four of them are, and 0 a few spans outside.
+fn plateau(lift: f64, a: f64, b: f64) -> Curve {
+    let n = 1000_u32;
+    let mut knots = vec![0.0; 4];
+    knots.extend((1..n).map(|i| f64::from(i) / f64::from(n)));
+    knots.extend([1.0; 4]);
+    let points = (0..knots.len() - 4)
+        .map(|j| {
+            let g = (knots[j + 1] + knots[j + 2] + knots[j + 3]) / 3.0;
+            [g, 0.0, if (a..=b).contains(&g) { lift } else { 0.0 }]
+        })
+        .collect();
+    let k = KnotVector::new(3, knots).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
+}
+
+/// PF2028 (SD208): an edge off its face past the aim only between the points it is first
+/// looked at ([`SEEN_OFF`]), on a plateau a hundredth (and a thousandth) of the aim past it,
+/// is refused `OffSurface` once a round of the search gains nothing on it, not after halving
+/// about it to its end. The budgets hold that and are under what the search took before
+/// (44,430 units on the plane, 215,085 on the NURBS plane, against 12,157 and 44,394 now). On
+/// a plane and on the same plane written as NURBS. The plateau lowered under the aim is fitted.
+#[test]
+fn an_edge_off_its_face_between_the_first_looks_is_refused_when_the_search_stalls() {
+    let aim = 1e-3;
+    let plane = Surface::Plane(Plane::new(world()));
+    let nurbs = Surface::Nurbs(Arc::new(
+        Plane::new(world())
+            .to_nurbs(&Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap())
+            .unwrap(),
+    ));
+    // Between the first looks at 32/64 and 33/64, clear of each by three spans and more.
+    let (a, b) = (0.505, 0.510);
+    for (face, most) in [(&plane, 30_000), (&nurbs, 100_000)] {
+        let fit = |lift: f64, mut budget: Budget| {
+            spline_pcurve(
+                &plateau(lift, a, b),
+                face,
+                span(0.0, 1.0),
+                PcurveAim::within(aim),
+                res(1e-9),
+                &mut budget,
+                &Stop::new(),
+            )
+        };
+        for past in [1.01, 1.001] {
+            let e = fit(past * aim, Budget::new(most)).unwrap_err();
+            let PcurveFitError::OffSurface { bracket } = e else {
+                panic!("{face:?} {past}: {e:?}");
+            };
+            assert!(
+                bracket.lower() > aim && bracket.lower() <= past * aim * (1.0 + 1e-9),
+                "{past}: {bracket:?}"
+            );
+        }
+        let fitted = fit(0.5 * aim, Budget::unlimited()).unwrap();
+        assert!(fitted.bound <= aim, "{}", fitted.bound);
+    }
+}

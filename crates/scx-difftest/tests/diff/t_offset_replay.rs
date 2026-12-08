@@ -1377,7 +1377,23 @@ fn cases_countersink(v: &mut Vec<Case>) {
             19200.0 - 64.0 * PI - (PI * h / 3.0 * (base * base + 2.0 * base + 4.0) - 4.0 * PI * h),
         ),
     ));
-    for d in [-2.0, 2.0, 4.0] {
+    let side = (1.99_f64 * 1.99 + 4.0).sqrt();
+    let (sin, cos, tan) = (1.99 / side, 2.0 / side, 1.99 / 2.0);
+    // Moved 2 into the material, past 0.01 cos θ, the ring between the cone and the well
+    // closes and is left out (pin #25602, its test
+    // `a_ring_beside_a_countersinks_cone_that_the_move_closes_is_left_out`): the moved cone
+    // meets the well r 4 at `z_m = 1.5 + (δ / cos θ - 0.01) / tan θ` and the hole a height
+    // `2 / tan θ` above, so the block loses the hole, the annulus r 2 to 4 up to `z_m` and the
+    // frustum r 4 to 2 above it less its core. Until 303f928276 this was refused naming the
+    // ring. Moved 2 or 4 off the material the cone itself closes at 2 sin θ: refused.
+    let z_m = 1.5 + (2.0 / cos - 0.01) / tan;
+    v.push(case(
+        "ringed-countersink-cone-moves--2-closes-a-face",
+        sunk(3.99),
+        mv(-2.0),
+        Truth::Vol(19200.0 - 64.0 * PI - 12.0 * PI * (z_m + 3.0) - 16.0 / 3.0 * PI * 2.0 / tan),
+    ));
+    for d in [2.0, 4.0] {
         v.push(case(
             &format!("ringed-countersink-cone-moves-{d}-closes-a-face"),
             sunk(3.99),
@@ -1385,8 +1401,6 @@ fn cases_countersink(v: &mut Vec<Case>) {
             Truth::Refuse,
         ));
     }
-    let side = (1.99_f64 * 1.99 + 4.0).sqrt();
-    let (sin, cos, tan) = (1.99 / side, 2.0 / side, 1.99 / 2.0);
     let delta = 0.005;
     let (r, rho) = (3.99_f64, 3.99 + delta / cos);
     let removed = 2.0

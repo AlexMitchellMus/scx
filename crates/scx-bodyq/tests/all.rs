@@ -48,6 +48,7 @@ mod recognize;
 mod rise;
 mod round_face;
 mod round_joint;
+mod section_nearest;
 mod sheet_seams;
 mod spacing;
 mod src_c_curve_on;
