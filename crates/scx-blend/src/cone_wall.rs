@@ -147,18 +147,17 @@ pub(crate) fn cone_wall(
         return Ok(None);
     }
     let stations = [ts - CAP_AT * (ts - lo), te + CAP_AT * (hi - te)];
-    let Some(dir) = spine
-        .tangent_dir(0.5 * (ts + te), Approach::Above)
-        .map(Vec3::from)
-    else {
-        return Ok(None);
-    };
     // each cap's plane, square to the edge at its station, and each rail's crossing of it
     let mut frames = Vec::with_capacity(2);
     // per station, each rail's crossing
     let mut crossings: Vec<f64> = Vec::with_capacity(4);
     for &t in &stations {
         let at = spine.point(t);
+        // square to the spine at the station: a line's one direction, a curved edge's
+        // tangent there (row PF1986)
+        let Some(dir) = spine.tangent_dir(t, Approach::Above).map(Vec3::from) else {
+            return Ok(None);
+        };
         // the reference axis least along the edge, chosen up front
         let up = if dir.z.abs() < dir.x.abs().max(dir.y.abs()) {
             Vec3::new(0.0, 0.0, 1.0)
@@ -232,8 +231,12 @@ pub(crate) fn cone_wall(
         continued.push(c);
     }
     let supports = continued;
+    let Some(along) = along_edge(&spine, stations) else {
+        return Ok(None);
+    };
     let pieces = Pieces {
         spine: &spine,
+        along: &along,
         stations,
         frames: [f0, f1],
         supports: &supports,
@@ -330,6 +333,8 @@ pub(crate) fn cone_wall(
 /// What `W` is written from ([`write`]).
 struct Pieces<'a> {
     spine: &'a Curve,
+    /// The edge between the stations, and its span ([`along_edge`]).
+    along: &'a (Curve, Extent1d),
     /// The cap stations on the spine, start and end.
     stations: [f64; 2],
     /// The caps' planes, square to the spine there.
@@ -383,9 +388,8 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         });
         edges.len() - 1
     };
-    // the edge's line between the stations
-    let line = Curve::Line(Line::through(a0, a1).ok()?);
-    let l = add(line, Extent1d::new(0.0, 1.0)?, [0, 1], None);
+    // the edge between the stations
+    let l = add(p.along.0.clone(), p.along.1, [0, 1], None);
     // the rails
     let [er0, er1] = [
         add(r0.curve().clone(), r0.over(), [vr(0, 0), vr(0, 1)], None),
@@ -502,6 +506,11 @@ fn write(p: &Pieces<'_>, cuts: Vec<Placed>, on_nets: &OnNets) -> Option<Written>
         vec![a1, e01, e11, rib_mid(rib1)],
     ];
     let mut all: Vec<Point3> = caps.iter().flatten().copied().collect();
+    // a curved edge between the stations bows past its ends' box (row PF1986)
+    let (along, over) = p.along;
+    all.extend(
+        (1..8).map(|i| along.point(over.min() + (over.max() - over.min()) * f64::from(i) / 8.0)),
+    );
     for r in [r0, r1] {
         let o = r.over();
         all.extend((0..=8).map(|i| {
@@ -544,6 +553,27 @@ fn continued_net(s: &Surface, r: &FaceRail, tol: f64) -> Option<Surface> {
     (bound <= tol).then(|| Surface::Nurbs(std::sync::Arc::new(grown)))
 }
 
+/// The edge between the cap stations `[s0, s1]` on the spine, and the span of it that is
+/// that piece: on a line the line through the stations' points over `[0, 1]`; on a NURBS
+/// edge (row PF1986) the spine itself continued past its ends to the stations, each end piece
+/// as its own polynomial ([`scx_nurbs::NurbsCurve::extended`]), as the trace and the
+/// supports ([`continued_net`]) continue it, so it lies on both continued supports. `None`
+/// for any other kind, or where it does not build.
+fn along_edge(spine: &Curve, [s0, s1]: [f64; 2]) -> Option<(Curve, Extent1d)> {
+    match spine {
+        Curve::Line(_) => Some((
+            Curve::Line(Line::through(spine.point(s0), spine.point(s1)).ok()?),
+            Extent1d::new(0.0, 1.0)?,
+        )),
+        Curve::Nurbs(n) => {
+            let over = Extent1d::new(s0, s1)?;
+            let grown = n.extended(over).ok()?;
+            Some((Curve::Nurbs(std::sync::Arc::new(grown)), over))
+        }
+        _ => None,
+    }
+}
+
 /// Per support, on a NURBS one (`None` on any other, whose pcurves are the exact writer's):
 /// the pcurves of the edge's line between the stations, then of its sections by the caps at
 /// the start and the end, each by its edge's parameter.
@@ -563,14 +593,7 @@ fn net_pcurves(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<OnNets>, InsertError> {
-    let ([a0, a1], _) = spots(p);
-    let Ok(line) = Line::through(a0, a1) else {
-        return Ok(None);
-    };
-    let line = Curve::Line(line);
-    let Some(unit) = Extent1d::new(0.0, 1.0) else {
-        return Ok(None);
-    };
+    let (line, unit) = (&p.along.0, p.along.1);
     let aim = scx_surface::PcurveAim::within(p.tol);
     let mut out = Vec::with_capacity(2);
     for (j, s) in p.supports.iter().enumerate() {
@@ -579,7 +602,7 @@ fn net_pcurves(
             continue;
         }
         let mut three = Vec::with_capacity(3);
-        let mut asks = vec![(&line, unit)];
+        let mut asks = vec![(line, unit)];
         for k in 0..2 {
             let Some((c, over, _)) = cuts.get(2 * j + k) else {
                 return Ok(None);
