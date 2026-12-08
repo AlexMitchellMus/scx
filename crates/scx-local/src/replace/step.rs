@@ -40,6 +40,17 @@
 //!   closed so (`step_gaps::close_loop_gap` over both walls at the corner). Each step's
 //!   corners must be its partner's, else neither is a step.
 //!
+//! - Or an end is a corner: the end vertex joins only the step edge and one other straight
+//!   step edge between the same two faces (a notch corner of a piece imprinted on a plane, or
+//!   of a piece cut off a side by an imprint across it, PF2013). The two walls meet along
+//!   their planes' line, as a mitre's do: the vertex stays where that line meets the first
+//!   face's new plane, one new vertex, where it meets the second face's, takes both second
+//!   face edges, and one new edge between the two runs between the two walls. Both steps keep
+//!   their edges with the same face (the one of smaller id), and each step's corners must be
+//!   its partner's, else neither is a step. The pin's step walls are closed so: the gap
+//!   between the two walls' ends at the corner is closed by `step_gaps::close_loop_gap`, and
+//!   the edges across are split at the walls' corners (`split_edges_at_step_corners`).
+//!
 //! - Or the edge is closed, one vertex round a circle (curved rails, the pin's ruled wall
 //!   between two trimmed circles): two faces of one plane split by a circle in it (a torus
 //!   round tangent to a plane along its crest or trough circle counts as that plane there,
@@ -202,13 +213,22 @@ pub(super) struct End {
     pub(super) between: [EdgeId; 2],
     /// A four-edge end's fourth edge, where it now ends at the new vertex.
     pub(super) lowered: Option<EdgeId>,
-    /// A mitre end's other step (its edge, the first face's edge here): the new vertex and
-    /// the edge up the end are both steps' (module docs).
+    /// A mitre or corner end's other step (its edge, the first face's edge here): the new
+    /// vertex and the edge up the end are both steps' (module docs). At a corner end it is
+    /// also `second`: the other step's own edge, which keeps the vertex.
     pub(super) mitre: Option<EdgeId>,
     /// The corner on the first face's new plane (the vertex's place) and on the second's
     /// (the new vertex's).
     pub(super) high: Point3,
     pub(super) low: Point3,
+}
+
+impl End {
+    /// Whether the end is a corner (module docs): the other step's edge is the second face's
+    /// edge here.
+    fn corner(&self) -> bool {
+        self.mitre == Some(self.second)
+    }
 }
 
 impl Step {
@@ -229,7 +249,9 @@ impl Step {
     }
 
     /// Whether each mitre end has its partner among `all`: the other step, with a mitre end
-    /// at the same vertex onto this step's edge, the same mitre edge and the same corners.
+    /// at the same vertex onto this step's edge, the same mitre edge and the same corners; a
+    /// corner end's partner has a corner end there onto this step's edge, between the same
+    /// faces in the same order.
     fn mitres_paired(&self, all: &[Self], tol: f64) -> bool {
         let Kind::Open(ends, _) = &self.kind else {
             return true;
@@ -243,7 +265,11 @@ impl Step {
                     && matches!(&t.kind, Kind::Open(theirs, _) if theirs.iter().any(|y| {
                         y.v == x.v
                             && y.mitre == Some(self.edge)
-                            && y.second == x.second
+                            && if x.corner() {
+                                y.corner() && t.faces == self.faces
+                            } else {
+                                y.second == x.second
+                            }
                             && y.high.distance(x.high) <= tol
                             && y.low.distance(x.low) <= tol
                     }))
@@ -265,7 +291,7 @@ impl Step {
         match &self.kind {
             Kind::Open(ends, _) => ends
                 .iter()
-                .filter(|x| x.second == e || x.lowered == Some(e))
+                .filter(|x| x.second == e && !x.corner() || x.lowered == Some(e))
                 .map(|x| (x.v, x.low))
                 .collect(),
             Kind::Ring(r) if r.seconds.contains(&e) => vec![(r.v, r.low())],
@@ -549,12 +575,20 @@ impl Work<'_, '_> {
             let Some(mut st) = self.straight(e)? else {
                 continue;
             };
-            // A mitre end keeps the edge with the face the two steps share (module docs).
+            // A mitre end keeps the edge with the face the two steps share; a corner end
+            // with the face of smaller id, as its partner does (module docs).
+            let mut shared = false;
             for &v in &ends {
-                if self.mitre_shared(e, v, st.faces)? == Some(st.faces[1]) {
-                    st = st.swapped();
+                if let Some(g) = self.mitre_shared(e, v, st.faces)? {
+                    shared = true;
+                    if g == st.faces[1] {
+                        st = st.swapped();
+                    }
                     break;
                 }
+            }
+            if !shared && st.faces[1] < st.faces[0] && self.at_corner(e, ends, st.faces)? {
+                st = st.swapped();
             }
             let Some(wall) = st.wall() else {
                 continue;
@@ -567,9 +601,10 @@ impl Work<'_, '_> {
                 }
             }
             // A straight edge's ends lie on two sides (on one, the edge would run in it); an
-            // arc's may lie on one (its ends on one side plane, the pin's arced block).
+            // arc's may lie on one (its ends on one side plane, the pin's arced block); a
+            // corner end has no side.
             if let [a, b] = found[..]
-                && (a.side != b.side || st.arc.is_some())
+                && (a.side != b.side || st.arc.is_some() || a.corner() || b.corner())
             {
                 let rails = if let Some((c, interval)) = &st.arc {
                     let Some(r) = rails((c, *interval), st.planes, [a.low, b.low]) else {
@@ -1073,6 +1108,9 @@ impl Work<'_, '_> {
         if let [x, y, z] = others[..] {
             return self.four_edge_end(v, [x, y, z], faces, planes, wall, at);
         }
+        if let [x] = others[..] {
+            return self.corner_end(v, x, faces, planes, wall, at);
+        }
         let [x, y] = others[..] else {
             return Ok(None);
         };
@@ -1152,6 +1190,83 @@ impl Work<'_, '_> {
             between: [first, second],
             lowered: None,
             mitre: None,
+            high,
+            low,
+        }))
+    }
+
+    /// Whether an end of the edge `e` (ends `ends`, faces `faces`) is a corner (module docs):
+    /// its vertex joins `e` and only one other edge, between the same two faces.
+    fn at_corner(
+        &self,
+        e: EdgeId,
+        ends: [VertexId; 2],
+        faces: [FaceId; 2],
+    ) -> Result<bool, LocalError> {
+        let body = self.body;
+        for v in ends {
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            let others: Vec<EdgeId> = vx
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&x| x != e)
+                .collect();
+            if let [x] = others[..]
+                && let Some(edge) = body.edge(x)
+            {
+                let fs: BTreeSet<FaceId> = edge.fins().map(|f| f.face).collect();
+                if fs == BTreeSet::from(faces) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// The corner end `v` (module docs) of the straight step across `e` (faces `faces`, new
+    /// planes `planes`, wall `wall`): its one other edge `x` a straight step between the same
+    /// faces, whose wall plane meets this one's along a line; the corners are where that line
+    /// meets each face's new plane, closed form. `None` where the end is not one.
+    fn corner_end(
+        &self,
+        v: VertexId,
+        x: EdgeId,
+        faces: [FaceId; 2],
+        planes: [(Point3, Vec3); 2],
+        wall: Wall,
+        at: [Point3; 2],
+    ) -> Result<Option<End>, LocalError> {
+        let Wall::Plane(w) = wall else {
+            return Ok(None);
+        };
+        let Some(other) = self.straight(x)? else {
+            return Ok(None);
+        };
+        let other = if other.faces[0] == faces[0] {
+            other
+        } else {
+            other.swapped()
+        };
+        if other.faces != faces || other.arc.is_some() {
+            return Ok(None);
+        }
+        let Some(Wall::Plane(wx)) = other.wall() else {
+            return Ok(None);
+        };
+        let Some(line) = self.planes_line(wx, w, at) else {
+            return Ok(None);
+        };
+        let [p0, p1] = planes;
+        let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol)) else {
+            return Ok(None);
+        };
+        Ok(Some(End {
+            v,
+            side: faces[1],
+            second: x,
+            between: [x, x],
+            lowered: None,
+            mitre: Some(x),
             high,
             low,
         }))
@@ -1475,7 +1590,8 @@ impl Work<'_, '_> {
 /// Writes the steps into `draft` (module docs), the edges' and end vertices' new places
 /// already written; the walls made.
 pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, LocalError> {
-    // Each mitre's new vertex, with the mitre, and the edge up the end: both walls' there.
+    // Each mitre's or corner's new vertex, with the mitre, and the edge up the end: both
+    // walls' there.
     let mut mitres: Mitres = BTreeMap::new();
     for s in steps {
         let Kind::Open(ends, _) = &s.kind else {
@@ -1488,7 +1604,11 @@ pub(super) fn build(draft: &mut Draft, steps: &[Step]) -> Result<Vec<FaceId>, Lo
             let lineage = |_| absent(s.edge.into());
             let w = draft.add_vertex(VertexRecord::new(x.low))?;
             draft.derive(w, Origin::Vertex(x.v)).map_err(lineage)?;
-            rewire(draft, x.v, w, Some(x.second))?;
+            // At a corner the second face's edge there is the other step's, which keeps
+            // the vertex: its low edge is made with the new vertex.
+            if !x.corner() {
+                rewire(draft, x.v, w, Some(x.second))?;
+            }
             let up = draft.add_edge(EdgeGeom::new(segment(x.high, x.low, s.edge)?, [x.v, w]))?;
             draft.derive(up, Origin::Vertex(x.v)).map_err(lineage)?;
             mitres.insert(x.v, (w, up));

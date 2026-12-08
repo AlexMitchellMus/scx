@@ -60808,6 +60808,38 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none (the crossing count decides the route before the finish; the rebuild is tried once; nothing falls back).
 - slow-downs: +0.29M per offset of faces or draft with a curved face of one loop met again (the uv read), `// perf:` at both sites; the two refused-to-built cases above; case-cost not run (per-gate, coordinator).
 - solidcore bugs: `turned-top-offset-past-boss-top-refused`, `side-drafted-past-boss-end-refused` (new, docs/12). pin-shape: none.
+## ledger-offset-40 port slice 1 as built (12-06): PF2013 step corner ends
+
+- Cause: `step_end` (scx-local replace/step.rs) closed a step end only where the vertex joins two
+  or three other edges. At a notch corner of an imprinted piece (a rectangle imprinted across a
+  block's side, or the side pieces under an imprinted cylinder or NURBS prism) the vertex joins
+  the step edge and one other step edge between the same two faces, so every such move was
+  refused `TopologyChanges`.
+- Built: a corner end (`Work::corner_end`), handled as a mitre: the two wall planes meet along a
+  line; the vertex goes where that line meets the first face's new plane, one new vertex where it
+  meets the second face's, and one edge up the end is shared by both walls. Both steps keep their
+  edges with the face of smaller id (`Work::at_corner`), and each corner end must pair with its
+  partner's (`mitres_paired`), else neither is a step. The mitre prepass does not rewire the
+  other step's edge at a corner, and `Step::lowered` skips corner ends.
+- Knock-on fix: `flip::place` put the edge up each end of a two-edge loop (a top piece bounded by
+  its arc and its edge across the side) at the same meeting; where the pair meets twice it now
+  takes the meeting at the new edge's own end.
+- Pin -> scx: `is_step_across_edge` (corner ends) -> `step::Work::steps` / `corner_end`, still
+  partial; `create_step_wall` -> `step::build`, still partial; `step_gaps::close_loop_gap` at a
+  corner -> decided up front as a corner end (replaced, as before).
+- Cases (truth = closed form; the pin's answers probed on its ops `offset_faces`): rect block,
+  box across x = 40, top piece / top rest / side piece / side rest +-2: 12600/11400,
+  13800/10200, 12100/11900, 12500/11500, 11 faces (all eight were refused, now built). Blob at
+  36 side piece +-2 12083.705498608/11916.294501392, rest +2 12516.294501392 (built; rest -2
+  refused by both). Arced block side pieces: at 40 piece +2 12160, rest 12440/11560; at 36 piece
+  12138.564064606/11861.435935394, rest +2 12461.435935394 (built, matching the pin); at 40 piece
+  -2 and at 36 rest -2 refused by both (pin `LoopsCross`, scx `TopologyChanges`).
+- Tests: offset_step_walls `steps_meeting_at_notch_corners_are_built`,
+  `..._under_a_nurbs_arc_are_built`, `..._under_an_arc_are_built`. None removed.
+- sampled: none. retries: none (checked the diff). slow-downs: not measured (op cost vs the pin
+  not taken this slice); the added work is a scan of the edges at each step end vertex and one
+  plane-line meet per corner end, closed form.
+- solidcore bugs: none. pin-shape: none (corner decided up front, as the mitre ends are).
 ## ledger-misc-5 port slice 3 as built (12-06, area-ledger-misc5-3): hlr-4 leftovers, a rational rim sliver of any degree
 
 - Traced (hlr-4 handoff, sweeps/1140 b43/b46): the lofted quarter-tube faces (degree 3 along the loft, rational degree 2 around) have face boxes ending a rounding past the quarter knot (v to 0.25 + 1e-15, or from 0.75 - 4e-15). The sliver cell's field is below its rounding everywhere and was refused EdgeOn in every view. `freeform::thin_ends` dropped such a sliver only on a surface of degree 1 along it (PF1912).
