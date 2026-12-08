@@ -277,6 +277,123 @@ pub(super) fn one_screwed_line(
     Some(Intersection::Coincident(vec![Overlap { on_a, on_b }]))
 }
 
+/// Two extrusions of one circle along one vector (the records' generators and directions
+/// equal, the ranges not), over `ae` and `be`, within `tol` of each other (PF2021): the rim
+/// walls two pieces of a face cut on its characteristic stand on the two arcs the cut splits
+/// a circle into, slid by one vector.
+///
+/// Both surfaces are `G(u) + v E` with one `G` and one `E`, so they are one surface with one
+/// uv (a circle's `u` up to whole turns). Two of its points differ by `D + dv E`, `D` the
+/// chord `R (c(u) - c(u'))`. Seen along `E` the circle is its image under a map whose least
+/// stretch is `k = |E . n| / |E|` (`n` the circle's normal), so the part of the difference
+/// across `E` is at least `k |D|`, and its part along `E` at least `|dv| |E| - |D|`: the
+/// points are at least `max(k |D|, g - |D|) >= k g / (1 + k)` apart for a gap `g` of `v`
+/// times `|E|`, and at least `2 k R sin(d / 2)` apart for an angle `d` between their rulings
+/// (up to half a turn). The patches meet where their windows, the second's moved by a whole
+/// turn or none, share points: a rectangle where both overlap with width; a row of no width
+/// where one overlaps with width and the other's ends meet within `tol` (the chord, or the
+/// gap of `v` along a ruling, nets' bounds added); nowhere where every window pair is farther
+/// apart than `tol` by those bounds.
+///
+/// `None` where they are not that pair, an extent is wider than a turn, or a gap is too near
+/// to call either way (the general method answers those).
+pub(super) fn one_extruded(
+    x: &Procedural,
+    ae: &Extent2d,
+    y: &Procedural,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Intersection> {
+    let (Definition::Extrusion(ea), Definition::Extrusion(eb)) = (x.definition(), y.definition())
+    else {
+        return None;
+    };
+    let along = ea.along();
+    if along != eb.along() {
+        return None;
+    }
+    let g = ea.generator();
+    if g != eb.generator() {
+        return None;
+    }
+    let Generator::Conic { a, b, .. } = g else {
+        return None;
+    };
+    let eps = 32.0 * f64::EPSILON;
+    let r = a.length();
+    if !(r > 0.0 && (b.length() - r).abs() <= eps * r && a.dot(b).abs() <= eps * r * r) {
+        return None;
+    }
+    let n = a.cross(b).normalized()?.as_vec();
+    let speed = along.length();
+    let least = along.dot(n).abs() / speed;
+    if !(least > 0.0 && tol > 0.0) || ae.size().x > CONIC_TURN || be.size().x > CONIC_TURN {
+        return None;
+    }
+    let bounds = x.bound() + y.bound();
+    let turn = scx_curve::arcs::Arcs::turn(CONIC_TURN);
+    // `v`'s windows: both ends shared with width, or the gap along a ruling.
+    let (w0, w1) = (ae.min().y.max(be.min().y), ae.max().y.min(be.max().y));
+    let v_gap = (w0 - w1).max(0.0) * speed;
+    let mut out = Vec::new();
+    for du in [-CONIC_TURN, 0.0, CONIC_TURN] {
+        let (u0, u1) = (
+            ae.min().x.max(be.min().x + du),
+            ae.max().x.min(be.max().x + du),
+        );
+        // the angle from the end of one window to the start of the other
+        let gap = if u0 < u1 {
+            0.0
+        } else {
+            turn.angle(u0) - turn.angle(u1)
+        };
+        if !gap.is_finite() {
+            return None;
+        }
+        if gap >= core::f64::consts::PI {
+            // the same places are nearer by another shift
+            continue;
+        }
+        let chord = 2.0 * r * scx_num::fmath::sin(0.5 * gap);
+        let apart = (least * chord).max(least * v_gap / (1.0 + least));
+        let ((lo, hi), (vlo, vhi)) = if gap == 0.0 && v_gap == 0.0 {
+            ((u0, u1), (w0, w1))
+        } else if apart - bounds > tol {
+            continue;
+        } else if gap == 0.0 && v_gap + bounds <= tol {
+            let v = 0.5 * (w0 + w1);
+            ((u0, u1), (v, v))
+        } else if v_gap == 0.0 && chord + bounds <= tol {
+            let u = 0.5 * (u0 + u1);
+            ((u, u), (w0, w1))
+        } else {
+            return None;
+        };
+        let corners = [(lo, vlo), (hi, vlo), (hi, vhi), (lo, vhi)];
+        let on_a = corners
+            .map(|(u, v)| {
+                Point2::new(
+                    u.clamp(ae.min().x, ae.max().x),
+                    v.clamp(ae.min().y, ae.max().y),
+                )
+            })
+            .to_vec();
+        let on_b = corners
+            .map(|(u, v)| {
+                Point2::new(
+                    (u - du).clamp(be.min().x, be.max().x),
+                    v.clamp(be.min().y, be.max().y),
+                )
+            })
+            .to_vec();
+        out.push(Overlap { on_a, on_b });
+    }
+    if out.is_empty() {
+        return Some(Intersection::Empty);
+    }
+    Some(Intersection::Coincident(out))
+}
+
 /// The turn of a conic generator's own parameter (the quarter-arc parameter: four quarter
 /// arcs over `[0, 1]`, `scx_surface::procedural`'s `TURN`).
 const CONIC_TURN: f64 = 1.0;

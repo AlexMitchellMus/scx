@@ -387,16 +387,18 @@ fn check_face(
     if let (Move::Slide(v), false) = (step, matches!(face.surface(), Surface::Plane(_))) {
         let across = slid_across(face, v, zone, cx)?;
         // A face cut on its characteristic sweeps pieces that overlap one another, so the
-        // merge meets their walls with each other's faces: built where every wall is a plane
-        // or a cylinder (a cylinder or cone slid square to its axis). The merge does not yet meet a procedural or NURBS wall with
-        // another piece's edges (a cylinder's rims slid aslant: `BooleanUnsupported::Nurbs`
-        // at the edge-surface stage), so those stay refused here, before anything is built.
-        // The walls' kinds are read from the edges' curves first ([`flat_or_round`]), so
+        // merge meets their walls with each other's faces: built where every wall is a plane,
+        // a cylinder (a cylinder or cone slid square to its axis), or the extrusion of a
+        // cylinder's own rim circle slid aslant, which scx-ssi meets in closed form with the
+        // cylinder, its slid copy and the other piece's extrusion of the same circle (PF2021).
+        // The merge does not yet meet another procedural or NURBS wall (a cone's rims slid
+        // aslant) with the other piece's faces, so those stay refused here, before anything
+        // is built. The walls' kinds are read from the edges' curves first ([`met_wall`]), so
         // such a face refuses at the cost it did before the cut was built.
         if matches!(across, Across::Cut(_))
             && !face
                 .uses()
-                .all(|u| seam(face, u.edge().id()) || flat_or_round(u.edge(), v, zone))
+                .all(|u| seam(face, u.edge().id()) || met_wall(face, u.edge(), v, zone))
         {
             return Err(SweepSolidError::Unsupported(
                 SweepSolidUnsupported::CurvedSlide { face: face.id() },
@@ -620,9 +622,12 @@ fn slid_across(face: Face<'_>, v: Vec3, zone: f64, cx: &Cx<'_>) -> Result<Across
     }
 }
 
-/// Whether `edge` slid by `v` sweeps a plane or a cylinder ([`slid_surface`]'s first arms):
-/// a line, or a circle slid along its axis or in its plane.
-fn flat_or_round(edge: Edge<'_>, v: Vec3, zone: f64) -> bool {
+/// Whether the merge meets the wall `edge` of `face` sweeps slid by `v` with the other
+/// piece's faces ([`check_face`]): a plane or a cylinder ([`slid_surface`]'s first arms: a
+/// line, or a circle slid along its axis or in its plane), or a rim circle of a cylinder face
+/// (square to its axis and centred on it, within the zone) slid aslant, whose extrusion
+/// scx-ssi meets in closed form (PF2021).
+fn met_wall(face: Face<'_>, edge: Edge<'_>, v: Vec3, zone: f64) -> bool {
     match edge.shape() {
         EdgeShape::Curve {
             curve: Curve::Line(_),
@@ -633,7 +638,16 @@ fn flat_or_round(edge: Edge<'_>, v: Vec3, zone: f64) -> bool {
             ..
         } => {
             let z = c.frame().z().as_vec();
-            v.cross(z).length() <= zone || v.dot(z).abs() <= zone
+            let rim = match face.surface() {
+                Surface::Cylinder(k) => {
+                    let axis = k.frame().z().as_vec();
+                    let d = c.frame().origin() - k.frame().origin();
+                    let off = (d - axis * d.dot(axis)).length();
+                    off + z.cross(axis).length() * c.radius().mm() <= zone
+                }
+                _ => false,
+            };
+            rim || v.cross(z).length() <= zone || v.dot(z).abs() <= zone
         }
         _ => false,
     }
@@ -719,7 +733,8 @@ fn check_edge(body: &Brep, e: EdgeId, step: Move, zone: f64) -> Result<EdgeSweep
 }
 
 /// The surface a slid edge sweeps: a plane for a line and for a circle slid in its plane, a
-/// cylinder for a circle slid along its axis, the exact NURBS extrusion of another curve where [`slid_form`] proves it;
+/// cylinder for a circle slid along its axis, the procedural extrusion of a circle or ellipse
+/// slid out of its plane, the exact NURBS extrusion of another curve where [`slid_form`] proves it;
 /// `None` for any other.
 fn slid_surface(
     curve: &Curve,
@@ -743,14 +758,16 @@ fn slid_surface(
         Curve::Circle(c) if v.dot(c.frame().z().as_vec()).abs() <= zone => {
             Some(Surface::Plane(Plane::new(*c.frame())))
         }
-        // A circle or an ellipse slid out of its plane past a quarter turn: the procedural
-        // extrusion of the conic itself (the pin's `SurfOfExtrusion`). A planar curve slid out
+        // A circle or an ellipse slid out of its plane: the procedural extrusion of the conic
+        // itself (the pin's `SurfOfExtrusion`), at any length of arc. A planar curve slid out
         // of its plane is one to one and regular (seen along `v` it is its own affine image,
         // an arc within one turn), and its conic iso curves are exact on the extrusion (on the
         // NURBS form of an arc past a quarter turn the relations' frustum slid across finds no
-        // exact pcurve, `NeedsFit`); a quarter turn or less stays the one standard span of
-        // [`slid_form`].
-        Curve::Circle(_) | Curve::Ellipse(_) if interval.max() - interval.min() > 0.25 * TAU => {
+        // exact pcurve, `NeedsFit`). A short arc takes it too (PF2021): the rim walls of a
+        // cylinder's wall cut on its silhouette and slid aslant are then all extrusions of one
+        // circle, which scx-ssi meets in closed form with the cylinder, its slid copy and each
+        // other; their NURBS form left the neighbour arc's end touch undecided.
+        Curve::Circle(_) | Curve::Ellipse(_) => {
             let along = Extent1d::new(0.0, 1.0).ok_or(SweepSolidError::Defect {
                 why: "the unit range is not a range",
             })?;
@@ -771,7 +788,7 @@ fn slid_surface(
 }
 
 /// The exact NURBS surface `C(u) + t v`, `t` in `[0, 1]`, swept by a curve slid other than
-/// as a line or a circle along its axis (the pin's `edge_sweep_higher` extrusion, here of
+/// as a line or a conic (the pin's `edge_sweep_higher` extrusion, here of
 /// the curve's exact NURBS form over the edge, [`NurbsSurface::translational`]). Built where
 /// one of three proofs holds that, seen along `v`, the curve is regular and does not meet
 /// itself, so that no tangent lies along `v` (the surface is regular) and no line along `v`
@@ -780,8 +797,8 @@ fn slid_surface(
 /// - the curve runs strictly one way across `d`, its chord less the chord's part along `v`
 ///   ([`monotone_along`]): `d . C'` never vanishes;
 /// - or the curve is a chain of conic arcs (its form's quadratic spans) that, seen along
-///   `v`, turns one way round once ([`convex_across`]): a half ellipse slid out of its plane,
-///   an arc past a half turn, a whole circle or ellipse slid aslant;
+///   `v`, turns one way round once ([`convex_across`]): a NURBS curve of circular arcs, as a
+///   slot's rounded end, slid aslant;
 /// - or, span by span, each Bezier span's hodograph seen along `v` keeps to one open half
 ///   plane, neighbouring spans meet only at their joint and the rest lie apart by a line
 ///   ([`simple_across`]): an S-bend, a cubic with an inflection seen along the slide, a hook.
@@ -798,12 +815,7 @@ fn slid_form(
     zone: f64,
 ) -> Option<Surface> {
     use scx_nurbs::{KnotVector, NurbsCurve};
-    let form = match curve {
-        Curve::Circle(c) if interval.max() - interval.min() <= 0.25 * TAU => {
-            standard_arc(c, interval)?
-        }
-        _ => curve.nurbs_over(interval).ok()?,
-    };
+    let form = curve.nurbs_over(interval).ok()?;
     if !form.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) {
         return None;
     }
@@ -819,28 +831,6 @@ fn slid_form(
     let path = NurbsCurve::new(knots, vec![[0.0; 3], [v.x, v.y, v.z]], None).ok()?;
     let surface = scx_nurbs_surface::NurbsSurface::translational(&form, &path).ok()?;
     Some(Surface::Nurbs(Arc::new(surface)))
-}
-
-/// A circle's arc over `interval`, at most a quarter turn (one span of the circle's own
-/// form, [`Curve::nurbs_over`]), as the one rational quadratic span in standard form: its
-/// end weights 1 and middle `cos(half the angle)`, on the interval. Its iso curves on the
-/// slid surface are then the arcs the exact pcurve writer reads in the circle's own angle
-/// (`scx_surface`'s conic iso, row PF500); the circle's form trimmed off its quarters has
-/// unequal end weights, which it does not read.
-fn standard_arc(c: &Circle, interval: Extent1d) -> Option<scx_nurbs::NurbsCurve<3>> {
-    use scx_nurbs::{KnotVector, NurbsCurve};
-    let (a, b) = (interval.min(), interval.max());
-    let half = fmath::cos(0.5 * (b - a));
-    let o = c.frame().origin();
-    let at = |t: f64| Curve::Circle(*c).point(t);
-    let mid = o + (at(0.5 * (a + b)) - o) * (1.0 / half);
-    let knots = KnotVector::new(2, vec![a, a, a, b, b, b]).ok()?;
-    NurbsCurve::new(
-        knots,
-        vec![at(a).to_array(), mid.to_array(), at(b).to_array()],
-        Some(vec![1.0, half, 1.0]),
-    )
-    .ok()
 }
 
 /// The pin's `EdgeSweptOntoBody`: an edge between two planar faces of a solid slid with no

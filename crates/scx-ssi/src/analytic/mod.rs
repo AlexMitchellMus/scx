@@ -146,6 +146,7 @@ mod extruded;
 mod generator;
 mod mirrored;
 mod nodal;
+mod oblique;
 mod overlap;
 mod quadric;
 mod screw;
@@ -452,6 +453,7 @@ pub fn intersect(
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_level(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_extruded(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::square_pair(x, ae, y, be, tol.mm()))
             .or_else(|| screw_corner::axial_band(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
@@ -474,6 +476,7 @@ pub fn intersect(
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
+                    .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
                     .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }
@@ -482,6 +485,7 @@ pub fn intersect(
                 Some(x) => Closed::Solved(x),
                 None => spindle::end_cylinder(a, ae, b, be, tol.mm())
                     .or_else(|| spindle::coaxial_cylinder(a, ae, b, be, tol.mm()))
+                    .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
                     .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
             }
         }

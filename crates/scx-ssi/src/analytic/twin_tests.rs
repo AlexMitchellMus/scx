@@ -421,3 +421,58 @@ fn screws_of_pieces_of_one_level_line_touch_along_the_split() {
     assert!(ps[0].on_b.iter().all(|q| q.y == 0.5));
     one_place(&a, &b, &ps);
 }
+
+/// PF2021: two extrusions of one circle along one vector, over arcs that meet end to end
+/// (the rim walls of a cylinder's wall cut on its silhouette and slid aslant): one surface
+/// with one uv, so they touch along the ruling at the shared end, a piece of no width; arcs
+/// a quarter turn apart are apart by at least `2 k R sin(d / 2)`, `k = |E . n| / |E|`; arcs
+/// that overlap share the rectangle.
+#[test]
+fn two_extrusions_of_one_circle_are_one_surface() {
+    use super::twin::one_extruded;
+    use scx_curve::Circle;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::Extrusion;
+    let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let circle = Curve::Circle(Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap());
+    let along = Vec3::new(3.0, 1.0, 2.0);
+    let wall = |a: f64, b: f64| {
+        let e = Extrusion::new(
+            &circle,
+            Extent1d::new(a, b).unwrap(),
+            along,
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )
+        .unwrap();
+        let u = e.range();
+        let x = Extent2d::from_bounds(u.min(), 0.0, u.max(), 1.0).unwrap();
+        (Procedural::new(e).unwrap(), x)
+    };
+    let (p, pe) = wall(0.0, 1.9);
+    let (q, qe) = wall(1.9, 5.0);
+    match one_extruded(&p, &pe, &q, &qe, 1e-6) {
+        Some(Intersection::Coincident(o)) => {
+            assert_eq!(o.len(), 1, "{o:?}");
+            let piece = &o[0];
+            assert!(piece.on_a.iter().all(|c| (c.x - pe.max().x).abs() < 1e-12));
+            assert!(piece.on_b.iter().all(|c| (c.x - qe.min().x).abs() < 1e-12));
+        }
+        other => panic!("{other:?}"),
+    }
+    let (r, re) = wall(3.5, 5.0);
+    assert_eq!(
+        one_extruded(&p, &pe, &r, &re, 1e-6),
+        Some(Intersection::Empty)
+    );
+    let (s, se) = wall(1.0, 3.0);
+    match one_extruded(&p, &pe, &s, &se, 1e-6) {
+        Some(Intersection::Coincident(o)) => {
+            assert!(o.iter().any(|piece| {
+                let w = piece.on_a.iter().map(|c| c.x).fold(f64::MIN, f64::max)
+                    - piece.on_a.iter().map(|c| c.x).fold(f64::MAX, f64::min);
+                w > 0.0
+            }));
+        }
+        other => panic!("{other:?}"),
+    }
+}
