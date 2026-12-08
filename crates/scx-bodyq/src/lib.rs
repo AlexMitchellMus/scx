@@ -155,6 +155,7 @@ mod thin;
 mod tight;
 mod trimmed_face;
 mod tube;
+mod walls;
 
 pub use betti::{Betti, betti};
 pub use cap::{
@@ -257,6 +258,7 @@ pub use tight::{
 };
 pub use trimmed_face::{BOUNDARY_SAMPLES, FaceSample, TrimmedFace, trimmed_face};
 pub use tube::{MAX_TUBE_HALVINGS, MAX_TUBE_PIECES, TubeRegularity, tube_regularity};
+pub use walls::{Draft, MOST_DRAFT, walls_draft};
 
 #[cfg(test)]
 mod tests;
