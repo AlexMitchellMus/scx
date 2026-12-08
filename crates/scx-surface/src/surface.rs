@@ -296,6 +296,20 @@ pub struct NormalBend {
 }
 
 impl Surface {
+    /// The surface as its points are certified: a procedural surface that is exactly its net
+    /// (a blend's face, [`Procedural::exact_net`](crate::Procedural::exact_net)) as that NURBS
+    /// surface, any other as itself. A query that has a NURBS route but none for a procedural
+    /// definition (a crossing, a section) reads a blend's face through this one reader.
+    #[must_use]
+    pub fn exact(&self) -> std::borrow::Cow<'_, Self> {
+        match self {
+            Self::Procedural(p) => p.exact_net().map_or(std::borrow::Cow::Borrowed(self), |n| {
+                std::borrow::Cow::Owned(Self::Nurbs(Arc::new(n.clone())))
+            }),
+            _ => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
     /// The closed-form inverse of the kind's uv (63 D13), as a [`Chart`]: `None` for a
     /// NURBS surface, which has none.
     #[must_use]

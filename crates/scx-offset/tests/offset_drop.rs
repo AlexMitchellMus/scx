@@ -853,9 +853,9 @@ fn a_holed_block_rounded_all_round_shelled_past_its_rounds() {
 
 /// A 30 x 20 x 10 block, its front top edge (y = 0, z = 10) rounded by a G2 smooth section
 /// of size `s` (the pin's `Blend::Curvature`), its other top edges by 1: `mode` 0 the G2
-/// round first (the pin builds it: 5883.1321266225759), 1 the rounds first, 2 in one call.
+/// round first (the pin builds it: 5883.3238673023207, record order), 1 the rounds first, 2 in one call.
 /// Shelled -2, the r1 rounds collapse beside the G2 round, a procedural neighbour of theirs
-/// (`edgeuse_across_collapsed_face`); the pin's cavity is 2473.3334963843085 (row PF2002).
+/// (`edgeuse_across_collapsed_face`); the pin's cavity is 2473.3334963843072 (row PF2002).
 fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
     let block = with_cx(|cx| scx_make::block(&at([0.0; 3]), [30.0, 20.0, 10.0].map(mm), cx))
         .unwrap()
@@ -885,21 +885,58 @@ fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
             .map(scx_brep::Edge::id)
             .collect(),
         size: Size::Radius(mm(s)),
-        section: Section::Smooth {
-            order: scx_surface::blend::SmoothOrder::G2,
-            fullness: scx_surface::blend::Fullness::EqualArea,
+        section: if std::env::var("LO36_CIRCLE").is_ok() {
+            Section::Circle
+        } else {
+            Section::Smooth {
+                order: scx_surface::blend::SmoothOrder::G2,
+                fullness: scx_surface::blend::Fullness::EqualArea,
+            }
         },
     };
     let r1 = |b: &Brep| BlendAsk {
         edges: b
             .edges()
-            .filter(|e| top(b, e) && !near_front(b, e) && !front(b, e))
+            .filter(|e| {
+                let side_arc = std::env::var("LO36_CHAIN").is_ok()
+                    && e.geometry().ends.iter().all(|&v| {
+                        let p = b.vertex(v).unwrap().point();
+                        (p.x.abs() < 1e-9 || (p.x - 30.0).abs() < 1e-9)
+                            && p.y < s + 1e-6
+                            && p.z > 10.0 - s - 1e-6
+                    })
+                    && e.geometry()
+                        .ends
+                        .iter()
+                        .any(|&v| b.vertex(v).unwrap().point().y > 1e-6);
+                let xs: Vec<f64> = e
+                    .geometry()
+                    .ends
+                    .iter()
+                    .map(|&v| b.vertex(v).unwrap().point().x)
+                    .collect();
+                let side_arc = side_arc && (xs[0] - xs[1]).abs() < 1e-9;
+                (top(b, e) && !near_front(b, e) && !front(b, e)) || side_arc
+            })
             .map(scx_brep::Edge::id)
             .collect(),
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     };
     let run = |b: &Brep, asks: Vec<BlendAsk>| {
+        if std::env::var("LO36_DUMP").is_ok() {
+            for a in &asks {
+                for &e in &a.edges {
+                    let g = b.edge(e).unwrap().geometry();
+                    let ps: Vec<_> = g
+                        .ends
+                        .iter()
+                        .map(|&v| b.vertex(v).unwrap().point())
+                        .collect();
+                    println!("  ask {e:?} {ps:.3?}");
+                }
+            }
+        }
         with_cx(|cx| blend(b, &asks, cx))
             .map(|d| d.done.body)
             .map_err(|e| format!("{e:?}"))
@@ -917,8 +954,53 @@ fn g2_front_block(s: f64, mode: u8) -> Result<Brep, String> {
     }
 }
 
+/// Row PF2002: the G2 round first, then the r1 top rounds. At the front corners the r1
+/// round's profile edge on the G2 face is flat to its third order (a G2 section's contact
+/// with its support), so only its fourth-order term shows it turning into the G2 face: the
+/// r1 round runs on past the G2 face and is trimmed by it, no cap (as the pin, whose fitted
+/// cubic section reads it at the third order). Pin: 5883.3238673023207, 10 faces.
 #[test]
-#[ignore = "PF2002: scx-blend refuses the r1 rounds beside the G2 round"]
+fn a_g2_front_round_then_r1_rounds_runs_the_r1_round_on() {
+    let b = g2_front_block(4.0, 0).unwrap();
+    let body = vol(&b);
+    let pin = 5883.3238673023207;
+    assert!(
+        (body - pin).abs() <= 1e-9 * pin,
+        "{body} vs the pin's {pin}"
+    );
+    assert_eq!(b.faces().count(), 10);
+    assert_eq!(class(&b), Class::Solid);
+}
+
+/// Row PF2002, the shell: the G2-first block shelled inward. The G2 round, asked itself, is
+/// offset on its net (as the pin offsets its `ProceduralBlend`), the r1 rounds collapse and
+/// their neighbours, the G2 face's offset among them, meet across them (a procedural face
+/// that is exactly its net meets as that net). t 2: the pin's cavity 2473.3334963843072
+/// (scx 2473.3334998061728, 1.4e-9 relative: both offset fitted nets). t 1.5: the pin refuses
+/// `Collapses`; the block is convex, so its inner parallel body at 1.5 is a solid (no face's
+/// least radius of curvature, the G2 face's 2.41 the least, is under 1.5), and scx builds it;
+/// its cavity less t 2's is the inner surface swept over 0.5, between half the inner block's
+/// areas less the rounds (1200) and with them (1534). t 3, past the G2 face's 2.41, both refuse
+/// (the pin `WallFolds`).
+#[test]
+fn a_g2_front_block_shells_inward_on_the_g2_round_s_net() {
+    let b = g2_front_block(4.0, 0).unwrap();
+    let body = vol(&b);
+    let cavity = |t: f64| {
+        let m = with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)).unwrap();
+        assert_eq!(class(&m.body), Class::Solid, "t {t}");
+        body - vol(&m.body)
+    };
+    let (two, one_half) = (cavity(2.0), cavity(1.5));
+    let pin = 2473.3334963843072;
+    assert!((two - pin).abs() <= 1e-8 * pin, "{two} vs the pin's {pin}");
+    let swept = one_half - two;
+    assert!((600.0..767.0).contains(&swept), "{swept}");
+    assert!(with_cx(|cx| shell(&b, &[], mm(-3.0), Join::Extend, cx)).is_err());
+}
+
+#[test]
+#[ignore = "PF2002: modes 1 and 2 refuse in scx-blend"]
 fn explore_lo36_g2_front_block() {
     for mode in [0, 1, 2] {
         let b = match g2_front_block(4.0, mode) {
@@ -948,6 +1030,22 @@ fn explore_lo36_g2_front_block() {
             })
             .collect();
         println!("mode {mode} body {body:.13} faces {kinds:?}");
+        if std::env::var("LO36_DUMP").is_ok() {
+            for f in b.faces() {
+                let pts: Vec<[f64; 3]> = f
+                    .uses()
+                    .map(|u| {
+                        let p = u.edge().start().point();
+                        [p.x, p.y, p.z]
+                    })
+                    .collect();
+                let n = match f.surface() {
+                    Surface::Plane(p) => format!("{:?}", p.frame().z()),
+                    _ => String::new(),
+                };
+                println!("  {:?} {n} {pts:.3?}", f.id());
+            }
+        }
         for t in [1.5, 2.0, 3.0] {
             match with_cx(|cx| shell(&b, &[], mm(-t), Join::Extend, cx)) {
                 Ok(m) => println!(
