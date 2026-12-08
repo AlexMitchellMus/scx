@@ -114,8 +114,11 @@
 //! **Runs within the ball** (row `PF1983`). A dropped run is left to the asks, and the corner
 //! ball's hole takes it out only where the ball reaches past it; beyond it the asks meet the
 //! faces along the joint, where they touch (a flared loft's offset side plane against its
-//! round's offset net, dropping 9.4 mm at eight pieces where a ball reads to 0.26 mm). So
-//! where a proved band's run reaches past the farthest a ball at that end can be read
+//! round's offset net, dropping 9.4 mm at eight pieces where a ball reads to 0.26 mm). That
+//! is a smooth joint's alone: there the faces part at second order and stay within the
+//! allowance of each other on into the ball, while at a crease they part at first order and
+//! the run's asks are apart (grading a notched draft rim's creases only spent its budget). So
+//! at a smooth joint, where a proved band's run reaches past the farthest a ball at that end can be read
 //! (`corner::widest`: the nearest other edge, and the radius past which a face may stop being
 //! a graph over the ball's plane), the band is proved once more on a graded cut ([`Cut`]):
 //! the same pieces, with the dropped run's pieces alone cut finer toward the end, the finest
@@ -768,7 +771,11 @@ fn band_of(
     // A run past the farthest the corner ball at its end can be read (`corner::widest`) is
     // graded (module doc, "Runs within the ball"): its pieces cut finer toward the end, the
     // finest by the power of two from the run's reach over the ball's ([`levels`]). Only
-    // where a tube dropped a run: `widest` is read there alone.
+    // where a tube dropped a run, and only at a smooth joint: there the faces part at second
+    // order, so the strip they stay within the allowance of each other runs on into the ball
+    // and the search reads the run's asks through it; at a crease they part at first order
+    // and the dropped run's asks are apart anyway (the notched draft rims' creases spent past
+    // their budget on graded pieces that bought nothing). `widest` is read there alone.
     // perf: row PF1983: one more proof of the band, on its first proved count plus the
     // graded pieces (about `2m + 2` per end), and `corner::widest` read at an end a run
     // drops at.
@@ -778,9 +785,10 @@ fn band_of(
         [a[0].max(b[0]), a[1].max(b[1])]
     };
     let reach = reach_of(&tubes);
+    let smooth = theta.abs() >= core::f64::consts::PI - crate::SMOOTH;
     let [ka, kb] = [&tubes[0].2, &tubes[1].2];
     let grade = |d: f64, k: usize, v: VertexId| {
-        if d <= 0.0 || k == 0 {
+        if !smooth || d <= 0.0 || k == 0 {
             return None;
         }
         let w = super::corner::widest(body, faces, surfaces, bounds, v, allowed)?;
