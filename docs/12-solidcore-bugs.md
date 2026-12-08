@@ -2387,6 +2387,15 @@ Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_turned_top_offset_past_a_boss_t
 
 Evidence: scx-offset tests/pin_move_pm1_8c.rs `a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`, `a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below`.
 
+### `valley-top-over-boss-refused`
+
+**The pin refuses to replace a block's top by a valley cylinder under the top of a boss standing on it, though the result is a valid solid.** The block `20 x 20 x 10` with the boss r 5 at (14, 10) from z 0 to 15 of `turned-top-past-boss-top-refused`, its top (z = 10) replaced by the cylinder of radius 12 along x through (., 10, 25.5) (`scx_local::replace_faces`; the pin's `local_operation` with the cylinder). The valley's lower half `z = 25.5 - sqrt(144 - (y - 10)^2)` runs from 13.5 under the boss to 18.87 at the block's sides, and stays under the boss top across the boss, so the boss wall keeps one foot curve and nothing crosses.
+- The truth: the block under the valley and the boss over it. With `s = y - 10`: `20 (20 * 25.5 - int_-10^10 sqrt(144 - s^2) ds) + int_-5^5 2 sqrt(25 - s^2) (sqrt(144 - s^2) - 10.5) ds` = 6133.1177 (the first in closed form, the second by Simpson in `s = 5 sin a`).
+- The pin (303f928276, probe by ledger-local-4): refuses it, `SplitAtEdgeEnd` (offset step_gaps, at (15, 10, 10)), with the cylinder either way round. Raised to axis height 26.2 it refuses the same; at 27, where the valley passes the boss top, `LoopsCross { Unmerged }`. With the axis along y, or the boss seam turned 30 or 45 degrees, it refuses `LoopGapUncertified` or `Unsound`.
+- scx: builds a Solid with 8 faces at the truth to 1e-9, with the cylinder either way round.
+
+Evidence: scx-local tests/replace.rs `a_valley_top_over_a_boss_builds_to_its_closed_form`.
+
 ## Fixed in solidcore
 
 Found by us or held by our tests, and fixed at or before the current pin. Kept so that nobody files them again.

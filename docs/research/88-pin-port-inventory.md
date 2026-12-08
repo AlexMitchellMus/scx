@@ -61423,3 +61423,30 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - ledger: no row moves (`fill_iso` has no ledger keys).
 - sampled: none. retries: none. slow-downs: none (the pin is the slower one here: 16 x 16 against 8 x 8 on the dome). solidcore bugs: `fill-point-foot-on-first-grid-patch` (new). pin-shape: none.
 
+## ledger-local-4 slice 2 as built (12-08, area-ledger-local4-2): the feature's own patch (PF1184 rest)
+
+- Pin -> scx: `feature_executive::build_patch` on the feature B-rep with `ExtendSurface` (`ext_surface_rebuild` with the feature's faces as the neighbours) -> `scx_local::defeature::own_closed`. Every other face of the feature's piece is deleted (`delete_by`, `Rebuild::Extend`), so the feature's faces run on to close the gap. The reach is the feature's, or the pin's automatic `feat_ext_dist` over the same loops.
+  - `FeatureBody::Extended` (the pin's `feature_rb_type` `ExtendSurface`): `separate`'s feature body is that closure. Where the faces do not close the gap (a refusal), the body is left open, as the pin leaves its feature B-rep unrebuilt (`feature_volumes` 0).
+  - `Rebuild::FromFeature` (the pin's base `FromOtherBrep` over the feature's patch): `defeature::off` takes the body less the feature's own body. Where the faces do not close the gap, the feature is refused (kept), as the pin's call fails ("the faces along the loop, extended by d, do not enclose it").
+  - A cut-in feature whose own faces close encloses a hollow (the closure's finish reads an inward shell): `DeleteUnsupported::CutInOwnPatch`, not built yet.
+  - A `Rebuild` variant and a `DeleteUnsupported` variant were added; both enums are `#[non_exhaustive]`.
+- Replay (`t_defeature_replay`): the 8 `owed_PF1184` cases are now replayed.
+  - `rb_22` x3: match-pin, and their features match too.
+  - `rb_33` x3: refused-by-name (`GapDoesNotClose`).
+  - `extended_surface_9_Platte_feat_rb2`: match-truth. It has the same truth as `feat_rb0`, because only the feature body differs.
+  - `extended_surface_7_LShape_I_feat_rb2`: match-pin on the base. Its feature body is `Unsupported NeighbourCount`, where the pin leaves it open.
+  - No case tagged PF1184 is left.
+- Tests (scx-local tests/defeature.rs, all closed forms):
+  - `a_dome_s_own_body_is_the_ball_its_sphere_closes`: the ball `4/3 pi 10^1.5`.
+  - `a_dome_off_by_its_own_patch_leaves_the_ball_s_hollow`: the disc less the ball below the top.
+  - `a_bore_s_own_patch_does_not_close_so_its_body_is_open`.
+  - `a_dimple_s_own_patch_is_a_hollow_not_built_yet`.
+  - No tests removed.
+- Also (coordinator, 12-08): docs/12 `valley-top-over-boss-refused`, with its test `replace::a_valley_top_over_a_boss_builds_to_its_closed_form`.
+- Ledger: `FeatureExecutive::take_off` and `ext_surface_rebuild` stay partial, with notes. Left:
+  - per-loop rebuild types;
+  - a feature `PlanarCap` under another base type (no replayed case);
+  - the cut-in hollow;
+  - `join_patches`.
+- Cost: the existing rebuild types take the same `reach_of` and `delete_by` call as before, so no work is added. The new types cost one deletion (and for `FromFeature` one Boolean) only when asked.
+- sampled: none. retries: none. slow-downs: none. solidcore bugs: `valley-top-over-boss-refused` (above). pin-shape: none. The complement deletion is scx's form of the pin's partitioned feature B-rep.
