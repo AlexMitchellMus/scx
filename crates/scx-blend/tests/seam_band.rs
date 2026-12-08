@@ -889,3 +889,154 @@ fn a_round_across_a_cone_s_seam_cuts_the_seam_across_its_rail() {
     let report = with_cx(|cx| scx_check::loops_cross(&out, cx)).unwrap();
     assert!(report.list.is_empty(), "{:?}", report.list);
 }
+
+/// A ball r 10 at the origin, its frame's `z` up and its seam meridian at `seam` degrees
+/// from +X toward +Y, with a blind hole r 1 along +X from the centre, and the round r 0.5 of
+/// the hole's mouth on the ball. At seam 7 the meridian passes between the mouth (which
+/// reaches 5.74 degrees) and the band's rail on the ball beyond it; at seam 180 it lies on
+/// the ball's far side (the twin).
+fn round_across_the_ball_s_seam(seam: f64) -> Brep {
+    let doc = Document::default();
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(c, s, 0.0),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&frame, mm(10.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let along_x = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let hole = cylinder(&along_x, mm(1.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&ball, &hole, BooleanOp::Subtract, cx).unwrap().body);
+    // the mouth's top point (the hole's own seam runs at y = 1)
+    let e = nearest_edge(&b, Point3::new(9.949_874_371_066_2, 0.0, 1.0));
+    with_cx(|cx| {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        blend_with(&b, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("seam {seam}: {e:?}"))
+            .done
+            .body
+    })
+}
+
+/// The seam edges (used twice by one face) of the ball's face.
+fn ball_seam_pieces(b: &Brep) -> usize {
+    let ball = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+        .expect("the ball's face");
+    let used: Vec<EdgeId> = ball.uses().map(|u| u.edge().id()).collect();
+    let mut twice: Vec<EdgeId> = used
+        .iter()
+        .copied()
+        .filter(|e| used.iter().filter(|x| *x == e).count() == 2)
+        .collect();
+    twice.sort_unstable();
+    twice.dedup();
+    twice.len()
+}
+
+/// Row `PF2138` on a sphere (the pin's `seams_back` turns a sphere's seam out of a band and
+/// back, its turn back cutting the meridian across the rail: `complete_merged_face_seam`):
+/// the band's rail on the ball crossed the whole meridian (the check's `LoopsCross` at two
+/// points either side of the mouth); cut there, the ball's edges cross nowhere, the body
+/// checks clean, and it is the twin's (seam on the far side), volume and faces.
+#[test]
+fn a_round_across_a_ball_s_seam_cuts_the_meridian_across_its_rail() {
+    let twin = round_across_the_ball_s_seam(180.0);
+    assert_eq!(ball_seam_pieces(&twin), 1, "the twin's meridian is whole");
+    let out = round_across_the_ball_s_seam(7.0);
+    assert_eq!(
+        ball_seam_pieces(&out),
+        2,
+        "the meridian either side of the band"
+    );
+    let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+    assert!(report.list.is_empty(), "{:?}", report.list);
+    assert_twin(
+        (vol(&out), out.faces().len()),
+        (vol(&twin), twin.faces().len()),
+        "seam 7",
+    );
+}
+
+/// The pin's `round_of_a_hole_through_a_sphere_beside_its_seam_refuses_as_on_main`: a ball
+/// r 5 at the origin, its seam at `seam` degrees from +X toward +Y, less a vertical through
+/// hole r 1 at x 2.5, the top opening rounded r 0.5.
+fn round_of_the_ball_s_opening(seam: f64) -> Brep {
+    let doc = Document::default();
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(c, s, 0.0),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&frame, mm(5.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let up = Frame::new(
+        Point3::new(2.5, 0.0, -10.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let hole = cylinder(&up, mm(1.0), mm(20.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let b = with_cx(|cx| boolean(&ball, &hole, BooleanOp::Subtract, cx).unwrap().body);
+    let e = nearest_edge(&b, Point3::new(2.5, 1.0, 4.213_074_886_588_179));
+    with_cx(|cx| {
+        let asks = [BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(0.5)),
+            section: Section::Circle,
+        }];
+        blend_with(&b, &asks, &BlendOptions::default(), cx)
+            .unwrap_or_else(|e| panic!("seam {seam}: {e:?}"))
+            .done
+            .body
+    })
+}
+
+/// Row `PF2138` on the pin's ball (docs/12 `hole-round-beside-sphere-or-cone-seam-invalid`):
+/// the pin refuses these placements (status 1006; it turns cylinders' seams only); scx
+/// builds them (25, 29 and 33 of its 25 to 33 here) at the twin's volume and faces (the seam
+/// on the far side), and where the
+/// band's rail crosses the meridian the meridian is cut across it, so every body checks
+/// clean (each left `LoopsCross` before the sphere's cut).
+#[test]
+fn the_pins_ball_rounds_beside_its_seam_check_clean_at_the_twins_volume() {
+    let twin = round_of_the_ball_s_opening(180.0);
+    let twin = (vol(&twin), twin.faces().len());
+    // Each body's Full check costs about as much as its blend: the middle placement is
+    // checked whole, the others for crossing loops (what the cut changes).
+    for seam in [25.0, 29.0, 33.0] {
+        let out = round_of_the_ball_s_opening(seam);
+        let report = if seam == 29.0 {
+            with_cx(|cx| scx_check::check(&out, cx, Scope::Full))
+        } else {
+            with_cx(|cx| scx_check::loops_cross(&out, cx))
+        }
+        .unwrap();
+        assert!(report.list.is_empty(), "seam {seam}: {:?}", report.list);
+        assert_twin(
+            (vol(&out), out.faces().len()),
+            twin,
+            &format!("seam {seam}"),
+        );
+    }
+}

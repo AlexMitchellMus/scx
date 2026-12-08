@@ -1329,7 +1329,7 @@ pub(crate) fn blend_as(
     .and_then(|done| seams_across(done, cx))
 }
 
-/// `blended` with each cylinder's or cone's own seam that the blend's band ran across cut
+/// `blended` with each cylinder's, cone's or sphere's own seam that the blend's band ran across cut
 /// across the hole the band left (row `PF2138`, [`scx_brep::seam::cut_across_holes`]): the
 /// pin turns a cylinder's seam out of the band before the blend and back after
 /// (solidcore#3459, `seam_turns_off_chain` and `seams_back`), and its turn back cuts the
@@ -1353,8 +1353,10 @@ fn seams_across(blended: Blended, cx: &Cx<'_>) -> Result<Blended, InsertError> {
         .chain(faces.replaced.iter().map(|(f, _)| *f))
         .filter(|&f| {
             body.face(f).is_some_and(|x| {
-                matches!(x.surface(), Surface::Cylinder(_) | Surface::Cone(_))
-                    && x.record().loops.len() >= 2
+                matches!(
+                    x.surface(),
+                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                ) && x.record().loops.len() >= 2
             })
         })
         .collect();
