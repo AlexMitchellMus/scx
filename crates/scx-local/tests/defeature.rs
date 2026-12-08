@@ -20,6 +20,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 
 const PI: f64 = core::f64::consts::PI;
@@ -250,8 +251,8 @@ fn a_planar_cap_on_a_curved_neighbour_s_loop_is_a_face_of_its_own() {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
     let up = scx_num::frame::Frame::new(
         scx_num::vector3d::Point3::ORIGIN,
-        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
-        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     let b = scx_make::revolve(
@@ -371,8 +372,8 @@ fn grooved() -> (Brep, Vec<FaceId>) {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
     let up = scx_num::frame::Frame::new(
         scx_num::vector3d::Point3::ORIGIN,
-        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
-        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     let b = scx_make::revolve(
@@ -486,8 +487,8 @@ fn a_tip_separated_is_the_frustum_it_stood_out_with() {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
     let up = scx_num::frame::Frame::new(
         scx_num::vector3d::Point3::ORIGIN,
-        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
-        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     let b = scx_make::revolve(
@@ -537,8 +538,8 @@ fn spindle() -> (Brep, Vec<FaceId>) {
     let region = Region::new(segs, vec![], doc().resolution()).unwrap();
     let up = scx_num::frame::Frame::new(
         scx_num::vector3d::Point3::ORIGIN,
-        scx_num::vector3d::Vec3::new(0.0, -1.0, 0.0),
-        scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
     let b = scx_make::revolve(
@@ -845,4 +846,170 @@ fn a_dimple_by_the_wall_comes_off_to_the_plain_disc() {
         full_clean(&done.body);
         assert_eq!(done.body.faces().len(), 3);
     }
+}
+
+/// A hole's loop edge on face `on` (the circle the hole's wall shares with it).
+fn loop_edge(b: &Brep, hole: FaceId, on: FaceId) -> scx_brep::EdgeId {
+    b.edges()
+        .find(|e| {
+            let fs: Vec<FaceId> = e.fins().map(|f| f.face).collect();
+            fs.contains(&hole) && fs.contains(&on)
+        })
+        .unwrap()
+        .id()
+}
+
+#[test]
+fn a_hole_with_one_loop_capped_and_one_run_on_comes_off() {
+    // PF1184, the pin's per-loop rebuild types: the top loop capped, the bottom one run on
+    // (and the other way round); each closes the plate, as both run on or both capped do.
+    let (b, h0, _) = two_holes();
+    let m_top = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 9.5)
+        .unwrap()
+        .id();
+    let m_bottom = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().max().z < 0.5)
+        .unwrap()
+        .id();
+    let (top, bottom) = (loop_edge(&b, h0, m_top), loop_edge(&b, h0, m_bottom));
+    for f in [
+        Feature::extended(vec![h0]).loop_closed_by(top, Rebuild::PlanarCap),
+        Feature::capped(vec![h0]).loop_closed_by(bottom, Rebuild::Extend),
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        close(vol(&done.body), 2000.0 - PI * 40.0);
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 7);
+        full_clean(&done.body);
+    }
+}
+
+#[test]
+fn a_hole_under_a_curved_top_runs_on_there_and_is_capped_below() {
+    // The block [0, 20] x [0, 10] x [0, 10] under the cylinder of radius 30 along `y` with its
+    // axis at x 10, z -20 (top z = -20 + sqrt(900 - (x - 10)^2)), drilled through by a hole of
+    // radius 2 at (10, 5). The hole's top loop, where it meets the curved top, lies in no
+    // plane: capped, it is refused (the pin's LoopNotPlanar); run on there and capped below
+    // (PF1184, the pin's per-loop rebuild types), the hole comes off to the undrilled block.
+    // Truth: 10 (int_-10^10 sqrt(900 - s^2) ds - 400).
+    let at = |x: f64, y: f64, z: f64, n: Vec3, a: Vec3| {
+        scx_num::frame::Frame::new(scx_num::vector3d::Point3::new(x, y, z), n, a).unwrap()
+    };
+    let d = doc();
+    let block = scx_make::block(
+        &at(0.0, 0.0, 0.0, Vec3::Z, Vec3::X),
+        [mm(20.0), mm(10.0), mm(10.0)],
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    let roof = scx_make::cylinder(
+        &at(10.0, -1.0, -20.0, Vec3::Y, Vec3::X),
+        mm(30.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    let drill = scx_make::cylinder(
+        &at(10.0, 5.0, -1.0, Vec3::Z, Vec3::X),
+        mm(2.0),
+        mm(12.0),
+        &mut PlainCx::new().cx(&d),
+    )
+    .unwrap();
+    let op = |a: &Brep, b: &Brep, op| {
+        with_cx(|cx| scx_boolean::boolean(a, b, op, cx))
+            .unwrap()
+            .body
+    };
+    let solid = op(&block.body, &roof.body, scx_boolean::BooleanOp::Intersect);
+    let b = op(&solid, &drill.body, scx_boolean::BooleanOp::Subtract);
+    let q = |s: f64| 0.5 * (s * (900.0 - s * s).sqrt() + 900.0 * scx_num::fmath::asin(s / 30.0));
+    let truth = 10.0 * (q(10.0) - q(-10.0) - 400.0);
+    close(vol(&solid), truth);
+    let hole = b
+        .faces()
+        .find(|f| {
+            let x = f.bounding_box().unwrap();
+            x.max().x < 12.5 && x.min().x > 7.5 && x.min().z < 0.5 && x.max().z > 9.5
+        })
+        .unwrap()
+        .id();
+    let top = b
+        .faces()
+        .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)) && f.id() != hole)
+        .unwrap()
+        .id();
+    let flat = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().max().z < 0.5)
+        .unwrap()
+        .id();
+    let (up, down) = (loop_edge(&b, hole, top), loop_edge(&b, hole, flat));
+    let err = run(&b, &[Feature::capped(vec![hole])]).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopNotPlanar {
+            faces: vec![hole],
+        }))
+    );
+    for f in [
+        Feature::capped(vec![hole]).loop_closed_by(up, Rebuild::Extend),
+        Feature::extended(vec![hole]).loop_closed_by(down, Rebuild::PlanarCap),
+    ] {
+        let done = run(&b, &[f]).unwrap();
+        close(vol(&done.body), truth);
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), 6);
+        full_clean(&done.body);
+    }
+}
+
+#[test]
+fn a_loop_rebuild_off_the_gap_or_at_odds_or_not_built_is_named() {
+    let (b, h0, h1) = two_holes();
+    let m_top = b
+        .faces()
+        .find(|f| f.bounding_box().unwrap().min().z > 9.5)
+        .unwrap()
+        .id();
+    let far = loop_edge(&b, h1, m_top);
+    let near = loop_edge(&b, h0, m_top);
+    let err = run(
+        &b,
+        &[Feature::extended(vec![h0]).loop_closed_by(far, Rebuild::PlanarCap)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::NotALoopEdge {
+            edge: far
+        }))
+    );
+    let err = run(
+        &b,
+        &[Feature::extended(vec![h0])
+            .loop_closed_by(near, Rebuild::PlanarCap)
+            .loop_closed_by(near, Rebuild::Extend)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LoopRebuildsDiffer {
+            edge: near
+        }))
+    );
+    let err = run(
+        &b,
+        &[Feature::extended(vec![h0]).loop_closed_by(near, Rebuild::None)],
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Unsupported(scx_local::LocalCause::Delete(
+            scx_local::DeleteUnsupported::LoopRebuild { edge: near }
+        ))
+    );
 }
