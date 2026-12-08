@@ -62483,6 +62483,11 @@ retries: none. sampled: none. slow-downs: none (test and docs only). solidcore b
 
 - Test: `interval::tests::the_ulp_operations_enclose_what_rounds_to_zero_or_overflows`. `mul_ulp` of `2^-600` by itself (and by `-2^-600`, all sign pairs) and `div_ulp` of `2^-600` by `2^600` round to 0 and stay widened about it, holding the true `±2^-1200` strictly on its side; `add_ulp` of `f64::MAX` with itself (and `-MAX` with `-MAX`), `mul_ulp` of `-MAX` by 2 and of `MAX` by itself, `div_ulp` of `MAX` by 0.5, and the sum of `[1, MAX]` with itself are the whole line.
 - Behaviour unchanged (it was sound; the test pins it). No pin function moves. Sampled: none. Retries: none. Slow-downs: none (test only).
+## check-rig-2 slice 1 as built (12-06, area-check-rig-2): the rig re-blessed after PF2054
+
+- `rig_count.txt` re-blessed on main (with SCB1): `ladder/05-holes-and-taps/008-tapped-m5-into-curved-face` goes from `check-fails #6 boolean CurveShape:InnerPoles PF2054` to `built truth` (PF2054 fixed: the bore rim has no inner poles). No other line moves. Its `CHECK_ROWS` entry is taken off.
+- Census: 907 result checks (614 s summed): 831 clean, 58 warned, 18 fail, the kinds and rows of check-rig-1's slice less PF2054.
+- No code changed. Tests: none added or removed. sampled: none. retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
 ## boolean-coinc-1 slice 1 as built (12-06, area-boolean-coinc-1): PF2074 (1), a span's end on an arc leaving the edge tangent at their vertex
 
 - **Case.** PF1986's cubic strip prism w 1 h 3 r 3, its outer top edge rounded off the top (`scx_blend::cone_wall`, `B \ W`). At the end face x = 0 the round's section arc (W's edge, centre (0, 7, 0), r 3) leaves the body's vertical end edge (0, 10, z) tangent at the bottom corner (0, 10, 0), a vertex of both operands. The edge lies within the coincidence (1e-5) of the round's face for z up to about 0.0077 (sagitta z^2/6). Stage 2 read the edge's span on that face as ending at z 0.0029, inside the arc's reach, and `unnamed_crossings` (PF1876) made that end an edge-edge contact of the end edge and the arc: a second point 0.0029 from the vertex, which cut the end edge (and with offset-47's WIP pass also W's coincident line) and left imprint a cusp sliver (`Trace`, read as `Unsupported(Nurbs, Imprint)` by `on_rim`).
