@@ -581,3 +581,38 @@ fn a_slanted_rod_screwed_has_the_flux_volume() {
     let v = volume(&s.body);
     assert!((v - truth).abs() <= 1e-8 * truth, "{v} against {truth}");
 }
+
+/// The slanted rod screwed further, leaning less, nearer the axis, and screwed so that its
+/// cap trails (downward, or the cap leaning the other way), against the pin's volumes (probe
+/// 12-08, all valid); where the cap leads, also the flux closed form ([`slanted_truth`]). The
+/// trailing cases need the upright edge's touch of its rim's wall read exactly (row PF2053).
+#[test]
+fn slanted_rods_screwed_have_the_pins_volumes() {
+    for (d, phi, deg, rise, pin, leads) in [
+        (3.0, 15.0, 180.0, 4.0, 14.343_475_976_089_072, true),
+        (3.0, 5.0, 90.0, 1.0, 6.445_087_525_663_499, true),
+        (2.0, 15.0, 120.0, 2.0, 6.985_743_449_793_159, true),
+        (3.0, 15.0, 90.0, -2.0, 6.572_729_871_410_806, false),
+        (3.0, -15.0, 90.0, 2.0, 6.572_729_871_410_798, false),
+    ] {
+        let (phi, theta) = (f64::to_radians(phi), f64::to_radians(deg));
+        if leads {
+            let truth = slanted_truth(d, 0.5, 1.0, phi, theta, rise);
+            assert!(
+                (truth - pin).abs() <= 1e-9 * pin,
+                "{truth} against the pin's {pin}"
+            );
+        }
+        let s = sweep(
+            &slanted_rod(d, 0.5, 1.0, phi),
+            screw(theta, rise * TAU / theta),
+        )
+        .unwrap();
+        assert_eq!(s.route, Route::ScrewFaces);
+        let v = volume(&s.body);
+        assert!(
+            (v - pin).abs() <= 1e-9 * pin,
+            "{d} {deg} {rise}: {v} against {pin}"
+        );
+    }
+}
