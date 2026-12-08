@@ -106,33 +106,19 @@
 //! by the parameter, so the turning points (where `w`'s root is a square root of the
 //! angle) need no other chart.
 
-use std::sync::Arc;
-
-use scx_curve::Curve2;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::trig::Trig as _;
-use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::{Cylinder, Surface, Torus};
 
 use super::Traced;
+use super::closed_walk::{Bounds, Pt, RunPt, Seg, Walk, Way, traced, wrap, zip2, zip3};
 use super::net::up;
-use super::traced::{
-    Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Touch,
-};
 
 use core::f64::consts::{PI, TAU};
-
-/// A span is halved at most this often below its first try before the pair is left to the
-/// general method.
-const MAX_HALVINGS: u32 = 60;
-
-/// Bisection steps for a crossing of an extent's side or seam.
-const CUT_STEPS: u32 = 60;
 
 /// The pair, in the torus's axes.
 struct Pair<'s> {
@@ -205,21 +191,6 @@ enum Form {
     Touching { cu: f64, g0: f64, ku: [f64; 2] },
 }
 
-/// Which curve of the closed form a point is on: the side `sigma` of the torus's plane
-/// (parallel) or of the torus's centre along the cylinder's axis (square), and for square
-/// axes the sign `s` of `rho - R` (0 at a node).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Way {
-    sigma: f64,
-    s: f64,
-}
-
-impl Way {
-    fn side(sigma: f64) -> Self {
-        Self { sigma, s: 1.0 }
-    }
-}
-
 /// [`Pair::jet_beside`]'s enclosures over a span.
 #[derive(Clone, Copy, Debug)]
 struct Beside {
@@ -227,25 +198,6 @@ struct Beside {
     w2: f64,
     g: f64,
     least: f64,
-}
-
-/// A point of the closed form: its angle on the cylinder, its height off the torus's plane,
-/// the 3D point, and its STEP angles on both (unwrapped later).
-#[derive(Clone, Copy, Debug)]
-struct Pt {
-    t: f64,
-    way: Way,
-    w: f64,
-    p: Point3,
-    /// The torus's STEP `(u, v)` and the cylinder's STEP `(angle, height)`.
-    st: [f64; 2],
-    sk: [f64; 2],
-    /// The point's exact distances to the torus and to the cylinder (rounding included).
-    res: f64,
-    /// `rho - R`, and a bound on how far the point stands from the closed form's exact point
-    /// at its `t` (the rounding of `rho`, `Q` and the root; module docs).
-    off: f64,
-    fe: f64,
 }
 
 impl<'s> Pair<'s> {
@@ -751,16 +703,6 @@ impl<'s> Pair<'s> {
     }
 }
 
-/// One stretch of a walk: the cylinder's angle `beta + side delta` with `delta` from `d0` to
-/// `d1`, on the curve `way`.
-#[derive(Clone, Copy, Debug)]
-struct Seg {
-    side: f64,
-    way: Way,
-    d0: f64,
-    d1: f64,
-}
-
 /// A level against an extreme of `rho`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -859,14 +801,6 @@ fn walks(p: &Pair<'_>, tol: f64) -> Result<Walks, ()> {
     Ok((loops, nodes, Vec::new()))
 }
 
-/// A walk's piece: its vertices, and whether it is a closed loop (else node to node).
-struct Piece {
-    verts: Vec<Pt>,
-    closed: bool,
-    /// The node index at each end, for an open piece.
-    nodes: [Option<usize>; 2],
-}
-
 /// Cuts each loop at its nodes: the stretch boundaries where `delta` is a node's.
 fn pieces(loops: &[Vec<Seg>], nodes: &[f64]) -> Vec<(Vec<Seg>, Option<[usize; 2]>)> {
     let at_node = |x: f64| nodes.iter().position(|n| *n == x);
@@ -900,13 +834,6 @@ fn pieces(loops: &[Vec<Seg>], nodes: &[f64]) -> Vec<(Vec<Seg>, Option<[usize; 2]
     out
 }
 
-/// Bounds of one span: the pcurves' distances from the chord on each surface and the
-/// chord's distance to the intersection.
-struct Bounds {
-    on: [f64; 2],
-    to: f64,
-}
-
 struct Ctx<'a> {
     p: &'a Pair<'a>,
     /// Bounds of `|S_uu|`, `|S_uv|`, `|S_vv|` of the torus's and the cylinder's uv, at every
@@ -919,7 +846,33 @@ struct Ctx<'a> {
     node_reach: Vec<f64>,
 }
 
-impl Ctx<'_> {
+impl Walk for Ctx<'_> {
+    fn at(&self, t: f64, way: Way) -> Pt {
+        self.p.at(t, way)
+    }
+
+    fn way(&self, a: &Pt, b: &Pt) -> Way {
+        self.p.way(a, b)
+    }
+
+    fn bar(&self) -> f64 {
+        self.bar
+    }
+
+    fn base(&self) -> f64 {
+        self.p.beta
+    }
+
+    fn swapped(&self) -> bool {
+        self.p.ti == 1
+    }
+
+    // The touching pair's meridian circle: the surfaces touch all along it (module docs,
+    // "Touching").
+    fn contact(&self, vs: &[RunPt]) -> bool {
+        matches!(self.p.form, Form::Touching { .. }) && vs.iter().all(|v| v.pt.way.s == 0.0)
+    }
+
     fn uvs(&self, a: &Pt) -> [Point2; 2] {
         [
             self.p.torus.from_step(Point2::new(a.st[0], a.st[1])),
@@ -930,13 +883,6 @@ impl Ctx<'_> {
     /// The periods of the torus's uv and the cylinder's.
     fn periods(&self) -> [[f64; 2]; 2] {
         [[1.0, 1.0], [TAU * self.p.rk, f64::INFINITY]]
-    }
-
-    /// `v`'s uv on each surface moved into its extent, or `None` outside it.
-    fn ins(&self, v: &Pt, ext: [&Extent2d; 2]) -> [Option<Point2>; 2] {
-        zip3(self.uvs(v), ext, self.periods(), |uv, e, [pu, pv]| {
-            inside(uv, e, pu, pv)
-        })
     }
 
     fn span(&self, a: &Pt, b: &Pt) -> Bounds {
@@ -1009,7 +955,9 @@ impl Ctx<'_> {
         }
         Bounds { on, to }
     }
+}
 
+impl Ctx<'_> {
     /// [`Pair::jet_beside`] over the span from `a` to `b` beside the node `top`.
     fn beside_span(&self, a: &Pt, b: &Pt, top: bool) -> Option<Beside> {
         let p = self.p;
@@ -1022,49 +970,6 @@ impl Ctx<'_> {
         // about `pi`: the span read in `[0, 2 pi)`
         let (lo, hi) = (wrap(lo - PI, TAU) + PI, wrap(hi - PI, TAU) + PI);
         (lo <= hi).then(|| p.jet_beside(Ivl::new(lo, hi), false))?
-    }
-
-    fn ok(&self, b: &Bounds) -> bool {
-        b.on[0] <= self.bar && b.on[1] <= self.bar && b.to <= self.bar
-    }
-
-    /// The vertices of a stretch from its start (excluded) to its end, each span meeting
-    /// the bar; `None` where halving does not reach it.
-    fn stretch(&self, s: &Seg, from: &Pt, out: &mut Vec<Pt>) -> Option<()> {
-        let total = s.d1 - s.d0;
-        let mut step = total / 8.0;
-        let min = total.abs() * fmath::exp2(-f64::from(MAX_HALVINGS)) + f64::EPSILON;
-        let mut x = s.d0;
-        let mut last = *from;
-        while (s.d1 - x) * total.signum() > 0.0 {
-            let mut nx = x + step;
-            if (s.d1 - nx) * total.signum() <= 0.0 {
-                nx = s.d1;
-            }
-            let q = self.p.at(self.p.beta + s.side * nx, s.way);
-            let b = self.span(&last, &q);
-            if self.ok(&b) {
-                out.push(q);
-                last = q;
-                x = nx;
-                step *= 1.5;
-            } else {
-                step *= 0.5;
-                if step.abs() < min {
-                    return None;
-                }
-            }
-        }
-        Some(())
-    }
-}
-
-/// `x` moved by whole periods into `(-period / 2, period / 2]`.
-fn wrap(x: f64, period: f64) -> f64 {
-    if period.is_finite() {
-        x - (x / period).round() * period
-    } else {
-        x
     }
 }
 
@@ -1142,68 +1047,11 @@ pub(super) fn closed(
         nodes: node_pts.clone(),
         node_reach,
     };
-    let mut out = Traced::default();
-    let mut walk_pieces = Vec::new();
-    for (segs, ends) in cuts {
-        let first = segs.first()?;
-        let mut verts = vec![p.at(p.beta + first.side * first.d0, first.way)];
-        for s in &segs {
-            let from = *verts.last()?;
-            cx.stretch(s, &from, &mut verts)?;
-        }
-        if let Some(e) = ends {
-            // the ends are the nodes, exactly
-            if let (Some(v), Some(n)) = (verts.first_mut(), node_pts.get(e[0])) {
-                *v = *n;
-            }
-            if let (Some(v), Some(n)) = (verts.last_mut(), node_pts.get(e[1])) {
-                *v = *n;
-            }
-        } else {
-            // a loop's last vertex is its first
-            verts.pop();
-        }
-        walk_pieces.push(Piece {
-            verts,
-            closed: ends.is_none(),
-            nodes: ends.map_or([None, None], |e| e.map(Some)),
-        });
-    }
-    let swap = p.ti == 1;
-    let order = |[t, k]: [Point2; 2]| if swap { [k, t] } else { [t, k] };
-    // nodes inside both extents
-    let mut node_ix: Vec<Option<usize>> = Vec::new();
-    for n in &node_pts {
-        match cx.ins(n, ext) {
-            [Some(t), Some(k)] => {
-                node_ix.push(Some(out.nodes.len()));
-                out.nodes.push(Node {
-                    point: n.p,
-                    uv: order([t, k]),
-                    kind: NodeKind::Crossing,
-                });
-            }
-            _ => node_ix.push(None),
-        }
-    }
-    for &(dl, _) in &touch_gaps {
-        let q = p.at(p.beta + dl, Way::side(0.0));
-        if let [Some(t), Some(k)] = cx.ins(&q, ext) {
-            out.touches.push(Touch {
-                point: q.p,
-                uv: order([t, k]),
-            });
-        }
-    }
-    for piece in walk_pieces {
-        let runs = clip(&cx, &piece, ext, &node_ix, &mut out.nodes)?;
-        for (vs, ends) in runs {
-            if let Some(br) = branch(&cx, vs, ends, [a, b], swap).ok()? {
-                out.branches.push(br);
-            }
-        }
-    }
-    Some(out)
+    let touches: Vec<Pt> = touch_gaps
+        .iter()
+        .map(|&(dl, _)| p.at(p.beta + dl, Way::side(0.0)))
+        .collect();
+    traced(&cx, cuts, &node_pts, &touches, ext, [a, b])
 }
 
 /// A bound on `|p''(t)|` along every curve of a square pair with equal radii `r_k` (module
@@ -1296,403 +1144,4 @@ pub(super) fn tangent(a: &Surface, b: &Surface, tol: f64, bar: f64) -> Option<bo
     }
     let (_, nodes, touches) = walks(&p, gap).ok()?;
     Some(!nodes.is_empty() || !touches.is_empty())
-}
-
-/// `uv` moved by whole periods into the extent, within a small slack; `None` outside.
-fn inside(uv: Point2, e: &Extent2d, pu: f64, pv: f64) -> Option<Point2> {
-    let slack = |lo: f64, hi: f64| 64.0 * f64::EPSILON * lo.abs().max(hi.abs()).max(1.0);
-    let fit = |x: f64, lo: f64, hi: f64, per: f64| {
-        let sl = slack(lo, hi);
-        let x = if per.is_finite() {
-            x - ((x - lo) / per).floor() * per
-        } else {
-            x
-        };
-        if x >= lo - sl && x <= hi + sl {
-            Some(x.clamp(lo, hi))
-        } else if per.is_finite() && x - per >= lo - sl && x - per <= hi + sl {
-            Some((x - per).clamp(lo, hi))
-        } else {
-            None
-        }
-    };
-    Some(Point2::new(
-        fit(uv.x, e.x_min(), e.x_max(), pu)?,
-        fit(uv.y, e.y_min(), e.y_max(), pv)?,
-    ))
-}
-
-/// A run's vertex: the point and its uv on the torus and on the cylinder, continuous along
-/// the run.
-#[derive(Clone, Copy, Debug)]
-struct RunPt {
-    pt: Pt,
-    uv: [Point2; 2],
-}
-
-type Run = (Vec<RunPt>, [End; 2]);
-
-/// The runs of `piece` inside both extents, cut where it leaves either (an end on that
-/// rim) and where it crosses a periodic seam of an extent one period wide (a seam node).
-fn clip(
-    cx: &Ctx<'_>,
-    piece: &Piece,
-    ext: [&Extent2d; 2],
-    node_ix: &[Option<usize>],
-    nodes: &mut Vec<Node>,
-) -> Option<Vec<Run>> {
-    let periods = cx.periods();
-    let vs = &piece.verts;
-    let n = vs.len();
-    if n < 2 {
-        return Some(Vec::new());
-    }
-    let ins = |v: &Pt| cx.ins(v, ext);
-    let both = |v: &Pt| matches!(ins(v), [Some(_), Some(_)]);
-    // a closed loop starts at a vertex outside, where there is one
-    let start = if piece.closed {
-        (0..n)
-            .find(|&i| vs.get(i).is_some_and(|v| !both(v)))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let count = if piece.closed { n + 1 } else { n };
-    let seq: Vec<Pt> = (0..count)
-        .filter_map(|k| vs.get((start + k) % n).copied())
-        .collect();
-    let whole = piece.closed && seq.iter().all(both);
-    let mut runs: Vec<Run> = Vec::new();
-    let mut cur: Vec<RunPt> = Vec::new();
-    let mut cur_start = End::Rim(Rim::Both);
-    let to_rp = |v: &Pt| -> Option<RunPt> {
-        let [Some(t), Some(k)] = ins(v) else {
-            return None;
-        };
-        Some(RunPt { pt: *v, uv: [t, k] })
-    };
-    let end_node = |end: Option<usize>| -> Option<End> {
-        end.and_then(|k| node_ix.get(k).copied().flatten())
-            .map(End::Node)
-    };
-    for (i, v) in seq.iter().enumerate() {
-        let here = to_rp(v);
-        match (cur.is_empty(), here) {
-            (true, Some(rp)) => {
-                if i == 0 {
-                    cur_start = if piece.closed {
-                        End::Rim(Rim::Both)
-                    } else {
-                        end_node(piece.nodes[0]).unwrap_or(End::Rim(Rim::Both))
-                    };
-                    cur.push(rp);
-                } else {
-                    // entering: cut at the side crossed
-                    let prev = seq.get(i - 1)?;
-                    let (q, rim) = cut(cx, prev, v, &ins);
-                    cur_start = End::Rim(rim);
-                    cur.push(to_rp_force(cx, &q, ext, periods));
-                    cur.push(rp);
-                }
-            }
-            (false, Some(rp)) => {
-                // a seam jump within the run: split there
-                let last = *cur.last()?;
-                let jump = zip3(rp.uv, last.uv, periods, |x, y, [pu, pv]| {
-                    (x.x - y.x).abs() > 0.5 * pu || (x.y - y.y).abs() > 0.5 * pv
-                })
-                .contains(&true);
-                if jump {
-                    let node = nodes.len();
-                    let q = seam_cut(cx, &last, &rp, ext, periods);
-                    nodes.push(Node {
-                        point: q.pt.p,
-                        uv: if cx.p.ti == 0 {
-                            q.uv
-                        } else {
-                            [q.uv[1], q.uv[0]]
-                        },
-                        kind: NodeKind::Seam,
-                    });
-                    let mut endq = q;
-                    endq.uv = align(q.uv, last.uv, periods);
-                    cur.push(endq);
-                    runs.push((core::mem::take(&mut cur), [cur_start, End::Node(node)]));
-                    cur_start = End::Node(node);
-                    let mut startq = q;
-                    startq.uv = align(q.uv, rp.uv, periods);
-                    cur.push(startq);
-                }
-                cur.push(rp);
-            }
-            (false, None) => {
-                let prev = seq.get(i - 1)?;
-                let (q, rim) = cut(cx, prev, v, &ins);
-                let mut rq = to_rp_force(cx, &q, ext, periods);
-                if let Some(l) = cur.last() {
-                    rq.uv = align(rq.uv, l.uv, periods);
-                }
-                cur.push(rq);
-                runs.push((core::mem::take(&mut cur), [cur_start, End::Rim(rim)]));
-            }
-            (true, None) => {}
-        }
-    }
-    if !cur.is_empty() {
-        let end = if piece.closed {
-            End::Rim(Rim::Both)
-        } else {
-            end_node(piece.nodes[1]).unwrap_or(End::Rim(Rim::Both))
-        };
-        runs.push((cur, [cur_start, end]));
-    }
-    if whole {
-        // one loop inside: closed unless a seam split it
-        if let [(vs, [End::Rim(_), End::Rim(_)])] = runs.as_slice() {
-            let vs = vs.clone();
-            return Some(vec![(vs, [CLOSED; 2])]);
-        }
-        // the seam pieces: the first and last runs join across the loop's start
-        if runs.len() >= 2 {
-            let first = runs.remove(0);
-            if let Some(last) = runs.last_mut() {
-                let mut tail = first.0;
-                if let (Some(l), Some(f)) = (last.0.last(), tail.first())
-                    && (l.pt.p - f.pt.p).length() == 0.0
-                {
-                    tail.remove(0);
-                }
-                last.0.extend(tail);
-                last.1[1] = first.1[1];
-            }
-        }
-    }
-    Some(runs)
-}
-
-/// The ends of a run that is a whole loop.
-const CLOSED: End = End::Node(usize::MAX);
-
-/// `f` over the pairs of two arrays of two.
-fn zip2<A: Copy, B: Copy, C>(a: [A; 2], b: [B; 2], f: impl Fn(A, B) -> C) -> [C; 2] {
-    let ([a0, a1], [b0, b1]) = (a, b);
-    [f(a0, b0), f(a1, b1)]
-}
-
-/// `f` over the triples of three arrays of two.
-fn zip3<A: Copy, B: Copy, C: Copy, D>(
-    a: [A; 2],
-    b: [B; 2],
-    c: [C; 2],
-    f: impl Fn(A, B, C) -> D,
-) -> [D; 2] {
-    let ([a0, a1], [b0, b1], [c0, c1]) = (a, b, c);
-    [f(a0, b0, c0), f(a1, b1, c1)]
-}
-
-/// `uv` clamped into the extents.
-fn clamp(uv: [Point2; 2], ext: [&Extent2d; 2]) -> [Point2; 2] {
-    zip2(uv, ext, |x, e| {
-        Point2::new(
-            x.x.clamp(e.x_min(), e.x_max()),
-            x.y.clamp(e.y_min(), e.y_max()),
-        )
-    })
-}
-
-/// `uv` moved by whole periods next to `near`.
-fn align(uv: [Point2; 2], near: [Point2; 2], periods: [[f64; 2]; 2]) -> [Point2; 2] {
-    zip3(uv, near, periods, |x, n, [pu, pv]| {
-        Point2::new(n.x + wrap(x.x - n.x, pu), n.y + wrap(x.y - n.y, pv))
-    })
-}
-
-fn to_rp_force(cx: &Ctx<'_>, q: &Pt, ext: [&Extent2d; 2], periods: [[f64; 2]; 2]) -> RunPt {
-    let mids = zip2(ext, ext, |e, _| e.mid());
-    RunPt {
-        pt: *q,
-        uv: clamp(align(cx.uvs(q), mids, periods), ext),
-    }
-}
-
-/// The closed-form point between `a` (inside both extents) and `b` (outside one) where the
-/// curve crosses the side, by bisection on the cylinder's angle, and the rim crossed.
-fn cut(cx: &Ctx<'_>, a: &Pt, b: &Pt, ins: &dyn Fn(&Pt) -> [Option<Point2>; 2]) -> (Pt, Rim) {
-    let (a_in, b_in) = (ins(a), ins(b));
-    let (inside_pt, outside_pt) = if a_in.iter().all(Option::is_some) {
-        (*a, *b)
-    } else {
-        (*b, *a)
-    };
-    let out_flags = ins(&outside_pt);
-    let _ = b_in;
-    let way = cx.p.way(&inside_pt, &outside_pt);
-    let (mut lo, mut hi) = (inside_pt.t, outside_pt.t);
-    // stay on the stretch: the angles are within one step, never across a turn
-    hi = lo + wrap(hi - lo, TAU);
-    let mut best = inside_pt;
-    for _ in 0..CUT_STEPS {
-        let mid = 0.5 * (lo + hi);
-        let mut q = cx.p.at(mid, way);
-        if (q.w == 0.0) && inside_pt.w != 0.0 {
-            q.w = 0.0;
-        }
-        if ins(&q).iter().all(Option::is_some) {
-            lo = mid;
-            best = q;
-        } else {
-            hi = mid;
-        }
-    }
-    let rim = match (out_flags[0].is_none(), out_flags[1].is_none()) {
-        (true, true) => Rim::Both,
-        (true, false) => {
-            if cx.p.ti == 0 {
-                Rim::A
-            } else {
-                Rim::B
-            }
-        }
-        _ => {
-            if cx.p.ti == 0 {
-                Rim::B
-            } else {
-                Rim::A
-            }
-        }
-    };
-    (best, rim)
-}
-
-/// The point between run vertices `a` and `b` where the run crosses a seam of an extent
-/// one period wide: bisected on the closed form while its uv, continued from `a`, stays in
-/// the extents, then put on the seam (its uv the extents' clamp, the seam's own value).
-fn seam_cut(
-    cx: &Ctx<'_>,
-    a: &RunPt,
-    b: &RunPt,
-    ext: [&Extent2d; 2],
-    periods: [[f64; 2]; 2],
-) -> RunPt {
-    let way = cx.p.way(&a.pt, &b.pt);
-    let held = |q: &Pt| {
-        let uv = align(cx.uvs(q), a.uv, periods);
-        clamp(uv, ext) == uv
-    };
-    let (mut lo, mut hi) = (a.pt.t, a.pt.t + wrap(b.pt.t - a.pt.t, TAU));
-    for _ in 0..CUT_STEPS {
-        let mid = 0.5 * (lo + hi);
-        if held(&cx.p.at(mid, way)) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    let q = cx.p.at(hi, way);
-    let uv = align(cx.uvs(&q), a.uv, periods);
-    RunPt {
-        pt: q,
-        uv: clamp(uv, ext),
-    }
-}
-
-/// A closed form the steps could not certify within the bar: the pair goes to the general
-/// method.
-#[derive(Debug)]
-struct Unmet;
-
-/// The branch of a run: oriented along `n_a x n_b`, on a chord-length parameter, with its
-/// certificate (module docs).
-fn branch(
-    cx: &Ctx<'_>,
-    mut vs: Vec<RunPt>,
-    mut ends: [End; 2],
-    surfaces: [&Surface; 2],
-    swap: bool,
-) -> Result<Option<Branch>, Unmet> {
-    vs.dedup_by(|b, a| (b.pt.p - a.pt.p).length() == 0.0);
-    let closed = ends[0] == CLOSED;
-    // The touching pair's meridian circle: the surfaces touch all along it (module docs,
-    // "Touching"), so the curve is within its bound of both, not of a crossing.
-    let contact =
-        matches!(cx.p.form, Form::Touching { .. }) && vs.iter().all(|v| v.pt.way.s == 0.0);
-    if let (true, Some(f)) = (closed, vs.first().copied()) {
-        vs.push(f);
-    }
-    if vs.len() < 2 {
-        return Ok(None);
-    }
-    // orientation at the middle chord
-    let m = (vs.len() - 1) / 2;
-    let (va, vb) = (vs.get(m).ok_or(Unmet)?, vs.get(m + 1).ok_or(Unmet)?);
-    let uv_of = |v: &RunPt| if swap { [v.uv[1], v.uv[0]] } else { v.uv };
-    let [ua, ub] = uv_of(va);
-    let na = surfaces[0]
-        .normal(ua, [Approach::Above; 2])
-        .ok_or(Unmet)?
-        .as_vec();
-    let nb = surfaces[1]
-        .normal(ub, [Approach::Above; 2])
-        .ok_or(Unmet)?
-        .as_vec();
-    if (vb.pt.p - va.pt.p).dot(na.cross(nb)) < 0.0 {
-        vs.reverse();
-        ends.reverse();
-    }
-    let mut on = [0.0_f64; 2];
-    let mut to = 0.0_f64;
-    for w in vs.windows(2) {
-        let [a, b] = w else { continue };
-        let bd = cx.span(&a.pt, &b.pt);
-        on = [on[0].max(bd.on[0]), on[1].max(bd.on[1])];
-        to = to.max(bd.to);
-    }
-    let mut knots = vec![0.0, 0.0];
-    let mut t = 0.0;
-    for w in vs.windows(2) {
-        let [a, b] = w else { continue };
-        let l = (b.pt.p - a.pt.p).length();
-        if t + l <= t || l.is_nan() {
-            return Ok(None);
-        }
-        t += l;
-        knots.push(t);
-    }
-    knots.push(t);
-    let kv = KnotVector::new(1, knots).map_err(|_| Unmet)?;
-    let p3: Vec<[f64; 3]> = vs.iter().map(|v| v.pt.p.to_array()).collect();
-    let pt: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[0].to_array()).collect();
-    let pk: Vec<[f64; 2]> = vs.iter().map(|v| v.uv[1].to_array()).collect();
-    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(|_| Unmet)?;
-    let ct = NurbsCurve::new(kv.clone(), pt, None).map_err(|_| Unmet)?;
-    let ck = NurbsCurve::new(kv, pk, None).map_err(|_| Unmet)?;
-    let (pa, pb, oa, ob) = if swap {
-        (ck, ct, on[1], on[0])
-    } else {
-        (ct, ck, on[0], on[1])
-    };
-    let ends = if closed {
-        Ends::Closed
-    } else {
-        Ends::Open {
-            start: ends[0],
-            end: ends[1],
-        }
-    };
-    Ok(Some(Branch {
-        curve: Arc::new(curve),
-        pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
-        ends,
-        certificate: Certificate {
-            curve: if contact {
-                CurveBound::ToSurfaces(Length::from_mm(to))
-            } else {
-                CurveBound::ToIntersection(Length::from_mm(to))
-            },
-            on_surface: [
-                OnSurface::Within(Length::from_mm(oa)),
-                OnSurface::Within(Length::from_mm(ob)),
-            ],
-        },
-    }))
 }
