@@ -61370,6 +61370,20 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
   smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
   this). pin-shape: none.
 
+## ledger-sweep-12 slice 2 as built (12-06, area-ledger-sweep12-2): an edge against an oblique circle's extrusion, read exactly (PF2021, first stage)
+
+- **What.** `scx_surface::intersect_curve` read a procedural extrusion through its net. The cylinder wall slid aslant (3, 1, 2) stopped at the merge's edge-surface stage. A rim arc lies on the infinite surface of its neighbouring arc's oblique extrusion and touches the wall only at their shared end, and the net left that touch `Undecided` (`BooleanUnsupported::Nurbs`, site `EdgeSurface`). An extrusion of a circle along a direction off its plane is an elliptic cylinder, an exact quadric. `Target::extruded_circle` now reads it as `Shape::Oblique`: in the circle's axes, `(x - a z)^2 + (y - b z)^2 = r^2`, where the direction is `(a, b, 1) dz` per unit of `v`. It has the same Bernstein equation path as the other quadrics (also in `nurbs_curve`'s span equation). The distance is first order, as the hyperboloid's (`|grad F| >= 2 r` on the sheet). The `u` sides are the planes through each ruling and the centre's line along the direction, and the `v` sides are heights. `reads_exactly` follows from it, so the boolean reads such a face as itself. Ellipse generators, NURBS generators and a direction in the plane are not read.
+- **Where it stands.** With the scx-make gate lifted in a local probe, the aslant case now passes the edge-surface stage for the procedural rims. It then stops at:
+  - the rim of the short arc (seam to cut, 1.25 rad, under a quarter turn), which is still the NURBS form (`slid_form`), so the same end touch is `Undecided` on the net;
+  - with that arc made procedural too (probe only), stage 4: `SsiPair { Cylinder, Procedural, Unresolved }` at the silhouette. A cylinder and the extrusion of one of its own circles meet in that circle and in a plane ellipse (`2 (a x + b y) = (z - z0)(a^2 + b^2)`), and the two cross at the silhouette. The marcher does not resolve the crossing.
+  - So the scx-make gate (`flat_or_round`) stays, and `a_cylinder_wall_slid_aslant_is_named` is unchanged.
+- **Mapping.** No pin function moves. The pin reads `SurfOfExtrusion` by its own projection; this is the scx-idiom closed form for the conic case.
+- **Tests.**
+  - Added `scx-surface` `tests/extrusion_hits.rs`. Lines and circles at random against the definition's sign changes (each hit on the curve and on the surface at its uv). The generator circle and its half-way copy lie on a partial wall as one overlap over the wall's turn. The PF2021 end touch gives no hit inside the arc.
+  - Added `scx-make` `a_side_wall_turned_one_way_away_from_the_cube_fills_its_annular_sector`, the docs/12 `turned-side-wall-left-unswept` evidence: 1000 + 800 |t| at t = -1, -2, built since brepmake7. The pin gives 1000 and fails its own check.
+  - Removed: none.
+- **Cost.** `Target::of` on a procedural surface that is not a revolved line now makes one more definition match. Existing builds with circle extrusions past a quarter turn (ledger-sweep-8's arcs and circles slid aslant) now read edges on them by the closed form, not the net; their tests pass unchanged. Op counts were not measured.
+- sampled: none. retries: none. slow-downs: none measured (above). solidcore bugs: `turned-side-wall-left-unswept` (new). pin-shape: none.
 ## ledger-blend-66 slice 2 as built (12-08, area-ledger-blend66-2): a rail's exit within the vanishing end's tolerance ball is no exit (PF1594, pt-ded741b9)
 
 - Case: the pin's `issue_2952_tee_equal::rounds_the_half_ellipse_r_quarter` (pt-ded741b979b07c15): the equal pipes' tee, R 8, the half ellipse x = z rounded 0.25. The round fades out at both crossings (0, +-8, 0), where the pipes touch. r 1 (pt-38ac98e3) built on main; r 0.25 was refused `trace_rail` (Krawczyk proves no box at t = pi - 1.6e-7).
