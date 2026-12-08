@@ -77,7 +77,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided,
+    VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -2621,6 +2621,35 @@ fn blend_seams(
     // #21938 open shaft flat's fits run on into both pieces and cost 522x (round 3.9704) and
     // 748x (chamfer 0.9774) the pin's op, round 3 17.8x, nearly all of it the certified blend
     // net (`scx_surface::blend::net`: `Blend::nurbs`, `system_series`, `certify`)
+    // a mitre's half between two tubes, or a chain whose faces' seams end together: the seams
+    // turned through its end first, so that the run-on below sees one edge (pin #27115,
+    // `seam_pieces::tip_turns`, `across_seams`; row PF2274)
+    // perf: PF2274: the test reads each asked edge's faces once (+<0.01% on a blend it
+    // does not apply to); where it applies, two seam turns and joins before the blend
+    if let Some(off) = crate::seam_pieces::off_mitre_tips(body, asks, cx) {
+        let Blended {
+            done,
+            made,
+            fills,
+            removed,
+        } = blend_run_on(&off.body, &off.asks, opts, cx)?;
+        let changes = off.changes.then(done.changes, &done.body, |o| o);
+        let report = reported(&done.body, done.report.work);
+        return Ok(Blended {
+            removed,
+            ..Blended::new(Done::new(done.body, changes, report), made, fills)
+        });
+    }
+    blend_run_on(body, asks, opts, cx)
+}
+
+/// [`blend_asks`] of `asks` run on across seams' vertices ([`runs_on_across_seams`]).
+fn blend_run_on(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
     match runs_on_across_seams(body, asks)? {
         Some(more) => blend_asks(body, &more, opts, cx),
         None => blend_asks(body, asks, opts, cx),
@@ -7090,6 +7119,66 @@ enum PastEndBand {
     FreeEnd,
 }
 
+/// How far `edge` stands from its faces, for the band test's tolerance (the pin's accuracy of
+/// a blend's edge, `fillet_executive/p2.rs:821-830`, row `PF2279`): the accuracy the edge
+/// records ([`crate::chain::accuracy`]), except one taken from a file and not measured
+/// ([`Basis::Stated`], an imported record's stored tolerance) past the zone. The pin measures
+/// such an edge's gap from its faces (`parameters_edge_gap`) and takes it, at least the
+/// B-rep's tolerance and never more than the stored one: so here the largest certified gap
+/// of the edge's curve from each face's surface ([`scx_surface::curve_surface_gap`], to the
+/// zone), at least the zone, at most the stated accuracy. A recorded accuracy of any other
+/// basis is the gap scx measured or proved when it made or read the edge.
+///
+/// Where no gap is bounded on a face (a procedural surface whose net is not certified, a
+/// range that is not finite: [`GapError`](scx_surface::GapError) other than a stop or the
+/// budget), that face bounds nothing and the stated accuracy stands, as the pin's
+/// `parameters_edge_gap` takes the stored tolerance where it measures no use. This is the
+/// pin's own route for an unmeasured edge, not a second try: no gap is searched again.
+///
+/// perf: one certified gap search per face of each blended edge whose stated accuracy is
+/// past the zone (only bodies read from records that state tolerances); none otherwise.
+fn band_accuracy(
+    body: &Brep,
+    edge: scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, InsertError> {
+    let zone = body.resolution().zone().mm();
+    let recorded = crate::chain::accuracy(body, edge);
+    let stated = edge
+        .accuracy()
+        .is_some_and(|r| matches!(r.basis, Basis::Stated));
+    if !stated || recorded <= zone {
+        return Ok(recorded);
+    }
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Ok(recorded);
+    };
+    let mut gap = None::<f64>;
+    for u in edge.uses() {
+        let upper = match scx_surface::curve_surface_gap(
+            curve,
+            interval,
+            u.face().surface(),
+            Aim::Width(zone),
+            budget,
+            stop,
+        ) {
+            Ok(b) => b.upper(),
+            Err(GapError::Undecided { reached, why }) => match why {
+                Short::Exhausted(x) => return Err(InsertError::Exhausted(x)),
+                Short::Stopped => return Err(InsertError::Stopped),
+                // a bracket cut as fine as floating point (or a search inside the gap that
+                // failed) still bounds the gap from above
+                _ => reached.upper(),
+            },
+            Err(_) => f64::INFINITY,
+        };
+        gap = Some(gap.map_or(upper, |g: f64| g.max(upper)));
+    }
+    Ok(gap.map_or(recorded, |g| g.max(zone).min(recorded)))
+}
+
 /// A rail whose end or meetings rest on samples (row `PF853`): its chain, face and rail, the
 /// end whose vertex records it, how far that vertex is from the edge it ends on, and the
 /// proof owed.
@@ -8545,7 +8634,9 @@ impl Insert<'_> {
     ///
     /// A pair is read only where its boxes leave room for a sample inside (the pin's prune,
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
-    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A rail read at samples that
+    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
+    /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
+    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
@@ -8569,13 +8660,12 @@ impl Insert<'_> {
             .collect();
         let blended: Vec<EdgeId> = faces.iter().map(|x| x.2.edge()).collect();
         // the pin's `band_rails` (session.rs ~5860): the largest solver tolerance, its
-        // `approx_tol_3d`, `TOL_FACTOR` times the recorded accuracy of each blend's edge
-        // (p2.rs:831), at least the zone
-        let tol = blended
-            .iter()
-            .filter_map(|&e| body.edge(e))
-            .map(|e| TOL_FACTOR * crate::chain::accuracy(body, e))
-            .fold(TOL_FACTOR * body.resolution().zone().mm(), f64::max);
+        // `approx_tol_3d`, `TOL_FACTOR` times the accuracy of each blend's edge (p2.rs:821-831,
+        // [`band_accuracy`]), at least the zone
+        let mut tol = TOL_FACTOR * body.resolution().zone().mm();
+        for e in blended.iter().filter_map(|&e| body.edge(e)) {
+            tol = tol.max(TOL_FACTOR * band_accuracy(body, e, budget, self.stop)?);
+        }
         let apart = 10.0 * tol;
         let margin = 100.0 * tol + apart;
         let edge_of = |e: EdgeId| {
@@ -8665,6 +8755,10 @@ impl Insert<'_> {
                         if let Some(wide) = crate::touch::band_width_bound(rb, &run)
                             && crate::touch::band_clear(ra, rb, &run, wide, apart, margin)
                         {
+                            continue;
+                        }
+                        // (PF2286) a straight band's rail: the closed form, no samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
                             continue;
                         }
                         let inside =
@@ -11172,7 +11266,13 @@ impl Insert<'_> {
                 }
                 let joined = self.joined.contains(&edge);
                 let reach = if joined { self.res.xsect() } else { zone };
-                match between_samples(face.surface(), pc, curve, *interval, zone, reach) {
+                // an edge that is not joined reads only whether it is within the reach
+                let between = if joined {
+                    between_samples(face.surface(), pc, curve, *interval, zone, reach)
+                } else {
+                    within_reach(face.surface(), pc, curve, *interval, zone, reach)
+                };
+                match between {
                     Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
                     // only splines come here
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
@@ -15243,6 +15343,47 @@ mod tests {
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_surface::blend::Section;
+
+    /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge
+    /// of the exact cube of 10 lies on its faces. With nothing recorded it is within the zone;
+    /// with a loose accuracy taken from a file (1e-3, `Basis::Stated`, a record's stored
+    /// tolerance) its gap from its faces is measured, so it is the zone again, as the pin's
+    /// measured gap, at least the B-rep's tolerance, is; an accuracy scx measured itself
+    /// (`Basis::Measured`) is kept.
+    #[test]
+    fn a_stated_edge_accuracy_is_measured_for_the_band_test() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::Accuracy;
+        use std::sync::Arc;
+        let doc = Document::default();
+        let cube =
+            scx_testkit::bodies::made::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+                .unwrap()
+                .body;
+        let zone = cube.resolution().zone().mm();
+        let e = cube.edges().next().unwrap().id();
+        let with = |basis: Basis| {
+            let mut d = cube.edit();
+            d.edge_mut(e).unwrap().accuracy = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
+                basis,
+            }));
+            d.finish(&doc).unwrap().0
+        };
+        let read = |b: &Brep| {
+            let edge = b.edge(e).unwrap();
+            super::band_accuracy(b, edge, &mut Budget::unlimited(), &Stop::new()).unwrap()
+        };
+        assert_eq!(read(&cube), zone);
+        let stated = with(Basis::Stated);
+        assert_eq!(
+            crate::chain::accuracy(&stated, stated.edge(e).unwrap()),
+            1e-3
+        );
+        assert_eq!(read(&stated), zone);
+        assert_eq!(read(&with(Basis::Measured)), 1e-3);
+    }
 
     /// The pin's `mitre_first_reports_the_larger_fit_of_two_size_refusals` (#27140, row
     /// `PF2086`): where both the mitre and Auto's turns are refused, `MitreFirst` reports the

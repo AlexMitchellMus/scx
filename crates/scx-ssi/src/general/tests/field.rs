@@ -2530,3 +2530,103 @@ fn an_equator_crossing_or_clearing_a_faces_side_is_traced_as_before() {
         assert!((length - TAU).abs() <= 1e-3, "{k}: {length}");
     }
 }
+
+/// PF2280 (the negative of PF2111): the equator crosses the face `x >= cos 0.5`'s side at
+/// `(cos 0.5, sin 0.5, 0)` at 0.5 rad, transversally, and the sphere's patch ends `1e-7` of
+/// longitude before it. The truth is that arc, `1e-7` long, from the patch's rim to the face's
+/// side: a real crossing shorter than the coincidence, not a graze. Its piece stays a branch
+/// with its ends at the truth; the PF2111 rule (a run within the coincidence of one point is a
+/// touch) took it for a touch, which drops a piece the faces' neighbours' curves end on.
+#[test]
+fn a_short_crossing_at_a_faces_side_stays_a_crossing() {
+    let (lo, at) = (0.5 - 1e-7, 0.5_f64);
+    let z = [0.0, 0.0, 1.0];
+    let k = Sphere::new(frame([0.0; 3], z, [1.0, 0.0, 0.0]), mm(1.0), Sense::Forward).unwrap();
+    let e = Extent2d::spanning(
+        k.from_step(Point2::new(lo, -FRAC_PI_2)),
+        k.from_step(Point2::new(3.0, FRAC_PI_2)),
+    )
+    .unwrap();
+    let s = (Surface::Sphere(k), e);
+    let f = (
+        Surface::Plane(Plane::new(frame([0.0; 3], z, [1.0, 0.0, 0.0]))),
+        rect(fmath::sin_cos(at).1, -5.0, 5.0, 5.0),
+    );
+    let ends = [lo, at].map(|t| {
+        let (s, c) = fmath::sin_cos(t);
+        p3([c, s, 0.0])
+    });
+    let pairs = [
+        [s.clone(), nurbs(&f.0, f.1)],
+        [nurbs(&f.0, f.1), s.clone()],
+        [f.clone(), nurbs(&s.0, s.1)],
+        [nurbs(&s.0, s.1), f],
+    ];
+    for (k, pair) in pairs.iter().enumerate() {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        one_short_branch(k, &t, ends);
+    }
+}
+
+/// The face `x, y >= c`, `c` `1e-7` below `cos(pi/4)`, and the equator, which clips its
+/// corner in an arc `2.8e-7` long from its side `y = c` to its side `x = c`, crossing each at
+/// 45 degrees; the arc's ends.
+fn corner_clip() -> ([(Surface, Extent2d); 2], [Point3; 2]) {
+    let c = core::f64::consts::FRAC_1_SQRT_2 - 1e-7;
+    let w = (1.0 - c * c).sqrt();
+    let [s, f] = equator_and_face(c, 5.0);
+    (
+        [s, (f.0, rect(c, c, 5.0, 5.0))],
+        [p3([w, c, 0.0]), p3([c, w, 0.0])],
+    )
+}
+
+/// One branch and no touch, its ends at `ends` within its certified bound, which is below a
+/// tenth of the arc.
+fn one_short_branch(k: usize, t: &Traced, ends: [Point3; 2]) {
+    assert!(t.touches.is_empty(), "{k}: {t:?}");
+    let [b] = t.branches.as_slice() else {
+        panic!("{k}: {} branches: {t:?}", t.branches.len());
+    };
+    let bound = b.certificate.curve.to_surfaces().mm();
+    assert!(bound <= 1e-8, "{k}: {bound}");
+    let d = b.curve.domain();
+    let got = [d.min(), d.max()].map(|s| p3(b.curve.point(s, Approach::Above).unwrap()));
+    for e in ends {
+        assert!(
+            got.iter().any(|&g| dist(g, e) <= bound),
+            "{k}: {got:?} vs {e:?}"
+        );
+    }
+}
+
+/// PF2280, the corner ([`corner_clip`]), the plane's field over the sphere's net: the truth
+/// is the arc, a real crossing of two sides shorter than the coincidence, not a graze, kept
+/// as one branch ending at both. Main read it as one touch (PF2111's rule).
+#[test]
+fn an_arc_clipping_a_faces_corner_stays_a_crossing() {
+    let ([s, f], ends) = corner_clip();
+    for (k, pair) in [[f.clone(), nurbs(&s.0, s.1)], [nurbs(&s.0, s.1), f]]
+        .iter()
+        .enumerate()
+    {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        one_short_branch(k, &t, ends);
+    }
+}
+
+/// PF2290, the same corner clip with the sphere's field over the plane's net, either order:
+/// the arc's ends are the crossings of two of the net's own sides, each within the window
+/// that takes a crossing at a segment's end. Main took both at the net's corner, an arc of
+/// no length, and answered empty. The truth is the arc, as above.
+#[test]
+fn an_arc_clipping_a_net_faces_corner_is_found() {
+    let ([s, f], ends) = corner_clip();
+    for (k, pair) in [[s.clone(), nurbs(&f.0, f.1)], [nurbs(&f.0, f.1), s]]
+        .iter()
+        .enumerate()
+    {
+        let t = trace(pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{k}: {e:?}"));
+        one_short_branch(k, &t, ends);
+    }
+}

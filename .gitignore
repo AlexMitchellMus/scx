@@ -3,3 +3,5 @@ target/
 *.log
 __pycache__/
 .scx-pin
+# Lock files of blessed count files (scx-difftest bless.rs, PF2288)
+.*.bless-lock

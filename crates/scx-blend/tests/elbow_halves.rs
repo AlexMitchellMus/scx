@@ -1,0 +1,203 @@
+// Written for solidcorex. Apache-2.0.
+//! PF2274 (pin #27115): a mitred elbow's joint cut where its tubes are tangent, each half
+//! rounded on its own or with the other in one blend, is one face a half, wherever the
+//! tubes' seams cut the joint (the pin's `seam_pieces::tip_turns`, `across_seams`).
+//!
+//! The elbow is `crate::mitre_elbow::elbow` at a right bend: two tubes of radius 10 mitred on
+//! the plane `x + z = 0`, the joint an ellipse tangent between the tubes at `(0, +-10, 0)`.
+//! It is cut there as SolidCraft cuts it, where the crease turns over
+//! ([`scx_bodyq::crease_turns`], `scx_local::split_edge`). The inner half (x > 0) is concave,
+//! the outer half convex.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::{FRAC_PI_2, PI};
+
+use scx_blend::{BlendAsk, Chamfer, Size, blend};
+use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Scope};
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Length;
+use scx_surface::blend::Section;
+
+use crate::mitre_elbow::{elbow, joint, truth_halves};
+
+const R: f64 = 10.0;
+const BEND: f64 = FRAC_PI_2;
+const SMOOTH: f64 = 0.5 * PI / 180.0;
+
+/// The elbow with its tubes' seams at `seams` (turns about each axis, as
+/// [`elbow`] takes them), its joint cut where the crease turns over.
+fn cut_elbow(seams: [f64; 2]) -> Brep {
+    let mut b = elbow(R, BEND, seams[0], seams[1]);
+    loop {
+        let mut cut = None;
+        for e in joint(&b, BEND) {
+            let turns =
+                scx_bodyq::crease_turns(&b, e, SMOOTH, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+            if let Some(&(t, _)) = turns.turns.first() {
+                cut = Some((e, t));
+                break;
+            }
+        }
+        let Some((e, t)) = cut else { break };
+        b = scx_local::split_edge(&b, e, t, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap()
+            .done
+            .body;
+    }
+    b
+}
+
+/// The joint's pieces on the inner (`sign` 1) or outer (-1) half: middles with `sign x > 0`.
+fn half(b: &Brep, sign: f64) -> Vec<EdgeId> {
+    joint(b, BEND)
+        .into_iter()
+        .filter(|&e| match b.edge(e).unwrap().shape() {
+            EdgeShape::Curve { curve, interval } => {
+                sign * curve.point(interval.evaluate(0.5)).x > 1e-6
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .collect()
+}
+
+/// The layouts: both seams at the inner half's middle (they end together there), at the
+/// tangent points, and apart inside the halves (one inside the inner half, one inside the
+/// outer).
+const LAYOUTS: [(&str, [f64; 2]); 3] = [
+    ("seams together", [0.0, 0.0]),
+    ("seams at the tangent points", [FRAC_PI_2, -FRAC_PI_2]),
+    ("seams apart", [0.5, -1.1]),
+];
+
+/// The halves asked: inner (concave), outer (convex), both in one ask; as `truth_halves`
+/// takes them (convex, concave).
+const ASKED: [(&str, [bool; 2]); 3] = [
+    ("inner", [false, true]),
+    ("outer", [true, false]),
+    ("both", [true, true]),
+];
+
+/// The blend of the halves `asked` of the elbow of `layout` at `size` and `section`: the
+/// body, and the made faces, one a half, checked Full-clean (nothing found, the class
+/// solid). The findings left undecided where the round vanishes at the tangent points are
+/// row PF2295's.
+fn halves(b: &Brep, asked: [bool; 2], size: Size, section: Section, what: &str) -> Brep {
+    let doc = Document::default();
+    let mut edges = Vec::new();
+    if asked[1] {
+        edges.extend(half(b, 1.0));
+    }
+    if asked[0] {
+        edges.extend(half(b, -1.0));
+    }
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
+    let done =
+        blend(b, &[ask], &mut PlainCx::new().cx(&doc)).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
+    faces.sort_unstable();
+    faces.dedup();
+    let wanted = asked.iter().filter(|&&a| a).count();
+    assert_eq!(faces.len(), wanted, "{what}: made {faces:?}");
+    let report =
+        scx_check::check(&done.done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
+    assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+    done.done.body
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Pin #27115 (`a_mitred_elbows_halves_are_blended_and_deleted_as_one_face_each`, its
+/// rounds), on the elbow of `LAYOUTS[layout]`: each half of the cut joint, rounded alone or
+/// with the other, is one face, and the volume is the truth's (`mitre_elbow::truth_halves`:
+/// the elbow less the convex half's lens, plus the concave half's).
+fn rounds_as_one_face(layout: usize) {
+    let rho = 1.0;
+    let (name, seams) = LAYOUTS[layout];
+    let b = cut_elbow(seams);
+    for (asked, which) in ASKED {
+        let what = format!("{name}, {asked}");
+        let done = halves(
+            &b,
+            which,
+            Size::Radius(Length::from_mm(rho)),
+            Section::Circle,
+            &what,
+        );
+        let (v, t) = (volume(&done), truth_halves(R, BEND, rho, which));
+        assert!((v - t).abs() < 1e-7, "{what}: volume {v} against {t}");
+    }
+}
+
+/// The same halves chamfered (the pin's test chamfers at half the round's size): one face a
+/// half, checked Full-clean, the volume on the right side of the elbow's (a chamfer cuts a
+/// convex edge's lens off and fills a concave edge's).
+fn chamfers_as_one_face(layout: usize) {
+    let (name, seams) = LAYOUTS[layout];
+    let b = cut_elbow(seams);
+    let elbow = truth_halves(R, BEND, 1.0, [false, false]);
+    for (asked, which) in ASKED {
+        let what = format!("{name}, {asked} chamfer");
+        let done = halves(
+            &b,
+            which,
+            Size::Chamfer(Chamfer::Equal(Length::from_mm(0.5))),
+            Section::Chord,
+            &what,
+        );
+        let v = volume(&done);
+        match which {
+            [true, false] => assert!(v < elbow, "{what}: volume {v}"),
+            [false, true] => assert!(v > elbow, "{what}: volume {v}"),
+            _ => assert!(v.is_finite(), "{what}: volume {v}"),
+        }
+    }
+}
+
+#[test]
+fn a_half_rounds_as_one_face_with_the_seams_together() {
+    rounds_as_one_face(0);
+}
+
+#[test]
+fn a_half_rounds_as_one_face_with_the_seams_at_the_tangent_points() {
+    rounds_as_one_face(1);
+}
+
+#[test]
+fn a_half_rounds_as_one_face_with_the_seams_apart() {
+    rounds_as_one_face(2);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_the_seams_together() {
+    chamfers_as_one_face(0);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_the_seams_at_the_tangent_points() {
+    chamfers_as_one_face(1);
+}
+
+#[test]
+fn a_half_chamfers_as_one_face_with_the_seams_apart() {
+    chamfers_as_one_face(2);
+}
