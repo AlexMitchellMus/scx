@@ -2209,14 +2209,16 @@ impl<'a> Engine<'a, '_> {
         } else {
             Ivl::whole()
         };
-        // Where `D` is smooth over the cell the ruled strip's flux is integrated, its
+        // Where `D` is smooth over a split cell the ruled strip's flux is integrated, its
         // enclosure narrowing as the cell is split, where the bound above holds the strip's
-        // area times the reach however far it is split (row PF2032). The integrand is the
-        // pieces' `-(Φ_k - c)(Φ_t x Φ_s)_k`, minus the flux along `Φ_t x Φ_s`; that normal
-        // is the strip's outward one where the loop runs the pcurve forward (the strip's
-        // side at `s = 1` then runs against the face's), so the flux is `-sense * w` times
-        // the integral.
-        let ruled = if rough {
+        // area times the reach however far it is split (row PF2032). A start cell keeps the
+        // bound alone: most strips are a rounding wide and never split, and the series
+        // would only add work there (perf: a split strip cell costs a degree-5 series). The
+        // integrand is the pieces' `-(Φ_k - c)(Φ_t x Φ_s)_k`, minus the flux along
+        // `Φ_t x Φ_s`; that normal is the strip's outward one where the loop runs the
+        // pcurve forward (the strip's side at `s = 1` then runs against the face's), so the
+        // flux is `-sense * w` times the integral.
+        let ruled = if rough || cell.depth == 0 {
             Ivl::whole()
         } else {
             let near = Point2::new(u.mid(), v.mid());
