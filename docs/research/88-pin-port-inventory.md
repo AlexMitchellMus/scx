@@ -62302,3 +62302,10 @@ Stacked on ledger-surface-2 slice 4 (area-ledger-surface2-4, held for PF2061): i
 - Cost: none on cases that built before (a plane `T` takes the same path). On the new case the crossing is one Newton on a rail, as on a plane `T` with a traced rail.
 - Left: a non-cylinder finished round, or a `T` other than a plane or a cylinder along the round (no case); `extended_sides` past a bounded side domain.
 - sampled: none new (the patch is `Owed::MixedCorner` as on a plane `T`). retries: none. slow-downs: none. solidcore bugs: none. pin-shape: none.
+
+## ledger-ssi-20 slice 3 as built (12-06, area-ledger-ssi20-3): the march ends on a proved crossing node, not a copy of it (PF2110)
+
+- Where the field path refuses at a tangency, the touch-end step proves the node a crossing and the march runs from the survey's seeds with that node among its own (`m.nodes`). A branch arriving at the touch end made its node with `made_node`, which looked only among the nodes made on the way: in the turned frame of the exact saddle `z = xy` on a floor, the arrival made a second crossing node 1e-15 from the proved one, and the answer had two nodes for one (the analytic floor on main, either order).
+- `made_node` now takes a crossing node already proved within `NEAR * tol` of the arrival as that node (its index among the crossing nodes, as the branches number them).
+- Test: `general::tests::tangent::the_march_ends_at_a_proved_crossing_node_without_making_another` (both frames, both orders, analytic floor: one crossing node at the origin, four branches from it to the rims).
+- No pin function moves (scx's own touch-end step, PF1102). Sampled: none. Retries: none. Slow-downs: one distance test per proved node at each crossing made (none or one node in every case seen).
