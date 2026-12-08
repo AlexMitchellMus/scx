@@ -249,7 +249,10 @@ fn trace_with<const RIM: bool>(
     stop: &Stop,
 ) -> Result<Result<ZeroTrace, Stall>, Interrupted> {
     let tol = tol.mm();
-    let plain = Plain::<RIM> { floor: tol / 64.0 };
+    let plain = Plain::<RIM> {
+        floor: tol / 64.0,
+        surface,
+    };
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut spans: Vec<ZeroRim> = Vec::new();
@@ -389,15 +392,23 @@ pub(super) fn rim(uv: &Extent2d, over: &Extent2d) -> [bool; 4] {
 /// The rules of [`trace_zeros`] (and, with `RIM`, of [`trace_zeros_on_rim`]): no weights,
 /// no margins; a square is dropped when `g` is strictly signed and refused when every
 /// coefficient is within its bound.
-struct Plain<const RIM: bool> {
+struct Plain<'a, const RIM: bool> {
     /// The size (an estimate from the partials' bounds) below which a square is refused.
     floor: f64,
+    /// The traced surface, for a saddle square's box (with `RIM`).
+    surface: &'a Surface,
 }
 
-impl<const RIM: bool> Rules for Plain<RIM> {
+impl<const RIM: bool> Rules for Plain<'_, RIM> {
     type Error = Infallible;
 
     const RIM: bool = RIM;
+
+    /// With `RIM`, a rim junction (a zero leaving the rim, [`Along::Junction`]) is split to
+    /// a node square, as the field path's saddles are.
+    // perf: PF2051, the rim's saddle and junction tests cost shell/16806's HLR census +7.3%
+    // instructions (43.03e9 -> 46.15e9, its lines unchanged); sweeps/1140's is unchanged.
+    const CRITICAL: bool = RIM;
 
     fn screen(
         &self,
@@ -409,10 +420,22 @@ impl<const RIM: bool> Rules for Plain<RIM> {
         if strict_sign(&q.g).is_some() {
             return Ok(Screen::Drop);
         }
+        // A proved saddle's box on the rim, for its node square there (the box is read only
+        // there; inside the cell a saddle is split as before, with no box).
+        let bbox = if Self::CRITICAL && q.saddle() && cell.on_rim(q.grid()).contains(&true) {
+            cell.square_uv(q).and_then(|uv| self.surface.box_over(uv))
+        } else {
+            None
+        };
         if q.g.f.coefficients().iter().all(|c| c.abs() <= q.g.err) {
-            return Err(cell.stall(StallWhy::EdgeOn, q, None));
+            // A saddle within its rounding goes on to the node test, refused where it
+            // would split ([`Screen::Band`]); any other square is refused here.
+            return match bbox {
+                Some(b) => Ok(Screen::Band(Some(b))),
+                None => Err(cell.stall(StallWhy::EdgeOn, q, None)),
+            };
         }
-        Ok(Screen::Keep(None))
+        Ok(Screen::Keep(bbox))
     }
 
     fn exact(&self) -> f64 {
@@ -1036,6 +1059,13 @@ enum Along {
     /// strip it bounds there within the bar, but not signed over the whole square (another
     /// zero lies across it): the quarters by the edge settle it as a [`RimSpan`] (row PF1861).
     Settles,
+    /// Along one edge, whose quotient off it crosses zero on the edge only at simple zeros
+    /// more than the tolerance apart ([`crossed`]): at each, a zero leaves the rim into the
+    /// square, `g = s h` crossing itself there (a saddle of `g`: its Hessian's determinant is
+    /// `-h_t^2 < 0`). With the rules' saddles ([`Rules::CRITICAL`]) the square is split
+    /// toward node squares at those points, and the quarters away from them settle as spans
+    /// (row PF2051).
+    Junction,
 }
 
 /// A span of a cell's rim edge that is the zero set of every square it bounds (research
@@ -1329,19 +1359,34 @@ impl<R: Rules> Cell<'_, R> {
             // the two branches through (or beside) that point, which cross the rim and do
             // not run along it. Split towards a node square on the rim (PF1148: a crossing
             // node on the net side's rim).
-            Some(Ok(Along::Settles) | Err(_)) if R::CRITICAL && q.saddle() => {
+            Some(along @ (Ok(Along::Settles | Along::Junction) | Err(_)))
+                if R::CRITICAL && q.saddle() =>
+            {
                 if let Some(b) = bbox
                     && diagonal(&b) <= 0.5 * self.tol
                 {
                     return Ok((Class::Node(b), bbox));
+                }
+                // No square split from this one settles its edge as a span (row PF2051): the
+                // field is zero along the edge to its rounding, and that rounding over the
+                // quotient's largest value on the edge is already a strip over the bar. A
+                // saddle there is the ruled field `s h` all along the edge (its Hessian's
+                // determinant `-h_t^2`), not a junction, and splitting toward a node at
+                // every point of the edge doubles the squares per level: refused here.
+                if let Err(k) = along
+                    && self.strip_floor(q, k).is_some_and(|f| f > 0.125 * self.tol)
+                {
+                    return Err(self.stall(StallWhy::AlongRim, q, bbox));
                 }
                 return Ok((Class::Split, bbox));
             }
             // perf: SD194, #19680's w = 0 hole builds at 2.63x the pin (refused before).
             // Split towards the edge's span while the square is above the floor: the strip is
             // already within the bar (`rim_settles`), so only the quotient's sign across the
-            // square is left, and the quarters by the edge leave the other zero behind.
-            Some(Ok(Along::Settles)) => {
+            // square is left, and the quarters by the edge leave the other zero behind. A
+            // junction not yet in a saddle square is split the same way, toward its node
+            // square (PF2051).
+            Some(Ok(Along::Settles | Along::Junction)) => {
                 if self.rules.at_floor(self.size(q), bbox.as_ref()) {
                     return Err(self.stall(StallWhy::AlongRim, q, bbox));
                 }
@@ -1459,6 +1504,9 @@ impl<R: Rules> Cell<'_, R> {
                 if self.rim_settles(q, k) {
                     return Some(Ok(Along::Settles));
                 }
+                if R::CRITICAL && length(k).is_some_and(|l| self.junction(q, k, l)) {
+                    return Some(Ok(Along::Junction));
+                }
             }
             return Some(Err(k));
         }
@@ -1504,6 +1552,52 @@ impl<R: Rules> Cell<'_, R> {
     fn rim_settles(&self, q: &Square, k: usize) -> bool {
         self.edge_strip(q, k)
             .is_some_and(|strip| !strip.is_nan() && strip <= 0.125 * self.tol)
+    }
+
+    /// Whether the zeros of `q` along its rim edge `k` (of `length` in space at most) leave
+    /// the rim only at junctions ([`Along::Junction`], row PF2051): the quotient off the edge
+    /// ([`quotient`]), restricted to the edge, is proved to cross zero there only at simple
+    /// zeros more than the tolerance apart ([`crossed`]), and is no zero all along it.
+    fn junction(&self, q: &Square, k: usize, length: f64) -> bool {
+        let Some((_, h)) = quotient(&q.g, k) else {
+            return false;
+        };
+        let (_, m) = h.f.degrees();
+        let Ok(f) = Bernstein2::new(0, m, row(&h.f, 0)) else {
+            return false;
+        };
+        let on_edge = Bounded { f, err: h.err };
+        strict_sign(&on_edge).is_none() && simple_zeros(&on_edge, length, self.tol, true)
+    }
+
+    /// The least strip any square split from `q` may bound along its rim edge `k`
+    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)), where the field is
+    /// zero along the edge to its rounding: that rounding over the largest of the quotient's
+    /// coefficients on the edge (and its rounding), times the side in space. A split square's quotient
+    /// coefficients on its piece of the edge are convex combinations of these (de Casteljau),
+    /// scaled with its side as its strip's side factor is, and its rounding is no smaller;
+    /// so its strip is no smaller either. `None` where the field is not zero along the edge to its
+    /// rounding (a split may still shrink the strip), or at degree 0.
+    fn strip_floor(&self, q: &Square, k: usize) -> Option<f64> {
+        let (first, h) = quotient(&q.g, k)?;
+        if first.iter().any(|x| x.abs() > q.g.err) {
+            return None;
+        }
+        // The split squares' coefficients are within the quotient's rounding of those
+        // convex combinations.
+        let most = row(&h.f, 0).iter().fold(0.0_f64, |a, x| a.max(x.abs())) + h.err;
+        let side = q.side() as f64 / SCALE;
+        let (jac, len) = if k < 2 {
+            (self.j.first().copied()?, self.uv.x_length())
+        } else {
+            (self.j.get(1).copied()?, self.uv.y_length())
+        };
+        // Rounded down: a lower bound.
+        let strip = (Ivl::from(q.g.err) / Ivl::from(most))
+            * Ivl::from(side)
+            * Ivl::from(len)
+            * Ivl::from(jac);
+        Some(strip.lo)
     }
 
     /// The strip [`rim_settles`](Self::rim_settles) reads: `None` where the quotient is not
@@ -1585,6 +1679,18 @@ impl<R: Rules> Cell<'_, R> {
 /// Two curves of a thin lens between two nearly tangent surfaces cross the rim this way, the
 /// field within the coincidence all along the edge between them (the 17118 wedges' groove).
 fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
+    simple_zeros(g, length, tol, false)
+}
+
+/// [`crossed`]'s proof; with `open_ends`, a zero may also lie at a piece's end, to the
+/// rounding (row PF2051): a strictly monotone piece with one end not past the rounding and
+/// the other past it holds its zero there or by that end. At an end of the edge (a junction
+/// at a corner of the cell) the zero is then the only one in the piece, at the end or just
+/// beyond it. At a halving point (a junction at a dyadic point of the edge, as a symmetric
+/// part's) the piece beside it must be the same: monotone the same way, so the two are one
+/// monotone run holding one simple zero; anything else (a touching zero, monotone the other
+/// way) fails the proof.
+fn simple_zeros(g: &Bounded, length: f64, tol: f64, open_ends: bool) -> bool {
     let c = g.f.coefficients();
     let n = c.len();
     if n < 2 || !(length.is_finite() && tol > 0.0) {
@@ -1597,7 +1703,9 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
         |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0 || (Ivl::from(x) + Ivl::from(e)).hi < 0.0;
     let positive = |x: f64| (Ivl::from(x) - Ivl::from(e)).lo > 0.0;
     let mut todo = vec![(0.0_f64, 1.0_f64)];
-    let mut zeros: Vec<(f64, f64)> = Vec::new();
+    // Each zero piece: its ends, whether it rises, and whether its value at each end is
+    // within the rounding.
+    let mut zeros: Vec<(f64, f64, bool, [bool; 2])> = Vec::new();
     while let Some((a, b)) = todo.pop() {
         let p = restrict1(c, a, b);
         if p.iter().all(|&x| positive(x)) || p.iter().all(|&x| past(x) && !positive(x)) {
@@ -1614,11 +1722,21 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
             _ => false,
         });
         let ends = match (p.first(), p.last()) {
-            (Some(&x), Some(&y)) => past(x) && past(y) && positive(x) != positive(y),
-            _ => false,
+            (Some(&x), Some(&y)) => {
+                if past(x) && past(y) && positive(x) != positive(y) {
+                    Some([false, false])
+                } else if open_ends && past(x) != past(y) {
+                    Some([!past(x), !past(y)])
+                } else {
+                    None
+                }
+            }
+            _ => None,
         };
-        if (rising || falling) && ends {
-            zeros.push((a, b));
+        if let Some(open) = ends
+            && (rising || falling)
+        {
+            zeros.push((a, b, rising, open));
             continue;
         }
         if (b - a) * length <= 0.25 * tol {
@@ -1629,7 +1747,29 @@ fn crossed(g: &Bounded, length: f64, tol: f64) -> bool {
         todo.push((a, m));
     }
     zeros.sort_by(|x, y| x.0.total_cmp(&y.0));
-    zeros.windows(2).all(
+    // A zero at a halving point: the pieces either side, monotone the same way, are one.
+    let mut runs: Vec<(f64, f64)> = Vec::new();
+    let mut i = 0;
+    while let Some(&(a, mut b, rising, [open_a, mut open_b])) = zeros.get(i) {
+        if open_a && a != 0.0 {
+            return false;
+        }
+        i += 1;
+        if open_b && b != 1.0 {
+            match zeros.get(i) {
+                Some(&(a2, b2, r2, [true, o2])) if a2 == b && r2 == rising => {
+                    (b, open_b) = (b2, o2);
+                    i += 1;
+                }
+                _ => return false,
+            }
+            if open_b && b != 1.0 {
+                return false;
+            }
+        }
+        runs.push((a, b));
+    }
+    runs.windows(2).all(
         |w| matches!(w, [x, y] if ((Ivl::from(y.0) - Ivl::from(x.1)) * Ivl::from(length)).lo > tol),
     )
 }
