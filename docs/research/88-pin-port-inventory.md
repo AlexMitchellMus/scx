@@ -62029,3 +62029,57 @@ sampled: none. retries: none. slow-downs: none (one scan of the findings after t
 - **Tests.** scx-planar: `curve_pinches::holes_of_cubics_and_ellipse_arcs_meeting_at_a_vertex_are_a_pinch` (a cubic leaf and an ellipse meeting at a vertex; area by Green's theorem exactly, 33/5 for the leaf; a crossing ellipse refused), `find_profiles::an_ellipse_or_cubics_touching_a_side_at_their_ends_are_pinched_holes` (areas; an ellipse 1e-9 clear refused `Pinched`). scx-make `profile_pinches`: `a_cubic_hole_cornered_on_a_side_is_a_pinch`, `a_cubic_hole_tangent_to_a_side_is_a_pinch`, `an_ellipse_hole_tangent_to_a_side_is_a_pinch` (volumes against closed forms that equal the pin's, counts, full check, Boolean order). Removed: none. scx-planar's test program passes (570).
 - **Cost** (instructions:u, one core, best of 3; region + extrusion only, less an empty run): ellipse scx 109.8M, pin 107.5M (1.02x); cubic leaf scx 49.5M, pin 60.8M (0.81x). Both refused on main. Regions with no pinch do no new work; a pinch with only lines and arcs reads the same rays as before.
 - sampled: none. retries: none (the bisection narrows one bracket by a proved test at each step, no second route). slow-downs: none measured (new work only on pinches that were refused). solidcore bugs: none. pin-shape: none.
+
+## check-ties-1 slice 1 as built (12-06, area-check-ties-1): certified tie reading for extruded NURBS walls (PF2061)
+
+- **What.** `scx_check` Full left `RadialOrder` undecided (`Why::Tangent`) at a pinch's upright where a
+  plane and an extruded ellipse or cubic wall leave the edge tangent (ledger-surface-2 slice 4's two
+  tangent cases): `radial/sections.rs` read ties only where every face is a plane or a cylinder along
+  the edge, as the pin's `tangent_sections` does. The pin then falls back to WR-540's sampled reading
+  (each face's point 20 edge tolerances in); that fallback is not ported.
+- **Design (beyond the pin, certified).** A NURBS face that is an extrusion along the edge
+  (`NurbsSurface::extrusion_axis`, the axis within the cylinder's `AXIS_LEAN`) has as its section the
+  generator (the iso curve across the rulings) carried along the axis onto the section plane: an affine
+  image, so the plane rational curve of the projected control points with the weights kept, exact up to
+  control-point rounding (inside `slack`). `sections::curve_section` reads it by its osculating circle at
+  the foot (the fin's `uv`), or the tangent line where the curvature is zero; the existing closed-form
+  machinery then runs on that circle. `sections::deviation` bounds how far the curve lies from the circle
+  over the stretch read: a mean-value enclosure of the circle's gap along the curve (`gap_over`:
+  interval jet at the middle plus the enclosed derivative times the half-width), pieces halved while
+  wider than the edge's reach, at most `MAX_PIECES`; the stretch ends at the first parameter whose chord
+  reaches it (`NARROW` halvings) and the step it covers on the circle is its chord less the bound and
+  the feet's offset. `Contact` carries `err` (twice the largest bound): the band widens by `err`; a
+  crossing is ruled out, a pair is apart, a dip is within, and a tangent pair's gap sign is read only
+  where it holds for every section within `err`; `reads_in_order`'s slack takes `err`. With `err = 0`
+  (planes and cylinders) every test is the pin's, unchanged.
+- **Route, decided up front (not a retry).** With a curve among the sections, the circles are read
+  once only to set the stretch (twice their step: the band widened by `err` moves the step by
+  `sqrt(1 + 2 err / tol)`, under twice while `err < 1.5 tol`), the bound is taken over it, and the
+  one read that decides is made with `err` inside the covered stretch. Either failing leaves the tie
+  `Why::Tangent`; nothing is tried a second way.
+- **Mapping.** pin `assert_valid::tangent_sections::section` -> `scx_check::radial::sections::section`
+  (whole, plus scx's NURBS-extrusion arm `curve_section`); pin `assert_valid::edge::radial_order`'s
+  WR-540 sampled step reading -> not ported (ties scx cannot certify stay `Why::Tangent`). Ledger notes
+  updated on those two keys; states unchanged (ported). The check area has no unmapped, partial or
+  not-ported rows left.
+- **Cases.** ledger-surface-2's `an_ellipse_hole_tangent_to_a_side_is_a_pinch` and
+  `a_cubic_hole_tangent_to_a_side_is_a_pinch` (scx-make profile_pinches): Full check now decides the
+  pinch upright (no undecided, no finding, class Solid; the Boolean's order agrees), was one
+  `RadialOrder` `Why::Tangent` each. Volumes unchanged (pin's 12 - 1.5 pi and 9.2).
+- **Tests.** scx-check `radial::sections`: `a_bound_on_the_sections_widens_the_band_by_itself` (closed
+  form `sqrt((1 + v)^2 - 1)` with `v` = tol + 2 slack + err; a bound of 0.5 reads nothing),
+  `an_extruded_ellipse_is_read_by_its_osculating_circle` (radius a^2/b = 2.25, centre 2.25 above the
+  edge point), `the_bound_on_an_extruded_ellipse_holds_its_points` (every directly evaluated point of
+  the stretch within the bound; bound under 1e-8). scx-make profile_pinches: the two tangent tests now
+  assert nothing undecided (`extruded_undecided` became `extruded_checked`). None removed.
+- **Cost** (instructions:u, one core, best of 3, whole test binary run of the one test, one host):
+  ellipse 537,546,850 -> 539,348,489 (+1.80M, the tie read that was skipped), cubic 350,047,957 ->
+  352,602,135 (+2.55M). Planes and cylinders: one more pass over the fins to see there is no curve,
+  else the same single read; not measured. The pin's check on these bodies: not measured. Rig cases:
+  the rig has no Full check yet (PF2058, check-rig-1); not measured.
+- sampled: none. retries: none (the stretch read is a sizing step decided up front; see Route).
+  slow-downs: +1.80M / +2.55M instructions on the two tangent cases (work that was not done before:
+  they were left undecided); none elsewhere measured.
+- solidcore bugs: none. pin-shape: none.
+- Left: procedural extrusions (`Surface::Procedural` `Definition::Extrusion`) and NURBS walls whose
+  rulings are not along the edge still stay `Why::Tangent`; no case reaches them yet.

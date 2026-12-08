@@ -22,6 +22,25 @@
 //! circle, a sine, cosine and arcsine, on coordinates at most `size`; their error is far
 //! below `slack = gamma(32) size`, the rounding the contact rule allows
 //! ([`within_contact_tol`]).
+//!
+//! **Extruded curves (PF2061, not the pin's).** A NURBS face that is an extrusion along the
+//! edge's direction ([`NurbsSurface::extrusion_axis`]: an extruded ellipse, conic or spline
+//! wall) has as its section the generator carried along the axis onto the section plane,
+//! exactly: an affine image of a rational curve is the curve of the images of its control
+//! points, weights kept ([`SectionCurve`]). Its gaps have no closed form, so the reading
+//! takes the section's osculating circle at the foot (a line where the curvature is zero) in
+//! its place, with a certified bound `err` on how far the true section lies from it over the
+//! stretch read ([`deviation`]: a mean-value enclosure of the circle's gap along the curve,
+//! over pieces halved while wider than the edge's reach). Every gap the reading compares
+//! with the contact tolerance then carries `err` for the pair (twice the largest bound, the
+//! two faces' together): a crossing is ruled out, a tangent pair is apart, and a sign is
+//! read, only where it holds for every section within `err` of the circles ([`Contact`]).
+//! The stretch is set before the bound is taken: twice the step at which the circles alone
+//! are read (the band widened by `err` moves the step by `sqrt(1 + 2 err / tol)`, under twice
+//! while `err` is under 1.5 times the tolerance, past which the read fails anyway); the read
+//! with `err` is then made once, inside the stretch the bound covers, and stays undecided if
+//! it fails. The pin reads these edges by WR-540's sampled directions at 20 edge tolerances,
+//! which is not ported.
 
 use core::cmp::Ordering;
 use core::f64::consts::PI;
@@ -34,12 +53,14 @@ use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::tol::within_contact_tol;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector2d::Vec2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3, sqrt};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::Edgewise;
+use super::{Edgewise, MAX_PIECES, NARROW};
 
 /// A cylinder's axis may lean off the edge's direction by at most this sine (the pin's):
 /// its section then differs from the circle of its radius by `r (1 / cos a - 1) < 1e-18 r`,
@@ -331,12 +352,15 @@ pub(super) struct Sector {
     pub(super) tangent: bool,
 }
 
-/// What the tangent faces are read by: the contact tolerance, and `size`, the largest
-/// coordinate in play (for the rounding allowance).
+/// What the tangent faces are read by: the contact tolerance, `size`, the largest
+/// coordinate in play (for the rounding allowance), and `err`, how far a pair's true
+/// sections may lie from the ones read, together (`0` for planes and cylinders, whose
+/// sections are exact; see the module doc on extruded curves).
 #[derive(Clone, Copy)]
 pub(super) struct Contact {
     pub(super) tol: Length,
     pub(super) size: f64,
+    pub(super) err: f64,
 }
 
 impl Contact {
@@ -379,7 +403,8 @@ pub(super) fn choose_step(
             faces.push((b, a));
         }
     }
-    let band = contact.tol.mm() + 2.0 * slack;
+    let err = contact.err;
+    let band = contact.tol.mm() + 2.0 * slack + err;
     let mut candidates = vec![s0];
     for &(x, y) in &faces {
         for v in [band, -band] {
@@ -392,7 +417,7 @@ pub(super) fn choose_step(
     for &sigma in &candidates {
         for &(x, y) in &crossing {
             let (lo, hi) = extremes(x, y, 0.0, sigma)?;
-            if !contact.within(hi) && !contact.within(-lo) {
+            if !contact.within(hi + err) && !contact.within(err - lo) {
                 return None;
             }
         }
@@ -402,7 +427,7 @@ pub(super) fn choose_step(
             if !g.is_finite() {
                 return None;
             }
-            if contact.within(g.abs()) {
+            if contact.within(g.abs() - err) {
                 apart = false;
             }
         }
@@ -415,7 +440,7 @@ pub(super) fn choose_step(
     if sigma <= s0 {
         return None;
     }
-    reads_in_order(sections, pairs, sigma, slack).map(|()| sigma)
+    reads_in_order(sections, pairs, sigma, slack, err).map(|()| sigma)
 }
 
 /// Where [`choose_step`] finds no step past the band inside the ball (a wall thinner than
@@ -440,7 +465,7 @@ pub(super) fn touch_reading(
         let (a, b) = (sections.get(p.a)?, sections.get(p.b)?);
         for (x, y) in [(a, b), (b, a)] {
             let dip = y.gap(x.foot());
-            if !(dip.is_finite() && contact.within(dip.abs())) {
+            if !(dip.is_finite() && contact.within(dip.abs() + contact.err)) {
                 return None;
             }
         }
@@ -450,12 +475,12 @@ pub(super) fn touch_reading(
         let (a, b) = (moved.get(p.a)?, moved.get(p.b)?);
         for (x, y) in [(a, b), (b, a)] {
             let (lo, hi) = extremes(x, y, 0.0, s0)?;
-            if !contact.within(hi) && !contact.within(-lo) {
+            if !contact.within(hi + contact.err) && !contact.within(contact.err - lo) {
                 return None;
             }
         }
     }
-    reads_in_order(&moved, pairs, s0, contact.slack()).map(|()| moved)
+    reads_in_order(&moved, pairs, s0, contact.slack(), contact.err).map(|()| moved)
 }
 
 /// Whether every pair reads its order at the step `sigma` (the pin's `reads_in_order`): for
@@ -463,8 +488,17 @@ pub(super) fn touch_reading(
 /// has the sign the gap gives; for every other pair, the angle between their directions is
 /// within the drift bound of their angle at the edge, which is that far from 0 and 360
 /// degrees. `slack` bounds the rounding of a point's coordinates; an angle read off two
-/// points carries it as `asin(slack / |p|)` for each point.
-fn reads_in_order(sections: &[Section], pairs: &[Sector], sigma: f64, slack: f64) -> Option<()> {
+/// points carries it as `asin(slack / |p|)` for each point. With `err` (a pair's true
+/// sections within `err` of these, together) each point may lie `err` farther off, so it
+/// joins `slack`, and a tangent pair's gap must be past `err` for its sign to be read.
+fn reads_in_order(
+    sections: &[Section],
+    pairs: &[Sector],
+    sigma: f64,
+    slack: f64,
+    err: f64,
+) -> Option<()> {
+    let slack = slack + err;
     for p in pairs {
         let (a, b) = (sections.get(p.a)?, sections.get(p.b)?);
         let (pa, pb) = (a.point(sigma), b.point(sigma));
@@ -486,7 +520,12 @@ fn reads_in_order(sections: &[Section], pairs: &[Sector], sigma: f64, slack: f64
                 ) {
                     return None;
                 }
-                let want = x.gap(py).signum() * lean.signum();
+                let gap = x.gap(py);
+                // Planes and cylinders (`err` 0) read the sign as the pin does.
+                if err > 0.0 && gap.abs().partial_cmp(&err) != Some(Ordering::Greater) {
+                    return None;
+                }
+                let want = gap.signum() * lean.signum();
                 if want.total_cmp(&(sign * turn).signum()) != Ordering::Equal {
                     return None;
                 }
@@ -527,16 +566,74 @@ fn max_dimension(p: Point3) -> f64 {
     p.x.abs().max(p.y.abs()).max(p.z.abs())
 }
 
+/// A face's section that is an extruded curve (see the module doc): the generator carried
+/// along the extrusion onto the section plane, in the frame `e1`, `e2` about the edge point
+/// `P`, exact up to the rounding of its control points (a few units in the last place of
+/// `size`, inside `slack`).
+#[derive(Clone, Debug)]
+pub(super) struct SectionCurve {
+    /// The section, a plane rational curve.
+    curve: NurbsCurve<2>,
+    /// The parameter of its foot, the point on the edge.
+    u: f64,
+    /// The side the face leaves the foot on: [`Approach::Above`] towards larger `u`.
+    side: Approach,
+}
+
+impl SectionCurve {
+    fn at(&self, u: f64) -> Option<Vec2> {
+        let [x, y] = self.curve.point(u, self.side).ok()?;
+        Some(Vec2::new(x, y))
+    }
+
+    /// The end of the curve's domain on the side the face leaves to.
+    fn far_end(&self) -> f64 {
+        let d = self.curve.domain();
+        if self.side == Approach::Above {
+            d.max()
+        } else {
+            d.min()
+        }
+    }
+}
+
+/// A plane's, cylinder's or extruded curve's section, with the largest coordinate of its
+/// definition and, for a curve, the curve whose osculating circle `section` is.
+pub(super) struct Cut {
+    pub(super) section: Section,
+    pub(super) scale: f64,
+    pub(super) curve: Option<SectionCurve>,
+}
+
+/// The circle of radius `r` about `centre` read as a section (its foot the point nearest
+/// `P`), on the side `side` gives its tangent there.
+fn circle(centre: Vec2, r: f64, side: impl Fn(Vec2) -> Option<f64>) -> Option<Section> {
+    if centre.length().partial_cmp(&0.0) != Some(Ordering::Greater) {
+        return None;
+    }
+    let foot_angle = fmath::atan2(-centre.y, -centre.x);
+    let tangent = Vec2::new(-fmath::sin(foot_angle), fmath::cos(foot_angle));
+    let sense = side(tangent)?;
+    Some(Section::Circle {
+        centre,
+        r,
+        foot_angle,
+        sense,
+    })
+}
+
 /// The section of `surface` by the plane through `p` square to `t`, in the frame `e1`,
-/// `e2`, with its side chosen by the fin's leaving direction `leave`; with the largest
-/// coordinate of its definition. `None` for a surface that is not a plane or a cylinder
-/// along `t`, or a leaving direction that does not lie along the section.
+/// `e2`, with its side chosen by the fin's leaving direction `leave`, at the fin's surface
+/// point `uv`. `None` for a surface that is not a plane or a cylinder along `t` or a NURBS
+/// extrusion along it ([`curve_section`]), or a leaving direction that does not lie along
+/// the section.
 pub(super) fn section(
     surface: &Surface,
     p: Point3,
     [t, e1, e2]: [Vec3; 3],
     leave: Vec3,
-) -> Option<(Section, f64)> {
+    uv: Point2,
+) -> Option<Cut> {
     let b2 = Vec2::new(leave.dot(e1), leave.dot(e2));
     let bl = b2.length();
     if bl.partial_cmp(&0.0) != Some(Ordering::Greater) {
@@ -545,6 +642,13 @@ pub(super) fn section(
     let side = |tangent: Vec2| {
         let along = tangent.dot(b2) / bl;
         (along.abs() >= 0.5).then_some(along.signum())
+    };
+    let exact = |section, scale| {
+        Some(Cut {
+            section,
+            scale,
+            curve: None,
+        })
     };
     match surface {
         Surface::Plane(plane) => {
@@ -561,7 +665,7 @@ pub(super) fn section(
             let c = n3.dot(o - p);
             let tangent = Vec2::new(-n.y / nl, n.x / nl);
             let s = side(tangent)?;
-            Some((
+            exact(
                 Section::Line {
                     n,
                     c,
@@ -569,7 +673,7 @@ pub(super) fn section(
                     dir: s * tangent,
                 },
                 max_dimension(o),
-            ))
+            )
         }
         Surface::Cylinder(cyl) => {
             let frame = cyl.frame();
@@ -580,24 +684,187 @@ pub(super) fn section(
             }
             let w = o + a * (t.dot(p - o) / t.dot(a)) - p;
             let centre = Vec2::new(w.dot(e1), w.dot(e2));
-            if centre.length().partial_cmp(&0.0) != Some(Ordering::Greater) {
-                return None;
-            }
-            let foot_angle = fmath::atan2(-centre.y, -centre.x);
-            let tangent = Vec2::new(-fmath::sin(foot_angle), fmath::cos(foot_angle));
-            let sense = side(tangent)?;
-            Some((
-                Section::Circle {
-                    centre,
-                    r,
-                    foot_angle,
-                    sense,
-                },
-                max_dimension(o) + r,
-            ))
+            exact(circle(centre, r, side)?, max_dimension(o) + r)
         }
+        Surface::Nurbs(n) => curve_section(n, p, [t, e1, e2], uv, side),
         _ => None,
     }
+}
+
+/// The section of a NURBS surface that is an extrusion along `t` (to [`AXIS_LEAN`], as a
+/// cylinder's axis): its generator, the iso curve across the rulings at their first
+/// parameter, each control point carried along the extrusion onto the plane through `p`
+/// square to `t` (weights kept), its foot at the fin's `uv`; read by its osculating circle
+/// there, or the tangent line where the curvature is zero. `None` where the surface is no
+/// such extrusion, the foot is at the end the face would leave past, or the curve has no
+/// tangent there.
+fn curve_section(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    [t, e1, e2]: [Vec3; 3],
+    uv: Point2,
+    side: impl Fn(Vec2) -> Option<f64>,
+) -> Option<Cut> {
+    let a = n.extrusion_axis()?;
+    if a.cross(t).length() > AXIS_LEAN {
+        return None;
+    }
+    // The rulings run along the net's degree-1 direction of two lines (`ruling_pairs`).
+    let rulings = if n.degree(ParamAxis::U) == 1 && n.points().nrows() == 2 {
+        ParamAxis::U
+    } else {
+        ParamAxis::V
+    };
+    let u = match rulings {
+        ParamAxis::U => uv.y,
+        ParamAxis::V => uv.x,
+    };
+    let generator = n.iso(rulings, n.knot_vector(rulings).ends().0).ok()?;
+    let ta = t.dot(a);
+    let mut scale = 0.0_f64;
+    let points: Vec<[f64; 2]> = generator
+        .points()
+        .iter()
+        .map(|&[x, y, z]| {
+            let q = Point3::new(x, y, z);
+            scale = scale.max(max_dimension(q));
+            let w = q + a * (t.dot(p - q) / ta) - p;
+            [w.dot(e1), w.dot(e2)]
+        })
+        .collect();
+    let curve = NurbsCurve::new(
+        generator.knot_vector().clone(),
+        points,
+        generator.weights().map(<[f64]>::to_vec),
+    )
+    .ok()?;
+    let d = curve.domain();
+    if !(d.min()..=d.max()).contains(&u) {
+        return None;
+    }
+    let jet = |side| {
+        let ([x, y], [d1, d2]) = curve.jet::<2>(u, side).ok()?;
+        Some((
+            Vec2::new(x, y),
+            Vec2::new(d1[0], d1[1]),
+            Vec2::new(d2[0], d2[1]),
+        ))
+    };
+    // The tangent the side is chosen by: from inside the domain at its ends.
+    let inward = if u >= d.max() {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let (_, d1, _) = jet(inward)?;
+    let sign = side((1.0 / d1.length()) * d1)?;
+    let leaving = if sign > 0.0 {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    if (leaving == Approach::Above && u >= d.max()) || (leaving == Approach::Below && u <= d.min())
+    {
+        return None;
+    }
+    let (foot, d1, d2) = jet(leaving)?;
+    let speed = d1.length();
+    let unit = (1.0 / speed) * d1;
+    let left = Vec2::new(-unit.y, unit.x);
+    let kappa = cross(d1, d2) / (speed * speed * speed);
+    let r = 1.0 / kappa.abs();
+    let section = if kappa != 0.0 && r.is_finite() {
+        scale += r;
+        circle(foot + (1.0 / kappa) * left, r, side)?
+    } else {
+        let c = left.dot(foot);
+        Section::Line {
+            n: left,
+            c,
+            foot: c * left,
+            dir: sign * unit,
+        }
+    };
+    Some(Cut {
+        section,
+        scale,
+        curve: Some(SectionCurve {
+            curve,
+            u,
+            side: leaving,
+        }),
+    })
+}
+
+/// The gap of `a` along the curve over `[lo, hi]` from `side`, enclosed in mean-value form:
+/// the gap at the middle point plus the enclosed derivative times the half-widths.
+fn gap_over(a: &Section, c: &SectionCurve, lo: f64, hi: f64) -> Ivl {
+    let m = 0.5 * (lo + hi);
+    let (at, _) = c.curve.jet_over::<Ivl, 1>(Ivl::from(m), c.side);
+    let (pt, [d]) = c.curve.jet_over::<Ivl, 1>(Ivl::new(lo, hi), c.side);
+    let (value, slope) = match *a {
+        Section::Line { n, c, .. } => {
+            let along = |x: [Ivl; 2]| x[0].times_point(n.x) + x[1].times_point(n.y);
+            (along(at) - Ivl::from(c), along(d))
+        }
+        Section::Circle { centre, r, .. } => {
+            let off = |x: [Ivl; 2]| [x[0] - Ivl::from(centre.x), x[1] - Ivl::from(centre.y)];
+            let len = |o: [Ivl; 2]| (o[0] * o[0] + o[1] * o[1]).sqrt();
+            let (o, q) = (off(at), off(pt));
+            (len(o) - Ivl::from(r), (q[0] * d[0] + q[1] * d[1]) / len(q))
+        }
+    };
+    value + slope * Ivl::new(lo - m, hi - m)
+}
+
+/// How far the curve `c` lies from its reading `a` (its osculating circle or tangent line)
+/// over the stretch from its foot out to `stretch` (chord from the foot), and the step on
+/// `a` the stretch is known to cover: `(err, covered)`. The stretch ends at the first
+/// parameter found by halving (at most [`NARROW`] times) whose chord is at least `stretch`,
+/// or the curve's end. Its pieces are halved while their enclosure ([`gap_over`]) is wider
+/// than `reach`, up to [`MAX_PIECES`] pieces; a wide enclosure only makes `err` larger.
+/// Every point of the stretch is within `err` of `a`, and, the curve's projection onto `a`
+/// being continuous, every point of `a` from its foot out to `covered` is within `err` of
+/// the stretch. `None` where a point or bound is not finite.
+fn deviation(a: &Section, c: &SectionCurve, stretch: f64, reach: f64) -> Option<(f64, f64)> {
+    let foot = c.at(c.u)?;
+    let chord = |u: f64| c.at(u).map(|q| (q - foot).length());
+    let mut end = c.far_end();
+    if chord(end)? >= stretch {
+        let (mut near, mut far) = (c.u, end);
+        for _ in 0..NARROW {
+            let mid = 0.5 * (near + far);
+            if mid == near || mid == far {
+                break;
+            }
+            if chord(mid)? >= stretch {
+                far = mid;
+            } else {
+                near = mid;
+            }
+        }
+        end = far;
+    }
+    let (lo, hi) = if c.u <= end { (c.u, end) } else { (end, c.u) };
+    let mut open = vec![(lo, hi)];
+    let mut pieces = 1;
+    let mut err = 0.0_f64;
+    while let Some((x, y)) = open.pop() {
+        let g = gap_over(a, c, x, y);
+        if !g.is_finite() {
+            return None;
+        }
+        let mid = 0.5 * (x + y);
+        if g.hi - g.lo > reach && pieces < MAX_PIECES && x < mid && mid < y {
+            pieces += 1;
+            open.push((x, mid));
+            open.push((mid, y));
+        } else {
+            err = err.max(g.mag());
+        }
+    }
+    let covered = chord(end)? - err - (a.foot() - foot).length();
+    (err.is_finite() && covered.is_finite()).then_some((err, covered))
 }
 
 /// The distance from `p` of a box.
@@ -677,24 +944,60 @@ pub(super) fn clearance(edge: Edge<'_>, p: Point3, zone: f64) -> Option<f64> {
 
 /// The step the fins of a tied line edge are read at, and each section there: the first
 /// step `s0` is [`FIRST_STEP`] edge reaches (`reach`), and every step stays inside the
-/// ball [`clearance`] finds less the farthest foot. `None` leaves the tie undecided.
+/// ball [`clearance`] finds less the farthest foot. Where a section is an extruded curve,
+/// the circles are read first only to set the stretch (twice their step), the curves'
+/// bound `err` is taken over it ([`deviation`]), and the one read that decides is made with
+/// `err`, inside the stretch covered (see the module doc). `None` leaves the tie undecided.
 pub(super) fn read(
-    sections: &[Section],
+    cuts: &[Cut],
     sizes: f64,
     pairs: &[Sector],
     free: f64,
     reach: f64,
     contact: Length,
 ) -> Option<(Vec<Section>, f64)> {
+    let sections: Vec<Section> = cuts.iter().map(|c| c.section).collect();
     let far = sections
         .iter()
         .fold(0.0_f64, |m, s| m.max(s.foot().length()));
     let cap = sections.iter().fold(free - far, |m, s| m.min(s.max_step()));
+    let curves = cuts.iter().any(|c| c.curve.is_some());
+    // Planes and cylinders are read once; with a curve this read sets the stretch only.
+    let first = read_within(&sections, sizes, pairs, cap, reach, contact, 0.0)?;
+    if !curves {
+        return Some(first);
+    }
+    let stretch = 2.0 * first.1;
+    let (mut most, mut cover) = (0.0_f64, cap);
+    for cut in cuts {
+        if let Some(curve) = &cut.curve {
+            let (e, covered) = deviation(&cut.section, curve, stretch, reach)?;
+            most = most.max(e);
+            cover = cover.min(covered);
+        }
+    }
+    read_within(&sections, sizes, pairs, cover, reach, contact, 2.0 * most)
+}
+
+/// [`read`] with the steps capped at `cap` and the pair bound `err`.
+fn read_within(
+    sections: &[Section],
+    sizes: f64,
+    pairs: &[Sector],
+    cap: f64,
+    reach: f64,
+    contact: Length,
+    err: f64,
+) -> Option<(Vec<Section>, f64)> {
     if !cap.is_finite() {
         return None;
     }
     let size = sizes + cap.abs();
-    let contact = Contact { tol: contact, size };
+    let contact = Contact {
+        tol: contact,
+        size,
+        err,
+    };
     let s_max = cap - contact.slack();
     let s0 = FIRST_STEP * reach;
     match choose_step(sections, pairs, s0, s_max, contact) {
@@ -705,7 +1008,8 @@ pub(super) fn read(
 
 /// The angles of `w`'s pairs round `edge`, read at the step past the tangent faces' band
 /// (the pin's `tangent_directions`): `None` keeps the tie undecided, where the edge is not a
-/// line, a face is not a plane or a cylinder along it, a leaving direction or a section
+/// line, a face is not a plane, a cylinder or a NURBS extrusion along it, a leaving
+/// direction or a section
 /// fails, or no step is read. `zone` is the body's resolution, `contact` its contact
 /// tolerance.
 pub(super) fn tie_angles(
@@ -730,17 +1034,15 @@ pub(super) fn tie_angles(
     };
     let e1 = tan.cross(helper).normalized()?.as_vec();
     let e2 = tan.cross(e1);
-    let mut sections = Vec::with_capacity(w.legs.len());
+    let mut cuts = Vec::with_capacity(w.legs.len());
     let mut size = max_dimension(p);
     for leg in &w.legs {
-        let n = leg
-            .surface
-            .normal(leg.pc.point(s), [Approach::Above; 2])?
-            .as_vec();
+        let uv = leg.pc.point(s);
+        let n = leg.surface.normal(uv, [Approach::Above; 2])?.as_vec();
         let leave = n.cross(tan) * leg.sense.lo;
-        let (section, scale) = section(leg.surface, p, [tan, e1, e2], leave)?;
-        size = size.max(scale);
-        sections.push(section);
+        let cut = section(leg.surface, p, [tan, e1, e2], leave, uv)?;
+        size = size.max(cut.scale);
+        cuts.push(cut);
     }
     let sectors: Vec<Sector> = w
         .pairs
@@ -755,7 +1057,7 @@ pub(super) fn tie_angles(
     let reach = edge
         .accuracy()
         .map_or(zone, |r| r.acc.length().mm().max(zone));
-    let (sections, sigma) = read(&sections, size, &sectors, free, reach, contact)?;
+    let (sections, sigma) = read(&cuts, size, &sectors, free, reach, contact)?;
     let dirs = sections
         .iter()
         .map(|x| {
@@ -784,6 +1086,7 @@ mod tests {
         Contact {
             tol: Length::from_mm(L),
             size,
+            err: 0.0,
         }
     }
 
@@ -1014,5 +1317,114 @@ mod tests {
             touch_reading(&issue(2.0 * L), &tangent(), s0, s_max, contact(1.4)),
             None
         );
+    }
+
+    /// A band widened by a bound `err` on the sections moves the step to where the gaps
+    /// pass the tolerance, twice the rounding allowance and `err`: the #18639 plane through
+    /// the edge point reaches the cylinder's gap `v` at `sqrt((1 + v)^2 - 1)`. A bound as
+    /// wide as the reach leaves no step.
+    #[test]
+    fn a_bound_on_the_sections_widens_the_band_by_itself() {
+        for err in [0.0, 1e-7, 2e-6] {
+            let v = L + 2.0 * gamma(32) * 1.4 + err;
+            let want = sqrt((1.0 + v) * (1.0 + v) - 1.0);
+            let c = Contact {
+                err,
+                ..contact(1.4)
+            };
+            let got = choose_step(&issue(0.0), &tangent(), 20.0 * L, 0.4, c).unwrap();
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{err:e}: {got} against {want}"
+            );
+        }
+        let c = Contact {
+            err: 0.5,
+            ..contact(1.4)
+        };
+        assert_eq!(choose_step(&issue(0.0), &tangent(), 20.0 * L, 0.4, c), None);
+    }
+
+    /// The wall of the quarter ellipse from `(2, 0)` to `(0.5, 1)` about `(2, 1)` (semi-axes
+    /// 1.5 and 1, a rational quadratic, middle weight `1 / sqrt 2`) extruded along `z` from
+    /// 0 to 1, as `ruled_net` builds an extruded profile's wall: rulings along `v`.
+    fn elliptic_wall() -> NurbsSurface<3> {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut points = Vec::new();
+        for [x, y] in [[2.0, 0.0], [0.5, 0.0], [0.5, 1.0]] {
+            points.extend([[x, y, 0.0], [x, y, 1.0]]);
+        }
+        let h = core::f64::consts::FRAC_1_SQRT_2;
+        let weights = Net::new(3, 2, vec![1.0, 1.0, h, h, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), Some(weights)).unwrap()
+    }
+
+    /// The elliptic wall's section at `(2, 0, 0.5)`, in the frame `e1 = x`, `e2 = y`,
+    /// leaving towards `-x`.
+    fn elliptic_cut() -> Cut {
+        let frame = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let p = Point3::new(2.0, 0.0, 0.5);
+        section(
+            &Surface::Nurbs(std::sync::Arc::new(elliptic_wall())),
+            p,
+            frame,
+            Vec3::new(-1.0, 0.0, 0.0),
+            Point2::new(0.0, 0.5),
+        )
+        .unwrap()
+    }
+
+    /// The section of an extruded ellipse is read by its osculating circle at the vertex:
+    /// radius `a^2 / b = 2.25`, centre `2.25` above the edge point, leaving clockwise
+    /// (towards `-x` from the bottom of the circle).
+    #[test]
+    fn an_extruded_ellipse_is_read_by_its_osculating_circle() {
+        let cut = elliptic_cut();
+        assert!(cut.curve.is_some());
+        let Section::Circle {
+            centre, r, sense, ..
+        } = cut.section
+        else {
+            panic!("{:?}", cut.section);
+        };
+        assert!((r - 2.25).abs() <= 1e-12, "{r}");
+        assert!(
+            centre.x.abs() <= 1e-12 && (centre.y - 2.25).abs() <= 1e-12,
+            "{centre:?}"
+        );
+        assert!(sense < 0.0);
+    }
+
+    /// The bound on an extruded ellipse's section is at least its gap from the osculating
+    /// circle at every point sampled along the stretch (direct evaluation), far under the
+    /// contact tolerance, and covers the stretch less itself.
+    #[test]
+    fn the_bound_on_an_extruded_ellipse_holds_its_points() {
+        let cut = elliptic_cut();
+        let curve = cut.curve.as_ref().unwrap();
+        let stretch = 0.02;
+        let (err, covered) = deviation(&cut.section, curve, stretch, 1e-9).unwrap();
+        assert!(err < 1e-8, "{err:e}");
+        assert!(
+            covered > stretch - 1e-8 && covered <= stretch + 1e-9,
+            "{covered}"
+        );
+        let mut most = 0.0_f64;
+        for k in 0..=400 {
+            let u = 0.02 * f64::from(k) / 400.0;
+            let q = curve.at(u).unwrap();
+            if q.length() > stretch {
+                break;
+            }
+            most = most.max(cut.section.gap(q).abs());
+        }
+        assert!(most > 0.0 && most <= err, "{most:e} against {err:e}");
     }
 }

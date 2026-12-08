@@ -1219,13 +1219,10 @@ fn split_rectangle() -> Vec<Drawn> {
     ]
 }
 
-/// The extrusion `h` of a drawn profile with its pinch count, counts and volume, and what
-/// the full check leaves undecided (it must find nothing and class the body one solid), with
-/// the Boolean's radial order agreeing with the extrusion's at the pinch.
-fn extruded_undecided(
-    drawn: &[Drawn],
-    h: f64,
-) -> ([usize; 3], usize, f64, Vec<scx_check::Undecided>) {
+/// The extrusion `h` of a drawn profile with its pinch count, counts and volume; the full
+/// check finds nothing, leaves nothing undecided and classes the body one solid, and the
+/// Boolean's radial order agrees with the extrusion's at the pinch.
+fn extruded_checked(drawn: &[Drawn], h: f64) -> ([usize; 3], usize, f64) {
     let doc = doc();
     let (region, frame) = region_of(drawn, doc);
     let pinches = region.pinches().len();
@@ -1246,10 +1243,11 @@ fn extruded_undecided(
     .unwrap();
     let check = scx_check::check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert!(check.list.is_empty(), "{check:?}");
+    assert!(check.undecided.is_empty(), "{check:?}");
     assert_eq!(check.class, Class::Solid);
     radial_orders_agree(&m.body, doc).unwrap();
     let (counts, v) = volume_and_counts(&m.body).unwrap();
-    (counts, pinches, v, check.undecided)
+    (counts, pinches, v)
 }
 
 /// The pin's `join_touching_loops` (WR-405) joins loops touching at a shared vertex whatever
@@ -1274,40 +1272,31 @@ fn a_cubic_hole_cornered_on_a_side_is_a_pinch() {
 /// Cubics leaving the pinch along the side they touch (tangent to it there): their rays
 /// part from the side's only past the joint's reach, where the bisection reads them. The
 /// pin's volume 9.2 (probe at pin 303f928276, counts [10, 24, 14], check clean). The full
-/// check cannot yet order the plane and the cubic's wall tangent along the pinch's upright
-/// (PF2061, as [`an_ellipse_hole_tangent_to_a_side_is_a_pinch`]).
+/// check orders the plane and the cubic's wall tangent along the pinch's upright by the
+/// wall's certified section (PF2061, as [`an_ellipse_hole_tangent_to_a_side_is_a_pinch`]).
 #[test]
 fn a_cubic_hole_tangent_to_a_side_is_a_pinch() {
     let mut p = split_rectangle();
     p.push(cubic([[2.0, 0.0], [1.0, 0.0], [1.0, 1.5], [1.5, 2.0]]));
     p.push(line([1.5, 2.0, 0.0], [2.5, 2.0, 0.0]));
     p.push(cubic([[2.5, 2.0], [3.0, 1.5], [3.0, 0.0], [2.0, 0.0]]));
-    let (counts, pinches, v, undecided) = extruded_undecided(&p, 1.0);
+    let (counts, pinches, v) = extruded_checked(&p, 1.0);
     assert_eq!(pinches, 1);
     let want = green(&p);
     assert!(rel(want, 9.2) < 1e-14, "{want}");
     assert!(rel(v, want) < 1e-9, "{v} {want}");
     assert_eq!(counts, [10, 23, 14]);
-    assert!(
-        matches!(
-            undecided.as_slice(),
-            [scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Tangent,
-                ..
-            }]
-        ),
-        "{undecided:?}"
-    );
 }
 
 /// An ellipse (semi-axes 1.5 and 1 about (2, 1)) tangent to the rectangle's side at its
 /// vertex, drawn as four rational quarters: the pin's volume `12 - 1.5 pi` (probe at pin
 /// 303f928276, counts [11, 27, 16], check clean). The ellipse's rays are ordered past the
-/// reach of its largest radius of curvature. The full check finds nothing, but cannot yet
-/// order the plane and the elliptic wall tangent along the pinch's upright: its tie reading
-/// takes planes and cylinders only, as the pin's certified one does (`tangent_sections`;
-/// the pin's check falls back to a sampled reading; PF2061 owes a certified tie reading).
-/// Ordered by the extrusion from the certified rays, and the Boolean's order agrees.
+/// reach of its largest radius of curvature. The full check finds nothing and orders the
+/// plane and the elliptic wall tangent along the pinch's upright by the wall's section, the
+/// ellipse, read by its osculating circle with a certified bound (PF2061; the pin's
+/// certified `tangent_sections` takes planes and cylinders only and falls back to a sampled
+/// reading). Ordered by the extrusion from the certified rays, and the Boolean's order
+/// agrees.
 #[test]
 fn an_ellipse_hole_tangent_to_a_side_is_a_pinch() {
     let mut p = split_rectangle();
@@ -1316,20 +1305,10 @@ fn an_ellipse_hole_tangent_to_a_side_is_a_pinch() {
     p.push(quarter(c, [0.5, 1.0], [0.5, 2.0], [2.0, 2.0]));
     p.push(quarter(c, [2.0, 2.0], [3.5, 2.0], [3.5, 1.0]));
     p.push(quarter(c, [3.5, 1.0], [3.5, 0.0], [2.0, 0.0]));
-    let (counts, pinches, v, undecided) = extruded_undecided(&p, 1.0);
+    let (counts, pinches, v) = extruded_checked(&p, 1.0);
     assert_eq!(pinches, 1);
     let want = 12.0 - 1.5 * PI;
     assert!(rel(green(&p), want) < 1e-14, "{}", green(&p));
     assert!(rel(v, want) < 1e-9, "{v} {want}");
     assert_eq!(counts, [11, 26, 16]);
-    assert!(
-        matches!(
-            undecided.as_slice(),
-            [scx_check::Undecided::RadialOrder {
-                why: scx_check::Why::Tangent,
-                ..
-            }]
-        ),
-        "{undecided:?}"
-    );
 }
