@@ -61370,6 +61370,24 @@ Ruled 12-07, SD157 option (2) in the form built: a search point whose decision a
   smaller bound, so fewer pairs are halved). solidcore bugs: none (the pin's start at 3 hides
   this). pin-shape: none.
 
+## ledger-offset-39 port slice 3 as built (12-08, area-ledger-offset39-3): PF1986, a round rolled off the top of a cubic strip
+
+- Case (row PF1986): a strip between two cubic Béziers, the outer one from (10, 0) to (0, 10) with handles at 0.55 and the inner one offset by `w`, `h` high. Its outer top cubic edge is rounded `r`, wider than the top, so the round rolls off it all across and over the inner wall. Main refused all 24 cases `Unrolled{Off, NotLine}`. The pin builds 18 through `trim_at_creases` (the row says 14, but its own list has 18).
+- The route is ledger-offset-32's slice 2 WIP, rebased; it was blocked until PF1999 (LNU1-3):
+  - `crate::cone_wall` (the port of the pin's cliff roll over the side) now takes a curved edge. Each cap is square to the spine at its station, and the strips' edge side is the spine continued as its own polynomial (`NurbsCurve::extended`).
+  - insert.rs `off_curved` routes `Overflow::Off` on a one-edge curved chain asked as a radius to it up front. Its `None` gives the old refusal at once.
+  - `crease_trim::slab` pads a side only half way to where two non-parallel end cuts meet, where the full pad would cross it. Every slab that built before is unchanged.
+- Results: 17 of 24 cases build, all Solid.
+  - 15 of them match the pin's volumes to about 5e-9.
+  - w1 h1 r2 (4.57901573672284) and w1 h1.5 r2 (10.846149137809222) build where the pin refuses. Each is checked against ledger-num-1's rolling-ball oracle (4.579015693888614 and 10.846149086744981), which meets all 14 pin volumes to 1e-12.
+  - Still refused where the pin builds:
+    - w1 h3 r3 and w3 h1 r3: `cone_wall` returns None before the B \ W Boolean (not traced);
+    - w1.2 h1.2 r1.2: PF2009 part 2, which waits on PF2008 (ssi-14).
+  - The other r3 cases refuse, as the pin does.
+- pin -> scx: `trim_at_creases::trim_sheet_into` -> `scx_blend::cone_wall::cone_wall` (partial; note appended: the three cases above are left).
+- tests: scx-blend `rails_off_faces::a_cubic_strip_s_top_edge_rounded_off_the_top_rolls_over_its_inner_wall` (replaces the ignored `explore_lb56_cubic_strip`; on purpose, as its exploration is now this test). Local: the cone_wall, crease_trim, cliff, traced_wall and rails_off_faces tests pass (66); clippy -D warnings on scx-blend.
+- cost: the new builds are cases main refused. The pin's op was not measured. The refused r3 cases now run cone_wall before refusing, so they may cost more than main: not measured.
+- sampled: none. retries: none. slow-downs: the refused r3 cases' added cone_wall attempt, not measured. solidcore bugs: none new (the pin refuses w1 h1 r2 and w1 h1.5 r2; the oracle says they are valid; no docs/12 entry yet). pin-shape: none.
 ## ledger-blend-67 port slice 2 as built (12-06, area-ledger-blend67-2): a round ended on a torus end face (PF2014)
 
 - pin -> scx: `fillet_cliff_overflow::cut_fillet_at_open_end` (its `continued_surface` branch for a torus end face) -> `scx_blend::crease_end::EndSolid::Torus` (partial: the tube's outer half; left: its inner, saddle half, which the pin refuses too). Same route as slice 1: `crease::end_wall`, `EndWall::cut` and `holds`, and `region`'s Boolean with the solid; one implementation for every kind.
