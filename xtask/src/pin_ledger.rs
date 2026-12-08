@@ -44,7 +44,10 @@ const LEDGER: &str = "docs/research/88-data/pin_fn_ledger.tsv";
 /// keys start with. The goldens runner, the diagnostics tool and the pin's xtask are tools, not
 /// kernel. The kernel and the blend, offset and sweep crates split from it (#25327, #25442,
 /// #25505) are keyed by the `solidcore` facade that re-exports them, so a function keeps its key
-/// when it moves between them; a key two of them share takes `#n` in this order.
+/// when it moves between them; a key two of them share takes `#n` in this order. The neutral
+/// crates split out after 303f928276 (`cad-nurbs` #27589, `cad-geom` #27813, `cad-mesh` #27538,
+/// `cad-refusals`, `solidcore-failure` #26861) are keyed by their own names; a crate the pin
+/// checkout lacks is skipped.
 const PIN_CRATES: &[(&str, &str)] = &[
     ("solidcore-kernel", "solidcore"),
     ("solidcore-blend", "solidcore"),
@@ -60,6 +63,11 @@ const PIN_CRATES: &[(&str, &str)] = &[
     ("solidcore-convert", "solidcore_convert"),
     ("solidcore-cadir", "solidcore_cadir"),
     ("cad-values", "cad_values"),
+    ("cad-nurbs", "cad_nurbs"),
+    ("cad-geom", "cad_geom"),
+    ("cad-mesh", "cad_mesh"),
+    ("cad-refusals", "cad_refusals"),
+    ("solidcore-failure", "solidcore_failure"),
 ];
 
 /// The states a ledger row may take (research 88 PI2 as built); `unmapped` is Open.
@@ -512,6 +520,7 @@ fn pin_funcs(pin: &Path, light: bool) -> Result<Vec<Func>, String> {
                 (*i).to_string(),
             )
         })
+        .filter(|(d, _, _)| d.join("Cargo.toml").exists())
         .collect();
     parse_crates(&crates, light)
 }
