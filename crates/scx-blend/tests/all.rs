@@ -84,6 +84,7 @@ mod g2_corner_insert;
 mod g2_corner_truth;
 mod g2_turn_mitre;
 mod geom;
+mod groove_overflow;
 mod hair_off_end;
 mod hole_rim;
 mod hole_rim_mitre;

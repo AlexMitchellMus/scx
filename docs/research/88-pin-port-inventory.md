@@ -60893,6 +60893,46 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none. A lens not read (an inversion or a curve-surface intersection refused) places the seam by the loops alone, the route main took. This is decided before the replacement, and nothing is tried twice.
 - slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
 - solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.
+
+## ledger-blend-65 port slice 1 as built (12-06, area-ledger-blend65-1): PF2007, a round wider than the strip before a groove
+
+- Case: a plate 40 x 20 x 3 (vertical corners r 4) less a groove `-10 <= x <= 10`, `1 <= y <= 3`,
+  `z >= 1`; the front top edge rounded at r 1.2, 1.5 or 2.5, alone or with the back top edge at
+  r 0.5. The round is wider than the top's strip before the groove (`Overflow::Off` on the top),
+  and its ends are on the corner cylinders. Main refused all six `Unrolled{Off, Cap{vertex}}`;
+  the pin builds them.
+- Cause: the crease trim's run-on through a curved end face (`curved_cap` -> `run_on`) is
+  checked after the Boolean by `ran_past`, which allowed the edge's faces, the faces at its ends,
+  the end faces and their neighbours, and faces a rail leaves onto. It did not allow the faces
+  across a face the round is off, which an `Off` region always cuts (here the groove's front
+  wall), so the build was refused after the Boolean.
+- Fix: `ran_past` also allows a face the chain's round is `Off` and the faces across its edges,
+  the rule `strayed` already applies to turned rounds. The pin's route (`trim_sheet_into`, the
+  sheet on the supports continued and trimmed at its creases) is the one taken; no new route.
+- Mapping: pin `trim_at_creases::FilletSession::trim_sheet_into` -> `scx_blend::crease`
+  (partial; note updated, state unchanged).
+- Results: all eight placements (r 0.5 to 2.5, alone and with the back) build at the pin's
+  removed volume within 2.3e-11 relative and with the pin's face, edge and vertex counts;
+  scx_check Solid.
+- Tests: scx-blend `groove_overflow` (2 tests, 8 placements, pin-probed volumes and counts).
+  Removed: none.
+- Cost (SD196, docs/13): the op is 1.08x to 3.53x the pin's, all in the region's Boolean, which
+  main already ran before refusing; the fix adds no work.
+- sampled: none. retries: none. slow-downs: SD196 (built cases over the pin, figures above; no
+  added work). solidcore bugs: none. pin-shape: none.
+## ledger-blend-67 port slice 1 as built (12-06, area-ledger-blend67-1): a round ended on a cone, sphere or concave cylinder end face (PF2014)
+
+- pin -> scx: `fillet_cliff_overflow::cut_fillet_at_open_end` (its `continued_surface` branch at a crowded four-edge vertex) -> `scx_blend::crease::end_wall` + `scx_blend::crease_end::EndWall` (whole for cylinder, cone and sphere end faces; torus and NURBS left, below). One implementation for every kind, replacing LB61-2's cylinder-only sagitta rule.
+- What the pin does: the end face's surface, continued as itself, sections the fillet face; the piece not holding the edge's middle is deleted. Here the round's region is cut by the solid the surface bounds (`EndSolid`: solid cylinder, solid cone up to its apex on the face's nappe, ball):
+  - edge running outside the solid (convex end face, a boss): region less the solid. The region's end plane square to the edge lies inside every region line's chord of the solid (past the latest exit, before the earliest entry);
+  - edge running inside it (concave end face, a bore): region kept inside the solid. The end plane lies past the farthest point any region line can reach inside it (`EndSolid::reach`, a closed-form bound per kind), and the region's other end must lie inside the solid (`EndWall::holds`), else the solid would cut the round there too (refused `Crowded`).
+  - Each chord is the exact root pair of the surface's implicit quadratic. The solids are convex, so over the section's convex hull the entry depth is concave and the exit depth convex: the hull's corners decide both bounds exactly. The hull is the triangle of the edge and the feet, or on a wall support the parallelogram widened by the wall's bulge (the bulge helper is now shared with `region`).
+- So the old limits go: a cone end face, a concave face, a wall support and a section wider than the radius are no longer refused by rule; a section the surface does not end on every line (a line missing the solid) is still `None` (Crowded), as the pin's `CliffEndNotCut`.
+- Left `Crowded`: a torus end face (its solid is not convex: a line can meet it twice, so the corner rule does not hold; the pin builds it), and NURBS end faces (the pin refuses them too, `CliffEndFaceNotPlanar`). No sphere body case: a sphere end face through the end's foot puts a fifth face at the vertex in this family of bodies, so it is covered by the unit tests only.
+- Truth: pin probe (303f928276, `fillet_edges`, fixes on, Level2 valid) on the same bodies: convex cone, concave cone, concave cylinder r 50, round 2 and 2.5: scx matches each removed volume to 1e-9 (world and turned frames), valid Solid. PF1997's cylinder case unchanged (21390.552053438).
+- tests: scx-blend `short_end::a_cone_or_a_bore_as_the_end_face_at_the_short_end` (new, 12 cases, each refused `Crowded` on main); unit `crease_end::tests::chords_are_the_closed_forms` (ball, cylinder and cone chords against closed forms, the cone's other nappe excluded), `crease_end::tests::the_end_plane_lies_where_the_surface_ends_every_line` (outside/inside planes, `holds`, a hull wider than the ball refused). Removed: none.
+- Cost (instructions:u, one core, best of 3, op alone = run with the blend minus run without; scx test build vs the pin probe, both on one host): convex cone 671.9M vs pin 154.7M (4.34x), concave cone 345.8M vs 154.1M (2.24x), concave cylinder 711.0M vs 146.4M (4.86x); all refused on main at about 0.64M. PF1997's cylinder case: main 596.5M, branch 593.0M (0.994x). The end plane is placed past the entries by their own spread (as near the surface as the section needs), not midway to the exits: midway cost PF1997 +4.9% (625.8M). The chord work is a few quadratics; the cost is the region's Booleans and checks (profile: interval hulls in scx_check's band tube and the Boolean's face pairs), the same route as PF1997's, which is also about 4x the pin. Declared: SD row owed.
+- sampled: none. retries: none (the end plane and the solid's side are decided once from closed-form chords; the `None` arms refuse as before). slow-downs: the three newly built cases above, 2.24-4.86x the pin's op (newly built, were refused); PF1997 0.994x main. solidcore bugs: none (the pin builds all three, valid, at the same volumes). pin-shape: none.
 ## ledger-ssi-11 port slice 1 as built (12-07, area-ledger-ssi11-1): PF1983, the six-thick shell's offset gate
 
 Ledger rows moved: none (scx-check's own crossing check; the pin runs no face-pair check in its shell, ruling 746).
@@ -61050,3 +61090,37 @@ sampled: none. retries: none (the graded cut is sized from the proved band befor
   - round closed at both ends: 293.0M -> 293.0M.
   - The four `booleans/23570-sector-groove-*` rig cases, whose cause moved from `nurbs` to `ssi_pair` with PF1861 (main -> area-ledger-ssi13-1), refuse at the same cost: bottom-wall 17,465M -> 17,468M, bottom-wall-tight-nets 17,487M -> 17,488M, top-wall 2,344M -> 2,344M, top-wall-tight-nets 2,367M -> 2,367M.
 - sampled: none. retries: none. slow-downs: none measured; every C0 knot line of a box with no pole now has its jump bounded (three control rows a line). solidcore bugs: none. pin-shape: none (the pin has no such bound; it samples).
+## ledger-blend-69 port slice 1 as built (12-06, area-ledger-blend69-1): PF2005 (b), the second-pass 3x2
+
+- PF2005 (b): a 3x2 corner of the asked plan whose two rounds BL11's split puts in different passes (the concave `K` first, the convex `A` second) is now built by the second pass on the round the first pass made, as the pin's one-pass `make_3x2_mixed_corner_topology` builds it, where its shape is the one `three_two::splits_buildable` passes: `Eu` a straight sharp convex edge between planes (so the concave round is the pin's cross round, `cross_uses_convex_fillet`), a plane `T`, both rounds cylinders along lines. Decided up front from the asked plan's routes and body, before either pass; any other split corner keeps the slice-1 refusal `mixed_3x2_split_across_passes`.
+- How: the first pass cuts `K`'s round flat on the wall, so `A` ends at `W` on `K`'s round, a smooth vertex (`EndKind::AtSmooth` into the arc). The second pass marks that end `EndKind::OnRound { round }` (new, set only by this pass, `Plan::end_on_round`; found by `insert::on_first_round`: `A`'s end nearest the asked vertex). `classify` builds it (`CornerEvent::End(OnRound)`), and the rails are left to the corner step (`FaceEnd::Corner`; a leave past it is the corner's, as at a cap: `past_cap`, `refuse_ends`). `three_two::after` reads `fv0` (the arc's far end, on `Eu`), `fv1` (`A`'s rail on `T` across `K`'s, in closed form) and `fv2` (`A`'s side rail across `Eu`'s line past `V`), builds the two pin ribs (`A`'s by its plan run; `K`'s off its face's cylinder: `round::patch_of`, `u_on`, `three_two::pin_rib_on`, the same patch as `pin_rib`), the line, and the pin's three-sided patch (`pin_fill`, `tangent_to_sides`, as `corner`). `A`'s rails run on to `fv1` and `fv2`; `K`'s round takes the rib `fv1`-`fv0` as a contact (cut along it) and the wall the line `fv2`-`fv0`. The arc's end at `W` re-ends at `fv0`'s new vertex, so it collapses and goes (`consume`), and `K`'s rail on `T` re-ends at `fv1`. No new insert machinery.
+- Cases (`a_three_two_corner_split_across_the_mixed_passes_builds_on_the_plane_wall`, the L-step on the plane wall, the pin's probe at 303f928276): `K` 0.3: 893.8001878 against the pin's 893.8001483 (4.4e-8); `K` 1.0: 894.7949883 against 894.7942499 (8.3e-7). Both clean solids of 47 faces, as the pin. Main refused both `mixed_3x2_split_across_passes`. The four curved-wall bodies (bulge 0.8, 2) stay refused by name: there `Eu` is a traced curve and `A`'s traced side rail would have to run on past `W` (open, PF2005 (b) remainder).
+- pin -> scx: `mixed_3x2::make_3x2_mixed_corner_topology` -> `scx_blend::mixed::three_two::corner` and `after` (partial: a split corner over a curved `Eu`/wall refused). Ledger note updated.
+- tests: `a_three_two_corner_split_across_the_mixed_passes_is_refused` became `..._builds_on_the_plane_wall` (on purpose: the two plane-wall bodies now build and are checked against the pin's volumes and face count; the four curved-wall bodies still assert the refusal). Removed: none otherwise. Local: the t_blend_replay `three_two` tests and scx-blend's `3x2`/`three_two`/`mixed` tests pass. No count file holds `mixed_3x2_split_across_passes`, so no rig or replay row moves.
+- Cost: not measured (op alone, scx or pin) for the two cases that went from refused to built. Work added: one `splits_buildable` read per split 3x2 corner (an edge's character), before the passes; elsewhere nothing (no other route reaches the new code).
+- sampled: the new patch is `Owed::MixedCorner` as `corner`'s (three_two.rs `after`, the `fitted` record; the same cases). retries: none (the route is chosen from the asked plan before any pass). slow-downs: not measured (above); case-cost per gate (coordinator). solidcore bugs: none. pin-shape: none.
+
+## ledger-blend-66 slice 1 as built (12-08, area-ledger-blend66-1): equal chamfers joined across arcs meet on their common conic (PF1982)
+
+- Case: a plate 2 thick whose top outline runs an arc r50 into `v`, then an arc r40 turning `k` further; the two top edges are chamfered equally (`d`) and joined across the sharp side edge at `v`. Each chamfer is a cone. The first chamfer's section at `v` (a ruling of its cone) misses the second cone by about `d k / 8`, so past the resolution the joined end refused `Rib`. The pin builds a tolerant edge there; ruled 12-07: build the exact one.
+- New `scx_blend::cone_join`:
+  - `common_plane`: two cones whose axes are parallel and whose slopes agree up to sign have one quadratic part, so `G_A - G_B` is affine and they meet on a plane. The plane is taken only where, over a ball about the joint holding both runs' feet, the quadratic parts put it within `res.approx()` of the second cone.
+  - `conic_between`: the plane's section between two ends as one rational quadratic Bezier. The middle point is where the end tangents meet, read in the chord frame by slopes; the weight comes from the shoulder root (a stable quadratic). Where the meeting point is within `fine` (zone / 1024) of the chord, or the shoulder has no root, the chord is used.
+  - `Conic`: the arc's control data, kept by both runs and run from either end (`Conic::curve(from)`).
+- trace.rs, Join cut loop: where both runs are exact cones of one form (`cones_plane`), the ends come from `cones_ends`, and the conic is made once from the first link's rail ends and stored in both runs (`Run::cones_meet`).
+  - `cones_ends`, top rails: the two rails on the shared support (the plate's top) end where they cross, found by 2D Newton in that support's uv from their joint ends, stopped where the gap no longer shrinks.
+  - `cones_ends`, wall rails: these keep their ends at `v - d z`, checked on the plane within the run's tolerance.
+  - Plane bisection (`Run::crossings`) does not serve here: the plane is nearly tangent to both cones along the joint, so its distance cannot place the rails' ends.
+  - Other joins are unchanged (`join_plane` + `cut_at`).
+- geom.rs: `EndAt::JoinCut` on a run whose end `cones_meet` builds the rib from the stored conic (`cones_rib`). Its pcurve is `pcurve_of` the conic on the face's cone. One shared curve matters: with a conic per face, the nearly straight cases (k 1e-3, 3.4e-3) took a shoulder weight that was rounding on one face and the chord on the other. That gave one point set with two parametrisations, which `owe_between` read as `Unbounded`.
+- Tests:
+  - Un-ignored `chamfers_join_across_arcs::joined_chamfers_across_the_side_edge_build_as_the_pin`: all six pin cases (k 1e-3 to 0.1 degrees, d 0.1 to 1) build 8 faces, Solid under the Full check, at the pin's volume within 1e-9 relative (largest gap 4.4e-11, k 0.1 d 0.5).
+  - New unit tests in `cone_join::tests`:
+    - `equal_chamfers_on_arcs_meet_on_a_plane_through_both_ends`
+    - `the_conic_between_the_ends_lies_on_both_cones` (within 1e-13 of both cones, k up to 30 degrees)
+    - `cones_of_different_slopes_have_no_common_plane`
+    - `the_conic_runs_from_either_end_as_one_curve`
+- Ledger: `calc_join_section` stays ported; its target and note name `cone_join`. No row moves.
+- Cost: the six chamfer cases were refusals on main, so they have no before count. Every other Join cut adds two `Run::exact` reads (cones of one form only: the ball reach, one `about` pair). A matching pair adds a Newton solve of a few steps on the two top rails and one conic.
+
+sampled: none. retries: none. slow-downs: none. solidcore bugs: none (the pin's tolerant edge is its tolerance choice, not filed). pin-shape: none.

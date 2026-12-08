@@ -866,6 +866,80 @@ impl At {
         })
     }
 
+    /// [`At::body`]'s slab alone, its top ends chamfered.
+    fn base(&self, s: [f64; 2], drop: f64) -> Brep {
+        let h0 = TOP - LOW;
+        let x = X + self.out;
+        let slab = self.prism(
+            1,
+            &[
+                [Y[0] - s[1] * h0, LOW],
+                [Y[1] - s[0] * h0, LOW],
+                [Y[1], TOP],
+                [Y[0], TOP],
+            ],
+            [-x, x],
+        );
+        let end = |k: f64| {
+            let mut pts = [
+                [TOP, k * X],
+                [TOP + drop, k * X],
+                [TOP + drop, k * (X + 2.0 * self.out)],
+                [TOP - 2.0 * drop, k * (X + 2.0 * self.out)],
+            ];
+            if k < 0.0 {
+                pts.reverse();
+            }
+            self.prism(2, &pts, [-40.0, 40.0])
+        };
+        cut(&cut(&slab, &end(1.0)), &end(-1.0))
+    }
+
+    /// The direction `[x, y, z]` in the frame.
+    fn dir(&self, [x, y, z]: [f64; 3]) -> Vec3 {
+        Vec3::from(self.frame.x()) * x
+            + Vec3::from(self.frame.y()) * y
+            + Vec3::from(self.frame.z()) * z
+    }
+
+    /// [`At::base`] under an upright whose end face at the end vertex is `end`'s surface
+    /// through the end's foot line (`x = X`, `z = TOP`, along `y`), so the vertex keeps its
+    /// four edges and the end face's tangent plane there is `x = X`, as the plane upright's.
+    fn ended(&self, s: [f64; 2], drop: f64, end: EndFace) -> Brep {
+        let block = self.block([-X, Y[0], TOP], [X + 2.0 * self.out, Y[1], 65.0]);
+        let fx = self.dir([1.0, 0.0, 0.0]);
+        let up = match end {
+            EndFace::Cone { convex } => {
+                let (a, h) = (CONE_HALF, 200.0);
+                let k = if convex { -1.0 } else { 1.0 };
+                let apex = self.point([X, Y[1] + CONE_APEX, TOP]);
+                let axis = self.dir([k * a.sin(), -a.cos(), 0.0]);
+                let frame = Frame::toward_first(apex, axis, &[fx]).unwrap();
+                let solid = with_cx(|cx| {
+                    scx_make::cone(&frame, [mm(0.0), mm(h * a.tan())], mm(h), cx)
+                        .unwrap()
+                        .body
+                });
+                if convex {
+                    op(&block, &solid, BooleanOp::Intersect)
+                } else {
+                    cut(&block, &solid)
+                }
+            }
+            EndFace::Bore { r } => {
+                let foot = self.point([X + r, Y[0] - 1.0, TOP]);
+                let frame = Frame::toward_first(foot, self.dir([0.0, 1.0, 0.0]), &[fx]).unwrap();
+                let solid = with_cx(|cx| {
+                    scx_make::cylinder(&frame, mm(r), mm(Y[1] - Y[0] + 2.0), cx)
+                        .unwrap()
+                        .body
+                });
+                cut(&block, &solid)
+            }
+        };
+        join(&self.base(s, drop), &up)
+    }
+
     /// [`At::body`] with one face of the upright at the end vertex a cylinder of radius `r`
     /// through the same vertex: 1 its back (axis along `x`, convex), 3 its back concave, 2 its
     /// end (axis along `y`, convex).
@@ -873,33 +947,7 @@ impl At {
         use scx_planar::Sense;
         let q = Point2::new;
         let h = 65.0 - TOP;
-        let base = {
-            let h0 = TOP - LOW;
-            let x = X + self.out;
-            let slab = self.prism(
-                1,
-                &[
-                    [Y[0] - s[1] * h0, LOW],
-                    [Y[1] - s[0] * h0, LOW],
-                    [Y[1], TOP],
-                    [Y[0], TOP],
-                ],
-                [-x, x],
-            );
-            let end = |k: f64| {
-                let mut pts = [
-                    [TOP, k * X],
-                    [TOP + drop, k * X],
-                    [TOP + drop, k * (X + 2.0 * self.out)],
-                    [TOP - 2.0 * drop, k * (X + 2.0 * self.out)],
-                ];
-                if k < 0.0 {
-                    pts.reverse();
-                }
-                self.prism(2, &pts, [-40.0, 40.0])
-            };
-            cut(&cut(&slab, &end(1.0)), &end(-1.0))
-        };
+        let base = self.base(s, drop);
         let w = (r * r - h * h).sqrt();
         let up = match variant {
             1 | 3 => {
@@ -1025,6 +1073,85 @@ fn a_back_leaning_in_ends_its_round_on_the_squarer_wall() {
             let removed = at.section(-0.25, 4.0, 1.0, true) * at.length(-0.25, 4.0);
             assert!((removed - 0.814_222_323_155).abs() < 1e-9, "{removed}");
             assert_solid(&out, vol(&b) - removed, &what);
+        }
+    }
+}
+
+/// An end face's surface through the end's foot line ([`At::ended`]).
+#[derive(Clone, Copy, Debug)]
+enum EndFace {
+    /// A cone whose ruling the foot line is, its apex behind the back: the upright is its
+    /// solid (convex end face) or the block less it (concave).
+    Cone { convex: bool },
+    /// A cylinder of radius `r` along `y` past the end: the block less it (concave).
+    Bore { r: f64 },
+}
+
+/// The cone's half-angle and its apex's distance behind the back ([`EndFace::Cone`]).
+const CONE_HALF: f64 = PI / 6.0;
+const CONE_APEX: f64 = 100.0;
+
+/// Row PF2014: PF1997's end face as a cone (convex or concave) or a concave cylinder through
+/// the end's foot line. The rails reach it first, so the round ends on its surface
+/// continued: the region less the solid cone, or kept inside the solid cone or cylinder
+/// (`crease_end`). They were refused `Crowded` (`end_wall` took a convex cylinder only). The
+/// pin builds each, valid (pin probe, 303f928276, `fillet_edges`, Level2), removing the
+/// volumes below; scx's agree to 1e-9 in the world frame and turned.
+#[test]
+fn a_cone_or_a_bore_as_the_end_face_at_the_short_end() {
+    let cases = [
+        (
+            EndFace::Cone { convex: true },
+            2.0,
+            30.396_535_294_414,
+            [13, 30, 19],
+        ),
+        (
+            EndFace::Cone { convex: true },
+            2.5,
+            47.584_068_582_240,
+            [13, 30, 19],
+        ),
+        (
+            EndFace::Cone { convex: false },
+            2.0,
+            30.181_812_412_204,
+            [14, 33, 21],
+        ),
+        (
+            EndFace::Cone { convex: false },
+            2.5,
+            47.064_490_794_251,
+            [14, 33, 21],
+        ),
+        (
+            EndFace::Bore { r: 50.0 },
+            2.0,
+            30.159_514_053_943,
+            [14, 33, 21],
+        ),
+        (
+            EndFace::Bore { r: 50.0 },
+            2.5,
+            47.006_882_953_545,
+            [14, 33, 21],
+        ),
+    ];
+    for at in [At::world(), At::turned()] {
+        for (end, d, pin, want) in cases {
+            let what = format!("{end:?} size {d}");
+            let b = at.ended([1.5, 0.25], 2.0, end);
+            let e = at.edge(&b, [1.5, 0.25], 2.0, 1, 1.0);
+            let out = blended(&b, &[e], d, true).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+            assert_eq!(counts(&out), want, "{what}");
+            let removed = vol(&b) - vol(&out);
+            assert!(
+                (removed - pin).abs() < 1e-9,
+                "{what}: {removed} against {pin}"
+            );
+            // a valid solid (`assert_solid`'s crossing read unrolls planes and cylinders only)
+            let class = with_cx(|cx| scx_check::check(&out, cx, Scope::Import).unwrap().class);
+            assert_eq!(class, Class::Solid, "{what}");
         }
     }
 }

@@ -498,6 +498,7 @@ fn march_piece(
             rolls_on: [true; 2],
             retried: run.retried(),
             join_cuts: [None; 2],
+            cones: [None; 2],
         },
         whole: free || gone.is_none(),
         left: gone,

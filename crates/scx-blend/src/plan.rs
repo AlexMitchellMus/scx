@@ -115,6 +115,14 @@ pub enum EndKind {
     /// open there, its section the free edge between its rails' ends (the pin's open
     /// corner, `#24959`).
     Open,
+    /// The edge runs on into a round an earlier pass of the mixed blend (row `BL11`) built:
+    /// the second pass's end of a 3x2 corner whose two rounds fell in different passes (row
+    /// `PF2005`), where the round `round` is re-trimmed by the corner's patch
+    /// ([`crate::mixed::three_two`]). Set only by that pass, never read off a body.
+    OnRound {
+        /// The finished round's face.
+        round: FaceId,
+    },
 }
 
 impl fmt::Display for EndKind {
@@ -125,6 +133,7 @@ impl fmt::Display for EndKind {
             Self::AtSmooth { .. } => "a chain ending where its edge runs on smoothly",
             Self::Vanishes => "a chain whose round vanishes where the faces meet tangentially",
             Self::Open => "a chain ending open at a sheet's free edge",
+            Self::OnRound { .. } => "a chain ending on a round an earlier pass built",
         })
     }
 }
@@ -1423,6 +1432,18 @@ impl Plan {
     #[must_use]
     pub fn corners(&self) -> &[Corner] {
         &self.corners
+    }
+
+    /// Makes the [`EndKind::AtSmooth`] end at `vertex` an [`EndKind::OnRound`] end on
+    /// `round` (row `PF2005`); `false` where the end there is not a smooth vertex's.
+    pub(crate) fn end_on_round(&mut self, vertex: VertexId, round: FaceId) -> bool {
+        match self.corners.iter_mut().find(|c| c.vertex == vertex) {
+            Some(c) if matches!(c.kind, CornerKind::End(EndKind::AtSmooth { .. })) => {
+                c.kind = CornerKind::End(EndKind::OnRound { round });
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The corner at `vertex`, if an asked edge ends there.
