@@ -58,6 +58,7 @@ mod tangent_bounds;
 mod tangent_edge;
 mod thin;
 mod tight_box;
+mod tight_revolved;
 mod tight_turning_tp;
 mod tp_src_e;
 mod trimmed_face;

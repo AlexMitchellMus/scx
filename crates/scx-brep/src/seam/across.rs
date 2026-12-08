@@ -10,8 +10,10 @@
 //! with the face's other edges are found by certified plane counts
 //! ([`Curve::plane_crossings`]), each one proved single and transversal; every crossed edge
 //! belongs to a hole (an inner loop) crossed exactly twice, strictly inside its edges and the
-//! seam. A cylinder only for now: on its ruling plane, the half on the seam's side is the
-//! ruling itself.
+//! seam. A cylinder or a cone (row `PF2138`): on the plane through the axis and the seam, the
+//! half on the seam's side holds the seam's ruling, and a crossing is taken only where it
+//! lies on that ruling (a cone's other nappe, past its apex, may also meet the half-plane:
+//! such a crossing leaves the put-back undecided).
 
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
@@ -140,7 +142,7 @@ pub(super) struct Across {
 }
 
 /// The put-back of `face`'s seam `seam` with input shape `input` on the input surface `was`
-/// (a cylinder), the face's loops as the draft holds them; `skip` are the edges the turn
+/// (a cylinder or a cone), the face's loops as the draft holds them; `skip` are the edges the turn
 /// moved (the seam and its rims), which the input ruling meets only at its ends. `None`
 /// where it is not decided (module docs).
 pub(super) fn plan(
@@ -151,10 +153,11 @@ pub(super) fn plan(
     skip: &[EdgeId],
     zone: f64,
 ) -> Option<Across> {
-    let Surface::Cylinder(cyl) = was else {
-        return None;
+    let frame = match was {
+        Surface::Cylinder(c) => *c.frame(),
+        Surface::Cone(c) => *c.frame(),
+        _ => return None,
     };
-    let frame = *cyl.frame();
     let EdgeShape::Curve {
         curve: Curve::Line(line),
         interval,
@@ -179,7 +182,15 @@ pub(super) fn plan(
     }
     // The side of the forward seam use the face lies on, along `y`: the left of the use, the
     // face's normal across the seam's direction.
-    let normal = cyl.normal(Point2::new(0.0, interval.min()));
+    let normal = match was {
+        Surface::Cylinder(c) => c.normal(Point2::new(0.0, interval.min())),
+        // the cone's `v` is the height along its axis; `None` at the apex
+        Surface::Cone(c) => {
+            let v = (line.point(interval.min()) - frame.origin()).dot(frame.z().as_vec());
+            c.normal(Point2::new(0.0, v))?
+        }
+        _ => return None,
+    };
     let left = normal.as_vec().cross(d).dot(frame.y().as_vec());
     if left == 0.0 {
         return None;

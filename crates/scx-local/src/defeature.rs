@@ -54,8 +54,11 @@
 //! pin's per-loop `base_rb_type`): capped, run on or left open (the pin's empty patch), under a
 //! gap closed or left open either way.
 //!
-//! Not ported: a per-loop `FromOtherBrep` and per-loop types under a `FromOtherBrep` base
-//! (PF2133, PF2134), per-loop feature rebuild types, and crossing patches joined
+//! A loop closed by the feature's own patch ([`Rebuild::FromFeature`] for the loop, or for the
+//! gap with loops of its own) is the deleted face's own surface inside it, where it is one of
+//! that face's inner loops (the pin's per-loop `FromOtherBrep`, PF2133, PF2134): one deletion,
+//! no Boolean. Not ported: such a loop over several feature faces run on past it (PF2133
+//! step 2), per-loop feature rebuild types, and crossing patches joined
 //! (`trimmed_crossing_base_patches`, `join_patches`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,9 +149,10 @@ impl Feature {
     /// rebuild type (`add_feature_with_loops`, `set_base_rb_types`). A loop may be capped
     /// ([`Rebuild::PlanarCap`]), run on ([`Rebuild::Extend`]) or left open ([`Rebuild::None`],
     /// the pin's empty patch: the body is open there) under a gap closed or left open either
-    /// way; the pin's per-loop `FromOtherBrep`, and per-loop types under a `FromOtherBrep` base,
-    /// are owed (PF2133, PF2134,
-    /// [`DeleteUnsupported::LoopRebuild`](crate::delete::DeleteUnsupported::LoopRebuild)).
+    /// way, or closed by the feature's own face ([`Rebuild::FromFeature`], the pin's per-loop
+    /// `FromOtherBrep`, under any gap rebuild, PF2133, PF2134): that face's surface inside the
+    /// loop, where the loop is one of its inner loops; else
+    /// [`DeleteUnsupported::LoopRebuild`](crate::delete::DeleteUnsupported::LoopRebuild).
     /// An edge on no gap cycle is refused ([`DeleteRefusal::NotALoopEdge`]), as are two edges
     /// of one cycle given different rebuilds ([`DeleteRefusal::LoopRebuildsDiffer`]).
     #[must_use]
@@ -366,7 +370,9 @@ pub fn separate(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Separ
 /// feature's own body, which the feature stood out with, or for a feature cut in the body
 /// with the hollow its own faces close added.
 fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>, LocalError> {
-    if feature.rebuild != Rebuild::FromFeature {
+    // A loop of its own closes each cycle as it says, the rest by the feature's own surface
+    // (PF2134): one deletion, no Boolean of the feature's whole body.
+    if feature.rebuild != Rebuild::FromFeature || !feature.loops.is_empty() {
         let (reach, strict) = reach_of(body, feature);
         return delete_by(
             body,
@@ -376,9 +382,6 @@ fn off(body: &Brep, feature: &Feature, cx: &mut Cx<'_>) -> Result<Done<Deleted>,
             (feature.rebuild, &feature.loops),
             cx,
         );
-    }
-    if let Some(&(edge, _)) = feature.loops.first() {
-        return Err(crate::delete::DeleteUnsupported::LoopRebuild { edge }.into());
     }
     let (own, op) = match own_closed(body, feature, Rebuild::Extend, cx)? {
         Own::Stood(own) => (own, BooleanOp::Subtract),

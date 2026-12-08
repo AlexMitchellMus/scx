@@ -258,6 +258,25 @@ pub fn fit_within<const D: usize>(
     search(source, aim, MAX_CONTROL_POINTS, budget, stop)
 }
 
+/// [`fit_within`] capped at `most` control points (at most [`MAX_CONTROL_POINTS`]): the same
+/// search, ending [`Ended::Cap`] where the next fit would need more (the pin's `refit_within`
+/// with its `most`, which the cusp heal passes as 128). Its fits are [`fit_within`]'s first
+/// ones, so a search this ends [`Ended::Within`] is that one's, bit for bit.
+///
+/// # Errors
+///
+/// As [`fit_within`], and [`FitError::TooFewControlPoints`] for a `most` under the first
+/// fit's.
+pub fn fit_within_most<const D: usize>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    most: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, FitError> {
+    search(source, aim, most.min(MAX_CONTROL_POINTS), budget, stop)
+}
+
 /// A caller's certificate of a fit's spans, in its own distance, in place of the
 /// same-parameter distance from the source: a pcurve fitted in uv and accepted by its gap in
 /// 3D (FT5). [`fit_within_by`] samples the source to seed each fit, as [`fit_within`] does,

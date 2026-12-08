@@ -731,6 +731,11 @@ impl Segment {
     /// - An ellipse arc whose semi-axes differ by at most `zone` lies within `zone` of the
     ///   circle of its major semi-axis about its centre: the arc of that circle between its
     ///   ends, the same way round; a whole ellipse stays one (a circle has its own seam).
+    /// - A conic arc held as its rational form with a weight below 1 that is proved within
+    ///   `zone` of the circle through its ends and its middle is that circle's arc between its
+    ///   ends, the way it turns (the pin's `prism::read::circle_span`, a Bernstein bound on
+    ///   the radial residual and on the turn, PF2146); a hyperbola's arc (weight past 1) is
+    ///   never a circle's.
     ///
     /// A polynomial cubic is never a circular arc, so it is not tried as one; an ellipse
     /// arc is read off its own semi-axes, no curve test needed. Ported from the pin's
@@ -761,6 +766,15 @@ impl Segment {
                     *self
                 }
             }
+            // A circle's arc held as its rational form (its ellipse not certified, the
+            // weight near 1, or kept so by `Segment::rational`): the arc it is, proved (PF2146).
+            Self::Conic {
+                start,
+                apex,
+                end,
+                weight,
+            } => crate::sketch_projection::conic_circle_arc(start, apex, end, weight, zone)
+                .unwrap_or(*self),
             _ => *self,
         }
     }

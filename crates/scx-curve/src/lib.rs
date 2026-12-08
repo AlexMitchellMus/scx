@@ -77,6 +77,7 @@ mod property;
 pub mod proximity;
 mod runs;
 mod shape_check;
+mod sharp_ends;
 mod tangent;
 
 pub use angle_line::{AngleAxis, AngleLine2, AngleWave2};
@@ -108,6 +109,7 @@ pub use point_solve::{DropTo, Dropped, Pick, PointAnswer, PointQuery};
 pub use projected::{ProjectedCurve, Projection, ProjectionError};
 pub use property::{Extreme, Measure, Property, PropertyError, Zero};
 pub use shape_check::{COSINE_TOL, ShapeCheck, ShapeTest, ShapeVerdict, zero_speed_stretch};
+pub use sharp_ends::{SHARP_END_CUTS, split_sharp_ends};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;

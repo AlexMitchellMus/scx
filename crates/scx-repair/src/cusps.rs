@@ -23,9 +23,18 @@
 //!    strictly inside it (moved onto a knot within `1e-7` of the interval's length, the
 //!    pin's snap), each piece's curve and NURBS pcurves cut to the piece
 //!    ([`Draft::split_edge`](scx_brep::Draft::split_edge), then [`Curve::restrict`]); the
-//!    new vertices keep the edge's accuracy. The pin's further cut of a piece's sharp ends
-//!    (`split_sharp_ends`) is not ported yet (81 §52), nor the refit (14.3), which come with
-//!    PF2083's next slices.
+//!    new vertices keep the edge's accuracy. With no failing parameter strictly inside, the
+//!    cuts are where [`scx_curve::split_sharp_ends`] cuts the curve's sharp ends; after the
+//!    cuts, a piece whose curve still fails a test is cut at its own sharp ends too (the pin's
+//!    `validate_split_3d_cusp_edge`). All the cuts are planned on the curve before the draft
+//!    is cut once.
+//! 4. **Refit** (14.3, `try_refit_3d_cusp_edge`, PF2083 slice 2): the curve replaced over its
+//!    interval by each candidate of [`refit`] in the pin's order (the certified refit within a
+//!    quarter, two fifths and a tenth of the edge's tolerance; G1 bridges over hooks and
+//!    cusps; least-squares cubics on 8, 16 and 32 spans), the uses' pcurves kept. The pin
+//!    rebuilds a pcurve the new curve leaves (`sync_trims_for_replaced_3d_curve`, through its
+//!    2D trim rebuild): that comes with the 2D path (PF2083 slice 3); until then a candidate
+//!    whose pcurves the check does not certify is refused.
 //!
 //! **Certified on the check's questions** (as RP1 and RP2, not the pin's `GAP_SHARE`): an
 //! edit is kept only when the body with it finishes and, on the edges it touched:
@@ -42,23 +51,25 @@
 //! `count_grown_tolerances` guard holds by construction).
 //!
 //! **Retries.** The edits are the pin's ladder: each is tried only after the ones before it
-//! were refused on the same edge. That is the pin's own fallback, declared as
-//! [`Owed::PinRetry`] (RD78): an edge mended by an edit past the first one asked of it owes
-//! it, recorded on the edge. The pin's refit ladders (targets, bridges, spans) join it with
-//! the refit.
+//! were refused on the same edge, and so are the refit's candidates (targets, bridges, spans).
+//! That is the pin's own fallback, declared as [`Owed::PinRetry`] (RD78): an edge mended by
+//! an edit or candidate past the first one asked of it owes it, recorded on the edge.
 
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report, Skipped, settle};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
 use scx_check::{Finding, Findings, Undecided};
-use scx_curve::{Curve, Curve2, ParamShift, ShapeTest};
+use scx_curve::{Curve, Curve2, ParamShift, PropertyError, ShapeTest, split_sharp_ends};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::{KnotVector, NurbsCurve};
 
 use crate::error::{CuspCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
+
+mod refit;
 
 /// The pin's snap of a split parameter onto a knot: within this share of the interval's
 /// length (`try_split_3d_cusp_edge`'s `1e-7 * (hi - lo)`).
@@ -76,6 +87,7 @@ enum Edit {
     Trim,
     Reparametrize,
     Split,
+    Refit,
 }
 
 /// The items of `found` (each edge failing test 14, its parameters in order).
@@ -239,19 +251,103 @@ fn split_params(c: &NurbsCurve<3>, ivl: Extent1d, at: &[f64]) -> Vec<f64> {
     out
 }
 
-/// Edit 3: the edge cut at its failing parameters, each piece's curve and NURBS pcurves cut
-/// to the piece.
-fn split(d: &mut Draft, body: &Brep, cusp: &Cusp) -> Option<Vec<EdgeId>> {
-    let (c, ivl) = nurbs_of(body, cusp.edge)?;
-    let params = split_params(&c, ivl, &cusp.at);
+/// The pieces of `c` between consecutive `cuts` (inside its domain, in order).
+fn pieces_of(c: &NurbsCurve<3>, cuts: &[f64]) -> Option<Vec<NurbsCurve<3>>> {
+    let dom = c.domain();
+    let ends: Vec<f64> = std::iter::once(dom.min())
+        .chain(cuts.iter().copied())
+        .chain(std::iter::once(dom.max()))
+        .collect();
+    ends.windows(2)
+        .map(|w| match w {
+            [a, b] => c.trimmed(Extent1d::new(*a, *b)?).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The interior ends of `pieces`, strictly inside `(lo, hi)` by `zero`.
+fn piece_ends(pieces: &[NurbsCurve<3>], lo: f64, hi: f64, zero: f64) -> Vec<f64> {
+    pieces
+        .iter()
+        .take(pieces.len().saturating_sub(1))
+        .map(|p| p.domain().max())
+        .filter(|&s| s > lo + zero && s < hi - zero)
+        .collect()
+}
+
+/// Where edit 3 cuts the edge (`c` over `ivl`): the failing parameters strictly inside (on a
+/// knot within the pin's snap), else the cuts of the curve's sharp ends; then the sharp ends
+/// of each piece whose curve still fails a test (the pin's `try_split_3d_cusp_edge` and
+/// `validate_split_3d_cusp_edge`). In order, distinct.
+fn split_plan(
+    c: &NurbsCurve<3>,
+    ivl: Extent1d,
+    at: &[f64],
+    res: scx_num::Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<f64>, PropertyError> {
+    let (lo, hi) = (ivl.min(), ivl.max());
+    let zero = scx_num::math::EFF_ZERO_PARAM * (1.0 + lo.abs().max(hi.abs()));
+    let mut params = split_params(c, ivl, at);
+    let source = if c.domain() == ivl {
+        c.clone()
+    } else {
+        match c.trimmed(ivl) {
+            Ok(s) => s,
+            Err(_) => return Ok(Vec::new()),
+        }
+    };
+    if params.is_empty()
+        && let Some(pieces) = split_sharp_ends(&source, res, budget, stop)?
+    {
+        params = piece_ends(&pieces, lo, hi, zero);
+    }
+    if params.is_empty() {
+        return Ok(params);
+    }
+    let Some(pieces) = pieces_of(&source, &params) else {
+        return Ok(Vec::new());
+    };
+    let mut extra = Vec::new();
+    // perf: each piece's `split_sharp_ends` runs the full shape check, which the certify after
+    // runs again on the same pieces (SD223); slow where a piece's radius is near its
+    // tolerance (PF2148)
+    for p in &pieces {
+        // (the pin asks this of a piece failing any test; one passing every test has no
+        // sharp end to cut, and `split_sharp_ends` answers `None` for it after the same
+        // reading)
+        if let Some(cut) = split_sharp_ends(p, res, budget, stop)? {
+            let d = p.domain();
+            let z = scx_num::math::EFF_ZERO_PARAM;
+            extra.extend(
+                piece_ends(&cut, d.min(), d.max(), 0.0)
+                    .into_iter()
+                    .filter(|&s| {
+                        s > d.min() + z * (1.0 + s.abs()) && s < d.max() - z * (1.0 + s.abs())
+                    }),
+            );
+        }
+    }
+    params.extend(extra);
+    params.sort_by(f64::total_cmp);
+    params.dedup_by(|a, b| (*a - *b).abs() <= zero);
+    Ok(params)
+}
+
+/// Edit 3: the edge cut at `params` (strictly inside its interval, in order), each piece's
+/// curve and NURBS pcurves cut to the piece.
+fn split(d: &mut Draft, body: &Brep, e: EdgeId, params: &[f64]) -> Option<Vec<EdgeId>> {
+    let (c, _) = nurbs_of(body, e)?;
     if params.is_empty() {
         return None;
     }
     // Cut from the last parameter down, so the edge keeps the first piece and each cut is
     // inside the edge's current interval.
-    let mut pieces = vec![cusp.edge];
+    let mut pieces = vec![e];
     for &t in params.iter().rev() {
-        let (_, new) = d.split_edge(cusp.edge, t).ok()?;
+        let (_, new) = d.split_edge(e, t).ok()?;
         pieces.push(new);
     }
     let curve = Curve::Nurbs(c);
@@ -376,6 +472,62 @@ fn checked(e: scx_check::CheckError) -> RepairError {
     }
 }
 
+/// The trial `trial`, an edit `edit` that touched `touched`, finished and certified
+/// ([`certify`]): the draft and its body where it passes, else `None` with `cause` set.
+#[allow(clippy::too_many_arguments)]
+fn attempt(
+    trial: Draft,
+    touched: &[EdgeId],
+    cusp: &Cusp,
+    edit: Edit,
+    before: &Before,
+    cx: &mut Cx<'_>,
+    work: &mut u64,
+    cause: &mut CuspCause,
+) -> Result<Option<(Draft, Brep)>, RepairError> {
+    let tb = match trial.clone().finish(cx.doc) {
+        Ok((tb, _)) => tb,
+        Err(u) => {
+            *cause = CuspCause::Finish {
+                edge: cusp.edge,
+                cause: Box::new(u.cause),
+            };
+            return Ok(None);
+        }
+    };
+    match certify(&tb, cusp, edit, touched, before, cx, work)? {
+        Ok(()) => Ok(Some((trial, tb))),
+        Err(c) => {
+            *cause = c;
+            Ok(None)
+        }
+    }
+}
+
+/// The split plan, the budget's and the stop's ends as the heal's errors; no cut for any
+/// other failure of the check (the pin's analyses failing leave the curve as it is).
+fn planned(plan: Result<Vec<f64>, PropertyError>) -> Result<Vec<f64>, RepairError> {
+    match plan {
+        Ok(p) => Ok(p),
+        Err(PropertyError::Exhausted(_)) => Err(RepairError::Exhausted { item: 0, work: 0 }),
+        Err(PropertyError::Stopped) => Err(RepairError::Cancelled),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+/// The edge's NURBS curve over its interval (the interval its domain), the interval, and the
+/// edge's tolerance (its accuracy's reach), for the refit.
+fn refit_source(body: &Brep, e: EdgeId) -> Option<(NurbsCurve<3>, Extent1d, f64)> {
+    let (c, ivl) = nurbs_of(body, e)?;
+    let src = if c.domain() == ivl {
+        (*c).clone()
+    } else {
+        c.trimmed(ivl).ok()?
+    };
+    let tol = crate::heal::reach(body.edge(e)?.accuracy(), body.resolution());
+    Some((src, ivl, tol))
+}
+
 /// Every edge of `body` whose curve fails test 14 mended by the first certified exact edit
 /// (see the [module](self)).
 ///
@@ -422,29 +574,63 @@ pub fn heal_cusps(
             let touched = match edit {
                 Edit::Trim => trim(&mut trial, &cur, cusp.edge),
                 Edit::Reparametrize => reparametrize(&mut trial, &cur, cusp.edge),
-                Edit::Split => split(&mut trial, &cur, cusp),
+                Edit::Split | Edit::Refit => {
+                    let Some((c, ivl)) = nurbs_of(&cur, cusp.edge) else {
+                        continue;
+                    };
+                    let mut budget = cx.budget();
+                    let plan =
+                        split_plan(&c, ivl, &cusp.at, cur.resolution(), &mut budget, cx.stop);
+                    work = work.saturating_add(budget.used());
+                    split(&mut trial, &cur, cusp.edge, &planned(plan)?)
+                }
             };
             let Some(touched) = touched else {
                 continue;
             };
             asked += 1;
-            let tb = match trial.clone().finish(cx.doc) {
-                Ok((tb, _)) => tb,
-                Err(u) => {
-                    cause = CuspCause::Finish {
-                        edge: cusp.edge,
-                        cause: Box::new(u.cause),
-                    };
-                    continue;
-                }
-            };
-            match certify(&tb, cusp, edit, &touched, &before, cx, &mut work)? {
-                Ok(()) => {
-                    kept = Some((trial, tb));
-                    break;
-                }
-                Err(c) => cause = c,
+            if let Some(k) = attempt(
+                trial, &touched, cusp, edit, &before, cx, &mut work, &mut cause,
+            )? {
+                kept = Some(k);
+                break;
             }
+        }
+        // Edit 4, the refit: its candidates in the pin's order, each after the last refused.
+        if kept.is_none()
+            && let Some((src, ivl, tol)) = refit_source(&cur, cusp.edge)
+        {
+            let stop = cx.stop;
+            let mut budget = cx.budget();
+            let mut accept = |cand: NurbsCurve<3>| -> Result<bool, RepairError> {
+                let mut trial = d.clone();
+                let Some(g) = trial.edge_mut(cusp.edge) else {
+                    return Ok(false);
+                };
+                g.shape = EdgeShape::Curve {
+                    curve: Curve::Nurbs(Arc::new(cand)),
+                    interval: ivl,
+                };
+                asked += 1;
+                let touched = [cusp.edge];
+                let got = attempt(
+                    trial,
+                    &touched,
+                    cusp,
+                    Edit::Refit,
+                    &before,
+                    cx,
+                    &mut work,
+                    &mut cause,
+                )?;
+                let ok = got.is_some();
+                kept = got;
+                Ok(ok)
+            };
+            // perf: each candidate within the shift bound pays the full certify on the touched
+            // edges, up to 3 refits, the bridges and 3 least-squares fits (SD223)
+            refit::refits(&src, tol, &cusp.at, &mut budget, stop, &mut accept)?;
+            work = work.saturating_add(budget.used());
         }
         if let Some((trial, tb)) = kept {
             if asked > 1 {

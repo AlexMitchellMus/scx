@@ -162,16 +162,35 @@ impl Assembler<'_> {
             }
             return Ok(None);
         };
+        // The patch as given ends the chain of dropped ends, and each edge's gap on it is
+        // known (the gap pass's, in `off`): no search. Where no edge's gap there grows past
+        // its bracket over its gap on the whole continuation, the continuation puts no edge
+        // nearer and the face is left as given, as the pin leaves a patch whose pcurves stay
+        // in its knot range.
+        let as_given = |gaps: &[Option<f64>]| {
+            off.iter()
+                .zip(gaps)
+                .all(|(o, &was)| no_worse(Some(o.4), was))
+        };
+        if as_given(&gaps) {
+            return Ok(None);
+        }
         let mut best = all.surface;
         for k in 0..kept.len() {
             if let Some(slot) = kept.get_mut(k) {
                 *slot = false;
             }
-            let fewer = if kept.iter().any(|&x| x) {
-                extend(&surface, boxed(&kept)).ok().map(|x| x.surface)
-            } else {
-                None
-            };
+            if !kept.iter().any(|&x| x) {
+                // The last end kept: dropping it is the patch as given.
+                if as_given(&gaps) {
+                    return Ok(None);
+                }
+                if let Some(slot) = kept.get_mut(k) {
+                    *slot = true;
+                }
+                continue;
+            }
+            let fewer = extend(&surface, boxed(&kept)).ok().map(|x| x.surface);
             let fewer = match fewer {
                 Some(s) => on(&s, Some(&gaps), budget)?.map(|g| (s, g)),
                 None => None,
