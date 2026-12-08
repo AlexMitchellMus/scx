@@ -175,6 +175,13 @@ pub enum Pending {
 /// all fall there lies along that boundary.
 const PROBES: u32 = 63;
 
+/// Whether an edge with a curve between the faces `around` (one per use) is drawn: all but
+/// the edges between faces of one surface (seams among them).
+pub(crate) fn drawn_between(around: &[Face<'_>]) -> bool {
+    !matches!(around, [first, rest @ ..]
+        if !rest.is_empty() && rest.iter().all(|f| f.surface() == first.surface()))
+}
+
 impl Scene<'_> {
     /// The scene's hidden-line drawing under `view`: every edge (but seams and the edges
     /// between faces of one surface) and every silhouette, cut where its visibility can
@@ -1066,10 +1073,7 @@ impl<'a> Work<'a, '_> {
                 continue;
             };
             let around = faces.get(&e.id()).map_or(&[][..], Vec::as_slice);
-            if let [first, rest @ ..] = around
-                && !rest.is_empty()
-                && rest.iter().all(|f| f.surface() == first.surface())
-            {
+            if !drawn_between(around) {
                 continue;
             }
             let mut item = Item {
