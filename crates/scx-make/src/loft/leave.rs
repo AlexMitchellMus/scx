@@ -344,7 +344,7 @@ fn span_swept(
 /// The plane through `points` (a unit normal, either way round) when they all lie within
 /// [`PLANE_TOL`] of it: through their mean, spanned by the farthest point from it and the
 /// point that turns farthest from that.
-fn plane_of(points: &[Vec3]) -> Option<Vec3> {
+pub(super) fn plane_of(points: &[Vec3]) -> Option<Vec3> {
     let n = points.len();
     if n < 3 {
         return None;

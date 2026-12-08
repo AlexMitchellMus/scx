@@ -84,6 +84,12 @@ pub enum LoftRefusal {
         /// The order given.
         order: usize,
     },
+    /// A square end's section lies in no plane (a straight section, or one off any plane):
+    /// it has none to be square to (the pin's `section_spans_plane`).
+    SquareOffPlane {
+        /// Which end.
+        end: End,
+    },
     /// A square end's neighbouring section has its centre within the resolution of the end
     /// section's plane: the end has no side to leave to.
     NoSide {
@@ -600,6 +606,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::NotFinite { .. }) => "loft_not_finite",
             Self::Refused(LoftRefusal::Weight { .. }) => "loft_end_weight",
             Self::Refused(LoftRefusal::Order { .. }) => "loft_end_order",
+            Self::Refused(LoftRefusal::SquareOffPlane { .. }) => "loft_end_square_off_plane",
             Self::Refused(LoftRefusal::NoSide { .. }) => "loft_end_no_side",
             Self::Refused(LoftRefusal::StepInPlane) => "loft_step_in_plane",
             Self::Refused(LoftRefusal::Tolerance { .. }) => "loft_tolerance",
@@ -719,6 +726,11 @@ impl fmt::Display for LoftError {
                 "the {} end fixes {order} derivatives across its section, not 1 to {}",
                 end.name(),
                 super::build::SQUARE_MOST_ORDER
+            ),
+            Self::Refused(LoftRefusal::SquareOffPlane { end }) => write!(
+                f,
+                "the {} end is square to its section's plane but the section lies in no plane",
+                end.name()
             ),
             Self::Refused(LoftRefusal::NoSide { end }) => write!(
                 f,

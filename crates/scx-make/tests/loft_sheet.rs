@@ -21,8 +21,8 @@ use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Finding, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    Loft, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section, SectionCurve, loft,
-    loft_open, loft_sheet,
+    End, Loft, LoftEnd, LoftError, LoftRefusal, LoftSheet, MAX_SECTION_CURVES, Section,
+    SectionCurve, loft, loft_open, loft_sheet, loft_sheet_with_ends,
 };
 use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area};
@@ -1043,4 +1043,149 @@ fn an_ellipse_arc_against_two_lines_is_halved_by_length() {
         "the two matchings are one: {by_length} {by_angle}"
     );
     near(area_of(&m.body), by_length, 1e-8);
+}
+
+/// [`loft_sheet_with_ends`] of `sections` with `ends`, checked clean.
+#[track_caller]
+fn with_ends(sections: &[Vec<PatchSide>], ends: [LoftEnd; 2]) -> Made<LoftSheet> {
+    let m =
+        loft_sheet_with_ends(sections, ends, &mut PlainCx::new().cx(&Document::default())).unwrap();
+    clean(&m.body, Scope::Full);
+    m
+}
+
+/// The centred square of half-side `h` at `z`, as a solid loft's section.
+fn centred(h: f64, z: f64) -> Section {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = [
+        Point2::new(-h, -h),
+        Point2::new(h, -h),
+        Point2::new(h, h),
+        Point2::new(-h, h),
+    ];
+    let segments = (0..4)
+        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+        .collect();
+    Section::new(frame, segments)
+}
+
+// ops `tests/sweep.rs::a_loft_sheet_with_square_ends_is_the_loft_s_skin` (#27665): the sheet with
+// square ends is the solid loft's skin without its caps. Between two squares of side 10 stacked 7
+// apart, square ends of any order keep the four straight walls (area 4 x 10 x 7 = 280: each
+// column's spline space holds the straight row), each traced to its side in both sections;
+// between a small and a large square each order gives a sheet of its own, the walls of the solid
+// `loft` makes with those ends (the sheet's area plus the caps' is the solid's), and the pin's
+// own sheet areas.
+#[test]
+fn a_loft_sheet_with_square_ends_is_the_loft_s_skin() {
+    let order = |weight: f64, order: usize| LoftEnd::Square { weight, order };
+    let stacked = [square(0.0, 0.0, 10.0, 0.0), square(0.0, 0.0, 10.0, 7.0)];
+    for ends in [
+        [order(1.0, 1), LoftEnd::Free],
+        [order(1.0, 2), order(1.0, 2)],
+        [LoftEnd::Free, order(0.5, 3)],
+    ] {
+        let m = with_ends(&stacked, ends);
+        near(area_of(&m.body), 280.0, 1e-9);
+        let mut sides = traced(&m, 4);
+        sides.sort();
+        assert_eq!(
+            sides,
+            [vec![0, 4], vec![1, 5], vec![2, 6], vec![3, 7]],
+            "{ends:?}"
+        );
+    }
+    let flare = [
+        square(-5.0, -5.0, 10.0, 0.0),
+        square(-10.0, -10.0, 20.0, 12.0),
+    ];
+    let solids = [centred(5.0, 0.0), centred(10.0, 12.0)];
+    let mut areas = Vec::new();
+    for o in 1..=3 {
+        let e = order(1.0, o);
+        let sheet = area_of(&with_ends(&flare, [e, e]).body);
+        let solid = loft(
+            &solids,
+            &Loft::new().with_ends(e, e),
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .unwrap();
+        let caps = 10.0 * 10.0 + 20.0 * 20.0;
+        near(sheet + caps, area_of(&solid.body), 1e-9);
+        areas.push(sheet);
+    }
+    // the pin's sheet areas for orders 1, 2 and 3 (ba1011fe0d, loft_sheet_with_ends, area at 1e-12)
+    for (got, pin) in areas.iter().zip([
+        793.053_985_729_185,
+        821.308_722_370_843,
+        837.085_944_431_239,
+    ]) {
+        near(*got, pin, 1e-9);
+    }
+    assert!(
+        areas.windows(2).all(|w| (w[0] - w[1]).abs() > 1e-6),
+        "{areas:?}"
+    );
+}
+
+// What `loft_sheet_with_ends` refuses (#27665): a square end's weight that is not a number
+// above 0 and an order outside 1 to 3, as `loft` refuses them, and a square end on a straight
+// section, which spans no plane (the pin's `section_spans_plane`). Both ends free is the free
+// cubic sheet of the sections as given (the pin refuses that call: built here, as it is
+// `loft_sheet`'s).
+#[test]
+fn a_loft_sheet_with_ends_refuses_what_the_loft_refuses() {
+    let stacked = [square(0.0, 0.0, 10.0, 0.0), square(0.0, 0.0, 10.0, 7.0)];
+    let run = |sections: &[Vec<PatchSide>], ends: [LoftEnd; 2]| {
+        refusal(loft_sheet_with_ends(
+            sections,
+            ends,
+            &mut PlainCx::new().cx(&Document::default()),
+        ))
+    };
+    let order = |weight: f64, order: usize| LoftEnd::Square { weight, order };
+    for (bad, want) in [
+        (
+            order(0.0, 1),
+            LoftRefusal::Weight {
+                end: End::Start,
+                value: 0.0,
+            },
+        ),
+        (
+            order(1.0, 0),
+            LoftRefusal::Order {
+                end: End::Start,
+                order: 0,
+            },
+        ),
+        (
+            order(1.0, 4),
+            LoftRefusal::Order {
+                end: End::Start,
+                order: 4,
+            },
+        ),
+    ] {
+        assert_eq!(run(&stacked, [bad, LoftEnd::Free]), want);
+    }
+    assert!(matches!(
+        run(&stacked, [order(f64::NAN, 2), LoftEnd::Free]),
+        LoftRefusal::Weight {
+            end: End::Start,
+            ..
+        }
+    ));
+    let straight = [two([0.0; 3], 0.0), two([0.0; 3], 4.0)];
+    assert_eq!(
+        run(&straight, [LoftEnd::Free, order(1.0, 1)]),
+        LoftRefusal::SquareOffPlane { end: End::End }
+    );
+    let free = with_ends(&stacked, [LoftEnd::Free; 2]);
+    near(area_of(&free.body), 280.0, 1e-9);
 }

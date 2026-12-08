@@ -483,19 +483,7 @@ impl Plan {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
-        for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
-            if let LoftEnd::Square { weight, order } = e {
-                if !(weight.is_finite() && weight > 0.0) {
-                    return Err(LoftError::Refused(LoftRefusal::Weight {
-                        end,
-                        value: weight,
-                    }));
-                }
-                if !(1..=SQUARE_MOST_ORDER).contains(&order) {
-                    return Err(LoftError::Refused(LoftRefusal::Order { end, order }));
-                }
-            }
-        }
+        squares_checked(ends)?;
         leave::leaves_of(ends)?;
         let res = doc.resolution().zone().mm();
         let apex = to.apex;
@@ -526,7 +514,7 @@ impl Plan {
             .chain(apex.map(|a| (a, None)))
             .collect();
         let (v, plain) = skinned(&curves, Some(&planes), true, res, |v| {
-            skin_between(&placed, ends, &curves, v, res)
+            skin_between(end_normals(&placed), ends, &curves, v, res)
         })?;
         Ok(Self {
             placed,
@@ -555,7 +543,7 @@ impl Plan {
         wires: &CompatibleCurves<3>,
         v: &[f64],
     ) -> Result<Skinned<3>, LoftError> {
-        skin_between(&self.placed, self.ends, wires, v, self.res)
+        skin_between(end_normals(&self.placed), self.ends, wires, v, self.res)
     }
 
     /// The body bounded by `skin`'s walls and the plane caps of its first and last rows; with
@@ -733,10 +721,37 @@ fn refined_across(
     Ok(refined)
 }
 
-/// The skin through `wires` at the parameters `v` that leaves and reaches the `placed` sections
-/// by `ends`.
-fn skin_between(
-    placed: &[Placed],
+/// Refuses a square end whose weight is not a finite number above 0
+/// ([`LoftRefusal::Weight`]) or whose order is outside 1 to [`SQUARE_MOST_ORDER`]
+/// ([`LoftRefusal::Order`]), the start first.
+pub(super) fn squares_checked(ends: [LoftEnd; 2]) -> Result<(), LoftError> {
+    for (end, e) in [End::Start, End::End].into_iter().zip(ends) {
+        if let LoftEnd::Square { weight, order } = e {
+            if !(weight.is_finite() && weight > 0.0) {
+                return Err(LoftError::Refused(LoftRefusal::Weight {
+                    end,
+                    value: weight,
+                }));
+            }
+            if !(1..=SQUARE_MOST_ORDER).contains(&order) {
+                return Err(LoftError::Refused(LoftRefusal::Order { end, order }));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The normals of the first and last of the `placed` sections' planes.
+fn end_normals(placed: &[Placed]) -> [Option<Vec3>; 2] {
+    [placed.first().map(|p| p.n), placed.last().map(|p| p.n)]
+}
+
+/// The skin through `wires` at the parameters `v` that leaves its first row and reaches its last
+/// by `ends`, a square end square to the plane of normal `normals[0]` (the first row's) or
+/// `normals[1]` (the last row's), either way round. The solid loft's and the sheet's
+/// ([`loft_sheet_with_ends`](super::sheet::loft_sheet_with_ends)) one skin with ends.
+pub(super) fn skin_between(
+    normals: [Option<Vec3>; 2],
     ends: [LoftEnd; 2],
     wires: &CompatibleCurves<3>,
     v: &[f64],
@@ -748,10 +763,10 @@ fn skin_between(
         _ => 0,
     });
     let last = count.saturating_sub(1);
-    let start = held(End::Start, placed, ends, wires, v, [0, 1], res)?;
+    let start = held(End::Start, normals, ends, wires, v, [0, 1], res)?;
     let end = held(
         End::End,
-        placed,
+        normals,
         ends,
         wires,
         v,
@@ -780,23 +795,23 @@ fn skin_between(
 /// The condition at `end`, the wire `rows[0]` with its neighbour `rows[1]`.
 fn held(
     end: End,
-    placed: &[Placed],
+    normals: [Option<Vec3>; 2],
     ends: [LoftEnd; 2],
     wires: &CompatibleCurves<3>,
     v: &[f64],
     rows: [usize; 2],
     res: f64,
 ) -> Result<Edge<3>, LoftError> {
-    let (i, e) = match end {
-        End::Start => (0, placed.first()),
-        End::End => (1, placed.last()),
+    let i = match end {
+        End::Start => 0,
+        End::End => 1,
     };
     let (weight, order) = match ends.get(i) {
         Some(LoftEnd::Square { weight, order }) => (*weight, *order),
         _ => return Ok(Edge::Point),
     };
     let bad = || LoftError::Defect(LoftDefect::Matching);
-    let normal = e.ok_or_else(bad)?.n;
+    let normal = normals.get(i).copied().flatten().ok_or_else(bad)?;
     let cp = wires.knot_vector().point_count();
     let row = |k: usize| wires.points().get(k * cp..(k + 1) * cp).ok_or_else(bad);
     let (p, q) = (row(rows[0])?, row(rows[1])?);
