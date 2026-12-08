@@ -17,7 +17,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Closed, Cylinder, Extrusion, Procedural, Surface};
+use scx_surface::{Closed, Cone, Cylinder, Extrusion, Procedural, Surface};
 
 use super::super::{Contact, Intersection, IntersectionCurve, intersect};
 use super::Oblique;
@@ -218,4 +218,63 @@ fn a_rim_slid_aslant_meets_a_cylinder_through_its_far_circle() {
         .filter(|p| p.z.abs() < 1e-9)
         .count();
     assert_eq!(low, 2, "{curves:?}");
+}
+
+/// Row PF2021, a cone: the frustum of radius 4 at `z = 0` narrowing to 2 at `z = 10` (slope
+/// `-1/5`), its bottom rim slid by `(3, 1, 2)`. Every point of each curve is on the cone (its
+/// distance from the axis is `4 - z / 5`) and on the extrusion; the curves cross at the
+/// cone's silhouette along `E`, where `c . w = kappa e_z`: `cos phi = -2 / (5 sqrt 10)` from
+/// `w^`, at the rim's height.
+#[test]
+fn a_cone_rim_slid_aslant_meets_its_cone_in_two_conics() {
+    let slope: f64 = -0.2;
+    let cone = Cone::new(
+        z_frame(0.0),
+        Length::from_mm(4.0),
+        scx_num::fmath::atan(slope),
+        Sense::Forward,
+    )
+    .unwrap();
+    let ce = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let c = Surface::Cone(cone);
+    let along = Vec3::new(3.0, 1.0, 2.0);
+    let (s, se, k) = slid(0.0, 4.0, [0.0, TAU], along);
+    for swap in [false, true] {
+        let x = if swap {
+            intersect(&c, &ce, &s, &se, acc(), res())
+        } else {
+            intersect(&s, &se, &c, &ce, acc(), res())
+        };
+        let (curves, points) = pieces(x);
+        assert_eq!(curves.len(), 4, "{curves:?}");
+        for cv in &curves {
+            assert_eq!(cv.contact, Contact::Transversal);
+            for i in 0..=16 {
+                let t = cv.span.min() + (cv.span.max() - cv.span.min()) * f64::from(i) / 16.0;
+                let p = cv.curve.point(t);
+                let rho = (p.x * p.x + p.y * p.y).sqrt();
+                assert!(
+                    (rho - (4.0 + slope * p.z)).abs() < 1e-9,
+                    "{p:?} off the cone"
+                );
+                assert!(p.z > -1e-9 && p.z < 10.0 + 1e-9, "{p:?} past the cone");
+                assert!(k.contains(p, 1e-9), "{p:?} off the extrusion");
+            }
+        }
+        let w = 10.0_f64.sqrt();
+        let lean = slope * 2.0 / w;
+        let (wh, side) = (
+            Vec3::new(3.0, 1.0, 0.0) * (1.0 / w),
+            Vec3::new(-1.0, 3.0, 0.0) * (1.0 / w),
+        );
+        let across = (1.0 - lean * lean).sqrt();
+        assert_eq!(points.len(), 2, "{points:?}");
+        for p in &points {
+            let q = *p - Point3::ORIGIN;
+            let d = (q - (wh * lean + side * across) * 4.0)
+                .length()
+                .min((q - (wh * lean - side * across) * 4.0).length());
+            assert!(d < 1e-9, "{p:?}");
+        }
+    }
 }
