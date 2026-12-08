@@ -8545,7 +8545,9 @@ impl Insert<'_> {
     ///
     /// A pair is read only where its boxes leave room for a sample inside (the pin's prune,
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
-    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A rail read at samples that
+    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
+    /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
+    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
@@ -8665,6 +8667,10 @@ impl Insert<'_> {
                         if let Some(wide) = crate::touch::band_width_bound(rb, &run)
                             && crate::touch::band_clear(ra, rb, &run, wide, apart, margin)
                         {
+                            continue;
+                        }
+                        // (PF2286) a straight band's rail: the closed form, no samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
                             continue;
                         }
                         let inside =
