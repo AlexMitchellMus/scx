@@ -11,12 +11,14 @@
 //!   each curvature jump is bounded;
 //! - the pin's refusals of a spec out of range or picks off the loop, by name, and what has
 //!   no fill here yet refused as unsupported;
-//! - patches through points (row PF1797, the pin's general fill's `points`): SolidCraft's
-//!   Form Surface box top (10 x 10 x 2) through one guide at G0, the 10 x 20 x 30 block's top
-//!   through a point, a cylinder's end through 4 and 64 guides, and the ball corner G1
-//!   through a point on the ball (the ball is a surface through it, G1 to the rounds): each
-//!   closes the body, passes within the fill's tolerance of every point (its own measure and
-//!   the face's surface's certified foot), and holds what the rim asks; a point outside the
+//! - patches through points (rows PF1797, PF1849, the pin's general fill's `points`):
+//!   SolidCraft's Form Surface box top (10 x 10 x 2) through one guide at G0, the
+//!   10 x 20 x 30 block's top through a point, a cylinder's end through 4 and 64 guides and a
+//!   pentagon's top through one, at G0 the pin's general fill with the pin's volumes, and the
+//!   ball corner G1 through a point on the ball (the ball is a surface through it, G1 to the
+//!   rounds): each closes the body, passes within the fill's tolerance of every point (its
+//!   own measure and the face's surface's certified foot), and holds what the rim asks; a
+//!   point outside the
 //!   loop, too many points, and points on a loop whose faces stand along its plane's normal
 //!   (PF1799) refused by name.
 //! - the Form Surface box top and the cylinder's end through the ring of 4 guides asked
@@ -735,13 +737,9 @@ fn open_top(w: f64, d: f64, h: f64) -> (Brep, Vec<Point3>) {
 #[test]
 fn a_form_surface_box_top_passes_through_its_guide() {
     let (b, at) = open_top(10.0, 10.0, 2.0);
-    let spec = PatchSpec {
-        points: vec![Point3::new(5.7, 4.6, 3.0)],
-        ..PatchSpec::default()
-    };
-    let (s, _, _) = through(&b, &at, &spec);
-    let v = vol(&s);
-    assert!(v > 200.0 && v < 300.0, "{v}");
+    let (_, _, v) = iso_through(&b, &at, &[Point3::new(5.7, 4.6, 3.0)], Continuity::G0, 1);
+    // The pin's general fill on this case (row PF1849, 303f928276): 245.6249700190 mm^3.
+    assert!((v - 245.624_970_019_0).abs() <= 1e-9 * v, "box top {v}");
 }
 
 /// The same box top G1 through its guide (row PF1799): no height field is tangent to walls
@@ -783,13 +781,9 @@ fn a_form_surface_box_top_g1_passes_through_its_guide() {
 #[test]
 fn a_box_top_through_a_point_and_points_refused() {
     let (b, at) = open_box();
-    let spec = PatchSpec {
-        points: vec![Point3::new(5.0, 10.0, 31.0)],
-        ..PatchSpec::default()
-    };
-    let (s, _, _) = through(&b, &at, &spec);
-    let v = vol(&s);
-    assert!(v > 6000.0 && v < 6200.0, "{v}");
+    let (_, _, v) = iso_through(&b, &at, &[Point3::new(5.0, 10.0, 31.0)], Continuity::G0, 1);
+    // The pin's general fill on this case (row PF1849, 303f928276): 6088.8888874030 mm^3.
+    assert!((v - 6_088.888_887_403_0).abs() <= 1e-9 * v, "block top {v}");
     let (stage, c) = cause(with_cx(|cx| {
         patch_edges(
             &b,
@@ -801,14 +795,22 @@ fn a_box_top_through_a_point_and_points_refused() {
             cx,
         )
     }));
+    // At G0 through points the pin's general fill takes it (row PF1849) and, as the pin's
+    // (303f928276, "not supported yet ... points within 5.10e0"), finds no patch passing
+    // within the tolerance of the point outside: its gap is the point's 5.10 from the
+    // nearest the fill reaches.
     assert_eq!(stage, Stage::Make);
     assert!(
         matches!(
             c,
             FillCause::Patch(RepairError::Cause(RepairCause::Patch(PatchCause::Patch {
-                cause: scx_make::PatchError::Refused(scx_make::PatchRefusal::PointOutside(1)),
+                cause: scx_make::PatchError::Unsupported(scx_make::PatchUnsupported::IsoShort {
+                    points,
+                    folded: false,
+                    ..
+                }),
                 ..
-            })))
+            }))) if (points - 5.1).abs() < 0.01
         ),
         "{c:?}"
     );
@@ -828,52 +830,17 @@ fn a_box_top_through_a_point_and_points_refused() {
     );
 }
 
-/// A cylinder's end (radius 10, 20 high) through guides over it: 4 on a ring of radius 5
-/// raised 1, and an 8 x 8 grid of 64 inside radius 7 on a dome `1 - (r / 8)^2`. SolidCraft's
-/// circular Form Surface cases (4 to 64 guides).
+/// A cylinder's end (radius 10, 20 high, turned so its rim's seam is the pin's) through
+/// guides over it at G0: 4 on a ring of radius 5 raised 1, and an 8 x 8 grid of 64 inside
+/// radius 7 on a dome `1 - (r / 8)^2`. SolidCraft's circular Form Surface cases (4 to 64
+/// guides). The pin's general fill takes both (row PF1849): its ring layout, five patches;
+/// its volumes (303f928276) 6459.6465219649 and 6401.2360006818 mm^3, here within 6e-7 of
+/// them (the wall read from the exact cylinder here, from the pin's forms there, as at G1).
 #[test]
 fn a_cylinder_end_passes_through_4_and_64_guides() {
-    let c = scx_make::cylinder(
-        &Frame::WORLD,
-        mm(10.0),
-        mm(20.0),
-        &mut PlainCx::new().cx(&Document::default()),
-    )
-    .unwrap()
-    .body;
-    let top = c
-        .faces()
-        .find(|f| match f.surface() {
-            Surface::Plane(p) => (p.frame().origin().z - 20.0).abs() < 1e-9,
-            _ => false,
-        })
-        .unwrap()
-        .id();
-    let (b, at) = opened(&c, &[top]);
-    let ring: Vec<Point3> = (0..4)
-        .map(|k| {
-            let a = f64::from(k) * core::f64::consts::FRAC_PI_2 + 0.3;
-            Point3::new(
-                5.0 * scx_num::fmath::cos(a),
-                5.0 * scx_num::fmath::sin(a),
-                21.0,
-            )
-        })
-        .collect();
-    let (s, _, _) = through(
-        &b,
-        &at,
-        &PatchSpec {
-            points: ring,
-            ..PatchSpec::default()
-        },
-    );
-    let base = core::f64::consts::PI * 100.0 * 20.0;
-    let v = vol(&s);
-    assert!(
-        v > base && v < base + core::f64::consts::PI * 100.0 * 1.5,
-        "{v}"
-    );
+    let (b, at, ring) = cylinder_end_ring();
+    let (_, _, v) = iso_through(&b, &at, &ring, Continuity::G0, 5);
+    assert!((v - 6_459.646_521_964_9).abs() <= 6e-7 * v, "ring {v}");
     let dome: Vec<Point3> = (0..8)
         .flat_map(|i| (0..8).map(move |j| (i, j)))
         .map(|(i, j)| {
@@ -883,14 +850,11 @@ fn a_cylinder_end_passes_through_4_and_64_guides() {
         })
         .collect();
     assert_eq!(dome.len(), MAX_FILL_POINTS);
-    through(
-        &b,
-        &at,
-        &PatchSpec {
-            points: dome,
-            ..PatchSpec::default()
-        },
-    );
+    let (_, _, v) = iso_through(&b, &at, &dome, Continuity::G0, 5);
+    // 2.0e-4 of the volume over the pin's (1.29 mm^3), every guide passed (1.3e-6 here,
+    // 4.2e-6 the pin's): the fairing's balance against 64 guide rows differs from the pin's,
+    // as on the five-sided window G0 (scx-repair g1_window); not yet explained.
+    assert!((v - 6_401.236_000_681_8).abs() <= 3e-4 * v, "dome {v}");
 }
 
 /// The same cylinder's end G1 to its wall through the ring of 4 guides (row PF1799): no
@@ -1350,6 +1314,26 @@ fn top_of(c: &[Point2]) -> (Brep, Vec<Point3>) {
         .unwrap()
         .id();
     opened(&prism, &[top])
+}
+
+/// A regular pentagon's top (radius 10, the prism 2 tall) G0 through a guide off its
+/// middle (row PF1849): the pin's general fill, five patches about a centre. The guide
+/// stands over a patch beside a seam, where the pin's nearest point is the seam's on either
+/// patch by rounding. The pin's volume (303f928276): 584.1228018428 mm^3.
+#[test]
+fn a_pentagon_top_g0_through_a_guide_is_the_pins_general_fill() {
+    let pentagon: Vec<Point2> = (0..5)
+        .map(|k| {
+            let a = f64::from(k) * core::f64::consts::TAU / 5.0;
+            Point2::new(10.0 * scx_num::fmath::cos(a), 10.0 * scx_num::fmath::sin(a))
+        })
+        .collect();
+    let (b, at) = top_of(&pentagon);
+    let (_, _, v) = iso_through(&b, &at, &[Point3::new(0.5, -0.5, 3.0)], Continuity::G0, 5);
+    // 3.2e-8 off: the fill's tolerance here is 1e-6 of the vertices' box diagonal, the
+    // pin's of their enclosing ball's diameter (2.77e-5 against 2.01e-5), and the guide's
+    // weight scales with it; at the pin's tolerance the volume is 5e-9 off.
+    assert!((v - 584.122_801_842_8).abs() <= 5e-8 * v, "pentagon {v}");
 }
 
 /// A top whose side on `y = 0` is two edges (five edges, four corners) G1 through a guide

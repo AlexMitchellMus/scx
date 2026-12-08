@@ -101,7 +101,7 @@ use crate::replace::{NewCurve, Work};
 mod chain;
 mod itself;
 
-pub(crate) use itself::resolve_loops_crossing_themselves;
+pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 
 /// The result kind of [`resolve_crossing_loops`]: its report has nothing besides its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
