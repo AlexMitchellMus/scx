@@ -60893,6 +60893,37 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - sampled: none. retries: none. A lens not read (an inversion or a curve-surface intersection refused) places the seam by the loops alone, the route main took. This is decided before the replacement, and nothing is tried twice.
 - slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
 - solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.
+## ledger-offset-33 slice 1 as built (12-06, area-ledger-offset33-1): the hood corner's sweep proof (PF1954)
+
+- PF1954 (the pin's hood corner, `issue_1502_thicken_rim_halves`, Out 2 and In 2): `scx_offset::sweep` ran out
+  of pairs on face B, a twisted, nearly developable rational strip. The interval cross products of the frame
+  (`S_u x S_v`, `S_uu x S_v + S_u x S_uv`) lose their factors' dependence over a box; on B they cancel to a
+  tenth of their terms, so the normal and its turns came back about ten times too wide and neighbouring cells
+  never passed Krawczyk together.
+- Fix (ruled route 12-07: a narrowed certified enclosure of the turns per cell, rigorous, no cap raise, no
+  retry): `sweep/affine.rs` `Lin`, a first-order model in two variables over a box (`c + a U + b V + r`, every
+  coefficient an outward-rounded `Ivl`; sum, product, reciprocal and square root each enclose the operation on
+  any functions their operands enclose). `Frame::modelled` builds the tangents from the jet at the box's middle
+  and the box's second partials, the second partials from the middle's and the box's third partials
+  (`jet4_over`), and carries the cross products, the normal's length and the turns through the models, so the
+  first-order terms cancel as point values do. Each cell's frame is the box frame met with the modelled one,
+  then its normal narrowed as before (`Frame::narrowed`).
+- `joined` asks the frame over the box round two cells as `covered`: the hull of the cells' own frames and of
+  the narrowed frames of the rectangles the cells' sides cut the rest of the box into (each lies inside one
+  cell or outside both). Seam-wrapped boxes keep the plain box frame. `parted` also tries the two directions
+  square to the mean normal and one mean tangent.
+- Pairs on face B: Out 2289 cells / 21 965 pairs, In 2609 / 26 712, under the unchanged caps (PAIRS 32 768,
+  HALVINGS 20). Before: over the cap; with the frame tightening but no models, 42 539 and 51 268.
+- Tests: thicken_hood `the_hood_corner_thickens_to_ten_faces_either_way` un-ignored, now against the pin's
+  truth (ten faces, a solid under the check, volume inside the Steiner enclosure and within 1e-6 of the
+  estimate: Out 6e-9, In 8e-8; the pin's closed-form patch derivatives, Gauss-Legendre and crease kites ported).
+  The volume is integrated to 1e-8: at the pin's 1e-10 scx-mass refuses StepControl on an offset face (PF2015).
+  Unit tests: sweep `a_modelled_frame_encloses_the_box_and_its_turns_are_tighter` (a weighted twisted strip:
+  the frame holds 121 sampled frames, turns narrower than the box's), affine
+  `a_model_holds_its_function_over_the_box`. Removed: none.
+- Cost (instructions:u, one core): the hood thicken, Out and In, 23.8G refused on main, 329.6G built (about
+  four fifths in the proof's box jets and interval products); t_rig 15513 (three cases) 628.29G both, flat.
+- sampled: none. retries: none. solidcore bugs: none. pin-shape: none (the proof is scx's own).
 
 ## ledger-num-2 slice 1 as built (12-08, area-ledger-num2-1): PF2009, foot boxes along a patch's side
 
