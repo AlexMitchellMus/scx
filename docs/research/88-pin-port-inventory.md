@@ -61459,3 +61459,9 @@ sampled: none new (the peg case's VanishingNet is the existing tag). retries: no
 - Cost (instructions:u, one core, best of 3): `a_net_column_holds_its_spans_and_refines_into_them` (6 spans a column, under the cap) 800,532 before, 800,701 after (unchanged). `the_r5_corner_set_back_7_5_stitches_to_the_patched_body` 130.8e9 before, 65.2e9 after. `eight_corners_patched_then_stitched` (one run) 622.9e9 before (refused), 480.0e9 after (built).
 
 sampled: none. retries: none. slow-downs: none (a column past 64 spans now reads its spans once where it laid every span cell). solidcore bugs: none. pin-shape: none.
+
+### sc-eef-stitch slice 2: PF2026 recorded as parity
+
+- Case: a 40 x 30 x 20 block's corner rounded r 3, set back 3.57 (`blend_open` builds; the least it takes is 3.5595), then the hole patched G2 by `patch_loop`, which refuses `MatchShort`. Only the normal angle misses: 0.0555 degrees against 0.05. The distance (2.4e-5) and curvature (1.3e-3 against 1.7e-3) are within their tolerances.
+- Pin probe (`fillet_g2_corners`, same box, r 3): 3.5595, 3.56, 3.57, 3.6 and 3.7 are all refused with the same matched-fill shortfall, the same numbers as scx at 3.57; 3.8, 4.0 and 4.5 build. Parity. No setback search is added (it would be a new scx-only retry); making the fill meet the angle there is row PF2047 (tier L).
+- Test: `g2_corner_stitch.rs` `the_r3_corner_set_back_3_57_refuses_on_the_angle_and_3_8_builds` records the pin's answers: MatchShort on the angle alone at 3.57, and at 3.8 the patch builds and stitches back to the same body. Removed: none.
