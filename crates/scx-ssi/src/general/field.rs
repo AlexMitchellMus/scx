@@ -183,8 +183,8 @@ use super::traced::{
 use super::valley::{self, Margins};
 use super::zeros::{
     ArcOut, Cell, CellOut, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square,
-    StallAt, Trace, box_groups, casteljau_err, cell_bounds, chord_net, derivative_bounds, diagonal,
-    lerp, link, off_pole, off_rim, range, rim, strict_sign,
+    StallAt, Trace, box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link,
+    off_pole, off_rim, range, rim, strict_sign,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -309,17 +309,11 @@ pub(super) fn signed_past(g: &Bounded, wk: &Bounded, c: f64) -> bool {
             .is_ok_and(|p| strict_sign(&p) == Some(-1))
 }
 
-/// The coincidence `tol` in the uv of `s` over `e`, by the bound of its first partials: the
-/// slack of a part of no width (0 where there is no bound).
+/// The coincidence `tol` in the uv of `s` over `e`: the slack of a part of no width
+/// ([`scx_surface::no_width::slack`] of its NURBS form there; 0 where there is none).
 pub(super) fn slack(s: &Surface, e: &Extent2d, tol: f64) -> f64 {
-    derivative_bounds(s, e).map_or(0.0, |([ju, jv], _)| {
-        let j = ju.max(jv);
-        if j > 0.0 {
-            (Ivl::from(tol) / Ivl::from(j)).lo
-        } else {
-            0.0
-        }
-    })
+    s.to_nurbs(e)
+        .map_or(0.0, |n| scx_surface::no_width::slack(&n, e, tol))
 }
 
 /// Whether `|g| < c W^k` over the square.

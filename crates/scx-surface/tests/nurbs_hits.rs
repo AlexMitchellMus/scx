@@ -5,7 +5,9 @@
 //!   the `t` the quadratic gives; one through the seam and the knot lines (the equator, the
 //!   quarter meridians) gives no doubled or lost hit;
 //! - a line tangent to the exact rational cylinder gives one tangent at the touching point,
-//!   and so does a big circle grazing it on the edge of its extent (PT45c);
+//!   and so does a big circle grazing it on the edge of its extent (PT45c), and an arc
+//!   tangent to it in the plane of its bottom edge, whichever way its feet round across
+//!   that edge (PF2008);
 //! - a line along a ruling of a bilinear patch gives one overlap over the ruling;
 //! - a line along a straight span of a patch's boundary overlaps it with no search, rational
 //!   or not; one off the boundary, or a boundary outside the face's extent, is no overlap;
@@ -298,6 +300,65 @@ fn a_circle_grazing_the_cylinder_on_its_edge_touches_it_once() {
             (p - want).length() <= 4.0 * (TOL * big).sqrt(),
             "{a} {big}: {p:?}"
         );
+    }
+}
+
+/// An arc in the plane of a cylinder's bottom edge, tangent to it there at order 2 (the
+/// section of a round meeting a traced wall along the wall's bottom edge, PF2008): one
+/// tangent touch, whichever way the arc's feet round across the extent's side `v = 0`. Moved
+/// a hair below the side, its feet lie past the extent by far less than the coincidence; they
+/// are on the side, so the run ends at the arc leaving the wall, not at the edge, and is no
+/// overlap.
+#[test]
+fn an_arc_touching_a_wall_along_its_bottom_edge_touches_it_once() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl: Surface = Cylinder::new(f, Length::from_mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.0, TAU, 3.0).unwrap();
+    let s = Surface::from(cyl.to_nurbs(&se).unwrap());
+    // A circle of radius `big` in the plane `z = h`, centred `1 + big` out at angle `a`: it
+    // touches the cylinder at (cos a, sin a, h) at order 2, inside the extent for `h >= 0`.
+    for a in [0.7, 2.0] {
+        for big in [5.0, 0.6] {
+            for h in [0.0, 1e-17, -1e-17, 1e-12, -1e-12, -1e-9] {
+                let (c, sn) = (fmath::cos(a), fmath::sin(a));
+                let out = Vec3::new(c, sn, 0.0);
+                let centre = Point3::new(0.0, 0.0, h) + out * (1.0 + big);
+                let frame = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), out * -1.0).unwrap();
+                let circle: Curve = Circle::new(frame, Length::from_mm(big), Sense::Forward)
+                    .unwrap()
+                    .into();
+                // The touch is at angle 0; the extent runs past it either way.
+                let ce = Extent1d::new(-0.3, 0.2).unwrap();
+                let got = points(&hits(&circle, &ce, &s, &se).unwrap());
+                assert_eq!(got.len(), 1, "{a} {big} {h}: {got:?}");
+                let (_, p, contact) = got[0];
+                assert_eq!(contact, Contact::Tangent, "{a} {big} {h}");
+                let want = Point3::new(c, sn, h);
+                // A tangent's place along the curve is good to sqrt(tol r).
+                assert!(
+                    (p - want).length() <= 4.0 * (TOL * big).sqrt(),
+                    "{a} {big} {h}: {p:?}"
+                );
+            }
+            // A tolerance and more below the side, it misses the wall.
+            let (c, sn) = (fmath::cos(a), fmath::sin(a));
+            let out = Vec3::new(c, sn, 0.0);
+            let centre = Point3::new(0.0, 0.0, -3.0 * TOL) + out * (1.0 + big);
+            let frame = Frame::new(centre, Vec3::new(0.0, 0.0, 1.0), out * -1.0).unwrap();
+            let circle: Curve = Circle::new(frame, Length::from_mm(big), Sense::Forward)
+                .unwrap()
+                .into();
+            let ce = Extent1d::new(-0.3, 0.2).unwrap();
+            let got = hits(&circle, &ce, &s, &se).unwrap();
+            assert!(got.is_empty(), "{a} {big} below: {got:?}");
+        }
     }
 }
 
