@@ -976,7 +976,7 @@ fillets/24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#0 extrude built
 fillets/24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#1 extrude built pin=built
 fillets/24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#2 boolean_tagged built pin=built
 fillets/24512-round-disc-rim-ends-where-a-wall-leaves-it-inwards#5 blend_dropping built pin=built
-fillets/24512-round-end-misses-tangency-by-1e-4-rad check-fails #5 blend_dropping CurveShape:Radius,TrimShape:Sharp rig=none
+fillets/24512-round-end-misses-tangency-by-1e-4-rad built truth rig=none
 fillets/24512-round-end-misses-tangency-by-1e-4-rad#0 extrude built pin=built
 fillets/24512-round-end-misses-tangency-by-1e-4-rad#1 extrude built pin=built
 fillets/24512-round-end-misses-tangency-by-1e-4-rad#2 boolean_tagged built pin=built

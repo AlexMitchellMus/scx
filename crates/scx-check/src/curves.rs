@@ -36,7 +36,7 @@
 use std::sync::Arc;
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape};
-use scx_curve::{Curve, PropertyError, ShapeCheck, ShapeVerdict};
+use scx_curve::{Curve, PropertyError, ShapeCheck, ShapeTest, ShapeVerdict};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_nurbs::NurbsCurve;
@@ -44,12 +44,19 @@ use scx_nurbs::NurbsCurve;
 use crate::error::CheckError;
 use crate::findings::{Finding, ShapeOpen, Undecided};
 use crate::gaps::Found;
+use crate::knee::{self, Knee};
 use crate::trims::faces_tangent;
 
 /// The shape answers of the body's NURBS edge curves, by edge order, the edges sharing what
 /// is left of `budget`.
-pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found, CheckError> {
-    run_on(body, None, false, budget, stop)
+/// Each test 14 failure passed over as a true knee is pushed to `knees` ([`crate::knee`]).
+pub(crate) fn run(
+    body: &Brep,
+    knees: &mut Vec<Knee>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
+    run_on(body, None, false, knees, budget, stop)
 }
 
 /// [`run`] on the edges `only` (all where `None`); with `every`, each proved failure is a
@@ -59,6 +66,7 @@ pub(crate) fn run_on(
     body: &Brep,
     only: Option<&[EdgeId]>,
     every: bool,
+    knees: &mut Vec<Knee>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -107,13 +115,14 @@ pub(crate) fn run_on(
         };
         if every {
             match check.failures(&mut sub, stop) {
-                Ok(all) => out
-                    .list
-                    .extend(all.into_iter().map(|(test, at)| Finding::CurveShape {
-                        edge: id,
-                        test,
-                        at,
-                    })),
+                Ok(all) => {
+                    for (test, at) in all {
+                        match knee_at(edge, test, at) {
+                            Some(k) => knees.push(k),
+                            None => out.list.push(Finding::CurveShape { edge: id, test, at }),
+                        }
+                    }
+                }
                 Err(PropertyError::Stopped) => return Err(CheckError::Cancelled),
                 Err(PropertyError::Exhausted(_)) => out.undecided.push(Undecided::CurveShape {
                     edge: id,
@@ -127,7 +136,21 @@ pub(crate) fn run_on(
             let _ = budget.charge(sub.used().min(share));
             continue;
         }
-        match check.run(&mut sub, stop) {
+        // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
+        // crossing's own knee is passed over (PF2147); asked only of a failure
+        let mut passed = Vec::new();
+        let mut pass = |test: ShapeTest, at: f64| match knee_at(edge, test, at) {
+            Some(k) => {
+                passed.push(k);
+                true
+            }
+            None => false,
+        };
+        let verdict = check.run_passing(&mut pass, &mut sub, stop);
+        if matches!(verdict, Ok(ShapeVerdict::Passes)) {
+            knees.extend(passed);
+        }
+        match verdict {
             Ok(ShapeVerdict::Passes) => {}
             Ok(ShapeVerdict::Fails { test, at }) => {
                 out.list.push(Finding::CurveShape { edge: id, test, at });
@@ -152,6 +175,26 @@ pub(crate) fn run_on(
         let _ = budget.charge(sub.used().min(share));
     }
     Ok(out)
+}
+
+/// The true knee ([`crate::knee`]) a test 14 failure of `edge`'s curve at `at` is, if it is
+/// one; `None` for any other test.
+fn knee_at(edge: Edge<'_>, test: ShapeTest, at: f64) -> Option<Knee> {
+    if test != ShapeTest::Radius {
+        return None;
+    }
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return None;
+    };
+    let (reading, at) = knee::least_radius(curve, at)?;
+    let radius = knee::true_knee(edge, at, reading)?;
+    Some(Knee {
+        edge: edge.id(),
+        face: None,
+        at,
+        reading,
+        radius,
+    })
 }
 
 /// The ends of the smallest run of whole spans of `curve` that holds `interval`: the greatest

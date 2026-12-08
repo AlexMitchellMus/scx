@@ -41,6 +41,7 @@ mod stage6;
 mod support;
 mod tangent;
 mod touch;
+mod twin_edges;
 mod vertex_ball;
 mod whole;
 mod wire_operands;

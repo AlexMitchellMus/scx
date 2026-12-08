@@ -51,6 +51,7 @@ mod pf1793;
 mod pf48_49;
 mod pf983;
 mod pm14_boolean;
+mod pocket_corner_hole;
 mod pocket_on_cutter;
 mod pole_ball_union;
 mod pole_on_rims;
