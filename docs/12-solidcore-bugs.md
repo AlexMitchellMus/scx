@@ -226,6 +226,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`cone-wall-round-curves-fail-check`](#cone-wall-round-curves-fail-check): a round along a cone's ruling whose rail leaves the cone is built at the right volume but fails the pin's own check.
 - [`meridian-crossing-turned-into-a-folded-surface`](#meridian-crossing-turned-into-a-folded-surface): an edge turned about an axis whose distance and height together come back to an earlier pair is swept into a surface that passes through itself.
 - [`g2-block-shell-inside-its-curvature-refused`](#g2-block-shell-inside-its-curvature-refused): a convex block rounded G2 and r1 along its top, shelled inward by less than its least radius of curvature, is refused `Collapses`.
+- [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
 
@@ -1886,6 +1887,15 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `drafted-spline-wall-ruled-past-its-fold`
+
+**A cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.** The G1 L-step profile (lines from (-10,-8) to (5,-8), a cubic (5,-8), (7,-8), (5+30/sqrt 241, 8-8/sqrt 241), (5,8) tangent to both lines, then (5,8) to (-10,12) to (-10,-8)), drafted 0.05 rad inward over 12 under the tangent corner rule (PF2046, ledger-blend-70's probe). The cubic's least radius of curvature is 0.3826 at t = 0.006 (and 0.401 at its end): its drafted wall folds from height 0.3826 / tan 0.05 = 7.65.
+- The truth: the section at height h is the region eroded by h tan 0.05; past 7.65 a swallowtail of the cubic's offset is cut off, and the wall is the drafted wall trimmed at the ridge where it meets itself (then the line's plane).
+- The pin (303f928276): the tangent rule with a cubic takes the offset route: `create_trimmed_offsets` trims the swallowtail from the top offset only, and each profile curve is ruled to its trimmed top piece. Away from the trim that ruled surface is the drafted wall exactly (a draft wall is ruled along `n(t) tan a + z`); near the trim it runs to the cut top, so it is off the true wall below the top. Not measured; read from the code.
+- scx: refuses `Folds` (the drafted wall's fold check), ruled 12-08 (coordinator); the true trimmed solid is PF2050 (tier L).
+
+Evidence: research 88, "ledger-taper-1 slice 2 as built". Current pin, by reading.
 
 ### `oblique-g2-corner-weight`
 

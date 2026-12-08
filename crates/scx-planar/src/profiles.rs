@@ -547,12 +547,12 @@ pub(crate) struct Made {
 
 /// Times a restored cubic is halved at most to bring each part's tangent within an open
 /// half turn.
-const HALVINGS: u32 = 4;
+pub(crate) const HALVINGS: u32 = 4;
 
 /// `seg` into `out`, a cubic whose tangent turns a half turn or more (a span leaving
 /// square to its chord at both ends, as a fitted spline's often does) halved until each
 /// part turns less, as a [`Region`] takes it.
-fn halves(seg: Segment, depth: u32, out: &mut Vec<Segment>) {
+pub(crate) fn halves(seg: Segment, depth: u32, out: &mut Vec<Segment>) {
     match seg {
         Segment::Cubic { start, c1, c2, end }
             if depth > 0 && !crate::general::cubic_turns_less_than_half(&seg) =>

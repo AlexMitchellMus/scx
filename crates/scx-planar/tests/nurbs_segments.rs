@@ -195,3 +195,48 @@ fn refusals() {
         Err(NurbsSegmentsError::Degree { degree: 10 })
     );
 }
+
+/// A single cubic span whose tangent turns a half turn (a U-turn drawn as one cubic, PF2038):
+/// the pin takes it as one curve; a `Region` takes a general segment only turning less, so
+/// `nurbs_segments` halves it into two cubics of the same curve, and the D it closes with a
+/// line is a region of the exact area: `x = 30 t (1 - t)`, `y' = 60 t (1 - t)`, so
+/// `∮ x dy = 1800 ∫ t² (1 - t)² dt = 60`. The raw cubic is refused by name, as before.
+#[test]
+fn a_cubic_span_turning_a_half_turn_is_halved_into_a_region() {
+    let pts = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let c = curve(3, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &pts, None);
+    let segs = nurbs_segments(&c).unwrap();
+    assert_eq!(segs.len(), 2);
+    same_along(&c, &segs, &[0.0, 0.5, 1.0], 1e-12);
+    assert_eq!(segs[1].start(), segs[0].end());
+    let res = scx_num::units::Resolution::default();
+    let mut outer = segs.clone();
+    outer.push(Segment::line(Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)));
+    let r = scx_planar::Region::new(outer, vec![], res).unwrap();
+    assert!((r.area() - 60.0).abs() <= 1e-12, "{}", r.area());
+    let raw = Segment::cubic(
+        Point2::new(0.0, 0.0),
+        Point2::new(10.0, 0.0),
+        Point2::new(10.0, 10.0),
+        Point2::new(0.0, 10.0),
+    );
+    let e = scx_planar::Region::new(
+        vec![
+            raw,
+            Segment::line(Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)),
+        ],
+        vec![],
+        res,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            scx_planar::PlanarError::Degenerate {
+                why: scx_planar::Degenerate::Turns,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
