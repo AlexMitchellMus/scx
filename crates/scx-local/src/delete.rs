@@ -2905,8 +2905,9 @@ fn close(
             }
             let e = DeleteUnsupported::NeighbourCount { faces: f, count };
             if count == 1 {
-                // One neighbour round a sphere's whole turn (a ball's flat): the pin's
-                // extended-surface rebuild runs it on to its pole ([`extended::pole`]).
+                // One neighbour round a sphere's whole turn (a ball's flat), or a cone's
+                // narrowing toward the gap: the pin's extended-surface rebuild runs it on to its
+                // pole or apex ([`extended::pole`]).
                 if let Some(reach) = extended::pole(work, c, plan, cx)? {
                     return Ok(reach);
                 }

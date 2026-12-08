@@ -77,7 +77,7 @@ use scx_brep::op::{Cx, Done, Outcome, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord,
     FinishCause, LineageError, LoopRecord, Origin, Refusal, TableFull, UseGeom, VertexId,
-    VertexRecord, between_samples, undecided,
+    VertexRecord, between_samples, undecided, within_reach,
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
@@ -8605,7 +8605,9 @@ impl Insert<'_> {
     ///
     /// A pair is read only where its boxes leave room for a sample inside (the pin's prune,
     /// `band_reach_bound`, #16645, with the pin's margin `100 tol + apart`):
-    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A rail read at samples that
+    /// [`crate::touch::band_clear`] on [`crate::touch::band_width_bound`], exact. A band whose
+    /// rail is a line is then read in closed form ([`crate::touch::straight_band_clear`], row
+    /// `PF2286`): a pair it proves clear is not sampled. A rail read at samples that
     /// passes owes [`Owed::RailBand`] (row `PF1940`): recorded at its first vertex, as
     /// [`Owed::RailMeetings`] is.
     ///
@@ -8724,6 +8726,10 @@ impl Insert<'_> {
                         if let Some(wide) = crate::touch::band_width_bound(rb, &run)
                             && crate::touch::band_clear(ra, rb, &run, wide, apart, margin)
                         {
+                            continue;
+                        }
+                        // (PF2286) a straight band's rail: the closed form, no samples owed
+                        if crate::touch::straight_band_clear(ra, rb, &run, tol) {
                             continue;
                         }
                         let inside =
@@ -11231,7 +11237,13 @@ impl Insert<'_> {
                 }
                 let joined = self.joined.contains(&edge);
                 let reach = if joined { self.res.xsect() } else { zone };
-                match between_samples(face.surface(), pc, curve, *interval, zone, reach) {
+                // an edge that is not joined reads only whether it is within the reach
+                let between = if joined {
+                    between_samples(face.surface(), pc, curve, *interval, zone, reach)
+                } else {
+                    within_reach(face.surface(), pc, curve, *interval, zone, reach)
+                };
+                match between {
                     Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
                     // only splines come here
                     Between::Exact | Between::Within(_) | Between::NotHere => {}
