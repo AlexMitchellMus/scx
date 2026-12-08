@@ -1,0 +1,36 @@
+{
+  "area": "pin_tests",
+  "bodies": {
+    "b0": {
+      "keeping_splines": false,
+      "trusted": true
+    },
+    "b1": {
+      "keeping_splines": false,
+      "trusted": true
+    }
+  },
+  "calls": [
+    {
+      "inputs": [
+        "b0",
+        "b1"
+      ],
+      "op": "union_all",
+      "outputs": [
+        "b2"
+      ],
+      "params": {}
+    }
+  ],
+  "case": "pt-0a378ffbda702380",
+  "expected": {},
+  "from_pin_test": [
+    "solidcore-ops/tests/bead.rs::a_toe_across_a_split_curved_face_runs_on_onto_the_next_piece"
+  ],
+  "records": "bodies/bd8b53036a300c4a.bodies.json.gz",
+  "sources": [
+    "solidcore pin ba1011fe0d tests"
+  ],
+  "what": "the input and op call of a pin test of solidcore-ops, captured as the test ran (scx-pin-capture)"
+}
