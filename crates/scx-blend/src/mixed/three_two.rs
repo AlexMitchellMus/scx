@@ -75,9 +75,20 @@
 //! against the round halfway down that rib and the patch folded; on the pin's plane it
 //! does not (pt-72731fcb, pt-7985d500, the pin's own bodies checked the same way). Where the
 //! patch still folds (the normal turns against a side's support along it,
-//! [`ThreeTwoStep::Folded`]) the corner is refused by name. Any other shape (a free-form `Eu`, rails
-//! that are not lines or circles on a plane `T`, a section with no exact Bezier form) is
-//! refused by name.
+//! [`ThreeTwoStep::Folded`]) the corner is refused by name.
+//!
+//! **A free-form `Eu` (`PF2004`).** A NURBS `Eu` (a traced meeting, such as a Bezier wall's
+//! with a floor) ends at `V`, so it is not its own continuation. As the pin's
+//! `calc_edge_on_extended_edge_with_surfaces`, the faces' surfaces' meeting is traced again
+//! through `V` ([`scx_ssi::general::intersect`], over each surface's uv ball about `V` holding
+//! both side rails' crossings, widened by its size and held to a bounded surface's own
+//! domain), and the one branch through `V` is the curve from then on: `fv0` and `fv2` are read
+//! along it, the side `fv2`-`fv0` is its piece and the side's pcurve on the side face its own
+//! (within the trace's certificate). Where no one branch passes through `V`, or the trace owes
+//! a retry, the corner is refused `mixed_3x2_unblended_not_line`; the pin's surface extension
+//! past a bounded domain (`extended_sides`) is not reached by any case here. Any other shape
+//! (rails that are not lines or circles on a plane `T`, a section with no exact Bezier form)
+//! is refused by name.
 
 use std::sync::Arc;
 
@@ -128,7 +139,8 @@ pub enum ThreeTwoStep {
         /// The vertex.
         vertex: VertexId,
     },
-    /// The unblended edge is neither a line nor a conic between two analytic faces.
+    /// The unblended edge is neither a line nor a conic between two analytic faces, nor a
+    /// NURBS curve whose faces' meeting traced through the vertex continues it (row `PF2004`).
     UnblendedNotLine {
         /// The unblended edge.
         edge: EdgeId,
@@ -168,6 +180,18 @@ pub enum ThreeTwoStep {
         /// The patch side.
         side: usize,
     },
+    /// The corner's two rounds fall in different passes of the mixed blend (row `BL11`):
+    /// another corner of the body sends it through the concave rounds' pass and then the
+    /// convex ones', so the concave round would be built alone first, cut by the convex
+    /// round's side face, and the convex round capped at the smooth vertex it then meets,
+    /// leaving the edge asked to be rounded sharp there (an arc of the concave round) where
+    /// the pin's one 3x2 corner rounds it to `Eu`'s extension. Refused before either pass
+    /// is drawn, until a second-pass 3x2 that re-trims the finished round is built (row
+    /// `PF2005`).
+    SplitAcrossPasses {
+        /// The two blended edges, as the plan lists them.
+        edges: [EdgeId; 2],
+    },
 }
 
 impl ThreeTwoStep {
@@ -185,6 +209,7 @@ impl ThreeTwoStep {
             Self::Section { .. } => "mixed_3x2_section",
             Self::Fill { .. } => "mixed_3x2_fill",
             Self::Folded { .. } => "mixed_3x2_folded",
+            Self::SplitAcrossPasses { .. } => "mixed_3x2_split_across_passes",
         }
     }
 }
@@ -256,7 +281,7 @@ pub(crate) fn corner(
         .vertex(v)
         .ok_or_else(|| refuse(ThreeTwoStep::NotThreeTwo { vertex: v }))?
         .point();
-    let un = unblended(body, eu, vp, tol)?;
+    let mut un = unblended(body, eu, vp, tol)?;
     let eu_faces = un.faces;
 
     // the common plane face and each round's side face
@@ -350,10 +375,16 @@ pub(crate) fn corner(
         }
     } else {
         {
+            let mut ps = [vp; 2];
+            for (slot, (r, other)) in ps.iter_mut().zip(rounds.iter().zip([s1, s0])) {
+                *slot = across_side(body, r, other, vp, res, budget, stop)?.ok_or_else(missed)?;
+            }
+            if un.free {
+                un = un.continued(body, eu, vp, ps, tol, res, budget, stop)?;
+            }
             let mut out = [(vp, 0.0, false); 2];
-            for (slot, (r, other)) in out.iter_mut().zip(rounds.iter().zip([s1, s0])) {
-                let p = across_side(body, r, other, vp, res, budget, stop)?.ok_or_else(missed)?;
-                *slot = un.along(p, vp, tol).ok_or_else(missed)?;
+            for (slot, p) in out.iter_mut().zip(ps) {
+                *slot = un.along(p, vp, tol, budget, stop).ok_or_else(missed)?;
             }
             out
         }
@@ -463,7 +494,7 @@ pub(crate) fn corner(
             seg: vec![vec![algebra::point(fv2, 1.0), algebra::point(fv0, 1.0)]],
         },
         None => un
-            .piece(fv2, fv0, tol)
+            .piece(fv2, fv0, tol, budget, stop)
             .ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?,
     };
     let side_p = Crv {
@@ -489,6 +520,14 @@ pub(crate) fn corner(
         .ok_or(CornerError::Faces)?
         .surface()
         .clone();
+    // the contact's pcurve on the side face: a traced continuation's own (row PF2004), else
+    // found in closed form
+    let on_support = if un.on.is_some() {
+        un.pcurve_on(re.side, fv2, fv0, tol, budget, stop)
+            .ok_or_else(|| refuse(ThreeTwoStep::NoRoom))?
+    } else {
+        pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?
+    };
     let on = [
         Some((
             Arc::new(re.surface.clone()),
@@ -499,10 +538,7 @@ pub(crate) fn corner(
             Arc::new(rc.surface.clone()),
             on_round(&curve_c, &rc.surface, on_c.clone(), unit, res)?,
         )),
-        Some((
-            Arc::new(support.clone()),
-            pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?,
-        )),
+        Some((Arc::new(support.clone()), on_support.clone())),
     ];
     let srf = pin_fill([&side_e, &side_p, &side_c, &side_l], on.clone()).map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
@@ -580,7 +616,7 @@ pub(crate) fn corner(
     let contact = Contact {
         face: re.side,
         on_corner: iso([1.0, 0.0], [1.0, 1.0])?,
-        on_face: pcurve_of(&curve_l, &support, unit, res).map_err(CornerError::Pcurve)?,
+        on_face: on_support,
         curve: curve_l,
         over: unit,
     };
@@ -792,6 +828,13 @@ struct Unblended {
     at_v: f64,
     far: f64,
     faces: [FaceId; 2],
+    /// Row `PF2004`: `curve` is `Eu`'s own (a traced or free-form curve), which ends at `V`;
+    /// its continuation past `V` is the faces' meeting traced there ([`Unblended::continued`]).
+    free: bool,
+    /// The continued curve's pcurves on `faces`, in their order, where it was traced (the
+    /// branch's own, within its certificate); `None` for a line or a conic, whose pcurves are
+    /// found in closed form.
+    on: Option<[Curve2; 2]>,
 }
 
 impl Unblended {
@@ -804,6 +847,153 @@ impl Unblended {
         let along = far - near;
         let len = along.length();
         Some((along * (1.0 / len), len))
+    }
+
+    /// Row `PF2004`: a free-form `Eu` continued past `V`, the pin's
+    /// `calc_edge_on_extended_edge` (the intersection of its faces' surfaces, recomputed by the
+    /// SSI): the branch of [`scx_ssi::general::intersect`] of the two faces' surfaces through
+    /// `V`, over each surface's uv box of the ball about `V` of twice the farther side rail's
+    /// crossing `ps` ([`scx_ssi::general::ball_box`]), held to a
+    /// bounded surface's own domain. The branch is the curve from then on; `at_v` is `V` on
+    /// it, and `far` its end on `Eu`'s side (the way `Eu`'s own tangent at `V` points into the
+    /// edge), or `Eu`'s far end where that comes first. Refused
+    /// [`ThreeTwoStep::UnblendedNotLine`] where no one branch passes through `V`, where the
+    /// branch is square to `Eu` there, or where the trace owes a retry (nothing here carries
+    /// it to the operation).
+    #[allow(clippy::too_many_arguments)]
+    fn continued(
+        self,
+        body: &Brep,
+        eu: EdgeId,
+        vp: Point3,
+        ps: [Point3; 2],
+        tol: f64,
+        res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, CornerError> {
+        let bad = || refuse(ThreeTwoStep::UnblendedNotLine { edge: eu });
+        let surf = |e: SurfaceError| match e {
+            SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
+            SurfaceError::Stopped => CornerError::Stopped,
+            _ => bad(),
+        };
+        let [fa, fb] = self.faces;
+        let (sa, sb) = (
+            surface(body, fa).ok_or(CornerError::Faces)?,
+            surface(body, fb).ok_or(CornerError::Faces)?,
+        );
+        // the ball about V holding both crossings, widened by its own size
+        let reach = 2.0 * ps.iter().map(|p| (*p - vp).length()).fold(0.0, f64::max);
+        let window = |s: &Surface, budget: &mut Budget| -> Result<Extent2d, CornerError> {
+            let uv = s
+                .invert(vp, None, None, budget, stop)
+                .map_err(surf)?
+                .into_foot()
+                .at;
+            let ball = scx_ssi::general::ball_box(s, uv, reach).ok_or_else(bad)?;
+            let (mut lo, mut hi) = (ball.min(), ball.max());
+            // held to a bounded surface's own domain: the pin extends the surface past it
+            // (`extended_sides`), which nothing here does yet, so a branch cut short there
+            // misses a crossing and is refused by it
+            let d = s.domain();
+            for (k, dir) in [d.u, d.v].into_iter().enumerate() {
+                if let scx_num::domain::ParamDomain::Bounded(e) = dir {
+                    let (l, h) = if k == 0 {
+                        (&mut lo.x, &mut hi.x)
+                    } else {
+                        (&mut lo.y, &mut hi.y)
+                    };
+                    *l = l.max(e.min());
+                    *h = h.min(e.max());
+                }
+            }
+            Extent2d::from_corners(lo, hi).ok_or_else(bad)
+        };
+        let (wa, wb) = (window(sa, budget)?, window(sb, budget)?);
+        let traced = scx_ssi::general::intersect(
+            sa,
+            &wa,
+            sb,
+            &wb,
+            [Accuracy::ZERO; 2],
+            res,
+            res.approx(),
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
+            scx_ssi::SsiError::Budget(x) => CornerError::Exhausted(x),
+            scx_ssi::SsiError::Stopped => CornerError::Stopped,
+            _ => bad(),
+        })?;
+        if traced.owed.is_some() {
+            return Err(bad());
+        }
+        // the one branch through V
+        let mut on = |c: &Curve, p: Point3| -> Option<f64> {
+            let foot = *c.invert_within(p, None, budget, stop).ok()?.foot();
+            (foot.distance <= tol).then_some(foot.at)
+        };
+        let mut through = Vec::new();
+        for b in &traced.branches {
+            if let Some(t) = on(&Curve::Nurbs(Arc::clone(&b.curve)), vp) {
+                through.push((b, t));
+            }
+        }
+        let [(branch, at_v)] = through[..] else {
+            return Err(bad());
+        };
+        let dom = branch.curve.domain();
+        let bc = Curve::Nurbs(Arc::clone(&branch.curve));
+        // the branch's end on Eu's side: the way it leaves V along Eu's own tangent into the
+        // edge there
+        let approach = if self.far >= self.at_v {
+            scx_nurbs::Approach::Above
+        } else {
+            scx_nurbs::Approach::Below
+        };
+        let into = self.curve.jet::<1>(self.at_v, approach).d[0] * (self.far - self.at_v).signum();
+        let along = bc.jet::<1>(at_v, scx_nurbs::Approach::Above).d[0];
+        let end = match into.dot(along) {
+            d if d > 0.0 => dom.max(),
+            d if d < 0.0 => dom.min(),
+            _ => return Err(bad()),
+        };
+        // Eu's own far end where it comes first
+        let far = on(&bc, self.curve.point(self.far))
+            .filter(|t| (t - at_v) * (end - at_v) > 0.0)
+            .unwrap_or(end);
+        Ok(Self {
+            curve: bc,
+            at_v,
+            far,
+            faces: self.faces,
+            free: false,
+            on: Some(branch.pcurves.clone()),
+        })
+    }
+
+    /// The traced continuation's pcurve on `face` (one of `faces`) over its piece from `from`
+    /// to `to` ([`Unblended::piece`]), on that piece's `[0, 1]` from `from` ([`unit_from`]);
+    /// `None` where it was not traced, `face` is not one of `Eu`'s, or an end is off the curve.
+    fn pcurve_on(
+        &self,
+        face: FaceId,
+        from: Point3,
+        to: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Curve2> {
+        let k = self.faces.iter().position(|&f| f == face)?;
+        let pc = self.on.as_ref()?.get(k)?;
+        let mut at = |p: Point3| -> Option<f64> {
+            let foot = *self.curve.invert_within(p, None, budget, stop).ok()?.foot();
+            (foot.distance <= tol).then_some(foot.at)
+        };
+        let (a, b) = (at(from)?, at(to)?);
+        unit_from(pc, &self.curve, Extent1d::new(a.min(b), a.max(b))?, from)
     }
 
     /// `t` on a closed conic taken to the turn nearest `V`'s parameter.
@@ -819,8 +1009,15 @@ impl Unblended {
 
     /// `p` on `Eu`'s curve (within `tol`): `p`, its signed distance from `vp` along `Eu`
     /// (into the edge positive) and whether it lies on the edge, off both its ends.
-    fn along(&self, p: Point3, vp: Point3, tol: f64) -> Option<(Point3, f64, bool)> {
-        let foot = *self.curve.invert(p, None).ok()?.foot();
+    fn along(
+        &self,
+        p: Point3,
+        vp: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<(Point3, f64, bool)> {
+        let foot = *self.curve.invert_within(p, None, budget, stop).ok()?.foot();
         if foot.distance.is_nan() || foot.distance > tol {
             return None;
         }
@@ -836,9 +1033,16 @@ impl Unblended {
 
     /// The exact pieces of `Eu`'s curve continued from `from` to `to` (each on it), ends
     /// `from` and `to` to the bit.
-    fn piece(&self, from: Point3, to: Point3, tol: f64) -> Option<Crv> {
-        let at = |p: Point3| -> Option<f64> {
-            let foot = *self.curve.invert(p, None).ok()?.foot();
+    fn piece(
+        &self,
+        from: Point3,
+        to: Point3,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Option<Crv> {
+        let mut at = |p: Point3| -> Option<f64> {
+            let foot = *self.curve.invert_within(p, None, budget, stop).ok()?.foot();
             (foot.distance <= tol).then(|| self.unwrapped(foot.at))
         };
         let (a, b) = (at(from)?, at(to)?);
@@ -880,12 +1084,18 @@ fn unblended(body: &Brep, eu: EdgeId, vp: Point3, tol: f64) -> Result<Unblended,
             )
         )
     };
-    match curve {
-        Curve::Line(_) => {}
+    // a line or a conic between analytic faces is its own continuation; any other curve is
+    // continued by the faces' meeting past `V` (row `PF2004`), on faces with surfaces
+    let free = match curve {
+        Curve::Line(_) => false,
         Curve::Circle(_) | Curve::Ellipse(_) | Curve::Parabola(_) | Curve::Hyperbola(_)
-            if analytic(a) && analytic(b) => {}
+            if analytic(a) && analytic(b) =>
+        {
+            false
+        }
+        Curve::Nurbs(_) if surface(body, a).is_some() && surface(body, b).is_some() => true,
         _ => return Err(bad),
-    }
+    };
     let (t0, t1) = (interval.min(), interval.max());
     let (p0, p1) = (curve.point(t0), curve.point(t1));
     let ((near, at_v), (far, t_far)) = if (p0 - vp).length() <= (p1 - vp).length() {
@@ -902,6 +1112,8 @@ fn unblended(body: &Brep, eu: EdgeId, vp: Point3, tol: f64) -> Result<Unblended,
         at_v,
         far: t_far,
         faces: [a, b],
+        free,
+        on: None,
     })
 }
 
@@ -1395,17 +1607,25 @@ mod tests {
             at_v: -3.0,
             far: -2.0,
             faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+            free: false,
+            on: None,
         };
         let tol = 1e-9;
         let vp = curve.point(-3.0);
         let past = curve.point(3.0);
         let on = curve.point(-2.5);
-        let (_, s, inside) = un.along(past, vp, tol).expect("past");
+        let (_, s, inside) = un
+            .along(past, vp, tol, &mut Budget::unlimited(), &Stop::new())
+            .expect("past");
         assert!(!inside && s < 0.0, "{s}");
-        let (_, s, inside) = un.along(on, vp, tol).expect("on");
+        let (_, s, inside) = un
+            .along(on, vp, tol, &mut Budget::unlimited(), &Stop::new())
+            .expect("on");
         assert!(inside && s > 0.0, "{s}");
         assert!(un.line().is_none());
-        let piece = un.piece(past, on, tol).expect("piece");
+        let piece = un
+            .piece(past, on, tol, &mut Budget::unlimited(), &Stop::new())
+            .expect("piece");
         let ends = [0.0, 1.0].map(|t| algebra::project(algebra::eval(&piece, t).expect("end")));
         assert_eq!(ends, [past, on]);
         // the piece runs through V, not the long way round

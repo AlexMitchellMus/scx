@@ -302,8 +302,35 @@ pub fn replace_faces(
         }
         None => done,
     };
+    // perf: the uv loops of each curved face of one loop met again are read once more here
+    // (loops_hold reads them again below), and a face found crossing itself pays the
+    // meetings of each pair of its edges and one section.
+    let (done, _) = themselves_resolved(done, &touched, cx)?;
     loops_hold(&done.body, &touched)?;
     Ok(done)
+}
+
+/// `done` with each curved face of one loop among `touched` whose loop crosses itself (a
+/// boss's wall whose foot rises past its own top rim, PF1998) rebuilt with the lens cut off by
+/// its walls' meet ([`crate::crossing::resolve_loops_crossing_themselves`]), and the faces so
+/// found but of a kind not rebuilt, left as they were. The pin's local operation resolves a
+/// face of one loop crossing itself whatever moved its faces (a face replaced, drafted or
+/// offset: `resolve_crossing_loops_of_face`'s one-loop arm).
+pub(crate) fn themselves_resolved(
+    done: Done<Replaced>,
+    touched: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, Vec<FaceId>), LocalError> {
+    let (made, left) = crate::crossing::resolve_loops_crossing_themselves(&done.body, touched, cx)?;
+    let done = match made {
+        Some(r) => {
+            let changes = done.changes.then(r.changes, &r.body, |o| o);
+            let work = done.report.work.saturating_add(r.report.work);
+            Done::new(r.body, changes, Report::empty(work))
+        }
+        None => done,
+    };
+    Ok((done, left))
 }
 
 /// [`replace_faces`] (with `given` edges, [`replace_faces_given`]) for an offset, whose result
@@ -384,7 +411,7 @@ pub fn replace_faces_opened(
         Offsetting::Faces => (BTreeSet::new(), Pinches::Part),
         Offsetting::Body { open } => (open.clone(), Pinches::Kept),
     };
-    replace_judged(
+    let (done, touched) = replace_judged(
         body,
         with,
         (given, images),
@@ -392,8 +419,21 @@ pub fn replace_faces_opened(
         Finish::Crossing,
         opening,
         cx,
-    )
-    .map(|(done, _)| done)
+    )?;
+    if !matches!(offsetting, Offsetting::Faces) {
+        return Ok(done);
+    }
+    // The pin's local operation: a curved face of one loop whose loop crosses itself at two
+    // crossings (let through by `replace_core`) is rebuilt as by `replace_faces`; one of a
+    // kind not rebuilt is refused as before, now after the finish.
+    // perf: the uv loops of each curved face of one loop met again are read (PF1998's read
+    // on replace_faces' route), and a face found crossing itself pays the meetings of each
+    // pair of its edges and one section.
+    let (done, left) = themselves_resolved(done, &touched, cx)?;
+    match left.first() {
+        Some(&face) => Err(ReplaceRefusal::LoopCrossesItself { face }.into()),
+        None => Ok(done),
+    }
 }
 
 /// The public replacements, with the faces whose loops were met again: no loop check here,
@@ -650,7 +690,7 @@ pub(crate) fn replace_open(
     // (the pin's `clear_sphere_poles`); the placement is kept.
     let placed = crate::seams::poles::clear(body, with, &replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = match crate::seams::clear(body, &replaced, cx) {
+    let (done, touched) = match crate::seams::clear(body, with, &replaced, cx) {
         None => replace_parting(body, with, &mut known, cx)?,
         Some(cleared) => {
             let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
@@ -1098,14 +1138,27 @@ fn replace_core(
     // traced rim run on round its cylinder past the wall's moved floor, winds a whole turn).
     // perf: the meetings of each pair of edges of each replaced curved face of one loop, per
     // offset (PF1888).
+    // The pin's local operation (an offset of faces, `Pinches::Part`) goes on with a loop
+    // crossing itself at exactly two crossings, the kind `crossing::itself` rebuilds after the
+    // finish (`replace_faces_opened`), as `replace_faces` does.
     if known.finish == Finish::Crossing {
+        let local = known.pinches == Pinches::Part;
         for &f in faces.iter().chain(&capping) {
             let Some(face) = draft.face(f) else {
                 continue;
             };
-            if face.loops().len() == 1
-                && crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
-            {
+            if face.loops().len() != 1 {
+                continue;
+            }
+            let crosses = if local {
+                !matches!(
+                    crate::crossing::draft_loop_crossings(face, res, &mut budget, cx.stop)?,
+                    0 | 2
+                )
+            } else {
+                crate::crossing::draft_loop_crosses_itself(face, res, &mut budget, cx.stop)?
+            };
+            if crosses {
                 return Err(ReplaceRefusal::LoopCrossesItself { face: f }.into());
             }
         }
@@ -1342,6 +1395,30 @@ pub(crate) fn judge_loops(
         }
     }
     Ok(())
+}
+
+/// Whether curved face `f` of one loop is found by [`judge_loops`]' reading of its uv loop to
+/// cross or touch itself: its uv segments crossing within the loop, or, where they cannot be
+/// read, their boxes near each other within it.
+pub(crate) fn uv_loop_crosses_itself(made: &Brep, f: FaceId) -> bool {
+    let Some(face) = made.face(f) else {
+        return false;
+    };
+    if matches!(face.surface(), Surface::Plane(_)) || face.loops().len() != 1 {
+        return false;
+    }
+    let zone = made.resolution().zone().mm();
+    let Some(mut loops) = uv_loops(face, zone) else {
+        return matches!(uv_boxes_apart(face, zone), BoxVerdict::NearItself);
+    };
+    if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
+        return false;
+    }
+    let outer = loops.remove(0);
+    matches!(
+        Region::new(outer, loops, made.resolution()),
+        Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b }) if a.in_loop == b.in_loop
+    )
 }
 
 /// Whether plane face `f` still bounds a region where its loops pass a vertex more than once,
@@ -1676,6 +1753,58 @@ impl Work<'_, '_> {
         let inv = s.invert(p, None, None, self.budget, self.stop)?;
         let f = inv.foot();
         Ok((f.at, f.distance))
+    }
+
+    /// Whether a new edge's run `new` at its start agrees with the old edge's run `old` at its
+    /// start, read against the edge's two faces: each run's sign against the cross of the faces'
+    /// normals there (the old surfaces at the old point, the new at the new; the new surfaces are
+    /// oriented as the old, [`Self::orient`]). `None` where the faces are not two distinct ones,
+    /// a normal is not read, the normals are within [`SQUARE`] of parallel (the faces touch
+    /// there), or either run is within [`SQUARE`] of square to the cross: the runs are then
+    /// compared alone.
+    fn run_against_faces(
+        &mut self,
+        faces: &[FaceId],
+        (old_p, old_dir): (Point3, Vec3),
+        (new_p, new_dir): (Point3, Vec3),
+    ) -> Result<Option<bool>, LocalError> {
+        let &[a, b] = faces else {
+            return Ok(None);
+        };
+        if a == b {
+            return Ok(None);
+        }
+        let olds = [a, b].map(|f| self.body.face(f).map(|x| x.surface().clone()));
+        let [Some(oa), Some(ob)] = olds else {
+            return Ok(None);
+        };
+        let (na, nb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
+        let mut normals = |s: &Surface, p: Point3| -> Result<Option<Vec3>, LocalError> {
+            let (uv, _) = self.foot(s, p)?;
+            Ok(s.normal(uv, SIDES).map(scx_num::math::UnitVec3::as_vec))
+        };
+        let (Some(oa), Some(ob), Some(na), Some(nb)) = (
+            normals(&oa, old_p)?,
+            normals(&ob, old_p)?,
+            normals(&na, new_p)?,
+            normals(&nb, new_p)?,
+        ) else {
+            return Ok(None);
+        };
+        // The cross's own length is the sine between the (unit) normals: within `SQUARE` of
+        // parallel the faces touch there and the cross gives no direction.
+        let along = |run: Vec3, x: Vec3, y: Vec3| {
+            let c = x.cross(y);
+            if c.length() <= SQUARE * x.length() * y.length() {
+                return 0.0;
+            }
+            run.dot(c) / (run.length() * c.length())
+        };
+        let (o, n) = (along(old_dir, oa, ob), along(new_dir, na, nb));
+        if !(o.abs() > SQUARE && n.abs() > SQUARE) {
+            return Ok(None);
+        }
+        Ok(Some((o > 0.0) == (n > 0.0)))
     }
 
     /// The edge's two faces, the same face twice for a seam.
@@ -3456,7 +3585,19 @@ impl Work<'_, '_> {
                 dir = curve.jet::<1>(t, Approach::Above).d[0];
                 cos = dir.dot(old_dir) / (dir.length() * old_dir.length());
             }
-            let turn = if closed || cos.abs() > SQUARE || !cos.is_finite() {
+            // An open edge between two faces that cross there keeps its side of them: its run
+            // against `nA × nB` (the faces' new normals, oriented as the old ones) is the old
+            // run's against the old normals' cross. This holds however far the edge turns as
+            // its faces move (a lens's edge near its event turns past square to its old start,
+            // PF2011), where comparing the runs alone does not.
+            let by_faces = if closed {
+                None
+            } else {
+                self.run_against_faces(&faces, (old.point(old_ivl.min()), old_dir), (p0, dir))?
+            };
+            let turn = if let Some(same) = by_faces {
+                !same
+            } else if closed || cos.abs() > SQUARE || !cos.is_finite() {
                 dir.dot(old_dir) < 0.0
             } else {
                 // Square to the old run (a tangent meet's circle leaves its vertex across
@@ -3730,7 +3871,7 @@ fn nearest_piece(
 }
 
 /// A direction's working range over feet from `lo` to `hi`, grown by `m`.
-fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d> {
+pub(crate) fn range(d: ParamDomain, lo: f64, hi: f64, m: f64) -> Option<Extent1d> {
     match d {
         ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
         ParamDomain::Bounded(e) => Some(e),

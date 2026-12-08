@@ -747,7 +747,8 @@ impl InsertError {
                     CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
                         step:
                             crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
-                            | crate::mixed::ThreeTwoStep::Folded { .. },
+                            | crate::mixed::ThreeTwoStep::Folded { .. }
+                            | crate::mixed::ThreeTwoStep::SplitAcrossPasses { .. },
                     }),
                 ..
             } => ErrorKind::Unsupported,
@@ -4722,6 +4723,22 @@ fn passes(
             }
             p = crate::plan::plan(&at, &part, tolerance, budget, cx.stop)
                 .map_err(InsertError::Plan)?;
+        }
+        // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in
+        // different passes is refused before the first pass is drawn (decided from the
+        // routes, never after a pass)
+        if passes.is_empty()
+            && let Some((vertex, edges)) = routes.iter().find_map(|(v, r)| match r {
+                CornerRoute::ThreeTwo { edges } => Some((*v, *edges)),
+                _ => None,
+            })
+        {
+            return Err(InsertError::CornerSolve {
+                vertex,
+                cause: CornerError::Mixed(crate::mixed::MixedError::ThreeTwo {
+                    step: crate::mixed::ThreeTwoStep::SplitAcrossPasses { edges },
+                }),
+            });
         }
         let r = route(&at, &p, &part, opts);
         if let Some((vertex, _)) = r

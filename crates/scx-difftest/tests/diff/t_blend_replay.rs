@@ -4507,9 +4507,14 @@ fn on_curved_t(done: &Brep, at: &str, want: CornerVolume, off: &dyn Fn(Point3) -
         .collect();
     assert_eq!(sides.len(), 1, "{at}: one side on T");
     let (c, a, z) = sides[0];
-    let tangent = |c: &scx_curve::Curve, t: f64, a: f64, z: f64| {
-        let h = 1e-6 * (z - a);
-        let d = c.point((t + h).min(z)) - c.point((t - h).max(a));
+    // each curve's own derivative at its end, from inside its run
+    let tangent = |c: &scx_curve::Curve, t: f64, a: f64, _z: f64| {
+        let side = if t <= a {
+            scx_nurbs::Approach::Above
+        } else {
+            scx_nurbs::Approach::Below
+        };
+        let d = c.jet::<1>(t, side).d[0];
         d * (1.0 / d.length())
     };
     for t in [*a, *z] {
@@ -4557,6 +4562,159 @@ fn a_concave_nxn_corner_on_a_curved_face_takes_the_pins_route() {
         let done = curved_step(rr, k, 0.5).unwrap_or_else(|e| panic!("{rr} {k}: {e}"));
         let off = |p: Point3| ((p.x - (5.0 - rr)).hypot(p.y) - rr).abs();
         on_curved_t(&done, &format!("{rr} {k}"), want, &off);
+    }
+}
+
+/// The prism of the cubic Bezier wall from `(5, -5.5)` to `(5, 5.5)` with inner points
+/// `(5 + bulge, -2)`, `(5 + bulge, 2)`, closed by lines at `x = -6`, from `z = -6` to `6`.
+fn cubic_wall(bulge: f64) -> Brep {
+    let p = Point2::new;
+    let profile = vec![
+        Segment::line(p(-6.0, -5.5), p(5.0, -5.5)),
+        Segment::Cubic {
+            start: p(5.0, -5.5),
+            c1: p(5.0 + bulge, -2.0),
+            c2: p(5.0 + bulge, 2.0),
+            end: p(5.0, 5.5),
+        },
+        Segment::line(p(5.0, 5.5), p(-6.0, 5.5)),
+        Segment::line(p(-6.0, 5.5), p(-6.0, -5.5)),
+    ];
+    let doc = Document::default();
+    let region = Region::new(profile, vec![], doc.resolution()).unwrap();
+    scx_make::extrude(
+        &region,
+        &frame(0.0, 0.0, -6.0),
+        Span::new(mm(0.0), mm(12.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body
+}
+
+/// Row `PF2005`: `a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route`'s L-step on the
+/// cubic wall (bulge 0 a plane) with every edge rounded 0.5 but the step edge `K` (rounded
+/// `k`) and `Eu`, the wall's edge on the floor `z = 0` (through `(x, 2.796875, 0)`, the
+/// Bezier at `t = 0.75`). The vertex `V = (5, 1, 0)` is a 3x2 corner (`K` concave, the
+/// vertical edge `A` convex, `Eu` sharp), but the two-convex corners at `(0, 1, 5)` and
+/// `(0, 5, 0)` send the body through BL11's two passes, where `K` and `A` fall in different
+/// passes: built so, `A` was capped at `z = k` and the arc where `K`'s round meets the wall
+/// left sharp, where the pin's one 3x2 corner rounds `A` down to `Eu`'s line (`A`'s section
+/// over the last `k` of its length is the volume gap, `0.0537 k` against the gaps 0.0145
+/// to 0.066). Refused by name before either pass is drawn; the pin's volumes (its probe at
+/// 303f928276, 47 faces) are for the second-pass 3x2 that builds it (`PF2005` (b)).
+#[test]
+fn a_three_two_corner_split_across_the_mixed_passes_is_refused() {
+    // (the bulge, Eu's x at y = 2.796875, K, the pin's volume)
+    for (bulge, x, k, _pin) in [
+        (0.0, 5.0, 0.3, 893.800_148_347_889),
+        (0.0, 5.0, 1.0, 894.794_249_938_729),
+        (0.8, 5.45, 0.3, 929.899_459_803_214),
+        (0.8, 5.45, 1.0, 931.005_309_612_686),
+        (2.0, 6.125, 0.3, 983.856_380_627_576),
+        (2.0, 6.125, 1.0, 985.128_114_087_056),
+    ] {
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+            &cubic_wall(bulge),
+            BooleanOp::Intersect,
+        );
+        let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        let eu = edge_at(&b, [x, 2.796_875, 0.0]).ok().unwrap();
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let fs: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                e.id() != kk && e.id() != eu && !(fs.len() == 2 && fs[0] == fs[1])
+            })
+            .map(|e| e.id())
+            .collect();
+        let got = blend_body(
+            &b,
+            &[round(&rest, 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+        );
+        assert!(
+            matches!(
+                got,
+                Err(Ok(InsertError::CornerSolve {
+                    cause: scx_blend::CornerError::Mixed(scx_blend::MixedError::ThreeTwo {
+                        step: scx_blend::ThreeTwoStep::SplitAcrossPasses { .. },
+                    }),
+                    ..
+                }))
+            ),
+            "{bulge} {k}: {:?}",
+            got.map(|d| scx_volume(&d))
+        );
+    }
+}
+
+/// Row `PF1987`: the concave N x N corner on a NURBS `T`, a cubic Bezier wall from
+/// `(5, -5.5)` to `(5, 5.5)` with inner points `(5 + bulge, -2)`, `(5 + bulge, 2)` extruded
+/// along `z`, less the L-step as `curved_step`: the side interpolated in `T`'s own
+/// parameters, as the pin's `calc_rail_rail_interpolation_with_solvers` (its probe at
+/// 303f928276), composed with `T` exactly. It was refused `concave_nxn_faces`. The side's
+/// distance from `T` is to the wall's Bezier by Newton from 64 samples (`on_curved_t`). The
+/// bulge 2 with `K` 1.0 asserts scx's own volume (row `PF1716`, 1.16e-5 over the pin: the
+/// corner face's interior); `K` 1.0 takes the WR-300 cubic, as the pin does.
+#[test]
+fn a_concave_nxn_corner_on_a_nurbs_face_takes_the_pins_route() {
+    use CornerVolume::{Own, Pin};
+    let p = Point2::new;
+    // (the bulge, K, the volume)
+    for (bulge, k, want) in [
+        (0.8, 0.3, Pin(929.693_115_920_926)),
+        (0.8, 1.0, Pin(930.770_850_683_616)),
+        (2.0, 0.3, Pin(983.644_644_477_356)),
+        (
+            2.0,
+            1.0,
+            Own {
+                scx: 984.895_910_627,
+                pin: 984.884_482_061_615,
+            },
+        ),
+    ] {
+        let (c1, c2) = (p(5.0 + bulge, -2.0), p(5.0 + bulge, 2.0));
+        let side = cubic_wall(bulge);
+        let done = curved_side(&bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]), &side, k, 0.5)
+            .unwrap_or_else(|e| panic!("{bulge} {k}: {e}"));
+        let (b0, b3) = (p(5.0, -5.5), p(5.0, 5.5));
+        let bez = |t: f64| {
+            let s = 1.0 - t;
+            let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            let x = w[0] * b0.x + w[1] * c1.x + w[2] * c2.x + w[3] * b3.x;
+            let y = w[0] * b0.y + w[1] * c1.y + w[2] * c2.y + w[3] * b3.y;
+            let dx =
+                3.0 * (s * s * (c1.x - b0.x) + 2.0 * s * t * (c2.x - c1.x) + t * t * (b3.x - c2.x));
+            let dy =
+                3.0 * (s * s * (c1.y - b0.y) + 2.0 * s * t * (c2.y - c1.y) + t * t * (b3.y - c2.y));
+            (p(x, y), (dx, dy))
+        };
+        let off = |q: Point3| {
+            let at = p(q.x, q.y);
+            let mut t = (0..=64)
+                .map(|i| f64::from(i) / 64.0)
+                .min_by(|a, b| bez(*a).0.distance(at).total_cmp(&bez(*b).0.distance(at)))
+                .unwrap_or(0.5);
+            // Newton on (B(t) - q) . B'(t) = 0, the derivative by a central difference
+            let g = |t: f64| {
+                let (b, (dx, dy)) = bez(t);
+                (b.x - at.x) * dx + (b.y - at.y) * dy
+            };
+            for _ in 0..32 {
+                let h = 1e-7;
+                let d = (g(t + h) - g(t - h)) / (2.0 * h);
+                if d == 0.0 {
+                    break;
+                }
+                t = (t - g(t) / d).clamp(0.0, 1.0);
+            }
+            bez(t).0.distance(at)
+        };
+        on_curved_t(&done, &format!("nurbs {bulge} {k}"), want, &off);
     }
 }
 
@@ -4703,6 +4861,54 @@ fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
         assert!(
             (v - pin).abs() <= rel * pin,
             "{th} {ax}: {v} against the pin's {pin}"
+        );
+    }
+}
+
+/// Row `PF2004`: the 3x2 corner at `V = (x_A, 1, 0)` where `Eu`, the wall's meeting with
+/// the floor, is the cubic Bezier wall's traced curve (a NURBS fit that ends at `V`). The
+/// pin continues it past `V` by the faces' surfaces' intersection
+/// (`calc_edge_on_extended_edge_with_surfaces`, its `OnExtendEdge`); scx traces the same
+/// meeting through `V` ([`scx_ssi::general::intersect`]) and takes the side `fv2`-`fv0` and
+/// its pcurves from that branch. It was refused `mixed_3x2_unblended_not_line`. Only `K`
+/// (radius `k`) and `A` (0.5) are rounded; the pin's volumes are its probe's at 303f928276
+/// (12 faces each), and the plane wall (bulge 0, a line `Eu`) is the control.
+#[test]
+fn a_three_two_corner_on_a_free_form_unblended_edge_takes_the_pins_route() {
+    // (the bulge, A's x at y = 1, K, the pin's volume)
+    for (bulge, xa, k, pin) in [
+        (0.0, 5.0, 0.3, 899.829_875_287_140),
+        (0.0, 5.0, 1.0, 900.792_383_305_231),
+        (0.8, 5.581_010_334_772_289, 0.3, 935.711_758_334_224),
+        (0.8, 5.581_010_334_772_289, 1.0, 936.786_014_566_214),
+        (2.0, 6.452_525_836_930_723, 0.3, 989.533_480_471_984),
+        (2.0, 6.452_525_836_930_723, 1.0, 990.773_620_353_932),
+    ] {
+        let b = op(
+            &bx([-5.0, -5.0, -5.0], [20.0, 10.0, 10.0]),
+            &cubic_wall(bulge),
+            BooleanOp::Intersect,
+        );
+        let b = minus(&b, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+        let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
+        let a = edge_at(&b, [xa, 1.0, 2.5]).ok().unwrap();
+        let done = blend_body(
+            &b,
+            &[round(&[a], 0.5), round(&[kk], k)],
+            &BlendOptions::default(),
+        )
+        .unwrap_or_else(|e| panic!("{bulge} {k}: {e:?}"));
+        let doc = Document::default();
+        let mut cx = PlainCx::new();
+        let f = scx_check::check(&done, &mut cx.cx(&doc), scx_check::Scope::Import).unwrap();
+        assert_eq!(f.class, scx_check::Class::Solid, "{bulge} {k}");
+        assert!(f.is_clean(), "{bulge} {k}: {f:?}");
+        assert_eq!(done.faces().count(), 12, "{bulge} {k}");
+        let v = scx_volume(&done).unwrap();
+        // scx within 1.8e-7 of the pin on every body
+        assert!(
+            (v - pin).abs() <= 1e-6 * pin,
+            "{bulge} {k}: {v} against the pin's {pin}"
         );
     }
 }

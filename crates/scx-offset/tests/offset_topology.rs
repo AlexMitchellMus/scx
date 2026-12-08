@@ -1106,3 +1106,336 @@ fn a_rim_notched_square_to_its_axis_shelled_past_its_offset_goes() {
         assert_eq!(done.body.faces().len(), faces, "{d}");
     }
 }
+
+/// The cylinder of radius 10 and height 20, moved in by `d`, less the cone about the line along
+/// `y` through `(-12, 0, 22)` of radius `4 - y/20`, moved out by `d` (its radius `d √1.0025`
+/// more at each `y`): a notch across the top rim, its lens on a cone whose axis crosses the
+/// rim's square to it.
+fn rim_coned(d: f64) -> Brep {
+    let core = scx_make::cylinder(
+        &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+        mm(10.0 - d),
+        mm(20.0 - 2.0 * d),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let g = d * 1.0025_f64.sqrt();
+    let f = Frame::new(Point3::new(-12.0, 40.0, 22.0), -Vec3::Y, Vec3::X).unwrap();
+    let tool = scx_make::cone(
+        &f,
+        [mm(2.0 + g), mm(6.0 + g)],
+        mm(80.0),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    with_cx(|cx| scx_boolean::boolean(&core, &tool, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// [`rim_coned`] shelled closed (ledger-offset-34 slice 2): short of where the lens's offset
+/// goes the cavity is the moved cylinder less the grown cone (an independent construction,
+/// eight faces); past it the moved cylinder alone (seven faces: the lens deleted before the
+/// offset, decided up front by a certified least level of the moved rim from the cone's axis,
+/// `scx_offset::lens`). Past it main refused `TopologyChanges`; the pin (303f928276, its cone
+/// the mirror image in `y`, the same volumes) builds every case, to 1e-9.
+#[test]
+fn a_rim_notched_by_a_cone_square_to_its_axis_shelled_past_its_offset_goes() {
+    let b = rim_coned(0.0);
+    assert_eq!(b.faces().len(), 4);
+    let whole = vol(&b);
+    for (d, pin, faces) in [
+        (1.0, 1697.6542139108499, 8),
+        (2.0, 3058.8502329341536, 8),
+        (2.5, 3624.7860596490686, 8),
+        (3.0, 4120.328583134172, 7),
+        (3.5, 4549.941378512575, 7),
+        (4.0, 4918.293117145979, 7),
+        (5.0, 5490.062980099321, 7),
+    ] {
+        let cavity = if faces == 8 {
+            vol(&rim_coned(d))
+        } else {
+            core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d)
+        };
+        let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - cavity);
+        assert!(
+            (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+            "{d}: the pin's {pin}, scx {}",
+            vol(&done.body)
+        );
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), faces, "{d}");
+    }
+}
+
+/// The cylinder of radius 10 and height 20, moved in by `d`, less the cylinder of radius
+/// `4 + d` whose axis runs through `(-12, 0, 22)` along `(0, -sin 80°, cos 80°)`: a notch
+/// across the top rim, its lens on a cylinder whose axis is at a slant to the rim's.
+fn rim_slant_notched(d: f64) -> Brep {
+    rim_notched_at(80.0, d)
+}
+
+/// [`rim_slant_notched`] with the notch's axis at `ang` degrees to the rim's.
+fn rim_notched_at(ang: f64, d: f64) -> Brep {
+    let core = scx_make::cylinder(
+        &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+        mm(10.0 - d),
+        mm(20.0 - 2.0 * d),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = scx_num::fmath::sin_cos(ang.to_radians());
+    let w = Vec3::new(0.0, -s, c);
+    let f = Frame::new(Point3::new(-12.0, 0.0, 22.0) - w * 40.0, w, Vec3::X).unwrap();
+    let tool = scx_make::cylinder(&f, mm(4.0 + d), mm(80.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    with_cx(|cx| scx_boolean::boolean(&core, &tool, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// [`rim_slant_notched`] shelled closed (ledger-offset-34 slice 3): short of where the lens's
+/// offset goes the cavity is the moved cylinder less the grown notch (an independent
+/// construction, eight faces); past it the moved cylinder alone (seven faces: the lens deleted
+/// before the offset, decided up front by a certified least distance of the moved rim from the
+/// slanted axis, `scx_offset::lens`). Past it main refused `TopologyChanges`; the pin
+/// (303f928276) builds every case, to 1e-9.
+#[test]
+fn a_rim_notched_at_a_slant_shelled_past_its_offset_goes() {
+    let b = rim_slant_notched(0.0);
+    assert_eq!(b.faces().len(), 4);
+    let whole = vol(&b);
+    for (d, pin, faces) in [
+        (1.0, 1697.363505566107, 8),
+        (2.5, 3623.8886096315878, 8),
+        (3.0, 4119.3238566897535, 8),
+        (3.5, 4548.933926372229, 7),
+        (4.0, 4917.285665005632, 7),
+        (5.0, 5489.055527958974, 7),
+        (6.0, 5872.3298316969285, 7),
+    ] {
+        let cavity = if faces == 8 {
+            vol(&rim_slant_notched(d))
+        } else {
+            core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d)
+        };
+        let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+        close(vol(&done.body), whole - cavity);
+        assert!(
+            (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+            "{d}: the pin's {pin}, scx {}",
+            vol(&done.body)
+        );
+        assert_eq!(class(&done.body), Class::Solid);
+        assert_eq!(done.body.faces().len(), faces, "{d}");
+    }
+}
+
+/// [`rim_notched_at`] 60° and 70° shelled closed (PF2001): every depth is the body less the
+/// moved cylinder less the grown notch, built independently (past the event, where the grown
+/// notch misses the moved cylinder at 60° from `d ≈ 5.0869` and at 70° from `d ≈ 3.9105`, the
+/// moved cylinder `π (10 - d)² (20 - 2d)`); scx builds each to it, Solid. The pin (303f928276)
+/// builds to 3.5 (its volumes here, to 1e-9) and refuses past it at both angles (60°:
+/// `EdgeVanishes` at 4 and 5, `LoopGapUncertified` at 6; 70°: `LoopGapUncertified` at 4, 5 and 6:
+/// docs/12 `slanted-rim-notch-shell-refused`). Just short of each event (60° at 5 to 5.08, 70°
+/// at 3.85 and 3.9) the lens is thin and its edge on the side turns past square to the way it
+/// ran: scx keeps its side of the two faces (PF2011).
+#[test]
+fn a_rim_notched_at_60_and_70_degrees_shelled_past_its_offset_goes() {
+    for (ang, cases) in [
+        (
+            60.0,
+            &[
+                (3.5, Some(4541.045968476216), 8),
+                (4.0, None, 8),
+                (4.5, None, 8),
+                (4.9, None, 8),
+                (5.0, None, 8),
+                (5.05, None, 8),
+                (5.08, None, 8),
+                (5.5, None, 7),
+                (6.0, None, 7),
+            ][..],
+        ),
+        (
+            70.0,
+            &[
+                (3.5, Some(4545.49480856831), 8),
+                (3.85, None, 8),
+                (3.9, None, 8),
+                (4.0, None, 7),
+                (5.0, None, 7),
+                (6.0, None, 7),
+            ][..],
+        ),
+    ] {
+        let b = rim_notched_at(ang, 0.0);
+        assert_eq!(b.faces().len(), 4);
+        let whole = vol(&b);
+        for &(d, pin, faces) in cases {
+            let cavity = if faces == 8 {
+                vol(&rim_notched_at(ang, d))
+            } else {
+                core::f64::consts::PI * (10.0 - d) * (10.0 - d) * (20.0 - 2.0 * d)
+            };
+            let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+            close(vol(&done.body), whole - cavity);
+            if let Some(pin) = pin {
+                assert!(
+                    (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+                    "{ang} {d}: the pin's {pin}, scx {}",
+                    vol(&done.body)
+                );
+            }
+            assert_eq!(class(&done.body), Class::Solid);
+            assert_eq!(done.body.faces().len(), faces, "{ang} {d}");
+        }
+    }
+}
+
+/// The tool notching the rim of [`tilted_notched`]: a cylinder of radius 4 along `y`, the cone
+/// of radius `4 - y/20` about the same line, or the ball of radius 4, all about `(-13, 0, 24)`.
+#[derive(Clone, Copy, Debug)]
+enum Notch {
+    Cylinder,
+    Cone,
+    Ball,
+}
+
+/// The cylinder of radius 10 about `z` from `z = 0`, cut by the plane through `(0, 0, 20)`
+/// tilted by 20° about `y` (normal `(sin 20°, 0, cos 20°)`), all moved in by `d`, less the
+/// `notch` grown by `d` (the cone's radius by `d √1.0025`): a notch in the rim where the top
+/// meets the side in an ellipse, not a circle (ledger-offset-37).
+fn tilted_notched(notch: Notch, d: f64) -> Brep {
+    let cyl = scx_make::cylinder(
+        &Frame::new(Point3::new(0.0, 0.0, d), Vec3::Z, Vec3::X).unwrap(),
+        mm(10.0 - d),
+        mm(40.0 - 2.0 * d),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = scx_num::fmath::sin_cos(20.0_f64.to_radians());
+    let (n, u) = (Vec3::new(s, 0.0, c), Vec3::new(c, 0.0, -s));
+    let corner = Point3::new(0.0, 0.0, 20.0) - n * d - u * 50.0 - Vec3::Y * 50.0;
+    let cutter = scx_make::block(
+        &Frame::new(corner, n, u).unwrap(),
+        [mm(100.0), mm(100.0), mm(60.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let core =
+        with_cx(|cx| scx_boolean::boolean(&cyl, &cutter, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    let at = Point3::new(-13.0, 0.0, 24.0);
+    let tool = match notch {
+        Notch::Cylinder => {
+            scx_make::cylinder(
+                &Frame::new(at + Vec3::Y * 40.0, -Vec3::Y, Vec3::X).unwrap(),
+                mm(4.0 + d),
+                mm(80.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body
+        }
+        Notch::Cone => {
+            let g = d * 1.0025_f64.sqrt();
+            scx_make::cone(
+                &Frame::new(at + Vec3::Y * 40.0, -Vec3::Y, Vec3::X).unwrap(),
+                [mm(2.0 + g), mm(6.0 + g)],
+                mm(80.0),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body
+        }
+        Notch::Ball => {
+            scx_make::sphere(
+                &Frame::new(at, Vec3::Z, Vec3::X).unwrap(),
+                mm(4.0 + d),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap()
+            .body
+        }
+    };
+    with_cx(|cx| scx_boolean::boolean(&core, &tool, scx_boolean::BooleanOp::Subtract, cx))
+        .unwrap()
+        .body
+}
+
+/// [`tilted_notched`] shelled closed (ledger-offset-37 slice 1): the lens on the notch has
+/// neighbours (the tilted top and the side) that meet in an ellipse. Every depth is the body
+/// less the moved body less the grown notch, built independently: eight faces short of the
+/// event, seven past it (the lens deleted before the offset, decided up front by the certified
+/// search of the moved ellipse, `scx_offset::lens`). Before, past the event scx refused
+/// `TopologyChanges`. The pin (303f928276) builds the cylinder and cone notches at every depth
+/// (its volumes here, to 1e-9) and refuses the ball notch past the event, `LoopGapUncertified`
+/// (docs/12 `slanted-rim-notch-shell-refused`).
+#[test]
+fn a_rim_meeting_its_top_in_an_ellipse_notched_shelled_past_its_offset_goes() {
+    for (notch, pins) in [
+        (
+            Notch::Cylinder,
+            [
+                1714.168844107477,
+                3085.772414649432,
+                3654.587352710364,
+                4151.458923982308,
+                4948.818596738513,
+                5516.757671739708,
+            ],
+        ),
+        (
+            Notch::Cone,
+            [
+                1714.075505668068,
+                3085.6207237473936,
+                3654.4339870561444,
+                4151.305558328088,
+                4948.665231084294,
+                5516.604306085488,
+            ],
+        ),
+        (
+            Notch::Ball,
+            [
+                1716.501329820133,
+                3088.6239218150704,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+                f64::NAN,
+            ],
+        ),
+    ] {
+        let b = tilted_notched(notch, 0.0);
+        assert_eq!(b.faces().len(), 4);
+        let whole = vol(&b);
+        for (d, pin) in [1.0, 2.0, 2.5, 3.0, 4.0, 5.0].into_iter().zip(pins) {
+            let cavity = tilted_notched(notch, d);
+            let faces = if cavity.faces().len() == 4 { 8 } else { 7 };
+            assert_eq!(faces, if d < 2.5 { 8 } else { 7 }, "{notch:?} {d}");
+            let done = with_cx(|cx| scx_offset::shell(&b, &[], mm(-d), Join::Extend, cx)).unwrap();
+            close(vol(&done.body), whole - vol(&cavity));
+            if !pin.is_nan() {
+                assert!(
+                    (vol(&done.body) - pin).abs() <= 1e-9 * pin,
+                    "{notch:?} {d}: the pin's {pin}, scx {}",
+                    vol(&done.body)
+                );
+            }
+            assert_eq!(class(&done.body), Class::Solid);
+            assert_eq!(done.body.faces().len(), faces, "{notch:?} {d}");
+        }
+    }
+}

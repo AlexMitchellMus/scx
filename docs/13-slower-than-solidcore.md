@@ -1205,6 +1205,23 @@ The full table is in research 88, "ledger-blend-33 slice 1". Against main every 
 
 **Ideas left** (estimates): (1) a known-centre net for exact-rail runs on a centre spine (option (b) of the 12-07 PF1862 ruling): each station read from the spine and the rails, not solved, so no Krawczyk proof near the tip; most of the op; (2) a looser knot rule (the pin's own closing piece is accepted where its balls stand within the tolerance, wherever the knot is) would trade the forward rail bound for cost.
 
+### A step across an open NURBS arc: the offset gate's check over the ruled wall (ledger-offset-38 slice 1, 2026-12-06, SD193)
+
+scx `area-ledger-offset38-1` against solidcore 303f928276: user-mode instructions on one pinned core, best of 3, the op alone (the case run with `offset_faces` less the run that only builds the imprinted block; the pin's ops `offset_faces` in a probe on the same block). A 40 x 30 x 10 block imprinted with a closed cubic blob about (36, 15), which runs out past the side x = 40; the top piece inside the blob, or the rest of the top, moved up or down 2.
+
+| Case | solidcore | scx | Ratio |
+|---|---|---|---|
+| blob piece up 2 | 606M | 1259M | 2.08 |
+| blob piece down 2 | 656M | 1885M | 2.87 |
+| rest up 2 | 1032M | 1885M | 1.83 |
+| rest down 2 | 1325M | 1260M | 0.95 |
+
+Main refused all four (`TopologyChanges`), so no case got slower. The closed blob about (20, 15) costs 13-14M against the pin's 342-1051M.
+
+**Where the time goes** (perf, blob piece down 2): about half is the offset gate's result check (`scx_offset::join::gated` -> `scx_check::findings::faces_cross`), interval enclosures of the ruled NURBS wall (`NurbsSurface::piece_in`, `homogeneous`, `ders_basis`) against its plane neighbours. The pin checks no crossing there.
+
+**Ideas left:** (1) the wall is an exact extrusion: a closed-form cross test of a ruled net between a curve carried along a direction and the planes it stands on (its rulings along the planes' normal) would skip the enclosures; (2) as SD190, narrow the pairs the gate reads to the faces the step made and their neighbours.
+
 ## Known, not accepted
 
 Found by a survey of 40 costly cases on 2026-12-02, which found seven over the limit. Two were

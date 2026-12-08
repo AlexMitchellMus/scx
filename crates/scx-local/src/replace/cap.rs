@@ -92,6 +92,19 @@ const SAMPLES: [f64; 3] = [0.25, 0.5, 0.75];
 const CHORD_BOUND_FLOOR: f64 = 1.0e-2;
 
 impl Work<'_, '_> {
+    /// Whether vertex `v` lies on one of a shell's open faces: one of its edges borders one
+    /// (the pin's `step_gaps::on_a_face_of`, #17495). A gap there is a step between the open
+    /// face's rim and the offset faces, which the step walls close: the pin makes no cap
+    /// there (a cap left the fully chamfered box shelled inward, open at a corner face, not
+    /// manifold), and neither does [`Work::cap`].
+    fn on_open_face(&self, v: VertexId) -> bool {
+        !self.open.is_empty()
+            && self.body.vertex(v).is_some_and(|x| {
+                x.edges()
+                    .any(|e| e.fins().any(|f| self.open.contains(&f.face)))
+            })
+    }
+
     /// The cap of vertex `v` (module docs) with every edge's new curve in `curves`, or
     /// `None` where the gap is not one this closes. Taken only where the work takes Sampled
     /// results ([`Work::sampled`]); the cap is kept there and its corner 0 returned.
@@ -100,7 +113,7 @@ impl Work<'_, '_> {
         v: VertexId,
         curves: &BTreeMap<EdgeId, NewCurve>,
     ) -> Result<Option<Point3>, LocalError> {
-        if self.sampled.is_none() {
+        if self.sampled.is_none() || self.on_open_face(v) {
             return Ok(None);
         }
         let body = self.body;

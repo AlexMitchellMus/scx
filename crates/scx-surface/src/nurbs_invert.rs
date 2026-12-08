@@ -435,17 +435,27 @@ impl Piece {
     /// quotient's ([`lower_bound_sq`]).
     fn bounded(mut self, hull: f64) -> Result<Self, Halt> {
         let (du, dv) = self.degrees;
-        let net = &self.net;
-        let form = |k: usize| -> Result<Bounded, Halt> {
-            let c = net.iter().map(|(h, _)| at(h, k)).collect();
-            let err = net.iter().fold(0.0, |m: f64, (_, e)| m.max(at(e, k)));
+        // Each coordinate's form: its coefficients and their largest error, the four read
+        // in one pass over the net (row SD157: a pass each).
+        let mut coefficients: [Vec<f64>; 4] =
+            core::array::from_fn(|_| Vec::with_capacity(self.net.len()));
+        let mut errs = [0.0_f64; 4];
+        for (h, e) in &self.net {
+            for (k, (c, m)) in coefficients.iter_mut().zip(&mut errs).enumerate() {
+                c.push(at(h, k));
+                *m = m.max(at(e, k));
+            }
+        }
+        let form = |c: Vec<f64>, err: f64| -> Result<Bounded, Halt> {
             Bernstein2::new(du, dv, c)
                 .map(|f| Bounded { f, err })
                 .map_err(|_| Halt::Defect(DEFECT_BERNSTEIN))
         };
-        let d = [form(0)?, form(1)?, form(2)?];
-        let (quotient, flat) =
-            lower_bound_sq(&d, &form(3)?, (du, dv)).map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
+        let [cx, cy, cz, cw] = coefficients;
+        let [ex, ey, ez, ew] = errs;
+        let d = [form(cx, ex)?, form(cy, ey)?, form(cz, ez)?];
+        let (quotient, flat) = lower_bound_sq(&d, &form(cw, ew)?, (du, dv))
+            .map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
         self.lb_sq = quotient.max(hull);
         self.flat = flat;
         Ok(self)
@@ -627,31 +637,29 @@ impl Piece {
         if !(su || sv) {
             return Ok(Vec::new());
         }
-        let mut parts = vec![(self.lo, self.hi, self.net.clone())];
-        if su {
-            parts = parts
+        // Each part halved straight from its net (row SD157: the whole net was copied first).
+        let halve_u = |lo: Point2, hi: Point2, net: &[Hb]| {
+            let (a, b) = halved(net, self.degrees, true);
+            [
+                (lo, Point2::new(m.x, hi.y), a),
+                (Point2::new(m.x, lo.y), hi, b),
+            ]
+        };
+        let halve_v = |lo: Point2, hi: Point2, net: &[Hb]| {
+            let (a, b) = halved(net, self.degrees, false);
+            [
+                (lo, Point2::new(hi.x, m.y), a),
+                (Point2::new(lo.x, m.y), hi, b),
+            ]
+        };
+        let parts: Vec<(Point2, Point2, Vec<Hb>)> = match (su, sv) {
+            (true, false) => halve_u(self.lo, self.hi, &self.net).into(),
+            (false, _) => halve_v(self.lo, self.hi, &self.net).into(),
+            (true, true) => halve_u(self.lo, self.hi, &self.net)
                 .into_iter()
-                .flat_map(|(lo, hi, net)| {
-                    let (a, b) = halved(&net, self.degrees, true);
-                    [
-                        (lo, Point2::new(m.x, hi.y), a),
-                        (Point2::new(m.x, lo.y), hi, b),
-                    ]
-                })
-                .collect();
-        }
-        if sv {
-            parts = parts
-                .into_iter()
-                .flat_map(|(lo, hi, net)| {
-                    let (a, b) = halved(&net, self.degrees, false);
-                    [
-                        (lo, Point2::new(hi.x, m.y), a),
-                        (Point2::new(lo.x, m.y), hi, b),
-                    ]
-                })
-                .collect();
-        }
+                .flat_map(|(lo, hi, net)| halve_v(lo, hi, &net))
+                .collect(),
+        };
         let mut out = Vec::with_capacity(parts.len());
         for (lo, hi, net) in parts {
             out.extend(Self::below(lo, hi, self.degrees, net, target_sq)?);
@@ -662,7 +670,44 @@ impl Piece {
 
 /// A net of degrees `(du, dv)` halved in `u` (`along_u`) or in `v`.
 pub(crate) fn halved(net: &[Hb], degrees: (usize, usize), along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    if degrees == (3, 3)
+        && let Ok(net) = <&[Hb; 16]>::try_from(net)
+    {
+        return halved_bicubic(net, along_u);
+    }
     split_net(net, degrees, along_u, mid)
+}
+
+/// [`halved`] of a bicubic net: each line's de Casteljau levels written out, the same
+/// midpoints of the same points as [`split_net`] makes, so the same parts bit for bit
+/// (row SD157: the patches a NURBS inversion halves are bicubic, and the general levels'
+/// buffer and lookups were most of a halving's work).
+fn halved_bicubic(net: &[Hb; 16], along_u: bool) -> (Vec<Hb>, Vec<Hb>) {
+    let (mut lower, mut upper) = (*net, *net);
+    let put = |part: &mut [Hb; 16], k: usize, x: Hb| {
+        if let Some(slot) = part.get_mut(k) {
+            *slot = x;
+        }
+    };
+    for line in 0..4 {
+        let idx = |t: usize| if along_u { t * 4 + line } else { line * 4 + t };
+        let p = |t: usize| {
+            net.get(idx(t))
+                .copied()
+                .unwrap_or(([f64::NAN; 4], [f64::NAN; 4]))
+        };
+        let (p0, p1, p2, p3) = (p(0), p(1), p(2), p(3));
+        let (a, b, c) = (mid(&p0, &p1), mid(&p1, &p2), mid(&p2, &p3));
+        let (d, e) = (mid(&a, &b), mid(&b, &c));
+        let f = mid(&d, &e);
+        for (k, x) in [(0, p0), (1, a), (2, d), (3, f)] {
+            put(&mut lower, idx(k), x);
+        }
+        for (k, x) in [(3, p3), (2, c), (1, e), (0, f)] {
+            put(&mut upper, idx(k), x);
+        }
+    }
+    (lower.to_vec(), upper.to_vec())
 }
 
 /// A net of degrees `(du, dv)` split in `u` (`along_u`) or in `v` at the fraction `s` in
@@ -740,29 +785,39 @@ fn lower_bound_sq(
 ) -> Result<(f64, (bool, bool)), ()> {
     let mut n = d[0].mul(&d[0]).map_err(|_| ())?;
     for c in d.iter().skip(1) {
-        n = n.add(&c.mul(c).map_err(|_| ())?).map_err(|_| ())?;
+        n = n
+            .plus_scaled(&c.mul(c).map_err(|_| ())?, 1.0)
+            .map_err(|_| ())?;
     }
     let ww = w.mul(w).map_err(|_| ())?;
     if !(n.is_finite() && ww.is_finite()) {
         return Ok((0.0, (false, false)));
     }
-    let quotients: Vec<f64> =
-        n.f.coefficients()
-            .iter()
-            .zip(ww.f.coefficients())
-            .map(|(&nk, &wk)| (nk - n.err).max(0.0) / (wk + ww.err))
-            .collect();
-    let lb = quotients.iter().copied().fold(f64::INFINITY, f64::min);
+    // Each quotient computed where it is read, the same bits each time (row SD157: no
+    // vector of them).
+    let (nc, wc) = (n.f.coefficients(), ww.f.coefficients());
+    let quotient = |k: usize| match (nc.get(k), wc.get(k)) {
+        (Some(&nk), Some(&wk)) => (nk - n.err).max(0.0) / (wk + ww.err),
+        _ => f64::NAN,
+    };
+    let count = nc.len().min(wc.len());
+    let (lb, top) = (0..count)
+        .map(quotient)
+        .fold((f64::INFINITY, 0.0), |(lb, top), x| {
+            (f64::min(lb, x), f64::max(top, x))
+        });
     // The coefficients are `(2 du + 1) x (2 dv + 1)`, row `i` along `u`.
     let (nu, nv) = (2 * du + 1, 2 * dv + 1);
-    let top = quotients.iter().copied().fold(0.0, f64::max);
     let least_w =
         ww.f.coefficients()
             .iter()
             .copied()
             .fold(f64::INFINITY, f64::min);
     let tol = FLAT * top + 2.0 * n.err / (least_w + ww.err).max(f64::MIN_POSITIVE);
-    let at = |i: usize, j: usize| quotients.get(i * nv + j).copied().unwrap_or(f64::NAN);
+    let at = |i: usize, j: usize| {
+        let k = i * nv + j;
+        if k < count { quotient(k) } else { f64::NAN }
+    };
     let flat_u = (0..nv).all(|j| (1..nu).all(|i| (at(i, j) - at(0, j)).abs() <= tol));
     let flat_v = (0..nu).all(|i| (1..nv).all(|j| (at(i, j) - at(i, 0)).abs() <= tol));
     Ok(((lb * (1.0 - 4.0 * f64::EPSILON)).max(0.0), (flat_u, flat_v)))

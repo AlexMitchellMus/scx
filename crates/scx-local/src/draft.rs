@@ -409,6 +409,11 @@ pub fn draft_faces(
         }
         None => (replaced, Vec::new()),
     };
+    // A curved face whose one loop now crosses itself (a boss's wall whose foot, carried
+    // across by a drafted side, passes its own end rim) is rebuilt as by `replace_faces`
+    // (PF1998); one of a kind not rebuilt is refused by `loops_hold` below.
+    // perf: the uv loops of each curved face of one loop met again are read once more here.
+    let (replaced, _) = crate::replace::themselves_resolved(replaced, &touched, cx)?;
     let checked = break_through(body, &replaced.body, &moves, angle, &caps, cx)?;
     // A break-through names the face and the hole; any other crossing of the faces' loops
     // is the replacement's own refusal.

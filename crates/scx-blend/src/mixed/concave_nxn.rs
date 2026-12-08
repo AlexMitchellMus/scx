@@ -29,7 +29,9 @@
 //! exact rational patch, the revolve of its meridian's, an isometry at the window's middle)
 //! by the same interpolant, and composed with the patch exactly, so it lies on `T`; its field
 //! is the patch's partials along it. Only the corner face's interior differs from the pin's.
-//! A NURBS `T` is refused ([`ConcaveNxNStep::Faces`]).
+//! A NURBS `T` (row `PF1987`) is charted by its own parameters, as the pin interpolates the
+//! side in the face's `(u, v)` ([`OwnChart`]), and the side is composed with its Bezier
+//! patches exactly; a procedural `T` is refused ([`ConcaveNxNStep::Faces`]).
 //!
 //! **The sides.** The corner face has four sides: a curve on `K` from `fb` to `fa`, `A`'s
 //! section from `fa` to `ta`, the conic from `ta` to `tb` on `T` (the pin's
@@ -123,8 +125,10 @@ pub enum ConcaveNxNStep {
         vertex: VertexId,
     },
     /// A pair of the rounds shares no single face, a round's face ends at the vertex are
-    /// not one each, or `T` is neither a plane nor a cylinder, cone, sphere or torus (or its
-    /// chart's window reaches a quarter turn or the axis).
+    /// not one each, or `T` is neither a plane, a cylinder, cone, sphere or torus, nor a
+    /// NURBS surface (a procedural `T`), or its chart is not built (a window reaching a
+    /// quarter turn or the axis; a NURBS `T`'s patches not read, or a point's foot on it not
+    /// found).
     Faces,
     /// The rounds' bends are not two of one and one of the other (`K` the odd one).
     Roles,
@@ -310,13 +314,18 @@ pub(crate) fn corner(
             .ok_or(refuse(ConcaveNxNStep::Crossing { edge: edge_of(i)? }))
     };
     let ((fa_face, fa), (fb_face, fb)) = (meet(all, a)?, meet(all, b)?);
-    // T: a plane, or a surface of revolution read through its local chart (row `PF1664`)
+    // T: a plane, a surface of revolution read through its local chart (row `PF1664`), or a
+    // NURBS surface in its own parameters (row `PF1987`)
     let top_shape = surface(body, top).cloned();
     let top_plane = match &top_shape {
         Some(Surface::Plane(p)) => Some(*p),
-        Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)) => {
-            None
-        }
+        Some(
+            Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+            | Surface::Nurbs(_),
+        ) => None,
         _ => return Err(refuse(ConcaveNxNStep::Faces)),
     };
 
@@ -354,14 +363,17 @@ pub(crate) fn corner(
     // leaving tb along B's rail and arriving at ta along A's
     let top_chart = match (&top_shape, top_plane) {
         (_, Some(p)) => TChart::Plane(p),
+        (Some(t @ Surface::Nurbs(_)), None) => {
+            TChart::Own(OwnChart::new(t, &[ta, tb, vp], tol).ok_or(refuse(ConcaveNxNStep::Faces))?)
+        }
         (Some(t), None) => {
             TChart::Turn(TurnChart::new(t, &[ta, tb, vp]).ok_or(refuse(ConcaveNxNStep::Faces))?)
         }
         (None, None) => return Err(refuse(ConcaveNxNStep::Faces)),
     };
-    let chart = |p: Point3| top_chart.chart(p);
-    let flat = |at: Point3, d: Vec3| top_chart.flat(at, d);
-    let (bez, w) = interpolant(chart(tb), chart(ta), flat(tb, db), flat(ta, -da))
+    let chart = |p: Point3| top_chart.chart(p).ok_or(refuse(ConcaveNxNStep::Faces));
+    let flat = |at: Point3, d: Vec3| top_chart.flat(at, d).ok_or(refuse(ConcaveNxNStep::Faces));
+    let (bez, w) = interpolant(chart(tb)?, chart(ta)?, flat(tb, db)?, flat(ta, -da)?)
         .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
     let mut side_t = TSide {
         brk: vec![0.0, 1.0],
@@ -372,12 +384,12 @@ pub(crate) fn corner(
     // crossing's pull (`create_cubic_rail_rail_interpolant`, built as the cubic it names:
     // docs/12 `wr300-cubic-degree-two`)
     if side_t
-        .vertex_on_convex_side(chart(vp))
+        .vertex_on_convex_side(chart(vp)?)
         .ok_or(patch(MixedStep::Table))?
     {
-        let x = meeting(chart(tb), flat(tb, db), chart(ta), flat(ta, da))
+        let x = meeting(chart(tb)?, flat(tb, db)?, chart(ta)?, flat(ta, da)?)
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
-        side_t = wr300_cubic(chart(tb), flat(tb, db), chart(ta), flat(ta, da), x)
+        side_t = wr300_cubic(chart(tb)?, flat(tb, db)?, chart(ta)?, flat(ta, da)?, x)
             .ok_or(refuse(ConcaveNxNStep::NoRoom))?;
     }
 
@@ -437,7 +449,8 @@ pub(crate) fn corner(
                 .ok_or(patch(MixedStep::Table))?;
             (side_t.crv(&lift), across)
         }
-        TChart::Turn(c) => c.side(&side_t).map_err(patch)?,
+        TChart::Turn(c) => side_on(&c.srf, &side_t, [1.0, 1.0]).map_err(patch)?,
+        TChart::Own(c) => side_on(&c.srf, &side_t, c.metric).map_err(patch)?,
     };
     let size = 1.0
         + points
@@ -567,7 +580,14 @@ pub(crate) fn corner(
     let contact = Contact {
         face: top,
         on_corner: pcurve_of(&curve, &face, unit, res).map_err(CornerError::Pcurve)?,
-        on_face: pcurve_of(&curve, support, unit, res).map_err(CornerError::Pcurve)?,
+        // on a NURBS T the side is the image of its chart curve, T's own parameters (row
+        // `PF1987`): that curve is its pcurve
+        on_face: match &top_chart {
+            TChart::Own(_) => side_t.chart_curve().ok_or(patch(MixedStep::Table))?,
+            TChart::Plane(_) | TChart::Turn(_) => {
+                pcurve_of(&curve, support, unit, res).map_err(CornerError::Pcurve)?
+            }
+        },
         curve,
         over: unit,
     };
@@ -971,31 +991,102 @@ fn net_patch(
     Some((srf, p0, p1))
 }
 
-/// `T`'s chart, where the side on `T` is built: a plane's frame, or a surface of revolution's
-/// local chart ([`TurnChart`], row `PF1664`).
+/// `T`'s chart, where the side on `T` is built: a plane's frame, a surface of revolution's
+/// local chart ([`TurnChart`], row `PF1664`), or a NURBS surface's own parameters
+/// ([`OwnChart`], row `PF1987`).
 enum TChart {
     Plane(scx_surface::Plane),
     Turn(TurnChart),
+    Own(OwnChart),
 }
 
 impl TChart {
-    /// The chart point of `p` on `T`.
-    fn chart(&self, p: Point3) -> Point2 {
+    /// The chart point of `p` on `T`; `None` for an [`OwnChart`] point it was not built at.
+    fn chart(&self, p: Point3) -> Option<Point2> {
         match self {
             Self::Plane(pl) => {
                 let d = p - pl.frame().origin();
-                Point2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y()))
+                Some(Point2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y())))
             }
-            Self::Turn(c) => c.chart(p),
+            Self::Turn(c) => Some(c.chart(p)),
+            Self::Own(c) => c.chart(p),
         }
     }
 
-    /// The chart direction of the tangent `d` of `T` at `at`.
-    fn flat(&self, at: Point3, d: Vec3) -> Vec2 {
+    /// The chart direction of the tangent `d` of `T` at `at`; `None` where an
+    /// [`OwnChart`]'s partials there are not read or are parallel.
+    fn flat(&self, at: Point3, d: Vec3) -> Option<Vec2> {
         match self {
-            Self::Plane(pl) => Vec2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y())),
-            Self::Turn(c) => c.flat(at, d),
+            Self::Plane(pl) => Some(Vec2::new(d.dot(*pl.frame().x()), d.dot(*pl.frame().y()))),
+            Self::Turn(c) => Some(c.flat(at, d)),
+            Self::Own(c) => c.flat(at, d),
         }
+    }
+}
+
+/// A NURBS `T`'s own parameters as its chart (row `PF1987`): the pin's route in
+/// `calc_rail_rail_interpolation_with_solvers` on a face that is not a plane, both ends
+/// `Mate` vertices, where the side is interpolated in the face's `(u, v)` from the mates'
+/// parameters along the rails' directions there. The pin then lifts that curve by a fit,
+/// reparametrises it by arc length and drops it back onto the face; here it is composed
+/// with the surface's Bezier patches exactly ([`side_on`]), so it lies on `T` (the same
+/// curve, up to the pin's fit). Built at the points it charts (the mates and `V`), each
+/// `T`'s certified foot within `tol`. `metric` weighs the transversal field's two terms by
+/// the partials' lengths at `V` ([`side_on`]): a NURBS surface's parameters may be far from
+/// square (a wall's profile parameter over 11 mm, its height over 12), and the field taken
+/// with the bare chart normal then grows a hundredfold along the side, which folds the
+/// corner patch.
+struct OwnChart {
+    surface: Surface,
+    srf: Srf,
+    at: Vec<(Point3, Point2)>,
+    metric: [f64; 2],
+}
+
+impl OwnChart {
+    /// The chart of the NURBS surface `t` at `pts`. `None` for another surface, a surface
+    /// whose patches are not read ([`algebra::srf_from_nurbs`]), or a point whose foot on `t`
+    /// is not found within `tol`.
+    fn new(t: &Surface, pts: &[Point3], tol: f64) -> Option<Self> {
+        let Surface::Nurbs(n) = t else {
+            return None;
+        };
+        let srf = algebra::srf_from_nurbs(n).ok()?;
+        let mut at = Vec::with_capacity(pts.len());
+        for &p in pts {
+            let foot = t
+                .invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+                .ok()?
+                .into_foot();
+            if foot.distance.is_nan() || foot.distance > tol {
+                return None;
+            }
+            at.push((p, foot.at));
+        }
+        let &(_, last) = at.last()?;
+        let j = t.jet::<1>(last, [Approach::Above; 2]);
+        let (lu, lv) = (j.get(1, 0)?.length(), j.get(0, 1)?.length());
+        let metric = [lv / lu, lu / lv];
+        metric
+            .iter()
+            .all(|m| m.is_finite() && *m > 0.0)
+            .then_some(Self {
+                surface: t.clone(),
+                srf,
+                at,
+                metric,
+            })
+    }
+
+    /// The parameters of `p`, one of the points the chart was built at.
+    fn chart(&self, p: Point3) -> Option<Point2> {
+        self.at.iter().find(|(q, _)| *q == p).map(|&(_, uv)| uv)
+    }
+
+    /// `d` in `T`'s parameters at `at` (the pin's rail uv derivative, by direction): the
+    /// least-squares `(a, b)` with `a S_u + b S_v` nearest `d` ([`crate::open_end::dropped`]).
+    fn flat(&self, at: Point3, d: Vec3) -> Option<Vec2> {
+        crate::open_end::dropped(&self.surface, self.chart(at)?, d)
     }
 }
 
@@ -1282,58 +1373,59 @@ impl TurnChart {
         let sv = (self.x * c + self.y * s) * radial + self.z * axial;
         Vec2::new(d.dot(along) / rate, d.dot(sv) / rate_v)
     }
+}
 
-    /// The side on `T` and its transversal field in `T`: the chart side `side` composed with
-    /// the patch (exact), end weights 1, and the patch's homogeneous partials along it
-    /// combined by the side's chart normal, `S_u (-v') + S_v u'` (`u'`, `v'` the numerator
-    /// of the chart side's derivative): in `T`'s tangent span in R^4 and across the side
-    /// (square to it where the chart is an isometry; the patch's first-order solve takes any
-    /// transversal field).
-    fn side(&self, side: &TSide) -> Result<(Crv, Crv), MixedStep> {
-        let pc = Crv {
+/// The side on `T` and its transversal field in `T`: the chart side `side` composed with
+/// the patch `srf` (exact; a [`TurnChart`]'s or an [`OwnChart`]'s, one implementation), end
+/// weights 1, and the patch's homogeneous partials along it combined by the side's chart
+/// normal, `cu S_u (-v') + cv S_v u'` (`u'`, `v'` the numerator
+/// of the chart side's derivative): in `T`'s tangent span in R^4 and across the side
+/// (square to it where the chart is an isometry; the patch's first-order solve takes any
+/// transversal field of even size). `[cu, cv]` is `[1, 1]` on a [`TurnChart`], isometric at
+/// its middle; an [`OwnChart`]'s `metric`, the chart rescaled to square at `V`.
+fn side_on(srf: &Srf, side: &TSide, [cu, cv]: [f64; 2]) -> Result<(Crv, Crv), MixedStep> {
+    let pc = Crv {
+        brk: side.brk.clone(),
+        seg: side
+            .pieces
+            .iter()
+            .map(|(p, w)| {
+                p.iter()
+                    .zip(w)
+                    .map(|(q, &wi)| [q.x * wi, q.y * wi, 0.0, wi])
+                    .collect()
+            })
+            .collect(),
+    };
+    let c = algebra::unit_weights(&algebra::compose(srf, &pc)?)?;
+    let su = algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(srf)?)?)?;
+    let sv = algebra::srf_deriv_v(srf)?;
+    let (a, b) = (algebra::compose(&su, &pc)?, algebra::compose(&sv, &pc)?);
+    let (mut nu, mut nv) = (
+        Crv {
             brk: side.brk.clone(),
-            seg: side
-                .pieces
-                .iter()
-                .map(|(p, w)| {
-                    p.iter()
-                        .zip(w)
-                        .map(|(q, &wi)| [q.x * wi, q.y * wi, 0.0, wi])
-                        .collect()
-                })
-                .collect(),
-        };
-        let c = algebra::unit_weights(&algebra::compose(&self.srf, &pc)?)?;
-        let su =
-            algebra::srf_transpose(&algebra::srf_deriv_v(&algebra::srf_transpose(&self.srf)?)?)?;
-        let sv = algebra::srf_deriv_v(&self.srf)?;
-        let (a, b) = (algebra::compose(&su, &pc)?, algebra::compose(&sv, &pc)?);
-        let (mut nu, mut nv) = (
-            Crv {
-                brk: side.brk.clone(),
-                seg: Vec::new(),
-            },
-            Crv {
-                brk: side.brk.clone(),
-                seg: Vec::new(),
-            },
-        );
-        for (p, w) in &side.pieces {
-            let p: Vec<Point3> = p.iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect();
-            let d = tangent_numerator(&p, w).ok_or(MixedStep::Table)?;
-            nu.seg
-                .push(d.iter().map(|d| [d.x, 0.0, 0.0, 0.0]).collect());
-            nv.seg
-                .push(d.iter().map(|d| [-d.y, 0.0, 0.0, 0.0]).collect());
-        }
-        let across = algebra::sum(
-            &algebra::times(&nv, &a)?,
-            &algebra::times(&nu, &b)?,
-            1.0,
-            1.0,
-        )?;
-        Ok((c, across))
+            seg: Vec::new(),
+        },
+        Crv {
+            brk: side.brk.clone(),
+            seg: Vec::new(),
+        },
+    );
+    for (p, w) in &side.pieces {
+        let p: Vec<Point3> = p.iter().map(|q| Point3::new(q.x, q.y, 0.0)).collect();
+        let d = tangent_numerator(&p, w).ok_or(MixedStep::Table)?;
+        nu.seg
+            .push(d.iter().map(|d| [cv * d.x, 0.0, 0.0, 0.0]).collect());
+        nv.seg
+            .push(d.iter().map(|d| [-(cu * d.y), 0.0, 0.0, 0.0]).collect());
     }
+    let across = algebra::sum(
+        &algebra::times(&nv, &a)?,
+        &algebra::times(&nu, &b)?,
+        1.0,
+        1.0,
+    )?;
+    Ok((c, across))
 }
 
 /// The side on `T` in `T`'s chart: rational Bezier pieces over `brk` (end weights 1).
@@ -1807,7 +1899,7 @@ mod tests {
                 brk: vec![0.0, 1.0],
                 pieces: vec![(bez, w)],
             };
-            let (crv, across) = c.side(&side).unwrap();
+            let (crv, across) = side_on(&c.srf, &side, [1.0, 1.0]).unwrap();
             let d = algebra::deriv(&crv).unwrap();
             for i in 0..=16 {
                 let t = f64::from(i) / 16.0;

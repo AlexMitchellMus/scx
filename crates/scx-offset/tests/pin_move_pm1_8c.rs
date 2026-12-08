@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -29,7 +29,7 @@ use scx_local::{
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
-use scx_num::fmath::{acos, cos, sin, sin_cos, tan};
+use scx_num::fmath::{acos, asin, cos, sin, sin_cos, tan};
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
@@ -1340,14 +1340,15 @@ fn a_top_turned_over_a_boss_tangent_inside_its_side_keeps_their_vertex() {
     }
 }
 
-/// PF1978 at 20 degrees (PF1981): the turned top rises past the boss top for
+/// PF1978 at 20 degrees (PF1981, PF1998): the turned top rises past the boss top for
 /// y > 5 / tan t = 13.74, so the boss's wall's foot crosses its top rim. The truth (the block
 /// under the plane, the boss above it up to where the plane meets its top, by quadrature
-/// across the disk) is a valid solid that needs the wall cut and the boss top trimmed, a
-/// change of topology the replacement does not make: it is refused with the wall named, as
-/// the pin's local operation refuses it (`LoopsCross`). Main built a Solid off the truth.
+/// across the disk) is a valid solid: the wall is cut where its loop crosses itself, the
+/// turned top and the boss top meeting along their section between the two crossings
+/// (`scx_local::crossing::itself`). The pin's local operation refuses it (`LoopsCross`);
+/// main refused it naming the wall, and built a Solid off the truth before that.
 #[test]
-fn a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall() {
+fn a_top_turned_past_a_tangent_boss_top_cuts_the_wall_where_its_loop_crosses() {
     let b = block_with_tangent_boss();
     let t = tan(20.0_f64.to_radians());
     // Simpson across the disk, s = y - 10: the boss's height above the plane, clipped at 0.
@@ -1368,21 +1369,202 @@ fn a_top_turned_past_a_tangent_boss_top_is_refused_naming_the_wall() {
         .sum::<f64>()
         * h
         / 3.0;
-    let truth = 4000.0 + 4000.0 * t + boss;
+    // The same in closed form: over s in [-5, s0], s0 = 5 / tan t - 10 where the plane
+    // reaches the boss top, int 2 sqrt(25 - s^2) = s sqrt(25 - s^2) + 25 asin(s / 5) and
+    // int 2 s sqrt(25 - s^2) = -2/3 (25 - s^2)^(3/2).
+    let s0 = 5.0 / t - 10.0;
+    let r0 = (25.0 - s0 * s0).sqrt();
+    let disk = s0 * r0 + 25.0 * asin(s0 / 5.0) + 25.0 * FRAC_PI_2;
+    let moment = -2.0 / 3.0 * r0 * r0 * r0;
+    let closed = (5.0 - 10.0 * t) * disk - t * moment;
+    assert!((closed - boss).abs() < 1e-4, "{closed} vs {boss}");
+    let truth = 4000.0 + 4000.0 * t + closed;
     assert!((truth - 5563.788).abs() < 2e-3, "{truth}");
-    let wall = b
-        .faces()
-        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-        .unwrap()
-        .id();
-    match top_turned(&b, 20.0) {
-        Err(LocalError::Refused(LocalRefusal::Replace(
-            ReplaceRefusal::LoopsCross { face } | ReplaceRefusal::LoopCrossesItself { face },
-        ))) => assert_eq!(face, wall),
-        Ok(made) => {
-            assert_eq!(class(&made), Class::Solid);
-            assert!(rel(vol(&made), truth) < 1e-6, "{} want {truth}", vol(&made));
-        }
-        Err(e) => panic!("{e:?}"),
+    let made = top_turned(&b, 20.0).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(class(&made), Class::Solid);
+    assert_eq!(made.faces().count(), 8);
+    // The two crossings join the block's ten.
+    assert_eq!(made.vertices().count(), 12);
+    assert!(rel(vol(&made), truth) < 1e-9, "{} want {truth}", vol(&made));
+}
+
+/// The boss r 5 about (14, 10) of height 15 above the plane z = c + y t (PF1998's closed
+/// form, the plane under the boss top somewhere over its disk): with s = y - 10,
+/// A = 15 - c - 10 t and s0 = A / t, where the plane reaches the top, the integral of
+/// 2 sqrt(25 - s^2) (A - s t) over s in [-5, min(s0, 5)].
+fn boss_above(c: f64, t: f64) -> f64 {
+    let a = 15.0 - c - 10.0 * t;
+    let s0 = a / t;
+    if s0 >= 5.0 {
+        return 25.0 * PI * a;
+    }
+    let r0 = (25.0 - s0 * s0).sqrt();
+    let disk = s0 * r0 + 25.0 * asin(s0 / 5.0) + 25.0 * FRAC_PI_2;
+    a * disk + t * 2.0 / 3.0 * r0 * r0 * r0
+}
+
+/// PF1998 on the offset's route (the pin's local operation with the offset surface): a
+/// block's top turned 10 degrees past a boss r 5 at (14, 10), then offset 3 along its
+/// normal, rises past the boss top for y > 11.07, so the wall's loop crosses itself. The
+/// truth is the block under the moved plane and the boss above it (closed form,
+/// [`boss_above`]). Main refused it `TopologyChanges` (the replacement's early
+/// `LoopCrossesItself`); the pin refuses it `LoopsCross { SharesEdge }` (probe, docs/12
+/// `turned-top-past-boss-top-refused`). Offset 1 stays under the boss top (control).
+#[test]
+fn a_turned_top_offset_past_a_boss_top_cuts_the_wall_where_its_loop_crosses() {
+    let b = op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&up([14.0, 10.0, 0.0]), 5.0, 15.0),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let turned = top_turned(&b, 10.0).unwrap();
+    let t = tan(10.0_f64.to_radians());
+    let (sn, cs) = sin_cos(10.0_f64.to_radians());
+    let top = plane_face(&turned, [0.0, 0.0, 10.0], [0.0, -sn, cs]).unwrap();
+    for (d, vertices) in [(1.0, 10), (3.0, 12)] {
+        let c = 10.0 + d / cs;
+        let truth = 400.0 * c + 4000.0 * t + boss_above(c, t);
+        let made = with_cx(|cx| offset_faces(&turned, &[(top, mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{d}: {e:?}"))
+            .body;
+        assert_eq!(class(&made), Class::Solid, "{d}");
+        assert_eq!(made.faces().count(), 8, "{d}");
+        // At 3 the two crossings join the block's ten.
+        assert_eq!(made.vertices().count(), vertices, "{d}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{d}: {} want {truth}",
+            vol(&made)
+        );
+    }
+}
+
+/// A block `20 x 20 x 10` with a boss r 4 along +x on its side x = 20 (centre (20, 10, 5),
+/// out to x = 23), the boss cylinder's seam toward `seam`.
+fn block_with_side_boss(seam: [f64; 3]) -> (Brep, FaceId) {
+    let along_x = Frame::new(
+        Point3::new(20.0, 10.0, 5.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(seam[0], seam[1], seam[2]),
+    )
+    .unwrap();
+    let b = op(
+        &block([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]),
+        &cylinder(&along_x, 4.0, 3.0),
+        BooleanOp::Union,
+    )
+    .unwrap();
+    let side = plane_face(&b, [20.0, 0.0, 0.0], [1.0, 0.0, 0.0]).unwrap();
+    (b, side)
+}
+
+/// The block and side boss of [`block_with_side_boss`] with the side on the plane
+/// x = 20 + z tan `deg`: the block 4000 + 1000 t, and the boss r 4 out past the plane, with
+/// s = z - 5, A = 3 - 5 t and s0 = A / t, the integral of 2 sqrt(16 - s^2) (A - s t) over
+/// s in [-4, s0].
+fn side_leant_truth(deg: f64) -> f64 {
+    let t = tan(deg.to_radians());
+    let a = 3.0 - 5.0 * t;
+    let s0 = a / t;
+    let r0 = (16.0 - s0 * s0).sqrt();
+    4000.0
+        + 1000.0 * t
+        + a * (s0 * r0 + 16.0 * asin(s0 / 4.0) + 8.0 * PI)
+        + t * 2.0 / 3.0 * r0 * r0 * r0
+}
+
+/// PF1998 on the draft's route: the side under a boss drafted about the floor so far (20 and
+/// 30 degrees out) that it passes the boss's end rim for z > 8.24 (z > 5.20), so the boss
+/// wall's loop crosses itself. The truth is the leant block and the boss past it
+/// ([`side_leant_truth`]); the draft builds what `replace_faces` builds with the same plane.
+/// Main refused it `LoopCrossesItself`; the pin's draft (its local operation with the drafted
+/// plane) refuses it `LoopsCross { SharesEdge }` (probe). The seam is put at the boss's
+/// bottom, away from the lens.
+#[test]
+fn a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses() {
+    let (b, side) = block_with_side_boss([0.0, 0.0, -1.0]);
+    let floor = scx_surface::Plane::new(up([0.0, 0.0, 0.0]));
+    for deg in [20.0_f64, 30.0] {
+        let truth = side_leant_truth(deg);
+        let made = with_cx(|cx| {
+            scx_local::draft_faces(
+                &b,
+                &[side],
+                &floor,
+                scx_num::vector3d::UnitVec3::Z,
+                -deg.to_radians(),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{deg}: {e:?}"))
+        .body;
+        assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert_eq!(made.faces().count(), 8, "{deg}");
+        assert_eq!(made.vertices().count(), 12, "{deg}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{deg}: {} want {truth}",
+            vol(&made)
+        );
+        let replaced = side_leant(&b, side, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        assert_eq!(class(&replaced), Class::Solid, "{deg}");
+        assert!(
+            rel(vol(&replaced), truth) < 1e-9,
+            "{deg}: {}",
+            vol(&replaced)
+        );
+    }
+}
+
+/// `b`'s side `side` (x = 20) replaced by the plane x = 20 + z tan `deg`.
+fn side_leant(b: &Brep, side: FaceId, deg: f64) -> Result<Brep, LocalError> {
+    let Surface::Plane(old) = b.face(side).unwrap().surface().clone() else {
+        panic!("the side is a plane")
+    };
+    let s = old.frame().z().as_vec().x.signum();
+    let (sn, cs) = sin_cos(deg.to_radians());
+    let frame = Frame::new(
+        Point3::new(20.0, 0.0, 0.0),
+        Vec3::new(cs * s, 0.0, -sn * s),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let with = [(side, Surface::Plane(scx_surface::Plane::new(frame)))];
+    with_cx(|cx| scx_local::replace_faces(b, &with, cx)).map(|d| d.body)
+}
+
+/// PF2012: [`a_side_drafted_past_a_boss_end_cuts_the_wall_where_its_loop_crosses`] with the
+/// boss cylinder's seam at its top, inside the region the leant side passes the boss's end.
+/// The seam's foot would land past its end (main refused `GapDoesNotClose` on the wall), so
+/// the replacement turns the seam clear of that region first (`scx_local::seams::lens`): the
+/// result does not depend on where the seam lies. The pin refuses both (`LoopsCross`).
+#[test]
+fn a_side_leant_past_a_boss_end_over_its_seam_builds_as_with_the_seam_below() {
+    let (b, side) = block_with_side_boss([0.0, 0.0, 1.0]);
+    for deg in [20.0_f64, 30.0] {
+        let truth = side_leant_truth(deg);
+        let made = side_leant(&b, side, deg).unwrap_or_else(|e| panic!("{deg}: {e:?}"));
+        assert_eq!(class(&made), Class::Solid, "{deg}");
+        assert_eq!(made.faces().count(), 8, "{deg}");
+        assert!(
+            rel(vol(&made), truth) < 1e-9,
+            "{deg}: {} want {truth}",
+            vol(&made)
+        );
+        let drafted = with_cx(|cx| {
+            scx_local::draft_faces(
+                &b,
+                &[side],
+                &scx_surface::Plane::new(up([0.0, 0.0, 0.0])),
+                scx_num::vector3d::UnitVec3::Z,
+                -deg.to_radians(),
+                cx,
+            )
+        })
+        .unwrap_or_else(|e| panic!("{deg}: {e:?}"))
+        .body;
+        assert_eq!(class(&drafted), Class::Solid, "{deg}");
+        assert!(rel(vol(&drafted), truth) < 1e-9, "{deg}: {}", vol(&drafted));
     }
 }

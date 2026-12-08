@@ -1,0 +1,405 @@
+// Written for solidcorex. Apache-2.0.
+//! A curved face of one loop that crosses itself, rebuilt where one lens of it is cut off by
+//! the meet of the two walls across the lens (PF1998; the pin's `classify_one_loop` and
+//! `cut_passing_walls` on a face of one loop, `resolve_crossing_loops_of_face`, #25013).
+//!
+//! A boss's wall whose foot, carried up a tilted top, rises past its own top rim: the foot
+//! crosses the rim twice, and between the two crossings the wall's loop runs round a region
+//! of the cylinder the other way (the foot above the rim), a lens. The true solid has no wall
+//! there: the tilted top and the boss's top meet along their own section between the two
+//! crossings, the top running on over the boss and the boss top cut back to it.
+//!
+//! 1. **Crossings.** Two edges of the loop cross where their curves meet transversally away
+//!    from every end ([`super::draft_loop_crosses_itself`]'s test, each crossing kept). Each
+//!    edge is cut there and the two passes share one vertex ([`super::cut_at`]).
+//! 2. **Chains.** The loop's uses, so cut, are its stretches. A stretch goes on to the next
+//!    in the loop, past a crossing to the stretch leaving it on the other pass (the pin's
+//!    `classify_one_loop`), so the stretches close into simple chains.
+//! 3. **Winding.** Each chain turns at its crossings, about the face's normal there (its
+//!    front: a face lies left of its uses seen from its front). The four sectors round a
+//!    transversal crossing wind `k + 1`, `k`, `k - 1`, `k`; the sector a chain turns left
+//!    into is the one left of both passes (`k + 1`), the one it turns right round is right of
+//!    both (`k - 1`). A face of one loop crossing itself into one region and one lens winds
+//!    `1` and `-1` there (`k = 0`), so a chain that turns left at every crossing bounds the
+//!    face and one that turns right at every crossing is a lens (the pin reads the same from
+//!    the sign of each chain's area in uv). Built: one lens, of two stretches. Where the
+//!    region runs over the surface's seam, the seam's two uses are in two left-turning
+//!    chains (each side of the seam a chain, as in uv): the seam lies inside the region and
+//!    goes, and the rest closes into one loop.
+//! 4. **Cut.** The walls across the lens's two stretches meet along their section
+//!    ([`Work::section`]); the one piece of it holding both crossings, between them, is the
+//!    new edge. Each wall runs along it instead of its lens stretch, the lens's edges go,
+//!    and the face keeps the left-turning chains' loop.
+//!
+//! **Not built** (the face is left as it is, for the caller's check of the loops to refuse):
+//! crossings other than two, chains whose turns disagree or are not proved, more than one
+//! lens, left-turning chains that do not close into one loop, a lens of more than two
+//! stretches, walls that are the face itself or one
+//! face, and a section with no piece, or more than one, holding both crossings, or a closed
+//! one.
+
+use std::collections::BTreeSet;
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, LoopRecord, Origin};
+use scx_num::extent1d::Extent1d;
+use scx_num::invert::Inversion;
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+
+use super::{
+    Crossing, Resolved, Stretch, absent, chained, cut_at, rerouted, unwritten, use_tangent,
+};
+use crate::error::{LocalDefect, LocalError};
+use crate::replace::{NewCurve, Work};
+
+/// `body` with each curved face of one loop among `faces` whose loop crosses itself rebuilt
+/// where one lens of it is cut off by its walls' meet (module docs), one face at a time;
+/// `None` when no face is rebuilt. A face of a kind not built is left as it is, and named in
+/// the second part (in `faces`' order), for a caller with no check of the loops after
+/// (an offset's replacement) to refuse.
+///
+/// # Errors
+///
+/// [`LocalError`]: the stop flag and the draft's defects. A meet the section does not
+/// certify leaves its face as it was.
+pub(crate) fn resolve_loops_crossing_themselves(
+    body: &Brep,
+    faces: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<(Option<Done<Resolved>>, Vec<FaceId>), LocalError> {
+    let mut made: Option<Done<Resolved>> = None;
+    let mut left = Vec::new();
+    for &f in faces {
+        let now = made.as_ref().map_or(body, |d| &d.body);
+        if !crate::replace::uv_loop_crosses_itself(now, f) {
+            continue;
+        }
+        let Some(next) = resolve_face(now, f, cx)? else {
+            left.push(f);
+            continue;
+        };
+        made = Some(match made {
+            None => next,
+            Some(was) => {
+                let changes = was.changes.then(next.changes, &next.body, |o| o);
+                let work = was.report.work.saturating_add(next.report.work);
+                Done::new(next.body, changes, Report::empty(work))
+            }
+        });
+    }
+    Ok((made, left))
+}
+
+/// Face `f`'s self-crossing loop rebuilt, or `None` for a kind not built (module docs).
+#[allow(clippy::too_many_lines)]
+fn resolve_face(
+    body: &Brep,
+    f: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Resolved>>, LocalError> {
+    let res = body.resolution();
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let surface = face.surface().clone();
+    if matches!(surface, Surface::Plane(_)) || face.loops().len() != 1 {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let stop = cx.stop;
+    let mut draft = body.edit();
+
+    // 1. Crossings.
+    let found: Vec<Crossing> = {
+        let Some(face) = draft.face(f) else {
+            return Ok(None);
+        };
+        super::self_crossings(face, res, &mut budget, stop, false)?
+    };
+    if found.len() != 2 {
+        return Ok(None);
+    }
+    let Some(xs) = cut_at(&mut draft, &found)? else {
+        return Ok(None);
+    };
+
+    // 2. Chains.
+    let record = draft
+        .face(f)
+        .ok_or_else(|| absent(f.into()))?
+        .record()
+        .clone();
+    let [lp] = record.loops.as_slice() else {
+        return Ok(None);
+    };
+    let mut st: Vec<Stretch> = Vec::with_capacity(lp.uses.len());
+    for u in &lp.uses {
+        let g = draft
+            .edge(u.edge)
+            .ok_or_else(|| absent(u.edge.into()))?
+            .geometry();
+        st.push(Stretch {
+            from: 0,
+            edge: u.edge,
+            sense: u.sense,
+            start: g.start(u.sense),
+            end: g.end(u.sense),
+        });
+    }
+    let n = st.len();
+    let mut next: Vec<usize> = Vec::with_capacity(n);
+    for (i, s) in st.iter().enumerate() {
+        let follower = (i + 1) % n;
+        if !xs.contains(&s.end) {
+            next.push(follower);
+            continue;
+        }
+        let leaving: Vec<usize> = (0..n)
+            .filter(|&j| st.get(j).is_some_and(|t| t.start == s.end))
+            .collect();
+        let [a, b] = leaving[..] else {
+            return Ok(None);
+        };
+        let other = if a == follower {
+            b
+        } else if b == follower {
+            a
+        } else {
+            return Ok(None);
+        };
+        next.push(other);
+    }
+    let mut done = vec![false; n];
+    let mut chains: Vec<Vec<usize>> = Vec::new();
+    for seed in 0..n {
+        if done.get(seed).copied().unwrap_or(true) {
+            continue;
+        }
+        let mut chain = Vec::new();
+        let mut i = seed;
+        while let Some(slot) = done.get_mut(i)
+            && !*slot
+        {
+            *slot = true;
+            chain.push(i);
+            i = next.get(i).copied().unwrap_or(n);
+        }
+        if i != seed {
+            return Ok(None);
+        }
+        chains.push(chain);
+    }
+
+    // 3. Winding, by the turn of each chain at its crossings.
+    let mut kept: Vec<usize> = Vec::new();
+    let mut lens: Option<Vec<usize>> = None;
+    for chain in chains {
+        let mut left: Option<bool> = None;
+        for &i in &chain {
+            let (Some(s), Some(t)) = (st.get(i), next.get(i).and_then(|&j| st.get(j))) else {
+                return Ok(None);
+            };
+            if !xs.contains(&s.end) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (
+                use_tangent(&draft, s.edge, s.sense, false),
+                use_tangent(&draft, t.edge, t.sense, true),
+            ) else {
+                return Ok(None);
+            };
+            let p = draft
+                .vertex(s.end)
+                .ok_or_else(|| absent(s.end.into()))?
+                .record()
+                .point;
+            let uv = surface.invert(p, None, None, &mut budget, stop)?.foot().at;
+            let Some(nv) = surface.normal(uv, [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            let nv = nv.as_vec();
+            let turn = nv.dot(a.cross(b));
+            // The triple product's rounding is within a few units in the last place of the
+            // lengths' product, as `crossing_side` reads a turn.
+            if turn.abs() <= 64.0 * f64::EPSILON * nv.length() * a.length() * b.length() {
+                return Ok(None);
+            }
+            if left.is_some_and(|l| l != (turn > 0.0)) {
+                return Ok(None);
+            }
+            left = Some(turn > 0.0);
+        }
+        match left {
+            Some(true) => kept.extend(chain),
+            Some(false) if lens.is_none() => lens = Some(chain),
+            _ => return Ok(None),
+        }
+    }
+    let Some(lens) = lens else {
+        return Ok(None);
+    };
+    // The region the kept chains bound is one: where it runs over the surface's seam, each
+    // chain holds one use of the seam's edge (each side of it a chain in uv, as the pin's
+    // `classify_one_loop` closes them). The seam then lies inside the region and goes; the
+    // rest closes into the face's one loop.
+    let mut seams: BTreeSet<EdgeId> = BTreeSet::new();
+    for (k, &i) in kept.iter().enumerate() {
+        let Some(s) = st.get(i) else {
+            return Ok(None);
+        };
+        if kept.iter().skip(k + 1).any(|&j| {
+            st.get(j)
+                .is_some_and(|t| t.edge == s.edge && t.sense != s.sense)
+        }) {
+            seams.insert(s.edge);
+        }
+    }
+    let rest: Vec<Stretch> = kept
+        .iter()
+        .filter_map(|&i| st.get(i))
+        .filter(|s| !seams.contains(&s.edge))
+        .cloned()
+        .collect();
+    let Some(Ok([kept])) = chained(&rest).map(<[Vec<Stretch>; 1]>::try_from) else {
+        return Ok(None);
+    };
+    let [Some(s1), Some(s2)] = [lens.first(), lens.get(1)].map(|i| i.and_then(|&i| st.get(i)))
+    else {
+        return Ok(None);
+    };
+    if lens.len() != 2 || s1.end != s2.start || s2.end != s1.start || s1.edge == s2.edge {
+        return Ok(None);
+    }
+    let ends = [s1.start, s1.end];
+
+    // 4. Cut: the walls across the lens met along their section.
+    let mut walls: Vec<FaceId> = Vec::with_capacity(2);
+    for s in [s1, s2] {
+        let edge = draft.edge(s.edge).ok_or_else(|| absent(s.edge.into()))?;
+        if edge.fins().len() != 2 {
+            return Ok(None);
+        }
+        let Some(fin) = edge.fins().find(|x| x.face != f) else {
+            return Ok(None);
+        };
+        walls.push(fin.face);
+    }
+    let [wa, wb] = walls[..] else {
+        return Ok(None);
+    };
+    if wa == wb {
+        return Ok(None);
+    }
+    let (Some(a), Some(b)) = (draft.vertex(ends[0]), draft.vertex(ends[1])) else {
+        return Ok(None);
+    };
+    let (pa, pb) = (a.record().point, b.record().point);
+    let mut work = Work {
+        body,
+        new: std::collections::BTreeMap::new(),
+        res,
+        tol: res.xsect().mm(),
+        budget: &mut budget,
+        stop,
+        calls: 0,
+        carry: None,
+        given: std::collections::BTreeMap::new(),
+        images: std::collections::BTreeMap::new(),
+        wide: std::collections::BTreeMap::new(),
+        no_wide: false,
+        feet: crate::feet::Feet::default(),
+        sampled: None,
+        noded: Vec::new(),
+        held: crate::delete::Held::WORLD,
+        open: BTreeSet::new(),
+    };
+    let corners = work.work_box(&BTreeSet::new())?;
+    // A meet the section does not certify (walls all but tangent) is a lens not built.
+    let pieces = match work.section(s1.edge, wa, wb, &corners) {
+        Ok(NewCurve::Pieces(pieces, _)) => pieces,
+        Ok(_) | Err(LocalError::Unsupported(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let tol = work.tol;
+    let mut held: Vec<(usize, f64, f64)> = Vec::new();
+    for (k, c) in pieces.iter().enumerate() {
+        let mut at = [0.0; 2];
+        let mut both = true;
+        for (slot, p) in at.iter_mut().zip([pa, pb]) {
+            match work
+                .feet
+                .invert(&c.curve, p, Some(&c.span), work.budget, work.stop)?
+            {
+                Inversion::Inside(foot) if foot.distance <= tol => *slot = foot.at,
+                _ => both = false,
+            }
+        }
+        if both {
+            held.push((k, at[0], at[1]));
+        }
+    }
+    let calls = work.calls;
+    let [(k, ta, tb)] = held[..] else {
+        return Ok(None);
+    };
+    let Some(piece) = pieces.get(k) else {
+        return Ok(None);
+    };
+    let closed = piece
+        .curve
+        .point(piece.span.min())
+        .distance(piece.curve.point(piece.span.max()))
+        <= tol;
+    let Some(interval) = Extent1d::new(ta.min(tb), ta.max(tb)) else {
+        return Ok(None);
+    };
+    if closed {
+        return Ok(None);
+    }
+    let forward = ta < tb;
+    let m = draft.add_edge(EdgeGeom::new(
+        EdgeShape::Curve {
+            curve: piece.curve.clone(),
+            interval,
+        },
+        if forward { ends } else { [ends[1], ends[0]] },
+    ))?;
+    if draft.derive(m, Origin::Free).is_err() {
+        return Ok(None);
+    }
+    let gone: BTreeSet<_> = [s1.edge, s2.edge].into_iter().collect();
+    for wall in [wa, wb] {
+        let rec = draft.face(wall).ok_or_else(|| absent(wall.into()))?;
+        let Some((loops, 1)) = rerouted(&draft, &rec.record().loops, &gone, &ends, &[(m, forward)])
+        else {
+            return Ok(None);
+        };
+        draft
+            .edit_face(wall, |rec| rec.loops = loops)
+            .ok_or_else(|| absent(wall.into()))?;
+    }
+    let uses: Vec<EdgeUse> = kept
+        .iter()
+        .map(|s| EdgeUse::new(s.edge, s.sense, unwritten()))
+        .collect();
+    draft
+        .edit_face(f, |rec| rec.loops = vec![LoopRecord::new(uses)])
+        .ok_or_else(|| absent(f.into()))?;
+    for e in gone.iter().chain(&seams) {
+        if draft.edge(*e).is_some_and(|x| !x.is_wire()) {
+            return Ok(None);
+        }
+        draft.remove_edge(*e);
+    }
+    for g in [f, wa, wb] {
+        draft
+            .write_pcurves_fitting(g, cx.doc, &mut budget, stop)
+            .map_err(|e| match stop.check() {
+                Err(_) => LocalError::Stopped,
+                Ok(()) => LocalDefect::Pcurves(e).into(),
+            })?;
+    }
+    let (made, changes) = draft
+        .finish(cx.doc)
+        .map_err(|u| LocalDefect::Finish(u.cause))?;
+    Ok(Some(Done::new(made, changes, Report::empty(calls))))
+}
