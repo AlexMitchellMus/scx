@@ -33,6 +33,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::{
     Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
+    through_flip,
 };
 use super::series::{MAX, Ser};
 use super::{Procedural, ProceduralError};
@@ -81,14 +82,7 @@ impl InVolume {
             place: &Affine::IDENTITY,
             flip: [false, false],
         };
-        let source = Source {
-            def,
-            over,
-            breaks: [
-                breaks(&base, ParamAxis::U, over.x_interval()),
-                breaks(&base, ParamAxis::V, over.y_interval()),
-            ],
-        };
+        let source = Source::new(def, over);
         let fit = approximate(
             &source,
             &SurfaceAim {
@@ -116,6 +110,35 @@ impl InVolume {
             net: Arc::new(fit.surface),
             bound,
         })
+    }
+
+    /// A net of the definition over `over` alone (a box of this surface's uv inside
+    /// [`InVolume::over`]) fitted within `within`, its certified bound and why the search
+    /// stopped: the same fit as [`InVolume::new`]'s, the base's breaks inside the box its
+    /// breaks, through the surface's flips (row `PF2045`: a corner patch on the surface reads
+    /// its partials along a side, which the whole net, aimed at the resolution, holds only to
+    /// its bound over its cells' size). The cap bounds the work; nothing else stops the fit.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::Fit`] over the fit's refusals (a box not finite or with no width, a
+    /// definition not finite on it).
+    pub(crate) fn fit_over(
+        &self,
+        over: Extent2d,
+        within: f64,
+    ) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+        let fit = approximate(
+            &Source::new(self.def(), over),
+            &SurfaceAim {
+                within,
+                degrees: (3, 3),
+            },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map_err(ProceduralError::Fit)?;
+        Ok((fit.surface, fit.bound.value(), fit.ended))
     }
 
     /// The surface the map carries.
@@ -287,6 +310,23 @@ struct Source<'a> {
     def: Def<'a>,
     over: Extent2d,
     breaks: [Vec<f64>; 2],
+}
+
+impl<'a> Source<'a> {
+    /// The definition over `over`, a box of the surface's uv: the base's breaks inside it,
+    /// read through the flips.
+    fn new(def: Def<'a>, over: Extent2d) -> Self {
+        let [fu, fv] = def.flip;
+        let cut = |axis, along, flip| through_flip(along, flip, |o| breaks(def.base, axis, o));
+        Self {
+            def,
+            over,
+            breaks: [
+                cut(ParamAxis::U, over.x_interval(), fu),
+                cut(ParamAxis::V, over.y_interval(), fv),
+            ],
+        }
+    }
 }
 
 impl SurfaceFn<3> for Source<'_> {
