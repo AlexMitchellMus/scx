@@ -60894,6 +60894,15 @@ Ledger only. The six area=blend rows still partial were read against the pin and
 - slow-downs: the lens read on every replacement with a wrapping neighbour (above, at most +0.6% on these ops); case-cost not run (per-gate, coordinator).
 - solidcore bugs: `side-drafted-past-boss-end-refused` (updated). pin-shape: none.
 
+## ledger-local-3 slice 3 as built (12-08, area-ledger-local3-3): SD192, the uv loops read once
+
+- SD192 (LL2-1, LL3-1): `replace_faces` and `draft_faces` read the uv loops of each curved face of one loop met again twice, once to find a loop crossing itself (`crossing::itself`) and again in `loops_hold`.
+- Fix: one finding on a face not on a plane, `replace::curved_verdict` (`Verdict`: `Holds`, `Unsure`, `Refused`), read from its uv loops (or their boxes where they cannot be read). `judge_loops` now takes curved faces through it, the plane arm is unchanged, and `crossing::itself` (`replace::one_loop_verdict`) uses the same reading. `resolve_loops_crossing_themselves` keeps the verdicts it read (`Itself::read`) when it rebuilds no face. `loops_hold_read` then takes them as they are and does not read again. When a face is rebuilt, its neighbours' edges change, so every face is read again as before.
+- Results are unchanged: the verdict is the arm `judge_loops` took before, and `uv_loop_crosses_itself` was the `LoopCrossesItself` arm of the same reading.
+- Cost (op alone, instructions:u, best of 3 on one core, main box; main -> branch): draft 10 degrees 2.544M -> 2.261M (-0.28M, back under the pre-LL3-1 cost), draft 30 degrees 23.645M -> 23.646M (rebuilt, read again), offset 1 6.282M -> 6.284M and offset 3 33.495M -> 33.525M (the offset of faces has no `loops_hold` after, so nothing to share; noise). `replace_faces` takes the same path as the draft.
+- Left of SD192: `uv_boxes_apart`'s halving at sharp corners (the 20-degree top at 24.4M) and the offset of faces' read (one read there, before and after the finish on different bodies).
+- tests: none added (a refactor with unchanged results); none removed. Local: scx-local, scx-offset, scx-blend, scx-surfacing, scx-weld whole programs pass (3033); t_rig passes.
+- sampled: none. retries: none. slow-downs: none (a cut). solidcore bugs: none. pin-shape: none.
 ## ledger-offset-37 port slice 3 as built (12-06, area-ledger-offset37-3): a plane at a slant to a cone neighbour
 
 - Case: the frustum of radius `10 - z/20` from `z = 0`, cut by the plane through `(0, 0, 20)` tilted 20° about `y`, notched about `(-12, 0, 23)` by the cylinder of radius 4 along `y`, the cone of radius `4 - y/20` about it, or the ball of radius 4; shelled closed. The top meets the side in an ellipse off the frustum's axis. The lens goes between `d = 2.5` and `3`.
