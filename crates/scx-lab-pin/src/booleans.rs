@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The pin's boolean as SolidCraft runs it, not the bare operation.
+//! The pin's binary boolean under SolidCraft's contact and latitude rules, not the bare operation.
 //!
 //! The lab compares scx with what a SolidCraft user gets, and SolidCraft never hands on what one
 //! call of `solidcore_ops::boolean::boolean` answers: its `boolean`
@@ -87,7 +87,7 @@ fn lost_a_piece(made: &Made, pieces: [&Body; 2]) -> bool {
     volume < largest * (1.0 - LOST)
 }
 
-/// `a` op `b` as SolidCraft answers it; `None` for an empty result.
+/// `a` op `b` under SolidCraft's contact and latitude rules; `None` for an empty result.
 ///
 /// # Errors
 /// [`Refusal`].
