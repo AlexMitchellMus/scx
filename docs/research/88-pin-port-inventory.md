@@ -175991,3 +175991,25 @@ The square end of a bar and a leaning one share the chord of an upright side. Mo
 - **The route** (PR #1063, `direct/end/station.rs`): the split is made at another plane of the same interval of parallel planes, half way to the next change, and `scx_local::replace_faces` puts the plane asked for back. The interval's bounds are the heights of the vertices and the extremes of the circles and ellipses over their trims, enclosed (`conic_range`), less each entity's accuracy. Only planes and cylinders whose rulings the plane crosses.
 - **Chosen from the lengths left**, before anything is cut. The split keeps the plane asked for on exact contact, where a chord or an arc would be within the contact distance, where a short chord on the plane itself would be within the intersection tolerance (the replacement joins two moved ends there, unless the face has three edges), and where the line of the two ends passes a kept corner within the contact distance.
 - **What is left**: other moves within 1e-5 mm of a tip are still refused, as before (two sides that meet inside the bar most of all). Some, built before too, still join two corners 1.2e-5 to 3.6e-5 mm apart and do not say so.
+
+## Meshes and sheet metal of the pin's next move, as built (PF8962, PF8964; 12-25)
+
+The bodies of 17 of solidcore's fixes were asked of scx first, truths by hand. Right already, now
+tests: parts that touch or run through each other (#38968, #37394), turned profiles (#38437), flats
+beside a round (#39392), two balls (#38359), strips without area (#38559), a corner held off its
+curve by its accuracy (#37861), holes through a bend and through a tab on a wall (#38815, #37377).
+
+Ported as functions, with no caller in the kernel:
+
+- `scx_mesh::polygon_triangles` (#37681): the fan where the first corner sees the whole polygon, else
+  constrained Delaunay triangles whose boundary is compared with the outline, stretch by stretch and
+  way by way. A polygon that crosses itself or goes round a part of itself twice is refused, where the
+  pin keeps the fan.
+- `scx_sheetmetal`: `flat_beside` (#33302), `BendTangent::overruns` (#36749), `slab_depths` (#37377),
+  `band_beside` (#37350), `cell_middles` (#38815), `panel_cut` and `square_cut` (#33859). A line that
+  leans on the edge beside it has the flat of its nearer end, a run's overrun is decided by its ends'
+  depths in mm, and a plane's place is one quotient of exact values, whichever point of it is given.
+
+Not here: a mesh cut by a plane (#39572), which nothing in SolidCraft or the pin calls yet, and the
+shaped mesh of a narrow bump in a spline side (#38138, PF8085). The pin's saving on attributes while
+it sews (#39122) has no counterpart: `scx_stitch` keeps none.
