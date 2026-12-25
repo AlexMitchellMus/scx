@@ -170288,3 +170288,41 @@ The bar of radius 12 and height 24, its top rim blended, one feature on or in it
 - `crease::ran_out` ends a chamfer whose rail runs out beside a plug on the plug's surface carried on (cylinder, cone, sphere,
   torus). With a chamfered mouth at the plug it is still refused (PF9257).
 - Tests: `scx-blend/tests/chamfer_foot_on_lugs.rs`, `narrow_wedge_chamfer.rs`; `scx-brep/tests/pcurve.rs`.
+## PF9125 as built (2026-12-25)
+
+A chamfer or a round of 10 on a part 10 high and 10 wide uses up both faces beside its edge at once. On planes it
+builds. On NURBS faces it was refused (`CapShort`, `Crossing`, `PassesOverEndFace`, `Loop`) in a third of the
+blends tried, a plain box included, and at 9.99999 it was refused or kept a strip that failed the full check.
+
+- **Cause.** Each rail lies on its face's far edge. Traced on nets, rounding said at which boundary each one left its
+  face, and the two could answer differently. Between planes `trace/rest.rs` reads both faces as used up before the
+  march; it reads planes only.
+- **Fix.** `flat_corner::nets` already puts proved-flat nets on their planes before anything is planned, where two bands
+  overlap (PF7483) and where a band is as wide as its face beside an end face that runs on (PF8754). It now does so too
+  where the band comes to the far end of both its faces (`ends_at`): short of it by up to twice the tolerance, or past
+  it by less than the resolution. The faces past the far edges go with them: with those left on nets, a chamfer 1e-6
+  short of full width under Prove was not the planes' body.
+- With geometry promotion disabled no net is put on a plane and nothing changes: right, or refused by name, as before.
+- **Table.** 11 parts (a box, prisms with the side turned out or in past the edge's end, slanted ends, rhombi of 70 and
+  100 degrees, a box 20 wide, columns on slopes), 9 placements, nets made before and after the move, 9.9 to 10.00001,
+  chamfers and rounds, Sample and Prove. Against the same tree without the rule, on
+  PF9250 and PF9251, 1078 more blends on nets are right (714 had been refused, 312 failed the full check, 52 had a wrong
+  volume), none is lost and none is wrong (to 1e-6 mm3, 2e-4 at 10 - 1e-6). At 10, 10 + 1e-9 and 10 + 1e-6 every blend
+  that uses up both faces is right, beside a side turned out by 45 degrees too, but for the column on a slope of 6 moved
+  4096 or 4090.1 away: refused as before (PF8762).
+- **At 10.00001**, one resolution past the end, nothing changes. An edge is loose by as much as the foot is past, so
+  rounding alone would say whether it holds: taken there too, a prism's round lost its clean check at 1.000000008e-5
+  against a zone of 1e-5. Columns and the round between slanted ends are refused at 10.00001, on planes too.
+- **Nets that stand off their vertices' plane** go by PF8754's rule: every face put on a plane is held to its vertices,
+  and where one cannot be and a foot is past the end by more than rounding, the blend is refused by name (`Undecided`).
+  On 240 raised nets at 10 + 1e-6 (row PF9207), 31 rounds on the slope of 6 were 235.7 mm3 off with nothing said: 28 are
+  right and 3 refused. 99 more go from refused to right, and 3 right ones, raised 7e-6, are refused. Nothing changes at 10 or 10 - 1e-6.
+- **What keeping those 3 would take.** Nothing read before the march tells them from the wrong ones: the same nets raised
+  7e-6 the other way were refused already, and on the slope of 6 the same height gave 235.7 mm3 off with a clean check.
+  It takes a reading after the march of the boundary each rail ended on, refusing only where one ended on the shelf. That
+  is the reading PF9280 needs, and belongs there.
+- **Open.** One face alone used up (the box 20 wide) keeps the old fault on nets at 9.99999 and 10. Putting its faces on
+  planes cures it, but PF6877 leaves such faces the nets they were.
+- pin: d917cbe37f builds the same bodies on nets and planes. It refuses beside a side turned out by 45 degrees.
+- Tests: scx-blend `both_faces_used_up`, volumes in closed form; `runon_inclusive`, the raised nets.
+- sampled: none new. retries: none new.

@@ -1271,6 +1271,26 @@ fn a_blend_as_wide_as_its_face_is_refused_where_a_net_bulges_off_its_vertices() 
     }
 }
 
+/// Rows `PF9125`, `PF9207`: a blend a millionth wider than both its faces was read as at neither end on nets: a round
+/// on the column on a slope of 6 stopped on the shelf, 235.7 mm3 off, with nothing said. It is the planes'
+/// where the nets can be put on them, and refused by name where the top's stands too far off its vertices.
+#[test]
+fn a_blend_a_hair_wider_than_both_its_faces_is_the_planes_on_raised_nets() {
+    let b = column_on_slope(6.0);
+    let (nets, e) = (on_nets(&b), edges_at(&b, &[[10.0, 10.0, 35.0]]));
+    for (height, built) in [(0.0, true), (-2.5e-6, true), (-7e-6, false)] {
+        let over = bulged(&nets, Point3::new(5.0, 5.0, 45.0), 2, height);
+        let (wrong, refused) = against_planes(&b, &over, &e, &[10.0 + 1e-6]);
+        assert!(wrong.is_empty(), "{height}: {wrong:?}");
+        assert_eq!(
+            refused.iter().filter(|x| x.contains("Undecided")).count(),
+            if built { 0 } else { 4 },
+            "{height}: {refused:?}"
+        );
+        assert!(!built || refused.is_empty(), "{height}: {refused:?}");
+    }
+}
+
 /// What edge `e` rounded and chamfered at each of `sizes` on `nets` comes out as, against the same on
 /// `planes`: a line for each that is a body of another volume or not clean, and one for each refused.
 fn against_planes(
