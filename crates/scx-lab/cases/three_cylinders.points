@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point one_linear_02_01
   note One edge rounded by a radius running from 0.2 at its pole to 0.1 at its corner. Truth 585.785396925: an integral with no kernel in it (docs/12), the radius running along the edge's length. Prove is undecided: PF7306. The pin builds it from 0b976da3bc, 1.7e-6 under.
   row PF7169

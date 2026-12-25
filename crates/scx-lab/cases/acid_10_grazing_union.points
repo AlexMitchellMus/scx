@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point joined
   note The acid test's stage 5: overlaps of 2e-5, a cut 2e-5 deep, four rounds. Derived volume 153772.111. The pin's body on operands read back fails its own check (docs/12 grazing-union-invalid-on-operands-read-back).
   mode sample

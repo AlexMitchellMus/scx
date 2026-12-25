@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point bores_only
   note Two bores, B radius 5.5, no blend.
   mode sample

@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point rim_chamfer
   note The bottom rim chamfered 3: 69225.7755; the pin builds 69236.6374, its corners' chamfer read at one station. Truth by an integral without a kernel (docs/12 equal-chamfer-distance-held-at-one-station, tests/tray_rim_after_chamfer.rs).
   mode sample

@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point top_at_node
   note The block's top through the node: the side's face holds two of its four arms.
   row PF7767

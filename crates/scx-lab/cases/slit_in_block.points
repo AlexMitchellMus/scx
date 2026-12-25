@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point slit_only
   note The block and its through slit (e 2, w 3, d 4), no blend: 60*20*10 - 60*3*4 = 11280.
   mode sample

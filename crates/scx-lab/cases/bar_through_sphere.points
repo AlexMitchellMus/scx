@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point r_2
   note Round 2: 36554.028660, the solid's opening (Steiner's formula on the balls' centres).
   row PF7410

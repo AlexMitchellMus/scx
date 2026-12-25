@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point ball_rounds
   note The smallest body the rounds had scx refuse before PF7689 (cause 1): no bore. Derived volume 16281.168, allowance 2 (the rounds' ends are left out).
   mode sample

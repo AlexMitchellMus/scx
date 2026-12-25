@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point plate_only
   note The plate, back wall and hole, no blend: the rim touches the wall's foot.
   mode sample

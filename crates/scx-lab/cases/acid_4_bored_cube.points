@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point bored_1e_5
   note The acid test's stage 3: the last two bores 1e-5 above the others. scx refused it on 12-23 (PF7691) and builds it since. Derived volume 39190.472.
   mode sample

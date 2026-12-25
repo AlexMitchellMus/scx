@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point one_turned_45
   note A spindle joined with itself turned 45 degrees about its own axis: the spindle, 309.235462178 (closed form). The two are one surface with seams apart.
   row PF7134

@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point notch_rounds
   note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
   mode sample

@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point face_mid
   note The default: box square to x, the seam crossing the middle of its +x face (the old cross = face_mid). The pin's 13 faces are one more than its own clear (12) at the same volume: the seam's vertex parts the +x round (a pin bug in the face count, docs/12 pin-sphere-seam-adds-a-blend-face, PF6153; truth 10 faces).
   mode sample

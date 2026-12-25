@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point loft_unsplit
   note The unsplit loft (4 walls), 6 faces 12 edges. V: the wall whose tangent plane is the free wall's turned by the asked angle at every point of both ends, cubic across, integrated apart from both kernels (the same at 64 and 128 points). The pin turns its control points only, up to 7.9 deg off: 5602.154432 from 0b976da3bc, 5278.116014 before.
   row PF6127

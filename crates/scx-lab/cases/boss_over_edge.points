@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point foot_2
   note The foot of a boss over the block's front edge rounded 2: 10 faces, the closed form 16420.338489209. The boss's own seam ends where the round does (PF6562).
   mode sample

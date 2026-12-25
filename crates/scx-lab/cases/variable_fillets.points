@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point edge_two_stations
   note The box edge 40 x 20 x 10, a 2 -> 3 law (two stations: straight either way).
   mode sample

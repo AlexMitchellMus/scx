@@ -1,7 +1,6 @@
 points 1
 pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
 
-
 point chamfer_1
   note The column's edge chamfered 1, down to the foot of its side: it ends on the cube's top.
   mode sample
