@@ -4601,6 +4601,7 @@ Evidence: scx-local tests/replace.rs `the_pins_step_corner_split_cases_build_at_
 - A torus groove turned 20 degrees (case lab `groove_tip_in_sphere`, `torus_tilt20_chamfer`), chamfer 1.5: truth 69011.654594 (`tests/data/chamfer_wrap/exposed.py`); solidcore d917cbe37f, as SolidCraft runs it, 68999.972840, valid: 11.68 too much cut, as scx did (68999.970831) until PF7095. On the native body solidcore refuses it (`BlendFailed`).
 - Accepted for parity (coordinator, 12-07), then ruled (Brett D70 = B, 12-18, PF1992 tier S): scx holds every chamfer of distances (Equal and Distances on the chord profile) at every station, each foot its distance from the edge along its face's section in the plane square to the edge (D59), on one open link, a single closed edge and every chain alike. The pin carries the one-station law; scx is right. Derived and built (`tests/two_distance_rim.rs`, `tests/held_every_station.rs`): the arc alone 2.985947355 / 3.039516606 / 3.746597366 / 2.422084964; the leaning hole's rim 13.427791238 at 1 / 0.8 (SolidCraft 0.67.0's 15087.72649724808 left becomes 15079.672526 left), 16.751347649 at 1 / 1, 10.609653412 at 0.8 / 0.8; the 45 degree top's arc equal 1 4.134725810; the 30 degree slanted cylinder's rim equal 1 14.961742347 (6.539948388 before, its offsets fitted at the narrowest wedge). Sections proved straight at one wedge (two planes; a plane square to a circle's axis beside a coaxial cylinder or cone) keep constant offsets, the same feet: unchanged. A distance and angle keeps its wedge's offsets (PF5618).
 - Pin 0b976da3bc (case lab, 12-25): `slanted_cut` `chamfer_pair_seam_y` 3546.689065 (3546.662025 before) for 3546.7691.
+- Pin 0b976da3bc (case lab, 12-25): `torus_tilt20_chamfer` stands at 68999.972840.
 
 ### `turned-top-over-tangent-boss-refused`
 
@@ -6782,6 +6783,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - The junction loop of a 6 x 4 box on a ball of radius 10 (row PF6101, `sphere_box` `chamfer_junction`), chamfered 1, off -> on: solidcore 4276.816054 -> 4275.195694 (-1.62). Derived by integration, each cone run on past the box's upright edges to the next: 4276.811307 with 1 along each face (D59; scx, both modes), 4276.816053852 with a chord of 1 on the ball, which is solidcore's analytic run to 1e-9. The NURBS side is the wrong one: its foot on the box's +x side is 0.952 from the edge.
 - Seen: pin 64e7045992, 784a872481.
 - Pin d917cbe37f, as SolidCraft runs it: `narrow_chamfer` is refused (`BlendFailed`) on the plain faces read back from the record; on the native body it builds 4182.861763 as before. Trying again without the added crossings, as SolidCraft does, does not help. scx builds it. Its NURBS twin is as it was, 4182.792780.
+- Pin 0b976da3bc (case lab, 12-25): `narrow_chamfer` builds again on the body read back, 4182.861763; the twin 4182.792780.
 
 ### `top-between-curved-sides-rounded-past-its-width`
 
@@ -7157,6 +7159,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (from row PF7999): option F on the rod too, straight and turned, Sample and Prove: `cyl_tip_1_2`, `cyl_above_sstar`, `cyl_wrap`, `cyl_wrap_prove`, `cyl_wrap_za6` and `cyl_tilt_chamfer` are at their truths, which a third integral, the stretch between the two bevels over the rod's section (`chamfer_wrap/rod_union.py`), gives to 1e-5. Its NURBS twins too, Sample and Prove (row PF6375).
 - Settled: solidcore's bodies on these points pass its own check and are wrong, so its volume is no target. The case lab says so on each (`pin_wrong` on a known point, `bug` on a truth point).
 - Row: PF6109 (wrap past s*), PF6270 (scx refuses from s 1.2). Seen: pins 201c9b5c48, 3be001b3ab.
+- Pin 0b976da3bc (case lab, 12-25): the rod's wrapped chamfers move in the sixth digit or later (`cyl_tip_1_2` 25102.085892 for 25082.417393, `cyl_wrap` 25094.599269 for 25055.554355), as far off as before. `torus_narrow_chamfer_9` on the body read back is 69086.316650, 9 faces: 0.0135 too little removed now; its twin 69086.301680.
 
 ### `pin-far-rounded-block-shell-refused`
 
