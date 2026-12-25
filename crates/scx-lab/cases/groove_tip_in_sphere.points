@@ -843,6 +843,7 @@ point torus_narrow_chamfer_9_nurbs
   pin {"area":13826.510835150082,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69086.30168033727}
   expect truth 69086.303185 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
   twin pin pin-groove-rim-chamfer-short-of-option-f patches,shape right=undecided
+  equivalence required the shape exists on either input: option F is one solid whichever form the torus is given in; the pin builds both, neither at the truth
 
 point torus_chamfer_nurbs
   note NURBS twin of torus_chamfer: Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). The pin removes 0.2242 more.
@@ -1077,3 +1078,4 @@ point torus_tilt20_chamfer_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
   twin pin equal-chamfer-distance-held-at-one-station verdict right=undecided
+  equivalence required the grooved torus is one solid, so its chamfer is one body and a refusal of the images is no answer (docs/12)
