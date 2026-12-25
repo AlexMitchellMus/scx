@@ -21467,6 +21467,7 @@ impl Insert<'_> {
                 .map(|k| k.vertex)
                 .collect();
             if rested.contains(&face) {
+                self.splice(face, &mut beside, &mut new_edges, budget)?;
                 turns.extend(self.loop_vertices(face));
             }
             self.unfold(face, &mut turns, &mut beside, &mut new_edges, budget)?;
@@ -32530,10 +32531,6 @@ impl Insert<'_> {
             let Some(e) = self.draft.edge(r) else {
                 continue;
             };
-            let [a, b] = e.ends();
-            if a == b {
-                continue;
-            }
             for f in e.fins() {
                 let on = by_face.entry(f.face).or_default();
                 if !on.contains(&(r, of)) {
@@ -32659,6 +32656,12 @@ impl Insert<'_> {
         let (Some(rail), Some(edge)) = (self.rest_edge(r), self.rest_edge(o)) else {
             return Ok(false);
         };
+        // a closed rail is cut where an open edge resting on it ends; two whole rings that are
+        // one are the rings' own case
+        let closed = |e: &RestEdge| e.ends[0].0 == e.ends[1].0;
+        if closed(&rail) && closed(&edge) {
+            return Ok(false);
+        }
         let marks = self.rest_marks(&rail, &edge, near, budget)?;
         let mut rests = false;
         for w in marks.windows(2) {
@@ -33258,6 +33261,72 @@ impl Insert<'_> {
                         pair: [u.edge, w.edge],
                         far: *far,
                     }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Joins two loops of `face` that share a stretch, a rail's piece in one and the edge it
+    /// rests on in the other (row `PF9076`: a lug's top edge, in an inner loop of a bore, on the
+    /// foot of the chamfer of the bore's rim). The face has nothing between the two, so each
+    /// leaves its loop, the loops are one there and the two edges become one, between the blend
+    /// and the face across.
+    fn splice(
+        &mut self,
+        face: FaceId,
+        touched: &mut Vec<FaceId>,
+        new_edges: &mut Vec<EdgeId>,
+        budget: &mut Budget,
+    ) -> Result<(), InsertError> {
+        while let Some(([l, k], [m, j], pair)) = self.shared_side(face, new_edges, budget)? {
+            budget.charge(1)?;
+            self.draft
+                .edit_face(face, |rec| {
+                    let mut far = rec.loops.remove(m).uses;
+                    far.rotate_left(j);
+                    if let Some(own) = rec.loops.get_mut(l) {
+                        own.uses.splice(k..=k, far.into_iter().skip(1));
+                    }
+                })
+                .ok_or(InsertError::Loop { face })?;
+            self.one_edge(face, pair, touched, new_edges, budget)?;
+        }
+        Ok(())
+    }
+
+    /// The first two uses of two loops of `face`, each with its loop and its place there, the first
+    /// loop's first, that run back along each other on one edge ([`Insert::splice`]).
+    #[allow(clippy::type_complexity)]
+    fn shared_side(
+        &self,
+        face: FaceId,
+        new_edges: &[EdgeId],
+        budget: &mut Budget,
+    ) -> Result<Option<([usize; 2], [usize; 2], [EdgeId; 2])>, InsertError> {
+        let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
+            return Ok(None);
+        };
+        let ends = self.use_ends(rec);
+        // perf: the ends of each pair of uses compared; the curves only where they are the same
+        for (l, (own, at)) in rec.loops.iter().zip(&ends).enumerate() {
+            for (m, (far, on)) in rec.loops.iter().zip(&ends).enumerate().skip(l + 1) {
+                for (k, (u, a)) in own.uses.iter().zip(at).enumerate() {
+                    for (j, (w, b)) in far.uses.iter().zip(on).enumerate() {
+                        let (Some([s, t]), Some([from, to])) = (a, b) else {
+                            continue;
+                        };
+                        let pair = [u.edge, w.edge];
+                        if s == to
+                            && t == from
+                            && s != t
+                            && u.edge != w.edge
+                            && self.coincident_within(pair, self.join, budget)? == Some(true)
+                            && !self.pair_stands(face, pair, new_edges, budget)?
+                        {
+                            return Ok(Some(([l, k], [m, j], pair)));
+                        }
+                    }
                 }
             }
         }
