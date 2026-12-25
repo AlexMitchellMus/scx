@@ -83,10 +83,10 @@ pub(super) fn pair(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
-    zone: f64,
+    zones: super::coaxial::Zones,
     lens: ThinLens,
 ) -> Closed<Intersection> {
-    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zone) {
+    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zones.zone) {
         return answer;
     }
     if lens == ThinLens::Touch
@@ -106,7 +106,7 @@ pub(super) fn pair(
     if let Some(answer) = super::touch::touch(ra, rb, clip, tol) {
         return answer;
     }
-    if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol) {
+    if let Some(answer) = super::mirrored::opposite(ra, rb, clip, tol, zones.touch) {
         return answer;
     }
     match (a, b) {
@@ -173,10 +173,7 @@ impl Parallel {
         // (up to `delta`) is the leaning readings' (`leaning_touch`), not added here (a
         // tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean of
         // 1e-6 under a 3e-6 lens as crossing).
-        let depth = Depth::Zone {
-            zone,
-            moved: gamma(8) * (rb.axes.o - ra.axes.o).length(),
-        };
+        let depth = Depth::between(zone, ra.axes.o, rb.axes.o);
         let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
         Some(Self {
             r: [r1, r2],
@@ -313,7 +310,9 @@ fn parallel(
 /// giving `r_a dt^2 / 8`, and `|c|`'s bow from its chord, `|c1 - c0|^2 / (8 min |c|)`), `e`
 /// and the rounding: carried as the line's `near`. `None` for every other pair, and where the
 /// lens or the gap passes the tolerance at some height (the walls cross there: the general
-/// method's).
+/// method's). The lens is held to the tolerance, not to the zone as [`parallel`]'s is
+/// ([`Depth`]): the general method loses part of a lens of leaning walls at the zone, or refuses
+/// it, so a lens at the zone is not sent there.
 ///
 /// perf: a dozen products per pair of cylinders whose axes are not parallel.
 fn leaning_touch(
@@ -593,7 +592,7 @@ fn equal_slopes(
     let n = normal / length;
     let p0 = ra.axes.o + n * (rhs / length);
     let mut found = Found::default();
-    if section::cone(cone, ae, n, p0, tol, &mut found).is_none()
+    if section::cone(cone, ae, n, p0, tol, Depth::Reach, &mut found).is_none()
         || !found.touches.is_empty()
         || found.raws.iter().any(|r| r.contact == Tangent)
     {
@@ -883,7 +882,7 @@ fn miller_goldman(
         let p0 = o - n * (h / ml);
         let solved = match a {
             Surface::Cylinder(k) => section::cylinder_exact(k, ae, n, p0, tol, &mut found),
-            Surface::Cone(k) => section::cone(k, ae, n, p0, tol, &mut found),
+            Surface::Cone(k) => section::cone(k, ae, n, p0, tol, Depth::Reach, &mut found),
             _ => None,
         };
         if solved.is_none() {

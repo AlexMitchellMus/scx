@@ -5167,7 +5167,8 @@ fn on_face(
                 },
             };
             let tol = Length::from_mm(ops.coincidence(pa, pb));
-            if !scx_ssi::analytic::plane_crosses_cylinder(k, &uv_box, p, &pe, tol) {
+            let touch = ops.touch(pa, pb);
+            if !scx_ssi::analytic::plane_crosses_cylinder(k, &uv_box, p, &pe, tol, touch) {
                 all = false;
                 break;
             }

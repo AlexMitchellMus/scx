@@ -174,8 +174,10 @@ pub(super) fn coplanar(
                 &pe,
                 tol,
                 res,
+                tol.mm(),
                 Order::PlaneFirst,
                 super::Rims::default(),
+                super::ThinLens::Touch,
                 super::Beyond::default(),
             )
             .map(Intersection::swapped)
@@ -187,8 +189,10 @@ pub(super) fn coplanar(
                 &pe,
                 tol,
                 res,
+                tol.mm(),
                 Order::PlaneSecond,
                 super::Rims::default(),
+                super::ThinLens::Touch,
                 super::Beyond::default(),
             )
         };

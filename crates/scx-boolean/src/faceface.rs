@@ -8676,6 +8676,7 @@ fn pairs<'o>(
                 [&ua, &ub],
                 &over,
                 reach,
+                ops.touch(pa_acc, pb_acc),
                 closed,
                 budget,
                 stop,

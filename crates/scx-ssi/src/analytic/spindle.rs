@@ -406,6 +406,7 @@ pub(super) fn coaxial_cylinder(
     b: &Surface,
     be: &Extent2d,
     tol: f64,
+    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let (spindle_first, s, se, cs, ce) = match (a, b) {
         (Surface::Procedural(_), Surface::Cylinder(_)) => (true, a, ae, b, be),
@@ -439,6 +440,7 @@ pub(super) fn coaxial_cylinder(
         true,
         tol,
         tol + delta,
+        Depth::Zone { zone, moved: delta },
     )?
     else {
         return None;

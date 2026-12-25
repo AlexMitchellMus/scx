@@ -320,15 +320,16 @@ fn steep_cones_that_cross_by_a_tilt_are_not_answered_as_apart() {
 /// false, the pin's `Sphere::intersect_with_cone`) is crossed twice where the crossings lie
 /// more than the tolerance apart (3e-6 deep into radius 5: 1.1e-2 apart), and touched once
 /// where they lie within it (1e-12 deep: 6.3e-6 apart); a torus's tube (`contact` true, the
-/// pin's `revolved_contact_tol`) is touched once at any depth within the tolerance.
+/// pin's `revolved_contact_tol`) is touched once at any depth proved under the zone, and crossed
+/// twice from the zone on, a depth less than its own rounding under it with it (row PF6252).
 #[test]
 fn a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once() {
     use scx_num::vector2d::{Point2, Vec2};
 
     use super::super::Contact::{Tangent, Transversal};
-    use super::{Meet, line_circle};
+    use super::{Depth, Meet, line_circle};
 
-    let tol = 1e-5;
+    let tol = 1e-5 + 1e-13;
     let ask = |depth: f64, contact: bool| -> Vec<(Point2, super::super::Contact)> {
         let r = 5.0;
         let line = Point2::new(r - depth, 0.0);
@@ -341,6 +342,10 @@ fn a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once() {
             contact,
             tol,
             tol,
+            Depth::Zone {
+                zone: 1e-5,
+                moved: 0.0,
+            },
         ) {
             Some(Meet::Points(p)) => p,
             _ => panic!("{depth} {contact}: no points"),
@@ -354,4 +359,12 @@ fn a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once() {
     assert!(matches!(one.as_slice(), [(_, Tangent)]), "{one:?}");
     let tube = ask(3e-6, true);
     assert!(matches!(tube.as_slice(), [(_, Tangent)]), "{tube:?}");
+    // The search reach is a hair past the zone: a tube as deep as the zone is within it.
+    for depth in [1e-5 - 4e-16, 1e-5] {
+        let tube = ask(depth, true);
+        assert!(
+            matches!(tube.as_slice(), [(_, Transversal), (_, Transversal)]),
+            "{depth:e}: {tube:?}"
+        );
+    }
 }

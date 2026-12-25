@@ -92,6 +92,14 @@ impl<'a> Operands<'a> {
         .mm()
     }
 
+    /// The tolerance of two entities of accuracies `p` and `q` alone, [`Self::coincidence`]
+    /// without the rounding of copies: a lens is a touch where its depth is proved under it
+    /// ([`analytic::intersect_lens`], row PF6252).
+    pub(crate) fn touch(self, p: Option<Accuracy>, q: Option<Accuracy>) -> Length {
+        let [p, q] = [p, q].map(|a| a.unwrap_or(Accuracy::ZERO));
+        scx_num::units::coincident(self.a.resolution(), p, q)
+    }
+
     /// The capture distance, in mm: the farthest a merged point holds a place off its own
     /// reach (the pin's `intersect_insert_relate` capture distance, upstream's [B669] note,
     /// read by `proto_vertex_contains_point` before every proto vertex lookup).
@@ -218,6 +226,7 @@ impl<'a> Operands<'a> {
             be,
             [reach, reach],
             self.a.resolution(),
+            self.touch(p, q),
             rims,
             lens,
             beyond,
@@ -255,6 +264,7 @@ impl<'a> Operands<'a> {
             be,
             [reach, reach],
             self.a.resolution(),
+            self.touch(p, q),
             rims,
             lens,
             beyond,

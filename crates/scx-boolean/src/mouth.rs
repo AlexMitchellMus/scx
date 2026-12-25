@@ -59,7 +59,7 @@ use scx_brep::{EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Contact, Intersection};
@@ -661,6 +661,7 @@ pub(crate) fn open(
     uv: [&Extent2d; 2],
     over: &OverSeams<'_>,
     reach: Accuracy,
+    touch: Length,
     answer: Closed<Intersection>,
     budget: &mut Budget,
     stop: &Stop,
@@ -687,13 +688,14 @@ pub(crate) fn open(
     // perf: only a pinched pair pays: the mouth's curves are cut, imprinted and proved as
     // any crossing's (a ball in a box less a hair, 7.0M to 14.5M instructions; the box less
     // its inscribed ball, six mouths, 11.8M to 42.3M; the pin 70.8M and 118.9M).
-    match analytic::opened(
+    match analytic::opened_past(
         fa.surface(),
         uv[0],
         fb.surface(),
         uv[1],
         [reach, reach],
         ops.a.resolution(),
+        touch,
     ) {
         Some(mouth)
             if !(kind == Pinched::Crevice

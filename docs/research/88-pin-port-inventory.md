@@ -168192,3 +168192,40 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+
+## PF6252 as built (2026-12-25): a plane, a cone or a tube is held to the zone, as two cylinders are
+
+**A lens is one touch only where its depth is proved under the document's zone.** PF6232 made that the rule for two circles; a plane and a cylinder, and a line and a circle, still held the
+depth to the search reach (the zone, the bodies' accuracies and the rounding of copies). A rod sunk the zone less 3.8e-16 into a block, united, was two solids whose faces cross, 1.61 too much area.
+
+- **One rule, one allowance** (`coaxial::Depth`): the depth, the rounding of its own arithmetic (`gamma(8)` of its terms) and of the places it is read off (`gamma(8)` of their distance and,
+  new, of their own sizes) together under the zone. The new term is for copies: a pair at the zone, turned and moved a metre off, read 1e-13 less deep and so a touch there and a crossing at home.
+  It holds for two parallel cylinders too, whose rule is otherwise as it was. A gap is a touch up to the reach, as before.
+- **What a face records counts.** The limit is the pair's own tolerance: the zone, or the accuracy a face records where that is coarser (`Operands::touch`, without the rounding of copies). How far two such
+  faces pass each other is not known closer than that, so nothing shows that they cross (`trim.rs` `a_dip_within_a_faces_recorded_accuracy_does_not_cut`). Two circles are still held to the bare zone (PF6232).
+- **A plane and a cylinder whose faces share no height** (`section::over_height`) stay on the reach: a boss the zone over a block's side stands on the block's top, and the side ends there. No wall is there for the lens to cut;
+  the overhang is a sliver in the top's plane, and a union still collapses a sliver up to the reach wide. By the rule on the side alone the union was half of each (the block's edge parted at the crossings, the sliver gone), and
+  its shell was refused (`NoCurve`), where main builds both. The sliver's own bound is a row.
+- **Tried and left out:** the rule in `scx_surface::intersect_curve` itself, which reads a curve the zone deep in a surface as one touch. At the zone, clean cuts of a cone and of leaning rods became refusals, since those pairs stay on the reach. Its own row.
+- **What each compared, and compares now:**
+
+| predicate | before | now |
+|---|---|---|
+| `section::cylinder`, plane and cylinder, level or leaning | the distance either way to the reach, at both ends; then the middle's depth to the reach again (`shallow`) | a gap to the reach, a lens by the rule at both ends and the middle |
+| `coaxial::line_circle`, a line and a tube's circle on one axis (also `spindle`, `mirrored`) | depth to the reach | the rule |
+| `mouth::opened`, plane and cylinder | depth to the reach: a bore through a wall by the zone got the mouth of a wall under it, 0.44 of the top too much | the rule: the bore's own two lines |
+| `section::cone_touch`, `cone`, `torus` (a tube's top or bottom) | to the reach | the rule in a union (`ThinLens::Cross`), the reach elsewhere |
+| `quadric::leaning_touch`, two leaning cylinders | to the reach | unchanged, see below |
+
+  Each erred one way only: a lens between the zone and the reach was taken for a touch. With accuracies above the zone the reach is wider, and so was the error.
+- **Table** (8 depths from 0.5 to 2 zones, 8 pairs, 5 operations, analytic and nets, home, turned, far, both; volumes and areas from closed forms, Full check): 2240 rows, and only rows at the zone moved.
+  At it the unions of a rod, a leaning rod, a cone and a ring on a block and of a bar in a ring are one solid with nothing found, in every place that builds; before they were two, the rods' and cones' with findings.
+- **Cone and ring outside a union** stay on the reach. By the rule a cut by such a cone is refused `NonManifold` in three places of four (its end arc, off the plane by the depth over the cosine of the half angle, is
+  laid on the plane beside the chord), where main gives the whole block with the lens recorded; and the ring's lens itself comes out with the order of its walls undecided.
+- **Leaning cylinders** stay on the reach: the general method they would go to refuses such a lens at the zone (`Loops`, `LooseSection`) or, at 1.0001 zones, leaves out up to half of it with nothing found. Its own row.
+- **Ball on a plane** stays on the reach: a union welds it, one solid; as a crossing about the ball's own pole it is refused `PoleEdgeAlong`.
+- Seen and not changed: a bar in a ring, unturned, at the zone is refused `Nurbs`; a leaning rod on nets, turned and far, is up to 1.5 lenses (8e-6 mm3) off at and just past the zone, where main is off by one at the zone and by 0.7 past it.
+- pin d917cbe37f: two solids for the rod (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), so no guide.
+- Tests: scx-boolean `zone_depth.rs` (four, one a pair); `line_join.rs` two points moved from the zone to 9.99e-6; at the zone `ops_cases.rs`, `seam_fins.rs` and
+  `point_touch.rs` (leaning 2e-6) now ask for one solid; scx-ssi `a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once` at the zone.
+- sampled: none. retries: none. Cost: a few products a pair; not measured.

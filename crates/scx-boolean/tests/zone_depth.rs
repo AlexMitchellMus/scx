@@ -1,0 +1,293 @@
+// Written for solidcorex. Apache-2.0.
+//! Bodies sunk into one another by about the resolution (row PF6252): under it a touch, two solids;
+//! from it on, or where the rounding of the depth leaves it open, a true crossing, one solid less
+//! the lens once. The rule two parallel cylinders are read by (row PF6232), for a cylinder and a
+//! cone lying along a plane, a cylinder in a ring torus, and a bore that breaks through a wall.
+//! Every figure is the closed form's, at home and in a copy turned and moved far off.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::PlainCx;
+use scx_brep::op::Scratch;
+use scx_brep::{Brep, Document};
+use scx_check::Scope;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::made;
+
+/// The resolution.
+const ZONE: f64 = 1e-5;
+/// The depths asked, in resolutions, and the solids their union has. The third is a recorded
+/// depth, the resolution less 3.8e-16: less than its own rounding, so not proved under it.
+const DEPTHS: [(f64, usize); 5] = [
+    (0.5, 2),
+    (0.99, 2),
+    (0.999_999_999_962, 1),
+    (1.0, 1),
+    (1.1, 1),
+];
+const BLOCK: [f64; 2] = [16_000.0, 4_800.0];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+/// At home, or turned by 0.7 about (1, 2, 3) and moved a metre off.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Home,
+    Away,
+}
+
+impl Place {
+    fn frame(self, o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
+        let u = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+        let (s, c) = (fmath::sin(0.7), fmath::cos(0.7));
+        let turn = |[x, y, z]: [f64; 3]| {
+            let v = Vec3::new(x, y, z);
+            match self {
+                Self::Home => v,
+                Self::Away => v * c + u.cross(v) * s + u * (u.dot(v) * (1.0 - c)),
+            }
+        };
+        let to = match self {
+            Self::Home => Vec3::new(0.0, 0.0, 0.0),
+            Self::Away => Vec3::new(1000.0, -777.0, 333.0),
+        };
+        let p = turn(o) + to;
+        Frame::new(Point3::new(p.x, p.y, p.z), turn(z), turn(x)).unwrap()
+    }
+
+    /// The block 40 x 40 x 10, its top at height 0.
+    fn block(self, doc: Document) -> Brep {
+        let f = self.frame([-20.0, -20.0, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        made::block(&f, [40.0, 40.0, 10.0].map(mm), &doc)
+            .unwrap()
+            .body
+    }
+}
+
+/// The segment a line `d` deep cuts from a circle of radius `r`: its area, its half chord and its
+/// arc. The area's `phi - sin phi` is taken as its series, which loses nothing for a thin segment.
+fn segment(r: f64, d: f64) -> [f64; 3] {
+    let h = (d * (2.0 * r - d)).sqrt();
+    let phi = 2.0 * fmath::atan2(h, r - d);
+    let p2 = phi * phi;
+    let lens = phi * p2 / 6.0 * (1.0 - p2 / 20.0 * (1.0 - p2 / 42.0));
+    [0.5 * r * r * lens, h, r * phi]
+}
+
+/// The integral of `f` over `[a, b]` by Simpson's rule.
+fn integral(a: f64, b: f64, f: impl Fn(f64) -> f64) -> f64 {
+    let n = 2000;
+    let h = (b - a) / f64::from(n);
+    let inner: f64 = (1..n)
+        .map(|i| f(a + h * f64::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+        .sum();
+    (f(a) + f(b) + inner) * h / 3.0
+}
+
+/// `[volume, area]` to `1e-12` of each.
+fn measure(b: &Brep) -> [f64; 2] {
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let mut scratch = Scratch::new();
+    [
+        scx_mass::volume(b, acc, &mut scratch, &mut budget, &stop)
+            .unwrap()
+            .value,
+        scx_mass::area(b, acc, &mut scratch, &mut budget, &stop)
+            .unwrap()
+            .value,
+    ]
+}
+
+/// Holds `op` of `a` and `b` to `solids`, a Full check with nothing found and nothing undecided, and
+/// `want`'s volume and area, the volume to a tenth of the `lens` in question and the area to 2e-6
+/// (end segments thinner than the resolution may stay).
+fn hold(
+    [a, b]: [&Brep; 2],
+    op: BooleanOp,
+    solids: usize,
+    want: [f64; 2],
+    lens: f64,
+    doc: Document,
+    what: &str,
+) {
+    let body = boolean(a, b, op, &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+        .body;
+    let n = body.regions().filter(|r| r.is_solid()).count();
+    assert_eq!(n, solids, "{what}");
+    let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(
+        found.is_clean() && found.undecided.is_empty(),
+        "{what}: {found:?}"
+    );
+    let got = measure(&body);
+    assert!(
+        (got[0] - want[0]).abs() <= 0.1 * lens && (got[1] - want[1]).abs() <= 2e-6,
+        "{what}: {got:?}, want {want:?}, lens {lens:e}"
+    );
+}
+
+/// The union of `a` and `b`, in both orders, at a depth whose union has `solids`: `apart` is the two
+/// bodies' summed volume and area, `shared` the lens's volume and the area of both walls inside it.
+fn hold_union(
+    [a, b]: [&Brep; 2],
+    solids: usize,
+    apart: [f64; 2],
+    shared: [f64; 2],
+    doc: Document,
+    what: &str,
+) {
+    let want = if solids == 1 {
+        [apart[0] - shared[0], apart[1] - shared[1]]
+    } else {
+        apart
+    };
+    for (pair, order) in [([a, b], "a b"), ([b, a], "b a")] {
+        let what = format!("{what}, {order}");
+        hold(pair, BooleanOp::Union, solids, want, shared[0], doc, &what);
+    }
+}
+
+/// A rod of radius 9, 30 long, lying on the block's top: level, and leaning so that it is as deep as
+/// asked at one end and 2e-6 less at the other. Read as a touch at the resolution, the level one was two
+/// solids that cross, 1.61 too much area (`rod-sunk-just-under-the-zone-two-lumps` in docs/12).
+#[test]
+fn a_rod_sunk_into_a_block_joins_it_from_the_resolution_on() {
+    let doc = Document::default();
+    let (r, l) = (9.0, 30.0);
+    for place in [Place::Home, Place::Away] {
+        for (zones, solids) in DEPTHS {
+            for fall in [0.0, 2e-6] {
+                let (d, lean) = (zones * ZONE, fall / l);
+                let at = |x: f64| segment(r, d - lean * x);
+                let f = place.frame([-15.0, 0.0, r - d], [1.0, 0.0, lean], [-lean, 0.0, 1.0]);
+                let rod = made::cylinder(&f, mm(r), mm(l), &doc).unwrap().body;
+                let ends = at(0.0)[0] + at(l)[0];
+                let shared = [
+                    integral(0.0, l, |x| at(x)[0]),
+                    integral(0.0, l, |x| 2.0 * at(x)[1] + at(x)[2]) + ends,
+                ];
+                let apart = [BLOCK[0] + PI * r * r * l, BLOCK[1] + 2.0 * PI * r * (l + r)];
+                let what = format!("rod {zones} zones, falling {fall}, {place:?}");
+                hold_union([&place.block(doc), &rod], solids, apart, shared, doc, &what);
+            }
+        }
+    }
+}
+
+/// A round bar of radius 7 and the depth, standing in a ring torus (10, 3) on its axis: their
+/// meridians are a line and a circle. Unturned and at the resolution itself the pair is refused by
+/// name (`Unsupported(Nurbs)`, before this rule as after it): only the turned copy is asked there.
+#[test]
+fn a_bar_driven_into_a_ring_joins_it_from_the_resolution_on() {
+    let doc = Document::default();
+    let (big, small, h) = (10.0, 3.0, 10.0);
+    for place in [Place::Home, Place::Away] {
+        for (zones, solids) in DEPTHS {
+            if matches!(place, Place::Home) && (zones - 1.0_f64).abs() < 1e-9 {
+                continue;
+            }
+            let d = zones * ZONE;
+            let r = big - small + d;
+            let bar = place.frame([0.0, 0.0, -0.5 * h], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+            let bar = made::cylinder(&bar, mm(r), mm(h), &doc).unwrap().body;
+            let ring = place.frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let ring = made::torus(&ring, mm(big), mm(small), &doc).unwrap().body;
+            // The segment of the tube's section inside the bar, turned about the axis (Pappus): its
+            // centroid stands `(2 half)^3 / (12 area)` from the tube's centre.
+            let [area, half, arc] = segment(small, d);
+            let turned = 2.0 * PI * (big * area - 2.0 * half * half * half / 3.0);
+            let phi = arc / small;
+            let shared = [
+                turned,
+                4.0 * PI * r * half
+                    + 2.0 * PI * small * (big * phi - 2.0 * small * fmath::sin(0.5 * phi)),
+            ];
+            let apart = [
+                PI * r * r * h + 2.0 * PI * PI * big * small * small,
+                2.0 * PI * r * (r + h) + 4.0 * PI * PI * big * small,
+            ];
+            let what = format!("bar {zones} zones, {place:?}");
+            hold_union([&ring, &bar], solids, apart, shared, doc, &what);
+        }
+    }
+}
+
+/// A cone frustum of radii 4 and 6, 20 high, lying on the block's top along a generator: it leans off
+/// the plane's depth nowhere, and its section is two arms of one parabola.
+#[test]
+fn a_cone_sunk_into_a_block_joins_it_from_the_resolution_on() {
+    let doc = Document::default();
+    let (r0, k, h) = (4.0, 0.1, 20.0);
+    let cos = 1.0 / fmath::hypot(1.0, k);
+    let (r1, slant) = (r0 + k * h, h / cos);
+    for place in [Place::Home, Place::Away] {
+        for (zones, solids) in DEPTHS {
+            let d = zones * ZONE;
+            let at = |v: f64| segment(r0 + k * v, d / cos);
+            let f = place.frame(
+                [-10.0, 0.0, r0 * cos - d],
+                [cos, 0.0, k * cos],
+                [-k * cos, 0.0, cos],
+            );
+            let cone = made::cone(&f, [mm(r0), mm(r1)], mm(h), &doc).unwrap().body;
+            let shared = [
+                integral(0.0, h, |v| at(v)[0]),
+                integral(0.0, h, |v| 2.0 * at(v)[1] + at(v)[2]) / cos + at(0.0)[0] + at(h)[0],
+            ];
+            let apart = [
+                BLOCK[0] + PI * h * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
+                BLOCK[1] + PI * (r0 + r1) * slant + PI * (r0 * r0 + r1 * r1),
+            ];
+            let what = format!("cone {zones} zones, {place:?}");
+            hold_union(
+                [&place.block(doc), &cone],
+                solids,
+                apart,
+                shared,
+                doc,
+                &what,
+            );
+        }
+    }
+}
+
+/// A bore of radius 4 along the block, breaking through its top by as much as the resolution, opens
+/// it in its own two lines, not in the wider mouth a wall under the resolution is opened by (0.44 more of
+/// the top gone).
+#[test]
+fn a_bore_through_a_wall_by_the_resolution_opens_it_at_its_own_width() {
+    let doc = Document::default();
+    let (r, l) = (4.0, 40.0);
+    for place in [Place::Home, Place::Away] {
+        for zones in [0.999_999_999_962, 1.0, 1.1] {
+            let d = zones * ZONE;
+            let f = place.frame([-20.0, 0.0, d - r], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+            let rod = made::cylinder(&f, mm(r), mm(l), &doc).unwrap().body;
+            let [area, half, arc] = segment(r, d);
+            let gone = PI * r * r - area;
+            let want = [
+                BLOCK[0] - gone * l,
+                BLOCK[1] - 2.0 * gone - 2.0 * half * l + (2.0 * PI * r - arc) * l,
+            ];
+            let what = format!("bore {zones} zones, {place:?}");
+            let pair = [&place.block(doc), &rod];
+            hold(pair, BooleanOp::Subtract, 1, want, area * l, doc, &what);
+        }
+    }
+}

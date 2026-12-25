@@ -815,7 +815,7 @@ fn a_rim_dipping_exactly_the_resolution_builds_every_operation() {
         (0.5, [1, 1, 1]),
         (1e-3, [1, 1, 1]),
         (1e-5, [1, 1, 1]),
-        (2e-6, [2, 1, 0]),
+        (2e-6, [1, 1, 1]),
     ] {
         let c = leaning(a, -1e-5);
         for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
