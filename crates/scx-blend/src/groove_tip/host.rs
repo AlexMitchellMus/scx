@@ -1116,7 +1116,7 @@ fn held(made: &MadeFace) -> bool {
     use scx_surface::blend::Size;
     made.blend
         .rolled()
-        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_) | Size::Chords(_)))
+        .is_some_and(|b| matches!(b.size(), Size::Setbacks(_)) || b.size().from_edge())
 }
 
 /// `warnings` of one part, on what each one's entity became in the union with `changes`: the

@@ -147,8 +147,8 @@ pub(crate) fn piece(
     // whose first station is the run's at the crossing: a straight next link may keep its
     // setbacks' closed forms where the run is held from the edge (one law per run)
     let size = match (run.blend().size(), next.blend().size()) {
-        (own @ (Size::Setbacks(_) | Size::Chords(_)), _) => own,
-        (_, held @ (Size::Setbacks(_) | Size::Chords(_))) => held,
+        (own @ (Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. }), _) => own,
+        (_, held @ (Size::Setbacks(_) | Size::Chords(_) | Size::Angled { .. })) => held,
         (own, _) => own,
     };
     let side = round.side();
@@ -624,8 +624,7 @@ fn march_piece(
     // offsets, the same chamfer there; on the bending face it rolls onto those offsets are
     // another one (on the groove block's round 0.154 off the asked feet at the round's far
     // seam, and 0.030 on the wall)
-    let held =
-        (run.held_at()).map(|h| Size::Chords(h.distances.map(scx_num::units::Length::from_mm)));
+    let held = run.held_at().map(|h| h.law.size());
     let size = held.as_ref().unwrap_or(size);
     let kept_may_leave = leave != KeptLeave::Stays;
     let e = run.sole();
@@ -826,8 +825,8 @@ fn march_piece(
     // the lead's seam edge, kept for the End's vertex (row PF5629, t2 1218zzB5)
     let mut seam_edge = None;
     let round_s = match (size, pick(&run.faces(), swap)) {
-        (Size::Chords(_), _) if rolled_back => round_s,
-        (Size::Chords(_), &off) => {
+        (Size::Chords(_) | Size::Angled { .. }, _) if rolled_back => round_s,
+        (Size::Chords(_) | Size::Angled { .. }, &off) => {
             match seam_at(body, e, off, at.onto, seam_foot, tol, budget, stop)? {
                 Some(seam) => {
                     seam_edge = Some(seam);
@@ -890,7 +889,7 @@ fn march_piece(
     // the piece keeps them unless both seams are crossed (row PF5535)
     // Row `PF5548`: a chamfer held from the edge runs on the curve the edge's faces meet in
     // ([`super::rim`]): its planes are the edge's.
-    let on_rim = matches!(own.size(), Size::Chords(_))
+    let on_rim = own.size().from_edge()
         && own.spine().is_single()
         && edge_curve.as_line().is_none()
         && super::edge_piece(body, e, edge_curve, edge_t).is_none();
@@ -1108,7 +1107,7 @@ fn march_piece(
     // A chamfer held from the edge (row PF5145) has no ball: its offset point is the spine's
     // point and each foot is measured from it along its face's section, over the crease as
     // over the face it leaves, so its first station is the run's own at the crossing too
-    let expected = if at.swing > 0.0 && !matches!(size, Size::Chords(_)) {
+    let expected = if at.swing > 0.0 && !size.from_edge() {
         let spine = own.spine().jet::<1>(at.t, Approach::Above).d[0];
         let Some(turned) = over_crease(&before, round.surface(), inv.foot().at, swap, spine) else {
             return Ok(None);
@@ -1123,7 +1122,7 @@ fn march_piece(
     // chamfer) whose centre is the offsets' meeting point, not a point the piece shares
     // (creased_island's run off two planes onto the island's round: feet equal to 1e-15,
     // centres 0.42 apart). Where both are held the centres are the same spine point.
-    let held_piece = matches!(size, Size::Chords(_));
+    let held_piece = size.from_edge();
     let same = (held_piece || (first.centre() - expected.0).length() <= near)
         && first
             .feet()
@@ -1135,7 +1134,7 @@ fn march_piece(
     }
     // a chamfer held from the edge has no ball: its offset point is the spine's point and its
     // offsets the feet's distances from it (row PF5145), so no face can be too tight for it
-    let held_from_edge = matches!(tracer.blend.size(), Size::Chords(_));
+    let held_from_edge = tracer.blend.size().from_edge();
     for (k, face) in faces.iter().enumerate() {
         if held_from_edge {
             break;

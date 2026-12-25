@@ -1141,7 +1141,8 @@ fn radii(size: &Size, traces: [Trace; 2], sides: [Side; 2], held: Held) -> Optio
         // setbacks are built on their net, no class here. Chords stay built as the class.
         Size::Setbacks(d) if held == Held::Kept => held_on_lines(d, traces, sides),
         Size::Chords(d) => held_on_lines(d, traces, sides),
-        Size::Law(_) | Size::Setbacks(_) => None,
+        // held where its sections vary: a link of one section all along takes constant offsets
+        Size::Law(_) | Size::Setbacks(_) | Size::Angled { .. } => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;

@@ -1942,7 +1942,7 @@ impl Blend {
     /// on its face's side of the edge (row `PF5703`, `station::held_seed`).
     #[must_use]
     pub fn seed_toward(&self, cur: &RailKnot, t: f64) -> [Point2; 2] {
-        if matches!(self.size(), super::Size::Chords(_)) {
+        if self.size().from_edge() {
             station::held_seed(self, &cur.near(), t)
         } else {
             cur.ahead(t - cur.t())

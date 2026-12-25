@@ -843,6 +843,19 @@ impl Exact {
         })
     }
 
+    /// Whether a distance and angle has no line here at all: from its distance's foot at its angle
+    /// it misses the other face (or the distance runs past half the first face's circle). Not a
+    /// line whose offsets alone fold: that one is held at every station (row `PF9077`).
+    fn misses(&self) -> bool {
+        let Asked::DistanceAngle { distance, angle } = self.asked else {
+            return false;
+        };
+        let [a, b] = supports(self.wedge, self.kappa);
+        a.arc_at(distance)
+            .and_then(|fa| ray_meets(&b, a.point(fa), a.leaving(fa, angle)))
+            .is_none()
+    }
+
     /// The warning on a link read on the straight section: its pick is chamfered at other
     /// sizes than asked (row `PF4823`), measured as they are asked on the faces' curves;
     /// `None` where those sizes differ from the asked ones by no more than `tol` (an angle by
@@ -1341,10 +1354,23 @@ fn turned_about(s: &Surface, o: Point3, a: Vec3, within: f64, tol: f64) -> bool 
     }
 }
 
+/// What [`held_constant`] reads for a chamfer held from the edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Constant {
+    /// The same offsets all along the edge.
+    Offsets(Curved),
+    /// A distance and angle whose line misses the other face on the edge's one section
+    /// ([`Exact::misses`]): read on the straight section, as before it was held (the pin's
+    /// fallback, row `PF3040`), under [`Exact::note`]'s warning, which [`on_chain`] gives.
+    Straight,
+    /// No constant offsets: it is held station by station.
+    None,
+}
+
 /// Row `PF1992`: the constant offsets that hold the distances of a chamfer `size` at every
 /// station of an edge whose faces' sections square to it are exactly lines or circles, the same
 /// all along it ([`scx_surface::blend::sections_exact`]: a cylinder cut along its generator, a
-/// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); `None` for
+/// sphere or torus beside a coaxial face), at the link's own wedge ([`measured`]); [`Constant::None`] for
 /// other faces, and where the section has no chamfer of those distances and no face is in its
 /// way, which is held station by station. The feet are the asked distances along the faces'
 /// sections, the law of [`scx_surface::blend::Size::Chords`] ([`Size::held_law`]), read once:
@@ -1362,12 +1388,16 @@ pub(crate) fn held_constant<'s>(
     stand_in: impl Fn(FaceId) -> Option<&'s Surface>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Curved>, TraceError> {
+) -> Result<Constant, TraceError> {
     let [b0, b1] = r.into;
     let wedge = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
     let m = measured(body, e, r, wedge, size, stand_in, budget, stop)?;
     let Some(face) = m.through(Profile::Chord) else {
-        return Ok(m.curved());
+        return Ok(match (m.curved(), m.exact()) {
+            (Some(c), _) => Constant::Offsets(c),
+            (None, Some(x)) if x.misses() => Constant::Straight,
+            _ => Constant::None,
+        });
     };
     let fits = match m.exact() {
         Some(x) if x.cut && matches!(size, Size::Chamfer(Chamfer::Equal(_))) => {
@@ -1432,6 +1462,21 @@ pub(crate) fn on_chain(
     if !matches!(section, Profile::Chord | Profile::Conic(_))
         || sizes.iter().all(|s| s.held_law(section))
     {
+        // a distance and angle whose line misses a face on its link's one section is built at
+        // other sizes ([`Constant::Straight`]), and says so
+        // perf: such an ask reads its links' sections here and once more in its run
+        for ((m, e), size) in measured.iter().zip(edges).zip(sizes) {
+            if section == Profile::Chord
+                && matches!(size, Size::Chamfer(Chamfer::DistanceAngle { .. }))
+                && let Measure::Exact {
+                    exact,
+                    curved: None,
+                } = link(body, *e, m, size, rims, budget, stop)?
+                && exact.misses()
+            {
+                notes.extend(exact.note(tol));
+            }
+        }
         return Ok(notes);
     }
     let mut links = Vec::with_capacity(measured.len());

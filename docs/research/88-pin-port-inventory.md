@@ -163618,3 +163618,17 @@ Bodies of the pin's chamfer cures built from plain values and asked of scx first
   A third pick on the flat's top edge or its edge on the side would go with it, and without the cure the notch stays
   open (0.666667 mm^3, probed): refused, `InsertError::FlatPicked`. On its floor or wall edge: as before (refused on the stepped block).
 - No sampled site, no retry. Costs one deletion and one more edge where such a flat is found.
+
+## PF9077 as built, part 1 (2026-12-25): a distance and an angle along a chain (the pin's #37347)
+
+- `scx_surface::blend::Size::Angled` holds a chamfer's distance and angle at every station: one foot its
+  distance from the spine's point along its face's section, as `Size::Chords`; the chord at the angle to that
+  section's tangent there; the other foot where the chord meets the other face. Between flat faces of wedge
+  `w` that is `d sin a / sin(w + a)`. The station's system is `angled` (`blend/station.rs`), its row
+  `C . (sin a (D x m) / |D| - cos a m) = 0` for the chord `C`, the heading `D` and the foot's normal `m`.
+- `Size::held_law` takes `Chamfer::DistanceAngle`: every link holds it, with the same shortcuts as two distances
+  (constant offsets where the sections are straight at one wedge, or lines and circles all along).
+- The pin's `HeldAngle` holds both in the tangent planes at the feet (`d sin a / sin(w + a)` of their wedge). The
+  two are one law between flat faces. On a bending face scx's line ends on the face itself, so where it misses the face
+  there is no chamfer: a pocket slanted 42 degrees, asked 0.8 at 42 degrees, is refused.
+- Record format 36: blend size tag 11, `angled`.

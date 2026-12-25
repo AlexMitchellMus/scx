@@ -358,6 +358,8 @@ pub(crate) struct HeldAt {
     pub(crate) distances: [f64; 2],
     /// The size's scale ([`Size::scale`]), which its fits are named in: the larger distance.
     pub(crate) scale: f64,
+    /// The definition's size, held from the edge.
+    pub(crate) law: crate::size::Held,
 }
 
 impl Run {
@@ -385,7 +387,7 @@ impl Run {
     #[must_use]
     pub(crate) fn led_cut(&self, j: usize, end: usize) -> bool {
         let at = |k: usize| self.ends.get(k).and_then(|e| e.get(end)).copied();
-        matches!(self.blend.size(), DefSize::Chords(_))
+        self.blend.size().from_edge()
             && self
                 .blend
                 .supports()
@@ -2296,11 +2298,7 @@ fn trace_links(
             let (cv, over) = curve_of(body, to.sole())?;
             let own = match to.blend() {
                 // row PF5548: a chamfer held from the edge runs on the faces' own meeting there
-                b if matches!(b.size(), scx_surface::blend::Size::Chords(_))
-                    && b.spine().is_single() =>
-                {
-                    b.spine().own().clone()
-                }
+                b if b.size().from_edge() && b.spine().is_single() => b.spine().own().clone(),
                 _ => edge_piece(body, to.sole(), cv, over).unwrap_or_else(|| cv.clone()),
             };
             // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
@@ -2313,9 +2311,7 @@ fn trace_links(
             // so past its edge's end its own curve run on is not the edge there: the section that
             // holds the crossing is read on the spine run on along the crossing link, the edge
             // the chamfer is held from (one section both links reach: the joint's step bridged)
-            let chords = [to, from]
-                .iter()
-                .any(|r| matches!(r.blend().size(), scx_surface::blend::Size::Chords(_)));
+            let chords = [to, from].iter().any(|r| r.blend().size().from_edge());
             let own_held = if turned || chords {
                 None
             } else {
@@ -3184,7 +3180,7 @@ impl SectionNear {
         Self {
             faces,
             near,
-            held: matches!(blend.size(), scx_surface::blend::Size::Chords(_)),
+            held: blend.size().from_edge(),
         }
     }
 }
@@ -3379,10 +3375,16 @@ impl LinkAsk<'_, '_> {
         let asked = self.m.reading.as_ref().ok();
         let held = asked
             .filter(|_| self.size.held_law(self.section))
-            .and_then(|r| self.size.held(self.e, r.faces).ok().flatten())
-            .map(|d| HeldAt {
-                distances: d.map(Length::mm),
+            .and_then(|r| {
+                let [b0, b1] = r.into;
+                let theta = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+                let held = self.size.held(self.e, r.faces, theta, self.section);
+                held.ok().flatten()
+            })
+            .map(|law| HeldAt {
+                distances: law.setbacks.map(Length::mm),
                 scale: self.size.scale().mm(),
+                law,
             });
         run::<R>(
             self.body,
@@ -5791,15 +5793,18 @@ fn concave_crossing(
         crate::chain::ChainBend::Bends => m.varies,
         crate::chain::ChainBend::Straight => false,
     };
+    let [m0, m1] = mid.into;
+    let theta = fmath::acos(m0.dot(m1).clamp(-1.0, 1.0));
     if m.curved.is_none()
         && m.holds
         && (m.conflicting || m.varies || held_chain)
-        && !matches!(size.held(other, mid.faces), Ok(None))
+        && !matches!(
+            size.held(other, mid.faces, theta, neighbour.section),
+            Ok(None)
+        )
     {
         return Ok(0.0);
     }
-    let [m0, m1] = mid.into;
-    let theta = fmath::acos(m0.dot(m1).clamp(-1.0, 1.0));
     // as the neighbour's run takes them: measured on its faces' curves where its chain
     // takes that, else turned into offsets once at its chain's wedge (row BL54a)
     let at = match m.curved {
@@ -6018,8 +6023,8 @@ fn run<R: Reach>(
     if section == Section::Chord
         || (matches!(section, Section::Conic(_)) && matches!(asked, Size::Chamfer(_)))
     {
-        let setbacks = match asked.held(e, reading.faces) {
-            Ok(Some(held)) => Some(held.map(Length::mm)),
+        let setbacks = match asked.held(e, reading.faces, theta, section) {
+            Ok(Some(held)) => Some(held.setbacks.map(Length::mm)),
             // a distance and angle beside a curved face: its true feet's setbacks
             Ok(_) if curved.is_some() => curved.map(|c| c.setbacks),
             Ok(None) if cusp.is_none() => asked
@@ -6047,7 +6052,10 @@ fn run<R: Reach>(
     // the same feet, and their closed forms
     // row PF5695: the setbacks held, shortcut or not: a run moved onto a smooth neighbour
     // ([`neighbour::on_neighbour`]) leaves the straight sections the shortcut reads, and is held
-    let held_asked = match asked.held(e, reading.faces).map_err(size_err)? {
+    let held_asked = match asked
+        .held(e, reading.faces, theta, section)
+        .map_err(size_err)?
+    {
         Some(held) if cusp.is_none() && asked.held_law(section) => Some(held),
         _ => None,
     };
@@ -6063,7 +6071,7 @@ fn run<R: Reach>(
                 .filter(|&f| body.face(f).is_some_and(|x| room::plane_net(x.surface())))
                 .collect();
             let planes = |faces: [FaceId; 2]| faces.iter().all(|f| flats.contains(f));
-            let reach = held[0].max(held[1]).mm();
+            let reach = held.setbacks[0].max(held.setbacks[1]).mm();
             let straight = |n: EdgeId, faces: [FaceId; 2]| {
                 planes(faces) || crate::chamfer_section::sections_straight(body, n, faces, reach)
             };
@@ -6096,21 +6104,28 @@ fn run<R: Reach>(
             let stand_in = |f: FaceId| rims.analytic(f).map(scx_surface::StandIn::surface);
             crate::chamfer_section::held_constant(body, e, &reading, asked, stand_in, budget, stop)?
         }
-        _ => None,
+        _ => crate::chamfer_section::Constant::None,
     };
     let (curved, at_held) = match constant {
-        Some(c) => (Some(c), None),
-        None => (curved, at_held),
+        crate::chamfer_section::Constant::Offsets(c) => (Some(c), None),
+        crate::chamfer_section::Constant::Straight => (None, None),
+        crate::chamfer_section::Constant::None => (curved, at_held),
     };
     let at = match (cusp.clone(), &law, curved, at_held) {
         (Some(at), _, _, _) => at,
         // the offsets are only the trace's reach here: the chord's point at the link's own
         // wedge (crate::size::Size::at_wedge's), its section the feet held
         (None, None, _, Some(d)) => {
-            let [d1, d2] = d.map(Length::mm);
+            if d.angle.is_some() {
+                // an angle its wedge has no room for
+                asked
+                    .at_wedge(e, reading.faces, theta, section)
+                    .map_err(size_err)?;
+            }
+            let [d1, d2] = d.setbacks.map(Length::mm);
             let (s, c) = (fmath::sin(theta), fmath::cos(theta));
             crate::size::AtWedge {
-                size: DefSize::Chords(d),
+                size: d.size(),
                 offsets: [(d2 - d1 * c) / s, (d1 - d2 * c) / s].map(|r| r.max(0.0)),
                 setbacks: [d1, d2],
             }
@@ -6508,7 +6523,7 @@ fn run<R: Reach>(
     // ([`met_past`])
     let mut stops: Stops = [None; 2];
     let mut followed = [false; 2];
-    if held_asked.is_some() && matches!(at.size, DefSize::Chords(_)) {
+    if held_asked.is_some() && at.size.from_edge() {
         (spine, followed, stops) = past_open(spine, &supports, budget)?;
     }
     let [mut s0, mut s1] =
@@ -6574,7 +6589,9 @@ fn run<R: Reach>(
     let held_law = asked.held_law(section);
     if cusp.is_none()
         && curved.is_none()
-        && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
+        && let Some(held) = asked
+            .held(e, reading.faces, theta, section)
+            .map_err(size_err)?
         && if held_law {
             at_held.is_some()
         } else {
@@ -6621,7 +6638,7 @@ fn run<R: Reach>(
             // whose curvature is off by as much as a foot's rate near the rim's own radius of
             // curvature; run on past a joint along the next link's own meeting
             if on_meeting {
-                let depth = held[0].mm().max(held[1].mm());
+                let depth = held.setbacks[0].mm().max(held.setbacks[1].mm());
                 let rim = rim::held(body, e, curve, [ta, tb], depth, budget, stop)?;
                 let mut on_rim = rim.is_some();
                 let mut met = Spine::from(rim.unwrap_or_else(|| curve.clone()));
@@ -6646,9 +6663,9 @@ fn run<R: Reach>(
             }
         }
         size = if from_edge {
-            DefSize::Chords(held)
+            held.size()
         } else {
-            DefSize::Setbacks(held)
+            DefSize::Setbacks(held.setbacks)
         };
         // row PF5145 (ruling D59): past its end, along the next link's edge, the section from
         // the spine's point starts on the next link's face on each side the two links do not
@@ -6713,7 +6730,7 @@ fn run<R: Reach>(
     let grown = grown.is_some();
     // row PF5703 (Brett's ruling D75): a chamfer held from the edge narrows only into an end of
     // its edge where the two faces turn tangent, read off the faces there before any trace
-    let mut narrows = if matches!(size, DefSize::Chords(_)) {
+    let mut narrows = if size.from_edge() {
         let within = tol / asked.scale().mm();
         [
             tangent_end(body, e, ta.min(tb), within, budget, stop)?,
@@ -6783,7 +6800,8 @@ fn run<R: Reach>(
     let mut proved = None;
     let short = match asked {
         _ if on.iter().all(Option::is_none)
-            || matches!(size, DefSize::Setbacks(_) | DefSize::Chords(_)) =>
+            || matches!(size, DefSize::Setbacks(_))
+            || size.from_edge() =>
         {
             false
         }
@@ -6791,10 +6809,10 @@ fn run<R: Reach>(
         Size::Chamfer(_) => {
             let [r0, r1] = at.offsets;
             let measured = asked
-                .held(e, reading.faces)
+                .held(e, reading.faces, theta, section)
                 .map_err(size_err)?
                 .is_some_and(|held| {
-                    let [d0, d1] = held.map(Length::mm);
+                    let [d0, d1] = held.setbacks.map(Length::mm);
                     (r1 - d0).abs() <= 0.5 * tol && (r0 - d1).abs() <= 0.5 * tol
                 });
             // the box is the longer run's own, with room for the step whose predicted feet are
@@ -6921,7 +6939,7 @@ fn run<R: Reach>(
     }
     // row PF1992: feet held at their distances meet a side edge that leaves the end at a
     // shallow angle later than the reach ([`room::side_reach`])
-    let held_feet = matches!(size, DefSize::Chords(_));
+    let held_feet = size.from_edge();
     let to_side = vertices.map(|v| if held_feet { to_side(v) } else { 0.0 });
     // that and the run on past a net's open end are extra search, farther than the trace's own
     // reach. The extra is capped at the turn an open arc leaves between its ends, half of it where
@@ -7147,7 +7165,7 @@ fn run<R: Reach>(
     // the ball judged along the edge before any run (row `PF1292`, the pin's
     // `ball_is_regular`, asked of every blend by `refuse_irregular_balls`); a chamfer held from
     // the edge has no ball (its offset point is the spine's, row PF5145), so none is judged
-    if R::JUDGES && !matches!(tracer.blend.size(), DefSize::Chords(_)) {
+    if R::JUDGES && !tracer.blend.size().from_edge() {
         match ball_regular::irregular(&tracer, tm, seeds, budget, stop)? {
             None => {}
             Some(ball_regular::Irregular::NotEnclosed {
@@ -7498,7 +7516,7 @@ fn run<R: Reach>(
                         budget: &mut Budget| {
         // row PF1992: a rail along its face's far edge is on the face, decided once
         let along_far;
-        let held = matches!(tracer.blend.size(), DefSize::Chords(_));
+        let held = tracer.blend.size().from_edge();
         let tracer = if held && joins.iter().all(Option::is_some) {
             let asked = rims.asked_edges();
             along_far = Tracer {
@@ -7802,7 +7820,7 @@ fn run<R: Reach>(
         && !centred
         && !R::SOLVED
         && (R::CENTRES || R::first_on().is_none())
-        && !matches!(size, DefSize::Chords(_));
+        && !size.from_edge();
     let fit_open_end = matches!(curve, Curve::Nurbs(_))
         // a length a turn left of a proof does not say the curve is a fit (row PF8011)
         && body.edge(e).is_some_and(|x| {
@@ -8019,7 +8037,7 @@ fn run<R: Reach>(
         along,
         joins,
         size,
-        held: held_asked.map(DefSize::Chords),
+        held: held_asked.map(|h| h.size()),
         section,
     };
     for &k in slots.iter().filter(|&&k| on_face(k)) {
@@ -9957,7 +9975,7 @@ fn first_reads(
     let e = tracer.edge;
     // a chamfer held from the edge has no point standing off its faces (row PF4992): its feet
     // are solved alone, and no offset can be tighter than a face
-    let held_from_edge = matches!(tracer.blend.size(), DefSize::Chords(_));
+    let held_from_edge = tracer.blend.size().from_edge();
     for (k, face) in reading.faces.iter().enumerate() {
         if held_from_edge {
             break;
@@ -13238,7 +13256,10 @@ impl<'a> Tracer<'a> {
         let near = k.near();
         let [f0, f1] = near.feet;
         let [uv0, uv1] = near.uv;
-        let feet = matches!(self.blend.size(), DefSize::Chords(_))
+        let feet = self
+            .blend
+            .size()
+            .from_edge()
             .then_some([(f0, Some((0, uv0))), (f1, Some((1, uv1)))]);
         // the centre, then a held chamfer's feet with their faces' indices and parameters
         let on_face = |foot: Option<(usize, Point2)>| {
@@ -13961,7 +13982,7 @@ impl<'a> Tracer<'a> {
     /// chamfer held from the edge ([`DefSize::Chords`]) on a roll-on piece, its foot's section
     /// read across their seam at every station ([`scx_surface::blend::RolledOff::throughout`]).
     fn led_off(&self, j: usize) -> bool {
-        matches!(self.blend.size(), DefSize::Chords(_))
+        self.blend.size().from_edge()
             && self
                 .blend
                 .supports()
@@ -15625,7 +15646,7 @@ impl<'a> Tracer<'a> {
         dir: f64,
         budget: &mut Budget,
     ) -> Result<(), TraceError> {
-        if !matches!(self.blend.size(), DefSize::Chords(_)) {
+        if !self.blend.size().from_edge() {
             return Ok(());
         }
         let start = k0.t();
@@ -15668,7 +15689,7 @@ impl<'a> Tracer<'a> {
         t: [f64; 2],
         budget: &mut Budget,
     ) -> Result<(), TraceError> {
-        if !matches!(self.blend.size(), DefSize::Chords(_)) {
+        if !self.blend.size().from_edge() {
             return Ok(());
         }
         match self.held_past_ends(span, t, budget) {

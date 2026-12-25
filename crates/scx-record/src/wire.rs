@@ -158,7 +158,10 @@ use crate::tag::{SlotKind, Tag};
 ///   differs. An earlier body does not say, and an amount in it may be short or its area sampled:
 ///   its features read with their figures and `legacy_removed`, but one taken whole by a round, which
 ///   is exact.
-pub const FORMAT_VERSION: u16 = 35;
+/// - 36: adds the blend size tag 11, `angled` (row PF9077: a chamfer's distance and angle held at
+///   every station, `Size::Angled`): the distance, the angle and which support they are held at.
+///   Earlier versions wrote none, so their layout is the same.
+pub const FORMAT_VERSION: u16 = 36;
 
 /// Versions below [`FORMAT_VERSION`] this reader does not know, none of them ever written: 29 (set
 /// aside for row PF1992, whose format is 34) and 32 (row PF7730) stay unused, and 30 is reserved for

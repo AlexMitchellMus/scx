@@ -399,6 +399,20 @@ fn a_held_chamfer_keeps_the_ends_it_narrows_to() {
     }
 }
 
+/// A chamfer's distance and angle held at every station (row `PF9077`) round-trips, on either
+/// support.
+#[test]
+fn a_held_angle_round_trips() {
+    for on in [0, 1] {
+        let size = Size::Angled {
+            distance: mm(1.25),
+            angle: 0.6,
+            on,
+        };
+        round_trip(&square(size, Section::Chord));
+    }
+}
+
 /// The square's chamfer held from the edge (`Size::Chords`) of 1 on each face, its first
 /// support led by a face rolled off where `lead` is given: a plane through the edge, tilted, its seam the
 /// edge's line, rolled off past spine parameter 5 where `past`. A record's case: whether the
