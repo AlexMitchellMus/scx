@@ -33271,7 +33271,9 @@ impl Insert<'_> {
     /// rests on in the other (row `PF9076`: a lug's top edge, in an inner loop of a bore, on the
     /// foot of the chamfer of the bore's rim). The face has nothing between the two, so each
     /// leaves its loop, the loops are one there and the two edges become one, between the blend
-    /// and the face across.
+    /// and the face across. The second loop is moved whole periods to lie on the first's turn of
+    /// the face ([`one_loop`]). A pair whose loops do not meet there stays, and the face is refused
+    /// ([`InsertError::Strip`], [`Insert::lies_on_itself`]).
     fn splice(
         &mut self,
         face: FaceId,
@@ -33279,14 +33281,15 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
-        while let Some(([l, k], [m, j], pair)) = self.shared_side(face, new_edges, budget)? {
+        while let Some(shared) = self.shared_side(face, new_edges, budget)? {
             budget.charge(1)?;
+            let SharedSide { loops, pair, uses } = shared;
+            let [l, m] = loops;
             self.draft
                 .edit_face(face, |rec| {
-                    let mut far = rec.loops.remove(m).uses;
-                    far.rotate_left(j);
+                    rec.loops.remove(m);
                     if let Some(own) = rec.loops.get_mut(l) {
-                        own.uses.splice(k..=k, far.into_iter().skip(1));
+                        own.uses = uses;
                     }
                 })
                 .ok_or(InsertError::Loop { face })?;
@@ -33295,15 +33298,14 @@ impl Insert<'_> {
         Ok(())
     }
 
-    /// The first two uses of two loops of `face`, each with its loop and its place there, the first
-    /// loop's first, that run back along each other on one edge ([`Insert::splice`]).
-    #[allow(clippy::type_complexity)]
+    /// The first two uses of two loops of `face` that run back along each other on one edge, their
+    /// loops one without them ([`Insert::splice`]).
     fn shared_side(
         &self,
         face: FaceId,
         new_edges: &[EdgeId],
         budget: &mut Budget,
-    ) -> Result<Option<([usize; 2], [usize; 2], [EdgeId; 2])>, InsertError> {
+    ) -> Result<Option<SharedSide>, InsertError> {
         let Some(rec) = self.draft.face(face).map(scx_brep::Face::record) else {
             return Ok(None);
         };
@@ -33317,14 +33319,28 @@ impl Insert<'_> {
                             continue;
                         };
                         let pair = [u.edge, w.edge];
-                        if s == to
-                            && t == from
-                            && s != t
-                            && u.edge != w.edge
-                            && self.coincident_within(pair, self.join, budget)? == Some(true)
-                            && !self.pair_stands(face, pair, new_edges, budget)?
+                        if s != to
+                            || t != from
+                            || s == t
+                            || u.edge == w.edge
+                            || self.coincident_within(pair, self.join, budget)? != Some(true)
+                            || self.pair_stands(face, pair, new_edges, budget)?
                         {
-                            return Ok(Some(([l, k], [m, j], pair)));
+                            continue;
+                        }
+                        let within = pair
+                            .iter()
+                            .filter_map(|e| self.draft.edge(*e)?.accuracy())
+                            .map(|r| r.acc.length().mm())
+                            .fold(self.res.zone().mm(), f64::max);
+                        if let Some(uses) =
+                            one_loop(&rec.surface, [(&own.uses, k), (&far.uses, j)], within)
+                        {
+                            return Ok(Some(SharedSide {
+                                loops: [l, m],
+                                pair,
+                                uses,
+                            }));
                         }
                     }
                 }
@@ -35122,6 +35138,66 @@ fn on_net(
         },
         bound,
     )))
+}
+
+/// Two loops of a face that share a stretch of an edge ([`Insert::splice`]).
+struct SharedSide {
+    /// The two loops, the lower first.
+    loops: [usize; 2],
+    /// The first loop's edge there and the second's.
+    pair: [EdgeId; 2],
+    /// The one loop the two are without the stretch.
+    uses: Vec<EdgeUse>,
+}
+
+/// The two loops of a face on `surface`, each without its use named, as one: the first from the
+/// use after its own, then the second from the use after its own. The two may lie on different
+/// turns of a periodic face, so the second is moved, all of it by the same whole periods, to start
+/// where the first ends (row `PF9076`). `None` where it cannot be moved, or where either place the
+/// two then meet at is not one place of the face within `within` (a closed net's two sides are not:
+/// it has no period to move by).
+fn one_loop(
+    surface: &Surface,
+    [own, far]: [(&[EdgeUse], usize); 2],
+    within: f64,
+) -> Option<Vec<EdgeUse>> {
+    let after = |(uses, at): (&[EdgeUse], usize)| -> Vec<EdgeUse> {
+        let (before, rest) = uses.split_at(at);
+        rest.iter().skip(1).chain(before).cloned().collect()
+    };
+    let (mut out, mut add) = (after(own), after(far));
+    let start = |uses: &[EdgeUse]| Some(uv_ends(uses.first()?)?[0]);
+    let end = |uses: &[EdgeUse]| Some(uv_ends(uses.last()?)?[1]);
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let gap = end(&out)? - start(&add)?;
+    let turns = |p: Option<f64>, d: f64| p.map_or(0.0, |p| (d / p).round());
+    let m = [turns(periods[0], gap.x), turns(periods[1], gap.y)];
+    if m != [0.0, 0.0] {
+        for u in &mut add {
+            if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
+                *curve = scx_brep::pcurve::shifted(curve, m, periods)?;
+            } else {
+                // a pole's use has no place on one turn
+                return None;
+            }
+        }
+    }
+    let meet = |p: Point2, q: Point2| {
+        let jet = surface.jet::<1>(p, [Approach::Above; 2]);
+        let d = q - p;
+        let along = |i, j| jet.get(i, j).map_or(f64::INFINITY, |x: Vec3| x.length());
+        let off = [(along(1, 0), d.x), (along(0, 1), d.y)];
+        off.into_iter()
+            .filter(|(_, d)| *d != 0.0)
+            .map(|(s, d)| s * d.abs())
+            .sum::<f64>()
+            <= within
+    };
+    (meet(end(&out)?, start(&add)?) && meet(end(&add)?, start(&out)?)).then(|| {
+        out.append(&mut add);
+        out
+    })
 }
 
 /// The uv points a use starts and ends at.
@@ -41326,5 +41402,42 @@ mod touch_place_tests {
                 assert!(crossing, "{high}, {said}: {found:?}");
             }
         }
+    }
+
+    /// Two loops are made one along a side they share only where they meet at its two ends: a face's
+    /// loop and the same loop run back meet there, and moved a hundredth aside they do not.
+    #[test]
+    fn two_loops_that_do_not_meet_at_their_shared_side_are_not_joined() {
+        let doc = Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let one = Length::from_mm(1.0);
+        let body = scx_make::block(&Frame::WORLD, [one; 3], &mut own.cx(&doc))
+            .unwrap()
+            .body;
+        let rec = body.faces().next().unwrap().record().clone();
+        let uses = &rec.loops[0].uses;
+        let back = |aside: f64| -> Vec<EdgeUse> {
+            let turned = |u: &EdgeUse| {
+                let mut u = u.clone();
+                u.sense = u.sense.reversed();
+                let UseGeom::Pcurve {
+                    curve: Curve2::Line(l),
+                    ..
+                } = &mut u.geom
+                else {
+                    panic!("{u:?}");
+                };
+                let to = l.origin() + Vec2::new(aside, 0.0);
+                *l = Line2::new(to, l.direction()).unwrap();
+                u
+            };
+            uses.iter().rev().map(turned).collect()
+        };
+        let joined = |aside: f64| {
+            let far = back(aside);
+            one_loop(&rec.surface, [(uses, 0), (&far, uses.len() - 1)], 1e-6)
+        };
+        assert_eq!(joined(0.0).unwrap().len(), 2 * uses.len() - 2);
+        assert!(joined(0.01).is_none());
     }
 }
