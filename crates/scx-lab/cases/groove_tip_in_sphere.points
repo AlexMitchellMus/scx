@@ -840,9 +840,9 @@ point torus_narrow_chamfer_9_nurbs
   param s 0.1
   param tilt 0.0
   param zA 9.0
-  twin pin pin-groove-rim-chamfer-short-of-option-f patches,shape right=undecided
   pin {"area":13826.510835150082,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69086.30168033727}
   expect truth 69086.303185 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
+  twin pin pin-groove-rim-chamfer-short-of-option-f patches,shape right=undecided
 
 point torus_chamfer_nurbs
   note NURBS twin of torus_chamfer: Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). The pin removes 0.2242 more.
@@ -1074,6 +1074,6 @@ point torus_tilt20_chamfer_nurbs
   param s 1.5
   param tilt 20.0
   param zA 7.2
-  twin pin equal-chamfer-distance-held-at-one-station verdict right=undecided
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
+  twin pin equal-chamfer-distance-held-at-one-station verdict right=undecided

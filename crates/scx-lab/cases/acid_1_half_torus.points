@@ -1,5 +1,6 @@
 points 1
-pin c72e97cac7
+pin 0b976da3bc2406ccde5b057f049805e1a13a8ab6
+
 
 point notch_rounds
   note The smallest body scx refused before PF7686: notch and rim rounds, void closed. Derived volume 4350.647, allowance 0.3 (the round's run round the notch is left out).
@@ -9,7 +10,7 @@ point notch_rounds
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14502.15354704362,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474313}
+  pin {"area":14502.153546813279,"edges":38,"faces":15,"outcome":"valid","rank":4,"vertices":25,"volume":4350.598107474298}
   expect match
 
 point boss_notch_rounds
@@ -20,7 +21,7 @@ point boss_notch_rounds
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
+  pin {"area":14518.222793236393,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726877}
   expect match
 
 point boss_45_notch_rounds
@@ -31,7 +32,7 @@ point boss_45_notch_rounds
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14518.22279349478,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726889}
+  pin {"area":14518.222793236393,"edges":44,"faces":18,"outcome":"valid","rank":4,"vertices":29,"volume":4355.023040726877}
   expect match
 
 point rounds
@@ -42,7 +43,7 @@ point rounds
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14502.314585371063,"edges":14,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":4350.694375611319}
+  pin {"area":14502.314585371061,"edges":14,"faces":8,"outcome":"valid","rank":4,"vertices":8,"volume":4350.6943756113205}
   expect match
 
 point rounds_nurbs
@@ -65,7 +66,7 @@ point boss_rounds
   param nurbs off
   param rounds yes
   param wall 0.6
-  pin {"area":14518.383831794172,"edges":20,"faces":11,"outcome":"valid","rank":4,"vertices":12,"volume":4355.119308863898}
+  pin {"area":14518.383831794174,"edges":20,"faces":11,"outcome":"valid","rank":4,"vertices":12,"volume":4355.119308863904}
   expect match
 
 point boss_rounds_nurbs
