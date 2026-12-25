@@ -534,7 +534,6 @@ point edges_both_small_nurbs
   param w 6.0
   pin {"area":1376.3840370382495,"edges":50,"faces":21,"outcome":"valid","rank":4,"vertices":31,"volume":4376.933567905189}
   expect truth 4376.818077141 tol 0.001 bug pin-sphere-box-mixed-corner-not-rolled
-  twin pin pin-sphere-box-mixed-corner-not-rolled shape right=undecided
   equivalence required the shape exists on either input: the pin builds the same body both ways, and so does scx, the truth
 
 point chamfer_vertical

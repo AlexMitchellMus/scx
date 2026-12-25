@@ -335,7 +335,6 @@ point one_wall_above_nurbs
   pin {"area":4073.122815120666,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":16623.22836586852}
   expect match
   twin scx PF4787 faces:6/7 right=analytic
-  twin pin PF6548 faces:6/7 right=undecided
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_two

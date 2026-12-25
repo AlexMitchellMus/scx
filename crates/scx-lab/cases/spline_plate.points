@@ -368,7 +368,6 @@ point arch_curvature_nurbs
   expect known
   scx {"area":4648.709759083782,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":20957.758498384235}
   twin scx PF7546 verdict,faces:8/11 right=analytic
-  twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
 point s_curvature
@@ -402,7 +401,6 @@ point s_curvature_nurbs
   expect known
   scx {"area":4271.667463359459,"edges":23,"faces":11,"outcome":"differs","rank":2,"vertices":14,"volume":14762.69484538281}
   twin scx PF7546 verdict,faces:8/11 right=analytic
-  twin pin pin-raised-top-join-on-a-curvature-round-nets-refused verdict right=undecided
   equivalence explained solidcore's round is a fitted net there, so its two inputs differ within the fit; the join exists on either
 
 point end_top

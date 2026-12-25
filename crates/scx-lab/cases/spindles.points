@@ -40,7 +40,6 @@ point one_turned_45_nurbs
   param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_turned_90
@@ -82,7 +81,6 @@ point one_turned_90_nurbs
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_common
@@ -124,7 +122,6 @@ point one_common_nurbs
   param valleys none
   pin {"area":264.619878668369,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.2354621778213}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point one_flipped
@@ -166,7 +163,6 @@ point one_flipped_nurbs
   param valleys none
   pin {"area":264.61987866836904,"edges":2,"faces":2,"outcome":"valid","rank":4,"vertices":2,"volume":309.23546217782126}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point crossed_turned_45
@@ -208,7 +204,6 @@ point crossed_turned_45_nurbs
   param valleys none
   pin {"area":488.4474234798242,"edges":26,"faces":8,"outcome":"valid","rank":4,"vertices":20,"volume":613.1549910555958}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point stars_two
@@ -251,7 +246,6 @@ point stars_two_nurbs
   param valleys none
   pin {"area":715.6933402686403,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.578016784574}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point stars_four
@@ -374,6 +368,8 @@ point crossed_tilt_1_nurbs
   param tilt 1.0
   param turn 45.0
   param valleys none
+  twin pin PF7136 verdict right=undecided
+  equivalence required the shape exists on either input, so neither the refusal nor the invalid body is an answer
   pin {"area":500.2515701126814,"edges":30,"faces":10,"outcome":"invalid","rank":1,"vertices":23,"volume":631.521522697613}
   expect ahead
 
@@ -492,7 +488,6 @@ point star_made_45_nurbs
   param valleys none
   pin {"area":715.693344872584,"edges":58,"faces":16,"outcome":"valid","rank":4,"vertices":44,"volume":958.5780167845727}
   expect match
-  twin pin pin-turned-spindle-seam-splits-nurbs-twin patches right=analytic
   equivalence required the NURBS images are the same spindles, so the join (or common part) is the same solid with the same faces on both
 
 point valleys_all

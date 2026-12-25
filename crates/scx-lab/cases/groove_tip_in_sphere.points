@@ -64,7 +64,7 @@ point chamfer_both_nurbs
   equivalence required the setback feet lie on the input trims clear of the tips: t2 measured scx's nurbs-on setbacks 0.3057 and 0.3148 against the 0.3 asked, the analytic feet exact (D59)
 
 point narrow_chamfer
-  note A narrow groove (10 degree walls), both rims chamfered 0.3.
+  note A narrow groove (10 degree walls), both rims chamfered 0.3. The pin refuses it as SolidCraft runs it, on the body read back from its record; it builds 4182.861763 on the native one.
   mode sample
   param blend chamfer
   param cut groove
@@ -76,7 +76,7 @@ point narrow_chamfer
   param tilt 0.0
   param zA 8.0
   pin {"area":1280.520051980289,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.861763029338}
-  expect match
+  expect ahead
 
 point narrow_chamfer_nurbs
   note NURBS twin of narrow_chamfer: A narrow groove (10 degree walls), both rims chamfered 0.3: the analytic faces' volume, each foot its distance along its face.
@@ -92,8 +92,8 @@ point narrow_chamfer_nurbs
   param zA 8.0
   pin {"area":1280.4432955531788,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779536078}
   expect truth 4182.861817 tol 0.001 bug pin-chamfer-volume-changes-over-nurbs
-  twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=undecided
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
+  twin pin pin-chamfer-volume-changes-over-nurbs verdict right=undecided
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx builds it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
 
 point round_both
   note Both rims rounded 0.3.
@@ -840,6 +840,7 @@ point torus_narrow_chamfer_9_nurbs
   param s 0.1
   param tilt 0.0
   param zA 9.0
+  twin pin pin-groove-rim-chamfer-short-of-option-f patches,shape right=undecided
   pin {"area":13826.510835150082,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69086.30168033727}
   expect truth 69086.303185 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
 
@@ -1046,7 +1047,7 @@ point cyl_tilt_chamfer_nurbs
   equivalence required the grooved rod is one solid whichever form its faces have (cyl_tilt_groove and its twin), so its chamfer is one body, the truth in the note. The pin refuses it from the analytic faces and builds another solid from the NURBS ones, so neither of its answers is right; scx builds both at the truth
 
 point torus_tilt20_chamfer
-  note PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cut 11.68 too much until PF7095, one offset held round each rim. The pin refuses (BlendFailed).
+  note PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). scx cut 11.68 too much until PF7095, one offset held round each rim. The pin cuts that much too much as SolidCraft runs it, on the body read back from its record (68999.97284); it refuses the native one (BlendFailed).
   row PF6374
   mode sample
   param blend chamfer
@@ -1059,7 +1060,7 @@ point torus_tilt20_chamfer
   param tilt 20.0
   param zA 7.2
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect truth 69011.654594 tol 0.002246 bug pin-groove-rim-chamfer-short-of-option-f
+  expect truth 69011.654594 tol 0.002246 bug equal-chamfer-distance-held-at-one-station
 
 point torus_tilt20_chamfer_nurbs
   note NURBS twin of torus_tilt20_chamfer: PF6374: torus, slit turned 20 degrees, chamfer 1.5. Truth 69011.654594 (D59 bevels trimmed where they meet, tests/data/chamfer_wrap/exposed.py). The pin refuses (BlendFailed).
@@ -1073,5 +1074,6 @@ point torus_tilt20_chamfer_nurbs
   param s 1.5
   param tilt 20.0
   param zA 7.2
+  twin pin equal-chamfer-distance-held-at-one-station verdict right=undecided
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
   expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f

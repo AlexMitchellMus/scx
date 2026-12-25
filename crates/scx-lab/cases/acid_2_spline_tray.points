@@ -28,7 +28,7 @@ point round_draft_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point round_bosses_draft
-  note The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
+  note The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05. The pin drafts the native body (23112.094234) and refuses the draft of the one read back from its record, which is what SolidCraft drafts.
   mode sample
   param bosses yes
   param lean 3.0
@@ -37,7 +37,7 @@ point round_bosses_draft
   param vented no
   param wall 1.5
   pin {"area":31288.371412465716,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09423390158}
-  expect match
+  expect ahead
 
 point round_bosses_draft_nurbs
   note NURBS twin of round_bosses_draft. With nurbs on: Both kernels build it. Of the body with nurbs off: The acid test's stage 5: round, four bosses and the draft. Derived volume 23112.094, allowance 0.05.
@@ -50,7 +50,7 @@ point round_bosses_draft_nurbs
   param wall 1.5
   pin {"area":31288.371407185088,"edges":34,"faces":23,"outcome":"valid","rank":4,"vertices":22,"volume":23112.09409175339}
   expect match
-  twin pin PF7836 readback,undecided-patches,undecided-shape right=both
+  twin pin draft-refused-on-a-body-read-back verdict right=nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point draft
@@ -102,7 +102,7 @@ point bare
   expect match
 
 point round_bosses_draft_vented
-  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784.
+  note The acid test's stage 6: round_bosses_draft with a bore through each hollow boss. Derived volume 22816.784. The pin refuses the draft of the body read back, as without the bores.
   mode sample
   param bosses yes
   param lean 3.0
@@ -111,4 +111,4 @@ point round_bosses_draft_vented
   param vented yes
   param wall 1.5
   pin {"area":31388.9023773806,"edges":34,"faces":19,"outcome":"valid","rank":4,"vertices":22,"volume":22816.78452446414}
-  expect match
+  expect ahead
