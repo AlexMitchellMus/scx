@@ -53,6 +53,7 @@ use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle, Curve, Curve2, Line2};
 use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
@@ -2396,27 +2397,35 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
 /// the image moves by at most `|S_u| |d_u| + |S_v| |d_v|` with the partials enclosed over
 /// that box. `None` where the surface's partials have no enclosure there.
 fn lifted(surface: &Surface, pc: &Curve2, pc2: &Curve2, over: Extent1d, d: Vec2) -> Option<f64> {
-    let pts: Vec<Point2> = match (pc, pc2) {
-        (Curve2::Nurbs(a), Curve2::Nurbs(b)) => a
-            .points()
-            .iter()
-            .chain(b.points())
-            .map(|&[x, y]| Point2::new(x, y))
-            .collect(),
-        _ => [over.min(), over.max()]
-            .into_iter()
-            .flat_map(|t| [pc.point(t), pc2.point(t)])
-            .collect(),
-    };
-    let jet = surface.jet1_over(Extent2d::hull(pts)?)?;
+    let pts = corners(pc, over).into_iter().chain(corners(pc2, over));
+    speeds(surface, Extent2d::hull(pts)?, [d.x.abs(), d.y.abs()])
+}
+
+/// A certified bound (mm) on how far the point of `surface` moves where its parameters move by at
+/// most `by` inside `over`: `|S_u| by_u + |S_v| by_v`, the partials enclosed. `None` where they have
+/// no enclosure there.
+fn speeds(surface: &Surface, over: Extent2d, by: [f64; 2]) -> Option<f64> {
+    let (su, sv) = (surface.jet1_over(over).map(|j| (j.su, j.sv)))
+        .or_else(|| surface.swept_jet_over(over).map(|j| (j.su, j.sv)))?;
     let size = |v: scx_num::vector3d::Vec3<Ivl>| {
         let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
         sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
     };
-    let by = size(jet.su)
-        .mul_ulp(Ivl::from(d.x.abs()))
-        .add_ulp(size(jet.sv).mul_ulp(Ivl::from(d.y.abs())));
+    let by = size(su)
+        .mul_ulp(Ivl::from(by[0]))
+        .add_ulp(size(sv).mul_ulp(Ivl::from(by[1])));
     by.hi.is_finite().then_some(by.hi)
+}
+
+/// Points whose hull `pc` over `over` lies in: a NURBS curve's control points, and the ends of a
+/// line.
+fn corners(pc: &Curve2, over: Extent1d) -> Vec<Point2> {
+    match pc {
+        Curve2::Nurbs(n) => (n.points().iter())
+            .map(|&[x, y]| Point2::new(x, y))
+            .collect(),
+        _ => vec![pc.point(over.min()), pc.point(over.max())],
+    }
 }
 
 /// `bound` grown by `by` (mm), on its own basis: an exact pcurve's (no bound) becomes a
@@ -4073,10 +4082,13 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 }
 
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
-/// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
-/// pcurve (a fitted one) moves its control points, exact up to their rounding.
+/// move here (one `pcurve_of` gives only on a plane, which has no period), and for an angle or a
+/// chart's curve whose own turn is not the period ([`one_turn`]). A direction with no period does
+/// not move. A NURBS pcurve (a fitted one) moves its stored points, exact up to their rounding, and
+/// not at all in a direction it is not moved along.
 pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
+    let m = turns_of(m, periods);
     let d = Vec2::new(
         m[0] * periods[0].unwrap_or(0.0),
         m[1] * periods[1].unwrap_or(0.0),
@@ -4105,10 +4117,11 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
         }
         Curve2::AngleLine(a) => {
             // The angle moves by whole turns, the other coordinate by the period itself.
-            let (turns, other) = match a.axis() {
-                AngleAxis::U => (m[0], d.y),
-                AngleAxis::V => (m[1], d.x),
+            let (turns, period, other) = match a.axis() {
+                AngleAxis::U => (m[0], periods[0], d.y),
+                AngleAxis::V => (m[1], periods[1], d.x),
             };
+            one_turn(turns, turn_of(a.arcs()), period)?;
             AngleLine2::new(
                 a.arcs(),
                 a.axis(),
@@ -4141,6 +4154,7 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .map(Curve2::BoostLine)
         }
         Curve2::AngleWave(w) => {
+            one_turn(m[0], turn_of(w.arcs()), periods[0])?;
             let (c, s) = w.amplitudes();
             AngleWave2::new(
                 w.arcs(),
@@ -4153,8 +4167,22 @@ pub fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Cu
             .ok()
             .map(Curve2::AngleWave)
         }
-        // The chart's periods are the surface's.
-        Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
+        Curve2::OnChart(o) => {
+            let own = o.chart().periods();
+            one_turn(m[0], own[0], periods[0])?;
+            one_turn(m[1], own[1], periods[1])?;
+            o.shifted(m).ok().map(Curve2::from)
+        }
+        // The curve is its weighted points over its weights: those are moved, since a product made
+        // again from a divided point need not be the one that was stored.
+        Curve2::Nurbs(n) if let Some((q, w)) = n.weighted_points().zip(n.weights()) => {
+            let on = |q: f64, w: f64, d: f64| if d == 0.0 { q } else { q + d * w };
+            let points = q.iter().zip(w);
+            let points = points.map(|(&[x, y], &w)| [on(x, w, d.x), on(y, w, d.y)]);
+            NurbsCurve::from_homogeneous(n.knot_vector().clone(), points.collect(), w.to_vec())
+                .ok()
+                .map(|c| Curve2::Nurbs(Arc::new(c)))
+        }
         Curve2::Nurbs(n) => {
             let points = n
                 .points()
@@ -4773,6 +4801,30 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
     Ok(())
 }
 
+/// `m` turns along u and v, none in a direction with no period.
+fn turns_of(m: [f64; 2], periods: [Option<f64>; 2]) -> [f64; 2] {
+    let of = |m: f64, p: Option<f64>| p.map_or(0.0, |_| m);
+    [of(m[0], periods[0]), of(m[1], periods[1])]
+}
+
+/// How far a whole turn of the angle moves the parameter of `arcs`; `None` where it does not go round.
+fn turn_of(arcs: Arcs) -> Option<f64> {
+    arcs.is_turn().then(|| arcs.length())
+}
+
+/// How far (at most) `m` turns of a pcurve's own chart, each `own` long, fall from `m` of the
+/// surface's `period`. A pcurve turned about its own angle lands on the surface's next copy only
+/// where the two are one length: `None` where they differ by more than their rounding, or one is
+/// missing, and nothing is moved so.
+fn one_turn(m: f64, own: Option<f64>, period: Option<f64>) -> Option<f64> {
+    if m == 0.0 {
+        return Some(0.0);
+    }
+    let (own, period) = own.zip(period)?;
+    let apart = Ivl::from(own).sub_ulp(Ivl::from(period)).mag();
+    (apart <= READ * period.abs()).then(|| Ivl::from(apart).mul_ulp(Ivl::from(m.abs())).hi)
+}
+
 /// A use's image on `surface` moved by `m` whole periods along u and v, as [`placed`] moves
 /// a loop after the first (a direction with no period does not move). `None` for a pcurve
 /// whose kind has no exact move by a period.
@@ -4780,6 +4832,297 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
 pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom> {
     let domain = surface.domain();
     moved(geom, m, [domain.u.period(), domain.v.period()])
+}
+
+/// Moves `u`, a use on `surface`, by `m` whole periods along u and v ([`moved_by_periods`]), and
+/// grows the bound it records by how far the pcurve as stored stands from the old one a whole
+/// number of periods on ([`Shift`]), times the surface's partials enclosed over the strip between
+/// the two. What a proof says of the use still holds after it, or it is no longer said:
+///
+/// - A use that records none stays so where the shift is the period's to the rounding of the
+///   place the pcurve lies at, and records the certified gap otherwise.
+/// - Where the partials have no enclosure (an offset's, a blend's that is not its net), a shift
+///   that is the period's to that rounding leaves a certified record [`Basis::Unproven`], its
+///   bound as it was; any other is declined.
+///
+/// `None`, with `u` as it was, for a move declined, and for a pcurve whose kind has no exact move
+/// by a period.
+pub fn move_use(surface: &Surface, u: &mut EdgeUse, m: [f64; 2]) -> Option<()> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let to = moved(&u.geom, m, periods)?;
+    let shift = Shift::of(&u.geom, &to, m, periods)?;
+    let bound = match (u.bound.as_deref(), shift.rounds()) {
+        (None, true) => None,
+        (had, rounds) => match (shift.lifted(surface), had) {
+            (Some(by), _) => Some(widened(had, by)?),
+            (None, Some(had)) if rounds => Some(Arc::new(unproven(*had))),
+            (None, _) => return None,
+        },
+    };
+    u.bound = bound;
+    u.geom = to;
+    Some(())
+}
+
+/// `r` with nothing proved of it any more: a certified bound is kept as a stated one, with the
+/// certificate that would prove it.
+fn unproven(r: Recorded) -> Recorded {
+    Recorded {
+        basis: match r.basis {
+            Basis::Certified(c) => Basis::Unproven(c),
+            b @ (Basis::Unproven(_)
+            | Basis::Measured
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }
+            | Basis::Several(_)) => b,
+        },
+        ..r
+    }
+}
+
+/// How the pcurve [`moved`] stored stands to the one it moved by whole periods: the numbers a kind
+/// is moved by (a line's origin, a spline's points, an angle's start) are sums, each rounded, and
+/// may be far larger than any point of the use, so that the ends as evaluated tell nothing.
+struct Shift([Along; 2]);
+
+/// A [`Shift`] in one direction.
+#[derive(Clone, Copy)]
+struct Along {
+    /// At every parameter, how far the new image is from the old one's exact move.
+    off: f64,
+    /// The largest number the coordinate is evaluated from.
+    from: f64,
+    /// How far it moves.
+    step: f64,
+    /// The images over the use's interval, the old and the new; none where they have no enclosure.
+    images: Option<[Ivl; 2]>,
+}
+
+impl Along {
+    /// The largest coordinate of the two images, or no more than it: one of two places `step` apart
+    /// is half of it from 0.
+    fn place(&self) -> f64 {
+        self.images.map_or_else(
+            || 0.5 * self.step.abs(),
+            |[was, now]| was.mag().max(now.mag()),
+        )
+    }
+
+    /// `off` and what both images are read to; a direction with the same numbers is read as it was.
+    fn by(&self) -> f64 {
+        if self.off == 0.0 {
+            return 0.0;
+        }
+        let read = READ * self.from.max(self.place());
+        Ivl::from(self.off).add_ulp(Ivl::from(read)).hi
+    }
+}
+
+/// The roundings, in units of the last place, a pcurve's coordinate is read with: its own
+/// evaluation from its stored numbers and the surface's turn back into its domain, a few each.
+const READ: f64 = 16.0 * f64::EPSILON;
+
+impl Shift {
+    /// The shift of `was` to `now`, by `m` of `periods` along u and v. `None` for a kind [`shifted`]
+    /// does not move.
+    fn of(was: &UseGeom, now: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Self> {
+        let [dx, dy] = [
+            m[0] * periods[0].unwrap_or(0.0),
+            m[1] * periods[1].unwrap_or(0.0),
+        ];
+        let tau = core::f64::consts::TAU;
+        let m = turns_of(m, periods);
+        // (how far `b` is from `a + d`, `d` itself a product rounded once; the larger of the two)
+        let one = |a: f64, b: f64, d: f64| {
+            if d == 0.0 && a == b {
+                return (0.0, a.abs());
+            }
+            let off = Ivl::from(b).sub_ulp(Ivl::from(a)).sub_ulp(Ivl::from(d));
+            let d = Ivl::from(d.abs()).mul_ulp(Ivl::from(f64::EPSILON));
+            (Ivl::from(off.mag()).add_ulp(d).hi, a.abs().max(b.abs()))
+        };
+        let (was, now, over) = match (was, now) {
+            (UseGeom::Point(p), UseGeom::Point(q)) => {
+                let at = |p: &Point2| [Ivl::from(p.x), Ivl::from(p.y)];
+                let (x, y) = (one(p.x, q.x, dx), one(p.y, q.y, dy));
+                return Self::new([x, y], [dx, dy], Some([at(p), at(q)]));
+            }
+            (
+                UseGeom::Pcurve { curve, interval },
+                UseGeom::Pcurve {
+                    curve: now,
+                    interval: _,
+                },
+            ) => (curve, now, *interval),
+            _ => return None,
+        };
+        // an angle's own coordinate and the other one, back in u and v
+        let turned = |axis, own, other| match axis {
+            AngleAxis::U => [own, other],
+            AngleAxis::V => [other, own],
+        };
+        let off = match (was, now) {
+            (Curve2::Line(a), Curve2::Line(b)) => {
+                let (a, b) = (a.origin(), b.origin());
+                [one(a.x, b.x, dx), one(a.y, b.y, dy)]
+            }
+            (Curve2::Nurbs(a), Curve2::Nurbs(b)) => spline_shift(a, b, [dx, dy])?,
+            (Curve2::AngleLine(a), Curve2::AngleLine(b)) => {
+                let (own, other, turns, period) = match a.axis() {
+                    AngleAxis::U => (dx, dy, m[0], periods[0]),
+                    AngleAxis::V => (dy, dx, m[1], periods[1]),
+                };
+                let own = if a.arcs().is_mobius() {
+                    one(a.offset(), b.offset(), own)
+                } else {
+                    let apart = one_turn(turns, turn_of(a.arcs()), period)?;
+                    on_arcs(a.arcs(), one(a.start(), b.start(), turns * tau), apart)
+                };
+                turned(a.axis(), own, one(a.other(), b.other(), other))
+            }
+            // the spline's own parameter is not moved
+            (Curve2::BoostLine(a), Curve2::BoostLine(b)) => {
+                let other = match a.axis() {
+                    AngleAxis::U => dy,
+                    AngleAxis::V => dx,
+                };
+                turned(a.axis(), (0.0, 0.0), one(a.other(), b.other(), other))
+            }
+            (Curve2::AngleWave(a), Curve2::AngleWave(b)) => [
+                on_arcs(
+                    a.arcs(),
+                    one(a.start(), b.start(), m[0] * tau),
+                    one_turn(m[0], turn_of(a.arcs()), periods[0])?,
+                ),
+                one(a.mean(), b.mean(), dy),
+            ],
+            // no sum is stored: each point is the chart's own angle and the turns it lies on
+            (Curve2::OnChart(a), Curve2::OnChart(_)) => {
+                let own = a.chart().periods();
+                let of = |d: f64, apart: f64| {
+                    let (off, from) = one(0.0, d, d);
+                    (Ivl::from(off).add_ulp(Ivl::from(apart)).hi, from)
+                };
+                [
+                    of(dx, one_turn(m[0], own[0], periods[0])?),
+                    of(dy, one_turn(m[1], own[1], periods[1])?),
+                ]
+            }
+            _ => return None,
+        };
+        let images = image_of(was, over).zip(image_of(now, over));
+        Self::new(off, [dx, dy], images.map(|(a, b)| [a, b]))
+    }
+
+    /// The shift from each coordinate's miss and largest number, asked in a direction that does not
+    /// move too: what is stored there may have been rounded again.
+    fn new(of: [(f64, f64); 2], d: [f64; 2], images: Option<[[Ivl; 2]; 2]>) -> Option<Self> {
+        let along = |(off, from): (f64, f64), step: f64, images| {
+            (off.is_finite() && from.is_finite()).then_some(Along {
+                off,
+                from,
+                step,
+                images,
+            })
+        };
+        let [x, y] = of;
+        let (u, v) = images
+            .map(|[[u0, v0], [u1, v1]]| ([u0, u1], [v0, v1]))
+            .unzip();
+        Some(Self([along(x, d[0], u)?, along(y, d[1], v)?]))
+    }
+
+    /// Whether the new image is the old one's move to the rounding of the place they lie at.
+    fn rounds(&self) -> bool {
+        self.0.iter().all(|a| a.off <= READ * a.place())
+    }
+
+    /// A certified bound (mm) on how far the point of `surface` at the new pcurve stands from the one
+    /// at the old, at any one parameter, both as read: over the strip between the new image and
+    /// the old one's exact move, or the same strip where the old one lies. `None` where the images
+    /// have no enclosure, or the partials none on either.
+    fn lifted(&self, surface: &Surface) -> Option<f64> {
+        let [u, v] = self.0;
+        let by = [u.by(), v.by()];
+        let over = |x: Ivl, y: Ivl| {
+            let wide = |x: Ivl, by: f64| x.add_ulp(Ivl::new(-by, by));
+            let (x, y) = (wide(x, by[0]), wide(y, by[1]));
+            speeds(surface, Extent2d::from_bounds(x.lo, y.lo, x.hi, y.hi)?, by)
+        };
+        let ([u0, u1], [v0, v1]) = u.images.zip(v.images)?;
+        over(u1, v1).or_else(|| over(u0, v0))
+    }
+}
+
+/// A box of `c` over `over`: read whole, or in [`IMAGE_PIECES`] where that has no enclosure, as a
+/// chart's curve has none over an arc whose own box holds the chart's axis.
+fn image_of(c: &Curve2, over: Extent1d) -> Option<[Ivl; 2]> {
+    let read = |a: f64, b: f64| {
+        let p = c.enclose_over(a, b);
+        (p.x.is_finite() && p.y.is_finite()).then_some([p.x, p.y])
+    };
+    let (a, b) = (over.min(), over.max());
+    read(a, b).or_else(|| {
+        let at = |i: u32| {
+            if i == IMAGE_PIECES {
+                b
+            } else {
+                a + (b - a) * (f64::from(i) / f64::from(IMAGE_PIECES))
+            }
+        };
+        let mut whole: Option<[Ivl; 2]> = None;
+        for i in 0..IMAGE_PIECES {
+            let [x, y] = read(at(i), at(i + 1))?;
+            whole = Some(whole.map_or([x, y], |[u, v]| [u.hull(x), v.hull(y)]));
+        }
+        whole
+    })
+}
+
+/// The pieces [`image_of`] cuts a use into: a turn's are under a quarter turn each.
+const IMAGE_PIECES: u32 = 16;
+
+/// How far a spline's points stand from `was`'s moved by `d`, and their largest coordinate: the
+/// curve is `sum N_i q_i / sum N_i w_i` of its stored `q_i = w_i P_i`, so the miss is a mean of
+/// `(q'_i - q_i) / w_i - d` with positive weights, whatever they are.
+fn spline_shift(was: &NurbsCurve<2>, now: &NurbsCurve<2>, d: [f64; 2]) -> Option<[(f64, f64); 2]> {
+    fn stored(c: &NurbsCurve<2>) -> &[[f64; 2]] {
+        c.weighted_points().unwrap_or_else(|| c.points())
+    }
+    let one = |(off, from): (f64, f64), a: f64, b: f64, w: f64, d: f64| {
+        if d == 0.0 && a == b {
+            return (off, from.max(round_up(a.abs() / w)));
+        }
+        let step = Ivl::from(b).sub_ulp(Ivl::from(a));
+        let miss = step.sub_ulp(Ivl::from(d).mul_ulp(Ivl::from(w)));
+        let miss = Ivl::from(miss.mag()).div_ulp(Ivl::from(w));
+        let product = Ivl::from(d.abs()).mul_ulp(Ivl::from(f64::EPSILON));
+        (
+            off.max(miss.add_ulp(product).hi),
+            from.max(round_up(a.abs().max(b.abs()) / w)),
+        )
+    };
+    let mut out = [(0.0_f64, 0.0_f64); 2];
+    for (i, (&[ax, ay], &[bx, by])) in stored(was).iter().zip(stored(now)).enumerate() {
+        let w = was.weights().map_or(Some(1.0), |w| w.get(i).copied());
+        let w = w.filter(|w| *w > 0.0)?;
+        let [x, y] = out;
+        out = [one(x, ax, bx, w, d[0]), one(y, ay, by, w, d[1])];
+    }
+    Some(out)
+}
+
+/// An angle's miss and largest number, in the parameter of quarter `arcs`: the angle turns by at most
+/// [`Arcs::rates_most`] at an arc's middle, and slower by `1 + tan^2(pi / 8)`, under 1.172, at its ends.
+/// `apart` is what its turns miss the surface's by, in the parameter already ([`one_turn`]).
+fn on_arcs(arcs: Arcs, (off, from): (f64, f64), apart: f64) -> (f64, f64) {
+    let [most, _] = arcs.rates_most();
+    let slowest = Ivl::from(1.25).div_ulp(Ivl::from(most));
+    let on = |x: f64| slowest.mul_ulp(Ivl::from(x)).hi;
+    (Ivl::from(on(off)).add_ulp(Ivl::from(apart)).hi, on(from))
 }
 
 /// `geom` moved by `m` whole `periods` along u and v.

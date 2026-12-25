@@ -32511,7 +32511,8 @@ impl Insert<'_> {
     ///   (a wedge's end). Nothing else brings `consume` to it, so it is put in [`Insert::bared`].
     ///   Between the zone and the reach it has a width, and is kept.
     ///
-    /// `rails` are the open rails, each with the blended edge it is of; `corners` the corner
+    /// `rails` are the rails, open and closed, each with the blended edge it is of; two closed rings
+    /// on each other are left to [`Insert::rings`]; `corners` the corner
     /// vertices the insert removes. Gives the faces a rail rests on an edge of, and the rails'
     /// new pieces (also pushed on `new_edges`).
     ///
@@ -33314,6 +33315,7 @@ impl Insert<'_> {
         for (l, (own, at)) in rec.loops.iter().zip(&ends).enumerate() {
             for (m, (far, on)) in rec.loops.iter().zip(&ends).enumerate().skip(l + 1) {
                 for (k, (u, a)) in own.uses.iter().zip(at).enumerate() {
+                    budget.charge(far.uses.len() as u64)?;
                     for (j, (w, b)) in far.uses.iter().zip(on).enumerate() {
                         let (Some([s, t]), Some([from, to])) = (a, b) else {
                             continue;
@@ -35153,9 +35155,9 @@ struct SharedSide {
 /// The two loops of a face on `surface`, each without its use named, as one: the first from the
 /// use after its own, then the second from the use after its own. The two may lie on different
 /// turns of a periodic face, so the second is moved, all of it by the same whole periods, to start
-/// where the first ends (row `PF9076`). `None` where it cannot be moved, or where either place the
-/// two then meet at is not one place of the face within `within` (a closed net's two sides are not:
-/// it has no period to move by).
+/// where the first ends (row `PF9076`, [`scx_brep::pcurve::move_use`]). `None` where it cannot be moved, or where
+/// either place the two then meet at is not one place of the face within `within`
+/// ([`one_place`]).
 fn one_loop(
     surface: &Surface,
     [own, far]: [(&[EdgeUse], usize); 2],
@@ -35174,30 +35176,53 @@ fn one_loop(
     let turns = |p: Option<f64>, d: f64| p.map_or(0.0, |p| (d / p).round());
     let m = [turns(periods[0], gap.x), turns(periods[1], gap.y)];
     if m != [0.0, 0.0] {
+        // each use with its bound, which was proved of the numbers it had
         for u in &mut add {
-            if let UseGeom::Pcurve { curve, .. } = &mut u.geom {
-                *curve = scx_brep::pcurve::shifted(curve, m, periods)?;
-            } else {
-                // a pole's use has no place on one turn
-                return None;
-            }
+            scx_brep::pcurve::move_use(surface, u, m)?;
         }
     }
-    let meet = |p: Point2, q: Point2| {
-        let jet = surface.jet::<1>(p, [Approach::Above; 2]);
-        let d = q - p;
-        let along = |i, j| jet.get(i, j).map_or(f64::INFINITY, |x: Vec3| x.length());
-        let off = [(along(1, 0), d.x), (along(0, 1), d.y)];
-        off.into_iter()
-            .filter(|(_, d)| *d != 0.0)
-            .map(|(s, d)| s * d.abs())
-            .sum::<f64>()
-            <= within
-    };
-    (meet(end(&out)?, start(&add)?) && meet(end(&add)?, start(&out)?)).then(|| {
+    (one_place(surface, [end(&out)?, start(&add)?], within)
+        && one_place(surface, [end(&add)?, start(&out)?], within))
+    .then(|| {
         out.append(&mut add);
         out
     })
+}
+
+/// Whether the points `p` and `q` of `surface` in uv are proved one place of a face on it: on one
+/// turn, less than half a period apart, and the surface's travel from one to the other no longer
+/// than `within` ([`travel`]). Two sides of a closed net that meet in space are two places: from one to the
+/// other the surface goes all the way round. Not proved where the partials have no enclosure.
+fn one_place(surface: &Surface, [p, q]: [Point2; 2], within: f64) -> bool {
+    if p == q {
+        return true;
+    }
+    let d = q - p;
+    let domain = surface.domain();
+    let near = |d: f64, p: Option<f64>| p.is_none_or(|p| d.abs() < 0.5 * p);
+    let by = [(p.x, q.x), (p.y, q.y)].map(|(a, b)| Ivl::from(b).sub_ulp(Ivl::from(a)).mag());
+    near(d.x, domain.u.period())
+        && near(d.y, domain.v.period())
+        && Extent2d::hull([p, q])
+            .and_then(|over| travel(surface, over, by))
+            .is_some_and(|off| off <= within)
+}
+
+/// A certified bound (mm) on how far `surface`'s point travels where its parameters move by at most
+/// `by` inside `over`: `|S_u| by_u + |S_v| by_v`, the partials enclosed over all of it. `None`
+/// where they have no enclosure there.
+fn travel(surface: &Surface, over: Extent2d, by: [f64; 2]) -> Option<f64> {
+    let (su, sv) = (surface.jet1_over(over).map(|j| (j.su, j.sv)))
+        .or_else(|| surface.swept_jet_over(over).map(|j| (j.su, j.sv)))?;
+    let size = |v: Vec3<Ivl>| {
+        let sq = |c: Ivl| Ivl::from(c.mag()).mul_ulp(Ivl::from(c.mag()));
+        sq(v.x).add_ulp(sq(v.y)).add_ulp(sq(v.z)).sqrt()
+    };
+    let [u, v] = by;
+    let off = size(su)
+        .mul_ulp(Ivl::from(u))
+        .add_ulp(size(sv).mul_ulp(Ivl::from(v)));
+    off.hi.is_finite().then_some(off.hi)
 }
 
 /// The uv points a use starts and ends at.
@@ -41401,6 +41426,111 @@ mod touch_place_tests {
                 );
                 assert!(crossing, "{high}, {said}: {found:?}");
             }
+        }
+    }
+
+    /// The quadratic by linear net on `[0, 1]` both ways whose `x` has the control values `xs`
+    /// along u, `y` running from 0 to 1 along v.
+    fn across(xs: [f64; 3]) -> Surface {
+        let points = xs.iter().flat_map(|&x| [[x, 0.0, 0.0], [x, 1.0, 0.0]]);
+        let points = scx_nurbs_surface::Net::new(3, 2, points.collect()).unwrap();
+        let knots = |degree: usize| {
+            let ends = [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+            KnotVector::new(degree, ends).unwrap()
+        };
+        let net = scx_nurbs_surface::NurbsSurface::new(knots(2), knots(1), points, None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// Some edge of a body, for a use to name.
+    fn an_edge() -> EdgeId {
+        let doc = Document::default();
+        let mut own = scx_brep::op::PlainCx::new();
+        let one = Length::from_mm(1.0);
+        let body = scx_make::block(&Frame::WORLD, [one; 3], &mut own.cx(&doc)).unwrap();
+        body.body.edges().next().unwrap().id()
+    }
+
+    /// A use of `edge` along the uv line between `a` and `b`, at `a` exactly.
+    fn run(edge: EdgeId, a: Point2, b: Point2, sense: Sense) -> EdgeUse {
+        EdgeUse::new(
+            edge,
+            sense,
+            UseGeom::Pcurve {
+                curve: Curve2::Line(Line2::new(a, b - a).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+        )
+    }
+
+    /// How far apart two places of a face are is read over all of the way between them. On the
+    /// quadratic by linear net `S = (0.0001 u + u^2, v, 0)` the partial at `u = 0` puts a gap to
+    /// `u = 0.01` at 1e-6, where it is 1.01e-4; whichever loop comes first, the two are not one.
+    #[test]
+    fn a_gap_on_a_net_that_gathers_speed_is_read_over_its_whole_length() {
+        let net = across([0.0, 0.000_05, 1.0001]);
+        let edge = an_edge();
+        let run = |a: Point2, b: Point2, sense: Sense| run(edge, a, b, sense);
+        let (far, x) = (Point2::new(0.5, 0.9), Point2::new(0.3, 0.1));
+        let joined = |p: Point2, q: Point2| {
+            // the uses between, whose place is not read, and one each that meet at `far`
+            let a = [run(x, far, Sense::Forward), run(p, far, Sense::Reversed)];
+            let b = [run(x, far, Sense::Forward), run(q, far, Sense::Forward)];
+            let both = [(&a[..], 0), (&b[..], 0)];
+            (
+                one_loop(&net, both, 1e-5).is_some(),
+                one_place(&net, [q, p], 1e-5),
+            )
+        };
+        let p = Point2::new(0.0, 0.5);
+        // travel 0, 1.1e-6, 1.64e-5 and 1.01e-4
+        for (u, is) in [(0.0, true), (0.001, true), (0.004, false), (0.01, false)] {
+            let q = Point2::new(u, 0.5);
+            assert_eq!(joined(p, q), (is, is), "{u}");
+            assert_eq!(joined(q, p), (is, is), "{u}, the other loop first");
+        }
+    }
+
+    /// Two parameters that are one point in space are two places where the surface goes away
+    /// between them: the two sides of a net closed with no period, and two turns of a bore.
+    #[test]
+    fn one_point_at_two_parameters_is_not_one_place() {
+        let closed = across([0.0, 1.0, 0.0]);
+        let [a, b] = [0.0, 1.0].map(|u| Point2::new(u, 0.5));
+        assert_eq!(closed.point(a), closed.point(b));
+        assert!(!one_place(&closed, [a, b], 1e-5) && !one_place(&closed, [b, a], 1e-5));
+        let mm = Length::from_mm;
+        let round = scx_surface::Cylinder::new(Frame::WORLD, mm(30.0), Sense::Forward).unwrap();
+        let bore = Surface::Cylinder(round);
+        let turn = bore.domain().u.period().unwrap();
+        let at = |u: f64| Point2::new(u, 1.0);
+        assert!(one_place(&bore, [at(0.0), at(1e-9)], 1e-6));
+        assert!(!one_place(&bore, [at(0.0), at(turn)], 1e-6));
+    }
+
+    /// The second loop's uses come to the first's turn of the bore with their bounds, which hold for
+    /// the numbers stored there: they grow by what the move rounds.
+    #[test]
+    fn a_loop_moved_a_turn_keeps_no_bound_of_the_numbers_it_had() {
+        let mm = Length::from_mm;
+        let round = scx_surface::Cylinder::new(Frame::WORLD, mm(30.0), Sense::Forward).unwrap();
+        let bore = Surface::Cylinder(round);
+        let turn = bore.domain().u.period().unwrap();
+        let edge = an_edge();
+        let at = |u: f64, turns: f64| Point2::new(turns * turn + u, 0.3);
+        let had = Recorded {
+            acc: Accuracy::new(mm(1e-7)).unwrap(),
+            basis: Basis::Stated,
+        };
+        for turns in [1.0, -2.0] {
+            let a = [0, 1].map(|_| run(edge, at(0.7, 0.0), at(0.9, 0.0), Sense::Forward));
+            let mut b = [0, 1].map(|_| run(edge, at(0.7, turns), at(0.9, turns), Sense::Reversed));
+            b[1].bound = Some(Arc::new(had));
+            let one = one_loop(&bore, [(&a, 0), (&b, 0)], 1e-5).unwrap();
+            let [start, _] = uv_ends(&one[1]).unwrap();
+            assert!((start.x - 0.9).abs() < 1e-12, "{turns}: {start:?}");
+            let grown = one[1].bound.as_ref().unwrap().acc.length().mm() - 1e-7;
+            assert!(grown > 0.0 && grown < 1e-11, "{turns}: {grown}");
         }
     }
 
