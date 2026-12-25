@@ -260,6 +260,7 @@ mod narrow_corner_base;
 mod narrow_corner_loft;
 mod narrow_end_round;
 mod narrow_wall_strip;
+mod narrow_wedge_chamfer;
 mod narrowing_top_chain;
 mod near_straight;
 mod neck_under_round;
