@@ -163602,20 +163602,20 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The fault.** Two cuts in one chamfered corner, one of them with a wall that stays a net, are two only where that is proved
   (PF8843). The proof asked that every wall of both follow one line exactly in its stored numbers. On a part turned off its axes each
   wall is rounded by itself, so no such line is stored, and a chamfer that reaches the leaning mouth was refused, `BoreNotCarried`.
-- **The bound.** Take any direction. A line along it that meets one end of a cut and not the other passes through one of the cut's walls. So
-  seen along it, the ends of one cut differ by no more than the area its walls show there. That area is bounded above from the stored walls of
-  both mouths (`shown`): as much of a wall as its face's own box can hold, times how far the wall leans from the direction, the lean
-  read exactly from the stored numbers. The two whole mouths apart across the direction, and the walls showing less than a
-  square of the zone: a cut from one to the other would be nowhere a zone wide, so they are two.
-- **Why the earlier cases stay refused.** No wall's lean is taken for nothing, and no corner's travel is read from its walls' leans. A needle whose
-  walls lean by a hair and whose tip runs off by its own length shows more area than its section has. Nets whose rulings run
-  0.00036 apart show that lean at any height: rounding of the stored places only adds to the area. A taper shows its taper.
-- **The direction is only a choice** (`ways`): one that is off proves less, never something false. The axes the mouths are held apart
-  on are square to each straight side of either, and from one middle to the other. A spline edge's place is what its
-  control points and its own enclosures over 256 pieces both hold (`curve_span`), so slots 0.01 apart are told where the control points
-  alone overlap.
-- **What it rests on.** The cut is what its walls' stored surfaces bound; an edge's recorded accuracy is allowed for in the places of the
-  mouths, not as a gap a line could pass through. A cut with a face that meets neither mouth (a jog between them) is not
-  seen, as before PF9064.
-- **Still refused by name:** mouths that touch or cross seen along the walls, and a wall that is no plane, cylinder or net whose
-  columns carry one weight each.
+- **The witness** (`two_cuts`), two things together:
+  1. Each mouth opens one closed ring of walls that ends by itself (`ring_of`). Every edge of every wall is the mouth's, lies between
+     two of the walls, or belongs to one loop of one face. That face is the cut's own floor, or is flat with the whole body behind it
+     (`behind`, read from the edges, all faces being flat or of straight rulings), so that what leaves there has left the body. A
+     step, a branch, or another cut the ring runs into leaves an edge not accounted for, and nothing is claimed.
+  2. Each ring, carried on straight over all the way there is between the two, stays strictly apart from the other's
+     (`Ring::carried`): its ends' places, and as much more as the steepest of its lines goes. The lines are the edges
+     its walls meet in, read from end to end with their accuracy, a cylinder's axis and a net's rulings.
+- **Why the first is not enough.** One straight cut across the open corner leaves a closed ring on either side of it, each with an end of
+  its own: a slot drilled from 3 under the floor to 8 up in the wall has two floors. It is one cut, and is refused as one.
+- **Why the second is not enough.** A tool that jogs between its mouths, by ramps that meet neither, has two mouths apart however they
+  are looked at. The first form of this row bounded the ends' difference by the area the walls at the mouths show, left such ramps out, and took it for
+  two. So did PF8843's exact line where the jog's shoulders are exactly parallel.
+- **What it rests on.** A cut goes on straight across the open corner, where nothing of it can be read.
+- **Still refused by name:** mouths that touch, cross or lie in one line along the walls; mouths closer than the ends' accuracy, carried on, can tell;
+  a ring that does not close or end by itself; a body with a face that is neither flat nor of straight rulings, where a ring
+  has no floor of its own.
