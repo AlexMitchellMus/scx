@@ -44,7 +44,9 @@ impl RelAccuracy {
 pub struct Estimate {
     /// The value.
     pub value: f64,
-    /// The estimated absolute error, at least zero.
+    /// The estimated absolute error, at least zero: of the body as it is held. What an import moved
+    /// a face by to hold it (`scx_step`'s `Recognition::deviation`) is on the import's record, and no
+    /// part of this.
     pub error: f64,
     /// Of an area, [`Mass::area_edges`]: an estimate, not a bound, and no part of `error`, of
     /// what the stored edges' standing off the surfaces moves it by. Zero for a volume or a

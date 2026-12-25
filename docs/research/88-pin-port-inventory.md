@@ -176013,3 +176013,44 @@ Ported as functions, with no caller in the kernel:
 Not here: a mesh cut by a plane (#39572), which nothing in SolidCraft or the pin calls yet, and the
 shaped mesh of a narrow bump in a spline side (#38138, PF8085). The pin's saving on attributes while
 it sews (#39122) has no counterpart: `scx_stitch` keeps none.
+
+## PF9052 as built (12-25)
+
+A solid between two spline sheets over a 10 mm square, the inner control points at +-1e-5, was
+read from STEP as a flat slab: each sheet is within the zone (1e-5) of a plane, so
+`scx_surface::recognize` gave the plane, and the slab between the two planes is 2.312e-4 mm3
+where the file's own solid is 2.2222e-4 (1/4500 by exact integration of its control points).
+`scx_mass::volume` was right for the body it was given; the recognition's move is on the import's
+record, not in the volume's error, and `Estimate::error` now says so.
+
+- **Rule** (`scx_step::geom::hull`). A spline is read as a plane only where that moves it by at most a
+  thousandth (`PLANE_SHARE`) of the width, across that plane, of a hull that holds its solid: the
+  control points of the solid's splines and its edges' ends. An import policy, not a bound: the width
+  is a control hull's, at least the body's own, and nothing is claimed about the volume. The move is
+  the recognition's alone, from the net as joined, closed and unfolded before it; a plane not taken
+  leaves that net. Asked only of a solid whose faces are all on planes and B-splines of positive
+  weights; any other body, and a sheet, is read as before.
+- **Work.** Each surface is held once by its id, of the kept faces only, and its points are not
+  copied but counted then, so asking with no budget reads nothing. Each edge loop of a kept face is
+  read once. They are read once for the farthest along seven directions, which mostly settles it, and
+  otherwise once for each plane's normal, however many faces ask; 64 points are a unit of the budget
+  and the stop is polled. With no budget for it the spline is kept.
+- **The pin** reads no spline as a plane (`recognise_revolved` takes only rational nets that are
+  exactly a cylinder, cone, sphere, torus or revolution), so it has 2.2222e-4 too. Its rule was not
+  taken: files with a coarse uncertainty have planes, cylinders, cones, spheres and tori written as
+  splines up to about 1e-2 mm off, and those readings would be lost. On the repo's STEP files no
+  reading changes; the largest share met there is 7.0e-4.
+- **Left** (PF9126): two nearly round sheets (cylinder, cone, sphere, torus) a few zones apart; a
+  small trim of a large net, whose hull is as wide as the net; a thin flange under a tall boss, whose
+  hull is as wide as the boss; a solid with a face of any other kind.
+- **Checked** at heights 1e-3 to 1e-7 (1e-3, 1e-4, 1e-5, 3e-6, 1e-6, 3e-7, 1e-7), nets of 3 and 5
+  points and a rational one of 3, in place, turned and 300 mm off, 63 solids: every one built has the
+  closed form's volume. The nets of 3 are refused by name (`sign_undecided`) at 3e-6 and below, where
+  `resolved_sign` (PF8999) ends before their one patch's enclosure has narrowed (PF9266). Without this rule
+  every solid at 1e-5 and below was built 4, 6 or 42 % too large, or, turned, refused with that name.
+  Asked again on the main of 12-28 with one sheet bowed and the other flat too, 270 solids at 15
+  heights from 1e-3 to 1e-7: none wrong, where 167 are without the rule (4.04 and 5.80 % too large), and no
+  right one lost. Refused, nets of 3 alone: both bowed at 5e-6 and below; one bowed, in place or far off, at
+  1.00001e-5 and below, turned at 5e-6 and below. The next height asked above was right each time.
+  Turned or far off, the full check leaves the two sheets' order round some edges undecided near a
+  corner, where they are tangent, and finds nothing wrong (PF9127).
