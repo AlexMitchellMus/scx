@@ -167611,3 +167611,18 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   Why the steps are shorter was not looked into, and nothing here changes it.
 - pin: refuses the round of 0.1 itself (it names 0.0977), for 56.8 thousand million instructions, so the chamfer cannot be asked of it.
 - Tests: scx-blend `trace::tests::a_run_on_along_its_walls_ends_at_one_point_at_any_speed` (which kind of end), `rib_march::tests::a_curve_run_on_has_ended_only_at_a_side_of_a_wall` (that cylinder, and a net's side), `lean_boss_round_past_rod_end::a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` (the refusal's work under the largest build's).
+
+
+## PF8448 and PF8658 again (12-25, area-lab-seeds-again-1): a closed edge's gap across its start is one gap
+
+- They were taken out of the large join because two `tapered_join` tests had an edge known to `1.17e-5` for `1e-5`. The search was right and the reading after it was not.
+- The case: a cone's foot circle, radius 100, `1e-5` beside the circle of a loft's end. On the loft's wall by the circle's start the old search gave one touch at the start; the leaves' search gives the
+  overlap, the circle's whole way along that wall, which is the truth.
+- The fault, on main before: the circle passes the exact box of the loft's flat end (`x <= 100`) by its own start, for `sqrt(2 R by)`, 0.0447 mm, to either side. Its span on that flat face ended at both places. PF2989
+  joins such pieces, but asked for two of them, and here one piece is both neighbours of the gap. `unnamed_crossings` then took the end for a crossing of the two circles and cut both there. It asks that each edge
+  lie on every face of the other at the place, which the touch on the wall had failed.
+- The cure (scx-boolean `contact.rs` `ends_beside_start`, `close_up`): the gap a closed edge's overlaps leave across its vertex is judged as any other gap: one run of the wide read holds it, and the edge is within the
+  coincidence of the face over it. It is closed up to the vertex from both sides, and the bridge recorded as before (`Owed::BridgeGap`).
+- It needs no net and no seeds: a straight post and a cone off its circle, 7e-6 or more aside, had the same second vertex in their common body in both modes.
+- sampled: `BridgeGap`, no new debt. retries: none. slow-downs: a closed edge whose overlaps leave out its vertex pays one foot, and one more read of the face where the vertex is beside it.
+- Tests: scx-boolean `a_closed_edges_gap_across_its_start_is_closed`; scx-blend `tapered_join` `a_cone_beside_a_post_is_not_cut_where_its_circle_passes_the_posts_box`.
