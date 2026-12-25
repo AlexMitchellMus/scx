@@ -6729,8 +6729,9 @@ fn run<R: Reach>(
     }
     let grown = grown.is_some();
     // row PF5703 (Brett's ruling D75): a chamfer held from the edge narrows only into an end of
-    // its edge where the two faces turn tangent, read off the faces there before any trace
-    let mut narrows = if size.from_edge() {
+    // its edge where the two faces turn tangent, read off the faces there before any trace; a
+    // distance and angle is held throughout ([`Blend::narrowing_to`], row PF9077)
+    let mut narrows = if matches!(size, DefSize::Chords(_)) {
         let within = tol / asked.scale().mm();
         [
             tangent_end(body, e, ta.min(tb), within, budget, stop)?,

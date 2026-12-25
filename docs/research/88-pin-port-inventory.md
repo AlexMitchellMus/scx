@@ -163632,3 +163632,5 @@ Bodies of the pin's chamfer cures built from plain values and asked of scx first
   two are one law between flat faces. On a bending face scx's line ends on the face itself, so where it misses the face
   there is no chamfer: a pocket slanted 42 degrees, asked 0.8 at 42 degrees, is refused.
 - Record format 36: blend size tag 11, `angled`.
+- The angle is held throughout: only two distances narrow into an end where the faces turn tangent
+  (`Blend::narrowing_to` names no end for `Size::Angled`), so the record has none to keep.

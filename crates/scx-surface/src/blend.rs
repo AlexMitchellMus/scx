@@ -792,9 +792,13 @@ impl Blend {
     /// whole distances at every station (rulings D59 and D70), and one too large for its wedge
     /// is refused ([`Blend::chord_crosses`]), never narrowed. The caller reads the ends off
     /// the faces before it traces anything, never off a distance that did not fit.
+    ///
+    /// Only [`Size::Chords`] narrows. A distance and angle ([`Size::Angled`]) is held throughout,
+    /// and it and every other size name no end here, whatever `ends` says.
     #[must_use]
     pub const fn narrowing_to(mut self, ends: [bool; 2]) -> Self {
-        self.narrows = ends;
+        let narrows = matches!(self.size, Size::Chords(_));
+        self.narrows = [narrows && ends[0], narrows && ends[1]];
         self
     }
 
@@ -836,16 +840,16 @@ impl Blend {
     /// now on another face, with no lead over the edge's own, has its way unknown: that face's
     /// normal may be turned the other way.
     #[must_use]
-    pub fn narrowing_as(mut self, other: &Self) -> Self {
-        self.narrows = other.narrows;
-        self.opens = other.opens;
-        let pairs = self.supports.iter().zip(&other.supports);
-        for (way, (s, o)) in self.opens.into.iter_mut().zip(pairs) {
+    pub fn narrowing_as(self, other: &Self) -> Self {
+        let mut out = self.narrowing_to(other.narrows);
+        out.opens = other.opens;
+        let pairs = out.supports.iter().zip(&other.supports);
+        for (way, (s, o)) in out.opens.into.iter_mut().zip(pairs) {
             if s.leads().is_empty() && !core::ptr::eq(s.surface(), o.surface()) {
                 *way = None;
             }
         }
-        self
+        out
     }
 
     /// The way each section runs into its face at the spine's parameter `t`
