@@ -897,12 +897,36 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
             let alone = |b: &Brep| adds(b, ask(b, -4.0, d, false));
             let want = alone(&below) + alone(&above) - alone(&bar(-4.0));
             near(&format!("both, {d} {proofs:?}"), alone(&both), want);
-            // turned, its walls are rounded each by itself and nothing is proved of them: right or refused by name
+            // turned, its walls are rounded each by itself and share no line exactly
             let what = format!("turned, {d} {proofs:?}");
-            let asks = [ask(&both, -4.0, d, false)];
-            match under(proofs, |cx| blend(&turned, &asks, cx)) {
-                Ok(o) => near(&what, vol(&o.done.body) - vol(&turned), want),
-                Err(e) => assert!(d > 2.37 && not_carried(&e), "{what}: {e:?}"),
+            let (got, _) = added(&what, &turned, &[ask(&both, -4.0, d, false)], proofs);
+            near(&what, got, want);
+        }
+    }
+}
+
+/// The same two slots 0.01 apart along the edge, and crossing: apart they are two on the turned part too; crossing, no
+/// line across tells them apart and they are refused by name, drawn along the axes or turned.
+#[test]
+fn two_spline_slots_side_by_side_are_two_cuts_and_crossing_ones_are_refused() {
+    let one = |b: &Brep, x: f64, span| op(b, &spline_tool(x, span), BooleanOp::Subtract);
+    let (floor, wall) = ([-6.0, 0.5], [1.0, 30.0]);
+    // 0.25 and the cubic's bulge, 0.225, to one side and 0.25 to the other
+    let beside = 20.0 + 0.25 + 0.225 + 0.25 + 0.01;
+    let d = 3.0;
+    let adds = |b: &Brep| added("alone", b, &[ask(b, -4.0, d, false)], Proofs::Sample).0;
+    let below = one(&bar(-4.0), 20.0, floor);
+    let want = adds(&below) + adds(&one(&bar(-4.0), beside, wall)) - adds(&bar(-4.0));
+    for (x, apart) in [(beside, true), (20.4, false)] {
+        let b = one(&below, x, wall);
+        let asks = [ask(&b, -4.0, d, false)];
+        for (how, part) in [("as drawn", &b), ("turned", &turned(&b))] {
+            let what = format!("{x}, {how}");
+            if apart {
+                near(&what, added(&what, part, &asks, Proofs::Sample).0, want);
+            } else {
+                let e = under(Proofs::Sample, |cx| blend(part, &asks, cx)).unwrap_err();
+                assert!(not_carried(&e), "{what}: {e:?}");
             }
         }
     }

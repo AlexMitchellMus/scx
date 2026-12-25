@@ -161712,7 +161712,7 @@ each. At 9.9999 as at 9.9.
 - **An outline that is not told** is not paired: one with a wall that stays a spline (its corners alone do not say which stretch
   of it is cut), or with an edge on a round wall that is no circle, ellipse or rational quadratic (by reading, no body of it was run). So is
   one with a net wall that is not matched at the other mouth (two nets of one wall may be written in two ways), unless the two are proved to be
-  two cuts (`two_cuts`): every wall of both runs exactly along one line in its stored numbers, the same for all (a plane holds it, a cylinder's axis and every ruling are parallel to it), and seen along it the places of the two whole mouths, a spline's by all its control points, lie strictly apart. The cut goes on
+  two cuts (`two_cuts`; how, see PF9064 as built). The cut goes on
   along the face's normal from a mouth its walls are shown square to, as before; reached at a mouth it leans to it is refused by name
   (`BoreNotCarried`), until PF8968 builds it. An upright slot with a spline side under a wall leaning 1 in 3, 0.5 wide at 1 from the edge: right at 2.37 and refused
   at 2.38, the wall's mouth being 2.3717 from the edge. Main goes on right to 2.7 and silently loses 0.001107 at 2.8, 0.032513 at 3, 0.939311 at 4.
@@ -163596,3 +163596,26 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9064 as built (12-25): two mouths of two cuts, told on a part turned off its axes
+
+- **The fault.** Two cuts in one chamfered corner, one of them with a wall that stays a net, are two only where that is proved
+  (PF8843). The proof asked that every wall of both follow one line exactly in its stored numbers. On a part turned off its axes each
+  wall is rounded by itself, so no such line is stored, and a chamfer that reaches the leaning mouth was refused, `BoreNotCarried`.
+- **The bound.** Take any direction. A line along it that meets one end of a cut and not the other passes through one of the cut's walls. So
+  seen along it, the ends of one cut differ by no more than the area its walls show there. That area is bounded above from the stored walls of
+  both mouths (`shown`): as much of a wall as its face's own box can hold, times how far the wall leans from the direction, the lean
+  read exactly from the stored numbers. The two whole mouths apart across the direction, and the walls showing less than a
+  square of the zone: a cut from one to the other would be nowhere a zone wide, so they are two.
+- **Why the earlier cases stay refused.** No wall's lean is taken for nothing, and no corner's travel is read from its walls' leans. A needle whose
+  walls lean by a hair and whose tip runs off by its own length shows more area than its section has. Nets whose rulings run
+  0.00036 apart show that lean at any height: rounding of the stored places only adds to the area. A taper shows its taper.
+- **The direction is only a choice** (`ways`): one that is off proves less, never something false. The axes the mouths are held apart
+  on are square to each straight side of either, and from one middle to the other. A spline edge's place is what its
+  control points and its own enclosures over 256 pieces both hold (`curve_span`), so slots 0.01 apart are told where the control points
+  alone overlap.
+- **What it rests on.** The cut is what its walls' stored surfaces bound; an edge's recorded accuracy is allowed for in the places of the
+  mouths, not as a gap a line could pass through. A cut with a face that meets neither mouth (a jog between them) is not
+  seen, as before PF9064.
+- **Still refused by name:** mouths that touch or cross seen along the walls, and a wall that is no plane, cylinder or net whose
+  columns carry one weight each.
