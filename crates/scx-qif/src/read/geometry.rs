@@ -11,7 +11,7 @@ use scx_p21::part42::geom::{
     SurfaceForm, Vector,
 };
 
-use super::document::{Document, R, Unread, V3, cross, direction, flag, moved, need, unit};
+use super::document::{Document, R, Unread, V3, cross, direction, flag, may, moved, need, unit};
 use super::tree::At;
 
 /// The highest order of a spline read.
@@ -22,9 +22,12 @@ fn core<'t, 'a>(e: At<'t, 'a>) -> R<At<'t, 'a>> {
     if e.child("Transform").is_some() {
         return Err(Unread::Transform);
     }
-    e.children()
-        .find(|c| c.name().ends_with("Core"))
-        .ok_or(Unread::Missing("Core"))
+    let mut cores = e.children().filter(|c| c.name().ends_with("Core"));
+    match (cores.next(), cores.next()) {
+        (Some(core), None) => Ok(core),
+        (Some(_), Some(_)) => Err(Unread::Repeated("Core")),
+        (None, _) => Err(Unread::Missing("Core")),
+    }
 }
 
 fn placed(origin: V3, z: V3, x: V3) -> R<Placement> {
@@ -106,8 +109,8 @@ pub(super) fn curve<'t, 'a>(d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<Curve>
 }
 
 /// Whether the normal of the surface `e` is turned from the one its kind has.
-pub(super) fn turned(e: At<'_, '_>) -> bool {
-    e.children().any(|c| flag(c, "turnedV", false))
+pub(super) fn turned(e: At<'_, '_>) -> R<bool> {
+    flag(core(e)?, "turnedV", false)
 }
 
 /// The surface `e`.
@@ -229,7 +232,7 @@ fn control_points<'t, 'a>(d: &mut Document<'t, 'a>, c: At<'t, 'a>) -> R<Vec<V3>>
 }
 
 fn weights<'t, 'a>(d: &mut Document<'t, 'a>, c: At<'t, 'a>, count: usize) -> R<Option<Vec<f64>>> {
-    let Some(w) = c.child("Weights") else {
+    let Some(w) = may(c, "Weights")? else {
         return Ok(None);
     };
     let w = d.numbers(w)?;

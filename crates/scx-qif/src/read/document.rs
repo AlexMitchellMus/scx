@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 use scx_step::{BuildError, StepError};
 
-use super::tree::{At, Work, id, number};
-use super::units::Units;
+use super::tree::{At, Work, id};
+use super::units::{Units, exact, scaled};
+use crate::uuid::Uuid;
 
 /// Why something in a document is not read.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,15 +16,26 @@ use super::units::Units;
 pub enum Unread {
     /// An element the schema requires in it is missing.
     Missing(&'static str),
+    /// It has two of this element, where one is meant.
+    Repeated(&'static str),
+    /// The document does not say which of several it means, or says two things that do not agree:
+    /// the element or attribute.
+    Undecided(&'static str),
+    /// It has no number, or refers to something by a text that is none.
+    Id,
     /// It refers to this number, which no element has that could stand there.
     Reference(u32),
-    /// Text that is no finite number, or not as many as there have to be.
+    /// An identifier that is no UUID: its text, at most 64 characters of it. What it is of is
+    /// read without it.
+    Uuid(String),
+    /// Text that is no finite number, one that is not 0 and too small for a double, one outside
+    /// what its element allows, or not as many as there have to be.
     Number,
-    /// Its unit is not stated.
+    /// Its unit is not stated, or the document does not say how large it is.
     Unit,
     /// Its numbers are binary.
     Binary,
-    /// It is, or holds, an element of a kind that is not read here.
+    /// It is, holds or says what is not read here: the element's or attribute's name, or the word.
     Kind(String),
     /// Geometry placed by a transformation, which is not read.
     Transform,
@@ -33,11 +45,11 @@ pub enum Unread {
     Spline,
     /// It uses this shell, face or loop, which is another's.
     Shared(u32),
-    /// It names no item of a body that is read.
+    /// It names no item of a body that is read, or is a body without faces.
     NoItems,
     /// A body that no part lists, in a document of several parts.
     Unowned,
-    /// The document's references ask for more than [`MAX_WORK`](super::MAX_WORK) steps.
+    /// The document's references ask for more than [`Limits::work`](super::Limits::work) steps.
     Limit,
     /// The STEP reader, which builds the bodies, refuses it.
     Refused(Box<StepError>),
@@ -56,6 +68,18 @@ impl Unread {
     }
 }
 
+/// An element that is not read.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NotRead {
+    /// Its number, or that of what holds it.
+    pub id: Option<u32>,
+    /// Its name.
+    pub element: String,
+    /// Why.
+    pub why: Unread,
+}
+
 pub(super) type R<T> = Result<T, Unread>;
 pub(super) type V3 = [f64; 3];
 
@@ -63,16 +87,36 @@ pub(super) type V3 = [f64; 3];
 pub(super) struct Document<'t, 'a> {
     pub by_id: BTreeMap<u32, At<'t, 'a>>,
     pub units: Units,
+    /// What is not read so far, in the order it is met.
+    pub skipped: Vec<NotRead>,
     work: Work,
 }
 
 impl<'t, 'a> Document<'t, 'a> {
-    pub fn new(by_id: BTreeMap<u32, At<'t, 'a>>, units: Units) -> Self {
+    pub fn new(by_id: BTreeMap<u32, At<'t, 'a>>, units: Units, most: usize) -> Self {
         Self {
             by_id,
             units,
-            work: Work::new(super::MAX_WORK),
+            skipped: Vec::new(),
+            work: Work::new(most),
         }
+    }
+
+    /// Names `element`, of what `of` is, as not read.
+    pub fn note(&mut self, of: At<'t, 'a>, element: &str, why: Unread) {
+        self.skipped.push(NotRead {
+            id: of.number(),
+            element: element.to_owned(),
+            why,
+        });
+    }
+
+    /// The identifier `read` of `of`; one that cannot be read is named, and `of` goes without.
+    pub fn uuid(&mut self, of: At<'t, 'a>, element: &str, read: R<Option<Uuid>>) -> Option<Uuid> {
+        read.unwrap_or_else(|why| {
+            self.note(of, element, why);
+            None
+        })
     }
 
     /// Counts `n` more of the work.
@@ -109,7 +153,7 @@ impl<'t, 'a> Document<'t, 'a> {
             .units
             .length(e.given("linearUnit"))
             .ok_or(Unread::Unit)?;
-        finite(number(e.text()).ok_or(Unread::Number)? * factor)
+        scaled(e.text(), factor).ok_or(Unread::Number)
     }
 
     /// The length of the child `name` of `e`, above 0.
@@ -128,12 +172,7 @@ impl<'t, 'a> Document<'t, 'a> {
             .units
             .length(e.given("linearUnit"))
             .ok_or(Unread::Unit)?;
-        let [x, y, z] = triple(e)?;
-        Ok([
-            finite(x * factor)?,
-            finite(y * factor)?,
-            finite(z * factor)?,
-        ])
+        triple(e, |t| scaled(t, factor))
     }
 
     /// The points `e` lists, mm.
@@ -142,37 +181,32 @@ impl<'t, 'a> Document<'t, 'a> {
             .units
             .length(e.given("linearUnit"))
             .ok_or(Unread::Unit)?;
-        let all = self.numbers(e)?;
+        let all = self.each(e, |t| scaled(t, factor))?;
         let (points, rest) = all.as_chunks::<3>();
         if !rest.is_empty() || points.is_empty() {
             return Err(Unread::Number);
         }
-        points
-            .iter()
-            .map(|p| {
-                Ok([
-                    finite(p[0] * factor)?,
-                    finite(p[1] * factor)?,
-                    finite(p[2] * factor)?,
-                ])
-            })
-            .collect()
+        Ok(points.to_vec())
     }
 
     /// The numbers `e` lists. What it holds counts, not what it says it holds.
     pub fn numbers(&mut self, e: At<'t, 'a>) -> R<Vec<f64>> {
+        self.each(e, exact)
+    }
+
+    fn each(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<f64>) -> R<Vec<f64>> {
         let mut out = Vec::new();
         for t in e.text().split_ascii_whitespace() {
-            out.push(number(t).ok_or(Unread::Number)?);
+            out.push(read(t).ok_or(Unread::Number)?);
         }
         self.spend(out.len())?;
         Ok(out)
     }
 
     /// The numbers of the references `of/name` lists, empty where there is no such list.
-    pub fn list(&mut self, of: At<'t, 'a>, name: &str) -> R<Vec<u32>> {
+    pub fn list(&mut self, of: At<'t, 'a>, name: &'static str) -> R<Vec<u32>> {
         let mut out = Vec::new();
-        for r in of.child(name).into_iter().flat_map(At::children) {
+        for r in may(of, name)?.into_iter().flat_map(At::children) {
             out.push(reference(r)?);
         }
         self.spend(out.len())?;
@@ -182,37 +216,48 @@ impl<'t, 'a> Document<'t, 'a> {
 
 /// The number `r` holds of an element of this document.
 pub(super) fn reference(r: At<'_, '_>) -> R<u32> {
-    if r.given("xId").is_some() {
-        return Err(Unread::Kind("xId".to_owned()));
+    // Into another document, or into one place of an assembly.
+    for other in ["xId", "asmPathId", "asmPathXId"] {
+        if r.given(other).is_some() {
+            return Err(Unread::Kind(other.to_owned()));
+        }
     }
-    id(r.text()).ok_or(Unread::Number)
+    id(r.text()).ok_or(Unread::Id)
 }
 
 pub(super) fn need<'t, 'a>(e: At<'t, 'a>, name: &'static str) -> R<At<'t, 'a>> {
-    e.child(name).ok_or(Unread::Missing(name))
+    may(e, name)?.ok_or(Unread::Missing(name))
 }
 
-pub(super) fn finite(x: f64) -> R<f64> {
-    if x.is_finite() {
-        Ok(x)
-    } else {
-        Err(Unread::Number)
+/// The child `name` of `e`, of which it may have one.
+pub(super) fn may<'t, 'a>(e: At<'t, 'a>, name: &'static str) -> R<Option<At<'t, 'a>>> {
+    e.only(name).map_err(|_| Unread::Repeated(name))
+}
+
+/// The identifier `e` holds.
+pub(super) fn identifier(e: At<'_, '_>) -> R<Uuid> {
+    Uuid::new(e.text()).map_err(|_| Unread::Uuid(e.text().chars().take(64).collect()))
+}
+
+/// The `xs:boolean` that `text` writes.
+pub(super) fn boolean(text: &str) -> R<bool> {
+    match text {
+        "true" | "1" => Ok(true),
+        "false" | "0" => Ok(false),
+        other => Err(Unread::word(other)),
     }
 }
 
 /// Whether the attribute `name` (`xs:boolean`) of `e` is true; `default` where it is not given.
-pub(super) fn flag(e: At<'_, '_>, name: &str, default: bool) -> bool {
-    match e.given(name) {
-        None => default,
-        Some(v) => matches!(v, "true" | "1"),
-    }
+pub(super) fn flag(e: At<'_, '_>, name: &str, default: bool) -> R<bool> {
+    e.given(name).map_or(Ok(default), boolean)
 }
 
-fn triple(e: At<'_, '_>) -> R<V3> {
+fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {
     let mut out = [0.0; 3];
     let mut from = e.text().split_ascii_whitespace();
     for x in &mut out {
-        *x = from.next().and_then(number).ok_or(Unread::Number)?;
+        *x = from.next().and_then(&read).ok_or(Unread::Number)?;
     }
     if from.next().is_some() {
         return Err(Unread::Number);
@@ -222,7 +267,7 @@ fn triple(e: At<'_, '_>) -> R<V3> {
 
 /// The direction `e` states, made a unit vector.
 pub(super) fn direction(e: At<'_, '_>) -> R<V3> {
-    unit(triple(e)?).ok_or(Unread::Degenerate)
+    unit(triple(e, exact)?).ok_or(Unread::Degenerate)
 }
 
 pub(super) fn unit(v: V3) -> Option<V3> {

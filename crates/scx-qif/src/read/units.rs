@@ -139,9 +139,9 @@ enum Size {
 }
 
 impl Size {
-    fn by(&self) -> Option<f64> {
+    fn by(&self) -> Option<Factor> {
         match self {
-            Self::Of(factor) => Some(factor.by),
+            Self::Of(factor) => Some(*factor),
             Self::Unsaid => None,
         }
     }
@@ -205,12 +205,12 @@ impl Units {
 
     /// The factor for a length of the geometry that names the unit `name`, or none; `None`
     /// where the document does not state it.
-    pub fn length(&self, name: Option<&str>) -> Option<f64> {
+    pub fn length(&self, name: Option<&str>) -> Option<Factor> {
         match name {
             Some(name) => self.lengths.named.get(name).and_then(Size::by),
             None => match self.lengths.primary {
                 Some(size) => size.by(),
-                None => self.assumed.map(|a| a.len),
+                None => self.assumed.map(|a| Factor::given(a.len)),
             },
         }
     }
@@ -227,8 +227,7 @@ impl Units {
             None => table.pmi.or(table.primary),
         };
         match stated {
-            Some(Size::Of(factor)) => Some(factor),
-            Some(Size::Unsaid) => None,
+            Some(size) => size.by(),
             None => assumed.map(Factor::given),
         }
     }
@@ -361,6 +360,11 @@ pub(crate) fn scaled(text: &str, factor: Factor) -> Option<f64> {
             read.is_normal() && out.is_normal()
         };
     kept.then_some(out).filter(|x| x.is_finite())
+}
+
+/// The number `text` writes, without a unit; `None` also for one that is not 0 but would be.
+pub(crate) fn exact(text: &str) -> Option<f64> {
+    number(text).filter(|x| *x != 0.0 || is_zero(text))
 }
 
 #[cfg(test)]

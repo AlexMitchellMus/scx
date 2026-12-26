@@ -6,12 +6,14 @@
 //! that cannot be read or built is named in [`Model::skipped`] and the others are read.
 //!
 //! - **What a body is.** Closed shells of a `Body` are a solid, the one of form `OUTER` (or the
-//!   first) outside and the others its voids, unless the body is a `SHEET`. Open shells, and
-//!   faces of a body without shells, are sheets.
+//!   only one) outside and the others its voids, unless the body is a `SHEET`. Where several
+//!   shells do not say which one is outside, the body is not read. Open shells, and faces of a
+//!   body without shells, are sheets; an open shell of a body that calls itself `SOLID` is a
+//!   contradiction. What a body lists beside its shells (wires, points) is named.
 //! - **Pieces.** The build makes a body of each part that hangs together. A `Body` whose shells
 //!   do not is several [`ModelBody`]s of its number and name.
-//! - **Several parts.** Only one is read. Its bodies are those it lists; where the document has
-//!   one part alone, all are its own.
+//! - **Several parts.** Only the one `RootPart` names is read, with the bodies it lists; where it
+//!   names none, none is. Where the document has one part alone, all bodies are its own.
 //! - **Sides.** QIF's loops run counter-clockwise about the surface's own normal, STEP's about
 //!   the face's: a turned face has its bounds turned.
 //! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
@@ -23,9 +25,12 @@ use scx_brep::{Entity, FaceId, ShellId};
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
-use scx_step::{Built, ClosedModels, ReadOptions, StepError};
+use scx_step::{Built, ClosedModels, StepError};
 
-use super::document::{Document, R, Unread, flag, moved, need, reference};
+use super::ReadOptions;
+use super::document::{
+    Document, NotRead, R, Unread, flag, identifier, may, moved, need, reference,
+};
 use super::error::{Malformed, ReadError};
 use super::geometry;
 use super::requirements;
@@ -63,7 +68,11 @@ pub struct Model {
     /// What is not read, and why.
     pub skipped: Vec<NotRead>,
     /// The parts of the document that a model reader passes over, by their elements' names, such
-    /// as `ViewSet` or `Results`.
+    /// as `ViewSet`, `Results`, a body's `Validation` or `Attributes` other than identifiers.
+    ///
+    /// Not among them is what every document has beside its model: the document's `Version` and
+    /// `Header`, the edges' curves in a surface's parameters (`Curve12Set`), the definitions of
+    /// features, whose nominals are read, and the outline of a plane feature.
     pub passed_over: Vec<String>,
 }
 
@@ -84,32 +93,33 @@ pub struct ModelBody {
     pub identifiers: Vec<Identified>,
 }
 
-/// An element that is not read.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct NotRead {
-    /// Its number.
-    pub id: Option<u32>,
-    /// Its name.
-    pub element: String,
-    /// Why.
-    pub why: Unread,
-}
-
 /// The part in a QIF document: its bodies, their identifiers and its requirements.
 ///
-/// `opts` are the STEP reader's. Their `assume_units` serve a document that states no unit; the
-/// document's own always win. Whether a closed surface is a solid the document says itself.
+/// Of the schemas these are not read. Where a document has one, [`Model::skipped`] names it:
+///
+/// - curves: `Aggregate13`, `Polyline13`, `Spline13`, an `ArcConic13` that is no ellipse;
+/// - surfaces: `Extrude23`, `Revolution23`, `Ruled23`, `Offset23`, `Spline23`;
+/// - control points in binary, and what a `Transform` places;
+/// - `FaceMesh`, `LoopMesh` and bodies without faces;
+/// - characteristics but the fifteen geometric tolerances, `Diameter`, `Radius`, their spherical
+///   ones, `Thickness`, `DistanceBetween` and `AngleBetween`, and tolerances of one side alone.
+///
+/// Other sets of the document, such as `AssemblySet`, `ComponentSet`, `PointCloudSet` or
+/// `ViewSet`, are in [`Model::passed_over`].
+///
+/// The bodies are built with `opts.build`, the STEP reader's options, but for two of them: the
+/// units are `opts.assume_units`, and whether a closed surface is a solid the document says
+/// itself.
 ///
 /// # Errors
 ///
 /// [`ReadError`] for bytes that are no QIF 3 document, one beyond a limit, or one whose numbers,
-/// identifiers or units are wrong, so that no reference in it could be trusted.
+/// own identifier or units are wrong, so that no reference in it could be trusted.
 pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model, ReadError> {
-    let text = super::xml::decode(bytes, super::MAX_BYTES)?;
+    let text = super::xml::decode(bytes, opts.limits.bytes)?;
     let mut passed_over: Vec<String> = Vec::new();
     let mut named: BTreeSet<String> = BTreeSet::new();
-    let tree = Tree::read(&text, &super::Limits::default(), |parent, name| {
+    let tree = Tree::read(&text, &opts.limits, |parent, name| {
         let keep = match parent {
             "QIFDocument" => matches!(
                 name,
@@ -133,12 +143,13 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
                 "FormalStandardId" | "CharacteristicDefinitions" | "CharacteristicNominals"
             ),
             // The outline of a plane feature, which its entities say better.
-            _ => return name != "PolyLine" && name != "PointList",
+            _ if matches!(name, "PolyLine" | "PointList") => return false,
+            _ => name != "Validation",
         };
         // What is of no body and no requirement anyway need not be named.
         let expected = matches!(
             name,
-            "Version" | "Header" | "Attributes" | "Curve12Set" | "FeatureDefinitions"
+            "Version" | "Header" | "Curve12Set" | "FeatureDefinitions"
         );
         if !keep && !expected && named.insert(name.to_owned()) {
             passed_over.push(name.to_owned());
@@ -151,58 +162,72 @@ pub fn model(bytes: &[u8], opts: &ReadOptions, cx: &mut Cx<'_>) -> Result<Model,
 /// The part in `tree`.
 fn parts(
     tree: &Tree<'_>,
-    passed_over: Vec<String>,
+    mut passed_over: Vec<String>,
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Model, Wrong> {
     let root = tree.root();
     let document = root
-        .child("QPId")
+        .only("QPId")?
         .ok_or_else(|| root.wrong(Malformed::Missing("QPId")))?
         .uuid()?;
-    let mut d = Document::new(tree.by_id()?, Units::read(root, opts.assume_units)?);
-    let mut skipped = Vec::new();
-    let (part, foreign) = the_part(&mut d, root, &mut skipped);
-    let text = |path: &[&str]| {
-        part.and_then(|p| p.find(path))
-            .map_or_else(String::new, |e| e.text().to_owned())
+    let mut d = Document::new(
+        tree.by_id()?,
+        Units::read(root, opts.assume_units)?,
+        opts.limits.work,
+    );
+    let marks =
+        |a: At<'_, '_>| a.name() != "AttributeQPId" || a.given("name") != Some(PERSISTENT_ID);
+    let others = |e: &At<'_, '_>| {
+        let own = e.children().filter(|c| c.name() == "Attributes");
+        own.flat_map(At::children).any(marks)
     };
+    if !passed_over.iter().any(|n| n == "Attributes") && d.by_id.values().any(others) {
+        passed_over.push("Attributes".to_owned());
+    }
+    let (part, foreign) = the_part(&mut d, root);
+    let name = stated(&mut d, part, &["Header", "Name"]);
     let mut out = Model {
         document,
-        name: Some(text(&["Header", "Name"]))
-            .filter(|n| !n.is_empty())
-            .or_else(|| Some(part?.given("label")?.to_owned()))
-            .unwrap_or_default(),
-        uuid: part
-            .and_then(|p| p.child("UUID"))
-            .map(At::uuid)
-            .transpose()?,
-        number: text(&["ModelNumber"]),
-        version: text(&["Version"]),
+        name: if name.is_empty() {
+            let label = part.and_then(|p| p.given("label"));
+            label.unwrap_or_default().to_owned()
+        } else {
+            name
+        },
+        uuid: part.and_then(|p| {
+            let read = may(p, "UUID").and_then(|u| u.map(identifier).transpose());
+            d.uuid(p, "UUID", read)
+        }),
+        number: stated(&mut d, part, &["ModelNumber"]),
+        version: stated(&mut d, part, &["Version"]),
         bodies: Vec::new(),
         requirements: Requirements::new(),
         numbers: Vec::new(),
-        skipped,
+        skipped: Vec::new(),
         passed_over,
     };
     // One part has the document's bodies, whether it lists them or not. Of several each has
     // those it lists.
-    let listed: Option<BTreeSet<u32>> = match (part, &foreign) {
-        (Some(p), Some(_)) => Some(
-            d.list(p, "BodyIds")
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
-        ),
-        _ => None,
-    };
+    let listed = part.map(|p| lists(&mut d, p, &["BodyIds"]));
+    for id in listed.iter().flatten() {
+        if let (Some(p), false) = (part, d.by_id.contains_key(id)) {
+            d.note(p, "BodyIds", Unread::Reference(*id));
+        }
+    }
+    let listed: Option<BTreeSet<u32>> = foreign
+        .is_some()
+        .then(|| listed.into_iter().flatten().collect());
     let foreign = foreign.unwrap_or_default();
     let mut used = BTreeSet::new();
-    for b in root
-        .find(&["Product", "TopologySet", "BodySet"])
-        .into_iter()
-        .flat_map(At::children)
-    {
+    let mut at = Some(root);
+    for name in ["Product", "TopologySet", "BodySet"] {
+        at = match at {
+            Some(e) => e.only(name)?,
+            None => None,
+        };
+    }
+    for b in at.into_iter().flat_map(At::children) {
         let index = out.bodies.len();
         let id = b.number();
         if id.is_some_and(|id| foreign.contains(&id)) {
@@ -218,74 +243,109 @@ fn parts(
         };
         match read {
             Ok(b) => out.bodies.extend(b),
-            Err(why) => out.skipped.push(NotRead {
-                id: b.number(),
-                element: b.name().to_owned(),
-                why,
-            }),
+            Err(why) => d.note(b, b.name(), why),
         }
     }
-    requirements::read(&mut d, root, &foreign, &mut out);
+    requirements::read(&mut d, root, &foreign, &mut out)?;
     Ok(out)
 }
 
-/// The document's part: the one `RootPart` names, or else the first. Others are named as not
-/// read, and where there are any, the numbers of what only they list come with it: bodies,
-/// characteristics, datums and targets.
+/// The text at `path` in `part`, empty where there is none. What cannot be told is named.
+fn stated<'t, 'a>(
+    d: &mut Document<'t, 'a>,
+    part: Option<At<'t, 'a>>,
+    path: &[&'static str],
+) -> String {
+    let Some(part) = part else {
+        return String::new();
+    };
+    let mut at = part;
+    for name in path {
+        match may(at, name) {
+            Ok(Some(e)) => at = e,
+            Ok(None) => return String::new(),
+            Err(why) => {
+                d.note(part, name, why);
+                return String::new();
+            }
+        }
+    }
+    at.text().to_owned()
+}
+
+/// The numbers `part` lists under `names`. A list that cannot be read is named.
+fn lists<'t, 'a>(d: &mut Document<'t, 'a>, part: At<'t, 'a>, names: &[&'static str]) -> Vec<u32> {
+    let mut out = Vec::new();
+    for name in names {
+        match d.list(part, name) {
+            Ok(ids) => out.extend(ids),
+            Err(why) => d.note(part, name, why),
+        }
+    }
+    out
+}
+
+/// The document's part: the only one, or of several the one `RootPart` names, if it names one.
+/// The others are named as not read, and with them comes what only they list, by its numbers:
+/// bodies, characteristics, datums and targets.
 fn the_part<'t, 'a>(
     d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
-    skipped: &mut Vec<NotRead>,
 ) -> (Option<At<'t, 'a>>, Option<BTreeSet<u32>>) {
+    const OWN: [&str; 4] = [
+        "BodyIds",
+        "CharacteristicNominalIds",
+        "DatumDefinitionIds",
+        "DatumTargetDefinitionIds",
+    ];
     let Some(product) = root.child("Product") else {
         return (None, None);
     };
-    let named = d
-        .named(product, "RootPart")
-        .ok()
-        .filter(|p| p.name() == "Part")
-        .and_then(At::number);
+    let named = match may(product, "RootPart") {
+        Ok(None) => None,
+        Ok(Some(r)) => {
+            let found = need(r, "Id").and_then(|id| d.follow(id)).and_then(|p| {
+                let id = p.number().ok_or(Unread::Id)?;
+                if p.name() == "Part" {
+                    Ok(id)
+                } else {
+                    Err(Unread::Reference(id))
+                }
+            });
+            found.map_err(|why| d.note(product, "RootPart", why)).ok()
+        }
+        Err(why) => {
+            d.note(product, "RootPart", why);
+            None
+        }
+    };
     let parts: Vec<At<'t, 'a>> = product
-        .child("PartSet")
-        .into_iter()
+        .children()
+        .filter(|s| s.name() == "PartSet")
         .flat_map(At::children)
         .collect();
-    let Some(part) = parts
+    if let [part] = parts.as_slice() {
+        return (Some(*part), None);
+    }
+    let part = parts
         .iter()
         .find(|p| named.is_some() && p.number() == named)
-        .or_else(|| parts.first())
-        .copied()
-    else {
-        return (None, None);
-    };
-    let own = part.number();
-    let mut lists = |p: At<'t, 'a>| -> Vec<u32> {
-        [
-            "BodyIds",
-            "CharacteristicNominalIds",
-            "DatumDefinitionIds",
-            "DatumTargetDefinitionIds",
-        ]
-        .iter()
-        .flat_map(|name| d.list(p, name).unwrap_or_default())
-        .collect()
-    };
+        .copied();
+    let own = part.and_then(At::number);
     let mut foreign = BTreeSet::new();
-    for p in parts.iter().filter(|p| p.number() != own) {
-        foreign.extend(lists(*p));
-        skipped.push(NotRead {
-            id: p.number(),
-            element: p.name().to_owned(),
-            why: Unread::kind_of(*p),
-        });
+    for p in parts.iter().filter(|p| own.is_none() || p.number() != own) {
+        foreign.extend(lists(d, *p, &OWN));
+        let why = if part.is_some() {
+            Unread::kind_of(*p)
+        } else {
+            Unread::Undecided("RootPart")
+        };
+        d.note(*p, p.name(), why);
     }
-    if parts.len() == 1 {
-        return (Some(part), None);
-    }
-    for id in lists(part) {
+    for id in part.map(|p| lists(d, p, &OWN)).into_iter().flatten() {
         foreign.remove(&id);
     }
-    (Some(part), Some(foreign))
+    (part, (!parts.is_empty()).then_some(foreign))
 }
 
 /// A body restated: its exchange, and the STEP ids of its faces, edges and vertices by number.
@@ -303,8 +363,7 @@ struct Restated<'t, 'a> {
     tolerance: f64,
 }
 
-/// The body `b`, one for each piece the build makes of it; none for one without faces (wires
-/// and points beside a part). The first is the part's body `index`.
+/// The body `b`, one for each piece the build makes of it. The first is the part's body `index`.
 fn body<'t, 'a>(
     d: &mut Document<'t, 'a>,
     b: At<'t, 'a>,
@@ -313,7 +372,7 @@ fn body<'t, 'a>(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> R<Vec<ModelBody>> {
-    let id = b.number().ok_or(Unread::Number)?;
+    let id = b.number().ok_or(Unread::Id)?;
     if b.child("Transform").is_some() {
         return Err(Unread::Transform);
     }
@@ -327,13 +386,14 @@ fn body<'t, 'a>(
         marked: vec![b],
         tolerance: 0.0,
     };
-    let sheet = b.given("form") == Some("SHEET");
+    let form = b.given("form");
+    let sheet = form == Some("SHEET");
     // Each shell: its number, whether it is closed, and its STEP id.
     let mut shells: Vec<(Option<u32>, bool, bool, u64)> = Vec::new();
     for s in d.list(b, "ShellIds")? {
         let shell = own(d, s, "Shell", used)?;
         x.mark(shell);
-        let turned = flag(shell, "turned", false);
+        let turned = flag(shell, "turned", false)?;
         let faces = d.list(shell, "FaceIds")?;
         let mut ids = Vec::with_capacity(faces.len());
         for f in faces {
@@ -342,7 +402,8 @@ fn body<'t, 'a>(
         if ids.is_empty() {
             continue;
         }
-        let closed = flag(shell, "closed", false);
+        // A body that says it is solid says so of a shell that does not say.
+        let closed = flag(shell, "closed", form == Some("SOLID"))?;
         let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
         let step = x.simple(kind, vec![text(""), refs(&ids)])?;
         shells.push((Some(s), closed, shell.given("form") == Some("OUTER"), step));
@@ -353,15 +414,24 @@ fn body<'t, 'a>(
             ids.push(x.face(d, f, false, used)?);
         }
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return Err(form.map_or(Unread::NoItems, Unread::word));
         }
         let step = x.simple("OPEN_SHELL", vec![text(""), refs(&ids)])?;
         shells.push((None, false, false, step));
     }
+    x.beside(d, b, used);
     let name = b.given("label").unwrap_or_default().to_owned();
     let solid = !sheet && shells.iter().all(|s| s.1);
+    if form == Some("SOLID") && !solid {
+        return Err(Unread::Undecided("closed"));
+    }
     let items = if solid {
-        let outer = shells.iter().position(|s| s.2).unwrap_or(0);
+        let mut outside = shells.iter().enumerate().filter(|(_, s)| s.2);
+        let outer = match (outside.next(), outside.next(), shells.len()) {
+            (Some((k, _)), None, _) => k,
+            (None, _, 1) => 0,
+            _ => return Err(Unread::Undecided("form")),
+        };
         let voids: Vec<u64> = shells
             .iter()
             .enumerate()
@@ -409,7 +479,7 @@ fn body<'t, 'a>(
         .map(|()| std::mem::take(&mut x.w))
         .map(|w| Exchange::new(header(), w.finish(None)))
         .map_err(refused)?;
-    let mut opts = *opts;
+    let mut opts = opts.build;
     if sheet {
         opts.closed_models = ClosedModels::Surfaces;
     }
@@ -478,6 +548,22 @@ impl<'t, 'a> Restated<'t, 'a> {
             .map_err(refused)
     }
 
+    /// Names what `b` lists that is in none of the faces read.
+    fn beside(&self, d: &mut Document<'t, 'a>, b: At<'t, 'a>, used: &BTreeSet<u32>) {
+        for name in ["FaceIds", "LoopIds", "EdgeIds", "VertexIds"] {
+            let read = |id: &u32| match name {
+                "EdgeIds" => self.edges.contains_key(id),
+                "VertexIds" => self.vertices.contains_key(id),
+                _ => used.contains(id),
+            };
+            match d.list(b, name) {
+                Ok(ids) if ids.iter().all(read) => {}
+                Ok(_) => d.note(b, name, Unread::word(name)),
+                Err(why) => d.note(b, name, why),
+            }
+        }
+    }
+
     /// Notes `e` if it has a persistent identifier.
     fn mark(&mut self, e: At<'t, 'a>) {
         if e.child("Attributes").is_some() {
@@ -502,14 +588,15 @@ impl<'t, 'a> Restated<'t, 'a> {
             let s = d.at(sid)?;
             let g = geometry::surface(d, s)?;
             let k = p42::surface(&mut self.w, &g).map_err(refused)?;
-            self.surfaces.insert(sid, (k, geometry::turned(s)));
-            (k, geometry::turned(s))
+            let back = geometry::turned(s)?;
+            self.surfaces.insert(sid, (k, back));
+            (k, back)
         };
         // The face's normal against the surface's own, which the loops run about; STEP knows no
         // turned surface.
-        let turned = flag(f, "turned", false) != shell_turned;
+        let turned = flag(f, "turned", false)? != shell_turned;
         let same_sense = turned == back;
-        let has_outer = flag(f, "hasOuter", true);
+        let has_outer = flag(f, "hasOuter", true)?;
         let mut bounds = Vec::new();
         for (k, l) in d.list(f, "LoopIds")?.into_iter().enumerate() {
             let edges = self.edge_loop(d, l, used)?;
@@ -562,7 +649,7 @@ impl<'t, 'a> Restated<'t, 'a> {
                     Param::Derived,
                     Param::Derived,
                     Param::Ref(edge),
-                    boolean(!flag(o, "turned", false)),
+                    boolean(!flag(o, "turned", false)?),
                 ],
             )?);
         }
@@ -573,7 +660,7 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 
     fn edge(&mut self, d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<u64> {
-        let id = e.number().ok_or(Unread::Number)?;
+        let id = e.number().ok_or(Unread::Id)?;
         if let Some(k) = self.edges.get(&id) {
             return Ok(*k);
         }
@@ -586,7 +673,7 @@ impl<'t, 'a> Restated<'t, 'a> {
         let end = d.named(e, "VertexEnd")?;
         let ends = [self.vertex(d, begin)?, self.vertex(d, end)?];
         let c = d.named(e, "Curve")?;
-        let cid = c.number().ok_or(Unread::Number)?;
+        let cid = c.number().ok_or(Unread::Id)?;
         let curve = if let Some(k) = self.curves.get(&cid) {
             *k
         } else {
@@ -610,7 +697,7 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 
     fn vertex(&mut self, d: &mut Document<'t, 'a>, v: At<'t, 'a>) -> R<u64> {
-        let id = v.number().ok_or(Unread::Number)?;
+        let id = v.number().ok_or(Unread::Id)?;
         if let Some(k) = self.vertices.get(&id) {
             return Ok(*k);
         }
@@ -630,32 +717,34 @@ impl<'t, 'a> Restated<'t, 'a> {
     /// Notes the tolerance `e` states, which is in the document's length unit.
     fn tolerate(&mut self, d: &Document<'t, 'a>, e: At<'t, 'a>) -> R<()> {
         if let Some(t) = e.given("tolerance") {
-            let t = super::tree::number(t).ok_or(Unread::Number)?;
-            self.tolerance = self
-                .tolerance
-                .max(t * d.units.length(None).ok_or(Unread::Unit)?);
+            let factor = d.units.length(None).ok_or(Unread::Unit)?;
+            let t = super::units::scaled(t, factor)
+                .filter(|t| *t >= 0.0)
+                .ok_or(Unread::Number)?;
+            self.tolerance = self.tolerance.max(t);
         }
         Ok(())
     }
 
     /// What the pieces of the body are finished with; `shells` are the numbers of its shells.
-    fn known(&self, d: &Document<'t, 'a>, shells: impl Iterator<Item = u32>) -> R<Known> {
+    fn known(&self, d: &mut Document<'t, 'a>, shells: impl Iterator<Item = u32>) -> R<Known> {
         let numbers = |of: &BTreeMap<u32, u64>| of.iter().map(|(n, step)| (*step, *n)).collect();
         let first = |s: u32| {
             let list = d.by_id.get(&s)?.child("FaceIds")?;
             Some((super::tree::id(list.children().next()?.text())?, s))
         };
+        let shells = shells.filter_map(first).collect();
         let mut uuids = BTreeMap::new();
         for e in &self.marked {
-            if let Some(uuid) = persistent(*e)? {
-                uuids.insert(e.number().ok_or(Unread::Number)?, uuid);
+            if let Some(uuid) = d.uuid(*e, PERSISTENT_ID, persistent(*e)) {
+                uuids.insert(e.number().ok_or(Unread::Id)?, uuid);
             }
         }
         Ok(Known {
             faces: numbers(&self.faces),
             edges: numbers(&self.edges),
             vertices: numbers(&self.vertices),
-            shells: shells.filter_map(first).collect(),
+            shells,
             uuids,
         })
     }
@@ -747,17 +836,17 @@ fn finish((id, body): (u32, usize), name: String, built: Built, known: &Known) -
 
 /// The persistent identifier among `e`'s attributes.
 pub(super) fn persistent(e: At<'_, '_>) -> R<Option<Uuid>> {
-    let Some(a) = e
-        .child("Attributes")
+    let mut all = may(e, "Attributes")?
         .into_iter()
         .flat_map(At::children)
-        .find(|a| a.name() == "AttributeQPId" && a.given("name") == Some(PERSISTENT_ID))
-    else {
+        .filter(|a| a.name() == "AttributeQPId" && a.given("name") == Some(PERSISTENT_ID));
+    let Some(a) = all.next() else {
         return Ok(None);
     };
-    Uuid::new(need(a, "Value")?.text())
-        .map(Some)
-        .map_err(|_| Unread::Number)
+    if all.next().is_some() {
+        return Err(Unread::Repeated(PERSISTENT_ID));
+    }
+    identifier(need(a, "Value")?).map(Some)
 }
 
 fn header() -> Header {

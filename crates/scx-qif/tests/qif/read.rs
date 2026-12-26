@@ -9,7 +9,7 @@ use scx_brep::{Brep, Document, Entity, compound};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::error::ErrorKind;
 use scx_p21::units::Units;
-use scx_qif::read::{Model, ReadError, Unread, model};
+use scx_qif::read::{Model, NotRead, ReadError, ReadOptions, Unread, model};
 use scx_qif::{
     Body, EntityId, Header, Identified, LengthUnit, Mark, Part, Requirements, Uuid, write,
 };
@@ -18,7 +18,7 @@ use scx_step::pmi::{
     Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
     Zone,
 };
-use scx_step::{Built, Note, ReadOptions, SolidOrSheet};
+use scx_step::{Built, Note, SolidOrSheet};
 use scx_surface::Surface;
 
 use crate::bodies::{self, V, all, block, edge_at, frame, run};
@@ -483,7 +483,9 @@ fn a_round_target_comes_back_at_its_place() {
 #[test]
 fn a_model_in_inches_comes_in_millimetres() {
     let text = plain("block", &block([1.0, 2.0, 3.0], [10.0, 20.0, 30.0]));
-    let inches = text.replacen("0.001", "0.0254", 1);
+    let inches = text
+        .replace("<UnitName>mm</UnitName>", "<UnitName>inch</UnitName>")
+        .replacen("0.001", "0.0254", 1);
     let v = vol(&read(&inches).bodies[0].built.body);
     let truth = 6000.0 * 25.4 * 25.4 * 25.4;
     assert!((v - truth).abs() < 1e-7 * truth, "{v}");
@@ -526,8 +528,11 @@ fn a_part_written_in_inches_comes_back_in_the_same_millimetres() {
                 Some(Limits::Deviations { upper, lower }),
                 Some(Limits::Deviations { upper: u, lower: l }),
             ) => {
-                near(*upper, *u);
-                near(*lower, *l);
+                // Written no tighter than given, by a few units of the last digit; the reader's
+                // roundings are within 4 / 2^53.
+                let (out, tiny) = (1e-14, f64::EPSILON);
+                assert!((-tiny..=out).contains(&(upper - u)), "{upper} {u}");
+                assert!((-tiny..=out).contains(&(l - lower)), "{lower} {l}");
             }
             (a, b) => assert_eq!(a, b),
         }
@@ -658,8 +663,14 @@ fn what_cannot_be_read_is_named_and_the_rest_is_read() {
     };
     assert_eq!(
         change("<Surface>\n", "<Surface><Id>4000000</Id>\n"),
-        Unread::Reference(4_000_000)
+        Unread::Repeated("Id")
     );
+    let from = text.find("<Surface>").unwrap();
+    let to = from + text[from..].find("</Surface>").unwrap();
+    let nowhere = format!("{}<Surface><Id>4000000</Id>{}", &text[..from], &text[to..]);
+    let m = read(&nowhere);
+    assert_eq!((m.bodies.len(), m.skipped.len()), (1, 1));
+    assert_eq!(m.skipped[0].why, Unread::Reference(4_000_000));
     assert_eq!(change("<StartPoint>", "<StartPoint>1 "), Unread::Number);
     assert_eq!(change("<StartPoint>", "<StartPoint>INF "), Unread::Number);
     assert_eq!(change("<DirU>1 0 0", "<DirU>0 0 0"), Unread::Degenerate);
@@ -1175,7 +1186,8 @@ fn many_requirements_on_one_large_definition_end() {
     let m = read(&format!("{}{many}{}", &text[..to], &text[to..]));
     let dimensions = m.requirements.pmi.dimensions.len();
     assert!(dimensions > 1000 && dimensions < 10_000, "{dimensions}");
-    assert_eq!(dimensions + m.skipped.len(), 10_001);
+    // The standard is named too: it is looked for last.
+    assert_eq!(dimensions + m.skipped.len(), 10_001 + 1);
     assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
 }
 
@@ -1212,7 +1224,7 @@ fn many_requirements_on_one_long_number_end() {
     assert_eq!(tolerances[0].value_mm, value);
     let most = scx_qif::read::MAX_WORK / long + 1;
     assert!(tolerances.len() <= most, "{}", tolerances.len());
-    assert_eq!(tolerances.len() + m.skipped.len(), 5001);
+    assert_eq!(tolerances.len() + m.skipped.len(), 5001 + 1);
     assert!(m.skipped.iter().all(|s| s.why == Unread::Limit));
 }
 
@@ -1339,4 +1351,314 @@ fn what_refers_to_a_datum_that_is_not_read_is_not_read() {
     let again = Part::new("Plate", vec![Body::new("Plate", &m.bodies[0].built.body)])
         .requiring(m.requirements.clone());
     text_of(&again);
+}
+
+/// `text` with the first `from` after the first `after` made `to`.
+fn put(text: &str, after: &str, from: &str, to: &str) -> String {
+    let start = text.find(after).unwrap_or_else(|| panic!("{after}"));
+    let k = start + text[start..].find(from).unwrap_or_else(|| panic!("{from}"));
+    format!("{}{to}{}", &text[..k], &text[k + from.len()..])
+}
+
+fn plate_text() -> String {
+    let body = bodies::plate();
+    let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements(&body));
+    text_of(&part).0
+}
+
+/// How many datums, targets, dimensions and tolerances are read.
+fn records(m: &Model) -> usize {
+    let pmi = &m.requirements.pmi;
+    pmi.datums.len() + pmi.targets.len() + pmi.dimensions.len() + pmi.tolerances.len()
+}
+
+fn names(m: &Model, element: &str, why: &Unread) -> bool {
+    let same = |s: &NotRead| s.element == element && s.why == *why;
+    m.skipped.iter().any(same)
+}
+
+/// What is unreadable, said twice or contradicts itself is named, never taken as absent and never
+/// chosen from. The record is lost where it would be another one, and only there.
+#[test]
+fn what_contradicts_itself_in_a_requirement_is_named() {
+    let text = plate_text();
+    let all = records(&read(&text));
+    let kind = |k: &str| Unread::Kind(k.to_owned());
+    let nominal = |k: &str| format!("{k}CharacteristicNominal");
+    // Where, what, by what; the element named, why, and whether the record is lost.
+    for (after, from, to, element, why, lost) in [
+        (
+            "<DiameterCharacteristicDefinition ",
+            "<DefinedAsLimit>false",
+            "<DefinedAsLimit>maybe",
+            nominal("Diameter"),
+            kind("maybe"),
+            true,
+        ),
+        (
+            "<FlatnessCharacteristicDefinition ",
+            "<ToleranceValue",
+            "<ToleranceValue>1</ToleranceValue><ToleranceValue",
+            nominal("Flatness"),
+            Unread::Repeated("ToleranceValue"),
+            true,
+        ),
+        (
+            "<FlatnessCharacteristicDefinition ",
+            "<ToleranceValue>0.1",
+            "<ToleranceValue>1e-400",
+            nominal("Flatness"),
+            Unread::Number,
+            true,
+        ),
+        (
+            "<SurfaceProfileCharacteristicDefinition ",
+            "</SurfaceProfileCharacteristicDefinition>",
+            "<OuterDisposition>0.1</OuterDisposition></SurfaceProfileCharacteristicDefinition>",
+            nominal("SurfaceProfile"),
+            kind("OuterDisposition"),
+            true,
+        ),
+        (
+            "<PositionCharacteristicDefinition ",
+            "<ZoneShape>",
+            "<ZoneShape/><ZoneShape>",
+            nominal("Position"),
+            Unread::Repeated("ZoneShape"),
+            true,
+        ),
+        (
+            "<FlatnessCharacteristicDefinition ",
+            "</FlatnessCharacteristicDefinition>",
+            "<StatisticalCharacteristic>true</StatisticalCharacteristic>\
+             </FlatnessCharacteristicDefinition>",
+            "StatisticalCharacteristic".to_owned(),
+            kind("StatisticalCharacteristic"),
+            false,
+        ),
+        (
+            "<FlatnessCharacteristicNominal ",
+            "</FeatureNominalIds>",
+            "</FeatureNominalIds><EntityInternalIds n=\"1\"><Id>4000000</Id></EntityInternalIds>",
+            "EntityInternalIds".to_owned(),
+            Unread::Undecided("EntityInternalIds"),
+            false,
+        ),
+        (
+            "<FlatnessCharacteristicNominal ",
+            "<FeatureNominalIds n=\"1\"><Id",
+            "<FeatureNominalIds n=\"1\"><Id asmPathId=\"1\"",
+            nominal("Flatness"),
+            kind("asmPathId"),
+            true,
+        ),
+        (
+            "<DatumTargetIds",
+            "<Id>",
+            "<Id>4000000</Id><Id>",
+            "DatumTargetIds".to_owned(),
+            Unread::Reference(4_000_000),
+            false,
+        ),
+    ] {
+        // White space between the elements is the writer's.
+        let flat: String = text.lines().map(str::trim).collect();
+        let changed = put(&flat, after, from, to);
+        let m = read(&changed);
+        assert!(names(&m, &element, &why), "{element}: {:?}", m.skipped);
+        assert_eq!(records(&m) < all, lost, "{element} {why:?}");
+    }
+    // A second datum without a first is not the first.
+    let m = read(&text.replace(">PRIMARY<", ">TERTIARY<"));
+    let gap = Unread::Undecided("Precedence");
+    assert!(m.skipped.iter().any(|s| s.why == gap), "{:?}", m.skipped);
+    for t in &m.requirements.pmi.tolerances {
+        assert!(t.datums.is_empty() || m.skipped.iter().all(|s| s.why != gap));
+    }
+}
+
+/// An identifier that is no UUID is named; what it is of is read.
+#[test]
+fn an_identifier_that_cannot_be_read_is_named() {
+    let body = block([0.0; 3], [1.0; 3]);
+    let named = [Identified {
+        entity: Entity::Face(body.faces().next().unwrap().id()),
+        uuid: uuid(7),
+    }];
+    let text = text_of(&Part::new(
+        "B",
+        vec![Body::new("B", &body).identified(&named)],
+    ))
+    .0;
+    let id = uuid(7).to_string();
+    assert_eq!(read(&text).bodies[0].identifiers.len(), 1);
+    let m = read(&text.replace(&id, "none"));
+    assert_eq!((m.bodies.len(), m.bodies[0].identifiers.len()), (1, 0));
+    let why = Unread::Uuid("none".to_owned());
+    assert!(names(&m, "PersistentId", &why), "{:?}", m.skipped);
+
+    let m = read(&put(
+        &text,
+        "<PartSet",
+        "</Header>",
+        "</Header><UUID>none</UUID>",
+    ));
+    assert_eq!((m.bodies.len(), m.uuid.clone()), (1, None));
+    assert!(names(&m, "UUID", &why), "{:?}", m.skipped);
+    // Attributes other than identifiers are passed over by name.
+    assert_eq!(m.passed_over, [""; 0]);
+    let other = text.replace("name=\"PersistentId\"", "name=\"Colour\"");
+    assert_eq!(read(&other).passed_over, ["Attributes"]);
+}
+
+/// Which shell of a solid is outside, and whether it is solid, the document has to say.
+#[test]
+fn a_body_that_contradicts_itself_is_not_read() {
+    let text = plain("hollow", &bodies::hollow());
+    let v = vol(&read(&text).bodies[0].built.body);
+    assert!((v - truth("hollow")).abs() < 1e-7 * v, "{v}");
+    let why = |text: &str| {
+        let m = read(text);
+        assert!(m.bodies.is_empty());
+        m.skipped[0].why.clone()
+    };
+    let form = Unread::Undecided("form");
+    assert_eq!(
+        why(&text.replace("form=\"OUTER\"", "form=\"UNKNOWN\"")),
+        form
+    );
+    assert_eq!(why(&text.replace("form=\"INNER\"", "form=\"OUTER\"")), form);
+    let open = put(&text, "<Shell ", "closed=\"true\"", "closed=\"false\"");
+    assert_eq!(why(&open), Unread::Undecided("closed"));
+    let odd = put(&text, "<Shell ", "closed=\"true\"", "closed=\"yes\"");
+    assert_eq!(why(&odd), Unread::Kind("yes".to_owned()));
+    // A body that says it is solid says so of a shell that does not say.
+    let silent = text.replace("closed=\"true\"", "");
+    assert_eq!(read(&silent).bodies.len(), 1);
+    // A wire beside the shells is named.
+    let wire = put(&text, "<EdgeIds", "<Id>", "<Id>4000000</Id><Id>");
+    let m = read(&wire);
+    assert_eq!(m.bodies.len(), 1);
+    assert!(names(&m, "EdgeIds", &Unread::Kind("EdgeIds".to_owned())));
+}
+
+/// Of two parts none is chosen where the document names none.
+#[test]
+fn a_part_is_not_guessed() {
+    let text = plate_text();
+    let from = text.find("<RootPart>").unwrap();
+    let to = text.find("</RootPart>").unwrap() + "</RootPart>".len();
+    let bare = format!("{}{}", &text[..from], &text[to..]);
+    let m = read(&bare);
+    assert_eq!((m.bodies.len(), m.skipped.len()), (1, 0));
+    let two = bare.replacen(
+        "</Part>",
+        "</Part><Part id=\"4000000\"><Header><Name>Two</Name></Header></Part>",
+        1,
+    );
+    let m = read(&two);
+    assert_eq!((m.bodies.len(), records(&m), m.name.as_str()), (0, 0, ""));
+    let why = Unread::Undecided("RootPart");
+    assert_eq!(m.skipped.iter().filter(|s| s.why == why).count(), 2);
+    // A root that is no part is named; the only part is read.
+    let odd = put(&text, "<RootPart>", "<Id>", "<Id>4000000</Id><Id>");
+    let m = read(&odd);
+    assert_eq!(m.bodies.len(), 1);
+    assert!(
+        names(&m, "RootPart", &Unread::Repeated("Id")),
+        "{:?}",
+        m.skipped
+    );
+}
+
+/// The geometry is in the primary unit, by the rules of the results' units.
+#[test]
+fn a_unit_that_does_not_say_its_size_makes_no_body() {
+    let text = plate_text();
+    let linear = |to: &str| put(&text, "<LinearUnit>", "<UnitName>mm</UnitName>", to);
+    for name in ["degree", "inch"] {
+        let m = read(&linear(&format!("<UnitName>{name}</UnitName>")));
+        assert!(m.bodies.is_empty(), "{name}");
+        assert_eq!(m.skipped[0].why, Unread::Unit, "{name}");
+    }
+    // Without a factor the name says it.
+    let from = text.find("<LinearUnit>").unwrap();
+    let to = from + text[from..].find("</LinearUnit>").unwrap();
+    let bare = format!(
+        "{}<LinearUnit><UnitName>inch</UnitName>{}",
+        &text[..from],
+        &text[to..]
+    );
+    let m = read(&bare);
+    let v = vol(&m.bodies[0].built.body);
+    let t = truth("plate") * 25.4 * 25.4 * 25.4;
+    assert!((v - t).abs() < 1e-7 * t, "{v} {t}");
+}
+
+/// The caller's limits hold for the model too: the document is refused, or what is beyond them
+/// named.
+#[test]
+fn the_limits_are_the_callers() {
+    let text = plate_text();
+    let with = |set: &dyn Fn(&mut ReadOptions)| {
+        let mut opts = ReadOptions::default();
+        set(&mut opts);
+        run(|cx| model(text.as_bytes(), &opts, cx))
+    };
+    let len = text.len();
+    assert!(with(&|o| o.limits.bytes = len).is_ok());
+    assert!(with(&|o| o.limits.bytes = len - 1).is_err());
+    assert!(with(&|o| o.limits.nodes = 100).is_err());
+    let e = with(&|o| o.limits.elements = 100).unwrap_err();
+    assert_eq!(e, ReadError::TooManyElements);
+    let m = with(&|o| o.limits.work = 100).unwrap();
+    assert!(m.bodies.is_empty());
+    assert_eq!(m.skipped[0].why, Unread::Limit);
+}
+
+/// The sizes of a sphere and each standard come back; one that is none of them, or two years of
+/// one, are named.
+#[test]
+fn spherical_sizes_and_standards_come_back() {
+    let ball = bodies::ball(&bodies::tilted(), 2.5);
+    let items = vec![on(Item::Face(ball.faces().next().unwrap().id()))];
+    let sized = |size, value| Dimension {
+        measured: Measured::Size {
+            size,
+            items: items.clone(),
+        },
+        value,
+        limits: None,
+        qualifier: None,
+        datum: None,
+    };
+    for standard in [
+        None,
+        Some(Standard::Asme2009),
+        Some(Standard::Asme1994),
+        Some(Standard::Iso1101),
+    ] {
+        let mut r = Requirements::new();
+        r.pmi.standard = standard;
+        r.pmi.dimensions = vec![
+            sized(Size::SphericalDiameter, 5.0),
+            sized(Size::SphericalRadius, 2.5),
+        ];
+        let part = Part::new("Ball", vec![Body::new("Ball", &ball)]).requiring(r.clone());
+        let (text, entities) = text_of(&part);
+        let m = read(&text);
+        assert_eq!(m.skipped, []);
+        let back = numbered(&m.requirements.pmi, &m.bodies[0].entities);
+        assert_eq!(back, numbered(&r.pmi, &entities));
+        if standard == Some(Standard::Asme2009) {
+            for (to, why) in [
+                ("Y14.5-2018", Unread::Kind("Y14.5-2018".to_owned())),
+                ("Y14.5-2009 2018", Unread::Undecided("Year")),
+            ] {
+                let m = read(&put(&text, "<Standard ", "ASME Y14.5-2009", to));
+                assert_eq!(m.requirements.pmi.standard, None);
+                assert!(names(&m, "FormalStandardId", &why), "{:?}", m.skipped);
+            }
+        }
+    }
 }

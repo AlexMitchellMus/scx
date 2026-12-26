@@ -4,7 +4,8 @@
 //!
 //! A record that cannot be read is named in [`Model::skipped`] with its number. An element of a
 //! definition that a record has no place for, such as a projected zone, is named too, and the
-//! record is read without it.
+//! record is read without it. One that would make the record another requirement
+//! ([`ANOTHER`]) is not read past: then the record is named.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,12 +19,15 @@ use scx_step::pmi::{
 };
 use scx_surface::Surface;
 
-use super::document::{Document, R, Unread, V3, cross, direction, moved, need, unit};
-use super::model::{Model, ModelBody, NotRead, persistent};
-use super::tree::At;
+use super::document::{
+    Document, R, Unread, V3, boolean, cross, direction, identifier, may, moved, need, reference,
+    unit,
+};
+use super::model::{Model, ModelBody, persistent};
+use super::tree::{At, Wrong};
 use super::units::Quantity;
 use crate::uuid::Uuid;
-use crate::write::Mark;
+use crate::write::{Mark, PERSISTENT_ID};
 
 /// The kinds of tolerance and their characteristics' names.
 const KINDS: [(&str, ToleranceKind); 15] = [
@@ -55,12 +59,23 @@ const SIZES: [(&str, Size); 6] = [
 ];
 
 /// The elements of a definition that say how it is named or counted, not what is required.
-const ASIDE: [&str; 5] = [
-    "Attributes",
-    "Description",
-    "Name",
-    "CharacteristicDesignator",
-    "StatisticalCharacteristic",
+const ASIDE: [&str; 3] = ["Attributes", "Description", "Name"];
+
+/// The elements that put a tolerance's zone elsewhere, or let it hold less, than the record of its
+/// value says.
+const ANOTHER: [&str; 4] = [
+    "OuterDisposition",
+    "UnequallyDisposedZone",
+    "OffsetZone",
+    "OrientationOnly",
+];
+
+/// The kinds whose definition must say what the zone's shape is.
+const SHAPED: [ToleranceKind; 4] = [
+    ToleranceKind::Straightness,
+    ToleranceKind::Position,
+    ToleranceKind::Coaxiality,
+    ToleranceKind::Concentricity,
 ];
 
 struct Work<'d, 't, 'a> {
@@ -72,9 +87,11 @@ struct Work<'d, 't, 'a> {
     letters: BTreeMap<u32, String>,
     /// Those letters.
     taken: BTreeSet<String>,
-    /// The letters of the datum that lists each target, by the target's number.
-    listed: BTreeMap<u32, String>,
-    skipped: Vec<NotRead>,
+    /// The letters that several definitions have.
+    doubled: BTreeSet<String>,
+    /// The letters of the datum that lists each target, by the target's number; `None` where
+    /// two do.
+    listed: BTreeMap<u32, Option<String>>,
 }
 
 /// Reads the requirements of the document `root` into `out`, whose bodies are read, but for
@@ -84,7 +101,7 @@ pub(super) fn read<'t, 'a>(
     root: At<'t, 'a>,
     foreign: &BTreeSet<u32>,
     out: &mut Model,
-) {
+) -> Result<(), Wrong> {
     let mut items: BTreeMap<u32, Vec<On>> = BTreeMap::new();
     for e in out.bodies.iter().flat_map(|b| &b.entities) {
         let item = match e.entity {
@@ -102,18 +119,31 @@ pub(super) fn read<'t, 'a>(
         items,
         letters: BTreeMap::new(),
         taken: BTreeSet::new(),
+        doubled: BTreeSet::new(),
         listed: BTreeMap::new(),
-        skipped: Vec::new(),
     };
-    let list = |path: &[&str]| -> Vec<At<'t, 'a>> {
-        root.find(path)
-            .into_iter()
-            .flat_map(At::children)
+    let list = |path: &[&'static str]| -> Result<Vec<At<'t, 'a>>, Wrong> {
+        let mut at = Some(root);
+        for name in path {
+            at = match at {
+                Some(e) => e.only(name)?,
+                None => None,
+            };
+        }
+        let all = at.into_iter().flat_map(At::children);
+        Ok(all
             .filter(|e| e.number().is_none_or(|id| !foreign.contains(&id)))
-            .collect()
+            .collect())
     };
     let r = &mut out.requirements;
-    for e in list(&["DatumDefinitions"]) {
+    let datums = list(&["DatumDefinitions"])?;
+    let mut letters = BTreeSet::new();
+    for l in datums.iter().filter_map(|e| e.child("DatumLabel")) {
+        if !letters.insert(l.text()) {
+            w.doubled.insert(l.text().to_owned());
+        }
+    }
+    for e in datums.iter().copied() {
         let read = w.datum(e);
         if let Some((datum, uuid)) = w.keep(e, read) {
             let record = Record::Datum(r.pmi.datums.len());
@@ -121,7 +151,11 @@ pub(super) fn read<'t, 'a>(
             r.pmi.datums.push(datum);
         }
     }
-    for e in list(&["DatumTargetDefinitions"]) {
+    let targets = list(&["DatumTargetDefinitions"])?;
+    for e in datums {
+        w.targets_of(e);
+    }
+    for e in targets {
         let read = w.target(e);
         if let Some((target, uuid)) = w.keep(e, read) {
             let record = Record::Target(r.pmi.targets.len());
@@ -129,7 +163,7 @@ pub(super) fn read<'t, 'a>(
             r.pmi.targets.push(target);
         }
     }
-    for e in list(&["Characteristics", "CharacteristicNominals"]) {
+    for e in list(&["Characteristics", "CharacteristicNominals"])? {
         let read = w.characteristic(e);
         let Some(c) = w.keep(e, read) else { continue };
         let record = match c {
@@ -142,15 +176,17 @@ pub(super) fn read<'t, 'a>(
                 Record::Tolerance(r.pmi.tolerances.len() - 1)
             }
         };
-        let mark = e.child("CharacteristicDesignator");
-        let designator = mark.and_then(|m| m.child("Designator")).map(At::text);
-        let uuid = mark
-            .and_then(|m| m.child("UUID"))
-            .and_then(|u| Uuid::new(u.text()).ok());
+        let mark = w.may(e, e, "CharacteristicDesignator");
+        let designator = mark.and_then(|m| w.may(e, m, "Designator")).map(At::text);
+        let uuid = mark.and_then(|m| {
+            let read = may(m, "UUID").and_then(|u| u.map(identifier).transpose());
+            w.d.uuid(e, "UUID", read)
+        });
         note(&mut out.numbers, &mut r.marks, record, e, designator, uuid);
     }
     r.pmi.standard = w.standard(root);
-    out.skipped.append(&mut w.skipped);
+    out.skipped.append(&mut w.d.skipped);
+    Ok(())
 }
 
 /// Notes the number of the record read from `e`, and its mark if it has one.
@@ -206,11 +242,51 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     fn name(&mut self, of: At<'t, 'a>, element: &str, why: Unread) {
-        self.skipped.push(NotRead {
-            id: of.number(),
-            element: element.to_owned(),
-            why,
-        });
+        self.d.note(of, element, why);
+    }
+
+    /// The child `name` of `e`, a part of `of`; two are named and none is taken.
+    fn may(&mut self, of: At<'t, 'a>, e: At<'t, 'a>, name: &'static str) -> Option<At<'t, 'a>> {
+        may(e, name).unwrap_or_else(|why| {
+            self.name(of, name, why);
+            None
+        })
+    }
+
+    /// Names a target that the datum `e` lists and that is no target of the document.
+    fn targets_of(&mut self, e: At<'t, 'a>) {
+        // The datum is named already if its list cannot be read.
+        for id in self.d.list(e, "DatumTargetIds").unwrap_or_default() {
+            let there = self.d.by_id.get(&id);
+            if there.is_none_or(|t| t.name() != "DatumTarget") {
+                self.name(e, "DatumTargetIds", Unread::Reference(id));
+            }
+        }
+    }
+
+    /// Names the entities that `n` lists itself where they are not those of its features, `items`.
+    fn again(&mut self, n: At<'t, 'a>, items: &[On]) -> R<()> {
+        let ids = self.d.list(n, "EntityInternalIds")?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.d.spend(items.len())?;
+        let entity = |on: &On| match on.item {
+            Item::Centre(f) => (on.body, Item::Face(f)),
+            item => (on.body, item),
+        };
+        let own: BTreeSet<_> = items.iter().map(entity).collect();
+        let mut same = true;
+        for id in ids {
+            let on = self.items.get(&id).map_or(&[][..], Vec::as_slice);
+            self.d.spend(on.len())?;
+            same &= !on.is_empty() && on.iter().all(|on| own.contains(&entity(on)));
+        }
+        if !same {
+            let name = "EntityInternalIds";
+            self.name(n, name, Unread::Undecided(name));
+        }
+        Ok(())
     }
 
     /// Names the elements of `e` that are not `known`.
@@ -231,9 +307,13 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut seen = BTreeSet::new();
         let mut open = vec![f];
         while let Some(f) = open.pop() {
-            let id = f.number().ok_or(Unread::Number)?;
+            let id = f.number().ok_or(Unread::Id)?;
             if !f.name().ends_with("FeatureNominal") {
                 return Err(Unread::Reference(id));
+            }
+            // Entities of another document: the feature is not whole.
+            if let Some(x) = may(f, "EntityExternalIds")? {
+                return Err(Unread::kind_of(x));
             }
             self.d.spend(1)?;
             if !seen.insert(id) {
@@ -273,43 +353,59 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     fn datum(&mut self, e: At<'t, 'a>) -> R<(Datum<On>, Option<Uuid>)> {
-        let id = e.number().ok_or(Unread::Number)?;
+        let id = e.number().ok_or(Unread::Id)?;
         let letters = need(e, "DatumLabel")?.text().to_owned();
         if letters.is_empty() || self.taken.contains(&letters) {
             return Err(Unread::word(&letters));
         }
         let items = self.features(e)?.into_iter().flatten().collect();
         let targets = self.d.list(e, "DatumTargetIds")?;
-        let uuid = persistent(e)?;
+        let uuid = self.d.uuid(e, PERSISTENT_ID, persistent(e));
         // Only now: a frame or target may only name a datum that is read.
         self.taken.insert(letters.clone());
         self.letters.insert(id, letters.clone());
         for t in targets {
             let letters = self.d.copy(&letters)?;
-            self.listed.insert(t, letters);
+            self.listed
+                .entry(t)
+                .and_modify(|l| {
+                    l.take_if(|l| *l != letters);
+                })
+                .or_insert(Some(letters));
         }
         Ok((Datum { letters, items }, uuid))
     }
 
-    /// The datums of the frame `of/DatumReferenceFrameId` names, in order.
-    fn frame(&mut self, of: At<'t, 'a>) -> R<Vec<Compartment>> {
-        let Some(r) = of.child("DatumReferenceFrameId") else {
+    /// The datums of the frame `d/DatumReferenceFrameId` names, in order, for the characteristic
+    /// `of`.
+    fn frame(&mut self, of: At<'t, 'a>, d: At<'t, 'a>) -> R<Vec<Compartment>> {
+        let Some(r) = may(d, "DatumReferenceFrameId")? else {
             return Ok(Vec::new());
         };
         let f = self.d.follow(r)?;
+        if f.name() != "DatumReferenceFrame" {
+            return Err(Unread::Reference(f.number().ok_or(Unread::Id)?));
+        }
+        self.rest(of, f, &["Datums"]);
         let mut out: Vec<(usize, Compartment)> = Vec::new();
-        for x in f.child("Datums").into_iter().flat_map(At::children) {
+        for x in may(f, "Datums")?.into_iter().flat_map(At::children) {
             self.d.spend(1)?;
             let rank = need(need(x, "Precedence")?, "PrecedenceEnum")?.text();
             let rank = ["PRIMARY", "SECONDARY", "TERTIARY"]
                 .iter()
                 .position(|p| *p == rank)
                 .ok_or_else(|| Unread::word(rank))?;
-            let all = if let Some(s) = x.child("SimpleDatum") {
+            self.rest(of, x, &["Precedence", "SimpleDatum", "CompoundDatum"]);
+            let all = if let Some(s) = may(x, "SimpleDatum")? {
+                if x.child("CompoundDatum").is_some() {
+                    return Err(Unread::Undecided("CompoundDatum"));
+                }
                 vec![self.simple(of, s)?]
             } else {
                 let mut all = Vec::new();
-                for c in need(x, "CompoundDatum")?.children() {
+                let compound = need(x, "CompoundDatum")?;
+                self.rest(of, compound, &["Datum"]);
+                for c in compound.children() {
                     if c.name() == "Datum" {
                         self.d.spend(1)?;
                         all.push(self.simple(of, need(c, "SimpleDatum")?)?);
@@ -326,14 +422,22 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if out.is_empty() {
             return Err(Unread::Missing("Datums"));
         }
+        // A second datum without a first is not the first.
+        if out.iter().enumerate().any(|(k, o)| o.0 != k) {
+            return Err(Unread::Undecided("Precedence"));
+        }
         Ok(out.into_iter().map(|o| o.1).collect())
     }
 
     fn simple(&mut self, of: At<'t, 'a>, s: At<'t, 'a>) -> R<DatumRef> {
         let d = self.d.follow(need(s, "DatumDefinitionId")?)?;
-        let id = d.number().ok_or(Unread::Number)?;
+        let id = d.number().ok_or(Unread::Id)?;
         let letters = self.letters.get(&id).ok_or(Unread::Reference(id))?;
         let letters = self.d.copy(letters)?;
+        // The feature as it is made says something else than its nominal.
+        if may(s, "ReferencedComponent")?.is_some_and(|c| c.text() != "NOMINAL") {
+            self.name(of, "ReferencedComponent", Unread::word("ACTUAL"));
+        }
         self.rest(
             of,
             s,
@@ -345,7 +449,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         );
         Ok(DatumRef {
             letters,
-            material: material(s.child("MaterialModifier"))?,
+            material: material(may(s, "MaterialModifier")?)?,
         })
     }
 
@@ -362,10 +466,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             return self.tolerance(n, d, *k).map(Characteristic::Tolerance);
         }
         self.beside(n)?;
+        self.designated(n, d);
         let size = SIZES.iter().find(|(name, _)| *name == kind).map(|s| s.1);
         let (measured, quantity) = match (size, kind) {
             (Some(size), _) => {
                 let mut features = self.features(n)?;
+                self.again(n, &features.concat())?;
                 let measured = if features.len() == 1 {
                     let items = features.swap_remove(0);
                     Measured::Size { size, items }
@@ -405,7 +511,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     ///
     /// For a characteristic that holds in a zone of its features only, which no record says.
     fn beside(&mut self, n: At<'t, 'a>) -> R<()> {
-        if let Some(z) = n.child("FeatureZoneIds") {
+        if let Some(z) = may(n, "FeatureZoneIds")? {
             return Err(Unread::kind_of(z));
         }
         self.rest(
@@ -420,9 +526,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 "TargetDualValue",
                 "AnalysisMode",
                 "AnalysisVector",
-                // The entities of the features again.
+                // The entities of the features again ([`Self::again`]).
                 "EntityInternalIds",
-                "EntityExternalIds",
+                // The record's mark, and a tolerance's name.
+                "CharacteristicDesignator",
                 // The normal of the plane of a line profile's own curve.
                 "Vector",
             ],
@@ -459,7 +566,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         let vec = |v: UnitVec3| [v.x, v.y, v.z];
         let end = |on: &[On]| {
-            let on = on.first()?;
+            // Several may be apart in several directions.
+            let [on] = on else {
+                return self.parallel(on).map(End::Plane);
+            };
             let (Item::Face(f) | Item::Centre(f)) = on.item else {
                 return Some(End::Other);
             };
@@ -484,10 +594,43 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
     }
 
+    /// The normal that all of `on` have, if they are planes.
+    fn parallel(&self, on: &[On]) -> Option<V3> {
+        let mut normal: Option<V3> = None;
+        for on in on {
+            let (Item::Face(f) | Item::Centre(f)) = on.item else {
+                return None;
+            };
+            let Surface::Plane(p) = self.bodies.get(on.body)?.built.body.face(f)?.surface() else {
+                return None;
+            };
+            let z = p.frame().z();
+            let z = [z.x, z.y, z.z];
+            if dot(*normal.get_or_insert(z), z).abs() <= 1.0 - 1e-9 {
+                return None;
+            }
+        }
+        normal
+    }
+
+    /// Names the balloon number of the definition `d` where the nominal `n` has another: the
+    /// record has the nominal's.
+    fn designated(&mut self, n: At<'t, 'a>, d: At<'t, 'a>) {
+        let name = "CharacteristicDesignator";
+        let of = |e: At<'t, 'a>| Some(e.child(name)?.child("Designator")?.text());
+        if d.child(name).is_some() && of(n) != of(d) {
+            self.name(n, name, Unread::Undecided(name));
+        }
+    }
+
     /// The items at the two ends of a distance or angle. A single cylinder is there by its
     /// axis, as QIF measures from it.
     fn pair(&mut self, n: At<'t, 'a>) -> R<[Vec<On>; 2]> {
-        let ends = if let Some(p) = n.child("FeatureNominalPairs") {
+        let ends = if let Some(p) = may(n, "FeatureNominalPairs")? {
+            if n.child("FeatureNominalIds").is_some() {
+                let name = "FeatureNominalIds";
+                self.name(n, name, Unread::word(name));
+            }
             let mut pairs = p.children();
             let (Some(one), None) = (pairs.next(), pairs.next()) else {
                 return Err(Unread::kind_of(p));
@@ -515,6 +658,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 on.item = Item::Centre(face);
             }
         }
+        self.again(n, &out.concat())?;
         Ok(out)
     }
 
@@ -536,26 +680,45 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         quantity: Quantity,
     ) -> R<Dimension<On>> {
         let value = self.value(need(n, "TargetValue")?, quantity)?;
-        let qualifier = match d.child("DimensionType").map(At::text) {
+        let qualifier = match may(d, "DimensionType")?.map(At::text) {
             None => None,
             Some("BASIC_OR_TED") => Some(Qualifier::Theoretical),
             Some("REFERENCE_OR_AUXILIARY") => Some(Qualifier::Auxiliary),
             Some(other) => return Err(Unread::word(other)),
         };
-        let limits = if let Some(t) = d.child("Tolerance") {
+        let toleranced = may(d, "Tolerance")?;
+        let fit = may(d, "LimitsAndFitsSpecification")?;
+        let free = may(d, "NonTolerance")?;
+        if [toleranced, fit, free].iter().flatten().count() > 1 {
+            return Err(Unread::Undecided("Tolerance"));
+        }
+        let limits = if let Some(t) = toleranced {
+            self.rest(
+                n,
+                t,
+                &[
+                    "MaxValue",
+                    "MinValue",
+                    "DefinedAsLimit",
+                    // The same in another unit.
+                    "MaxDualValue",
+                    "MinDualValue",
+                ],
+            );
             // One side alone, or a tolerance stated elsewhere, is no pair of deviations.
             let upper = self.value(need(t, "MaxValue")?, quantity)?;
             let lower = self.value(need(t, "MinValue")?, quantity)?;
-            let from = match need(t, "DefinedAsLimit")?.text() {
-                "true" | "1" => value,
-                _ => 0.0,
+            let from = if boolean(need(t, "DefinedAsLimit")?.text())? {
+                value
+            } else {
+                0.0
             };
             let (upper, lower) = (upper - from, lower - from);
             if lower > upper {
                 return Err(Unread::Number);
             }
             Some(Limits::Deviations { upper, lower })
-        } else if let Some(f) = d.child("LimitsAndFitsSpecification") {
+        } else if let Some(f) = fit {
             Some(Limits::Fit {
                 deviation: self.d.copy(need(f, "FormVariance")?.text())?,
                 grade: self.d.copy(need(f, "Grade")?.text())?,
@@ -572,6 +735,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 "Tolerance",
                 "LimitsAndFitsSpecification",
                 "NonTolerance",
+                "CharacteristicDesignator",
             ],
         );
         Ok(Dimension {
@@ -590,12 +754,26 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             all.filter(|on| seen.insert(*on)).collect()
         };
         self.beside(n)?;
-        let segments = [
+        self.designated(n, d);
+        self.again(n, &items)?;
+        let mut segments = Vec::new();
+        for nth in [
             "SecondCompositeSegment",
             "ThirdCompositeSegment",
             "FourthCompositeSegment",
-        ]
-        .map(|nth| d.children().find(|c| c.name().starts_with(nth)));
+        ] {
+            let whole =
+                |c: &At<'_, '_>| c.name().starts_with(nth) && c.name().ends_with("Definition");
+            let mut all = d.children().filter(whole);
+            segments.push(all.next());
+            if all.next().is_some() {
+                return Err(Unread::Repeated(nth));
+            }
+        }
+        // A third without a second is not the second.
+        if !segments.is_sorted_by_key(Option::is_none) {
+            return Err(Unread::Undecided("CompositeSegment"));
+        }
         // From the last frame up: each holds the one below it.
         let mut below: Vec<Tolerance<On>> = Vec::new();
         for s in segments.into_iter().rev().flatten() {
@@ -604,7 +782,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             below = vec![t];
         }
         let mut t = self.one_frame(n, d, kind, items, below)?;
-        n.child("Name").map_or("", At::text).clone_into(&mut t.name);
+        let name = self.may(n, n, "Name").map_or("", At::text);
+        t.name = self.d.copy(name)?;
         Ok(t)
     }
 
@@ -617,12 +796,29 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         items: Vec<On>,
         lower: Vec<Tolerance<On>>,
     ) -> R<Tolerance<On>> {
+        if let Some(c) = d
+            .children()
+            .find(|c| ANOTHER.contains(&c.name()) && !matches!(c.text(), "false" | "0"))
+        {
+            return Err(Unread::kind_of(c));
+        }
         let value_mm = self.value(need(d, "ToleranceValue")?, Quantity::Length)?;
         // Zero is one, at a material condition: the bonus alone.
         if value_mm < 0.0 {
             return Err(Unread::Number);
         }
-        let zone = match d.child("ZoneShape").and_then(|z| z.children().next()) {
+        let zone = match may(d, "ZoneShape")? {
+            None => None,
+            Some(z) => {
+                let mut all = z.children();
+                match (all.next(), all.next()) {
+                    (Some(one), None) => Some(one),
+                    _ => return Err(Unread::Undecided("ZoneShape")),
+                }
+            }
+        };
+        let zone = match zone {
+            None if SHAPED.contains(&kind) => return Err(Unread::Missing("ZoneShape")),
             None => Zone::Width,
             Some(z) => match z.name() {
                 "DiametricalZone" => Zone::Diameter,
@@ -636,6 +832,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             "ZoneShape",
             "MaterialCondition",
             "DatumReferenceFrameId",
+            "CharacteristicDesignator",
+            // The same in another unit.
+            "ToleranceDualValue",
         ];
         for c in d
             .children()
@@ -658,36 +857,51 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             name: String::new(),
             value_mm,
             zone,
-            material: material(d.child("MaterialCondition"))?,
-            datums: self.frame(d)?,
+            material: material(may(d, "MaterialCondition")?)?,
+            datums: self.frame(n, d)?,
             items,
             lower,
         })
     }
 
     fn target(&mut self, e: At<'t, 'a>) -> R<(Target<On>, Option<Uuid>)> {
-        let id = e.number().ok_or(Unread::Number)?;
+        let id = e.number().ok_or(Unread::Id)?;
         let label = need(e, "DatumTargetLabel")?.text();
         // The datum that lists the target, or else the one its label begins with.
-        let datum = self.listed.get(&id).cloned();
-        let datum = datum
-            .or_else(|| {
-                let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
-                self.taken.get(letters).cloned()
-            })
-            .ok_or(Unread::NoItems)?;
+        let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
+        let datum = match self.listed.get(&id) {
+            // Two datums list it, or the one that does is not the one it is named after.
+            Some(None) => return Err(Unread::Undecided("DatumTargetIds")),
+            Some(Some(d))
+                if d != letters
+                    && self.taken.contains(letters)
+                    && !label.starts_with(d.as_str()) =>
+            {
+                return Err(Unread::Undecided("DatumTargetLabel"));
+            }
+            Some(Some(d)) => d.clone(),
+            None if self.doubled.contains(letters) => {
+                return Err(Unread::Undecided("DatumTargetLabel"));
+            }
+            None => self.taken.get(letters).cloned().ok_or(Unread::NoItems)?,
+        };
         let own = label.strip_prefix(datum.as_str()).unwrap_or(label);
         if own.is_empty() {
             return Err(Unread::word(label));
         }
         let zone = self.d.follow(need(e, "TargetZoneId")?)?;
-        let feature = e
-            .child("FeatureNominalId")
-            .or_else(|| zone.child("SurfaceFeatureNominalId"))
+        let own_feature = may(e, "FeatureNominalId")?;
+        let of_zone = may(zone, "SurfaceFeatureNominalId")?;
+        if let (Some(a), Some(b)) = (own_feature, of_zone)
+            && reference(a)? != reference(b)?
+        {
+            return Err(Unread::Undecided("FeatureNominalId"));
+        }
+        let feature = own_feature
+            .or(of_zone)
             .map(|f| self.d.follow(f))
             .transpose()?;
-        let movable = e
-            .child("MovableDatumTarget")
+        let movable = may(e, "MovableDatumTarget")?
             .map(|m| direction(need(m, "DatumTargetTranslationDirection")?))
             .transpose()?;
         let kind = self.zone(zone, feature, movable)?;
@@ -702,7 +916,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 id: own.to_owned(),
                 kind,
             },
-            persistent(e)?,
+            self.d.uuid(e, PERSISTENT_ID, persistent(e)),
         ))
     }
 
@@ -713,7 +927,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         feature: Option<At<'t, 'a>>,
         movable: Option<V3>,
     ) -> R<TargetKind<On>> {
-        let mut entities = |name: &str| -> R<Vec<On>> {
+        let mut entities = |name: &'static str| -> R<Vec<On>> {
             let mut out = Vec::new();
             for id in self.d.list(z, name)? {
                 out.extend_from_slice(self.items.get(&id).ok_or(Unread::Reference(id))?);
@@ -728,8 +942,16 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 Ok(TargetKind::Area(faces))
             };
         }
+        if let Some(c) = may(z, "CurveIds")? {
+            return Err(Unread::kind_of(c));
+        }
         if !edges.is_empty() {
-            return Ok(TargetKind::Curve(edges));
+            // Round an area they are its outline.
+            return if z.name().starts_with("FeatureZoneCurve") && faces.is_empty() {
+                Ok(TargetKind::Curve(edges))
+            } else {
+                Err(Unread::word("EdgeIds"))
+            };
         }
         // A point and a line lie on a plane whose normal is theirs.
         let normal = || -> R<V3> {
@@ -772,6 +994,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 let (length, width) = (self.d.size(r, "Length")?, self.d.size(r, "Width")?);
                 let x = direction(need(r, "LengthDirection")?)?;
                 let y = direction(need(r, "WidthDirection")?)?;
+                if dot(x, y).abs() > 1e-9 {
+                    return Err(Unread::Undecided("WidthDirection"));
+                }
                 let corner = self.d.point(need(r, "CornerPoint")?)?;
                 let middle = moved(moved(corner, x, 0.5 * length), y, 0.5 * width);
                 let n = unit(cross(x, y)).ok_or(Unread::Degenerate)?;
@@ -793,28 +1018,67 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         Ok(TargetKind::Placed {
             shape,
             at,
-            on: feature
-                .map(|f| self.feature(f))
-                .transpose()?
-                .unwrap_or_default(),
+            on: match feature {
+                Some(f) => self.feature(f)?,
+                None => faces,
+            },
             movable,
         })
     }
 
-    /// The standard the characteristics follow, if it is one a part can state.
+    /// The standard the characteristics follow, if it is one a part can state. Any other is named.
     fn standard(&mut self, root: At<'t, 'a>) -> Option<Standard> {
-        let id = root.find(&["Characteristics", "FormalStandardId"])?;
-        let s = self.d.follow(id).ok().filter(|s| s.name() == "Standard")?;
-        let organization = s.find(&["Organization", "StandardsOrganizationEnum"])?;
-        let year = s.child("Year").map_or("", At::text);
+        let c = root.child("Characteristics")?;
+        match self.stated(c) {
+            Ok(s) => s,
+            Err(why) => {
+                self.name(c, "FormalStandardId", why);
+                None
+            }
+        }
+    }
+
+    fn stated(&mut self, characteristics: At<'t, 'a>) -> R<Option<Standard>> {
+        let Some(id) = may(characteristics, "FormalStandardId")? else {
+            return Ok(None);
+        };
+        let s = self.d.follow(id)?;
+        if s.name() != "Standard" {
+            return Err(Unread::Reference(s.number().ok_or(Unread::Id)?));
+        }
+        let designator = need(s, "Designator")?.text();
+        let organization = need(s, "Organization")?;
+        let Some(organization) = may(organization, "StandardsOrganizationEnum")? else {
+            // As a part without a standard is written: the element is required.
+            return if designator == "not stated" {
+                Ok(None)
+            } else {
+                Err(Unread::word(designator))
+            };
+        };
         // Written `ASME Y14.5-2009`, `Y14.5 2009`, or `Y14.5` and a year of its own.
-        let designator = format!("{} {year}", s.child("Designator")?.text());
-        let has = |t: &str| designator.contains(t);
-        match organization.text() {
-            "ASME" if has("Y14.5") && has("2009") => Some(Standard::Asme2009),
-            "ASME" if has("Y14.5") && has("1994") => Some(Standard::Asme1994),
-            "ISO" if has("1101") => Some(Standard::Iso1101),
-            _ => None,
+        let year = may(s, "Year")?.map_or("", At::text);
+        self.d.spend(designator.len() + year.len())?;
+        let words = || {
+            let split = |c: char| !c.is_ascii_alphanumeric() && c != '.';
+            designator.split(split).chain(year.split(split))
+        };
+        let has = |names: &[&str]| words().any(|w| names.contains(&w));
+        // An edition by its year; two years are no edition.
+        let is_year = |w: &&str| w.len() == 4 && (w.starts_with("19") || w.starts_with("20"));
+        let mut years = words()
+            .filter(is_year)
+            .filter(|w| w.bytes().all(|c| c.is_ascii_digit()));
+        let edition = years.next();
+        if years.any(|y| Some(y) != edition) {
+            return Err(Unread::Undecided("Year"));
+        }
+        let y14 = has(&["Y14.5", "Y14.5M"]);
+        match (organization.text(), edition) {
+            ("ASME", Some("2009")) if y14 => Ok(Some(Standard::Asme2009)),
+            ("ASME", Some("1994")) if y14 => Ok(Some(Standard::Asme1994)),
+            ("ISO", _) if has(&["1101"]) => Ok(Some(Standard::Iso1101)),
+            _ => Err(Unread::word(designator)),
         }
     }
 }
