@@ -111,8 +111,10 @@ pub(super) fn start(
 /// piece's edge counted in it. `None` where the solve leaves them or does not converge.
 ///
 /// Unlike the survey's critical points, which are those of the height along the pair's own
-/// direction, the place is the same for every pair that holds it: where it lies on an edge or a
-/// corner of pieces, each finds it.
+/// direction, the place does not depend on the pair: where it lies on an edge or a corner of
+/// pieces, it is a place of each. Each solve starts from its own pair's middles, so one may miss
+/// it or settle on another. A place counted in from just past an edge is not on the piece: past
+/// a knot the piece's own formula is another surface's.
 pub(super) fn common_normal(
     s: [&Surface; 2],
     e: [&Extent2d; 2],

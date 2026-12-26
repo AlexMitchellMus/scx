@@ -2517,6 +2517,8 @@ fn settled_to(
     // found before the search is that curve's.
     if search && rule.samples() {
         for pair in &aside {
+            budget.charge(1)?;
+            stop.check()?;
             if interior::passed_rims(pair, rims, tol, budget, stop)? {
                 continue;
             }

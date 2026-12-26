@@ -697,8 +697,9 @@ pub(super) enum Seeding {
     /// ([`interior::start`]) instead, after the march of the proved seeds and unless a curve
     /// found so far runs through the pair (`settled`, the pin's order, row PF4331). A curve
     /// that crosses a rim keeps its proved seed, and a loop around a critical point its
-    /// ray's; a loop that leaves a pair with a common normal of the two surfaces those of the
-    /// pair's inner edges, which are solved too (rows PF9670, PF9787); any other loop that crosses
+    /// ray's. Where that ray meets nothing in the pair (row PF9670), or a point solve finds a
+    /// common normal of the two surfaces in it (row PF9787), a loop there leaves the pair and has
+    /// the seeds of the pair's inner edges, which are solved too. Any other loop that crosses
     /// inner edges only is found where some pair's local solve lands on it. Neither that solve nor
     /// the common normal's is a proof, so an answer seeded so owes `Owed::InteriorStart`.
     Sampled,
@@ -1324,22 +1325,26 @@ impl<'s> Survey<'s> {
         // through, as the pin's `find_interior_curves_from_node_pairs` does (row PF4331).
         //
         // A loop no pair holds whole crosses their edges alone, and no local solve from the pieces'
-        // middles need land on it. It surrounds a place where one line is normal to both surfaces,
-        // so in the pairs that hold such a place the inner edges are solved too, as under
-        // [`Seeding::Proved`]. The place is asked for itself, not read from the critical points:
-        // those are of the height along each pair's own direction, and where the place is on a
-        // corner of the pieces each pair's lies just outside it, in the next, whose own lies
-        // outside that. A lens two rods share across a knot line, a millimetre wide in pieces of
-        // twenty (row PF9670), and one of a ball and a cylinder at a corner of the ball's pieces
-        // (row PF9787) were answered as no intersection.
-        // perf: a few point solves for each pair whose normals may be parallel, and eight edge
-        // solves for one that holds such a place, those the Prove arm makes for every pair.
+        // middles need land on it. The pair's inner edges are solved too, as under
+        // [`Seeding::Proved`], for either of two reasons, as each misses loops the other finds:
+        // - A critical point a loop may surround has a ray that meets nothing in the pair, so a
+        //   loop about it leaves the pair: a lens two rods share across a knot line, a millimetre
+        //   wide in pieces of twenty (row PF9670).
+        // - A point solve finds a common normal of the surfaces in the pair. The critical points
+        //   are of the height along each pair's own direction, and where the common normal is on
+        //   a corner of the pieces each pair's lies just outside it, in the next, whose own lies
+        //   outside that: a lens of a ball and a cylinder at a corner of the ball's pieces (row
+        //   PF9787). The solve may miss a place the critical points show.
+        // perf: a few point solves for each pair whose normals may be parallel and whose rays do
+        // not tell already, and eight edge solves for one with either reason, those the Prove arm
+        // makes for every pair.
+        let leaves = || {
+            matches!(&loops, Loops::Critical { points, .. }
+                if points.iter().any(|c| c.may_surround() && c.ray.is_empty()))
+        };
+        let holds = || !matches!(loops, Loops::Monotone { .. }) && self.common_normal(p).is_some();
         let seeding = match seeding {
-            Seeding::Sampled
-                if !matches!(loops, Loops::Monotone { .. }) && self.common_normal(p).is_some() =>
-            {
-                Seeding::Proved
-            }
+            Seeding::Sampled if leaves() || holds() => Seeding::Proved,
             s => s,
         };
         let seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
@@ -1352,8 +1357,8 @@ impl<'s> Survey<'s> {
     }
 
     /// The place in the pair where one line is normal to both surfaces, on its edges included
-    /// ([`interior::common_normal`], a point solve: `None` is no proof that there is none). Not
-    /// sought where the normals are proved nowhere parallel.
+    /// and those within the tolerance of them ([`interior::common_normal`], a point solve: `None`
+    /// is no proof that there is none). Not sought where the normals are proved nowhere parallel.
     fn common_normal(&self, p: &PiecePair) -> Option<[Point2; 2]> {
         if self.cones(p).is_some_and(|(.., apart)| apart) {
             return None;
@@ -1365,13 +1370,15 @@ impl<'s> Survey<'s> {
     /// The starts of a loop about the common normal of the two surfaces in a pair set aside with
     /// no plan ([`Survey::common_normal`]; none where it holds none): on the ray from it, which a
     /// loop inside the pair crosses, and on the edges of both pieces, which one leaving it
-    /// crosses. No solve from the pieces' middles need land on either, and where the pair's
-    /// search finds another curve nothing tells that a loop beside it was lost (row PF9780).
+    /// crosses. A place just past an edge of the first piece has no ray: the ray is of the piece's
+    /// own formula, which past a knot is not the surface. No solve from the pieces' middles need
+    /// land on either, and where the pair's search finds another curve nothing tells that a loop
+    /// beside it was lost (row PF9780).
     /// Neither the place nor what a solve leaves undecided is a proof: the answer owes
     /// `Owed::InteriorStart`.
-    // perf: a few point solves for each pair whose normals may be parallel, and nine edge solves
-    // of at most [`TRIAL`] boxes for one that holds such a place; only in the search of pairs set
-    // aside.
+    // perf: a few point solves for each pair whose normals may be parallel, and a ray's and the
+    // edges' solves, at most [`TRIAL`] boxes each, for one that holds such a place; only in the
+    // search of pairs set aside.
     ///
     /// # Errors
     ///
@@ -1392,6 +1399,11 @@ impl<'s> Survey<'s> {
         };
         let mut out = Vec::new();
         for on_ray in [true, false] {
+            let on_piece = (p.a.uv.x_min()..=p.a.uv.x_max()).contains(&from.x)
+                && (p.a.uv.y_min()..=p.a.uv.y_max()).contains(&from.y);
+            if on_ray && !on_piece {
+                continue;
+            }
             // A caller's budget below the trial's is the trial's limit, so running out there is
             // the caller's.
             let mut own = Budget::new(TRIAL.min(budget.remaining()));
@@ -1401,12 +1413,15 @@ impl<'s> Survey<'s> {
             } else {
                 self.edges(p, &pa, &pb, &[], Seeding::Proved, &mut own, stop)
             };
-            let spent = matches!(got, Err(SsiError::Budget(_)));
-            budget.charge(if spent { own.limit() } else { own.used() })?;
+            if capped && matches!(got, Err(SsiError::Budget(_))) {
+                budget.charge(TRIAL)?;
+                continue;
+            }
+            // The caller's budget names its own limit where it ran out.
+            budget.charge(own.used())?;
             match got {
                 Ok(seeds) => out.extend(seeds),
                 Err(SsiError::Unresolved { .. }) => {}
-                Err(SsiError::Budget(_)) if capped => {}
                 Err(e) => return Err(e),
             }
         }
