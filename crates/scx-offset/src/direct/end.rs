@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 pub(super) mod corner;
 mod flat;
+mod reopen;
 mod resize;
 pub(super) use resize::resize;
 pub(super) mod taper;
@@ -122,6 +123,9 @@ pub(super) fn trim(
     other: Option<&(FaceId, Surface)>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    if let Some(done) = reopen::part(b, id, target, other, cx)? {
+        return Ok(Some(done));
+    }
     let Some((lift, behind)) = plan(b, id, target, other) else {
         return Ok(None);
     };
@@ -130,8 +134,10 @@ pub(super) fn trim(
         let before = budget.used();
         let clipped = scx_local::clip_end(b, id, target, cx, &mut budget);
         cx.scratch.note_charged(budget.used() - before);
-        if let Some(done) = clipped.map_err(OffsetError::Local)? {
-            cx.metered(&mut budget, |cx| crate::join::gate_moved(&done.body, cx))?;
+        if let Some(mut done) = clipped.map_err(OffsetError::Local)? {
+            cx.metered(&mut budget, |cx| {
+                crate::join::gate_moved(&mut done.body, cx)
+            })?;
             return Ok(Some(done));
         }
     }
@@ -484,7 +490,9 @@ fn capped(
     if let Some(request) = request {
         made = super::support_chart(made, id, request, cx, &mut budget)?;
     }
-    cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+    cx.metered(&mut budget, |cx| {
+        crate::join::gate_moved(&mut made.body, cx)
+    })?;
     made.report = Report {
         work: budget.used(),
         ..made.report
@@ -709,7 +717,9 @@ fn with_cap(
             if let Some(left) = left {
                 made = without(made, id, left, cx)?;
             }
-            cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+            cx.metered(&mut budget, |cx| {
+                crate::join::gate_moved(&mut made.body, cx)
+            })?;
             made.report = Report {
                 work: budget.used(),
                 ..made.report
@@ -822,7 +832,9 @@ fn with_cap(
             if made.body.face(id).map(|f| f.loops().len()) != Some(count + 1) {
                 return Err(super::topology(&[id]));
             }
-            cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
+            cx.metered(&mut budget, |cx| {
+                crate::join::gate_moved(&mut made.body, cx)
+            })?;
             made.report = Report {
                 work: budget.used(),
                 ..made.report
@@ -879,7 +891,9 @@ fn with_cap(
             if let Some(left) = left {
                 healed = without(healed, id, left, cx)?;
             }
-            cx.metered(&mut budget, |cx| crate::join::gate_moved(&healed.body, cx))?;
+            cx.metered(&mut budget, |cx| {
+                crate::join::gate_moved(&mut healed.body, cx)
+            })?;
             healed.report = Report {
                 work: budget.used(),
                 ..healed.report
