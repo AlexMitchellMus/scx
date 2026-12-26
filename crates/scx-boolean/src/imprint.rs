@@ -2485,8 +2485,26 @@ impl Build<'_> {
     }
 
     /// The coincidence of the draft's `edge` with `operand`'s face `f` ([`met`]).
+    ///
+    /// PF10078: an end at a merged point is on `f` by its vertex, which stands within the
+    /// coincidence of it, and the curve may end off that vertex by its own error: the edge then
+    /// stands off `f` by the two together. So the curve's distance from the vertex widens the
+    /// coincidence where it is more than the gap the vertices record; a merge's gap within the
+    /// zone is not recorded, and an edge ending at such a vertex was refused where one ending at
+    /// a wider merge was not. (Two bores of radius 4 crossing `1e-5` off, where two of radius 9
+    /// meet: the corner `9.0e-6` off the last bore's wall, the traced curve ending `1.8e-6` off
+    /// the corner, `1.08e-5` off the wall; how far it ends off it depends on where the bores'
+    /// seams lie.)
     fn met(&self, edge: EdgeId, operand: scx_brep::Operand, f: FaceId) -> f64 {
-        met(self.ops, &self.draft, edge, operand, f)
+        let zone = self.doc.resolution().zone().mm();
+        let within = met(self.ops, &self.draft, edge, operand, f);
+        let ends = ends_gap(&self.draft, [edge]);
+        let off = off_merged_ends(&self.draft, &self.merged, edge, zone);
+        if off > ends {
+            round_up(within + round_up(off - ends))
+        } else {
+            within
+        }
     }
 
     /// Records the measured distance `mm` as `edge`'s accuracy ([`record_gap`]).
@@ -4742,6 +4760,47 @@ pub(crate) fn met(
     ops.coincidence(acc, face) + ends
 }
 
+/// The farthest the draft's `edge` ends from a merged point's vertex it ends at (`merged`: each
+/// merged point's vertex and the merge's own reach), in mm: an upper bound, the curve enclosed at
+/// its end and the distance rounded outward. An end is read as [`reaching`] reads it, only where
+/// that is within the `zone` past the smaller of the merge's reach and the vertex's record:
+/// farther off, the curve does not run to its vertex, and the edge gets nothing for it. Zero for
+/// an edge with no such end.
+fn off_merged_ends(
+    draft: &Draft,
+    merged: &BTreeMap<VertexId, f64>,
+    edge: EdgeId,
+    zone: f64,
+) -> f64 {
+    let Some(g) = draft.edge(edge).map(scx_brep::Edge::geometry) else {
+        return 0.0;
+    };
+    let EdgeShape::Curve { curve, interval } = &g.shape else {
+        return 0.0;
+    };
+    let mut most = 0.0_f64;
+    for (v, t) in g.ends.into_iter().zip([interval.min(), interval.max()]) {
+        let (Some(&held), Some(vertex)) = (merged.get(&v), draft.vertex(v)) else {
+            continue;
+        };
+        let (p, q) = (vertex.point(), curve.enclose_over(t, t));
+        let sq = [(p.x, q.x), (p.y, q.y), (p.z, q.z)]
+            .into_iter()
+            .map(|(a, b)| {
+                let d = Ivl::new(a, a).sub_ulp(b);
+                d.mul_ulp(d)
+            })
+            .fold(Ivl::new(0.0, 0.0), Ivl::add_ulp);
+        let off = sq.sqrt_ulp().hi;
+        let own = vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        // a NaN reach or distance reads no end
+        if !held.is_nan() && off <= zone + own.min(held) {
+            most = most.max(off);
+        }
+    }
+    most
+}
+
 /// Records the measured distance `mm` as `edge`'s accuracy. A Sampled edge stays Sampled
 /// (its gap joins the record it has).
 fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanError> {
@@ -6421,6 +6480,39 @@ mod met_tests {
             made.faces.top,
         );
         assert!(at >= 1e-3, "{at}");
+    }
+
+    /// PF10078: how far an edge ends off a merged point's vertex counts for that edge only, only
+    /// at an end the merge holds, and only while the curve still runs to its vertex. A unit
+    /// block's top edge, its start vertex moved off the line's end.
+    #[test]
+    fn an_edges_end_off_its_merged_vertex_counts_only_within_the_zone() {
+        let doc = Document::default();
+        let zone = doc.resolution().zone().mm();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let made = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap();
+        let edge = top_edge(&made.body, made.faces.top, 0.0);
+        let other = top_edge(&made.body, made.faces.top, 1.0);
+        let read = |by: f64, edge: EdgeId, held: Option<f64>| {
+            let mut d = made.body.edit();
+            let v = made
+                .body
+                .edge(top_edge(&made.body, made.faces.top, 0.0))
+                .unwrap()
+                .start()
+                .id();
+            d.vertex_mut(v).unwrap().point.y -= by;
+            let merged = held.map(|h| (v, h)).into_iter().collect();
+            super::off_merged_ends(&d, &merged, edge, zone)
+        };
+        let off = read(1.8e-6, edge, Some(9.0e-6));
+        assert!((1.8e-6..1.8001e-6).contains(&off), "{off:e}");
+        // farther than its vertex explains: nothing, so the writer's refusal stands
+        assert!(read(1.1e-5, edge, Some(9.0e-6)) <= 0.0);
+        assert!(read(1.8e-6, edge, Some(f64::NAN)) <= 0.0);
+        // no merge there, and an edge that does not end there
+        assert!(read(1.8e-6, edge, None) <= 0.0);
+        assert!(read(1.8e-6, other, Some(9.0e-6)) <= 0.0);
     }
 }
 
