@@ -275,6 +275,47 @@ pub(super) fn along(a: I3, b: I3) -> bool {
     size(cross(a, b)).mag() <= 1e-6
 }
 
+/// A band of a round wall: a point of its axis and that axis, the least and the greatest height of
+/// the band along it from there, and its radius, mm.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Band {
+    pub at: V3,
+    pub axis: V3,
+    pub reach: [f64; 2],
+    pub radius: f64,
+}
+
+impl Band {
+    /// How far the axis of `o` is from the line of this one's at most, where `o` has its wall. The
+    /// distance of a line from another is convex along it, so it is most at one of the two ends.
+    fn aside(&self, o: &Self) -> f64 {
+        let (axis, way) = (unit_known(self.axis), unit_known(o.axis));
+        let from = between(o.at, self.at);
+        let ends = o.reach.map(|h| {
+            let end = moved(from, way, Ivl::from(h));
+            size(cross(end, axis)).mag()
+        });
+        ends[0].max(ends[1])
+    }
+
+    /// Whether the two are of one cylinder for certain: neither axis leaves the other by more than
+    /// `allowed` over the heights of both walls, with what their radii differ by.
+    fn joins(&self, o: &Self, allowed: f64) -> bool {
+        let radii = Ivl::difference(self.radius, o.radius).mag();
+        let apart = Ivl::from(self.aside(o).max(o.aside(self))) + Ivl::from(radii);
+        apart.hi <= allowed && along(unit_known(self.axis), unit_known(o.axis))
+    }
+}
+
+/// Whether each two of `bands` are of one cylinder for certain, to `allowed` mm. It is asked of
+/// every two, so it does not hang on their order, on which way an axis runs, or on where along it
+/// a surface has its place.
+pub(super) fn one_cylinder(bands: &[Band], allowed: f64) -> bool {
+    let each = bands.iter().enumerate();
+    let mut pairs = each.flat_map(|(k, a)| bands.iter().skip(k + 1).map(move |b| (a, b)));
+    pairs.all(|(a, b)| a.joins(b, allowed))
+}
+
 /// Whether two directions are square to each other for certain, but for rounding.
 pub(super) fn square(a: V3, b: V3) -> bool {
     dot(unit_known(a), unit_known(b)).mag() <= 1e-9
@@ -346,6 +387,53 @@ mod tests {
             // With no digit to explain it that is what is left.
             assert!((off.least() - off.most()).abs() < 1e-14, "{degrees}");
         }
+    }
+
+    #[test]
+    fn bands_are_of_one_cylinder_where_they_have_their_walls() {
+        let band = |x: f64, lean: f64, reach: [f64; 2], radius: f64| {
+            let l = (1.0 + lean * lean).sqrt();
+            Band {
+                at: [x, 2.0, 0.0],
+                axis: [lean / l, 0.0, 1.0 / l],
+                reach,
+                radius,
+            }
+        };
+        // The same band from a place further along its axis, and with that the other way round.
+        let from = |b: Band, h: f64| Band {
+            at: [0, 1, 2].map(|i| b.at[i] + h * b.axis[i]),
+            reach: b.reach.map(|x| x - h),
+            ..b
+        };
+        let turned = |b: Band| Band {
+            axis: b.axis.map(|x| -x),
+            reach: [-b.reach[1], -b.reach[0]],
+            ..b
+        };
+        let says = |a: Band, b: Band, want: bool| {
+            for h in [0.0, 100.0, -40.0] {
+                for (a, b) in [(a, from(b, h)), (from(a, h), turned(from(b, h)))] {
+                    assert_eq!(one_cylinder(&[a, b], 1e-5), want, "{a:?} {b:?}");
+                    assert_eq!(one_cylinder(&[b, a], 1e-5), want, "{a:?} {b:?}");
+                }
+            }
+        };
+        let low = band(1.0, 0.0, [0.0, 10.0], 3.0);
+        says(low, band(1.0, 0.0, [90.0, 100.0], 3.0), true);
+        // Two axes through one place, 5e-5 mm apart at a height of 100 mm.
+        says(low, band(1.0, 5e-7, [90.0, 100.0], 3.0), false);
+        says(low, band(1.0, 5e-7, [10.0, 15.0], 3.0), true);
+        // The difference of the radii comes on top.
+        says(low, band(1.0 + 6e-6, 0.0, [10.0, 15.0], 3.0), true);
+        says(low, band(1.0, 0.0, [10.0, 15.0], 3.0 + 6e-6), true);
+        says(low, band(1.0 + 6e-6, 0.0, [10.0, 15.0], 3.0 + 6e-6), false);
+        // Each is near the first, and the other two are not near each other.
+        let [a, b] = [7.5e-6, -7.5e-6].map(|x| band(1.0 + x, 0.0, [0.0, 10.0], 3.0));
+        for all in [[low, a, b], [a, low, b], [a, b, low]] {
+            assert!(!one_cylinder(&all, 1e-5));
+        }
+        assert!(one_cylinder(&[low, a], 1e-5) && one_cylinder(&[b, low], 1e-5));
     }
 
     #[test]

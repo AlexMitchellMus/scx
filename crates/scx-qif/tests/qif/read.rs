@@ -1269,13 +1269,227 @@ fn a_cylinder_in_bands_is_measured_from_its_axis() {
     let list = format!("<Id>{}</Id>", ids[0]);
     let more = format!("{list}<Id>{}</Id>", other.unwrap().id);
     let text = put(&text, "<CylinderFeatureNominal ", &list, &more);
-    let from = text.find("<AnalysisVector>").unwrap();
-    let to = text.find("</AnalysisVector>").unwrap() + "</AnalysisVector>".len();
-    let text = format!("{}{}", &text[..from], &text[to..]);
-    let m = read(&text.replacen("ONEDIMENSIONAL", "THREEDIMENSIONAL", 1));
+    let m = read(&straight(&text));
     let to = end(&m);
     assert_eq!(to.len(), 3);
     assert!(to.iter().all(|on| matches!(on.item, Item::Face(_))));
+}
+
+/// The document of a block with three bores of radius 3 one above the other, wider between them, and
+/// a distance of 15 from its side to the lowest; and the numbers of the bores' faces from the
+/// bottom up. `bores` has where the axis of each is at height 0, on x, and how much it leans.
+fn bands(bores: [(f64, f64); 3]) -> (String, [u32; 3]) {
+    let frame_at = |x: f64, lean: f64, z: f64| {
+        let o = [x + lean * z, 10.0, z];
+        frame(o, [lean, 0.0, 1.0], [1.0, 0.0, 0.0])
+    };
+    let mut body = block([0.0; 3], [60.0, 20.0, 120.0]);
+    for ((x, lean), z) in bores.into_iter().zip([-1.0, 50.0, 110.0]) {
+        body = bodies::cut(&body, &bodies::cylinder(&frame_at(x, lean, z), 3.0, 11.0));
+    }
+    for (z, h) in [(8.0, 45.0), (58.0, 55.0)] {
+        body = bodies::cut(&body, &bodies::cylinder(&frame_at(15.0, 0.0, z), 5.0, h));
+    }
+    let side = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().x == 0.0));
+    let mut walls: Vec<_> = body
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) if c.radius().mm() == 3.0 => Some((c.frame().origin().z, f.id())),
+            _ => None,
+        })
+        .collect();
+    walls.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let walls: Vec<_> = walls.into_iter().map(|w| w.1).collect();
+    assert_eq!(walls.len(), 3);
+    let first = Item::Centre(walls[0]);
+    let text = distance_text(&body, &[Item::Face(side.unwrap().id()), first], 15.0);
+    // The other two by their places, as the document has no feature of them.
+    let root = Node::read(&text);
+    let id = |k: usize| {
+        let surface = root.named("Cylinder23");
+        let z = |s: &Node| s.at("Cylinder23Core/Axis/AxisPoint").point()[2];
+        let r = |s: &Node| s.at("Cylinder23Core/Diameter").number();
+        let mut own: Vec<_> = surface.iter().filter(|s| r(s) == 6.0).collect();
+        own.sort_by(|a, b| z(a).total_cmp(&z(b)));
+        let own = own[k].id();
+        let faces = root.named("Face");
+        let on = |f: &&&Node| f.at("Surface/Id").text.parse() == Ok(own);
+        faces.iter().find(on).unwrap().id()
+    };
+    let ids = [id(0), id(1), id(2)];
+    (text, ids)
+}
+
+/// `text`, whose one cylinder feature lists `ids`, as a straight distance.
+fn with_bands(text: &str, ids: &[u32]) -> String {
+    let start = text.find("<CylinderFeatureNominal ").unwrap();
+    let from = start + text[start..].find("<EntityInternalIds").unwrap();
+    let end = "</EntityInternalIds>";
+    let to = from + text[from..].find(end).unwrap() + end.len();
+    let each: String = ids.iter().map(|i| format!("<Id>{i}</Id>")).collect();
+    let list = format!("<EntityInternalIds n=\"{}\">{each}{end}", ids.len());
+    straight(&format!("{}{list}{}", &text[..from], &text[to..]))
+}
+
+/// `text` with its one distance taken in space.
+fn straight(text: &str) -> String {
+    let from = text.find("<AnalysisVector>").unwrap();
+    let to = text.find("</AnalysisVector>").unwrap() + "</AnalysisVector>".len();
+    let text = format!("{}{}", &text[..from], &text[to..]);
+    text.replacen("ONEDIMENSIONAL", "THREEDIMENSIONAL", 1)
+}
+
+/// What the document `text` measures its distance to.
+fn far_end(text: &str) -> Vec<On> {
+    let m = read(text);
+    assert_eq!(m.skipped, []);
+    match &m.requirements.pmi.dimensions[0].measured {
+        Measured::Distance { to, .. } => to.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What [`far_end`] is with the bands `ids` in each order of the three.
+fn in_each_order(text: &str, ids: [u32; 3]) -> [Vec<On>; 6] {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    orders.map(|order| far_end(&with_bands(text, &order.map(|k| ids[k]))))
+}
+
+/// Bands whose axes are one, or nearly, are one axis, and that is one item in whatever order the
+/// document lists them.
+#[test]
+fn bands_of_one_cylinder_are_one_item_in_any_order() {
+    let (text, ids) = bands([(15.0, 0.0), (15.0 - 2e-6, 0.0), (15.0 + 2e-6, 0.0)]);
+    let all = in_each_order(&text, ids);
+    assert!(matches!(&all[0][..], [On { item: Item::CentreOf(f), .. }] if f.len() == 3));
+    assert!(all.iter().all(|to| *to == all[0]), "{all:?}");
+}
+
+/// Two bands each near a third are not near each other: the three stay faces, whichever is first.
+#[test]
+fn bands_near_a_third_alone_are_no_one_cylinder_in_any_order() {
+    let off = 7.5e-6;
+    let (text, ids) = bands([(15.0, 0.0), (15.0 - off, 0.0), (15.0 + off, 0.0)]);
+    let all = in_each_order(&text, ids);
+    let faces = |to: &Vec<On>| {
+        let faces = to.iter().filter(|on| matches!(on.item, Item::Face(_)));
+        faces.count()
+    };
+    assert_eq!(all.each_ref().map(faces), [3; 6], "{all:?}");
+}
+
+/// Axes are compared where the bands have their walls, not where their surfaces are stated from.
+/// The top one leans by 5e-7 about a place at the bottom: at its wall it is 5.5e-5 mm away.
+#[test]
+fn bands_that_lean_apart_stay_faces_wherever_they_are_stated_from() {
+    let (text, ids) = bands([(15.0, 0.0), (15.0, 0.0), (15.0, 5e-7)]);
+    let root = Node::read(&text);
+    let faces = root.named("Face");
+    let face = faces.iter().find(|f| f.id() == ids[2]).unwrap();
+    let head = format!("<Cylinder23 id=\"{}\"", face.at("Surface/Id").text);
+    let start = text.find(&head).unwrap();
+    let mut wall = text[start..].to_owned();
+    for (name, to) in [("AxisPoint", "15 10 0"), ("Length", "120")] {
+        let from = wall.find(&format!("<{name}>")).unwrap() + name.len() + 2;
+        let end = wall.find(&format!("</{name}>")).unwrap();
+        wall.replace_range(from..end, to);
+    }
+    // The same wall, whose surface is stated from where the two axes meet.
+    let low = format!("{}{wall}", &text[..start]);
+    let mut wrong = Vec::new();
+    for (from, text) in [("its wall", &text), ("the bottom", &low)] {
+        for ids in [[ids[0], ids[2]], [ids[2], ids[0]]] {
+            let to = far_end(&with_bands(text, &ids));
+            if to.len() != 2 || !to.iter().all(|on| matches!(on.item, Item::Face(_))) {
+                wrong.push((from, ids));
+            }
+        }
+        // The two that do not lean are one.
+        let to = far_end(&with_bands(text, &ids[..2]));
+        assert!(matches!(
+            &to[..],
+            [On {
+                item: Item::CentreOf(_),
+                ..
+            }]
+        ));
+    }
+    assert_eq!(wrong, []);
+}
+
+/// A distance from a hole to itself is none, in whatever order its two features list its bands, or
+/// if one lists some of them only. To another hole it is one.
+#[test]
+fn a_hole_in_bands_is_at_no_distance_from_itself() {
+    let (text, ids) = bands([(15.0, 0.0); 3]);
+    let root = Node::read(&text);
+    let (plane, own) = (
+        root.named("PlaneFeatureNominal")[0].id(),
+        root.named("CylinderFeatureNominal")[0].id(),
+    );
+    let chamber = root.named("Cylinder23").into_iter().find_map(|s| {
+        let wide = s.at("Cylinder23Core/Diameter").number() == 10.0;
+        let on = |f: &&&Node| f.at("Surface/Id").text.parse() == Ok(s.id());
+        wide.then(|| root.named("Face").iter().find(on).map(|f| f.id()))?
+    });
+    // The plane's feature as a second one of the cylinder's, which lists `from`.
+    let between = |from: &[u32], to: &[u32]| {
+        let text = with_bands(&text, from);
+        let piece = |name: &str| {
+            let (head, tail) = (format!("<{name} "), format!("</{name}>"));
+            let from = text.find(&head).unwrap();
+            from..from + text[from..].find(&tail).unwrap() + tail.len()
+        };
+        let copy = text[piece("CylinderFeatureNominal")].replacen(
+            &format!("id=\"{own}\""),
+            &format!("id=\"{plane}\""),
+            1,
+        );
+        let mut text = text.clone();
+        text.replace_range(piece("PlaneFeatureNominal"), &copy);
+        // The cylinder's own is the one with its number.
+        let start = text
+            .find(&format!("<CylinderFeatureNominal id=\"{own}\""))
+            .unwrap();
+        let tail = &text[start..];
+        let (a, b) = (
+            tail.find("<EntityInternalIds").unwrap(),
+            tail.find("</EntityInternalIds>").unwrap(),
+        );
+        let each: String = to.iter().map(|i| format!("<Id>{i}</Id>")).collect();
+        let list = format!("<EntityInternalIds n=\"{}\">{each}", to.len());
+        text.replace_range(start + a..start + b, &list);
+        read(&text)
+    };
+    let [a, b, c] = ids;
+    for (from, to) in [
+        (vec![a, b], vec![a, b]),
+        (vec![a, b], vec![b, a]),
+        (vec![b, a], vec![a, b]),
+        (vec![a, b, c], vec![c, a, b]),
+        (vec![a, b], vec![b, c]),
+        (vec![a, b], vec![a]),
+    ] {
+        let m = between(&from, &to);
+        assert!(m.requirements.pmi.dimensions.is_empty(), "{from:?} {to:?}");
+        let why = Unread::Undecided("FeatureNominalPairs");
+        assert!(names(&m, "DistanceBetweenCharacteristicNominal", &why));
+    }
+    // Two other walls, which are not the same.
+    for from in [[a, b], [b, a]] {
+        let m = between(&from, &[chamber.unwrap()]);
+        assert_eq!(m.skipped, []);
+        assert_eq!(m.requirements.pmi.dimensions.len(), 1);
+    }
 }
 
 /// Many requirements on one element of many children end: what is followed counts, and what is

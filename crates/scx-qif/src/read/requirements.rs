@@ -19,9 +19,11 @@ use scx_step::pmi::{
     Qualifier, Record, Size, Standard, Target, TargetKind, TargetShape, Tolerance, ToleranceKind,
     Zone,
 };
-use scx_surface::Surface;
+use scx_surface::{Cylinder, Surface};
 
-use super::agree::{self, Fit, I3, Off, between, judge, known, size, square, unit_known};
+use super::agree::{
+    self, Band, Fit, I3, Off, between, judge, known, one_cylinder, size, square, unit_known,
+};
 use super::covers::{self, circle, line};
 use super::document::{
     Document, R, Unread, V3, boolean, cross, direction, direction_digits, identifier, may, moved,
@@ -639,7 +641,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     /// Whether the distance `n` between `from` and `to` is the straight one, as a record's is.
     /// One along a direction is too, where that is the one the two are apart in: a plane's
     /// normal, or square to two parallel axes.
-    fn straight(&self, n: At<'t, 'a>, from: &[On], to: &[On]) -> R<()> {
+    fn straight(&mut self, n: At<'t, 'a>, from: &[On], to: &[On]) -> R<()> {
         let mode = need(n, "AnalysisMode")?.text();
         if mode == "THREEDIMENSIONAL" {
             if n.child("AnalysisVector").is_some() {
@@ -650,9 +652,19 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if mode == "ONEDIMENSIONAL" {
             let stated = direction(need(n, "AnalysisVector")?)?;
             let stated = unit_known(stated);
+            let faces = |on: &[On]| match on {
+                [
+                    On {
+                        item: Item::CentreOf(all),
+                        ..
+                    },
+                ] => all.len(),
+                _ => 1,
+            };
+            self.d.spend(faces(from).saturating_mul(faces(to)))?;
             if self
                 .apart(from, to)
-                .is_some_and(|own| agree::along(own, stated))
+                .is_some_and(|own| own.iter().all(|own| agree::along(*own, stated)))
             {
                 return Ok(());
             }
@@ -660,11 +672,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         Err(Unread::word(mode))
     }
 
-    /// The direction in which `from` and `to` are apart, where their shapes have one.
-    fn apart(&self, from: &[On], to: &[On]) -> Option<I3> {
+    /// The direction in which `from` and `to` are apart, where their shapes have one. The faces of
+    /// one cylinder may each say it a little otherwise: it is each of those then.
+    fn apart(&self, from: &[On], to: &[On]) -> Option<Vec<I3>> {
         enum End {
             Plane(I3),
-            Axis(V3, I3),
+            Axis(Vec<(V3, I3)>),
             Other,
         }
         let vec = |v: UnitVec3| unit_known([v.x, v.y, v.z]);
@@ -673,32 +686,46 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let [on] = on else {
                 return self.parallel(on).map(End::Plane);
             };
+            let axis = |c: &Cylinder| {
+                let o = c.frame().origin();
+                ([o.x, o.y, o.z], vec(c.frame().z()))
+            };
             let f = match &on.item {
                 Item::Face(f) | Item::Centre(f) => *f,
-                // Of one cylinder ([`Self::centres`]).
-                Item::CentreOf(all) => *all.first()?,
+                Item::CentreOf(all) => {
+                    let body = &self.bodies.get(on.body)?.built.body;
+                    let each = all.iter().map(|f| match body.face(*f)?.surface() {
+                        Surface::Cylinder(c) => Some(axis(c)),
+                        _ => None,
+                    });
+                    return each.collect::<Option<_>>().map(End::Axis);
+                }
                 _ => return Some(End::Other),
             };
             let face = self.bodies.get(on.body)?.built.body.face(f)?;
             Some(match face.surface() {
                 Surface::Plane(p) => End::Plane(vec(p.frame().z())),
-                Surface::Cylinder(c) => {
-                    let o = c.frame().origin();
-                    End::Axis([o.x, o.y, o.z], vec(c.frame().z()))
-                }
+                Surface::Cylinder(c) => End::Axis(vec![axis(c)]),
                 _ => End::Other,
             })
         };
         match (end(from)?, end(to)?) {
-            (End::Plane(a), End::Plane(b)) => agree::along(a, b).then_some(a),
-            (End::Plane(a), _) | (_, End::Plane(a)) => Some(a),
-            (End::Axis(p, a), End::Axis(q, b)) if agree::along(a, b) => {
-                // Two axes nearer than their places are known have no direction between them.
-                let d = between(q, p);
-                let along = agree::dot(d, a) * (-1.0).into();
-                let across = agree::moved(d, a, along);
-                let apart = size(across);
-                (apart.lo > 0.0).then(|| across.map(|x| x / apart))
+            (End::Plane(a), End::Plane(b)) => agree::along(a, b).then(|| vec![a]),
+            (End::Plane(a), _) | (_, End::Plane(a)) => Some(vec![a]),
+            (End::Axis(from), End::Axis(to)) => {
+                let between_axes = |(p, a): (V3, I3), (q, b): (V3, I3)| {
+                    if !agree::along(a, b) {
+                        return None;
+                    }
+                    // Two axes nearer than their places are known have no direction between them.
+                    let d = between(q, p);
+                    let along = agree::dot(d, a) * (-1.0).into();
+                    let across = agree::moved(d, a, along);
+                    let apart = size(across);
+                    (apart.lo > 0.0).then(|| across.map(|x| x / apart))
+                };
+                let each = from.iter().flat_map(|a| to.iter().map(move |b| (*a, *b)));
+                each.map(|(a, b)| between_axes(a, b)).collect()
             }
             _ => None,
         }
@@ -734,45 +761,54 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     /// The axis of the cylinder whose faces `on` are, one for each body it is on: a face alone is
-    /// it by what the document calls it, several where each is of that cylinder, as the bands and
-    /// halves are that a build or a document makes of one. `None` for others.
-    fn centres(&self, on: &[On]) -> Option<Vec<On>> {
-        let faces: Vec<(usize, FaceId)> = on
-            .iter()
-            .map(|on| match on.item {
-                Item::Face(f) => Some((on.body, f)),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
-        if faces.len() > 1 {
-            let mut first: Option<(V3, I3, f64)> = None;
-            for (body, f) in &faces {
-                let face = self.bodies.get(*body)?.built.body.face(*f)?;
-                let Surface::Cylinder(c) = face.surface() else {
-                    return None;
-                };
-                let (o, z) = (c.frame().origin(), c.frame().z());
-                let (o, z) = ([o.x, o.y, o.z], unit_known([z.x, z.y, z.z]));
-                let r = c.radius().mm();
-                let (p, axis, radius) = *first.get_or_insert((o, z, r));
-                let aside = size(agree::cross(between(o, p), axis)).mag();
-                if !agree::along(axis, z) || aside.max((r - radius).abs()) > ACCURACY {
-                    return None;
-                }
+    /// it by what the document calls it, several where every two are of one cylinder over all of
+    /// both ([`one_cylinder`]), as the bands and halves are that a build or a document makes of
+    /// one. `None` for others, which stay the faces they are. The faces are in the body's order,
+    /// not the list's, so that one axis is one item.
+    fn centres(&mut self, on: &[On]) -> R<Option<Vec<On>>> {
+        // Every two are compared.
+        self.d.spend(on.len().saturating_mul(on.len()))?;
+        let mut each: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        for on in on {
+            let Item::Face(f) = on.item else {
+                return Ok(None);
+            };
+            each.entry(on.body).or_default().push(f);
+        }
+        if on.len() > 1 {
+            let faces = each
+                .iter()
+                .flat_map(|(b, all)| all.iter().map(|f| (*b, *f)));
+            let bands: Option<Vec<Band>> = faces.map(|(b, f)| self.band(b, f)).collect();
+            if !bands.is_some_and(|all| one_cylinder(&all, ACCURACY)) {
+                return Ok(None);
             }
         }
-        let mut each: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
-        for (body, f) in faces {
-            each.entry(body).or_default().push(f);
-        }
-        let axis = |(body, all): (usize, Vec<FaceId>)| On {
-            body,
-            item: match all.as_slice() {
+        let axis = |(body, mut all): (usize, Vec<FaceId>)| {
+            all.sort_unstable();
+            let item = match all.as_slice() {
                 [f] => Item::Centre(*f),
                 _ => Item::CentreOf(all),
-            },
+            };
+            On { body, item }
         };
-        Some(each.into_iter().map(axis).collect())
+        Ok(Some(each.into_iter().map(axis).collect()))
+    }
+
+    /// The face `f` as a band of a cylinder, if it is of one and it is known how far it goes.
+    fn band(&self, body: usize, f: FaceId) -> Option<Band> {
+        let face = self.bodies.get(body)?.built.body.face(f)?;
+        let Surface::Cylinder(c) = face.surface() else {
+            return None;
+        };
+        let (o, z) = (c.frame().origin(), c.frame().z());
+        let height = face.uv_enclosure()?.y_interval();
+        Some(Band {
+            at: [o.x, o.y, o.z],
+            axis: [z.x, z.y, z.z],
+            reach: [height.min(), height.max()],
+            radius: c.radius().mm(),
+        })
     }
 
     /// The items at the two ends of a distance or angle. A cylinder is there by its axis, as QIF
@@ -803,15 +839,28 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut out = [Vec::new(), Vec::new()];
         for (slot, f) in out.iter_mut().zip(ends) {
             *slot = self.feature(f)?;
-            if distance && f.name() == "CylinderFeatureNominal" {
-                self.d.spend(slot.len())?;
-                if let Some(axis) = self.centres(slot) {
-                    *slot = axis;
-                }
+            if distance
+                && f.name() == "CylinderFeatureNominal"
+                && let Some(axis) = self.centres(slot)?
+            {
+                *slot = axis;
             }
         }
-        // Nothing is at a distance or an angle from itself.
-        if set(&out[0]) == set(&out[1]) {
+        // Nothing is at a distance or an angle from itself, nor an axis from that of its own band.
+        let axis_of = |on: &[On]| -> Option<BTreeSet<(usize, FaceId)>> {
+            let mut faces = BTreeSet::new();
+            for on in on {
+                match &on.item {
+                    Item::Centre(f) => _ = faces.insert((on.body, *f)),
+                    Item::CentreOf(all) => faces.extend(all.iter().map(|f| (on.body, *f))),
+                    _ => return None,
+                }
+            }
+            Some(faces)
+        };
+        let [a, b] = &out;
+        let shared = matches!((axis_of(a), axis_of(b)), (Some(a), Some(b)) if !a.is_disjoint(&b));
+        if shared || set(a) == set(b) {
             return Err(Unread::Undecided("FeatureNominalPairs"));
         }
         self.again(n, &out.concat())?;
