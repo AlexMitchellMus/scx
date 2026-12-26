@@ -171149,3 +171149,11 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Compared with the function before, bit for bit: 2,000 million inputs on x86-64 and x86-64-v3 together and 36 million on wasm32, among them every whole number of the domain, no difference.
 - slow-downs: none that matters (an `x` of 1024 or more pays 1 to 2 ns).
 - pin: nothing to port. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `sin`, `cos` and `sin_cos`
+
+**`fmath::sin`, `cos` and `sin_cos` have a fast path of their own** (outside PR #731 by Mattias Grönlund, written for this repository) for arguments up to 2048: a multiple of `pi/128` comes off, its sine and cosine come from one table of 256 rows (4 KB), short series add the rest, and a rounding test decides. Where the test fails (under 1 call in 100) or the argument is larger, the functions of before answer, unchanged. An argument below `2^-27`, 0 among them, has its result at once, as before. No result changes. Research 70, section 4.3, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference.
+- slow-downs: an argument above 2048 pays about 2 cycles, and one that the test leaves pays for both paths.
+- pin: nothing to port. sampled: none. retries: none new.

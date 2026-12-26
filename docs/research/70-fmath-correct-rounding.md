@@ -307,6 +307,11 @@ the functions from before, with the same code. They take the arguments that the 
 - **The sum** is `s + c y`, exact in two parts, and small terms: `c (sin(y) - y) - s (1 - cos(y))`. Doubles are
   enough for them.
 - **The bound** is `80 2^-68` of the result. The rounding test allows `127 2^-68`.
+  By hand it is `2^-62.1`, with the largest size of every rounding added up. That is reached beside a
+  multiple of `pi`, at an odd multiple of `pi/256`, where the result is half the table's sine: the roundings of
+  the products and sums make most of it, the end of the cosine's series 1 part in 8, and the reduction next to
+  nothing (`pi/128` is held to `2^-133`). The largest error seen is `2^-63.7`, in 1,700 million inputs. All 256
+  entries and the constants were computed again with integers of 400 bits, with the same bits.
 - **A tiny argument.** Below `2^-27` in size, also for 0, the sine is the argument and the cosine is 1. The
   functions return them at once, as the functions from before do. The proof covers this.
 - **What the fast path leaves.** The rounding test fails for less than 1 in 100 arguments in `[-4, 4]`. A
