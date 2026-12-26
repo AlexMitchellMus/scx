@@ -172995,12 +172995,15 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - Cause, not the vertices: all lie within `5e-9` of the curve. The cubic was drawn, and its bound refused, so the whole run became chords. The bound weighed a pcurve's step along
   either axis by the larger first partial (a thin round's `u` runs a hundred times as fast in space as its `v`), and added the worst chord anywhere to the worst cubic anywhere.
 - Cure 1, `field::spans_off`: each axis by its own partial, each span's chord and cubic together, over the run's box and then over halves of the run. All upper bounds as before.
+  A span is measured from its exact chord by the controls as stored (`field::swerve_of`), a chord's too: they round where they lie on the chart, which the chord's length does not tell. On the flat
+  net `(u - H, v, 0)` at `H = 2^39` a unit chord's pcurve stands `1.144e-5` off, and the branch said 0. A vertex a double knot implies counts, by the spans' lengths as the knots hold them.
 - Cure 2, `field::bent_through`: where a span is still left a chord and the run turns there past the check's degree, both spans at the vertex are halved at a point the corrector solves on both surfaces.
-  A unit of the budget a point, 14 rounds at most, no work where nothing turns. A vertex whose turn does not fall by a quarter is a crease of the surface and stays.
+  A unit of the budget a point, 14 rounds at most, no work where nothing turns. A vertex whose turn does not fall by a quarter is left: halving does not help it, which proves no crease.
   A chord no longer than its ends' distance bounds gives no turn: Viviani's node 1000 mm out, known to `8.1e-6` and `3.0e-6` past the last vertex, read as 15 degrees, and the point added there
   widened the whole curve's bound past what the check could decide (`FacesCross`). The arcs' own bounds hold on for every span that is not a half.
 - Cure 3, scx-blend `geom::onto_knots`: a traced cut's end within the check's inner-pole zone (`1e-6`) of a knot stands on the knot. The rail's foot and the intersector's vertex are one place found twice,
-  `1e-12` to `1e-15` apart, and the span between them failed (`StartPoles`, `Sharp`).
+  `1e-12` to `1e-15` apart, and the span between them failed (`StartPoles`, `Sharp`). The end moves only where the curve to the knot is certified no longer than the zone (a knot near in space
+  can be far along the curve), its rail is still in reach and both pcurves' images are on the curve there.
 - Table: arc radius 10 and 5, twelve kinks from `-5e-2` to `1e-3`, up to 15 radii from 0.05 to 1.9, plain and far tilted: 408 rounds in each mode, Full check.
 
 | | Prove, before | after | Sample, before | after |
@@ -173008,7 +173011,7 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 | clean | 366 | 403 | 356 | 366 |
 | with a finding | 42 | 5 | 52 | 42 |
 
-  Before is main with the gate of PF9582 and PF9623 in it. None lost, no round refused, every volume the same to `1e-7`.
+  Before is main ab25196efe. None lost, no round refused, every volume the same to `1e-7`.
 - Left in Prove: `r = 0.05` at `eps = -1e-5` (four; the march's own curve, no fallback, the bend shorter than the least edge) and world `r = 0.1` at `-1e-3` (`Kink` before, `Radius` now, at a knot
   `6.9e-6` before the cut's end). The intersector's vertices stand `3.5e-6` apart there and are good to about `5e-9`: over so short a span that can be a third of the bend's own curvature (reckoned, not measured), the likely cause. Which round
   this meets moves with the last digits: on an earlier main it was world `r = 0.3` at `-4e-4`. A row of its own: such vertices solved to the rounding, or thinned.
@@ -173016,7 +173019,8 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
   end bend off as its own edge (PF4052), but leaves a decided crossing whole for the check to pass over its knee (PF2147), and here the check does not pass it: the bend as written is a fifth to a
   half off the true radius. Every rib under the sampled rule is decided. A row of its own: leave it whole only where the check's own reading (`knee::true_knee`) passes it.
 - The pin's recorded answers (an earlier pin, not run again here) build the `r = 0.3` and `r = 1` kinks from `-1e-6` to `-1e-2` at the same volumes.
-- Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left}`.
+- Tests: scx-blend `kinked_wall_past_arc`, scx-ssi `field::tests::{a_tight_bend_s_chords_are_halved_on_the_curve, a_crease_s_vertex_is_left,
+  a_chart_s_rounding_of_a_pcurve_s_controls_is_in_its_bound, a_vertex_a_double_knot_implies_is_in_the_span_s_bound}`, scx-blend `geom::tests::an_end_moves_onto_a_knot_only_along_a_short_way`.
 - sampled: none new. retries: none new (PF1216's fallback stays, better written).
-- slow-downs, the round alone in instructions (one core, test profile, measured on 1fd30f20f3 before the last two changes to `bent_through`): up to 17% less on four of the twelve runs measured, the same on five, more on `r = 0.1`, `-1e-2` (4.64 to
-  5.56 G in Prove, 3.78 to 4.73 G in Sample) and far `r = 1.3`, `-3e-3` (12.43 to 14.50 G), three runs whose cuts were chords with a kink before. A cubic's uses cost more to bound than a chord's.
+- slow-downs, the round alone in instructions (one core, test profile, against ab25196efe, twelve runs): `r = 0.1`, `-1e-2` in Sample takes 3.44 to 4.27 G, a cut that was chords with a kink before.
+  Eight are the same to 0.5%; `r = 1`, `-1e-4` and `r = 0.3`, `-1e-3` in Prove take 2 to 3% less, and far `r = 1.3`, `-3e-3` in Prove 10.98 to 3.84 G.
