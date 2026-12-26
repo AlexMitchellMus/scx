@@ -2800,7 +2800,7 @@ mod tests {
         let stated = |b: &Brep| -> Vec<f64> {
             let f = b.face(face).unwrap();
             let bounds = f.record().loops.iter().flat_map(|l| &l.uses);
-            let bounds = bounds.map(|u| u.bound.as_ref().unwrap().acc.mm());
+            let bounds = bounds.map(|u| u.bound.as_ref().unwrap().acc.length().mm());
             bounds.collect()
         };
         let one = cut(&[face]).0;

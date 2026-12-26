@@ -396,7 +396,7 @@ mod tests {
     /// made again at.
     fn taken(b: &Brep, d: f64, cx: &mut Cx<'_>) -> Vec<Option<f64>> {
         let asked = b.faces().map(|f| (f.id(), Length::from_mm(d))).collect();
-        let made = groups(b, &asked, cx).unwrap();
+        let made = groups(b, &OwnSurfaces::new(), &asked, cx).unwrap();
         made.values()
             .map(|c| match c.route {
                 Route::Exact(r) => r.map(Length::mm),
