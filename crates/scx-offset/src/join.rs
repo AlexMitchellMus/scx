@@ -401,7 +401,9 @@ pub(crate) fn offset_faces_by(
     // A boss on a face, its foot past the face's edge at the new place, stays whole (PF8548).
     // The pin leaves it cut open.
     let picked: Vec<FaceId> = asks.iter().map(|a| a.0).collect();
-    scx_local::without_cut_open(body, &picked, done, cx).map_err(OffsetError::of_move)
+    scx_local::without_cut_open(body, &picked, done, cx)
+        .and_then(|done| scx_local::without_web_tips(body, done, cx))
+        .map_err(OffsetError::of_move)
 }
 
 /// [`offset_faces_by`] for a body offset whole (the pin's shell or solid offset,

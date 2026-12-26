@@ -42,6 +42,7 @@ mod stops;
 mod taper;
 mod termination;
 mod unread_round;
+mod web;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
