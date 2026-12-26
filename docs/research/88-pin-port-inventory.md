@@ -170098,6 +170098,27 @@ or shallow counterbore's split rim, wider than its side, was refused (`Unrolled`
 - **Tests**: `scx-paths` `ended_sweep_shell` (four, both modes); `scx-brep` `a_nurbs_end_moved_along_the_whole_use_leaves_no_stub_at_the_far_end`.
 - sampled: `GateLiftSampled`, `MitreTrace` (existing). retries: none. pin-shape: none.
 
+### PF9058, PF9009 on the join (2026-12-26): a net folded past its face
+
+- **What was wrong.** With the curved flip a block whose spline side leans in 10 degrees, its rim chamfered 3, shelled 4 inward was built
+  at the right volume (2079.322104) and read as folding (`Flaw::Folds`). The moved chamfer's net does fold, 7 mm past the face: a net is
+  made over the face's margin, and there the straight lines across the bent rim cross. "Folds on the face" (`scx-offset` `meets`) takes such a
+  net as it is, for the face does not reach the fold, but the check reads the whole surface.
+- **Now** the join ends by cutting such a net to its face (`meets::cut_past_folds`): the pin's `shrink_folded_faces`, which the pin runs
+  after its booleans alone. What decides it: the net of a face the join moved, open both ways, that the check's own fold test calls folded.
+  Nothing else is cut, and the cut is a knot insertion, so the points on the face, its trims and its edges stay. Whether the face
+  itself folds was asked before (`folds_past`, `PF9117`) and refuses.
+- **Shared.** The cut and its snap to the net's knots moved from `scx-paths` `fold` to `scx-surface` `cut_to_trims`; both use it.
+- **A side's step** (`scx-surface` `extend`): `PF8816` and `PF9008` had each made the pin's one direction a direction for every knot span. `PF9008`'s
+  `stored_step` stands for both, on every side and not only where the pin's reads little.
+- **Tests that changed** (`PF9011`'s): the rounds of a rim come off together and are rolled again, so no mitre owes what a moved one
+  does, and two refusals are bodies now: rounded 0.5, moved out 1 (1287.107840), and a mitre in two edges, wall 1 (967.518368).
+  Each is held to the integral's volume and the full check, both modes.
+- **Left open under Prove** (`PF9515`): whether the moved leaned wall and its moved chamfer meet anywhere but at the edge they share. On a table of
+  352 shells (leans -10, -5, 5, 10; chamfers 1.5, 3) 46 of the 176 under Prove are at the integral's volume with that one question; 9 were
+  so before, 36 were refused, and one was proved clean: lean -5, chamfer 3, wall 4, closed. Under Sample none is open.
+- Test: `chamfer_run_on`. perf: one pass over the control points of each moved net. retries: none. sampled: none new.
+
 ## PF9010 as built (2026-12-26): a leaned spline wall's chamfer, shelled inward
 
 - **What was wrong.** A block with a spline side leaned in 5 degrees, its top rim chamfered 1.5, shelled inward 1 or 2:

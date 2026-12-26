@@ -2284,8 +2284,7 @@ mod tests {
         .unwrap();
         let settings = scx_brep::op::Settings::new().with_proofs(Proofs::Sample);
         let (mut scratch, stop) = (scx_brep::op::Scratch::new(), Stop::new());
-        let mut cx =
-            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
         let before = ask_fits();
         let made = crate::shell(
             &body,

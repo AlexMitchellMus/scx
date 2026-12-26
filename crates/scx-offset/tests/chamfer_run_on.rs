@@ -15,15 +15,15 @@
 use scx_blend::{BlendAsk, Chamfer, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope, check};
+use scx_check::{Class, Scope, Undecided, check};
 use scx_make::{Span, extrude_joined};
 use scx_num::budget::Stop;
 use scx_num::vector3d::UnitVec3;
 use scx_offset::{Join, draft_faces, shell};
 use scx_planar::spline::{Closure, fit_beziers};
 use scx_planar::{Region, Segment};
-use scx_surface::Plane;
 use scx_surface::blend::Section;
+use scx_surface::{Plane, Surface};
 
 use crate::sc_b11::{at, face_at, mm, p2, vol};
 
@@ -126,4 +126,71 @@ fn an_inward_leaning_walls_chamfer_finds_its_corners_outward() {
         ([5.0, 1.5, -2.0, 2_761.361_978], both),
         ([5.0, 3.0, -3.0, 4_451.243_154], both),
     ]);
+}
+
+/// Row PF9058: the moved chamfer's net folds 7 mm past the face, where the lines across the bent
+/// rim cross: the net is cut to the face, and the check reads no fold (`Flaw::Folds`). Refused
+/// before the corners of a chamfered rim could flip. At wall 3 the margin ends short of the fold.
+#[test]
+fn a_moved_chamfer_is_cut_where_its_net_folds_past_the_face() {
+    let sampled = &[Proofs::Sample][..];
+    holds(&[
+        ([10.0, 3.0, 3.0, 1_847.796_707], sampled),
+        ([10.0, 3.0, 4.0, 2_079.322_105], sampled),
+    ]);
+}
+
+/// Row PF9515: built under Prove at the integral's volume and with no finding, one question of the
+/// full check left open: whether the moved leaned wall and its moved chamfer meet anywhere but at
+/// the edge they share. That pair alone may be left open. (Clean in Sample, as above.)
+#[test]
+fn only_the_moved_wall_and_its_chamfer_may_stay_undecided() {
+    for (deg, c, t, opened, want) in [
+        // proved clean before row PF9058
+        (-5.0, 3.0, 4.0, false, 2_309.562_281),
+        (-10.0, 1.5, -1.5, false, 2_071.369_468),
+        (5.0, 3.0, 2.0, false, 1_490.637_624),
+        (5.0, 1.5, 1.0, true, 723.384_322),
+        (10.0, 3.0, 2.0, true, 1_156.063_120),
+    ] {
+        let case = format!("{deg} deg, chamfer {c}, wall {t}, open {opened}");
+        let settings = Settings::new().with_proofs(Proofs::Prove);
+        let b = chamfered(deg, c, &settings);
+        let open = if opened {
+            vec![face_at(&b, [10.0, 5.0, 0.0])]
+        } else {
+            vec![]
+        };
+        let made = under(&settings, |cx| shell(&b, &open, mm(-t), Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+            .body;
+        let report = under(&settings, |cx| check(&made, cx, Scope::Full)).unwrap();
+        assert!(
+            report.list.is_empty() && report.class == Class::Solid,
+            "{case}: {report:?}"
+        );
+        // the shell's own faces on nets: the leaned wall moved and its chamfer moved
+        let moved: Vec<_> = made
+            .faces()
+            .filter(|f| b.face(f.id()).is_none() && matches!(f.surface(), Surface::Nurbs(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let [wall, chamfer] = moved[..] else {
+            panic!("{case}: {moved:?}");
+        };
+        assert!(
+            report.undecided.iter().all(|u| matches!(
+                *u,
+                Undecided::SsiRefused { a, b, .. }
+                    if [a, b] == [wall, chamfer] || [a, b] == [chamfer, wall]
+            )),
+            "{case}: {:?}",
+            report.undecided
+        );
+        let got = vol(&made);
+        assert!(
+            (got - want).abs() <= 4e-7 * want,
+            "{case}: {got}, want {want}"
+        );
+    }
 }
