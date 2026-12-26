@@ -171651,3 +171651,47 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+### PF9751 as built (12-26): a wall's own edge over the other part's face
+
+- Fault: two drilled parts lapped by a little less than the resolution were refused with a Defect (`UndecidedSpan`). The two
+  partitions are one plane within the coincidence, but the bore meets them at a slant, so their edges in the bore stand
+  farther apart than that (lap 9e-6 at x = 9.75: 1.7e-5). A wall's section with the other part's bore face is that wall's own
+  edge. One end of it was merged with the other part's vertex alone, so no edge held both ends, and the uv test
+  read the middle on the wall's boundary.
+- `across` (faceface.rs) has a rule for a piece whose middle is on a rim within rounding, but only where it is on a rim of
+  every face. A middle inside another face no longer ends the look. The piece is then that rim where
+  - the whole of it lies on the rim's curve within the rounding of copies, by a bound (`line_gap`, `arc_gap`): lines and circles
+    alone (`lies_on`); and
+  - the two parts' edges end together (`edges_end_there`): the rim is no closed edge, and each end is held on it, or at a vertex
+    of the other face where no closed edge ends.
+- The second condition is there because of a slot cut through the rim of a leaning hole in one part only. The other's
+  closed rim runs on past the cut one's end, and the two leave a lens under the resolution, in no face. Without the condition
+  such a union, refused before, came out with both rims kept as slits (`EdgesWithinCoincidence`, `Slit`).
+- The uv test is not evidence there: the same piece read Near, Inside or Outside by a rounding far from the origin. Where it read
+  Inside or Outside main built the union, and builds the same one now.
+- Table: laps 1e-6 to 2e-5 and gaps of 5e-6 and 9e-6, 14 sizes, 2 frames, both orders, 56 unions a row; now the same under Sample and Prove:
+
+  | place, cut | refused, before (Sample) | now |
+  |---|---|---|
+  | origin, 9.75 | 24 | 0 |
+  | origin, 9.5 | 14 | 4 |
+  | origin, 8.9 | 0 | 0 |
+  | 630000, 9.75 | 18 | 0 |
+  | 630000, 9.5 | 12 | 4 |
+  | 630000, 8.9 | 0 | 0 |
+
+  Every one built passes a Full check. At cut 9.85, not run before, none is refused.
+- Random parts, the rule on against off in one program (Sample): a bore cut by a partition, layers with a leaning hole slotted in both or
+  in one, a partition beside a bore's edge; random lap, shift, frame, place to 1.2e6 mm, nets on one side or both; union, subtraction
+  and intersection, both orders. Of 22429 operations 233 that were refused build now, every one clean in a Full check with
+  the volume held; none that built is lost or changed. Without the ends' condition 4 of 18745 with a slot in
+  one part, refused before, came out as bodies that fail it. Prove, 7200 operations: 52 build, clean, none lost.
+- pin (0b976da3bc): builds the union with the right volume, two or three failures of its own check from 8e-6 to 9.9e-6.
+- Left: a gap of 9e-6 at cut 9.5 is `ShorterThanResolution` (row PF9831), refused when the finished draft has an edge too short,
+  which this rule does not reach. A hole slotted in one part only stays as it was.
+- retries: none. sampled: none new. slow-downs: a middle inside one face now looks at the other faces too, for a piece no end decides;
+  not measured.
+- Tests: scx-boolean `seams::drilled_parts_lapped_under_the_resolution_are_the_drilled_block`,
+  `lapped_layers_of_a_leaning_hole_with_a_slot_are_right_or_refused`, `a_whole_rim_beside_a_slotted_one_is_never_kept_twice`
+  (red without the ends' condition).
