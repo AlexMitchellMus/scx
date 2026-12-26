@@ -174554,3 +174554,19 @@ User instructions, one thread, Sample; "check" is the Full check of the saved bo
 - **Cause.** `scx_local::blend::identify` answers a tangency its proof could not finish as undecided, also where the work ran out. The offset's readers took that as an answer about the part: `BlendWhy::NotTangent`, or no round at all.
 - **Cure:** `blends::identified`, the crate's one call of `identify`, behind all its ten readers: the face offset (2), net rounds (2), the direct moves (3), the shell's rounds a hair over the wall (`sharpen::hair_rounds`) and its order of chains (`drop::riding`), and the feet of `blends::feet`, which had a check of its own and keeps it. Undecided after a step budget ran out is `Exhausted`. Undecided on enough work is as before.
 - sampled: none. retries: none. slow-downs: none. Tests: `spent_chain`, `sharpen::tests`, `drop::tests::an_order_not_read_on_a_short_budget_is_not_none`.
+
+### PF9762 as built (12-26)
+
+**Rounds that meet, offset together, come off together and go back each at its own new radius.** Both rounds of a mitred pair asked at once were refused (`Chain`): `analytic` took a chain only where none of its other rounds was asked.
+One round alone was right, since then its mate is only carried. This is the pin's `picked_rounds` with `with_rounds_at_their_ends`; no second route and no second try.
+
+- `scx_offset::blends::analytic`, `each`: where faces of a body are offset and the rest kept, any rounds of the chain may be asked. An asked one is made at `r - d` on a convex edge (`r + d` in a concave one), the others at their size. A round asked with
+  both its faces moves on its own axis (`r + d`), as before; where a mate comes off, it is made again at that radius. A chain all of whose rounds are asked with both faces is still moved round by round.
+- **Sizes.** `identify` does not take a mitre of two unequal rounds into one chain. Cylinder and torus rounds of any sizes that end on each other, neither rolling on the other, are now linked at the end of `found`. That also lets a moved top take a mitred pair of unequal rounds with it.
+- **Ball corners.** Where a round at a ball is asked, all the ball's rounds come off, and the blend makes the corner again. Each such ball gives the chain one more end. The pin refuses every move of a round at a ball corner.
+  The ball made again is named for the old one, with its edges: the one corner all its rounds, made again, end on at the same end (`balls_again`).
+- **A picked ball** goes along only where all the rounds that end on it get its own new radius. That is decided from the radii before the move, since equal distances don't give equal radii: a round moved with both its faces grows. Else, also where the
+  rounds vanish, the move is refused (`BlendWhy::Ball`). A ball nobody picked is made again or not, without a word, as its rounds need.
+- Left: five rounds with a ball at each end of one of them, asked together, don't come off (`NeighbourCount`, scx-local's delete). A corner whose upright round differs from the top ones is no ball and refuses as before, but where the picked round vanishes: then the arc between stays at its size. Rounds stored as nets are not read when asked themselves: they move as faces, mostly refused.
+- sampled: none new. retries: none.
+- Tests: scx-offset `offset_mitred_groups.rs`, against closed forms or an own integral.
