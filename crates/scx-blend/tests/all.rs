@@ -58,6 +58,7 @@ mod chain_end_at_boss;
 mod chain_round_onto_missed_round;
 mod chain_wedge_per_run;
 mod chamfer_angle;
+mod chamfer_angle_chain;
 mod chamfer_apex;
 mod chamfer_band_scale;
 mod chamfer_between_net_walls;

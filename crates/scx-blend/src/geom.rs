@@ -479,7 +479,7 @@ impl BlendFace {
             Surface::Procedural(p) => match p.definition() {
                 Definition::Blend(b) => {
                     let size = b.base().blend().size();
-                    matches!(size, scx_surface::blend::Size::Chords(_))
+                    size.from_edge()
                 }
                 _ => false,
             },
@@ -12652,7 +12652,7 @@ impl Ctx<'_> {
         let mut later = Vec::new();
         // the joints no rib is built at: the face must run on across each unturned
         let mut unsplit = Vec::new();
-        if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
+        if self.blend.size().from_edge() {
             let corners = self.run.along(self.body).ok().and_then(|x| {
                 let ([a, b], (_, [ta, tb])) = (x.ends(self.body).ok()?, x.curve(self.body).ok()?);
                 Some([(ta, a), (tb, b)])
