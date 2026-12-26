@@ -1,6 +1,6 @@
 10422-extrude-cut-from-the-top-face-of-a-cylinder-with-a-rounded-rim-r3#3 built - pin=built -
 10843-fillet-plate-thinner-than-round-top-loop-r1-3#3 built MISSED pin=built owed=PinRetry
-10971-fillet-arc-ending-at-0-05-sliver-r1#9 unsupported - pin=refused BL16: blend_unrolled Cap
+10971-fillet-arc-ending-at-0-05-sliver-r1#9 unsupported - pin=refused BL16: blend_unrolled Blocked
 11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#3 built - pin=built -
 11429-fillet-upright-at-17-degree-turn-after-top-rounds-r1#6 built truth pin=built -
 12254-fillet-two-collinear-edges-meeting-at-a-six-edge-corner-r1#9 built truth pin=refused -

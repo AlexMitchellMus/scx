@@ -8171,7 +8171,11 @@ fn turned_cap(
             foot.is_some_and(|foot| rail_past_side(body, r, v, (foot, f), g, es).is_some())
                 || (out && past_end(body, r.edge, es, at, (f, g), q, tol))
         };
-        if !(runs_on || on_end(body, r, es, q, tol) || past_side()) {
+        // a rail that left its face before `v` is past it, as a line's is ([`line_cap`]): it
+        // meets the end face's plane beyond the face's own edge there (row PF9482: a chamfer of
+        // a slot's round end wider than the box beside and under it)
+        let left = || left_turned(body, plan, r, t, k, v, tol);
+        if !(runs_on || on_end(body, r, es, q, tol) || left() || past_side()) {
             return Err(RollWhy::Cap { vertex: v });
         }
     }
@@ -9304,6 +9308,43 @@ fn left(plan: &Plan, r: &Round, k: usize, o: Point3, at: Point3, d: Vec3, tol: f
             let u = unit(rd).unwrap_or(r.dir);
             let off = w - u * w.dot(u);
             off.dot(off).sqrt() <= tol + leave.bound && (leave.point - at).dot(d) > tol
+        }
+        _ => false,
+    })
+}
+
+/// Whether the rail `k` of the turned round `r` leaves its face before the edge's end `v`: a
+/// Leaves of the plan on `r`'s chain, at the end of its run at `v`, with its point on the rail's
+/// circle ([`left`], for a turned round).
+fn left_turned(
+    body: &Brep,
+    plan: &Plan,
+    r: &Round,
+    t: &Turned,
+    k: usize,
+    v: VertexId,
+    tol: f64,
+) -> bool {
+    let Some(foot) = r.feet.get(k) else {
+        return false;
+    };
+    let from_axis = |w: Vec3| {
+        let h = w.dot(t.axis);
+        ((w - t.axis * h).length(), h)
+    };
+    let (rho, h) = from_axis(r.start - t.centre + *foot);
+    let at_v = |run: usize, end: usize| {
+        plan.chains()
+            .get(r.chain)
+            .and_then(crate::plan::Planned::trace)
+            .and_then(|trace| trace.runs().get(run))
+            .and_then(|run| run.pieces().ends(body))
+            .is_some_and(|ends| ends.get(end) == Some(&v))
+    };
+    plan.overflows().iter().any(|o| match o {
+        Overflow::Leaves { chain, run, leave } if *chain == r.chain && at_v(*run, leave.end) => {
+            let (d, z) = from_axis(leave.point - t.centre);
+            fmath::hypot(d - rho, z - h) <= tol + leave.bound
         }
         _ => false,
     })
