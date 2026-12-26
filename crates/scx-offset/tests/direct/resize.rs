@@ -450,59 +450,46 @@ fn a_piece_on_both_old_ones_has_both_names() {
     });
 }
 
-/// The edge of the low rim from `from` to `to` degrees, both within half a degree.
-fn low_rim(b: &Brep, from: u32, to: u32) -> EdgeId {
-    let ray = |deg: u32| (deg % 360) * 2;
-    let on = |r: &BTreeSet<u32>, deg| r.contains(&ray(deg));
-    arcs(b)
-        .into_iter()
-        .find(|(end, _, _, r)| {
-            let inside = on(r, from + 1) && on(r, to + 359);
-            *end == 0 && inside && !on(r, from + 359) && !on(r, to + 1)
-        })
-        .unwrap()
-        .1
+/// The edge of the low rim at `deg` degrees.
+fn low_rim(b: &Brep, deg: u32) -> EdgeId {
+    let at = |a: &&(usize, EdgeId, FaceId, BTreeSet<u32>)| a.0 == 0 && a.3.contains(&(2 * deg));
+    arcs(b).iter().find(at).unwrap().1
 }
 
-/// Two flats turn, so that the short rim between them lies wholly under the first one's new place,
-/// as far from the one new rim as from the other. It is the rim between the same two flats that it
-/// leads to, wherever the wall's chart starts, and never both.
+/// A flat turns by 30 degrees, onto the short rim between it and another. The rim lies wholly under
+/// its new place, 5 degrees from what is left of the wall on either side. It is the rim between the
+/// same two flats that it leads to, wherever the wall's chart starts, and never both.
 #[test]
 fn a_rim_under_the_moved_flat_goes_by_the_flats_beside_it() {
     let deep = |r: f64, half: f64| r * scx_num::fmath::cos(half.to_radians());
     both_modes(|cx| {
         for seam in [0., 5., 180.] {
             let what = format!("seam {seam}");
+            // The old rims are at -5 to 5 and 55 to 305 degrees, the new at 10 to 14.6 and 45.4 to 350.
             let (d, e) = (deep(10., 25.), deep(9.4, 10.));
             let (b, ids) = stock(seam, &[(-30., [d, d]), (30., [d, d])], cx);
-            let flats = [(0., [e, 9.4]), (110., [e, e])];
-            let to = [0, 1].map(|i| (ids[i], turned_to(&b, ids[i], flats[i].0, flats[i].1)));
-            let out = resized_with(&b, 9.4, &to, cx);
-            assert!(
-                (valid(&out.body, cx) - volume(9.4, &flats)).abs() < 1e-6,
-                "{what}"
-            );
-            let (short, long) = (low_rim(&b, 355, 5), low_rim(&b, 55, 305));
-            let (c, f) = (low_rim(&out.body, 10, 100), low_rim(&out.body, 120, 350));
-            assert_eq!(out.changes.edges.kept(short), [c], "{what}");
-            // The long one has a real arc in common with both.
-            let both: BTreeSet<_> = out.changes.edges.kept(long).into_iter().collect();
-            assert_eq!(both, BTreeSet::from([c, f]), "{what}");
+            let to = turned_to(&b, ids[0], 0., [e, 9.4]);
+            let out = resized(&b, ids[0], 9.4, Some(&to), cx);
+            let want = volume(9.4, &[(0., [e, 9.4]), (30., [d, d])]);
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{what}");
+            let new = low_rim(&out.body, 12);
+            for old in [357, 3].map(|deg| low_rim(&b, deg)) {
+                assert_eq!(out.changes.edges.kept(old), [new], "{what}");
+            }
 
-            // And back: the new short rim comes from the one between the same flats.
-            let (d, e) = (deep(9.4, 25.), deep(10., 10.));
-            let (b, ids) = stock(seam, &[(0., [e, e]), (110., [e, e])], cx);
-            let flats = [(-30., [d, 9.4]), (30., [d, d])];
-            let to = [0, 1].map(|i| (ids[i], turned_to(&b, ids[i], flats[i].0, flats[i].1)));
-            let out = resized_with(&b, 9.4, &to, cx);
-            assert!(
-                (valid(&out.body, cx) - volume(9.4, &flats)).abs() < 1e-6,
-                "{what}"
-            );
-            let short = low_rim(&out.body, 355, 5);
-            let from = |old| out.changes.edges.kept(old).contains(&short);
-            assert!(from(low_rim(&b, 10, 100)), "{what}");
-            assert!(!from(low_rim(&b, 120, 350)), "{what}");
+            // The other way about: the new rim at -5 to 5.3 lies under the old flat, whose rims
+            // are at 10 to 10.9 and 49.1 to 350.
+            let (e, d) = (deep(10., 10.), deep(10.4, 25.));
+            let (b, ids) = stock(seam, &[(0., [e, e]), (30., [9.45, 9.45])], cx);
+            let to = turned_to(&b, ids[0], -30., [d, 10.4]);
+            let out = resized(&b, ids[0], 10.4, Some(&to), cx);
+            let want = volume(10.4, &[(-30., [d, 10.4]), (30., [9.45, 9.45])]);
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{what}");
+            for new in [357, 3].map(|deg| low_rim(&out.body, deg)) {
+                let from = |deg| out.changes.edges.kept(low_rim(&b, deg)).contains(&new);
+                assert!(from(10), "{what}");
+                assert!(!from(100) && !from(300), "{what}");
+            }
         }
     });
 }
@@ -517,13 +504,14 @@ fn a_rim_with_two_places_to_go_goes_to_neither() {
     both_modes(|cx| {
         for seam in [0., 5., 180.] {
             let own = [(-30., [d, d]), (30., [d, d])];
-            let (b, ids) = stock(seam, &[own[0], own[1], (180., [9., 9.])], cx);
+            let (b, ids) = stock(seam, &[own[0], own[1], (80., [9.6, 9.6])], cx);
             let to = turned_to(&b, ids[2], 0., [e, 9.8]);
             let out = resized(&b, ids[2], 9.4, Some(&to), cx);
             let want = volume(9.4, &[own[0], own[1], (0., [e, 9.8])]);
             assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{seam}");
             for (end, edge, _, rays) in arcs(&b) {
-                if rays.len() < 30 {
+                // Beside 0 degrees, on either side.
+                if rays.contains(&5) || rays.contains(&714) {
                     let kept = out.changes.edges.kept(edge);
                     // The seam at 0 parts the old rim in two, and both lie on the one new rim.
                     assert_eq!(kept.is_empty(), end == 0, "{seam} {end} {kept:?}");
