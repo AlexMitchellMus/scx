@@ -3150,3 +3150,51 @@ point boss_drawn_longer_nurbs
   twin scx PF4787 verdict,faces:10/12 right=analytic
   twin pin pin-net-wall-drawn-longer-keeps-its-old-rim faces:9/10 right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same boss drawn longer must give the same body on both
+
+point zero_at_both_ends
+  note The radius is 0 at both ends of the edge and 5 in its middle, by the smooth law. An integral of the canal gives 7906.37064.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs off
+  param r0 0.0
+  param r1 0.0
+  param r_mid 5.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":2750.843287385172,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":7906.3706624498045}
+  expect match
+
+point zero_at_both_ends_nurbs
+  note NURBS twin of zero_at_both_ends: The radius is 0 at both ends of the edge and 5 in its middle, by the smooth law. An integral of the canal gives 7906.37064.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law smooth
+  param loop_law whole
+  param nurbs on
+  param r0 0.0
+  param r1 0.0
+  param r_mid 5.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":2750.8432873849288,"edges":13,"faces":7,"outcome":"valid","rank":4,"vertices":8,"volume":7906.370662448837}
+  expect match
