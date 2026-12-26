@@ -121,7 +121,7 @@ use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
 use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
-use crate::plan::Seam;
+use crate::plan::{Fin, Seam};
 use crate::rib_march::{Miss, Touch};
 use crate::run_on::{self, Continued};
 use crate::{CornerKind, EndKind, JoinKind, Leave, Plan, Run, TraceEnd};
@@ -8272,6 +8272,7 @@ impl Ctx<'_> {
                 self.march(),
                 None,
                 None,
+                vertex,
                 None,
                 budget,
             )? {
@@ -10255,7 +10256,16 @@ impl Ctx<'_> {
         let touch = if net || crate::rib_march::contact_order(self.run.blend()) != Some(2) {
             None
         } else {
-            self.run_on_touch(at, f, budget)?
+            // a fin within half the accuracy the cut closes across (its rib stands off the fin
+            // by the fin's depth and its own sag, together within the accuracy, row PF4046,
+            // [`Self::marched_rib`]); deeper, up to the zone, the rib turns its corner where the
+            // cut meets the rail line again
+            self.run_on_fin(at, f, budget)?
+                .filter(|fin| fin.depth > 0.5 * self.res.approx().mm())
+                .map(|fin| Touch {
+                    depth: fin.depth,
+                    length: fin.length,
+                })
         };
         if let Some(touch) = touch {
             let past = past.as_ref().map(|(s, g)| (s.as_ref(), *g));
@@ -10269,6 +10279,7 @@ impl Ctx<'_> {
                     march,
                     past,
                     Some(touch),
+                    at,
                     wide,
                     budget,
                 )?
@@ -10309,7 +10320,7 @@ impl Ctx<'_> {
             let (edge, face) = (self.lead(), f);
             let past = Some((s.as_ref(), *g));
             return self
-                .marched_rib(surface, re, f, p, on, march, past, None, wide, budget)?
+                .marched_rib(surface, re, f, p, on, march, past, None, at, wide, budget)?
                 .ok_or(GeomError::RibTrace {
                     edge,
                     face,
@@ -10330,7 +10341,7 @@ impl Ctx<'_> {
                 found => return found,
             }
             if let Some(rib) =
-                self.marched_rib(surface, re, f, p, on, march, ran, None, wide, budget)?
+                self.marched_rib(surface, re, f, p, on, march, ran, None, at, wide, budget)?
             {
                 return Ok(rib);
             }
@@ -10344,7 +10355,7 @@ impl Ctx<'_> {
             Err(refused @ (GeomError::RibNeedsGeneral { .. } | GeomError::RibTrace { .. }))
                 if past.is_none() && !touch =>
             {
-                self.marched_rib(surface, re, f, p, on, march, ran, None, wide, budget)?
+                self.marched_rib(surface, re, f, p, on, march, ran, None, at, wide, budget)?
                     .ok_or(refused)
             }
             found => found,
@@ -10629,17 +10640,16 @@ impl Ctx<'_> {
             .fold(0.0, f64::max)
     }
 
-    /// The [`Touch`] of the round's cut on end face `f` at its end vertex `at` (row
-    /// `PF4137`): where the round runs on past `at` along an edge of `f` that continues the
+    /// The fin the round's run-on takes off on end face `f` at its end vertex `at` (rows
+    /// `PF4137` and `PF4046`): where the round runs on past `at` along an edge of `f` that continues the
     /// round's edge there and bends under it by no more than the zone
-    /// ([`crate::plan::run_on_fin`]), the fin between them, which the run-on takes off,
-    /// where it is deeper than half the accuracy. `None` elsewhere.
-    fn run_on_touch(
+    /// ([`crate::plan::run_on_fin`]), the fin between them. `None` elsewhere.
+    fn run_on_fin(
         &self,
         at: Option<VertexId>,
         f: FaceId,
         budget: &mut Budget,
-    ) -> Result<Option<Touch>, GeomError> {
+    ) -> Result<Option<Fin>, GeomError> {
         let Some(v) = at.and_then(|v| self.body.vertex(v)) else {
             return Ok(None);
         };
@@ -10654,20 +10664,11 @@ impl Ctx<'_> {
             }
             let reach = crate::plan::Reach::of_run(self.run);
             match crate::plan::run_on_fin(self.body, v.id(), e, o, reach, budget, self.stop) {
-                // a fin within half the accuracy the cut closes across (its rib stands off
-                // the fin by the fin's depth and its own sag, together within the accuracy,
-                // row PF4046); deeper, up to the zone, the rib turns its corner where the cut
-                // meets the rail line again
-                Ok(Some(fin)) if fin.depth > 0.5 * self.res.approx().mm() => {
-                    return Ok(Some(Touch {
-                        depth: fin.depth,
-                        length: fin.length,
-                    }));
-                }
+                Ok(Some(fin)) => return Ok(Some(fin)),
                 Err(crate::PlanError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
                 Err(crate::PlanError::Stopped) => return Err(GeomError::Stopped),
                 // the plan read the same edges where it ran the round on
-                Ok(_) | Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
         }
         Ok(None)
@@ -10689,6 +10690,7 @@ impl Ctx<'_> {
         march: March,
         past: Option<(Option<&Surface>, Option<Grown>)>,
         touch: Option<Touch>,
+        at: Option<VertexId>,
         wide: Option<Extent2d>,
         budget: &mut Budget,
     ) -> Result<Option<Rib>, GeomError> {
@@ -10754,17 +10756,23 @@ impl Ctx<'_> {
                     match crate::rib_march::chord_between(
                         surface, fs, dom, ends, tol, reach, budget,
                     ) {
-                        Err(Miss::Declined) => crate::rib_march::between(
-                            surface,
-                            fs,
-                            dom,
-                            ends,
-                            tol,
-                            reach,
-                            Some(re),
-                            budget,
-                            self.stop,
-                        ),
+                        Err(Miss::Declined) => {
+                            // a fin the run-on takes off at the vertex: the cut comes ashore at
+                            // its far end, and the rib closes across it (row PF4046)
+                            let fin = self.run_on_fin(at, f, budget)?;
+                            crate::rib_march::between_past_fin(
+                                surface,
+                                fs,
+                                dom,
+                                ends,
+                                tol,
+                                reach,
+                                Some(re),
+                                fin,
+                                budget,
+                                self.stop,
+                            )
+                        }
                         got => got,
                     }
                 }
@@ -11088,13 +11096,15 @@ impl Ctx<'_> {
     /// curved `fs` it does not show that the rail crosses the surface there, or at all, so it only sizes
     /// the box the cut is looked for in, and the cut must still pass both rail ends. A rail end stands off
     /// `fs` by what its trace is held to, and the net's cut by `fs` leaves the net at the rail there, not
-    /// at `p`. The round is tangent to the wall `fs` ends on, so its cut grazes that side, and one that
-    /// leaves by it short of the rail's crossing stops short by the root of the step (row `PF9123`: a rail
-    /// end 8.4e-7 off a flat crosses it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself
-    /// for an unbounded `fs`, whose cut runs on, for a rail that crosses it further off than the rib's
-    /// reach, and for one already on it to rounding ([`zero_at`]): a later round of a set-back corner ends
-    /// on the net to 2e-13, at five degrees to it, and a step of 2e-12 there, all rounding, was past the
-    /// face's box and ran the patch on to a corner with no normal.
+    /// at `p`, which may be past the side `fs` ends on (row `PF9123`: a rail end 8.4e-7 off a flat crosses
+    /// it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself for an unbounded `fs`, whose
+    /// cut runs on, and for a rail that crosses it further off than the rib's reach.
+    ///
+    /// `p` itself, too, where it is within [`zero_at`] of that tangent plane. That is a heuristic: it
+    /// takes such a step for rounding (a later round of a set-back corner ends on the net to 2e-13, at five
+    /// degrees to it, and a step of 2e-12 there was past the face's box and ran the patch on to a corner
+    /// with no normal). It measures to the tangent plane, not to `fs`, and grows with the coordinates, to
+    /// 1e-6 at 1e6, so far from the origin it also leaves out steps that are no rounding.
     ///
     /// perf: PF9123: up to four inversions for each rib on a net or procedural end surface, and two more in
     /// [`Self::end_box`] where an estimate is not the rail end
@@ -11272,6 +11282,7 @@ impl Ctx<'_> {
         }
         // the feet on the continued surface, where a rail end was off the domain
         if far {
+            let to = scx_surface::short_of_poles(fs, to);
             let wide = match scx_surface::extend_ruling(fs, to) {
                 Ok((x, _)) => x,
                 Err(cause) => return off(cause),
@@ -11300,6 +11311,7 @@ impl Ctx<'_> {
         let Some(over) = bounds(&[feet[0], feet[1]])
             .map(|b| b.union(raw))
             .and_then(|b| padded(&b))
+            .map(|b| scx_surface::short_of_poles(fs, b))
         else {
             return Ok(None);
         };
@@ -11307,8 +11319,9 @@ impl Ctx<'_> {
         // net's rulings kept whole (row PF7972): the net's old end is often the plane the blend's
         // other rail runs on, which the blend is tangent to, so a knot left there is a line that
         // grazes the blend for tenths of a millimetre, and the certified cut, which splits at
-        // knots, could not settle it. The face takes the same net ([`Insert::grow`])
-        let Some(grown) = padded(&over) else {
+        // knots, could not settle it. The face takes the same net ([`Insert::grow`]).
+        // A net stops at its pole, which would else be left inside the face's surface (row PF9540)
+        let Some(grown) = padded(&over).map(|b| scx_surface::short_of_poles(fs, b)) else {
             return Ok(None);
         };
         let on = if bounded {

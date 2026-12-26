@@ -955,14 +955,13 @@ impl fmt::Display for TraceError {
             ),
             Self::NoCrossing { .. } => write!(
                 f,
-                "no boundary edge of the face is certified where the rail along the edge \
-                 leaves it"
+                "the rail along the edge leaves the face, and which of the face's edges it crosses \
+                 there is not found"
             ),
             Self::Grazing { .. } => write!(f, "the rail along the edge grazes the boundary edge"),
             Self::Undecided { .. } => write!(
                 f,
-                "the rail along the edge crosses the NURBS face across the boundary edge, \
-                 but the crossing is not certified"
+                "could not determine where the blend rail continues across the boundary or seam"
             ),
             Self::RollOn { .. } => write!(
                 f,
@@ -1037,6 +1036,13 @@ pub enum PlanError {
         /// The ask's index.
         ask: usize,
     },
+    /// The rounds of the blend end by different choices
+    /// ([`BlendOptions::edge_extensions`](crate::BlendOptions::edge_extensions), row `PF9455`), and an
+    /// earlier pass made this edge without telling which is its own.
+    EndChoice {
+        /// The edge.
+        edge: EdgeId,
+    },
     /// An edge is asked twice.
     Twice {
         /// The edge.
@@ -1110,6 +1116,7 @@ impl PlanError {
             | Self::NoVertex { .. }
             | Self::NoBend { .. }
             | Self::IntoThePart { .. } => ErrorKind::Refused,
+            Self::EndChoice { .. } => ErrorKind::Unsupported,
             Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -1124,6 +1131,7 @@ impl PlanError {
         match self {
             Self::NoEdges { .. } => "plan_no_edges",
             Self::SweptNotRound { .. } => "plan_swept_not_round",
+            Self::EndChoice { .. } => "plan_end_choice",
             Self::Twice { .. } => "plan_twice",
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
@@ -1168,6 +1176,7 @@ impl PlanError {
         };
         if let Self::Twice { edge, .. }
         | Self::NoBend { edge, .. }
+        | Self::EndChoice { edge, .. }
         | Self::IntoThePart { edge, .. } = &mut refused
         {
             *edge = to(*edge);
@@ -1185,6 +1194,10 @@ impl fmt::Display for PlanError {
                 "a swept turn is asked, but ask {ask} is not a ball's circular round"
             ),
             Self::Twice { .. } => write!(f, "the edge is asked twice"),
+            Self::EndChoice { .. } => write!(
+                f,
+                "its rounds end by different choices, and which one this edge's round takes is not known; blend it on its own"
+            ),
             Self::NoVertex { .. } => write!(f, "the vertex is not in the body"),
             Self::NoBend { .. } => write!(
                 f,
@@ -1213,7 +1226,7 @@ impl std::error::Error for PlanError {}
 impl scx_brep::Located for PlanError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::Twice { edge } | Self::NoBend { edge } => edge.loci(),
+            Self::Twice { edge } | Self::NoBend { edge } | Self::EndChoice { edge } => edge.loci(),
             Self::NoVertex { vertex } => vertex.loci(),
             Self::Read { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::Trace { cause, .. } => cause.loci(),

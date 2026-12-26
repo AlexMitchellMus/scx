@@ -164,9 +164,9 @@ impl core::fmt::Display for PlanarFillRefusal {
             Self::BaseSidesParallel => {
                 "two sides of the fill's base polygon run parallel at a corner"
             }
-            Self::NotCertified => "the graph fill of degree 9 is not certified to bend one way",
+            Self::NotCertified => "the fill of the corner of degree 9 is not found to bend one way",
             Self::MinimumVariationNotCertified => {
-                "the minimum-variation fill is not certified to bend one way"
+                "the minimum-variation fill is not found to bend one way"
             }
             Self::RoundOffFaces => "a round's end section is off the faces it runs between",
         })

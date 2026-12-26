@@ -721,7 +721,12 @@ pub(crate) fn build(
         ask.edges = edges;
     }
     let rules = rules_on(body, &at, &of, opts);
-    let next = turn(&at, &asked, &with(rules), cx).map_err(|e| as_asked(e, &of, body))?;
+    // each pick's choice of what closes its ends goes on to what it became (row PF9455)
+    let then = BlendOptions {
+        edge_extensions: opts.extensions_on(body, &at, of.iter().copied()),
+        ..with(rules)
+    };
+    let next = turn(&at, &asked, &then, cx).map_err(|e| as_asked(e, &of, body))?;
     let work = found.work + done.report.work + next.done.report.work;
     let out = next.done.body;
     // what the first turn says of a pick it used up stands; the rest goes on to what it became
@@ -793,7 +798,8 @@ mod tests {
     use scx_num::units::Length;
 
     use super::*;
-    use crate::TurnChoice;
+    use crate::corner::extension_at;
+    use crate::{EdgeExtension, SurfaceExtension, TurnChoice};
 
     /// A foot asked to turn swept, at both ends or at one, where the blend is not: the second turn
     /// has the rule on the edge the foot is by then, at the end nearer the one named, and the first
@@ -859,6 +865,10 @@ mod tests {
             let opts = BlendOptions {
                 edge_turns: [vec![rule], tops.clone()].concat(),
                 edge_overflow: crate::EdgeOverflow::RollPast,
+                edge_extensions: vec![
+                    EdgeExtension::new(foot, SurfaceExtension::Follow),
+                    EdgeExtension::new(top, SurfaceExtension::Tangent),
+                ],
                 ..BlendOptions::default()
             };
             let asks = [ask(foot), ask(top)];
@@ -867,11 +877,12 @@ mod tests {
             // what a swept foot builds is not this test's
             let _ = build(&body, &asks, &opts, &steps, cx, |on, asks, own, cx| {
                 let edges: Vec<EdgeId> = asks.iter().flat_map(|a| a.edges.clone()).collect();
-                seen.push((on.clone(), edges, own.edge_turns.clone()));
+                let ends = own.edge_extensions.clone();
+                seen.push((on.clone(), edges, own.edge_turns.clone(), ends));
                 crate::insert::blend_as(on, asks, own, cx)
             });
             let what = format!("wall {wall}, end {end:?}");
-            let [(_, first, before), (on, second, after)] = seen.as_slice() else {
+            let [(_, first, before, _), (on, second, after, ends)] = seen.as_slice() else {
                 panic!("{what}: {} turns", seen.len());
             };
             assert_eq!((first, before), (&vec![top], &tops), "{what}");
@@ -885,6 +896,12 @@ mod tests {
                 ..rule
             };
             assert_eq!(after, &vec![want], "{what}");
+            // and the foot's choice of what closes its ends, at both of them (row PF9455)
+            let own = on.edge(*now).unwrap();
+            for v in [own.start().id(), own.end().id()] {
+                let own = extension_at(opts.surface_extension, ends, *now, v);
+                assert_eq!(own, Some(SurfaceExtension::Follow), "{what}: {ends:?}");
+            }
         }
     }
 }
