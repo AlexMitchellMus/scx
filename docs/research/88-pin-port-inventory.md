@@ -171433,3 +171433,11 @@ stood there, up to 4e-3 mm off either ruling at radius 4, clean at Full, without
 - Still refused by name, as on main: a bore leaning by 1e-13 to 0.05, by either sign, two bores in the bevel, a bore that crosses the bevel's end, one whose floor the bevel cuts, a boss, a second solid in the body, spline faces with promotion on or off, and a stop that leaves a width of 1e-7 or 1e-9 at the edge.
 - Not touched: two bores that overlap, whose web is lifted over the top (PF9669, 10 rows, the same on main and in solidcore); a ball touched in one point, which cannot be closed from there.
 - Tests: scx-offset `direct/vanish.rs`, four, and three beside the plan. sampled: none. retries: none. slow-downs: none; the corners of the bevel are looked at only where no recess was found on its edges.
+
+## PF10129 as built (12-27): a sketch cubic that crosses itself in a small loop (PR #745, issue #738)
+
+- **Before:** a cubic that turns a half turn or more is cut in two, and what lies near the cut is given to the joint of the halves. A small loop there was not seen: the outline was taken, and `extrude` made a solid whose wall runs through itself, or folds back on itself where the loop is thin and long.
+- **Now** (`scx_planar::own_crossing`): the whole cubic is asked for its own crossing before it is cut. There is at most one, in closed form. Whether it lies on the curve is read from exact signs, and the loop is measured where it is furthest from the crossing. Further than the resolution: `Touching`, the segment named twice, as for a large loop.
+- Checked on 51,840 curves, 0.001 to 1,000,000 mm in size, up to 1,000,000 mm off, turned, in both directions, against exact fractions. No loop past the resolution is let through but on a curve whose two ends are one point to the resolution, and no curve that main takes is refused unless it crosses itself. Of 77 plates with an overlong side main takes 62; now none.
+- As before: a small loop that comes as two cubics meeting in it, or as a curve of degree 4 and more (PF10141), and an end that stops short of its own curve by less than the resolution.
+- Tests: `tests/own_crossing.rs`. sampled: none. retries: none. slow-downs: some twenty exact products for a cubic that turns a half turn or more, not measured.
