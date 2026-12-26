@@ -25,6 +25,7 @@ use scx_surface::Surface;
 
 use super::beside::{has_seam, one_surface};
 use super::slit::Ring;
+use super::spline_outside::ball_like;
 use super::{Lifted, Work, co, poles};
 use crate::ShellRole;
 use crate::assemble::{Assembler, FaceIn, Result, reversed};
@@ -162,9 +163,9 @@ impl Assembler<'_> {
         out
     }
 
-    /// Whether face `f`, number `fi`, is on a sphere with one rim, its side not settled yet.
+    /// Whether face `f`, number `fi`, is on a ball ([`ball_like`]) with one rim, its side not settled yet.
     fn capped(&self, fi: usize, f: &FaceIn) -> bool {
-        matches!(f.surface, Surface::Sphere(_))
+        ball_like(&f.surface)
             && f.loops.len() == 1
             && self.sided(f)
             && !self.neighbours.settled(fi)

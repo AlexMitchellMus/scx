@@ -6,7 +6,7 @@
 //! settles the side, a face turned over with its shell has a note that says so. A point at no pole bounds
 //! nothing. Every volume is a closed form, or a figure integrated on its own.
 
-use std::f64::consts::{FRAC_1_SQRT_2, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
 use std::fmt::Write as _;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -2571,52 +2571,6 @@ fn many_hollows_in_a_flat_a_hair_off_are_hollows() {
     )]);
 }
 
-/// A ball written as a rational spline, its poles on the net's axis, cut flat at z = 3 across
-/// that axis: the ball less its cap, as on a sphere. With the axis along the cut the spline still
-/// comes in as the cap, which this does not hold.
-#[test]
-fn a_ball_on_a_spline_cut_across_its_axis_is_the_ball_less_the_cap() {
-    let half = [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    let square = [
-        (1.0, 0.0),
-        (1.0, 1.0),
-        (0.0, 1.0),
-        (-1.0, 1.0),
-        (-1.0, 0.0),
-        (-1.0, -1.0),
-        (0.0, -1.0),
-        (1.0, -1.0),
-        (1.0, 0.0),
-    ];
-    let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
-    let mut cases = Vec::new();
-    let mut rows = Vec::new();
-    for (i, (c, s)) in square.into_iter().enumerate() {
-        let at = |(r, h): (f64, f64)| ((ACROSS * c + UP.cross(ACROSS) * s) * r + UP * h) * 5.0;
-        let row = half.into_iter().enumerate();
-        rows.push(row.map(|(j, q)| (at(q), weight(i) * weight(j))).collect());
-    }
-    for off in [0.0, 1e-5] {
-        let mut p = Part::new();
-        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
-        let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
-        let ball = p.net(&rows, [round, ("(3,2,3)", "(0.,1.,2.)")]);
-        let b = p.marked(rim, false, true);
-        p.face(&[b], ball, true);
-        let plane = p.plane(UP * (3.0 + off), UP, ACROSS);
-        let b = p.marked(rim, true, true);
-        p.face(&[b], plane, true);
-        let volume = 448.0 * PI / 3.0 + 16.0 * PI * off;
-        cases.push((
-            format!("off {off:?}"),
-            p.file(1e-5),
-            volume,
-            millionth(volume),
-        ));
-    }
-    all_sound(cases);
-}
-
 /// The same two turns can bring the body in right: a ball cut flat with its sense wrong, and its
 /// flat's sense and loop both wrong, is the ball less the cap. The note stands, the file
 /// contradicts itself, but the body has no finding, which would keep a right part from use.
@@ -2863,5 +2817,155 @@ fn a_ball_on_a_wall_turned_over_is_written_and_read_back() {
         let b = try_read(&face_turned(&text_of, 1, (true, true))).unwrap();
         let written = text(&b.body);
         assert_eq!(fault(&written, want, millionth(want)), None, "{what}");
+    }
+}
+
+/// A ball of radius 5 as a rational spline about `z` from `x`, its poles on `z`, closed round its
+/// first parameter or, `swapped`, its second.
+fn spline_ball(p: &mut Part, (z, x): (Vec3, Vec3), swapped: bool) -> u32 {
+    let half = [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let square = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+    let at = |(c, s): (f64, f64), (r, h): (f64, f64)| ((x * c + z.cross(x) * s) * r + z * h) * 5.0;
+    let net = |i: usize, j: usize| (at(square[i], half[j]), weight(i) * weight(j));
+    let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
+    let along = ("(3,2,3)", "(0.,1.,2.)");
+    if swapped {
+        let rows: Vec<Vec<_>> = (0..5)
+            .map(|j| (0..9).map(|i| net(i, j)).collect())
+            .collect();
+        p.net(&rows, [along, round])
+    } else {
+        let rows: Vec<Vec<_>> = (0..9)
+            .map(|i| (0..5).map(|j| net(i, j)).collect())
+            .collect();
+        p.net(&rows, [round, along])
+    }
+}
+
+/// The ball of [`spline_ball`] cut flat `h` above its middle, the flat `off` past the rim.
+fn spline_ball_cut(axes: (Vec3, Vec3), swapped: bool, h: f64, off: f64) -> String {
+    let mut p = Part::new();
+    let rim = p.circle(UP * h, UP, ACROSS, (25.0 - h * h).sqrt());
+    let ball = spline_ball(&mut p, axes, swapped);
+    let b = p.marked(rim, false, true);
+    p.face(&[b], ball, !swapped);
+    let plane = p.plane(UP * (h + off), UP, ACROSS);
+    let b = p.marked(rim, true, true);
+    p.face(&[b], plane, true);
+    p.file(1e-5)
+}
+
+/// The spline's axes with its poles square to the cut, across it and in between, its start on
+/// either side of the rim, across it and clear of it.
+fn spline_axes() -> Vec<(String, (Vec3, Vec3))> {
+    let mut out = Vec::new();
+    for lean in [0.0, 0.3, 0.7, 0.93, 1.2, FRAC_PI_2] {
+        for turn in [0.0, 0.4, FRAC_PI_2, PI, 4.0] {
+            let (s, c) = fmath::sin_cos(lean);
+            let z = ACROSS * s + UP * c;
+            let (e, f) = (ACROSS * c - UP * s, Vec3::new(0.0, 1.0, 0.0));
+            let (s, c) = fmath::sin_cos(turn);
+            out.push((
+                format!("lean {lean:.2}, turn {turn:.2}"),
+                (z, e * c + f * s),
+            ));
+        }
+    }
+    out
+}
+
+/// A ball written as a rational spline is cut as the sphere is, whichever way the line through its
+/// poles lies to the cut and wherever the spline starts round it. Along the cut it came in as the
+/// cap, 54.454 for 469.145, closed and with no finding.
+#[test]
+fn a_ball_on_a_spline_is_the_ball_less_the_cap_wherever_its_poles_are() {
+    let mut cases = Vec::new();
+    for (what, axes) in spline_axes() {
+        for swapped in [false, true] {
+            for (h, off) in [(-3.0, 0.0), (1.0, 0.0), (3.0, 0.0), (3.0, 1e-5), (4.9, 0.0)] {
+                let volume = 500.0 * PI / 3.0 - cap(5.0, 5.0 - h);
+                cases.push((
+                    format!("{what}, swapped {swapped}, h {h}, off {off}"),
+                    spline_ball_cut(axes, swapped, h, off),
+                    volume,
+                    millionth(volume) + 16.0 * PI * off,
+                ));
+            }
+        }
+    }
+    all_sound(cases);
+}
+
+/// A flat or a ball written with one mistake reads on the spline as it does on the sphere.
+#[test]
+fn a_mistake_beside_a_ball_on_a_spline_reads_as_beside_a_sphere() {
+    let axes = (ACROSS, UP);
+    for swapped in [false, true] {
+        for k in [0, 1] {
+            for how in [(true, false), (false, true), (true, true)] {
+                let what = format!("swapped {swapped}, face {k}, {how:?}");
+                let spline = spline_ball_cut(axes, swapped, 3.0, 0.0);
+                let [a, b] = [cut_ball(axes, 0.0, 1e-5, true), spline]
+                    .map(|t| volume_of(&face_turned(&t, k, how)).ok());
+                match (a, b) {
+                    (Some(a), Some(b)) => assert!((a - b).abs() < millionth(a), "{what}: {a}, {b}"),
+                    (a, b) => assert_eq!(a, b, "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// A ball on a spline written and read back is the same body.
+#[test]
+fn a_ball_on_a_spline_is_written_and_read_back() {
+    let volume = 500.0 * PI / 3.0 - cap(5.0, 2.0);
+    for swapped in [false, true] {
+        let b = try_read(&spline_ball_cut((ACROSS, UP), swapped, 3.0, 0.0)).unwrap();
+        let written = text(&b.body);
+        assert_eq!(
+            fault(&written, volume, millionth(volume)),
+            None,
+            "{swapped}"
+        );
+    }
+}
+
+/// A ball on a spline and an exact ball that meet, no other face beside them: joined, or the lens
+/// in both. Nothing proves that the two cross, so the joined ones are refused by name; they came in
+/// as the lens or as one scooped out by the other.
+#[test]
+fn a_ball_on_a_spline_that_meets_a_ball_is_never_the_wrong_side() {
+    for (what, axes) in spline_axes() {
+        for joined in [true, false] {
+            let mut p = Part::new();
+            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let ball = spline_ball(&mut p, axes, false);
+            let b = p.marked(rim, !joined, true);
+            p.face(&[b], ball, true);
+            let a = p.axes(UP * 6.0, ACROSS, UP);
+            let upper = p.add(&format!("SPHERICAL_SURFACE('',#{a},5.)"));
+            let b = p.marked(rim, joined, true);
+            p.face(&[b], upper, true);
+            let text = p.file(1e-5);
+            if joined {
+                let e = volume_of(&text).expect_err(&what);
+                assert!(e.contains("step_waits_seamless"), "{what}: {e}");
+            } else {
+                let lens = 2.0 * cap(5.0, 2.0);
+                assert_eq!(fault(&text, lens, millionth(lens)), None, "{what}");
+            }
+        }
     }
 }

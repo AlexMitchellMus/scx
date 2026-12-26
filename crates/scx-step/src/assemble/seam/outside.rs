@@ -44,6 +44,7 @@ use scx_surface::{Sphere, Surface};
 
 use super::about::{Blocked, Perpendicular, Piece, Sweep, sweep};
 use super::beside::{Seen, has_seam};
+use super::spline_outside::ball_like;
 use super::{Lifted, TURN, Work, meridian, poles, revolution};
 use crate::ShellRole;
 use crate::assemble::{Assembler, Result, reversed};
@@ -454,7 +455,7 @@ impl Assembler<'_> {
     /// guess, for one turned over as a whole, sense and loops, is right in itself and still runs
     /// the rim the wrong way.
     ///
-    /// On a sphere every rim is asked so, whichever way it runs and wherever the poles are: a rim
+    /// On a sphere, or a spline closed at two poles, every rim is asked so, whichever way it runs and wherever the poles are: a rim
     /// round a pole has one on each side, and which of its sides holds none depends on the frame.
     /// On a revolution closed at both poles only a face that says it is the outside of its rim
     /// (which runs clockwise about the outward normal) is.
@@ -507,7 +508,7 @@ impl Assembler<'_> {
             [true, false, _] => return Ok(Some(false)),
             // On a sphere they may say both; a revolution's rim that one says is right stays.
             [true, true, _] => {
-                return Ok((!matches!(f.surface, Surface::Sphere(_))).then_some(false));
+                return Ok((!ball_like(&f.surface)).then_some(false));
             }
             [false, false, flat] => flat,
         };
@@ -559,7 +560,7 @@ impl Assembler<'_> {
             return None;
         };
         let surface = &f.surface;
-        let sphere = matches!(surface, Surface::Sphere(_));
+        let sphere = ball_like(surface);
         if !(sphere || revolution(surface).is_some())
             || self.neighbours.settled(fi)
             || self.narrower_lune(f.entity)

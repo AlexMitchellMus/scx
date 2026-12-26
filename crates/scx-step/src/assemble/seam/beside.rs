@@ -24,6 +24,7 @@ use super::apple::Spindle;
 use super::folded::rounding;
 use super::borne::Trust;
 use super::outside::same_sphere;
+use super::spline_outside::{ball_like, closed_spline};
 use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
@@ -56,6 +57,9 @@ pub(in crate::assemble) struct Neighbours {
     bands: Bands,
     /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`]).
     open: BTreeSet<usize>,
+    /// The faces whose side only a spline ball bears on, which tells nothing
+    /// ([`Assembler::untold`]).
+    untold: BTreeSet<usize>,
     /// What the faces beside them say of those that tell others ([`Assembler::standings`]).
     pub(super) trust: Trust,
 }
@@ -91,6 +95,7 @@ impl Neighbours {
             settled: BTreeSet::new(),
             bands,
             open: BTreeSet::new(),
+            untold: BTreeSet::new(),
             trust: Trust::default(),
         };
         out.agree = out.runs_of_kin(reach);
@@ -129,6 +134,12 @@ impl Neighbours {
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
     pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
+    }
+
+    /// Whether face `fi` may be the outside of its loops though nothing proves it
+    /// ([`Assembler::untold`]): it is not to be turned over.
+    pub(in crate::assemble) fn is_untold(&self, fi: usize) -> bool {
+        self.untold.contains(&fi)
     }
 
     /// Whether every edge of `rim` that bounds face `gi` is one of two rims of it proved right.
@@ -286,10 +297,11 @@ impl<'a> Rounded<'a> {
     }
 }
 
-/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, or the part
-/// `spindle` of a spindle torus ([`Spindle::closed`]).
+/// Whether `surface` is closed all round or may be: a sphere, a torus, a revolution, a
+/// spline with two poles, or the part `spindle` of a spindle torus ([`Spindle::closed`]).
 fn whole(surface: &Surface, spindle: Option<&Spindle>, reach: f64) -> bool {
-    matches!(surface, Surface::Sphere(_) | Surface::Torus(_))
+    matches!(surface, Surface::Torus(_))
+        || ball_like(surface)
         || revolution(surface).is_some()
         || spindle.is_some_and(|s| s.closed(reach))
 }
@@ -412,10 +424,7 @@ impl Assembler<'_> {
         for (fi, wrong) in told {
             self.contest(fi);
             turned |= wrong && self.turn_rim(fi);
-            if matches!(
-                self.faces.get(fi).map(|f| &f.surface),
-                Some(Surface::Sphere(_))
-            ) {
+            if self.faces.get(fi).is_some_and(|f| ball_like(&f.surface)) {
                 settled.insert(fi);
             }
         }
@@ -426,6 +435,7 @@ impl Assembler<'_> {
             self.neighbours.trust = trust;
         }
         self.neighbours.settled = settled;
+        self.neighbours.untold = self.untold(work)?;
         self.neighbours.open = open;
         Ok(())
     }
@@ -434,6 +444,43 @@ impl Assembler<'_> {
     fn may_be_whole(&self, f: &FaceIn) -> bool {
         let spindle = self.spindles.get(&f.entity);
         whole(&f.surface, spindle, self.allowance())
+    }
+
+    /// The faces on balls, one of the two at a rim on a spline, that every face beside them agrees
+    /// with and none proves right or wrong. Two exact balls that meet are proved to cross
+    /// ([`Self::cross_soundly`]); a spline's normals are not asked. Turned over for running
+    /// clockwise, such a face came in as the cap in its rim: two balls joined read as one scooped
+    /// out by the other, or as the lens in both.
+    fn untold(&self, work: &mut Work<'_>) -> Result<BTreeSet<usize>> {
+        let mut out = BTreeSet::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            if !ball_like(&f.surface) || self.neighbours.settled(fi) {
+                continue;
+            }
+            let mut beside = BTreeMap::new();
+            for l in &f.loops {
+                beside.extend(self.neighbours.beside(fi, l));
+            }
+            let on_spline = |gi: &usize| {
+                let g = self.neighbours.face(*gi);
+                g.is_some_and(|g| closed_spline(&g.surface))
+            };
+            if beside.is_empty()
+                || beside.values().any(|&against| !against)
+                || !(closed_spline(&f.surface) || beside.keys().any(on_spline))
+            {
+                continue;
+            }
+            let rim: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
+            let mut told = false;
+            for &gi in beside.keys() {
+                told = told || self.runs_right(gi, &rim, work)?.is_some();
+            }
+            if !told {
+                out.insert(fi);
+            }
+        }
+        Ok(out)
     }
 
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that

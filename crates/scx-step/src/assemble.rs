@@ -2474,8 +2474,12 @@ impl<'a> Assembler<'a> {
             {
                 // A sphere's face whose side is settled has its loops right: it is the outside of
                 // them, and no seam was found for it. Turned over it would be laid over the faces
-                // beside it. One the seam pass turned over contradicts itself.
-                if self.neighbours.settled(fi) || self.turned_over.contains(&fi) {
+                // beside it. So it might where nothing proves the side. One the seam pass turned
+                // over contradicts itself.
+                if self.neighbours.settled(fi)
+                    || self.neighbours.is_untold(fi)
+                    || self.turned_over.contains(&fi)
+                {
                     return Err(BuildError::Pending {
                         entity: f.entity,
                         waits: Waits::Seamless,

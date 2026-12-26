@@ -56,6 +56,7 @@ use about::{
 };
 
 use outside::Outside;
+use spline_outside::OnSpline;
 
 pub(super) use beside::Neighbours;
 
@@ -73,6 +74,7 @@ mod outside;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod spline_outside;
 mod tips;
 mod told;
 
@@ -1645,6 +1647,19 @@ impl Assembler<'_> {
                         return wait(Waits::Seamless);
                     };
                     return self.add_seam(fi, entity, seam);
+                }
+                // One on a spline closed at two poles: the spline's own seam, clear of the loops.
+                match self.spline_outside(&surface, fi, &nat, &lifted, work)? {
+                    OnSpline::Outside(outside) => {
+                        let (started, seam) = *outside;
+                        if let Some(f) = self.faces.get_mut(fi) {
+                            f.surface = started;
+                            f.given.clear();
+                        }
+                        return self.add_seam(fi, entity, seam);
+                    }
+                    OnSpline::NoRoom => return wait(Waits::Seamless),
+                    OnSpline::AsRead => {}
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
