@@ -174762,3 +174762,33 @@ Each repair is the author's commit, with ours after it where named.
 - 60,000 lines on 400 tubes with one to three bent joins (1e-3 to 2 degrees) within 2,000 tolerances of the seam on each side: 1,433 from undecided to right, none to wrong; units 49.7 M and 53.2 M. With the proof switched off 74 of them turn wrong.
 - Not taken: leaving the check out. It keeps back wrong answers of the search beside creases, poles and on tori: 56 undecided lines of the table turned wrong without it in every certified call, 20 of 8,000 more over a seam without it over parts, 8 of those with the feet held on every net.
 - Tests: scx-surface `over_seam_runs.rs`. sampled: none new. retries: none. slow-downs: a second check and the proof of its run, only for a curve that was refused before.
+
+## PF9669 as built (12-26): the tip of a web ends on the face its walls end on
+
+- The block 10 x 10 x 4 with bores of radius 1 about (8.9, 5) and (8.9, 5.5), its edge over x = 10 chamfered 0.25 and the bevel moved out to 0.13, 0.11 or 0.105: the web between the bores stood
+  over the top, 0.022 high at 0.11, with 9 faces for 10, too much by 7.0e-9, 1.48e-5 and 2.86e-5 mm3 and no word. So too by `replace_faces`, by the face offset and by `scx-local`'s own move.
+- Cause: the replacement slides the corner of the bevel and the two walls along the walls' common edge to the bevel's new plane. At a width of 0.1318 that edge passes the plane of the top. Nothing
+  looks there: the loops are sound and no two faces cross.
+- Rule, `scx-local` `web_tip.rs`, read on every local move, replacement and face offset after the plain edit: a corner of three faces that goes from one side of a fourth's plane to the other,
+  where one of the three lay wholly on the first side beside the fourth, and each of the other two ends on the fourth as well (or its other piece on the same surface does), or lies on the first
+  one's outline between two edges with it. The tip is cut off there by a block that stands on the plane; the other way about (two bosses, a groove down through the floor) it is filled. The new
+  piece is named after the face. Any of the faces may be the one that moved.
+- Refused by name (`MoveRefusal::WebOver`): a tip higher than the zone whose piece of the face would lie within two zones of the bevel, for the crossings on the piece's two sides, each known to the
+  zone, are not told apart (at 1.05 zones the Boolean dropped one, and the body failed the Full check). Main gave a body there with the tip on it and no word. So too where the tip runs on into another
+  face or the block meets one: no case in the table reaches that.
+- A tip up to the zone high is left, with no word: the plane holds it at the resolution. A later move that brings it out farther cuts it.
+- The block goes 1024 zones round the tip at least: with 64 the Boolean lost its crossings with arcs of radius 100.
+- No tip: a corner of a piece of the same flat. A split flat with one piece moved has a step there, and its corners go over the other piece's plane by right (`offset_step_walls`, and the cap split
+  by a recess, hold it).
+- Back again: the piece of the top closes to its far corner, where the bevel then meets the two walls. `passes::closes_at` read faces bounded by lines only; it now reads a plane face with arcs for
+  sides that run from the moved plane to one far corner. On nets, and by `replace_faces`, it is refused (`GapDoesNotClose`), as closing such a piece was before.
+- Table, 6,774 sequences of one to three moves: 0 wrong bodies, 0 that fail the Full check. Main had one or more in 3,584 of 6,310 of them (939 of 2,630 without the rows of thin tips). Two bores (radii 0.6,
+  1, 1.7, rims 0.06 to 0.14 from the edge, 0.2 to 1.2 apart), three, a slot with four, a bore and a slot, a bore through the end, square pockets, leaning and blind bores, two bosses; ratios 0.3 to 4,
+  turned, 1e3 and 1e5 off, 10 and 100 times larger, nets with promotion on and off, both proof modes; against an integral over the web and the chamfer made at once. Bodies 1000 times larger fail
+  the Full check before any move and are not counted.
+- The limit goes with the document's zone: at 45 degrees moves up to 2.80 zones past the tip are refused and those from 2.86 on build, the same 1e3 and 1e5 off, 10 and 100 times larger, on nets, and at
+  resolutions of 1e-4 and 1e-6. The volume of a tip that small is below what the integral tells.
+- **Not cured:** the top lowered past the tip leaves two faces of the top. Raised again with both picked it is refused; with one picked the other stays where it is. And a bevel moved out past the near end of one of two bores is refused as before (`GapDoesNotClose`).
+- pin (0b976da3bc): the same wrong bodies as scx had at the four widths run (0.2 right; 0.13, 0.11, 0.105 wrong); no route to port.
+- sampled: none new. retries: none. slow-downs: every edit reads its corners against the planes beside them, one Boolean for a tip: the bevel moved to 0.11 takes 20.9 M instructions for 9.5 M (the wrong body), moved to 0.2 9.6 M for 9.3 M; debug builds of the tests' kind.
+- Tests: scx-offset `direct/web.rs`, two.
