@@ -108,12 +108,6 @@ impl Factor {
         self.same && other.same
     }
 
-    /// Of a number without a unit.
-    pub const ONE: Self = Self {
-        by: 1.0,
-        same: true,
-    };
-
     /// A factor the caller gives, which is what it is.
     fn given(by: f64) -> Self {
         Self {
@@ -409,7 +403,39 @@ pub(crate) fn order(a: &str, b: &str) -> Option<Ordering> {
 pub(crate) fn half_unit(text: &str, factor: Factor) -> Option<f64> {
     let (_, last) = decimal(text)?;
     let half: f64 = format!("5e{}", last.checked_sub(1)?).parse().ok()?;
-    Some(half * factor.by)
+    // Without a bound it would let everything pass.
+    Some(half * factor.by).filter(|x| x.is_finite())
+}
+
+/// The numbers of a direction, whose size says nothing, and half a unit of the finest digit any of
+/// them has; `None` where one is no number, or is not 0 and too small for a double.
+///
+/// Numbers all very large or very small are taken by a power of ten that they have in common: a
+/// double holds fewer digits of the smallest, and the squares of others are 0 or infinite.
+pub(crate) fn of_direction(texts: [&str; 3]) -> Option<([f64; 3], f64)> {
+    let (mut first, mut finest) = (None, i64::MAX);
+    for text in texts {
+        exact(text)?;
+        let (digits, last) = decimal(text.trim_start_matches('-'))?;
+        finest = finest.min(last);
+        if !is_zero(text) {
+            first = first.max(Some(last.checked_add(i64::try_from(digits.len()).ok()?)?));
+        }
+    }
+    let common = first.filter(|p| p.abs() > 100).unwrap_or(0);
+    let mut out = [0.0; 3];
+    for (x, text) in out.iter_mut().zip(texts) {
+        if is_zero(text) {
+            *x = number(text)?;
+        } else {
+            let (digits, power) = text.split_once(['e', 'E']).unwrap_or((text, "0"));
+            let power = power.parse::<i64>().ok()?.checked_sub(common)?;
+            *x = number(&format!("{digits}e{power}"))?;
+        }
+    }
+    let half = finest.checked_sub(common)?.checked_sub(1)?;
+    let half = format!("5e{half}").parse::<f64>().ok()?;
+    half.is_finite().then_some((out, half))
 }
 
 /// Whether the number `text` writes is 0 itself, not one that a double rounds to 0.
@@ -554,6 +580,31 @@ mod tests {
             assert_eq!(order(a, b), Some(want), "{a} {b}");
             assert_eq!(order(b, a), Some(want.reverse()), "{b} {a}");
         }
+    }
+
+    /// A direction is the same however large it is written, with as many digits.
+    #[test]
+    fn a_direction_has_no_size() {
+        let at = |x: &str| {
+            let each = ["0.6000", "-0.0000", "0.8000"].map(|t| format!("{t}{x}"));
+            let none = ([f64::NAN; 3], f64::NAN);
+            let (v, half) = of_direction([&each[0], &each[1], &each[2]]).unwrap_or(none);
+            assert_eq!(v[1], 0.0);
+            (v[0] / v[2], half / v[2])
+        };
+        for x in [
+            "", "e-99", "e99", "e-162", "e-200", "E+200", "e307", "e-319",
+        ] {
+            let (ratio, half) = at(x);
+            assert!((ratio - 0.75).abs() < 1e-15, "{x} {ratio}");
+            assert!((half / 6.25e-5 - 1.0).abs() < 1e-14, "{x} {half}");
+        }
+        // Not taken by another power of ten than they are written with, if they need not be.
+        let own = of_direction(["0.1", "0.2", "0.3"]);
+        assert_eq!(own, Some(([0.1, 0.2, 0.3], 0.05)));
+        assert_eq!(of_direction(["1e400", "0", "1"]), None);
+        assert_eq!(of_direction(["1e-400", "0", "1"]), None);
+        assert_eq!(half_unit("0e400", Factor::given(1.0)), None);
     }
 
     /// What is not 0 does not become 0, and a 0 stays one.

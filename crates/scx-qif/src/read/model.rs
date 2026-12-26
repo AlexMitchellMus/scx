@@ -133,7 +133,8 @@ pub struct ModelBody {
 /// cannot be compared, as a circle with a spline, is named and the target is not read. Where only
 /// the digits written or the rounding of doubles leave open whether it is, by no more than
 /// 0.05 mm, the target is read and that is named; so it is for the sweep of a ball without loops.
-/// The digits of one number explain nothing about another: 0.01 is not 0 written to two decimals.
+/// The digits explain each number by itself, by the finest digit written among those stated
+/// together: 0.01 is not 0 written to two decimals.
 ///
 /// A target with a place of its own is read as a frame and sizes, whose ends, corners or centre
 /// are where the document has them to 1e-5 mm; one that no frame of doubles holds is named and not

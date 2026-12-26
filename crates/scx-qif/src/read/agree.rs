@@ -3,9 +3,11 @@
 //!
 //! Three things bear on that and are kept apart. The *allowance* is how far the two may differ and
 //! still be one: an accuracy on record, a body's resolution. How well their difference is known in
-//! doubles is the width of an [`Ivl`]. And what the *digits* written leave open is each number's
-//! own: it may be off by half a unit of its last digit, and no other number can make up for one
-//! that is off by more. An [`Off`] is a difference, whole and with the most the digits explain
+//! doubles is the width of an [`Ivl`]. And what the *digits* written leave open is taken off number
+//! by number: each may be off by half a unit of a last digit, and no other number can make up for
+//! one that is off by more. That digit is the finest one written among the numbers stated
+//! together, such as those of a centre and its diameter, so a coarse number beside a fine one is
+//! held to more than it says by itself. An [`Off`] is a difference, whole and with the most the digits explain
 //! taken off number by number. Neither makes an allowance larger. A difference that is within
 //! the allowance with all its rounding is [`Fit::Same`]; one whose rest is beyond it is
 //! [`Fit::Not`]; and what lies between the document leaves open, which is [`Fit::Open`] and is
@@ -76,13 +78,14 @@ impl Off {
     }
 
     /// Of a direction, as the way a point at the distance 1 goes: `a`, whose three numbers may
-    /// each be `digits` off, and `b`, either way round.
+    /// each be `digits` off, and `b`, either way round. Both have the length 1, what is left as
+    /// well: that is the chord to the nearest direction the digits allow, not its sine.
     pub fn turn(a: V3, b: V3, digits: f64) -> Self {
         let (x, y) = (unit_known(a), unit_known(b));
         let less = size(moved(x, y, Ivl::from(-1.0)));
         Self {
             whole: less.pointwise_min(size(moved(x, y, Ivl::from(1.0)))),
-            left: left_along(x, b, digits),
+            left: chord(least_sine(x, b, digits)),
         }
     }
 
@@ -133,26 +136,71 @@ fn short(x: Ivl, digits: f64) -> Ivl {
 }
 
 /// The least that is left of `d` less any multiple of the unit vector `way`, where each number may
-/// be `digits` off. What is left is a convex function of the multiple, so thirds find its least.
+/// be `digits` off. What is left is a convex function of the multiple.
 fn left_along(d: I3, way: V3, digits: f64) -> Ivl {
     let mid = d.map(Ivl::mid);
-    let at = |s: f64| -> f64 {
-        let each = mid.iter().zip(way);
-        let left = each.map(|(x, w)| ((x - s * w).abs() - digits).max(0.0));
-        left.map(|x| x * x).sum()
+    let far = mid.iter().fold(2.0 * digits, |m, x: &f64| m + x.abs());
+    let s = lowest([-far, far], |s| left_at(mid, way, s, digits));
+    let there = moved(d, way.map(Ivl::from), Ivl::from(-s));
+    size(there.map(|x| short(x, digits)))
+}
+
+/// The sine of the least angle between `b`, either way round, and a vector each of whose numbers is
+/// at most `digits` off from that of `a`; 1 where none is less than square to it. Both have the
+/// length 1.
+///
+/// The sine is how near `b` comes to a multiple of such a vector. By the multiple `u` its numbers
+/// are `u digits` off, so how near that is is a convex function of `u`.
+fn least_sine(a: I3, b: V3, digits: f64) -> Ivl {
+    // The nearest multiple is no longer than 1, and no vector shorter than its greatest number.
+    let short_of = a.iter().fold(0.0_f64, |m, x| m.max(x.mig())) - digits;
+    if short_of <= 0.0 {
+        // The digits do not even say which way it goes.
+        return Ivl::from(0.0);
+    }
+    let mid = a.map(Ivl::mid);
+    let each = [1.0, -1.0].map(|way| {
+        let b = b.map(|x| way * x);
+        let u = lowest([0.0, round_up(1.0 / short_of)], |u| {
+            left_at(b, mid, u, u * digits)
+        });
+        let there = moved(unit_known(b), a, Ivl::from(-u));
+        size(there.map(|x| short(x, u * digits)))
+    });
+    let [x, y] = each;
+    x.pointwise_min(y).pointwise_min(Ivl::from(1.0))
+}
+
+/// The chord of the angle, at most a right one, that has this sine.
+fn chord(sine: Ivl) -> Ivl {
+    let one = Ivl::from(1.0);
+    let cosine = |s: f64| {
+        let square = one - Ivl::from(s).square();
+        Ivl::new(square.lo.max(0.0), square.hi.max(0.0)).sqrt()
     };
-    let mut hi = mid.iter().fold(2.0 * digits, |m, x: &f64| m + x.abs());
-    let mut lo = -hi;
+    // It grows with the sine, and this way no digit of a small one is lost.
+    let of = |s: f64| Ivl::from(s) * (Ivl::from(2.0) / (one + cosine(s))).sqrt();
+    Ivl::new(of(sine.lo.max(0.0)).lo.max(0.0), of(sine.hi).hi)
+}
+
+/// The square of what is left of `d` less `s` times `way`, each number by `digits`.
+fn left_at(d: V3, way: V3, s: f64, digits: f64) -> f64 {
+    let each = d.iter().zip(way);
+    let left = each.map(|(x, w)| ((x - s * w).abs() - digits).max(0.0));
+    left.map(|x| x * x).sum()
+}
+
+/// Where in `lo` to `hi` the convex function `of` is least, by thirds.
+fn lowest([mut lo, mut hi]: [f64; 2], of: impl Fn(f64) -> f64) -> f64 {
     for _ in 0..96 {
         let third = (hi - lo) / 3.0;
-        if at(lo + third) <= at(hi - third) {
+        if of(lo + third) <= of(hi - third) {
             hi -= third;
         } else {
             lo += third;
         }
     }
-    let there = moved(d, way.map(Ivl::from), Ivl::from(-0.5 * (lo + hi)));
-    size(there.map(|x| short(x, digits)))
+    0.5 * (lo + hi)
 }
 
 /// How the difference `off` stands to the allowance `allowed`, mm. Nothing is the same or open
@@ -264,11 +312,32 @@ mod tests {
     }
 
     #[test]
+    fn digits_turn_a_direction_as_far_as_they_go() {
+        let z = [0.0, 0.0, 1.0];
+        let left = |v: V3, digits: f64| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            Off::turn(v.map(|x| x / l), z, digits / l).least()
+        };
+        // To (0.1, 0, 1.1) at the most, and to the like for the other way round.
+        let angle = scx_num::fmath::atan2(0.1, 1.1);
+        let want = 2.0 * scx_num::fmath::sin_cos(0.5 * angle).0;
+        for v in [[0.2, 0.0, 1.0], [0.0, -0.2, -1.0]] {
+            assert!((left(v, 0.1) - want).abs() < 1e-12, "{v:?}");
+        }
+        assert_eq!(left([0.05, 0.0, 1.0], 0.05), 0.0);
+        // Square to it, whatever its sine would say.
+        assert!((left([1.0, 0.0, 0.0], 0.0) - 2.0_f64.sqrt()).abs() < 1e-6);
+        assert_eq!(left([1.0, 0.0, 0.0], 1.0), 0.0);
+    }
+
+    #[test]
     fn a_turn_moves_a_rim_by_its_chord() {
         for (degrees, chord) in [(0.0, 0.0), (55.0_f64, 0.055_410), (125.0, 0.055_410)] {
             let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
             let off = Off::turn([s, 0.0, c], [0.0, 0.0, 1.0], 0.0) * 0.06;
             assert!((off.most() - chord).abs() < 1e-6, "{degrees}");
+            // With no digit to explain it that is what is left.
+            assert!((off.least() - off.most()).abs() < 1e-14, "{degrees}");
         }
     }
 

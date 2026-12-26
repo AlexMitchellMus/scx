@@ -83,7 +83,8 @@ pub(super) fn fit<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>, edges: &[On<'_>])
 }
 
 /// How far each number of a place may be from the one it was rounded from, mm: they are as fine as
-/// the finest of them, for `40` beside `40.04` is no number of two digits.
+/// the finest of them, for `40` beside `40.04` is no number of two digits. One that was indeed
+/// written with fewer is held to more than it says, and may be refused for it.
 fn finest<'t, 'a>(d: &Document<'t, 'a>, e: At<'t, 'a>, places: [&'static str; 2]) -> R<f64> {
     let [a, b] = places;
     Ok(d.half_unit(need(e, a)?)?.min(d.half_unit(need(e, b)?)?))

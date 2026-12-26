@@ -9,7 +9,7 @@ use scx_step::{BuildError, SkipReason, StepError};
 
 use super::agree::known;
 use super::tree::{At, Work, id};
-use super::units::{Factor, Units, difference, exact, half_unit, scaled};
+use super::units::{Units, difference, exact, half_unit, of_direction, scaled};
 use crate::uuid::Uuid;
 
 /// Why something in a document is not read.
@@ -306,14 +306,25 @@ pub(super) fn dot(a: V3, b: V3) -> f64 {
 }
 
 /// How far each number of the unit vector along the direction `e` states may be from the one it was
-/// rounded from, by the digits written.
+/// rounded from, by the finest digit written.
 pub(super) fn direction_digits(e: At<'_, '_>) -> R<f64> {
-    let v = triple(e, exact)?;
-    let mut finest = f64::INFINITY;
-    for t in e.text().split_ascii_whitespace() {
-        finest = finest.min(half_unit(t, Factor::ONE).ok_or(Unread::Number)?);
+    // By `of_direction` no square here is lost.
+    let (v, finest) = written_direction(e)?;
+    let digits = finest / dot(v, v).sqrt();
+    if digits.is_finite() {
+        Ok(digits)
+    } else {
+        Err(Unread::Degenerate)
     }
-    Ok(finest / dot(v, v).sqrt())
+}
+
+fn written_direction(e: At<'_, '_>) -> R<(V3, f64)> {
+    let mut from = e.text().split_ascii_whitespace();
+    let (Some(x), Some(y), Some(z), None) = (from.next(), from.next(), from.next(), from.next())
+    else {
+        return Err(Unread::Number);
+    };
+    of_direction([x, y, z]).ok_or(Unread::Number)
 }
 
 fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {
@@ -330,7 +341,7 @@ fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {
 
 /// The direction `e` states, made a unit vector.
 pub(super) fn direction(e: At<'_, '_>) -> R<V3> {
-    unit(triple(e, exact)?).ok_or(Unread::Degenerate)
+    unit(written_direction(e)?.0).ok_or(Unread::Degenerate)
 }
 
 pub(super) fn unit(v: V3) -> Option<V3> {

@@ -235,8 +235,8 @@ fn a_target_far_away_is_held_to_the_same_accuracy() {
     }
 }
 
-/// What the digits written leave open is each number's own: a place that is another in one of them
-/// is not made the same by how few digits all have. What they do leave open is named.
+/// What the digits written leave open is taken off number by number: a place that is another in one
+/// of them is not made the same by how few digits all have. What they do leave open is named.
 #[test]
 fn few_digits_explain_no_other_number() {
     let with = |width: f64, from: &str, to: &str| {
@@ -302,6 +302,56 @@ fn a_circle_that_leans_is_measured_at_its_rim() {
     assert_eq!(with(0.06, o, d, 0.01), Ok(1));
     assert_eq!(with(0.06, y, 0.12, 0.01), Ok(1));
     assert_eq!(with(0.06, y, d, 0.01), not);
+}
+
+/// How large a normal is written says nothing: with few digits it leaves as much open as they do,
+/// in the ordinary range of doubles and at both ends of it, and with many the chord of its turn is
+/// what is left.
+#[test]
+fn a_normals_digits_are_those_of_its_direction() {
+    // A pin of this radius that leans, and a circle that is its lower rim but for the normal.
+    let with = |radius: f64, degrees: f64, normal: [&str; 3], power: &str| {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let pin = cylinder(&frame([0.0; 3], [s, 0.0, c], [0.0, 1.0, 0.0]), radius, 1.0);
+        let rim = edges(&pin, |p| (p[0] * s + p[2] * c).abs() < 1e-9);
+        let (text, _) = on_edge(&pin, rim[0]);
+        let normal = normal.map(|x| format!("{x}{power}")).join(" ");
+        let to = format!(
+            "<Circle><Diameter>{}</Diameter><CenterPoint>0 0 0</CenterPoint>\
+             <Normal>{normal}</Normal></Circle>",
+            2.0 * radius
+        );
+        let m = read(&swap(&text, CIRCLE, "Circle", &to));
+        (m.requirements.pmi.targets.len(), undecided(&m))
+    };
+    let why = vec![Unread::Undecided("Circle")];
+    for power in ["", "e-162", "e-200", "e-319", "e162", "e200", "e307"] {
+        let z = |x| [x, "0.0000", "1.0000"];
+        assert_eq!(with(0.06, 0.0, z("0.0000"), power), (1, vec![]), "{power}");
+        for x in ["0.5000", "0.1000", "0.0010"] {
+            let found = with(0.06, 0.0, z(x), power);
+            assert_eq!(found, (0, why.clone()), "{x} {power}");
+        }
+        // The rim leans by 0.0349, which one decimal leaves open and two do not.
+        let few = with(0.5, 2.0, ["0.0", "0.0", "1.0"], power);
+        assert_eq!(few, (1, why.clone()), "{power}");
+        let more = with(0.5, 2.0, ["0.00", "0.00", "1.00"], power);
+        assert_eq!(more, (0, why.clone()), "{power}");
+    }
+    // Between the sine, which would do, and the chord.
+    let fine = |radius, x| {
+        with(
+            radius,
+            0.0,
+            [x, "0.0000000000000000", "1.0000000000000000"],
+            "",
+        )
+    };
+    assert_eq!(fine(0.0001, "0.2000000000000000"), (1, vec![]));
+    assert_eq!(fine(0.0001, "0.2040000000000000"), (0, why.clone()));
+    assert_eq!(fine(0.0001, "0.2100000000000000"), (0, why.clone()));
+    assert_eq!(fine(0.06, "0.0003333333000000"), (1, vec![]));
+    assert_eq!(fine(0.06, "0.0003333333495000"), (0, why));
 }
 
 /// How far a spline is from the chord of its ends, and that from the stated line, have one
