@@ -2245,9 +2245,10 @@ fn held_direction(
     let face = Surface::Nurbs(Arc::new(net.clone()));
     let stop = Stop::new();
     let source = InverseSource::new(
-        (curve, over, None),
+        curve,
         &face,
         net,
+        (over, None),
         (1e-9, 1e-9),
         &Budget::unlimited(),
         &stop,

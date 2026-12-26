@@ -1250,7 +1250,12 @@ fn normal_at(
     stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
     let foot = foot_on(s, p, budget, stop)?.ok_or_else(defect)?;
-    s.normal(foot.at, [Approach::Above; 2])
+    natural_normal(s, foot.at)
+}
+
+/// The natural normal of `s` at `uv`.
+fn natural_normal(s: &Surface, uv: scx_num::vector2d::Point2) -> Result<Vec3, OffsetError> {
+    s.normal(uv, [Approach::Above; 2])
         .map(scx_num::vector3d::UnitVec3::as_vec)
         .ok_or_else(defect)
 }
@@ -1285,24 +1290,27 @@ fn poles_round(v: scx_brep::Vertex<'_>) -> Result<Vec<(FaceId, Vec3)>, OffsetErr
     Ok(out)
 }
 
-/// The normal of `s` along `curve` at its parameter `t`: at a cone's tip, where the surface has
-/// none, that of the ruling `curve` runs along.
+/// The normal of `face` along its edge `e` at the parameter `t`, by the edge's own place on it: at
+/// a cone's tip, where the surface has none, that of the ruling the edge runs along.
 fn normal_along(
-    s: &Surface,
-    curve: &Curve,
-    interval: Extent1d,
+    face: scx_brep::Face<'_>,
+    e: scx_brep::Edge<'_>,
     t: f64,
     zone: f64,
-    budget: &mut Budget,
-    stop: &Stop,
+    _budget: &mut Budget,
+    _stop: &Stop,
 ) -> Result<Vec3, OffsetError> {
-    let p = curve.point(t);
-    let p = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, p, zone) {
-        curve.point(interval.min() + interval.length() / 2.0)
-    } else {
-        p
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Err(defect());
     };
-    normal_at(s, p, budget, stop)
+    let s = face.surface();
+    let t = if matches!(curve, Curve::Line(_)) && thick_tip::at_tip(s, curve.point(t), zone) {
+        interval.min() + interval.length() / 2.0
+    } else {
+        t
+    };
+    let uv = face.uv_on_edge(e.id(), t).ok_or_else(defect)?;
+    natural_normal(s, uv)
 }
 
 /// Reads [`Tip::sides`]: every other edge at the tip `v` leaves along the first or the last
@@ -1317,7 +1325,7 @@ fn tip_sides(
     let fail = || sheet(SheetWhy::Corner { vertex: v.id() });
     let zone = body.resolution().zone().mm();
     for e in v.edges().filter(|e| e.id() != tip.edge) {
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
+        let EdgeShape::Curve { interval, .. } = e.shape() else {
             return Err(fail());
         };
         let [a, b] = e.ends();
@@ -1328,8 +1336,8 @@ fn tip_sides(
         };
         let mut side = None;
         for fin in e.fins() {
-            let s = body.face(fin.face).ok_or_else(defect)?.surface();
-            let n = normal_along(s, curve, *interval, t, zone, budget, stop)?;
+            let face = body.face(fin.face).ok_or_else(defect)?;
+            let n = normal_along(face, e, t, zone, budget, stop)?;
             let of = tip
                 .ups
                 .iter()
@@ -1542,7 +1550,8 @@ impl Read {
                         continue;
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
-                    let n = match normal_at(face.surface(), v.point(), budget, stop) {
+                    let at = face.uv_at_corner(v.id()).ok_or_else(defect)?;
+                    let n = match natural_normal(face.surface(), at) {
                         // a surface of another kind drawn to a point (a cone's net) has none there
                         Err(OffsetError::Defect(OffsetDefect::Geometry))
                             if fin_collapsed(v, fin.face) =>
@@ -1615,15 +1624,7 @@ impl Read {
                                     .and_then(|v| ups.get(&v)?.iter().find(|u| u.0 == f.id()));
                                 match limit {
                                     Some(&(_, up)) => Ok(up),
-                                    None => normal_along(
-                                        f.surface(),
-                                        curve,
-                                        *interval,
-                                        t,
-                                        zone,
-                                        budget,
-                                        stop,
-                                    ),
+                                    None => normal_along(f, e, t, zone, budget, stop),
                                 }
                             };
                             let (na, nb) = (at_face(fa)?, at_face(fb)?);
@@ -2179,13 +2180,16 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let surface = body.face(f).ok_or_else(defect)?.surface().clone();
+        let face = body.face(f).ok_or_else(defect)?;
+        let surface = face.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
         };
+        // The face's up side at the rim's parameter `t`.
+        let zone = body.resolution().zone().mm();
+        let up_at = |t: f64, budget: &mut Budget| normal_along(face, e, t, zone, budget, stop);
         let fail = || sheet(SheetWhy::Wall { edge: rim.edge });
         let sign = rim.travel.sign();
-        let zone = body.resolution().zone().mm();
         // Four samples along the edge (the last is the first again on a closed one).
         let ts: [f64; 4] = core::array::from_fn(|k| {
             interval.min() + interval.length() * f64::from(u8::try_from(k).unwrap_or(0)) / 3.0
@@ -2224,7 +2228,7 @@ impl Read {
             }
         } else {
             for (u, &t) in ups.iter_mut().zip(&ts) {
-                *u = normal_along(&surface, curve, *interval, t, zone, budget, stop)?;
+                *u = up_at(t, budget)?;
             }
         }
         match curve {
@@ -2262,7 +2266,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)?;
+                let mid_up = up_at(mid_t, budget)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -2725,7 +2729,8 @@ impl Read {
                     }
                 }
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval }) => {
-                    let surface = body.face(f).ok_or_else(defect)?.surface();
+                    let face = body.face(f).ok_or_else(defect)?;
+                    let surface = face.surface();
                     let start = curve.point(interval.min());
                     // The up side at the curve's own start, not at its vertex: an edge curve
                     // held within its accuracy of the vertex (a traced rim) starts off it, and
@@ -2733,15 +2738,7 @@ impl Read {
                     // take the start to (row `PF5015`, a spot mark cut by a column).
                     // the face's up side, read at the start
                     // (a cone's tip has one along each ruling)
-                    let n = normal_along(
-                        surface,
-                        curve,
-                        *interval,
-                        interval.min(),
-                        zone,
-                        budget,
-                        stop,
-                    )?;
+                    let n = normal_along(face, e, interval.min(), zone, budget, stop)?;
                     let up = match self.tips.get(&a) {
                         Some(_) => n,
                         None => self.up(a, f)?,
