@@ -70,7 +70,9 @@ use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
 use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -1710,18 +1712,42 @@ pub(crate) fn rail_normal(
         .map(scx_brep::Use::edge)
         .find(|e| e.fins().any(|n| n.face == support))
         .ok_or_else(no_section)?;
+    normal_at_middle(face, edge, &mut cx.budget(), cx.stop)
+        .map_err(|_| no_section())?
+        .ok_or_else(no_section)
+}
+
+/// The normal of `face` at the middle of its edge `edge`, by the pin's rule for a rail
+/// ([`rail_normal`]); `None` where the edge is a point, or its middle does not invert onto the
+/// surface.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`] from the inversion.
+pub(crate) fn normal_at_middle(
+    face: scx_brep::Face<'_>,
+    edge: scx_brep::Edge<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, OffsetError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return Err(no_section());
+        return Ok(None);
     };
     let p = curve.point(interval.min() + interval.length() / 2.0);
     let surface = face.surface();
-    let foot = surface
-        .invert(p, None, None, &mut cx.budget(), cx.stop)
-        .map_err(|_| no_section())?;
-    surface
+    let foot = match surface.invert(p, None, None, budget, stop) {
+        Ok(foot) => foot,
+        Err(e) => {
+            return match e.kind() {
+                ErrorKind::Cancelled => Err(OffsetError::Stopped),
+                ErrorKind::Exhausted => Err(OffsetError::Exhausted),
+                _ => Ok(None),
+            };
+        }
+    };
+    Ok(surface
         .normal(foot.foot().at, [Approach::Above; 2])
-        .map(scx_num::math::UnitVec3::as_vec)
-        .ok_or_else(no_section)
+        .map(scx_num::math::UnitVec3::as_vec))
 }
 
 /// Whether the torus `g` is a second round on the end of a cylinder of `chain`: it touches that
