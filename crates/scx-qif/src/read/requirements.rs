@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::SQRT_2;
 
-use scx_brep::Entity;
+use scx_brep::{Entity, FaceId};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_step::pmi::{
@@ -27,7 +27,7 @@ use super::document::{
     Document, R, Unread, V3, boolean, cross, direction, direction_digits, identifier, may, moved,
     need, reference, unit,
 };
-use super::model::{ACCURACY, Model, ModelBody, persistent};
+use super::model::{ACCURACY, Listed, Model, ModelBody, persistent};
 use super::placed;
 use super::tree::{At, Wrong};
 use super::units::Quantity;
@@ -137,12 +137,13 @@ struct Work<'d, 't, 'a> {
     listed: BTreeMap<u32, Option<String>>,
 }
 
-/// Reads the requirements of the document `root` into `out`, whose bodies are read, but for
-/// those numbered in `foreign`, which are of another part.
+/// Reads the requirements of the document `root` into `out`, whose bodies are read. Of the `parts`
+/// of a document of several, those only another part lists are not, and one that is read and that
+/// none lists is named.
 pub(super) fn read<'t, 'a>(
     d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
-    foreign: &BTreeSet<u32>,
+    parts: Option<&Listed>,
     out: &mut Model,
 ) -> Result<(), Wrong> {
     let mut items: BTreeMap<u32, Vec<On>> = BTreeMap::new();
@@ -175,7 +176,10 @@ pub(super) fn read<'t, 'a>(
         }
         let all = at.into_iter().flat_map(At::children);
         Ok(all
-            .filter(|e| e.number().is_none_or(|id| !foreign.contains(&id)))
+            .filter(|e| match (e.number(), parts) {
+                (Some(id), Some(p)) => !p.foreign.contains(&id),
+                _ => true,
+            })
             .collect())
     };
     let r = &mut out.requirements;
@@ -189,6 +193,7 @@ pub(super) fn read<'t, 'a>(
     for e in datums.iter().copied() {
         let read = w.datum(e);
         if let Some((datum, uuid)) = w.keep(e, read) {
+            w.unlisted(e, parts);
             let record = Record::Datum(r.pmi.datums.len());
             note(&mut out.numbers, &mut r.marks, record, e, None, uuid);
             r.pmi.datums.push(datum);
@@ -200,6 +205,7 @@ pub(super) fn read<'t, 'a>(
     }
     for (e, read) in w.targets(&targets) {
         if let Some((target, uuid)) = w.keep(e, read) {
+            w.unlisted(e, parts);
             let record = Record::Target(r.pmi.targets.len());
             note(&mut out.numbers, &mut r.marks, record, e, None, uuid);
             r.pmi.targets.push(target);
@@ -211,6 +217,7 @@ pub(super) fn read<'t, 'a>(
         }
         let read = w.characteristic(e);
         let Some(c) = w.keep(e, read) else { continue };
+        w.unlisted(e, parts);
         let record = match c {
             Characteristic::Dimension(x) => {
                 r.pmi.dimensions.push(x);
@@ -302,6 +309,16 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         self.d.note(of, element, why);
     }
 
+    /// Names the requirement `e`, which is read, where the document has several `parts` and none
+    /// lists it.
+    fn unlisted(&mut self, e: At<'t, 'a>, parts: Option<&Listed>) {
+        if let (Some(id), Some(p)) = (e.number(), parts)
+            && !p.own.contains(&id)
+        {
+            self.name(e, e.name(), Unread::Unowned);
+        }
+    }
+
     /// The child `name` of `e`, a part of `of`; two are named and none is taken.
     fn may(&mut self, of: At<'t, 'a>, e: At<'t, 'a>, name: &'static str) -> Option<At<'t, 'a>> {
         may(e, name).unwrap_or_else(|why| {
@@ -329,18 +346,21 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             return Ok(());
         }
         self.d.spend(items.len())?;
-        let entity = |on: &On| match &on.item {
-            Item::Centre(f) => (on.body, Item::Face(*f)),
-            item => (on.body, item.clone()),
+        let entities = |on: &On| -> Vec<(usize, Item)> {
+            match &on.item {
+                Item::Centre(f) => vec![(on.body, Item::Face(*f))],
+                Item::CentreOf(all) => all.iter().map(|f| (on.body, Item::Face(*f))).collect(),
+                item => vec![(on.body, item.clone())],
+            }
         };
-        let own: BTreeSet<_> = items.iter().map(entity).collect();
+        let own: BTreeSet<_> = items.iter().flat_map(entities).collect();
         let mut stated = BTreeSet::new();
         let mut same = true;
         for id in ids {
             let on = self.items.get(&id).map_or(&[][..], Vec::as_slice);
             self.d.spend(on.len())?;
             same &= !on.is_empty();
-            stated.extend(on.iter().map(entity));
+            stated.extend(on.iter().flat_map(entities));
         }
         if !same || stated != own {
             let name = "EntityInternalIds";
@@ -653,8 +673,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let [on] = on else {
                 return self.parallel(on).map(End::Plane);
             };
-            let (Item::Face(f) | Item::Centre(f)) = on.item else {
-                return Some(End::Other);
+            let f = match &on.item {
+                Item::Face(f) | Item::Centre(f) => *f,
+                // Of one cylinder ([`Self::centres`]).
+                Item::CentreOf(all) => *all.first()?,
+                _ => return Some(End::Other),
             };
             let face = self.bodies.get(on.body)?.built.body.face(f)?;
             Some(match face.surface() {
@@ -710,8 +733,50 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
     }
 
-    /// The items at the two ends of a distance or angle. A single cylinder is there by its
-    /// axis, as QIF measures from it.
+    /// The axis of the cylinder whose faces `on` are, one for each body it is on: a face alone is
+    /// it by what the document calls it, several where each is of that cylinder, as the bands and
+    /// halves are that a build or a document makes of one. `None` for others.
+    fn centres(&self, on: &[On]) -> Option<Vec<On>> {
+        let faces: Vec<(usize, FaceId)> = on
+            .iter()
+            .map(|on| match on.item {
+                Item::Face(f) => Some((on.body, f)),
+                _ => None,
+            })
+            .collect::<Option<_>>()?;
+        if faces.len() > 1 {
+            let mut first: Option<(V3, I3, f64)> = None;
+            for (body, f) in &faces {
+                let face = self.bodies.get(*body)?.built.body.face(*f)?;
+                let Surface::Cylinder(c) = face.surface() else {
+                    return None;
+                };
+                let (o, z) = (c.frame().origin(), c.frame().z());
+                let (o, z) = ([o.x, o.y, o.z], unit_known([z.x, z.y, z.z]));
+                let r = c.radius().mm();
+                let (p, axis, radius) = *first.get_or_insert((o, z, r));
+                let aside = size(agree::cross(between(o, p), axis)).mag();
+                if !agree::along(axis, z) || aside.max((r - radius).abs()) > ACCURACY {
+                    return None;
+                }
+            }
+        }
+        let mut each: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
+        for (body, f) in faces {
+            each.entry(body).or_default().push(f);
+        }
+        let axis = |(body, all): (usize, Vec<FaceId>)| On {
+            body,
+            item: match all.as_slice() {
+                [f] => Item::Centre(*f),
+                _ => Item::CentreOf(all),
+            },
+        };
+        Some(each.into_iter().map(axis).collect())
+    }
+
+    /// The items at the two ends of a distance or angle. A cylinder is there by its axis, as QIF
+    /// measures from it.
     fn pair(&mut self, n: At<'t, 'a>) -> R<[Vec<On>; 2]> {
         let ends = if let Some(p) = may(n, "FeatureNominalPairs")? {
             if n.child("FeatureNominalIds").is_some() {
@@ -738,11 +803,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut out = [Vec::new(), Vec::new()];
         for (slot, f) in out.iter_mut().zip(ends) {
             *slot = self.feature(f)?;
-            if let ([on], "CylinderFeatureNominal", true) =
-                (slot.as_mut_slice(), f.name(), distance)
-                && let Item::Face(face) = on.item
-            {
-                on.item = Item::Centre(face);
+            if distance && f.name() == "CylinderFeatureNominal" {
+                self.d.spend(slot.len())?;
+                if let Some(axis) = self.centres(slot) {
+                    *slot = axis;
+                }
             }
         }
         // Nothing is at a distance or an angle from itself.

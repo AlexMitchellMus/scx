@@ -15,7 +15,8 @@
 //!   do not is several [`ModelBody`]s of its number and name.
 //! - **Several parts.** Only the one `RootPart` names is read, with the bodies it lists; where it
 //!   names none, none is. Where the document has one part alone, all bodies are its own.
-//!   Requirements that no part lists are the chosen one's if they are of its bodies.
+//!   Requirements that no part lists are the chosen one's if they are of its bodies, and are
+//!   named as listed by none ([`Unread::Unowned`]).
 //! - **Accuracy.** A body is built with the greatest `tolerance` of its edges and vertices, but
 //!   no less than 1e-5 mm, which is what a document that states none gets, and no more than
 //!   0.05 mm, so that the build does not join what does not belong together. A document that
@@ -222,7 +223,7 @@ fn parts(
     if !passed_over.iter().any(|n| n == "Attributes") && d.by_id.values().any(others) {
         passed_over.push("Attributes".to_owned());
     }
-    let (part, foreign) = the_part(&mut d, root);
+    let (part, among) = the_part(&mut d, root);
     let name = stated(&mut d, part, &["Header", "Name"]);
     let mut out = Model {
         document,
@@ -247,11 +248,10 @@ fn parts(
     };
     // One part has the document's bodies, whether it lists them or not. Of several each has
     // those it lists.
-    let bodies = part.map(|p| listed(&mut d, p, foreign.is_none()));
-    let listed: Option<BTreeSet<u32>> = foreign
+    let bodies = part.map(|p| listed(&mut d, p, among.is_none()));
+    let listed: Option<BTreeSet<u32>> = among
         .is_some()
         .then(|| bodies.into_iter().flatten().collect());
-    let foreign = foreign.unwrap_or_default();
     let mut used = BTreeSet::new();
     let mut at = Some(root);
     for name in ["Product", "TopologySet", "BodySet"] {
@@ -263,7 +263,9 @@ fn parts(
     for b in at.into_iter().flat_map(At::children) {
         let index = out.bodies.len();
         let id = b.number();
-        if id.is_some_and(|id| foreign.contains(&id)) {
+        if let (Some(id), Some(p)) = (id, &among)
+            && p.foreign.contains(&id)
+        {
             continue;
         }
         let owned = listed
@@ -279,7 +281,7 @@ fn parts(
             Err(why) => d.note(b, b.name(), why),
         }
     }
-    requirements::read(&mut d, root, &foreign, &mut out)?;
+    requirements::read(&mut d, root, among.as_ref(), &mut out)?;
     Ok(out)
 }
 
@@ -353,13 +355,21 @@ fn listed<'t, 'a>(d: &mut Document<'t, 'a>, part: At<'t, 'a>, alone: bool) -> Ve
     bodies
 }
 
+/// What the parts of a document of several list, by its numbers: bodies, characteristics, datums
+/// and targets.
+pub(super) struct Listed {
+    /// What only the parts list that are not read.
+    pub foreign: BTreeSet<u32>,
+    /// What the one that is read lists.
+    pub own: BTreeSet<u32>,
+}
+
 /// The document's part: the only one, or of several the one `RootPart` names, if it names one.
-/// The others are named as not read, and with them comes what only they list, by its numbers:
-/// bodies, characteristics, datums and targets.
+/// The others are named as not read, and with them comes what each lists.
 fn the_part<'t, 'a>(
     d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
-) -> (Option<At<'t, 'a>>, Option<BTreeSet<u32>>) {
+) -> (Option<At<'t, 'a>>, Option<Listed>) {
     let Some(product) = root.child("Product") else {
         return (None, None);
     };
@@ -404,10 +414,9 @@ fn the_part<'t, 'a>(
         };
         d.note(*p, p.name(), why);
     }
-    for id in part.map(|p| lists(d, p)).into_iter().flatten() {
-        foreign.remove(&id);
-    }
-    (part, (!parts.is_empty()).then_some(foreign))
+    let own: BTreeSet<u32> = part.map(|p| lists(d, p)).into_iter().flatten().collect();
+    foreign.retain(|id| !own.contains(id));
+    (part, (!parts.is_empty()).then_some(Listed { foreign, own }))
 }
 
 /// What a shell of a solid says it is.

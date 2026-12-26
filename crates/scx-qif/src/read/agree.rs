@@ -1,18 +1,22 @@
 // Written for solidcorex. Apache-2.0.
 //! Whether two statements of one thing agree.
 //!
-//! Three things bear on that and are kept apart. The *allowance* is how far the two may differ and
-//! still be one: an accuracy on record, a body's resolution. How well their difference is known in
-//! doubles is the width of an [`Ivl`]. And what the *digits* written leave open is taken off number
-//! by number: each may be off by half a unit of a last digit, and no other number can make up for
-//! one that is off by more. That digit is the finest one written among the numbers stated
-//! together, such as those of a centre and its diameter, so a coarse number beside a fine one is
-//! held to more than it says by itself. An [`Off`] is a difference, whole and with the most the digits explain
-//! taken off number by number. Neither makes an allowance larger. A difference that is within
-//! the allowance with all its rounding is [`Fit::Same`]; one whose rest is beyond it is
-//! [`Fit::Not`]; and what lies between the document leaves open, which is [`Fit::Open`] and is
-//! named. A difference that could be more than [`MAX_ACCURACY`] is [`Fit::Not`] whatever the
-//! allowance. What adds up at one place is one [`Off`], with one allowance.
+//! Three things bear on that and are kept apart. The *allowance* is how far the two may differ
+//! and still be one: an accuracy on record, a body's resolution. How well their difference is
+//! known in doubles is the width of an [`Ivl`]. And what the *digits* written leave open is
+//! taken off number by number: each may be off by half a unit of a last digit, and no other
+//! number can make up for one that is off by more. That digit is the finest one written among
+//! the numbers stated together, such as those of a centre and its diameter, so a coarse number
+//! beside a fine one is held to more than it says by itself. An [`Off`] is a difference, whole
+//! and with the most the digits explain taken off number by number. Of a line or a direction
+//! what is left is searched for ([`lowest`]): the [`Ivl`] holds it for the multiple found and
+//! is no proof that none leaves less. A search that misses the best can only make more of what
+//! is left, and so [`Fit::Not`] of an open difference; the whole one, which alone makes a
+//! [`Fit::Same`], has no search in it. Neither doubles nor digits make an allowance larger. A
+//! difference that is within the allowance with all its rounding is [`Fit::Same`]; one whose
+//! rest is beyond it is [`Fit::Not`]; and what lies between the document leaves open, which is
+//! [`Fit::Open`] and is named. A difference that could be more than [`MAX_ACCURACY`] is
+//! [`Fit::Not`] whatever the allowance. What adds up at one place is one [`Off`], with one allowance.
 //!
 //! Places are compared by their differences axis by axis, so that a part far from the origin
 //! along one says nothing of the others.
@@ -135,8 +139,9 @@ fn short(x: Ivl, digits: f64) -> Ivl {
     Ivl::new(less(x.mig(), round_down), less(x.mag(), round_up))
 }
 
-/// The least that is left of `d` less any multiple of the unit vector `way`, where each number may
-/// be `digits` off. What is left is a convex function of the multiple.
+/// What is left of `d` less the best multiple of the unit vector `way` that is found, where each
+/// number may be `digits` off. What is left is a convex function of the multiple. The result
+/// encloses it for the multiple found, which is the least of all but for how near the search comes.
 fn left_along(d: I3, way: V3, digits: f64) -> Ivl {
     let mid = d.map(Ivl::mid);
     let far = mid.iter().fold(2.0 * digits, |m, x: &f64| m + x.abs());
@@ -147,7 +152,8 @@ fn left_along(d: I3, way: V3, digits: f64) -> Ivl {
 
 /// The sine of the least angle between `b`, either way round, and a vector each of whose numbers is
 /// at most `digits` off from that of `a`; 1 where none is less than square to it. Both have the
-/// length 1.
+/// length 1. As in [`left_along`] the result encloses it for the multiple found, not the least of all
+/// for certain.
 ///
 /// The sine is how near `b` comes to a multiple of such a vector. By the multiple `u` its numbers
 /// are `u digits` off, so how near that is is a convex function of `u`.
@@ -190,7 +196,8 @@ fn left_at(d: V3, way: V3, s: f64, digits: f64) -> f64 {
     left.map(|x| x * x).sum()
 }
 
-/// Where in `lo` to `hi` the convex function `of` is least, by thirds.
+/// Where in `lo` to `hi` the convex function `of` is least, by thirds and as nearly as doubles tell
+/// its values apart.
 fn lowest([mut lo, mut hi]: [f64; 2], of: impl Fn(f64) -> f64) -> f64 {
     for _ in 0..96 {
         let third = (hi - lo) / 3.0;

@@ -1161,6 +1161,123 @@ fn the_bodies_and_requirements_are_the_chosen_parts() {
     assert_eq!(names(&read(&bare)), ["a", "b"]);
 }
 
+/// Of several parts, a requirement that none lists and that is of the chosen one's body is read, and
+/// named as listed by none. Of one part alone all are its own.
+#[test]
+fn a_requirement_that_no_part_lists_is_read_and_named() {
+    let body = bodies::plate();
+    let part = Part::new("One", vec![Body::new("a", &body)]).requiring(requirements(&body));
+    let mut text = text_of(&part).0;
+    let whole = read(&text);
+    let root = Node::read(&text);
+    let lists = [
+        ("DatumDefinitionIds", "DatumDefinition"),
+        ("DatumTargetDefinitionIds", "DatumTarget"),
+        ("CharacteristicNominalIds", "DiameterCharacteristicNominal"),
+    ];
+    let mut want = Vec::new();
+    for (list, element) in lists {
+        let id = root.at("Product/PartSet/Part").at(list).ids()[0];
+        let start = text.find("<PartSet").unwrap();
+        let start = start + text[start..].find(&format!("<{list}")).unwrap();
+        let own = text[start..].replacen(&format!("<Id>{id}</Id>"), "", 1);
+        text.replace_range(start.., &own);
+        want.push((Some(id), element.to_owned(), Unread::Unowned));
+    }
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    assert_eq!(m.requirements, whole.requirements);
+    let two = "</Part><Part id=\"4000000\"><Header><Name>Two</Name></Header></Part>";
+    let m = read(&text.replacen("</Part>", two, 1));
+    assert_eq!(m.requirements, whole.requirements);
+    let said = m.skipped.iter().filter(|s| s.element != "Part");
+    let said: Vec<_> = said
+        .map(|s| (s.id, s.element.clone(), s.why.clone()))
+        .collect();
+    assert_eq!(said, want);
+}
+
+/// A cylinder in several faces, here above and below a groove, is at the end of a distance by its
+/// one axis, as a whole one is, and is written that way again. Faces of two cylinders have none.
+#[test]
+fn a_cylinder_in_bands_is_measured_from_its_axis() {
+    let up = |x: f64, z: f64| frame([x, 10.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut body = block([0.0; 3], [60.0, 20.0, 10.0]);
+    for (x, z, r, h) in [
+        (15.0, -1.0, 3.0, 12.0),
+        (45.0, -1.0, 3.0, 12.0),
+        (15.0, 6.0, 5.0, 2.0),
+    ] {
+        body = bodies::cut(&body, &bodies::cylinder(&up(x, z), r, h));
+    }
+    let hole = |body: &Brep, x: f64| {
+        let on_axis = |s: &Surface| match s {
+            Surface::Cylinder(c) => {
+                (c.frame().origin().x - x).abs() < 1e-9 && c.radius().mm() == 3.0
+            }
+            _ => false,
+        };
+        let mut faces: Vec<_> = body
+            .faces()
+            .filter(|f| on_axis(f.surface()))
+            .map(|f| f.id())
+            .collect();
+        faces.sort_unstable();
+        faces
+    };
+    let side = body
+        .faces()
+        .find(|f| f.uses().all(|u| u.start().point().x == 0.0));
+    let ends = [
+        Item::Face(side.unwrap().id()),
+        Item::CentreOf(hole(&body, 15.0)),
+    ];
+    let text = distance_text(&body, &ends, 15.0);
+    assert!(text.contains("<AnalysisMode>ONEDIMENSIONAL<"));
+    let end = |m: &Model| match &m.requirements.pmi.dimensions[0].measured {
+        Measured::Distance { to, .. } => to.clone(),
+        other => panic!("{other:?}"),
+    };
+    let m = read(&text);
+    assert_eq!(m.skipped, []);
+    let back = &m.bodies[0].built.body;
+    let bands = hole(back, 15.0);
+    assert_eq!(bands.len(), 2);
+    let [on] = end(&m).try_into().unwrap();
+    let On {
+        item: Item::CentreOf(mut faces),
+        ..
+    } = on
+    else {
+        panic!("{on:?}")
+    };
+    faces.sort_unstable();
+    assert_eq!(faces, bands);
+    // What was read is written, and is the same again.
+    let part = Part::new("Plate", vec![Body::new("Plate", back)]);
+    let again = read(&text_of(&part.requiring(m.requirements.clone())).0);
+    assert_eq!((end(&again).len(), again.skipped.len()), (1, 0));
+    assert!(matches!(end(&again)[0].item, Item::CentreOf(_)));
+
+    // With the other hole's face in the list it is no one cylinder.
+    let root = Node::read(&text);
+    let cylinder = root.named("CylinderFeatureNominal")[0];
+    let ids = cylinder.at("EntityInternalIds").ids();
+    let whole = hole(back, 45.0)[0];
+    let numbers = &m.bodies[0].entities;
+    let other = numbers.iter().find(|e| e.entity == Entity::Face(whole));
+    let list = format!("<Id>{}</Id>", ids[0]);
+    let more = format!("{list}<Id>{}</Id>", other.unwrap().id);
+    let text = put(&text, "<CylinderFeatureNominal ", &list, &more);
+    let from = text.find("<AnalysisVector>").unwrap();
+    let to = text.find("</AnalysisVector>").unwrap() + "</AnalysisVector>".len();
+    let text = format!("{}{}", &text[..from], &text[to..]);
+    let m = read(&text.replacen("ONEDIMENSIONAL", "THREEDIMENSIONAL", 1));
+    let to = end(&m);
+    assert_eq!(to.len(), 3);
+    assert!(to.iter().all(|on| matches!(on.item, Item::Face(_))));
+}
+
 /// Many requirements on one element of many children end: what is followed counts, and what is
 /// beyond the bound is named.
 #[test]

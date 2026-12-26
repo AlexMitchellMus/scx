@@ -49,7 +49,8 @@ pub enum Unread {
     Shared(u32),
     /// It names no item of a body that is read, or is a body without faces.
     NoItems,
-    /// A body that no part lists, in a document of several parts.
+    /// A body or requirement that no part lists, in a document of several parts. The body is not
+    /// read. The requirement is, where its features are on a body that is.
     Unowned,
     /// The document's references ask for more than [`Limits::work`](super::Limits::work) steps.
     Limit,
