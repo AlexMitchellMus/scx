@@ -34,8 +34,8 @@ use crate::assemble::{Assembler, FaceIn, Result, reversed};
 /// The faces reached from one, each with whether its loops are right where the first's are.
 struct Reached {
     faces: BTreeMap<usize, bool>,
-    /// What the right faces met say of the first's loops: that they are right, that they are wrong.
-    said: [bool; 2],
+    /// The first right face met that says that the first's loops are right, and that they are wrong.
+    said: [Option<usize>; 2],
     /// Whether two of them, or one and a right face, run an edge the same way: one of the two has
     /// its loops wrong.
     contradicted: bool,
@@ -50,6 +50,8 @@ struct Reached {
 pub(super) struct Told {
     /// Whether each face told is the wrong way round.
     pub(super) wrong: BTreeMap<usize, bool>,
+    /// The face that tells it, where one does.
+    pub(super) by: BTreeMap<usize, usize>,
     /// The faces the file contradicts itself about, with nothing to say which side they are.
     pub(super) open: BTreeSet<usize>,
     /// What the faces told rest on though the file contradicts it.
@@ -102,7 +104,7 @@ impl Assembler<'_> {
             .filter_map(|(fi, f)| Some((fi, self.band_share(f, work)?)))
             .collect();
         let (mut wrong, mut open) = (BTreeMap::new(), BTreeSet::new());
-        let mut resting = Resting::default();
+        let (mut by, mut resting) = (BTreeMap::new(), Resting::default());
         work.charge(self.faces.len() + self.neighbours.edges())?;
         let (contradicted, mut seen) = (self.contradicted_shells(), BTreeSet::new());
         // A shell of bands alone may have every one wrong and none contradict another.
@@ -123,15 +125,16 @@ impl Assembler<'_> {
             seen.extend(reached.faces.keys().copied());
             let right = match reached.said {
                 _ if reached.torn => None,
-                [true, false] => Some(true),
-                [false, true] => Some(false),
-                [false, false] => self.told_by_turns(&reached.faces, &bands),
-                [true, true] => None,
+                [Some(_), None] => Some(true),
+                [None, Some(_)] => Some(false),
+                [None, None] => self.told_by_turns(&reached.faces, &bands),
+                [Some(_), Some(_)] => None,
             };
             // Where nothing contradicts them and nothing turns them they are as written.
             if !reached.contradicted && right != Some(false) {
                 continue;
             }
+            let teller = reached.said.into_iter().flatten().next();
             let mut told = Vec::new();
             for (&gi, &same) in &reached.faces {
                 let Some(g) = self.faces.get(gi) else {
@@ -143,6 +146,7 @@ impl Assembler<'_> {
                 if let Some(right) = right {
                     wrong.insert(gi, right != same);
                     told.push(gi);
+                    by.extend(teller.map(|t| (gi, t)));
                 } else if bands.contains_key(&gi) || self.one_circle(g) {
                     open.insert(gi);
                 }
@@ -151,6 +155,7 @@ impl Assembler<'_> {
         }
         Ok(Told {
             wrong,
+            by,
             open,
             resting,
         })
@@ -241,7 +246,7 @@ impl Assembler<'_> {
     /// loops both turned, so the search goes on through it whatever it says of the rim.
     fn told_through(&self, start: usize, work: &mut Work<'_>) -> Result<Option<Reached>> {
         let mut faces = BTreeMap::from([(start, true)]);
-        let mut said = [false; 2];
+        let mut said = [None; 2];
         let (mut contradicted, mut torn, mut doubts) = (false, false, Vec::new());
         let mut next = vec![start];
         while let Some(k) = next.pop() {
@@ -281,7 +286,7 @@ impl Assembler<'_> {
                     }
                     let right = same != turned;
                     let [bears, denies] = &mut said;
-                    *(if right { bears } else { denies }) = true;
+                    (if right { bears } else { denies }).get_or_insert(gi);
                 } else {
                     faces.insert(gi, same);
                     next.push(gi);

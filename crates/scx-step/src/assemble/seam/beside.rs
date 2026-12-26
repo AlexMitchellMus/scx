@@ -424,6 +424,7 @@ impl Assembler<'_> {
         // are told by the next ones that do, as the file has them all.
         let Told {
             wrong: mut told,
+            by: teller,
             mut open,
             mut resting,
         } = self.told_from_afar(work)?;
@@ -440,6 +441,7 @@ impl Assembler<'_> {
                 match (told.insert(fi, wrong), said.by) {
                     // Those further off read the rim against the face beside it.
                     (Some(afar), Some(gi)) if ball && afar != wrong => {
+                        let gi = teller.get(&fi).copied().unwrap_or(gi);
                         return Err(self.contradicted(fi, gi));
                     }
                     // They bear out a flat that contradicts itself, as far as they are sure.

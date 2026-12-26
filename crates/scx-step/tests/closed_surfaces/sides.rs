@@ -3096,37 +3096,69 @@ fn ball_on_an_apple(
 }
 
 /// A spindle torus's apple closes all round as a ball does, and tells nothing of a ball further on.
-/// Beside a ball whose rim or wall is written wrong the body is the one meant, or the other with the
-/// ball named, or refused; so it is as a void, whose shell may run either way.
+/// With any of the faces written wrong the body is the one meant, or another of the four whose faces
+/// say so, or refused. Another is unsaid only where the wall, right in itself or turned over, does not
+/// support a side that was not taken ([`unsaid`]). So it is as a void, whose shell may run either way,
+/// and whichever way the shell lists its faces.
 #[test]
 fn a_ball_on_a_post_on_an_apple_is_never_another_body_unsaid() {
     const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    // The whole apple: discs of radius 3 + s, less the two dimples of radius 3 - s.
+    let whole = PI * (2.0 * (170.0 - 125.0 / 3.0) + 75.0 * PI)
+        - 2.0 * PI * (34.0 - 61.0 / 3.0 - 6.0 * dimple());
     let mut faults = Vec::new();
-    for (name, z, x) in AXES {
+    for (name, z, x) in [AXES[0], AXES[2]] {
         for void in [None, Some(true), Some(false)] {
-            for ball in HOW {
-                for wall in [HOW[0], HOW[3]] {
-                    for apple in [HOW[0], HOW[2], HOW[3]] {
-                        let wrong = [ball, wall, apple];
-                        let (text, want) = ball_on_an_apple((vec(z), vec(x)), void, wrong);
-                        let what = format!("axis {name}, void {void:?}, {wrong:?}");
-                        let got = try_read(&text).map(|b| (measured(&b.body).0, disputed(&b)));
-                        println!("{what}: {got:?} for {want}");
-                        let count = wrong.iter().filter(|&&how| how != HOW[0]).count();
-                        let right = |v: f64| (v - want).abs() < millionth(want);
-                        let fine = match &got {
-                            Ok((v, named)) => right(*v) || (count > 0 && !named.is_empty()),
-                            Err(_) => count > 0,
-                        };
-                        if !fine {
-                            faults.push(format!("{what}: {got:?} for {want}"));
-                        }
+            for code in 0..32 {
+                let wrong = [HOW[code & 3], HOW[3 * ((code >> 2) & 1)], HOW[code >> 3]];
+                let (text, want) = ball_on_an_apple((vec(z), vec(x)), void, wrong);
+                let what = format!("axis {name}, void {void:?}, {wrong:?}");
+                let (got, back) = (outcome(&text), outcome(&listed_backwards(&text)));
+                let alike = match (&got, &back) {
+                    (Some((v, w)), Some((u, x))) => (v - u).abs() < millionth(want) && w == x,
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                if !alike {
+                    faults.push(format!("{what}: {got:?}, listed backwards {back:?}"));
+                }
+                let Some((v, named)) = got else {
+                    if wrong == [HOW[0]; 3] {
+                        faults.push(format!("{what}: refused"));
+                    }
+                    continue;
+                };
+                // The ball and the apple, each the other side of its rim or not. A void's volume is
+                // what it takes of the drum.
+                let drum = 3200.0 * PI;
+                let solid = |v: f64| if void.is_some() { drum - v } else { v };
+                let taken = (0..4).find(|set| {
+                    let gone = f64::from(set & 1) * whole_ball(5.0) + f64::from(set >> 1) * whole;
+                    ((solid(want) - gone).abs() - solid(v)).abs() < millionth(want)
+                });
+                let Some(taken) = taken else {
+                    faults.push(format!("{what}: {v} is no reading"));
+                    continue;
+                };
+                let faces: Vec<u64> = text
+                    .lines()
+                    .filter(|l| l.contains("=ADVANCED_FACE("))
+                    .map(|l| l[1..].split('=').next().unwrap().parse().unwrap())
+                    .collect();
+                for (bit, k) in [(1, 0), (2, 2)] {
+                    let supported = (wrong[k].0 != wrong[1].0) != (taken & bit != 0);
+                    if taken != 0 && supported && !named.contains(&faces[k]) {
+                        faults.push(format!("{what}: {v} for {want}, face {k} unsaid"));
                     }
                 }
             }
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The integral of `sqrt(25 - h^2)` from 4 to 5.
+fn dimple() -> f64 {
+    (12.5 * PI - 12.0 - 25.0 * fmath::asin(0.8)) / 2.0
 }
 
 /// The post of [`balls_on_walls`] with its foot in one piece or in two halves on one plane, both
