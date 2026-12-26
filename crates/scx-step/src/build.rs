@@ -624,7 +624,8 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 /// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`]); `None` where it is
 /// clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
 /// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
-/// far off it lies: it is asked once for each entity a finding is at, and not at all for `None`.
+/// far off it lies: it is asked in one pass over the findings with at most one extra finding (the
+/// first is read again where none is a contact beside a kept edge), and not at all for `None`.
 fn blocked(
     mut kept: Vec<BuildError>,
     (list, undecided): (&[Finding], &[Undecided]),
