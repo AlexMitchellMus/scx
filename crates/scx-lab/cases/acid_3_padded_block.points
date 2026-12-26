@@ -78,7 +78,7 @@ point notch_1e_5
   expect match
 
 point slot_shell
-  note One slot with round ends in place of the bores, shelled closed by 1.2: the slot grown takes a middle pad's column of the void. Measured failure, the pin refuses too: the slot's material has a step where the pad ends, and moved out its edge would pass the tangent edge from the slot's round end onto its flat wall. Derived volume 21020.034.
+  note One slot with round ends in place of the bores, shelled closed by 1.2: the slot grown takes a middle pad's column of the void. Derived volume 21020.034; the pin refuses.
   row PF9004
   mode sample
   param drilled slot
@@ -88,5 +88,4 @@ point slot_shell
   param threaded no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":19,"outcome":"OffsetRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":19,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect ahead

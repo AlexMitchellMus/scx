@@ -11,8 +11,9 @@
 //! sharp as the body's inward offset does; its rim's convex edges are where `A`'s moved face
 //! meets `B`'s moved walls, as in the body's offset. `A`'s own edges keep their sides. So the cavity is `A`'s
 //! inward offset less `B`'s outward offset, both by `offset_faces` with the shell's join, and
-//! the shell is the body less the cavity, by the Boolean. No face is offset by a distance
-//! other than the wall, and no new constant is used.
+//! the shell is the body less the cavity, by the Boolean. A pocket's walls are offset by the wall
+//! and by nothing else, `B`'s caps by the wall or not at all (**Caps** below), and no new constant is
+//! used.
 //!
 //! **The pockets.** A pocket is the faces reached across one loop of a face `F`, flooding
 //! without crossing `F`. It counts only when every edge it shares with the rest of the body
