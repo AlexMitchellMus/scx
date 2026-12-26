@@ -66,8 +66,10 @@
 //! where they all run the same way across (PF8076): a chamfer between two faces that turn
 //! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
 //! two are the end's point and two are not. An analytic surface's image has such rows to a rounding
-//! only (PF9678), so they are the pole too where the whole net is proved to be turned about an axis
-//! through the pole ([`turned_from_pole`]): the pin flags no such row.
+//! only (PF9678), so they are the pole too where the whole net is proved to stand so near one turned
+//! about an axis through the pole that its normal keeps to that one's side ([`turned_from_pole`]): no
+//! pinch and no fold, farther than the zone from the pole. Whether the surface crosses itself
+//! is not asked there. The pin flags no such row.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -541,8 +543,9 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 /// differ at all, however little, is no such row: near the side it outweighs the rows left, and can
 /// cancel them there. A way whose sign its enclosure does not decide is none.
 ///
-/// Where the rows' points do differ, the rows are a pole still if the whole net is proved to be turned
-/// about an axis through the pole, each of them one point to a rounding ([`turned_from_pole`]).
+/// Where the rows' points do differ, the rows are a pole still if each is one point to a rounding and
+/// the whole net is proved to stand so near one turned about an axis through the pole that its normal
+/// keeps to that one's side, farther than the zone from the pole ([`turned_from_pole`]).
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {

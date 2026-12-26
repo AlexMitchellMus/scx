@@ -6,12 +6,13 @@
 //! section that runs one way about it, `(c, g)` a profile that leaves the axis at the pole and runs
 //! one way along one direction. Any such surface has a normal away from the pole, on one side all
 //! over: `M_u x M_v = g (g' (D x D') + c' (a x D'))`, whose first part lies along the axis and whose
-//! second across it. `D x D'` is not 0, so `D'` is not, and `(c', g')` is not. It meets itself nowhere,
-//! for the profile is a graph and the section takes one turn at most.
+//! second across it. `D x D'` is not 0, so `D'` is not, and `(c', g')` is not. `M` meets itself nowhere
+//! but where a whole turn closes, for the profile is a graph and the section takes one turn at most.
 //!
 //! [`turned_from_pole`] reads such an `M` off the net, bounds how far the stored net stands from it, and
-//! proves that the stored surface keeps the normal of `M` farther than the zone from the pole. A
-//! surface of any other make is not proved, however sound it is.
+//! proves that the stored surface keeps the normal of `M` farther than the zone from the pole. That is
+//! a local statement: the stored surface is regular there and turns over nowhere. That it is one
+//! to one, as `M` is, is not proved. A surface of any other make is not proved, however sound it is.
 
 use scx_num::certified::gamma;
 use scx_num::consts::ZONE_DEFAULT;
@@ -32,17 +33,15 @@ const ROW_SPREAD: f64 = 7e-12;
 /// coordinate by its own size: the image's own few.
 const STORED_ROUNDINGS: usize = 16;
 
-/// How far past one whole turn the section's turn may read, its rounding.
-const TURN_ROUNDING: f64 = 1e-12;
-
 type Place = [Ivl; 3];
 
 /// Whether the net `rows`, clamped Bezier spans of degree `p` from the side on and of degree `q`
-/// across, the first `m` rows a point each, is a net turned about the axis through its first two
-/// rows (see the module docs), its pole the side's, and the surface has a normal on one side
-/// all over farther than [`ZONE_DEFAULT`] from the pole: proved, from enclosures ([`Ivl`]) of the
-/// stored numerators and weights. Within the zone the rows are one point each to [`ROW_SPREAD`] and
-/// the rounding of their own coordinates.
+/// across, the first `m` rows a point each, stands so near one turned about the axis through its
+/// first two rows (see the module docs), its pole the side's, that its surface has a normal on that
+/// one's side all over farther than [`ZONE_DEFAULT`] from the pole: proved, from enclosures
+/// ([`Ivl`]) of the stored numerators and weights. Within the zone the rows are one point each to
+/// [`ROW_SPREAD`] and the rounding of their own coordinates. Neither says that the surface meets
+/// itself nowhere.
 // perf: some thousand interval operations on a net of 3 x 3, on a net with a point-sized interior
 // row that is no exact pole only.
 pub(super) fn turned_from_pole(rows: &Rows, p: usize, q: usize, m: usize) -> bool {
@@ -341,14 +340,11 @@ impl Section {
             turn = Ivl::from(turn.lo.min(least(terms)?.lo));
         }
         let turn = finite(count(q) * turn)?;
-        let round: f64 = steps()
-            .map(|(s, t)| {
-                let ([x, y], [z, w]) = (s.d, t.d);
-                fmath::atan2(x * w - y * z, x * z + y * w).abs()
-            })
-            .sum();
-        let whole = core::f64::consts::TAU * (1.0 + TURN_ROUNDING);
-        (turn.lo > 0.0 && round <= whole).then_some(Self {
+        if turn.lo <= 0.0 {
+            return None;
+        }
+        one_turn_at_most(spokes, q)?;
+        Some(Self {
             b: [thin, thick],
             wide: most(spokes.iter().map(|s| length(s.d.map(Ivl::from))))?,
             uneven,
@@ -356,6 +352,57 @@ impl Section {
             turn,
         })
     }
+}
+
+/// Where a span of the section ends against half a turn, as an angle from the section's first ray
+/// the way it runs.
+enum End {
+    /// Above 0 and under half a turn.
+    Before,
+    /// Above a quarter and under three quarters of a turn: too near the half to tell the side.
+    About,
+    /// Above half a turn and under a whole one.
+    Past,
+}
+
+/// Proves that the section through `spokes`, spans of degree `q`, goes round the axis once at most,
+/// given that it turns the positive way all along (so it is nowhere on the axis). `None` where it
+/// does not, or is not proved to, as where a point of its net is on the axis and has no direction.
+///
+/// The points of each span are shown to stand in one open half plane bounded by a line through the
+/// axis. The span then stands in it too, and turns by more than 0 and less than half a turn. So
+/// each end is under half a turn past the one before, and the signs of its cross and dot product
+/// with the first ray tell where it is ([`End`]). A whole turn is the first ray itself, the same numbers,
+/// and the section's last end only.
+fn one_turn_at_most(spokes: &[Spoke], q: usize) -> Option<()> {
+    let dot = |[x, y]: [f64; 2], [z, w]: [f64; 2]| {
+        Ivl::from(x) * Ivl::from(z) + Ivl::from(y) * Ivl::from(w)
+    };
+    let (first, last) = (spokes.first()?.d, spokes.len() - 1);
+    let left = [-first[1], first[0]];
+    let mut at = End::Before;
+    for (start, span) in spokes.windows(q + 1).enumerate().step_by(q) {
+        let end = span.last()?.d;
+        let unit = |d: [f64; 2]| d.map(|x| x / fmath::hypot(d[0], d[1]));
+        let ([x, y], [z, w]) = (unit(span.first()?.d), unit(end));
+        // any direction serves, if it proves itself
+        let middle = [x + z, y + w];
+        if !middle.iter().all(|x| x.is_finite()) || !span.iter().all(|s| dot(middle, s.d).lo > 0.0)
+        {
+            return None;
+        }
+        let (side, ahead) = (dot(left, end), dot(first, end));
+        at = match at {
+            End::Before if side.lo > 0.0 => End::Before,
+            _ if side.hi < 0.0 => End::Past,
+            End::Before | End::About if ahead.hi < 0.0 => End::About,
+            End::About | End::Past if start + q == last && end == first => {
+                return Some(());
+            }
+            _ => return None,
+        };
+    }
+    Some(())
 }
 
 /// A row's part in the inequality: the family's normal at least, the stored net's error in it at

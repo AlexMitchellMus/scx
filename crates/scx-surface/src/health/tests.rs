@@ -1834,3 +1834,95 @@ fn a_round_about_an_upright_of_more_than_a_turn_is_flagged() {
         assert_eq!(!flaws.contains(&row), sound, "{quarters}: {flaws:?}");
     }
 }
+
+/// A surface turned about the line `x = y = h` from its pole `(h, h, h)`: the points of `section` a unit
+/// above the second row, clamped spans of degree `q` across. The second row's points are a
+/// rounding apart in height, so no equal bits make the rows the pole.
+fn turned_through(section: &[[f64; 2]], q: usize) -> NurbsSurface<3> {
+    let h = 0.75;
+    let spans = (section.len() - 1) / q;
+    let inner: Vec<f64> = (1..spans)
+        .flat_map(|k| vec![k as f64 / spans as f64; q])
+        .collect();
+    surface(clamped(2, &[]), clamped(q, &inner), |i, j| match i {
+        0 => [h; 3],
+        1 => [h, h, 1.75 + (j % 2) as f64 * f64::EPSILON],
+        _ => [h + section[j][0], h + section[j][1], 2.75],
+    })
+}
+
+fn quarter_turns([x, y]: [f64; 2], k: usize) -> [f64; 2] {
+    [[x, y], [-y, x], [-x, -y], [y, -x]][k % 4]
+}
+
+/// Whether the flags of [`turned_through`] name its second row.
+fn row_flagged(s: &NurbsSurface<3>) -> bool {
+    nurbs_health(s).flaws.contains(&Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    })
+}
+
+/// Batch 1322B (t2): a section of five quarters, of degree 6, each quarter's middle net point on the
+/// axis but the second's. The angles from net point to net point add up to four quarters,
+/// for a point on the axis has none; the fifth quarter lies on the first. Beside it the same
+/// quarters with no point on the axis: one to four are sound, five are not.
+#[test]
+fn a_section_that_repeats_a_quarter_through_net_points_on_the_axis_is_flagged() {
+    let quarter = |middle: [f64; 2]| {
+        [
+            [1.0, 0.0],
+            [1.0, 0.25],
+            [1.0, 0.5],
+            middle,
+            [0.5, 1.0],
+            [0.25, 1.0],
+        ]
+    };
+    let (on, off) = ([0.0, 0.0], [0.75, 0.75]);
+    for start in 0..4 {
+        let of = |quarters: usize, middle: &dyn Fn(usize) -> [f64; 2]| {
+            let points: Vec<_> = (0..=6 * quarters)
+                .map(|j| quarter_turns(quarter(middle(j / 6))[j % 6], j / 6 + start))
+                .collect();
+            turned_through(&points, 6)
+        };
+        let s = of(5, &|k| if k == 1 { off } else { on });
+        let at = |v: f64| s.point([0.75, v], [Approach::Above; 2]).unwrap();
+        let ([a, b, c], [d, e, f]) = (at(0.1), at(0.9));
+        assert!((a - d).abs().max((b - e).abs()).max((c - f).abs()) < 1e-14);
+        assert!(row_flagged(&s), "{start}");
+        for quarters in 1..=5 {
+            let s = of(quarters, &|_| off);
+            assert_eq!(row_flagged(&s), quarters == 5, "{start} {quarters}");
+        }
+    }
+}
+
+/// A section of straight pieces from corner to corner of a regular polygon: a whole turn closes on its
+/// first corner and no sooner. One piece more, or the last corner `1e-9` past the first, lies on
+/// the first piece; `1e-9` short of it does not.
+#[test]
+fn a_section_is_sound_up_to_the_turn_that_closes_it() {
+    for sides in [3, 4, 5, 8, 12] {
+        for start in [0.0, 0.1, 0.37] {
+            let corner = |k: usize| {
+                let turn = start + (k % sides) as f64 / sides as f64;
+                let (y, x) = scx_num::fmath::sin_cos(std::f64::consts::TAU * turn);
+                [x, y]
+            };
+            let ring = |pieces: usize| (0..=pieces).map(corner).collect::<Vec<_>>();
+            for pieces in 1..=2 * sides {
+                let flagged = row_flagged(&turned_through(&ring(pieces), 1));
+                assert_eq!(flagged, pieces > sides, "{sides} {start} {pieces}");
+            }
+            for (past, sound) in [(1e-9, false), (-1e-9, true)] {
+                let mut points = ring(sides);
+                let [x, y] = points[0];
+                points[sides] = [x - past * y, y + past * x];
+                let flagged = row_flagged(&turned_through(&points, 1));
+                assert_eq!(!flagged, sound, "{sides} {start} {past}");
+            }
+        }
+    }
+}
