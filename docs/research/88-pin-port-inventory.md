@@ -170272,6 +170272,19 @@ The bar of radius 12 and height 24, its top rim blended, one feature on or in it
 - The pin's `HeldAngle` holds both in the tangent planes at the feet (`d sin a / sin(w + a)` of their wedge). The
   two are one law between flat faces. On a bending face scx's line ends on the face itself, so where it misses the face
   there is no chamfer: a pocket slanted 42 degrees, asked 0.8 at 42 degrees, is refused.
-- Record format 36: blend size tag 11, `angled`.
+- Record format 37 (36 is PF7215's, and stays readable): blend size tag 11, `angled`.
 - The angle is held throughout: only two distances narrow into an end where the faces turn tangent
   (`Blend::narrowing_to` names no end for `Size::Angled`), so the record has none to keep.
+
+## PF9076 as built, and PF9077 at a plug (2026-12-25, joined 2026-12-26): a rim's blend whose foot lies on other edges
+
+- `rest_on_edges` reads a closed rail against open edges as any rail: a rim's chamfer or round whose foot lies on the
+  tops of lugs in the bore is cut where each resting edge ends, on the proof that they run as one. Two closed rings still
+  go to `rings`. Before, the body had the right volume with two edges on each other for each lug.
+- `Insert::splice` joins the two loops of a face where the resting edge is in another one. `one_loop` first moves the second
+  loop by the whole periods between them (`scx_brep::pcurve::move_use`, its bound with it) and asks both joins of
+  `one_place`: less than half a period apart, and the travel over the box between them within the cutoff. A pair not proved
+  is left, and the face refused as `Strip`.
+- `crease::ran_out` ends a chamfer whose rail runs out beside a plug on the plug's surface carried on (cylinder, cone, sphere,
+  torus). With a chamfered mouth at the plug it is still refused (PF9257).
+- Tests: `scx-blend/tests/chamfer_foot_on_lugs.rs`, `narrow_wedge_chamfer.rs`; `scx-brep/tests/pcurve.rs`.
