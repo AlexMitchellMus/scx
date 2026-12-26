@@ -205,11 +205,12 @@ impl Parallel {
         // that lean by no more than the rounding of `c` are read at the origin.
         let [x, y, _] = ra.axes.local(rb.axes.o);
         let shared = Shared::of(ra, rb, r2);
-        let c = Point2::new(x, y);
+        let at = Point2::new(x, y);
+        let slack = gamma(8) * (ra.reach + rb.reach + at.to_vec().length());
         let c = shared
             .map(|s| s.mid)
-            .filter(|&m| (m - c).length() > gamma(8) * (ra.reach + rb.reach + c.to_vec().length()))
-            .unwrap_or(c);
+            .filter(|&m| (m - at).length() > slack)
+            .unwrap_or(at);
         // `c` is `b`'s origin less `a`'s (each coordinate rounded by a unit in the last place
         // of the difference `v`) dotted with `a`'s x and y (three more units of `|v|`), axes
         // unit and square within a few units ([`Frame`](scx_num::frame::Frame)): within
@@ -218,8 +219,17 @@ impl Parallel {
         // in: the tilt's change of it over the shared heights is [`parallel`]'s to ask, not added
         // here (a tilt's reach bounds it loosely, by `b`'s whole extent, and would read a lean
         // of 1e-6 under a 3e-6 lens as crossing).
-        let depth = Depth::between(zone, ra.axes.o, rb.axes.o);
+        let along = if c == at { 0.0 } else { rb.reach };
+        let moved = gamma(8) * ((rb.axes.o - ra.axes.o).length() + along);
+        let depth = Depth::walls(zone, [ra, rb], moved);
         let meet = circles(Point2::ORIGIN, r1, c, r2, tol, tol + delta, depth);
+        // Two crossings only of a lens deeper than `c` was read to: else its lines may be one, and it is
+        // neither a touch nor a crossing here.
+        let d = c.to_vec().length();
+        let deep = (r1 + r2 - d).min(d - (r1 - r2).abs());
+        let meet = meet.filter(|m| {
+            !matches!(m, Meet::Points(p) if p.iter().any(|x| x.1 == Transversal)) || deep > moved
+        });
         Some(Self {
             r: [r1, r2],
             delta,
@@ -228,6 +238,12 @@ impl Parallel {
             depth,
             shared,
         })
+    }
+
+    /// How deep the lens between the walls is at the deepest over the heights both extents share: `None`
+    /// where they share none.
+    pub(super) fn deepest(&self) -> Option<f64> {
+        self.shared.map(|s| deepest(self.r, s.ends) + s.wider)
     }
 }
 
@@ -526,7 +542,7 @@ fn leaning_touch(
         return None;
     }
     let (most, least) = (r1 + r2 - dmin, r1 + r2 - dmax);
-    let deep = Depth::between(zone, ra.axes.o, rb.axes.o);
+    let deep = Depth::walls(zone, [ra, rb], 0.0);
     if !deep.under(most + e + rounding, 0.0, tol) || least - e - rounding < -tol {
         return None;
     }

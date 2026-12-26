@@ -440,7 +440,11 @@ pub(super) fn coaxial_cylinder(
         true,
         tol,
         tol + delta,
-        Depth::Zone { zone, moved: delta },
+        Depth::Zone {
+            zone,
+            moved: delta,
+            copies: 0.0,
+        },
     )?
     else {
         return None;
@@ -530,7 +534,11 @@ pub(super) fn coaxial_parts(
         tb.small,
         tol,
         tol + moved,
-        Depth::Zone { zone, moved },
+        Depth::Zone {
+            zone,
+            moved,
+            copies: 0.0,
+        },
     )?
     else {
         return None;

@@ -593,13 +593,15 @@ pub(in crate::analytic) fn cylinders(
     } else {
         [ra, rb]
     };
+    let pair = Parallel::of(&small, &large, tol, zone)?;
+    let deepest = pair.deepest();
     let Parallel {
         r: [r_s, r_l],
         delta,
         c,
         depth: lens,
         ..
-    } = Parallel::of(&small, &large, tol, zone)?;
+    } = pair;
     if !matches!(delta.partial_cmp(&(0.5 * zone)), Some(Less)) {
         return None;
     }
@@ -615,7 +617,9 @@ pub(in crate::analytic) fn cylinders(
     let depth = out.min(inn);
     // A touch: a gap under the zone, or a lens proved thinner than it (`Depth`, the depth
     // rule `circles` reads by); a lens at the zone or deeper is two crossings, no mouth.
-    if !(depth > -zone && lens.under(depth, r_s + r_l + 2.0 * d, tol)) {
+    // The lens is held at its deepest over the heights both share, as the pair's touch is (PF9413).
+    let deepest = deepest.map_or(depth, |x| x.max(depth));
+    if !(depth > -zone && lens.under(deepest, r_s + r_l + 2.0 * d, tol)) {
         return None;
     }
     // The larger's circle moved towards the smaller by the zone less the tilt's reach.

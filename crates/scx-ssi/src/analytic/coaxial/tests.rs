@@ -345,6 +345,7 @@ fn a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once() {
             Depth::Zone {
                 zone: 1e-5,
                 moved: 0.0,
+                copies: 0.0,
             },
         ) {
             Some(Meet::Points(p)) => p,

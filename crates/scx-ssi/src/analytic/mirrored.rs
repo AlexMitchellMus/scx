@@ -119,6 +119,7 @@ pub(super) fn opposite(
     let depth = Depth::Zone {
         zone,
         moved: delta + rounding,
+        copies: 0.0,
     };
     let mut out = Vec::new();
     for s in [d + r, d - r] {
