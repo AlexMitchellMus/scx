@@ -59,7 +59,8 @@
 //! [`crate::WallFoot::Stop`], an upright boss is kept so too, beside a round or a chamfer, wherever
 //! round the axis it stands, one that holds the axis among them (row PF9334). Where the rim's faces or
 //! the boss's are nets, the boss is left to the insert, chosen here before the blend: it fills under it
-//! or is refused ([`crate::gap_under`]). Any other law's band (on a rim, on a curved support, or along an edge
+//! or is refused ([`crate::gap_under`]). One that touches the contact circle is told by the same tests as
+//! one across it. Any other law's band (on a rim, on a curved support, or along an edge
 //! `LawWidth` does not read) is read per footprint as the band of the round of the law's
 //! greatest value over the footprint's span (along a straight edge, or of angle about a rim's
 //! axis; [`widest`]: the band widens with the size), its contact read at the edge as for one
@@ -885,7 +886,9 @@ pub(crate) fn ahead(
                         Err(InsertError::Kept {
                             cause: KeepError::SidesNotTold { .. },
                             ..
-                        }) if astride && matches!(along, Along::Ring { .. }) => continue,
+                        }) if (astride || touches) && matches!(along, Along::Ring { .. }) => {
+                            continue;
+                        }
                         Err(e) => return Err(e),
                     };
                     // so a blind hole alone is kept there. A boss stops the blend at its foot, or
@@ -914,7 +917,10 @@ pub(crate) fn ahead(
                             .filter_map(|f| body.face(f))
                             .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
                     };
-                    if astride && matches!(along, Along::Ring { .. }) && (leans || nets()) {
+                    // one that touches the contact circle answers to the same (1313C)
+                    let across = astride || (touches && feature.column.is_some());
+                    if across && matches!(along, Along::Ring { .. }) && (!stored || leans || nets())
+                    {
                         continue;
                     }
                     if astride && !kept {
@@ -7273,5 +7279,76 @@ mod tests {
             to: third,
         };
         scx_make::revolve(&region, &f, turn, cx).unwrap().body
+    }
+
+    /// Which bosses beside a rim's contact circle are the band's own, by how many zones the foot keeps
+    /// inside the circle (1313C on row `PF9334`). One that touches it is told as one that crosses it:
+    /// the band's on planes, the insert's where the bar's wall or the boss's is a net. Farther in than
+    /// a zone it is whole in the band, and the band's on nets too.
+    #[test]
+    fn a_boss_that_touches_a_rims_contact_circle_is_told_as_one_across_it() {
+        use scx_surface::blend::Section;
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let zone = doc.resolution().zone().mm();
+        let mut post = |x: f64, z: f64, r: f64, h: f64| {
+            let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+            let [r, h] = [r, h].map(Length::from_mm);
+            scx_make::cylinder(&f, r, h, &mut cx).unwrap().body
+        };
+        let bar = post(0.0, 0.0, 12.0, 24.0);
+        let cases: Vec<_> = [-1000.0, -3.0, -1.0, 0.0, 0.99, 1.01, 3.0, 1000.0]
+            .into_iter()
+            .map(|k| (k, post(10.0 + k * zone, 21.0, 1.0, 6.0)))
+            .collect();
+        for (k, boss) in cases {
+            let mut plain = scx_brep::op::PlainCx::new();
+            let cx = &mut plain.cx(&doc);
+            let made = boolean(&bar, &boss, BooleanOp::Union, cx).unwrap().body;
+            let sides = |low: bool| {
+                let round = made.faces().find(|f| {
+                    matches!(f.surface(), Surface::Cylinder(_))
+                        && (f.bounding_box().unwrap().z_min() < 1.0) == low
+                });
+                let only = [round.unwrap().id()];
+                scx_bodyq::nurbs_twin_of(&made, &only).unwrap().body
+            };
+            let (post, wall) = (sides(false), sides(true));
+            let nets = scx_bodyq::nurbs_twin(&made, &[]).unwrap().body;
+            for (what, b) in [
+                ("planes", &made),
+                ("a net boss", &post),
+                ("a net wall", &wall),
+                ("nets", &nets),
+            ] {
+                let rim = b.edges().find(|e| {
+                    e.start().point().z > 23.9
+                        && e.start().point().z < 24.1
+                        && e.fins()
+                            .any(|f| b.face(f.face).unwrap().bounding_box().unwrap().z_min() < 1.0)
+                });
+                for (size, section) in [
+                    (Size::Radius(Length::from_mm(3.0)), Section::Circle),
+                    (
+                        Size::Chamfer(Chamfer::Equal(Length::from_mm(3.0))),
+                        Section::Chord,
+                    ),
+                ] {
+                    let asks = [BlendAsk {
+                        edges: vec![rim.unwrap().id()],
+                        size,
+                        section,
+                    }];
+                    let kept = ahead(b, &asks, crate::WallFoot::Stop, cx).unwrap().value;
+                    let whole = k > 1.0;
+                    assert_eq!(
+                        kept.is_some(),
+                        whole || what == "planes",
+                        "{what} {k} {section:?}"
+                    );
+                }
+            }
+        }
     }
 }

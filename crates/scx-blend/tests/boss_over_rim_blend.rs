@@ -571,6 +571,18 @@ fn a_hole_near_the_wall_is_blended_over_at_every_angle() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A boss whose foot touches the blend's contact circle from the rim's side, to a zone either way, is
+/// blended over at every angle (row `PF9334`), as one across the circle or whole in the band is. (Under a
+/// chamfer the foot a zone past the circle is refused by the Boolean, by name.)
+#[test]
+fn a_boss_that_touches_the_contact_circle_is_blended_over_at_every_angle() {
+    let zone = Document::default().resolution().zone().mm();
+    let [past, at, inside] = [-1.0, 0.0, 1.0].map(|k| (On::Boss, 1.0, 10.0 + k * zone));
+    let mut wrong = faults(&[past, at, inside], &[(3.0, false)], false);
+    wrong.extend(faults(&[at, inside], &[(3.0, true)], false));
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A chamfer as wide as the bar leaves a cone with its apex on the end's plane (row `PF9444`): a bore
 /// goes through it, a hole is as deep as before, and a boss ends on it.
 #[test]

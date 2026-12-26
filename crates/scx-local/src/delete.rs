@@ -2432,7 +2432,7 @@ fn patch_meets(
 ///   by its box's corners.
 /// - a cylinder `f`, when `gone` is one cylinder face and planes whose edges all lie on it
 ///   (a hole's wall and floor), so the hull lies in that cylinder's tube over its box's reach
-///   along the axis, and the tube's axis there keeps more than both radii from `f`'s axis.
+///   along the axis, and a plane parts the tube from `f`'s solid cylinder, [`off_tube`].
 /// - a cylinder `f`, when every face of `gone` lies strictly inside its solid cylinder (a
 ///   dimple sunk in a disc's top, near its wall: PF2060; a hole near a bar's wall, whichever way
 ///   the bar is turned: PF9445, [`in_tube`]).
@@ -2501,25 +2501,27 @@ fn filled_clear(
                 }
             }
         }
-        let Some(b) = held.face(gf, zone) else {
-            return Ok(false);
-        };
-        // a net's own points hold it closer than its box does (row PF9445)
-        let mut points = None;
-        if let Surface::Nurbs(net) = gf.surface() {
+        let points = if let Surface::Nurbs(net) = gf.surface() {
             // a flat floor is held by its rim, which the walls' points hold: its net's own corners
             // reach past it
             if rimmed(gf, &|g| is_gone(g) && !flat.contains(&g))
                 && let Some(off) = off_rim(work, gf, net)?
             {
                 flats = flats.max(off);
-                points = Some(Vec::new());
-            } else if let Some((own, off)) = net_points(work, gf, net)? {
+                Vec::new()
+            } else if let Some((own, off)) = net_held(work, gf, net)? {
+                // a net's own points hold it closer than its box does (row PF9445)
                 pad = pad.max(off);
-                points = Some(own);
+                own
+            } else {
+                return Ok(false);
             }
-        }
-        faces.push((gf, points.unwrap_or_else(|| held.corners_over(&b))));
+        } else if let Some(b) = held.face(gf, zone) {
+            held.corners_over(&b)
+        } else {
+            return Ok(false);
+        };
+        faces.push((gf, points));
     }
     // (the ground beside the gap may have a flat floor's rim for its own)
     let tol = (Ivl::from(tol) + Ivl::from(pad) + Ivl::from(2.0 * flats)).hi;
@@ -2531,7 +2533,7 @@ fn filled_clear(
         Surface::Plane(plane) => Ok(beside_plane(&faces, plane, zone, tol)),
         Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
         Surface::Nurbs(net) => {
-            if net_off_tube(work, face, net, &faces)? {
+            if net_off_tube(work, face, net, &faces, tol)? {
                 return Ok(true);
             }
             // a bar's wall as a net: as the cylinder it is proved to be (row PF9445)
@@ -2552,7 +2554,8 @@ fn filled_clear(
 /// turn's control points then stand 0.5% of its radius off it.
 const NET_PIECES: u32 = 8;
 
-/// The most pieces of a net read for its points ([`net_points`]): a net of more is held by its box.
+/// The most pieces of a net read for its points ([`net_points`]): a net of more is held by its box
+/// ([`net_held`]).
 const NET_MOST: usize = 1024;
 
 /// Points whose hull holds a face.
@@ -2674,7 +2677,7 @@ fn rimmed(face: scx_brep::Face<'_>, held: &impl Fn(FaceId) -> bool) -> bool {
 /// Points whose hull holds `face`, on the net `net`, and how far the face may stand off that hull: the
 /// control points of the net's pieces over the face ([`covered`]), each curved span cut in
 /// [`NET_PIECES`]. `None` where the net's reach is not read, a piece has no hull, or there are more than
-/// [`NET_MOST`]. Each piece charges one unit.
+/// [`NET_MOST`] ([`net_held`]). Each piece charges one unit.
 fn net_points(
     work: &mut Work<'_, '_>,
     face: scx_brep::Face<'_>,
@@ -2721,6 +2724,23 @@ fn net_points(
         }
     }
     Ok((!points.is_empty()).then_some((points, off)))
+}
+
+/// [`net_points`], or for a net of too many pieces the corners of its box over the face ([`covered`]).
+/// Neither the face's stored box nor [`Held::face`]'s: both are read over the uv box, which leaves out
+/// what runs past the cut of a net closed far from zero. `None` where neither is read.
+fn net_held(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+) -> Result<Option<(Holding, f64)>, LocalError> {
+    if let Some(read) = net_points(work, face, net)? {
+        return Ok(Some(read));
+    }
+    Ok(covered(face, net).and_then(|c| {
+        let all = face.surface().box_over(c.over)?;
+        Some((Held::WORLD.corners_over(&all), c.off))
+    }))
 }
 
 /// The boxes a band's heal is held to: each deleted face's box (`boxes`), alone and with each part
@@ -2850,40 +2870,52 @@ fn in_ball(faces: &[HeldFace<'_>], ball: &scx_surface::Sphere, tol: f64) -> bool
     })
 }
 
-/// Whether `faces` are one cylinder face and planes whose edges all lie on it, and that
-/// cylinder's tube over the faces' reach along its axis keeps more than both radii and `tol`
-/// from `other`'s axis ([`filled_clear`]). A point of the tube is within its radius of the
-/// axis segment, and a point of `other`'s solid within its radius of its axis, so they share
-/// no point. The segment's nearest approach to a line is in closed form.
+/// Whether `faces` are one cylinder face and planes whose edges all lie on it, and a plane parts
+/// that cylinder's tube over the faces' reach along its axis from all of `other`'s solid cylinder,
+/// with more than `tol` between them ([`filled_clear`]). The plane is square to the way from `other`'s
+/// axis to the nearest point of the tube's, which is in closed form: whatever is farther from the axis
+/// than both radii and `tol` is parted so. That way is taken in plain numbers, as a candidate alone,
+/// then turned square to `other`'s axis and the two solids' reach along it compared in intervals. With
+/// an origin far off they do not tell, and nothing is cleared.
 fn off_tube(faces: &[HeldFace<'_>], other: &Cylinder, tol: f64) -> bool {
-    let Some(Tube {
-        o,
-        a,
-        radius,
-        t0,
-        t1,
-    }) = tube_of(faces)
-    else {
+    let Some(tube) = tube_of(faces) else {
         return false;
     };
-    // The distance from `o + t a` to `other`'s axis is |w + t u| with the parts square to it.
+    let (o, a) = (tube.at.origin(), tube.at.z().as_vec());
+    // The way to `o + t a` from `other`'s axis is `w + t u`, the parts square to it.
     let b = other.frame().z().as_vec();
-    let w = o - other.frame().origin();
-    let w = w - b * w.dot(b);
+    let from = o - other.frame().origin();
+    let w = from - b * from.dot(b);
     let u = a - b * a.dot(b);
     let uu = u.dot(u);
     let t = if uu > 0.0 {
-        (-w.dot(u) / uu).clamp(t0, t1)
+        (-w.dot(u) / uu).clamp(tube.t0, tube.t1)
     } else {
-        t0
+        tube.t0
     };
-    let near = (w + u * t).length();
-    near > radius + other.radius().mm() + tol
+    // square to `b` whatever `w + t u` is, so that all of `other`'s length has one place along it
+    let way = exact(b).cross(exact((w + u * t).cross(b)));
+    let at = |p: Point3| exact(p - Point3::ORIGIN).dot(way);
+    let base = at(o) - at(other.frame().origin());
+    let lean = exact(a).dot(way);
+    let round = circle_along(&tube.at, tube.radius, way)
+        + circle_along(other.frame(), other.radius().mm(), way)
+        + Ivl::from(tol) * way.norm();
+    [tube.t0, tube.t1]
+        .iter()
+        .all(|&t| (base + Ivl::from(t) * lean - round).lo > 0.0)
+}
+
+/// How far a circle of `radius` in `f`'s x and y axes reaches from its centre along `way`, times the
+/// length of `way`.
+fn circle_along(f: &Frame, radius: f64, way: Vec3<Ivl>) -> Ivl {
+    let [x, y] = [f.x(), f.y()].map(|a| exact(a.as_vec()).dot(way));
+    Ivl::from(radius) * (x.square() + y.square()).sqrt()
 }
 
 /// Whether the whole of NURBS face `face`'s surface `net` keeps further from the axis of the
-/// hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the tolerance
-/// ([`filled_clear`]): [`net_keeps_off`] over the box that leaves nothing of the face out at a
+/// hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and `clear`, the clearance
+/// asked ([`filled_clear`]): [`net_keeps_off`] over the box that leaves nothing of the face out at a
 /// closed net's cut ([`Face::uv_cover`](scx_brep::Face::uv_cover)), further by as much as the
 /// face may stand off the net past an open end of it
 /// ([`Face::net_cover_past`](scx_brep::Face::net_cover_past)). Each piece read charges one
@@ -2893,6 +2925,7 @@ fn net_off_tube(
     face: scx_brep::Face<'_>,
     net: &NurbsSurface<3>,
     faces: &[HeldFace<'_>],
+    clear: f64,
 ) -> Result<bool, LocalError> {
     let (Some(tube), Some(over)) = (tube_of(faces), face.uv_cover()) else {
         return Ok(false);
@@ -2912,7 +2945,8 @@ fn net_off_tube(
     let past = Ivl::from(past) * (side(lo.x, hi.x) + side(lo.y, hi.y) + side(lo.z, hi.z)).sqrt();
     let own = |f: scx_brep::Face<'_>| Ivl::from(f.accuracy().map_or(0.0, |a| a.length().mm()));
     let bored = faces.iter().map(|(g, _)| own(*g).hi).fold(0.0, f64::max);
-    let reach = Ivl::from(bored) + own(face) + past + Ivl::from(tube.radius) + Ivl::from(work.tol);
+    let reach =
+        Ivl::from(bored) + own(face) + past + round_reach(&tube.at, tube.radius) + Ivl::from(clear);
     let tol = work.tol;
     net_keeps_off(net, over, &tube, reach, tol, &mut || {
         if work.stop.check().is_err() {
@@ -2989,7 +3023,8 @@ fn net_keeps_off(
             + Ivl::from(x.y) * Ivl::from(y.y)
             + Ivl::from(x.z) * Ivl::from(y.z)
     };
-    let o = Vec3::new(tube.o.x, tube.o.y, tube.o.z);
+    let (from, a) = (tube.at.origin(), tube.at.z().as_vec());
+    let o = from - Point3::ORIGIN;
     // The axis runs this far from `o` at most, the ends' own rounding within a `reach`.
     let run = Ivl::from(tube.t0.abs().max(tube.t1.abs())) + reach;
     while let Some(((su, u0, u1), (sv, v0, v1))) = todo.pop() {
@@ -3003,8 +3038,8 @@ fn net_keeps_off(
         let Ok(mid) = net.point([um, vm], [Approach::Above; 2]) else {
             return Ok(false);
         };
-        let off = Point3::from_array(mid) - tube.o;
-        let Some((far, way)) = (off - tube.a * off.dot(tube.a)).length_and_unit() else {
+        let off = Point3::from_array(mid) - from;
+        let Some((far, way)) = (off - a * off.dot(a)).length_and_unit() else {
             return Ok(false);
         };
         if far.is_nan() || far <= reach.lo {
@@ -3012,7 +3047,7 @@ fn net_keeps_off(
         }
         // `way` is any direction: its own length and its lean along the axis are counted.
         let way = way.as_vec();
-        let lean = Ivl::from(dot(way, tube.a).mag()) * run;
+        let lean = Ivl::from(dot(way, a).mag()) * run;
         let tube_top = dot(way, o) + lean + dot(way, way).sqrt() * reach;
         if hull.range_along(way).lo > tube_top.hi {
             continue;
@@ -3147,11 +3182,10 @@ fn ruled_within(
     })
 }
 
-/// A hole's tube: the points within `radius` of the axis segment `o + t a`, `t` in
-/// `[t0, t1]`, holding its wall and floor ([`tube_of`]).
+/// A hole's tube: the discs of `radius` in the x and y axes of `at` about the points `t` along its z
+/// axis, `t` in `[t0, t1]`, holding its wall and floor ([`tube_of`]).
 struct Tube {
-    o: Point3,
-    a: Vec3,
+    at: Frame,
     radius: f64,
     t0: f64,
     t1: f64,
@@ -3159,7 +3193,8 @@ struct Tube {
 
 /// The tube of `faces` when they are one cylinder face and planes whose edges all lie on it
 /// (a hole's wall and floor): the cylinder's tube over the faces' boxes' reach along its
-/// axis, which holds them and their hull.
+/// axis, further by what the axes' rounding leaves between a point's height and its place along the
+/// axis ([`skew`]), which holds them and their hull.
 fn tube_of(faces: &[HeldFace<'_>]) -> Option<Tube> {
     let mut tubes = faces.iter().filter_map(|(gf, _)| match gf.surface() {
         Surface::Cylinder(c) => Some((gf.id(), c)),
@@ -3176,22 +3211,23 @@ fn tube_of(faces: &[HeldFace<'_>]) -> Option<Tube> {
     if !on_wall {
         return None;
     }
-    let (o, a) = (tube.frame().origin(), tube.frame().z().as_vec());
+    let (at, radius) = (*tube.frame(), tube.radius().mm());
+    let (o, a) = (exact(at.origin() - Point3::ORIGIN), exact(at.z().as_vec()));
     let (mut t0, mut t1) = (f64::INFINITY, f64::NEG_INFINITY);
     for p in faces.iter().flat_map(|(_, c)| c.iter()) {
-        let t = (*p - exact(o - Point3::ORIGIN)).dot(exact(a));
+        let t = (*p - o).dot(a);
         t0 = t0.min(t.lo);
         t1 = t1.max(t.hi);
     }
     if t0.is_nan() || t1.is_nan() || t0 > t1 {
         return None;
     }
+    let by = Ivl::from(2.0 * skew(&at)) * (Ivl::from(t0.abs().max(t1.abs())) + Ivl::from(radius));
     Some(Tube {
-        o,
-        a,
-        radius: tube.radius().mm(),
-        t0,
-        t1,
+        at,
+        radius,
+        t0: (Ivl::from(t0) - by).lo,
+        t1: (Ivl::from(t1) + by).hi,
     })
 }
 
@@ -3201,33 +3237,33 @@ fn tube_of(faces: &[HeldFace<'_>]) -> Option<Tube> {
 /// above zero lies at least `(R(s) - rho) cos(half_angle)` from the cone (its distance to the
 /// generator in its own meridian plane; the opposite one is farther). A tube point
 /// `o + t a + v`, `v` square to `a` and `|v| <= r_t`, has `rho <= rho(t) + r_t` and `s` within
-/// `r_t e` of the axis point's `s(t)`, `e = |a x b|` the tilt, so
+/// `r_t e` of the axis point's `s(t)`, `e` the reach of its unit circle along `b`, so
 /// `R(s) - rho >= g(t) = R(s(t)) - |k| r_t e - rho(t) - r_t`. `R(s(t))` is linear in `t` and
 /// `rho(t)` convex (a distance to a line), so `g` is concave and its least value over
-/// `[t0, t1]` is at an end: both ends with `g cos(half_angle) > tol` clear the tube.
+/// `[t0, t1]` is at an end: both ends with `g cos(half_angle) > tol` clear the tube. The ends are read
+/// in intervals, and the cone's own points stand off the ideal one by its axes' rounding, as in
+/// [`clearance`]: one that a tube point meets is no farther from the origin than `r` and twice that
+/// point.
 fn in_cone(faces: &[HeldFace<'_>], cone: &scx_surface::Cone, tol: f64) -> bool {
-    let Some(Tube {
-        o,
-        a,
-        radius,
-        t0,
-        t1,
-    }) = tube_of(faces)
-    else {
+    let Some(tube) = tube_of(faces) else {
         return false;
     };
-    let (c, b) = (cone.frame().origin(), cone.frame().z().as_vec());
-    let (r0, k) = (cone.radius().mm(), cone.slope());
-    let cos = scx_num::fmath::cos(cone.half_angle());
-    let spread = radius * a.cross(b).length();
+    let at = |p: Point3| exact(p - Point3::ORIGIN);
+    let (o, a) = (at(tube.at.origin()), exact(tube.at.z().as_vec()));
+    let (c, b) = (at(cone.frame().origin()), exact(cone.frame().z().as_vec()));
+    let (r0, k) = (Ivl::from(cone.radius().mm()), Ivl::from(cone.slope()));
+    let cos = Ivl::from(1.0) / (Ivl::from(1.0) + k.square()).sqrt();
+    let wide = round_reach(&tube.at, tube.radius);
+    let spread = Ivl::from(k.mag()) * circle_along(&tube.at, tube.radius, b);
+    let off = Ivl::from(2.0 * skew(cone.frame()));
     let clear = |t: f64| {
+        let t = Ivl::from(t);
         let w = o + a * t - c;
-        let s = w.dot(b);
-        let rho = (w - b * s).length();
-        let big = r0 + k * s - k.abs() * spread;
-        big > 0.0 && (big - rho - radius) * cos > tol
+        let far = r0 + Ivl::from(2.0) * (w.norm() + wide);
+        let within = r0 + k * w.dot(b) - spread - off_axis(w, b) - wide;
+        (within * cos - Ivl::from(tol) - off * far).lo > 0.0
     };
-    clear(t0) && clear(t1)
+    clear(tube.t0) && clear(tube.t1)
 }
 
 /// Whether a face on `surface` within `own` (its box) keeps out of every box in `boxes`: where

@@ -35,8 +35,9 @@ use super::Held;
 use super::flat::Flat;
 use super::{
     Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, beside_plane,
-    held_toward, in_tube, keeps_out, misses_boxes, nearest_run, net_apart, net_keeps_off, off_rim,
-    on_seam, only_joints, outside_trim, planning, read_as, surface_pieces, within,
+    held_toward, in_cone, in_tube, keeps_out, misses_boxes, nearest_run, net_apart, net_held,
+    net_keeps_off, off_rim, off_tube, on_seam, only_joints, outside_trim, planning, read_as,
+    surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -2087,8 +2088,7 @@ fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
     let clear = |net: &NurbsSurface<3>, trim: [f64; 2], r: f64, from: f64| {
         let over = Extent2d::from_bounds(trim[0], 0.0, trim[1], 1.0).unwrap();
         let tube = Tube {
-            o: Point3::new(0.0, 0.0, from),
-            a: Vec3::new(0.0, 0.0, 1.0),
+            at: Frame::new(Point3::new(0.0, 0.0, from), Vec3::Z, Vec3::X).unwrap(),
             radius: r,
             t0: -1.0 - from,
             t1: 11.0 - from,
@@ -2165,7 +2165,8 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     .unwrap();
     assert!(first + net.period(ParamAxis::U).unwrap() < last);
 
-    let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r);
+    let tol = Document::default().resolution().xsect().mm();
+    let clear = |end: f64, r: f64| wall_clear(&net, ParamAxis::U, [-0.1, end], r, tol);
     let past = last + 1.0 / 128.0;
     let (boxed, off) = clear(past, 3.95);
     assert!(boxed < last, "the uv box is cut at {boxed}");
@@ -2236,8 +2237,14 @@ fn laid_on(net: &NurbsSurface<3>, axis: ParamAxis, [far, near]: [f64; 2]) -> (Br
 }
 
 /// The largest parameter along `axis` of the uv box of a face laid on `net` ([`laid_on`]), and whether
-/// the net is shown clear of a bore of radius `r` about the z axis there.
-fn wall_clear(net: &NurbsSurface<3>, axis: ParamAxis, along: [f64; 2], r: f64) -> (f64, bool) {
+/// the net is shown clear of a bore of radius `r` about the z axis there by more than `clear`.
+fn wall_clear(
+    net: &NurbsSurface<3>,
+    axis: ParamAxis,
+    along: [f64; 2],
+    r: f64,
+    clear: f64,
+) -> (f64, bool) {
     let doc = Document::default();
     let (body, id) = laid_on(net, axis, along);
     let face = body.face(id).unwrap();
@@ -2258,7 +2265,7 @@ fn wall_clear(net: &NurbsSurface<3>, axis: ParamAxis, along: [f64; 2], r: f64) -
         ParamAxis::U => most.x,
         ParamAxis::V => most.y,
     };
-    let off = super::net_off_tube(&mut work, face, net, &faces).unwrap();
+    let off = super::net_off_tube(&mut work, face, net, &faces, clear).unwrap();
     (boxed, off)
 }
 
@@ -2268,7 +2275,8 @@ fn wall_clear(net: &NurbsSurface<3>, axis: ParamAxis, along: [f64; 2], r: f64) -
 #[test]
 fn a_wall_run_past_its_nets_open_end_is_not_shown_clear() {
     let r = 5.0;
-    let least = r + Document::default().resolution().xsect().mm();
+    let tol = Document::default().resolution().xsect().mm();
+    let least = r + tol;
     for axis in [ParamAxis::U, ParamAxis::V] {
         let at = |along: f64, up: f64| [least + 2e-6 + (1.0 - along), 0.0, 10.0 * up];
         let points = match axis {
@@ -2281,9 +2289,15 @@ fn a_wall_run_past_its_nets_open_end_is_not_shown_clear() {
         // The block's faces carry no error of their own; up to the end the wall is clear, and past it
         // by a rounding, as a loop written on the end may be.
         for near in [0.95, 1.0, 1.0 + 2.0 * f64::EPSILON] {
-            assert!(wall_clear(&net, axis, [0.9, near], r).1, "{axis:?} {near}");
+            let clear = |by: f64| wall_clear(&net, axis, [0.9, near], r, by).1;
+            assert!(clear(tol), "{axis:?} {near}");
+            // the clearance asked is the caller's, not the operation's tolerance (1313C)
+            assert!(
+                !clear(tol + 4e-6 + (1.0 - near).max(0.0)),
+                "{axis:?} {near}"
+            );
         }
-        let (boxed, off) = wall_clear(&net, axis, [0.9, 1.0 + 8e-6], r);
+        let (boxed, off) = wall_clear(&net, axis, [0.9, 1.0 + 8e-6], r, tol);
         assert_eq!(boxed, 1.0, "{axis:?}: the uv box is cut to the net");
         assert!(!off, "{axis:?}");
     }
@@ -2448,6 +2462,132 @@ fn a_plane_with_a_far_origin_is_not_shown_beside_a_box_it_cuts() {
     // the far origin on the plane 0.002 above the disc, moved along it
     let along = Vec3::new(-0.8, 0.0, 0.6) * (5.0 * far);
     assert!(!all(&d, &plane(at + n * 0.002 + along)));
+}
+
+/// Two cylinders of radius 1 are shown apart by where they stand, not by where their axes are written
+/// down (1313C on row PF9445). With origins some 2^43 out, plain numbers put axes 1.9997 apart 2.001
+/// apart. By origins near by the same pair is not shown apart either, and a pair 2.001 apart is.
+#[test]
+fn two_cylinders_that_meet_are_not_shown_apart_by_far_origins() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.6, 0.0, 0.8), Vec3::new(0.8, 0.0, -0.6));
+    let shown = |hole: Point3, other: Point3, along: Vec3| {
+        let f = Frame::new(hole, z, x).unwrap();
+        let made = scx_make::cylinder(&f, mm(1.0), mm(3.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let faces: Vec<_> = (made.body.faces())
+            .map(|f| (f, Held::WORLD.corners_over(&f.bounding_box().unwrap())))
+            .collect();
+        let other = Frame::new(other, along, Vec3::Y).unwrap();
+        off_tube(
+            &faces,
+            &Cylinder::new(other, mm(1.0), Sense::Forward).unwrap(),
+            1e-5,
+        )
+    };
+    let hole = Point3::new(1.6001, 0.0, -1.2002);
+    let t = 2_199_023_255_552.0; // 2^41
+    let far = Point3::new(3.0 * t, 0.0, 4.0 * t);
+    assert!(!shown(hole, far, z));
+    // the same line by its point nearest the hole's origin: the exact products of the stored numbers
+    // put the two 1.999711... apart
+    let from = far - hole;
+    let least = 1.999_711;
+    let near = hole - x * least;
+    assert!(from.dot(x) < 0.0 && !shown(hole, near, z));
+    // apart by more than the radii and the tolerance, near by: beside each other, and leaning
+    let lean = Vec3::new(0.6, 0.1, 0.8);
+    for by in [2.001, 3.0, 50.0] {
+        assert!(shown(hole, hole - x * by, z), "{by}");
+        assert!(shown(hole, hole - x * by + z * 1e3, z), "{by}");
+        assert!(shown(hole, hole + Vec3::Y * by, x), "{by}");
+        assert!(shown(hole, hole - x * by, lean), "{by}");
+    }
+    for by in [1.999, 2.0, 2.0 + 5e-6] {
+        assert!(!shown(hole, hole - x * by, z), "{by}");
+        assert!(!shown(hole, hole - x * by, lean), "{by}");
+    }
+}
+
+/// A hole's tube is shown inside a cone by where the two stand: with the cone's origin written far off
+/// along its axis nothing is shown (1313C on row PF9445), near by all but the tolerance is.
+#[test]
+fn a_tube_is_shown_inside_a_cone_only_near_its_origin() {
+    let doc = Document::default();
+    let (z, x) = (Vec3::new(0.6, 0.0, 0.8), Vec3::new(0.8, 0.0, -0.6));
+    // the cone of radius 10 at the origin, 45 degrees wide, its frame moved `along` its axis
+    let shown = |off: f64, along: f64| {
+        let f = Frame::new(Point3::ORIGIN + x * off, z, x).unwrap();
+        let made = scx_make::cylinder(&f, mm(1.0), mm(3.0), &mut PlainCx::new().cx(&doc)).unwrap();
+        let faces: Vec<_> = (made.body.faces())
+            .map(|f| (f, Held::WORLD.corners_over(&f.bounding_box().unwrap())))
+            .collect();
+        let at = Frame::new(Point3::ORIGIN + z * along, z, x).unwrap();
+        let half = std::f64::consts::FRAC_PI_4;
+        let cone = Cone::new(at, mm(10.0 + along), half, Sense::Forward).unwrap();
+        in_cone(&faces, &cone, 1e-5)
+    };
+    for along in [0.0, 100.0] {
+        // the tube's foot is where the cone is narrowest over it, its boxes a little below that
+        assert!(shown(5.0, along) && !shown(9.0 + 1e-4, along), "{along}");
+    }
+    // 2^46 along the axis its heights are read to 0.01 at best
+    let far = 70_368_744_177_664.0;
+    for off in [8.999, 9.0, 9.001] {
+        assert!(!shown(off, far), "{off}");
+    }
+}
+
+/// A net's face too long to be read in pieces is held with what runs past the cut (1313C on row
+/// PF9445): its box is read over the whole period, where the uv box, the face's stored box and a turned
+/// frame's box all end at the cut.
+#[test]
+fn a_far_nets_strip_is_held_past_the_most_pieces() {
+    let first = -17_179_869_184.0; // -2^34
+    let last = 26_215.0 / 262_144.0 + 1.0 / 4_194_304.0;
+    // past the cut the wall leaves its plane by 8e-6 over the face's 1/128
+    let step = 1_100;
+    let mut round = vec![[4.0, 0.0], [2.0, -1.28e-4], [2.0, -8.0]];
+    let mut u = vec![first, first, first + 0.125, -3.0];
+    for k in 1..=step {
+        let t = f64::from(k) / f64::from(step);
+        round.push([2.0 + 6.0 * t, -8.0]);
+        u.push(-3.0 + t);
+    }
+    round.extend([[8.0, 0.0], [4.0, 0.0]]);
+    u.extend([last - 0.25, last, last]);
+    let points: Vec<_> = round
+        .iter()
+        .flat_map(|p| [0.0, 10.0].map(|z| [p[0], p[1], z]))
+        .collect();
+    let net = NurbsSurface::new(
+        KnotVector::new(1, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(round.len(), 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap();
+    let (body, id) = laid_on(&net, ParamAxis::U, [-0.1, last + 1.0 / 128.0]);
+    let face = body.face(id).unwrap();
+    let (res, stop) = (Document::default().resolution(), Stop::new());
+    let mut budget = Budget::unlimited();
+    let at = (res, res.xsect().mm());
+    let mut work = planning(&body, at, &mut budget, &stop, Distances::Automatic);
+    assert!(super::net_points(&mut work, face, &net).unwrap().is_none());
+    // a frame turned about y, and a plane square to y that cuts the strip half way
+    let (c, s) = (fmath::cos(0.3), fmath::sin(0.3));
+    let turned = Held::along([Vec3::new(c, 0.0, -s), Vec3::Y, Vec3::new(s, 0.0, c)]);
+    let cut = Frame::new(Point3::new(0.0, -4e-6, 0.0), Vec3::Y, Vec3::X).unwrap();
+    let least = |points: &[Vec3<Ivl>]| points.iter().map(|p| p.y.lo).fold(f64::INFINITY, f64::min);
+    let boxed = Held::WORLD.corners_over(&face.surface_box().unwrap());
+    assert!(least(&boxed) > -4e-6, "the stored box ends at the cut");
+    let boxed = turned.corners_over(&turned.face(face, 0.0).unwrap());
+    assert!(least(&boxed) > -4e-6, "and so does a turned one");
+    let (held, off) = net_held(&mut work, face, &net).unwrap().unwrap();
+    assert!(least(&held) <= -8e-6 + 1e-9);
+    let plane = Plane::new(cut);
+    assert!(!beside_plane(&[(face, held)], &plane, 0.0, off));
 }
 
 /// A face's reach read on its edges counts what its rim's records say (1311P on row PF9445).
