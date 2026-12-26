@@ -8,6 +8,8 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_tess::{MeshTolerance, display_mesh, display_plan, edge_id, extent, face_id};
 
+use crate::section::Section;
+
 /// A face as the viewer lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceInfo {
@@ -407,22 +409,24 @@ impl Scene {
 
     /// The vertex of `verts` nearest `at` on screen within `reach` pixels and not behind the
     /// body: no nearer face along the ray from `origin` along `dir` (`project` maps a point
-    /// to the screen, `None` behind the eye).
+    /// to the screen, `None` behind the eye); what `section` cuts away is not there.
     pub fn pick_vertex(
         &self,
         verts: &[VertexInfo],
         at: [f64; 2],
         reach: f64,
         ray: ([f64; 3], [f64; 3]),
+        section: Option<&Section>,
         project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
     ) -> Option<usize> {
-        let seen = self.seen_along(ray);
+        let seen = self.seen_along(ray, section);
         let mut best: Option<(usize, f64)> = None;
         for (i, v) in verts.iter().enumerate() {
             let Some(p) = project(v.at) else { continue };
             let (dx, dy) = (p[0] - at[0], p[1] - at[1]);
             let d = (dx * dx + dy * dy).sqrt();
-            if d <= reach && seen(v.at) && best.is_none_or(|(_, b)| d < b) {
+            let there = section.is_none_or(|s| !s.cut.removes(v.at));
+            if d <= reach && there && seen(v.at) && best.is_none_or(|(_, b)| d < b) {
                 best = Some((i, d));
             }
         }
@@ -438,13 +442,22 @@ impl Scene {
         ])
     }
 
-    /// The face the ray from `origin` along `dir` meets first, and how far along it.
-    pub fn pick_face(&self, origin: [f64; 3], dir: [f64; 3]) -> Option<(usize, f64)> {
+    /// The face the ray from `origin` along `dir` meets first, and how far along it: none
+    /// that `section` cuts away, nor one behind the section's fill.
+    pub fn pick_face(
+        &self,
+        origin: [f64; 3],
+        dir: [f64; 3],
+        section: Option<&Section>,
+    ) -> Option<(usize, f64)> {
+        let fill = section.and_then(|s| s.hit(origin, dir));
         let mut best: Option<(usize, f64)> = None;
         for (t, f) in self.triangles.iter().zip(&self.face_of) {
             let Some(c) = self.corners(*t) else { continue };
             if let Some(s) = ray_triangle(origin, dir, c)
                 && best.is_none_or(|(_, b)| s < b)
+                && fill.is_none_or(|b| s < b)
+                && section.is_none_or(|x| !x.cut.removes(along(origin, dir, s)))
             {
                 best = Some((*f, s));
             }
@@ -455,21 +468,24 @@ impl Scene {
     /// The edge whose drawn polyline passes nearest `at` on screen, within `reach` pixels,
     /// where `project` maps a point to the screen (`None` behind the eye), and not behind
     /// the body there: no nearer face along the ray `(origin, dir)` through `at` (PF5985: an
-    /// edge on the far side is not picked through the body).
+    /// edge on the far side is not picked through the body); only what `section` keeps of it.
     pub fn pick_edge(
         &self,
         at: [f64; 2],
         reach: f64,
         ray: ([f64; 3], [f64; 3]),
+        section: Option<&Section>,
         project: impl Fn([f64; 3]) -> Option<[f64; 2]>,
     ) -> Option<usize> {
-        let seen = self.seen_along(ray);
+        let seen = self.seen_along(ray, section);
         let mut best: Option<(usize, f64)> = None;
         for (i, e) in self.edges.iter().enumerate() {
-            let screen: Vec<Option<[f64; 2]>> = e.points.iter().map(|p| project(*p)).collect();
-            for (w, p) in screen.windows(2).zip(e.points.windows(2)) {
-                if let ([Some(a), Some(b)], [p, q]) = (w, p) {
-                    let (d, t) = segment_nearest(at, *a, *b);
+            for w in e.points.windows(2) {
+                let [p, q] = w else { continue };
+                let kept = section.map_or(Some([*p, *q]), |s| s.cut.keep(*p, *q));
+                let Some([p, q]) = kept else { continue };
+                if let (Some(a), Some(b)) = (project(p), project(q)) {
+                    let (d, t) = segment_nearest(at, a, b);
                     // the point of the segment under the pointer (its screen parameter, near
                     // enough over a drawn segment's few pixels)
                     let x = [
@@ -490,12 +506,21 @@ impl Scene {
     /// meets (any point where it meets none). A point on that face, or on an edge a few
     /// pixels off it in an inside corner, lies at about its depth (the mesh's chord, the
     /// pixels' slope): a slack of 3% of the scene's size, far under the depth of what is
-    /// hidden behind a face (the body's thickness there).
-    fn seen_along(&self, (origin, dir): ([f64; 3], [f64; 3])) -> impl Fn([f64; 3]) -> bool {
-        let hit = self.pick_face(origin, dir).map(|(_, s)| s);
+    /// hidden behind a face (the body's thickness there). The section's fill is flat and hides
+    /// all behind it, with no slack.
+    fn seen_along(
+        &self,
+        (origin, dir): ([f64; 3], [f64; 3]),
+        section: Option<&Section>,
+    ) -> impl Fn([f64; 3]) -> bool {
+        let hit = self.pick_face(origin, dir, section).map(|(_, s)| s);
+        let fill = section.and_then(|s| s.hit(origin, dir));
         let dd = dot(dir, dir).max(1e-300);
         let slack = self.radius * 0.03 / dd.sqrt();
-        move |p| hit.is_none_or(|s| dot(sub(p, origin), dir) / dd <= s + slack)
+        move |p| {
+            let at = dot(sub(p, origin), dir) / dd;
+            hit.is_none_or(|s| at <= s + slack) && fill.is_none_or(|s| at <= s)
+        }
     }
 }
 
@@ -521,6 +546,15 @@ pub(crate) fn bounds(points: &[[f64; 3]]) -> ([f64; 3], f64) {
         .map(|p| norm(sub(*p, c)))
         .fold(0.0_f64, f64::max);
     (c, if r > 1e-9 { r } else { 1.0 })
+}
+
+/// The point `s` times `dir` on from `origin`.
+pub(crate) const fn along(origin: [f64; 3], dir: [f64; 3], s: f64) -> [f64; 3] {
+    [
+        origin[0] + s * dir[0],
+        origin[1] + s * dir[1],
+        origin[2] + s * dir[2],
+    ]
 }
 
 /// `a - b`.

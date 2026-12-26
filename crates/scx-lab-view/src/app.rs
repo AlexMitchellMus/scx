@@ -18,6 +18,7 @@ use crate::points::{self, Points};
 use crate::render::{self, Geometry};
 use crate::scene::Scene;
 use crate::sched::{Action, Event, Sched};
+use crate::section::{Cut, Facing, Section, Setting, Skin};
 use crate::source::PinSource;
 
 /// The surface kinds in the legend's order, with their colours (sRGB).
@@ -63,13 +64,44 @@ pub const PICKED: [u8; 3] = [255, 30, 30];
 /// an edge is marked in, so hovering over one does not look like a mark ([`crate::scene::DIFFERS`]).
 pub const HOVERED: [u8; 3] = [0, 225, 230];
 
+/// The section of what is drawn (PF10127), made again only when its plane or the drawn scenes
+/// change; empty while no section is shown.
+#[derive(Default)]
+struct Cuts {
+    /// The scenes' generation the skins are of, and whether solidcore's is among them.
+    of: Option<(u64, bool)>,
+    /// scx's body and solidcore's.
+    skins: [Option<Skin>; 2],
+    /// The setting the sections are of.
+    set: Option<Setting>,
+    /// How far the drawn bodies reach along the plane's normal.
+    reach: Option<[f64; 2]>,
+    /// Each view's section, and what is drawn of it.
+    shown: [Option<(Section, Arc<render::Drawn>)>; 2],
+    /// The last drawing's generation.
+    generation: u64,
+}
+
+impl Cuts {
+    fn section(&self, view: usize) -> Option<&Section> {
+        self.shown.get(view)?.as_ref().map(|(s, _)| s)
+    }
+
+    fn drawn(&self, view: usize) -> Option<Arc<render::Drawn>> {
+        self.shown.get(view)?.as_ref().map(|(_, d)| Arc::clone(d))
+    }
+}
+
+/// The section's fill and outline (sRGB): a colour no surface kind or mark has.
+const SECTION: [[u8; 3]; 2] = [[250, 236, 205], [120, 40, 0]];
+
 /// What the pointer is over on a view (PF5985), with what it was found for: recomputed
 /// only when the pointer, the camera or the drawn scenes change, so a still pointer costs
 /// nothing per frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Hover {
-    /// The pointer, the camera and the scenes' generation it was found for.
-    key: (egui::Pos2, Camera, u64),
+    /// The pointer, the camera, the scenes' generation and the section it was found for.
+    key: (egui::Pos2, Camera, u64, Setting),
     /// Whether it is on the solidcore view.
     pin: bool,
     /// What is under it.
@@ -192,6 +224,8 @@ pub struct App {
     /// so the button's timing never changes the comparison's side (t2 1220zzLI).
     full_queued: bool,
     camera: Camera,
+    /// Each view's width over its height, as last drawn.
+    aspect: f64,
     fit: bool,
     faces: bool,
     edges: bool,
@@ -200,6 +234,7 @@ pub struct App {
     pick: Option<Pick>,
     /// What the pointer is over (PF5985): its details shown beside the pointer.
     hover: Option<Hover>,
+    cuts: Cuts,
     gpu: bool,
     /// The Report action (PF5894): its courier, the open report (the capture as it was when
     /// the window opened, and the description), what the last send said, the statuses listed.
@@ -318,12 +353,14 @@ impl App {
             gate: crate::pin::PinGate::default(),
             full_queued: false,
             camera: Camera::framing([0.0; 3], 10.0),
+            aspect: 1.0,
             fit: true,
             faces: true,
             edges: true,
             view: crate::link::read_view(),
             pick: None,
             hover: None,
+            cuts: Cuts::default(),
             gpu,
             courier: {
                 let ctx = cc.egui_ctx.clone();
@@ -346,6 +383,8 @@ impl App {
             crate::link::Opens::Case(i) => i,
             _ => 0,
         });
+        // the section's place on the part is the address's, not a new case's
+        app.view = crate::link::read_view();
         app.sched.on(Event::Pin(app.beside));
         if let crate::link::Opens::Missing(name) = opens {
             // never quietly the built-in case: the address stays as it is, nothing is built
@@ -385,6 +424,8 @@ impl App {
         self.case = i;
         self.missing = None;
         self.fit = true;
+        // the section opens in the middle of the new part
+        self.view.section.at = None;
         self.running = None;
         if let Some((name, source)) = self.list.get(i) {
             self.editor.show(name, source);
@@ -851,6 +892,7 @@ impl App {
             edges: self.edges,
             faces_show: self.view.mode.label().to_string(),
             normals: self.view.normals,
+            section: self.view.section.text(),
             picked: self
                 .pick
                 .zip(self.scene())
@@ -1132,6 +1174,121 @@ impl App {
         self.write_link();
     }
 
+    /// Makes the sections of the drawn bodies as set (PF10127): nothing where none is shown, or
+    /// where neither the plane nor a body changed. The first body puts an unplaced plane in its
+    /// middle, where it then stays (in mm) while the case's parameters change.
+    fn recut(&mut self) {
+        if !self.view.section.on {
+            if self.cuts.of.is_some() {
+                self.cuts = Cuts {
+                    generation: self.cuts.generation,
+                    ..Cuts::default()
+                };
+            }
+            return;
+        }
+        let of = Some((self.generations, self.beside));
+        let stale = self.cuts.of != of;
+        if stale {
+            self.cuts.skins = [
+                self.scene().map(Skin::of),
+                self.pin_scene().filter(|_| self.beside).map(Skin::of),
+            ];
+            self.cuts.of = of;
+        }
+        if !stale && self.cuts.set == Some(self.view.section) {
+            return;
+        }
+        let normal = self.view.section.facing.normal();
+        let skins = || self.cuts.skins.iter().flatten();
+        let reach = skins()
+            .filter_map(|s| s.reach(normal))
+            .reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])]);
+        let far = skins().map(Skin::far).fold(0.0, f64::max);
+        let placed = self.view.section.at.is_none() && reach.is_some();
+        if let Some(r) = reach {
+            self.view
+                .section
+                .at
+                .get_or_insert_with(|| r[0].midpoint(r[1]));
+        }
+        let set = self.view.section;
+        self.cuts.set = Some(set);
+        self.cuts.reach = reach;
+        let cut = Cut::new(&set, reach.map_or(0.0, |r| set.position(r)), far);
+        let mut generation = self.cuts.generation;
+        self.cuts.shown = self.cuts.skins.each_ref().map(|skin| {
+            let section = Section::of(skin.as_ref()?, cut);
+            generation += 1;
+            let drawn = Arc::new(drawn_section(&section, generation));
+            Some((section, drawn))
+        });
+        self.cuts.generation = generation;
+        if placed {
+            self.write_link();
+        }
+    }
+
+    /// The section's controls (PF10127): the switch, the plane, its position and side.
+    fn section_ui(&mut self, ui: &mut egui::Ui) {
+        let before = self.view.section;
+        ui.checkbox(&mut self.view.section.on, "section")
+            .on_hover_text(
+                "cut the part open by a plane to see inside it; the hatching is where the \
+                 material is",
+            );
+        let mut dragged = false;
+        if self.view.section.on {
+            let back = self.camera.eye(1.0).forward.map(|x| -x);
+            // opened first on a side that shows the cut
+            if !before.on && before.at.is_none() {
+                self.view.section = self.view.section.facing(before.facing, back);
+            }
+            ui.horizontal(|ui| {
+                let now = self.view.section.facing;
+                for (name, facing) in [("X", Facing::X), ("Y", Facing::Y), ("Z", Facing::Z)] {
+                    if ui.selectable_label(now == facing, name).clicked() && now != facing {
+                        self.view.section = self.view.section.facing(facing, back);
+                    }
+                }
+                if ui
+                    .selectable_label(matches!(now, Facing::View(_)), "View")
+                    .on_hover_text("square to the view as it is now; click again after turning it")
+                    .clicked()
+                {
+                    self.view.section = self.view.section.facing(Facing::View(back), back);
+                }
+                if ui
+                    .button("Flip")
+                    .on_hover_text("show the other half")
+                    .clicked()
+                {
+                    self.view.section.flip = !self.view.section.flip;
+                }
+            });
+            self.recut();
+            if let Some(r) = self.cuts.reach {
+                let mut at = self.view.section.position(r);
+                let slider = ui.add(
+                    egui::Slider::new(&mut at, r[0]..=r[1])
+                        .text("mm")
+                        .clamping(egui::SliderClamping::Always),
+                );
+                if slider.changed() {
+                    self.view.section.at = Some(at);
+                }
+                dragged = slider.dragged();
+                if slider.drag_stopped() {
+                    self.write_link();
+                }
+            }
+        }
+        // the address follows a drag at its end: browsers limit how often it may change
+        if self.view.section != before && !dragged {
+            self.write_link();
+        }
+    }
+
     /// Makes the vertex data for both views, scx's picked face or edge highlighted.
     fn upload(&mut self) {
         self.generations += 2;
@@ -1284,7 +1441,7 @@ impl App {
         // only the current value's body frames a pending fit: an older one (another case's)
         // never takes it (t2 1220zzIZ)
         if let (true, Ok(s)) = (crate::sched::takes_fit(self.fit, current), &b.scene) {
-            self.camera = Camera::framing(s.centre, s.radius);
+            self.camera = Camera::framing(s.centre, s.radius).across(self.aspect);
             self.fit = false;
         }
         self.pick = None;
@@ -1597,6 +1754,7 @@ impl App {
         if self.view != before {
             self.legend_changed();
         }
+        self.section_ui(ui);
         if (f, e) != (self.faces, self.edges) {
             self.upload();
         }
@@ -1610,7 +1768,7 @@ impl App {
         if ui.button("fit view").clicked()
             && let Some(s) = self.scene()
         {
-            self.camera = Camera::framing(s.centre, s.radius);
+            self.camera = Camera::framing(s.centre, s.radius).across(self.aspect);
         }
         ui.separator();
         self.legend(ui);
@@ -1693,6 +1851,14 @@ impl App {
                         crate::source::ONE_SIDE,
                         "one check only".into(),
                         "what only one of the two checks of the solidcore body found",
+                    ));
+                }
+                if self.view.section.on {
+                    marks.push((
+                        SECTION[0],
+                        "material (hatched)".into(),
+                        "where the section's plane goes through material; what is not hatched \
+                         is empty",
                     ));
                 }
                 swatches(ui, "highlights", "legend marks", &marks);
@@ -2220,6 +2386,7 @@ impl App {
             (whole, None)
         };
         let aspect = f64::from(rect.width() / rect.height().max(1.0));
+        self.aspect = aspect;
         let mut camera = self.camera;
         camera.hold(
             [self.scene(), self.pin_scene().filter(|_| self.beside)]
@@ -2246,12 +2413,21 @@ impl App {
             }
         }
         let eye = self.camera.eye(aspect);
+        self.recut();
         if response.clicked()
             && let Some(at) = response.interact_pointer_pos()
             && rect.contains(at)
             && let Some(s) = self.scene()
         {
-            self.pick = pick_at(s, &s.verts, &eye, rect, at, self.edges);
+            self.pick = pick_at(
+                s,
+                &s.verts,
+                &eye,
+                rect,
+                at,
+                self.edges,
+                self.cuts.section(0),
+            );
             self.upload();
         }
         // a click on the solidcore view picks on the mesh it draws, whichever source (PF5921)
@@ -2260,9 +2436,10 @@ impl App {
             && r.contains(at)
         {
             let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
-            self.pin_pick = self
-                .pin_scene()
-                .and_then(|s| pick_at(s, self.pin_verts(), &eye, r, at, self.edges));
+            self.pin_pick = self.pin_scene().and_then(|s| {
+                let section = self.cuts.section(1);
+                pick_at(s, self.pin_verts(), &eye, r, at, self.edges, section)
+            });
             self.upload();
         }
         self.hover_at(&response, rect, pin_rect);
@@ -2283,6 +2460,7 @@ impl App {
                     view_proj: eye.matrix(),
                     eye: eye.at.map(|x| x as f32),
                     geometry: Arc::clone(&self.geometry),
+                    section: self.cuts.drawn(0),
                 },
             ));
             if let Some(r) = pin_rect {
@@ -2295,6 +2473,7 @@ impl App {
                         view_proj: eye.matrix(),
                         eye: eye.at.map(|x| x as f32),
                         geometry: Arc::clone(&self.pin_geometry),
+                        section: self.cuts.drawn(1),
                     },
                 ));
             }
@@ -2360,6 +2539,7 @@ impl App {
                 Color32::from_rgb(60, 60, 70),
             ));
         }
+        lines.extend(self.section_lines(0));
         if pin_rect.is_some() {
             lines.insert(0, ("scx".to_string(), Color32::from_rgb(20, 20, 26)));
         }
@@ -2380,9 +2560,25 @@ impl App {
             if let Some(u) = self.pin_scene().and_then(Scene::undrawn) {
                 lines.push((u, Color32::from_rgb(200, 40, 40)));
             }
+            lines.extend(self.section_lines(1));
             overlay(ui, r, lines);
         }
         self.show_hover(ui, response, rect, pin_rect);
+    }
+
+    /// What is to be said of a view's section: where the drawn mesh does not bound a solid.
+    fn section_lines(&self, view: usize) -> Vec<(String, Color32)> {
+        let Some(s) = self.cuts.section(view) else {
+            return Vec::new();
+        };
+        [
+            (s.open, "section does not close here: outline only"),
+            (s.inside_out, "section is inside out here: outline only"),
+        ]
+        .into_iter()
+        .filter(|(is, _)| *is)
+        .map(|(_, t)| (t.to_string(), Color32::from_rgb(200, 40, 40)))
+        .collect()
     }
 
     /// Finds what the pointer is over on either view (PF5985): a vertex, an edge or a face,
@@ -2394,21 +2590,25 @@ impl App {
             self.hover = None;
             return;
         };
-        let key = (at, self.camera, self.generations);
+        let key = (at, self.camera, self.generations, self.view.section);
         if self.hover.is_some_and(|h| h.key == key) {
             return;
         }
         let on_pin = pin.filter(|r| r.contains(at));
         let pick = if let Some(r) = on_pin {
             let eye = self.camera.eye(f64::from(r.width() / r.height().max(1.0)));
-            self.pin_scene()
-                .and_then(|s| pick_at(s, self.pin_verts(), &eye, r, at, self.edges))
+            self.pin_scene().and_then(|s| {
+                let section = self.cuts.section(1);
+                pick_at(s, self.pin_verts(), &eye, r, at, self.edges, section)
+            })
         } else if rect.contains(at) {
             let eye = self
                 .camera
                 .eye(f64::from(rect.width() / rect.height().max(1.0)));
-            self.scene()
-                .and_then(|s| pick_at(s, &s.verts, &eye, rect, at, self.edges))
+            self.scene().and_then(|s| {
+                let section = self.cuts.section(0);
+                pick_at(s, &s.verts, &eye, rect, at, self.edges, section)
+            })
         } else {
             None
         };
@@ -2465,11 +2665,12 @@ impl App {
         match pick {
             Pick::Edge(i) => {
                 if let Some(e) = scene.edges.get(i) {
-                    let pts: Vec<Option<egui::Pos2>> =
-                        e.points.iter().map(|p| to_screen(*p)).collect();
-                    for w in pts.windows(2) {
-                        if let [Some(a), Some(b)] = w {
-                            painter.line_segment([*a, *b], stroke);
+                    let section = self.cuts.section(usize::from(on_pin));
+                    for w in e.points.windows(2) {
+                        let [p, q] = w else { continue };
+                        let kept = section.map_or(Some([*p, *q]), |s| s.cut.keep(*p, *q));
+                        if let Some([Some(a), Some(b)]) = kept.map(|k| k.map(to_screen)) {
+                            painter.line_segment([a, b], stroke);
                         }
                     }
                 }
@@ -2546,7 +2747,8 @@ impl App {
 }
 
 /// What a click at `at` in the view `rect` (seen by `eye`) picks on `scene`: an edge within
-/// 6 pixels where edges are drawn, else the nearest face under the pointer.
+/// 6 pixels where edges are drawn, else the nearest face under the pointer; only what
+/// `section` leaves to be seen.
 fn pick_at(
     scene: &Scene,
     verts: &[crate::scene::VertexInfo],
@@ -2554,6 +2756,7 @@ fn pick_at(
     rect: egui::Rect,
     at: egui::Pos2,
     edges: bool,
+    section: Option<&Section>,
 ) -> Option<Pick> {
     let v = [
         f64::from((at.x - rect.left()) / rect.width()) * 2.0 - 1.0,
@@ -2568,7 +2771,7 @@ fn pick_at(
     let px = to_pixels(v);
     let edge = edges
         .then(|| {
-            scene.pick_edge(px, 6.0, eye.ray(v[0], v[1]), |p| {
+            scene.pick_edge(px, 6.0, eye.ray(v[0], v[1]), section, |p| {
                 eye.project(p).map(to_pixels)
             })
         })
@@ -2576,12 +2779,16 @@ fn pick_at(
     let (o, dir) = eye.ray(v[0], v[1]);
     // a vertex within 7 pixels before an edge, where edges are drawn (PF5985)
     let vertex = edges
-        .then(|| scene.pick_vertex(verts, px, 7.0, (o, dir), |p| eye.project(p).map(to_pixels)))
+        .then(|| {
+            scene.pick_vertex(verts, px, 7.0, (o, dir), section, |p| {
+                eye.project(p).map(to_pixels)
+            })
+        })
         .flatten();
     vertex
         .map(Pick::Vertex)
         .or_else(|| edge.map(Pick::Edge))
-        .or_else(|| scene.pick_face(o, dir).map(|(f, _)| Pick::Face(f)))
+        .or_else(|| scene.pick_face(o, dir, section).map(|(f, _)| Pick::Face(f)))
 }
 
 /// What the details say of `pick` on `scene` (PF5985): its kind and id as the lists name it,
@@ -2619,6 +2826,35 @@ pub fn details(scene: &Scene, verts: &[crate::scene::VertexInfo], pick: Pick) ->
     }
     out.extend(about.iter().cloned());
     out
+}
+
+/// The vertex data of `section`: its fill, and its outline in a darker shade.
+fn drawn_section(section: &Section, generation: u64) -> render::Drawn {
+    let [fill, outline] = SECTION.map(linear);
+    let mut g = Geometry {
+        generation,
+        ..Geometry::default()
+    };
+    let cut = &section.cut;
+    let mut seams = Vec::new();
+    for t in &section.fill {
+        for p in t {
+            Geometry::push(&mut g.faces, *p, cut.normal, fill);
+        }
+        let [a, b, c] = *t;
+        for p in [a, b, b, c, c, a] {
+            Geometry::push(&mut seams, p, cut.normal, fill);
+        }
+    }
+    for p in section.outline.iter().flatten() {
+        Geometry::push(&mut g.lines, *p, [0.0; 3], outline);
+    }
+    let [x, y, z] = cut.normal.map(|x| x as f32);
+    render::Drawn {
+        plane: [x, y, z, cut.offset as f32],
+        geometry: g,
+        seams,
+    }
 }
 
 /// The vertex data for `scene` (none: nothing drawn), `pick` highlighted; faces and edges as
