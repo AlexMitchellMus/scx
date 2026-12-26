@@ -48,7 +48,8 @@ pub struct Directed<const N: usize> {
 ///
 /// The directions are read as unit vectors: any finite non-zero length gives the same fit.
 /// With no direction it is [`least_squares`](super::least_squares) with
-/// [`End::Point`](super::End::Point) at both ends.
+/// [`End::Point`](super::End::Point) at both ends, except that it asks for no end derivatives:
+/// it also answers on a span so short that they overflow.
 ///
 /// # Errors
 ///
