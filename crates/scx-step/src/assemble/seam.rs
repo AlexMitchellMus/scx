@@ -64,6 +64,7 @@ pub(crate) mod apple;
 mod bands;
 mod beside;
 mod folded;
+mod borne;
 mod inside_out;
 mod joined;
 mod lunes;

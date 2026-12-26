@@ -529,6 +529,8 @@ pub struct Assembler<'a> {
     /// The plan shells some of whose faces parity turned from the file's sides
     /// ([`Self::orient`]): their side is certified ([`Self::finish_draft`]).
     reoriented: BTreeSet<usize>,
+    /// The faces turned against the first of their shell ([`Self::orient`]).
+    against: BTreeSet<usize>,
     /// The faces the seam pass turned over ([`seam`]): none is turned a second time.
     turned_over: BTreeSet<usize>,
     shells: Vec<ShellSpec>,
@@ -648,6 +650,7 @@ impl<'a> Assembler<'a> {
             mode: Proofs::Prove,
             left_to_fit: false,
             reoriented: BTreeSet::new(),
+            against: BTreeSet::new(),
             turned_over: BTreeSet::new(),
             shells,
             draft: Draft::new(),
@@ -2905,6 +2908,7 @@ impl<'a> Assembler<'a> {
             }
         }
         for (&fi, _) in turned.iter().filter(|&(_, &t)| t) {
+            self.against.insert(fi);
             if let Some(&k) = shell_of.get(fi) {
                 self.reoriented.insert(k);
             }
@@ -3070,6 +3074,23 @@ impl<'a> Assembler<'a> {
                     });
                 }
             }
+        }
+        // Which of two faces that contradict each other is wrong was told by the faces beside
+        // them: a shell that comes out the other way round says otherwise.
+        let unsettled = self.neighbours.unsettled(|fi| {
+            let shell = self.faces.get(fi)?.shell;
+            shells.get(shell)?.signed?;
+            Some(self.against.contains(&fi) != turn.contains(&shell))
+        });
+        if let Some((rim, beside)) = unsettled
+            && let Some(f) = self.faces.get(rim)
+        {
+            return Err(BuildError::Pending {
+                entity: f.entity,
+                waits: Waits::Contradicted {
+                    beside: self.faces.get(beside).map(|g| g.entity),
+                },
+            });
         }
         if turn.is_empty() {
             return Ok(body);

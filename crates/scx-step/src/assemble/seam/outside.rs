@@ -459,11 +459,16 @@ impl Assembler<'_> {
     /// On a revolution closed at both poles only a face that says it is the outside of its rim
     /// (which runs clockwise about the outward normal) is.
     ///
-    /// Beside a sphere's face, a flat of one loop that disagrees with its own plane's normal
+    /// One of those turned over as a whole is told by the others beside it
+    /// ([`Neighbours::wrong_itself`]), and then says the opposite.
+    ///
+    /// [`Neighbours::wrong_itself`]: super::beside::Neighbours::wrong_itself
+    ///
+    /// Beside a sphere's face, a flat whose loops all disagree with its own plane's normal
     /// says that the rim is right, where no face that is right itself tells. One mistake in the
     /// file explains it either way, and it is the flat's: its loop, where the two run the rim the
     /// same way, or its sense, where they run it against each other. A rim written wrong would
-    /// leave the flat right in itself.
+    /// leave the flat right in itself, or in its other loops ([`Self::flat_the_other_way`]).
     ///
     /// Not a lune the flats beside it left open ([`Self::settle_lunes`]): a void's shell may face
     /// either way, so there a flat that is right in itself still names no side.
@@ -484,10 +489,13 @@ impl Assembler<'_> {
             let [mut right, mut wrong, mut flat] = [false; 3];
             for (gi, g, against) in asked {
                 match self.runs_right(gi, &rim, work)? {
-                    Some(true) if against => right = true,
+                    // Turned over as a whole itself, it says the opposite of what it seems to.
+                    Some(true) if against != self.turned_whole(fi, gi, against) => {
+                        right = true;
+                    }
                     Some(true) => wrong = true,
                     Some(false) => {
-                        flat |= matches!(g.surface, Surface::Plane(_)) && g.loops.len() == 1;
+                        flat = flat || self.flat_the_other_way(g, &rim, work)?;
                     }
                     None => {}
                 }
@@ -509,6 +517,25 @@ impl Assembler<'_> {
         }
         let [right, wrong, flat] = say(others)?;
         Ok((!wrong && (right || flat)).then_some(false))
+    }
+
+    /// Whether `g`, whose loops do not run the right way round, is a flat whose loops with an edge
+    /// in `rim` all do about its plane's other normal.
+    fn flat_the_other_way(
+        &self,
+        g: &Seen,
+        rim: &BTreeSet<EdgeId>,
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
+        if !matches!(g.surface, Surface::Plane(_)) || g.loops.len() == 1 {
+            return Ok(matches!(g.surface, Surface::Plane(_)));
+        }
+        let other: Vec<_> = if g.natural {
+            g.loops.iter().map(|l| reversed(l)).collect()
+        } else {
+            g.loops.clone()
+        };
+        Ok(self.flat_runs_right(&g.surface, &other, rim, work)? == Some(true))
     }
 
     /// Whether what face `g` says of a rim can turn it ([`Self::rim_contradicted`]).

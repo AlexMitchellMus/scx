@@ -246,11 +246,9 @@ impl Assembler<'_> {
                 }
                 let edges = g.loops.iter().flatten().map(|&(e, _): &(_, Sense)| e);
                 if self.may_turn(g) && self.runs_right(gi, &edges.collect(), work)? == Some(true) {
-                    if same {
-                        said[0] = true;
-                    } else {
-                        said[1] = true;
-                    }
+                    let right = same != self.neighbours.wrong_itself(gi, theirs != way);
+                    let [bears, denies] = &mut said;
+                    *(if right { bears } else { denies }) = true;
                 } else {
                     faces.insert(gi, same);
                     next.push(gi);

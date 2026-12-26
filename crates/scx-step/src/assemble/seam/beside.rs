@@ -22,6 +22,7 @@ use scx_surface::{Surface, Torus};
 
 use super::apple::Spindle;
 use super::folded::rounding;
+use super::borne::Trust;
 use super::outside::same_sphere;
 use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
@@ -55,6 +56,8 @@ pub(in crate::assemble) struct Neighbours {
     bands: Bands,
     /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`]).
     open: BTreeSet<usize>,
+    /// What the faces beside them say of those that tell others ([`Assembler::standings`]).
+    pub(super) trust: Trust,
 }
 
 /// Faces by index, each with the edges of the two rims round it that are proved to run the right
@@ -88,9 +91,28 @@ impl Neighbours {
             settled: BTreeSet::new(),
             bands,
             open: BTreeSet::new(),
+            trust: Trust::default(),
         };
         out.agree = out.runs_of_kin(reach);
         out
+    }
+
+    /// The faces of the plan's `k`th shell.
+    pub(super) fn of_shell(&self, k: usize) -> impl Iterator<Item = &Seen> {
+        self.faces.iter().filter(move |f| f.shell == k)
+    }
+
+    /// The faces that run an edge the same way as another of their shell.
+    pub(super) fn contradicted(&self) -> BTreeSet<usize> {
+        let shell = |k: usize| self.faces.get(k).map(|f| f.shell);
+        self.users
+            .values()
+            .filter_map(|u| match u[..] {
+                [(f, a), (g, b)] if f != g && a == b && shell(f) == shell(g) => Some([f, g]),
+                _ => None,
+            })
+            .flatten()
+            .collect()
     }
 
     pub(super) fn face(&self, fi: usize) -> Option<&Seen> {
@@ -372,6 +394,7 @@ impl Assembler<'_> {
         }
         settled.extend(runs);
         self.neighbours.settled.clone_from(&settled);
+        self.neighbours.trust = self.standings(work)?;
         // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
         // other surfaces are: no turn bears on another. Those the faces beside them do not tell
         // are told by the next ones that do, as the file has them all.
@@ -387,6 +410,7 @@ impl Assembler<'_> {
         }
         let mut turned = false;
         for (fi, wrong) in told {
+            self.contest(fi);
             turned |= wrong && self.turn_rim(fi);
             if matches!(
                 self.faces.get(fi).map(|f| &f.surface),
@@ -397,7 +421,9 @@ impl Assembler<'_> {
         }
         if turned {
             let bands = core::mem::take(&mut self.neighbours.bands);
+            let trust = core::mem::take(&mut self.neighbours.trust);
             self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
+            self.neighbours.trust = trust;
         }
         self.neighbours.settled = settled;
         self.neighbours.open = open;
