@@ -167626,3 +167626,15 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
 - It needs no net and no seeds: a straight post and a cone off its circle, 7e-6 or more aside, had the same second vertex in their common body in both modes.
 - sampled: `BridgeGap`, no new debt. retries: none. slow-downs: a closed edge whose overlaps leave out its vertex pays one foot, and one more read of the face where the vertex is beside it.
 - Tests: scx-boolean `a_closed_edges_gap_across_its_start_is_closed`; scx-blend `tapered_join` `a_cone_beside_a_post_is_not_cut_where_its_circle_passes_the_posts_box`.
+
+## PF8448 (12-26, area-lab-film-span-1): a rim about an axis is measured off a ring, a ball and a cone in closed form
+
+- With the closed gap above, two films were refused: a block grooved by a ring of 8 and 2 and filled by one of 8 and `2 - 1e-5`. Each rim's one span is now the whole circle, which is true. Cut falsely
+  beside its start the rim had been written; why that one passed was not traced.
+- The site: `Imprint::write_loops` asks how far the rim (radius 10) stands off the ring (`curve_surface_gap_then`). The truth is `1e-5`, the coincidence there `1e-5 + 7.1e-14` (`rounding_of_copies` at 20 mm). The search's enclosure at a point
+  was `1.6e-13` wide, since a ring's distance sums terms of `R^2` that cancel, so the bracket `[0.99999999165e-5, 1.0000000775e-5]` straddled the coincidence for good and the rim was refused, `Unsupported(Pcurve)`. Nothing was fitted.
+- The cure (scx-surface `gap.rs` `square_circle_applies`, `square_circle_closed_form`, `off_kind`): PF6232's closed form for a circle square to a cylinder's axis also reads a circle about the axis of a ring, a ball or a cone. `rho` runs between
+  the same extremes, the height is all but constant, and the signed distance grows with `rho` (a ring's is convex in it, least at the ring's radius, taken as well). It is chosen by the kinds and the frames up front, no search before or after it.
+- Not cured, on main before as well: a ball's film exactly the resolution thick (`Defect(Build)` or `Pcurve`), and a ring's turned out of the world's axes (`Nurbs EdgeSurface`).
+- sampled: none new. retries: none. slow-downs: none, three points for a search.
+- Tests: scx-surface `a_rim_the_resolution_off_a_surface_about_its_axis_is_told_from_the_coincidence`, `a_circle_about_an_axis_off_centre_is_read_in_closed_form`; the films are scx-boolean `removed_features`' two.
