@@ -83,6 +83,9 @@ pub enum LocalRefusal {
     },
     /// The face has no outer loop that bounds its region, so there is nothing to put back.
     NoOuterLoop(FaceId),
+    /// The angle by which rounds carry on into one another
+    /// ([`smooth_run`](crate::blend::smooth_run)) is not strictly between 0 and a right angle.
+    JoinAngle,
     /// The holes named leave the face as it is and no outer boundary was asked for.
     NothingToUntrim(FaceId),
     /// A face or height the dome cannot take.
@@ -213,6 +216,9 @@ pub enum LocalDefect {
     Corner(BodyqError),
     /// An offset field's sum the surface refused for its own reason ([`crate::field_face`]).
     Field(FieldError),
+    /// A later round taken off and put back about a deletion failed inside, by this cause's stable
+    /// name (`scx_blend::delete_faces_past_later_round`).
+    LaterRound(&'static str),
 }
 
 impl LocalError {
@@ -442,6 +448,9 @@ impl fmt::Display for LocalError {
                 f.write_str("the body was finished under another document's resolution")
             }
             Self::Refused(LocalRefusal::NoFaces) => f.write_str("no face named"),
+            Self::Refused(LocalRefusal::JoinAngle) => {
+                f.write_str("the join angle is not above 0 and under a quarter turn")
+            }
             Self::Refused(LocalRefusal::EveryFace) => {
                 f.write_str("every face of the body named: nothing would be left")
             }
@@ -632,6 +641,7 @@ impl fmt::Display for LocalDefect {
             Self::Corner(e) => write!(f, "a side's corner could not be read: {e}"),
             Self::Reverse(e) => write!(f, "a region inside out could not be turned: {e}"),
             Self::Field(e) => write!(f, "an offset field's sum was refused: {e}"),
+            Self::LaterRound(why) => write!(f, "the later round put back failed inside: {why}"),
         }
     }
 }
@@ -868,7 +878,7 @@ impl fmt::Display for DraftUnsupported {
                 f.write_str("the fold check of a swept face's drafted wall did not decide")
             }
             Self::WallNotCertified { .. } => {
-                f.write_str("a swept face's drafted wall's net is not certified")
+                f.write_str("a swept face's drafted wall is not fitted within the tolerance")
             }
             Self::WallNet { cause, .. } => {
                 write!(f, "a swept face's drafted wall's net was not made: {cause}")
@@ -1214,7 +1224,8 @@ impl scx_brep::Located for LocalDefect {
             | Self::NoBox
             | Self::Offset(..)
             | Self::NetEdit(..)
-            | Self::Field(..) => Vec::new(),
+            | Self::Field(..)
+            | Self::LaterRound(..) => Vec::new(),
         }
     }
 }
@@ -1251,6 +1262,7 @@ impl scx_brep::Located for LocalRefusal {
             Self::OtherDocument
             | Self::NoFaces
             | Self::EveryFace
+            | Self::JoinAngle
             | Self::Dome(..)
             | Self::Fans(..)
             | Self::EdgeEdit(..) => Vec::new(),

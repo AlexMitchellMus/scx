@@ -56,7 +56,6 @@
 //! (`Owed::ChamferAlong`): the edges of its face on the body carry that record too.
 
 use scx_bodyq::{PointClass, classify_point};
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, Operand, Origin, VertexId};
 use scx_curve::{Curve, Curve2, Line};
@@ -72,7 +71,6 @@ use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::blend::{Blend, Section};
 use scx_surface::{Closed, Cone, Plane, Surface};
@@ -83,8 +81,8 @@ use crate::geom::Off;
 use crate::on_edge::EndCut;
 use crate::region_writer::{RegionEdge, RegionFace, RegionUse, closed_region};
 use crate::{
-    Bend, BlendAsk, Chamfer, CornerKind, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan,
-    PlanError, Planned, Rib, Size,
+    Bend, BlendAsk, CornerKind, FaceEnd, FaceRail, GeomError, InsertError, MadeFace, Plan,
+    PlanError, Planned, Rib,
 };
 
 /// Where centres fold back past an end, how far the march runs on past that end, as a share
@@ -118,16 +116,15 @@ struct Tool {
 /// Boolean stage that does not read one yet. Nothing is tried again: each `None` is the one
 /// answer.
 ///
-/// `held`: every chamfer must be proved to keep the distances asked ([`keeps_distances`]), an edge
-/// beside no net too. Asked where a net wall brought the request here, and wherever it has more than
-/// one edge (row `PF6003`). A lone edge that a cone wall or its own curve brought here keeps the
-/// pin's fixed offsets, as before that row.
+/// `held`: a chord must be one the trace holds along both faces ([`crate::Size::held_law`], rows `PF1992`
+/// and `PF9050`), whatever its walls. Asked where a net wall brought the request here, and wherever
+/// it has more than one edge (row `PF6003`).
 ///
 /// **More than one edge** (row `PF6003`, two rims of a slit chamfered at once): every region is
 /// made on `body` as it stands, so they are taken only where no two come within the zone of
-/// each other (their boxes, more than the zone apart): what one takes away then changes
-/// nothing another was made from. Two capped on one mitre ([`back_to_back`]) lie on either
-/// side of its plane and share only that cap. Regions not proved one or the other are not built.
+/// each other ([`apart`]): what one takes away then changes nothing another was made from. Two
+/// capped on one mitre ([`back_to_back`]) lie on either side of its plane and share only that
+/// cap. Regions not proved one or the other are not built.
 ///
 /// # Errors
 ///
@@ -158,16 +155,40 @@ pub(crate) fn cone_wall(
         let Some(made) = tool(body, (plan, planned), asks, fold, held, budget, cx)? else {
             return Ok(None);
         };
-        let apart = |t: &Tool| {
-            back_to_back(t, &made, tol)
-                || scx_num::certified::above(t.held.min_distance_squared(&made.held), zone * zone)
-        };
+        let apart = |t: &Tool| back_to_back(t, &made, tol) || apart(t, &made, zone);
         if !tools.iter().all(apart) {
             return Ok(None);
         }
         tools.push(made);
     }
     take(body, plan, &tools, budget, cx)
+}
+
+/// Whether the regions of two edges are proved more than `zone` apart: by their boxes, or by the
+/// ranges of their faces along the line between the boxes' middles. Boxes on the world's axes
+/// alone answer by how the body is turned (row `PF9155`): two upright regions 11 apart and 19
+/// long are apart as they stand, and their boxes meet once the block is tilted.
+// perf: one range of each face of the two regions, only where their boxes meet
+fn apart(a: &Tool, b: &Tool, zone: f64) -> bool {
+    if scx_num::certified::above(a.held.min_distance_squared(&b.held), zone * zone) {
+        return true;
+    }
+    let Some(way) = (b.held.mid() - a.held.mid()).normalized() else {
+        return false;
+    };
+    let way = way.as_vec();
+    let over = |t: &Tool| {
+        t.body
+            .faces()
+            .map(|f| f.surface().range_along(way, f.uv_cover()?))
+            .reduce(|m, r| Some(m?.hull(r?)))
+            .flatten()
+    };
+    // (the way is a unit vector to rounding)
+    let zone = zone * (1.0 + 1e-12);
+    over(a)
+        .zip(over(b))
+        .is_some_and(|(a, b)| scx_num::certified::above((b - a).lo, zone))
 }
 
 /// The body less every one of `tools`, one Boolean each in plan order, their changes composed
@@ -192,9 +213,10 @@ fn take(
         // 0.2 r 2), release op-only counts after row SD8's caps on the end faces' planes (7-8%
         // less than with the slab's Boolean); the rest is the certified net and this Boolean's
         // proofs (docs/13 "The cone-wall round's Boolean B \ W"; SD8, PF1231)
-        let Ok(done) = boolean(&at, &t.body, BooleanOp::Subtract, cx) else {
+        let Ok(done) = crate::set_aside::cut(&at, t.edge, &t.body, cx) else {
             return Ok(None);
         };
+        let done = done.ok_or(InsertError::InTheWay { edge: t.edge })?;
         // held to the crease trim's checks of what a cut leaves: something, in no more pieces,
         // and no other air opened
         let left = crate::crease::solids(&done.body);
@@ -294,11 +316,18 @@ fn tool(
     let [link] = planned.chain().links() else {
         return Ok(None);
     };
-    let edge = link.sole();
+    let Some(edge) = link.pieces().single() else {
+        return Ok(None);
+    };
     // the edge's own ask: the trace below continues this edge's faces, no other's
     let Some(ask) = asks.get(planned.ask()) else {
         return Ok(None);
     };
+    // the trace holds a chamfer of distances along both its faces, however they bend
+    // ([`crate::Size::held_law`], row `PF9050`); any other chord stands on a wall of the edge's middle
+    if held && ask.section == Section::Chord && !ask.size.held_law(ask.section) {
+        return Ok(None);
+    }
     let whole = asks;
     let asks = [BlendAsk {
         edges: vec![edge],
@@ -426,31 +455,37 @@ fn tool(
             None if planned.bend() == Bend::Convex
                 && crate::crease_trim::end_face(body, v, &chain_faces).is_some() =>
             {
-                let feet = run
-                    .blend()
-                    .supports()
-                    .each_ref()
-                    .map(|s| s.surface().point(s.rail().point(t)));
+                let feet = |t: f64| {
+                    let supports = run.blend().supports().each_ref();
+                    supports.map(|s| s.surface().point(s.rail().point(t)))
+                };
                 let square = past_end(
                     &spine,
                     &End {
                         t,
                         way,
-                        feet,
+                        feet: feet(t),
                         within: [lo, hi],
                     },
                 );
                 let to = if way < 0.0 { lo } else { hi };
+                // about as far as `W` reaches from the edge past the end, read at two stations: it
+                // chooses the cap, and nothing rests on it (a rail may bow out between them)
+                let wide = [t, to]
+                    .iter()
+                    .flat_map(|t| feet(*t).map(|q| spine.point(*t).distance(q)))
+                    .fold(0.0, f64::max);
                 let sheet = net_end(
                     body,
                     v,
                     &chain_faces,
                     (curve, *interval, tol),
                     (t, to),
+                    wide,
                     budget,
                     cx,
                 )?;
-                // the cap stands past what the end face holds out past the edge's end
+                // the cap stands past what the end face holds out past the edge's end there
                 let cap = match (square, &sheet) {
                     (Some(c), Some(s)) if (c.0 - t).abs() <= s.reach => s.cap(&spine, way),
                     (None, Some(s)) => s.cap(&spine, way),
@@ -565,33 +600,20 @@ fn tool(
         moved = moved.max(by);
         continued.push(c);
     }
-    let (stored, supports) = (supports, continued);
-    // each rail's distance from its support as `W` writes it: the continuation rounds a net's
-    // points anew, so the bound the trace gave is not of this surface
-    let sampling = face.sampled().is_some() && !matches!(cx.settings.proofs, Proofs::Prove);
-    let mut off = [None; 2];
-    for ((o, s), r) in off.iter_mut().zip(&supports).zip(face.rails()) {
-        *o = r.bound;
-        let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
-            continue;
-        };
-        *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, cx.stop) {
-            Ok(g) => Some(b.max(g)),
-            Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(Off::Stopped) => return Err(InsertError::Stopped),
-            Err(Off::Gap(_)) => return Ok(None),
-        };
-    }
+    let supports = continued;
+    let Some((off, stands)) =
+        rails_off(&face, &supports, cx.settings.proofs, tol, budget, cx.stop)?
+    else {
+        return Ok(None);
+    };
     let Some(along) = along_edge(&spine, stations, tips) else {
         return Ok(None);
     };
     let pieces = Pieces {
         spine: &spine,
         along: &along,
-        stations,
         tips,
         frames: [f0, f1],
-        stored: &stored,
         supports: &supports,
         round: face.surface(),
         rails: face.rails(),
@@ -609,14 +631,6 @@ fn tool(
     let Some(on_nets) = net_pcurves(&pieces, &sections, budget, cx.stop)? else {
         return Ok(None);
     };
-    if held && ask.section == Section::Chord {
-        let edge_off = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        let kept = asked_distances(&ask.size, run.faces())
-            .is_some_and(|asked| keeps_distances(&pieces, edge_off, asked));
-        if !kept {
-            return Ok(None);
-        }
-    }
     let Some(written) = write(&pieces, sections, &on_nets) else {
         return Ok(None);
     };
@@ -654,7 +668,8 @@ fn tool(
         end_cuts.push((cut, (spine.point(cap), out.as_vec())));
     }
     // the rails' distances from the supports the body has: each continuation's and each rail's
-    // own share the tolerance with the ends'
+    // own share the tolerance with the ends', the rails' as they are read. The edges state all that
+    // the trace states of the rails, as their uses in `W` do: more than they are off
     let carried = moved + off.iter().flatten().copied().fold(0.0, f64::max);
     let (w, rounds, carried) = if end_cuts.is_empty() {
         (w, vec![round], None)
@@ -662,7 +677,7 @@ fn tool(
         let Some(cut) = cut_back(
             body,
             &w,
-            (round, capped, tol - carried),
+            (round, capped, tol - (moved + stands)),
             (&end_cuts, beside),
             budget,
             cx,
@@ -700,6 +715,50 @@ fn tool(
         turns,
         sampled,
     }))
+}
+
+/// What `W` states of each rail's distance from its support, and the most one is read off it.
+type RailsOff = ([Option<f64>; 2], f64);
+
+/// How far each of `face`'s rails stands off its support in `supports`, as `W` states it, and the
+/// most a rail is read off its support itself, which the ends share the tolerance with (row
+/// `PF9155`: 5.3e-6 stated by the trace, of its section, on rails that stand far closer than that).
+/// `None` where a gap is not enclosed. The continuation rounds a net's points anew, so the bound the
+/// trace gave is not of this surface, and the gap is read again: at stations only where `proofs`
+/// samples and the round's net is sampled, else enclosed. A net may owe a proof in every mode
+/// (`Owed::ChamferAlong`), and only [`Proofs::Sample`] takes the stations' word for its rails.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn rails_off(
+    face: &crate::BlendFace,
+    supports: &[Surface],
+    proofs: Proofs,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<RailsOff>, InsertError> {
+    let sampling = face.sampled().is_some() && proofs.samples();
+    let mut off = [None; 2];
+    let mut stands: f64 = 0.0;
+    for ((o, s), r) in off.iter_mut().zip(supports).zip(face.rails()) {
+        *o = r.bound;
+        let (Surface::Nurbs(_), Some(b)) = (s, r.bound) else {
+            stands = stands.max(r.bound.unwrap_or(0.0));
+            continue;
+        };
+        *o = match crate::geom::rail_gap(s, r, sampling, tol, budget, stop) {
+            Ok(g) => {
+                stands = stands.max(g);
+                Some(b.max(g))
+            }
+            Err(Off::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(Off::Stopped) => return Err(InsertError::Stopped),
+            Err(Off::Gap(_)) => return Ok(None),
+        };
+    }
+    Ok(Some((off, stands)))
 }
 
 /// The plane two regions are capped on where the edge of `planned` turns at `v` into another
@@ -863,9 +922,12 @@ fn mirrored(
     let [link] = planned.chain().links() else {
         return None;
     };
-    let edge = link.sole();
+    let edge = link.pieces().single()?;
     let next = plan.chains().iter().find(|c| {
-        matches!(c.chain().links(), [l] if l.sole() != edge && corner.blended().contains(&l.sole()))
+        let [l] = c.chain().links() else {
+            return false;
+        };
+        (l.pieces().single()).is_some_and(|e| e != edge && corner.blended().contains(&e))
     })?;
     let [turned] = next.chain().links() else {
         return None;
@@ -875,7 +937,7 @@ fn mirrored(
     }
     let at = body.vertex(v)?.point();
     let one = Leg::read(body, edge, v)?;
-    let two = Leg::read(body, turned.sole(), v)?;
+    let two = Leg::read(body, turned.pieces().single()?, v)?;
     let (ask, other) = (asks.get(planned.ask())?, asks.get(next.ask())?);
     // one radius, both sections circles: a chamfer's corner is a facet or a mitre of its own
     let radius = |a: &BlendAsk| a.size.radius().filter(|_| a.section == Section::Circle);
@@ -1181,7 +1243,7 @@ fn cap_past(
     Ok(true)
 }
 
-/// The most parts [`nothing_past`] halves one face into.
+/// The most parts [`nothing_past`] and [`stands_out`] halve one face into.
 const PARTS: usize = 1024;
 
 /// Whether it is proved that `body` has no material in the part of the box `within` more than
@@ -1229,22 +1291,10 @@ fn nothing_past(
             {
                 continue;
             }
-            let (lo, hi) = (b.min(), b.max());
-            let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
-            let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
-            let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
-                >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
-            let halves = if along_u {
-                [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
-            } else {
-                [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+            let Some(halves) = halves(s, b) else {
+                return Ok(false);
             };
-            for [x0, y0, x1, y1] in halves {
-                let Some(h) = Extent2d::from_bounds(x0, y0, x1, y1) else {
-                    return Ok(false);
-                };
-                open.push(h);
-            }
+            open.extend(halves);
         }
     }
     match classify_point(body, inside, budget, cx.stop) {
@@ -1259,7 +1309,8 @@ struct Sheet {
     /// The end face's surface as the cut ([`crate::on_edge::end_cut`], as the end of a round
     /// rolled on an edge is cut).
     cut: EndCut,
-    /// How far the end face stands out past the edge's end, along it, in its parameter.
+    /// About how far the end face stands out past the edge's end beside `W` ([`stands_out`]), along
+    /// the edge, in its parameter: a choice of the cap's place.
     reach: f64,
     /// The station halfway from there to where the rails end.
     past: f64,
@@ -1275,8 +1326,9 @@ impl Sheet {
 }
 
 /// The end of the edge at `v`, parameter `t`, on an end face that is no plane (row `PF7157`),
-/// the rails ending at `to`. `None` where the edge is no line, no one end face is there, its
-/// surface is none the cut takes, or it reaches as far as the rails.
+/// the rails ending at `to` and `W` about `wide` across there. It chooses the cap and proves
+/// nothing of it ([`stands_out`]). `None` where the edge is no line, no one end face is there, its
+/// surface is none the cut takes, or it reads as far out as the rails within `wide` of the edge.
 ///
 /// # Errors
 ///
@@ -1287,6 +1339,7 @@ fn net_end(
     chain_faces: &[FaceId],
     (curve, interval, tol): (&Curve, Extent1d, f64),
     (t, to): (f64, f64),
+    wide: f64,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Option<Sheet>, InsertError> {
@@ -1308,15 +1361,14 @@ fn net_end(
     let speed =
         (curve.point(interval.max()) - curve.point(interval.min())).length() / interval.length();
     let room = (to - t).abs();
-    // only what stands out past the edge's end holds the cap off, not how far the face
-    // reaches back beside it
-    let Some([back, out]) = body
-        .face(g)
-        .and_then(|f| crate::on_edge::span_along(f, dir, at))
-    else {
+    let Some(f) = body.face(g) else {
         return Ok(None);
     };
-    let reach = if to > t { out } else { -back }.max(0.0) / speed;
+    let out = dir * (to - t).signum();
+    let Some(reach) = stands_out(f, (at, out), wide, budget, cx)? else {
+        return Ok(None);
+    };
+    let reach = reach / speed;
     if !scx_num::certified::above(room, reach) {
         return Ok(None);
     }
@@ -1326,6 +1378,101 @@ fn net_end(
         reach,
         past: t + past.copysign(to - t),
     }))
+}
+
+/// How finely [`stands_out`] reads a face, as a share of the width it asks within.
+const FINE: f64 = 0.125;
+
+/// About how far the face `f` stands out past `at` along the unit `out`, within `wide` of the
+/// line through `at` along it; 0 where it does not (row `PF9155`). What the face does farther
+/// off, where `W` is not, holds no cap off: a wall that leans over a short blend stands out far
+/// past the rails, but not beside them.
+///
+/// This chooses where `W` is capped and proves nothing: `wide` is read at two stations, and the
+/// surface is read in another frame, its points rounded anew. What holds the end is asked of `W`
+/// as it is written: [`cap_past`] and [`nothing_past`], or [`cut_back`], which proves the sheet
+/// across `W` and refuses a piece with a cap left on it or without the point inside.
+///
+/// The face's own box ([`scx_brep::Face::uv_cover`]) is halved, the part that may stand out
+/// farthest first, and the parts proved farther off than `wide` are left out, until that part is
+/// read to [`FINE`], or [`PARTS`] times. The surface is read in a frame along `out`, so the answer turns with the
+/// body. `None` where it cannot be enclosed.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+// perf: some tens of boxes of the end net, where its whole box was one
+fn stands_out(
+    f: scx_brep::Face<'_>,
+    (at, out): (Point3, Vec3),
+    wide: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<f64>, InsertError> {
+    let read = || {
+        let frame = Frame::toward_first(at, out, &[Vec3::X, Vec3::Y, Vec3::Z])?;
+        let (s, map) = f
+            .surface()
+            .transformed(&frame.to_affine().inverse()?)
+            .ok()?;
+        let uv = f.uv_cover()?;
+        let uv = Extent2d::from_corners(map.apply(uv.min()), map.apply(uv.max()))?;
+        Some((s, uv))
+    };
+    let Some((s, whole)) = read() else {
+        return Ok(None);
+    };
+    // each part not proved off the line, with how far along it runs
+    let mut open: Vec<(Extent2d, [f64; 2])> = Vec::new();
+    let mut next = vec![whole];
+    for left in (0..PARTS).rev() {
+        for uv in next.drain(..) {
+            budget.charge(1)?;
+            cx.stop.check()?;
+            let Some(b) = s.box_over(uv) else {
+                return Ok(None);
+            };
+            let (lo, hi) = (b.min(), b.max());
+            if !(lo.z.is_finite() && hi.z.is_finite()) {
+                return Ok(None);
+            }
+            let off = |lo: f64, hi: f64| lo.max(-hi).max(0.0);
+            let beside = scx_num::fmath::hypot(off(lo.x, hi.x), off(lo.y, hi.y));
+            if beside <= wide && hi.z > 0.0 {
+                open.push((uv, [lo.z, hi.z]));
+            }
+        }
+        let ends = open.iter().map(|(_, [_, hi])| *hi).enumerate();
+        let Some((k, _)) = ends.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            return Ok(Some(0.0));
+        };
+        let (uv, [lo, hi]) = open.swap_remove(k);
+        // (or as far as it was read)
+        if left == 0 || hi - lo.max(0.0) <= FINE * wide {
+            return Ok(Some(hi));
+        }
+        let Some(halves) = halves(&s, uv) else {
+            return Ok(None);
+        };
+        next.extend(halves);
+    }
+    Ok(None)
+}
+
+/// The two halves of `b`, cut across the way `s` runs farther over it.
+fn halves(s: &Surface, b: Extent2d) -> Option<[Extent2d; 2]> {
+    let (lo, hi) = (b.min(), b.max());
+    let m = Point2::new(0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+    let across = |a: Point2, b: Point2| s.point(a).distance(s.point(b));
+    let along_u = across(Point2::new(lo.x, m.y), Point2::new(hi.x, m.y))
+        >= across(Point2::new(m.x, lo.y), Point2::new(m.x, hi.y));
+    let [a, b] = if along_u {
+        [[lo.x, lo.y, m.x, hi.y], [m.x, lo.y, hi.x, hi.y]]
+    } else {
+        [[lo.x, lo.y, hi.x, m.y], [lo.x, m.y, hi.x, hi.y]]
+    };
+    let half = |[x0, y0, x1, y1]: [f64; 4]| Extent2d::from_bounds(x0, y0, x1, y1);
+    Some([half(a)?, half(b)?])
 }
 
 /// An end face's surface as the cut that ends `W`, with the cap `W` runs on to: its point and
@@ -1436,14 +1583,10 @@ struct Pieces<'a> {
     spine: &'a Curve,
     /// The edge between the stations, and its span ([`along_edge`]).
     along: &'a (Curve, Extent1d),
-    /// The cap stations on the spine, start and end: the edge's ends.
-    stations: [f64; 2],
     /// The edge's ends themselves, each on its cap's plane ([`capped_at`]).
     tips: [Point3; 2],
     /// The caps' planes: the end faces'.
     frames: [Frame; 2],
-    /// The body's own surfaces the supports continue.
-    stored: &'a [Surface],
     /// The supports' surfaces, support `j` rail `j`'s.
     supports: &'a [Surface],
     round: &'a Surface,
@@ -1734,360 +1877,6 @@ fn net_pcurves(
     Ok(Some(out))
 }
 
-/// The distances the chamfer asks along the two `faces`, in their order; `None` for a size that
-/// is not asked as distances (an angle, offsets).
-fn asked_distances(size: &Size, faces: [FaceId; 2]) -> Option<[f64; 2]> {
-    match size {
-        Size::Chamfer(Chamfer::Equal(d)) => Some([d.mm(); 2]),
-        Size::Chamfer(Chamfer::Distances {
-            first,
-            second,
-            along,
-        }) => {
-            let k = faces.iter().position(|f| f == along)?;
-            let (first, second) = (first.mm(), second.mm());
-            Some(if k == 0 {
-                [first, second]
-            } else {
-                [second, first]
-            })
-        }
-        _ => None,
-    }
-}
-
-/// Whether a chamfer traced at fixed offsets, read at the edge's middle, is proved to keep the
-/// distances `asked` along both its faces within the tolerance (ruling D59). Where a wall bends
-/// across the edge those offsets' feet stand off them, which only a chamfer held from the edge
-/// keeps (rows `PF5465`, `PF7463`); it is not built here.
-///
-/// The feet built are read, not the offsets they were made from, each on its own wall
-/// ([`keeps_distance`]). A line is read as it is stored, between the stations; a NURBS edge as
-/// `W` continues it.
-fn keeps_distances(p: &Pieces<'_>, edge_off: f64, asked: [f64; 2]) -> bool {
-    let [s0, s1] = p.stations;
-    let edge = match p.spine {
-        Curve::Line(_) => Extent1d::new(s0.min(s1), s0.max(s1)).map(|over| (p.spine, over)),
-        _ => Some((&p.along.0, p.along.1)),
-    };
-    let walls = p.stored.iter().zip(p.supports).zip(p.rails).zip(p.off);
-    edge.is_some_and(|edge| {
-        walls.zip(asked).all(|((((own, s), r), on), d)| {
-            let rail = (r.curve(), r.over(), on);
-            let kept = |w| keeps_distance(w, edge, rail, edge_off, d, p.tol) == Some(true);
-            // a net is rounded anew where it is continued, which its heights bound and its lean
-            // does not: read as the body holds it too
-            kept(s) && (!matches!(own, Surface::Nurbs(_)) || kept(own))
-        })
-    })
-}
-
-/// Whether the distance along `wall` from `edge` to `rail`, in the plane square to the edge, is
-/// proved within `tol` of `d` at every station. Not proved for a wall or a curve of a kind not
-/// read here (`None`), nor for a wall that bends by more than the tolerance leaves.
-///
-/// Everything is read in one frame, orthonormal and enclosed: `u` near the edge, `m` across it in
-/// the wall, `n` off the wall.
-/// - The edge and the rail are enclosed along `m` over their whole length. No path between them is
-///   shorter than the gap, so its least is the distance's.
-/// - The section leaves the edge square to its tangent `(1, a, b)` and runs in the wall, square
-///   to the wall's normal. Where that normal leans from `n` by at most `x` toward `m` and `y`
-///   toward `u`, a step 1 along `m` goes at most `h = (x + a y) / (1 - b y)` along `n` and
-///   `a + b h` along `u`. The leans are bounded over the whole wall ([`lean`]), its continuation
-///   included, so the section goes one way along `m` and is no longer than the gap times
-///   `sqrt(1 + h^2 + (a + b h)^2)`. A thin slab about the wall would not do: a wall can go up and
-///   down inside one any number of times.
-/// - The rail is on the wall within the tolerance: by its record `on` where it has one, measured
-///   on this wall, else by its height off it here, which reads the heights of the whole wall. The
-///   wall's point nearest it is off the rail's place along `m` by at most that height times `x`,
-///   and so is the edge's.
-/// - The edge's record `edge_off` widens the distance.
-fn keeps_distance(
-    wall: &Surface,
-    (edge, over): (&Curve, Extent1d),
-    (rail, rail_over, on): (&Curve, Extent1d, Option<f64>),
-    edge_off: f64,
-    d: f64,
-    tol: f64,
-) -> Option<bool> {
-    let (at, end) = (edge.point(over.min()), edge.point(over.max()));
-    let toward = match wall {
-        Surface::Plane(q) => q.frame().z().into(),
-        Surface::Nurbs(net) => {
-            let o = net.domain();
-            let mid = Point2::new(o.x_interval().mid(), o.y_interval().mid());
-            wall.normal(mid, [Approach::Above; 2])?.into()
-        }
-        _ => return None,
-    };
-    let u = lift(end - at).unit()?;
-    let m = lift(toward).cross(u).unit()?;
-    let frame = [u, m, u.cross(m)];
-
-    let edge = course(edge, over, at, &frame)?;
-    let foot = course(rail, rail_over, at, &frame)?;
-    let ([x, y], [off, edge_above]) = lean(wall, [foot.place, edge.place], at, &frame)?;
-    let [a, b] = edge.turn;
-    let one = Ivl::from(1.0);
-    let room = one - b * y;
-    if !room.is_positive() {
-        return Some(false);
-    }
-    let h = (x + a * y) / room;
-    let longer = (one + h.square() + (a + b * h).square()).sqrt();
-
-    let gap = foot.place.y - edge.place.y;
-    // the wall's side of the edge: either way along `m`
-    let (lo, hi) = if gap.lo > 0.0 {
-        (gap.lo, gap.hi)
-    } else {
-        (-gap.hi, -gap.lo)
-    };
-    let off = Ivl::from(off.mag());
-    let above = off + Ivl::from(edge_above.mag());
-    let (slack, d) = (Ivl::from(edge_off) + above * x, Ivl::from(d));
-    Some(
-        [
-            ((Ivl::from(hi) + slack) * longer - d).hi,
-            (d + slack - Ivl::from(lo)).hi,
-        ]
-        .into_iter()
-        .all(|e| scx_num::certified::above(tol, e))
-            && (off.hi < tol || on.is_some_and(|g| g <= tol)),
-    )
-}
-
-/// Three vectors enclosed.
-type Axes = [Vec3<Ivl>; 3];
-
-fn lift(v: Vec3) -> Vec3<Ivl> {
-    v.map(Ivl::from)
-}
-
-/// `p - o`, enclosed.
-fn from(o: Point3, p: Point3) -> Vec3<Ivl> {
-    lift(p.to_vec()) - lift(o.to_vec())
-}
-
-/// The least number above `|a| / |b|` for every `a` and `b` of the two, as a point interval:
-/// infinite where `b` may vanish.
-fn ratio(a: Ivl, b: Ivl) -> Ivl {
-    Ivl::from(if b.mig() > 0.0 {
-        (Ivl::from(a.mag()) / Ivl::from(b.mig())).hi
-    } else {
-        f64::INFINITY
-    })
-}
-
-/// A curve in a frame.
-struct Course {
-    /// Where it runs along each axis.
-    place: Vec3<Ivl>,
-    /// The most its tangent goes along the second and the third axis for a step 1 along the
-    /// first: infinite where it may turn back.
-    turn: [Ivl; 2],
-}
-
-/// `c` over `over`, from `at` in `frame`: a line from its stored origin and direction, a NURBS
-/// curve from its control points ([`stretches`]). `None` for another kind.
-fn course(c: &Curve, over: Extent1d, at: Point3, frame: &Axes) -> Option<Course> {
-    match c {
-        Curve::Line(l) => {
-            let v = lift(l.direction());
-            let q = from(at, l.origin()) + v * Ivl::new(over.min(), over.max());
-            let v = seen(v, frame);
-            Some(Course {
-                place: seen(q, frame),
-                turn: [ratio(v.y, v.x), ratio(v.z, v.x)],
-            })
-        }
-        Curve::Nurbs(n) => {
-            let whole = n.domain();
-            if over.min() < whole.min() || over.max() > whole.max() {
-                return None;
-            }
-            let h = homogeneous(n.points(), n.weighted_points().zip(n.weights()), at, frame)?;
-            // a net one point wide
-            let got = stretches(&h, [(n.knots(), n.degree()), (&[0.0, 1.0], 0)])?;
-            let (place, rate) = got
-                .iter()
-                .map(|s| (s.place, s.rates[0]))
-                .reduce(|(p, r), (q, s)| (p.hull(q), r.hull(s)))?;
-            Some(Course {
-                place,
-                turn: [ratio(rate.y, rate.x), ratio(rate.z, rate.x)],
-            })
-        }
-        _ => None,
-    }
-}
-
-/// The most the normal of `wall` leans from the frame's third axis toward the second and toward
-/// the first, over the whole surface (infinite where it may stand square to that axis or turn
-/// over), and how far along the third axis a point at each of `feet` stands from the wall. `None` for a
-/// kind other than a plane and a net.
-///
-/// A net's normal is `A x B`, for `A` and `B` its two derivatives times its weight, each enclosed
-/// on every knot rectangle.
-fn lean(
-    wall: &Surface,
-    feet: [Vec3<Ivl>; 2],
-    at: Point3,
-    frame: &Axes,
-) -> Option<([Ivl; 2], [Ivl; 2])> {
-    match wall {
-        Surface::Plane(q) => {
-            let f = q.frame();
-            let [x, y] = [f.x(), f.y()].map(|e| lift(e.into()));
-            let normal = x.cross(y);
-            let lean = seen(normal, frame);
-            if lean.z.mig() <= 0.0 {
-                return None;
-            }
-            // the plane's height where a foot stands: `foot . normal = o . normal`
-            let o = from(at, f.origin()).dot(normal);
-            Some((
-                [ratio(lean.y, lean.z), ratio(lean.x, lean.z)],
-                feet.map(|q| q.z - (o - q.x * lean.x - q.y * lean.y) / lean.z),
-            ))
-        }
-        Surface::Nurbs(n) => {
-            let weighted = n.weighted_points().zip(n.weights());
-            let h = homogeneous(
-                n.points().points(),
-                weighted.map(|(p, w)| (p.points(), w.points())),
-                at,
-                frame,
-            )?;
-            let axes = [ParamAxis::U, ParamAxis::V].map(|a| (n.knots(a), n.degree(a)));
-            let got = stretches(&h, axes)?;
-            let ([x, y], up, height) = got
-                .iter()
-                .map(|s| {
-                    let [a, b] = s.rates;
-                    let normal = a.cross(b);
-                    let leans = [ratio(normal.y, normal.z), ratio(normal.x, normal.z)];
-                    (leans, normal.z, s.place.z)
-                })
-                .reduce(|([x, y], up, h), ([x1, y1], up1, h1)| {
-                    ([x.hull(x1), y.hull(y1)], up.hull(up1), h.hull(h1))
-                })?;
-            // one side up everywhere, or the wall folds
-            if up.mig() <= 0.0 {
-                return None;
-            }
-            Some(([x.hi, y.hi].map(Ivl::from), feet.map(|q| q.z - height)))
-        }
-        _ => None,
-    }
-}
-
-/// `v` along each axis of `frame`.
-fn seen(v: Vec3<Ivl>, frame: &Axes) -> Vec3<Ivl> {
-    Vec3::from_array(frame.map(|e| v.dot(e)))
-}
-
-/// A control point times its weight, and the weight.
-type Weighted = (Vec3<Ivl>, Ivl);
-
-/// `points` from `at` in `frame`, each times its weight. A rational net's are read from the
-/// products and weights it is evaluated by (`rational`), not from its points, which are those
-/// rounded. `None` where a weight is not positive.
-fn homogeneous(
-    points: &[[f64; 3]],
-    rational: Option<(&[[f64; 3]], &[f64])>,
-    at: Point3,
-    frame: &Axes,
-) -> Option<Vec<Weighted>> {
-    let in_frame = |v: Vec3<Ivl>, w: f64| (seen(v, frame), Ivl::from(w));
-    match rational {
-        None => Some(
-            points
-                .iter()
-                .map(|q| in_frame(from(at, Point3::from(*q)), 1.0))
-                .collect(),
-        ),
-        Some((products, weights)) => products
-            .iter()
-            .zip(weights)
-            .map(|(q, w)| {
-                let v = lift(Vec3::from(*q)) - lift(at.to_vec()) * Ivl::from(*w);
-                (*w > 0.0).then(|| in_frame(v, *w))
-            })
-            .collect(),
-    }
-}
-
-/// A net over one knot rectangle.
-struct Stretch {
-    /// Where it runs along each axis.
-    place: Vec3<Ivl>,
-    /// Its derivative in each parameter times its weight there; zero along one of degree 0.
-    rates: [Vec3<Ivl>; 2],
-}
-
-/// The net of control points `h` (rows along the first of `axes`, each its knots and its degree)
-/// over each of its knot rectangles, by convex hulls: the points acting there hold the surface
-/// `S`, and their differences over the knots hold the derivatives `A'` and `w'` of the products
-/// and the weight, so `w S' = A' - S w'` (read from a point of the piece, which keeps a rational
-/// one tight). `None` where the counts do not fit.
-fn stretches(h: &[Weighted], axes: [(&[f64], usize); 2]) -> Option<Vec<Stretch>> {
-    let [(us, p), (vs, q)] = axes;
-    let spans = |t: &[f64], p: usize| -> Vec<usize> {
-        let last = t.len().saturating_sub(p + 1);
-        (p..last)
-            .filter(|k| matches!((t.get(*k), t.get(k + 1)), (Some(a), Some(b)) if a < b))
-            .collect()
-    };
-    let cols = vs.len().checked_sub(q + 1)?;
-    let mut out = Vec::new();
-    for i in spans(us, p) {
-        for j in spans(vs, q) {
-            let &(first, w) = h.get((i - p) * cols + j - q)?;
-            let o = first.map(|x| Ivl::from((x / w).mid()));
-            let point = |a: usize, b: usize| -> Option<Weighted> {
-                let &(c, w) = h.get(a * cols + b)?;
-                Some((c - o * w, w))
-            };
-            // the step from the point `k` to the next, over its knots
-            let step = |(t, p): (&[f64], usize), k: usize, a: Weighted, b: Weighted| {
-                #[allow(clippy::cast_precision_loss)] // a degree
-                let p1 = Ivl::from(p as f64);
-                let by = p1 / (Ivl::from(*t.get(k + p + 1)?) - Ivl::from(*t.get(k + 1)?));
-                Some(((b.0 - a.0) * by, (b.1 - a.1) * by))
-            };
-            let join = |s: Option<Weighted>, d: Weighted| {
-                Some(s.map_or(d, |s| (s.0.hull(d.0), s.1.hull(d.1))))
-            };
-            let mut place: Option<Vec3<Ivl>> = None;
-            let mut steps: [Option<Weighted>; 2] = [None; 2];
-            for a in i - p..=i {
-                for b in j - q..=j {
-                    let c = point(a, b)?;
-                    let at = c.0 / c.1;
-                    place = Some(place.map_or(at, |s| s.hull(at)));
-                    if a < i {
-                        steps[0] = join(steps[0], step((us, p), a, c, point(a + 1, b)?)?);
-                    }
-                    if b < j {
-                        steps[1] = join(steps[1], step((vs, q), b, c, point(a, b + 1)?)?);
-                    }
-                }
-            }
-            let place = place?;
-            let still = (Vec3::ZERO.map(Ivl::from), Ivl::from(0.0));
-            out.push(Stretch {
-                place: place + o,
-                rates: steps.map(|s| {
-                    let (d, w) = s.unwrap_or(still);
-                    d - place * w
-                }),
-            });
-        }
-    }
-    Some(out)
-}
-
 /// The diagonal of the box about `n`'s control points: how far any section of its spans
 /// can reach from a point of it.
 fn net_size(n: &scx_nurbs_surface::NurbsSurface<3>) -> f64 {
@@ -2268,6 +2057,115 @@ mod tests {
         ))
     }
 
+    /// The rails of a chamfer held along a net wall owe `ChamferAlong` in every mode, and only under
+    /// Sample is their distance from the continued walls read at stations: Defer encloses it, the
+    /// same bits as Prove (row `PF9155`: it decides whether an end's sheet fits).
+    #[test]
+    fn a_held_chamfers_rails_are_read_at_stations_under_sample_alone() {
+        use scx_num::cert::Owed;
+        use scx_num::units::Length;
+        use scx_planar::{Region, Segment};
+        let doc = scx_brep::Document::default();
+        let mm = Length::from_mm;
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let bowed = Segment::bezier(&[
+            p(0.0, 8.0),
+            p(-1.5, 6.5),
+            p(-1.5, 4.5),
+            p(-0.75, 2.25),
+            p(0.0, 0.0),
+        ]);
+        let outline = vec![
+            Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+            Segment::line(p(10.0, 0.0), p(10.0, 8.0)),
+            Segment::line(p(10.0, 8.0), p(0.0, 8.0)),
+            bowed.unwrap(),
+        ];
+        let region = Region::new(outline, vec![], doc.resolution()).unwrap();
+        // turned, so that no rail lies along an axis
+        let up = Vec3::new(1.0, 2.0, 3.0);
+        let at = Frame::new(Point3::new(3.0, -7.0, 11.0), up, Vec3::X).unwrap();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let span = scx_make::Span::new(mm(0.0), mm(10.0));
+        let body = scx_make::extrude(&region, &at, span, &mut plain.cx(&doc)).unwrap();
+        let body = scx_bodyq::nurbs_twin(&body.body, &[]).unwrap().body;
+        let foot = at.origin();
+        let edge = body
+            .edges()
+            .find(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let q = curve.point(interval.mid()) - foot;
+                    q.cross(up).length() < 1e-9 && q.length() > 1.0
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .unwrap();
+        let EdgeShape::Curve { interval, .. } = edge.shape() else {
+            unreachable!()
+        };
+        let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+        let asks = [BlendAsk {
+            edges: vec![edge.id()],
+            size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(1.0))),
+            section: Section::Chord,
+        }];
+        let (tol, stop) = (doc.resolution().approx(), Stop::new());
+        let read = |proofs: Proofs| {
+            let budget = &mut Budget::unlimited();
+            let faces = [fins[0], fins[1]];
+            let reads = proofs.into();
+            let plan = crate::plan::plan_continuing(
+                &body, &asks, faces, [None; 2], tol, budget, &stop, reads, false,
+            )
+            .unwrap();
+            let run = &plan.chains()[0].trace().unwrap().runs()[0];
+            let [s0, _] = run.faces();
+            let ends = edge.ends();
+            let square = |v: VertexId, t: f64| {
+                let spine = run.blend().spine().single().unwrap();
+                (v, s0, Frame::new(spine.point(t), up, Vec3::X).unwrap())
+            };
+            let face = crate::geom::square_ended(
+                &body,
+                run,
+                [
+                    square(ends[0], interval.min()),
+                    square(ends[1], interval.max()),
+                ],
+                [*interval; 2],
+                0.5 * tol.mm(),
+                Resolution::new(tol * 2.0).unwrap(),
+                budget,
+                &stop,
+            )
+            .unwrap();
+            let owed = face.sampled().and_then(|b| b.owes());
+            assert_eq!(owed, Some(Owed::ChamferAlong), "{proofs:?}");
+            let walls: Vec<Surface> = run
+                .faces()
+                .iter()
+                .zip(face.rails())
+                .map(|(f, r)| {
+                    let wall = body.face(*f).unwrap().surface();
+                    continued_net(wall, r, tol.mm()).unwrap().0
+                })
+                .collect();
+            // the one face, read under each mode
+            [Proofs::Prove, Proofs::Defer, Proofs::Sample].map(|proofs| {
+                let budget = &mut Budget::unlimited();
+                let (_, stands) = rails_off(&face, &walls, proofs, tol.mm(), budget, &stop)
+                    .unwrap()
+                    .unwrap();
+                stands
+            })
+        };
+        for built in [Proofs::Prove, Proofs::Defer] {
+            let [prove, defer, sample] = read(built);
+            assert_eq!(defer.to_bits(), prove.to_bits(), "{built:?}");
+            assert_ne!(sample.to_bits(), prove.to_bits(), "{built:?}");
+        }
+    }
+
     /// Row `PF6026`: the space past an edge's end at `y = 10`, a box from `y = 9` to 13, holds
     /// nothing of a block that ends there, and something of one 1 longer; the point read is
     /// outside both.
@@ -2332,128 +2230,6 @@ mod tests {
         stop.set();
         let stopped = section(&support, &cap, ends, res, &mut Budget::unlimited(), &stop);
         assert!(matches!(stopped, Err(InsertError::Stopped)), "{stopped:?}");
-    }
-
-    /// A wall along `x` from `x0`, 10 long, its section in `(y, z)` straight between flats:
-    /// `ramps` cubic pieces `wide` wide from `y = 1/2 - ramps wide / 2`, each easing `high` up or
-    /// back down, from `y = 0` to 3.
-    fn ramped(x0: f64, ramps: u32, wide: f64, high: f64) -> Surface {
-        let start = 0.5 - 0.5 * f64::from(ramps) * wide;
-        let mut ys = vec![0.0];
-        ys.extend((0..=ramps).map(|k| start + f64::from(k) * wide));
-        ys.push(3.0);
-        let mut section = vec![[0.0, 0.0]];
-        let mut z = 0.0;
-        for (k, w) in ys.windows(2).enumerate() {
-            let (a, b) = (w[0], w[1]);
-            let to = if k == 0 || k + 2 == ys.len() {
-                z
-            } else {
-                high - z
-            };
-            let third = (b - a) / 3.0;
-            section.extend([[a + third, z], [b - third, to], [b, to]]);
-            z = to;
-        }
-        let mut knots = vec![ys[0]];
-        for y in &ys {
-            knots.extend([*y; 3]);
-        }
-        knots.push(3.0);
-        let points: Vec<[f64; 3]> = [x0, x0 + 10.0]
-            .into_iter()
-            .flat_map(|x| section.iter().map(move |[y, z]| [x, *y, *z]))
-            .collect();
-        let net = Net::new(2, section.len(), points).unwrap();
-        let along = KnotVector::new(1, vec![0.0, 0.0, 10.0, 10.0]).unwrap();
-        let across = KnotVector::new(3, knots).unwrap();
-        Surface::Nurbs(std::sync::Arc::new(
-            NurbsSurface::new(along, across, net, None).unwrap(),
-        ))
-    }
-
-    /// Whether 3 along `wall` is proved between `edge` and the line `y = 3`, both from `x0`.
-    fn three(wall: &Surface, edge: &Curve, over: Extent1d, x0: f64) -> bool {
-        let rail = Curve::Line(Line::new(Point3::new(x0, 3.0, 0.0), Vec3::X).unwrap());
-        let ten = Extent1d::new(0.0, 10.0).unwrap();
-        keeps_distance(wall, (edge, over), (&rail, ten, None), 0.0, 3.0, 5e-6) == Some(true)
-    }
-
-    fn straight(x0: f64) -> (Curve, Extent1d) {
-        let line = Line::new(Point3::new(x0, 0.0, 0.0), Vec3::X).unwrap();
-        (Curve::Line(line), Extent1d::new(0.0, 10.0).unwrap())
-    }
-
-    /// 134 km out, where a coordinate's rounding is 3e-8.
-    const FAR: f64 = 134_217_728.0;
-    /// `2^-20`.
-    const HIGH: f64 = 1.0 / 1_048_576.0;
-
-    /// Row `PF6003`: 128 ramps of `2^-20` over `1e-5` stand in a slab thinner than the rounding of
-    /// the coordinates that far out, and make the section at least `128 (hypot(1e-5, 2^-20) -
-    /// 1e-5) = 5.8e-6` longer than 3, more than the tolerance.
-    #[test]
-    fn a_wall_of_ramps_inside_the_allowance_is_not_flat() {
-        for x0 in [0.0, FAR] {
-            let (edge, over) = straight(x0);
-            let wall = ramped(x0, 128, 1e-5, HIGH);
-            assert!(!three(&wall, &edge, over, x0), "from {x0}");
-            assert!(
-                three(&ramped(x0, 128, 1e-5, 0.0), &edge, over, x0),
-                "flat from {x0}"
-            );
-        }
-    }
-
-    /// Row `PF6003`: one ramp of `2^-20` over 1/2, its slope at most 3e-6, makes the section 1e-11
-    /// longer: the 3 is kept, near the origin and far from it.
-    #[test]
-    fn a_near_plane_wall_moved_far_off_reads_as_it_does_at_home() {
-        for x0 in [0.0, FAR] {
-            let (edge, over) = straight(x0);
-            let wall = ramped(x0, 1, 0.5, HIGH);
-            assert!(three(&wall, &edge, over, x0), "from {x0}");
-        }
-    }
-
-    /// Row `PF6003`: an edge within `1e-6` of straight whose tangent turns by a tenth: square to
-    /// it the rail stands `3 hypot(1, 1/10)` away, 0.015 more than 3, on a wall exactly flat.
-    #[test]
-    fn an_edge_that_turns_inside_a_thin_slab_does_not_keep_the_distance() {
-        let wall = ramped(0.0, 1, 0.5, 0.0);
-        let edge = |high: f64| {
-            let points = vec![
-                [0.0; 3],
-                [5.0, 0.0, 0.0],
-                [5.00001, high, 0.0],
-                [10.0, high, 0.0],
-            ];
-            let knots = KnotVector::new(1, vec![0.0, 0.0, 5.0, 5.00001, 10.0, 10.0]).unwrap();
-            let c = scx_nurbs::NurbsCurve::new(knots, points, None).unwrap();
-            Curve::Nurbs(std::sync::Arc::new(c))
-        };
-        let over = Extent1d::new(0.0, 10.0).unwrap();
-        assert!(three(&wall, &edge(0.0), over, 0.0));
-        assert!(!three(&wall, &edge(1e-6), over, 0.0));
-    }
-
-    /// Row `PF6003`: a rational net of the plane `z = 0`, its weights in no product of a
-    /// row's and a column's, is read as the plane.
-    #[test]
-    fn a_flat_wall_with_unequal_weights_is_flat() {
-        let knots = |to: f64| KnotVector::new(1, vec![0.0, 0.0, to, to]).unwrap();
-        let points = vec![
-            [0.0; 3],
-            [0.0, 4.0, 0.0],
-            [10.0, 0.0, 0.0],
-            [10.0, 4.0, 0.0],
-        ];
-        let net = Net::new(2, 2, points).unwrap();
-        let weights = Net::new(2, 2, vec![1.0, 1.0, 1.0, 1.25]).unwrap();
-        let wall = NurbsSurface::new(knots(10.0), knots(4.0), net, Some(weights)).unwrap();
-        let (edge, over) = straight(0.0);
-        let wall = Surface::Nurbs(std::sync::Arc::new(wall));
-        assert!(three(&wall, &edge, over, 0.0));
     }
 
     /// A cone about `+-z` (`up` its axis's sign), its frame's origin `h` along the axis from

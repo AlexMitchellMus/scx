@@ -2770,9 +2770,15 @@ fn carried(
             corner: c.corner,
         });
     }
+    let now = opts.edge_extensions.iter().map(|x| x.edge);
+    let now: BTreeSet<EdgeId> = now.collect();
+    let now = now
+        .into_iter()
+        .flat_map(|e| images(e).into_iter().map(move |p| (p, e)));
     let opts = BlendOptions {
         setbacks,
         corner_at,
+        edge_extensions: opts.extensions_on(body, without, now),
         ..opts.clone()
     };
     Some((out, opts))
@@ -2911,23 +2917,26 @@ fn section_of(
     let Some(w) = w? else {
         return Ok(None);
     };
+    Ok(backs_of(&w, &ask.size).map(|backs| (w, backs)))
+}
+
+/// The setback of a cut of `size` on each face of the wedge `w` ([`section_of`]); `None` for a law and
+/// where it is not read.
+pub(crate) fn backs_of(w: &Wedge, size: &Size) -> Option<[f64; 2]> {
     let angle = scx_num::fmath::acos(w.into[0].dot(w.into[1]).clamp(-1.0, 1.0));
     let tan_h = scx_num::fmath::tan(0.5 * angle);
     if !(tan_h > 0.0 && tan_h.is_finite()) {
-        return Ok(None);
+        return None;
     }
-    let backs = match &ask.size {
+    let backs = match size {
         Size::Radius(r) => [r.mm() / tan_h; 2],
-        Size::Law(_) => return Ok(None),
-        size => match size.setbacks(p.edge, w.faces, angle) {
-            Ok(Some(b)) => b,
-            _ => return Ok(None),
-        },
+        Size::Law(_) => return None,
+        size => size.setbacks(w.edge, w.faces, angle).ok()??,
     };
-    Ok(backs
+    backs
         .iter()
         .all(|b| b.is_finite() && *b > 0.0)
-        .then_some((w, backs)))
+        .then_some(backs)
 }
 
 /// How far from its edge a pick's cut `section` ([`section_of`]) reaches on either face: its
@@ -4018,6 +4027,27 @@ fn all_into_walls(
     // (a pick that stands is blended first, by the routes a blend of its own takes)
     if !judged.iter().filter(|r| !stood.contains(&r.pick)).all(made) {
         return Ok(None);
+    }
+    // another solid in a column is cut out with the wall and joined back with it, made anew: set
+    // aside instead (row PF9243)
+    let boxes: Vec<Option<Extent3d>> = columns
+        .iter()
+        .flat_map(|c| {
+            [
+                (&c.outer, [-c.above, c.below]),
+                (&c.below_outline, [0.0, c.below]),
+            ]
+            .map(|(outline, span)| {
+                let at = Boxed::of_outline(&c.frame, outline, span)?;
+                Extent3d::hull(at.corners())
+            })
+        })
+        .collect();
+    let set_aside = crate::set_aside::around(body, &picked, &boxes, false, cx, |part, cx| {
+        all_into_walls(part, asks, opts, (route, at_end), stand, cx)
+    })?;
+    if let Some(made) = set_aside {
+        return Ok(made);
     }
     // the standing picks' blend, by every route a blend of its own takes (a low step's top
     // chamfer reaches the slab before it and stops on that), and what is left to blend into the
