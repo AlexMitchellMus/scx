@@ -74,8 +74,8 @@ use scx_surface::{Procedural, SideMargins, Surface};
 
 use crate::breakthrough::Read;
 use crate::error::{
-    NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TopologyCause,
-    WallContact, something_left,
+    KindWhy, NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
+    TopologyCause, WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -810,7 +810,7 @@ fn gated(
     budget
         .charge(cx.scratch.take_unreported(since))
         .map_err(|_| OffsetError::Exhausted)?;
-    let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
+    let mut done = match extended(body, asks, offsetting, RunOn::Kept, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
@@ -914,7 +914,29 @@ pub(crate) fn extend(
 ) -> Result<Done<Offset>, OffsetError> {
     kinds(body, asks, &[])?;
     let mut budget = cx.budget();
-    extended(body, asks, Offsetting::Faces, &mut budget, cx)
+    extended(
+        body,
+        asks,
+        Offsetting::Faces,
+        RunOn::CutAway,
+        &mut budget,
+        cx,
+    )
+}
+
+/// Whether what a face runs on by, past an edge where its neighbour's offset parts from its own,
+/// is in the result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunOn {
+    /// It is ([`Join::Extend`]): a turned wall goes straight there (row PF9013).
+    Kept,
+    /// It is not, where the rounded join rolls a tube along the edge: the tube's ball stands on
+    /// the old edge, so it touches the wall's offset exactly where the wall ends, and the tube
+    /// cuts the run-on away. A turned wall goes on as itself there: straight, its bend would
+    /// jump on the contact itself. An edge the join rolls no tube along keeps what the faces run
+    /// on by: one whose offsets do not part, or whose faces meet within
+    /// [`SMOOTH`](crate::round::SMOOTH), where the two run-ons are short.
+    CutAway,
 }
 
 /// Steps 1-3 on a budget the caller keeps (so step 5 charges the same one).
@@ -922,6 +944,7 @@ fn extended(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    run_on: RunOn,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
@@ -929,7 +952,7 @@ fn extended(
     // stands on its certified net, fitted within the approximation tolerance (OF3n). An edge
     // is fitted out to its extension margin (PT80), the one growth.
     let aim = body.resolution().approx().mm();
-    let done = replaced_on_nets(body, asks, offsetting, aim, budget, cx)?
+    let done = replaced_on_nets(body, asks, offsetting, run_on, aim, budget, cx)?
         .map_err(|e| replaced(body, asks, e, budget))?;
     // A plane face whose loops now cross (an inner loop's wall moved past the outer loop's)
     // is rebuilt from the stretches that bound it, as the pin's `resolve_crossing_loops`
@@ -1060,6 +1083,7 @@ fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
     offsetting: Offsetting<'_>,
+    run_on: RunOn,
     aim: f64,
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
@@ -1087,6 +1111,7 @@ fn replaced_on_nets(
         aim,
         revolution: cx.settings.proofs,
         screw: proofs,
+        straight: run_on == RunOn::Kept,
     };
     let mut revolved = offsets_by(body, asks, stop, |face, along| {
         meet_revolved(face, along, &distances, fits, zone, budget, stop)
@@ -1187,8 +1212,12 @@ fn replaced_on_nets(
                 deferred,
                 definition,
                 same_uv: on_own,
+                owed,
                 ..
             } => {
+                for o in owed {
+                    cx.scratch.owe(o, Some(scx_brep::Entity::Face(face)));
+                }
                 nets |= matches!(net, Surface::Nurbs(_));
                 if let (true, Some(fit)) = (on_own, fit) {
                     let owed = match fit {
@@ -1755,12 +1784,12 @@ fn kinds(body: &Brep, asks: &[(FaceId, Length)], rounds: &[FaceId]) -> Result<()
         }
         for f in near {
             if !rounds.contains(&f)
-                && body
-                    .face(f)
-                    .is_some_and(|n| matches!(n.surface(), Surface::Procedural(_)))
+                && let Some(n) = body.face(f)
+                && matches!(n.surface(), Surface::Procedural(_))
             {
                 return Err(OffsetError::Unsupported(OffsetUnsupported::Kind {
                     face: f,
+                    why: KindWhy::of(n.surface()),
                 }));
             }
         }
@@ -1800,7 +1829,10 @@ fn replaced(
         }
         LocalError::Unsupported(LocalCause::Replace(u)) => match u {
             ReplaceUnsupported::Procedural { face } => {
-                unsupported(OffsetUnsupported::Kind { face })
+                let why = body
+                    .face(face)
+                    .map_or(KindWhy::Net, |n| KindWhy::of(n.surface()));
+                unsupported(OffsetUnsupported::Kind { face, why })
             }
             // An edge's section that stalled or stayed unresolved, where its faces are proved
             // tangent at an end lying on a face not offset (row PF2409's slot loft, PF2941).

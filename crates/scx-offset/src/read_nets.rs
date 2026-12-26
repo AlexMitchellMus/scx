@@ -52,6 +52,36 @@ pub(crate) fn read(
             near.extend(u.edge().fins().map(|f| f.face));
         }
     }
+    on_nets(body, near, asks, cx)
+}
+
+/// `body` with the walls beside the rounds `gone` on their nets, for the deletion of the rounds
+/// (row `PF8990`): the deletion runs an analytic or a NURBS wall on to the sharp edge, and
+/// refuses a procedural one. The offset that follows reads the same nets. `None` as [`read`]
+/// gives it: the deletion then refuses the wall by name.
+pub(crate) fn beside(
+    body: &Brep,
+    gone: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let mut near: BTreeSet<FaceId> = BTreeSet::new();
+    for face in gone.iter().filter_map(|&f| body.face(f)) {
+        for u in face.uses() {
+            near.extend(u.edge().fins().map(|f| f.face));
+        }
+    }
+    near.retain(|f| !gone.contains(f));
+    let read = on_nets(body, near, &[], cx)?;
+    Ok(read.map(|read| read.kept(cx)))
+}
+
+/// [`read`] for the faces `near`.
+fn on_nets(
+    body: &Brep,
+    near: BTreeSet<FaceId>,
+    asks: &[(FaceId, Length)],
+    cx: &Cx<'_>,
+) -> Result<Option<Read>, OffsetError> {
     let mut picks = Vec::new();
     for f in near {
         let Some(face) = body.face(f) else { continue };

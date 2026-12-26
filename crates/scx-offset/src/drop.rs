@@ -536,6 +536,8 @@ fn delete(
         let next = delete(&on.body, &rest, cx)?;
         return Ok(ran.then(next));
     }
+    let read = crate::read_nets::beside(body, &dropped.faces, cx)?;
+    let body = read.as_ref().unwrap_or(body);
     if dropped.first.is_empty() {
         let faces: Vec<FaceId> = dropped.faces.iter().copied().collect();
         return scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local);

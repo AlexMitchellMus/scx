@@ -158,6 +158,7 @@ mod probe_loft_thicken;
 mod probe_offset_cases;
 mod probe_rim_chamfer_shell;
 mod probe_spline_boss_top;
+mod procedural_rounds_shell;
 mod pulled_past_flush;
 mod rail;
 mod railed_loft_shell;

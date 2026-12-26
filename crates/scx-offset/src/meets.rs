@@ -59,9 +59,12 @@
 //!   continued past its range by its own polynomial it leaves the exact offset with nothing
 //!   recorded. The continuation stops where the offset would fold or the meridian reach the
 //!   axis, past which it is no revolution (row `PF1737`: a bore through a spheroid, whose
-//!   ellipse continued past its rims crosses the axis). The pin offsets the meridian over the
-//!   face's own domain and continues the offset Ruled (`extended_by_margin`): different on
-//!   purpose, the exact offset of the same curve continued is the truth here.
+//!   ellipse continued past its rims crosses the axis). Past an end where a neighbour's offset
+//!   parts from this one's it goes on straight along its end tangent, as any net does there (row
+//!   `PF9013`; [`crate::margin`], "Where offsets part"), and as itself past a neighbour that stays
+//!   or is open. The pin offsets the meridian over the
+//!   face's own domain and continues the offset Ruled past every side (`extended_by_margin`):
+//!   different on purpose past a neighbour that stays.
 //!   A circle's arcs turned about the axis (a round's corner) offset to their torus, which
 //!   the face takes whole (row `PF4546`): the pin keeps the `SurfOfRevolution`, scx the exact
 //!   torus the closed-form sections read.
@@ -133,6 +136,9 @@ pub(crate) enum Meet {
         /// ([`Route::Revolved`]): at every `uv` of the two it is the face's offset to `bound`
         /// (row `PF7043`, [`crate::smooth::moved_edges`]).
         same_uv: bool,
+        /// What the generator's continuation owes (the sides read for a parting, the growth's
+        /// closure test; row PF9013), for the caller to note on the face.
+        owed: Vec<Owed>,
     },
     /// The certified net (deferred under `Proofs::Defer`, module docs) that stands in for
     /// the face's offset: the face must end inside it.
@@ -590,6 +596,9 @@ pub(crate) struct MeetFits {
     pub(crate) aim: f64,
     pub(crate) revolution: Proofs,
     pub(crate) screw: Proofs,
+    /// Whether a generator goes straight past an end where a neighbour's offset parts (row
+    /// PF9013), as where the run-on is part of the result.
+    pub(crate) straight: bool,
 }
 
 /// A NURBS face read as a revolution, continued along its meridian by its margins and offset
@@ -624,21 +633,32 @@ pub(crate) fn meet_revolved(
     }
     let grown_by = || {
         let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
-        let margins =
-            extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
-        Ok::<_, OffsetSurfaceError>((fb, margins))
+        let m = extension_margins(face, distances, zone);
+        let margins = m.map_or_else(SideMargins::default, |m| m.sides);
+        let read = m.filter(|_| fits.straight);
+        let parted = read.map_or([false; 4], |m| m.parted);
+        let read = read.is_some_and(|m| m.parted_read);
+        Ok::<_, OffsetSurfaceError>((fb, margins, parted, read))
     };
+    // What the generator's continuation owes: the sides read at stations for a parting, and
+    // the straight growth's own ([`scx_surface::extend_ruled_past`]).
+    let mut owed = Vec::new();
     // A screw is continued along its profile before it is offset, as a revolution along its
     // meridian (row PF6863); `rest` is its turn's margins.
     // perf: the fit runs over the continuation as well.
-    let screw = |budget: &mut Budget| {
+    let screw = |budget: &mut Budget, owed: &mut Vec<Owed>| {
         let Some((read, _)) = scx_surface::as_screw(s) else {
             return Ok((None, None));
         };
-        let (fb, margins) = grown_by()?;
-        let Some((base, rest)) = continued_screw(&read, along, (fb, margins), budget, stop)? else {
+        let (fb, margins, [_, _, low, high], read_parted) = grown_by()?;
+        let Some((base, rest)) =
+            continued_screw(&read, along, (fb, margins, [low, high]), budget, stop)?
+        else {
             return Ok((None, None));
         };
+        if read_parted {
+            owed.push(Owed::PartedSampled);
+        }
         let made = screwed(&base, along, (aim, fits.screw), budget, stop)?;
         Ok::<_, OffsetSurfaceError>((
             made.map(|(made, bound)| (made, bound, None)),
@@ -652,8 +672,24 @@ pub(crate) fn meet_revolved(
     // continuation as well.
     let grown = match s {
         Surface::Nurbs(n) if scx_surface::net_revolution(n).is_some() => {
-            let (fb, margins) = grown_by()?;
-            continued(n, along, (fb, margins), budget, stop)?.map(|(base, rest)| (base, (fb, rest)))
+            let (fb, margins, parted, read_parted) = grown_by()?;
+            // A net proved a cylinder, cone, sphere or torus goes on as itself, whatever its
+            // neighbours do, as in [`meet_surface`] (row PF1512).
+            // perf: one recognition of the face where a neighbour moves too.
+            let itself = !read_parted || {
+                let acc = Accuracy::new(Length::from_mm(zone)).ok_or(OffsetSurfaceError::NoBox)?;
+                scx_surface::continuation_for(s, fb, ContinueAs::Ruled, acc, budget, stop)
+                    .map_err(surface_error)?
+                    == ContinueAs::Natural
+            };
+            let ruled = if itself { [false; 4] } else { parted };
+            if !itself {
+                owed.push(Owed::PartedSampled);
+            }
+            continued(n, along, (fb, margins, ruled), budget, stop)?.map(|(base, rest, owes)| {
+                owed.extend(owes);
+                (base, (fb, rest))
+            })
         }
         _ => None,
     };
@@ -662,13 +698,17 @@ pub(crate) fn meet_revolved(
         None => (s, None),
     };
     let (made, rest) = match s {
-        Surface::Nurbs(_) => match revolved(base, along, (aim, fits.revolution), budget, stop)? {
-            Some(made) => (Some(made), rest),
-            // A thread's flank read as its screw (row PF3907, ruled 12-14).
-            None => screw(budget)?,
-        },
+        Surface::Nurbs(_) => {
+            if let Some(made) = revolved(base, along, (aim, fits.revolution), budget, stop)? {
+                (Some(made), rest)
+            } else {
+                // A thread's flank read as its screw (row PF3907, ruled 12-14).
+                owed.clear();
+                screw(budget, &mut owed)?
+            }
+        }
         // A screw sweep of scx's own takes the route as it is.
-        Surface::Procedural(_) => screw(budget)?,
+        Surface::Procedural(_) => screw(budget, &mut owed)?,
         _ => (None, None),
     };
     let Some((made, bound, torus)) = made else {
@@ -685,11 +725,14 @@ pub(crate) fn meet_revolved(
             deferred: made.deferred.is_some(),
             definition: None,
             same_uv: false,
+            owed: Vec::new(),
         }));
     }
-    let (fb, margins) = match rest {
-        Some(rest) => rest,
-        None => grown_by()?,
+    let (fb, margins) = if let Some(rest) = rest {
+        rest
+    } else {
+        let (fb, margins, ..) = grown_by()?;
+        (fb, margins)
     };
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
     // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
@@ -711,6 +754,7 @@ pub(crate) fn meet_revolved(
         deferred: made.deferred.is_some(),
         definition,
         same_uv,
+        owed,
     }))
 }
 
@@ -721,7 +765,8 @@ pub(crate) fn meet_revolved(
 /// normal; a NURBS face's base continued Ruled where `ruled` (some face offset here does not
 /// [`keeps_normal`]), else by [`natural`].
 ///
-/// `room` grows the base past the sides it holds by at least that much (model length): the
+/// `room` asks for the base grown past the sides it holds by that much (model length; sized by
+/// an estimate, and what is built past the box it gets is refused): the
 /// gap a near-tangent carried edge's offsets leave across it where they part (row PF3232,
 /// [`crate::join`]), which the face's continuation fills as a join by extension does where
 /// offsets part (`crate::margin`, "Where offsets part").
@@ -1302,6 +1347,7 @@ mod tests {
             aim,
             revolution: proofs,
             screw: proofs,
+            straight: true,
         }
     }
 
