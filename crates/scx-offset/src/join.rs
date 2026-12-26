@@ -80,8 +80,8 @@ use crate::error::{
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
 use crate::meets::{
-    Meet, MeetFits, continued_ruled, cut_past_folds, folds_first, folds_past, meet_revolved,
-    meet_surface,
+    Meet, MeetFits, continued_ruled, cut_past_folds, fits_past, folds_first, folds_past,
+    meet_revolved, meet_surface,
 };
 use crate::moved_round;
 use crate::planar::{BETWEEN, Planar, planar_offset};
@@ -1579,19 +1579,11 @@ fn replaced_on_nets(
         if let Some(body) = cut.body {
             done.body = body;
         }
-        // each replaced face whose net lies past the body's aim and is still the face
+        // each face of the result whose net lies past the body's aim
         let accuracy = |x: f64| scx_num::units::Accuracy::new(Length::from_mm(x));
-        for (face, bound) in fitted {
-            let bound = match cut.moved.get(&face) {
-                Some(&moved) if moved > 0.0 => (bound + moved).next_up(),
-                _ => bound,
-            };
-            if bound <= aim {
-                continue;
-            }
-            if done.body.face(face).is_some()
-                && let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound))
-            {
+        let on = (&done.body, &done.changes.faces);
+        for (face, bound) in fits_past(&fitted, on, &with, &cut.moved, aim) {
+            if let (Some(before), Some(after)) = (accuracy(aim), accuracy(bound)) {
                 let entity = scx_brep::Entity::Face(face);
                 done.report.raised.push(scx_brep::op::Raise {
                     entity,

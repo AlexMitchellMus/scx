@@ -522,10 +522,64 @@ pub(crate) fn folds_past(
 pub(crate) struct MarginsCut {
     /// The body with the nets cut, `None` where none was.
     pub(crate) body: Option<Brep>,
-    /// The faces cut, each with how far (mm) that moved its net at most where the face reads it.
-    pub(crate) moved: BTreeMap<FaceId, f64>,
+    /// The faces cut.
+    pub(crate) moved: Vec<Moved>,
     /// The faces whose net folds past them still.
     pub(crate) folding: Vec<(FaceId, MarginFold)>,
+}
+
+/// A face whose net [`cut_past_folds`] cut.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Moved {
+    /// The face the net was fitted for, of the body before the join.
+    pub(crate) source: FaceId,
+    /// The result's face.
+    pub(crate) face: FaceId,
+    /// How far (mm) the cut moved the net at most where the face reads it.
+    pub(crate) by: f64,
+}
+
+/// The faces of `made`, a join's result (`changes` its faces'), whose net lies further than `aim` from
+/// what it stands for, each with how far at most: the bound its source's net was `fitted` to and what
+/// a cut `moved` that face's own copy of it by. A source split or taken into another face is
+/// reported on each face on its net, once, at the largest.
+pub(crate) fn fits_past(
+    fitted: &[(FaceId, f64)],
+    (made, changes): (&Brep, &scx_brep::EntityChanges<FaceId>),
+    nets: &[(FaceId, Surface)],
+    moved: &[Moved],
+    aim: f64,
+) -> Vec<(FaceId, f64)> {
+    let mut past: Vec<(FaceId, f64)> = Vec::new();
+    for &(source, bound) in fitted {
+        if bound <= aim && moved.iter().all(|m| m.source != source) {
+            continue;
+        }
+        let net = nets.iter().find(|(f, _)| *f == source).map(|(_, s)| s);
+        for face in changes
+            .kept(source)
+            .into_iter()
+            .filter_map(|f| made.face(f))
+        {
+            let id = face.id();
+            let cut = moved.iter().find(|m| m.source == source && m.face == id);
+            if cut.is_none() && id != source && Some(face.surface()) != net {
+                continue;
+            }
+            let bound = match cut {
+                Some(m) if m.by > 0.0 => (bound + m.by).next_up(),
+                _ => bound,
+            };
+            if bound <= aim {
+                continue;
+            }
+            match past.iter_mut().find(|(f, _)| *f == id) {
+                Some((_, most)) => *most = most.max(bound),
+                None => past.push((id, bound)),
+            }
+        }
+    }
+    past
 }
 
 /// `made`, a join's result (`changes` its faces'), with each face on one of `nets` whose net folds
@@ -543,7 +597,7 @@ pub(crate) struct MarginsCut {
 /// the cut one. Where it folds still, or has no such place (that chamfer is one span across, and
 /// folds across), the other sides are cut at the box too, and how far that moves the net there,
 /// proved, is added to what the uses and edges state ([`Draft::recut_surface`]) and to the net's fit
-/// (the caller, [`MarginsCut::moved`]). A net that cannot be cut so, or folds still, is left whole and
+/// ([`fits_past`]). A net that cannot be cut so, or folds still, is left whole and
 /// the face named.
 ///
 /// [`Draft::recut_surface`]: scx_brep::Draft::recut_surface
@@ -563,7 +617,7 @@ pub(crate) fn cut_past_folds(
     let folds = |n: &NurbsSurface<3>| scx_surface::nurbs_health(n).flaws.contains(&Flaw::Folds);
     let mut cut = MarginsCut {
         body: None,
-        moved: BTreeMap::new(),
+        moved: Vec::new(),
         folding: Vec::new(),
     };
     let zone = made.resolution().zone();
@@ -598,7 +652,11 @@ pub(crate) fn cut_past_folds(
             let draft = draft.get_or_insert_with(|| made.edit());
             match draft.recut_surface(id, Surface::Nurbs(Arc::new(piece)), moved, zone) {
                 Some(()) => {
-                    cut.moved.insert(id, moved);
+                    cut.moved.push(Moved {
+                        source: *source,
+                        face: id,
+                        by: moved,
+                    });
                 }
                 None => cut.folding.push((id, MarginFold::NotCut)),
             }
@@ -2616,7 +2674,7 @@ mod tests {
                         s => panic!("{s:?}"),
                     });
                 let why: Vec<_> = cut.folding.iter().map(|(_, why)| *why).collect();
-                (ends, cut.moved.get(&id).copied(), why)
+                (ends, cut.moved.first().map(|m| m.by), why)
             })
         };
         let free = |net: &NurbsSurface<3>, end| {
@@ -2642,5 +2700,60 @@ mod tests {
             matches!(said, Err(crate::OffsetError::Exhausted)),
             "{said:?}"
         );
+    }
+
+    /// A net fitted for one face and read by two after a split: the piece under a new id is cut inside a
+    /// span, and its move alone takes the net past the aim. The report names that piece, not the
+    /// one that kept the id. (The sheet stands for the face a join wrote.)
+    #[test]
+    fn a_cut_piece_of_a_split_face_carries_its_own_move() {
+        use scx_num::cert::{Basis, Recorded};
+
+        let span = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let whole = strip(3, &span, &[0.0, 10.0, 20.0, 5.0]);
+        let part = Extent2d::from_bounds(0.0, 0.0, 0.3, 1.0).unwrap();
+        let sheet = part_of(whole.clone(), part);
+        let new = sheet.faces().next().unwrap().id();
+        let whole = Surface::Nurbs(Arc::new(whole));
+        let mut d = sheet.into_draft();
+        d.edit_face(new, |f| {
+            f.surface = whole.clone();
+            for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(1e-7)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+            }
+        })
+        .unwrap();
+        let doc = Document::default();
+        let sheet = d.finish(&doc).unwrap().0;
+        let old = FaceId::from_raw(new.raw() + 1);
+        let mut faces = scx_brep::Changes::default().faces;
+        faces.split.push(scx_brep::Split {
+            from: old,
+            pieces: vec![old, new],
+        });
+        let nets = [(old, whole)];
+        let mut plain = PlainCx::new();
+        let cx = plain.cx(&doc);
+        let cut = cut_past_folds((&sheet, &faces), &nets, &mut Budget::unlimited(), &cx).unwrap();
+        let [m] = cut.moved[..] else {
+            panic!("{:?} {:?}", cut.moved, cut.folding);
+        };
+        assert_eq!((m.source, m.face), (old, new));
+        assert!(m.by > 0.0 && m.by < 1e-12, "{}", m.by);
+        let body = cut.body.unwrap();
+        let past = |bound: f64, aim: f64| {
+            fits_past(&[(old, bound)], (&body, &faces), &nets, &cut.moved, aim)
+        };
+        let (bound, aim) = (1e-6 - 0.5 * m.by, 1e-6);
+        let said = past(bound, aim);
+        assert!(
+            matches!(said[..], [(f, b)] if f == new && b >= bound + m.by && b < aim + m.by),
+            "{said:?}"
+        );
+        // well below the aim nothing is said
+        assert_eq!(past(0.5e-6, aim), vec![]);
     }
 }

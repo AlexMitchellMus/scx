@@ -19,6 +19,9 @@ const SNAP: f64 = 1e-3;
 pub enum MarginKept {
     /// The net closes in a direction, or an end of it is not clamped: no side to cut at.
     NoEnd,
+    /// The net is a piece of another surface and read on that one's formula
+    /// ([`NurbsSurface::as_piece_of`]): a cut would be read on its own, a rounding or more off.
+    Piece,
     /// The part to keep reaches every end of the net, or stops too near one to be cut from it.
     NoRoom,
     /// The piece could not be made, or how far it lies from the net over the part to keep is not
@@ -43,7 +46,8 @@ pub struct MarginCut {
     /// The piece, on the net's own parameters.
     pub net: NurbsSurface<3>,
     /// How far at most (mm) a point of the piece lies from the net's at the same parameters, over
-    /// the part kept: proved. Zero where every span that meets it is the net's own, bit for bit.
+    /// the part kept: proved. Zero where every span kept is the net's own, bit for bit. It says nothing
+    /// of a derivative taken from outside the part ([`cut_margin`]).
     pub moved: f64,
 }
 
@@ -55,8 +59,10 @@ pub struct MarginCut {
 /// that leaves a span alone is the `p`-th knot from it, repeats counted: the span's own end where
 /// that has multiplicity `p`, and `p - 1` spans on where the knots are simple. `keep` ending at an
 /// inner knot of less multiplicity keeps the span past it too, since a point there may be read
-/// from either. Each side is cut there, where the net has such a place short of its end: then nothing
-/// over `keep` changes by a bit, no point, no derivative, no proved bound.
+/// from either. Each side is cut there, where the net has such a place short of its end: then no point
+/// over `keep` changes by a bit, nor what is proved of the net there. Derivatives stay too, but at a
+/// side of `keep` that a cut stands on they are the ones from inside: the net may turn a corner at
+/// that knot, and its far side is gone. A caller that reads both sides there must keep the next span.
 ///
 /// `other` says what becomes of a side with no such place (one span across the net, or few).
 ///
@@ -69,6 +75,9 @@ pub fn cut_margin(
     keep: Extent2d,
     other: OtherSides,
 ) -> Result<MarginCut, MarginKept> {
+    if !core::ptr::eq(n.formula(), n) {
+        return Err(MarginKept::Piece);
+    }
     let axes = [ParamAxis::U, ParamAxis::V];
     if axes
         .iter()

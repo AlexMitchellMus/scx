@@ -5,13 +5,15 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::sync::Arc;
+
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Flaw, MarginCut, MarginKept, OtherSides, cut_margin, net_turns_back, nurbs_health,
+    Flaw, MarginCut, MarginKept, OtherSides, Surface, cut_margin, net_turns_back, nurbs_health,
 };
 
 /// The surface of degree `p` along u on `knots` and one along v, its row for each `x` running from
@@ -168,4 +170,61 @@ fn a_cut_inside_a_span_states_how_far_it_moves() {
             Err(MarginKept::Changed)
         );
     }
+}
+
+/// A piece of a closed net is read on that net's formula, and a cut of it would be read on its own
+/// numbers: 1e-9 off here, with nothing in the stored rows to show it. It is left whole.
+#[test]
+fn a_piece_read_on_another_net_s_formula_is_left() {
+    let rows = [[0.0, 5.0], [0.0, 0.0], [10.0, 0.0], [0.0, 5.0 + 1e-9]];
+    let points = rows
+        .iter()
+        .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]])
+        .collect();
+    let whole = NurbsSurface::new(
+        KnotVector::new(1, LINEAR.to_vec()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(4, 2, points).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_stated_period(ParamAxis::U)
+    .unwrap();
+    let copies = whole.copies_about(ParamAxis::U, 0..=1, 1).unwrap();
+    let (piece, _) = copies.split(ParamAxis::U, 4.0).unwrap();
+    let part = keep(2.0, 3.0);
+    // the same rows with no formula but their own are cut
+    let own = cut_margin(&piece, part, OtherSides::Whole).unwrap();
+    let piece = piece.as_piece_of(Arc::new(whole));
+    for other in [OtherSides::Whole, OtherSides::Inside] {
+        assert_eq!(cut_margin(&piece, part, other), Err(MarginKept::Piece));
+    }
+    let u = 3.0 - 1e-11;
+    let spot = Extent2d::from_bounds(u, 0.5, u, 0.5).unwrap();
+    let y = |n: NurbsSurface<3>| Surface::Nurbs(Arc::new(n)).jet1_over(spot).unwrap().p.y;
+    let (before, after) = (y(piece), y(own.net));
+    assert!(before.lo > after.hi, "{before:?} {after:?}");
+}
+
+/// Where the net turns a corner at the cut the slope from inside stays, 1 here; the one from outside
+/// was 2 and is the inside's now.
+#[test]
+fn a_cut_at_a_corner_keeps_the_slope_from_inside() {
+    let n = strip(1, &LINEAR, &[0.0, 1.0, 3.0, 0.5], None);
+    let part = keep(0.02, 1.0);
+    let MarginCut { net: cut, moved } = cut_margin(&n, part, OtherSides::Whole).unwrap();
+    assert_eq!(moved, 0.0);
+    let slope = |n: &NurbsSurface<3>, side| {
+        let jet = n.jet::<1>([1.0, 0.5], [side; 2]).unwrap();
+        jet.get(1, 0).unwrap()[0]
+    };
+    assert_eq!(
+        (slope(&n, Approach::Below), slope(&cut, Approach::Below)),
+        (1.0, 1.0)
+    );
+    assert_eq!(
+        (slope(&n, Approach::Above), slope(&cut, Approach::Above)),
+        (2.0, 1.0)
+    );
+    assert_eq!(cut.knot_vector(ParamAxis::U).ends(), (0.0, 1.0));
 }
