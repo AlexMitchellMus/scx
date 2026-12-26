@@ -41,6 +41,7 @@ use super::{
     rail_normal, rules, stored_on,
 };
 use crate::error::OffsetError;
+use crate::read_nets::OwnSurfaces;
 
 /// A round as its faces show it.
 struct Seen {
@@ -55,6 +56,7 @@ struct Seen {
 /// The asked rounds that come off together and go back mitred (module docs), by face.
 pub(super) fn groups(
     body: &Brep,
+    own: &OwnSurfaces,
     asked: &BTreeMap<FaceId, Length>,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeMap<FaceId, Carried>, OffsetError> {
@@ -66,7 +68,7 @@ pub(super) fn groups(
     let mut seen: BTreeMap<FaceId, Seen> = BTreeMap::new();
     for (&f, &d) in asked {
         if d.mm() != 0.0
-            && let Some(s) = read(body, f, asked, cx)?
+            && let Some(s) = read(body, own, f, asked, cx)?
         {
             seen.insert(f, s);
         }
@@ -123,6 +125,7 @@ fn is_stored(body: &Brep, f: FaceId) -> bool {
 /// The round `f`, both its supports asked at its own distance; `None` for any other face.
 fn read(
     body: &Brep,
+    own: &OwnSurfaces,
     f: FaceId,
     asked: &BTreeMap<FaceId, Length>,
     cx: &Cx<'_>,
@@ -135,7 +138,7 @@ fn read(
             let (Definition::Blend(b), true) = (p.definition(), is_stored(body, f)) else {
                 return Ok(None);
             };
-            let Some(walls) = matched(body, f, b)? else {
+            let Some(walls) = matched(body, own, f, b)? else {
                 return Ok(None);
             };
             if (walls.iter()).any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g)) {

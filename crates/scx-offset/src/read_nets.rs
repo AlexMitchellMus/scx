@@ -21,7 +21,7 @@
 //!
 //! The reading and the way back are [`scx_local::read_nets`], shared with a face's move (row `PF8753`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId, FinishCause};
@@ -31,6 +31,10 @@ use scx_surface::{Definition, Surface};
 
 use crate::error::{OffsetDefect, OffsetError};
 use crate::join::{Gated, Passed};
+
+/// The own surfaces of the faces a [`read`] put on their nets, by face (the read keeps every
+/// id): what a round beside one is recorded to roll on. Empty where nothing was read.
+pub(crate) type OwnSurfaces = BTreeMap<FaceId, Surface>;
 
 fn unfinished(cause: FinishCause) -> OffsetError {
     OffsetError::Defect(OffsetDefect::Finish(cause))
@@ -99,7 +103,7 @@ fn on_nets(
                 && match b.base().blend().section() {
                     scx_surface::blend::Section::Chord => true,
                     scx_surface::blend::Section::Smooth { .. } => matches!(
-                        crate::blends::stored(body, f, b),
+                        crate::blends::stored(body, &OwnSurfaces::new(), f, b),
                         Ok(Some((supports, ..))) if supports.iter().all(|&g| ask(g) == ask(f))
                     ),
                     _ => false,
