@@ -167573,4 +167573,44 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
   the rail is off at the edge's middle too, the plan holds no trace and the corner's route is
   `cone_wall::turns`. The crease between the cones has to be convex.
 - Volumes: an independent quadrature and the pin agree to 1e-6 at r 1.77 to 2.6 (5 degrees) and 1, 2 (10 degrees).
-- Left: one upright alone (the pin builds it), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+- Left: unlike tapers (the pin refuses, `trim_leaks`), chamfers. One upright alone: row PF9703, below.
+
+**Its correction (review 1315N, 1318E).** The mirror test encloses the two cones as stored. The cap's frame and the edge's end
+there come from one place, `capped_at`: at a mitre the frame stands at the shared vertex and the end is taken onto the plane
+along the edge, for a parameter stored far off (2^35) is too coarse to reach it.
+
+## PF9673 as built (2026-12-26)
+
+The waist of a tapered bore rounded after uprights whose rounds are sampled (cube 20, bore 15, 5 degrees, 1 after 1).
+
+- Cause: the crease the uprights' rounds meet along is a trace 4e-6 off both. The waist's round crosses it at a graze (sine 0.05 to
+  0.11 there), so the trace's crossing stands up to 5.4e-5 from the three surfaces' own, and the end's two cuts do not meet.
+- pin: `place_on_three_surfaces` (#3062) puts the crossing at the common point of planes, cylinders, cones and spheres, and leaves it
+  where a surface has no implicit form. `on_three` goes on past it, beside an edge that records an accuracy only.
+- `common_foot`: Newton's steps on the three tangent planes, from the crossing. The answer is taken only where it stands on all three
+  surfaces to a thousandth of the tolerance, foot to point, and where no second common point can lie as near to the start. The proof
+  is in intervals: over a parameter box that holds all a surface has in that ball, its partials bound how far a chord leans out of the
+  tangent plane, and two common points would be a chord of all three at once. Else the crossing stays where the edge's curve gave it.
+- Why the proof (review 1320E): on the graph `z = d (1 - 2t/3)(1 - t^2)` the first step from `t = 0` lands on the root at 1.5, past
+  the one at 1, and every distance passes there.
+- Not proved, so left as it was: a face whose partials are not enclosed (an offset, a sweep), and a net the box runs round the seam of.
+- Volumes: 6011.491625 (the pin 6011.491626). Tests: scx-blend `waisted_bore_side::the_waist_is_rounded_after_sampled_uprights`,
+  `common_foot::tests`.
+
+## PF9703 as built (2026-12-26)
+
+One upright of a waisted bore alone, or the two upper ones, from the size whose rail passes the side beside it (r 1.7745 at 5 degrees).
+
+- Built: where another edge runs on from the picked one within 10 degrees, the round ends on the plane square to the edge through the
+  edge's end (`cone_wall::smooth_end`), as smaller sizes do. The end is the curve's own at its parameter; the vertex may stand off it
+  by what the edge records. The one other edge there must be convex, or a line in that plane.
+- A rail whose foot already stands on the cap ends there (`on_plane`): the distance is enclosed from the cap's origin, and what
+  rounding leaves in doubt by more than the tolerance is solved for instead.
+- Volumes: an independent quadrature agrees to 1e-6 from r 1.77 to 3. At 3 the rail leaves the cube at `x = 10` and the quadrature is
+  clipped there: 6006.659678. The pin refuses that size (`NoRoom`) and gives the others.
+- Also cures blends on nets beside a side turned in (row PF9187): `net_walls_sized`.
+- Left: a bore widest in the middle (refused by name; the pin builds just -5 degrees, whose 10 degrees of turn it reads as sharp), and
+  10 degrees each way, whose end the pin cuts on the lower cone (row PF9825).
+- Tests: `waisted_bore_side::a_lone_upright_past_the_side_ends_square_at_the_waist`,
+  `waisted_bore_side::a_lone_upright_of_a_bore_widest_in_the_middle_is_refused`,
+  `cone_wall::tests::a_rail_is_on_a_cap_by_their_distance_not_by_how_far_off_they_lie`.
