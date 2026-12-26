@@ -172138,3 +172138,14 @@ A flat end slid along its wall keeps the trims at the wall's other end (`direct/
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+
+### PF10101 as built (12-26)
+
+**The site, ledger and located checks of `cargo xtask lint` share one parse of each file** (PR #752). One worker takes a crate through all three; the site check walks the modules, children first, and hands each parsed file to the other two. The ledger walks a file again itself where its path to a module differs from the site check's (an inline module with `#[path]`, a module declared inside a function, `cert`), and the located check parses the files no module names. No report changes.
+
+- Parses on main: 6638 to 2635. The three checks together, debug build, on a loaded machine: 68 to 74 s down to 29 to 30 s with one job, 24 to 28 s down to about 10 s with four. Peak memory 392 to 195 MB with one job, 460 to 473 down to 336 to 339 MB with four.
+- The same things are looked at: on main and on two branches with 28 and 29 new library files, the ordered lists of the files, functions and items each check visits are identical (main: 2459 files for the site and ledger checks, 1720 for the located check).
+- The same faults are reported: 16 trees with planted faults, among them a violation of the scans' rules in a library, a nested module, a `#[path]` module, a module inside a function, a macro's body, a file shared by two crates and a file no module names, and files that do not parse, are empty or are missing. Text, order and exit code are the same as before, with `XTASK_JOBS` at 1, 2, 4 and 64 (the lint runs at most four jobs).
+- As before, none of the three reads a crate's tests, benches or examples.
+- Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
+- pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
