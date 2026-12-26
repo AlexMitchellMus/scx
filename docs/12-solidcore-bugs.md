@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`step-trimmed-curve-sense-ignored`](#step-trimmed-curve-sense-ignored): a STEP edge on a trimmed arc that runs against its circle comes in as the other arc, and the solid as the rest of the circle.
+- [`bar-resized-to-a-flat-s-chord-loses-the-flat`](#bar-resized-to-a-flat-s-chord-loses-the-flat): a round bar whose flat ends short of one end, given a smaller radius, comes out without the flat or too large.
 - [`offset-flats-that-part-keep-their-edge-outside-the-bar`](#offset-flats-that-part-keep-their-edge-outside-the-bar): two flats of a round bar moved until they no longer meet inside it keep their common edge outside the bar.
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
@@ -8735,3 +8736,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
+### `bar-resized-to-a-flat-s-chord-loses-the-flat`
+
+**A round bar whose flat reaches one end only, its wall given a smaller radius with the flat tilted so that it reaches the other end instead, comes out without the flat, as a plain cylinder.**
+- Input: a bar of radius 10, 20 long, square ends, with a flat 9 from the axis at one end and 10.7 at the other. `local_operation_simple` with the wall at radius 9.4 and the flat 10 from the axis at the first end and 9 at the other.
+- Truth: the disk less its circular segment, integrated along the bar: 5547.163812.
+- solidcore (pin 0b976da3bc, every fix on, run): 5551.822537 and three faces, which is the whole cylinder; no error. Five of the twenty-five requests asked on that bar at 9.4 are wrong so, by 2.33 to 66.36.
+  With the flat 10 from the axis at the far end, so that it touches the rim, and asked for 9.4 and 9: 5551.822538 for 5540.175724, with four faces.
+- Where the flat of the stock has both chords and the new radius takes one, or takes the flat, solidcore refuses (`Status(1001)`), but for a flat used up exactly at contact, which it builds in some requests.
+- scx: the truth in each where one flat gains or loses an end chord (row PF9753; before, refused). A flat that goes altogether is refused.
+- Row: PF9753. Evidence: crates/scx-offset/tests/direct/resize.rs. Seen: pin 0b976da3bc.

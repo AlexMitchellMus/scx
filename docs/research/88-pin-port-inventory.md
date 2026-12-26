@@ -168192,3 +168192,23 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+
+## PF9753 as built (12-26): a bar's wall resized where a flat gains or loses an end chord (PR #631)
+
+- A round bar with square ends and flats that do not meet. Its wall gets another radius, with one flat tilted in the same request or with the wall alone. Where a flat gained or lost an end chord, main refused
+  (`GapDoesNotClose`, `EdgeVanishes`, `LoopCrossesItself`): the local edit keeps the edges it is given.
+- `direct/end/resize.rs` decides from the input surfaces: the reach of each end disk past each flat's plane, before and after. One flat with such an event is taken off, the bar resized, and the flat cut again on
+  its plane. No event, or two, and the local edit answers as before.
+- From the PR: the plan, the heal, the cut, and the separation of the other flats. Ours:
+  - the wall resized alone, the flat keeping its own plane;
+  - a flat that leans before the edit and stands on both ends. Healed directly it leaves a side edge that is no ruling (`Unsupported(Seam)`), so it is first cut parallel to the axis through its deeper chord. The PR did that at contact only;
+  - the rim that healing leaves in two arcs is joined. The vertex between them could pass the seam at the new radius, so the answer hung on where the cylinder's frame starts (84 of 10,388 requests refused with the seam in the middle of the flat);
+  - contact is read along the axis: the plane leaves the wall within the resolution of the end. The PR read the depth of the chord, and a chord 1e-6 deep is still 0.009 long; that refused 30 requests main builds;
+  - a flat with one chord that keeps it stays with the local edit.
+- Measured, 10,388 requests over nine stocks, both orders, the caps moved in some, against an integral of the section, each checked at Full. Right on main 2998, with the PR 5124, now 5710. No right answer lost and none wrong.
+  The counts are the same in Prove and in Sample, turned, 770 m out and with the seam elsewhere, and a request refused before and after gives the same error.
+- 1300 more within 1e-9 to 1e-2 of contact, on either side: right on main 428, now 1208, none lost and none wrong. Of the 92 refused, all refused on main too, 70 are flats used up and 22 a chord to 5e-6 deep (one at 2e-5) that the Boolean's cut does not build (`Defect(Build)`).
+- pin (0b976da3bc): refuses a lost chord, and gives wrong bodies in some requests where the flat reached one end only (docs/12 `bar-resized-to-a-flat-s-chord-loses-the-flat`). No route to port.
+- Not cured, refused as before: a flat used up at both ends, two flats with an event in one edit, flats that meet, a wall held as nets.
+- sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a rim that joins is finished once more. Instructions not measured.
+- Tests: scx-offset `direct::resize`, and the author's `direct::bar::resize_across_one_chord_and_back`.
