@@ -168543,7 +168543,8 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   13,776 bodies: 2790 refused before, none now, so none of the cured falls back to a refusal; none wrong, every volume within 4e-10 of the clipped section. A groove at 13 hairs, both orders, six placements (first build):
   refusals near 1.3e-5 and 2e-5 gone.
 - Six things near the rails (under the rail, a ledge along the whole wall, over the top, beside the wall, over the corner, past the end) at 14 gaps from 1e-6 to 2, ten second sizes, two first ones, both orders, Prove and
-  Sample, 6720 bodies: against main 524 more build, none is lost and none is wrong. 32 that the first build made are refused again as on main, all with a gap of 1e-5, inside the new margin.
+  Sample, 6720 bodies: against main 524 more build, none is lost and none is wrong. 32 that the first build made are refused again as on main: 14 with a gap of
+  1e-5 and 18 with one of 0.5 or 0.50001, where the thing stands within the new margin of what the region passes over.
 - **Left as they were** (base alike): a groove tilted in space, exactly 1e-5 past its floor, is refused naming a smaller size (the plan reads it before the crease trim does). A body of nets read as planes, chamfered
   in two calls whose sizes together reach the flat's width, is refused at every size (`Flatten`: the first chamfer's face is procedural); one of nets not read as planes is refused at the sizes where the second rail
   lies on the first's within the resolution, and builds past them. A chamfer beside something that stands within a tenth of its size of the rail, and a zone more, keeps the refusal in the narrow band.
