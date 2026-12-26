@@ -2,43 +2,70 @@
 //! Which old piece of the wall, and which old edge of its two rims, each new one is part of.
 //! Healing makes one piece of the two beside the flat and the cut parts it again, so the log
 //! says that each came from both. A saved pick on one side of the flat would then take both.
-//! Here a piece is part of the old one whose arc about the axis it lies on.
+//! Here a piece is part of each old one that it shares an arc about the axis with. One that
+//! shares none lies where a flat was. It goes with the piece between the same flats, read from
+//! the flats beside it and not from the distance, and with none where they do not say which.
 //!
-//! The flat is cut anew, with new edges. Its chord at an end is the old chord there, and a side
-//! is the old side on that hand of the flat's middle.
-use super::{Brep, Done, FaceId, Moved, OffsetError, Surface, topology};
+//! The flat is cut anew, with new edges. Its chord at an end is the old chord there, a side is
+//! the old side on that hand of the flat's middle, and a corner is the old one of that chord
+//! and that side.
+use super::{Brep, Done, FaceId, Moved, OffsetError, Surface, VertexId, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Changes, Document, EdgeId, EntityChanges, Origin, Origins, Split, Tracked};
+use scx_brep::{Changes, Document, EdgeId, EntityChanges, Origin, Origins, Tracked, Vertex};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Cylinder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
-/// An edge between a piece of the wall and an end of the bar: where its arc starts about the
-/// axis, and how far it goes on from there.
-struct Rim {
-    edge: EdgeId,
-    wall: FaceId,
-    end: usize,
+/// Where an arc starts about the axis, and how far it goes on from there.
+#[derive(Clone, Copy)]
+struct Arc {
     from: f64,
     angle: f64,
+}
+
+/// An edge between a piece of the wall and an end of the bar.
+#[derive(Clone, Copy)]
+struct Part {
+    edge: EdgeId,
+    wall: FaceId,
+    arc: Arc,
+}
+
+/// The wall's rim at an end of the bar from one flat to the next: in several edges where the
+/// wall's seam ends on it.
+struct Rim {
+    end: usize,
+    /// The flats it starts and stops at, by their old names; none for a whole circle.
+    flats: [Option<FaceId>; 2],
+    arc: Arc,
+    parts: Vec<Part>,
 }
 
 /// The old entities each new one is part of.
 type Links<I> = BTreeMap<I, BTreeSet<I>>;
 
+/// The rims of `b`. `called` gives the old name of a flat that has another now.
 fn rims(
     b: &Brep,
     ends: [FaceId; 2],
     [origin, x, y]: [Vec3; 3],
+    called: &BTreeMap<FaceId, FaceId>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Vec<Rim>> {
     let at = |p: Point3| {
         let r = p - Point3::ORIGIN - origin;
         scx_num::fmath::atan2(r.dot(y), r.dot(x))
     };
-    let mut out = Vec::new();
+    let flat = |v: Vertex<'_>| {
+        let on = v.edges().flat_map(|e| e.fins().map(|fin| fin.face));
+        on.filter(|f| !ends.contains(f))
+            .find(|&f| matches!(b.face(f).map(|f| f.surface()), Some(Surface::Plane(_))))
+            .map(|f| called.get(&f).copied().unwrap_or(f))
+    };
+    // By the end and the vertex that each starts at: where it stops, and the flats there.
+    let mut parts = BTreeMap::new();
     for f in b.faces() {
         if !matches!(f.surface(), Surface::Cylinder(_)) {
             continue;
@@ -55,21 +82,51 @@ fn rims(
             let [a, z] = [e.start().point(), e.end().point()].map(at);
             let middle = (at(e.middle()?) - a).rem_euclid(TAU);
             let on = (z - a).rem_euclid(TAU);
-            let (from, angle) = if e.start().id() == e.end().id() {
-                (a, TAU)
+            let (from, angle, [start, stop]) = if e.start().id() == e.end().id() {
+                (a, TAU, [e.start(), e.end()])
             } else if middle < on {
-                (a, on)
+                (a, on, [e.start(), e.end()])
             } else {
-                (z, TAU - on)
+                (z, TAU - on, [e.end(), e.start()])
             };
-            out.push(Rim {
+            let part = Part {
                 edge: e.id(),
                 wall: f.id(),
-                end,
-                from,
-                angle,
-            });
+                arc: Arc { from, angle },
+            };
+            parts.insert(
+                (end, start.id()),
+                (part, stop.id(), [flat(start), flat(stop)]),
+            );
         }
+    }
+    let mut out = Vec::new();
+    // Those that start at a flat first. What is left then is a whole circle.
+    let (first, rest): (Vec<_>, Vec<_>) = parts
+        .iter()
+        .map(|(&at, (_, _, flats))| (at, flats[0]))
+        .partition(|(_, flat)| flat.is_some());
+    for ((end, start), flat) in first.into_iter().chain(rest) {
+        let Some((part, mut stop, [_, mut last])) = parts.remove(&(end, start)) else {
+            continue;
+        };
+        let mut rim = Rim {
+            end,
+            flats: [flat, None],
+            arc: part.arc,
+            parts: vec![part],
+        };
+        while last.is_none() {
+            tick()?;
+            let Some((part, next, [_, flat])) = parts.remove(&(end, stop)) else {
+                break;
+            };
+            rim.arc.angle += part.arc.angle;
+            rim.parts.push(part);
+            (stop, last) = (next, flat);
+        }
+        rim.flats[1] = last;
+        out.push(rim);
     }
     Some(out)
 }
@@ -91,7 +148,11 @@ impl Place {
     }
 }
 
-/// The edges of a flat of the bar about `wall`. A side is on both hands where it goes over the
+/// The edges of a flat and where they are, and its corners: the end of the chord that each is
+/// on, and whether it is on the upper hand.
+type Border = (Vec<(EdgeId, Place)>, Vec<(VertexId, (usize, bool))>);
+
+/// The border of a flat of the bar about `wall`. A side is on both hands where it goes over the
 /// flat's middle by more than `middle`.
 fn border(
     b: &Brep,
@@ -101,10 +162,11 @@ fn border(
     axis: Vec3,
     middle: f64,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<Vec<(EdgeId, Place)>> {
+) -> Option<Border> {
     let f = b.face(flat)?;
     let across = axis.cross(outward_plane(f)?.1).normalized()?.as_vec();
-    let mut out = Vec::new();
+    let off = |p: Point3| (p - wall.frame().origin()).dot(across);
+    let (mut out, mut corners) = (Vec::new(), Vec::new());
     for u in f.uses() {
         tick()?;
         let e = u.edge();
@@ -112,10 +174,12 @@ fn border(
             .iter()
             .position(|&end| e.fins().any(|fin| fin.face == end));
         let place = if let Some(end) = end {
+            let (a, z) = (e.start(), e.end());
+            let up = off(z.point()) > off(a.point());
+            corners.extend([(a.id(), (end, !up)), (z.id(), (end, up))]);
             Place::Chord(end)
         } else {
-            let off = [e.start().point(), e.middle()?, e.end().point()]
-                .map(|p| (p - wall.frame().origin()).dot(across));
+            let off = [e.start().point(), e.middle()?, e.end().point()].map(off);
             let most = off
                 .into_iter()
                 .fold(0., |a: f64, b| if b.abs() > a.abs() { b } else { a });
@@ -126,11 +190,11 @@ fn border(
         };
         out.push((e.id(), place));
     }
-    Some(out)
+    Some((out, corners))
 }
 
 /// The angle two arcs share, or less than 0 by the gap between them.
-fn shared(a: &Rim, b: &Rim) -> f64 {
+fn shared(a: Arc, b: Arc) -> f64 {
     let s = (b.from - a.from).rem_euclid(TAU);
     [s - TAU, s, s + TAU]
         .into_iter()
@@ -138,26 +202,122 @@ fn shared(a: &Rim, b: &Rim) -> f64 {
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
-/// The pairs that share more than `slack`. One that shares no more with any goes with the
-/// nearest, so that nothing loses its name to a gap.
-fn links<I: Tracked>(pairs: &[(I, I, f64)], slack: f64) -> Links<I> {
-    let mut best: [BTreeMap<I, f64>; 2] = Default::default();
-    for &(old, new, s) in pairs {
-        for (best, id) in best.iter_mut().zip([old, new]) {
-            let most = best.entry(id).or_insert(s);
-            *most = most.max(s);
+/// Pairs of an old entity and a new one.
+type Pairs<I> = BTreeSet<(I, I)>;
+
+/// The partner of each entity that has just one in `pairs`, on the old side or on the new.
+fn only<I: Copy + Ord>(pairs: &Pairs<I>, side: fn(&(I, I)) -> I) -> Pairs<I> {
+    let mut by: BTreeMap<I, Vec<(I, I)>> = BTreeMap::new();
+    for pair in pairs {
+        by.entry(side(pair)).or_default().push(*pair);
+    }
+    let one = |pairs: Vec<(I, I)>| match pairs[..] {
+        [pair] => Some(pair),
+        _ => None,
+    };
+    by.into_values().filter_map(one).collect()
+}
+
+/// The old and the new edges, and the old and the new pieces of the wall, that are one.
+///
+/// Those that share more than `slack` about the axis are. An entity that shares no more with any
+/// goes by its rim: to the rim that its own overlaps, or else to the one that starts or stops at
+/// the same flat. Where that is not one rim alone it goes nowhere, and never to two.
+fn follow(
+    was: &[Rim],
+    now: &[Rim],
+    slack: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<(Pairs<EdgeId>, Pairs<FaceId>)> {
+    let (mut rims, mut beside) = (Pairs::new(), Pairs::new());
+    let (mut edges, mut walls) = (Pairs::new(), Pairs::new());
+    let mut at_ends = Vec::new();
+    for (i, old) in was.iter().enumerate() {
+        for (j, new) in now.iter().enumerate().filter(|(_, n)| n.end == old.end) {
+            tick()?;
+            if shared(old.arc, new.arc) > slack {
+                rims.insert((i, j));
+            }
+            let mut flats = old.flats.iter().zip(&new.flats);
+            if flats.any(|(a, b)| a.is_some() && a == b) {
+                beside.insert((i, j));
+            }
+            for a in &old.parts {
+                for b in &new.parts {
+                    tick()?;
+                    if shared(a.arc, b.arc) > slack {
+                        edges.insert((a.edge, b.edge));
+                        walls.insert((a.wall, b.wall));
+                    }
+                }
+            }
         }
     }
-    let [olds, news] = best;
-    let nearest = |best: &BTreeMap<I, f64>, id, s: f64| {
-        best.get(&id)
-            .is_some_and(|&most| most <= slack && s >= most)
-    };
-    let mut out = Links::new();
-    for &(old, new, s) in pairs {
-        if s > slack || nearest(&olds, old, s) || nearest(&news, new, s) {
-            out.entry(new).or_default().insert(old);
+    let sides: [fn(&(usize, usize)) -> usize; 2] = [|p| p.0, |p| p.1];
+    let lone = sides.map(|side| {
+        let named: BTreeSet<_> = rims.iter().map(side).collect();
+        let gaps = only(&beside, side).into_iter();
+        gaps.filter(|p| !named.contains(&side(p)))
+            .collect::<Vec<_>>()
+    });
+    rims.extend(lone.into_iter().flatten());
+    let named: [BTreeSet<EdgeId>; 2] = [
+        edges.iter().map(|e| e.0).collect(),
+        edges.iter().map(|e| e.1).collect(),
+    ];
+    let edge_sides: [fn(&(EdgeId, EdgeId)) -> EdgeId; 2] = [|p| p.0, |p| p.1];
+    for ((named, edge), side) in named.iter().zip(edge_sides).zip(sides) {
+        let mut gaps = Pairs::new();
+        for (i, j) in only(&rims, side) {
+            let (Some(old), Some(new)) = (was.get(i), now.get(j)) else {
+                continue;
+            };
+            for a in &old.parts {
+                for b in &new.parts {
+                    tick()?;
+                    let pair = (a.edge, b.edge);
+                    if !named.contains(&edge(&pair)) {
+                        gaps.insert(pair);
+                        at_ends.push((old.end, a.wall, b.wall));
+                    }
+                }
+            }
         }
+        // The rim may be in several edges at the wall's seam.
+        edges.extend(only(&gaps, edge));
+    }
+    // A piece that shares nothing at either end goes where its rims at both ends go.
+    let mut gaps = Pairs::new();
+    for side in [|p: &(FaceId, FaceId)| p.0, |p: &(FaceId, FaceId)| p.1] {
+        let named: BTreeSet<_> = walls.iter().map(side).collect();
+        let mut by: BTreeMap<FaceId, [Pairs<FaceId>; 2]> = BTreeMap::new();
+        for &(end, a, b) in &at_ends {
+            tick()?;
+            let pair = (a, b);
+            if !named.contains(&side(&pair))
+                && let Some(at) = by.entry(side(&pair)).or_default().get_mut(end)
+            {
+                at.insert(pair);
+            }
+        }
+        for [low, high] in by.into_values() {
+            let both = match (low.is_empty(), high.is_empty()) {
+                (true, _) => high,
+                (_, true) => low,
+                _ => low.intersection(&high).copied().collect(),
+            };
+            gaps.extend(only(&both, side));
+        }
+    }
+    walls.extend(gaps);
+    Some((edges, walls))
+}
+
+/// `pairs` by the new one.
+fn links<I: Tracked>(pairs: Pairs<I>) -> Links<I> {
+    let mut out = Links::new();
+    for (old, new) in pairs {
+        out.entry(new).or_default().insert(old);
     }
     out
 }
@@ -192,7 +352,8 @@ fn misnamed<I: Tracked>(log: &EntityChanges<I>, links: &Links<I>) -> Vec<I> {
         .collect()
 }
 
-/// `links` with the new ids of `renamed`, written into the log for `olds`.
+/// `links` with the new ids of `renamed`, written into the log for `olds`. Its splits follow
+/// from that where the edit's changes are composed (`direct::own`).
 fn tell<I: Tracked>(
     log: &mut EntityChanges<I>,
     olds: &BTreeSet<I>,
@@ -210,39 +371,11 @@ fn tell<I: Tracked>(
             *origins = Origins::new(other.chain(from.iter().map(|o| o.origin())).collect());
         }
     }
-    // A split keeps the order the log found for its pieces.
-    log.split.retain_mut(|s| {
-        if olds.contains(&s.from) {
-            s.pieces
-                .retain(|p| links.get(p).is_some_and(|from| from.contains(&s.from)));
-        }
-        s.pieces.len() > 1
-    });
-    for &from in olds {
-        let own = links.iter().filter(|(_, old)| old.contains(&from));
-        let pieces: Vec<I> = own.map(|(&new, _)| new).collect();
-        if pieces.len() < 2 {
-            continue;
-        }
-        match log.split.binary_search_by_key(&from, |s| s.from) {
-            Err(at) => log.split.insert(at, Split { from, pieces }),
-            Ok(at) => {
-                let said = log.split.get_mut(at).map(|s| &mut s.pieces);
-                if let Some(said) = said {
-                    said.extend(
-                        pieces
-                            .into_iter()
-                            .filter(|p| !said.contains(p))
-                            .collect::<Vec<_>>(),
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// `made`, a resize of `b` with `flat` cut anew, with each piece of the wall and of its rims
-/// named after the old pieces it lies on, and the edges of the flat after the old ones.
+/// named after the old pieces it lies on, and the edges and corners of the flat after the old
+/// ones.
 // perf: where the log said more, the body is finished once more to give those pieces their ids.
 pub(super) fn own_pieces(
     b: &Brep,
@@ -262,51 +395,83 @@ pub(super) fn own_pieces(
     let ([a], [z]) = (kept[0].as_slice(), kept[1].as_slice()) else {
         return Some(Err(invalid()));
     };
-    let was = rims(b, ends, about(old), tick)?;
-    let now = rims(&made.body, [*a, *z], about(new), tick)?;
-    // A flat that only touches a rim within the resolution leaves the wall anywhere on a chord
-    // of that depth: half its angle, for the old flat and for the new.
+    let cut = made.changes.faces.kept(flat);
+    let mut called = BTreeMap::new();
+    for f in b.faces() {
+        tick()?;
+        let new = made.changes.faces.kept(f.id()).into_iter();
+        called.extend(new.map(|new| (new, f.id())));
+    }
+    let was = rims(b, ends, about(old), &BTreeMap::new(), tick)?;
+    let now = rims(&made.body, [*a, *z], about(new), &called, tick)?;
+    // By convention, an arc is a name's own past 2 sqrt(2 zone / radius). A flat that only
+    // touches a rim within the resolution can leave the wall over a chord as deep as the zone,
+    // whose angle is 2 acos(1 - zone / radius): that number to its first order.
     let radius = old.radius().mm().min(new.radius().mm());
     let slack = 2. * scx_num::vector3d::sqrt(2. * b.resolution().zone().mm() / radius);
-    let mut edges = Vec::new();
-    let mut faces: BTreeMap<(FaceId, FaceId), f64> = BTreeMap::new();
-    for old in &was {
-        for new in now.iter().filter(|new| new.end == old.end) {
-            tick()?;
-            let s = shared(old, new);
-            edges.push((old.edge, new.edge, s));
-            let most = faces.entry((old.wall, new.wall)).or_insert(s);
-            *most = most.max(s);
-        }
-    }
-    let faces: Vec<_> = faces.into_iter().map(|((o, n), s)| (o, n, s)).collect();
-    let (mut faces, mut edges) = (links(&faces, slack), links(&edges, slack));
+    let (edges, faces) = follow(&was, &now, slack, tick)?;
+    let (mut edges, mut faces) = (links(edges), links(faces));
+    let mut vertices = Links::new();
     let axis = old.frame().z().as_vec();
     let middle = slack * radius;
-    let sides = border(b, flat, ends, old, axis, middle, tick)?;
-    for f in made.changes.faces.kept(flat) {
-        for (new, at) in border(&made.body, f, [*a, *z], new, axis, middle, tick)? {
+    let (sides, corners) = border(b, flat, ends, old, axis, middle, tick)?;
+    for f in cut {
+        let (new_sides, new_corners) = border(&made.body, f, [*a, *z], new, axis, middle, tick)?;
+        for (new, at) in new_sides {
             let from = sides.iter().filter(|(_, was)| was.meets(at));
             edges.entry(new).or_default().extend(from.map(|(e, _)| *e));
         }
+        for (new, at) in new_corners {
+            let from = corners.iter().filter(|(_, was)| *was == at);
+            vertices
+                .entry(new)
+                .or_default()
+                .extend(from.map(|(v, _)| *v));
+        }
     }
-    let walls: BTreeSet<_> = was.iter().map(|r| r.wall).collect();
-    let lines = was.iter().map(|r| r.edge);
+    let parts = || was.iter().flat_map(|r| &r.parts);
+    let walls: BTreeSet<_> = parts().map(|p| p.wall).collect();
+    let lines = parts().map(|p| p.edge);
     let lines: BTreeSet<_> = lines.chain(sides.iter().map(|(e, _)| *e)).collect();
-    let same = told(&made.changes.faces, &walls, &mut faces);
-    if told(&made.changes.edges, &lines, &mut edges) && same {
+    let corners: BTreeSet<_> = corners.into_iter().map(|(v, _)| v).collect();
+    let same = [
+        told(&made.changes.faces, &walls, &mut faces),
+        told(&made.changes.edges, &lines, &mut edges),
+        told(&made.changes.vertices, &corners, &mut vertices),
+    ];
+    if same == [true; 3] {
         return Some(Ok(made));
     }
-    Some(named(made, (&walls, faces), (&lines, edges), doc).ok_or_else(invalid))
+    let made = named(
+        made,
+        (&walls, faces),
+        (&lines, edges),
+        (&corners, vertices),
+        doc,
+    );
+    Some(made.ok_or_else(invalid))
 }
 
 fn named(
     mut made: Done<Moved>,
     (walls, faces): (&BTreeSet<FaceId>, Links<FaceId>),
     (lines, edges): (&BTreeSet<EdgeId>, Links<EdgeId>),
+    (corners, vertices): (&BTreeSet<VertexId>, Links<VertexId>),
     doc: Document,
 ) -> Option<Done<Moved>> {
     let mut draft = made.body.edit();
+    let mut new_vertices = BTreeMap::new();
+    for v in misnamed(&made.changes.vertices, &vertices) {
+        let around: BTreeSet<_> = made.body.vertex(v)?.edges().map(|e| e.id()).collect();
+        let record = draft.remove_vertex(v)?;
+        let new = draft.add_vertex(record).ok()?;
+        draft.derive(new, Origin::Vertex(v)).ok()?;
+        for e in around {
+            let ends = &mut draft.edge_mut(e)?.ends;
+            *ends = ends.map(|end| if end == v { new } else { end });
+        }
+        new_vertices.insert(v, new);
+    }
     let mut new_edges = BTreeMap::new();
     for e in misnamed(&made.changes.edges, &edges) {
         let (record, sides) = draft.remove_edge(e)?;
@@ -334,11 +499,12 @@ fn named(
         draft.derive(new, Origin::Face(f)).ok()?;
         new_faces.insert(f, new);
     }
-    if !new_edges.is_empty() || !new_faces.is_empty() {
+    if new_faces.len() + new_edges.len() + new_vertices.len() > 0 {
         let (body, changes): (Brep, Changes) = draft.finish(&doc).ok()?;
         made = made.then(Done::new(body, changes, Report::empty(0)));
     }
     tell(&mut made.changes.faces, walls, faces, &new_faces);
     tell(&mut made.changes.edges, lines, edges, &new_edges);
+    tell(&mut made.changes.vertices, corners, vertices, &new_vertices);
     Some(made)
 }

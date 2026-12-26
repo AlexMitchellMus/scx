@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! PF9753: a bar's wall given another radius where a flat gains or loses an end chord.
 use super::*;
+use scx_brep::VertexId;
 use scx_brep::op::{NoTrace, Proofs, Settings};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,10 +46,10 @@ fn stock(seam: f64, flats: &[(f64, Lean)], cx: &mut Cx<'_>) -> (Brep, Vec<FaceId
     (b, ids)
 }
 
-/// The plane for a flat at 90 degrees, facing the way the flat's own does.
-fn moved_to(b: &Brep, flat: FaceId, lean: Lean) -> Surface {
+/// The plane for a flat at `deg`, facing the way the flat's own does.
+fn turned_to(b: &Brep, flat: FaceId, deg: f64, lean: Lean) -> Surface {
     let (Surface::Plane(old), Surface::Plane(new)) =
-        (b.face(flat).unwrap().surface(), plane(90., lean))
+        (b.face(flat).unwrap().surface(), plane(deg, lean))
     else {
         panic!()
     };
@@ -57,6 +58,11 @@ fn moved_to(b: &Brep, flat: FaceId, lean: Lean) -> Surface {
     Surface::Plane(scx_surface::Plane::new(
         Frame::new(at, n * side, Vec3::Z).unwrap(),
     ))
+}
+
+/// [`turned_to`] for a flat that stays at 90 degrees.
+fn moved_to(b: &Brep, flat: FaceId, lean: Lean) -> Surface {
+    turned_to(b, flat, 90., lean)
 }
 
 /// The volume of a bar of radius `r` less what `flats`, clear of each other, take off it: the
@@ -82,8 +88,8 @@ fn volume(r: f64, flats: &[(f64, Lean)]) -> f64 {
     20. * (std::f64::consts::PI * r * r - removed.sum::<f64>())
 }
 
-/// `b` with every piece of its wall at radius `r`, and the first flat at `to` if one is given.
-fn resized(b: &Brep, flat: FaceId, r: f64, to: Option<&Surface>, cx: &mut Cx<'_>) -> Done<Moved> {
+/// `b` with every piece of its wall at radius `r`, and each flat of `to` on its plane there.
+fn resized_with(b: &Brep, r: f64, to: &[(FaceId, Surface)], cx: &mut Cx<'_>) -> Done<Moved> {
     let mut ask: Vec<_> = b
         .faces()
         .filter_map(|f| {
@@ -94,8 +100,14 @@ fn resized(b: &Brep, flat: FaceId, r: f64, to: Option<&Surface>, cx: &mut Cx<'_>
             Some((f.id(), Surface::Cylinder(new)))
         })
         .collect();
-    ask.extend(to.map(|s| (flat, s.clone())));
+    ask.extend(to.iter().cloned());
     direct::replace_faces(b, &ask, cx).unwrap()
+}
+
+/// [`resized_with`] with one flat at `to` if one is given.
+fn resized(b: &Brep, flat: FaceId, r: f64, to: Option<&Surface>, cx: &mut Cx<'_>) -> Done<Moved> {
+    let to: Vec<_> = to.map(|s| (flat, s.clone())).into_iter().collect();
+    resized_with(b, r, &to, cx)
 }
 
 fn both_modes(mut run: impl FnMut(&mut Cx<'_>)) {
@@ -289,7 +301,74 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
         assert_eq!(kept, want, "{what}: {old:?} {at:?}");
         on += usize::from(!kept.is_empty());
     }
+    let new = corners(&out.body, out.changes.faces.kept(flat)[0]);
+    for (old, at) in corners(b, flat) {
+        let want: Vec<_> = new.iter().filter(|n| n.1 == at).map(|n| n.0).collect();
+        assert_eq!(
+            out.changes.vertices.kept(old),
+            want,
+            "{what}: {old:?} {at:?}"
+        );
+    }
     on
+}
+
+/// The corners of a flat at 90 degrees with a chord: whether at the high end, and with x > 0. A
+/// vertex where the flat only touches an end is none.
+fn corners(b: &Brep, flat: FaceId) -> Vec<(VertexId, [bool; 2])> {
+    let on = b.face(flat).unwrap().uses().map(|u| u.start());
+    on.filter(|v| (v.point().z.abs() - 10.).abs() < 1e-9 && v.point().x.abs() > 0.1)
+        .map(|v| (v.id(), [v.point().z > 0., v.point().x > 0.]))
+        .collect()
+}
+
+/// A corner keeps its name where its chord stays, on either hand, and goes with a chord that goes.
+/// The corners of a chord that comes back are new.
+#[test]
+fn a_corner_keeps_its_name_with_its_chord() {
+    both_modes(|cx| {
+        for second in [None, Some((180., [8.6, 8.6]))] {
+            for (first, r, to, at_low) in [
+                ([9., 9.], 9.4, [8.6, 9.4], [true, false]),
+                ([9., 9.], 9.4, [9.4, 8.6], [false, true]),
+                ([9., 9.6], 9.4, [8.6, 9.8], [true, false]),
+                ([9., 10.7], 10.4, [9., 10.], [true, false]),
+                ([10., 9.], 10.4, [9., 9.], [false, true]),
+            ] {
+                let what = format!("{second:?} {first:?} {r} {to:?}");
+                let flats: Vec<_> = [(90., first)].into_iter().chain(second).collect();
+                let (b, ids) = stock(0., &flats, cx);
+                let to_plane = moved_to(&b, ids[0], to);
+                let out = resized(&b, ids[0], r, Some(&to_plane), cx);
+                valid(&out.body, cx);
+                flat_names(&b, ids[0], &out, &what);
+                let old = corners(&b, ids[0]);
+                let new = corners(&out.body, out.changes.faces.kept(ids[0])[0]);
+                for high in [false, true] {
+                    for right in [false, true] {
+                        let on = |list: &[(VertexId, [bool; 2])]| {
+                            list.iter().find(|c| c.1 == [high, right]).map(|c| c.0)
+                        };
+                        let named: Vec<_> = old
+                            .iter()
+                            .filter(|c| {
+                                on(&new)
+                                    .is_some_and(|n| out.changes.vertices.kept(c.0).contains(&n))
+                            })
+                            .map(|c| c.0)
+                            .collect();
+                        let stays = at_low[usize::from(high)];
+                        assert_eq!(
+                            named,
+                            on(&old).filter(|_| stays).into_iter().collect::<Vec<_>>(),
+                            "{what} {high} {right}"
+                        );
+                        assert_eq!(named.len(), usize::from(stays), "{what} {high} {right}");
+                    }
+                }
+            }
+        }
+    });
 }
 
 /// Beside a second flat the wall is in two pieces. Where the first flat comes to touch an end they
@@ -363,19 +442,93 @@ fn a_rim_picked_before_the_resize_is_rounded_on_its_side_alone() {
 fn a_piece_on_both_old_ones_has_both_names() {
     both_modes(|cx| {
         let (b, ids) = stock(0., &[(90., [9., 9.]), (270., [8.6, 8.6])], cx);
-        let to = plane(130., [8.6, 9.4]);
-        let (Surface::Plane(old), Surface::Plane(new)) = (b.face(ids[0]).unwrap().surface(), &to)
-        else {
-            panic!()
-        };
-        let same = old.frame().z().as_vec().y > 0.;
-        let n = new.frame().z().as_vec() * if same { 1. } else { -1. };
-        let to = Surface::Plane(scx_surface::Plane::new(
-            Frame::new(new.frame().origin(), n, Vec3::Z).unwrap(),
-        ));
+        let to = turned_to(&b, ids[0], 130., [8.6, 9.4]);
         let out = resized(&b, ids[0], 9.4, Some(&to), cx);
         let want = volume(9.4, &[(130., [8.6, 9.4]), (270., [8.6, 8.6])]);
         assert!((valid(&out.body, cx) - want).abs() < 1e-6);
         assert_eq!(own_names(&b, &out, "turned"), 2);
+    });
+}
+
+/// The edge of the low rim from `from` to `to` degrees, both within half a degree.
+fn low_rim(b: &Brep, from: u32, to: u32) -> EdgeId {
+    let ray = |deg: u32| (deg % 360) * 2;
+    let on = |r: &BTreeSet<u32>, deg| r.contains(&ray(deg));
+    arcs(b)
+        .into_iter()
+        .find(|(end, _, _, r)| {
+            let inside = on(r, from + 1) && on(r, to + 359);
+            *end == 0 && inside && !on(r, from + 359) && !on(r, to + 1)
+        })
+        .unwrap()
+        .1
+}
+
+/// Two flats turn, so that the short rim between them lies wholly under the first one's new place,
+/// as far from the one new rim as from the other. It is the rim between the same two flats that it
+/// leads to, wherever the wall's chart starts, and never both.
+#[test]
+fn a_rim_under_the_moved_flat_goes_by_the_flats_beside_it() {
+    let deep = |r: f64, half: f64| r * scx_num::fmath::cos(half.to_radians());
+    both_modes(|cx| {
+        for seam in [0., 5., 180.] {
+            let what = format!("seam {seam}");
+            let (d, e) = (deep(10., 25.), deep(9.4, 10.));
+            let (b, ids) = stock(seam, &[(-30., [d, d]), (30., [d, d])], cx);
+            let flats = [(0., [e, 9.4]), (110., [e, e])];
+            let to = [0, 1].map(|i| (ids[i], turned_to(&b, ids[i], flats[i].0, flats[i].1)));
+            let out = resized_with(&b, 9.4, &to, cx);
+            assert!(
+                (valid(&out.body, cx) - volume(9.4, &flats)).abs() < 1e-6,
+                "{what}"
+            );
+            let (short, long) = (low_rim(&b, 355, 5), low_rim(&b, 55, 305));
+            let (c, f) = (low_rim(&out.body, 10, 100), low_rim(&out.body, 120, 350));
+            assert_eq!(out.changes.edges.kept(short), [c], "{what}");
+            // The long one has a real arc in common with both.
+            let both: BTreeSet<_> = out.changes.edges.kept(long).into_iter().collect();
+            assert_eq!(both, BTreeSet::from([c, f]), "{what}");
+
+            // And back: the new short rim comes from the one between the same flats.
+            let (d, e) = (deep(9.4, 25.), deep(10., 10.));
+            let (b, ids) = stock(seam, &[(0., [e, e]), (110., [e, e])], cx);
+            let flats = [(-30., [d, 9.4]), (30., [d, d])];
+            let to = [0, 1].map(|i| (ids[i], turned_to(&b, ids[i], flats[i].0, flats[i].1)));
+            let out = resized_with(&b, 9.4, &to, cx);
+            assert!(
+                (valid(&out.body, cx) - volume(9.4, &flats)).abs() < 1e-6,
+                "{what}"
+            );
+            let short = low_rim(&out.body, 355, 5);
+            let from = |old| out.changes.edges.kept(old).contains(&short);
+            assert!(from(low_rim(&b, 10, 100)), "{what}");
+            assert!(!from(low_rim(&b, 120, 350)), "{what}");
+        }
+    });
+}
+
+/// A third flat comes to stand over the short rim between two others. Both rims left there have a
+/// flat in common with it and it lies on neither: it is gone, and leads to none of them. At the
+/// other end, which the third flat does not reach, it goes on.
+#[test]
+fn a_rim_with_two_places_to_go_goes_to_neither() {
+    let d = 10. * scx_num::fmath::cos(25_f64.to_radians());
+    let e = 9.4 * scx_num::fmath::cos(10_f64.to_radians());
+    both_modes(|cx| {
+        for seam in [0., 5., 180.] {
+            let own = [(-30., [d, d]), (30., [d, d])];
+            let (b, ids) = stock(seam, &[own[0], own[1], (180., [9., 9.])], cx);
+            let to = turned_to(&b, ids[2], 0., [e, 9.8]);
+            let out = resized(&b, ids[2], 9.4, Some(&to), cx);
+            let want = volume(9.4, &[own[0], own[1], (0., [e, 9.8])]);
+            assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{seam}");
+            for (end, edge, _, rays) in arcs(&b) {
+                if rays.len() < 30 {
+                    let kept = out.changes.edges.kept(edge);
+                    // The seam at 0 parts the old rim in two, and both lie on the one new rim.
+                    assert_eq!(kept.is_empty(), end == 0, "{seam} {end} {kept:?}");
+                }
+            }
+        }
     });
 }
