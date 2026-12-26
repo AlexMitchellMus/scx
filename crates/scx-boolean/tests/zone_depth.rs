@@ -474,3 +474,92 @@ fn a_rod_made_from_far_off_shares_a_film_and_loses_a_lens_as_one_made_from_near(
         }
     }
 }
+
+/// Two rods side by side, the longer leaning away by 5e-7, so that the lens they share is as deep as
+/// asked at the foot of the shorter and 3e-6 less at its top (row PF9413). Near the contact the
+/// walls part by `y^2 (1 / r + 1 / s) / 2`, so at a depth `d` the lens is `2 h` wide,
+/// `h^2 = 2 d r s / (r + s)`, and `4 h d / 3` in section. In both orders alike, and on nets: read off
+/// the long rod's axis the pair was parallel and the lens as deep all along, 0.02 of area out, or
+/// was refused. The end of the lens less deep than the resolution is closed and recorded, so the
+/// area tells, not the volume; to 1e-5, what the traced edges leave of 0.2.
+#[test]
+fn two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on() {
+    let doc = Document::default();
+    let (lean, tall, r) = (5e-7, 6.0, 12.5_f64);
+    let cases = [Place::Home, Place::Away]
+        .into_iter()
+        .flat_map(|p| [12.5, 5.0].map(|s| (p, s)))
+        .flat_map(|(p, s)| [1.0, 1.0001, 1.1].map(|z| (p, s, z)));
+    for (place, s, zones) in cases {
+        let k = (2.0 * r * s / (r + s)).sqrt();
+        let [d0, d1] = [zones * ZONE, zones * ZONE - lean * tall];
+        let (up, side, foot) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], -17.0);
+        let short = place.frame([0.0, 0.0, 0.0], up, side);
+        let long = place.frame(
+            [r + s - d0 + lean * foot, 0.0, foot],
+            [lean, 0.0, 1.0],
+            side,
+        );
+        let a = made::cylinder(&short, mm(r), mm(tall), &doc).unwrap().body;
+        let b = made::cylinder(&long, mm(s), mm(40.0), &doc).unwrap().body;
+        let whole = |r: f64, h: f64| 2.0 * PI * r * (r + h);
+        let p = |d: f64| d * d.sqrt();
+        let walls = 8.0 / 3.0 * k * (p(d0) - p(d1)) / lean;
+        let ends = 4.0 / 3.0 * k * (p(d0) + p(d1));
+        let want = whole(r, tall) + whole(s, 40.0) - walls - ends;
+        let net = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+        for (form, a, b) in [("plain", a.clone(), b.clone()), ("nets", net(&a), net(&b))] {
+            for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                let what =
+                    format!("radii {r}, {s}, {zones} resolutions, {place:?}, {form}, {order}");
+                let body = boolean(x, y, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+                let found =
+                    scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+                assert!(found.is_clean(), "{what}: {found:?}");
+                let [_, area] = measure(&body);
+                assert!((area - want).abs() <= 1e-5, "{what}: {area}, want {want}");
+            }
+        }
+    }
+}
+
+/// A rod leaning in a disc, out of its wall by the resolution at the foot and 3e-6 less at the top
+/// (row PF9413): bored out, the hole is open along a strip narrowing with the height. The walls part
+/// by `y^2 (1 / s - 1 / r) / 2`, so the strip is `2 h` wide, `h^2 = 2 d r s / (r - s)`, and it is gone
+/// from the disc's wall and from the bore's. The rod's section stands outside the disc's rim there,
+/// and is no edge of its cap.
+#[test]
+fn a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall() {
+    let doc = Document::default();
+    let (lean, tall, r, s) = (5e-7, 6.0, 12.5_f64, 5.0_f64);
+    let (d0, d1) = (ZONE, ZONE - lean * tall);
+    let k = (2.0 * r * s / (r - s)).sqrt();
+    let p = |d: f64| d * d.sqrt();
+    let strips = 8.0 / 3.0 * k * (p(d0) - p(d1)) / lean;
+    let ends = 4.0 / 3.0 * k * (p(d0) + p(d1));
+    let want = 2.0 * PI * (r * (r + tall) + s * (tall - s)) - strips + ends;
+    for place in [Place::Home, Place::Away] {
+        let (up, side, foot) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], -17.0);
+        let disc = place.frame([0.0, 0.0, 0.0], up, side);
+        let rod = place.frame(
+            [r - s + d0 - lean * foot, 0.0, foot],
+            [-lean, 0.0, 1.0],
+            side,
+        );
+        let a = made::cylinder(&disc, mm(r), mm(tall), &doc).unwrap().body;
+        let b = made::cylinder(&rod, mm(s), mm(40.0), &doc).unwrap().body;
+        let body = boolean(&a, &b, BooleanOp::Subtract, &mut PlainCx::new().cx(&doc))
+            .unwrap_or_else(|e| panic!("{place:?}: {e:?}"))
+            .body;
+        let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.is_clean(), "{place:?}: {found:?}");
+        let [_, area] = measure(&body);
+        assert!(
+            (area - want).abs() <= 1e-5,
+            "{place:?}: {area}, want {want}"
+        );
+    }
+}

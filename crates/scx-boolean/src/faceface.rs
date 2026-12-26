@@ -567,9 +567,18 @@ struct Index {
     /// The points where a line of a closed crevice's mouth ends ([`FaceFace::crevices`]), with the
     /// crevice's two walls (PF8128, [`shuts_a_crevice`]).
     mouths: BTreeMap<usize, [FaceId; 2]>,
+    /// The cylinders the NURBS faces an edge reaches are proved to be, as stage 2 read them
+    /// ([`Readings::cylinders`]).
+    round: BTreeMap<(Side, FaceId), Surface>,
 }
 
 impl Index {
+    /// The cylinder `of`'s face is, a net's as it was read, or else the face's own surface.
+    fn wall<'a>(&'a self, of: Of<'a>) -> &'a Surface {
+        let key = (of.side, of.face.id());
+        self.round.get(&key).unwrap_or_else(|| of.face.surface())
+    }
+
     /// What the stage's tests owe so far, for [`Self::restore`].
     fn owing(&self) -> Owing {
         fn copy<T: Clone>(m: &Mutex<T>) -> T {
@@ -723,6 +732,7 @@ impl Index {
             undecided: Mutex::new(BTreeSet::new()),
             capture: OnceLock::new(),
             mouths: BTreeMap::new(),
+            round: BTreeMap::new(),
             proofs,
             arcs: EdgeArcs::default(),
             lain,
@@ -2025,7 +2035,8 @@ fn settle_turns(
             if !leaves {
                 return Ok(Some(Verdict::Along(side, e)));
             }
-            let inside = turned_inside(ops, of, (side, e), curve, t, far, budget, stop)?;
+            let at = if far { t.max() } else { t.min() };
+            let inside = turned_inside(ops, of, (side, e), curve, (t, at), budget, stop)?;
             if inside.is_none() {
                 ix.owe_run(side, e);
             }
@@ -2045,8 +2056,9 @@ fn settle_turns(
 }
 
 /// Whether the straight piece of `curve` over `t`, judged [`Verdict::Turns`] off `side`'s
-/// straight edge `e` with its end off the line the larger where `far`, lies on the side of `e`
-/// its face lies on (PF7494). No edge of the face crosses the piece between its ends (a
+/// straight edge `e` with its end off the line at `at`, lies on the side of `e`
+/// its face lies on (PF7494), or the arc beside a circle `e` between two crossings of it, `at`
+/// its middle (PF9413). No edge of the face crosses the piece between its ends (a
 /// crossing is a cut), so where it starts beside `e` is where all of it lies.
 ///
 /// The side is read at the end off the line, the piece's farthest from `e`: its offset from
@@ -2057,14 +2069,12 @@ fn settle_turns(
 /// side. `None` for any other face (on a cylinder a straight section never turns off a ruling;
 /// on a cone it does at the apex alone), or an offset within the accuracy. A seam has its face
 /// on both sides.
-#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn turned_inside(
     ops: Operands<'_>,
     of: &[Of<'_>],
     (side, e): (Side, EdgeId),
     curve: &Curve,
-    t: Extent1d,
-    far: bool,
+    (t, at): (Extent1d, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, BooleanError> {
@@ -2087,15 +2097,25 @@ fn turned_inside(
     let EdgeShape::Curve { curve: line, .. } = ed.shape() else {
         return Ok(None);
     };
-    let (Some(line), Some(off)) = (line.as_line(), edge_line(ops, side, e)) else {
+    let p = curve.point(at);
+    let beside = if let Curve::Circle(c) = line {
+        let f = c.frame();
+        let v = p - f.origin();
+        let flat = v - f.z().as_vec() * v.dot(f.z().as_vec());
+        flat.normalized().map(|out| {
+            let along = f.z().as_vec().cross(out.as_vec()) * c.sense().sign();
+            (along, flat - out.as_vec() * c.radius().mm())
+        })
+    } else {
+        line.as_line()
+            .and_then(|l| l.direction().normalized())
+            .zip(edge_line(ops, side, e))
+            .map(|(d, off)| (d.as_vec(), off(p)))
+    };
+    let Some((d, w)) = beside else {
         return Ok(None);
     };
-    let Some(d) = line.direction().normalized() else {
-        return Ok(None);
-    };
-    let run = d.as_vec() * first.sense().sign();
-    let p = curve.point(if far { t.max() } else { t.min() });
-    let w = off(p);
+    let run = d * first.sense().sign();
     let length = curve.point(t.min()).distance(curve.point(t.max()));
     let own = crate::points::own_accuracies(ops, side, ed, None, x, p, length);
     let s = face.surface();
@@ -8410,6 +8430,7 @@ fn pairs<'o>(
         (&found.points, &found.spans, &found.apart),
         proofs,
     );
+    ix.round = found.readings.cylinders();
     let res = ops.a.resolution();
     let mut out = FaceFace {
         crossings: found.touched.apart().clone(),
@@ -11395,6 +11416,39 @@ fn sections(
             *verdict = Verdict::Keep;
         }
     }
+    // PF9413: a cap's section with the other body's wall, between the two places the cap's own rim
+    // crosses that wall, is no run along the rim where the rim passes inside the wall as deep as
+    // the zone ([`arc_inside`]): the two walls cross there, and the two arcs bound the lens's end.
+    if !welded {
+        for ((t, verdict), &ends) in judged.iter_mut().zip(&held) {
+            if let Verdict::Along(s, e) | Verdict::Turns(s, e, _) = *verdict
+                && let [Some(i), Some(j)] = ends
+                && let Some(o) = of.iter().find(|o| o.side == s.other())
+                && let Some(ed) = ops.of(s).edge(e)
+                && !bounds_a_crossing(ix, s, ed, o.face.id())
+                && let EdgeShape::Curve { interval, .. } = ed.shape()
+                && let Some([p, q]) = next_on(ix, s, ed, interval, [i, j])
+                && let Some(over) = Extent1d::new(p.min(q), p.max(q))
+                && arc_inside(
+                    ed,
+                    over,
+                    ix.wall(*o),
+                    ops.touch(recorded(ed.accuracy()), acc),
+                )
+            {
+                // Of a rod in a bore the wall's arc runs beside the cap, not on it.
+                let side = turned_inside(ops, of, (s, e), &curve, (*t, t.mid()), budget, stop)?;
+                if side.is_none() {
+                    ix.owe_run(s, e);
+                }
+                *verdict = if side == Some(false) {
+                    Verdict::Drop
+                } else {
+                    Verdict::Keep
+                };
+            }
+        }
+    }
     // PF6397: a piece kept inside a cap, though all of it lies in the lens of the cap's own wall
     // and the other body's wall, which those two read as one touch, runs along the rim
     // ([`along_a_touch`]).
@@ -12246,6 +12300,12 @@ fn crossing_runs(
                     // surface is inside it, not on it (PF2234).
                     if inside_and_closed(ops, (side, ed), curve, over, other, reach, budget, stop)?
                         || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
+                        || arc_inside(
+                            ed,
+                            over,
+                            ix.wall(other),
+                            ops.touch(recorded(ed.accuracy()), acc),
+                        )
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -13265,6 +13325,49 @@ fn seam_inside(
         let slack = reach / c.radius().mm();
         dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
     })
+}
+
+/// Whether the stretch `t` of the circle `e` dips into the cylinder `s` as deep as `touch` (the
+/// pair's tolerance, [`Operands::touch`]), or not provably less, between two ends that do not: a
+/// lens that deep is their crossing, as the two walls' lens is (row PF9413), so the stretch runs
+/// inside the wall and not on it. Two rods leaning 5e-7 that overlap by the zone cross, and the rim
+/// of the one stands 1.6e-12 deeper in the other than that ([`inside_between_crossings`]'s reading
+/// for a line, held to the tolerance). `false` for any other curve or surface; for a rim that
+/// stays within `touch` of the wall on its far side too, a plug's in a hole of its size, which
+/// bounds a film between the two and no lens; and for a seam: a ring's, whose dip into a bar down its middle is one touch as the bar's own
+/// seam's is.
+// perf: three interval distances per small-angle window of a circle on a cylinder.
+pub(crate) fn arc_inside(ed: Edge<'_>, t: Extent1d, s: &Surface, touch: Length) -> bool {
+    let (
+        EdgeShape::Curve {
+            curve: e @ Curve::Circle(a),
+            ..
+        },
+        Surface::Cylinder(k),
+    ) = (ed.shape(), s)
+    else {
+        return false;
+    };
+    let mut beside = ed.fins().map(|f| f.face);
+    if beside.next().is_some_and(|f| beside.any(|g| g == f)) {
+        return false;
+    }
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    let (o, f) = (a.frame().origin(), a.frame());
+    // The arc's place nearest the wall's axis.
+    let w = c - o;
+    let to = w - z * (w.dot(z) / z.dot(z));
+    let near = fmath::atan2(
+        to.dot(f.y().as_vec()) * a.sense().sign(),
+        to.dot(f.x().as_vec()),
+    );
+    let near = t.min() + (near - t.min()).rem_euclid(TAU);
+    // A copy of the pair stands as deep only to its places' own rounding (row PF6252).
+    let size = o.to_vec().length() + c.to_vec().length() + a.radius().mm() + r;
+    let depth = |u: f64| depth_in_cylinder(e.point(u), c, z, r).hi + gamma(8) * size;
+    let deep = |u: f64| depth(u) >= touch.mm();
+    let film = depth(near + PI) >= -touch.mm();
+    near < t.max() && !film && deep(near) && !deep(t.min()) && !deep(t.max())
 }
 
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
@@ -17971,6 +18074,7 @@ mod place_tests {
             edges: [BTreeMap::new(), BTreeMap::new()],
             vertices: [BTreeMap::new(), BTreeMap::new()],
             mouths: BTreeMap::new(),
+            round: BTreeMap::new(),
             bounds: [
                 (BTreeMap::new(), BTreeMap::new()),
                 (BTreeMap::new(), BTreeMap::new()),

@@ -168253,3 +168253,30 @@ depth to the search reach (the zone, the bodies' accuracies and the rounding of 
 - **On the main of 12-26.** A piece that lies on another face already (PF9323) is asked before the depth: it takes its side of the face across from it exactly, at any depth. A touch over a seam (PF8231, `mouth::open_past_seam`)
   and the mouth it opens are held to the same tolerance as the pair's own section. Main's lines held to the trims (PF8112) take the tangent line this rule leaves, no other.
 - sampled: none. retries: none. Cost: a few products a pair; not measured.
+
+## PF9413 as built (2026-12-26): two leaning cylinders are held to the zone, in both orders
+
+**The lens two leaning cylinders share is a touch only where its deepest place over the heights both have is proved under the zone.** PF6252 left these pairs on the reach, since the general method they
+go to lost or refused the lens. That method was not at fault. Three readings before and after it were.
+
+- **Order.** `quadric::Parallel::of` reads the pair as parallel where the tilt moves no point of the *second* operand's extent by the tolerance. Radii 12.5, leaning 5e-7, one 6 long and one 40: with the long one first they were
+  parallel, two rulings beside each other, though the lens narrows by a third over the height. The union was 0.021 mm2 short at the zone (0.086 of the lens's walls), clean and unrecorded; the other order was right or refused.
+  The lines are now kept only where the lean keeps them, over the shared heights (`shared_centres`): a crossing where the run of `b`'s centre moves it by no more than the tolerance (run over the sine of the crossing), a touch where the
+  lens is proved under the zone at its deepest there (`deepest`). The first is asked of walls that face each other only. Of two that face one way, a shank a hair off its hole, a moving
+  crossing gives one wall what it takes from the other; there the lines stay, and the general method finds no seed (`a_tilted_screw_off_its_hole_past_two_zones_checks_clean`). A net's own origin stands at mid height, so on nets the touch was read where the lens was 0.95 of the zone while it was 1.1 at the foot.
+- **`leaning_touch`** holds the lens to the pair's own tolerance by `Depth`, no longer to the reach.
+- **The rim at the zone.** Where the lens meets the short rod's cap, the rim's arc in the other wall is as deep as the lens (1.6e-12 more). Stage 2 gave the dip as one touch in a copy far off, and stage 4 laid the arc on the wall
+  at home; the shell was refused (`Loops`, `Pcurve`, `Trace`). Both ask `arc_inside` now: a dip as deep as the pair's tolerance, between two ends that are not, is a crossing. A rim within the tolerance of the wall on its far side too (a plug's in a hole of its size, which bounds a film) and a seam (a ring's) are read as before. A NURBS wall is asked as the
+  cylinder stage 2 read it to be. Of a rod in a bore the wall's arc between the crossings runs beside the cap, not on it, and is dropped
+  (`turned_inside`, which now reads a circle's side too).
+- **Table.** Leans of 5e-7, 2e-6 and 1e-4 in the plane of the centres and of 5, 30, 60 and 90 degrees across it, radii equal and not, 12 depths from 0.5 to 10 zones, four places, union, difference and intersection in both orders, analytic and
+  NURBS, Full check. Areas and volumes from our own integral. No row that was right on the base is worse; one place of the crossed rods (90 degrees, far off, at exactly the zone) still reads the lens as a touch in differences and intersections, as on the base. Every refusal of the three smallest leans is gone, and both orders agree.
+- **A rod in a bore** (12.5 and 5, leans of 5e-7 to 1e-4, 7 depths, the rod the longer or the shorter): the longer rod at exactly the zone was refused in 2 of 4 places or in all and now builds; no right body is lost. Left, as on
+  the base: with the disc the longer and given first, the difference is read off parallel lines and is 0.086 of the crescent's walls (0.025 mm2 of area at the zone) short. A difference counts both walls, so what one gives the other does not
+  make up; the general method would be right there but cannot seed two cylinders of nearly one size, and nothing yet tells the two apart.
+- **"0.2 to 0.5 of the lens left out at 1.0001 zones" was the measure, not the body.** The end of the lens that is less deep than the zone is closed and recorded in `Brep::removed`; the shell is left open there by 5e-8 mm2, so a volume taken about a
+  far point reads a part of the lens too much or too little. `scx_mass` states it (an error of 1e-4 mm3 and more, not proved closed). The areas are the truth's to 1e-8. The same holds for the leaning rod on a block on nets, turned and far:
+  about the contact every operation is the truth's to 2e-10 mm3, the lens 4.6e-6.
+- pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
+- Tests: scx-boolean `zone_depth.rs` `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`.
+- sampled: none. retries: none. Cost: a dozen products a pair of cylinders, one closed-form read more for a circle with one touch on a cylinder.

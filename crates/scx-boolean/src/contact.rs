@@ -4865,6 +4865,36 @@ fn on_face(
             })
             .collect();
     }
+    // PF9413: a rim's dip into a wall as deep as the pair's tolerance is the walls' lens, which
+    // crosses the wall twice (`arc_inside`); read at the reach, which holds the rounding of copies
+    // too, a copy far off gives it as one touch. Its crossings are read at half of the tolerance.
+    // perf: a second closed-form read per circle with one touch on a cylinder.
+    if let (Curve::Circle(_), Surface::Cylinder(_)) = (curve, &*surface)
+        && let &[
+            CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            },
+        ] = &hits[..]
+        && let touch = ops.touch(recorded(ed.accuracy()), fc.accuracy())
+        && let Some(half) = Resolution::new(Length::from_mm(0.5 * touch.mm()))
+    {
+        let twice =
+            scx_surface::intersect_curve(curve, interval, &surface, &over, half, budget, stop)
+                .map_err(on_surface)?;
+        if let &[
+            CurveSurfaceHit::Point { t: p, .. },
+            CurveSurfaceHit::Point { t: q, .. },
+        ] = &twice[..]
+            && p < t
+            && t < q
+            && let Some(between) = Extent1d::new(p, q)
+            && crate::faceface::arc_inside(ed, between, &surface, touch)
+        {
+            hits = twice;
+        }
+    }
     // PF2882: an end of the edge at a sphere's pole apart from the face (its sphere crosses
     // the face beyond the reach, `pole_apart`) stands for no crossing: the run's root is the
     // crossing, and the end is no hit (a ball's seam from a pole in the band of a shallow

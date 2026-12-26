@@ -5512,6 +5512,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF4035 as built".
 - Seen: pin 1dd23931a8.
 
+### `leaning-cylinders-lens-past-the-resolution-by-order`
+
+**Two cylinders leaning a hair that overlap by the resolution or a little more: refused in one order, too little area in the other.**
+
+- Input: A, radius 12.5 on the z axis over z 0..6; B, radius 12.5 (or 5), over 40 along `(sin 5e-7, 0, cos 5e-7)` from 17 below A's foot, the overlap `d` at A's foot and `d - 3e-6` at its top.
+- Truth: a crossing lens (row `PF9413`), narrowing with the height. Its walls' area, `8 k (d0^1.5 - d1^1.5) / (3 * 5e-7)` with `k^2 = 2 r s / (r + s)`, is 0.247 mm2 at `d` 1e-5 and 0.365 at 2e-5, and comes off the union.
+- solidcore (0b976da3bc, release probe): at `d` 1e-5 and 1.0001e-5 A ∪ B `NotSolid`, B ∪ A built 0.021 mm2 short, the lens as wide all along; at 1.1e-5 `NotSolid` both; at 2e-5 A ∪ B 0.088 short and B ∪ A 0.015. A ∩ B `ResultBoundsNoMaterial`, B ∩ A empty up to 1.01e-5.
+- scx gave B ∪ A as solidcore does until PF9413; now both orders are the truth's.
+- Row: PF9413. Evidence: crates/scx-boolean/tests/zone_depth.rs.
+- Seen: pin 0b976da3bc.
+
 ### `sweep-overlaps-itself`
 
 **A pin bug (the plain sweep): a section square to a path that comes back through the tube it swept is built in one piece, its walls through each other, and its volume counts the shared part twice.**

@@ -86,11 +86,11 @@ pub(super) fn pair(
     zones: super::coaxial::Zones,
     lens: ThinLens,
 ) -> Closed<Intersection> {
-    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zones.zone) {
+    if let Some(answer) = parallel([a, b], ra, rb, clip, tol, zones.zone, lens) {
         return answer;
     }
     if lens == ThinLens::Touch
-        && let Some(answer) = leaning_touch(ra, rb, clip, tol)
+        && let Some(answer) = leaning_touch(ra, rb, clip, tol, zones.touch)
     {
         return answer;
     }
@@ -185,6 +185,45 @@ impl Parallel {
     }
 }
 
+/// `b`'s centre in `a`'s sections at the two ends of the heights both extents share, for two
+/// cylinders on nearly parallel axes. `None` where they share none.
+fn shared_centres(ra: &Revolution, rb: &Revolution) -> Option<[Point2; 2]> {
+    let (za, zb) = (ra.axes.z, rb.axes.z);
+    let [_, _, hb] = ra.axes.local(rb.axes.o);
+    let [b0, b1] = rb.heights.map(|t| hb + t * zb.dot(za));
+    let low = ra.heights[0].max(b0.min(b1));
+    let high = ra.heights[1].min(b0.max(b1));
+    (low <= high).then(|| {
+        [low, high].map(|h| {
+            let [x, y, _] = ra
+                .axes
+                .local(rb.axes.point([0.0, 0.0, (h - hb) / zb.dot(za)]));
+            Point2::new(x, y)
+        })
+    })
+}
+
+/// How deep the walls of two circles of radii `r` overlap at the deepest, the second's centre
+/// running along the chord `cs`: from outside where the centres pass nearest, one in the other
+/// where they stand farthest apart, whichever of the two touches the pair is nearer to.
+fn deepest([r1, r2]: [f64; 2], [p, q]: [Point2; 2]) -> f64 {
+    let (way, from) = (q - p, p.to_vec());
+    let ww = way.dot(way);
+    let k = if ww > 0.0 {
+        (-from.dot(way) / ww).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let near = (from + way * k).length();
+    let far = from.length().max(q.to_vec().length());
+    let (out, inn) = (r1 + r2, (r1 - r2).abs());
+    if (near - out).abs() <= (far - inn).abs() {
+        out - near
+    } else {
+        far - inn
+    }
+}
+
 /// The transversal crossings among the circles' meeting points.
 pub(super) fn crossings_of(points: &[(Point2, super::Contact)]) -> Vec<Point2> {
     points
@@ -203,13 +242,14 @@ fn parallel(
     clip: &Clip<'_>,
     tol: f64,
     zone: f64,
+    lens: ThinLens,
 ) -> Option<Closed<Intersection>> {
     let Parallel {
         r: [r1, r2],
         delta,
         c,
         meet,
-        ..
+        depth,
     } = Parallel::of(ra, rb, tol, zone)?;
     let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
@@ -243,6 +283,38 @@ fn parallel(
                 .max(((q - c).length() - r2).abs());
             (off > rounding).then_some(off + delta + rounding)
         });
+    // The walls' lines at `b`'s origin stand for the pair only where the lean keeps them so (row
+    // PF9413). Over the heights both extents share, whichever operand is first:
+    // - a touch is one where the lens is proved under the zone at its deepest there too. Walls
+    //   that lean 5e-7 and overlap by 1.1 zones at one end of a height of 6 do so by 0.8 at the other,
+    //   and by less than the zone in the middle, where a net's origin is. A union keeps a lens
+    //   under the zone too where the axes lean too far to be parallel ([`ThinLens::Cross`]),
+    //   which the longer of the two tells;
+    // - a crossing moves by up to `b`'s centre's run over the sine of the angle the walls cross
+    //   at. Overlapping by the zone they cross 1.8e-3 rad apart, and the lens narrows by a sixth over
+    //   that height, which two rulings beside each other do not say. That is of walls that face
+    //   each other: of two that face one way (a shank a hair off its hole), a crossing that moves
+    //   gives the one wall what it takes from the other, and the ruling is on both to the run.
+    // Such a pair is the leaning readings' and the general method's.
+    if let Some([p, q]) = shared_centres(ra, rb) {
+        let run = (q - p).length();
+        let deep = deepest([r1, r2], [p, q]);
+        let size = r1 + r2 + c.to_vec().length();
+        let leans = (rb.axes.z - za * rb.axes.z.dot(za).signum()).length() * ra.reach > tol;
+        let deeper = crossings.is_empty()
+            && !points.is_empty()
+            && (!depth.under(deep, size, tol) && deep > 0.0
+                || lens != ThinLens::Touch && leans && deep > gamma(8) * size);
+        let moves = |q: &Point2| {
+            let (na, nb) = (q.to_vec(), *q - c);
+            let sin = (na.x * nb.y - na.y * nb.x).abs() / (r1 * r2);
+            na.dot(nb) < 0.0 && run > tol * sin
+        };
+        let lines = banded.as_ref().is_none_or(|bd| bd.overlaps.is_empty());
+        if deeper || (lines && crossings.iter().any(moves)) {
+            return None;
+        }
+    }
     let mut found = Found::default();
     let mut k = 0;
     for (q, contact) in points {
@@ -309,10 +381,9 @@ fn parallel(
 /// chord's sag from the touch points' path (the angle between the ends' directions, `dt`,
 /// giving `r_a dt^2 / 8`, and `|c|`'s bow from its chord, `|c1 - c0|^2 / (8 min |c|)`), `e`
 /// and the rounding: carried as the line's `near`. `None` for every other pair, and where the
-/// lens or the gap passes the tolerance at some height (the walls cross there: the general
-/// method's). The lens is held to the tolerance, not to the zone as [`parallel`]'s is
-/// ([`Depth`]): the general method loses part of a lens of leaning walls at the zone, or refuses
-/// it, so a lens at the zone is not sent there.
+/// gap passes the tolerance at some height or the lens is not proved thinner than `zone` at its
+/// deepest ([`Depth`], as [`parallel`]'s is; row PF9413): the walls cross there, and the lens is the
+/// general method's.
 ///
 /// perf: a dozen products per pair of cylinders whose axes are not parallel.
 fn leaning_touch(
@@ -320,6 +391,7 @@ fn leaning_touch(
     rb: &Revolution,
     clip: &Clip<'_>,
     tol: f64,
+    zone: f64,
 ) -> Option<Closed<Intersection>> {
     let (Form::Cylinder { r: r1 }, Form::Cylinder { r: r2 }) = (ra.form, rb.form) else {
         return None;
@@ -372,7 +444,8 @@ fn leaning_touch(
         return None;
     }
     let (most, least) = (r1 + r2 - dmin, r1 + r2 - dmax);
-    if most + e + rounding > tol || least - e - rounding < -tol {
+    let deep = Depth::between(zone, ra.axes.o, rb.axes.o);
+    if !deep.under(most + e + rounding, 0.0, tol) || least - e - rounding < -tol {
         return None;
     }
     // The touch point at each end, midway across the walls' gap along the line of centres.
