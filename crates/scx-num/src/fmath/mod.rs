@@ -131,6 +131,7 @@ mod fast_check;
 mod gamma;
 mod hyper;
 mod inverse;
+mod ln_table;
 mod log;
 mod pow;
 mod root;
