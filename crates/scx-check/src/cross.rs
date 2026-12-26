@@ -1449,7 +1449,7 @@ fn over_faces(
         be,
         acc,
         res,
-        scx_num::units::coincident(res, acc[0], acc[1]),
+        coincident(res, acc[0], acc[1]),
         analytic::Rims::default(),
         analytic::ThinLens::Touch,
         analytic::Beyond::untold(),

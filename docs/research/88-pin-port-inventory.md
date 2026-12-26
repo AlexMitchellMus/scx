@@ -168215,6 +168215,9 @@ depth to the search reach (the zone, the bodies' accuracies and the rounding of 
 - **A film stays on the reach** (`mouth::films`, asked by stages 2 and 4 through `Operands::touch_for`): where what the plane cuts off the round is itself the material that would be left, with nothing solid on either side (a boss less
   its block, past the side; what a rod shares with its block), the pair is read as before. A wall as thin as the resolution to rounding is pinched with the thinner ones and recorded (PF8251), or refused `ThinnerThanResolution`.
   Tried without: the film was kept exactly, and the check left its two edges undecided (`EdgesWithinCoincidence`, their gap the allowance itself).
+  Which side of the plane the axis is on, which tells the film from a void, is read at both ends of the heights the two faces share (`analytic::axis_side`), as the depth is; where no one side is established nothing is exempt.
+  Asked at the cylinder's origin it was wrong for an axis made from far off: a rod 513 long climbing 1/32768, started 512 back from the block it runs over, begins under the block's top, and the exemption went to
+  the difference and not to the intersection.
 - **Tried and left out:** the rule in `scx_surface::intersect_curve` itself, which reads a curve the zone deep in a surface as one touch. At the zone, clean cuts of a cone and of leaning rods became refusals, since those pairs stay on the reach. Its own row.
 - **What each compared, and compares now:**
 
@@ -168242,4 +168245,9 @@ depth to the search reach (the zone, the bodies' accuracies and the rounding of 
 - pin d917cbe37f: two solids for the rod (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), so no guide.
 - Tests: scx-boolean `zone_depth.rs` (five: one a pair, and the boss); `line_join.rs` two points moved from the zone to 9.99e-6; at the zone `ops_cases.rs`, `seam_fins.rs` and
   `point_touch.rs` (leaning 2e-6) now ask for one solid; scx-ssi `a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once` at the zone.
+- **A hair under the reach it is refused by name.** Where the depth is past the zone but no more than about 1e-14 (at the origin) under the reach, the zone and the rounding of copies together, a rod's end arc stands for the cap's chord in the
+  block's top, and its distance from that top cannot be told from the reach: `Unsupported(Pcurve)`, for every operation. Main reads a touch there: the union is two solids that cross, a difference keeps the lens and records it. At lesser and greater
+  depths all of them build. The pin (0b976da3bc) reads a touch up to two zones at least and records nothing. Its own row.
+- **On the main of 12-26.** A piece that lies on another face already (PF9323) is asked before the depth: it takes its side of the face across from it exactly, at any depth. A touch over a seam (PF8231, `mouth::open_past_seam`)
+  and the mouth it opens are held to the same tolerance as the pair's own section. Main's lines held to the trims (PF8112) take the tangent line this rule leaves, no other.
 - sampled: none. retries: none. Cost: a few products a pair; not measured.

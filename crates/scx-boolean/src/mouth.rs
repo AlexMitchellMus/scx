@@ -59,6 +59,7 @@ use scx_brep::{EdgeShape, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
+use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -135,6 +136,10 @@ impl Pinch {
 /// one is (PF8251): the pair is read to the reach. Everywhere else the lens is a void or lies inside
 /// the result, and is the faces' crossing from the resolution on.
 ///
+/// Which side of the plane the axis is on is asked over the heights the two faces share, at both ends
+/// as the section asks the depth ([`analytic::axis_side`]). Where no one side is established there,
+/// nothing is exempt.
+///
 /// # Errors
 ///
 /// [`BooleanDefect::Draft`] where a face is not its body's.
@@ -153,14 +158,18 @@ pub(crate) fn films(
         Side::A => Membership::A,
         Side::B => Membership::B,
     });
-    let Some(uv) = round.uv_box() else {
+    let (Some(ce), Some(pe)) = (round.uv_box(), flat.uv_box()) else {
         return Ok(false);
     };
-    let at = c.point(uv.mid());
-    let out = c.normal(uv.mid()).as_vec().dot(at - c.frame().origin());
+    // Read where the two faces meet: the cylinder's origin may lie far along a leaning axis, on the
+    // plane's other side.
+    let Some(above) = analytic::axis_side(c, &ce, p, &pe) else {
+        return Ok(false);
+    };
     let [of_round, of_flat] = sides.map(|s| ops.of(s));
-    let inside = material_back(of_round, round.id())? == (out > 0.0);
-    let above = (c.frame().origin() - p.frame().origin()).dot(p.frame().z().as_vec()) > 0.0;
+    // The wall's normal is the radial direction in the cylinder's own sense, wherever along it.
+    let outward = c.sense() == Sense::Forward;
+    let inside = material_back(of_round, round.id())? == outward;
     let past = material_back(of_flat, flat.id())? == above;
     let cell = |in_round: bool, past_flat: bool| {
         let (r, f) = (in_round == inside, past_flat == past);

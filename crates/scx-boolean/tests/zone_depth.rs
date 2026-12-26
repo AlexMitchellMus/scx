@@ -14,7 +14,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, combine};
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
@@ -355,6 +355,80 @@ fn a_boss_over_the_side_by_the_resolution_joins_the_block_however_little_height_
                 let body = hold([&boss, &block], op, 1, top, 1e-5, doc, &what);
                 assert!(!body.removed().is_empty(), "{what}");
             }
+        }
+    }
+}
+
+/// A rod 513 long and all but level over a block 1/16 wide, the resolution and 1e-13 deep in its top at
+/// one side and 2e-6 less at the other: its axis climbs by 1/32768, so 512 back along it is under the
+/// block's top though it runs above it wherever the two meet. What the rod shares with the block is a
+/// film, left out and recorded; the rod less the block loses the lens and records nothing. Neither
+/// hangs on the end the rod is made from, nor on which body is given first. Asked at the cylinder's
+/// origin, the side of the top was the wrong one from the far end, and the two answers changed places.
+#[test]
+fn a_rod_made_from_far_off_shares_a_film_and_loses_a_lens_as_one_made_from_near() {
+    let doc = Document::default();
+    let (r, l, m, wide) = (0.01, 513.0, 1.0 / 32_768.0, 0.0625);
+    let long = fmath::hypot(1.0, m);
+    let below = ZONE + 1e-13;
+    let block = Place::Home.frame([0.0, -0.1, -0.05], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let block = made::block(&block, [wide, 0.2, 0.05].map(mm), &doc)
+        .unwrap()
+        .body;
+    // Cut upright at `x` the rod is an ellipse, `long` times as high as it is wide.
+    let lens = long * integral(0.0, wide, |x| segment(r, (below - m * x) / long)[0]);
+    let whole = PI * r * r * l;
+    for (from, along) in [(-512.0, 1.0), (1.0, -1.0)] {
+        let o = [from / long, 0.0, r * long - below + from * m / long];
+        let z = [along / long, 0.0, along * m / long];
+        let f = Place::Home.frame(o, z, [0.0, 1.0, 0.0]);
+        let rod = made::cylinder(&f, mm(r), mm(l), &doc).unwrap().body;
+        for rod_first in [true, false] {
+            let pair = if rod_first {
+                [&rod, &block]
+            } else {
+                [&block, &rod]
+            };
+            let ask = |solid: &dyn Fn(Membership) -> bool, what: &str| {
+                let rule = Rule {
+                    solid,
+                    faces: Faces::Boundary,
+                };
+                let what = format!("{what}, from {from}, rod first {rod_first}");
+                let body = combine(pair[0], pair[1], &rule, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
+                let found = found.unwrap();
+                assert!(
+                    found.is_clean() && found.undecided.is_empty(),
+                    "{what}: {found:?}"
+                );
+                (body, what)
+            };
+            let (body, what) = ask(&|c| c == Membership::BOTH, "shared");
+            assert_eq!(body.faces().count(), 0, "{what}");
+            let [film] = body.removed() else {
+                panic!("{what}: {:?}", body.removed())
+            };
+            assert!(
+                film.owed.is_none() && film.bound >= lens && film.bound <= 3.0 * lens,
+                "{what}: {film:?}, lens {lens:e}"
+            );
+            let mine = if rod_first {
+                Membership::A
+            } else {
+                Membership::B
+            };
+            let (body, what) = ask(&|c| c == mine, "rod less block");
+            assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+            assert_eq!(body.faces().count(), 4, "{what}");
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+            let got = measure(&body)[0];
+            assert!(
+                (got - (whole - lens)).abs() <= 0.1 * lens,
+                "{what}: {got:?}, whole {whole}, lens {lens:e}"
+            );
         }
     }
 }

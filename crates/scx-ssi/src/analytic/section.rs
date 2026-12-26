@@ -9,6 +9,7 @@
 use core::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_curve::Curve2;
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::{Length, Resolution};
@@ -1019,7 +1020,7 @@ fn heights_of(axes: &Axes, (o, d): (Point3, Vec3), runs: Vec<[f64; 2]>) -> Vec<[
 fn computed_to(axes: &Axes, (r, k): (f64, f64), face: [f64; 2], p0: Point3) -> f64 {
     let w = p0 - axes.o;
     let high = face.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    scx_num::certified::gamma(16) * (w.x.abs() + w.y.abs() + w.z.abs() + r + (1.0 + k.abs()) * high)
+    gamma(16) * (w.x.abs() + w.y.abs() + w.z.abs() + r + (1.0 + k.abs()) * high)
 }
 
 /// How far the depth may be from the one meant, the plane (normal `n`, through `p0`) and the wall
@@ -1084,6 +1085,25 @@ pub(super) fn cylinder_exact(
     }
     found.raws.append(&mut read.raws);
     Some(())
+}
+
+/// The side of `plane` the axis of `k` is on over the heights its face over `se` shares with the
+/// plane's over `pe`: `true` where the normal points. The distance is linear along the axis, so the
+/// two ends of that stretch, the ones [`cylinder`] reads the depth at, hold it; what the axis does
+/// past them, at its origin too, does not count. `None` where the faces share no height, the axis
+/// crosses the plane there, or an end is as near the plane as its distance is rounded.
+pub(super) fn axis_side(k: &Cylinder, se: &Extent2d, plane: &Plane, pe: &Extent2d) -> Option<bool> {
+    let axes = Axes::new(k.frame(), k.sense());
+    let (n, p0) = (*plane.frame().z(), plane.frame().origin());
+    let (nz, d) = (axes.local_vec(n)[2], n.dot(p0 - axes.o));
+    let (_, face) = step_bounds(|p| k.to_step(p), se);
+    let shared = cut_heights(face, heights(&axes, plane, pe))?;
+    let [low, high] = shared.map(|v| {
+        let rounding = gamma(8) * ((p0 - axes.o).length() + v.abs());
+        let off = nz * v - d;
+        (off.abs() > rounding).then_some(off > 0.0)
+    });
+    (low? == high?).then_some(high?)
 }
 
 /// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol`, a lens under

@@ -2273,6 +2273,61 @@ fn a_mouth_opens_only_where_the_section_reads_a_touch_at_both_ends() {
     }
 }
 
+/// PF6252: the side of a plane a cylinder's axis is on is the one it keeps over the heights both faces
+/// share, wherever along the axis the cylinder is made from and whichever way it runs; none where the
+/// axis crosses the plane there, ends on it, or the faces share no height.
+#[test]
+fn an_axis_is_on_the_side_it_keeps_over_the_shared_heights() {
+    let m = 1.0 / 32_768.0;
+    let u = v(1.0, 0.0, m).normalized().unwrap().as_vec();
+    for up in [1.0, -1.0] {
+        let normal = v(0.0, 0.0, up);
+        // The plane's face over x in [0, 1/16], at height 0; the axis `high` over it at x = 0.
+        let x = v(1.0, 0.0, 0.0);
+        let (x0, x1) = (0.0, 0.0625);
+        let top = plane_side(frame(p(0.0, 0.0, 0.0), normal, x), [x0, x1], [-0.1, 0.1]);
+        for (high, side) in [
+            (0.01, Some(up > 0.0)),
+            (-0.01, Some(up < 0.0)),
+            (-0.5 * m * x1, None),
+            (0.0, None),
+        ] {
+            for (from, along, span) in [
+                (-512.0, 1.0, [0.0, 513.0]),
+                (1.0, -1.0, [0.0, 513.0]),
+                (0.0, 1.0, [-512.0, 1.0]),
+            ] {
+                let at = p(0.0, 0.0, high) + u * from;
+                let f = frame(at, u * along, v(0.0, 1.0, 0.0));
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let [lo, hi] = span;
+                    // A reversed cylinder's heights run against its frame's axis.
+                    let span = if sense == Sense::Forward {
+                        [lo, hi]
+                    } else {
+                        [-hi, -lo]
+                    };
+                    let rod = cylinder(f, 0.01, sense, [0.0, TAU], span);
+                    let what =
+                        format!("{high} high, from {from} along {along}, {sense:?}, up {up}");
+                    assert_eq!(axis_side_of(&rod, &top), side, "{what}");
+                }
+            }
+        }
+        let f = frame(p(0.0, 0.0, 0.01) + u, u, v(0.0, 1.0, 0.0));
+        let beyond = cylinder(f, 0.01, Sense::Forward, [0.0, TAU], [0.0, 1.0]);
+        assert_eq!(axis_side_of(&beyond, &top), None, "no height shared");
+    }
+}
+
+/// [`analytic::axis_side`] of a cylinder and a plane.
+fn axis_side_of(rod: &Side, flat: &Side) -> Option<bool> {
+    let (Surface::Cylinder(k), Surface::Plane(q)) = (&rod.surface, &flat.surface) else {
+        panic!("a cylinder and a plane");
+    };
+    analytic::axis_side(k, &rod.extent, q, &flat.extent)
+}
+
 /// PF6252: a wall and a cylinder as deep in it as the zone, to a rounding, that share at most two
 /// tolerances of height (a boss over a block's side) touch; just beyond that they cross.
 #[test]

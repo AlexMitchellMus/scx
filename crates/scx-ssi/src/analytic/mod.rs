@@ -1342,6 +1342,15 @@ pub fn plane_crosses_cylinder(
     section::cylinder_crosses(k, ke, plane, pe, tol.mm(), touch.mm())
 }
 
+/// The side of `plane` over `pe` the axis of `k` over `ke` keeps to along the heights both faces
+/// share, `true` where the plane's normal points: read at the two ends of that stretch, as the
+/// section reads its depth. `None` where no one side is established: no height is shared, the
+/// axis crosses the plane there, or stands off it by no more than rounding.
+#[must_use]
+pub fn axis_side(k: &Cylinder, ke: &Extent2d, plane: &Plane, pe: &Extent2d) -> Option<bool> {
+    section::axis_side(k, ke, plane, pe)
+}
+
 /// The section of `s` over `se` by `plane` over `pe` (module docs), within `tol`'s zone:
 /// the curves run along `n_s x n_plane`. [`Closed::General`] for a NURBS surface (but a
 /// ruled net whose columns along its degree-one sweep are translates along one vector, cut
