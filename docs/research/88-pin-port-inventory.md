@@ -170313,7 +170313,7 @@ blends tried, a plain box included, and at 9.99999 it was refused or kept a stri
   volume), none is lost and none is wrong (to 1e-6 mm3, 2e-4 at 10 - 1e-6). At 10, 10 + 1e-9 and 10 + 1e-6 every blend
   that uses up both faces is right, beside a side turned out by 45 degrees too, but for the column on a slope of 6 moved
   4096 or 4090.1 away: refused as before (PF8762).
-- **Past 10.000005** nothing changes: a trace takes no foot there for one on the edge, and columns are refused, on planes
+- **Past 10.000005**, at the sizes and places measured here (the window itself runs on by the depth's rounding), nothing changes: a trace takes no foot there for one on the edge, and columns are refused, on planes
   too. How far past an edge may be made is kept apart from this: an edge is loose by as much as the foot is past, so
   rounding alone would say whether it holds: taken there too, a prism's round lost its clean check at 1.000000008e-5
   against a zone of 1e-5. Where the foot's distance past and its rounding come to the whole zone, some 1e8 mm out, the

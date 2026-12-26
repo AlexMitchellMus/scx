@@ -1319,7 +1319,7 @@ fn as_wide_as_its_face(
             // How far past an edge may be made is another matter: on planes too it is loose by as much
             // as the foot is past, and the check holds an edge to the zone. The two part only where the
             // rounding is a good part of the zone, some 1e8 out
-            let too_loose = rounding - short >= zone;
+            let too_loose = loose_by_the_zone(short, rounding, zone);
             if too_loose || short < -rounding {
                 untold = untold.or(Some(far));
             }
@@ -1404,6 +1404,12 @@ pub(crate) fn off_untold(
         }
     }
     Ok(None)
+}
+
+/// Whether an edge made at a foot `short` of the far end (negative past it), read to `rounding`, could be
+/// loose by the whole `zone` (row `PF9207`).
+fn loose_by_the_zone(short: f64, rounding: f64, zone: f64) -> bool {
+    rounding - short >= zone
 }
 
 /// Where `foot`, the place of a band's foot straight across `face` from `at` on the edge, lies at the
@@ -2219,6 +2225,23 @@ mod tests {
     use scx_num::frame::Sense;
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_planar::{Region, Segment};
+
+    /// Some 5e8 out the rounding of a depth is a good part of the zone: a foot 6.5e-6 past the end is in the
+    /// window and could be loose by the zone, one 6e-6 past is in it and could not; at equality it could.
+    #[test]
+    fn a_foot_far_out_is_loose_by_the_zone_before_it_leaves_the_window() {
+        let (tol, zone) = (5e-6, 1e-5);
+        let rounding = crate::runout::depth_rounding(f64::from(1 << 29));
+        assert!((rounding - 3.815e-6).abs() < 1e-9, "{rounding}");
+        for (past, loose) in [(6.5e-6, true), (6e-6, false)] {
+            assert!(past <= tol + rounding);
+            assert_eq!(loose_by_the_zone(-past, rounding, zone), loose, "{past}");
+        }
+        let equal = rounding + 6.5e-6;
+        assert!(loose_by_the_zone(-6.5e-6, rounding, equal));
+        assert!(!loose_by_the_zone(-6.5e-6, rounding, equal.next_up()));
+        assert!(loose_by_the_zone(-6.5e-6, rounding, equal.next_down()));
+    }
 
     /// A 30 x 12 x 5 plate on nets with `hole` right through it, turned by `turn` about z, the
     /// top's edge along y = 0 asked round 1: how many faces go to their planes.
