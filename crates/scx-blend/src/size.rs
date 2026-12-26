@@ -889,6 +889,15 @@ impl Held {
             },
         }
     }
+
+    /// This size with its supports in the other order: the angle stays on its own support.
+    pub(crate) fn other_way(self) -> Self {
+        let [d0, d1] = self.setbacks;
+        Self {
+            setbacks: [d1, d0],
+            angle: self.angle.map(|(angle, on)| (angle, 1 - on)),
+        }
+    }
 }
 
 impl Chamfer {
@@ -1740,7 +1749,7 @@ impl scx_brep::Located for SizeError {
 
 #[cfg(test)]
 mod tests {
-    use super::{EdgeLaw, Size};
+    use super::{DefSize, EdgeLaw, Held, Size};
 
     /// A size is as small with laws of up to 99 pieces as it was with eight (24 bytes): the
     /// law's pieces are on the heap behind the `Arc` (row PF1526).
@@ -1748,6 +1757,24 @@ mod tests {
     fn a_size_carries_no_law_storage() {
         assert!(size_of::<Size>() <= 24, "{}", size_of::<Size>());
         assert!(size_of::<EdgeLaw>() <= 128, "{}", size_of::<EdgeLaw>());
+    }
+
+    /// A distance and angle turned round keeps its distance and its angle on the face they were
+    /// asked on, which is then the other support.
+    #[test]
+    fn a_held_size_turned_round_stays_on_its_own_face() {
+        use scx_num::units::Length;
+        let mm = Length::from_mm;
+        let held = Held {
+            setbacks: [mm(2.0), mm(3.0)],
+            angle: Some((0.7, 0)),
+        };
+        let turned = held.other_way();
+        assert_eq!(turned.setbacks, [mm(3.0), mm(2.0)]);
+        assert!(
+            matches!(turned.size(), DefSize::Angled { distance, on: 1, .. } if distance == mm(2.0))
+        );
+        assert_eq!(turned.other_way(), held);
     }
 
     /// Which breaks an edge's share keeps: one is left out only where the piece beyond it reads

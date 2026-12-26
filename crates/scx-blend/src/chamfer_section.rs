@@ -1798,7 +1798,7 @@ pub(crate) fn on_chain(
                 && let Measure::Exact {
                     exact,
                     curved: None,
-                } = link(body, *e, m, size, rims, budget, stop)?
+                } = link(body, *e, m, size, rims, tol, budget, stop)?
                 && exact.misses()
             {
                 notes.extend(exact.note(tol));

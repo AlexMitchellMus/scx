@@ -453,8 +453,10 @@ impl Work<'_, '_> {
         let ran = old(l.end)?.point() - old(other)?.point();
         let along_line = line.jet::<1>(from, Approach::Above).d[0];
         let towards = ran.dot(along_line);
-        // square to its old way, to the tolerance, the line shows no side to go on to
-        if !(towards.abs() > self.tol * along_line.length()) {
+        // square to its old way, to the tolerance, the line shows no side to go on to; nor does a
+        // rate that is not a number
+        let square = self.tol * along_line.length();
+        if towards.is_nan() || towards.abs() <= square {
             return Ok(None);
         }
         let way = towards.signum();
