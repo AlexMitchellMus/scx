@@ -6,9 +6,19 @@
 //! between the crossings. Its boundary there is a two-edge loop
 //! on the same plane facing the other way. Neither strip's
 //! surface nor its trim changes, only its section is split.
+//!
+//! That holds only where the old strip stands in front of the end
+//! and the new one behind it, in the material ([`stands_in_front`]).
+//! They then meet only on the plane, where their sections cross, and
+//! need no test against each other: an intersector asked for the pair
+//! can stall just past the plane, where the two surfaces run close
+//! together, on a body that is right (row `PF9790`: a round of 0.4 and
+//! a chamfer of 0.23). An old strip behind the end too (a hollow round
+//! cut across) is broken through by the new one: no step to split, and
+//! the ordinary end test refuses it.
 
 use super::Insert;
-use crate::{InsertError, Rib};
+use crate::{InsertError, Rib, TraceError};
 use scx_brep::{
     Brep, Document, Edge, EdgeId, EdgeShape, Face, FaceId, FaceRecord, LoopRecord, Origin, VertexId,
 };
@@ -16,7 +26,7 @@ use scx_curve::{Curve, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::frame::Frame;
-
+use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 use scx_surface::{Definition, Plane, Surface};
 
@@ -35,11 +45,12 @@ impl Panel {
     /// edge is untouched and the other two edges are the sides
     /// on which the new section ends.
     pub(crate) fn read(
+        body: &Brep,
         face: Face<'_>,
         tip: VertexId,
         old: Edge<'_>,
         rib: &Rib,
-        reach: f64,
+        [zone, reach]: [f64; 2],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, InsertError> {
@@ -59,8 +70,11 @@ impl Panel {
         let over = rib.over();
         // The ordinary end test intersects a curve with a surface.
         // Here both trim curves are available on the same plane.
+        // Asked at the resolution, not at `reach`: two crossings between which the sections
+        // stay within the distance asked are one point, and a sliver wider than the
+        // resolution left whole is a loop that crosses itself.
         let mut share = Budget::new(crate::end_fits::WORK.min(budget.remaining()));
-        let met = curve.meetings(*interval, rib.curve(), over, reach, &mut share, stop);
+        let met = curve.meetings(*interval, rib.curve(), over, zone, &mut share, stop);
         budget.charge(share.used())?;
         let found = match met {
             Ok(x) if x.proved => x,
@@ -70,8 +84,9 @@ impl Panel {
         let [Meeting::Point { t: a, .. }, Meeting::Point { t: b, .. }] = found.meets[..] else {
             return Ok(None);
         };
-        // Opposite transverse crossings away from every end.
-        // Leave shared ends, grazes and overlaps to the ordinary trim.
+        // Opposite crossings away from every end. Two points say that the sections part by more
+        // than the resolution between them, so neither is a graze, however small its angle.
+        // Leave shared ends and overlaps to the ordinary trim.
         let ends = [
             old.start().point(),
             old.end().point(),
@@ -88,13 +103,18 @@ impl Panel {
             (ends
                 .iter()
                 .all(|e| e.distance(p) > reach && e.distance(q) > reach)
-                && det.abs() > scx_num::fmath::sin(PARALLEL_ANGLE_RAD) * x.length() * y.length())
+                && det.is_finite())
             .then_some(det)
         };
         if !matches!((crossing(a),crossing(b)),(Some(x),Some(y)) if x*y<0.)
             || curve.point(a[0]).distance(curve.point(b[0])) <= reach
         {
             return Ok(None);
+        }
+        for [t, _] in [a, b] {
+            if !stands_in_front(body, face.id(), old.id(), t, n, budget, stop)? {
+                return Ok(None);
+            }
         }
         Ok(Some(Self {
             face: face.id(),
@@ -104,12 +124,35 @@ impl Panel {
     }
 }
 
+/// Whether the face across `old` from the plane `end` leaves the edge at `t` to the outer side
+/// of `end`, whose natural normal is `n`: it was cut by an earlier blend that ended here, and the
+/// new one takes material behind.
+fn stands_in_front(
+    body: &Brep,
+    end: FaceId,
+    old: EdgeId,
+    t: f64,
+    n: Vec3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let r = match crate::chain::read(body, old, t, budget, stop) {
+        Ok(r) => r,
+        Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+        Err(_) => return Ok(false),
+    };
+    let Some(out) = crate::chain::outward(body, end, n) else {
+        return Ok(false);
+    };
+    Ok(r.faces
+        .iter()
+        .zip(r.into)
+        .any(|(&f, into)| f != end && into.dot(out) > scx_num::fmath::sin(PARALLEL_ANGLE_RAD)))
+}
+
 impl Insert<'_> {
-    pub(super) fn split_panel(
-        &mut self,
-        panel: &Panel,
-        doc: Document,
-    ) -> Result<FaceId, InsertError> {
+    pub(super) fn split_panel(&mut self, panel: &Panel, doc: Document) -> Result<(), InsertError> {
         let Panel {
             face,
             old,
@@ -169,56 +212,12 @@ impl Insert<'_> {
         self.draft
             .edit_face(face, |r| r.loops = part(vec![a2, side, b0]))
             .ok_or_else(bad)?;
-        let mut add = |s, loops| -> Result<FaceId, InsertError> {
+        let mut add = |s, loops| -> Result<(), InsertError> {
             let child = self.draft.add_face(FaceRecord::new(s, sides, loops))?;
             self.draft.derive(child, Origin::Face(face))?;
-            self.draft.write_pcurves(child, &doc).map_err(|_| bad())?;
-            Ok(child)
+            self.draft.write_pcurves(child, &doc).map_err(|_| bad())
         };
         add(same, part(vec![b2, other, a0]))?;
         add(Surface::Plane(Plane::new(turned)), part(vec![a1, b1]))
     }
-}
-
-/// Resolve neighbours from each turned patch *after* the shared nets
-/// have been joined. Two strips at insertion may now be one face.
-/// Check that the strips do not cross elsewhere, once per pair.
-pub(super) fn check(
-    out: &Brep,
-    middles: &[FaceId],
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<(), InsertError> {
-    if middles.is_empty() {
-        return Ok(());
-    }
-    let mut pairs = Vec::with_capacity(middles.len());
-    for &face in middles {
-        let bad = || InsertError::Loop { face };
-        let patch = out.face(face).ok_or_else(bad)?;
-        let mut sides = patch.uses().map(|u| {
-            let e = u.edge();
-            let other = e.fins().find(|fin| fin.face != face)?.face;
-            (e.fins().len() == 2 && out.face(other).is_some_and(|f| is_strip(f.surface())))
-                .then_some(other)
-        });
-        let (Some(Some(a)), Some(Some(b)), None) = (sides.next(), sides.next(), sides.next())
-        else {
-            return Err(bad());
-        };
-        if a == b {
-            return Err(bad());
-        }
-        pairs.push((a.min(b), a.max(b)));
-    }
-    pairs.sort_unstable();
-    pairs.dedup();
-    let (bad, open) =
-        scx_check::faces_cross_pairs(out, &pairs, budget, stop).map_err(crate::room::lift)?;
-    if (!bad.is_empty() || !open.is_empty())
-        && let Some(&face) = middles.first()
-    {
-        return Err(InsertError::Loop { face });
-    }
-    Ok(())
 }

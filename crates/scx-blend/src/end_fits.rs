@@ -163,7 +163,14 @@ pub(crate) fn overflow(
                                 })
                         })
                         && let Some(panel) = crate::insert::end_panel::Panel::read(
-                            face, vertex, *edge, rib, reach, budget, stop,
+                            body,
+                            face,
+                            vertex,
+                            *edge,
+                            rib,
+                            [res.zone().mm(), reach],
+                            budget,
+                            stop,
                         )?
                     {
                         panels.push(panel);
