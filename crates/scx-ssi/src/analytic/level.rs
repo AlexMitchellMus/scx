@@ -181,9 +181,9 @@ impl Pair {
     /// where it reaches past the outside by more than `lean`.
     fn angles(&self, t: &Torus, e: &Extent2d, lean: f64) -> Option<[f64; 2]> {
         let (v0, v1) = (t.to_step(e.min()).y, t.to_step(e.max()).y);
-        // A torus's own angle runs up its frame's `z`, whatever its sense.
+        // A torus's own angle runs up its frame's `z` turned by its sense.
         let [_, _, up] = self.axes;
-        let [v0, v1] = if t.frame().z().as_vec().dot(up) < 0.0 {
+        let [v0, v1] = if Axes::new(t.frame(), t.sense()).z.dot(up) < 0.0 {
             [-v1, -v0]
         } else {
             [v0, v1]

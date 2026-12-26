@@ -243,3 +243,148 @@ fn what_is_answered() {
         }
     ));
 }
+
+/// Tubes anywhere: tilted, up to kilometres off, their radii and heights a rounding apart, either sense,
+/// their extents parts of the outsides. Each curve stands no farther off either stored tube than it
+/// states and within both extents, and holds every point of the section well inside both: at the
+/// angle `u` round the first circle the two tubes' common distance `d` past the circles solves
+/// `(M_0 + d)^2 + D^2 - 2 (M_0 + d) D cos u = (M_1 + d)^2`, which is linear in it.
+#[test]
+fn sections_of_tubes_anywhere() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = |lo: f64, hi: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        #[allow(clippy::cast_precision_loss)] // the top 53 bits, exact
+        let share = (state >> 11) as f64 / (1_u64 << 53) as f64;
+        lo + (hi - lo) * share
+    };
+    let (mut solved, mut held) = (0, 0);
+    for case in 0..1500 {
+        let r = draw(0.1, 2.0);
+        let (ma, mb) = (r + draw(0.05, 20.0), r + draw(0.05, 20.0));
+        // From just off nested to just touching, some within a hair of the circles' touch.
+        let (least, most) = ((ma - mb).abs(), ma + mb);
+        let d = match case % 4 {
+            0 => most + 2.0 * r * draw(0.0, 0.9),
+            1 => most + fmath::exp(draw(-30.0, -5.0)) * draw(-1.0, 1.0),
+            2 => least + fmath::exp(draw(-9.0, 0.0)),
+            _ => least + (most - least) * draw(0.05, 1.0),
+        };
+        let far = [0.0, 100.0, 3000.0][case % 3];
+        let z = Vec3::new(draw(-1.0, 1.0), draw(-1.0, 1.0), draw(-1.0, 1.0));
+        let place = Frame::new(
+            Point3::new(draw(-far, far), draw(-far, far), draw(-far, far)),
+            z,
+            Vec3::new(0.3, 0.2, 0.9),
+        )
+        .unwrap();
+        let (x, y, up) = (*place.x(), *place.y(), Vec3::from(place.z()));
+        let mut one = |o: Point3, m: f64, r: f64| {
+            let turn = draw(0.0, TAU);
+            let (s, c) = fmath::sin_cos(turn);
+            let down = draw(0.0, 1.0) < 0.5;
+            let sense = [Sense::Forward, Sense::Reversed][usize::from(draw(0.0, 1.0) < 0.5)];
+            let axis = if down { -up } else { up };
+            let t = Torus::new(
+                Frame::new(o, axis, x * c + y * s).unwrap(),
+                Length::from_mm(m),
+                Length::from_mm(r),
+                sense,
+            )
+            .unwrap();
+            let (v0, v1) = (draw(-FRAC_PI_2, 0.2), draw(0.3, FRAC_PI_2));
+            let (u0, wide) = (draw(0.0, 3.0), draw(1.0, TAU));
+            let (lo, hi) = (
+                t.from_step(Point2::new(u0, v0)),
+                t.from_step(Point2::new(u0 + wide, v1)),
+            );
+            let e = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+            (t, e)
+        };
+        let (ta, ea) = one(place.origin(), ma, r);
+        let (tb, eb) = one(place.origin() + x * d, mb, f64::from_bits(r.to_bits() + 1));
+        // How far `p` is from the tube, and how far inside its extent, in millimetres.
+        let off = |t: &Torus, p: Point3| {
+            let v = p - t.frame().origin();
+            let h = v.dot(Vec3::from(t.frame().z()));
+            let rho = v.cross(Vec3::from(t.frame().z())).length();
+            fmath::hypot(rho - t.major().mm(), h) - t.minor().mm()
+        };
+        let inside = |t: &Torus, e: &Extent2d, p: Point3| {
+            let f = t.frame();
+            let v = p - f.origin();
+            let up = Vec3::from(f.z()) * t.sense().sign();
+            let (px, py, h) = (v.dot(*f.x()), v.dot(*f.y()), v.dot(up));
+            let rho = fmath::hypot(px, py);
+            let (lo, hi) = (t.to_step(e.min()), t.to_step(e.max()));
+            let round = (fmath::atan2(py, px) - lo.x).rem_euclid(TAU);
+            let wide = hi.x - lo.x;
+            let u = if round <= wide {
+                round.min(wide - round)
+            } else {
+                -(round - wide).min(TAU - round)
+            };
+            let w = fmath::atan2(h, rho - t.major().mm());
+            (u * rho).min((w - lo.y).min(hi.y - w) * t.minor().mm())
+        };
+        let (sa, sb) = (Surface::Torus(ta), Surface::Torus(tb));
+        let Some(found) = super::section(&sa, &ea, &sb, &eb, TOL) else {
+            continue;
+        };
+        solved += 1;
+        let tag = format!("case {case}: {ta:?} {ea:?} {tb:?} {eb:?}");
+        let curves = match found.as_solved() {
+            Some(Intersection::Empty) => &[][..],
+            Some(Intersection::Pieces { curves, points }) => {
+                assert!(points.is_empty(), "{tag}");
+                curves
+            }
+            _ => panic!("{tag}: {found:?}"),
+        };
+        let mut on_curves = Vec::new();
+        for c in curves {
+            let on = c.on_surfaces.unwrap().mm();
+            assert!(on <= TOL / 64.0, "{tag}: {on}");
+            for i in 0..=600 {
+                let p = c
+                    .curve
+                    .point(c.span.min() + (c.span.max() - c.span.min()) * f64::from(i) / 600.0);
+                for (t, e) in [(&ta, &ea), (&tb, &eb)] {
+                    assert!(off(t, p).abs() <= on, "{tag}: {} at {p:?}", off(t, p));
+                    let past = -inside(t, e, p);
+                    // Over the top of circles that all but touch the curve runs on.
+                    assert!(past <= 3.0 * TOL, "{tag}: {past} past at {p:?}");
+                }
+                on_curves.push(p);
+            }
+        }
+        let step = curves
+            .iter()
+            .map(|c| (c.span.max() - c.span.min()) / 600.0)
+            .fold(0.0, f64::max);
+        for i in 0..400 {
+            let u = TAU * (f64::from(i) + 0.5) / 400.0;
+            let (s, c) = fmath::sin_cos(u);
+            let out = (mb * mb - ma * ma - d * d + 2.0 * ma * d * c) / (2.0 * (ma - mb - d * c));
+            if !(0.0..=r).contains(&out) {
+                continue;
+            }
+            let w = (r * r - out * out).sqrt();
+            for h in [w, -w] {
+                let p = place.origin() + (x * c + y * s) * (ma + out) + up * h;
+                if inside(&ta, &ea, p) < 3.0 * TOL || inside(&tb, &eb, p) < 3.0 * TOL {
+                    continue;
+                }
+                held += 1;
+                let near = on_curves
+                    .iter()
+                    .map(|q| q.distance(p))
+                    .fold(f64::INFINITY, f64::min);
+                assert!(near <= step + 1e-3, "{tag}: {p:?} missed by {near}");
+            }
+        }
+    }
+    assert!(solved > 1400 && held > 5000, "{solved} solved, {held} held");
+}
