@@ -170844,12 +170844,16 @@ The waist of a tapered bore rounded after uprights whose rounds are sampled (cub
     coarsely to be subtracted (review 1324V: 1e-6 off at 2^35).
   - No surface comes back into the ball round the crossing through the answer but by the part that runs on from the foot. A net's other
     parameters are cut into boxes, each farther than the ball reaches or cut again; a cylinder and the like by their radii.
+  - The part itself is over no step. A net that repeats may close only to a rounding or to what a stored copy states, and no partial counts
+    that step (review 1327F: 0.1 taken past a common point at -0.01 before the cut). So the cut ends the part, unless the net's end rows
+    are equal to the bit, and the strip past it is looked at with the net's other parameters.
   - On those parts the three have at most one common point in that ball: the partials bound how far a chord leans out of each tangent plane,
     and two common points would be a chord of all three at once.
   - It does not say that an exact common point exists, nor how near one is: at a graze of sine `s` that could be the gap over `s` away.
-- Why (review 1320E, 1324V): on the graph `z = d (1 - 2t/3)(1 - t^2)` the first step from `t = 0` lands on the root at 1.5, past the one
+- Why (reviews 1320E, 1324V): on the graph `z = d (1 - 2t/3)(1 - t^2)` the first step from `t = 0` lands on the root at 1.5, past the one
   at 1; on a net folded back over the crease it lands on 0.1, past 0.01 on the fold. Every distance passes at both.
-- Not proved, so left as it was: a face whose partials are not enclosed (an offset, a sweep), and a net the box runs round the seam of.
+- Not proved, so left as it was: a face whose partials are not enclosed (an offset, a sweep), and a net that
+  closes without repeating, where the box runs over its end.
 - Volumes: 6011.491625 (the pin 6011.491626). Tests: scx-blend `waisted_bore_side::the_waist_is_rounded_after_sampled_uprights`,
   `common_foot::tests`.
 

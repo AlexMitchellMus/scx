@@ -26,8 +26,8 @@ use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::closure::ends_within;
-use scx_nurbs_surface::{About, ParamAxis};
+use scx_nurbs_surface::closure::{closed_exactly, ends_within};
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 
@@ -261,15 +261,17 @@ impl Part {
     /// The part of `s` that runs on from `foot` inside the ball of radius `reach` round it.
     /// `None` where that part is not enclosed: the partials are not (an
     /// offset's, a sweep's), they turn too much over the box, the box runs over a side a net
-    /// closes at, or the foot or `other`, another foot in the ball, is not in it.
+    /// closes at, or the foot or `other_foot`, of another point in the ball, is not in it.
     ///
     /// In the box `|d_k| <= h_k` round the foot, a chord is `w = J d` with `J` in the partials'
     /// enclosure (the mean value, over a box, so convex). With `t_k` the vectors dual to the
     /// partials at the foot and `D = max |d_k| / h_k`, `t_k . w` is `d_k` up to `q h_k D`, so
     /// `D (1 - q) <= max |t_k| / h_k |w|`. The box is made so that a chord from the foot to its
     /// border is longer than `reach`: what lies in the ball beyond the border, on this part,
-    /// would have to cross it. A net's own sides end the part, so the box is cut there.
-    fn round(s: &Surface, foot: Foot, other: Point2, reach: f64) -> Option<Self> {
+    /// would have to cross it. A net's own sides end the part, so the box is cut there; so does
+    /// the cut of a net that repeats, where it is not proved to run over it ([`runs_over`]): the
+    /// strip past the cut is then looked at as the rest of the net is ([`Part::only`]).
+    fn round(s: &Surface, foot: Foot, other_foot: Point2, reach: f64) -> Option<Self> {
         // (a blend's face is its net)
         let s = &*s.exact();
         let jet = s.jet::<1>(foot.at, ABOVE);
@@ -296,8 +298,8 @@ impl Part {
             d.period().map_or(t, |p| t + p * ((m - t) / p).round())
         };
         let other = [
-            near(domain.u, other.x, mid[0]),
-            near(domain.v, other.y, mid[1]),
+            near(domain.u, other_foot.x, mid[0]),
+            near(domain.v, other_foot.y, mid[1]),
         ];
         if let Surface::Nurbs(net) = s {
             let whole = net.domain();
@@ -306,10 +308,18 @@ impl Part {
                 (domain.v, ParamAxis::V, whole.y_interval()),
             ];
             for ((lo, hi), (d, axis, end)) in lo.iter_mut().zip(&mut hi).zip(ends) {
-                if d.period().is_some() || (*lo >= end.min() && *hi <= end.max()) {
+                if runs_over(net, axis) || (*lo >= end.min() && *hi <= end.max()) {
                     continue;
                 }
-                if ends_within(net, axis, reach) {
+                // a foot at the far end of a net that repeats is read at the near one
+                let read_there = [foot.at, other_foot].map(|at| match axis {
+                    ParamAxis::U => at.x < end.max(),
+                    ParamAxis::V => at.y < end.max(),
+                });
+                if match d.period() {
+                    Some(_) => read_there != [true; 2],
+                    None => ends_within(net, axis, reach),
+                } {
                     return None;
                 }
                 (*lo, *hi) = (lo.max(end.min()), hi.min(end.max()));
@@ -396,14 +406,21 @@ impl Part {
         stop: &Stop,
     ) -> Result<bool, Footless> {
         let s = &*s.exact();
-        // all of a direction, a repeating one as the turn about the foot
-        let all = |d: ParamDomain, at: f64| match d {
-            ParamDomain::Bounded(e) => Some([e.min(), e.max()]),
+        // all of a direction, a repeating one as the turn about the foot, or from cut to cut
+        // where the part ends at the cut
+        let all = |d: ParamDomain, axis: ParamAxis, at: f64| match (d, s) {
+            (ParamDomain::Bounded(e), _) => Some([e.min(), e.max()]),
+            (_, Surface::Nurbs(net)) if !runs_over(net, axis) => {
+                let (from, to) = net.knot_vector(axis).ends();
+                Some([from, to])
+            }
             _ => d.period().map(|t| [at - 0.5 * t, at + 0.5 * t]),
         };
         let domain = s.domain();
-        let (Some([u0, u1]), Some([v0, v1])) = (all(domain.u, foot.at.x), all(domain.v, foot.at.y))
-        else {
+        let (Some([u0, u1]), Some([v0, v1])) = (
+            all(domain.u, ParamAxis::U, foot.at.x),
+            all(domain.v, ParamAxis::V, foot.at.y),
+        ) else {
             return Ok(false);
         };
         let (lo, hi) = (self.over.min(), self.over.max());
@@ -451,6 +468,13 @@ impl Part {
     }
 }
 
+/// Whether `net` is proved to run on over the ends of `axis` without a step: it repeats there
+/// and its end rows are one, to the bit. A period alone allows ends a rounding or more apart
+/// ([`NurbsSurface::cut_gap`]), and no partial counts that step.
+fn runs_over(net: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    net.period(axis).is_some() && closed_exactly(net, axis).is_some()
+}
+
 /// Whether all of `held` is proved farther than `d` from `p`.
 fn farther(held: &Extent3d, p: Point3, d: f64) -> bool {
     let apart = |lo: f64, hi: f64, x: f64| {
@@ -469,7 +493,7 @@ mod tests {
     use super::*;
     use scx_num::frame::Frame;
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_nurbs_surface::Net;
     use scx_surface::Plane;
 
     const TOL: f64 = 5e-6;
@@ -640,6 +664,66 @@ mod tests {
         let flat = net(&section[..2]);
         let got = solve([&flat, &faces[0], &faces[1]], p).unwrap();
         assert!((got.x - 0.1).abs() < 1e-9, "{got:?}");
+    }
+
+    /// Review 1327F: a net along `y` that repeats, whose two ends may stand a step apart at the
+    /// cut. With a step of 3.3e-6 the strip before the cut meets the crease at -0.01, nearer than
+    /// 0.1, so neither is taken, along either axis; with none, 0.1 is. So it is where the step is
+    /// farther from the start than 0.1: the cut ends the part, and nothing past it is as near.
+    #[test]
+    fn a_crossing_is_not_taken_over_a_step_at_a_nets_cut() {
+        let net = |rows: [[f64; 2]; 6], axis: ParamAxis| {
+            let round = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+            let straight = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |[x, z]: [f64; 2], y: f64| [x, y, z];
+            let made = match axis {
+                ParamAxis::U => {
+                    let points = (rows.iter())
+                        .flat_map(|r| [at(*r, -1000.0), at(*r, 1000.0)])
+                        .collect();
+                    NurbsSurface::new(round, straight, Net::new(6, 2, points).unwrap(), None)
+                }
+                ParamAxis::V => {
+                    let points = [-1000.0, 1000.0]
+                        .iter()
+                        .flat_map(|y| rows.map(|r| at(r, *y)))
+                        .collect();
+                    NurbsSurface::new(straight, round, Net::new(2, 6, points).unwrap(), None)
+                }
+            };
+            Surface::Nurbs(std::sync::Arc::new(
+                made.unwrap().with_stated_period(axis).unwrap(),
+            ))
+        };
+        let faces = [
+            plane([0.0; 3], Vec3::new(0.0, 1.0, 0.0)),
+            plane([0.0; 3], Vec3::new(0.0, 0.0, 1.0)),
+        ];
+        // the first strip meets the crease at 0.1, starts at `cut` and is `long`; the last ends
+        // there, `step` lower
+        let rows = |long: f64, cut: f64, first: f64, step: f64| {
+            [
+                [cut, first],
+                [cut + long, first - 3e-5 * long],
+                [cut + long, -1.0],
+                [cut - long, -1.0],
+                [cut - long, first + 3e-5 * long - step],
+                [cut, first - step],
+            ]
+        };
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let ask = |long: f64, cut: f64, first: f64, step: f64| {
+                let round = net(rows(long, cut, first, step), axis);
+                solve([&round, &faces[0], &faces[1]], Point3::new(0.0, 0.0, 3e-6))
+            };
+            assert_eq!(ask(1.0, -0.005, 3.15e-6, 3.3e-6), None);
+            for (long, cut, first, step) in [(1.0, -0.005, 3.15e-6, 0.0), (3.0, -0.2, 9e-6, 3.3e-6)]
+            {
+                let got = ask(long, cut, first, step)
+                    .unwrap_or_else(|| panic!("{axis:?} cut at {cut}: declined"));
+                assert!((got.x - 0.1).abs() < 1e-9, "{axis:?} {cut}: {got:?}");
+            }
+        }
     }
 
     /// Review 1324V: a plane that leans 1e-5 crosses the others at `x = 0.1`, at `z = 0`, 2^32 and
