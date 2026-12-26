@@ -55,7 +55,11 @@
 //! the band misses the footprint the Boolean's set is the blend's). A boss astride a convex
 //! constant round's contact line, its near side inside the strip, is kept the same way, whole
 //! on its column (row PF5551, the pin's figure at 6ead6f50ca); a cut astride it, or anything
-//! astride a convex chamfer's, takes the blend as it is. Any other law's band (on a rim, on a curved support, or along an edge
+//! astride a convex chamfer's, takes the blend as it is. Across a convex rim's contact circle, under
+//! [`crate::WallFoot::Stop`], an upright boss is kept so too, beside a round or a chamfer, wherever
+//! round the axis it stands, one that holds the axis among them (row PF9334). Where the rim's faces or
+//! the boss's are nets, the boss is left to the insert, chosen here before the blend: it fills under it
+//! or is refused ([`crate::gap_under`]). Any other law's band (on a rim, on a curved support, or along an edge
 //! `LawWidth` does not read) is read per footprint as the band of the round of the law's
 //! greatest value over the footprint's span (along a straight edge, or of angle about a rim's
 //! axis; [`widest`]: the band widens with the size), its contact read at the edge as for one
@@ -484,6 +488,8 @@ struct Slopes {
     /// The depth below the foot at which the sides come together, where that is read: a cone's
     /// apex, a sphere's lowest point, the end of a foot edge between two straight ones.
     meet: Option<f64>,
+    /// Whether a side is not read upright: `false` where only the foot's outline is not read (a net's).
+    aslant: bool,
 }
 
 /// The features `asks` keep on `body` (module docs), decided before the blend.
@@ -791,6 +797,14 @@ pub(crate) fn ahead(
                         (Along::Line(dir), Some(_)) if law.is_none() && (concave || stops) => {
                             Some(Band::strip(a, b, dir, foot, Across::Near(false)))
                         }
+                        // across a rim's contact circle too, wherever on it the boss stands (row
+                        // PF9334: trimmed by the insert, the round was cut away under the boss at
+                        // some angles)
+                        (Along::Ring { centre, axis }, Some(_))
+                            if law.is_none() && !concave && stops =>
+                        {
+                            Some(Band::ring(centre, axis, a, foot, true))
+                        }
                         _ => None,
                     };
                     let whole = in_band(l, band, zone, &mut budget, cx)?;
@@ -807,7 +821,7 @@ pub(crate) fn ahead(
                         None => false,
                     };
                     // (on a net it is the wall's foot route's, which puts the faces on their
-                    // planes: row PF7037)
+                    // planes: row PF7037; across a rim's contact circle, the insert's)
                     let stored = matches!(face.surface(), Surface::Plane(_));
                     let astride = !whole
                         && !touches
@@ -853,7 +867,7 @@ pub(crate) fn ahead(
                         None => None,
                     };
                     let foot = (planar, footbox);
-                    let Some(mut feature) = feature(
+                    let read = feature(
                         body,
                         support,
                         &rim,
@@ -862,20 +876,47 @@ pub(crate) fn ahead(
                         (size, concave, stops && !concave),
                         &mut budget,
                         cx,
-                    )?
-                    else {
-                        continue;
+                    );
+                    let mut feature = match read {
+                        Ok(Some(feature)) => feature,
+                        Ok(None) => continue,
+                        // across a rim's contact circle a boss not told to stand on its own side of
+                        // the flat is the insert's, as one that leans is
+                        Err(InsertError::Kept {
+                            cause: KeepError::SidesNotTold { .. },
+                            ..
+                        }) if astride && matches!(along, Along::Ring { .. }) => continue,
+                        Err(e) => return Err(e),
                     };
                     // so a blind hole alone is kept there. A boss stops the blend at its foot, or
                     // lets it roll past, as [`crate::EdgeOverflow`] says (Brett D134 to D136), and
                     // the insert carries the blend over a through bore's walls: neither is a
-                    // feature of the band
-                    if about && (feature.column.is_some() || feature.open) {
+                    // feature of the band. A boss that holds the axis and crosses the contact circle
+                    // has no such foot: the round ends on the flat beside it (row PF9334)
+                    if about && !astride && (feature.column.is_some() || feature.open) {
                         continue;
                     }
                     // astride a convex round a cut takes the blend as it is (the same body
                     // either way), and so does what neither a column nor a prism keeps
                     let kept = feature.column.is_some() || (concave && feature.through.is_some());
+                    // a boss that leans, across a rim's contact circle, is no column of its foot: the
+                    // round's rail runs into it, which the insert reads (row PF1375)
+                    let leans = matches!(along, Along::Ring { .. })
+                        && (feature.column.as_ref()).is_some_and(|c| {
+                            c.over.is_some() || c.slopes.as_ref().is_some_and(|s| s.aslant)
+                        });
+                    // and beside a net, the bar's wall or the boss's own, the boss is the insert's: that
+                    // the column's Boolean meets it is not known before it is tried
+                    let nets = || {
+                        let beside = body.edge(edge).into_iter().flat_map(scx_brep::Edge::fins);
+                        (beside.map(|x| x.face))
+                            .chain(feature.faces.iter().copied())
+                            .filter_map(|f| body.face(f))
+                            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
+                    };
+                    if astride && matches!(along, Along::Ring { .. }) && (leans || nets()) {
+                        continue;
+                    }
                     if astride && !kept {
                         continue;
                     }
@@ -2512,10 +2553,10 @@ fn feature(
         .map(|c| (c - o).dot(up).abs())
         .fold(footbox.max_length(), f64::max);
     let tilt = zone / reach.max(zone);
-    let leaning = own
-        && (segs.is_none()
-            || !walls.iter().all(|&w| upright(body, w, up, tilt))
+    let aslant = own
+        && (!walls.iter().all(|&w| upright(body, w, up, tilt))
             || corners_lean(body, &rims, up, tilt));
+    let leaning = aslant || (own && segs.is_none());
     let within = faces
         .iter()
         .all(|&f| inside_column(body, f, &walls, up, &frame, reach, zone));
@@ -2585,6 +2626,7 @@ fn feature(
         meet: sides_meet(body, &walls, &rims, &frame),
         walls: walls.iter().copied().collect(),
         rim: rim.to_vec(),
+        aslant,
     });
     Ok(Some(Feature {
         support,

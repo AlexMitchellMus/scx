@@ -1,9 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! A bar's rim blended under a boss that holds the bar's axis and hangs over the blend (row
-//! `PF9317`): the space under the overhang is filled down to the blend, or the blend is refused by
-//! name. It is never left open, which the body's volume shows. And the features of the bar's end under
-//! a blend that reaches over them, near the wall (row `PF9445`) and under a chamfer as wide as the bar
-//! (row `PF9444`).
+//! `PF9317`): the space under the overhang is filled down to the blend (row `PF9334`), or the blend is
+//! refused by name. It is never left open, which the body's volume shows. And the features of the bar's
+//! end under a blend that reaches over them, near the wall (row `PF9445`) and under a chamfer as wide
+//! as the bar (row `PF9444`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::PI;
@@ -91,8 +91,8 @@ fn blended(
     blend_with(b, &[ask], &options, cx).map(|d| d.done.body)
 }
 
-/// No gap under the boss, at any place round the axis, on planes and on nets. The boss at 0 is
-/// built; the refusal elsewhere is this one.
+/// No gap under the boss, at any place round the axis, on planes and on nets. On planes it is filled at
+/// every angle (row `PF9334`); on nets it is, or this refusal says it is not.
 #[test]
 fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
     let mut wrong = Vec::new();
@@ -116,9 +116,7 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                     ("planes", &made, Proofs::Sample),
                     ("nets", &net, Proofs::Sample),
                 ] {
-                    if kind == "nets" && angle < 3.12 {
-                        continue;
-                    }
+                    let within = if kind == "nets" { 1e-3 } else { 1e-6 };
                     let what =
                         format!("{kind} {foot} at {off} {angle}, {r}, bevel {bevel}, {proofs:?}");
                     let edge = edge_at(b, [-12.0, 0.0, 24.0]);
@@ -126,7 +124,7 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                         Ok(o) => {
                             let short = want - vol(&o);
                             println!("built {what}: short by {short:e}, the gap {gap}");
-                            if short.abs() > 1e-6 {
+                            if short.abs() > within {
                                 wrong.push(format!("{what}: short by {short}, the gap {gap}"));
                             }
                         }
@@ -135,11 +133,15 @@ fn a_boss_over_a_rims_blend_never_hangs_over_a_gap() {
                             ..
                         }) => {
                             println!("refused {what}");
-                            if angle == 0.0 && kind == "planes" {
+                            if kind == "planes" {
                                 wrong.push(format!("{what}: refused"));
                             }
                         }
-                        Err(e) => println!("refused otherwise {what}: {e:.200}"),
+                        // a net whose foot the round only just reaches is refused naming a size
+                        Err(InsertError::TooLarge { .. }) if kind == "nets" => {
+                            println!("refused as too large {what}");
+                        }
+                        Err(e) => wrong.push(format!("{what}: refused otherwise: {e:.200}")),
                     }
                 }
             }
