@@ -242,4 +242,5 @@ owed_kinds! {
     OneTouchHeld = 234, "one_touch_held", "none", decision;
     MissedRun = 69, "missed_run", "none", pending;
     CrossingUndecided = 78, "crossing_undecided", "none", pending;
+    ShellFacing = 111, "shell_facing", "none", pending;
 }
