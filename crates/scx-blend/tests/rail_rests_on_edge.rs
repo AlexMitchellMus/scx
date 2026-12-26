@@ -54,7 +54,7 @@ use scx_check::{Class, Scope};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -66,6 +66,11 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 const K: f64 = 1.0 - PI / 4.0;
+
+/// A search left undecided, the end trimmed as if it had found no crossing.
+const CROSSING: Basis = Basis::Sampled {
+    owed: Owed::CrossingUndecided,
+};
 
 /// The exact rational images' volume converges to the analytic one within this.
 const REL: f64 = 1e-9;
@@ -407,7 +412,14 @@ fn a_strip_of_the_zone_itself_is_closed_in_both_modes_and_the_next_size_down_is_
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 for off in [true, false] {
                     let what = format!("{what} r {r} {proofs:?} promotion off {off}");
-                    let got = along_far_line(&rounded(b, r, proofs, off, &what));
+                    let out = rounded(b, r, proofs, off, &what);
+                    // the nets' lip edge at the size just past the zone (PF9162)
+                    let owes = what.starts_with("nurbs") && r.to_bits() == at.next_down().to_bits();
+                    assert_eq!(out.noted().contains(&CROSSING), owes, "{what}");
+                    if proofs == Proofs::Prove {
+                        assert_eq!(out.noted().len(), usize::from(owes), "{what}");
+                    }
+                    let got = along_far_line(&out);
                     assert_eq!(got.len(), far.len(), "{what}: {got:?}");
                     let same = got.iter().zip(&far).all(|(a, b)| (a - b).abs() < 1e-9);
                     assert!(same, "{what}: {got:?}");
@@ -600,6 +612,12 @@ fn a_square_wall_whose_surface_turns_past_its_face_is_read_to_the_last_bit() {
             let what = format!("knot at {to}, beyond {beyond}");
             rounds_with(&b, at, 2, &what);
             rounds_with(&b, at.next_down(), 1, &what);
+            // whether the lip's edge crosses the round's end is not decided (PF9162): the volume
+            // is right, and the body says so and nothing else
+            let r = at.next_down();
+            rounds_to(&b, 140_000.0, r, [9, 20, 13], &what);
+            let out = rounded(&b, r, Proofs::Prove, true, &what);
+            assert_eq!(out.noted(), [CROSSING], "{what}");
         }
     }
 }

@@ -18911,11 +18911,16 @@ fn once_routed(
     }
     // the retries the caps took on the way (`Cap::retried`), noted with the pass's result
     retried.extend(caps.iter().flat_map(|c| c.retried.iter().copied()));
-    if ends == Ends::Judged
-        && let Some(o) =
-            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?
-    {
-        return Ok(Pass::Overflows(o));
+    if ends == Ends::Judged {
+        let (found, undecided) =
+            crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?;
+        if let Some(o) = found {
+            return Ok(Pass::Overflows(o));
+        }
+        // the ends stand though an edge may cross one of them
+        if undecided {
+            cx.scratch.owe(Owed::CrossingUndecided, None);
+        }
     }
     // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,
     // decided here from the rails before anything is written. Where the trim does not build
@@ -37938,6 +37943,7 @@ fn plan_own(e: &PlanError) -> Vec<scx_brep::Locus> {
             edge.loci()
         }
         PlanError::NoVertex { vertex } => vertex.loci(),
+        PlanError::HoldUndecided { face, edge } => [face.loci(), edge.loci()].concat(),
         PlanError::IntoThePart { edge, vertex, .. } => [edge.loci(), vertex.loci()].concat(),
         PlanError::Trace { .. }
         | PlanError::NoEdges { .. }

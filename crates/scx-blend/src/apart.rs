@@ -33,12 +33,13 @@ const APART: f64 = 1e-11;
 /// The crossings of `curve` over `over` with `surface` in `on` that the contact at `t` stands
 /// for, which [`intersect_curve`] answered at `res`: those found at [`APART`] that the curve
 /// reaches from `t` without leaving the surface by more than the zone (certified,
-/// [`curve_surface_gap`]). Empty where there is none or the finer question has no answer: the
+/// [`curve_surface_gap`]). Empty where there is none or the finer question is refused: the
 /// contact then stands as it is.
 ///
 /// # Errors
 ///
-/// [`Stopped`] as `stop` says. A budget that runs out is the caller's next charge's to tell.
+/// [`Open::Undecided`] where the search at [`APART`] ends undecided: the contact may stand for
+/// crossings it does not name. [`Open::Stopped`] as `stop` says. A budget that runs out is the caller's next charge's to tell.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn crossings(
     curve: &Curve,
@@ -49,13 +50,14 @@ pub(crate) fn crossings(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<(f64, Point3)>, Stopped> {
+) -> Result<Vec<(f64, Point3)>, Open> {
     let Some(fine) = Resolution::new(Length::from_mm(APART)) else {
         return Ok(Vec::new());
     };
     let hits = match intersect_curve(curve, over, surface, on, fine, budget, stop) {
         Ok(hits) => hits,
-        Err(SurfaceError::Stopped) => return Err(Stopped),
+        Err(SurfaceError::Stopped) => return Err(Open::Stopped),
+        Err(SurfaceError::Undecided { .. }) => return Err(Open::Undecided),
         Err(_) => return Ok(Vec::new()),
     };
     let mut points = Vec::with_capacity(hits.len());
@@ -78,6 +80,21 @@ pub(crate) fn crossings(
         }
     }
     Ok(found)
+}
+
+/// Why [`crossings`] gave no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Open {
+    /// The search is undecided.
+    Undecided,
+    /// Stopped.
+    Stopped,
+}
+
+impl From<Stopped> for Open {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
 }
 
 /// Whether `curve` between the parameters `ts` is proved within `res`'s zone of `surface`.

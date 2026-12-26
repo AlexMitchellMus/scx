@@ -900,7 +900,7 @@ impl Search<'_> {
         };
         let mut lines = Vec::new();
         for (a, (c, e)) in self.clip.iter().zip(ends).enumerate() {
-            let seam = self.seams.get(a).copied().flatten().is_some();
+            let seam = self.joined.get(a).copied().flatten().is_some();
             let on = |x: f64| {
                 let q = if a == 0 {
                     Point2::new(x, uv.y)

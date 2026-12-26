@@ -1551,9 +1551,7 @@ fn replace_core(
         );
     }
     let wide = std::mem::take(&mut work.wide);
-    for owed in std::mem::take(&mut work.owed) {
-        cx.scratch.owe(owed, None);
-    }
+    let owes = std::mem::take(&mut work.owed);
     let mut draft = body.edit();
     work.note_traces(&mut draft);
     for (face, surface) in new.iter().chain(&wide) {
@@ -1898,14 +1896,18 @@ fn replace_core(
                 })
         }))
         .collect();
-    Ok((
-        Done::new(
-            made,
-            changes,
-            Report::new(warnings, Vec::new(), raised, calls),
-        ),
-        faces,
-    ))
+    let mut done = Done::new(
+        made,
+        changes,
+        Report::new(warnings, Vec::new(), raised, calls),
+    );
+    // on the result itself: no operation about this one need settle them
+    let mark = cx.scratch.owed_mark();
+    for owed in owes {
+        cx.scratch.owe(owed, None);
+    }
+    done.settle(cx.scratch, mark);
+    Ok((done, faces))
 }
 
 /// [`ReplaceRefusal::SeamPassed`], where every arc whose ends passed each other (a negative
@@ -5334,7 +5336,8 @@ impl Work<'_, '_> {
             }
         }
         let all: Vec<FaceId> = faces.iter().copied().collect();
-        let p = match found.or(touch) {
+        // a touch places the vertex only where no candidate may cross: one undecided may
+        let p = match found.or_else(|| touch.filter(|_| !undecided)) {
             Some(p) => p,
             None if undecided => return Err(ReplaceUnsupported::Undecided { vertex: v }.into()),
             // A vertex partway along one section, with no curve to cross it: its nearest

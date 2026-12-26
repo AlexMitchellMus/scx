@@ -45,12 +45,13 @@
 //! **A net** (a law, a curvature section, row `PF822`) is met as its exact NURBS form
 //! ([`crate::geom::exact_net`]): the same points at the same `uv`.
 //!
-//! **Not decided here.** A pair the crossing does not settle in [`WORK`] units: the end is
-//! trimmed as before.
+//! **Not decided.** Where the search has no answer for a pair, undecided or not settled in the
+//! [`WORK`] units a pair gets, the edge may cross the rib: the end is trimmed as before, and the
+//! blend owes that answer (`CrossingUndecided`).
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
-use scx_num::budget::{Budget, Stop};
+use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -60,6 +61,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
 
+use crate::apart::Open;
 use crate::chain::read;
 use crate::geom::{bounds, exact_net, padded, padded_in_period};
 use crate::{
@@ -72,7 +74,7 @@ use crate::{
 const WORK: u64 = 2048;
 
 /// The first end of `faces` (the blend faces of each chain of `plan`) whose section does not
-/// lie on its end face.
+/// lie on its end face, and whether a crossing asked on the way was left undecided.
 ///
 /// # Errors
 ///
@@ -86,7 +88,8 @@ pub(crate) fn overflow(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Overflow>, InsertError> {
+) -> Result<(Option<Overflow>, bool), InsertError> {
+    let mut undecided = false;
     for (chain, (planned, faces)) in plan.chains().iter().zip(faces).enumerate() {
         for blend in faces {
             for (k, end) in blend.ends().iter().enumerate() {
@@ -142,7 +145,7 @@ pub(crate) fn overflow(
                         .copied()
                         .flatten()
                         .and_then(|tb| body.vertex(tb.far))
-                        .map(scx_brep::Vertex::point);
+                        .map(Vertex::point);
                     let Some(mut at) = At::new(body, blend, rib, along, v.point(), reach, res)
                     else {
                         continue;
@@ -153,18 +156,20 @@ pub(crate) fn overflow(
                         || (planned.bend() == Bend::Convex
                             && at.cut_off(face, vertex, budget, stop)?)
                     {
-                        return Ok(Some(Overflow::End {
+                        let end = Overflow::End {
                             chain,
                             vertex,
                             face: id,
                             met,
-                        }));
+                        };
+                        return Ok((Some(end), undecided));
                     }
+                    undecided |= at.undecided;
                 }
             }
         }
     }
-    Ok(None)
+    Ok((None, undecided))
 }
 
 /// The end of a round on a ledge ([`crate::free_cap::ledge_plane`]) that no free cap closes: the
@@ -230,7 +235,7 @@ fn climbs_out(
     );
     let (true, Some(far), Some(m)) = (
         line,
-        body.vertex(w).map(scx_brep::Vertex::point),
+        body.vertex(w).map(Vertex::point),
         end_plane(body, e, w),
     ) else {
         return false;
@@ -313,7 +318,7 @@ fn beside<'a>(
 }
 
 /// Whether `edge` is a seam of the end face `face` (module docs, **Not asked**).
-fn seam_of(edge: Edge<'_>, face: scx_brep::FaceId) -> bool {
+fn seam_of(edge: Edge<'_>, face: FaceId) -> bool {
     edge.fins().len() == 2 && edge.fins().all(|f| f.face == face)
 }
 
@@ -350,6 +355,8 @@ struct At<'a> {
     on_blend: Extent2d,
     /// The end's vertex, which the blend cuts off.
     vertex: Point3,
+    /// Whether a crossing was left undecided.
+    undecided: bool,
     reach: f64,
     res: Resolution,
 }
@@ -393,6 +400,7 @@ impl<'a> At<'a> {
             along,
             on_blend,
             vertex,
+            undecided: false,
             reach,
             res,
         })
@@ -404,7 +412,7 @@ impl<'a> At<'a> {
     /// point, #3062): that crossing is the end's own, wherever along the edge a grazing round
     /// reads it, and only its others are asked.
     fn leaves(
-        &self,
+        &mut self,
         near: Vec<Edge<'_>>,
         shared: &[EdgeId],
         budget: &mut Budget,
@@ -425,7 +433,7 @@ impl<'a> At<'a> {
     /// Whether a loop of the planar end face other than the vertex's lies in the corner the
     /// rib cuts off. [`At::leaves`] has found none that meets the rib.
     fn cut_off(
-        &self,
+        &mut self,
         face: Face<'_>,
         vertex: VertexId,
         budget: &mut Budget,
@@ -504,22 +512,28 @@ impl<'a> At<'a> {
 
     /// Whether `curve` over `interval`, on the end face's surface, meets the rib between its
     /// ends, its crossing nearest the rib's ends left out where `own` ([`At::leaves`]). A
-    /// crossing not settled answers no (module docs).
+    /// crossing not settled answers no, and is noted (module docs).
     fn meets(
-        &self,
+        &mut self,
         curve: &Curve,
         interval: &Extent1d,
         own: bool,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, InsertError> {
+        let capped = budget.remaining() >= WORK;
         let mut share = Budget::new(WORK.min(budget.remaining()));
         let met = self.meets_within(curve, interval, own, &mut share, stop);
         budget.charge(share.used())?;
         match met {
             Ok(met) => Ok(met),
             Err(Unsettled::Stopped) => Err(InsertError::Stopped),
-            Err(Unsettled::Crossing) => Ok(false),
+            // the caller's budget ran out, not the pair's own units
+            Err(Unsettled::Spent(x)) if !capped => Err(InsertError::Exhausted(x)),
+            Err(Unsettled::Spent(_) | Unsettled::Crossing) => {
+                self.undecided = true;
+                Ok(false)
+            }
         }
     }
 
@@ -592,7 +606,7 @@ impl<'a> At<'a> {
         share: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, Unsettled> {
-        let at = crate::apart::crossings(
+        let at = match crate::apart::crossings(
             curve,
             interval,
             &self.surface,
@@ -601,8 +615,12 @@ impl<'a> At<'a> {
             self.res,
             share,
             stop,
-        )
-        .map_err(|_| Unsettled::Stopped)?;
+        ) {
+            Ok(at) => at,
+            // the contact stands: met
+            Err(Open::Undecided) => return Ok(true),
+            Err(Open::Stopped) => return Err(Unsettled::Stopped),
+        };
         let none = at.is_empty();
         for (_, p) in at {
             if self.inside(p, share, stop)? {
@@ -648,6 +666,8 @@ fn near(
 /// A crossing that gave no answer.
 enum Unsettled {
     Crossing,
+    /// The units given ran out.
+    Spent(Exhausted),
     Stopped,
 }
 
@@ -655,6 +675,7 @@ impl From<SurfaceError> for Unsettled {
     fn from(e: SurfaceError) -> Self {
         match e {
             SurfaceError::Stopped => Self::Stopped,
+            SurfaceError::Exhausted(x) => Self::Spent(x),
             _ => Self::Crossing,
         }
     }
@@ -664,6 +685,7 @@ impl From<CurveError> for Unsettled {
     fn from(e: CurveError) -> Self {
         match e {
             CurveError::Stopped => Self::Stopped,
+            CurveError::Exhausted(x) => Self::Spent(x),
             _ => Self::Crossing,
         }
     }

@@ -168192,3 +168192,31 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - A rim's round (a ring) is not taken: it comes off with its holes in it (`mouths`), as before.
 - Left: a slot across the whole round, both lines and all, does not fill (its round is two faces and the closure would have to join them): moves that need it refuse and name the slot. A notch cut in from the bend's end is no hole and is not
   read: beside one the round is still not seen and the face moves alone, wrong, as before this row.
+
+### PF9162 as built (12-25, PR #542 by jyviko)
+
+**A line leaving a skew wall at its corner is met there.** Two lofts sharing a section, one low and flared, were refused as "NURBS geometry is not intersected yet": the foot's Krawczyk image counted the step along the curve in both equations, and
+where the wall's directions are far from square the box never closed. The step stands once now, after the preconditioner, met with the image before.
+
+- With the walls joined, curves reached two places read wrongly before. A curve through the surface at a slight angle just past a side is one contact, not an overlap, where no piece of it turns and it is proved beyond the tolerance on
+  opposite sides at its two ends. A piece past a seam the surface goes on across is the next part's.
+- **These three rules are used only where the face's box is one patch of the net** (`one_patch`, narrowed in review). Over several patches the pieces on the two sides of a crease do not add up to one passage, and the tighter foot box alone
+  changed which pieces a side keeps: ten answers beside creases and a jump in the net were wrong that had not been, one an overlap from 61 tolerances off the face. The count is a conservative start, not a proof; a wider rule has to show that
+  the next patch continues this one (PF9474).
+- That a curve goes through is not asked of one that may turn a right angle or more over its range (`may_fold`): each passage is told as a point, and a second point within the tolerance is taken for the same place (`dedup`, PF9667), so S-curves a
+  few tolerances long lost one of their two or three contacts.
+- Added at landing: **a face that ends at its surface's seam has a side there** (`joined_seams`). It was read as if the surface went on, so a contact within the tolerance of that side was dropped unread and an overlap along another side ran on past
+  it. A box cut at the seam keeps it as a seam. A curve leaves by the side it crosses, not by one it runs along. A crossing told by the sign of the distance alone is kept only where the
+  curve is proved near the surface (2e4 from the origin some stood 30 tolerances off).
+- 16,725 lines and curves beside sides, seams, creases and poles, judged by distance alone: contacts missed 334 to 52, hits off the face 14 to 13, overlaps too long 518 to 147, for 11% fewer search steps. None is wrong now that was not before;
+  49 that were right are undecided, 111 the other way. 146 of the 147 are on creased shapes, as before. Of 2,475 curves bent tighter than the tolerance, 69 are cured and one newly loses a crossing 0.8
+  tolerances from the touch it is told at (a torus quarter that ends at both seams).
+- 21,504 lines meeting a skew wall twice, 1.7e-9 to 1.7e-3 apart: 7,674 answered before, 21,100 now, no contact lost.
+- **No reader goes on silently past a search left undecided.** Refused by name: whether an end face's surface holds the other's side edge (`plan_hold_undecided`, `geom_hold_undecided`; yes for an edge of the face itself, no where a point of the
+  edge stands off the surface), the end faces' edge touching the round (`geom_crossing`), and in a replaced face a vertex placed at a touch while another candidate is undecided (`ReplaceUnsupported::Undecided`). Two go on as before and owe the
+  answer, `CrossingUndecided` (78), as right bodies are built that way: whether an edge of the end face crosses the blend's end (its own cap of 2048 units the same), and whether an edge of a moved face closes on the way. The follow-up is PF9768.
+- A face replacement settles its debts on its own result; before, `move_faces` lost them (the retries' one level up: PF9791).
+- pin: builds all six pairs of the author's lofts with the closed-form volumes; so does scx now.
+- Left: two lines of radius 1 a tenth of a tolerance past a rim are told as overlaps, as before; a touch 2e4 from the origin may be told as several overlaps; a piece beside a side is kept across a crease (PF9474), a seam that is itself a crease is read as smooth (PF9475), a Tangent hit is told without a proof that the curve is near (PF9476).
+- sampled: none. retries: none. slow-downs: a second image per foot box, 72 unchanged tests of nurbs_hits +0.7% instructions in all, before the narrowing.
+- Tests: scx-make `loft_on_flared_loft`, scx-surface `nurbs_hits`.

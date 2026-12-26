@@ -449,13 +449,19 @@ fn intersect_core(
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let Some(parts) = seam_parts(n, se) else {
-        return intersect_in(c, ce, s, n, se, tol, fine, ranged, budget, stop);
+        let whole = [false; 2];
+        return intersect_in(c, ce, s, n, (se, whole), tol, fine, ranged, budget, stop);
     };
+    // the directions `se` is cut in at a seam: the surface past that side is the next part's
+    let cut = parts.first().map_or([false; 2], |a| {
+        let other = |x: fn(&Extent2d) -> f64| parts.iter().any(|p| x(p) != x(a));
+        [other(|p| p.min().x), other(|p| p.min().y)]
+    });
     let back = |uv: Point2| seam_home(n, se, uv);
     let mut found: Vec<(usize, CurveSurfaceHit)> = Vec::new();
     let mut any_ranged = false;
     for (k, part) in parts.iter().enumerate() {
-        let (hits, r) = intersect_in(c, ce, s, n, part, tol, fine, ranged, budget, stop)?;
+        let (hits, r) = intersect_in(c, ce, s, n, (part, cut), tol, fine, ranged, budget, stop)?;
         any_ranged |= r;
         found.extend(hits.into_iter().map(|h| match h {
             CurveSurfaceHit::Point {
@@ -558,14 +564,15 @@ pub(crate) fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Exten
     )
 }
 
-/// [`intersect_core`] over a box `se` that needs no taking into the domain.
+/// [`intersect_core`] over a box `se` that needs no taking into the domain; `cut` is the
+/// directions it is a part in, cut from a larger box at a seam.
 #[allow(clippy::too_many_arguments)]
 fn intersect_in(
     c: &Curve,
     ce: &Extent1d,
     s: &Surface,
     n: &NurbsSurface<3>,
-    se: &Extent2d,
+    (se, cut): (&Extent2d, [bool; 2]),
     tol: f64,
     fine: f64,
     ranged: Option<Ranged<'_, '_, '_, '_>>,
@@ -598,7 +605,7 @@ fn intersect_in(
     let sides = rim::along_straight_side(c, ce, n, &clip, tol, &mut work)?;
     let along: Vec<Extent1d> = sides.iter().map(|a| a.t).collect();
     if along.is_empty() {
-        return searched(c, ce, s, n, clip, tol, fine, ranged, budget, stop);
+        return searched(c, ce, s, n, (clip, cut), tol, fine, ranged, budget, stop);
     }
     // perf: the stretches along a straight side take no search; the rest of `ce` is searched
     // as before, in up to one more piece than it was.
@@ -618,7 +625,7 @@ fn intersect_in(
         let to = piece.map_or_else(|| ce.max(), |t| t.min());
         let (lo, hi) = (from.max(first), to.min(last));
         if let Some(rest) = Extent1d::new(lo, hi).filter(|r| r.length() > 0.0) {
-            hits.extend(searched(c, &rest, s, n, clip, tol, fine, ranged, budget, stop)?.0);
+            hits.extend(searched(c, &rest, s, n, (clip, cut), tol, fine, ranged, budget, stop)?.0);
         }
         if let Some(t) = piece {
             from = t.max();
@@ -670,7 +677,7 @@ fn searched(
     ce: &Extent1d,
     s: &Surface,
     n: &NurbsSurface<3>,
-    clip: Extent2d,
+    (clip, cut): (Extent2d, [bool; 2]),
     tol: f64,
     fine: f64,
     ranged: Option<Ranged<'_, '_, '_, '_>>,
@@ -683,6 +690,7 @@ fn searched(
     let Some(mut search) = Search::new(c, ce, n, &hulls, clip, tol, stop) else {
         return Ok((Vec::new(), false));
     };
+    search.joined = joined_seams(n, search.seams, search.clip, cut);
     search.floor = FLOOR_TOLS * fine.min(tol);
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
@@ -1454,7 +1462,7 @@ fn place_in((lo, hi): (f64, f64), wraps: bool, t: f64) -> Option<f64> {
 const STRIP_BOXES: usize = 64;
 
 /// The least sine at which a curve crosses a side of the surface rather than runs along it
-/// ([`Search::crosses_side`]): the pin's `COINCIDENT_TANGENT_SINE`, below which an edge runs in
+/// ([`Search::crossed_sides`]): the pin's `COINCIDENT_TANGENT_SINE`, below which an edge runs in
 /// the face, not across, as the join has it.
 const LEAST_LEAVING: f64 = 0.017;
 
@@ -1660,6 +1668,8 @@ struct Search<'a> {
     /// direction ([`seam_periods`]): a foot at one end of the domain is the same point at the
     /// other.
     seams: [Option<f64>; 2],
+    /// Those of [`Self::seams`] the extent goes on across ([`joined_seams`]).
+    joined: [Option<f64>; 2],
     roots: Vec<Root>,
     stretches: Vec<Stretch>,
     pending: Vec<Pending>,
@@ -1732,6 +1742,8 @@ impl<'a> Search<'a> {
                 Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
             }
         };
+        let seams = seam_periods(n);
+        let joined = joined_seams(n, seams, clip_ivl, [false; 2]);
         Some(Self {
             c,
             ce: *ce,
@@ -1752,7 +1764,8 @@ impl<'a> Search<'a> {
             curve_box,
             pieces,
             poles: poles(n),
-            seams: seam_periods(n),
+            seams,
+            joined,
             roots: Vec::new(),
             stretches: Vec::new(),
             pending: Vec::new(),
@@ -2274,13 +2287,42 @@ impl<'a> Search<'a> {
         self.images.get_or(key, || self.foot_image_new(job, y, ts))
     }
 
+    /// Whether the extent is one patch's (its slivers merged). Three rules are used only there: the
+    /// second image of [`Self::foot_image_new`], [`Self::past_joint`] and [`goes_through`]. Each is
+    /// read from one patch's pieces, and where the surface creases between two patches the pieces
+    /// of both sides do not add up to it: opposite signs at a run's two ends, with no piece
+    /// turning, are no single passage through a crease, and a tighter foot box changes which
+    /// pieces a side keeps (overlaps told 60 tolerances off the face, contacts missed).
+    ///
+    /// The count is a conservative start, not a proof: it shuts out smooth joints with the
+    /// creased ones. A wider rule has to show that the next patch continues this one.
+    fn one_patch(&self) -> bool {
+        self.patches.jobs.len() == 1
+    }
+
+    /// Whether two tangents of the curve over its whole range may be a right angle or more apart. Such a
+    /// curve can come back to the surface beside the place it went through, and a passage is told as
+    /// a point: [`dedup`] takes a second point within the tolerance for the same place, where it
+    /// keeps an overlap apart. So [`goes_through`] is not asked of it (PF9162: S-curves three
+    /// tolerances long lost one of their two or three contacts).
+    // perf: one enclosure of the curve's derivative for each run that goes through
+    fn may_fold(&self) -> bool {
+        let whole = Ivl::new(self.ce.min(), self.ce.max());
+        let (_, dc) = self.curve(whole, self.origin(whole.mid()));
+        let apart = dot(dc, dc).lo;
+        apart.is_nan() || apart <= 0.0
+    }
+
     /// [`Search::foot_image`], taken afresh: the operator with `G` over `ts` met with the one
     /// in which `t - tm` stands once, `K_0 + (P (C' . S_u, C' . S_v)) (ts - tm)` for the
     /// preconditioner `P` and `K_0` the operator at `tm`. Both hold `K` at each `t`. Where
     /// `S_u` and `S_v` are far from square the rows of `P` nearly cancel, and with `t - tm` in
     /// each row of `G` a curve along `S_u` widens the image along `S_v` by a multiple of its own
     /// step however small the box is (a line leaving a loft wall's corner along the section,
-    /// the wall's rulings at 35 degrees to it).
+    /// the wall's rulings at 35 degrees to it). Over several patches the first alone
+    /// ([`Self::one_patch`]).
+    // perf: a second image per foot box, from what the first has read (the nurbs_hits tests +0.7%
+    // instructions with the rest of PF9162)
     fn foot_image_new(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
@@ -2289,6 +2331,9 @@ impl<'a> Search<'a> {
         let (_, cols) = self.foot_system(job, y, ts, o)?;
         let (cx, _) = contraction(&c, &rows(&cols));
         let [ku, kv] = k_operator(&m, &c, &at.g, &cx, &y);
+        if !self.one_patch() {
+            return Some([ku, kv]);
+        }
         let [mu, mv] = k_operator(&m, &c, &at.at, &cx, &y);
         let [ru, rv] = at.slope;
         let [su, sv] = c.map(|[a, b]| ru * Ivl::from(a) + rv * Ivl::from(b));
@@ -3455,10 +3500,11 @@ impl<'a> Search<'a> {
             // side's patch reads it wherever it reaches the patch's own part of the side.
             let on = self.on_clip(job, job.clip);
             let clear = !meets(&k, &job.clip) && !within(&k, &on);
-            // Wholly past a side the surface goes on across, the box is another patch's however
-            // far it reaches past the extent beside that: its reach there is that patch's to read.
+            // Wholly past a seam the surface goes on across, the box is the part's beyond it,
+            // however far it reaches past the extent beside that: its reach there is that part's
+            // to read. Over several patches this is not asked ([`Self::one_patch`]).
             let out = clear
-                && !self.past_joint(job, &k, &on)
+                && !(self.one_patch() && self.past_joint(&k, &on))
                 && self.past_side(&k, &self.on_clip(job, self.clip));
             let beyond = clear && (out || !meets(&k, &on));
             // Across a crease the patch goes on past its own part of the side while the face turns
@@ -3813,7 +3859,7 @@ impl<'a> Search<'a> {
             else {
                 return false;
             };
-            let seam = self.seams.get(a).copied().flatten().is_some();
+            let seam = self.joined.get(a).copied().flatten().is_some();
             let near = |side: f64| x.lo >= side - r && x.hi <= side + r;
             (near(c.lo) && !(seam && c.lo <= e.min())) || (near(c.hi) && !(seam && c.hi >= e.max()))
         })
@@ -4082,7 +4128,7 @@ impl<'a> Search<'a> {
             };
             Ivl::new(lo, hi)
         };
-        let ([ku, kv], [eu, ev], [mu, mv]) = (k, ends, self.seams);
+        let ([ku, kv], [eu, ev], [mu, mv]) = (k, ends, self.joined);
         let clip = [open(cu, ku, eu, mu), open(cv, kv, ev, mv)];
         let [cu, cv] = clip;
         let o = self.origin(tm);
@@ -4245,7 +4291,7 @@ impl<'a> Search<'a> {
                     shut(c.lo <= e.min()).then(|| (-1.0, x - Ivl::from(c.lo))),
                 ]
             };
-            let [seam_u, seam_v] = self.seams;
+            let [seam_u, seam_v] = self.joined;
             for (pu, a) in sides(ku, cu, eu, seam_u).into_iter().flatten() {
                 for (pv, b) in sides(kv, cv, ev, seam_v).into_iter().flatten() {
                     let past = (gu == pu && du.lo > 0.0) || (gv == pv && dv.lo > 0.0);
@@ -4490,6 +4536,19 @@ impl<'a> Search<'a> {
         let tc = 0.5 * (lo + hi);
         let [u, v] = uv;
         if meets(&[Ivl::from(u), Ivl::from(v)], &job.clip) {
+            // `delta` holding 0 at `tc`, or at an end the halving ran to, says no more than its
+            // own width does: 2e4 from the origin it was 3e-5 wide where the curve passes 30
+            // tolerances off (PF9162). A crossing is a place the curve is proved near the
+            // surface, continued past a side where the foot is there.
+            // perf: one point of each for a crossing Krawczyk's test on `F` does not prove
+            let o = self.origin(tc);
+            let (at, _) = self.curve(Ivl::from(tc), o);
+            let near = self
+                .surface::<0>(job, [u, v].map(Ivl::from), o)
+                .is_some_and(|s| length(sub(s.point(), at)) <= end_reach(self.tol));
+            if !near {
+                return Err(Halt::Undecided(tc));
+            }
             self.roots.push(Root {
                 t: tc,
                 uv: Point2::new(u, v),
@@ -4672,7 +4731,7 @@ impl<'a> Search<'a> {
                 || (s_lo.is_some()
                     && s_hi.is_some()
                     && !self.only_a_crossing(run, &roots, inside)
-                    && !goes_through(run))
+                    && !(self.one_patch() && goes_through(run) && !self.may_fold()))
             {
                 let (a, b) = if whole {
                     (lo_end, hi_end)
@@ -4772,7 +4831,7 @@ impl<'a> Search<'a> {
     /// A curve that crosses the side at an angle is within `tol` of it for longer than `tol`: at
     /// 41 degrees over 1.5 of them, and from one to 1.5 it is out of the end's coincidence with
     /// its feet not yet the side's coincidence past it. A run that crosses the side
-    /// ([`Self::crosses_side`]) needs its feet past the side itself (row PF8250: a cutter's edge
+    /// ([`Self::crossed_sides`]) needs its feet past the side itself (row PF8250: a cutter's edge
     /// leaving the contact line of a round over the flat top the round is tangent to was
     /// an overlap 1.5 tolerances long, a piece of the union with no point at its other end).
     // perf: only for a run reaching the curve's end with feet past the extent at its
@@ -4786,7 +4845,18 @@ impl<'a> Search<'a> {
     ) -> Result<bool, Halt> {
         let p = self.c.point_over(Ivl::from(end));
         let p = [p.x, p.y, p.z];
-        let crosses = self.crosses_side(run, end);
+        let crossed = self.crossed_sides(run, end);
+        let crosses = crossed.contains(&true);
+        // Past the side crossed, where one is: a curve along another side's line, a rounding or
+        // a tenth of `tol` outside it, has not left there (PF9162).
+        let past = |[ku, kv]: [Ivl; 2], band: &[Ivl; 2]| {
+            let ([cu, cv], [au, av]) = (self.clip, crossed);
+            let k = [
+                if au || !crosses { ku } else { cu },
+                if av || !crosses { kv } else { cv },
+            ];
+            self.past_wholly(&k, band)
+        };
         for s in run {
             let Some((j, y)) = s.foot else {
                 return Ok(false);
@@ -4798,7 +4868,7 @@ impl<'a> Search<'a> {
             // A piece's own proof needs its foot strictly inside the box, and at the stretch's
             // ends it lies on `y`'s side, however short the piece (row PF8250): `y` with room.
             let (band, y) = if crosses {
-                if self.past_wholly(&y, &self.clip) {
+                if past(y, &self.clip) {
                     continue;
                 }
                 (self.clip, grow(&y))
@@ -4812,10 +4882,7 @@ impl<'a> Search<'a> {
                 if self.within_tol([b.x, b.y, b.z], p) {
                     continue;
                 }
-                if self
-                    .foot_tight(job, y, t)
-                    .is_some_and(|k| self.past_wholly(&k, &band))
-                {
+                if self.foot_tight(job, y, t).is_some_and(|k| past(k, &band)) {
                     continue;
                 }
                 match halves(t) {
@@ -4830,14 +4897,14 @@ impl<'a> Search<'a> {
         Ok(true)
     }
 
-    /// Whether a run from the curve's end at `end` crosses a side of the extent its far feet lie
-    /// past: its chord makes [`LEAST_LEAVING`] or more with the side's line, read in the surface's
+    /// The directions in which a run from the curve's end at `end` crosses a side of the extent its
+    /// far feet lie past: its chord makes [`LEAST_LEAVING`] or more with the side's line, read in the surface's
     /// tangent plane there. One that goes off the surface beside the side, along it, does not. In
     /// floating point: it picks how far past the side the feet are to be proved, no more.
-    fn crosses_side(&self, run: &[Stretch], end: f64) -> bool {
+    fn crossed_sides(&self, run: &[Stretch], end: f64) -> [bool; 2] {
         let far = |s: &Stretch| (s.lo - end).abs().max((s.hi - end).abs());
         let Some(s) = run.iter().max_by(|a, b| far(a).total_cmp(&far(b))) else {
-            return false;
+            return [false; 2];
         };
         let t = if (s.hi - end).abs() >= (s.lo - end).abs() {
             s.hi
@@ -4848,11 +4915,11 @@ impl<'a> Search<'a> {
             s.foot,
             self.n.jet::<1>([s.uv.x, s.uv.y], [Approach::Above; 2]),
         ) else {
-            return false;
+            return [false; 2];
         };
         let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
         let (Some(su), Some(sv)) = (p(1, 0), p(0, 1)) else {
-            return false;
+            return [false; 2];
         };
         let (n, d) = (su.cross(sv), self.c.point(t) - self.c.point(end));
         let across = |side: Vec3| {
@@ -4860,8 +4927,10 @@ impl<'a> Search<'a> {
             d.dot(b).abs() >= LEAST_LEAVING * d.length() * b.length() && b.length() > 0.0
         };
         let [cu, cv] = self.clip;
-        (self.past_wholly(&[yu, cv], &self.clip) && across(sv))
-            || (self.past_wholly(&[cu, yv], &self.clip) && across(su))
+        [
+            self.past_wholly(&[yu, cv], &self.clip) && across(sv),
+            self.past_wholly(&[cu, yv], &self.clip) && across(su),
+        ]
     }
 
     /// The uv of the curve's end `t`'s foot on the extent, for a run [`Self::leaves_from_end`]
@@ -5082,7 +5151,7 @@ impl<'a> Search<'a> {
             else {
                 return false;
             };
-            let seam = self.seams.get(a).copied().flatten().is_some();
+            let seam = self.joined.get(a).copied().flatten().is_some();
             (x.hi < g.lo && !(seam && c.lo <= e.min()))
                 || (x.lo > g.hi && !(seam && c.hi >= e.max()))
         })
@@ -5101,30 +5170,25 @@ impl<'a> Search<'a> {
             else {
                 return false;
             };
-            let seam = self.seams.get(a).copied().flatten().is_some();
+            let seam = self.joined.get(a).copied().flatten().is_some();
             (x.lo < g.lo && !(seam && c.lo <= e.min()))
                 || (x.hi > g.hi && !(seam && c.hi >= e.max()))
         })
     }
 
-    /// Whether the feet `k` lie wholly past a side of `grown` (`job`'s clip with its
-    /// coincidence) that the surface goes on across: one inside the extent, or a seam.
-    fn past_joint(&self, job: &Job, k: &[Ivl; 2], grown: &[Ivl; 2]) -> bool {
+    /// Whether the feet `k` lie wholly past a side of `grown` (the one patch's clip with its
+    /// coincidence) that is a seam the surface goes on across.
+    fn past_joint(&self, k: &[Ivl; 2], grown: &[Ivl; 2]) -> bool {
         let d = self.n.domain();
         let ends = [d.x_interval(), d.y_interval()];
         (0..2).any(|a| {
-            let (Some(x), Some(g), Some(p), Some(c), Some(e)) = (
-                k.get(a),
-                grown.get(a),
-                job.clip.get(a),
-                self.clip.get(a),
-                ends.get(a),
-            ) else {
+            let (Some(x), Some(g), Some(c), Some(e)) =
+                (k.get(a), grown.get(a), self.clip.get(a), ends.get(a))
+            else {
                 return false;
             };
-            let seam = self.seams.get(a).copied().flatten().is_some();
-            (x.hi < g.lo && (p.lo > c.lo || (seam && c.lo <= e.min())))
-                || (x.lo > g.hi && (p.hi < c.hi || (seam && c.hi >= e.max())))
+            self.joined.get(a).copied().flatten().is_some()
+                && (x.hi < g.lo && c.lo <= e.min() || x.lo > g.hi && c.hi >= e.max())
         })
     }
 
@@ -5544,6 +5608,26 @@ fn seam_periods(n: &NurbsSurface<3>) -> [Option<f64>; 2] {
             };
         (clamped && closed).then(|| span.max() - span.min())
     })
+}
+
+/// Those of `seams` across which the face goes on: `clip` holds the whole turn, or is a part of a
+/// box cut at the seam (`cut`), the surface past it the next part's. Elsewhere no patch reads
+/// the surface across the seam, and an extent that ends there has a side as at any other line: a
+/// curve past it is read by its distance to the side (PF9162: it was dropped unread, a contact
+/// within the tolerance of the seam lost, and an overlap along another side ran on past it).
+fn joined_seams(
+    n: &NurbsSurface<3>,
+    seams: [Option<f64>; 2],
+    clip: [Ivl; 2],
+    cut: [bool; 2],
+) -> [Option<f64>; 2] {
+    let d = n.domain();
+    let ([su, sv], [cu, cv], [au, av]) = (seams, clip, cut);
+    let on = |c: Ivl, e: Extent1d, cut: bool| cut || (c.lo <= e.min() && c.hi >= e.max());
+    [
+        su.filter(|_| on(cu, d.x_interval(), au)),
+        sv.filter(|_| on(cv, d.y_interval(), av)),
+    ]
 }
 
 impl Search<'_> {

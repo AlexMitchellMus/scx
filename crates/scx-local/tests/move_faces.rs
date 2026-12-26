@@ -55,6 +55,13 @@ fn mv(b: &Brep, faces: &[FaceId], by: Motion) -> Result<Done<Moved>, LocalError>
 }
 
 /// Moves, then holds the result to the check, its volume and a second run's bytes.
+/// Whether `body` owes the answer of a search left undecided, `CrossingUndecided`.
+fn owes_a_crossing(body: &Brep) -> bool {
+    let owed = scx_num::cert::Owed::CrossingUndecided;
+    let owing = scx_num::cert::Basis::Sampled { owed };
+    body.noted().contains(&owing)
+}
+
 fn moved(b: &Brep, faces: &[FaceId], by: Motion, want: f64) -> Done<Moved> {
     let done = mv(b, faces, by).unwrap();
     close(vol(&done.body), want);
@@ -1739,11 +1746,44 @@ fn a_sparse_crossing_still_proves_the_shifted_flat_on_a_nurbs_wall() {
     for distance in [1.49, 1.499] {
         let expected = cut_rod(17., -9.5 - distance);
         let result = moved(&part, &[flat], Motion::Offset(mm(distance)), vol(&expected));
+        // whether an edge closes on the way is not decided (PF9162), and nothing else is open
+        assert!(owes_a_crossing(&result.body));
+        assert_eq!(result.body.noted().len(), 1, "{:?}", result.body.noted());
         assert_eq!(result.changes.faces.kept(flat).len(), 1);
         assert_eq!(result.body.faces().len(), expected.faces().len());
         assert_eq!(result.body.edges().len(), expected.edges().len());
         assert_eq!(result.body.vertices().len(), expected.vertices().len());
     }
+}
+
+/// A replacement settles what it owes on its own result, inside the move. A caller that settles
+/// the notes since its own start again, as an operation about this one does, adds nothing: the
+/// debt is on the body once and warned of once.
+#[test]
+fn a_debt_of_the_replacement_is_settled_once() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::{Basis, Owed};
+
+    let (part, flat) = far_rod_on_nets(17., 0.23, Vec3::ZERO);
+    let (d, mut scratch, stop) = (doc(), Scratch::new(), Stop::new());
+    let settings = Settings::new();
+    let mark = scratch.owed_mark();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let mut done = move_faces(&part, &[flat], Motion::Offset(mm(1.49)), &mut cx).unwrap();
+    let owed = Owed::CrossingUndecided;
+    let count = |done: &Done<Moved>| {
+        let noted = done.body.noted().iter();
+        let warned = done.report.warnings.iter();
+        (
+            noted.filter(|n| **n == Basis::Sampled { owed }).count(),
+            warned
+                .filter(|w| w.kind == WarningKind::Sampled { owed })
+                .count(),
+        )
+    };
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
+    done.settle(&mut scratch, mark);
+    assert_eq!(count(&done), (1, 1), "{:?}", done.report.warnings);
 }
 
 /// The same crossing on walls up to a hundred times longer, at home and far out, in both
@@ -1767,6 +1807,10 @@ fn a_long_net_wall_proves_the_shifted_flat_as_a_short_one_does() {
                     let done = move_faces(&part, &[flat], by, &mut cx)
                         .unwrap_or_else(|e| panic!("{len} {distance} {proofs:?}: {e:?}"));
                     close(vol(&done.body), vol(&expected));
+                    assert!(owes_a_crossing(&done.body));
+                    if proofs == Proofs::Prove {
+                        assert_eq!(done.body.noted().len(), 1, "{:?}", done.body.noted());
+                    }
                     assert_eq!(class(&done.body), Class::Solid);
                     assert_eq!(done.body.faces().len(), expected.faces().len());
                     assert_eq!(done.body.edges().len(), expected.edges().len());

@@ -77,6 +77,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::piece_bounds::enclosed_piece;
@@ -2578,13 +2579,14 @@ pub(crate) fn on_end_plane(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> 
 /// nothing says which one ends the round.
 ///
 /// The check is [`curve_on_surface`] over the face's uv box grown to the feet of the edge's
-/// ends, so it reaches the surface past the face: an exact answer (proved, or every event
-/// isolated near), not a sampled one. A check that fails (a defect in the isolation) answers no
-/// hold: the free cap's end, as before.
+/// ends, so it reaches the surface past the face (an edge of the face itself is held, unasked): an exact answer (proved, or every event
+/// isolated near), not a sampled one. A check left undecided answers no hold where a point
+/// of the edge stands off the surface ([`stands_off`]), and is refused where none does; one that
+/// fails otherwise (a defect in the isolation) answers no hold: the free cap's end, as before.
 ///
 /// # Errors
 ///
-/// [`PlanError::Exhausted`] and [`PlanError::Stopped`].
+/// [`PlanError::HoldUndecided`], [`PlanError::Exhausted`] and [`PlanError::Stopped`].
 fn holding_end_face(
     body: &Brep,
     others: &[EdgeId],
@@ -2690,6 +2692,10 @@ fn holds_side(
     let (Some(face), Some(side)) = (body.face(f), side_edge_of(body, others, supports, g)) else {
         return Ok(false);
     };
+    // an edge of the face itself (the two end faces are one, about a seam) lies on it
+    if side.fins().any(|fin| fin.face == f) {
+        return Ok(true);
+    }
     let s = face.surface();
     let (EdgeShape::Curve { curve, interval }, Some(uv_box)) = (side.shape(), face.uv_box()) else {
         return Ok(false);
@@ -2711,8 +2717,44 @@ fn holds_side(
         Ok(OnSurface::Proved(_) | OnSurface::Isolated(_)) => Ok(true),
         Err(SurfaceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
         Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+        Err(SurfaceError::Undecided { .. }) => {
+            match stands_off((curve, interval), s, body.resolution(), budget, stop) {
+                Ok(true) => Ok(false),
+                Err(SurfaceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => Err(PlanError::Stopped),
+                Ok(false) | Err(_) => Err(PlanError::HoldUndecided {
+                    face: f,
+                    edge: side.id(),
+                }),
+            }
+        }
         Ok(_) | Err(_) => Ok(false),
     }
+}
+
+/// Whether one of nine points of `curve` over `interval`, its ends among them, is farther from the
+/// surface `s` than the approximation tolerance: `s` then does not hold the whole of it. `false`
+/// proves nothing. Asked where [`curve_on_surface`] is undecided.
+///
+/// # Errors
+///
+/// As [`Surface::invert`].
+pub(crate) fn stands_off(
+    (curve, interval): (&Curve, &Extent1d),
+    s: &Surface,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let (lo, hi) = (interval.min(), interval.max());
+    for i in 0..=8_u32 {
+        let p = curve.point(lo + (hi - lo) * f64::from(i) / 8.0);
+        let foot = s.invert(p, None, None, budget, stop)?.into_foot();
+        if foot.distance > res.approx().mm() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// How a round ends at two plane end faces.

@@ -33,6 +33,13 @@
 //! - a second contact along a skew wall's side, the feet past it, is found or undecided;
 //! - a tube's ring past the seam a face ends at meets it at the seam alone; a line through a
 //!   round wall beside its rim meets it once, and one within the tolerance to its ends overlaps;
+//! - a face that ends at its surface's seam has a side there: a line beside it touches it, one
+//!   along it overlaps it to the face's end, and where the face goes on past the seam both cross;
+//! - two contacts down to 1e-9 apart on a skew wall are both told, and every hit is on the wall;
+//! - an S-curve three passages of which lie within the tolerance of each other past a side is
+//!   told at each (PF9162);
+//! - where patches meet at a crease beside a side, no overlap runs on off the face, and a contact
+//!   beside a jump in a tube's net is found or undecided (PF9162);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -3785,6 +3792,340 @@ fn a_line_within_the_tolerance_of_a_rim_to_both_its_ends_overlaps_it() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// A face that is the quarter of a tube from its seam on, the rest of the turn left out, has a
+/// side at the seam as at any other line. A line through the tube's wall half a tolerance
+/// outside that side touches it once (it was passed over: the surface goes on there, but no part
+/// of the face reads it), one past the tolerance does not meet it, and over the whole turn, or a
+/// box that runs on past the seam, both lines cross the wall.
+#[test]
+fn a_line_beside_the_seam_a_face_ends_at_touches_it() {
+    use scx_nurbs_surface::ParamAxis;
+    let (tube, _) = flared_tube(2.0, [0.5, 0.0], 0.0, 0.0);
+    let Surface::Nurbs(net) = &tube else {
+        panic!("a tube is a net");
+    };
+    let round = NurbsSurface::clone(net).with_period(ParamAxis::V).unwrap();
+    let ce = Extent1d::new(0.0, 2.0).unwrap();
+    for (off, met) in [(0.5, true), (0.9, true), (1.5, false)] {
+        let c = line([1.0, -off * TOL, 6.0], [1.0, 0.0, 0.0]);
+        let quarter = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap();
+        // the same line outside the quarter's other side, which is no seam
+        let plain = line([-off * TOL, 1.0, 6.0], [0.0, 1.0, 0.0]);
+        let [at_seam, at_plain] = [&c, &plain].map(|c| {
+            let h = hits(c, &ce, &tube, &quarter).unwrap();
+            assert!(
+                points(&h).iter().all(|h| (h.0 - 1.0).abs() <= TOL),
+                "{off}: {h:?}"
+            );
+            points(&h).iter().map(|h| h.2).collect::<Vec<_>>()
+        });
+        assert_eq!(at_seam.len(), usize::from(met), "{off}: {at_seam:?}");
+        assert_eq!(at_seam, at_plain, "{off}: the two sides");
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let past = Extent2d::from_bounds(0.0, -0.25, 1.0, 0.25).unwrap();
+        for (s, se) in [(&tube, whole), (&round.clone().into(), past)] {
+            let h = hits(&c, &ce, s, &se).unwrap();
+            let [(t, _, contact)] = points(&h)[..] else {
+                panic!("{off} over {se:?}: {h:?}");
+            };
+            assert!((t - 1.0).abs() <= TOL, "{off} over {se:?}: {h:?}");
+            assert_eq!(contact, Contact::Crossing, "{off} over {se:?}");
+        }
+    }
+}
+
+/// A line along the side of a face, a tenth of a tolerance outside it, from inside the face's
+/// length to past its end: it lies along the side to there. It leaves by the end it crosses, not
+/// by the side it runs beside (that read the whole run as one contact at the line's start). On a
+/// flat sheet's side and on the seam a quarter of a tube starts at.
+#[test]
+fn a_line_along_a_side_and_past_its_end_overlaps_it_to_the_end() {
+    let (tube, _) = flared_tube(2.0, [0.5, 0.0], 0.0, 0.0);
+    let quarter = Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap();
+    let flat = knotted(1, &[-25.0, 0.0, 25.0], |_, _| 0.0);
+    let mut faces = vec![(
+        "tube",
+        tube,
+        quarter,
+        [2.0, 0.0, 12.0],
+        [0.0, 0.0, 1.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    )];
+    for (s, se) in flat {
+        faces.push((
+            "sheet",
+            s,
+            se,
+            [5.0, 25.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ));
+    }
+    for (name, s, se, end, along, out, up) in &faces {
+        for slope in [0.0, 1.0e-4, 1.0e-3] {
+            let before = 200.0 * TOL;
+            let at = |x: f64| -> [f64; 3] {
+                std::array::from_fn(|k| {
+                    end[k] + x * along[k] + 0.1 * TOL * out[k] + (0.05 * TOL - slope * x) * up[k]
+                })
+            };
+            let (c, ce) = straight(at(-before), at(before));
+            let h = hits(&c, &ce, s, se).unwrap_or_else(|e| panic!("{name} {slope}: {e:?}"));
+            let [CurveSurfaceHit::Overlap { t }] = h[..] else {
+                panic!("{name} {slope}: {h:?}");
+            };
+            let start = c.point(t.min()).distance(Point3::from(at(-before)));
+            let stop = c.point(t.max()).distance(Point3::from(at(0.0)));
+            assert!(start <= TOL && stop <= 1.1 * TOL, "{name} {slope}: {h:?}");
+        }
+    }
+}
+
+/// A wall holding the curve `(x, 0, (x - 3.1)(x - 3.1 - s))` for `x` in `0..8`, ruled along `d`
+/// from `lo` to `hi` times it, its section weighted `1, w, w^2` (the same curve), all moved by
+/// `far`; `swap` exchanges its parameters. The line `y = z = 0` meets it at `3.1` and `3.1 + s`.
+fn twice_met(s: f64, d: [f64; 3], (lo, hi): (f64, f64), w: f64, swap: bool, far: f64) -> Surface {
+    let (p, q) = (3.1, 3.1 + s);
+    let height = |x: f64, y: f64| x * y - 0.5 * (p + q) * (x + y) + p * q;
+    let section = [
+        ([0.0, height(0.0, 0.0)], 1.0),
+        ([4.0, height(0.0, 8.0)], w),
+        ([8.0, height(8.0, 8.0)], w * w),
+    ];
+    let pole = |i: usize, k: f64| {
+        let ([x, z], weight) = section[i];
+        ([far + x + k * d[0], k * d[1] - far, z + k * d[2]], weight)
+    };
+    let poles: Vec<_> = if swap {
+        (0..3).flat_map(|i| [pole(i, lo), pole(i, hi)]).collect()
+    } else {
+        [lo, hi]
+            .iter()
+            .flat_map(|&k| [pole(0, k), pole(1, k), pole(2, k)])
+            .collect()
+    };
+    let (points, weights) = poles.into_iter().unzip();
+    let ruled = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let round = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let (nu, nv, ku, kv) = if swap {
+        (3, 2, round, ruled)
+    } else {
+        (2, 3, ruled, round)
+    };
+    let points = Net::new(nu, nv, points).unwrap();
+    let weights = Net::new(nu, nv, weights).unwrap();
+    NurbsSurface::new(ku, kv, points, Some(weights))
+        .unwrap()
+        .into()
+}
+
+/// Two true contacts from 1.7e-9 to 1.7e-3 apart on walls whose rulings run 4 to 35 degrees to
+/// the line, the line along the wall's side or inside it, both parameter orders, weighted, near
+/// and 2e4 from the origin. Near it the wall is answered: each contact is a hit or joined to one
+/// by a stretch within the tolerance. Far from it the call may stay undecided, but no contact is
+/// passed over, and everywhere a hit is a place the line is within the tolerance of the wall
+/// (PR #542: at 2e4 and 12 degrees, crossings were given where it is 30 tolerances off).
+#[test]
+fn two_contacts_close_by_on_a_skew_wall_are_both_told() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 8.0).unwrap();
+    for s in [1.7e-9, 1.7e-6, 1.7e-3] {
+        let off = |x: f64| ((x - 3.1) * (x - 3.1 - s)).abs();
+        let joined =
+            |x: f64, y: f64| (0..=40).all(|i| off(x + (y - x) * f64::from(i) / 40.0) <= 2.0 * TOL);
+        for (deg, ends) in [
+            (4.0_f64, (0.0, 1.0)),
+            (12.0, (-0.4, 0.6)),
+            (35.0, (0.0, 1.0)),
+        ] {
+            let (cos, sin) = (fmath::cos(deg.to_radians()), fmath::sin(deg.to_radians()));
+            let d = [6.0 * cos, 6.0 * sin, 0.0];
+            for (w, swap, far) in [
+                (1.0, false, 0.0),
+                (0.6, true, 0.0),
+                (0.6, false, 2.0e4),
+                (2.5, true, 2.0e4),
+            ] {
+                let what = format!("{s:e} apart, {deg} degrees, weight {w}, {swap}, {far}");
+                let wall = twice_met(s, d, ends, w, swap, far);
+                let c = line([far, -far, 0.0], [1.0, 0.0, 0.0]);
+                let h = match hits(&c, &ce, &wall, &se) {
+                    Err(SurfaceError::Undecided { .. }) if far > 0.0 => continue,
+                    h => h.unwrap_or_else(|e| panic!("{what}: {e}")),
+                };
+                for h in &h {
+                    if let CurveSurfaceHit::Point { uv, point, .. } = h {
+                        let gap = wall.point(*uv).distance(*point);
+                        assert!(gap <= 1.1 * TOL, "{what}: {gap} off at {h:?}");
+                    }
+                }
+                for x in [3.1, 3.1 + s] {
+                    let told = h.iter().any(|h| match h {
+                        CurveSurfaceHit::Point { t, .. } => joined(*t, x),
+                        CurveSurfaceHit::Overlap { t } => joined(x.clamp(t.min(), t.max()), x),
+                    });
+                    assert!(told, "{what}: {x} is not told: {h:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Two strips of a ruled sheet meeting at a 100 degree crease in the line `x = 5 y / 4`, `z = 0`, and a
+/// curve within the tolerance of the crease's end at `(5, 4, 0)` that runs on past it. Every
+/// control point of the sheet has `x <= 5`, so a point of the curve is at least `x - 5` off
+/// the face: no hit may stand where that is past the tolerance. (Read from the two patches' pieces
+/// together, an overlap started 61 tolerances off.)
+#[test]
+fn a_curve_past_a_creases_end_is_not_on_the_face_there() {
+    let bend = 100.0_f64.to_radians();
+    let section = [
+        [-5.0, 0.0],
+        [0.0, 0.0],
+        [5.0 * fmath::cos(bend), -5.0 * fmath::sin(bend)],
+    ];
+    let net = section
+        .iter()
+        .flat_map(|[x, z]| [[*x, 0.0, *z], [x + 5.0, 4.0, *z]])
+        .collect::<Vec<[f64; 3]>>();
+    assert!(net.iter().all(|p| p[0] <= 5.0));
+    let u = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(u, v, Net::new(3, 2, net).unwrap(), None)
+        .unwrap()
+        .into();
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let poles = vec![
+        [
+            5.0004989673253535,
+            3.9999795096791786,
+            -3.4499997500001878e-6,
+        ],
+        [5.000165922441784, 3.9999933698930596, 8.883333416666605e-6],
+        [4.999832877558216, 4.000007230106941, -8.783333416666604e-6],
+        [4.999499832674647, 4.000021090320821, 3.5499997500001877e-6],
+    ];
+    let c: Curve = NurbsCurve::new(knots, poles, None).unwrap().into();
+    let (ce, se) = (
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap(),
+    );
+    let h = hits(&c, &ce, &s, &se).unwrap();
+    assert!(!h.is_empty(), "the curve touches the crease's end");
+    for hit in &h {
+        let ends = match hit {
+            CurveSurfaceHit::Point { t, .. } => [*t; 2],
+            CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
+        };
+        for t in ends {
+            let off = c.point(t).x - 5.0;
+            assert!(
+                off <= 1.1 * TOL,
+                "at least {off} off the face at {t}: {h:?}"
+            );
+        }
+    }
+}
+
+/// A flared, twisted tube whose section's two ends miss each other by five tolerances, and a line
+/// along its rim over that jump. At `t = 0.0205` the line is 0.63 tolerances from the rim, past
+/// the tolerance from `0.0216` on and before `0.02`: a contact of its own, found or the call
+/// undecided. (It was passed over, with hits told on both sides of it.)
+#[test]
+fn a_contact_beside_a_jump_in_a_tubes_net_is_not_passed_over() {
+    let h = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let ring = |r: f64, turned: f64| {
+        let (cos, sin) = (fmath::cos(turned), fmath::sin(turned));
+        let mut out: Vec<[f64; 2]> = Vec::new();
+        for [a, b] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+            for [x, y] in [[1.0, 0.0], [1.0, h], [h, 1.0]] {
+                let (x, y) = (x * a - y * b, x * b + y * a);
+                out.push([r * (x * cos - y * sin), r * (x * sin + y * cos)]);
+            }
+        }
+        out.push([out[0][0] + 5.0 * TOL, out[0][1]]);
+        out
+    };
+    let net = ring(2.0, 0.0)
+        .iter()
+        .zip(ring(3.0, 1.2))
+        .flat_map(|(a, b)| [[a[0], a[1], 0.0], [b[0], b[1], 5.0]])
+        .collect();
+    let mut knots = vec![0.0; 4];
+    knots.extend([0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75]);
+    knots.extend([1.0; 4]);
+    let u = KnotVector::new(3, knots).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s: Surface = NurbsSurface::new(u, v, Net::new(13, 2, net).unwrap(), None)
+        .unwrap()
+        .into();
+    let c = line(
+        [1.105718603210697, 2.788890134436871, 5.000000616492378],
+        [-0.932400789547038, 0.36142601961128956, 0.0],
+    );
+    // a point of the face shows the contact, whatever the search says
+    let rim = s.point(Point2::new(2.53e-5, 1.0));
+    assert!(c.point(0.0205).distance(rim) <= 0.7 * TOL);
+    let ce = Extent1d::new(0.0, 0.04).unwrap();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    match hits(&c, &ce, &s, &se) {
+        Err(SurfaceError::Undecided { .. }) => {}
+        Err(e) => panic!("{e:?}"),
+        Ok(h) => assert!(
+            h.iter().any(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => (0.0199..=0.0216).contains(t),
+                CurveSurfaceHit::Overlap { t } => t.min() <= 0.0216 && t.max() >= 0.0199,
+            }),
+            "{h:?}"
+        ),
+    }
+}
+
+/// An S-curve two tolerances long that goes through a sheet's plane three times, a twentieth of a
+/// tolerance outside the sheet's side: at `t = 1/2` and where `10 t (1 - t) = 1`, neighbours 0.77
+/// tolerances apart. It is told at each. (Told as one point for each passage, the middle one was
+/// taken for a copy of the first and dropped.)
+#[test]
+fn each_passage_of_a_curve_that_folds_past_a_side_is_told() {
+    let ends = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let net = vec![
+        [-5.0, 0.0, 0.0],
+        [-5.0, 5.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [5.0, 5.0, 0.0],
+    ];
+    let s = NurbsSurface::new(ends(), ends(), Net::new(2, 2, net).unwrap(), None)
+        .unwrap()
+        .into();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let root = (0.5 - 0.15_f64.sqrt(), 0.5 + 0.15_f64.sqrt());
+    for high in [10.0, 30.0] {
+        // the height is `high (2 t - 1)(1 - 10 t (1 - t))` tolerances
+        let poles = [
+            (-1.0, -1.0),
+            (-1.0 / 3.0, 3.0),
+            (1.0 / 3.0, -3.0),
+            (1.0, 1.0),
+        ]
+        .map(|(x, z)| [x * TOL, 5.0 + 0.05 * TOL, high * z * TOL]);
+        let c: Curve = NurbsCurve::new(knots.clone(), poles.to_vec(), None)
+            .unwrap()
+            .into();
+        let h = hits(&c, &ce, &s, &se).unwrap_or_else(|e| panic!("{high}: {e:?}"));
+        for want in [root.0, 0.5, root.1] {
+            let told = h.iter().any(|h| match h {
+                CurveSurfaceHit::Point { t, .. } => (t - want).abs() <= 0.02,
+                CurveSurfaceHit::Overlap { t } => t.min() <= want && want <= t.max(),
+            });
+            assert!(told, "{high}: the passage at {want} is not told: {h:?}");
         }
     }
 }
