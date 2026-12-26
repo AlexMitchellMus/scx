@@ -7,27 +7,59 @@
 //! all of the surface but what the rim encloses. Its seam is the spline's own first column, the
 //! spline started clear of the loops ([`Surface::seam_moved`], the same surface). Taken as the
 //! patch in its rim it came in as the cap the flat cuts off.
+//!
+//! A spline is closed so by its own numbers, wherever it stands ([`closed_spline`]). The rest of a
+//! spindle torus's apple or lemon is read by the torus's ([`super::apple`]), not here.
 
 use scx_brep::EdgeId;
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_nurbs_surface::ParamAxis;
+use scx_num::vector3d::Point3;
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::{Lifted, Seam, Work, closed_at_two_poles, poles, widest_free};
+use super::{Lifted, Seam, Work, poles, side_line, widest_free};
 use crate::assemble::{Assembler, Result};
 
-/// Whether `surface` is a spline that goes round one way and closes at a pole at either end.
+/// Whether `surface` is a spline that goes round one way and is proved to close at a pole at either
+/// end.
+///
+/// [`poles`] reads a pole within a reach that grows with the distance from the origin, and an open
+/// spline far out has two of them. What closes all round is asked for its side, so here the reach is
+/// no more than `1e-9 (1 + size)`, the spline's own size, from end to end, for the distance: the same
+/// wherever the spline stands, but for the rounding of its numbers there.
 pub(super) fn closed_spline(surface: &Surface) -> bool {
-    match surface {
-        Surface::Nurbs(n) => {
-            n.period(ParamAxis::U).is_some() != n.period(ParamAxis::V).is_some()
-                && closed_at_two_poles(surface)
-        }
-        _ => false,
-    }
+    let Surface::Nurbs(n) = surface else {
+        return false;
+    };
+    let sides = match [ParamAxis::U, ParamAxis::V].map(|k| n.period(k).is_some()) {
+        [true, false] => [Boundary::VMin, Boundary::VMax],
+        [false, true] => [Boundary::UMin, Boundary::UMax],
+        _ => return false,
+    };
+    closes_at(n, sides).unwrap_or(false)
 }
+
+fn closes_at(n: &NurbsSurface<3>, sides: [Boundary; 2]) -> Option<bool> {
+    let lines = sides.map(|side| (side, side_line(n, side)));
+    let [a, b] = lines.map(|(_, (uv, _))| n.point(uv, [Approach::Above; 2]).ok());
+    let ends = [a?, b?];
+    let [from, to] = ends.map(Point3::from);
+    let size = from.distance(to);
+    for ((side, (uv, range)), p) in lines.into_iter().zip(ends) {
+        let far = Point3::from(p).to_vec().length();
+        let reach = (1e-9 * (1.0 + size) + ROUNDING * far).min(1e-9 * (1.0 + far));
+        if n.iso_reach(side.along(), uv, range, p, reach).ok()? != Some(true) {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// The rounding of a point's numbers and of a spline's value there, relative.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// Whether `surface` is a ball, or a spline that closes as one: a rim on it bounds a face on
 /// either side.
@@ -48,7 +80,7 @@ pub(super) enum OnSpline {
 impl Assembler<'_> {
     /// Face `fi` on `surface`, closed round `u` with a pole at each end of `v`, none of its loops
     /// `nat` (about the natural normal, `lifted` their pcurves) going round it.
-    pub(super) fn spline_outside(
+    pub(super) fn closed_spline_outside(
         &mut self,
         surface: &Surface,
         fi: usize,
@@ -59,7 +91,11 @@ impl Assembler<'_> {
         let Surface::Nurbs(n) = surface else {
             return Ok(OnSpline::AsRead);
         };
-        if !closed_spline(surface) || nat.is_empty() {
+        let spindle = self.faces.get(fi).map(|f| &f.entity);
+        if spindle.is_none_or(|e| self.spindles.contains_key(e))
+            || !closed_spline(surface)
+            || nat.is_empty()
+        {
             return Ok(OnSpline::AsRead);
         }
         let ends = n.knot_vector(ParamAxis::U).ends();
@@ -145,5 +181,51 @@ impl Assembler<'_> {
             spans.push((lo, lo + width));
         }
         Some((spans, clear))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    use super::*;
+
+    /// A square spindle of straight sides, its ends `open` wide, closes at them or does not wherever
+    /// it stands and whichever parameter goes round it.
+    #[test]
+    fn a_spline_closes_at_its_poles_wherever_it_stands() {
+        let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
+        let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
+        let around = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
+        let along = [0.0, 0.0, 1.0, 2.0, 2.0];
+        for far in [0.0, 1.0, 1e3, 1e6] {
+            for (open, want) in [(0.0, true), (1e-10, true), (1e-6, false), (5e-4, false)] {
+                let at = |i: usize, j: usize| {
+                    let (x, y) = round[i];
+                    let (r, z) = [(0.5 * open, -1.0), (1.0, 0.0), (0.5 * open, 1.0)][j];
+                    [far + r * x, r * y - far, far + z]
+                };
+                for swapped in [false, true] {
+                    let points = if swapped {
+                        (0..15).map(|k| at(k % 5, k / 5)).collect()
+                    } else {
+                        (0..15).map(|k| at(k / 3, k % 3)).collect()
+                    };
+                    let ([u, v], [rows, columns], axis) = if swapped {
+                        ([&along[..], &around[..]], [3, 5], ParamAxis::V)
+                    } else {
+                        ([&around[..], &along[..]], [5, 3], ParamAxis::U)
+                    };
+                    let net = Net::new(rows, columns, points).unwrap();
+                    let n = NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
+                    let sheet = Surface::Nurbs(Arc::new(n.with_period(axis).unwrap()));
+                    let got = closed_spline(&sheet);
+                    assert_eq!(got, want, "far {far}, open {open}, swapped {swapped}");
+                }
+            }
+        }
     }
 }

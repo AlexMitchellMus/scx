@@ -583,6 +583,7 @@ impl Assembler<'_> {
         if !matches!(g.surface, Surface::Plane(_)) || g.loops.len() == 1 {
             return Ok(matches!(g.surface, Surface::Plane(_)));
         }
+        work.charge(g.loops.iter().map(Vec::len).sum())?;
         let other: Vec<_> = if g.natural {
             g.loops.iter().map(|l| reversed(l)).collect()
         } else {
@@ -664,6 +665,7 @@ impl Assembler<'_> {
         if self.neighbours.band_right(gi, rim) {
             return Ok(Some(true));
         }
+        work.charge(g.loops.iter().map(Vec::len).sum())?;
         let nat: Vec<Vec<(EdgeId, Sense)>> = if g.natural {
             g.loops.clone()
         } else {
@@ -958,4 +960,4 @@ pub(super) fn off_the_pole(surface: &Surface) -> f64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

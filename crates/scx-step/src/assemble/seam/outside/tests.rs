@@ -25,7 +25,7 @@ use crate::{ProvedTo, ShellRole, SolidOrSheet, Uncertainty};
 
 const O: Point3 = Point3::new(0.0, 0.0, 0.0);
 
-fn assembler(doc: &Document) -> Assembler<'_> {
+pub(in crate::assemble::seam) fn assembler(doc: &Document) -> Assembler<'_> {
     let shell = ShellSpec {
         entity: 1,
         role: ShellRole::Outer,
@@ -42,7 +42,12 @@ fn assembler(doc: &Document) -> Assembler<'_> {
 }
 
 /// The edge `key` on `curve` from `start` to `end`, run the curve's way.
-fn edge(asm: &mut Assembler<'_>, key: u64, curve: Curve, [start, end]: [Corner; 2]) -> EdgeId {
+pub(in crate::assemble::seam) fn edge(
+    asm: &mut Assembler<'_>,
+    key: u64,
+    curve: Curve,
+    [start, end]: [Corner; 2],
+) -> EdgeId {
     let spec = EdgeSpec {
         entity: key,
         curve_entity: key + 1000,
@@ -58,7 +63,7 @@ fn edge(asm: &mut Assembler<'_>, key: u64, curve: Curve, [start, end]: [Corner; 
     e
 }
 
-fn circle(frame: Frame, r: f64) -> Curve {
+pub(in crate::assemble::seam) fn circle(frame: Frame, r: f64) -> Curve {
     Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
 }
 
@@ -69,7 +74,7 @@ fn line(a: Point3, b: Point3) -> Curve {
 
 /// A face on `surface` bounded by `loops`, each a list of edges and whether it runs them their
 /// own way, none marked as the outer one.
-fn face(
+pub(in crate::assemble::seam) fn face(
     asm: &mut Assembler<'_>,
     entity: u64,
     surface: Surface,
@@ -113,11 +118,7 @@ fn ball(z: Vec3, x: Vec3) -> Surface {
 /// Runs the seam pass on the first face alone, the sphere's, once what is beside it is read.
 fn seam_first(asm: &mut Assembler<'_>, case: &str) {
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-    let mut work = Work {
-        budget: &mut budget,
-        stop: &stop,
-        crossed: BTreeMap::new(),
-    };
+    let mut work = Work::new(&mut budget, &stop);
     asm.read_neighbours(BTreeMap::default(), &mut work).unwrap();
     asm.seam_face(0, &mut work)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
@@ -772,15 +773,11 @@ fn two_rims_that_take_the_opposite_of_one_wall_for_granted_are_refused() {
         let mut asm = assembler(&doc);
         pocketed_rod(&mut asm, list, wrong, ceiling);
         let mut budget = Budget::new(limit);
-        let mut work = Work {
-            budget: &mut budget,
-            stop,
-            crossed: BTreeMap::new(),
-        };
+        let mut work = Work::new(&mut budget, stop);
         let got = asm.read_neighbours(BTreeMap::default(), &mut work);
         (got, asm.notes.clone())
     };
-    let by_count = |face| Note::SideByFewestChanges { face, beside: 3 };
+    let by_count = |face| Note::SideInDoubt { face, beside: 3 };
     let turned = |face| Note::TurnedFace { face };
     for list in [
         [1, 2, 3, 4, 5],

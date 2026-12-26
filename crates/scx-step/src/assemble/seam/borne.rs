@@ -8,21 +8,24 @@
 //! the other faces beside it. So a face the rim alone contradicts is taken at its word, and where
 //! others contradict it too the planes, cylinders and cones beside it are counted
 //! ([`Neighbours::weigh`]): the reading that leaves the fewer mistakes in the file is taken. A flat
-//! in two pieces is counted once.
+//! in two pieces is counted once, and another piece of the face itself does not bear it out, though it
+//! may deny it. So the count rests on how the file cuts its faces up: a wall in two pieces may be
+//! refused where the same wall in one is read.
 //!
 //! Such a count is no proof: the same file is the other body with more mistakes in it. So
 //!
 //! - a rim read by a count, or against faces beside its witness that are not counted, is noted
-//!   ([`Note::SideByFewestChanges`]), and so is one where any flat, cylinder or cone of the shell
-//!   that is right in itself supports the other side ([`Assembler::witnesses`]);
+//!   ([`Note::SideInDoubt`]), and so is one where any flat, cylinder or cone of the shell that is
+//!   right in itself supports the other side ([`Assembler::witnesses`]);
 //! - as many for the one as for the other, or two witnesses that disagree about a rim, are refused
-//!   by name ([`Waits::Contradicted`]). The one thing that settles them is a body that would cross
-//!   itself ([`Assembler::crossing`]);
+//!   by name ([`Waits::Contradicted`]). Before a count turns a face over, or is refused as a tie, one
+//!   thing is asked that no count holds: whether the body would cross itself
+//!   ([`Assembler::crossing`]). It settles some ties, and a rim it settles is noted;
 //! - the volume's sign must bear the reading out. The contradiction also fits the other body with
 //!   its whole shell inside out, and a file that comes out so, or has no sign, is refused
 //!   ([`Neighbours::unsettled`]).
 //!
-//! [`Note::SideByFewestChanges`]: crate::import::Note::SideByFewestChanges
+//! [`Note::SideInDoubt`]: crate::import::Note::SideInDoubt
 //! [`Waits::Contradicted`]: crate::import::Waits::Contradicted
 
 use std::cmp::Ordering;
@@ -73,19 +76,97 @@ pub(super) struct Doubt {
     pub(super) turned: Option<bool>,
 }
 
-/// The faces of a shell that contradicts itself ([`Assembler::witnesses`]).
+/// The faces of the shells that contradict themselves ([`Assembler::witnesses`]).
+#[derive(Default)]
 pub(super) struct Witnesses {
-    like: BTreeMap<usize, bool>,
-    right: Vec<usize>,
+    /// Of each face the component it is in, and whether its loops are right where those of the
+    /// component's first face are.
+    of: BTreeMap<usize, (usize, bool)>,
+    /// Of each component the first face right in itself whose loops are right where the first's are,
+    /// and the first whose are not.
+    right: Vec<[Option<usize>; 2]>,
 }
 
 impl Witnesses {
     /// A face right in itself that supports the other side of the rim of face `fi` than the one
     /// taken, its rim `wrong` or not.
     pub(super) fn against(&self, fi: usize, wrong: bool) -> Option<usize> {
-        let rim = *self.like.get(&fi)?;
-        let other = |gi: &usize| self.like.get(gi).is_some_and(|&l| (l == rim) == wrong);
-        self.right.iter().copied().find(other)
+        let &(k, rim) = self.of.get(&fi)?;
+        let [like, unlike] = *self.right.get(k)?;
+        if rim == wrong { like } else { unlike }
+    }
+}
+
+/// What the sides of the faces read rest on though the file contradicts it.
+#[derive(Default)]
+pub(super) struct Resting {
+    /// What each component of faces told together ([`Assembler::told_from_afar`]) rests on, once for
+    /// all of them.
+    runs: Vec<Run>,
+    of: BTreeMap<usize, Rest>,
+}
+
+struct Run {
+    doubts: Vec<Doubt>,
+    /// Whether the shell's sign is to bear them out for the rim of one of the faces.
+    signed: bool,
+    /// Whether they are asked for.
+    asked: bool,
+}
+
+/// What the side of one face rests on.
+enum Rest {
+    /// What its component does.
+    Run(usize),
+    /// What the faces beside it say, or one further on.
+    Own(Vec<Doubt>),
+}
+
+impl Resting {
+    /// Has each of `faces` rest on `doubts`, kept once.
+    pub(super) fn run(&mut self, doubts: Vec<Doubt>, faces: Vec<usize>) {
+        if doubts.is_empty() || faces.is_empty() {
+            return;
+        }
+        let k = self.runs.len();
+        self.runs.push(Run {
+            doubts,
+            signed: false,
+            asked: false,
+        });
+        self.of
+            .extend(faces.into_iter().map(|fi| (fi, Rest::Run(k))));
+    }
+
+    /// Has face `fi` rest on `doubts` and on nothing else.
+    pub(super) fn own(&mut self, fi: usize, doubts: Vec<Doubt>) {
+        if doubts.is_empty() {
+            self.of.remove(&fi);
+        } else {
+            self.of.insert(fi, Rest::Own(doubts));
+        }
+    }
+
+    /// Has face `fi` rest on `doubt` where it rests on nothing.
+    pub(super) fn or_on(&mut self, fi: usize, doubt: Doubt) {
+        self.of.entry(fi).or_insert_with(|| Rest::Own(vec![doubt]));
+    }
+
+    /// How many doubts are kept.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> usize {
+        let own = |r: &Rest| match r {
+            Rest::Own(doubts) => doubts.len(),
+            Rest::Run(_) => 0,
+        };
+        let runs: usize = self.runs.iter().map(|r| r.doubts.len()).sum();
+        runs + self.of.values().map(own).sum::<usize>()
+    }
+
+    /// How many faces rest on something.
+    #[cfg(test)]
+    pub(super) fn faces(&self) -> usize {
+        self.of.len()
     }
 }
 
@@ -165,14 +246,15 @@ impl Assembler<'_> {
     /// the same way as a face beside it.
     pub(super) fn standings(&self, work: &mut Work<'_>) -> Result<Trust> {
         let mut out = Trust::default();
-        for fi in self.neighbours.contradicted() {
+        for fi in self.neighbours.contradicted(work)? {
             let Some(f) = self.neighbours.face(fi).filter(|f| self.may_turn(f)) else {
                 continue;
             };
-            let edges: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
-            if self.runs_right(fi, &edges, work)? != Some(true) {
+            if !self.all_right(fi, work)? {
                 continue;
             }
+            work.charge(f.loops.iter().map(Vec::len).sum())?;
+            let edges: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
             let mut beside: BTreeMap<usize, [bool; 2]> = BTreeMap::new();
             for &(e, way) in f.loops.iter().flatten() {
                 if let Some((gi, theirs)) = self.neighbours.across(fi, e) {
@@ -216,6 +298,8 @@ impl Assembler<'_> {
         g: &'s Seen,
         work: &mut Work<'_>,
     ) -> Result<()> {
+        let edges: usize = g.loops.iter().map(Vec::len).sum();
+        work.charge(4 * edges * (1 + counted.len()))?;
         let points: Vec<Point3> = g
             .loops
             .iter()
@@ -228,7 +312,6 @@ impl Assembler<'_> {
                 })
             })
             .collect();
-        work.charge(points.len() * counted.len())?;
         let reach = self.allowance();
         let on = |k: &&Seen| {
             points.iter().all(|&p| {
@@ -325,6 +408,7 @@ impl Assembler<'_> {
             let one = k.loops.len() == 1 && matches!(k.surface, Surface::Cone(_));
             one.then(|| poles(&k.surface).first().map(|p| p.point))?
         };
+        work.charge(g.loops.iter().map(Vec::len).sum())?;
         let own = g.loops.iter().flatten().filter_map(start).chain(tip(g));
         let along: f64 = own.map(|p| (p - at).dot(line)).sum();
         if along * (at - centre).dot(line) >= 0.0 {
@@ -362,47 +446,48 @@ impl Assembler<'_> {
     /// The flats, cylinders and cones that are right in themselves in each shell where two faces run
     /// an edge the same way, with every face of the shell's reached from the first across its edges:
     /// whether its loops are right where those of the first are. Two faces that are right in
-    /// themselves and differ in that support the two sides of a rim, however far off they lie.
-    pub(super) fn witnesses(&self, work: &mut Work<'_>) -> Result<Vec<Witnesses>> {
-        let mut out = Vec::new();
-        let (contradicted, mut seen) = (self.neighbours.contradicted(), BTreeSet::new());
-        for &start in &contradicted {
-            if !seen.insert(start) {
+    /// themselves and differ in that support the two sides of a rim, however far off they lie. One
+    /// of each kind is kept.
+    pub(super) fn witnesses(&self, work: &mut Work<'_>) -> Result<Witnesses> {
+        let mut out = Witnesses::default();
+        for start in self.neighbours.contradicted(work)? {
+            if out.of.contains_key(&start) {
                 continue;
             }
-            let mut found = Witnesses {
-                like: BTreeMap::from([(start, true)]),
-                right: Vec::new(),
-            };
-            let mut next = vec![start];
-            while let Some(k) = next.pop() {
-                let (Some(&like), Some(f)) = (found.like.get(&k), self.neighbours.face(k)) else {
+            let component = out.right.len();
+            out.of.insert(start, (component, true));
+            let mut right: [Option<usize>; 2] = [None; 2];
+            let mut next = vec![(start, true)];
+            while let Some((k, like)) = next.pop() {
+                let Some(f) = self.neighbours.face(k) else {
                     continue;
                 };
-                let edges: BTreeSet<EdgeId> = f.loops.iter().flatten().map(|&(e, _)| e).collect();
-                work.charge(edges.len())?;
-                if self.may_turn(f) && self.runs_right(k, &edges, work)? == Some(true) {
-                    found.right.push(k);
+                work.charge(1 + f.loops.iter().map(Vec::len).sum::<usize>())?;
+                if self.may_turn(f) && self.all_right(k, work)? {
+                    let [alike, unlike] = &mut right;
+                    let first = if like { alike } else { unlike };
+                    *first = Some(first.map_or(k, |g| g.min(k)));
                 }
                 for &(e, way) in f.loops.iter().flatten() {
                     let Some((gi, theirs)) = self.neighbours.across(k, e) else {
                         continue;
                     };
                     let same_shell = |g: &Seen| g.shell == f.shell;
-                    if self.neighbours.face(gi).is_some_and(same_shell) && seen.insert(gi) {
-                        found.like.insert(gi, like == (theirs != way));
-                        next.push(gi);
+                    if self.neighbours.face(gi).is_some_and(same_shell) && !out.of.contains_key(&gi)
+                    {
+                        let like = like == (theirs != way);
+                        out.of.insert(gi, (component, like));
+                        next.push((gi, like));
                     }
                 }
             }
-            found.right.sort_unstable();
-            out.push(found);
+            out.right.push(right);
         }
         Ok(out)
     }
 
     /// The refusal of a file that contradicts itself about the rim of face `fi`, with nothing to
-    /// settle it, naming the face `gi` beside it.
+    /// settle it, naming the face `gi` that says otherwise, beside it or further on.
     pub(in crate::assemble) fn contradicted(&self, fi: usize, gi: usize) -> BuildError {
         let entity = |fi: usize| self.faces.get(fi).map(|f| f.entity);
         BuildError::Pending {
@@ -411,23 +496,89 @@ impl Assembler<'_> {
         }
     }
 
-    /// Notes that the side of face `fi` rests on `doubts`, and keeps what they take for granted for
-    /// the shell's sign to bear out ([`Neighbours::unsettled`]). A void's shell may face either way:
-    /// where nothing was turned for what they say, its sign says nothing of them.
+    /// Whether every loop of face `gi`, a plane, a cylinder or a cone, runs the right way round
+    /// ([`Self::runs_right`]), asked once.
+    pub(super) fn all_right(&self, gi: usize, work: &mut Work<'_>) -> Result<bool> {
+        if let Some(&known) = work.right.get(&gi) {
+            return Ok(known);
+        }
+        let Some(g) = self.neighbours.face(gi) else {
+            return Ok(false);
+        };
+        let edges: BTreeSet<EdgeId> = g.loops.iter().flatten().map(|&(e, _)| e).collect();
+        let right = self.runs_right(gi, &edges, work)? == Some(true);
+        work.right.insert(gi, right);
+        Ok(right)
+    }
+
+    /// Notes each face whose side rests on what the file contradicts, and keeps what that takes for
+    /// granted for the shell's sign to bear out ([`Neighbours::unsettled`]): what faces told
+    /// together rest on is asked for once, for all of them. After every rim is turned.
     ///
     /// # Errors
     ///
-    /// [`Self::contradicted`] where another rim takes the opposite for granted.
-    pub(super) fn doubt(&mut self, fi: usize, doubts: &[Doubt]) -> Result<()> {
+    /// [`Self::contradicted`] where two rims take opposites for granted.
+    pub(super) fn bear(&mut self, mut resting: Resting, work: &mut Work<'_>) -> Result<()> {
+        work.charge(resting.of.len())?;
+        for (&fi, rest) in &resting.of {
+            if let Rest::Run(k) = rest
+                && let Some(run) = resting.runs.get_mut(*k)
+            {
+                run.signed |= !self.void_as_written(fi);
+            }
+        }
+        for (&fi, rest) in &resting.of {
+            let first = match rest {
+                Rest::Own(doubts) => {
+                    self.ask(fi, doubts, !self.void_as_written(fi), work)?;
+                    doubts.first()
+                }
+                Rest::Run(k) => {
+                    let Some(run) = resting.runs.get_mut(*k) else {
+                        continue;
+                    };
+                    if !run.asked {
+                        run.asked = true;
+                        self.ask(fi, &run.doubts, run.signed, work)?;
+                    }
+                    run.doubts.first()
+                }
+            };
+            self.note_doubt(fi, first);
+        }
+        Ok(())
+    }
+
+    /// [`Self::bear`] for face `fi` alone.
+    pub(super) fn doubt(&mut self, fi: usize, doubts: &[Doubt], work: &mut Work<'_>) -> Result<()> {
+        self.ask(fi, doubts, !self.void_as_written(fi), work)?;
+        self.note_doubt(fi, doubts.first());
+        Ok(())
+    }
+
+    /// Whether face `fi` is of a void's shell, its rim not turned. Such a shell may face either way:
+    /// its sign says nothing of a face right as written.
+    fn void_as_written(&self, fi: usize) -> bool {
         let shell = self.faces.get(fi).and_then(|f| self.shells.get(f.shell));
-        let void = shell.is_some_and(|s| s.role == ShellRole::Void);
-        let as_written = void && !self.turned_rims.contains(&fi);
+        shell.is_some_and(|s| s.role == ShellRole::Void) && !self.turned_rims.contains(&fi)
+    }
+
+    /// Keeps what `doubts` take for granted, first for the rim of face `fi`; the shell's sign is to
+    /// bear all of it out where `signed`, and always that a face is turned over.
+    fn ask(
+        &mut self,
+        fi: usize,
+        doubts: &[Doubt],
+        signed: bool,
+        work: &mut Work<'_>,
+    ) -> Result<()> {
+        work.charge(doubts.len())?;
         for d in doubts {
             let Some(turned) = d.turned else { continue };
             let asked = Premise {
                 turned,
                 rim: fi,
-                signed: turned || !as_written,
+                signed: turned || signed,
             };
             let premises = &mut self.neighbours.trust.premises;
             let premise = premises.entry(d.beside).or_insert(asked);
@@ -436,12 +587,18 @@ impl Assembler<'_> {
             }
             premise.signed |= asked.signed;
         }
-        let entity = |fi: usize| self.faces.get(fi).map(|f| f.entity);
-        if let Some(first) = doubts.first()
-            && let (Some(face), Some(beside)) = (entity(fi), entity(first.beside))
-        {
-            self.notes.push(Note::SideByFewestChanges { face, beside });
-        }
         Ok(())
     }
+
+    fn note_doubt(&mut self, fi: usize, first: Option<&Doubt>) {
+        let entity = |fi: usize| self.faces.get(fi).map(|f| f.entity);
+        if let Some(first) = first
+            && let (Some(face), Some(beside)) = (entity(fi), entity(first.beside))
+        {
+            self.notes.push(Note::SideInDoubt { face, beside });
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

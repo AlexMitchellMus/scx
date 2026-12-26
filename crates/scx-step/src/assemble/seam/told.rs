@@ -24,7 +24,7 @@ use scx_num::frame::Sense;
 use scx_surface::Surface;
 
 use super::beside::{has_seam, one_surface};
-use super::borne::Doubt;
+use super::borne::{Doubt, Resting};
 use super::slit::Ring;
 use super::spline_outside::ball_like;
 use super::{Lifted, Work, co, poles};
@@ -52,8 +52,8 @@ pub(super) struct Told {
     pub(super) wrong: BTreeMap<usize, bool>,
     /// The faces the file contradicts itself about, with nothing to say which side they are.
     pub(super) open: BTreeSet<usize>,
-    /// What each face told rests on though the file contradicts it.
-    pub(super) doubts: BTreeMap<usize, Vec<Doubt>>,
+    /// What the faces told rest on though the file contradicts it.
+    pub(super) resting: Resting,
 }
 
 /// The share of its torus the band left of the two rims `lifted` goes round, by the rims' middles
@@ -102,7 +102,8 @@ impl Assembler<'_> {
             .filter_map(|(fi, f)| Some((fi, self.band_share(f, work)?)))
             .collect();
         let (mut wrong, mut open) = (BTreeMap::new(), BTreeSet::new());
-        let mut doubts = BTreeMap::new();
+        let mut resting = Resting::default();
+        work.charge(self.faces.len() + self.neighbours.edges())?;
         let (contradicted, mut seen) = (self.contradicted_shells(), BTreeSet::new());
         // A shell of bands alone may have every one wrong and none contradict another.
         let mixed: BTreeSet<usize> = self
@@ -131,6 +132,7 @@ impl Assembler<'_> {
             if !reached.contradicted && right != Some(false) {
                 continue;
             }
+            let mut told = Vec::new();
             for (&gi, &same) in &reached.faces {
                 let Some(g) = self.faces.get(gi) else {
                     continue;
@@ -140,18 +142,17 @@ impl Assembler<'_> {
                 }
                 if let Some(right) = right {
                     wrong.insert(gi, right != same);
-                    if !reached.doubts.is_empty() {
-                        doubts.insert(gi, reached.doubts.clone());
-                    }
+                    told.push(gi);
                 } else if bands.contains_key(&gi) || self.one_circle(g) {
                     open.insert(gi);
                 }
             }
+            resting.run(reached.doubts, told);
         }
         Ok(Told {
             wrong,
             open,
-            doubts,
+            resting,
         })
     }
 
@@ -247,6 +248,8 @@ impl Assembler<'_> {
             let (Some(&same), Some(face)) = (faces.get(&k), self.neighbours.face(k)) else {
                 return Ok(None);
             };
+            // Its loops are read once more among the faces told.
+            work.charge(1 + 2 * face.loops.iter().map(Vec::len).sum::<usize>())?;
             for &(e, way) in face.loops.iter().flatten() {
                 let Some((gi, theirs)) = self.neighbours.across(k, e) else {
                     continue;
@@ -260,8 +263,7 @@ impl Assembler<'_> {
                     torn |= before != same;
                     continue;
                 }
-                let edges = g.loops.iter().flatten().map(|&(e, _): &(_, Sense)| e);
-                if self.may_turn(g) && self.runs_right(gi, &edges.collect(), work)? == Some(true) {
+                if self.may_turn(g) && self.all_right(gi, work)? {
                     let weighed = if k == start {
                         self.weigh_beside(k, gi, theirs != way, work)?
                     } else {

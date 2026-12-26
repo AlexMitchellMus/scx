@@ -509,9 +509,26 @@ pub(super) struct Work<'w> {
     stop: &'w Stop,
     /// What [`Assembler::crossing`] found of the pairs of faces it was asked about.
     crossed: BTreeMap<(usize, usize), [bool; 2]>,
+    /// What [`Assembler::all_right`] found of the faces it was asked about.
+    right: BTreeMap<usize, bool>,
 }
 
-impl Work<'_> {
+impl<'w> Work<'w> {
+    fn new(budget: &'w mut Budget, stop: &'w Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            crossed: BTreeMap::new(),
+            right: BTreeMap::new(),
+        }
+    }
+
+    /// Forgets what was found of the faces, whose rims have changed.
+    fn forget(&mut self) {
+        self.crossed.clear();
+        self.right.clear();
+    }
+
     /// Charge `n` units to the budget, after a check of the stop: [`BuildError::Cancelled`]
     /// where it is set, [`BuildError::Exhausted`] where the budget runs out.
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -1427,11 +1444,7 @@ impl Assembler<'_> {
     /// Gives each face on a periodic surface the file leaves without a seam its seam, and
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
-        let mut work = Work {
-            budget,
-            stop,
-            crossed: BTreeMap::new(),
-        };
+        let mut work = Work::new(budget, stop);
         let bands = self.turn_band_rims(&mut work)?;
         self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
@@ -1657,7 +1670,7 @@ impl Assembler<'_> {
                     return self.add_seam(fi, entity, seam);
                 }
                 // One on a spline closed at two poles: the spline's own seam, clear of the loops.
-                match self.spline_outside(&surface, fi, &nat, &lifted, work)? {
+                match self.closed_spline_outside(&surface, fi, &nat, &lifted, work)? {
                     OnSpline::Outside(outside) => {
                         let (started, seam) = *outside;
                         if let Some(f) = self.faces.get_mut(fi) {
@@ -1676,7 +1689,7 @@ impl Assembler<'_> {
                     return Err(self.contradicted(fi, gi));
                 }
                 if said.wrong == Some(true) && self.turn_rim(fi) {
-                    self.doubt(fi, &said.doubts)?;
+                    self.doubt(fi, &said.doubts, work)?;
                     return self.seam_face(fi, work);
                 }
                 // A face on a spindle torus's part that is the outside of its loops.

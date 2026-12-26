@@ -21,7 +21,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Surface, Torus};
 
 use super::apple::Spindle;
-use super::borne::{Doubt, Trust, Witnesses};
+use super::borne::{Doubt, Trust};
 use super::folded::rounding;
 use super::outside::same_sphere;
 use super::spline_outside::{ball_like, closed_spline};
@@ -71,7 +71,12 @@ pub(super) type Bands = BTreeMap<usize, BTreeSet<EdgeId>>;
 impl Neighbours {
     /// The neighbours of `faces`, two spheres being one within `reach`, the walls `bands` among
     /// them.
-    fn of(faces: &[FaceIn], spindles: &BTreeMap<u64, Spindle>, reach: f64, bands: Bands) -> Self {
+    pub(super) fn of(
+        faces: &[FaceIn],
+        spindles: &BTreeMap<u64, Spindle>,
+        reach: f64,
+        bands: Bands,
+    ) -> Self {
         let mut users: BTreeMap<EdgeId, Vec<(usize, Sense)>> = BTreeMap::new();
         for (fi, f) in faces.iter().enumerate() {
             for &(e, s) in f.loops.iter().flatten() {
@@ -107,17 +112,24 @@ impl Neighbours {
         self.faces.iter().filter(move |f| f.shell == k)
     }
 
+    /// How many edges the faces have.
+    pub(super) fn edges(&self) -> usize {
+        self.users.len()
+    }
+
     /// The faces that run an edge the same way as another of their shell.
-    pub(super) fn contradicted(&self) -> BTreeSet<usize> {
+    pub(super) fn contradicted(&self, work: &mut Work<'_>) -> Result<BTreeSet<usize>> {
+        work.charge(self.edges())?;
         let shell = |k: usize| self.faces.get(k).map(|f| f.shell);
-        self.users
+        Ok(self
+            .users
             .values()
             .filter_map(|u| match u[..] {
                 [(f, a), (g, b)] if f != g && a == b && shell(f) == shell(g) => Some([f, g]),
                 _ => None,
             })
             .flatten()
-            .collect()
+            .collect())
     }
 
     pub(super) fn face(&self, fi: usize) -> Option<&Seen> {
@@ -413,71 +425,61 @@ impl Assembler<'_> {
         let Told {
             wrong: mut told,
             mut open,
-            mut doubts,
+            mut resting,
         } = self.told_from_afar(work)?;
         for fi in 0..self.faces.len() {
+            work.charge(1)?;
             let said = self.rim_said(fi, work)?;
             if let Some(gi) = said.refused {
                 return Err(self.contradicted(fi, gi));
             }
             if let Some(wrong) = said.wrong {
                 let ball = self.faces.get(fi).is_some_and(|f| ball_like(&f.surface));
-                let mut resting = said.doubts;
+                // Whether it rests on what the faces beside it say alone.
+                let mut alone = true;
                 match (told.insert(fi, wrong), said.by) {
                     // Those further off read the rim against the face beside it.
                     (Some(afar), Some(gi)) if ball && afar != wrong => {
                         return Err(self.contradicted(fi, gi));
                     }
                     // They bear out a flat that contradicts itself, as far as they are sure.
-                    (Some(_), _) if resting.iter().any(|d| d.turned.is_none()) => {
-                        resting = doubts.remove(&fi).unwrap_or_default();
-                    }
+                    (Some(_), _) => alone = said.doubts.iter().all(|d| d.turned.is_some()),
                     _ => {}
                 }
-                doubts.insert(fi, resting);
+                if alone {
+                    resting.own(fi, said.doubts);
+                }
                 open.remove(&fi);
             }
         }
         let witnesses = self.witnesses(work)?;
+        work.charge(self.faces.len())?;
         for (fi, f) in self.faces.iter().enumerate() {
             // One nothing tells is as written.
             let wrong = told.get(&fi).copied();
             if wrong.is_none() && !self.capped(fi, f) {
                 continue;
             }
-            let against = |w: &Witnesses| w.against(fi, wrong.unwrap_or(false));
-            if let Some(beside) = witnesses.iter().find_map(against) {
-                let resting: &mut Vec<Doubt> = doubts.entry(fi).or_default();
-                if resting.is_empty() {
-                    resting.push(Doubt {
-                        beside,
-                        turned: None,
-                    });
-                }
+            if let Some(beside) = witnesses.against(fi, wrong.unwrap_or(false)) {
+                let turned = None;
+                resting.or_on(fi, Doubt { beside, turned });
             }
         }
         let mut turned = false;
-        for (fi, resting) in &doubts {
-            if !told.contains_key(fi) {
-                self.doubt(*fi, resting)?;
-            }
-        }
         for (fi, wrong) in told {
             turned |= wrong && self.turn_rim(fi);
-            if let Some(doubts) = doubts.get(&fi) {
-                self.doubt(fi, doubts)?;
-            }
             if self.faces.get(fi).is_some_and(|f| ball_like(&f.surface)) {
                 settled.insert(fi);
             }
         }
+        self.bear(resting, work)?;
         if turned {
             let bands = core::mem::take(&mut self.neighbours.bands);
             let trust = core::mem::take(&mut self.neighbours.trust);
             self.neighbours = Neighbours::of(&self.faces, &self.spindles, reach, bands);
             self.neighbours.trust = trust;
             // Read of the rims as the file has them.
-            work.crossed.clear();
+            work.forget();
         }
         self.neighbours.settled = settled;
         self.neighbours.untold = self.untold(work)?;

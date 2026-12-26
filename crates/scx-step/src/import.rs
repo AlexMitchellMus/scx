@@ -49,10 +49,11 @@ pub enum Waits {
     /// A face with a loop that winds round its surface and no seam edge (the writer
     /// needs a seam; adding one is a change to the file's topology).
     Seamless,
-    /// A face whose loops and a neighbour's contradict each other, or some further on, with no
-    /// plane, cylinder or cone to say which are written the wrong way round.
+    /// A face whose loops and another's contradict each other, beside it or further on, with no
+    /// plane, cylinder or cone to settle which are written the wrong way round.
     Contradicted {
-        /// The face beside it that runs an edge of theirs the same way, where one does.
+        /// A face that says otherwise of the first one's side: beside it, running an edge of theirs
+        /// the same way, or further on across other faces. `None` where none was found to name.
         beside: Option<u64>,
     },
     /// A `VERTEX_LOOP` bound.
@@ -340,13 +341,13 @@ impl fmt::Display for BuildError {
             } => {
                 write!(f, "the loops of face #{entity} contradict those of ")?;
                 match beside {
-                    Some(beside) => write!(f, "face #{beside} beside it")?,
+                    Some(beside) => write!(f, "face #{beside}, beside it or further on")?,
                     None => f.write_str("the faces round it")?,
                 }
                 let name = waits.name();
                 write!(
                     f,
-                    ", and no flat, cylinder or cone tells which are wrong ({name})"
+                    ", and no flat, cylinder or cone settles which are wrong ({name})"
                 )
             }
             Self::Pending { entity, waits } => {
@@ -595,16 +596,19 @@ pub enum Note {
         /// The face.
         face: u64,
     },
-    /// The file contradicts itself about which side of its rim the face is, a face on a ball or a
-    /// torus, and either fits it with some mistakes in it. The reading with the fewer was taken: it
-    /// is not certain to be what was meant, and the other patch of the surface was possible, with
-    /// the material on its other side. Both are closed and sound, so no check finds it. A face the
-    /// rest of the file settles has no such note; one with as many mistakes either way is refused
-    /// ([`Waits::Contradicted`]).
-    SideByFewestChanges {
+    /// The file gives conflicting indications of the side of this rim. The imported face may put
+    /// material on the opposite side from the one intended.
+    ///
+    /// The face is on a ball or a torus, where a rim bounds a face on either side. The faces beside it
+    /// or further on in its shell do not agree on which is meant, and one side was taken: by how many
+    /// of them say so, by whether the body would cross itself, or as the file writes it. None of that
+    /// is proof. The other side was not built or checked, and no check of this body tells which was
+    /// meant. Where nothing settles it the file is refused ([`Waits::Contradicted`]).
+    SideInDoubt {
         /// The face.
         face: u64,
-        /// The flat, cylinder or cone beside it, or further on, that other faces contradict.
+        /// A flat, cylinder or cone the doubt comes from: one beside the face that others
+        /// contradict, or one that supports the other side, anywhere in the face's shell.
         beside: u64,
     },
     /// Loops of the face that touch at one vertex, written as bounds of their own, are one
