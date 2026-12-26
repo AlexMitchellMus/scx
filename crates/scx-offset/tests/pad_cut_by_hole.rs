@@ -18,10 +18,12 @@ use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::fmath;
-use scx_offset::{Join, shell};
+use scx_num::vector3d::Point3;
+use scx_offset::{Join, offset_faces, shell};
 
 use crate::sc_b12::{
-    block, circle, cut, cylinder, extrude_xy, mm, solid_shells, sound, union, vol,
+    block, circle, common, cut, cylinder, extrude_xy, face_at, mm, solid_shells, sound, union, vol,
+    with_cx,
 };
 
 /// The hole's radius, and the slot's half width.
@@ -47,6 +49,17 @@ enum Hole {
     Slot,
 }
 
+/// The slot's material from `floor` up, its near end's axis at (25, 22 - d).
+fn slot_tool(d: f64, floor: f64) -> Brep {
+    let y = 22.0 - d;
+    let ends = union(
+        &extrude_xy(circle([25.0, y], R), floor, 42.0),
+        &extrude_xy(circle([25.0, y - 5.0], R), floor, 42.0),
+    );
+    let straight = block([25.0 - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]);
+    union(&ends, &straight)
+}
+
 /// The block and pad with the hole's axis at (25, 22 - d).
 fn body(pad: Pad, hole: Hole, d: f64) -> Brep {
     let up = [0.0, 0.0, 1.0];
@@ -59,16 +72,7 @@ fn body(pad: Pad, hole: Hole, d: f64) -> Brep {
     let tool = match hole {
         Hole::Blind => cylinder([25.0, y, floor], up, R, 30.0),
         Hole::Through => cylinder([25.0, y, -1.0], up, R, 40.0),
-        Hole::Slot => {
-            let ends = union(
-                &extrude_xy(circle([25.0, y], R), floor, 42.0),
-                &extrude_xy(circle([25.0, y - 5.0], R), floor, 42.0),
-            );
-            union(
-                &ends,
-                &block([25.0 - R, y - 5.0, floor], [2.0 * R, 5.0, 42.0 - floor]),
-            )
-        }
+        Hole::Slot => slot_tool(d, floor),
     };
     cut(&b, &tool)
 }
@@ -176,4 +180,48 @@ fn a_pad_a_hole_cuts_is_shelled_as_by_hand() {
 #[test]
 fn a_pad_a_hole_cuts_is_shelled_as_by_hand_sampled() {
     shells(Proofs::Sample);
+}
+
+/// The slot's material alone, a step where the pad's side stood on its round end's axis, its walls
+/// moved and its flat ends not: each corner on the axis stays on its own side of the round,
+/// `R + t` from it (row `PF9004`; from a wall just over 1 the left one went to the right).
+#[test]
+fn a_round_ends_corners_keep_their_sides_as_it_grows_and_shrinks() {
+    let low = common(
+        &slot_tool(0.0, 12.0),
+        &block([20.0, 10.0, 0.0], [10.0, 20.0, 20.0]),
+    );
+    let high = common(
+        &slot_tool(0.0, 12.0),
+        &block([20.0, 22.0, 0.0], [10.0, 10.0, 23.0]),
+    );
+    let b = union(&low, &high);
+    let walls = [
+        [23.5, 19.0, 15.0],
+        [26.5, 19.0, 15.0],
+        [25.0, 23.5, 15.0],
+        [25.0, 15.5, 15.0],
+    ];
+    for t in [-1.0, -0.5, 0.5, 1.0, 1.1, 1.2, 3.0] {
+        let asks = walls.map(|q| (face_at(&b, q), mm(t)));
+        let grown = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx))
+            .unwrap()
+            .body;
+        for x in [25.0 - R - t, 25.0 + R + t] {
+            let at = Point3::new(x, 22.0, 20.0);
+            let near = (grown.vertices()).map(|v| v.point().distance(at));
+            assert!(
+                near.fold(f64::MAX, f64::min) < 1e-9,
+                "walls {t}: no corner at {at:?}"
+            );
+        }
+        let r = R + t;
+        let want = (PI * r * r + 10.0 * r) * 8.0 + 0.5 * PI * r * r * 3.0;
+        let got = vol(&grown);
+        assert!(
+            (got - want).abs() < 1e-7,
+            "walls {t}: {got}, by hand {want}"
+        );
+        sound(&format!("walls {t}"), &grown);
+    }
 }
