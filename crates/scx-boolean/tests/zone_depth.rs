@@ -212,6 +212,33 @@ fn a_rod_sunk_into_a_block_joins_it_from_the_resolution_on() {
     }
 }
 
+/// The level rod a few 1e-14 deeper than the resolution, no more than the rounding of copies the
+/// block's top is held to besides: its end arc is as far off that top as the two may stand apart, and no
+/// search tells which side of that it is on. The arc's distance is recorded, not refused.
+#[test]
+fn a_rod_as_deep_as_the_resolution_and_its_rounding_joins_the_block() {
+    let doc = Document::default();
+    let (r, l) = (9.0, 30.0);
+    let block = Place::Home.block(doc);
+    for past in [2e-14, 3.5e-14, 5e-14] {
+        let d = ZONE + past;
+        let f = Place::Home.frame([-15.0, 0.0, r - d], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        let rod = made::cylinder(&f, mm(r), mm(l), &doc).unwrap().body;
+        let [area, half, arc] = segment(r, d);
+        let shared = [area * l, (2.0 * half + arc) * l + 2.0 * area];
+        let apart = [BLOCK[0] + PI * r * r * l, BLOCK[1] + 2.0 * PI * r * (l + r)];
+        let what = format!("rod the resolution and {past:e} deep");
+        hold_union([&block, &rod], 1, apart, shared, doc, &what);
+        let want = [
+            BLOCK[0] - shared[0],
+            BLOCK[1] + (arc - 2.0 * half) * l + 2.0 * area,
+        ];
+        let op = BooleanOp::Subtract;
+        let body = hold([&block, &rod], op, 1, want, shared[0], doc, &what);
+        assert!(body.removed().is_empty(), "{what}");
+    }
+}
+
 /// A round bar of radius 7 and the depth, standing in a ring torus (10, 3) on its axis: their
 /// meridians are a line and a circle. Unturned and at the resolution itself the pair is refused by
 /// name (`Unsupported(Nurbs)`, before this rule as after it): only the turned copy is asked there.

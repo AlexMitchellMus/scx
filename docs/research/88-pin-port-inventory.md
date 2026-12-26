@@ -168243,11 +168243,13 @@ depth to the search reach (the zone, the bodies' accuracies and the rounding of 
   lens short in the union and 1.5 in the difference (5.0e-6 and 6.8e-6 mm3), clean. Its faces are all there and its cut lines stand within 6e-9 mm of the exact ones; moved there and back the union measures right to 6e-11 mm3, the difference does not.
   Neither is off by more than the measurement states (4.7e-4 and 5.3e-4 mm3), so the figure shows nothing either way: the faces and the cut lines carry the argument.
 - pin d917cbe37f: two solids for the rod (docs/12 `rod-sunk-just-under-the-zone-two-lumps`), so no guide.
-- Tests: scx-boolean `zone_depth.rs` (five: one a pair, and the boss); `line_join.rs` two points moved from the zone to 9.99e-6; at the zone `ops_cases.rs`, `seam_fins.rs` and
+- Tests: scx-boolean `zone_depth.rs` (one a pair, the boss, the rod made from far off, and the rod a hair under the reach); `line_join.rs` two points moved from the zone to 9.99e-6; at the zone `ops_cases.rs`, `seam_fins.rs` and
   `point_touch.rs` (leaning 2e-6) now ask for one solid; scx-ssi `a_line_a_hair_into_a_ball_s_circle_crosses_it_twice_and_a_tube_s_once` at the zone.
-- **A hair under the reach it is refused by name.** Where the depth is past the zone but no more than about 1e-14 (at the origin) under the reach, the zone and the rounding of copies together, a rod's end arc stands for the cap's chord in the
-  block's top, and its distance from that top cannot be told from the reach: `Unsupported(Pcurve)`, for every operation. Main reads a touch there: the union is two solids that cross, a difference keeps the lens and records it. At lesser and greater
-  depths all of them build. The pin (0b976da3bc) reads a touch up to two zones at least and records nothing. Its own row.
+- **A hair under the reach.** Where the depth is past the zone by no more than the rounding of copies (7e-14 at the origin), a rod's end arc stands for the cap's chord in the block's top, and no search tells its distance from that top from
+  the reach. It was refused `Unsupported(Pcurve)`; `Build::write_loops` records it now at its proved upper end, past the reach by no more than the search's own resolution. Swept at 15 depths from 1e-14 to 5e-12 past the zone, 8 pairs, 4 places:
+  nothing main builds right is refused. Left: a leaning rod and its block, cut from each other at one depth (5e-14 past, at the origin), `Defect(Build)`; and a bar in a ring, turned and
+  far off, at five depths 1.8e-12 to 3e-12 past, `Defect(Loops)` for every operation. Main's bodies there are a whole lens off, recorded as removed. A row each.
+  The pin (0b976da3bc) reads a touch up to two zones at least and records nothing.
 - **On the main of 12-26.** A piece that lies on another face already (PF9323) is asked before the depth: it takes its side of the face across from it exactly, at any depth. A touch over a seam (PF8231, `mouth::open_past_seam`)
   and the mouth it opens are held to the same tolerance as the pair's own section. Main's lines held to the trims (PF8112) take the tangent line this rule leaves, no other.
 - sampled: none. retries: none. Cost: a few products a pair; not measured.

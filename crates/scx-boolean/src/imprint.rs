@@ -2313,6 +2313,10 @@ impl Build<'_> {
                 .fold(0.0, f64::max);
             let bound = Aim::bound_at(within, scale, surface, zone / 64.0);
             let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
+            let finest = |b: Bracket| match bound {
+                Some(Aim::Bound { width, .. }) => b.upper() - b.lower() <= width,
+                _ => false,
+            };
             let (gap, carried) = match curve_surface_gap_then(
                 &curve,
                 &interval,
@@ -2338,6 +2342,12 @@ impl Build<'_> {
                     why: Short::Stopped,
                     ..
                 }) => return Err(BooleanError::Cancelled),
+                // Carried on to the width asked, and at the last cut floating point allows still
+                // on both sides of the coincidence (row PF6252).
+                Err(GapError::Undecided {
+                    reached,
+                    why: Short::Precision,
+                }) if straddles(reached, within) && finest(reached) => (Some(reached), true),
                 Err(GapError::Undecided { reached, .. }) => (Some(reached), false),
                 Err(_) => (None, false),
             };
@@ -2354,7 +2364,12 @@ impl Build<'_> {
             let Some(gap) = gap else {
                 return Err(refused);
             };
-            if gap.upper().is_nan() || gap.upper() > within {
+            // A distance the search carried on to its own resolution and still cannot tell from the
+            // coincidence is recorded at its proved upper end, past the coincidence by no more
+            // than that resolution (row PF6252: the end arc of a rod sunk in a block as deep as
+            // the coincidence to 1e-14, which stood for a touch's line before).
+            let told_apart = !(carried && gap.lower() <= within);
+            if gap.upper().is_nan() || gap.upper() > within && told_apart {
                 return Err(refused);
             }
             // The writer's `miss` is its own rounded reading of a distance the bracket holds,
@@ -2368,7 +2383,7 @@ impl Build<'_> {
             // off the plane it runs along).
             let held = carried && gap.lower() <= zone;
             let upper = if carried && !held {
-                (gap.upper() + zone / 64.0).min(within)
+                (gap.upper() + zone / 64.0).min(within.max(gap.upper()))
             } else {
                 gap.upper()
             };
