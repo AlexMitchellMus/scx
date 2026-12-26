@@ -90,6 +90,7 @@ use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
 use scx_num::certified::gamma;
@@ -699,6 +700,17 @@ impl Convex {
         )?
         .hi))
     }
+}
+
+/// The point of `c` at `t` in floating point and how far it may be from the curve's own, rounded
+/// up; `None` where no finite box holds that. A curve far down its parameter from its origin is
+/// rounded there by the size of the two, not of the point (PF9162: 9.6e-6 mm at `t = 2^37`).
+pub(crate) fn enclosed_point(c: &Curve, t: f64) -> Option<(Point3, f64)> {
+    let p = c.point(t);
+    let held = c.point_over(Ivl::from(t));
+    let off = [(held.x, p.x), (held.y, p.y), (held.z, p.z)].map(|(h, x)| (h - Ivl::from(x)).mag());
+    let off = norm3_upper(off);
+    off.is_finite().then_some((p, off))
 }
 
 /// Whether every point of `n` is proved farther than `d` from `p`: the search of [`invert`]

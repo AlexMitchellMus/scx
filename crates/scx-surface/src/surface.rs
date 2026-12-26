@@ -29,7 +29,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use scx_curve::{Chart, ChartKind};
+use scx_curve::{Chart, ChartKind, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::UvDomain;
@@ -852,6 +852,28 @@ impl Surface {
             },
             _ => Ok(false),
         }
+    }
+
+    /// Whether the point of `curve` at `t` is proved farther than `d` from every point of the
+    /// surface: [`Self::all_farther_than`] of the point as evaluated, `d` widened by how far off the
+    /// curve's own point that may be. `false` proves nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    pub fn curve_point_farther_than(
+        &self,
+        curve: &Curve,
+        t: f64,
+        d: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, SurfaceError> {
+        let Some((p, off)) = nurbs_invert::enclosed_point(curve, t) else {
+            return Ok(false);
+        };
+        let d = (Ivl::from(d) + Ivl::from(off)).hi;
+        self.all_farther_than(p, d, budget, stop)
     }
 
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point

@@ -28,7 +28,8 @@
 //! - **Edge lines.** A root on a side line of the extent (no seam), away from the curve's
 //!   ends, may be where the curve runs along the face's edge, which the pin reads by its
 //!   boundary-iso coincidence check: such a call is answered by the certified search.
-//! - **Reading** (the combining): roots within `tol` of each other are one; two neighbours along
+//! - **Reading** (the combining): roots within `tol` of each other are one, unless the curve is
+//!   proved to leave the surface between them; two neighbours along
 //!   the curve whose middle lies within `tol` of the surface are one run, on a closed curve
 //!   across its start too. A run of more than one root that reaches the curve's ends at both
 //!   ends is an overlap, one that reaches one of them a touch at its nearest root; a lone root
@@ -64,7 +65,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::{Halt, Search, TOUCH_REL, dedup, order};
+use super::{Halt, Search, TOUCH_REL, Told, order};
 use crate::gap::{CurveGapSamples, sampled_curve_curve_gap};
 use crate::intersect::{Contact, CurveSurfaceHit};
 
@@ -571,8 +572,8 @@ impl Search<'_> {
             }
         };
         hits.extend(along.into_iter().map(|t| CurveSurfaceHit::Overlap { t }));
+        // The points among them were told once by `read_roots`; an overlap is no point's copy.
         hits.sort_by(order);
-        dedup(&mut hits, self.tol);
         Ok(Some((hits, dropped)))
     }
 
@@ -963,12 +964,16 @@ impl Search<'_> {
     fn read_roots(&self, mut roots: Vec<Root>, budget: &mut Budget) -> Result<Reading, Halt> {
         roots.retain(|r| r.t.is_finite() && r.uv.x.is_finite() && r.uv.y.is_finite());
         roots.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.gap.total_cmp(&b.gap)));
-        // Roots within `tol` of each other in space are one, the nearer kept.
+        // Roots within `tol` of each other in space are one, the nearer kept, but where the curve is
+        // proved to leave the surface between them (PF9667: two passages of a tightly bent curve).
         let mut one: Vec<Root> = Vec::with_capacity(roots.len());
         for r in roots {
             let p = self.c.point(r.t);
             match one.last_mut() {
-                Some(l) if (self.c.point(l.t) - p).length() <= self.tol => {
+                Some(l)
+                    if (self.c.point(l.t) - p).length() <= self.tol
+                        && self.one_visit([(l.t, l.uv), (r.t, r.uv)], budget)? != Some(false) =>
+                {
                     if r.gap < l.gap {
                         *l = r;
                     }
@@ -995,7 +1000,7 @@ impl Search<'_> {
         let touch = TOUCH_REL * (lo_end.abs().max(hi_end.abs()) + 1.0);
         let at_lo = |r: &Root| !self.closed && r.t <= lo_end + touch;
         let at_hi = |r: &Root| !self.closed && r.t >= hi_end - touch;
-        let mut hits = Vec::new();
+        let mut hits: Vec<Told> = Vec::new();
         for (i, run) in runs.iter().enumerate() {
             let (Some(first), Some(last)) = (run.first(), run.last()) else {
                 continue;
@@ -1016,12 +1021,15 @@ impl Search<'_> {
                 let (lo, hi) = (at_lo(first), at_hi(last));
                 if lo && hi {
                     if let Some(t) = Extent1d::new(first.t, last.t) {
-                        hits.push(CurveSurfaceHit::Overlap { t });
+                        hits.push((CurveSurfaceHit::Overlap { t }, Some(i)));
                     }
                     continue;
                 }
                 if lo || hi {
-                    hits.extend(self.point_hit(nearest.t, nearest.uv, Contact::Tangent));
+                    hits.extend(
+                        self.point_hit(nearest.t, nearest.uv, Contact::Tangent)
+                            .map(|h| (h, Some(i))),
+                    );
                     continue;
                 }
             }
@@ -1030,7 +1038,10 @@ impl Search<'_> {
             // beside a wall), or the other side of a dip under `tol`.
             let r = nearest;
             if at_lo(r) || at_hi(r) {
-                hits.extend(self.point_hit(r.t, r.uv, Contact::Crossing));
+                hits.extend(
+                    self.point_hit(r.t, r.uv, Contact::Crossing)
+                        .map(|h| (h, Some(i))),
+                );
                 continue;
             }
             // The curve's side of the surface before the run's first root and after its last:
@@ -1076,11 +1087,16 @@ impl Search<'_> {
             } else {
                 r.t
             };
-            hits.extend(self.point_hit(t, r.uv, contact));
+            hits.extend(self.point_hit(t, r.uv, contact).map(|h| (h, Some(i))));
         }
-        hits.sort_by(order);
-        dedup(&mut hits, self.tol);
-        Ok(Reading::Hits(hits))
+        hits.sort_by(|a, b| order(&a.0, &b.0));
+        match self.dedup(hits, budget) {
+            Ok(hits) => Ok(Reading::Hits(hits)),
+            // two runs a tolerance apart in space, and nothing shows whether the curve left between
+            // them: the certified search's to answer
+            Err(Halt::Undecided(_)) => Ok(Reading::Undecided),
+            Err(halt) => Err(halt),
+        }
     }
 }
 

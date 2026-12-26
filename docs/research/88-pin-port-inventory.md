@@ -168203,18 +168203,21 @@ where the wall's directions are far from square the box never closed. The step s
 - **These three rules are used only where the face's box is one patch of the net** (`one_patch`, narrowed in review). Over several patches the pieces on the two sides of a crease do not add up to one passage, and the tighter foot box alone
   changed which pieces a side keeps: ten answers beside creases and a jump in the net were wrong that had not been, one an overlap from 61 tolerances off the face. The count is a conservative start, not a proof; a wider rule has to show that
   the next patch continues this one (PF9474).
-- That a curve goes through is not asked of one that may turn a right angle or more over its range (`may_fold`): each passage is told as a point, and a second point within the tolerance is taken for the same place (`dedup`, PF9667), so S-curves a
-  few tolerances long lost one of their two or three contacts.
+- That a curve goes through is not asked of one that may turn a right angle or more over its range (`may_fold`): one run may hold two or three
+  passages, each told as a point.
+- **Two contacts within the tolerance of each other in space are one only where the curve stays by the face between them** (PF9667, `Search::dedup`, `one_visit`). They were one by their place alone, so a curve bent tighter than the
+  tolerance lost the contact it came back to, and a caller that cuts by `t` never heard of it. Proved to stay (its pieces' boxes within the tolerance of a point of the face): one. A place between proved farther than the tolerance from the
+  surface: two. Neither: one within a run, undecided across two runs. The sampled arm (`seeded`) reads its roots the same way, and leaves the undecided ones to the certified search.
 - Added at landing: **a face that ends at its surface's seam has a side there** (`joined_seams`). It was read as if the surface went on, so a contact within the tolerance of that side was dropped unread and an overlap along another side ran on past
   it. A box cut at the seam keeps it as a seam. A curve leaves by the side it crosses, not by one it runs along. A crossing told by the sign of the distance alone is kept only where the
   curve is proved near the surface (2e4 from the origin some stood 30 tolerances off).
 - 16,725 lines and curves beside sides, seams, creases and poles, judged by distance alone: contacts missed 334 to 52, hits off the face 14 to 13, overlaps too long 518 to 147, for 11% fewer search steps. None is wrong now that was not before;
-  49 that were right are undecided, 111 the other way. 146 of the 147 are on creased shapes, as before. Of 2,475 curves bent tighter than the tolerance, 69 are cured and one newly loses a crossing 0.8
-  tolerances from the touch it is told at (a torus quarter that ends at both seams).
+  49 that were right are undecided, 111 the other way. 146 of the 147 are on creased shapes, as before. Of 2,475 curves bent tighter than the tolerance, contacts missed
+  48 to 2 and overlaps too long 62 to 26; none is wrong now that was not before.
 - 21,504 lines meeting a skew wall twice, 1.7e-9 to 1.7e-3 apart: 7,674 answered before, 21,100 now, no contact lost.
-- **No reader goes on silently past a search left undecided.** Refused by name: whether an end face's surface holds the other's side edge (`plan_hold_undecided`, `geom_hold_undecided`; yes for an edge of the face itself, no where a point of the
-  edge stands off the surface), the end faces' edge touching the round (`geom_crossing`), and in a replaced face a vertex placed at a touch while another candidate is undecided (`ReplaceUnsupported::Undecided`). Two go on as before and owe the
-  answer, `CrossingUndecided` (78), as right bodies are built that way: whether an edge of the end face crosses the blend's end (its own cap of 2048 units the same), and whether an edge of a moved face closes on the way. The follow-up is PF9768.
+- **No reader goes on silently past a search left undecided.** Refused by name: whether an end face's surface holds the other's side edge (`plan_hold_undecided`, `geom_hold_undecided`; yes for an edge of the face itself, no only where
+  a point of the edge, its own rounding taken off, is proved farther than the tolerance from the whole surface), the end faces' edge touching the round (`geom_crossing`), and in a replaced face a vertex placed at a touch while another candidate is undecided (`ReplaceUnsupported::Undecided`). Two go on as before and owe the
+  answer, `CrossingUndecided` (78), as right bodies are built that way: whether an edge of the end face crosses the blend's end (its own cap of 2048 units the same; a touch whose crossings are not told apart within it stands, the edge met; the caller's budget running out there is told as that), and whether an edge of a moved face closes on the way. The follow-up is PF9768.
 - A face replacement settles its debts on its own result; before, `move_faces` lost them (the retries' one level up: PF9791).
 - pin: builds all six pairs of the author's lofts with the closed-form volumes; so does scx now.
 - Left: two lines of radius 1 a tenth of a tolerance past a rim are told as overlaps, as before; a touch 2e4 from the origin may be told as several overlaps; a piece beside a side is kept across a crease (PF9474), a seam that is itself a crease is read as smooth (PF9475), a Tangent hit is told without a proof that the curve is near (PF9476).

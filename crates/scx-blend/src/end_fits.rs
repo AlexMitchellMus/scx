@@ -47,7 +47,9 @@
 //!
 //! **Not decided.** Where the search has no answer for a pair, undecided or not settled in the
 //! [`WORK`] units a pair gets, the edge may cross the rib: the end is trimmed as before, and the
-//! blend owes that answer (`CrossingUndecided`).
+//! blend owes that answer (`CrossingUndecided`). A touch found on the rib stands where only its
+//! crossings are not told apart, by the search or within those units: it is met, as every touch is,
+//! and the end is not trimmed over it.
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, Vertex, VertexId};
 use scx_curve::{Curve, CurveError, Inversion, Line};
@@ -162,7 +164,7 @@ pub(crate) fn overflow(
                             face: id,
                             met,
                         };
-                        return Ok((Some(end), undecided));
+                        return Ok((Some(end), undecided | at.undecided));
                     }
                     undecided |= at.undecided;
                 }
@@ -529,7 +531,14 @@ impl<'a> At<'a> {
             Ok(met) => Ok(met),
             Err(Unsettled::Stopped) => Err(InsertError::Stopped),
             // the caller's budget ran out, not the pair's own units
-            Err(Unsettled::Spent(x)) if !capped => Err(InsertError::Exhausted(x)),
+            Err(Unsettled::Spent(x) | Unsettled::Touch(Some(x))) if !capped => {
+                Err(InsertError::Exhausted(x))
+            }
+            // noted: met is the safe side for an end, but no proof
+            Err(Unsettled::Touch(_)) => {
+                self.undecided = true;
+                Ok(true)
+            }
             Err(Unsettled::Spent(_) | Unsettled::Crossing) => {
                 self.undecided = true;
                 Ok(false)
@@ -617,8 +626,8 @@ impl<'a> At<'a> {
             stop,
         ) {
             Ok(at) => at,
-            // the contact stands: met
-            Err(Open::Undecided) => return Ok(true),
+            Err(Open::Undecided) => return Err(Unsettled::Touch(None)),
+            Err(Open::Exhausted(x)) => return Err(Unsettled::Touch(Some(x))),
             Err(Open::Stopped) => return Err(Unsettled::Stopped),
         };
         let none = at.is_empty();
@@ -666,6 +675,9 @@ fn near(
 /// A crossing that gave no answer.
 enum Unsettled {
     Crossing,
+    /// A touch stands on the rib, and the crossings it is made of are not told apart: undecided, or
+    /// the units given ran out on the way.
+    Touch(Option<Exhausted>),
     /// The units given ran out.
     Spent(Exhausted),
     Stopped,
@@ -688,5 +700,80 @@ impl From<CurveError> for Unsettled {
             CurveError::Exhausted(x) => Self::Spent(x),
             _ => Self::Crossing,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_curve::{Curve2, Line2};
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    /// The caller's budget running out inside the fine search of a touch is the caller's to hear, and
+    /// only the pair's own units are booked as undecided (t2's review 1320V, PF9162).
+    #[test]
+    fn only_the_pairs_own_units_are_booked() {
+        let (line, over, [round, net], on) = crate::apart::tests::grazed();
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let body = scx_make::block(
+            &Frame::WORLD,
+            [mm(1.0), mm(1.0), mm(1.0)],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let side = Line::new(Point3::new(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let rib = Rib {
+            curve: side.into(),
+            over: Extent1d::new(-0.5, 0.5).unwrap(),
+            on_blend: Curve2::Line(
+                Line2::through(Point2::new(0.0, 0.0), Point2::new(0.0, 1.0)).unwrap(),
+            ),
+            on_face: None,
+            sampled: None,
+            grown: None,
+            stands: None,
+            standoff: None,
+            corner: None,
+        };
+        let ask = |surface: &Surface, units: u64| {
+            let mut at = At {
+                body: &body,
+                edge: body.edges().next().unwrap().id(),
+                surface: surface.clone(),
+                rib: &rib,
+                ends: [-0.5, 0.5].map(|t| rib.curve().point(t)),
+                own: None,
+                along: Extent3d::hull([Point3::new(2.0, -1.0, -1.0), Point3::new(4.0, 1.0, 1.0)])
+                    .unwrap(),
+                on_blend: on,
+                vertex: Point3::new(3.0, 0.0, 0.5),
+                undecided: false,
+                reach: 1e-3,
+                res: Resolution::default(),
+            };
+            let mut budget = Budget::new(units);
+            let got = at.meets(&line, &over, false, &mut budget, &Stop::new());
+            (got, at.undecided, budget.used())
+        };
+        let (met, undecided, units) = ask(&round, 1 << 30);
+        assert!(met.unwrap() && !undecided && units < WORK, "{units}");
+        for short in 0..units {
+            let (got, undecided, _) = ask(&round, short);
+            assert!(
+                matches!(got, Err(InsertError::Exhausted(_))) && !undecided,
+                "{short} of {units}: {got:?}"
+            );
+        }
+        // on the net the fine search takes more than a pair has: the touch stands, noted, but for a
+        // caller with less
+        let (met, undecided, units) = ask(&net, 1 << 30);
+        assert!(met.unwrap() && undecided && units >= WORK, "{units}");
+        let (got, undecided, _) = ask(&net, WORK - 1);
+        assert!(matches!(got, Err(InsertError::Exhausted(_))) && !undecided);
     }
 }

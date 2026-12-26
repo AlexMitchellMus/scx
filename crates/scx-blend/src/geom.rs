@@ -3081,6 +3081,7 @@ impl Crossed {
                     cx.stop,
                 )
                 .map_err(|open| match open {
+                    crate::apart::Open::Exhausted(x) => GeomError::Exhausted(x),
                     crate::apart::Open::Stopped => GeomError::Stopped,
                     crate::apart::Open::Undecided => crossing,
                 })?;

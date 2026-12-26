@@ -18956,12 +18956,13 @@ fn once_routed(
     if ends == Ends::Judged {
         let (found, undecided) =
             crate::end_fits::overflow(body, plan, &rolls, &all, reach, res, budget, cx.stop)?;
-        if let Some(o) = found {
-            return Ok(Pass::Overflows(o));
-        }
-        // the ends stand though an edge may cross one of them
+        // the ends stand though an edge may cross one of them, or one is taken as met by a touch
+        // whose crossings are not told apart
         if undecided {
             cx.scratch.owe(Owed::CrossingUndecided, None);
+        }
+        if let Some(o) = found {
+            return Ok(Pass::Overflows(o));
         }
     }
     // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,

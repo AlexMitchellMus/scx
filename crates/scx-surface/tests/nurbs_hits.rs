@@ -38,6 +38,9 @@
 //! - two contacts down to 1e-9 apart on a skew wall are both told, and every hit is on the wall;
 //! - an S-curve three passages of which lie within the tolerance of each other past a side is
 //!   told at each (PF9162);
+//! - a curve that leaves the face by more than the tolerance and comes back within the tolerance of
+//!   its first contact has two contacts, either way along, at a face's side, a seam and a knot line,
+//!   each told once (PF9667);
 //! - where patches meet at a crease beside a side, no overlap runs on off the face, and a contact
 //!   beside a jump in a tube's net is found or undecided (PF9162);
 //! - the budget and the stop end the search with their errors; a search that finishes gives
@@ -4126,6 +4129,160 @@ fn each_passage_of_a_curve_that_folds_past_a_side_is_told() {
                 CurveSurfaceHit::Overlap { t } => t.min() <= want && want <= t.max(),
             });
             assert!(told, "{high}: the passage at {want} is not told: {h:?}");
+        }
+    }
+}
+
+/// A torus of cubics, 10 and 3, about z, its `u` and `v` closed: `u = v = 0` at (13, 0, 0), `u = 1/4`
+/// at (0, 13, 0), all knots at the quarters.
+fn cubic_torus() -> Surface {
+    let h = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let ring = |r: f64| {
+        let mut out = Vec::new();
+        for [x, y] in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+            for [a, b] in [[1.0, 0.0], [1.0, h], [h, 1.0]] {
+                out.push([r * (a * x - b * y), r * (a * y + b * x)]);
+            }
+        }
+        out.push([r, 0.0]);
+        out
+    };
+    let mut knots = vec![0.0; 4];
+    knots.extend([0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75]);
+    knots.extend([1.0; 4]);
+    let knots = KnotVector::new(3, knots).unwrap();
+    let (turn, tube) = (ring(1.0), ring(3.0));
+    let mut net = Vec::new();
+    for [x, y] in turn {
+        for &[r, z] in &tube {
+            net.push([x * (10.0 + r), y * (10.0 + r), z]);
+        }
+    }
+    NurbsSurface::new(knots.clone(), knots, Net::new(13, 13, net).unwrap(), None)
+        .unwrap()
+        .into()
+}
+
+fn cubic(poles: Vec<[f64; 3]>) -> Curve {
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    NurbsCurve::new(knots, poles, None).unwrap().into()
+}
+
+/// t2's review 1320V (PF9667): the quarter `y >= 0, z >= 0` of the torus beside (13, 0, 0), flat to
+/// 1e-12 there. The curve passes the corner within the tolerance from 0.15 to 0.60, is 1.19
+/// tolerances from the face at 0.7, and crosses the face at 0.852, 0.79 tolerances from the place of
+/// the touch. A caller that cuts by `t` needs both.
+#[test]
+fn a_crossing_beside_a_touch_the_curve_has_left_is_told_too() {
+    let s = cubic_torus();
+    let se = Extent2d::from_bounds(0.0, 0.0, 0.25, 0.25).unwrap();
+    // 0.4 tolerances under the face and 0.3 past the side, at 5.5 radians to the side, leaning 2
+    let (cos, sin) = (fmath::cos(5.5), fmath::sin(5.5));
+    let dir = [2.0, cos, -sin].map(|x| x / 5.0_f64.sqrt());
+    let mid = [-0.4, 0.0, -0.3];
+    let bow = [-3.0, 9.0, -9.0, 3.0];
+    let poles: Vec<[f64; 3]> = (0..4)
+        .map(|j| {
+            let x = 1.5 * (f64::from(j) * 2.0 / 3.0 - 1.0);
+            let q = [0, 1, 2].map(|k| mid[k] + x * dir[k]);
+            [
+                13.0 + TOL * (q[0] + bow[j as usize]),
+                TOL * q[1],
+                TOL * q[2],
+            ]
+        })
+        .collect();
+    let off = |c: &Curve, t: f64| {
+        let p = c.point(t);
+        Vec3::new(p.x - 13.0, p.y.min(0.0), p.z.min(0.0)).length() / TOL
+    };
+    let back: Vec<[f64; 3]> = poles.iter().rev().copied().collect();
+    // where the curve goes through `x = 13` on the face, by its own height there
+    let height = {
+        let c = cubic(poles.clone());
+        move |t: f64| c.point(t).x - 13.0
+    };
+    let (mut lo, mut hi) = (0.7, 1.0);
+    assert!(height(lo) < 0.0 && height(hi) > 0.0);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if height(m) < 0.0 { lo = m } else { hi = m }
+    }
+    let root = 0.5 * (lo + hi);
+    assert!((root - 0.8524).abs() < 1e-4, "{root}");
+    for (name, c, turn) in [("along", cubic(poles), false), ("back", cubic(back), true)] {
+        let at = |t: f64| if turn { 1.0 - t } else { t };
+        assert!(off(&c, at(0.7)) > 1.18, "{name}: {}", off(&c, at(0.7)));
+        let told = |lo: f64, hi: f64| {
+            let (a, b) = (at(lo).min(at(hi)), at(lo).max(at(hi)));
+            let h = hits(&c, &Extent1d::new(a, b).unwrap(), &s, &se).unwrap();
+            let mut p: Vec<_> = points(&h).into_iter().map(|p| (at(p.0), p.2)).collect();
+            p.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for &(t, _) in &p {
+                assert!(off(&c, at(t)) <= 1.0, "{name} {lo}..{hi}: {t}");
+            }
+            p
+        };
+        let crossing = |p: (f64, Contact)| p.1 == Contact::Crossing && (p.0 - root).abs() <= 1e-6;
+        let whole = told(0.0, 1.0);
+        assert!(
+            matches!(whole[..], [touch, cross] if (0.15..0.60).contains(&touch.0) && crossing(cross)),
+            "{name}: {whole:?}"
+        );
+        // the touch alone: cut there and run back, its far end is told as a short overlap besides
+        let (a, b) = (at(0.0).min(at(0.7)), at(0.0).max(at(0.7)));
+        let first = hits(&c, &Extent1d::new(a, b).unwrap(), &s, &se).unwrap();
+        assert!(!first.is_empty(), "{name}");
+        for h in &first {
+            let ends = match h {
+                CurveSurfaceHit::Point { t, .. } => [*t; 2],
+                CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
+            };
+            for t in ends {
+                assert!(
+                    off(&c, t) <= 1.0 + 1.0 / 64.0 && (0.15..0.61).contains(&at(t)),
+                    "{name}: {h:?}"
+                );
+            }
+        }
+        assert!(matches!(told(0.7, 1.0)[..], [cross] if crossing(cross)));
+    }
+}
+
+/// The same inside the face (PF9667): an S-curve crosses the torus three times 0.77 tolerances apart
+/// and stands 3.6 tolerances off it between, the middle crossing on the seam or on a knot line.
+/// Three contacts, each told once though two patches find the middle one.
+#[test]
+fn each_crossing_of_a_tight_curve_on_a_seam_or_a_knot_line_is_told_once() {
+    let s = cubic_torus();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    let want = [0.5 - 0.15_f64.sqrt(), 0.5, 0.5 + 0.15_f64.sqrt()];
+    // the seam's corner, a knot line of `u` across the seam of `v`, and one of `u` alone
+    for (name, at, along, out) in [
+        ("seam", [13.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ("knot", [0.0, 13.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ("top", [0.0, 10.0, 3.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    ] {
+        for turn in [1.0, -1.0] {
+            let poles = [
+                (-1.0, -1.0),
+                (-1.0 / 3.0, 3.0),
+                (1.0 / 3.0, -3.0),
+                (1.0, 1.0),
+            ]
+            .map(|(x, z)| {
+                [0, 1, 2].map(|k| at[k] + turn * TOL * (x * along[k] + 10.0 * z * out[k]))
+            });
+            let h = hits(&cubic(poles.to_vec()), &ce, &s, &se).unwrap();
+            let p = points(&h);
+            assert_eq!(p.len(), 3, "{name} {turn}: {p:?}");
+            for (p, t) in p.iter().zip(want) {
+                assert!(
+                    (p.0 - t).abs() <= 1e-6 && p.2 == Contact::Crossing,
+                    "{name} {turn}: {p:?}"
+                );
+            }
         }
     }
 }
