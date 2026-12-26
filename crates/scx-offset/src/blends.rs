@@ -4880,7 +4880,7 @@ mod pf9762 {
         );
         let of = |is: fn(&Surface) -> bool| -> Vec<FaceId> {
             let on = body.faces().filter(|f| is(f.surface()));
-            on.map(|f| f.id()).collect()
+            on.map(scx_brep::Face::id).collect()
         };
         let balls = of(|s| matches!(s, Surface::Sphere(_)));
         let rounds = of(|s| matches!(s, Surface::Cylinder(_)));
@@ -5163,7 +5163,7 @@ mod pf9762 {
             b.min().z > 19.9 && b.max().x < 39.0 && b.min().x > 1.0
         };
         let ask = BlendAsk {
-            edges: holed.edges().filter(rim).map(|e| e.id()).collect(),
+            edges: holed.edges().filter(rim).map(scx_brep::Edge::id).collect(),
             size: AskSize::Radius(Length::from_mm(1.0)),
             section: Section::Circle,
         };
