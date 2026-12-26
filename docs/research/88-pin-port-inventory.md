@@ -170430,7 +170430,7 @@ A flat moved or replaced together with one round of an open run (the lid or a si
   piece leads to the new ones it shares an arc with at an end. A new piece on both old ones has both names, and an old one that is really split leads to both parts.
   An arc counts past 2 sqrt(2 zone/R). That is a convention for names: a chord as deep as the zone spans 2 acos(1 - zone/R), which it is to first order.
   A piece that shares no such arc lies where a flat was. It goes by its rim, the arcs from one flat to the next (the wall's seam does not end one): to the rim its own overlaps, else to the one that starts or stops at the same flat.
-  Where that is not one alone it has no successor, and a new piece no old name. It never leads to two, and never to the nearest: a strip as far from the one side as from the other went by the last bit of an angle, so by where the chart starts.
+  Where that leaves a choice, seen from the old side or from the new, it has no successor, and a new piece no old name. It never leads to two rims (the edges of one rim parted by the seam alone all follow it), and never to the nearest: a strip as far from the one side as from the other went by the last bit of an angle, so by where the chart starts.
   Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds. The body is then finished once more.
   The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. A corner keeps its name where its chord stays, on its own hand;
   with a chord that goes its corners go, and the point where the flat then touches the end is neither.
