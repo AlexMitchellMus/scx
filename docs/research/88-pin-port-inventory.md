@@ -163605,17 +163605,22 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The witness** (`two_cuts`), two things together:
   1. Each mouth opens one closed ring of walls that ends by itself (`ring_of`). Every edge of every wall is the mouth's, lies between
      two of the walls, or belongs to one loop of one face. That face is the cut's own floor, or is flat with the whole body behind it
-     (`behind`, read from the edges, all faces being flat or of straight rulings), so that what leaves there has left the body. A
+     (`behind`, read from the edges, all faces being flat or of straight rulings), so that what leaves there has left the body. No edge
+     may be stored more than the zone past that face, and one whose record, or that of an end or a pcurve, is looser than the zone must
+     stand clear of the face by it: a loose record never excuses an obstruction. A
      step, a branch, or another cut the ring runs into leaves an edge not accounted for, and nothing is claimed.
   2. Each ring, carried on straight over all the way there is between the two, stays strictly apart from the other's
      (`Ring::carried`): its ends' places, and as much more as the steepest of its lines goes. The lines are the edges
-     its walls meet in, read from end to end with their accuracy, a cylinder's axis and a net's rulings.
+     its walls meet in, read from end to end with their accuracy, a cylinder's axis and a net's rulings. The rulings at a net's control
+     points bound those between only where they all go one way along the direction asked and the face keeps to the knots' domain
+     (`lean`); one family of rulings that does not is left out, and a net with none left is not told.
 - **Why the first is not enough.** One straight cut across the open corner leaves a closed ring on either side of it, each with an end of
   its own: a slot drilled from 3 under the floor to 8 up in the wall has two floors. It is one cut, and is refused as one.
 - **Why the second is not enough.** A tool that jogs between its mouths, by ramps that meet neither, has two mouths apart however they
   are looked at. The first form of this row bounded the ends' difference by the area the walls at the mouths show, left such ramps out, and took it for
   two. So did PF8843's exact line where the jog's shoulders are exactly parallel.
-- **What it rests on.** A cut goes on straight across the open corner, where nothing of it can be read.
+- **The convention.** A cut goes on straight across the open corner. The body holds nothing of it there, so a cut that jogs in the open
+  air can not be known, and its two mouths are taken for two cuts'.
 - **Still refused by name:** mouths that touch, cross or lie in one line along the walls; mouths closer than the ends' accuracy, carried on, can tell;
   a ring that does not close or end by itself; a body with a face that is neither flat nor of straight rulings, where a ring
   has no floor of its own.
