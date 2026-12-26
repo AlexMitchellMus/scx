@@ -900,9 +900,9 @@ fn a_nose_is_followed_where_it_is_picked() {
                 off.extend(against(&twin, netted, flat).map(|m| format!("before, net {r}: {m}")));
             } else {
                 off.extend(against(&b, out, want).map(|m| format!("before, {tilt} r {r}: {m}")));
-                if !matches!(&netted, Err(InsertError::EndFaceStops { .. })) {
-                    off.push(format!("before, twin {tilt} r {r}: {:?}", netted.err()));
-                }
+                off.extend(
+                    against(&twin, netted, want).map(|m| format!("before, twin {tilt} r {r}: {m}")),
+                );
             }
         }
         // a hole in the nose keeps its place beside the round's end

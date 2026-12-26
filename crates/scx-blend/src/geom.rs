@@ -11046,8 +11046,9 @@ impl Ctx<'_> {
     /// at `p`. The round is tangent to the wall `fs` ends on, so its cut grazes that side, and one that
     /// leaves by it short of the rail's crossing stops short by the root of the step (row `PF9123`: a rail
     /// end 8.4e-7 off a flat crosses it 1.4e-7 past its side, and the cut stopped 3.3e-4 short). `p` itself
-    /// for an unbounded `fs`, whose cut runs on, and for a rail that crosses it further off than the rib's
-    /// reach.
+    /// for an unbounded `fs`, whose cut runs on, for a rail that crosses it further off than the rib's
+    /// reach, and for one tangent to it: a set-back corner's patch is tangent to the wall the rail lies
+    /// in, and the estimate there was rounding over nothing, which ran the patch on to a flat corner.
     ///
     /// perf: PF9123: up to four inversions for each rib on a net or procedural end surface, and two more in
     /// [`Self::end_box`] where an estimate is not the rail end
@@ -11088,6 +11089,10 @@ impl Ctx<'_> {
                 continue;
             };
             let n = n.as_vec();
+            // a rail within ten degrees of the surface (the pin's tangency) tells no crossing with it
+            if rail.dot(n).abs() <= crate::corner::PIN_TANGENCY_SIN * rail.length() {
+                continue;
+            }
             let step = rail * ((fs.point(on) - *q).dot(n) / rail.dot(n));
             if step.length() <= reach {
                 *q += step;
