@@ -799,6 +799,18 @@ fn gated(
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
     };
+    // A separate piece or a hollow that a curved face grows over or into goes with the space it
+    // passed (the pin's `material_past_swallowed_skins`, #37791, row `PF9352`), as the direct
+    // move has it. A hole grown into the material is the breakthrough's below; a body of planes
+    // alone is the planar route's.
+    let done = if matches!(offsetting, Offsetting::Faces)
+        && crate::breakthrough::one_inward(asks).is_none()
+        && !crate::planar::takes(body, asks)
+    {
+        scx_local::without_engulfed(body, done, cx).map_err(OffsetError::of_move)?
+    } else {
+        done
+    };
     let refused = if matches!(offsetting, Offsetting::Faces) {
         // A hole grown out through a non-neighbour is the filled body less the grown hole (the
         // pin's breakthrough merge, #32905), read on the stitched body before its gate. A body
