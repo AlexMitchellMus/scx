@@ -171133,3 +171133,11 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
 - Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 33 million on wasm32, no difference.
 - slow-downs: an argument the fast path does not take pays one more test and a call, 1 to 3 ns: `atan` of 0 or below `2^-27` or above `2^60`, `atan2` where a side is 0 or the ratio is below `2^-60`.
 - pin: nothing to port. Its `det::atan2` is stated to one unit in the last place. sampled: none. retries: none new.
+
+### PF10098 as built (12-26), `ln`, `log2` and `log10`
+
+**`fmath::ln`, `log2` and `log10` have a fast path of their own** (outside PR #733 by Mattias Grönlund, after the logarithm of Rattle, Apache-2.0; `NOTICE`): a table of 128 rows (3 KB), a series to `r^9` and a rounding test, with no fused multiply-add in `fast_ln`. Where the test fails (1 call in 2,000), and for an argument that is subnormal, 0, negative or not finite, the functions of before answer, unchanged. No result changes. Research 70, section 4.2, has the details and the bound.
+
+- Compared with the functions before, bit for bit: 2,000 million inputs each on x86-64 and x86-64-v3 together and 34 million on wasm32, no difference. The numbers `c` are those of the file named in docs/06.
+- slow-downs: an argument the fast path does not take pays about 1 ns.
+- pin: nothing to port. sampled: none. retries: none new.

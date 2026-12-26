@@ -186,6 +186,12 @@ the three functions as they were. They take over where the rounding test of the 
 - **The series** goes to `r^9`. The half square is exact for the 24 places, and a short product adds the rest.
 - **`log2` and `log10`** multiply the pair of `fast_ln` by `1/ln(2)` or `1/ln(10)` in two parts. The product adds
   less than `2^-98`, so the same test holds. An exact result, such as `log2(8)`, passes the test.
+- **The bound, by hand,** for each row and in pieces of a row. `fast_ln` is within `2^-67.5` of the logarithm, relative,
+  and the test allows `2^-64.99`. The worst place is just below `x = 1.0039`, the end of the row with `c = 1`: there
+  the roundings of the cubic part make `2^-68.3` and those of the last sums `2^-69.6`. The next row has `2^-67.8`, all
+  others `2^-69.3` or less, and any `k` but 0 `2^-73.8` or less. The largest error seen is `2^-69.4`. All 128
+  rows were computed again with integers of 400 bits, with the same bits; `m c - 1` is a double for every `m` of
+  every row.
 - **Next to 1** the test fails more frequently: `1 + d` with a small `d` has a logarithm near a tie, because `d`
   has few bits.
 - **The other functions do not change.** `ln_1p`, `log` to any base, `powf`, `ln_gamma` and the inverse
