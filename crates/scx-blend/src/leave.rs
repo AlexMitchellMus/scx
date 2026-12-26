@@ -964,7 +964,17 @@ fn leave_read(
     }
     let forms: Vec<(usize, Gauge<'_>)> = owned.iter().map(|(k, f)| (*k, Gauge::Form(f))).collect();
     if !forms.is_empty() {
-        lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop)?;
+        let grazed = match lv.by_forms(&candidates, &forms, bracket, end, &mut best, budget, stop) {
+            Ok(_) => None,
+            Err(e @ TraceError::Grazing { .. }) => Some(e),
+            Err(e) => return Err(e),
+        };
+        if best.is_none() {
+            lv.at_touch(&candidates, &flat, bracket, end, &mut best, budget, stop)?;
+        }
+        if let Some(e) = grazed.filter(|_| best.is_none()) {
+            return Err(e);
+        }
     }
 
     // the NURBS faces across, each by its own certified system; those it finds no sign
@@ -1520,6 +1530,59 @@ pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Optio
 }
 
 impl<'l> Leaver<'_, 'l> {
+    /// Row `PF9482`: the crossing of an edge where an analytic face across only grazes the
+    /// curved support, as a bore that touches the box's bottom opens along two rulings a hair
+    /// apart: the edge is within its accuracy of both surfaces, but the rail meets the face
+    /// across in a near double root or passes just clear of it, so its form says nothing. The
+    /// face ends at the edge all the same: the rail leaves it where its foot crosses the edge's
+    /// fence ([`fence::fence`]), which holds whatever the angle there. A flat net across and an
+    /// extrusion's net as support are read as the plane and the cylinder are. As a NURBS face's
+    /// undecided crossing is read ([`Leaver::undecided`]), and like it not taken as smooth: a
+    /// smooth seam is left to the pass that reads seams.
+    // perf: PF9482: only where no analytic face across is crossed: per edge of the face with a
+    // fence, the faces' sides at its middle and the fence's sign at the bracket's ends
+    fn at_touch(
+        &self,
+        candidates: &[Candidate<'_>],
+        flat: &[usize],
+        bracket: [f64; 2],
+        end: usize,
+        best: &mut Option<Best>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), TraceError> {
+        if matches!(self.surface, Surface::Plane(_)) {
+            return Ok(());
+        }
+        for (k, c) in candidates.iter().enumerate() {
+            if !(matches!(c.across, Across::Analytic(_)) || flat.contains(&k)) {
+                continue;
+            }
+            // a plane's twin as a support is a plane
+            if fence::flat(self.surface, c.accuracy).is_some() {
+                continue;
+            }
+            stop.check()?;
+            let ruling = fence::ruling_normal(self.surface, c, budget, stop)?;
+            let Some(form) = fence::fence(self.surface, c, true, ruling) else {
+                continue;
+            };
+            let scale = self.station(bracket[0], budget)?.offsets();
+            let scale = scale[0].abs().max(scale[1].abs());
+            match crate::sides(self.body, c.edge, scale, budget, stop) {
+                Ok(_) => {}
+                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                Err(_) => continue,
+            }
+            let gauge = [(k, Gauge::Form(&form))];
+            match self.by_forms(candidates, &gauge, bracket, end, best, budget, stop) {
+                Ok(_) | Err(TraceError::Grazing { .. } | TraceError::NoCrossing { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Candidate `k`'s crossing (`c`) where the square system cannot prove it
     /// ([`TraceError::Undecided`]: a smooth seam's double root, or a kink too slight for it):
     /// read across the edge's fence ([`fence`]), as the support's own iso line where the

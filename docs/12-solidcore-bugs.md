@@ -8704,3 +8704,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   a split between two picks only where another edge ends there (`without_splits_with_ends`). A boss 1 high, its own rim in two pieces and chamfered or rounded 4: refused, where the whole rim builds.
 - scx did the same until PF9244; now 716.283125 for both.
 - Row: PF9244, PF9245. Evidence: crates/scx-blend/tests/split_rim.rs. Seen: pin d917cbe37f.
+
+### `chamfer-of-a-touching-bores-rim`
+
+**A chamfer of the rim of a bore that touches a side of its box comes out too small a cut just under the bore's radius, and is refused over it.**
+
+- Input: a box 20 x 20 x 20 from the origin less a bore of radius 5 along y at x 10, z 5, right through, so that it touches z = 0 along a line; the rim at y = 20 chamfered.
+- Truth (an integral of the cone over the box's face, checked by a grid sum): 6038.080021 at 4.9, 6003.253939 at 5.1, 5788.538511 at 6.2, 5371.169811 at 8.
+- solidcore (0b976da3bc, run): 6108.554 at 4.9, a valid body; `NoRoom` at 5.1, 5.4, 6.2, 7.2 and 8.
+- scx was right up to 5, and wrong (6004.433 at 5.1) or refused at scattered sizes over it until PF9482; every size from 0.5 to 9.9 is now right.
+- Row: PF9482. Evidence: crates/scx-blend/tests/touching_bore_rim.rs.
+
+### `chamfer-past-a-short-wall-refused`
+
+**One chamfer of a tangent chain and the edge beyond a short wall is refused once it is wider than the wall, though the two chamfers built one after the other are fine.**
+
+- Input: the notched block of #19967 case 4 (scx-blend `notched_arc_block`), the chain and the V's edge asked as one chamfer of 1.2; the wall between them is 0.687 long.
+- Truth (an integral of the deeper chamfer's depth over the outline, which gives solidcore's own volumes at 0.4 to 0.5): 240.436945840.
+- solidcore refuses it: its turns would cut into each other's edges. It builds the chain alone (242.946238659).
+- scx refused it too until PF9482, and now builds it at the truth.
+- Row: PF9482. Evidence: crates/scx-blend/tests/chamfers_meet_near_free_ends.rs `chamfers_past_the_short_wall_build_as_two_features_do`.
