@@ -190,6 +190,7 @@ mod planar_fill;
 mod pole_fault;
 mod query;
 mod rail_apart;
+mod rail_split;
 mod region_writer;
 mod retried;
 mod rib_march;

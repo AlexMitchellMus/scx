@@ -14034,13 +14034,14 @@ impl<'a> Tracer<'a> {
     /// rails meet there, as the pin crosses a `C0` knot with a sided station (research 80,
     /// `BL45c` decision 3): the [`RailJoint`] past `cur`, the tracer on its near piece and
     /// its spans from `cur` to the joint (one, but for knots of the spine
-    /// between). `None` where the line is not found or the joint
+    /// between). A joint beside `end`, where the leg ends at a vertex the chain goes on from,
+    /// stands on it. `None` where the line is not found or the joint
     /// is not proved (the caller's refusal stands).
     fn cross(
         &self,
         cur: &RailKnot,
         t1: f64,
-        dir: f64,
+        (dir, end): (f64, Option<f64>),
         budget: &mut Budget,
     ) -> Result<Option<Crossed<'a>>, TraceError> {
         // a step that stops at the spine's knot may stop just short of a line there
@@ -14070,7 +14071,7 @@ impl<'a> Tracer<'a> {
         budget.charge(6)?;
         let Ok(joint) = self
             .blend
-            .rail_joint(line, tc, cur.ahead(tc - cur.t()), dir)
+            .rail_joint_to(line, tc, cur.ahead(tc - cur.t()), dir, end)
         else {
             return Ok(None);
         };
@@ -15396,6 +15397,8 @@ impl<'a> Tracer<'a> {
             ..*self
         };
         let mut cur = *k0;
+        // the leg's end at a vertex the chain goes on from: no sliver of a span before it
+        let end = join.map(|_| limit);
         // the knot the leg's last span started at, while that span ends at `cur` on this
         // piece (a valley's change-over behind `cur` cuts it back, row PF5338)
         let mut last: Option<RailKnot> = None;
@@ -15526,7 +15529,7 @@ impl<'a> Tracer<'a> {
                     &mut leg,
                     &mut h_prev,
                     &mut shorter,
-                    (open, 2.0 * cap, t1, dir),
+                    (open, 2.0 * cap, t1, dir, end),
                     refused,
                     budget,
                     stop,
@@ -15678,7 +15681,7 @@ impl<'a> Tracer<'a> {
                     &mut leg,
                     &mut h_prev,
                     &mut shorter,
-                    (open, h, t1, dir),
+                    (open, h, t1, dir, end),
                     refused,
                     budget,
                     stop,
@@ -15755,7 +15758,7 @@ impl<'a> Tracer<'a> {
                         &mut leg,
                         &mut h_prev,
                         &mut shorter,
-                        (open, h, t1, dir),
+                        (open, h, t1, dir, end),
                         refused,
                         budget,
                         stop,
@@ -16223,7 +16226,7 @@ impl<'a> Tracer<'a> {
         leg: &mut Leg,
         h_prev: &mut Option<Last>,
         shorter: &mut Option<(f64, u32)>,
-        (open, h, t1, dir): ([bool; 2], f64, f64, f64),
+        (open, h, t1, dir, end): ([bool; 2], f64, f64, f64, Option<f64>),
         refused: TraceError,
         budget: &mut Budget,
         stop: &Stop,
@@ -16231,7 +16234,17 @@ impl<'a> Tracer<'a> {
         let halved = shorter.map_or(0, |(_, n)| n);
         let tried = (t1 - cur.t()).abs();
         let h = if tried > 0.0 { h.min(tried) } else { h };
-        match self.joint(cur, leg, h_prev, open, t1, dir, refused, budget, stop)? {
+        match self.joint(
+            cur,
+            leg,
+            h_prev,
+            open,
+            t1,
+            (dir, end),
+            refused,
+            budget,
+            stop,
+        )? {
             Some(far) => {
                 *shorter = None;
                 Ok(far)
@@ -16262,12 +16275,12 @@ impl<'a> Tracer<'a> {
         h_prev: &mut Option<Last>,
         open: [bool; 2],
         t1: f64,
-        dir: f64,
+        (dir, end): (f64, Option<f64>),
         refused: TraceError,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Self>, TraceError> {
-        let Some((spans, joint)) = self.cross(cur, t1, dir, budget)? else {
+        let Some((spans, joint)) = self.cross(cur, t1, (dir, end), budget)? else {
             return Ok(None);
         };
         let mut from = *cur;

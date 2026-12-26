@@ -115,7 +115,7 @@ use super::corrected::Off;
 use super::narrow;
 use super::rail::Allowance;
 use super::section::SectionMemo;
-use super::spine::Spine;
+use super::spine::{Scales, Spine};
 use super::station::{self, Home, Lines, OFF_LINES, Over, SizeAt};
 use super::{
     Blend, FeetNear, NetJoint, Section, SectionError, Size, Station, StationError, TangentClose,
@@ -125,6 +125,7 @@ use crate::Surface;
 mod bend;
 mod clear;
 mod coarse;
+mod corners;
 mod definition;
 mod forward;
 mod lines;
@@ -2621,7 +2622,7 @@ fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
         let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
         // the sign picks the piece a proof is then made on, which does not check it
         blend
-            .rate_within(Allowance::Summed, t, x, approach, false, near)
+            .rate_within(Allowance::Summed, t, x, approach, false, None, near)
             .ok()
             .flatten()
     })
@@ -5122,13 +5123,18 @@ const SHORT_SPAN: f64 = 6.055_454_452_393_343e-6;
 /// `tolerance` can still be taken for it; and the first test is still the parameters', so on
 /// uneven or shifted knots which stations reach the second differs from curve to curve.
 fn one_station(spine: &Spine, a: f64, b: f64, tolerance: f64) -> bool {
+    one_station_by(spine, None, a, b, tolerance)
+}
+
+/// [`one_station`] by the spine's `scales` where the caller has read them: each is a walk of its
+/// control polygon ([`Spine::scales`]).
+fn one_station_by(spine: &Spine, scales: Option<Scales>, a: f64, b: f64, tolerance: f64) -> bool {
     let apart = || (spine.point(a) - spine.point(b)).length();
-    let short = (b - a).abs() <= SHORT_SPAN * (spine.unit() + b.abs().max(a.abs()));
+    let unit = || scales.map_or_else(|| spine.unit(), |s| s.unit);
+    let run = || scales.map_or_else(|| spine.even_end_run(), |s| s.even_end_run);
+    let short = || (b - a).abs() <= SHORT_SPAN * (unit() + b.abs().max(a.abs()));
     a == b
-        || short
-            && spine
-                .even_end_run()
-                .is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
+        || short() && run().is_none_or(|l| apart() <= 2.0 * SHORT_SPAN * l)
         || apart() <= tolerance
 }
 
@@ -5901,14 +5907,14 @@ fn divide(
 /// either end ([`one_station`]).
 fn crease_station(
     blend: &Blend,
-    (lo, hi): (&Knot, &Knot),
+    (lo, hi): ((f64, [f64; 4]), (f64, [f64; 4])),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> Option<f64> {
     let off = |x: [f64; 4]| x.get(i).map(|x| x - k);
-    let (mut a, mut b) = ((lo.t, off(lo.x)?), (hi.t, off(hi.x)?));
-    let mut nearest = (f64::INFINITY, lo.t);
+    let (mut a, mut b) = ((lo.0, off(lo.1)?), (hi.0, off(hi.1)?));
+    let mut nearest = (f64::INFINITY, lo.0);
     let mut halved = true;
     for _ in 0..60 {
         let width = b.0 - a.0;
@@ -5936,8 +5942,8 @@ fn crease_station(
         halved = b.0 - a.0 <= 0.5 * width;
     }
     let (dist, t) = nearest;
-    let apart = |end: f64| !one_station(blend.spine(), t, end, tolerance);
-    (dist <= station::on_knot(k) && apart(lo.t) && apart(hi.t)).then_some(t)
+    let apart = |end: f64| !one_station_by(blend.spine(), scales, t, end, tolerance);
+    (dist <= station::on_knot(k) && apart(lo.0) && apart(hi.0)).then_some(t)
 }
 
 /// The span end a span is cut at: where a foot stands on a crease of its wall it passes
@@ -5954,10 +5960,16 @@ fn crease_cut(
 ) -> Option<Knot> {
     let (lo, hi) = (&span.lo, &span.hi);
     while let Some(line) = breaks::crease_passed(blend, lo.x, hi.x, jumped) {
-        let t = crease_station(blend, (lo, hi), line, tolerance, how)?;
+        let t = crease_station(
+            blend,
+            ((lo.t, lo.x), (hi.t, hi.x)),
+            line,
+            (tolerance, None),
+            how,
+        )?;
         if [lo.t, hi.t]
             .into_iter()
-            .any(|end| jumps_beside(blend, (t, end), line, tolerance, how))
+            .any(|end| jumps_beside(blend, (t, end), line, (tolerance, None), how))
         {
             jumped.push(line);
             continue;
@@ -5979,12 +5991,13 @@ fn jumps_beside(
     blend: &Blend,
     (t, end): (f64, f64),
     (i, k): (usize, f64),
-    tolerance: f64,
+    (tolerance, scales): (f64, Option<Scales>),
     how: How,
 ) -> bool {
     let run = end - t;
+    let unit = scales.map_or_else(|| blend.spine().unit(), |s| s.unit);
     let chord = (blend.spine().point(end) - blend.spine().point(t)).length();
-    let part = (tolerance / chord).max(SHORT_SPAN * (blend.spine().unit() + t.abs()) / run.abs());
+    let part = (tolerance / chord).max(SHORT_SPAN * (unit + t.abs()) / run.abs());
     let step = run * part.min(1.0);
     let off = |t: f64| {
         let x = feet_x(&station_as(blend, t, how).ok()?);
