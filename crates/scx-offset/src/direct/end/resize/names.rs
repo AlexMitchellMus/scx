@@ -8,7 +8,7 @@
 //!
 //! The flat is cut anew, with new edges. Its chord at an end is the old chord there, a side is
 //! the old side on that hand of the flat's middle, and a corner is the old one of that chord
-//! and that side.
+//! and that side. Where the chord shrinks to a point both of its corners go there.
 use super::{Brep, Done, FaceId, Moved, OffsetError, Surface, VertexId, topology};
 use crate::thin::outward_plane;
 use scx_brep::op::Report;
@@ -148,9 +148,29 @@ impl Place {
     }
 }
 
-/// The edges of a flat and where they are, and its corners: the end of the chord that each is
-/// on, and whether it is on the upper hand.
-type Border = (Vec<(EdgeId, Place)>, Vec<(VertexId, (usize, bool))>);
+/// A vertex of the flat at an end of the bar.
+#[derive(Clone, Copy)]
+enum Corner {
+    /// Of the chord at that end, on the upper hand or on the other.
+    Chord(usize, bool),
+    /// The point where a flat without a chord there touches it.
+    Point(usize),
+}
+
+impl Corner {
+    /// Whether an old one goes on as `new`. The two of a chord that shrinks to a point meet in it.
+    /// A point that opens into a chord is neither corner: it would become two.
+    fn goes_to(self, new: Self) -> bool {
+        match (self, new) {
+            (Self::Chord(a, up), Self::Chord(b, on)) => a == b && up == on,
+            (Self::Chord(a, _) | Self::Point(a), Self::Point(b)) => a == b,
+            (Self::Point(_), Self::Chord(..)) => false,
+        }
+    }
+}
+
+/// The edges of a flat and its vertices at the ends of the bar, and where they are.
+type Border = (Vec<(EdgeId, Place)>, Vec<(VertexId, Corner)>);
 
 /// The border of a flat of the bar about `wall`. A side is on both hands where it goes over the
 /// flat's middle by more than `middle`.
@@ -176,7 +196,10 @@ fn border(
         let place = if let Some(end) = end {
             let (a, z) = (e.start(), e.end());
             let up = off(z.point()) > off(a.point());
-            corners.extend([(a.id(), (end, !up)), (z.id(), (end, up))]);
+            corners.extend([
+                (a.id(), Corner::Chord(end, !up)),
+                (z.id(), Corner::Chord(end, up)),
+            ]);
             Place::Chord(end)
         } else {
             let off = [e.start().point(), e.middle()?, e.end().point()].map(off);
@@ -189,6 +212,15 @@ fn border(
             ])
         };
         out.push((e.id(), place));
+    }
+    for v in f.uses().map(|u| u.start()) {
+        tick()?;
+        let on = |end: &FaceId| v.edges().any(|e| e.fins().any(|fin| fin.face == *end));
+        if let Some(end) = ends.iter().position(on)
+            && !out.iter().any(|(_, at)| at.meets(Place::Chord(end)))
+        {
+            corners.push((v.id(), Corner::Point(end)));
+        }
     }
     Some((out, corners))
 }
@@ -405,7 +437,7 @@ pub(super) fn own_pieces(
             edges.entry(new).or_default().extend(from.map(|(e, _)| *e));
         }
         for (new, at) in new_corners {
-            let from = corners.iter().filter(|(_, was)| *was == at);
+            let from = corners.iter().filter(|(_, was)| was.goes_to(at));
             vertices
                 .entry(new)
                 .or_default()

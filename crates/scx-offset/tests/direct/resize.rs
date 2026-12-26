@@ -302,8 +302,10 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
         on += usize::from(!kept.is_empty());
     }
     let new = corners(&out.body, out.changes.faces.kept(flat)[0]);
+    let point = |high: bool| point(&out.body, out.changes.faces.kept(flat)[0], high);
     for (old, at) in corners(b, flat) {
-        let want: Vec<_> = new.iter().filter(|n| n.1 == at).map(|n| n.0).collect();
+        let same = new.iter().filter(|n| n.1 == at).map(|n| n.0);
+        let want: Vec<_> = same.chain(point(at[0])).collect();
         assert_eq!(
             out.changes.vertices.kept(old),
             want,
@@ -322,8 +324,17 @@ fn corners(b: &Brep, flat: FaceId) -> Vec<(VertexId, [bool; 2])> {
         .collect()
 }
 
-/// A corner keeps its name where its chord stays, on either hand, and goes with a chord that goes.
-/// The corners of a chord that comes back are new.
+/// The vertex where a flat at 90 degrees only touches an end.
+fn point(b: &Brep, flat: FaceId, high: bool) -> Option<VertexId> {
+    let z = if high { 10. } else { -10. };
+    let mut on = b.face(flat).unwrap().uses().map(|u| u.start());
+    on.find(|v| (v.point().z - z).abs() < 1e-9 && v.point().x.abs() < 0.1)
+        .map(scx_brep::Vertex::id)
+}
+
+/// A corner keeps its name where its chord stays, on either hand. Both corners of a chord that
+/// shrinks to a point go there, those of one that goes past the end go with it, and those of one
+/// that comes back are new, out of a point too.
 #[test]
 fn a_corner_keeps_its_name_with_its_chord() {
     both_modes(|cx| {
@@ -334,6 +345,7 @@ fn a_corner_keeps_its_name_with_its_chord() {
                 ([9., 9.6], 9.4, [8.6, 9.8], [true, false]),
                 ([9., 10.7], 10.4, [9., 10.], [true, false]),
                 ([10., 9.], 10.4, [9., 9.], [false, true]),
+                ([9., 9.], 9.4, [8.6, 9.8], [true, false]),
             ] {
                 let what = format!("{second:?} {first:?} {r} {to:?}");
                 let flats: Vec<_> = [(90., first)].into_iter().chain(second).collect();
