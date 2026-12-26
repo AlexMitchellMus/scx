@@ -30,6 +30,7 @@ mod net_end;
 mod notch;
 mod parting;
 mod post;
+mod resize;
 mod rim;
 mod ringed;
 mod round;
