@@ -6756,7 +6756,7 @@ fn run<R: Reach>(
         let closed = e.is_closed(body)?;
         let open = joins.map(|j| j.is_none() && !closed);
         // as far as the trace may run there (`limit` below, or where it is asked on to, `on`), and
-        // a foot's distance more: past the curve its last cubic goes on, off the walls (a slit's
+        // a foot's distance more: past the curve its tangent line goes on, off the walls (a slit's
         // two chamfers of 1.41, met half way round its host's tube, stood 2.8e-3 off their
         // distance). The trace's run is a parameter, the curve's a length: [`RUN_ROOM`] more for
         // what the spine's speed changes on the way
@@ -8800,21 +8800,28 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
         if !on || !taken.is_empty() || (out.is_single() && matches!(out.own(), Curve::Line(_))) {
             continue;
         }
-        let side = if after {
-            Approach::Below
-        } else {
-            Approach::Above
-        };
-        let jet = out.jet::<1>(t, side);
-        let Ok(line) = scx_curve::Line::new(jet.point, jet.d[0]) else {
-            continue;
-        };
-        // the line is read forwards along the spine on both sides of it
-        if let Ok(joined) = (out.clone()).joined(after, t, Curve::Line(line), 0.0, after, 0.0) {
-            out = joined;
-        }
+        out = along_tangent(out, t, after);
     }
     out
+}
+
+/// `spine` carried on past `t` (`after`: above it, else below) by its tangent line there, at its
+/// speed; as it was where it has no speed there, or a piece already joined past `t`.
+fn along_tangent(spine: Spine, t: f64, after: bool) -> Spine {
+    let side = if after {
+        Approach::Below
+    } else {
+        Approach::Above
+    };
+    let jet = spine.jet::<1>(t, side);
+    let Ok(line) = scx_curve::Line::new(jet.point, jet.d[0]) else {
+        return spine;
+    };
+    // the line is read forwards along the spine on both sides of it
+    match (spine.clone()).joined(after, t, Curve::Line(line), 0.0, after, 0.0) {
+        Ok(joined) => joined,
+        Err(_) => spine,
+    }
 }
 
 /// The part of the tolerance [`met_past`]'s curve may be moved by to leave the edge with the
@@ -8839,7 +8846,8 @@ type Stops = [Option<f64>; 2];
 /// another edge runs on from there beside a wall of this one ([`crate::plan::runs_on_beside`]) is a
 /// wall's domain no end: the blend runs on out of the part.
 /// It runs as far as the run may past each end (`far`), no less than the edge's own length, or to
-/// where the walls stop crossing or the domain of one ends. The curve is sampled, not bounded:
+/// where the walls stop crossing or the domain of one ends, and past that along its tangent line
+/// (row `PF9417`). The curve is sampled, not bounded:
 /// such a run is [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`]
 /// ([`Run::sampled`]). With the spine come its [`Stops`]: the run ends there at the latest.
 ///
@@ -8962,7 +8970,14 @@ fn met_past(
         out = joined.curved_at_last_joint(after, CURVE_SHARE * tol).0;
         // the curve's parameter runs at its own speed, the spine's at the edge's
         let piece = if after { out.after() } else { out.before() }.last();
-        *stopped = piece.filter(|_| runs_on).map(|p| p.t(last));
+        let end = piece.map(|p| p.t(last));
+        *stopped = end.filter(|_| runs_on);
+        // row PF9417: past it the spine is the curve's tangent line. The curve's own last cubic
+        // may be a sliver, and carried on over many times its length it bent and sped up: a
+        // face's margin reached into that, and its offset folded there
+        if let Some(end) = end {
+            out = along_tangent(out, end, after);
+        }
     }
     Ok((out, stops))
 }
@@ -18306,7 +18321,10 @@ mod tests {
                 .unwrap();
                 assert_eq!(stops[1 - end], None);
                 let t = stops[end].unwrap();
-                let piece = [spine.before(), spine.after()][end].last().unwrap();
+                let [piece, line] = [spine.before(), spine.after()][end] else {
+                    panic!("the followed curve, then its tangent line");
+                };
+                assert!(matches!(line.curve, Curve::Line(_)) && line.joint == t);
                 let Curve::Nurbs(on) = &piece.curve else {
                     panic!("a followed curve is a net's");
                 };

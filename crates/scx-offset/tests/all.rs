@@ -18,6 +18,7 @@ mod capsule_wall;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
 mod cavity_walls_meet;
+mod chamfer_run_on;
 mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod closed_chain;
