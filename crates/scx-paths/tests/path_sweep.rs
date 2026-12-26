@@ -4491,6 +4491,7 @@ fn a_point_path_that_crosses_itself_is_united() {
     ] {
         for (up, shared) in [(0.0, shared), (4.0, 0.0)] {
             let (body, ..) = sweep(&bar, &at, &points(up), Shape::PLAIN).unwrap();
+            full(&body, name);
             let length = 50.0 + fmath::hypot(10.0, up);
             near(volume(&body), area * length - shared, 1e-9, name);
         }

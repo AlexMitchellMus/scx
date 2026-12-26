@@ -13,10 +13,11 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_PI_2, PI};
+use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
-use scx_brep::{Brep, Document};
-use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, sweep};
+use scx_brep::{Brep, Document, FaceId};
+use scx_make::{Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -182,22 +183,37 @@ fn measured(b: &Brep) -> f64 {
     .value
 }
 
-/// The volumes the sweep builds under the two proof modes, the full check finding nothing under
-/// either.
+/// Each face of the body is a wall, a cap or a corner's, and each face named is one of the body.
+fn assert_named(made: &Made<SweepFaces>, what: &str) {
+    let faces = &made.faces;
+    let walls = faces.walls.iter().flatten().flatten().flat_map(Wall::faces);
+    let corners = faces.corners.iter().flat_map(|c| {
+        let leads = c.leads.iter().flatten().flatten();
+        leads.chain(&c.mitre).copied()
+    });
+    let caps = faces.start.iter().chain(&faces.end).copied();
+    let named: BTreeSet<FaceId> = walls.chain(corners).chain(caps).collect();
+    let held: BTreeSet<FaceId> = made.body.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(named, held, "{what}: the faces named, and the body's");
+}
+
+/// The volumes the sweep builds under the two proof modes, the full check finding nothing and
+/// leaving nothing undecided under either, and every face named.
 fn volumes(section: &Region, pieces: &[Piece], placed: &Placed, what: &str) -> [f64; 2] {
     [Proofs::Sample, Proofs::Prove].map(|proofs| {
-        let b = made(section, pieces, placed, proofs)
-            .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"))
-            .body;
+        let made = made(section, pieces, placed, proofs)
+            .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"));
         let found = under(proofs, |cx| {
-            scx_check::check(&b, cx, scx_check::Scope::Full).unwrap()
+            scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap()
         });
         assert!(
-            found.list.is_empty(),
-            "{what}, {proofs:?}: {:?}",
-            found.list
+            found.is_clean(),
+            "{what}, {proofs:?}: found {:?}, undecided {:?}",
+            found.list,
+            found.undecided
         );
-        measured(&b)
+        assert_named(&made, &format!("{what}, {proofs:?}"));
+        measured(&made.body)
     })
 }
 
@@ -238,6 +254,33 @@ fn legs_that_cross_are_united() {
     }
 }
 
+/// Legs 0 and 3 part each other's walls: the round bar's one wall on each is in two faces, and so
+/// are the square bar's two walls that face along the drawing's plane; its walls above and below
+/// stay one, as does every wall of the two legs between. The two caps are one face each.
+#[test]
+fn a_wall_another_leg_runs_through_names_every_face_left_of_it() {
+    for (name, section, _) in &sections() {
+        for placed in &placements() {
+            let what = format!("{name}, {}", placed.name);
+            let made = made(section, &legs(&CROSSES, placed), placed, Proofs::Sample).unwrap();
+            assert_named(&made, &what);
+            assert_eq!((made.faces.start.len(), made.faces.end.len()), (1, 1));
+            for (piece, walls) in made.faces.walls.iter().enumerate() {
+                // the section's x is the drawing's normal: sides 0 and 2 (its bottom and top)
+                // face along the drawing's plane, sides 1 and 3 above and below it
+                let want: &[usize] = match (*name, piece) {
+                    ("disc", 0 | 3) => &[2],
+                    ("disc", _) => &[1],
+                    (_, 0 | 3) => &[2, 1, 2, 1],
+                    _ => &[1; 4],
+                };
+                let got: Vec<usize> = walls[0].iter().map(|w| w.faces().len()).collect();
+                assert_eq!(got, want, "{what}, leg {piece}: {walls:?}");
+            }
+        }
+    }
+}
+
 /// Ten rows 50 long, 3 apart, and a last leg back through them all.
 #[test]
 fn a_leg_through_many_is_united_with_each() {
@@ -250,13 +293,63 @@ fn a_leg_through_many_is_united_with_each() {
     let placed = &placements()[0];
     for (name, section, area) in &sections() {
         let length = 10.0 * 53.0 + 25.0 + 35.0;
-        assert_builds(
-            section,
-            &legs(&at, placed),
-            placed,
-            area * length - 10.0 * shared(name),
-            name,
-        );
+        let pieces = legs(&at, placed);
+        let want = area * length - 10.0 * shared(name);
+        assert_builds(section, &pieces, placed, want, name);
+        // the rows part the last leg's wall in eleven
+        let walls = made(section, &pieces, placed, Proofs::Sample)
+            .unwrap()
+            .faces
+            .walls;
+        assert_eq!(walls[21][0][0].faces().len(), 11, "{name}");
+    }
+}
+
+/// A rectangle whose end stops short of its start, the section to its inner side: 0.5 wide, its
+/// near edge 0.3 off the path. A gap within the zone closes the path, four mitres and no caps. A
+/// wider one leaves it open: three mitres, a cap at each end, and the last leg runs through the
+/// first where both hold the block from 0.3 to 0.8 along each side, 1 high. That block is in the
+/// body once: the sum of the legs, which holds it twice, is not the volume of any body.
+#[test]
+fn a_rectangle_that_all_but_closes_is_open_and_its_ends_are_united() {
+    let corner = [[-0.5, -0.8], [0.5, -0.8], [0.5, -0.3], [-0.5, -0.3]].map(Point2::from);
+    let side = |i: usize| Segment::line(corner[i], corner[(i + 1) % 4]);
+    let section = Region::new((0..4).map(side).collect(), vec![], doc().resolution()).unwrap();
+    let zone = doc().resolution().zone().mm();
+    for placed in &placements() {
+        for (gap, open) in [
+            (0.5 * zone, false),
+            (1.5 * zone, true),
+            (2.0 * zone, true),
+            (3.0 * zone, true),
+            (10.0 * zone, true),
+            (0.1, true),
+            (0.299, true),
+        ] {
+            let what = format!("{gap} apart, {}", placed.name);
+            let pieces = legs(
+                &[
+                    [0.0; 3],
+                    [10.0, 0.0, 0.0],
+                    [10.0, 10.0, 0.0],
+                    [0.0, 10.0, 0.0],
+                    [0.0, gap, 0.0],
+                ],
+                placed,
+            );
+            // a mitre takes twice the section's middle, 0.55, from the length
+            let want = if open {
+                0.5 * (40.0 - gap - 6.0 * 0.55) - 0.5 * 0.5
+            } else {
+                0.5 * (40.0 - 8.0 * 0.55)
+            };
+            assert_builds(&section, &pieces, placed, want, &what);
+            let faces = made(&section, &pieces, placed, Proofs::Sample)
+                .unwrap()
+                .faces;
+            let caps = usize::from(open);
+            assert_eq!((faces.start.len(), faces.end.len()), (caps, caps), "{what}");
+        }
     }
 }
 

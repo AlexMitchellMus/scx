@@ -166,7 +166,9 @@ pub struct SweepFaces {
     /// lying on an arc piece's axis sweeps no face there: [`Wall::OnAxis`]. An arc or circle
     /// of the outer loop touching an arc piece's axis inside itself is split at the touch
     /// along every piece: [`Wall::Split`] (a circle's `before` part from the touch, a third
-    /// of a turn on in its sense).
+    /// of a turn on in its sense). Where another piece of the path runs through a wall and
+    /// parts it, it names every face left of it, [`Wall::Split`] for two and [`Wall::Pieces`]
+    /// for more (issue 638).
     pub walls: Vec<Vec<Vec<Wall>>>,
     /// The faces made at corners that are no piece's wall and no cap, by corner (PF1706): what
     /// is left of a cornered sweep's leads past a corner next to an arc piece and its faces on
