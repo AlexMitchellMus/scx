@@ -65,7 +65,9 @@
 //! so the regularity proof cannot clear it. The span may keep more rows that are not points
 //! where they all run the same way across (PF8076): a chamfer between two faces that turn
 //! tangent narrows to its end as the square of the way left, so of a cubic span's four rows
-//! two are the end's point and two are not.
+//! two are the end's point and two are not. An analytic surface's image has such rows to a rounding
+//! only (PF9678), so they are the pole too where the whole net is proved to be turned about an axis
+//! through the pole ([`turned_from_pole`]): the pin flags no such row.
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
@@ -538,6 +540,9 @@ fn degenerate_row(s: &NurbsSurface<3>, net: &[Vec<Point3>], tol: f64) -> Option<
 /// the rows' ends are the iso lines'). Either way no other iso line is a point. A row whose points
 /// differ at all, however little, is no such row: near the side it outweighs the rows left, and can
 /// cancel them there. A way whose sign its enclosure does not decide is none.
+///
+/// Where the rows' points do differ, the rows are a pole still if the whole net is proved to be turned
+/// about an axis through the pole, each of them one point to a rounding ([`turned_from_pole`]).
 fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2] {
     /// Row `i` along `axis` of `net`, no entries past its end.
     fn along<T: Copy>(net: &Net<T>, axis: ParamAxis, i: usize) -> Vec<T> {
@@ -547,12 +552,11 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
         }
     }
     let p = s.degree(axis);
-    let clamped = s
-        .knot_vector(match axis {
-            ParamAxis::U => ParamAxis::V,
-            ParamAxis::V => ParamAxis::U,
-        })
-        .is_clamped();
+    let across = match axis {
+        ParamAxis::U => ParamAxis::V,
+        ParamAxis::V => ParamAxis::U,
+    };
+    let clamped = s.knot_vector(across).is_clamped();
     let runs: Vec<usize> = s
         .knot_vector(axis)
         .knots()
@@ -611,9 +615,10 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
             .take_while(|&k| row(k).and_then(|i| points.get(i)) == Some(&true))
             .count();
         let left = || (m..=p).map(|k| row(k).map_or_default(homogeneous));
-        let pole = span
+        let shape = span
             && (2..=p).contains(&m)
-            && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false))
+            && (m..=p).all(|k| row(k).and_then(|i| points.get(i)) == Some(&false));
+        let exact = shape
             && (0..m).all(|k| row(k).is_some_and(one_point))
             && (m == p
                 && (0..m).all(|k| row(k).is_some_and(alike))
@@ -622,8 +627,34 @@ fn pole_rows(s: &NurbsSurface<3>, axis: ParamAxis, points: &[bool]) -> [usize; 2
                     && (0..m).all(|k| row(k).is_some_and(ends_alike))
                     && (0..=p).all(|k| row(k).is_some_and(ends_weigh_alike))
                     && one_way(left()));
+        let pole = exact
+            || shape && of_beziers(s, axis) && of_beziers(s, across) && {
+                let mut rows: Vec<_> = (0..count).map(homogeneous).collect();
+                if high {
+                    rows.reverse();
+                }
+                turned_from_pole(&rows, p, s.degree(across), m)
+            };
         if pole { m } else { 0 }
     })
+}
+
+/// Whether the net of `s` along `axis` is the points of its Bezier spans: clamped, each knot between
+/// repeated as often as the degree.
+fn of_beziers(s: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    let p = s.degree(axis);
+    let runs: Vec<usize> = s
+        .knot_vector(axis)
+        .knots()
+        .chunk_by(|a, b| a == b)
+        .map(<[f64]>::len)
+        .collect();
+    match runs.as_slice() {
+        [first, between @ .., last] => {
+            *first == p + 1 && *last == p + 1 && between.iter().all(|&m| m == p)
+        }
+        _ => false,
+    }
 }
 
 /// Whether every one of `rows`, homogeneous control points whose first and last have one weight,
@@ -935,10 +966,14 @@ mod pole;
 mod procedural;
 #[path = "health/seam.rs"]
 mod seam;
+#[path = "health/turned.rs"]
+mod turned;
 
 #[cfg(test)]
 #[path = "health/tests.rs"]
 mod tests;
+
+use turned::turned_from_pole;
 
 pub use base::{crease, creased_at, flat_corner_params, flat_corners, partials_flat};
 pub use procedural::{crossings_beside, procedural_health};
