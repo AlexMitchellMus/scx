@@ -3452,7 +3452,7 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2], turns: &[f64]) -> f64 {
 
 /// The kernel's effective zero of a length at `p` ([`EFF_ZERO`] scaled as the curve shape
 /// check scales it): points closer are one point.
-fn zero_at(p: Point3) -> f64 {
+pub(crate) fn zero_at(p: Point3) -> f64 {
     EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()))
 }
 
@@ -10055,8 +10055,10 @@ impl Ctx<'_> {
     /// different point: the cuts then do not meet at `p`. The common point is taken where
     /// it lies on the edge to within the edge's recorded accuracy (`reach` for an edge with
     /// none), so the edge, re-ended there, still holds its vertex; the pin takes it where
-    /// it has moved within its vertex's tolerance. Else, and where the surfaces have no
-    /// implicit form or the solve does not settle, `p` as it was (the pin's too). Decided
+    /// it has moved within its vertex's tolerance. Where a surface has no implicit form (a net,
+    /// a blend), it is solved on their tangent planes ([`crate::common_foot`]), beside an
+    /// edge that records an accuracy only; the pin leaves `p` there. Else, and where the solve
+    /// does not settle or its answer is not proved the only one as near, `p` as it was (the pin's too). Decided
     /// from the geometry, not a second try: the crossing is the edge's either way.
     #[allow(clippy::too_many_arguments)]
     fn on_three(
@@ -10068,21 +10070,37 @@ impl Ctx<'_> {
         reach: f64,
         budget: &mut Budget,
     ) -> Result<Point3, GeomError> {
-        let [f0, f1] = faces.map(|f| self.body.face(f).and_then(|f| Implicit::of(f.surface())));
-        let (Some(round), Some(f0), Some(f1)) = (Implicit::of(surface), f0, f1) else {
+        let [Some(s0), Some(s1)] = faces.map(|f| self.body.face(f).map(scx_brep::Face::surface))
+        else {
             return Ok(p);
         };
-        let Some(c) = Implicit::common_point([&round, &f0, &f1], p) else {
-            return Ok(p);
-        };
-        if c == p {
-            return Ok(p);
-        }
-        let within = self
+        let recorded = self
             .body
             .edge(a.x)
             .and_then(scx_brep::Edge::accuracy)
-            .map_or(reach, |r| r.acc.length().mm().max(reach));
+            .map(|r| r.acc.length().mm());
+        let within = recorded.map_or(reach, |r| r.max(reach));
+        let forms = [surface, s0, s1].map(Implicit::of);
+        let c = if let [Some(round), Some(f0), Some(f1)] = &forms {
+            Implicit::common_point([round, f0, f1], p)
+        } else if let Some(off) = recorded {
+            // perf: PF9673: at an end between two faces with a net or a blend among them, and
+            // only on an edge that records how far it stands off its faces, three inversions a
+            // step, three to five steps, then one enclosure of each surface's partials and
+            // boxes over all the rest of each net's parameters
+            crate::common_foot::common_foot(
+                [surface, s0, s1],
+                p,
+                (off, self.tol),
+                budget,
+                self.stop,
+            )?
+        } else {
+            None
+        };
+        let Some(c) = c.filter(|c| *c != p) else {
+            return Ok(p);
+        };
         let off = match a.curve.invert_within(c, Some(&a.wide), budget, self.stop) {
             Ok(i) => i.foot().distance,
             Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),

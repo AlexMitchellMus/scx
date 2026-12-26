@@ -170827,8 +170827,38 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - Compared with main 27c3cbc410, 770 rows in Prove, and again in both modes with PF9673 and PF9703 on top (seven bores, one to four uprights, r 0.3 to 2.4, upright and turned): nothing main built is lost or changed; new are only the mirrored pairs at 5 and 10 degrees.
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
-- Left: the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers, and an upright whose round covers
-  the bore's start line on the wall (row PF9920). One upright alone: row PF9703, below.
+- Left: unlike tapers (the pin refuses, `trim_leaks`), chamfers, and an upright whose round covers the bore's start line on the wall (row PF9920).
+  One upright alone: row PF9703; the waist after sampled uprights: row PF9673, both below.
+
+## PF9673 as built (2026-12-26)
+
+The waist of a tapered bore rounded after uprights whose rounds are sampled (cube 20, bore 15, 5 degrees, 1 after 1).
+
+- Cause: the crease the uprights' rounds meet along is a trace 4e-6 off both. The waist's round crosses it at a graze (sine 0.05 to
+  0.11 there), so the trace's crossing stands up to 5.4e-5 from the three surfaces' own, and the end's two cuts do not meet.
+- pin: `place_on_three_surfaces` (#3062) puts the crossing at the common point of planes, cylinders, cones and spheres, and leaves it
+  where a surface has no implicit form. `on_three` goes on past it, beside an edge that records an accuracy only.
+- `common_foot`: Newton's steps on the three tangent planes, from the crossing. The answer is taken only where all of this is proved, in
+  intervals; else the crossing stays where the edge's curve gave it.
+  - It lies within a thousandth of the tolerance of each of the three surfaces. Each gap is read from local differences: a plane, cylinder,
+    cone, sphere or torus by its equation about its own origin, a net by its points less the answer. World points far out are rounded too
+    coarsely to be subtracted (review 1324V: 1e-6 off at 2^35).
+  - No surface comes back into the ball round the crossing through the answer but by the part that runs on from the foot. A net's other
+    parameters are cut into boxes, each farther than the ball reaches or cut again; a cylinder and the like by their radii.
+  - The part itself is over no step. A net that repeats may close only to a rounding or to what a stored copy states, and no partial counts
+    that step (review 1327F: 0.1 taken past a common point at -0.01 before the cut). So the cut ends the part, unless the net's end rows
+    are equal to the bit, and the strip past it is looked at with the net's other parameters.
+  - On those parts the three have at most one common point in that ball: the partials bound how far a chord leans out of each tangent plane,
+    and two common points would be a chord of all three at once.
+  - It does not say that an exact common point exists, nor how near one is: at a graze of sine `s` that could be the gap over `s` away.
+- Why (reviews 1320E, 1324V): on the graph `z = d (1 - 2t/3)(1 - t^2)` the first step from `t = 0` lands on the root at 1.5, past the one
+  at 1; on a net folded back over the crease it lands on 0.1, past 0.01 on the fold. Every distance passes at both.
+- Not proved, so left as it was: a face whose partials are not enclosed (an offset, a sweep), and a net that
+  closes without repeating, where the box runs over its end.
+- Cost: up to two comparisons of a net's end rows for each direction it repeats in, on each solve, also where the box is inside the net
+  (`Part::round` asks before it looks at the box, `Part::nothing_beside` asks again; one answer could serve both). Not measured.
+- Volumes: 6011.491625 (the pin 6011.491626). Tests: scx-blend `waisted_bore_side::the_waist_is_rounded_after_sampled_uprights`,
+  `common_foot::tests`.
 
 ## PF9703 as built (2026-12-26)
 
