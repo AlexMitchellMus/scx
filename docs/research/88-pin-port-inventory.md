@@ -171140,3 +171140,10 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   section, and the same size as it was asked (a chamfer's distances, not the offsets that hold them). No number read at a station takes part. Such
   pieces are one form; the gap between their readings is still bounded and recorded on the rails (`moved`), and one that a joint may not
   have (1e-3 of the zone, or the fit tolerance) keeps them two. Any other pair is held to rounding as before. No seam is moved.
+- **Table**, main against this, both modes, posts and holes in a cylinder, cone, sphere and torus, both orders of the faces, a round and five
+  chamfers: the seam every 10 degrees and at the rim's ends (19980 rows, the cylinder, cone and sphere also 1.2e5 mm out), then the torus far out, the same
+  bodies as nets, a straight edge split at a bare vertex, and a rim with a crease at the seam (1535 rows). 896 rows lose their false face at the same volume, all
+  clean at Full; every other row is the same, and no body is lost. Nets are the same before and after: none kept two faces there.
+- **Never merged:** pieces asked 1e-9 mm apart are refused at their joint before any face is made (`ViaSetback`), as on main. A crease parts two top
+  faces, so its pieces are not on one pair.
+- sampled: none. retries: none. slow-downs: a few comparisons for each joint, not measured.
