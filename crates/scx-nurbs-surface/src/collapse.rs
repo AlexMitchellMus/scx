@@ -170,12 +170,13 @@ fn norm<const D: usize>(p: &[f64; D]) -> f64 {
     p.iter().map(|c| c * c).sum::<f64>().sqrt()
 }
 
-/// The bounding box of an iso-line's control points and the largest of their rounding
-/// bounds.
+/// The bounding box of an iso-line's control points, the largest of their rounding bounds, and the
+/// largest of the parts of those that go with the points' size: all but what is [`sunk`].
 struct Row<const D: usize> {
     lo: [f64; D],
     hi: [f64; D],
     err: f64,
+    own: f64,
 }
 
 impl<const D: usize> Row<D> {
@@ -184,34 +185,52 @@ impl<const D: usize> Row<D> {
             lo: [f64::INFINITY; D],
             hi: [f64::NEG_INFINITY; D],
             err: 0.0,
+            own: 0.0,
         }
     }
 
-    fn push(&mut self, (p, e): ([f64; D], f64)) {
+    fn push(&mut self, (p, e): ([f64; D], f64), own: f64) {
         for ((lo, hi), c) in self.lo.iter_mut().zip(self.hi.iter_mut()).zip(p) {
             *lo = lo.min(c);
             *hi = hi.max(c);
         }
         self.err = self.err.max(e);
+        self.own = self.own.max(own);
     }
 
-    /// The box's diagonal and a certified bound on its error: every point within `err`, so
-    /// each extent within `2 err` and the diagonal within `2 √D err`; the extents'
-    /// differences, squares, sum and root rounded within `γ_(D+3)`.
-    fn diameter(&self) -> (f64, f64) {
+    /// The box's diagonal, a certified bound on its error, and the same of the points' own rounding
+    /// alone: every point within `err`, so each extent within `2 err` and the diagonal within
+    /// `2 √D err`; the extents' differences, squares, sum and root rounded within `γ_(D+3)`.
+    fn diameter(&self) -> (f64, [f64; 2]) {
         let mut d = [0.0; D];
         for ((x, lo), hi) in d.iter_mut().zip(self.lo).zip(self.hi) {
             *x = hi - lo;
         }
         let diag = norm(&d);
-        (diag, 2.0 * root(D) * self.err + gamma(D + 3) * diag)
+        let off = |e: f64| 2.0 * root(D) * e + gamma(D + 3) * diag;
+        (diag, [off(self.err), off(self.own)])
     }
 }
 
-/// Whether a line whose control points' box has diagonal `diameter` (within `err`) is one
-/// point to rounding, or within `reach`.
-fn decide(diameter: f64, err: f64, reach: f64) -> bool {
-    diameter <= err || (reach > 0.0 && diameter + err <= reach)
+/// Whether a line whose control points' box has diagonal `diameter`, within `err`, is one point to
+/// rounding, or within `reach`.
+///
+/// `own` is the part of `err` that goes with the points' size, and it alone can pass a gap for
+/// rounding. What is lost under the normal range is an amount of its own, `6e-5` at a weight of
+/// `2^-1060`: a gap within it may be one. Where it is the larger part, the line is a point only by
+/// `same`, which says that its points are made of the same numbers.
+fn decide(diameter: f64, [err, own]: [f64; 2], reach: f64, same: impl Fn() -> bool) -> bool {
+    (diameter <= own && (err <= 2.0 * own || same())) || (reach > 0.0 && diameter + err <= reach)
+}
+
+/// The first of the `p + 1` control points a B-spline of degree `p` on `knots` with `n` of them is
+/// made of at `t` (in the domain).
+fn first_read(p: usize, knots: &[f64], n: usize, t: f64) -> usize {
+    let mut k = p;
+    while k + 1 < n && knots.get(k + 1).is_some_and(|x| *x <= t) {
+        k += 1;
+    }
+    k - p
 }
 
 /// The control points' index span `[first, end]` of the iso-line of degree `p` on `knots`
@@ -259,15 +278,25 @@ fn de_boor<const D: usize>(
     at: impl Fn(usize) -> Option<Hom<D>>,
     t: f64,
 ) -> Option<Hom<D>> {
+    let (mut q, [ex, ew]) = de_boor_apart(p, knots, n, at, t)?;
+    q.ex += ex;
+    q.ew += ew;
+    Some(q)
+}
+
+/// [`de_boor`] with what is lost under the normal range, on each coordinate and on the weight, apart
+/// from the point's own rounding.
+fn de_boor_apart<const D: usize>(
+    p: usize,
+    knots: &[f64],
+    n: usize,
+    at: impl Fn(usize) -> Option<Hom<D>>,
+    t: f64,
+) -> Option<(Hom<D>, [f64; 2])> {
     if p > MAX_DEGREE || n <= p {
         return None;
     }
-    let last = n - 1;
-    let mut k = p;
-    while k < last && knots.get(k + 1).is_some_and(|x| *x <= t) {
-        k += 1;
-    }
-    let first = k - p;
+    let first = first_read(p, knots, n, t);
     let mut d = [Hom::<D>::ZERO; MAX_DEGREE + 1];
     let (mut ex, mut ew, mut sx, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
     for (j, slot) in d.iter_mut().take(p + 1).enumerate() {
@@ -301,9 +330,9 @@ fn de_boor<const D: usize>(
     }
     let g = gamma(12 * p + 4);
     let mut out = *d.get(p)?;
-    out.ex = ex + g * sx + sunk(levels, sx);
-    out.ew = ew + g * sw + sunk(levels, sw);
-    Some(out)
+    out.ex = ex + g * sx;
+    out.ew = ew + g * sw;
+    Some((out, [sunk(levels, sx), sunk(levels, sw)]))
 }
 
 const fn other(axis: ParamAxis) -> ParamAxis {
@@ -418,8 +447,8 @@ impl<const D: usize> NurbsSurface<D> {
         let rational = self.weights().is_some();
         let mut row = Row::<D>::new();
         for j in first..=end {
-            let mut q =
-                de_boor(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
+            let (mut q, [ex, mut ew]) =
+                de_boor_apart(po, ko, no, |i| net(j, i), t0).ok_or(NurbsSurfaceError::Defect {
                     why: "a valid surface's line does not fit its knots",
                 })?;
             if !rational {
@@ -427,17 +456,30 @@ impl<const D: usize> NurbsSurface<D> {
                 // basis.
                 q.w = 1.0;
                 q.ew = 0.0;
+                ew = 0.0;
             }
-            let e = q
-                .euclid()
-                .ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))?;
-            row.push(e);
+            let bounded = |q: Hom<D>| {
+                let e = q.euclid();
+                e.ok_or_else(|| refused(CollapseCause::NotCertified { axis, uv }))
+            };
+            let (_, own) = bounded(q)?;
+            q.ex += ex;
+            q.ew += ew;
+            row.push(bounded(q)?, own);
         }
-        let (diag, err) = row.diameter();
-        if !(diag.is_finite() && err.is_finite()) {
+        let (diag, errs) = row.diameter();
+        if !(diag.is_finite() && errs.iter().all(|e| e.is_finite())) {
             return Err(refused(CollapseCause::NotCertified { axis, uv }));
         }
-        Ok(decide(diag, err, reach))
+        // Every line's points that are read at `t0`, equal to the bit to the first line's.
+        let from = first_read(po, ko, no, t0);
+        let same = || {
+            (from..=from + po).all(|i| {
+                let one = net(first, i).map(|h| (h.x, h.w));
+                (first..=end).all(|j| net(j, i).map(|h| (h.x, h.w)) == one)
+            })
+        };
+        Ok(decide(diag, errs, reach, same))
     }
 
     /// Which directions are collapsed at `uv` ([`Self::collapsed`] along u and along v, each
