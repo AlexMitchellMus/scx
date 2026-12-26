@@ -230,7 +230,10 @@ impl<'d> Assembly<'d> {
         self.line_from(a, b, a, None)
     }
 
-    /// Like [`Self::line_along`], with the displacement known in the construction frame.
+    /// Like [`Self::line_along`], with the displacement known in the construction frame. The
+    /// curve then ends within the resolution of `b`'s vertex, not on it to the last digit: off
+    /// by the rounding of the two vertices. Where that is more than the resolution, the edge
+    /// takes the chord. An edge already made keeps its curve, whatever is asked here.
     pub(crate) fn line_by(
         &mut self,
         a: VertexId,
