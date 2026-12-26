@@ -13,11 +13,16 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Cylinder;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod names;
+
 type Side = (Point3, Vec3);
 struct Plan {
     /// The flat, and the plane it goes on: the one asked for, or its own.
     flat: (FaceId, Surface),
     through: Option<Surface>,
+    /// The bar's ends, and the cylinder its wall goes on.
+    ends: [FaceId; 2],
+    to: Cylinder,
 }
 const PARALLEL: f64 = 64. * f64::EPSILON;
 
@@ -221,6 +226,8 @@ fn plan(
                 .cloned()
                 .unwrap_or_else(|| (f.id(), f.surface().clone())),
             through: through.map(|frame| Surface::Plane(scx_surface::Plane::new(frame))),
+            ends: [a.0, z.0],
+            to: to.clone(),
         });
     }
     chosen
@@ -275,7 +282,13 @@ pub(in crate::direct) fn resize(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
     let mut budget = cx.budget();
-    let Some(Plan { flat, through }) = scan(cx, &mut budget, |tick| plan(b, with, tick))? else {
+    let Some(Plan {
+        flat,
+        through,
+        ends,
+        to,
+    }) = scan(cx, &mut budget, |tick| plan(b, with, tick))?
+    else {
         return Ok(None);
     };
     let (id, target) = (flat.0, &flat.1);
@@ -356,13 +369,36 @@ pub(in crate::direct) fn resize(
     )?
     .kind();
     let cap = Request::Supports(std::slice::from_ref(&flat));
-    section(
-        held.then(moved),
-        id,
-        target,
-        behind,
-        Some((cap, None)),
+    let made = stage(
         cx,
-        budget,
-    )
+        &mut budget,
+        |cx| {
+            let own = cx.budget();
+            section(
+                held.then(moved),
+                id,
+                target,
+                behind,
+                Some((cap, None)),
+                cx,
+                own,
+            )
+        },
+        |v| v.as_ref().map(|r| &r.report),
+    )?
+    .ok_or_else(invalid)?;
+    let Some(Surface::Cylinder(wall)) = b
+        .faces()
+        .map(scx_brep::Face::surface)
+        .find(|s| matches!(s, Surface::Cylinder(_)))
+    else {
+        return Err(invalid());
+    };
+    let doc = cx.doc;
+    let mut made = scan(cx, &mut budget, |tick| {
+        names::own_pieces(b, ends, [wall, &to], made, doc, tick)
+    })?
+    .ok_or_else(invalid)??;
+    made.report.work = budget.used();
+    Ok(Some(made))
 }
