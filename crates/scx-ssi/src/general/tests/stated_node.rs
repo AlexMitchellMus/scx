@@ -22,10 +22,11 @@ use crate::error::SsiError;
 use crate::general::{Branch, End, Ends, Rim, RimCrossing, Traced, intersect_crossing_under};
 
 use super::super::by_arms;
-use super::super::loops::{Judged, Seed, Side, Site};
+use super::super::loops::{Judged, Loops, Plan, Seed, Side, Site};
 use super::super::march::{
     ArmSight, Going, Marched, Rule, Unmet, arms_of, by_each_arm, march, search,
 };
+use super::super::pieces::{Candidates, PiecePair};
 use super::super::touch_end::{AtRim, Strip, TouchEnd, owing, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
@@ -888,6 +889,338 @@ fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
             m.settle_arms(&[(end, state)], Rule::CERTIFIED),
             Err(refused)
         );
+    }
+}
+
+/// The saddle on the ground over windows so narrow, `w` either way, that no step fits between the disc
+/// and their sides: a march seeded on one of the four arms finds no point on the others. The end is no
+/// side's and no square was left to it, and the march is refused all the same, not answered with the
+/// arms it has. Over a wider one, seeded on all four, it has them. Where its budget or the stop ends the
+/// walk, it says that.
+#[test]
+fn a_crossing_whose_second_curve_has_no_seed_is_refused() {
+    let ((a, _), b) = (ground(), saddle(2.0, 0.0, [2.0, 4.0], [1.0, 3.0]));
+    let at = Point3::new(3.0, 2.0, 0.0);
+    for (w, wide) in [(1e-5, false), (1.3e-5, false), (1e-2, true)] {
+        let about = |x: f64, y: f64, by: f64| {
+            Extent2d::from_bounds(x - by, y - by, x + by, y + by)
+                .unwrap_or_else(|| panic!("extent"))
+        };
+        let (ae, be) = (about(3.0, 2.0, w), about(0.5, 0.5, 0.5 * w));
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let t = stated_node([&a, &b], [&ae, &be], at, RES, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|| panic!("no node"));
+        assert!(t.held > RES && 4.0 * t.held < w && !t.owes, "{t:?}");
+        let seed = |x: f64, y: f64, side: Side| {
+            let uv = [
+                Point2::new(3.0 + x, 2.0 + y),
+                Point2::new(0.5 + 0.5 * x, 0.5 + 0.5 * y),
+            ];
+            Seed::found(
+                Point3::new(3.0 + x, 2.0 + y, 0.0),
+                uv,
+                Site::Edge { surface: 1, side },
+            )
+        };
+        let marched = |seeds: &[Seed], owes: bool, budget: &mut Budget, stop: &Stop| {
+            march(
+                [&a, &b],
+                [&ae, &be],
+                seeds,
+                &[],
+                &[],
+                &[TouchEnd { owes, ..t }],
+                RES,
+                RES,
+                Some(Length::from_mm(RES)),
+                None,
+                false,
+                Rule::CERTIFIED,
+                budget,
+                stop,
+            )
+            .map(|m| (m.branches.len(), m.by_each))
+        };
+        let all = [
+            seed(0.0, w, Side::VHigh),
+            seed(w, 0.0, Side::UHigh),
+            seed(0.0, -w, Side::VLow),
+            seed(-w, 0.0, Side::ULow),
+        ];
+        if wide {
+            let got = marched(&all, false, &mut Budget::unlimited(), &stop);
+            let whole = matches!(&got, Ok((4, each)) if *each == [t.point]);
+            assert!(whole, "{w}: {got:?}");
+        } else {
+            for (n, owes) in [(1, false), (1, true), (2, false)] {
+                let got = marched(&all[..n], owes, &mut Budget::unlimited(), &stop);
+                let refused = Err(SsiError::NodeArms { at: t.point });
+                assert_eq!(got, refused, "{w} {owes} {n}");
+            }
+        }
+        let spent = marched(&all, false, &mut Budget::new(1), &stop);
+        assert!(matches!(spent, Err(SsiError::Budget(_))), "{w}: {spent:?}");
+        let halt = Stop::new();
+        halt.set();
+        let halted = marched(&all, false, &mut Budget::unlimited(), &halt);
+        assert_eq!(halted, Err(SsiError::Stopped), "{w}");
+    }
+}
+
+/// Two whole lines crossing at a touch the caller only tells of ([`RimCrossing::Touch`]): both come
+/// with it told, two tenths of the resolution apart or not, and the same with a point told that is
+/// none. A budget that runs out anywhere on the way is said as that, and so is a stop: neither is
+/// taken for a pair that has no answer.
+#[test]
+fn a_touch_told_of_is_answered_or_said_to_be_cut_short() {
+    let at = Point3::new(3.0, 2.0, 0.0);
+    for up in [0.0, 2e-7] {
+        let ((a, ae), b) = (ground(), saddle(2.0, up, [2.0, 4.0], [1.0, 3.0]));
+        let be = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+        let met = |told: &[Point3], budget: &mut Budget, stop: &Stop| {
+            let told: Vec<_> = (told.iter()).map(|&at| RimCrossing::Touch { at }).collect();
+            let res =
+                Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+            intersect_crossing_under(
+                &a,
+                &ae,
+                &b,
+                &be,
+                [Accuracy::ZERO; 2],
+                [Length::ZERO; 2],
+                &told,
+                res,
+                res.approx(),
+                false,
+                Proofs::Prove,
+                super::super::SideReach::Half,
+                budget,
+                stop,
+            )
+            .map(|d| d.settle_with(|_| ()).0)
+            .map_err(|r| r.error)
+        };
+        let free = |told: &[Point3]| met(told, &mut Budget::unlimited(), &Stop::new());
+        let whole = free(&[at]).unwrap_or_else(|e| panic!("{up}: {e:?}"));
+        let reach: f64 = (whole.branches.iter())
+            .flat_map(|b| b.curve.points().windows(2))
+            .map(|w| (Point3::from(w[1]) - Point3::from(w[0])).length())
+            .sum();
+        assert!((reach - 4.0).abs() < 1e-2, "{up}: {reach}");
+        let none = at + Vec3::new(0.3, 0.2, 0.0);
+        assert_eq!(format!("{:?}", free(&[none])), format!("{:?}", free(&[])));
+        let (mut cut, mut done) = (0, 0);
+        for k in 0..40 {
+            match met(&[at], &mut Budget::new(1 << k), &Stop::new()) {
+                Ok(t) => {
+                    assert_eq!(t.branches.len(), whole.branches.len(), "{up} {k}");
+                    done += 1;
+                }
+                Err(e) => {
+                    assert!(matches!(e, SsiError::Budget(_)), "{up} {k}: {e:?}");
+                    cut += 1;
+                }
+            }
+        }
+        assert!(cut > 0 && done > 0, "{up}: {cut} {done}");
+        let halt = Stop::new();
+        halt.set();
+        let halted = met(&[at], &mut Budget::unlimited(), &halt);
+        assert!(matches!(halted, Err(SsiError::Stopped)), "{up}: {halted:?}");
+    }
+}
+
+/// A net of two sheets, `u` along both: the saddle on the ground over `u` from 0 to 1, up from its far
+/// side, then back over the saddle as the plane `z = 2 (x - 3) + (y - 2)`, `u` from 2 to 3. The plane
+/// meets the ground on a line through the touch, neither of the saddle's two.
+fn folded() -> Surface {
+    let us = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]);
+    let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let plane = |x: f64, y: f64| [x, y, 2.0 * (x - 3.0) + (y - 2.0)];
+    let first = |x: f64, y: f64| [x, y, (x - 3.0) * (y - 2.0)];
+    let points = vec![
+        first(2.0, 1.0),
+        first(2.0, 3.0),
+        first(4.0, 1.0),
+        first(4.0, 3.0),
+        plane(4.0, 1.0),
+        plane(4.0, 3.0),
+        plane(2.0, 1.0),
+        plane(2.0, 3.0),
+    ];
+    let net = Net::new(4, 2, points).unwrap_or_else(|e| panic!("{e:?}"));
+    let knots = |k: Result<KnotVector, _>| k.unwrap_or_else(|e| panic!("{e:?}"));
+    let net = NurbsSurface::new(knots(us), knots(vs), net, None);
+    Surface::Nurbs(Arc::new(net.unwrap_or_else(|e| panic!("{e:?}"))))
+}
+
+/// A start at a stated touch is the end's own on the end's sheets alone. On the sheet of a folded net
+/// that comes back through the touch the same point starts a curve of its own: the first walk walks
+/// it, an answer without that curve is said to lack it, and going on walks it too. On the end's own
+/// sheets it is the end's, each time. No march answers with the saddle's two curves alone.
+#[test]
+fn a_start_on_a_sheet_that_comes_back_through_the_touch_is_walked() {
+    let (a, b) = (ground().0, folded());
+    let extent = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Extent2d::from_bounds(x0, y0, x1, y1).unwrap_or_else(|| panic!("extent"))
+    };
+    // the way from the one sheet to the other lies past the ground's sides
+    let (ae, be) = (extent(2.5, 1.5, 3.5, 2.5), extent(0.0, 0.0, 3.0, 1.0));
+    let at = Point3::new(3.0, 2.0, 0.0);
+    let stop = Stop::new();
+    let t = stated_node(
+        [&a, &b],
+        [&ae, &extent(0.0, 0.0, 1.0, 1.0)],
+        at,
+        RES,
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .unwrap_or_else(|| panic!("no node"));
+    assert!(t.held > RES && t.chart.is_some(), "{t:?}");
+    let on = [Point2::new(3.0, 2.0), Point2::new(0.5, 0.5)];
+    let other = [on[0], Point2::new(2.5, 0.5)];
+    assert_eq!(b.point(other[1]), t.point);
+    assert!(t.holds([&a, &b], on, at) && !t.is_beside([&a, &b], on, at));
+    assert!(!t.holds([&a, &b], other, at) && t.is_beside([&a, &b], other, at));
+
+    let arm = |x: f64, y: f64, side: Side| {
+        let uv = [
+            Point2::new(3.0 + x, 2.0 + y),
+            Point2::new(0.5 * (1.0 + x), 0.5 * (1.0 + y)),
+        ];
+        let site = Site::Edge { surface: 0, side };
+        Seed::found(Point3::new(3.0 + x, 2.0 + y, 0.0), uv, site)
+    };
+    let arms = [
+        arm(0.0, 0.5, Side::VHigh),
+        arm(0.5, 0.0, Side::UHigh),
+        arm(0.0, -0.5, Side::VLow),
+        arm(-0.5, 0.0, Side::ULow),
+    ];
+    let start = |uv: [Point2; 2]| Seed::found(at, uv, Site::Interior);
+    let walk = |seeds: &[Seed], from: Option<Going<'_>>| {
+        search(
+            [&a, &b],
+            [&ae, &be],
+            seeds,
+            &[],
+            &[],
+            &[t],
+            RES,
+            RES,
+            Some(Length::from_mm(RES)),
+            None,
+            false,
+            Rule::CERTIFIED,
+            from,
+            &[],
+            true,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+    };
+    // The start's own line leaves by the ground's sides, where no crossing is seeded: walked, it is
+    // refused there. Passed over, it would leave the saddle's two curves as the answer.
+    let walked = |got: Result<usize, SsiError>| match got {
+        Err(SsiError::Stalled { at: end, .. }) => {
+            let d = end - at;
+            assert!(
+                (2.0 * d.x + d.y).abs() < 1e-3 && d.length() > 0.4,
+                "{end:?}"
+            );
+        }
+        got => panic!("{got:?}"),
+    };
+    let count = |r: Result<(Marched, _), SsiError>| r.map(|(m, _)| m.branches.len());
+    let with = |uv: [Point2; 2]| [&arms[..], &[start(uv)]].concat();
+    assert_eq!(count(walk(&with(on), None)), Ok(4));
+    walked(count(walk(&with(other), None)));
+
+    let candidates = Candidates::new(
+        &a,
+        &ae,
+        &b,
+        &be,
+        [Accuracy::ZERO; 2],
+        Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution")),
+        &mut Budget::unlimited(),
+        &stop,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let piece = (candidates.piece_of_a(ae)).zip(candidates.piece_of_b(extent(2.0, 0.0, 3.0, 1.0)));
+    let (pa, pb) = piece.unwrap_or_else(|| panic!("no piece"));
+    let plan = Plan {
+        pair: PiecePair::new(pa, pb),
+        loops: Loops::Monotone { along: Vec3::X },
+        seeds: vec![start(on), start(other)],
+        about: true,
+    };
+    let (mut m, _) = walk(&arms, None).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(m.branches.len(), 4);
+    let lacks = m.lacks(
+        [&a, &b],
+        std::slice::from_ref(&plan),
+        &[],
+        &[t],
+        &[at],
+        RES,
+        &mut Budget::unlimited(),
+        &stop,
+    );
+    let lacks = lacks.unwrap_or_else(|e| panic!("{e:?}"));
+    let uvs = |seeds: &[Seed]| seeds.iter().map(|s| s.uv).collect::<Vec<_>>();
+    assert_eq!(
+        (uvs(&lacks.held), uvs(&lacks.seeds)),
+        (vec![on], vec![other])
+    );
+    assert!(lacks.beside.is_empty() && lacks.within.is_empty());
+    let on_with = |seeds: &[Seed]| {
+        let (marched, first) = walk(&arms, None).unwrap_or_else(|e| panic!("{e:?}"));
+        let from = Going {
+            marched,
+            walked: first.unwrap_or_default(),
+            held: &lacks.held,
+            within: &[],
+            lost: &[],
+        };
+        count(walk(seeds, Some(from)))
+    };
+    assert_eq!(on_with(&[start(on)]), Ok(4));
+    walked(on_with(&lacks.seeds));
+
+    // The whole pair: with the third line where the touch is told; stated, with it or refused.
+    for told in [RimCrossing::Touch { at }, RimCrossing::Node { at }] {
+        let got = intersect_crossing_under(
+            &a,
+            &ae,
+            &b,
+            &be,
+            [Accuracy::ZERO; 2],
+            [Length::ZERO; 2],
+            &[told],
+            Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution")),
+            Length::from_mm(2.0 * RES),
+            false,
+            Proofs::Prove,
+            super::super::SideReach::Half,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .map(|d| d.settle_with(|_| ()).0)
+        .map_err(|r| r.error);
+        if matches!(told, RimCrossing::Touch { .. }) {
+            assert!(got.is_ok(), "{got:?}");
+        }
+        if let Ok(got) = got {
+            let long: f64 = (got.branches.iter())
+                .flat_map(|b| b.curve.points().windows(2))
+                .map(|w| (Point3::from(w[1]) - Point3::from(w[0])).length())
+                .sum();
+            assert!((long - 2.0 - 1.25_f64.sqrt()).abs() < 1e-2, "{long}");
+        }
     }
 }
 

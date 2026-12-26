@@ -106,6 +106,7 @@ fn node() -> TouchEnd {
         owes: false,
         crossed: 0,
         chart: None,
+        sheets: None,
         bend: None,
         along: None,
     }

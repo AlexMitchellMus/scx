@@ -1165,7 +1165,7 @@ impl<'s> Survey<'s> {
                             let same = |o: &Alone| o.end.point.distance(end.point) <= floor;
                             let k = stands.iter().position(same).unwrap_or(stands.len());
                             if k == stands.len() {
-                                stands.push(self.stand(*end, p));
+                                stands.push(self.stand(&end, p));
                             }
                             let Some(t) = stands.get_mut(k) else {
                                 return Err(e);
@@ -1182,13 +1182,13 @@ impl<'s> Survey<'s> {
     }
 
     /// The crossing `end`, met on `p`, before any ball about it is proved.
-    fn stand(&self, end: TouchEnd, p: &PiecePair) -> Alone {
+    fn stand(&self, end: &TouchEnd, p: &PiecePair) -> Alone {
         let tol = self.found.tolerance();
         let (_, cap) = march::node_reach(tol, end.point.max_dimension());
         let part = 0.125 * p.a.bbox.max_length().min(p.b.bbox.max_length());
         let own = march::NEAR * end.err.max(self.found.floor());
         Alone {
-            end,
+            end: *end,
             reach: cap.min(part).max(own),
             balls: Vec::new(),
             own: Vec::new(),
@@ -4465,6 +4465,7 @@ mod tests {
             by: 1e-9,
             held: 0.0,
             chart: None,
+            sheets: None,
             crossed: 0,
             owes: false,
             bend: None,
@@ -4490,7 +4491,7 @@ mod tests {
             let whole = Extent2d::from_bounds(from, 0.0, 1.0, 1.0).unwrap();
             let survey = survey_of(&bent, &flat, &whole);
             let big = over(&survey, [0.0, 0.1], [-0.05, 0.05]);
-            let mut t = survey.stand(origin(), &big);
+            let mut t = survey.stand(&origin(), &big);
             assert!(touch_end::alone(survey.surfaces, &t.end, 0.1, res).is_some());
             assert!(!t.holds(&big, survey.surfaces, res), "{from}");
             let r = 0.5 * t.reach;
@@ -4515,7 +4516,7 @@ mod tests {
         let r = survey.found.floor();
         for (x, all) in [([0.9 * r, 1.8 * r], false), ([-0.4 * r, 0.4 * r], true)] {
             let p = over(&survey, x, [-0.1 * r, 0.1 * r]);
-            let mut t = survey.stand(origin(), &p);
+            let mut t = survey.stand(&origin(), &p);
             assert!(t.meets(&p, r));
             let at = (t.end.point, Length::from_mm(r));
             let (mut left, budget) = (LeftOut::default(), &mut Budget::unlimited());
