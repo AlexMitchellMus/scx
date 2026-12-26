@@ -776,7 +776,7 @@ fn a_gap_within_what_a_light_weight_loses_is_no_point() {
         };
         net([1, 1], knots(), &[row(0), row(1)])
     };
-    let wide = 2f64.powi(-12);
+    let wide = 1.0 / 4096.0;
     let ask = |s: &NurbsSurface<3>, at: f64, reach: f64| {
         let along_v = s.swapped().collapsed(ParamAxis::V, [at, 0.0], reach, None);
         let along_u = s.collapsed(ParamAxis::U, [0.0, at], reach, None);
