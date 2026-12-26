@@ -170433,7 +170433,7 @@ A flat moved or replaced together with one round of an open run (the lid or a si
   Where that leaves a choice, seen from the old side or from the new, it has no successor, and a new piece no old name. It never leads to two rims (the edges of one rim parted by the seam alone all follow it), and never to the nearest: a strip as far from the one side as from the other went by the last bit of an angle, so by where the chart starts.
   Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds. The body is then finished once more.
   The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. A corner keeps its name where its chord stays, on its own hand;
-  with a chord that goes its corners go, and the point where the flat then touches the end is neither.
+  where the chord shrinks to a point both corners go there, as on main; with a chord that goes past the end they go, and a point that opens into a chord names neither corner.
 - pin (0b976da3bc): refuses a lost chord, and gives wrong bodies in some requests where the flat reached one end only (docs/12 `bar-resized-to-a-flat-s-chord-loses-the-flat`). No route to port.
 - Not cured, refused as before: a flat used up at both ends, two flats with an event in one edit, flats that meet, a wall held as nets.
 - sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a body with a rim that joins is finished once more, and so is one whose pieces need new ids. Instructions not measured.
