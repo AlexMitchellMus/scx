@@ -208,3 +208,43 @@ fn two_unlike_tapers_past_the_side_are_refused() {
         done.map(|b| volume(&b))
     );
 }
+
+/// Row `PF9673`: the waist rounded where the uprights' rounds are sampled, 1 after 1 as in the
+/// design's lab case, and sizes on either side of it. The crease those two rounds meet along is
+/// then a trace up to 5e-6 off both, and the waist's round crosses it at a graze, so its end's
+/// two cuts must meet at the three surfaces' common point, not where the trace is crossed.
+///
+/// The volumes are the pin's (1 after 1: 6011.4916264), and scx's proved ones, equal to 1e-7. A
+/// sampled body's crease, 1.4 long and 5e-6 off, moves each upright's rounds by less than 1e-5.
+#[test]
+fn the_waist_is_rounded_after_sampled_uprights() {
+    let doc = Document::default();
+    let mut settings = Settings::new();
+    settings.proofs = scx_num::cert::Proofs::Sample;
+    let body = bored(doc, 7.5, [5.0; 2], &Frame::WORLD);
+    let edges = uprights(&body, 7.5, [5.0; 2], &Frame::WORLD);
+    for (r, waists) in [
+        (0.8, &[(0.8, 6_013.928_514_1)][..]),
+        (0.9, &[(0.9, 6_012.762_814_4)]),
+        (
+            1.0,
+            &[
+                (0.3, 6_011.496_052_2),
+                (1.0, 6_011.491_626_4),
+                (1.5, 6_011.485_536_6),
+            ],
+        ),
+        (1.1, &[(1.1, 6_010.120_192_0)]),
+        (1.5, &[(1.5, 6_003.726_152_6)]),
+    ] {
+        let first = round(doc, &body, &edges, r, &settings).unwrap();
+        let arc = edge(&first, &Frame::WORLD, [0.0, -2.5, 0.0]);
+        for &(waist, truth) in waists {
+            let done = round(doc, &first, &[arc], waist, &settings)
+                .unwrap_or_else(|e| panic!("{waist} after {r}: {e}"));
+            let v = volume(&done);
+            assert!((v - truth).abs() < 1e-5, "{waist} after {r}: {v}, {truth}");
+            assert_eq!(done.faces().count(), 14, "{waist} after {r}");
+        }
+    }
+}
