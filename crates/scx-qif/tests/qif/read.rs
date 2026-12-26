@@ -216,11 +216,9 @@ pub fn requirements(body: &Brep) -> Requirements {
     let foot = on(Item::Edge(edge_at(body, [40.0, 15.0, 0.0])));
     let rim = on(Item::Edge(edge_at(body, [24.0, 15.0, 10.0])));
     let dimension = |measured, value, limits, qualifier| Dimension {
-        measured,
-        value,
         limits,
         qualifier,
-        datum: None,
+        ..Dimension::new(measured, value)
     };
     let size = |size, items| Measured::Size { size, items };
     let within = |upper, lower| Some(Limits::Deviations { upper, lower });
@@ -228,27 +226,22 @@ pub fn requirements(body: &Brep) -> Requirements {
         letters: letters.to_owned(),
         items,
     };
-    let to = |letters: &str, material| DatumRef {
-        letters: letters.to_owned(),
-        material,
+    let to = |letters: &str, material: Option<Material>| DatumRef {
+        modifiers: material.into_iter().map(Into::into).collect(),
+        ..DatumRef::new(letters)
     };
     let abc = vec![
         to("A", None).into(),
         Compartment(vec![to("B", None), to("C", Some(Material::Least))]),
     ];
-    let tolerance = |kind: ToleranceKind, on| Tolerance {
-        kind,
+    let tolerance = |kind: ToleranceKind, on: &On| Tolerance {
         name: format!("{kind:?} 1"),
-        value_mm: 0.1,
-        zone: Zone::Width,
-        material: None,
         datums: if kind.takes_no_datums() {
             Vec::new()
         } else {
             abc.clone()
         },
-        items: vec![on],
-        lower: Vec::new(),
+        ..Tolerance::new(kind, 0.1, vec![on.clone()])
     };
     let mut tolerances: Vec<Tolerance<On>> = [
         ToleranceKind::Straightness,
@@ -271,23 +264,23 @@ pub fn requirements(body: &Brep) -> Requirements {
         tolerance(
             k,
             if k == ToleranceKind::LineProfile {
-                rim
+                &rim
             } else {
-                hole
+                &hole
             },
         )
     })
     .collect();
-    let mut position = tolerance(ToleranceKind::Position, hole);
+    let mut position = tolerance(ToleranceKind::Position, &hole);
     position.zone = Zone::Diameter;
-    position.material = Some(Material::Maximum);
+    position.modifiers = vec![Material::Maximum.into()];
     let mut second = position.clone();
     second.name = String::new();
     second.value_mm = 0.05;
     second.datums.truncate(1);
     let mut third = second.clone();
     third.value_mm = 0.02;
-    third.material = None;
+    third.modifiers.clear();
     third.datums.clear();
     second.lower = vec![third];
     position.lower = vec![second];
@@ -296,7 +289,7 @@ pub fn requirements(body: &Brep) -> Requirements {
     let placed = |shape| TargetKind::Placed {
         shape,
         at,
-        on: vec![bottom],
+        on: vec![bottom.clone()],
         movable: None,
     };
     let kinds = [
@@ -305,26 +298,26 @@ pub fn requirements(body: &Brep) -> Requirements {
             length: 8.0,
             width: 2.0,
         }),
-        TargetKind::Area(vec![bottom]),
-        TargetKind::Curve(vec![foot]),
+        TargetKind::Area(vec![bottom.clone()]),
+        TargetKind::Curve(vec![foot.clone()]),
     ];
     let pmi = Pmi {
         standard: Some(Standard::Asme2009),
         datums: vec![
-            datum("A", vec![bottom]),
-            datum("B", vec![left]),
-            datum("C", vec![front]),
+            datum("A", vec![bottom.clone()]),
+            datum("B", vec![left.clone()]),
+            datum("C", vec![front.clone()]),
         ],
         dimensions: vec![
             dimension(
-                size(Size::Diameter, vec![hole]),
+                size(Size::Diameter, vec![hole.clone()]),
                 8.0,
                 within(0.05, -0.02),
                 None,
             ),
-            dimension(size(Size::Radius, vec![round]), 5.0, None, None),
+            dimension(size(Size::Radius, vec![round.clone()]), 5.0, None, None),
             dimension(
-                size(Size::Diameter, vec![hole]),
+                size(Size::Diameter, vec![hole.clone()]),
                 8.0,
                 Some(Limits::Fit {
                     deviation: "H".to_owned(),
@@ -335,19 +328,29 @@ pub fn requirements(body: &Brep) -> Requirements {
             dimension(
                 Measured::Pattern {
                     size: Size::Radius,
-                    features: vec![vec![round], vec![hole]],
+                    features: vec![vec![round.clone()], vec![hole.clone()]],
                 },
                 5.0,
                 None,
                 None,
             ),
-            dimension(size(Size::Thickness, vec![bottom, top]), 10.0, None, None),
-            dimension(size(Size::CurveLength, vec![foot]), 30.0, None, None),
+            dimension(
+                size(Size::Thickness, vec![bottom.clone(), top.clone()]),
+                10.0,
+                None,
+                None,
+            ),
+            dimension(
+                size(Size::CurveLength, vec![foot.clone()]),
+                30.0,
+                None,
+                None,
+            ),
             dimension(
                 Measured::Distance {
                     location: Location::Linear,
-                    from: vec![left],
-                    to: vec![axis],
+                    from: vec![left.clone()],
+                    to: vec![axis.clone()],
                 },
                 20.0,
                 None,
@@ -355,8 +358,8 @@ pub fn requirements(body: &Brep) -> Requirements {
             ),
             dimension(
                 Measured::Angle {
-                    from: vec![left],
-                    to: vec![front],
+                    from: vec![left.clone()],
+                    to: vec![front.clone()],
                 },
                 FRAC_PI_2,
                 within(0.01, -0.01),
@@ -373,6 +376,7 @@ pub fn requirements(body: &Brep) -> Requirements {
                 kind,
             })
             .collect(),
+        ..Pmi::default()
     };
     let mark = |record, designator: &str, k| Mark {
         record,
@@ -397,6 +401,7 @@ fn numbered(pmi: &Pmi<On>, entities: &[EntityId]) -> Pmi<(bool, u32)> {
             Item::Centre(f) => (true, Entity::Face(f)),
             Item::Edge(e) => (false, Entity::Edge(e)),
             Item::Vertex(v) => (false, Entity::Vertex(v)),
+            Item::CentreOf(_) => panic!("no element of a document is one"),
         };
         numbers.get(&e).map(|n| vec![(axis, *n)]).ok_or(e)
     });
@@ -522,7 +527,7 @@ fn a_part_written_in_inches_comes_back_in_the_same_millimetres() {
     let (p, q) = (&inch.requirements.pmi, &r.pmi);
     assert_eq!(p.dimensions.len(), q.dimensions.len());
     for (a, b) in p.dimensions.iter().zip(&q.dimensions) {
-        near(a.value, b.value);
+        near(a.value.unwrap(), b.value.unwrap());
         match (&a.limits, &b.limits) {
             (
                 Some(Limits::Deviations { upper, lower }),
@@ -950,26 +955,23 @@ fn every_piece_of_a_body_is_read() {
 }
 
 /// The document of a body with a distance between two of its items, and what of `from` is `to`.
-fn distance(body: &Brep, ends: [Item; 2], value: f64, from: &str, to: &str) -> Model {
+fn distance(body: &Brep, ends: &[Item; 2], value: f64, from: &str, to: &str) -> Model {
     let text = distance_text(body, ends, value);
     assert!(text.contains(from), "{from}");
     read(&text.replacen(from, to, 1))
 }
 
-fn distance_text(body: &Brep, ends: [Item; 2], value: f64) -> String {
+fn distance_text(body: &Brep, ends: &[Item; 2], value: f64) -> String {
     let [from_item, to_item] = ends;
     let pmi = Pmi {
-        dimensions: vec![Dimension {
-            measured: Measured::Distance {
+        dimensions: vec![Dimension::new(
+            Measured::Distance {
                 location: Location::Linear,
-                from: vec![on(from_item)],
-                to: vec![on(to_item)],
+                from: vec![on(from_item.clone())],
+                to: vec![on(to_item.clone())],
             },
             value,
-            limits: None,
-            qualifier: None,
-            datum: None,
-        }],
+        )],
         ..Pmi::default()
     };
     let r = Requirements {
@@ -996,14 +998,14 @@ fn a_distance_along_a_direction_is_not_read_as_a_straight_one() {
     let along = |v: &str, mode: &str| {
         format!("<AnalysisVector>{v}</AnalysisVector><AnalysisMode>{mode}</AnalysisMode>")
     };
-    let m = distance(&body, ends, 5.0, mode, mode);
-    assert_eq!(m.requirements.pmi.dimensions[0].value, 5.0);
+    let m = distance(&body, &ends, 5.0, mode, mode);
+    assert_eq!(m.requirements.pmi.dimensions[0].value, Some(5.0));
     assert_eq!(m.skipped, []);
     for (value, to, why) in [
         (3.0, along("1 0 0", "ONEDIMENSIONAL"), "ONEDIMENSIONAL"),
         (5.0, along("0 0 1", "TWODIMENSIONAL"), "TWODIMENSIONAL"),
     ] {
-        let m = distance(&body, ends, value, mode, &to);
+        let m = distance(&body, &ends, value, mode, &to);
         assert!(m.requirements.pmi.dimensions.is_empty(), "{to}");
         let [s] = m.skipped.as_slice() else {
             panic!("{:?}", m.skipped)
@@ -1020,12 +1022,12 @@ fn a_distance_along_a_direction_is_not_read_as_a_straight_one() {
     };
     let sides = [side(0.0), side(3.0)];
     let written = "<AnalysisMode>ONEDIMENSIONAL</AnalysisMode>";
-    let m = distance(&body, sides, 3.0, written, written);
+    let m = distance(&body, &sides, 3.0, written, written);
     assert_eq!(
         (m.requirements.pmi.dimensions.len(), m.skipped.len()),
         (1, 0)
     );
-    let text = distance_text(&body, sides, 3.0);
+    let text = distance_text(&body, &sides, 3.0);
     let from = text.find("<AnalysisVector>").unwrap();
     let to = from + text[from..].find("</AnalysisVector>").unwrap() + "</AnalysisVector>".len();
     let m = read(&text.replace(&text[from..to], "<AnalysisVector>0 1 0</AnalysisVector>"));
@@ -1240,13 +1242,13 @@ fn a_zero_tolerance_comes_back() {
         .tolerances
         .retain(|t| t.kind == ToleranceKind::Position);
     let t = &mut r.pmi.tolerances[0];
-    (t.value_mm, t.material) = (0.0, Some(Material::Maximum));
+    (t.value_mm, t.modifiers) = (0.0, vec![Material::Maximum.into()]);
     let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(r);
     let text = text_of(&part).0;
     let m = read(&text);
     assert_eq!(m.skipped, []);
     let t = &m.requirements.pmi.tolerances[0];
-    assert_eq!((t.value_mm, t.material), (0.0, Some(Material::Maximum)));
+    assert_eq!((t.value_mm, t.material()), (0.0, Some(Material::Maximum)));
     let m = read(&text.replacen("<ToleranceValue>0<", "<ToleranceValue>-1<", 1));
     assert!(m.requirements.pmi.tolerances.is_empty());
     assert_eq!(m.skipped[0].why, Unread::Number);
@@ -1622,15 +1624,9 @@ fn the_limits_are_the_callers() {
 fn spherical_sizes_and_standards_come_back() {
     let ball = bodies::ball(&bodies::tilted(), 2.5);
     let items = vec![on(Item::Face(ball.faces().next().unwrap().id()))];
-    let sized = |size, value| Dimension {
-        measured: Measured::Size {
-            size,
-            items: items.clone(),
-        },
-        value,
-        limits: None,
-        qualifier: None,
-        datum: None,
+    let sized = |size, value| {
+        let items = items.clone();
+        Dimension::new(Measured::Size { size, items }, value)
     };
     for standard in [
         None,
@@ -1639,7 +1635,7 @@ fn spherical_sizes_and_standards_come_back() {
         Some(Standard::Iso1101),
     ] {
         let mut r = Requirements::new();
-        r.pmi.standard = standard;
+        r.pmi.standard.clone_from(&standard);
         r.pmi.dimensions = vec![
             sized(Size::SphericalDiameter, 5.0),
             sized(Size::SphericalRadius, 2.5),

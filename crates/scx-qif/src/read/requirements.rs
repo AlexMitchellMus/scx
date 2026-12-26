@@ -283,7 +283,7 @@ fn unit_of<'t>(e: At<'t, '_>, quantity: Quantity) -> Option<&'t str> {
 
 /// The items of a feature, whatever their order.
 fn set(on: &[On]) -> BTreeSet<On> {
-    on.iter().copied().collect()
+    on.iter().cloned().collect()
 }
 
 impl<'t, 'a> Work<'_, 't, 'a> {
@@ -329,9 +329,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             return Ok(());
         }
         self.d.spend(items.len())?;
-        let entity = |on: &On| match on.item {
-            Item::Centre(f) => (on.body, Item::Face(f)),
-            item => (on.body, item),
+        let entity = |on: &On| match &on.item {
+            Item::Centre(f) => (on.body, Item::Face(*f)),
+            item => (on.body, item.clone()),
         };
         let own: BTreeSet<_> = items.iter().map(entity).collect();
         let mut stated = BTreeSet::new();
@@ -389,7 +389,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         self.d.spend(out.len())?;
         let mut seen = BTreeSet::new();
-        out.retain(|on| seen.insert(*on));
+        out.retain(|on| seen.insert(on.clone()));
         if out.is_empty() {
             return Err(Unread::NoItems);
         }
@@ -425,7 +425,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         let mut seen = BTreeSet::new();
         let all = self.features(e)?.into_iter().flatten();
-        let items = all.filter(|on| seen.insert(*on)).collect();
+        let items = all.filter(|on| seen.insert(on.clone())).collect();
         let targets = self.d.list(e, "DatumTargetIds")?;
         let uuid = self.d.uuid(e, PERSISTENT_ID, persistent(e));
         // Only now: a frame or target may only name a datum that is read.
@@ -520,9 +520,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 "ReferencedComponent",
             ],
         );
+        let material = material(may(s, "MaterialModifier")?)?;
         Ok(DatumRef {
-            letters,
-            material: material(may(s, "MaterialModifier")?)?,
+            modifiers: material.into_iter().map(Into::into).collect(),
+            ..DatumRef::new(letters)
         })
     }
 
@@ -859,11 +860,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             ],
         );
         Ok(Dimension {
-            measured,
-            value,
             limits,
             qualifier,
-            datum: None,
+            ..Dimension::new(measured, value)
         })
     }
 
@@ -894,7 +893,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let items: Vec<On> = {
             let mut seen = BTreeSet::new();
             let all = self.features(n)?.into_iter().flatten();
-            all.filter(|on| seen.insert(*on)).collect()
+            all.filter(|on| seen.insert(on.clone())).collect()
         };
         self.beside(n)?;
         self.designated(n, d);
@@ -1002,15 +1001,13 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             .collect();
         let known: Vec<&str> = known.into_iter().chain(segments).collect();
         self.rest(n, d, &known);
+        let material = material(may(d, "MaterialCondition")?)?;
         Ok(Tolerance {
-            kind,
-            name: String::new(),
-            value_mm,
             zone,
-            material: material(may(d, "MaterialCondition")?)?,
+            modifiers: material.into_iter().map(Into::into).collect(),
             datums: self.frame(n, d)?,
-            items,
             lower,
+            ..Tolerance::new(kind, value_mm, items)
         })
     }
 
@@ -1135,7 +1132,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                     .filter(|on| on.iter().all(|on| is(&on.item)));
                 let on = on.ok_or(Unread::Reference(id))?;
                 self.d.spend(on.len())?;
-                out.extend(on.iter().filter(|on| seen.insert(**on)));
+                out.extend(on.iter().filter(|on| seen.insert((*on).clone())).cloned());
             }
             Ok(out)
         };
@@ -1312,11 +1309,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         let mut on = Vec::with_capacity(edges.len());
         for e in edges {
             let body = self.bodies.get(e.body).map(|b| &b.built.body);
-            let (Some(body), Item::Edge(id)) = (body, e.item) else {
+            let (Some(body), Item::Edge(id)) = (body, &e.item) else {
                 return Err(Unread::NoItems);
             };
             let zone = body.resolution().zone().mm();
-            on.push((body.edge(id).ok_or(Unread::NoItems)?, zone));
+            on.push((body.edge(*id).ok_or(Unread::NoItems)?, zone));
         }
         if covers::fit(self.d, z, &on)? == Fit::Open {
             let name = if z.name() == "FeatureZoneCurveLine" {

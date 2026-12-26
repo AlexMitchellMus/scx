@@ -5,7 +5,7 @@
 
 **Purpose:** QIF 3.0 (ISO 23952:2020) documents: XML that joins a part's model, what is required of it and what was measured.
 
-**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 80 (80 with a doc comment)
+**Layer:** 13 · **Path:** `scx_qif` · **Depends on:** [`scx-brep`](scx-brep.md), [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-p21`](scx-p21.md), [`scx-step`](scx-step.md), [`scx-surface`](scx-surface.md) · **Public items:** 81 (81 with a doc comment)
 
 ### Entry-point functions
 
@@ -45,6 +45,7 @@
 | `Part::numbered` | `const fn numbered(mut self, number: &'a str, version: &'a str) -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | This part with its number and version. |
 | `scx_qif::Requirements` | `struct Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | What is required of a part: its PMI, on items of its bodies as `scx-step` names them, so the same records go into a STEP and a QIF file. |
 | `Requirements::new` | `const fn new() -> Self` | [write.rs](../../crates/scx-qif/src/write.rs) | None. |
+| `scx_qif::Unsaid` | `enum Unsaid` | [error.rs](../../crates/scx-qif/src/error.rs) | What a dimension or a tolerance says that has no element in the document. |
 | `scx_qif::Uuid` | `struct Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | A UUID as QIF writes it (`QPIdType`): 32 hexadecimal digits of either case, in groups of 8, 4, 4, 4 and 12 with a hyphen between two groups. |
 | `Uuid::new` | `fn new(text: impl Into<String>) -> Result<Self, QifError>` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | The identifier `text` writes. |
 | `Uuid::as_str` | `fn as_str(&self) -> &str` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | Its text. |
@@ -134,6 +135,7 @@ Names a `pub use` makes public at a path other than where they are defined.
 | `scx_qif::QifError` | `QifError` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::RequirementCause` | `RequirementCause` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Requirements` | `Requirements` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
+| `scx_qif::Unsaid` | `Unsaid` | [error.rs](../../crates/scx-qif/src/error.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Uuid` | `Uuid` | [uuid.rs](../../crates/scx-qif/src/uuid.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::Written` | `Written` | [write.rs](../../crates/scx-qif/src/write.rs) | [lib.rs](../../crates/scx-qif/src/lib.rs) |
 | `scx_qif::read::Characteristic` | `Characteristic` | [results.rs](../../crates/scx-qif/src/read/results.rs) | [read.rs](../../crates/scx-qif/src/read.rs) |
