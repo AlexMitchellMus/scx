@@ -517,7 +517,8 @@ fn pointed(
     let pt = |q: [f64; 2]| Point2::new(q[0], q[1]);
     let mut out = Vec::new();
     for s in [lo, hi] {
-        if s.abs() <= tol {
+        // no layer that way; a thin one is made or refused, not left out
+        if s == 0.0 {
             continue;
         }
         let at = |q: [f64; 2]| [q[0] + n[0] * s, q[1] + n[1] * s];

@@ -226,7 +226,9 @@ pub(crate) fn by_regions(
         return Ok(None);
     }
     let reading = match route {
-        Route::Sides { .. } => revolved(body, opened, t).or_else(|| prism(body, opened, t, false)),
+        Route::Sides { .. } => {
+            revolved(body, opened, t, cx.promotes()).or_else(|| prism(body, opened, t, false))
+        }
         // Every side face closed: an open one would let the eroded cavity out sideways.
         Route::Erosion => prism(body, opened, t, true).filter(|r| r.sides.iter().all(|s| !s.1)),
     };
@@ -384,7 +386,7 @@ pub(crate) fn by_section(
     if join == Join::Extend && d > 0.0 {
         return Ok(None);
     }
-    let Some(reading) = revolved(body, &std::collections::BTreeSet::new(), d) else {
+    let Some(reading) = revolved(body, &std::collections::BTreeSet::new(), d, cx.promotes()) else {
         // A prism offset inward whole, read in its section (research 80 `OF9`).
         if join == Join::Extend && d < 0.0 {
             return by_prism_section(body, d, cx);
@@ -402,7 +404,7 @@ pub(crate) fn by_section(
     let [_, y0, x1, y1] = half;
     let whole = [-x1, y0, x1, y1];
     let pointed = match (body.faces().next(), reading.sides.as_slice()) {
-        (Some(f), &[(side, _)]) if body.faces().len() == 1 => pointed(f, side, res),
+        (Some(f), &[(side, _)]) if body.faces().len() == 1 => pointed(f, side, res, cx.promotes()),
         _ => None,
     };
     let read = match pointed {
@@ -505,8 +507,8 @@ pub(crate) fn by_section(
 
 /// The arc `f` turns about its chord, where `f` is that whole surface: a lemon, whose two points are
 /// the chord's ends and whose only other edge is its seam.
-fn lemon(f: Face<'_>, tol: f64) -> Option<ArcRevolution> {
-    let arc = arc_revolution(f.surface(), tol)?;
+fn lemon(f: Face<'_>, tol: f64, promotes: bool) -> Option<ArcRevolution> {
+    let arc = arc_revolution(f.surface(), tol, promotes)?;
     let half = arc.half_chord()?;
     let foot = arc.centre - arc.axis * (arc.centre - arc.origin).dot(arc.axis);
     let on_axis = arc.centre - (foot - arc.origin);
@@ -533,18 +535,23 @@ fn lemon(f: Face<'_>, tol: f64) -> Option<ArcRevolution> {
 /// normal, so no offset of its surface is its offset's face there. Each point grows to a cap of a
 /// ball, as the pin's does, and its meridian's rounded offset is the body whichever join is asked:
 /// it has no edge between two faces to extend (row `PF9352`).
-pub(crate) fn past_its_points(body: &Brep, f: FaceId, d: Length) -> bool {
+pub(crate) fn past_its_points(body: &Brep, f: FaceId, d: Length, promotes: bool) -> bool {
     let mut faces = body.faces();
     let (Some(only), None) = (faces.next(), faces.next()) else {
         return false;
     };
-    only.id() == f && d.mm() > 0.0 && lemon(only, body.resolution().zone().mm()).is_some()
+    only.id() == f && d.mm() > 0.0 && lemon(only, body.resolution().zone().mm(), promotes).is_some()
 }
 
 /// The section of a lemon ([`lemon`]) by a plane holding its axis, read off its one face: the arc
 /// and its mirror between the two points. The section Boolean does not cut a face at such a point.
-fn pointed(f: Face<'_>, side: Side, res: scx_num::units::Resolution) -> Option<Region> {
-    let half = lemon(f, res.zone().mm())?.half_chord()?;
+fn pointed(
+    f: Face<'_>,
+    side: Side,
+    res: scx_num::units::Resolution,
+    promotes: bool,
+) -> Option<Region> {
+    let half = lemon(f, res.zone().mm(), promotes)?.half_chord()?;
     let Side::Circle {
         c, inside: true, ..
     } = side
@@ -1738,30 +1745,33 @@ fn add_side(
 /// A revolution, procedural or as a net, whose generator is a circular arc in a plane holding
 /// the axis (an arc turned about a line in its plane: a barrel's side, a spindle torus's part),
 /// `None` for any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
-/// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back).
-fn arc_revolution(s: &Surface, tol: f64) -> Option<ArcRevolution> {
-    let (n, o, axis) = match s {
+/// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back). A net is read
+/// only where the operation `promotes` geometry; a stored revolution always.
+fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution> {
+    let (n, o, axis, gap) = match s {
         Surface::Procedural(p) => {
             let scx_surface::Definition::Revolution(r) = p.definition() else {
                 return None;
             };
-            (r.generator_nurbs()?, r.origin(), r.axis().as_vec())
+            (r.generator_nurbs()?, r.origin(), r.axis().as_vec(), 0.0)
         }
-        // The same surface held as a net (row `PF9352`).
-        Surface::Nurbs(n) => {
-            let r = scx_surface::net_revolution(n).filter(|r| r.gap <= tol)?;
-            (r.meridian, r.centre, r.axis)
+        // The same surface held as a net (row `PF9352`): a promotion of it.
+        Surface::Nurbs(n) if promotes => {
+            let r = scx_surface::net_revolution(n).filter(|r| r.gap < tol)?;
+            (r.meridian, r.centre, r.axis, r.gap)
         }
         _ => return None,
     };
     let domain = n.domain();
     let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(n));
-    let (circle, _) = curve.as_arc(domain, tol)?;
+    // the net off its revolution, the generator off its circle and the circle's plane off the axis
+    // are one distance
+    let (circle, _, within) = curve.as_arc_within(domain, tol - gap)?;
     let fr = circle.frame();
     let (centre, plane) = (fr.origin(), fr.z().as_vec());
     let radius = circle.radius().mm();
     // the circle's plane holds the axis
-    if plane.dot(axis).abs() > PARALLEL || plane.dot(centre - o).abs() > tol {
+    if plane.dot(axis).abs() > PARALLEL || gap + within + plane.dot(centre - o).abs() > tol {
         return None;
     }
     // the generator's half-plane: its radial direction at a point of it
@@ -1801,7 +1811,12 @@ impl ArcRevolution {
 }
 
 /// The reading of a body of revolution (module docs), or `None`.
-fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) -> Option<Reading> {
+fn revolved(
+    body: &Brep,
+    opened: &std::collections::BTreeSet<FaceId>,
+    t: f64,
+    promotes: bool,
+) -> Option<Reading> {
     let tol = body.resolution().zone().mm();
     // The axis: a cylinder's, cone's or torus's, else a sphere's centre across a plane.
     let mut axis: Option<(Point3, Vec3)> = None;
@@ -1811,7 +1826,7 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
             Surface::Cone(c) => c.frame(),
             Surface::Torus(c) => c.frame(),
             s => {
-                if let Some(arc) = arc_revolution(s, tol) {
+                if let Some(arc) = arc_revolution(s, tol, promotes) {
                     axis = Some((arc.origin, arc.axis));
                     break;
                 }
@@ -1869,7 +1884,7 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
                 parallel(c.frame().z().as_vec(), a) && off(c.frame().origin()) <= tol
             }
             Surface::Sphere(s) => off(s.frame().origin()) <= tol,
-            s => arc_revolution(s, tol)
+            s => arc_revolution(s, tol, promotes)
                 .is_some_and(|arc| parallel(arc.axis, a) && off(arc.origin) <= tol),
         };
         if !ok {
@@ -1960,8 +1975,8 @@ fn revolved(body: &Brep, opened: &std::collections::BTreeSet<FaceId>, t: f64) ->
             // A revolution of a circular arc (a barrel's side, a spindle torus's lemon or
             // apple): the arc's circle in the meridian half-plane, its centre on either side
             // of the axis.
-            s if arc_revolution(s, tol).is_some() => {
-                let arc = arc_revolution(s, tol)?;
+            s if arc_revolution(s, tol, promotes).is_some() => {
+                let arc = arc_revolution(s, tol, promotes)?;
                 let (q, out) = outward(f)?;
                 let (rho, h, r) = mer(q);
                 let radial = r.normalized()?.as_vec();

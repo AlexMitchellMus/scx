@@ -159,7 +159,8 @@ fn offset_unsaid(
     // the tube crossing itself through the axis, and refuses. So is a lemon grown past its two
     // points (`past_its_points`, row PF9352), which has no edge to extend either.
     if let [(f, d)] = asks
-        && (past_its_hole(body, *f, *d) || crate::regions::past_its_points(body, *f, *d))
+        && (past_its_hole(body, *f, *d)
+            || crate::regions::past_its_points(body, *f, *d, cx.promotes()))
         && let Some(mut done) = crate::regions::by_section(body, asks, Join::Round, cx)?
     {
         done.settle(cx.scratch, mark);
@@ -808,7 +809,7 @@ fn gated(
         && crate::breakthrough::one_inward(asks).is_none()
         && !crate::planar::takes(body, asks)
     {
-        scx_local::without_engulfed(body, done, cx).map_err(OffsetError::of_move)?
+        scx_local::without_engulfed_on(body, done, &mut budget, cx).map_err(OffsetError::of_move)?
     } else {
         done
     };

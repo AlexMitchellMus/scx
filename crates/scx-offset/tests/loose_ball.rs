@@ -27,6 +27,8 @@ use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{asin, powi};
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -138,8 +140,27 @@ fn forms(b: &Brep) -> Vec<(&'static str, Brep)> {
         ("as made", b.clone()),
         ("turned", moved(&turn)),
         ("far", moved(&far)),
-        ("on nets", scx_bodyq::nurbs_twin(b, &[]).unwrap().body),
+        ("on nets", netted(b)),
     ]
+}
+
+/// `b` with every face on a NURBS net. The twin keeps the lemon's face, whose box is a rounding
+/// past its turn: that one's net is taken over the whole of its unit domain.
+fn netted(b: &Brep) -> Brep {
+    let twin = scx_bodyq::nurbs_twin(b, &[]).unwrap();
+    let doc = Document::default();
+    let mut d = twin.body.edit();
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for (f, _) in &twin.kept {
+        let net = b.face(*f).unwrap().surface().to_nurbs(&unit).unwrap();
+        d.face_mut(*f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    let made = d.finish(&doc).unwrap().0;
+    assert!(
+        made.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    made
 }
 
 /// What a row of a table wants: a clean solid of this volume and number of faces, or a refusal
@@ -219,6 +240,11 @@ fn sphere(r: f64) -> f64 {
     4.0 / 3.0 * PI * powi(r, 3)
 }
 
+/// What balls of radii `a` and `b` about centres `d` apart share.
+fn lens(a: f64, b: f64, d: f64) -> f64 {
+    PI * powi(a + b - d, 2) * (d * d + 2.0 * d * (a + b) - 3.0 * powi(a - b, 2)) / (12.0 * d)
+}
+
 /// How much of the unit cube from x = 4 to 5 about the x axis is outside the ball of radius `r`
 /// about the origin or, `post`, the cylinder of that radius about z.
 fn left(r: f64, post: bool) -> f64 {
@@ -245,7 +271,8 @@ fn swept(pts: &[[f64; 2]], turn: f64) -> f64 {
 }
 
 /// A ball of radius 3, whole or with a hollow of radius 1, and a post of radius 3, beside a unit
-/// cube 1 away. Short of the cube both stand; into it they are one piece with what is left of
+/// cube 1 away. Short of the cube both stand, and touching it, where the post parts the cube's side
+/// by the line they share; into it they are one piece with what is left of
 /// it; past its corners, at 5.0498 for the ball and 5.0249 for the post, the cube is gone.
 #[test]
 fn a_ball_or_a_post_grows_over_a_loose_cube() {
@@ -257,6 +284,7 @@ fn a_ball_or_a_post_grows_over_a_loose_cube() {
     // the distance, and the faces of the whole ball and of the post
     for (d, faces, posts) in [
         (0.5, 7, 9),
+        (1.0, 7, 10),
         (1.5, 6, 8),
         (2.0, 6, 10),
         (2.2, 1, 3),
@@ -276,9 +304,11 @@ fn a_ball_or_a_post_grows_over_a_loose_cube() {
         ] {
             let face = round(b, 3.0);
             for (form, b) in forms(b) {
-                // the ball of radius 5 touches the cube's far side: on nets, sampled, the
-                // Boolean refuses the pair by name
-                if d == 2.0 && form == "on nets" {
+                // On nets a touch is not always settled. At radius 4, on the cube's near side,
+                // the Boolean refuses the ball's pair by name, and the check does not decide the
+                // order round the post's line; at 5, on its far side, the Boolean refuses the
+                // ball's, sampled.
+                if (d == 1.0 || d == 2.0) && form == "on nets" {
                     continue;
                 }
                 row(
@@ -304,6 +334,10 @@ fn a_hollow_closes_and_a_ball_grows_over_what_is_loose() {
     );
     let shell = cut(&ball([8.0, 0.0, 0.0], 2.0), &ball([8.0, 0.0, 0.0], 1.0));
     let beside = with(&ball([0.0; 3], 3.0), &shell);
+    let nearer = with(
+        &ball([0.0; 3], 3.0),
+        &cut(&ball([6.0, 0.0, 0.0], 2.0), &ball([6.0, 0.0, 0.0], 1.0)),
+    );
     for (what, b, r, d, want, faces) in [
         (
             "short of the ball",
@@ -323,9 +357,20 @@ fn a_hollow_closes_and_a_ball_grows_over_what_is_loose() {
             3,
         ),
         ("over the shell", &beside, 3.0, 8.0, sphere(11.0), 1),
+        // into the shell's hollow: the two balls' union less what is left of the hollow
+        (
+            "through the shell",
+            &nearer,
+            3.0,
+            3.0,
+            sphere(6.0) + sphere(2.0) - lens(6.0, 2.0, 6.0) - sphere(1.0) + lens(6.0, 1.0, 6.0),
+            4,
+        ),
     ] {
         let face = round(b, r);
         for (form, b) in forms(b) {
+            // the hollow's net is parted by its seam
+            let faces = faces + usize::from(what == "through the shell" && form == "on nets");
             row(
                 &mut misses,
                 &format!("{what} {form}"),
@@ -345,21 +390,27 @@ fn barrel(r: f64, h: f64, l: f64) -> f64 {
             - h * (l * (r * r - l * l).sqrt() + r * r * asin(l / r)))
 }
 
-/// An arc of radius 10 turned about a chord of 10. Grown by `d` its side is the arc of `10 + d`
+/// An arc of radius 10 turned about a chord of 10.
+fn lemon() -> Brep {
+    let h = 5.0 * 3.0_f64.sqrt();
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    turned(
+        &region(vec![
+            Segment::arc(p(-h, 0.0), p(0.0, -5.0), p(0.0, 5.0), Sense::Forward),
+            Segment::line(p(0.0, 5.0), p(0.0, -5.0)),
+        ]),
+        2.0 * PI,
+    )
+}
+
+/// The [`lemon`] grown by `d` its side is the arc of `10 + d`
 /// as far as the points' own normals reach, 30 degrees off the axis' square, and each point is a
 /// ball's cap of radius `d`, whichever join is asked: the body has no edge to extend. Shrunk, the
 /// arc of `10 - d` runs to the axis.
 #[test]
 fn a_lemon_grows_round_points() {
     let h = 5.0 * 3.0_f64.sqrt();
-    let p = |x: f64, y: f64| Point2::new(x, y);
-    let lemon = turned(
-        &region(vec![
-            Segment::arc(p(-h, 0.0), p(0.0, -5.0), p(0.0, 5.0), Sense::Forward),
-            Segment::line(p(0.0, 5.0), p(0.0, -5.0)),
-        ]),
-        2.0 * PI,
-    );
+    let lemon = lemon();
     let all: Vec<_> = lemon.faces().map(scx_brep::Face::id).collect();
     let mut misses = Vec::new();
     for d in [-1.0, -0.1, 0.01, 0.1, 1.0, 3.0, 20.0] {
@@ -380,6 +431,45 @@ fn a_lemon_grows_round_points() {
                     &format!("lemon by {d} {join:?} {form}"),
                     want,
                     |cx| grown(&b, &all, d, join, cx),
+                );
+            }
+        }
+    }
+    settle(&misses);
+}
+
+/// With promotion off a lemon on a net is not read as its arc turned: grown it is refused by its
+/// point, which has no normal, and shrunk the net itself is offset, by a fit. A stored revolution is no promotion, and grows as it does with it on.
+#[test]
+fn a_lemon_on_a_net_is_read_only_where_geometry_is_promoted() {
+    let h = 5.0 * 3.0_f64.sqrt();
+    let lemon = lemon();
+    let all: Vec<_> = lemon.faces().map(scx_brep::Face::id).collect();
+    let mut misses = Vec::new();
+    for d in [-1.0, 1.0] {
+        let r: f64 = 10.0 + d;
+        let stored = if d < 0.0 {
+            Want::Solid(barrel(r, h, (r * r - h * h).sqrt()), 1)
+        } else {
+            Want::Solid(barrel(r, h, r / 2.0) + 2.0 * PI * 5.0 / 24.0, 3)
+        };
+        for (form, b) in forms(&lemon) {
+            let want = if form == "on nets" && d > 0.0 {
+                Want::Refused("NoNormal")
+            } else {
+                stored
+            };
+            for join in [Join::Round, Join::Extend] {
+                row(
+                    &mut misses,
+                    &format!("unpromoted by {d} {join:?} {form}"),
+                    want,
+                    |cx| {
+                        let settings = cx.settings.with_geometry_promotion_disabled(true);
+                        let mut cx =
+                            Cx::new(cx.doc, &settings, &mut *cx.scratch, cx.stop, &NoTrace);
+                        grown(&b, &all, d, join, &mut cx)
+                    },
                 );
             }
         }
@@ -474,6 +564,63 @@ fn a_cone_thickens_at_its_tip() {
                     );
                 }
             }
+        }
+    }
+    settle(&misses);
+}
+
+/// The cone's whole turn thickened by a layer each way, not the same: the two together. A layer
+/// at or under the zone (1e-5) with a strip no region holds is refused by the tip, never left
+/// out; none at all is no layer.
+#[test]
+fn a_cone_thickens_by_unequal_layers() {
+    let c = 3.0_f64.sqrt() / 2.0;
+    let solid = turned(
+        &polygon(&[[0.0, 0.0], [5.0, 10.0 * c], [0.0, 10.0 * c]]),
+        2.0 * PI,
+    );
+    let sheet = skin(&solid, |s| !matches!(s, Surface::Plane(_)));
+    let outer = |t: f64| 20.0 * PI * t * (2.5 + t * c / 2.0) + PI * powi(t, 3) / 3.0;
+    let inner = |t: f64| {
+        swept(
+            &[
+                [0.0, 0.0],
+                [5.0, 10.0 * c],
+                [5.0 - t * c, 10.0 * c + t / 2.0],
+                [0.0, 2.0 * t],
+            ],
+            2.0 * PI,
+        )
+    };
+    let mut misses = Vec::new();
+    for (a, b) in [
+        (1.0, 0.5),
+        (4.0, 0.01),
+        (0.1, 1e-4),
+        (0.1, 1e-5),
+        (2e-5, 1.1e-5),
+        (2e-5, 1e-5),
+        (2e-5, 9e-6),
+        (2e-5, 1e-6),
+        (2e-5, 0.0),
+    ] {
+        for (out, inside) in [(a, b), (b, a)] {
+            let how = Thicken::Both {
+                out: mm(out),
+                inside: mm(inside),
+            };
+            let faces = if out > 0.0 { 4 } else { 3 };
+            // the cap's own arc is too short for a region up to a little over the zone
+            let want = if b > 0.0 && b <= 1e-5 || out == 1.1e-5 {
+                Want::Refused("Corner")
+            } else {
+                Want::Solid(outer(out) + inner(inside), faces)
+            };
+            row(&mut misses, &format!("{how:?}"), want, |cx| {
+                thicken(&sheet, how, Join::Extend, cx)
+                    .map(|d| d.body)
+                    .map_err(|e| format!("{e:?}"))
+            });
         }
     }
     settle(&misses);
@@ -609,4 +756,27 @@ fn a_strip_round_a_corner_thickens() {
         }
     }
     settle(&misses);
+}
+
+/// Asking what is loose is part of the offset: its Booleans' work is in the offset's report, and
+/// they have the offset's budget, not one each.
+#[test]
+fn what_is_loose_is_asked_on_the_offsets_budget() {
+    let b = with(&ball([0.0; 3], 3.0), &block([4.0, -0.5, -0.5], [1.0; 3]));
+    let ask = [(round(&b, 3.0), mm(1.5))];
+    let on = |limit: u64| {
+        let doc = Document::default();
+        let settings = Settings::new().with_budget(limit);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = offset_faces(&b, &ask, Join::Extend, &mut cx)
+            .map(|d| d.report.work)
+            .map_err(|e| e.kind());
+        (made, scratch.unreported())
+    };
+    let work = on(u64::MAX).0.unwrap();
+    assert!(work > 1, "{work}");
+    let (short, spent) = on(1);
+    assert_eq!(short, Err(ErrorKind::Exhausted));
+    assert!(spent > 0);
 }
