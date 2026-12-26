@@ -177,3 +177,65 @@ fn a_round_between_swept_walls_shells_with_them() {
     let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid);
 }
+
+/// The bar rounded by `r` on two edges across from each other, its walls moved out by `t` and
+/// its foot down by as much: [`bar_volume`] at `-t` and `r + t`, less the second round. That one
+/// lies on the lower wall, a cylinder of radius `BEND - t` about `(-6 - BEND, 0)` once moved, so
+/// its tube turns outside it.
+fn two_rounds_out(t: f64, r: f64) -> f64 {
+    let (r, inner) = (r + t, BEND - t);
+    let (z0, z1) = (-t, BEND * fmath::sin(TURN));
+    let n = 200_u32;
+    let h = FRAC_PI_2 / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = match i {
+                0 | 200 => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let a = f64::from(i) * h;
+            let rho = inner + r * (1.0 - fmath::sin(a));
+            let arc = rho * (fmath::asin(z1 / rho) - fmath::asin(z0 / rho));
+            w * r * (1.0 - fmath::cos(a)) * arc * r * fmath::cos(a)
+        })
+        .sum();
+    bar_volume(-t, r, z0) - h / 3.0 * sum
+}
+
+/// Two rounds, one on each of the bent walls, follow them outward at their radius and the wall.
+#[test]
+fn two_rounds_between_swept_walls_shell_outward_with_them() {
+    let (r, t) = (2.0, 1.0);
+    let sharp = bar();
+    let across = Point3::new(
+        -HALF[0],
+        -HALF[1] - BEND * (1.0 - fmath::cos(0.5 * TURN)),
+        BEND * fmath::sin(0.5 * TURN),
+    );
+    let other = sharp
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                curve.point(interval.mid()).distance(across) < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id();
+    let ask = BlendAsk {
+        edges: vec![upright(&sharp), other],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    let part = with_cx(|cx| blend(&sharp, &[ask], cx)).unwrap().done.body;
+    let made = with_cx(|cx| shell(&part, &[top(&part)], Length::from_mm(t), Join::Extend, cx))
+        .unwrap()
+        .body;
+    // the nets are fits: a volume is within the approximation tolerance times the walls' area
+    let within = Document::default().resolution().approx().mm() * 3000.0;
+    let (got, want) = (vol(&made), two_rounds_out(t, r) - two_rounds_out(0.0, r));
+    assert!((got - want).abs() <= within, "{got} want {want}");
+    let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
+    assert_eq!(class, Class::Solid);
+}

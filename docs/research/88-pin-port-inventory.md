@@ -166008,3 +166008,15 @@ edge and falling from there at slope 1. Its chamfer took 40.6, 58.1 and 101.6 at
 - pin: chamfer 1 leaves 304.139026 for 304.143133, its feet the straight distance (docs/12 `chamfer-section-chord-setback`); rounds 1 and 2 leave 306.938638 and 300.206464, scx's figures to the last digit printed.
 - On NURBS twins the round builds the same figures now. The chamfer is refused there (`blend_unrolled`), as before.
 - Tests: scx-blend `crease::tests::a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both` and `blend_end_over_two_faces::a_blend_between_a_bulging_and_a_hollow_wall_ends_under_a_falling_top`.
+
+### PF9359 as built (12-26), PR #566
+
+**A round between path-swept walls follows them into a shell.** The offset carries a round once it finds the walls it rolls on beside it (`supports_of`). It did not, for two reasons: the round's record holds the wall run on past its own range, and the offset has put the wall on its net before it looks. Now two path sweeps are also one wall where both are equal once each is run on over the other's range (`scx_surface::one_sweep`, no tolerance), and the read keeps each face's own surface (`OwnSurfaces`).
+
+- A yes is sound: equal records after running on, placement, twist, scale and carry with them, are one surface. Two walls of one sweep (a generator that crosses itself) would each match both supports, and that is refused by name (`BlendWhy::Supports`), as before.
+- The own surfaces stay true through the steps that change the body before the match (branches, bands and lenses taken off, holes filled, rounds removed): they run walls on or take them away, and move none that was read on its net.
+- **Measured**, bars of a rectangle, one with an arc side, an L and a notched outline, along a line, an arc, line and arc, two arcs; walls inward 0.5 to 2.5 and outward, open at either end, both and none; one to four rounds; twisted and tapered; mostly Prove, some Sample: 75 shells main refuses are built. 72 have the right volume, by the closed form where the bar follows the arc unturned, else by the sharp bar shelled first and each round rolled after; 3 had neither to compare with. What main builds is unchanged.
+- **Pin** (d917cbe37f): of 101 of these cases along a line or an arc, 90 were read. 43 are built by both, with the same volume to 2e-5. 24 only the pin builds: tapered, twisted, and tapered with a twist. They are refused with the reason: near the point where the walls would close, an edge's section is neither proved apart nor free of loops; or a face the intersection does not read.
+- slow-downs: none on what main builds; the new shells take three to six times the sharp bar's.
+- sampled: no new site. retries: none.
+- Tests: the author's, and `two_rounds_between_swept_walls_shell_outward_with_them` (closed form, one round on each bent wall).
