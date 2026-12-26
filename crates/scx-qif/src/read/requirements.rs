@@ -19,11 +19,12 @@ use scx_step::pmi::{
 };
 use scx_surface::Surface;
 
+use super::covers::{self, Fit, circle, line};
 use super::document::{
-    Document, R, Unread, V3, boolean, cross, direction, dot, identifier, may, moved, need,
+    Document, R, Unread, V3, along, boolean, cross, direction, dot, identifier, may, moved, need,
     reference, square, unit,
 };
-use super::model::{MAX_ACCURACY, Model, ModelBody, persistent};
+use super::model::{Model, ModelBody, persistent};
 use super::tree::{At, Wrong};
 use super::units::Quantity;
 use crate::uuid::Uuid;
@@ -268,23 +269,9 @@ fn material(e: Option<At<'_, '_>>) -> R<Option<Material>> {
     }
 }
 
-/// The ends of the `Line` of the zone `z`.
-fn line<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>) -> R<[V3; 2]> {
-    let l = need(z, "Line")?;
-    Ok([
-        d.point(need(l, "StartPoint")?)?,
-        d.point(need(l, "EndPoint")?)?,
-    ])
-}
-
-/// The centre, diameter and normal of the `Circle` of the zone `z`.
-fn circle<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>) -> R<(V3, f64, V3)> {
-    let c = need(z, "Circle")?;
-    Ok((
-        d.point(need(c, "CenterPoint")?)?,
-        d.size(c, "Diameter")?,
-        direction(need(c, "Normal")?)?,
-    ))
+/// The items of a feature, whatever their order.
+fn set(on: &[On]) -> BTreeSet<On> {
+    on.iter().copied().collect()
 }
 
 impl<'t, 'a> Work<'_, 't, 'a> {
@@ -322,7 +309,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
     }
 
-    /// Names the entities that `n` lists itself where they are not those of its features, `items`.
+    /// Names the entities that `n` lists itself where they are not those of its features, `items`:
+    /// others, or fewer.
     fn again(&mut self, n: At<'t, 'a>, items: &[On]) -> R<()> {
         let ids = self.d.list(n, "EntityInternalIds")?;
         if ids.is_empty() {
@@ -334,13 +322,15 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             item => (on.body, item),
         };
         let own: BTreeSet<_> = items.iter().map(entity).collect();
+        let mut stated = BTreeSet::new();
         let mut same = true;
         for id in ids {
             let on = self.items.get(&id).map_or(&[][..], Vec::as_slice);
             self.d.spend(on.len())?;
-            same &= !on.is_empty() && on.iter().all(|on| own.contains(&entity(on)));
+            same &= !on.is_empty();
+            stated.extend(on.iter().map(entity));
         }
-        if !same {
+        if !same || stated != own {
             let name = "EntityInternalIds";
             self.name(n, name, Unread::Undecided(name));
         }
@@ -421,7 +411,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if letters.is_empty() || self.taken.contains(&letters) {
             return Err(Unread::word(&letters));
         }
-        let items = self.features(e)?.into_iter().flatten().collect();
+        let mut seen = BTreeSet::new();
+        let all = self.features(e)?.into_iter().flatten();
+        let items = all.filter(|on| seen.insert(*on)).collect();
         let targets = self.d.list(e, "DatumTargetIds")?;
         let uuid = self.d.uuid(e, PERSISTENT_ID, persistent(e));
         // Only now: a frame or target may only name a datum that is read.
@@ -545,6 +537,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                     let items = features.swap_remove(0);
                     Measured::Size { size, items }
                 } else {
+                    // One feature twice is not two of its size.
+                    let mut seen = BTreeSet::new();
+                    if !features.iter().all(|f| seen.insert(set(f))) {
+                        return Err(Unread::Undecided("FeatureNominalIds"));
+                    }
                     Measured::Pattern { size, features }
                 };
                 (measured, Quantity::Length)
@@ -619,10 +616,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         if mode == "ONEDIMENSIONAL" {
             let stated = direction(need(n, "AnalysisVector")?)?;
-            if self
-                .apart(from, to)
-                .is_some_and(|own| dot(own, stated).abs() > 1.0 - 1e-9)
-            {
+            if self.apart(from, to).is_some_and(|own| along(own, stated)) {
                 return Ok(());
             }
         }
@@ -656,9 +650,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             })
         };
         match (end(from)?, end(to)?) {
-            (End::Plane(a), End::Plane(b)) => (dot(a, b).abs() > 1.0 - 1e-9).then_some(a),
+            (End::Plane(a), End::Plane(b)) => along(a, b).then_some(a),
             (End::Plane(a), _) | (_, End::Plane(a)) => Some(a),
-            (End::Axis(p, a), End::Axis(q, b)) if dot(a, b).abs() > 1.0 - 1e-9 => {
+            (End::Axis(p, a), End::Axis(q, b)) if along(a, b) => {
                 let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
                 unit(moved(d, a, -dot(d, a)))
             }
@@ -678,7 +672,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             };
             let z = p.frame().z();
             let z = [z.x, z.y, z.z];
-            if dot(*normal.get_or_insert(z), z).abs() <= 1.0 - 1e-9 {
+            if !along(*normal.get_or_insert(z), z) {
                 return None;
             }
         }
@@ -729,6 +723,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             {
                 on.item = Item::Centre(face);
             }
+        }
+        // Nothing is at a distance or an angle from itself.
+        if set(&out[0]) == set(&out[1]) {
+            return Err(Unread::Undecided("FeatureNominalPairs"));
         }
         self.again(n, &out.concat())?;
         Ok(out)
@@ -1079,6 +1077,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         movable: Option<V3>,
     ) -> R<TargetKind<On>> {
         let mut entities = |name: &'static str, is: fn(&Item) -> bool| -> R<Vec<On>> {
+            // One that is listed twice is there once.
+            let mut seen = BTreeSet::new();
             let mut out = Vec::new();
             for id in self.d.list(z, name)? {
                 // A face's number among the edges is as wrong as one of nothing.
@@ -1088,7 +1088,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                     .filter(|on| on.iter().all(|on| is(&on.item)));
                 let on = on.ok_or(Unread::Reference(id))?;
                 self.d.spend(on.len())?;
-                out.extend_from_slice(on);
+                out.extend(on.iter().filter(|on| seen.insert(**on)));
             }
             Ok(out)
         };
@@ -1122,7 +1122,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if !edges.is_empty() {
             // Round an area they are its outline.
             return if z.name().starts_with("FeatureZoneCurve") && faces.is_empty() {
-                self.whole_edge(z, &edges)?;
+                self.whole_edges(z, &edges)?;
                 Ok(TargetKind::Curve(edges))
             } else {
                 Err(Unread::word("EdgeIds"))
@@ -1136,9 +1136,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         // Another normal than the plane's it lies on is another target.
         let on_plane = |n: V3| -> R<V3> {
             match feature.map(|f| may(f, "Normal")).transpose()?.flatten() {
-                Some(own) if dot(direction(own)?, n).abs() <= 1.0 - 1e-9 => {
-                    Err(Unread::Undecided("Normal"))
-                }
+                Some(own) if !along(direction(own)?, n) => Err(Unread::Undecided("Normal")),
                 _ => Ok(n),
             }
         };
@@ -1211,50 +1209,32 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         })
     }
 
-    /// Whether the line or circle that the zone `z` states beside the one edge `edges` is all of
-    /// that edge, to the largest accuracy a body is built with: a record has the edge alone.
-    fn whole_edge(&self, z: At<'t, 'a>, edges: &[On]) -> R<()> {
-        let [on] = edges else {
-            return Ok(());
-        };
-        let Item::Edge(id) = on.item else {
-            return Ok(());
-        };
-        let edge = self.bodies.get(on.body).and_then(|b| b.built.body.edge(id));
-        let edge = edge.ok_or(Unread::NoItems)?;
-        let at = |p: Point3| [p.x, p.y, p.z];
-        let from = |a: V3, b: V3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let near = |a: V3, b: V3| {
-            let v = from(a, b);
-            dot(v, v).sqrt() <= MAX_ACCURACY
-        };
-        let ends = [at(edge.start().point()), at(edge.end().point())];
-        if may(z, "Line")?.is_some() {
-            let [a, b] = line(self.d, z)?;
-            let same = |p: V3, q: V3| near(p, ends[0]) && near(q, ends[1]);
-            if !same(a, b) && !same(b, a) {
-                return Err(Unread::Undecided("Line"));
+    /// Whether the line or circle that the zone `z` states beside its `edges` is what they are.
+    /// One that is so only to the digits written is named, and points that are not compared are.
+    fn whole_edges(&mut self, z: At<'t, 'a>, edges: &[On]) -> R<()> {
+        if z.name() == "FeatureZoneCurveIrregular" {
+            if let Some(p) = may(z, "CurvePoints")? {
+                self.name(z, p.name(), Unread::kind_of(p));
             }
+            return Ok(());
         }
-        if may(z, "Circle")?.is_some() {
-            let (c, diameter, n) = circle(self.d, z)?;
-            // A whole circle has its middle across from where it starts.
-            let across = edge
-                .middle()
-                .map(at)
-                .filter(|_| edge.ends()[0] == edge.ends()[1]);
-            let on_it = |p: V3| {
-                let v = from(p, c);
-                (dot(v, v).sqrt() - 0.5 * diameter).abs() <= MAX_ACCURACY
-                    && dot(v, n).abs() <= MAX_ACCURACY
+        self.d.spend(edges.len())?;
+        let mut on = Vec::with_capacity(edges.len());
+        for e in edges {
+            let body = self.bodies.get(e.body).map(|b| &b.built.body);
+            let (Some(body), Item::Edge(id)) = (body, e.item) else {
+                return Err(Unread::NoItems);
             };
-            let same = across.is_some_and(|m| {
-                let v = from(m, ends[0]);
-                on_it(m) && on_it(ends[0]) && near(moved(ends[0], v, 0.5), c)
-            });
-            if !same {
-                return Err(Unread::Undecided("Circle"));
-            }
+            let zone = body.resolution().zone().mm();
+            on.push((body.edge(id).ok_or(Unread::NoItems)?, zone));
+        }
+        if covers::fit(self.d, z, &on)? == Fit::Digits {
+            let name = if z.name() == "FeatureZoneCurveLine" {
+                "Line"
+            } else {
+                "Circle"
+            };
+            self.name(z, name, Unread::Undecided(name));
         }
         Ok(())
     }

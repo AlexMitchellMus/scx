@@ -14,6 +14,7 @@
 )]
 
 mod bodies;
+mod covers;
 mod measure;
 mod model;
 mod named;

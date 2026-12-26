@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use scx_step::{BuildError, SkipReason, StepError};
 
 use super::tree::{At, Work, id};
-use super::units::{Units, exact, scaled};
+use super::units::{Units, exact, half_unit, scaled};
 use crate::uuid::Uuid;
 
 /// Why something in a document is not read.
@@ -205,16 +205,29 @@ impl<'t, 'a> Document<'t, 'a> {
         self.each(e, exact)
     }
 
-    /// The angles of the geometry that `e` lists, in radians.
-    pub fn angles(&mut self, e: At<'t, 'a>) -> R<Vec<f64>> {
+    /// The angles of the geometry that `e` lists, in radians, each with half a unit of its last digit.
+    pub fn angles_written(&mut self, e: At<'t, 'a>) -> R<Vec<(f64, f64)>> {
         let factor = self
             .units
             .angle(e.given("angularUnit"))
             .ok_or(Unread::Unit)?;
-        self.each(e, |t| scaled(t, factor))
+        self.each(e, |t| Some((scaled(t, factor)?, half_unit(t, factor)?)))
     }
 
-    fn each(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<f64>) -> R<Vec<f64>> {
+    /// Half a unit of the last digit of the finest of the lengths `e` lists, mm.
+    pub fn half_unit(&self, e: At<'t, 'a>) -> R<f64> {
+        let factor = self
+            .units
+            .length(e.given("linearUnit"))
+            .ok_or(Unread::Unit)?;
+        let mut finest = f64::INFINITY;
+        for t in e.text().split_ascii_whitespace() {
+            finest = finest.min(half_unit(t, factor).ok_or(Unread::Number)?);
+        }
+        Ok(finest)
+    }
+
+    fn each<T>(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<T>) -> R<Vec<T>> {
         let mut out = Vec::new();
         for t in e.text().split_ascii_whitespace() {
             out.push(read(t).ok_or(Unread::Number)?);
@@ -283,6 +296,13 @@ pub(super) fn dot(a: V3, b: V3) -> f64 {
 /// Whether two unit vectors are square to each other but for rounding.
 pub(super) fn square(a: V3, b: V3) -> bool {
     dot(a, b).abs() <= 1e-9
+}
+
+/// Whether two unit vectors run along one line, either way, as nearly as the writer takes two
+/// directions for one. By their cross product: the cosine of a small angle does not tell it.
+pub(super) fn along(a: V3, b: V3) -> bool {
+    let c = cross(a, b);
+    dot(c, c).sqrt() <= 1e-6
 }
 
 fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {

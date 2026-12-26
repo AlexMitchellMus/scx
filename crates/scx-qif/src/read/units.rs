@@ -340,6 +340,14 @@ fn decimal(text: &str) -> Option<(String, i64)> {
     Some((all.trim_start_matches('0').to_owned(), last))
 }
 
+/// Half a unit of the last digit of the number `text`, in mm or radians: how far the number it
+/// was rounded from can be.
+pub(crate) fn half_unit(text: &str, factor: Factor) -> Option<f64> {
+    let (_, last) = decimal(text)?;
+    let half: f64 = format!("5e{}", last.checked_sub(1)?).parse().ok()?;
+    Some(half * factor.by)
+}
+
 /// Whether the number `text` writes is 0 itself, not one that a double rounds to 0.
 fn is_zero(text: &str) -> bool {
     let digits = text.split(['e', 'E']).next().unwrap_or(text);

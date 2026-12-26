@@ -26,7 +26,7 @@
 //! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_brep::op::Cx;
 use scx_brep::{Entity, FaceId, ShellId};
@@ -36,6 +36,7 @@ use scx_p21::{P21Error, Writer};
 use scx_step::{Built, ClosedModels, ImportWarning, StepError};
 
 use super::ReadOptions;
+use super::covers::Fit;
 use super::document::{
     Document, NotRead, R, Unread, flag, identifier, may, moved, need, reference,
 };
@@ -114,6 +115,22 @@ pub struct ModelBody {
 /// - `FaceMesh`, `LoopMesh` and bodies without faces;
 /// - characteristics but the fifteen geometric tolerances, `Diameter`, `Radius`, their spherical
 ///   ones, `Thickness`, `DistanceBetween` and `AngleBetween`, and tolerances of one side alone.
+///
+/// The document is read by its primary values and by what its lists hold. Where it says a thing
+/// twice, the two are not all compared, and what is not compared is not named either:
+///
+/// - the dual values (`TargetDualValue`, `MaxDualValue`, `ToleranceDualValue`), which state a
+///   value again in another unit;
+/// - the count `n` of a list; an entity that a list has twice is there once;
+/// - the `domain` of an edge's curve, the ends of its segment and the sweep of a surface with
+///   loops: vertices and loops bound them. The build checks that they lie on their curves;
+/// - the place of a datum target against its feature: that a point, line or area is on the
+///   feature's faces, or within their outline. Of a plane feature the normal is compared, and
+///   the faces a target lists have to be among the feature's.
+///
+/// A target on edges is read as those edges. A line or circle stated beside them has to be all of
+/// them, to the accuracies on record of those edges and their vertices; one that is another, or
+/// cannot be compared, as a circle with a spline, is named and the target is not read.
 ///
 /// Other sets of the document, such as `AssemblySet`, `ComponentSet`, `PointCloudSet` or
 /// `ViewSet`, are in [`Model::passed_over`].
@@ -702,13 +719,15 @@ impl<'t, 'a> Restated<'t, 'a> {
             let core = need(d.at(sid)?, "Sphere23Core").map_err(|_| Unread::Missing("LoopIds"))?;
             let sweep = need(core, "LatitudeLongitudeSweep")?;
             let north = need(sweep, "DirNorthPole")?;
-            if !whole(d, sweep)? {
-                return Err(Unread::Undecided("LoopIds"));
+            let radius = 0.5 * d.size(core, "Diameter")?;
+            if whole(d, sweep, radius)? == Fit::Digits {
+                let name = "LatitudeLongitudeSweep";
+                d.note(f, name, Unread::Undecided(name));
             }
             let pole = moved(
                 d.point(need(core, "Location")?)?,
                 super::document::direction(north)?,
-                0.5 * d.size(core, "Diameter")?,
+                radius,
             );
             let p = p42::point(&mut self.w, pole).map_err(refused)?;
             let v = self.simple("VERTEX_POINT", vec![text(""), Param::Ref(p)])?;
@@ -844,15 +863,46 @@ impl<'t, 'a> Restated<'t, 'a> {
     }
 }
 
-/// Whether the sweep of a sphere is all of it: once round, from pole to pole, but for the last
-/// digits of what is written.
-fn whole<'t, 'a>(d: &mut Document<'t, 'a>, sweep: At<'t, 'a>) -> R<bool> {
-    let mut span = |name| match d.angles(need(sweep, name)?)?.as_slice() {
-        [from, to] => Ok(to - from),
+/// Whether the sweep of a sphere of this `radius` (mm) is all of it: from pole to pole, and once
+/// round from wherever it starts. What is missing or too much at either pole, or of the turn, may
+/// be the rounding of the doubles, or no more on the sphere than [`ACCURACY`]. Where the digits
+/// written say no better, up to [`MAX_ACCURACY`] there, it is [`Fit::Digits`].
+///
+/// # Errors
+///
+/// [`Unread::Undecided`] for the face without loops, where it is a part of the sphere or more
+/// than all of it.
+fn whole<'t, 'a>(d: &mut Document<'t, 'a>, sweep: At<'t, 'a>, radius: f64) -> R<Fit> {
+    let mut span = |name| match d.angles_written(need(sweep, name)?)?.as_slice() {
+        [from, to] => Ok([*from, *to]),
         _ => Err(Unread::Number),
     };
-    let (latitude, longitude) = (span("DomainLatitude")?, span("DomainLongitude")?);
-    Ok(latitude >= PI - 1e-6 && longitude >= TAU - 1e-6)
+    let ([south, north], [from, to]) = (span("DomainLatitude")?, span("DomainLongitude")?);
+    // Each angle off, what the doubles' rounding makes of it, and half a unit of its last digit.
+    let round = |x: f64| 4.0 * f64::EPSILON * x.abs();
+    let off = [
+        (south.0 + FRAC_PI_2, round(south.0), south.1),
+        (north.0 - FRAC_PI_2, round(north.0), north.1),
+        (
+            to.0 - from.0 - TAU,
+            round(from.0) + round(to.0),
+            // `0` beside `6.2831853` is no angle of one digit.
+            2.0 * from.1.min(to.1),
+        ),
+    ];
+    let mut fit = Fit::Same;
+    for (off, rounding, digits) in off {
+        let off = off.abs();
+        if off <= rounding || off * radius <= ACCURACY {
+            continue;
+        }
+        if off <= digits + rounding && off * radius <= MAX_ACCURACY {
+            fit = Fit::Digits;
+        } else {
+            return Err(Unread::Undecided("LoopIds"));
+        }
+    }
+    Ok(fit)
 }
 
 /// What a body's pieces are finished with, made once for all of them.

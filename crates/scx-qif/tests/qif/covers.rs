@@ -1,0 +1,439 @@
+// Written for solidcorex. Apache-2.0.
+//! What is lost when a record is made of a statement has to be what the document says elsewhere:
+//! the line or circle beside a datum target's edges, the sweep of a sphere without loops, and
+//! what a list says twice. Each is beside the unaltered document, which is read whole.
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity};
+use scx_qif::read::{Model, Unread};
+use scx_qif::{Body, Part, Requirements};
+use scx_step::pmi::{Datum, Item, Measured, On, Pmi, Target, TargetKind};
+
+use crate::bodies::{self, V, ball, block, cut, cylinder, frame, run};
+use crate::read::{plain, plate_text, put, read, text_of};
+use crate::tree::Node;
+
+fn flat(text: &str) -> String {
+    text.lines().map(str::trim).collect()
+}
+
+fn undecided(m: &Model) -> Vec<Unread> {
+    m.skipped.iter().map(|s| s.why.clone()).collect()
+}
+
+/// `text` with the first element `name` after the last `after` made `to`.
+fn swap(text: &str, after: &str, name: &str, to: &str) -> String {
+    let k = text.rfind(after).unwrap();
+    let from = k + text[k..].find(&format!("<{name}")).unwrap();
+    let end = format!("</{name}>");
+    let until = from + text[from..].find(&end).unwrap() + end.len();
+    format!("{}{to}{}", &text[..from], &text[until..])
+}
+
+fn ids(name: &str, ids: &[u32]) -> String {
+    let each: String = ids.iter().map(|i| format!("<Id>{i}</Id>")).collect();
+    format!("<{name} n=\"{}\">{each}</{name}>", ids.len())
+}
+
+fn list(v: V) -> String {
+    format!("{} {} {}", v[0], v[1], v[2])
+}
+
+fn line(a: V, b: V) -> String {
+    let (a, b) = (list(a), list(b));
+    format!("<Line><StartPoint>{a}</StartPoint><EndPoint>{b}</EndPoint></Line>")
+}
+
+fn circle(centre: V, diameter: f64, normal: V) -> String {
+    let (c, n) = (list(centre), list(normal));
+    format!(
+        "<Circle><Diameter>{diameter}</Diameter><CenterPoint>{c}</CenterPoint>\
+         <Normal>{n}</Normal></Circle>"
+    )
+}
+
+fn union(a: &Brep, b: &Brep) -> Brep {
+    run(|cx| boolean(a, b, BooleanOp::Union, cx)).unwrap().body
+}
+
+/// The edges whose two ends and middle are all where `at` says.
+fn edges(b: &Brep, at: impl Fn(V) -> bool) -> Vec<EdgeId> {
+    let there = |e: &scx_brep::Edge<'_>| {
+        let all = [e.start().point(), e.end().point(), e.middle().unwrap()];
+        all.iter().all(|p| at([p.x, p.y, p.z]))
+    };
+    b.edges().filter(there).map(|e| e.id()).collect()
+}
+
+/// The document of `body` with one target, on its edge `first`, and the numbers of its edges.
+fn on_edge(body: &Brep, first: EdgeId) -> (String, impl Fn(EdgeId) -> u32) {
+    let on = |item| On { body: 0, item };
+    let face = body.faces().next().unwrap().id();
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".to_owned(),
+            items: vec![on(Item::Face(face))],
+        }],
+        targets: vec![Target {
+            datum: "A".to_owned(),
+            id: "1".to_owned(),
+            kind: TargetKind::Curve(vec![on(Item::Edge(first))]),
+        }],
+        ..Pmi::default()
+    };
+    let marks = Vec::new();
+    let part = Part::new("P", vec![Body::new("P", body)]).requiring(Requirements { pmi, marks });
+    let (text, entities) = text_of(&part);
+    let number = move |e: EdgeId| {
+        let own = entities.iter().find(|x| x.entity == Entity::Edge(e));
+        own.unwrap().id
+    };
+    (flat(&text), number)
+}
+
+/// How many edges the one target is read on, or why it is not.
+fn target(text: &str) -> Result<usize, Vec<Unread>> {
+    let m = read(text);
+    assert_eq!(m.bodies.len(), 1);
+    match m.requirements.pmi.targets.as_slice() {
+        [t] => {
+            assert_eq!(m.skipped, []);
+            let TargetKind::Curve(on) = &t.kind else {
+                panic!("{:?}", t.kind)
+            };
+            Ok(on.len())
+        }
+        _ => Err(undecided(&m)),
+    }
+}
+
+const LINE: &str = "<FeatureZoneCurveLine ";
+const CIRCLE: &str = "<FeatureZoneCurveCircular ";
+
+/// The line beside a target's edge has to be the edge, however often the list has that, and
+/// whatever accuracy another element of the body states.
+#[test]
+fn a_targets_line_is_its_edge() {
+    let text = flat(&plate_text());
+    let whole = read(&text);
+    let k = text.rfind(LINE).unwrap();
+    let id = Node::read(&text)
+        .named("FeatureZoneCurveLine")
+        .last()
+        .unwrap()
+        .at("EdgeIds")
+        .ids()[0];
+    let with = |x: &str, n: usize| {
+        let t = format!(
+            "{}{}",
+            &text[..k],
+            put(
+                &text[k..],
+                LINE,
+                "<StartPoint>40 ",
+                &format!("<StartPoint>{x} ")
+            )
+        );
+        swap(&t, LINE, "EdgeIds", &ids("EdgeIds", &vec![id; n]))
+    };
+    let loose = |t: &str| put(t, "<TopologySet", "<Vertex ", "<Vertex tolerance=\"0.05\" ");
+    for n in [1, 2, 3] {
+        for x in ["40", "40.0", "40.000001", "39.999999"] {
+            let m = read(&with(x, n));
+            assert_eq!(m.skipped, [], "{x} {n}");
+            assert_eq!(m.requirements, whole.requirements, "{x} {n}");
+        }
+        for x in ["40.04", "39.96", "40.0004", "41", "-40"] {
+            for t in [with(x, n), loose(&with(x, n))] {
+                let m = read(&t);
+                assert_eq!(m.requirements.pmi.targets.len(), 3, "{x} {n}");
+                assert_eq!(undecided(&m), [Unread::Undecided("Line")], "{x} {n}");
+            }
+        }
+        // As near as four decimals tell: read, and named.
+        let m = read(&with("40.0001", n));
+        assert_eq!(m.requirements, whole.requirements);
+        assert_eq!(undecided(&m), [Unread::Undecided("Line")]);
+    }
+}
+
+/// A line over several edges is all of them, one after another: not one of them, nor a line with
+/// a gap.
+#[test]
+fn a_targets_line_over_several_edges_is_all_of_them() {
+    // The lower edge of the one block is half on top of the other.
+    let body = union(
+        &block([0.0; 3], [10.0; 3]),
+        &block([5.0, -5.0, -5.0], [10.0, 10.0, 5.0]),
+    );
+    let along = edges(&body, |p| {
+        p[1].abs() < 1e-9 && p[2].abs() < 1e-9 && p[0] < 10.0 + 1e-9
+    });
+    assert_eq!(along.len(), 2);
+    let (text, number) = on_edge(&body, along[0]);
+    assert_eq!(target(&text), Ok(1));
+    let [a, b] = [number(along[0]), number(along[1])];
+    let with = |of: &[u32], from: f64, to: f64| {
+        let t = swap(&text, LINE, "EdgeIds", &ids("EdgeIds", of));
+        target(&swap(
+            &t,
+            LINE,
+            "Line",
+            &line([from, 0.0, 0.0], [to, 0.0, 0.0]),
+        ))
+    };
+    let not = Err(vec![Unread::Undecided("Line")]);
+    assert_eq!(with(&[a, b], 0.0, 10.0), Ok(2));
+    assert_eq!(with(&[b, a, b], 10.0, 0.0), Ok(2));
+    assert_eq!(with(&[a], 0.0, 10.0), not);
+    assert_eq!(with(&[a, b], 0.0, 5.0), not);
+    assert_eq!(with(&[a, b], 0.0, 10.04), not);
+    // Two edges of a block on one line, with a slot between them.
+    let body = cut(
+        &block([0.0; 3], [10.0; 3]),
+        &block([4.0, -1.0, 8.0], [2.0, 12.0, 4.0]),
+    );
+    let along = edges(&body, |p| p[1].abs() < 1e-9 && (p[2] - 10.0).abs() < 1e-9);
+    assert_eq!(along.len(), 2);
+    let (text, number) = on_edge(&body, along[0]);
+    let both = ids("EdgeIds", &[number(along[0]), number(along[1])]);
+    let t = swap(&text, LINE, "EdgeIds", &both);
+    let t = swap(&t, LINE, "Line", &line([0.0, 0.0, 10.0], [10.0, 0.0, 10.0]));
+    assert_eq!(target(&t), not);
+}
+
+/// A chord is not its arc, and a circle is all of the arcs listed: not one of them, nor an
+/// ellipse through two of its points.
+#[test]
+fn a_targets_circle_is_all_of_its_arcs() {
+    let up = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    // Half of the pin's lower rim is on a half disc.
+    let half = cut(
+        &cylinder(&up(-5.0), 8.0, 5.0),
+        &block([-10.0, -10.0, -6.0], [10.0, 20.0, 7.0]),
+    );
+    let body = union(&cylinder(&up(0.0), 5.0, 10.0), &half);
+    let round = |z: f64| {
+        edges(&body, |p| {
+            (p[0] * p[0] + p[1] * p[1] - 25.0).abs() < 1e-8 && (p[2] - z).abs() < 1e-9
+        })
+    };
+    let (rim, arcs) = (round(10.0), round(0.0));
+    assert_eq!(rim.len(), 1);
+    assert!(arcs.len() > 1);
+    let (text, number) = on_edge(&body, rim[0]);
+    assert_eq!(target(&text), Ok(1));
+    let all: Vec<u32> = arcs.iter().map(|e| number(*e)).collect();
+    let with = |of: &[u32], centre: V, diameter: f64, normal: V| {
+        let t = swap(&text, CIRCLE, "EdgeIds", &ids("EdgeIds", of));
+        target(&swap(
+            &t,
+            CIRCLE,
+            "Circle",
+            &circle(centre, diameter, normal),
+        ))
+    };
+    let (o, z) = ([0.0; 3], [0.0, 0.0, 1.0]);
+    let not = Err(vec![Unread::Undecided("Circle")]);
+    assert_eq!(with(&all, o, 10.0, z), Ok(all.len()));
+    assert_eq!(with(&all, o, 10.0, [0.0, 0.0, -1.0]), Ok(all.len()));
+    let twice = [all.as_slice(), &all].concat();
+    assert_eq!(with(&twice, o, 10.0, z), Ok(all.len()));
+    assert_eq!(with(&all[1..], o, 10.0, z), not);
+    assert_eq!(with(&all, o, 10.04, z), not);
+    assert_eq!(with(&all, [0.0, 0.04, 0.0], 10.0, z), not);
+    assert_eq!(with(&all, o, 10.0, [0.0, 0.01, 1.0]), not);
+    // The rim above beside them.
+    let more = [all.as_slice(), &[number(rim[0])]].concat();
+    assert_eq!(with(&more, o, 10.0, z), not);
+
+    let straight = edges(&body, |p| p[0].abs() < 1e-9 && (p[2] + 5.0).abs() < 1e-9);
+    let (text, number) = on_edge(&body, straight[0]);
+    assert_eq!(target(&text), Ok(1));
+    let arc = body.edge(arcs[0]).unwrap();
+    let ends = [arc.start().point(), arc.end().point()].map(|p| [p.x, p.y, p.z]);
+    let t = swap(&text, LINE, "EdgeIds", &ids("EdgeIds", &[number(arcs[0])]));
+    let chord = swap(&t, LINE, "Line", &line(ends[0], ends[1]));
+    assert_eq!(target(&chord), Err(vec![Unread::Undecided("Line")]));
+
+    let body = bodies::mitred();
+    let rim = edges(&body, |p| p[2].abs() < 1e-9);
+    let (text, number) = on_edge(&body, rim[0]);
+    assert_eq!(target(&text), Ok(1));
+    let ellipse = body
+        .edges()
+        .find_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: scx_curve::Curve::Ellipse(c),
+                ..
+            } => Some((number(e.id()), *c)),
+            _ => None,
+        })
+        .unwrap();
+    let f = ellipse.1.frame();
+    let (o, z) = (f.origin(), f.z());
+    let t = swap(&text, CIRCLE, "EdgeIds", &ids("EdgeIds", &[ellipse.0]));
+    for diameter in [6.0, 6.0 * std::f64::consts::SQRT_2] {
+        let c = circle([o.x, o.y, o.z], diameter, [z.x, z.y, z.z]);
+        assert_eq!(target(&swap(&t, CIRCLE, "Circle", &c)), not, "{diameter}");
+    }
+}
+
+/// A face without loops is the whole sphere where its sweep is, from pole to pole and once
+/// round. What is missing or too much counts by its size there, not as an angle; what only the
+/// digits written leave open is named.
+#[test]
+fn a_ball_without_loops_is_all_of_its_sphere() {
+    #[derive(PartialEq, Debug)]
+    enum Is {
+        Whole,
+        Named,
+        Not,
+    }
+    use Is::{Named, Not, Whole};
+    const S: &str = "-1.5707963267948966";
+    const N: &str = "1.5707963267948966";
+    const T: &str = "0 6.283185307179586";
+    for (radius, cases) in [
+        (
+            2.5,
+            vec![
+                (S, N, T, Whole),
+                (S, N, "1 7.283185307179586", Whole),
+                (S, N, "-3.141592653589793 3.141592653589793", Whole),
+                ("-1.5707963", "1.5707963", "0 6.2831853", Whole),
+                ("-1.57", "1.57", T, Named),
+                ("0", N, T, Not),
+                (S, N, "0 3.141592653589793", Not),
+                (S, N, "6.283185307179586 0", Not),
+            ],
+        ),
+        (
+            100_000.0,
+            vec![
+                (S, N, T, Whole),
+                (S, N, "0.25 6.533185307179586", Whole),
+                ("-1.5707963", "1.5707963", T, Named),
+                (S, N, "0 6.2831853", Named),
+                ("-1.5708", N, T, Not),
+                // 0.09 mm of the meridian missing, and the same too much; at each end.
+                ("-1.5707954267948966", N, T, Not),
+                ("-1.5707972267948966", N, T, Not),
+                (S, "1.5707954267948966", T, Not),
+                (S, "1.5707972267948966", T, Not),
+                ("-1.5707943267948966", N, T, Not),
+                ("-3", N, T, Not),
+                (S, "3", T, Not),
+                (S, N, "0 6.2831850", Not),
+                (S, N, "0 6.2831844", Not),
+                (S, N, "0 6.2831862", Not),
+                (S, N, "0 7", Not),
+            ],
+        ),
+    ] {
+        let text = flat(&plain("ball", &ball(&bodies::tilted(), radius)));
+        let bare = swap(&text, "<Face ", "LoopIds", "");
+        let own = read(&bare);
+        assert_eq!(own.bodies.len(), 1);
+        for (south, north, turn, is) in cases {
+            let t = swap(
+                &bare,
+                "<Sphere23Core",
+                "DomainLatitude",
+                &format!("<DomainLatitude>{south} {north}</DomainLatitude>"),
+            );
+            let t = swap(
+                &t,
+                "<Sphere23Core",
+                "DomainLongitude",
+                &format!("<DomainLongitude>{turn}</DomainLongitude>"),
+            );
+            let m = read(&t);
+            let sweep = Unread::Undecided("LatitudeLongitudeSweep");
+            let found = if m.bodies.is_empty() {
+                assert_eq!(undecided(&m)[0], Unread::Undecided("LoopIds"));
+                Not
+            } else if m.skipped.iter().any(|s| s.why == sweep) {
+                assert_eq!(m.skipped.len(), own.skipped.len() + 1);
+                Named
+            } else {
+                assert_eq!(m.skipped, own.skipped);
+                Whole
+            };
+            assert_eq!(found, is, "{radius}: {south} {north}, {turn}");
+        }
+    }
+}
+
+/// What a list has twice makes no other record of it: one feature twice is no pattern of two and
+/// no two ends of a distance, and a datum or target has each of its faces once. Fewer entities
+/// than the features' are named as others are.
+#[test]
+fn what_is_listed_twice_is_there_once() {
+    let text = flat(&plate_text());
+    let whole = read(&text);
+    let (root, records) = (Node::read(&text), &whole.requirements);
+    assert_eq!(whole.skipped, []);
+    let first = |name: &str, list: &str| root.named(name)[0].at(list).ids();
+    let set = |after: &str, name: &str, to: &str| {
+        let k = text.find(after).unwrap();
+        let until = k + text[k..]
+            .find(&format!("</{}", after[1..].trim_end()))
+            .unwrap();
+        let changed = swap(&text[k..until], after, name, to);
+        read(&format!("{}{changed}{}", &text[..k], &text[until..]))
+    };
+
+    let list = "FeatureNominalIds";
+    let feature = first("DatumDefinition", list)[0];
+    let m = set("<DatumDefinition ", list, &ids(list, &[feature, feature]));
+    assert_eq!((m.skipped.as_slice(), &m.requirements), (&[][..], records));
+
+    let face = first("FeatureZoneAreaIrregular", "FaceIds")[0];
+    let to = ids("FaceIds", &[face, face]);
+    let m = set("<FeatureZoneAreaIrregular ", "FaceIds", &to);
+    assert_eq!((m.skipped.as_slice(), &m.requirements), (&[][..], records));
+
+    let size = first("DiameterCharacteristicNominal", list)[0];
+    let nominal = "<DiameterCharacteristicNominal ";
+    let m = set(nominal, list, &ids(list, &[size, size]));
+    assert_eq!(undecided(&m), [Unread::Undecided(list)]);
+    let dimensions = records.pmi.dimensions.len();
+    assert_eq!(m.requirements.pmi.dimensions.len(), dimensions - 1);
+
+    let pair = "FeatureNominalPairs";
+    let one = root.named("DistanceBetweenCharacteristicNominal")[0].at(pair);
+    let id = &one.named("FirstFeature")[0].text;
+    let to = format!("<SecondFeature>{id}</SecondFeature>");
+    let m = set(
+        "<DistanceBetweenCharacteristicNominal ",
+        "SecondFeature",
+        &to,
+    );
+    assert_eq!(undecided(&m), [Unread::Undecided(pair)]);
+
+    // The pattern of two features, with the entities of one.
+    let pattern = |m: &Measured<On>| matches!(m, Measured::Pattern { .. });
+    assert!(records.pmi.dimensions.iter().any(|d| pattern(&d.measured)));
+    let several = root
+        .named("RadiusCharacteristicNominal")
+        .into_iter()
+        .find(|n| n.at(list).ids().len() > 1)
+        .unwrap();
+    let after = format!("<RadiusCharacteristicNominal id=\"{}\"", several.id());
+    let entity = by_id(&root, several.at(list).ids()[0])
+        .at("EntityInternalIds")
+        .ids()[0];
+    let end = format!("</{list}>");
+    let to = format!("{end}{}", ids("EntityInternalIds", &[entity]));
+    let m = read(&put(&text, &after, &end, &to));
+    assert_eq!(undecided(&m), [Unread::Undecided("EntityInternalIds")]);
+    assert_eq!(&m.requirements, records);
+}
+
+fn by_id(root: &Node, id: u32) -> &Node {
+    let all = root.all().into_iter();
+    all.filter(|n| n.given("id").is_some())
+        .find(|n| n.id() == id)
+        .unwrap()
+}
