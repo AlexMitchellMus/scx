@@ -10,9 +10,9 @@
 //! walls' offsets go on Ruled past the corner rulings, where they part. At 1 the shell builds
 //! in both modes at the pin's volume, the march tracing the walls' offsets as the pin traces
 //! them (row PF2941); at 0.5 it is refused by name at the slot's tangent corner ends in both
-//! modes, as the pin kernel refuses. At 2 the pin kernel refuses, as scx does under
-//! `Proofs::Sample` (PF2487, PF2779); under `Proofs::Prove` scx builds it at the integrated
-//! volume (beyond the pin).
+//! modes, as the pin kernel refuses. At 2 the pin kernel refuses; scx builds
+//! it in both modes at the integrated volume (PF2487, PF2779; beyond the pin; under
+//! `Proofs::Sample` since row PF9787).
 //! The same sketches lofted as the pin's engine lofts them (walls tangent along the corner
 //! rulings) shell with both caps open (row PF2722).
 
@@ -355,37 +355,22 @@ fn a_slot_to_circle_loft_shells_open_at_its_bottom_is_refused_at_its_tangent_cor
 /// `shell` of this loft refuses at 2 too ([`INTEGRATED`]). Certifying that branch is row
 /// PF2779. Since row PF2409 (the walls continued Ruled past the corner rulings) the march
 /// stalls at that tangency near the top ((-5.70, -2.85, 18.83), PF2533's) before any branch is
-/// kept; under `Proofs::Sample` it still does (parity with the pin). Since row PF2941 the
-/// proved march traces the offsets' near-tangent curves from the seeds (no crossing node
-/// there, no trace along a curve already found) and the shell builds under `Proofs::Prove` at
-/// the integrated volume and its corner wedges, Full clean: beyond the pin.
+/// kept. Since row PF2941 the proved march traces the offsets' near-tangent curves from the seeds
+/// (no crossing node there, no trace along a curve already found) and the shell builds under
+/// `Proofs::Prove` at the integrated volume and its corner wedges, Full clean: beyond the pin.
+/// Under `Proofs::Sample` the march stalled there until row PF9787; it builds the same shell since.
 #[test]
-fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom_builds_proved_only() {
+fn a_slot_to_circle_loft_shells_two_thick_open_at_its_bottom() {
     let b = slot_to_circle();
     let (t, integrated) = INTEGRATED[0];
     let want = integrated + corner_wedges(&b, t);
-    let v = vol(&shelled(&b, &[cap(&b, 0.0)], t));
-    assert!(
-        (v - want).abs() <= 1e-5 * want,
-        "t {t}: {v} against the integrated {want}"
-    );
-    let e = with_proofs(Proofs::Sample, |cx| {
-        shell(&b, &[cap(&b, 0.0)], Length::from_mm(-t), Join::Extend, cx)
-    })
-    .map(|_| ())
-    .unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
-                ReplaceUnsupported::Section {
-                    cause: SsiError::Uncertified { .. } | SsiError::Stalled { .. },
-                    ..
-                }
-            )))
-        ),
-        "t {t}: {e:?}"
-    );
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let v = vol(&shelled_under(proofs, &b, &[cap(&b, 0.0)], t));
+        assert!(
+            (v - want).abs() <= 1e-5 * want,
+            "{proofs:?} t {t}: {v} against the integrated {want}"
+        );
+    }
 }
 
 /// Row PF2487: both caps removed at 2 and 1, an open duct, a solid smaller than the shell open
