@@ -11429,12 +11429,7 @@ fn sections(
                 && let EdgeShape::Curve { interval, .. } = ed.shape()
                 && let Some([p, q]) = next_on(ix, s, ed, interval, [i, j])
                 && let Some(over) = Extent1d::new(p.min(q), p.max(q))
-                && arc_inside(
-                    ed,
-                    over,
-                    ix.wall(*o),
-                    ops.touch(recorded(ed.accuracy()), acc),
-                )
+                && arc_inside(ops, ed, over, ix.wall(*o))
             {
                 // Of a rod in a bore the wall's arc runs beside the cap, not on it.
                 let side = turned_inside(ops, of, (s, e), &curve, (*t, t.mid()), budget, stop)?;
@@ -12300,12 +12295,7 @@ fn crossing_runs(
                     // surface is inside it, not on it (PF2234).
                     if inside_and_closed(ops, (side, ed), curve, over, other, reach, budget, stop)?
                         || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
-                        || arc_inside(
-                            ed,
-                            over,
-                            ix.wall(other),
-                            ops.touch(recorded(ed.accuracy()), acc),
-                        )
+                        || arc_inside(ops, ed, over, ix.wall(other))
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
                         )?
@@ -13327,17 +13317,24 @@ fn seam_inside(
     })
 }
 
-/// Whether the stretch `t` of the circle `e` dips into the cylinder `s` as deep as `touch` (the
-/// pair's tolerance, [`Operands::touch`]), or not provably less, between two ends that do not: a
-/// lens that deep is their crossing, as the two walls' lens is (row PF9413), so the stretch runs
-/// inside the wall and not on it. Two rods leaning 5e-7 that overlap by the zone cross, and the rim
-/// of the one stands 1.6e-12 deeper in the other than that ([`inside_between_crossings`]'s reading
-/// for a line, held to the tolerance). `false` for any other curve or surface; for a rim that
-/// stays within `touch` of the wall on its far side too, a plug's in a hole of its size, which
-/// bounds a film between the two and no lens; and for a seam: a ring's, whose dip into a bar down its middle is one touch as the bar's own
-/// seam's is.
+/// Whether the stretch `t` of the circle `e` dips into the cylinder `s` as deep as the zone, or not
+/// provably less, between two ends that do not: a lens that deep is the walls' crossing (row
+/// PF9413), so the stretch runs inside the wall and not on it. Two rods leaning 5e-7 that overlap by
+/// the zone cross, and the rim of the one stands 1.6e-12 deeper in the other than that
+/// ([`inside_between_crossings`]'s reading for a line, held to the zone). The two walls' own lens is
+/// held to the document's zone, whatever the faces record (row PF6232), so the rim is too.
+///
+/// `false` for any other curve or surface, and for two circles that say nothing of such a lens:
+/// - a rim that stays within the zone of the wall on its far side too, a plug's in a hole of its size,
+///   which bounds a film between the two;
+/// - a seam, an edge whose only two uses are of one face: no cap ends there, and the wall goes on
+///   past it. That leaves how a seam's dip is read as it was, and says nothing for a touch.
+///
+/// The place asked is where the arc runs nearest the wall's axis for a wall square to its plane. For
+/// one that leans it is a witness: deep there is deep, and not deep there is left to the readings
+/// before this one.
 // perf: three interval distances per small-angle window of a circle on a cylinder.
-pub(crate) fn arc_inside(ed: Edge<'_>, t: Extent1d, s: &Surface, touch: Length) -> bool {
+pub(crate) fn arc_inside(ops: Operands<'_>, ed: Edge<'_>, t: Extent1d, s: &Surface) -> bool {
     let (
         EdgeShape::Curve {
             curve: e @ Curve::Circle(a),
@@ -13349,7 +13346,9 @@ pub(crate) fn arc_inside(ed: Edge<'_>, t: Extent1d, s: &Surface, touch: Length) 
         return false;
     };
     let mut beside = ed.fins().map(|f| f.face);
-    if beside.next().is_some_and(|f| beside.any(|g| g == f)) {
+    if let (Some(f), Some(g), None) = (beside.next(), beside.next(), beside.next())
+        && f == g
+    {
         return false;
     }
     let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
@@ -13363,10 +13362,11 @@ pub(crate) fn arc_inside(ed: Edge<'_>, t: Extent1d, s: &Surface, touch: Length) 
     );
     let near = t.min() + (near - t.min()).rem_euclid(TAU);
     // A copy of the pair stands as deep only to its places' own rounding (row PF6252).
-    let size = o.to_vec().length() + c.to_vec().length() + a.radius().mm() + r;
-    let depth = |u: f64| depth_in_cylinder(e.point(u), c, z, r).hi + gamma(8) * size;
-    let deep = |u: f64| depth(u) >= touch.mm();
-    let film = depth(near + PI) >= -touch.mm();
+    let zone = ops.a.resolution().zone();
+    let from = ops.deep_from(zone);
+    let depth = |u: f64| depth_in_cylinder(e.point(u), c, z, r).hi;
+    let deep = |u: f64| depth(u) >= from;
+    let film = depth(near + PI) >= -zone.mm();
     near < t.max() && !film && deep(near) && !deep(t.min()) && !deep(t.max())
 }
 

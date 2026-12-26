@@ -526,11 +526,13 @@ fn two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on() {
     }
 }
 
-/// A rod leaning in a disc, out of its wall by the resolution at the foot and 3e-6 less at the top
-/// (row PF9413): bored out, the hole is open along a strip narrowing with the height. The walls part
-/// by `y^2 (1 / s - 1 / r) / 2`, so the strip is `2 h` wide, `h^2 = 2 d r s / (r - s)`, and it is gone
-/// from the disc's wall and from the bore's. The rod's section stands outside the disc's rim there,
-/// and is no edge of its cap.
+/// A rod leaning in a disc, out of its wall by the resolution at one end of the heights they share and
+/// 3e-6 less at the other (row PF9413): bored out, the hole is open along a strip narrowing with the
+/// height. The walls part by `y^2 (1 / s - 1 / r) / 2`, so the strip is `2 h` wide,
+/// `h^2 = 2 d r s / (r - s)`, and it is gone from the disc's wall and from the bore's. The rod's section
+/// stands outside the disc's rim there, and is no edge of its cap. The disc is the shorter or the
+/// longer, and the strip is widest at the foot or at the top: read as parallel, the long disc given
+/// first, the strip was as wide all along, 0.025 of area out.
 #[test]
 fn a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall() {
     let doc = Document::default();
@@ -540,26 +542,77 @@ fn a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall() {
     let p = |d: f64| d * d.sqrt();
     let strips = 8.0 / 3.0 * k * (p(d0) - p(d1)) / lean;
     let ends = 4.0 / 3.0 * k * (p(d0) + p(d1));
-    let want = 2.0 * PI * (r * (r + tall) + s * (tall - s)) - strips + ends;
-    for place in [Place::Home, Place::Away] {
-        let (up, side, foot) = ([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], -17.0);
-        let disc = place.frame([0.0, 0.0, 0.0], up, side);
+    for (place, disc_long, wide_at_foot) in [Place::Home, Place::Away]
+        .into_iter()
+        .flat_map(|p| [(p, false), (p, true)])
+        .flat_map(|(p, l)| [(p, l, true), (p, l, false)])
+    {
+        // The two share heights 0 to `tall` from the strip's wide end, `way` up or down.
+        let way = if wide_at_foot { 1.0 } else { -1.0 };
+        let (up, side, foot) = ([0.0, 0.0, way], [0.0, 1.0, 0.0], -17.0);
+        let [from, rise] = if disc_long { [foot, 40.0] } else { [0.0, tall] };
+        let disc = place.frame([0.0, 0.0, way * from], up, side);
+        let [from, reach] = if disc_long { [0.0, tall] } else { [foot, 40.0] };
         let rod = place.frame(
-            [r - s + d0 - lean * foot, 0.0, foot],
-            [-lean, 0.0, 1.0],
+            [r - s + d0 - lean * from, 0.0, way * from],
+            [-lean, 0.0, way],
             side,
         );
-        let a = made::cylinder(&disc, mm(r), mm(tall), &doc).unwrap().body;
-        let b = made::cylinder(&rod, mm(s), mm(40.0), &doc).unwrap().body;
+        let a = made::cylinder(&disc, mm(r), mm(rise), &doc).unwrap().body;
+        let b = made::cylinder(&rod, mm(s), mm(reach), &doc).unwrap().body;
+        // Through the short disc the bore takes a round from each cap, less the strip's end; in the long
+        // one it is a hollow with two ends of its own.
+        let caps = if disc_long {
+            2.0 * PI * s * s - ends
+        } else {
+            ends - 2.0 * PI * s * s
+        };
+        let want = 2.0 * PI * (r * (r + rise) + s * tall) - strips + caps;
+        let what = format!("{place:?}, the disc {rise} long, widest at the foot {wide_at_foot}");
         let body = boolean(&a, &b, BooleanOp::Subtract, &mut PlainCx::new().cx(&doc))
-            .unwrap_or_else(|e| panic!("{place:?}: {e:?}"))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
             .body;
         let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
-        assert!(found.is_clean(), "{place:?}: {found:?}");
+        assert!(found.is_clean(), "{what}: {found:?}");
         let [_, area] = measure(&body);
-        assert!(
-            (area - want).abs() <= 1e-5,
-            "{place:?}: {area}, want {want}"
-        );
+        assert!((area - want).abs() <= 1e-5, "{what}: {area}, want {want}");
+    }
+}
+
+/// Two rods of radius 10 leaning 4e-7, the one 0.01 tall and 10 up along the other, overlapping by 3.2
+/// resolutions there and by 3.6 at the other's foot (row PF9413). In both orders, with the long rod made
+/// from either end, the union has lost the walls of the lens where they are, 0.0358 wide, not of the
+/// one at the foot of the long rod, 0.0379: 8.7e-5 of area apart.
+#[test]
+fn a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands() {
+    let doc = Document::default();
+    let (r, lean, up, tall, long) = (10.0, 4e-7, 10.0, 0.01, 11.0);
+    let whole = |h: f64| 2.0 * PI * r * (r + h);
+    let depth = |z: f64| 3.6 * ZONE - lean * z;
+    // Each wall's strip is `2 h` wide, `h^2 = r d - d^2 / 4`, and the arc is that to 1e-9 of it; the
+    // two ends are lenses `4 h d / 3` in area, on both faces of the short rod.
+    let half = |z: f64| (depth(z) * (r - 0.25 * depth(z))).sqrt();
+    let strips = integral(up, up + tall, |z| 4.0 * half(z));
+    let ends = 4.0 / 3.0 * (half(up) * depth(up) + half(up + tall) * depth(up + tall));
+    let want = whole(tall) + whole(long) - strips - ends;
+    for place in [Place::Home, Place::Away] {
+        let side = [0.0, 1.0, 0.0];
+        let short = place.frame([0.0, 0.0, up], [0.0, 0.0, 1.0], side);
+        let a = made::cylinder(&short, mm(r), mm(tall), &doc).unwrap().body;
+        for (from, way) in [(0.0, 1.0), (long, -1.0)] {
+            let foot = [2.0 * r - depth(from), 0.0, from];
+            let f = place.frame(foot, [way * lean, 0.0, way], side);
+            let b = made::cylinder(&f, mm(r), mm(long), &doc).unwrap().body;
+            for (x, y, order) in [(&a, &b, "short first"), (&b, &a, "long first")] {
+                let what = format!("{place:?}, {order}, the long one from {from}");
+                let body = boolean(x, y, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                    .body;
+                let found = scx_check::check(&body, &mut PlainCx::new().cx(&doc), Scope::Full);
+                assert!(found.as_ref().unwrap().is_clean(), "{what}: {found:?}");
+                let [_, area] = measure(&body);
+                assert!((area - want).abs() <= 2e-6, "{what}: {area}, want {want}");
+            }
+        }
     }
 }

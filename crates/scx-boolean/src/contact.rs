@@ -4865,9 +4865,9 @@ fn on_face(
             })
             .collect();
     }
-    // PF9413: a rim's dip into a wall as deep as the pair's tolerance is the walls' lens, which
+    // PF9413: a rim's dip into a wall as deep as the zone is the walls' lens, which
     // crosses the wall twice (`arc_inside`); read at the reach, which holds the rounding of copies
-    // too, a copy far off gives it as one touch. Its crossings are read at half of the tolerance.
+    // too, a copy far off gives it as one touch. Its crossings are read at half of the zone.
     // perf: a second closed-form read per circle with one touch on a cylinder.
     if let (Curve::Circle(_), Surface::Cylinder(_)) = (curve, &*surface)
         && let &[
@@ -4877,8 +4877,7 @@ fn on_face(
                 ..
             },
         ] = &hits[..]
-        && let touch = ops.touch(recorded(ed.accuracy()), fc.accuracy())
-        && let Some(half) = Resolution::new(Length::from_mm(0.5 * touch.mm()))
+        && let Some(half) = Resolution::new(Length::from_mm(0.5 * zone))
     {
         let twice =
             scx_surface::intersect_curve(curve, interval, &surface, &over, half, budget, stop)
@@ -4890,7 +4889,7 @@ fn on_face(
             && p < t
             && t < q
             && let Some(between) = Extent1d::new(p, q)
-            && crate::faceface::arc_inside(ed, between, &surface, touch)
+            && crate::faceface::arc_inside(ops, ed, between, &surface)
         {
             hits = twice;
         }
