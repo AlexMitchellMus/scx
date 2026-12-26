@@ -488,6 +488,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
 - [`tapered-top-pushed-to-its-point-refused`](#tapered-top-pushed-to-its-point-refused): a tapered block's three- or five-sided top pushed out to where its walls meet, or past it, is refused `EdgeVanishes` by `offset_faces` and `transform_face`.
 - [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
+- [`chamfer-on-a-sloping-round-end-cuts-short`](#chamfer-on-a-sloping-round-end-cuts-short): a wide chamfer on the end of an inside round takes too little where the end wall leans by a hair one way.
 - [`moved-wall-refused-at-a-pin-or-hole-it-touches`](#moved-wall-refused-at-a-pin-or-hole-it-touches): a wall moved out is refused where its foot round just touches a pin or a hole, and where the wall itself comes over a pin.
 
 - [`drafted-curve-loses-its-lean-at-a-corner`](#drafted-curve-loses-its-lean-at-a-corner): a drafted wall on a spline that runs into its neighbour at a corner leans less than asked.
@@ -8217,6 +8218,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF7921): builds both, the top as two faces, Full clean. Exactly at the touch it refuses the pair too.
 - Evidence: crates/scx-offset/tests/direct.rs `a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume`.
 - Row: none. Seen: pin bce254529d.
+
+### `chamfer-on-a-sloping-round-end-cuts-short`
+
+**A wide chamfer on the end of an inside round, where the end wall leans by a hair, takes a little too little for one of the two leans.**
+
+- Input: the block 10 x 10 x 20 at (0, -10, -10) with a boss on it whose end wall is x = 2 - 0.0015 z; the root at y = z = 0 rounded 0.35, then the round's end arc chamfered 0.6.
+- Truth: a quarter ring with radius growing from 0.35 to 0.95, `pi/4 d^2 (r + d/3)` = 0.155508836, to the square of the slope (leaning the end is a shear).
+- solidcore (e5dbdcde30, the application's fixes on, run): 0.155423270, valid; 0.155508726 for the other lean, and right at 0.14 to 0.2.
+- scx: 0.155508165 for both.
+- Row: none (scx right). Evidence: crates/scx-blend/tests/chamfer_on_arc.rs `a_chamfer_on_a_sloping_end_keeps_cutting_as_its_rail_passes_the_middle`.
 
 ### `plane-moved-past-a-round-recess-refused`
 
