@@ -1329,6 +1329,7 @@ point side_chamfer_1_corner_15
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 5.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
@@ -1351,6 +1352,7 @@ point side_chamfer_1_corner_15_nurbs
   param cut chamfer
   param cut_angle 24.094842552110705
   param cut_size 5.0
+  param flat none
   param hole none
   param hole_d 18.0
   param hole_pos 0.0
