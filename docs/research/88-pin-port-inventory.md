@@ -170788,3 +170788,25 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+### PF8940 as built (12-26)
+
+**A wall of a STEP file that is turned over as a whole no longer turns the rim of the ball on it.** A ball on a cylinder post whose wall has both its sense and its loops wrong came in as the hollow, 183.260 for 706.858, on every axis.
+
+- A face in an exact plane, cylinder or cone was trusted at once (PF8246). Now `seam::borne` counts, over the exact faces beside such a face, those that bear it out and those that deny it. The rim being asked about counts as one of them. More denials than support, and the face is wrong itself: it says the opposite of what is written.
+- A count alone would hollow a rod with a domed end: a wall whose further faces come out of the ball on the face's side is never taken for a hollow (`sticks_out`).
+- A shell in which more than one pair of faces contradict each other, and where nothing exact settles a face the rim depends on, is refused by name (`Contradicted`).
+- One wrong face of a post, cone, drilled ball or ball on a plate, in its sense, its loops or both, on three axes: all right. Two wrong faces can also be one mistake in another body: sense of the ball and the whole wall is exactly the dimpled post with one mistake, and reads as that. main read it as the ball on the post.
+- The two older tests of a flat cut that contradicts itself expected the wrong side; a flat of several loops all against its normal now says that the rim is right, and those tests use a cut that nothing exact settles.
+- Slow-down: one pass over the faces beside, only in a shell that has a contradiction.
+- Tests: scx-step `closed_surfaces::sides` `a_ball_keeps_its_side_from_a_wall_turned_over_as_a_whole`, `a_wall_that_nothing_bears_out_is_refused`, `a_ball_on_a_plate_with_a_wrong_face_is_the_ball_and_the_plate`, `a_domed_rod_is_never_a_hollow_in_its_ball`, `a_drilled_ball_whose_flat_has_the_wrong_sense_is_the_drilled_ball`, `a_ball_on_a_wall_turned_over_is_written_and_read_back`.
+
+### PF8974 as built (12-26)
+
+**A ball written as a rational spline is the ball less the cap, wherever its poles lie to the cut.** Cut along the line through its poles it came in as the cap: r 5 cut at 3, 54.454 for 469.145.
+
+- The questions asked of a sphere with one rim (which side, and where the seam may go) are asked of any spline surface that closes round and has a pole at each end (`seam::spline_outside`). The seam is started in the widest stretch the rim leaves free. Where the pcurves had to be sampled it owes `Owed::SeamWinding`, as other such seams do.
+- pin-shape: none. solidcore recognises the spline as a sphere when it reads it (`recognise_revolved_bspline`). scx's recogniser finds the sphere too (4e-13 off), and `Recognized::side_reaches_ends` turns it down for the rounded pole (PF6664, PF6775).
+- 580 of 600 cuts (height, lean, axis) come in right; 180 were wrong on main. The other 20 go through both poles and are refused as before (`step_waits_pcurve_fit`); solidcore builds them, 261.799.
+- A spline ball joined to an exact ball: eight files with a mistake that came in silently wrong are refused by name.
+- Tests: scx-step `closed_surfaces::sides` `a_ball_on_a_spline_is_the_ball_less_the_cap_wherever_its_poles_are`, `a_mistake_beside_a_ball_on_a_spline_reads_as_beside_a_sphere`, `a_ball_on_a_spline_that_meets_a_ball_is_never_the_wrong_side`, `a_ball_on_a_spline_is_written_and_read_back`.
