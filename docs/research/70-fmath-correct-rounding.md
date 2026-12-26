@@ -323,6 +323,13 @@ which is about 1 call in 130 for random arguments.
 - **One division.** With `t = n/d` and `c` the nearest multiple of 1/64, `u = (t - c)/(1 + t c)` needs a
   second division. The code takes `y = (t - c)/(1 + c^2)`, with `1/(1 + c^2)` from the table. For
   `s = c y`, `(1 - s)(1 + s^2)(1 + s^4)` is `(1 - s^8)/(1 + s)`, and `u = y - y s/(1 + s)`.
+- **The bound, by hand.** The pair is within `2^-61.2` of the angle, relative, and the test allows `2^-61.0`: it
+  passes only where `l` is at least 1 part in 128 short of half a gap, and half a gap is at least `2^-54` of `h`.
+  The bound adds the largest size of every rounding, so it is far above what happens. It is reached for a
+  ratio next to `1/128`, on the side of the entry `1/64`, where `1 - s` and the divisions of `y` count for
+  about 1 part in 3 each, and the series for as much. The series itself is cut below `2^-73`. The largest error
+  seen is `2^-64.4`, in 1,800 million inputs. All 65 rows and the constants were computed again with
+  integers of 400 bits, with the same bits.
 - **The limits.** `atan` takes the fast path for `2^-27 <= |x| <= 2^60`. In `atan2` the shorter side is at
   least `2^-500`, the longer side is at most `2^500`, and their ratio is at least `2^-60`. All other
   arguments go to the functions as they were.
