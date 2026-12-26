@@ -23,15 +23,25 @@ use scx_surface::Surface;
 
 type At = [f64; 2];
 
-/// The section's frame, turned about the prism's axis.
+/// The section's frame, turned about the prism's axis, or for a negative angle with that axis
+/// leaning as far from X in the plane of X and Y.
 fn frame(degrees: f64) -> Frame {
     let a = degrees.to_radians();
-    Frame::new(P::ORIGIN, V::Z, V::X * cos(a) + V::Y * sin(a)).unwrap()
+    let turned = V::X * cos(a) + V::Y * sin(a);
+    if degrees < 0. {
+        Frame::new(P::ORIGIN, turned, V::Z).unwrap()
+    } else {
+        Frame::new(P::ORIGIN, V::Z, turned).unwrap()
+    }
 }
 
 /// A prism 20 long over straight runs through `points`, then the arc about `centre` from the last
 /// point back to the first.
-fn prism(points: &[At], (centre, sense): (At, Sense), turn: f64, cx: &mut Cx<'_>) -> Brep {
+fn prism(points: &[At], arc: (At, Sense), turn: f64, cx: &mut Cx<'_>) -> Brep {
+    prism_in(&frame(turn), points, arc, cx)
+}
+
+fn prism_in(frame: &Frame, points: &[At], (centre, sense): (At, Sense), cx: &mut Cx<'_>) -> Brep {
     let p = |q: At| Point2::new(q[0], q[1]);
     let mut outer: Vec<_> = points
         .array_windows()
@@ -41,9 +51,7 @@ fn prism(points: &[At], (centre, sense): (At, Sense), turn: f64, cx: &mut Cx<'_>
     outer.push(Segment::arc(p(centre), p(last), p(first), sense));
     let region = Region::new(outer, vec![], cx.doc.resolution()).unwrap();
     let span = scx_make::Span::new(Length::from_mm(0.), Length::from_mm(20.));
-    scx_make::extrude(&region, &frame(turn), span, cx)
-        .unwrap()
-        .body
+    scx_make::extrude(&region, frame, span, cx).unwrap().body
 }
 
 /// An L about the corner (10, 10), its inside edge rounded by `r`: 17200 with the edge sharp.
@@ -82,11 +90,15 @@ fn moved(b: &Brep, by: At, turn: f64, cx: &mut Cx<'_>) -> Result<Brep, OffsetErr
 }
 
 fn holds(b: &Brep, want: f64, what: &str, cx: &mut Cx<'_>) {
+    near(b, want, 1e-7, what, cx);
+}
+
+fn near(b: &Brep, want: f64, slack: f64, what: &str, cx: &mut Cx<'_>) {
     let accuracy = RelAccuracy::new(1e-12).unwrap();
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
     let got = volume(b, accuracy, &mut scratch, &mut budget, &Stop::new()).unwrap();
     assert!(
-        (got.value - want).abs() < 1e-7,
+        (got.value - want).abs() < slack,
         "{what}: {} for {want}",
         got.value
     );
@@ -124,7 +136,7 @@ fn a_fillet_moved_alone_keeps_its_material() {
         [0.02, 0.3],
         [0.5, 2.],
     ];
-    for turn in [0., 37.] {
+    for turn in [0., 37., -37.] {
         for by in ways {
             for r in [4., 8.] {
                 let what = format!("r {r} by {by:?} turned {turn}");
@@ -223,6 +235,202 @@ fn a_bore_opened_at_a_corner_still_moves() {
         let bite = PI * r * r - cap(d[0]) - cap(d[1]) + both;
         let got = moved(&b, by, 0., cx).unwrap();
         holds(&got, 8000. - 20. * bite, &format!("{by:?}"), cx);
+    }
+}
+
+/// A bore of 4 that took the corner of a block, its axis by the top's plane, `delta` nearer the
+/// other wall than its radius: it cuts the top deep and that wall only `delta`, on both sides of
+/// the zone. With the axis `low` under the top the corner lies 4e-6 past the circle, within the
+/// zone, else inside it. It is a bore and moves as one.
+#[test]
+fn a_bore_that_only_just_cuts_one_wall_still_moves() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let r = 4_f64;
+    let shapes = [
+        (1e-6, 0.),
+        (3e-6, 0.),
+        (9e-6, 0.),
+        (1.1e-5, 0.),
+        (1e-4, 0.),
+        (0., 0.),
+        (3e-6, 0.0075),
+    ];
+    for (delta, low, turn) in shapes
+        .into_iter()
+        .flat_map(|(d, l)| [(d, l, 0.), (d, l, -37.)])
+    {
+        let c = [10. - r + delta, 10. - low];
+        let half = (delta * (2. * r - delta)).sqrt();
+        let points = [
+            [c[0] - (r * r - low * low).sqrt(), 10.],
+            [-10., 10.],
+            [-10., -10.],
+            [10., -10.],
+            [10., c[1] - half],
+        ];
+        let b = prism(&points, (c, Sense::Reversed), turn, cx);
+        for by in [[0.1, 0.], [1., 0.], [-0.1, 0.], [0.2, -0.1]] {
+            // the disc below the top and short of the wall, `up` and `wall` from its centre
+            let (up, wall) = (low - by[1], (10. - c[0] - by[0]).min(r));
+            let end = (r * r - up * up).sqrt();
+            let flat = wall.min(end);
+            let above =
+                under(r, r) - under(r, end) + up * (flat + end) + under(r, wall) - under(r, flat);
+            let bite = under(r, r) + under(r, wall) + above;
+            let got = moved(&b, by, turn, cx).unwrap();
+            let what = format!("{delta} {low} {by:?} {turn}");
+            // the piece past the circle, under 4e-6 thick and 0.013 long
+            let slack = if low > 0. { 2e-6 } else { 1e-7 };
+            near(&got, 8000. - 20. * bite, slack, &what, cx);
+        }
+    }
+}
+
+/// A block whose top falls by 0.05 degrees from x = 10 on, and a bore of 4 that touches the top
+/// there and cuts the slope 1.5e-6 deep. Beside the arc it looks like a round in that corner, but
+/// the corner is not past the circle.
+#[test]
+fn a_bore_at_a_blunt_corner_is_no_round() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, slope) = (4_f64, 0.05_f64.to_radians());
+    let fall = |s: f64| [10. + s * cos(slope), 10. - s * sin(slope)];
+    let foot = fall(20.);
+    let points = [
+        [10., 10.],
+        [-10., 10.],
+        [-10., -10.],
+        [foot[0], -10.],
+        foot,
+        fall(2. * r * sin(slope)),
+    ];
+    let b = prism(&points, ([10., 6.], Sense::Reversed), 0., cx);
+    let area = 20. * (foot[0] + 10.) - (10. - foot[1]) * (foot[0] - 10.) / 2.;
+    for by in [[0.1, 0.], [1., 0.], [-0.5, -0.5]] {
+        // from the moved axis to the slope: past it the disc loses a cap
+        let d = (r - by[1]) * cos(slope) - by[0] * sin(slope);
+        let cap = if d < r {
+            r * r * acos(d / r) - d * (r * r - d * d).sqrt()
+        } else {
+            0.
+        };
+        let got = moved(&b, by, 0., cx).unwrap();
+        let want = 20. * (area - PI * r * r + cap);
+        holds(&got, want, &format!("{by:?}"), cx);
+    }
+}
+
+/// The circle of 4 through the corner of two walls 0.05 degrees apart, touching the second there:
+/// a half bore in the material, or one that only grazes it. Far along the first wall its corner may
+/// be stored past its circle, and it moves as it does at the origin.
+#[test]
+fn a_bore_through_the_corner_itself_moves_far_out() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, slope) = (4_f64, 0.05_f64.to_radians());
+    let (sn, cs) = (sin(slope), cos(slope));
+    for (fall, inside) in [(1., true), (-1., false)] {
+        let foot = [10. + 20. * cs, 10. - 20. * fall * sn];
+        let points = [
+            [10. - 2. * r * sn, 10.],
+            [-10., 10.],
+            [-10., -10.],
+            [foot[0], -10.],
+            foot,
+            [10., 10.],
+        ];
+        let c = [10. - r * sn, 10. - r * cs * fall];
+        let area = 20. * (foot[0] + 10.) + (foot[1] - 10.) * (foot[0] - 10.) / 2.;
+        for h in [0., f64::from(1 << 29)] {
+            let at = Frame::new(P::new(h, 0., 0.), V::Z, V::X).unwrap();
+            let b = prism_in(&at, &points, (c, Sense::Reversed), cx);
+            for by in [[0.1, 0.], [0., 0.1]] {
+                let o = [c[0] + by[0], c[1] + by[1]];
+                let cut = if inside {
+                    PI * r * r - over(r, [10. - o[0], 10. - o[1]], [cs, -sn])
+                } else if by[1] > 0. {
+                    0.
+                } else {
+                    // clear of the first wall, it dips into the second
+                    let d = r - by[0] * sn;
+                    r * r * acos(d / r) - d * (r * r - d * d).sqrt()
+                };
+                let what = format!("{fall} {h} {by:?}");
+                let got = moved(&b, by, 0., cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                // coordinates step by 1.2e-7 there, over 2500 of walls and ends
+                let slack = if h > 0. { 3e-4 } else { 1e-6 };
+                near(&got, 20. * (area - cut), slack, &what, cx);
+            }
+        }
+    }
+}
+
+/// The same circle, touching the first of the two walls at their corner, far out along both axes
+/// of the section: rounded each way, the stored walls may meet behind the ruling. The move is
+/// right or refused, and never a body with the walls run on past the circle.
+#[test]
+fn walls_stored_as_meeting_behind_the_ruling_give_no_wrong_body() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (r, slope) = (4_f64, 0.05_f64.to_radians());
+    let (sn, cs) = (sin(slope), cos(slope));
+    let foot = [10. + 20. * cs, 10. - 20. * sn];
+    let ruling = 2. * r * sn;
+    let points = [
+        [10., 10.],
+        [-10., 10.],
+        [-10., -10.],
+        [foot[0], -10.],
+        foot,
+        [10. + ruling * cs, 10. - ruling * sn],
+    ];
+    let c = [10., 10. - r];
+    let area = 20. * (foot[0] + 10.) + (foot[1] - 10.) * (foot[0] - 10.) / 2.;
+    for h in [0., f64::from(1 << 29)] {
+        let at = Frame::new(P::new(h, h, h), V::Z, V::X).unwrap();
+        let b = prism_in(&at, &points, (c, Sense::Reversed), cx);
+        for by in [[0.1, 0.], [1., 0.], [0.2, -0.1]] {
+            let q = [-by[0], r - by[1]];
+            let want = 20. * (area - PI * r * r + over(r, q, [cs, -sn]));
+            match moved(&b, by, 0., cx) {
+                Ok(got) => near(&got, want, 3e-4, &format!("{h} {by:?}"), cx),
+                Err(e) => assert!(h > 0., "{by:?}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// The part of the disc of `r` above two walls that meet at `q` from its centre, the first level
+/// from the left, the second along `on` to the right.
+fn over(r: f64, q: At, on: At) -> f64 {
+    let reach = |d: At| {
+        let b = q[0] * d[0] + q[1] * d[1];
+        let left = b * b - (q[0] * q[0] + q[1] * q[1] - r * r);
+        (left > 0.).then(|| (-b - left.sqrt(), -b + left.sqrt()))
+    };
+    let to = |d: At, s: f64| [q[0] + d[0] * s, q[1] + d[1] * s];
+    let cross = |a: At, b: At| a[0] * b[1] - a[1] * b[0];
+    let sector = |a: At, b: At| r * r * acos(((a[0] * b[0] + a[1] * b[1]) / (r * r)).min(1.)) / 2.;
+    // each wall's stretch in the disc, from the corner on
+    let along = |d: At| {
+        reach(d)
+            .filter(|&(_, far)| far > 0.)
+            .map(|(near, far)| (to(d, near.max(0.)), to(d, far)))
+    };
+    match (along([-1., 0.]), along(on)) {
+        (Some((q1, a)), Some((q2, b))) if q1 == q && q2 == q => {
+            sector(a, b) - (cross(b, q) + cross(q, a)) / 2.
+        }
+        (first, second) => [first, second]
+            .into_iter()
+            .flatten()
+            .map(|(a, b)| sector(a, b) - cross(a, b).abs() / 2.)
+            .sum(),
     }
 }
 

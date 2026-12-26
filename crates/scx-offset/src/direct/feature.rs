@@ -5,7 +5,7 @@ use super::{Affine, BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surfac
 use crate::OffsetDefect;
 use scx_boolean::BooleanOp;
 use scx_brep::{FaceSide, Origin, Origins, op::Report};
-use scx_num::{frame::Frame, units::Length, vector3d::Point3};
+use scx_num::{expansion::Expansion, frame::Frame, interval::Ivl, units::Length, vector3d::Point3};
 
 /// Subtraction of the two rounded cylinder origins can leave a
 /// small axial component in a replacement's recovered displacement.
@@ -306,10 +306,17 @@ fn through(
     let Some(runs) = runs(body, c, &rims) else {
         return Ok(None);
     };
-    // No side runs on into the circle: a round, or the end of a slot as wide as it. The local edit
-    // moves it.
+    let sides = sides(c, &runs, zone);
     if !runs.is_empty() && !runs.iter().any(|&run| bites(c, run, zone)) {
-        return Ok(None);
+        match sides {
+            Sides::Bore => {}
+            Sides::Open => return Err(undecided(*id)),
+            // No side runs on into the circle: a round, or the end of a slot as wide as it, whose
+            // sides run on the same way. The local edit moves it. Not two walls near one plane
+            // that run on towards each other but whose stored planes meet behind a ruling.
+            Sides::Apart if matches!(runs.as_slice(), [a, b] if a.on.dot(b.on) <= 0.) => {}
+            Sides::Round(_) | Sides::Apart => return Ok(None),
+        }
     }
     let mut depth = (None, None);
     let mut budget = cx.budget();
@@ -321,8 +328,10 @@ fn through(
                 // Material behind a side, or sides that never meet: the notch can't be closed and
                 // cut again, and the local edit takes the crossing of a side with the circle
                 // nearest its old one, which need not be the bore's.
-                if !closes_inside(c, &runs, zone) {
-                    return Err(super::topology(ids));
+                match sides {
+                    Sides::Bore => {}
+                    Sides::Open => return Err(undecided(*id)),
+                    Sides::Round(_) | Sides::Apart => return Err(super::topology(ids)),
                 }
                 // The old notch interrupts the very side that can
                 // become tangent on the way back. Test the healed side.
@@ -405,17 +414,23 @@ fn side_rims(wall: scx_brep::Face<'_>) -> Vec<(FaceId, scx_brep::Edge<'_>)> {
         .collect()
 }
 
-/// At a ruling between the bore and a side of the stock: a point of it, and the way the side runs
-/// on past it, square to the axis.
-type Run = (Point3, Vec3);
+/// A side of the stock at the ruling where the bore ends.
+#[derive(Clone, Copy)]
+struct Run<'a> {
+    /// The ends of the ruling.
+    ends: [Point3; 2],
+    /// The way the side runs on past the ruling, square to the axis.
+    on: Vec3,
+    side: &'a Surface,
+}
 
 /// How the sides run on past the rulings where the cylinder `c` ends. A rim that is no ruling is
 /// left out: it lies in a cap, or in a wall the bore was drilled through.
-fn runs(
-    body: &Brep,
+fn runs<'a>(
+    body: &'a Brep,
     c: &scx_surface::Cylinder,
     rims: &[(FaceId, scx_brep::Edge<'_>)],
-) -> Option<Vec<Run>> {
+) -> Option<Vec<Run<'a>>> {
     let axis = c.frame().z().as_vec();
     let zone = body.resolution().zone().mm();
     let mut out = Vec::new();
@@ -423,8 +438,9 @@ fn runs(
         let side = body.face(*id)?;
         // The face lies on the left of its use, seen from the front.
         let used = side.uses().find(|u| u.edge().id() == edge.id())?;
-        let p = used.start().point();
-        let along = used.end().point() - p;
+        let ends = [used.start().point(), used.end().point()];
+        let [p, q] = ends;
+        let along = q - p;
         if along.length() <= zone || along.cross(axis).length() > zone {
             continue;
         }
@@ -437,7 +453,11 @@ fn runs(
             }
             _ => continue,
         };
-        out.push((p, *along.cross(front).normalized()?));
+        out.push(Run {
+            ends,
+            on: *along.cross(front).normalized()?,
+            side: side.surface(),
+        });
     }
     Some(out)
 }
@@ -446,22 +466,23 @@ fn runs(
 /// at a bore opened through that side, and closing the bore puts the side back where the circle
 /// took it. A side that touches the circle, or runs on behind it, holds material the circle never
 /// cut.
-fn bites(c: &scx_surface::Cylinder, (p, on): Run, zone: f64) -> bool {
+fn bites(c: &scx_surface::Cylinder, run: Run<'_>, zone: f64) -> bool {
     // half the chord of a cut `zone` deep
     let least = (zone * (2. * c.radius().mm() - zone)).max(0.).sqrt();
     // `on` is square to the axis
-    (c.frame().origin() - p).dot(on) > least
+    (c.frame().origin() - run.ends[0]).dot(run.on) > least
 }
 
 /// Whether the one face of `ids` is a round in the corner of two flat sides (row PF9505): neither
-/// runs on into the circle, and they meet past it. The material, or the void of an outside corner,
-/// lies between the arc and that corner. Closing the face loses it, and no cut with the circle
-/// brings it back. Such a round is moved by the local edit, as the pin moves every face.
+/// runs on into the circle, and they meet past it ([`Sides::Round`]). The material, or the void of
+/// an outside corner, lies between the arc and that corner. Closing the face loses it, and no cut
+/// with the circle brings it back. Such a round is moved by the local edit, as the pin moves every
+/// face.
 ///
 /// # Errors
 /// The refusal of a pick that can't move so, where the moved axis is no longer before the corner
 /// along both sides: the arc joins them no more, and the local edit would run the sides on past
-/// their corner to the far side of the circle.
+/// their corner to the far side of the circle. Also of one that can't be told from a bore.
 fn corner_round(body: &Brep, ids: &[FaceId], v: Vec3) -> Result<bool, OffsetError> {
     let zone = body.resolution().zone().mm();
     let read = || {
@@ -471,59 +492,186 @@ fn corner_round(body: &Brep, ids: &[FaceId], v: Vec3) -> Result<bool, OffsetErro
             return None;
         };
         let rims = side_rims(wall);
-        let runs = runs(body, c, &rims)?;
-        let &[a, b] = runs.as_slice() else {
-            return None;
-        };
         let flat = |id: FaceId| {
             body.face(id)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
-        if [a, b].into_iter().any(|r| bites(c, r, zone)) || !rims.iter().all(|r| flat(r.0)) {
+        if !rims.iter().all(|r| flat(r.0)) {
             return None;
         }
-        let corner = ahead(c, a, b)?;
-        Some((c.frame().origin() + v - corner, a.1, b.1))
+        let runs = runs(body, c, &rims)?;
+        let &[a, b] = runs.as_slice() else {
+            return None;
+        };
+        (!bites(c, a, zone) && !bites(c, b, zone))
+            .then(|| (*id, sides(c, &runs, zone), [a.on, b.on]))
     };
-    let Some((from, a, b)) = read() else {
+    let Some((id, sides, on)) = read() else {
         return Ok(false);
     };
-    if from.dot(a) >= -zone || from.dot(b) >= -zone {
-        return Err(super::topology(ids));
+    match sides {
+        Sides::Round(corner) => {
+            // from the corner to the moved axis, at each end
+            let before = |on: Vec3| {
+                corner
+                    .into_iter()
+                    .all(|p| (v.map(Ivl::from) - p).dot(on.map(Ivl::from)).hi < -zone)
+            };
+            if on.into_iter().all(before) {
+                Ok(true)
+            } else {
+                Err(super::topology(ids))
+            }
+        }
+        Sides::Open => Err(undecided(id)),
+        Sides::Bore | Sides::Apart => Ok(false),
     }
-    Ok(true)
 }
 
-/// Where two sides meet that both run on past the circle of `c`.
-fn ahead(c: &scx_surface::Cylinder, (p, d): Run, (q, e): Run) -> Option<Point3> {
-    let axis = c.frame().z().as_vec();
-    let gap = q - p;
-    let turn = d.cross(e).dot(axis);
-    let (s, t) = (gap.cross(e).dot(axis) / turn, gap.cross(d).dot(axis) / turn);
-    (s > 0. && t > 0. && s.is_finite() && t.is_finite()).then(|| p + d * s)
+/// The refusal where a round can't be told from a bore.
+fn undecided(face: FaceId) -> OffsetError {
+    OffsetError::Unsupported(crate::OffsetUnsupported::TopologyChanges {
+        faces: vec![face],
+        cause: Some(crate::TopologyCause::CornerUndecided { face }),
+    })
 }
 
-/// Whether two sides that run on into the circle meet inside it, or are one plane. Then all the
-/// closed stock gains lies in the circle, and cutting the circle again gives the notch back. Where
-/// they meet outside, the piece before their corner would be lost.
-fn closes_inside(c: &scx_surface::Cylinder, runs: &[Run], zone: f64) -> bool {
+/// What the two sides beside a cylinder show it to be.
+#[derive(Clone, Copy, Debug)]
+enum Sides {
+    /// A bore: its sides are one plane, or run on into its circle and meet no further than the
+    /// zone past it. All the closed stock gains then lies in the circle, but for a piece thinner
+    /// than the zone, and cutting the circle again gives the notch back.
+    Bore,
+    /// A round: its sides only touch the circle, and meet past it, at these two ends of their
+    /// corner line from the origin of its frame. Never one box about both: across a leaning axis
+    /// it would be as wide as the round is long.
+    Round([Vec3<Ivl>; 2]),
+    /// Sides that never meet ahead, or meet past a bore: closed and cut again it would lose the
+    /// piece before their corner.
+    Apart,
+    /// The enclosure of the corner decides neither way.
+    Open,
+}
+
+/// Reads the sides `runs` beside `c`.
+///
+/// One side cut deeper than the zone shows a bore. Where both cuts are shallower, a round its
+/// sides touch looks the same beside the arc: it is one where the corner is proved past the
+/// circle, and a bore where it is proved within the zone of it. One side that dips into the circle
+/// and ends where the other does shows a bore too.
+fn sides(c: &scx_surface::Cylinder, runs: &[Run<'_>], zone: f64) -> Sides {
     let &[a, b] = runs else {
-        return false;
+        return Sides::Apart;
     };
-    if ![a, b].into_iter().all(|run| bites(c, run, zone)) {
-        return false;
-    }
+    let deep = [a, b].map(|run| bites(c, run, zone));
     let axis = c.frame().z().as_vec();
-    let square = |v: Vec3| v - axis * v.dot(axis);
-    let gap = square(b.0 - a.0);
-    if [a.1, b.1]
-        .into_iter()
-        .all(|on| on.cross(gap).length() <= zone)
-    {
-        return true;
+    let gap = b.ends[0] - a.ends[0];
+    let gap = gap - axis * gap.dot(axis);
+    let level = [a, b].iter().all(|run| run.on.cross(gap).length() <= zone);
+    if level && (deep == [true; 2] || a.on.cross(b.on).length() <= 64. * f64::EPSILON) {
+        return if a.on.dot(gap) > 0. && b.on.dot(gap) < 0. {
+            Sides::Bore
+        } else {
+            Sides::Apart
+        };
     }
-    ahead(c, a, b)
-        .is_some_and(|q| square(q - c.frame().origin()).length() <= c.radius().mm() + zone)
+    let (Surface::Plane(m), Surface::Plane(n)) = (a.side, b.side) else {
+        return Sides::Apart;
+    };
+    let Some([p, q]) = corner(c, [m, n], [a.ends, b.ends]) else {
+        return Sides::Apart;
+    };
+    // How far ahead of each ruling the sides meet. A side may end at the corner itself, where the
+    // circle runs through it.
+    let o = c.frame().origin();
+    let ahead = [a, b].map(|run| {
+        let on = run.on.map(Ivl::from);
+        run.ends
+            .map(|end| {
+                Vec3::new(
+                    Ivl::difference(end.x, o.x),
+                    Ivl::difference(end.y, o.y),
+                    Ivl::difference(end.z, o.z),
+                )
+            })
+            .map(|end| [p, q].map(|p| (p - end).dot(on)))
+            .into_iter()
+            .flatten()
+            .reduce(Ivl::hull)
+            .unwrap_or_else(Ivl::whole)
+    });
+    if ahead.iter().any(|s| s.hi <= -zone) {
+        return Sides::Apart;
+    }
+    if !ahead.iter().all(|s| s.lo > -zone) {
+        return Sides::Open;
+    }
+    // The sides' corner line lies between its ends, and so does its distance from the axis.
+    let axis = axis.map(Ivl::from);
+    let r = Ivl::from(c.radius().mm());
+    let past = [p, q].map(|p| p.cross(axis).norm() / axis.norm() - r);
+    let within = past.iter().all(|d| d.hi <= zone);
+    // Whether `run` goes into the circle and out of it again before the corner: the foot of the
+    // axis on it lies inside the circle, and more than the zone from the ruling and the corner.
+    let dips = |run: Run<'_>, ahead: Ivl| {
+        let on = run.on.map(Ivl::from);
+        [p, q].into_iter().all(|p| {
+            let left = p.dot(on);
+            let off = Ivl::from(p.cross(on).dot(axis).mag()) / axis.norm();
+            off.hi < r.lo && left.lo > zone && (ahead - left).lo > zone
+        })
+    };
+    let round = !deep.contains(&true);
+    // A circle put through the corner itself cuts one side too shallow for `bites`, and rounding
+    // may leave the corner past it. A round's sides have their feet at the rulings.
+    let [s, t] = ahead;
+    if within && ((t.hi <= zone && dips(a, s)) || (s.hi <= zone && dips(b, t))) {
+        Sides::Bore
+    } else if round && past.iter().any(|d| d.lo > 0.) {
+        Sides::Round([p, q])
+    } else if within {
+        Sides::Bore
+    } else if past.iter().any(|d| d.lo > zone) {
+        Sides::Apart
+    } else {
+        Sides::Open
+    }
+}
+
+/// The line two planes share, enclosed at the lowest and the highest of `ends` along the axis of
+/// `c`, from the origin of its frame. `None` where the planes are parallel to the rounding of
+/// their normals.
+///
+/// The planes' constants are exact sums rounded once: far from the origin their products are
+/// large and cancel, and the answer may not depend on where the body stands.
+fn corner(
+    c: &scx_surface::Cylinder,
+    planes: [&scx_surface::Plane; 2],
+    ends: [[Point3; 2]; 2],
+) -> Option<[Vec3<Ivl>; 2]> {
+    let o = c.frame().origin();
+    let along = |w: Vec3, p: Point3| {
+        [(w.x, p.x, o.x), (w.y, p.y, o.y), (w.z, p.z, o.z)]
+            .into_iter()
+            .map(|(w, p, o)| Expansion::of(w).mul(&Expansion::difference(p, o)))
+            .fold(Expansion::of(0.), |sum, term| sum.add(&term))
+            .enclosure()
+    };
+    let axis = c.frame().z().as_vec();
+    let [d, e] = planes.map(|s| along(s.frame().z().as_vec(), s.frame().origin()));
+    let [m, n] = planes.map(|s| s.frame().z().as_vec().map(Ivl::from));
+    let heights = ends.map(|ends| ends.map(|p| along(axis, p)));
+    let height = heights.as_flattened().iter().copied().reduce(Ivl::hull)?;
+    let axis = axis.map(Ivl::from);
+    let line = m.cross(n);
+    let turn = line.dot(axis);
+    if !(turn.lo > 0. || turn.hi < 0.) {
+        return None;
+    }
+    let foot = n.cross(axis) * d + axis.cross(m) * e;
+    let at = |h: f64| (foot + line * Ivl::from(h)).map(|x| x / turn);
+    Some([at(height.lo), at(height.hi)])
 }
 
 /// A new gesture may start on a bore already opened into a notch.
@@ -696,3 +844,7 @@ fn heal(
     })?;
     Ok(Some(healed.kind()))
 }
+
+#[cfg(test)]
+#[path = "../../tests/direct/corner_sides.rs"]
+mod corner_sides;
