@@ -138,6 +138,15 @@ enum Size {
     Unsaid,
 }
 
+impl Size {
+    fn by(&self) -> Option<f64> {
+        match self {
+            Self::Of(factor) => Some(factor.by),
+            Self::Unsaid => None,
+        }
+    }
+}
+
 /// The units stated for one quantity.
 #[derive(Debug, Default)]
 struct Table {
@@ -192,6 +201,18 @@ impl Units {
             }
         }
         Ok(out)
+    }
+
+    /// The factor for a length of the geometry that names the unit `name`, or none; `None`
+    /// where the document does not state it.
+    pub fn length(&self, name: Option<&str>) -> Option<f64> {
+        match name {
+            Some(name) => self.lengths.named.get(name).and_then(Size::by),
+            None => match self.lengths.primary {
+                Some(size) => size.by(),
+                None => self.assumed.map(|a| a.len),
+            },
+        }
     }
 
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`

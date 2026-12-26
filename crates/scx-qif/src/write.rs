@@ -18,6 +18,7 @@ use scx_step::write::Provenance;
 use crate::error::{LeftOut, LostIdentifier, LostRequirement, NoElement, Omission, QifError};
 use crate::time::is_date_time;
 use crate::uuid::Uuid;
+pub(crate) use document::PERSISTENT_ID;
 use model::{Ids, Model};
 pub(crate) use xml::is_character;
 

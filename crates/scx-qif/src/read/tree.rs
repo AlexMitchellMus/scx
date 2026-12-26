@@ -321,6 +321,11 @@ impl<'t, 'a> At<'t, 'a> {
         self.children().find(|c| c.name() == name)
     }
 
+    /// The first element at `path`, each the first of its name in the one before.
+    pub fn find(self, path: &[&str]) -> Option<At<'t, 'a>> {
+        path.iter().try_fold(self, |at, name| at.child(name))
+    }
+
     /// Its child of this name, which a document may hold once: which of two it means, it does not
     /// say.
     pub fn only(self, name: &'static str) -> Result<Option<At<'t, 'a>>, Wrong> {
