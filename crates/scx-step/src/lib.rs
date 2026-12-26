@@ -116,8 +116,8 @@ pub use build::{MAX_BOUNDS, build, build_as_surfaces, build_body, build_closing_
 pub use construction::{ConstructionItem, ConstructionKind, MAX_CONSTRUCTION};
 pub use error::StepError;
 pub use import::{
-    Apart, AsSurfaces, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition, Unbuilt,
-    Waits,
+    Apart, AsSurfaces, Blocked, BuildError, Built, Curveless, GeomCause, Import, Note, Recognition,
+    Unbuilt, Waits,
 };
 pub use products::{
     Instance, LackingShape, MAX_PLACED, OldPlaces, Part, PlacedBody, ProductTree, Unplaced, Use,

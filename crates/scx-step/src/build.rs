@@ -17,7 +17,7 @@ use scx_brep::{
     Brep, Document, EdgeId, Entity, FaceId, FaceSide, FinishCause, ShellId, StructureCause,
     VertexId,
 };
-use scx_check::{Finding, Scope};
+use scx_check::{Finding, Scope, Undecided};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
@@ -39,7 +39,7 @@ use crate::assemble::{
 };
 use crate::geom::{self, NotMade};
 use crate::import::{
-    AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
+    AsSurfaces, Blocked, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
 use crate::read::read_with;
 use crate::skeleton::{Loop, boolean, get, reference, refs, wrong};
@@ -619,6 +619,62 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
     }
 }
 
+/// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
+/// of `kept`, the edges kept past
+/// the body's size ([`Assembled::kept_on_one`]); `None` where it is clean or none was kept. It is
+/// the edge the check is at, else the first, with its own gap, and what the check says beside it
+/// ([`Blocked`]). `named` gives an entity's key in the file and how far off it lies.
+fn blocked(
+    kept: Vec<BuildError>,
+    found: (&[Finding], &[Undecided]),
+    named: impl Fn(Entity) -> Option<(u64, f64)>,
+) -> Option<BuildError> {
+    let own = |past: &BuildError| match past {
+        BuildError::GapPastBody { entity, .. } => Some(*entity),
+        _ => None,
+    };
+    // The kept edge at one of `sites`, and the file's entity at the other.
+    let at = |(first, second): (Entity, Option<Entity>)| {
+        let sites = [named(first), second.and_then(&named)];
+        let edge = kept
+            .iter()
+            .position(|k| sites.iter().flatten().any(|s| own(k) == Some(s.0)));
+        let past = edge.and_then(|k| own(kept.get(k)?));
+        let other = sites.into_iter().flatten().find(|s| Some(s.0) != past);
+        (edge, other)
+    };
+    let contact = found.0.iter().find_map(|f| {
+        if !matches!(
+            f,
+            Finding::TubeNotClear { .. }
+                | Finding::EdgesWithinCoincidence { .. }
+                | Finding::EdgeAlongChain { .. }
+        ) {
+            return None;
+        }
+        let (Some(edge), Some((entity, gap))) = at(f.sites()) else {
+            return None;
+        };
+        Some((edge, Blocked::RunsInto { entity, gap }))
+    });
+    let fault = || {
+        let (edge, other) = at(found.0.first()?.sites());
+        let at = other.map(|o| o.0);
+        Some((edge.unwrap_or(0), Blocked::Fault { at }))
+    };
+    let open = || {
+        let (edge, other) = at(found.1.first()?.sites());
+        let at = other.map(|o| o.0);
+        Some((edge.unwrap_or(0), Blocked::Unsettled { at }))
+    };
+    let (edge, why) = contact.or_else(fault).or_else(open)?;
+    let mut past = kept.into_iter().nth(edge)?;
+    if let BuildError::GapPastBody { blocked, .. } = &mut past {
+        *blocked = Some(why);
+    }
+    Some(past)
+}
+
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
     body: &ImportedBody,
@@ -654,6 +710,25 @@ fn finished(
         })
     {
         return Err(past);
+    }
+    // An edge kept past the body's size as its faces are on one surface (row PF9173) opens the
+    // body only if the check is clean, nothing found and nothing left open: a refusal never becomes
+    // a body with a fault, nor one whose wide edges are not known to be clear of the rest.
+    let kept = core::mem::take(&mut parts.kept_on_one);
+    let refused = blocked(kept, (&findings.list, &findings.undecided), |e| {
+        fn key<I: PartialEq>(of: &[(u64, I)], id: &I) -> Option<u64> {
+            of.iter().find(|x| x.1 == *id).map(|x| x.0)
+        }
+        let (entity, acc) = match e {
+            Entity::Face(id) => (key(&parts.faces, &id)?, None),
+            Entity::Edge(id) => (key(&parts.edges, &id)?, body_out.edge(id)?.accuracy()),
+            Entity::Vertex(id) => (key(&parts.vertices, &id)?, body_out.vertex(id)?.accuracy()),
+            _ => return None,
+        };
+        Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
+    });
+    if let Some(refused) = refused {
+        return Err(refused);
     }
     parts.raised.sort_by_key(|r| r.entity);
     Ok(Built {
@@ -2639,5 +2714,77 @@ mod left_out_rounds_tests {
         assert_eq!((got, builds), (None, 1));
         let (got, _, builds, _) = rounds(2, Vec::new(), next);
         assert_eq!((got, builds), (None, 2));
+    }
+}
+
+#[cfg(test)]
+mod blocked_tests {
+    use super::*;
+    use scx_check::Why;
+    use scx_surface::Bracket;
+
+    /// The refusal of an unclean check with the file's edges 101 and 102 kept, each 0.5 off; edge
+    /// `n` of the body is the file's `100 + n` and vertex `n` its `200 + n`, 0.1 off.
+    fn refused(list: &[Finding], undecided: &[Undecided]) -> Option<(u64, f64, Blocked)> {
+        let kept = [101, 102].map(|entity| BuildError::GapPastBody {
+            entity,
+            gap: 0.5,
+            size: 9.0,
+            blocked: None,
+        });
+        let named = |e| match e {
+            Entity::Edge(id) => Some((100 + id.index() as u64, 0.1)),
+            Entity::Vertex(id) => Some((200 + id.index() as u64, 0.1)),
+            _ => None,
+        };
+        match blocked(kept.into(), (list, undecided), named)? {
+            BuildError::GapPastBody {
+                entity,
+                gap,
+                blocked: Some(why),
+                ..
+            } => Some((entity, gap, why)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Row PF9173: the refusal names an edge that was kept, and its own gap, whatever the check
+    /// found; what it runs into only where the check shows the two in contact.
+    #[test]
+    fn the_refusal_names_a_kept_edge_and_only_a_contact_of_its_own() {
+        let (edge, vertex) = (EdgeId::from_raw, VertexId::from_raw);
+        let (near, allowed) = (Bracket::new(0.0, 0.1).unwrap(), Length::from_mm(0.2));
+        let pair = |a, b| Finding::EdgesWithinCoincidence {
+            a: edge(a),
+            b: edge(b),
+            gap: near,
+            allowed,
+        };
+        let corners = Finding::VerticesWithinCoincidence {
+            a: vertex(5),
+            b: vertex(6),
+            distance: near,
+            allowed,
+        };
+        let tube = |entity, reaches| Undecided::TubeNotClear {
+            entity,
+            reaches,
+            distance: near,
+            allowed,
+            why: Why::Exhausted,
+        };
+        let fault = |at| Blocked::Fault { at: Some(at) };
+        let runs = |entity| Blocked::RunsInto { entity, gap: 0.1 };
+        assert_eq!(refused(&[], &[]), None);
+        // Two edges that were not kept, and two vertices.
+        assert_eq!(refused(&[pair(7, 8)], &[]), Some((101, 0.5, fault(107))));
+        assert_eq!(refused(&[corners], &[]), Some((101, 0.5, fault(205))));
+        // The contact of the second kept edge, behind an unrelated pair.
+        let both = [pair(7, 8), pair(2, 9)];
+        assert_eq!(refused(&both, &[]), Some((102, 0.5, runs(109))));
+        // One the check left open is no contact shown.
+        let open = tube(Entity::Edge(edge(2)), Entity::Vertex(vertex(5)));
+        let left = Blocked::Unsettled { at: Some(205) };
+        assert_eq!(refused(&[], &[open]), Some((102, 0.5, left)));
     }
 }
