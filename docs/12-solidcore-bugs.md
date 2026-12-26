@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`ball-dish-film-loses-its-filling`](#ball-dish-film-loses-its-filling): a ball's dish filled again by a ball one resolution smaller loses the filling, and the body is called a solid.
 - [`offset-flats-that-part-keep-their-edge-outside-the-bar`](#offset-flats-that-part-keep-their-edge-outside-the-bar): two flats of a round bar moved until they no longer meet inside it keep their common edge outside the bar.
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
@@ -8838,3 +8839,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - A round of 3 on the same body: refused at 0, 10708.313994 at 0.8 (truth 10708.314005).
 - scx: the truth at every angle, on planes and nets.
 - Row: PF9445 (scx refused it at some angles; cured). Evidence: crates/scx-blend/tests/boss_over_rim_blend.rs, `a_hole_near_the_wall_is_blended_over_at_every_angle`.
+
+### `ball-dish-film-loses-its-filling`
+
+**The filling of a ball's dish that stands exactly one resolution off it is dropped.**
+
+- Input: the block [-20,20]^2 x [-10,0] less the ball of radius 10 about (0,0,6), united with the ball of radius 10 - 1e-5 about the same point, cut at z = 0.
+- Truth: 16000 less at most the film.
+- solidcore (pin 0b976da3bc, every fix on, run): 15564.365819, 10 faces, a solid by its own check: the filling's 435.634182 is missing. The same scaled by 0.1 and 10, in both orders and turned. At a film of 5e-6 it is right (16000).
+- scx: refuses.
+- Row: PF9617.
