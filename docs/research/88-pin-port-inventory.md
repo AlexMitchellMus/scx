@@ -168641,7 +168641,7 @@ The new pin was run on every body of the first part: right on all of them but tw
   it rises and falls; what `delta`, `theta`, the edge's place and the bend there move the blend's centre and the feet by is held, all told, to 1e-7 of the distance and half the tolerance. Every length is read in the section, so where the body
   stands does not enter. The edge itself is proved that close to both quadrics all along (`curve_surface_gap`), so one reading holds at every station. Else each foot is solved station by station on the net (`ChamferAlong`), as it is beside an offset of a net or a surface of revolution, whose normals at the foot are not bounded.
 - The claim the plan reads holds within the body's tolerance, which bounds no bend: a net 1e-7 off a cylinder of r 10 bent 0.09986 for 0.1 at the edge, and a chamfer of 1 stood at 0.999923711 and 0.999879354 with nothing said (row PF9166).
-- A distance and angle beside such a net is refused `AngleNotHeld` (0.999958 built for 1).
+- A distance and angle beside such a net was refused `AngleNotHeld` (0.999958 built for 1). With PF9077 it is held at every station and built: feet at 1 to 4e-14, the volume taken the closed form's to 3e-11.
 
 ## PF9133 and PF9134 as built (2026-12-25): an edge with no speed at an end
 
