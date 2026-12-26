@@ -170121,3 +170121,17 @@ chamfered 1, on nets: refused `blend_unrolled` in both modes, promotion on or of
   | a nest of 2 / 4 / 8 / 16 skins | 2.3 / 7.4 / 18 / 39 | 8 / 21 / 44 / 93 |
 
   So 2 more for each loose ball and 5 to 6 for each skin of the nest: about 2.4 to 7 times the offset itself, in proportion to the pieces. Grown by 0.98, eight of the balls gone, offset and question together are 202 / 1513 / 1757 / 3364 for 16 / 64 / 128 / 256 balls; the nest, its outer skin cut, 27 / 49 / 84 / 257. Without the question those are refused.
+
+## PF9277 and PF9444 as built (12-26, area-lab-hole-rim-3a)
+
+The bar of radius 12 and height 24, its top rim blended as wide as the bar, one feature on or in its top.
+
+| Row | What was wrong | What is built |
+|---|---|---|
+| PF9277: a round as wide as the bar rolled past the foot of a boss on the axis under `KeepEdges` | the ball stands still on the axis, so the plan has no station of it and the kept edge was never asked for | `outline::still` reads the kept foot without a plan, for a round and an equal chamfer; the kept face is a band of a sphere |
+| PF9444: a chamfer as wide as the bar over a bore built a body with no box, or was refused | the cone's apex lies on the end's plane, and the features there were left to the trim | the features are taken off first, as under a round that wide (`still_feet`) |
+
+- PF9277 differs from solidcore by the owner's ruling (D134): solidcore rolls past at every size from 11 to 12, under both options. Boss 1: 9057.277146 rolled past, 9076.028413 kept. Boss 3: 9137.967841, 9299.576849. `RollPast` is unchanged, and a boss that holds the axis but is not on it still rolls past with `EdgeRolledPast`.
+- Refused as before: any blend of 12 on a net, the bare bar's too; a hole 1 at 1 from the axis under a chamfer of 12 (the Boolean of a cone and a cylinder through its apex).
+- sampled: no new site. retries: none. slow-downs: a round as wide as its bar reads its outline once more.
+- Tests: `boss_over_rim_blend`, `pin_c32_rounds`.

@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A bar's rim blended under a boss that holds the bar's axis and hangs over the blend (row
 //! `PF9317`): the space under the overhang is filled down to the blend, or the blend is refused by
-//! name. It is never left open, which the body's volume shows.
+//! name. It is never left open, which the body's volume shows. And the features of the bar's end under
+//! a chamfer as wide as the bar (row `PF9444`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::f64::consts::PI;
@@ -456,4 +457,117 @@ fn named_or_filled(
         }
         Err(e) => panic!("{what}: {e:.300}"),
     }
+}
+
+/// What stands on the bar's end or is sunk in it: a boss or a hole 3 high or deep, or a bore through.
+#[derive(Debug, Clone, Copy)]
+enum On {
+    Boss,
+    Hole,
+    Bore,
+}
+
+/// The bar with `on`, `wide` in radius and `off` the axis at `angle`.
+fn bar_with(on: On, wide: f64, off: f64, angle: f64) -> Brep {
+    let bar = cylinder([0.0; 3], [0.0, 0.0, 1.0], 12.0, 24.0);
+    let (x, y) = (off * fmath::cos(angle), off * fmath::sin(angle));
+    let pin = |z: f64, h: f64| cylinder([x, y, z], [0.0, 0.0, 1.0], wide, h);
+    match on {
+        On::Boss => union(&bar, &pin(21.0, 6.0)),
+        On::Hole => cut(&bar, &pin(21.0, 6.0)),
+        On::Bore => cut(&bar, &pin(-3.0, 30.0)),
+    }
+}
+
+/// The volume of [`bar_with`] under a blend of its rim by `r`: the blended bar, and over the feature's
+/// disc what it adds to the blended top or takes from it.
+fn with_feature(on: On, wide: f64, off: f64, r: f64, bevel: bool) -> f64 {
+    let contact = 12.0 - r;
+    let top = |rho: f64| {
+        let t = (rho - contact).max(0.0);
+        24.0 - if bevel {
+            t
+        } else {
+            r - (r * r - t * t).max(0.0).sqrt()
+        }
+    };
+    let turn = |rho: f64| {
+        if rho <= wide - off {
+            return 2.0 * PI;
+        }
+        let c = (rho * rho + off * off - wide * wide) / (2.0 * rho * off);
+        2.0 * fmath::acos(c.clamp(-1.0, 1.0))
+    };
+    let own = |rho: f64| {
+        let h = top(rho);
+        turn(rho)
+            * rho
+            * match on {
+                On::Boss => 27.0 - h,
+                On::Hole => -(h - 21.0).max(0.0),
+                On::Bore => -h,
+            }
+    };
+    let whole = |rho: f64| 2.0 * PI * rho * top(rho);
+    let mut at = vec![(wide - off).abs(), wide + off];
+    at.extend((wide > off).then_some(0.0));
+    // the contact circle, and where a chamfer meets a hole's floor
+    let kinks = [contact, contact + 3.0];
+    at.extend(
+        kinks
+            .iter()
+            .filter(|x| **x > (off - wide).max(0.0) && **x < off + wide),
+    );
+    at.sort_by(f64::total_cmp);
+    let pieces = at.iter().zip(at.iter().skip(1)).filter(|(a, b)| a < b);
+    integral(0.0, contact, whole)
+        + integral(contact, 12.0, whole)
+        + pieces.map(|(a, b)| integral(*a, *b, own)).sum::<f64>()
+}
+
+/// Wrong or refused blends of the bar's rim by `r` with each of `features` (radius, off the axis), on
+/// planes in both modes and, `nets` asked, on nets.
+fn faults(features: &[(On, f64, f64)], sizes: &[(f64, bool)], nets: bool) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for &(on, wide, off) in features {
+        for angle in [0.0, 0.3, 0.8, 2.4] {
+            let made = bar_with(on, wide, off, angle);
+            let net = scx_bodyq::nurbs_twin(&made, &[]).unwrap().body;
+            let mut bodies = vec![
+                ("planes", &made, Proofs::Prove, 1e-6),
+                ("planes", &made, Proofs::Sample, 1e-6),
+            ];
+            bodies.extend(nets.then_some(("nets", &net, Proofs::Sample, 1e-3)));
+            for &(r, bevel) in sizes {
+                let want = with_feature(on, wide, off, r, bevel);
+                for (kind, b, proofs, within) in &bodies {
+                    let what = format!("{kind} {on:?} {wide} at {off} {angle}, {r}, {bevel}");
+                    let edge = edge_at(b, [-12.0, 0.0, 24.0]);
+                    match blended(b, edge, (r, bevel), WallFoot::Stop, *proofs) {
+                        Ok(o) if (vol(&o) - want).abs() <= *within => {}
+                        Ok(o) => wrong.push(format!("{what} {proofs:?}: {}, not {want}", vol(&o))),
+                        Err(e) => wrong.push(format!("{what} {proofs:?}: {e:.200}")),
+                    }
+                }
+            }
+        }
+    }
+    wrong
+}
+
+/// A chamfer as wide as the bar leaves a cone with its apex on the end's plane (row `PF9444`): a bore
+/// goes through it, a hole is as deep as before, and a boss ends on it.
+#[test]
+fn a_chamfer_as_wide_as_the_bar_takes_the_features_of_its_end() {
+    let features = [
+        (On::Bore, 0.24, 6.219),
+        (On::Bore, 1.0, 6.0),
+        (On::Bore, 1.0, 0.5),
+        (On::Hole, 0.24, 6.219),
+        (On::Hole, 1.0, 0.5),
+        (On::Boss, 0.24, 6.219),
+        (On::Boss, 1.0, 0.5),
+    ];
+    let wrong = faults(&features, &[(12.0, true)], false);
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
