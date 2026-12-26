@@ -5,7 +5,7 @@ use super::{Affine, BTreeSet, Brep, Cx, Done, FaceId, Moved, OffsetError, Surfac
 use crate::OffsetDefect;
 use scx_boolean::BooleanOp;
 use scx_brep::{FaceSide, Origin, Origins, op::Report};
-use scx_num::{frame::Frame, units::Length};
+use scx_num::{frame::Frame, units::Length, vector3d::Point3};
 
 /// Subtraction of the two rounded cylinder origins can leave a
 /// small axial component in a replacement's recovered displacement.
@@ -82,7 +82,7 @@ fn internal_contact(b: &Brep, stock: &Brep, picked: &[FaceId], delta: Vec3) -> b
             let across = axis.cross(n);
             let strip = 2. * (r * zone).sqrt();
             ![across, -across].into_iter().any(|side| {
-                let clear = |p: scx_num::vector3d::Point3| (p - centre).dot(side) > strip;
+                let clear = |p: Point3| (p - centre).dot(side) > strip;
                 f.uses().all(|u| {
                     let edge = u.edge();
                     if matches!(
@@ -114,7 +114,7 @@ fn clears_plane(face: scx_brep::Face<'_>, v: Vec3, plane: &Frame, inward: Vec3, 
         return false;
     }
     let reach = gap + face.rim_accuracy().map_or(0., |a| a.length().mm()) - v.dot(inward).min(0.);
-    let height = |p: scx_num::vector3d::Point3| (p - plane.origin()).dot(inward);
+    let height = |p: Point3| (p - plane.origin()).dot(inward);
     face.uses().all(|u| {
         let e = u.edge();
         let scx_brep::EdgeShape::Curve { curve, .. } = e.shape() else {
@@ -184,6 +184,7 @@ pub(super) fn translate(
         return match section::restore(body, ids, v) {
             Some(section::Plan::Contact) => Err(super::topology(ids)),
             Some(section::Plan::Cut(plan)) => plan.cut(body, ids, cx).map(Some),
+            _ if corner_round(body, ids, v)? => Ok(None),
             _ => through(body, ids, v, cx),
         };
     };
@@ -300,15 +301,16 @@ fn through(
     if !inward(wall, c.sense().sign()) || body.lumps().count() != 1 || wall.loops().count() != 1 {
         return Ok(None);
     }
-    let rims: Vec<_> = wall
-        .uses()
-        .flat_map(|u| {
-            u.edge()
-                .fins()
-                .filter(|n| n.face != *id)
-                .map(move |n| (n.face, u.edge()))
-        })
-        .collect();
+    let rims = side_rims(wall);
+    let zone = body.resolution().zone().mm();
+    let Some(runs) = runs(body, c, &rims) else {
+        return Ok(None);
+    };
+    // No side runs on into the circle: a round, or the end of a slot as wide as it. The local edit
+    // moves it.
+    if !runs.is_empty() && !runs.iter().any(|&run| bites(c, run, zone)) {
+        return Ok(None);
+    }
     let mut depth = (None, None);
     let mut budget = cx.budget();
     let base = super::stage(
@@ -316,6 +318,12 @@ fn through(
         &mut budget,
         |cx| {
             if open_bore(body, &rims, c.frame().z().as_vec()) {
+                // Material behind a side, or sides that never meet: the notch can't be closed and
+                // cut again, and the local edit takes the crossing of a side with the circle
+                // nearest its old one, which need not be the bore's.
+                if !closes_inside(c, &runs, zone) {
+                    return Err(super::topology(ids));
+                }
                 // The old notch interrupts the very side that can
                 // become tangent on the way back. Test the healed side.
                 let base = scx_local::delete_faces(body, ids, cx).map_err(OffsetError::Local)?;
@@ -383,6 +391,139 @@ fn through(
             cx,
         )
     })
+}
+
+/// The other face at each edge of `wall`, and the edge.
+fn side_rims(wall: scx_brep::Face<'_>) -> Vec<(FaceId, scx_brep::Edge<'_>)> {
+    wall.uses()
+        .flat_map(|u| {
+            let edge = u.edge();
+            edge.fins()
+                .filter(|n| n.face != wall.id())
+                .map(move |n| (n.face, edge))
+        })
+        .collect()
+}
+
+/// At a ruling between the bore and a side of the stock: a point of it, and the way the side runs
+/// on past it, square to the axis.
+type Run = (Point3, Vec3);
+
+/// How the sides run on past the rulings where the cylinder `c` ends. A rim that is no ruling is
+/// left out: it lies in a cap, or in a wall the bore was drilled through.
+fn runs(
+    body: &Brep,
+    c: &scx_surface::Cylinder,
+    rims: &[(FaceId, scx_brep::Edge<'_>)],
+) -> Option<Vec<Run>> {
+    let axis = c.frame().z().as_vec();
+    let zone = body.resolution().zone().mm();
+    let mut out = Vec::new();
+    for (id, edge) in rims {
+        let side = body.face(*id)?;
+        // The face lies on the left of its use, seen from the front.
+        let used = side.uses().find(|u| u.edge().id() == edge.id())?;
+        let p = used.start().point();
+        let along = used.end().point() - p;
+        if along.length() <= zone || along.cross(axis).length() > zone {
+            continue;
+        }
+        let front = match side.surface() {
+            Surface::Plane(s) => s.frame().z().as_vec(),
+            Surface::Cylinder(s) => {
+                let from = p - s.frame().origin();
+                let z = s.frame().z().as_vec();
+                *(from - z * from.dot(z)).normalized()? * s.sense().sign()
+            }
+            _ => continue,
+        };
+        out.push((p, *along.cross(front).normalized()?));
+    }
+    Some(out)
+}
+
+/// Whether the side of `run` goes on into the circle of `c` by more than `zone` in depth. It does
+/// at a bore opened through that side, and closing the bore puts the side back where the circle
+/// took it. A side that touches the circle, or runs on behind it, holds material the circle never
+/// cut.
+fn bites(c: &scx_surface::Cylinder, (p, on): Run, zone: f64) -> bool {
+    // half the chord of a cut `zone` deep
+    let least = (zone * (2. * c.radius().mm() - zone)).max(0.).sqrt();
+    // `on` is square to the axis
+    (c.frame().origin() - p).dot(on) > least
+}
+
+/// Whether the one face of `ids` is a round in the corner of two flat sides (row PF9505): neither
+/// runs on into the circle, and they meet past it. The material, or the void of an outside corner,
+/// lies between the arc and that corner. Closing the face loses it, and no cut with the circle
+/// brings it back. Such a round is moved by the local edit, as the pin moves every face.
+///
+/// # Errors
+/// The refusal of a pick that can't move so, where the moved axis is no longer before the corner
+/// along both sides: the arc joins them no more, and the local edit would run the sides on past
+/// their corner to the far side of the circle.
+fn corner_round(body: &Brep, ids: &[FaceId], v: Vec3) -> Result<bool, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let read = || {
+        let [id] = ids else { return None };
+        let wall = body.face(*id)?;
+        let Surface::Cylinder(c) = wall.surface() else {
+            return None;
+        };
+        let rims = side_rims(wall);
+        let runs = runs(body, c, &rims)?;
+        let &[a, b] = runs.as_slice() else {
+            return None;
+        };
+        let flat = |id: FaceId| {
+            body.face(id)
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+        };
+        if [a, b].into_iter().any(|r| bites(c, r, zone)) || !rims.iter().all(|r| flat(r.0)) {
+            return None;
+        }
+        let corner = ahead(c, a, b)?;
+        Some((c.frame().origin() + v - corner, a.1, b.1))
+    };
+    let Some((from, a, b)) = read() else {
+        return Ok(false);
+    };
+    if from.dot(a) >= -zone || from.dot(b) >= -zone {
+        return Err(super::topology(ids));
+    }
+    Ok(true)
+}
+
+/// Where two sides meet that both run on past the circle of `c`.
+fn ahead(c: &scx_surface::Cylinder, (p, d): Run, (q, e): Run) -> Option<Point3> {
+    let axis = c.frame().z().as_vec();
+    let gap = q - p;
+    let turn = d.cross(e).dot(axis);
+    let (s, t) = (gap.cross(e).dot(axis) / turn, gap.cross(d).dot(axis) / turn);
+    (s > 0. && t > 0. && s.is_finite() && t.is_finite()).then(|| p + d * s)
+}
+
+/// Whether two sides that run on into the circle meet inside it, or are one plane. Then all the
+/// closed stock gains lies in the circle, and cutting the circle again gives the notch back. Where
+/// they meet outside, the piece before their corner would be lost.
+fn closes_inside(c: &scx_surface::Cylinder, runs: &[Run], zone: f64) -> bool {
+    let &[a, b] = runs else {
+        return false;
+    };
+    if ![a, b].into_iter().all(|run| bites(c, run, zone)) {
+        return false;
+    }
+    let axis = c.frame().z().as_vec();
+    let square = |v: Vec3| v - axis * v.dot(axis);
+    let gap = square(b.0 - a.0);
+    if [a.1, b.1]
+        .into_iter()
+        .all(|on| on.cross(gap).length() <= zone)
+    {
+        return true;
+    }
+    ahead(c, a, b)
+        .is_some_and(|q| square(q - c.frame().origin()).length() <= c.radius().mm() + zone)
 }
 
 /// A new gesture may start on a bore already opened into a notch.

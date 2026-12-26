@@ -68,6 +68,7 @@ mod log_on_nets;
 mod loose_ball;
 mod mid_surface;
 mod moved_face_extend;
+mod moved_fillet;
 mod moved_foot;
 mod moved_form_shell;
 mod moved_pole;
