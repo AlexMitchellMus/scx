@@ -172068,3 +172068,15 @@ A block with a cylinder standing out past its side, the arc and the chord of the
 - On NURBS copies of the round and cone nothing is recognised: the cone alone is refused as before, and all three together heal.
 - The pin (0b976da3bc) refuses every one of these picks, all three together too, and its grown pick adds nothing.
 - Tests: scx-offset `blend_history.rs`, six; scx-local `covers.rs`. sampled: none. retries: none. slow-downs: none measured; each picked face that is no cone costs one look at its surface.
+
+## PF9960 as built (12-26, #696)
+
+A flat end slid along its wall keeps the trims at the wall's other end (`direct/slide.rs`).
+
+- **On main**: every use of the wall was written anew. A standing edge that no exact pcurve describes, a traced section or one with a recorded bound, was then refused, `Pcurve(NeedsFit)`, though nothing about it had moved.
+- **The rule** (PR #696): if the wall has such an edge and neither of its ends moves, the wall's uses are kept as they are, except those of every edge with a moving end, in both senses. Those are lines and the moved end's own rims, and are written anew. It is read from the motion before anything is built, not after a failure.
+- **Why a kept use stays true**: the wall's surface, the edge and its pcurve are the same as before, so its stated distance is too, wherever the part stands. A wall whose uses the exact writer has all of gets the same records as before.
+- **Where it shows**: a cylinder of 10 whose wall stands 0.20001 off the axis of a cone that is 9.8 wide at the bottom, 0.00001 past the first contact, the bar cut from a longer one. Main builds the same slide with the wall 0.2 or 0.2001 off.
+- solidcore (pin e5dbdcde30, every fix on): builds it, each volume the slid length times the section.
+- Test: `direct::rim::the_other_end_can_slide_above_a_traced_conical_cut` (the author's).
+- sampled: none. retries: none. slow-downs: none known.
