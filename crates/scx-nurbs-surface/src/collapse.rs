@@ -105,6 +105,22 @@ pub struct PoleNormal {
     pub error: f64,
 }
 
+/// The least weight whose products with the errors here keep their digits, `2^-970`, about `1e-292`:
+/// the least normal number over the spacing of numbers at 1.
+const LIGHTEST: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+
+/// What one level of a convex combination loses beside its part of the inputs: each of its two
+/// products under the normal range is rounded by up to half the least number, whatever its size. With
+/// `2^-1060` for a weight that is `6e-5` of a unit. Twice that here, for the rounding of the bound.
+/// Nothing at a coefficient of 0 or 1, where the combination is exact, nor of points all 0.
+fn sunk(levels: u32, most: f64) -> f64 {
+    if most > 0.0 {
+        f64::from(levels) * f64::from_bits(2)
+    } else {
+        0.0
+    }
+}
+
 /// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
 /// each coordinate, `ew` on the weight).
 #[derive(Clone, Copy)]
@@ -133,7 +149,13 @@ impl<const D: usize> Hom<D> {
         let len = norm(&p);
         // The numerator's and the weight's errors over the weight's floor, and the
         // division's own rounding.
-        let e = (root(D) * self.ex + len * self.ew) / (self.w - self.ew) + 2.0 * UNIT * len;
+        let over = self.w - self.ew;
+        let e = if over < LIGHTEST {
+            // Divided first: the products would lose their digits.
+            root(D) * (self.ex / over) + len * (self.ew / over)
+        } else {
+            (root(D) * self.ex + len * self.ew) / over
+        } + 2.0 * UNIT * len;
         (len.is_finite() && e.is_finite()).then_some((p, e))
     }
 }
@@ -227,7 +249,8 @@ fn indices(p: usize, knots: &[f64], n: usize, range: Option<[f64; 2]>) -> Option
 /// The point at `t` (in the domain) of the homogeneous B-spline of degree `p` on `knots`
 /// whose control points are `at(i)`, `i < n`, by de Boor's algorithm, with its rounding:
 /// the inputs' plus `γ_(12p+4)` of their largest coordinate (each of the `p` levels rounds
-/// its coefficient by three operations and its convex combination by four). `None` for
+/// its coefficient by three operations and its convex combination by four), and what is lost under
+/// the normal range ([`sunk`]). `None` for
 /// knots or points that do not fit.
 fn de_boor<const D: usize>(
     p: usize,
@@ -255,7 +278,9 @@ fn de_boor<const D: usize>(
         sw = sw.max(q.w.abs());
         *slot = q;
     }
+    let mut levels = 0;
     for r in 1..=p {
+        let mut mixed = false;
         for j in (r..=p).rev() {
             let i = first + j;
             let lo = *knots.get(i)?;
@@ -264,6 +289,7 @@ fn de_boor<const D: usize>(
                 return None;
             }
             let a = (t - lo) / span;
+            mixed |= a != 0.0 && a != 1.0;
             let prev = *d.get(j - 1)?;
             let cur = d.get_mut(j)?;
             for (c, q) in cur.x.iter_mut().zip(prev.x) {
@@ -271,11 +297,12 @@ fn de_boor<const D: usize>(
             }
             cur.w = (1.0 - a) * prev.w + a * cur.w;
         }
+        levels += u32::from(mixed);
     }
     let g = gamma(12 * p + 4);
     let mut out = *d.get(p)?;
-    out.ex = ex + g * sx;
-    out.ew = ew + g * sw;
+    out.ex = ex + g * sx + sunk(levels, sx);
+    out.ew = ew + g * sw + sunk(levels, sw);
     Some(out)
 }
 

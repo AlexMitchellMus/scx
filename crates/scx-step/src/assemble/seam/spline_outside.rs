@@ -305,4 +305,33 @@ mod tests {
             }
         }
     }
+
+    /// An end whose points are one but which is read 2e-4 off them, for a weight so light that the
+    /// stored product has lost its digits, is no pole. Down to 1e-290 a weight changes nothing.
+    #[test]
+    fn an_end_a_light_weight_opens_is_no_pole() {
+        let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
+        let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let at = |i: usize, j: usize| match j {
+            0 => [0.1, 0.0, -1.0],
+            1 => [round[i][0], round[i][1], 0.0],
+            _ => [0.1, 0.0, 1.0],
+        };
+        for (light, want) in [(1.0, true), (1e-290, true), (1e-320, false)] {
+            let points = (0..15).map(|k| at(k / 3, k % 3)).collect();
+            let weights = (0..15).map(|k| if k == 3 { light } else { 1.0 }).collect();
+            let n = NurbsSurface::new(
+                knots(&[0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]),
+                knots(&[0.0, 0.0, 1.0, 2.0, 2.0]),
+                Net::new(5, 3, points).unwrap(),
+                Some(Net::new(5, 3, weights).unwrap()),
+            );
+            let n = n.unwrap().with_period(ParamAxis::U).unwrap();
+            for sheet in [n.swapped(), n] {
+                let sheet = Surface::Nurbs(Arc::new(sheet));
+                assert_eq!(closed_spline(&sheet), want, "weight {light}");
+                assert_eq!(super::super::closed_at_two_poles(&sheet), want, "{light}");
+            }
+        }
+    }
 }
