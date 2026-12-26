@@ -168521,3 +168521,22 @@ A block 60 x 20 x 20 less a cylinder of 20 tangent to its bottom, the bottom edg
   `Tangent`, and they part once that end is level no more. An application that knows the choice cannot give it yet.
 - **Not an open choice**: a spent budget (one allowance for the reads and plans of an end's question), a stop and a fault are
   passed up by the offset and the deletion. Rounds of different choices in one remake are no longer refused.
+
+## PF9787 / PF9780 as built (12-26): a loop that crosses inner knot lines only keeps its starts under Sample
+
+- **PF9787, what was wrong.** PF9670 asked for a pair's inner edges where a critical point of its survey had a ray that met nothing. The survey's critical points are those of the height along each
+  pair's own direction, the middle of its normals. With the contact on a corner of the pieces, each pair's point lies just outside it, in the next piece, whose own lies outside that: no pair has one,
+  each pair's own proof is right, and the lens about the corner crosses inner edges only, which Sample does not solve. Net balls on a net cylinder or ball lost it in silence.
+- **Now** (`interior::common_normal`, `Survey::plan`): the place where one line is normal to both surfaces is solved for itself. It is one place for every pair that holds it, edges included, and a
+  pair that holds it has its inner edges solved, as under Prove. This one rule stands in place of PF9670's condition. A point solve is no proof: the answer owes `Owed::InteriorStart`, as before.
+- **PF9780, what was wrong.** Where the search takes over from the plans, all pairs are set aside with none. A small loop beside another curve then had no start, and as the answer was not empty
+  nothing asked again. Now each such pair that holds a common normal gets the starts on the ray from it and on its edges (`Survey::loop_starts`), at most 256 boxes a solve.
+  No wrong body is known: asked in the ordinary way, no pair tried lost a loop (672 rows), and the search seldom gives the answer at all. Sent through the search by a probe, 228 of 288 asks with
+  another curve lost the loop before.
+- **Measured** in Sample, all operations. Contacts on inner knot lines, 1.5e-5 to 1e-4 mm deep: 66 of 3888 rows were wrong, 44 of them silent; none is. PF9670's rods: 2880 of 2880 right, as before.
+  Rods 0.5e-5 to 1.0001e-5 deep: 864 of 1440 were right, all are. Nine pairs of other shapes, 1.5e-5 to 0.1 mm deep: all right as before, but for 96 rows of a torus and a ball, refused by name as before.
+  Shallower, 1e-6 to 1.1e-5 mm, 10,368 rows: 369 more keep their lens with no finding, and none is lost.
+- **Not changed:** a lens no deeper than the coincidence may be a touch (PF9950); two net tori 1.001e-5 and 1.1e-5 deep still lose theirs in eight rows (PF9951).
+- **Also built now:** the slot loft's shell 2 thick, open at its bottom, under Sample, at the integrated volume; the march stalled there before.
+- **Cost,** eight ordinary cuts of nets, instructions of the operation alone: two balls +1.2 %, a leaning cylinder +1.1 %, ball and rod +0.6 %, the other five within 0.1 %.
+- Tests: scx-boolean `net_lenses.rs`; scx-ssi `a_search_that_finds_one_curve_keeps_the_small_loop_beside_it`, which fails without the cure; scx-offset `shell_slot_loft.rs`. sampled: none new. retries: none.
