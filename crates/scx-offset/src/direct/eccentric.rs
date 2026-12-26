@@ -61,7 +61,6 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         _ => None,
     })?;
     let z = cylinder.frame().z().as_vec();
-    let mut x = cylinder.frame().x().as_vec();
     let zone = b.resolution().zone().mm();
     let mut sources = BTreeMap::new();
     for f in b.faces() {
@@ -102,6 +101,7 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
     }
     let mut change = false;
     let mut bands = Vec::new();
+    let mut seams = Vec::new();
     let mut start = low;
     let mut end = high;
     for (upper, station) in [(false, low), (true, high)] {
@@ -114,12 +114,6 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         let axis = c.frame().z().as_vec() * c.sense().sign();
         let origin = c.frame().origin();
         let distance = (centre - origin).cross(z).length();
-        // Use the widest generator for the periodic seams. At the
-        // opposite generator the new arc first appears. A seam there
-        // would split a vanishingly short boundary at first contact.
-        if distance > zone {
-            x = z.cross((centre - origin).cross(z)) / distance;
-        }
         let previous = (old - origin).cross(z).length();
         let plane = centre + z * station;
         let v = (plane - origin).dot(axis);
@@ -144,8 +138,9 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
         change |= (distance > zone && small + distance >= radius - zone)
             || (previous > zone && before + previous >= cylinder.radius().mm() - zone);
         let inward = if upper { -z } else { z };
+        seams.push(c.frame().x().as_vec());
         bands.push(Frustum {
-            frame: Frame::new(point, inward, x)?,
+            frame: Frame::new(point, inward, c.frame().x().as_vec())?,
             radii: [small, small + 2. * height * slope].map(Length::from_mm),
         });
         // Only the cone's narrow end trims this cap. Keep every
@@ -156,6 +151,17 @@ fn plan(b: &Brep, ids: &[FaceId], motion: Motion) -> Option<Plan> {
             start -= height * 0.5;
         }
     }
+    // The bevels stand and keep their seams. The wall takes theirs, by the
+    // rule of the ordinary replacement: the rings they share then close at
+    // one vertex, also on the way back from a cut that had turned the
+    // wall's seam. Bevels that disagree leave it its own.
+    let tol = b.resolution().xsect().mm();
+    let x = match seams[..] {
+        [x] => Some(x),
+        [x, y] => scx_local::common_ray((x, radius), (y, radius), tol).map(|r| r.0),
+        _ => None,
+    };
+    let x = x.unwrap_or_else(|| cylinder.frame().x().as_vec());
     change.then_some(Plan {
         sources,
         wall: Frame::new(centre + z * start, z, x)?,
