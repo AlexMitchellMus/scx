@@ -933,10 +933,10 @@ pub(crate) fn nets(
         }
         // one that cannot be set there leaves the closed form nothing to read a width by that is not told
         // from the face's. A width that is told is read off the edge's own two faces alone (row
-        // PF9280): with those set, any other that cannot be stays the net it is. One as wide as both its
-        // faces rests on the faces past them too (row PF9125)
+        // PF9280): with those set, any other that cannot be stays the net it is, one past the far edges of
+        // a blend as wide as both (row PF9125) among them
         let own = on_e.iter().any(|f| unset.contains(f));
-        if own || ((else_refused.is_some() || wide.both) && !unset.is_empty()) {
+        if own || (else_refused.is_some() && !unset.is_empty()) {
             planes.clear();
         } else {
             planes.retain(|(f, _)| !unset.contains(f));
