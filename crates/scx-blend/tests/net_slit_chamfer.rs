@@ -527,7 +527,7 @@ fn a_net_rim_is_chamfered_by_a_distance_and_an_angle() {
                 let want = LONG * (20.0 * HIGH - 12.0 - area);
                 holds(&got.done.body, faces, want, proofs, &name);
                 // the whole chamfer lies on the line asked, from end to end of the rim
-                let made: Vec<FaceId> = got.made.iter().map(|m| m.face()).collect();
+                let made: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
                 assert_eq!(made.len(), 1, "{name}");
                 let face = got.done.body.face(made[0]).unwrap();
                 let mut seen = [LONG, 0.0];
