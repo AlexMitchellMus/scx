@@ -7,7 +7,7 @@ use super::{
 use crate::read_nets::OwnSurfaces;
 use scx_blend::MixedPatch;
 use scx_curve::Curve;
-use scx_local::Offsetting;
+use scx_local::{LocalError, Offsetting};
 
 mod end_bevel;
 pub(super) mod mixed;
@@ -690,8 +690,8 @@ fn upright(body: &Brep, faces: &[FaceId]) -> Option<(FaceId, [FaceId; 2])> {
 }
 
 /// [`heal`] of a user's pick: the bare ends of a bevel across a round's
-/// end arc go with it and are said ([`end_bevel`]). A step inside another
-/// operation asks [`heal`] itself, which takes and says nothing more.
+/// end arc go with it and are said ([`end_bevel`]), and so do the triangles
+/// at the ends of a chord chamfer that close. A step inside another operation asks [`heal`] itself, which takes and says nothing more.
 pub(crate) fn heal_picked(
     body: &Brep,
     faces: &[FaceId],
@@ -699,7 +699,7 @@ pub(crate) fn heal_picked(
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let mut picks = faces.to_vec();
     let ends = end_bevel::include(body, &mut picks, cx.stop)?;
-    match heal(body, &picks, cx) {
+    match heal_by(body, &picks, scx_local::delete_picks_and_ends, cx) {
         Ok(done) => Ok(ends.say(done)),
         Err(OffsetError::Local(error)) => Err(OffsetError::Local(ends.name(body, error))),
         Err(error) => Err(error),
@@ -711,9 +711,21 @@ pub(crate) fn heal(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Done<scx_local::Deleted>, OffsetError> {
+    heal_by(body, faces, scx_local::delete_picks_alone, cx)
+}
+
+/// How a pick that is no upright's is deleted.
+type Delete = fn(&Brep, &[FaceId], &mut Cx<'_>) -> Result<Done<scx_local::Deleted>, LocalError>;
+
+fn heal_by(
+    body: &Brep,
+    faces: &[FaceId],
+    delete: Delete,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let Some((wall, caps)) = upright(body, faces) else {
         let faces = scx_blend::with_flat_ends(body, faces, cx).map_err(OffsetError::Local)?;
-        return scx_local::delete_picks_alone(body, &faces, cx).map_err(OffsetError::Local);
+        return delete(body, &faces, cx).map_err(OffsetError::Local);
     };
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();

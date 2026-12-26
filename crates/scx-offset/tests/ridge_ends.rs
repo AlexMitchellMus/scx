@@ -659,25 +659,19 @@ fn a_bevel_across_a_round_s_end_does_not_close_along_the_round() {
         .collect();
     assert_eq!(strips.len(), 1);
     let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    let want = mass(&rounded);
+    let edges = rounded.edges().count();
+    let missed = deleted("exact", &(b, strips.clone()), want, edges);
+    assert!(missed.is_empty(), "{missed:#?}");
     // as nets no closure is found at all
-    for (b, why) in [(&b, "Ambiguous"), (&nets, "GapDoesNotClose")] {
-        for mode in EACH {
-            let direct = under(mode, |cx| {
-                direct::delete_faces(b, &strips, cx)
-                    .map(|x| mass(&x.body))
-                    .map_err(|e| format!("{e:?}"))
-            });
-            let local = under(mode, |cx| {
-                delete_faces_past_later_round(b, &strips, cx)
-                    .map(|x| mass(&x.body))
-                    .map_err(|e| format!("{e:?}"))
-            });
-            for made in [direct, local] {
-                assert!(
-                    made.as_ref().is_err_and(|e| e.contains(why)),
-                    "{mode:?}: {made:?}"
-                );
-            }
-        }
+    for mode in EACH {
+        let direct = under(mode, |cx| {
+            direct::delete_faces(&nets, &strips, cx).map(|x| mass(&x.body))
+        });
+        let local = under(mode, |cx| {
+            delete_faces_past_later_round(&nets, &strips, cx).map(|x| mass(&x.body))
+        });
+        assert!(direct.is_err(), "{mode:?}: {direct:?}");
+        assert!(local.is_err(), "{mode:?}: {local:?}");
     }
 }

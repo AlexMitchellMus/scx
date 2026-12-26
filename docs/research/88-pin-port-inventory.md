@@ -174089,3 +174089,19 @@ The whole top of a lens rounded or chamfered by half its thickness came back wit
 - **Left as it was** (row PF10414): where the rounds that hang together with the odd one bend both ways, the corner keeps the setback fill, on main and here, without a word. An L-step's inner corner of 0.5, 0.5 and 0.3 whose odd edge ends at a corner of both bends (`t_blend_replay::a_three_two_corner_split_across_the_mixed_passes_builds`) is one; solidcore's volume there is scx's to 7e-4 mm3. On a step of its own, inner corner of 2, 2 and 0.8, the rounds add 8.7230 mm3; rolled they would add 8.3304 (a sum of two builds, the inner corner without the round at the far end plus that end alone, so no independent truth). At 0.5, 0.5 and 0.3: 0.6674 for 0.6622. It needs the mixed blend's own passes.
 - solidcore (d3f0f86edc), same rows: refuses 70 degrees with 3 and 1.5 (`CornerEdgesNotComputed`) and 45 (`NoRoom`); at 90 and 110 it builds a fill, 9.9331 mm3 for 8.9063 and 5.0269 for 3.7125.
 - Tests: scx-blend `upright_between_rims.rs`. sampled: none new. retries: none. slow-downs: none seen; two passes take the place of one pass and a fill, not timed apart.
+
+## PF9761 as built (12-26): a chord chamfer across a round comes off with its end triangles
+
+- PR #632 (voki6). A chord chamfer on the curved end of a round, on a skew prism, leaves a flat triangle at each end. Delete Face of the chamfer alone was refused, or built a body with a new edge back along a kept ruling (`EdgesOverlap`).
+- `scx_local` `delete/end_panels.rs` recognises the triangles by the chamfer's stored blend: its two section feet and the end of its spine there. Each shrinks to the point its two rails met in.
+- **Shown before anything is built, once, each triangle by itself:** both supports, carried on, cover all of it (`covers_hull`, the proof of `scx_local::covers`, shared with PF9798). Points whose hull holds each edge are read with what rounding
+  may put them off, so an arc that bows out past its ends is held whole; one left open is not shown. An edge on the support needs none where the material is convex. Round a hollow it does, so a triangle that ends on an arc of a hole's
+  wall stays. An edge or corner that records an accuracy past the zone shows nothing. The walk is charged and polled.
+- **Said, not silent:** each triangle that goes and was not picked is a `FaceUsedUp` at the point it closed in, `after` `None`. Only the public Delete Face says it.
+- **A triangle not shown so** (a hole, an edge more, a part past a support) stays, and the refusal names it and the chamfer (`DeleteUnsupported::BevelEndStays`) where the gap that failed is that chamfer's; any other keeps its own cause. No larger pick is tried.
+- Only a person's pick takes them: `delete_faces`, and the direct edit's Delete Face by `delete_picks_and_ends`. A deletion that is a step of another operation (`delete_picks_alone`, a defeature, a blend's removal) takes the faces it was given and no more, as before this row.
+- **Not where its corner goes:** where the deletion also takes a support, a face beside the triangle or one at the corner it would close in, whether picked or added, no triangle goes along and the pick is refused as before (the round and the chamfer together).
+- **`retraces`:** a new edge from a kept junction that goes back over an edge the two faces keep is refused, for any two curves, on `Curve::proved_overlap` at the zone. What is not proved is left to the full check.
+- Still refused: a chamfer beside a round along an arc, and a picked run that touches one takes no triangle at either end; copies where the chamfer or its supports are plain nets.
+- The pin (0b976da3bc) refuses the chamfer alone and names the faces to add; only its grown pick adds them.
+- Tests: scx-offset `direct/meet.rs`. sampled: none. retries: none.
