@@ -3109,7 +3109,7 @@ fn opposite(
         let same =
             told && near.iter().all(|a| in_other(a, &far)) && far.iter().all(|a| in_other(a, near));
         if !told || near.iter().chain(&far).any(net) {
-            if same || !told || !two_cuts([own, l], zone) {
+            if same || !told || !two_cuts(body, [own, l], zone) {
                 untold = Some(g);
             }
             continue;
