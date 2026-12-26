@@ -182,6 +182,12 @@ pub(super) fn trim(
         return Ok(None);
     };
     let mut budget = cx.budget();
+    // One face on each support does not make the part what they bound
+    // together. A foot flaring out under a neck and a spire on a ledge
+    // have the same faces, and an edge that turns inwards.
+    if super::end::scan(cx, &mut budget, |tick| super::end::flat::convex(b, tick))?.is_none() {
+        return Ok(None);
+    }
     let mut solid = cx
         .metered(&mut budget, |cx| {
             scx_make::cylinder(&p.wall, p.radius, p.height, cx)
