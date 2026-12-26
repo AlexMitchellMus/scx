@@ -26,7 +26,6 @@
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::loft::{Loft, Section, loft, loft_piecewise};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
