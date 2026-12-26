@@ -305,8 +305,8 @@ fn a_ball_or_a_post_grows_over_a_loose_cube() {
             let face = round(b, 3.0);
             for (form, b) in forms(b) {
                 // On nets a touch is not always settled. At radius 4, on the cube's near side,
-                // the Boolean refuses the ball's pair by name, and the check does not decide the
-                // order round the post's line; at 5, on its far side, the Boolean refuses the
+                // the Boolean refuses the ball's pair by name (its own test below), and the check does
+                // not decide the order round the post's line; at 5, on its far side, the Boolean refuses the
                 // ball's, sampled.
                 if (d == 1.0 || d == 2.0) && form == "on nets" {
                     continue;
@@ -321,6 +321,63 @@ fn a_ball_or_a_post_grows_over_a_loose_cube() {
         }
     }
     settle(&misses);
+}
+
+/// The ball on a net grown to 4, where it touches the cube's near side in one point, in both modes. The
+/// Boolean may refuse the pair by name, as it does today. A body, should one be built, is the ball and
+/// the cube, each in its place and whole: the exact volume, every corner of the cube, and nothing the
+/// check finds; what it leaves undecided at the touch is allowed.
+#[test]
+fn a_ball_on_a_net_that_comes_to_touch_a_loose_cube_is_right_or_refused() {
+    let cube = block([4.0, -0.5, -0.5], [1.0; 3]);
+    let ball = ball([0.0; 3], 3.0);
+    for (what, b, want, faces) in [
+        ("ball", with(&ball, &cube), sphere(4.0) + 1.0, 7),
+        (
+            "hollow ball",
+            with(&cut(&ball, &self::ball([0.0; 3], 1.0)), &cube),
+            sphere(4.0) - sphere(1.0) + 1.0,
+            8,
+        ),
+    ] {
+        let face = round(&b, 3.0);
+        let net = netted(&b);
+        for proofs in MODES {
+            let out = match run(proofs, |cx| grown(&net, &[face], 1.0, Join::Extend, cx)) {
+                Err(e) => {
+                    assert!(e.contains("SsiPair"), "{what} {proofs:?}: {e:.300}");
+                    continue;
+                }
+                Ok(out) => out,
+            };
+            let c = made(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+            assert!(c.list.is_empty(), "{what} {proofs:?}: {:?}", c.list);
+            let v = made(|cx| {
+                volume(
+                    &out,
+                    RelAccuracy::new(1e-11).unwrap(),
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    cx.stop,
+                )
+            })
+            .unwrap()
+            .value;
+            assert!(
+                (v - want).abs() <= 1e-7 * want,
+                "{what} {proofs:?}: {v} for {want}"
+            );
+            assert_eq!(out.faces().count(), faces, "{what} {proofs:?}");
+            for corner in 0..8_u32 {
+                let bit = |k: u32| f64::from((corner >> k) & 1);
+                let p = Point3::new(4.0 + bit(0), bit(1) - 0.5, bit(2) - 0.5);
+                assert!(
+                    out.vertices().any(|v| (v.point() - p).length() < 1e-9),
+                    "{what} {proofs:?}: the cube's corner {p:?} is gone"
+                );
+            }
+        }
+    }
 }
 
 /// The wall of a round hollow closing in over a loose ball in it, and a ball grown over a piece

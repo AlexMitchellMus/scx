@@ -1765,7 +1765,8 @@ fn arc_revolution(s: &Surface, tol: f64, promotes: bool) -> Option<ArcRevolution
     let domain = n.domain();
     let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(n));
     // the net off its revolution, the generator off its circle and the circle's plane off the axis
-    // are one distance
+    // share `tol`; these three alone. The plane's angle to the axis has its own bar below, so far
+    // along a long barrel the drift it allows is not counted here
     let (circle, _, within) = curve.as_arc_within(domain, tol - gap)?;
     let fr = circle.frame();
     let (centre, plane) = (fr.origin(), fr.z().as_vec());
