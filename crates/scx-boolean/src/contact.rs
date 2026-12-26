@@ -5204,7 +5204,9 @@ fn on_face(
                 // The line lies on this face too, so the face goes as deep into the cylinder as the
                 // line itself does (PF9413: a drill that comes through a bent plate's flange by the
                 // zone, where the flange's edge is the bend's).
-                (Surface::Cylinder(k), _) if crate::faceface::line_inside(ops, curve, &hits, k) => {
+                (Surface::Cylinder(k), _)
+                    if crate::faceface::line_inside(ops, ed, curve, &hits, k) =>
+                {
                     continue;
                 }
                 _ => {

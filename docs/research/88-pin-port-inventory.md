@@ -170913,7 +170913,7 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   cylinder stage 2 read it to be. Of a rod in a bore the wall's arc between the crossings runs beside the cap, not on it, and is dropped
   (`turned_inside`, which now reads a circle's side too).
 - **A line edge at the zone** meets a cylinder at its two crossings where each face beside it does. That was read for flat faces only (PF3258); a face that is round, or no plane, counts where the line itself goes as deep into the
-  cylinder as the zone (`faceface::line_inside`, the limit of `arc_inside`), since the line lies on that face too. A drill through a bent plate's flange by exactly the zone (PF9018) was refused `Trace` between the two rules: the
+  cylinder as the zone (`faceface::line_inside`, the limit of `arc_inside`, and as there no seam), since the line lies on that face too. A drill through a bent plate's flange by exactly the zone (PF9018) was refused `Trace` between the two rules: the
   flange crossed the drill and the edge at its bend touched it. It crosses there now, as a hair deeper, so nothing is opened and nothing is said; just under the zone the line is opened and recorded as before (`bend_drill.rs`).
 - **Table.** Leans of 4e-7 to 1e-4 in the plane of the centres and across it, 5, 30, 60 and 90 degrees, rods beside each other, rods in bores, discs round them, shanks in holes, radii equal and not, 10 depths from 0.9 to 100
   zones, at home and turned far off, union, difference and intersection in both orders, analytic and NURBS, Prove and Sample, Full check; areas and volumes from our own integral.

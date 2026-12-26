@@ -13425,6 +13425,15 @@ fn seam_inside(
     })
 }
 
+/// Whether `ed` is a seam: an edge whose only two uses are of one face.
+fn is_seam(ed: Edge<'_>) -> bool {
+    let mut beside = ed.fins().map(|f| f.face);
+    matches!(
+        (beside.next(), beside.next(), beside.next()),
+        (Some(f), Some(g), None) if f == g
+    )
+}
+
 /// Whether the stretch `t` of the circle `e` dips into the cylinder `s` as deep as the zone, or not
 /// provably less, between two ends that do not: a lens that deep is the walls' crossing (row
 /// PF9413), so the stretch runs inside the wall and not on it. Two rods leaning 5e-7 that overlap by
@@ -13453,10 +13462,7 @@ pub(crate) fn arc_inside(ops: Operands<'_>, ed: Edge<'_>, t: Extent1d, s: &Surfa
     else {
         return false;
     };
-    let mut beside = ed.fins().map(|f| f.face);
-    if let (Some(f), Some(g), None) = (beside.next(), beside.next(), beside.next())
-        && f == g
-    {
+    if is_seam(ed) {
         return false;
     }
     let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
@@ -13480,10 +13486,11 @@ pub(crate) fn arc_inside(ops: Operands<'_>, ed: Edge<'_>, t: Extent1d, s: &Surfa
 }
 
 /// Whether the line `e` goes as deep into the cylinder `k` as the zone, or not provably less, where
-/// it was read to touch it once (`hits`): [`arc_inside`]'s limit for a line.
+/// it was read to touch it once (`hits`): [`arc_inside`]'s limit for a line, and as there no seam.
 // perf: one interval distance per tangent hit of a line edge on a cylinder beside a face that is no plane.
 pub(crate) fn line_inside(
     ops: Operands<'_>,
+    ed: Edge<'_>,
     e: &Curve,
     hits: &[scx_surface::CurveSurfaceHit],
     k: &scx_surface::Cylinder,
@@ -13492,6 +13499,7 @@ pub(crate) fn line_inside(
     let zone = ops.a.resolution().zone();
     let from = ops.deep_from(zone).max(0.5 * zone.mm());
     matches!(e, Curve::Line(_))
+        && !is_seam(ed)
         && hits.iter().all(|h| match h {
             scx_surface::CurveSurfaceHit::Point {
                 t,
