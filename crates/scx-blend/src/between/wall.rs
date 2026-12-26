@@ -659,14 +659,18 @@ fn first_face(
     }
 }
 
-/// The farthest a vertex of `faces` lies from `at`.
+/// No point of `faces` lies farther from `at`: read at the corners of their boxes, since a round
+/// edge has one vertex, which may lie at `at` itself.
 fn extent(body: &Brep, faces: &[FaceId], at: Point3) -> f64 {
-    faces
-        .iter()
-        .filter_map(|&f| body.face(f))
-        .flat_map(scx_brep::Face::uses)
-        .map(|u| (u.edge().start().point() - at).length())
-        .fold(0.0, f64::max)
+    let boxes = faces.iter().map(|&f| body.face(f)?.bounding_box());
+    boxes
+        .map(|b| {
+            let (lo, hi) = b.map(|b| (b.min() - at, b.max() - at))?;
+            let far = |a: f64, b: f64| a.abs().max(b.abs());
+            Some(Vec3::new(far(lo.x, hi.x), far(lo.y, hi.y), far(lo.z, hi.z)).length())
+        })
+        .try_fold(0.0, |most: f64, far| far.map(|far| most.max(far)))
+        .unwrap_or(f64::INFINITY)
 }
 
 /// The farthest a vertex of `faces` lies along `c`'s axis from its frame's origin.
@@ -704,8 +708,8 @@ pub(super) fn faces_an_axis(body: &Brep, walls: [&Wall<'_>; 2]) -> Result<(), Be
         let Kind::Round(c) = &other.kind else {
             return Err(wall.refused());
         };
-        let along = [wall, other].map(|w| reach_along(body, w.faces, c));
-        if out.dot(c.frame().z().into()).abs() * (along[0] + along[1]) > tol {
+        let far = [wall, other].map(|w| extent(body, w.faces, c.frame().origin()));
+        if out.dot(c.frame().z().into()).abs() * (far[0] + far[1]) > tol {
             return Err(wall.refused());
         }
     }
@@ -1512,6 +1516,39 @@ mod tests {
                 let below = faces.iter().filter(|f| foot(**f) < foot(on)).count();
                 assert_eq!(below, first, "{cuts:?} at {o:?}");
             }
+        }
+    }
+
+    /// A flat side's second face, a disc whose one vertex lies where its plane is stored, on the
+    /// first face's plane: it is of that plane only where it does not lean away from there.
+    #[test]
+    fn a_disc_is_not_told_flush_by_its_one_vertex() {
+        let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for (lean, one) in [(0.0, true), (1e-3, false), (1e-6, false)] {
+            let out = Vec3::from(Vec3::new(-1.0, 0.0, lean).normalized().unwrap());
+            let along = Vec3::from(Vec3::new(lean, 0.0, 1.0).normalized().unwrap());
+            let vertex = Point3::new(25.0, 0.0, 23.0);
+            let centre = vertex - along * 8.0;
+            let frame = Frame::new(centre - out * 2.0, out, along).unwrap();
+            let [r, h] = [8.0, 2.0].map(Length::from_mm);
+            let pin = scx_make::cylinder(&frame, r, h, &mut cx).unwrap().body;
+            let cap = |f: &scx_brep::Face<'_>| {
+                kind(&pin, f.id()).is_ok_and(|(k, _)| match k {
+                    Kind::Flat { out: n, .. } => n.dot(out) > 0.5,
+                    Kind::Round(_) => false,
+                })
+            };
+            let face = pin.faces().find(cap).unwrap();
+            let start = face.uses().next().unwrap().edge().start().point();
+            assert!((start - vertex).length() < 1e-9 && face.uses().count() == 1);
+            let wall = Kind::Flat {
+                at: Point3::new(25.0, 0.0, 0.0),
+                out: Vec3::new(-1.0, 0.0, 0.0),
+            };
+            let of_cap = Kind::Flat { at: vertex, out };
+            assert_eq!(wall.holds(&pin, face.id(), &of_cap), one, "{lean}");
         }
     }
 

@@ -639,3 +639,63 @@ fn a_boss_between_two_flat_walls() {
     );
     assert!(!e.to_string().is_empty(), "{e:?}");
 }
+
+/// A flat wall that touches the boss, within eight zones apart or crossing, is refused by name;
+/// one that stands off by more is filled. Either side may be named first, and no wall is
+/// filled wrong between the two.
+#[test]
+fn a_flat_wall_that_touches_the_boss_is_refused() {
+    for r in [15.0, 3.0] {
+        for off in [-1e-3, -7e-5, 0.0, 7e-5, 1.2e-4, 3e-4, 1e-3, 1e-2] {
+            let g = (r, r + off, [4.0, 4.0]);
+            let what = format!("R {r}, {off} apart");
+            let b = stood(&pair(g, [[0.0, 30.0]; 2]));
+            let asked = one_ask(sides(&b, g), 4.0);
+            let mut turned = asked.clone();
+            turned[0].sides.reverse();
+            for asked in [asked, turned] {
+                if off > 8e-5 {
+                    built_by(&b, &asked, 30.0 * area(g), 1e-6, &what);
+                    continue;
+                }
+                let e = refused(&b, &asked, &what);
+                assert!(
+                    matches!(
+                        e,
+                        BetweenError::WallsCross | BetweenError::SharedEdge { .. }
+                    ),
+                    "{what}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The side a point is on is read from the axis and the flat wall as they are stored: far along
+/// the axis, for either side first, and refused within a zone of the plane between the rounds.
+#[test]
+fn a_point_near_the_middle_tells_the_side_beside_a_flat_wall() {
+    let g = (15.0, 25.0, [10.0, 8.0]);
+    let b = stood(&pair(g, [[0.0, 30.0]; 2]));
+    for swap in [false, true] {
+        for (y, told) in [(2e-5, true), (5e-6, false), (0.0, false)] {
+            for z in [3.0, 1e6] {
+                let mut asked = asks(&b, g);
+                for (a, y) in asked.iter_mut().zip([y, -y]) {
+                    a.near = Some(p3(20.0, y, z));
+                    if swap {
+                        a.sides.reverse();
+                    }
+                }
+                let what = format!("{y} {z} {swap}");
+                if told {
+                    let out = built_by(&b, &asked, 30.0 * area(g), 1e-9, &what);
+                    assert_eq!(out.made[0].ask(), usize::from(swap), "{what}");
+                } else {
+                    let e = refused(&b, &asked, &what);
+                    assert!(matches!(e, BetweenError::NearBoth { .. }), "{e:?}");
+                }
+            }
+        }
+    }
+}
