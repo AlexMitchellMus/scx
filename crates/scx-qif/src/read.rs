@@ -16,6 +16,7 @@ mod document;
 mod error;
 mod geometry;
 mod model;
+mod placed;
 mod requirements;
 mod results;
 mod tree;

@@ -143,17 +143,13 @@ fn a_targets_line_is_its_edge() {
             assert_eq!(m.skipped, [], "{x} {n}");
             assert_eq!(m.requirements, whole.requirements, "{x} {n}");
         }
-        for x in ["40.04", "39.96", "40.0004", "41", "-40"] {
+        for x in ["40.04", "39.96", "40.0004", "40.0001", "41", "-40"] {
             for t in [with(x, n), loose(&with(x, n))] {
                 let m = read(&t);
                 assert_eq!(m.requirements.pmi.targets.len(), 3, "{x} {n}");
                 assert_eq!(undecided(&m), [Unread::Undecided("Line")], "{x} {n}");
             }
         }
-        // As near as four decimals tell: read, and named.
-        let m = read(&with("40.0001", n));
-        assert_eq!(m.requirements, whole.requirements);
-        assert_eq!(undecided(&m), [Unread::Undecided("Line")]);
     }
 }
 
@@ -237,6 +233,75 @@ fn a_target_far_away_is_held_to_the_same_accuracy() {
         // Each alone would do.
         assert_eq!(with(0.000015, 10.00003), not, "{h}");
     }
+}
+
+/// What the digits written leave open is each number's own: a place that is another in one of them
+/// is not made the same by how few digits all have. What they do leave open is named.
+#[test]
+fn few_digits_explain_no_other_number() {
+    let with = |width: f64, from: &str, to: &str| {
+        let body = block([0.0; 3], [width, 10.0, 10.0]);
+        let own = edges(&body, |p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+        let (text, _) = on_edge(&body, own[0]);
+        let line = format!("<Line><StartPoint>{from}</StartPoint><EndPoint>{to}</EndPoint></Line>");
+        let m = read(&swap(&text, LINE, "Line", &line));
+        (m.requirements.pmi.targets.len(), undecided(&m))
+    };
+    let why = vec![Unread::Undecided("Line")];
+    for y in ["0.01", "0.0001", "-0.01"] {
+        let ends = [format!("0 {y} 0"), format!("10 {y} 0")];
+        assert_eq!(with(10.0, &ends[0], &ends[1]), (0, why.clone()), "{y}");
+    }
+    // The edge is as long as four decimals write it, and as two do.
+    assert_eq!(with(10.00004, "0 0 0", "10.0000 0 0"), (1, why.clone()));
+    assert_eq!(with(10.004, "0 0 0", "10.00 0 0"), (1, why.clone()));
+    assert_eq!(with(10.004, "0 0 0", "10.0000 0 0"), (0, why.clone()));
+    // Further than anything is read with, whatever is written.
+    assert_eq!(with(10.06, "0 0 0", "10 0 0"), (0, why));
+}
+
+/// A circle that leans has its rim off by the chord of the turn, not by its height alone, and its
+/// centre and size have the same allowance.
+#[test]
+fn a_circle_that_leans_is_measured_at_its_rim() {
+    let with = |radius: f64, centre: V, diameter: f64, degrees: f64| {
+        let up = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let pin = cylinder(&up, radius, 1.0);
+        let rim = edges(&pin, |p| p[2] == 0.0);
+        let (text, _) = on_edge(&pin, rim[0]);
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let to = circle(centre, diameter, [s, 0.0, c]);
+        target(&swap(&text, CIRCLE, "Circle", &to))
+    };
+    let not = Err(vec![Unread::Undecided("Circle")]);
+    let o = [0.0; 3];
+    for degrees in [0.0, 0.01, 179.99, 180.0] {
+        assert_eq!(with(0.06, o, 0.12, degrees), Ok(1), "{degrees}");
+    }
+    for degrees in [0.03, 55.0, 66.0, 90.0, 125.0] {
+        assert_eq!(with(0.06, o, 0.12, degrees), not, "{degrees}");
+    }
+    // The same the other way: the pin leans, and the circle says so little of its normal that its
+    // digits rule nothing out.
+    for degrees in [0.0_f64, 55.0, 66.0] {
+        let (s, c) = scx_num::fmath::sin_cos(degrees.to_radians());
+        let pin = cylinder(&frame([0.0; 3], [s, 0.0, c], [0.0, 1.0, 0.0]), 0.06, 1.0);
+        let rim = edges(&pin, |p| (p[0] * s + p[2] * c).abs() < 1e-9);
+        let (text, _) = on_edge(&pin, rim[0]);
+        let to = circle(o, 0.12, [0.0, 0.0, 1.0]);
+        let want = if degrees == 0.0 { Ok(1) } else { not.clone() };
+        assert_eq!(
+            target(&swap(&text, CIRCLE, "Circle", &to)),
+            want,
+            "{degrees}"
+        );
+    }
+    // 1.05e-5 mm of turn, 6e-6 of place and 5e-6 of size: any two of them would do.
+    let (y, d) = ([0.0, 0.000006, 0.0], 0.12001);
+    assert_eq!(with(0.06, y, d, 0.0), Ok(1));
+    assert_eq!(with(0.06, o, d, 0.01), Ok(1));
+    assert_eq!(with(0.06, y, 0.12, 0.01), Ok(1));
+    assert_eq!(with(0.06, y, d, 0.01), not);
 }
 
 /// How far a spline is from the chord of its ends, and that from the stated line, have one

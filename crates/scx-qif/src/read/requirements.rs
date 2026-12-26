@@ -9,6 +9,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::SQRT_2;
 
 use scx_brep::Entity;
 use scx_num::frame::Frame;
@@ -20,13 +21,14 @@ use scx_step::pmi::{
 };
 use scx_surface::Surface;
 
-use super::agree::{self, Fit, I3, between, judge, known, size, square, unit_known};
+use super::agree::{self, Fit, I3, Off, between, judge, known, size, square, unit_known};
 use super::covers::{self, circle, line};
 use super::document::{
-    Document, R, Unread, V3, boolean, cross, direction, identifier, may, moved, need, reference,
-    unit,
+    Document, R, Unread, V3, boolean, cross, direction, direction_digits, identifier, may, moved,
+    need, reference, unit,
 };
-use super::model::{Model, ModelBody, persistent};
+use super::model::{ACCURACY, Model, ModelBody, persistent};
+use super::placed;
 use super::tree::{At, Wrong};
 use super::units::Quantity;
 use crate::uuid::Uuid;
@@ -269,6 +271,14 @@ fn material(e: Option<At<'_, '_>>) -> R<Option<Material>> {
         Some("LEAST") => Ok(Some(Material::Least)),
         Some(other) => Err(Unread::word(other)),
     }
+}
+
+/// The unit that the value `e` names, if it does.
+fn unit_of<'t>(e: At<'t, '_>, quantity: Quantity) -> Option<&'t str> {
+    e.given(match quantity {
+        Quantity::Length => "linearUnit",
+        Quantity::Angle => "angularUnit",
+    })
 }
 
 /// The items of a feature, whatever their order.
@@ -744,12 +754,34 @@ impl<'t, 'a> Work<'_, 't, 'a> {
 
     /// The value `e` states of a requirement, in mm or radians.
     fn value(&self, e: At<'t, 'a>, quantity: Quantity) -> R<f64> {
-        let unit = match quantity {
-            Quantity::Length => e.given("linearUnit"),
-            Quantity::Angle => e.given("angularUnit"),
-        };
-        let factor = self.d.units.pmi(quantity, unit).ok_or(Unread::Unit)?;
-        super::units::scaled(e.text(), factor).ok_or(Unread::Number)
+        let factor = self.d.units.pmi(quantity, unit_of(e, quantity));
+        super::units::scaled(e.text(), factor.ok_or(Unread::Unit)?).ok_or(Unread::Number)
+    }
+
+    /// How the limits `max` and `min` of a size compare: as they are written in one unit, and in
+    /// two as far as their conversion settles it.
+    ///
+    /// # Errors
+    ///
+    /// Where it does not: which of the two is the larger the reader cannot say.
+    fn order(&self, max: At<'t, 'a>, min: At<'t, 'a>, quantity: Quantity) -> R<Ordering> {
+        let units = [max, min].map(|e| unit_of(e, quantity));
+        let own = units.map(|u| self.d.units.pmi(quantity, u));
+        let one = units[0] == units[1] || matches!(own, [Some(a), Some(b)] if a.is(b));
+        if one && let Some(order) = super::units::order(max.text(), min.text()) {
+            return Ok(order);
+        }
+        let (max, min) = (self.value(max, quantity)?, self.value(min, quantity)?);
+        let less = known(max) - known(min);
+        if less.lo > 0.0 {
+            Ok(Ordering::Greater)
+        } else if less.hi < 0.0 {
+            Ok(Ordering::Less)
+        } else if (max, min) == (0.0, 0.0) {
+            Ok(Ordering::Equal)
+        } else {
+            Err(Unread::Undecided("Tolerance"))
+        }
     }
 
     fn dimension(
@@ -794,25 +826,18 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let (upper, lower) = (self.value(max, quantity)?, self.value(min, quantity)?);
             let of_size = boolean(need(t, "DefinedAsLimit")?.text())?;
             // As they are stated: less the size, two that differ may round to the same.
-            let unit = |e: At<'t, 'a>| match quantity {
-                Quantity::Length => e.given("linearUnit"),
-                Quantity::Angle => e.given("angularUnit"),
-            };
-            let written = (unit(max) == unit(min))
-                .then(|| super::units::order(max.text(), min.text()))
-                .flatten();
-            let less = known(upper) - known(lower);
-            if written.map_or(less.hi < 0.0, Ordering::is_lt) {
+            if self.order(max, min, quantity)?.is_lt() {
                 return Err(Unread::Number);
             }
-            // In two units, by less than their conversion rounds.
-            if written.is_none() && less.lo < 0.0 && (upper, lower) != (0.0, 0.0) {
-                self.name(n, "Tolerance", Unread::Undecided("Tolerance"));
-            }
             let from = if of_size { value } else { 0.0 };
+            let off = [upper, lower].map(|x| known(x) - known(from));
             let (upper, lower) = (upper - from, lower - from);
             if !(upper.is_finite() && lower.is_finite()) {
                 return Err(Unread::Number);
+            }
+            // Two large numbers may have no digit left of what they are apart.
+            if of_size && off.iter().any(|x| x.hi - x.lo > 2.0 * ACCURACY) {
+                return Err(Unread::Undecided("Tolerance"));
             }
             Some(Limits::Deviations { upper, lower })
         } else if let Some(f) = fit {
@@ -1155,23 +1180,46 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let f = feature.ok_or(Unread::Missing("FeatureNominalId"))?;
             direction(need(f, "Normal")?)
         };
-        // Another normal than the plane's it lies on is another target.
-        let on_plane = |n: V3| -> R<V3> {
-            match feature.map(|f| may(f, "Normal")).transpose()?.flatten() {
-                Some(own) if !agree::along(unit_known(direction(own)?), unit_known(n)) => {
-                    Err(Unread::Undecided("Normal"))
-                }
-                _ => Ok(n),
+        // Another normal than the plane's it lies on is another target: as a direction, and by what
+        // that moves the farthest point of the shape, at the distance `reach` from its middle.
+        let on_plane = |n: V3, digits: f64, reach: f64| -> R<Fit> {
+            let Some(e) = feature.map(|f| may(f, "Normal")).transpose()?.flatten() else {
+                return Ok(Fit::Same);
+            };
+            let own = direction(e)?;
+            let off = Off::turn(n, own, digits + direction_digits(e)?) * reach;
+            let fit = judge(off, ACCURACY);
+            if fit == Fit::Not || !agree::along(unit_known(own), unit_known(n)) {
+                return Err(Unread::Undecided("Normal"));
             }
+            Ok(fit)
         };
-        let round = |d: &Document<'t, 'a>| -> R<(V3, f64, V3)> {
+        let round = |d: &Document<'t, 'a>| -> R<(V3, f64, V3, Fit)> {
             let (c, diameter, n) = circle(d, z)?;
-            Ok((c, diameter, on_plane(n)?))
+            let digits = direction_digits(need(need(z, "Circle")?, "Normal")?)?;
+            Ok((c, diameter, n, on_plane(n, digits, 0.5 * diameter)?))
         };
-        let (shape, origin, n, x) = match z.name() {
+        let frame = |origin: V3, n: V3, x: Option<V3>| -> R<Frame> {
+            let vec = |v: V3| Vec3::new(v[0], v[1], v[2]);
+            // Where nothing says the length direction, any one across the normal.
+            let x = x.unwrap_or_else(|| {
+                if n[0].abs() < 0.9 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                }
+            });
+            Frame::new(Point3::new(origin[0], origin[1], origin[2]), vec(n), vec(x))
+                .ok_or(Unread::Degenerate)
+        };
+        // The shape, its frame, how that is what is written, and how its normal is the plane's.
+        let (shape, at, name, fit, normal) = match z.name() {
             "FeatureZonePoint" => {
                 let p = self.d.point(need(z, "Point")?)?;
-                (TargetShape::Point, p, normal()?, None)
+                let n = normal()?;
+                let at = frame(p, n, None)?;
+                let fit = placed::round(&at, p, n, 0.0);
+                (TargetShape::Point, at, "Point", fit, Fit::Same)
             }
             "FeatureZoneCurveLine" => {
                 let [a, b] = line(self.d, z)?;
@@ -1183,47 +1231,62 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 // a line that is not would be turned into it at its old length.
                 let n = normal()?;
                 let across = agree::dot(unit_known(n), between(b, a));
-                match judge(across, 1e-9 * length, 0.0) {
-                    Fit::Same => {}
-                    Fit::Open => self.d.note(z, "Line", Unread::Undecided("Line")),
-                    Fit::Not => return Err(Unread::Undecided("Line")),
-                }
-                (TargetShape::Line { length }, middle, n, Some(x))
+                let at = frame(middle, n, Some(x))?;
+                let fit =
+                    judge(Off::sure(across), 1e-9 * length).max(placed::line(&at, [a, b], length));
+                (TargetShape::Line { length }, at, "Line", fit, Fit::Same)
             }
             "FeatureZoneAreaCircular" => {
-                let (c, diameter, n) = round(self.d)?;
-                (TargetShape::Circle { diameter }, c, n, None)
+                let (c, diameter, n, own) = round(self.d)?;
+                let at = frame(c, n, None)?;
+                let fit = placed::round(&at, c, n, 0.5 * diameter);
+                (TargetShape::Circle { diameter }, at, "Circle", fit, own)
             }
             "FeatureZoneCurveCircular" => {
-                let (c, diameter, n) = round(self.d)?;
-                (TargetShape::CircularCurve { diameter }, c, n, None)
+                let (c, diameter, n, own) = round(self.d)?;
+                let at = frame(c, n, None)?;
+                let fit = placed::round(&at, c, n, 0.5 * diameter);
+                (
+                    TargetShape::CircularCurve { diameter },
+                    at,
+                    "Circle",
+                    fit,
+                    own,
+                )
             }
             "FeatureZoneAreaRectangular" => {
                 let r = need(z, "Rectangle")?;
                 let (length, width) = (self.d.size(r, "Length")?, self.d.size(r, "Width")?);
-                let x = direction(need(r, "LengthDirection")?)?;
-                let y = direction(need(r, "WidthDirection")?)?;
+                let (along, across) = (need(r, "LengthDirection")?, need(r, "WidthDirection")?);
+                let (x, y) = (direction(along)?, direction(across)?);
                 if !square(x, y) {
                     return Err(Unread::Undecided("WidthDirection"));
                 }
                 let corner = self.d.point(need(r, "CornerPoint")?)?;
                 let middle = moved(moved(corner, x, 0.5 * length), y, 0.5 * width);
-                let n = on_plane(unit(cross(x, y)).ok_or(Unread::Degenerate)?)?;
-                (TargetShape::Rectangle { length, width }, middle, n, Some(x))
+                let n = unit(cross(x, y)).ok_or(Unread::Degenerate)?;
+                // Each number of the product has two of the other direction's in it.
+                let digits = SQRT_2 * (direction_digits(along)? + direction_digits(across)?);
+                let own = on_plane(n, digits, 0.5 * scx_num::fmath::hypot(length, width))?;
+                let at = frame(middle, n, Some(x))?;
+                let fit = placed::rectangle(&at, corner, [x, y], [length, width]);
+                (
+                    TargetShape::Rectangle { length, width },
+                    at,
+                    "Rectangle",
+                    fit,
+                    own,
+                )
             }
             _ => return Err(Unread::kind_of(z)),
         };
-        let vec = |v: V3| Vec3::new(v[0], v[1], v[2]);
-        // Where nothing says the length direction, any one across the normal.
-        let x = x.unwrap_or_else(|| {
-            if n[0].abs() < 0.9 {
-                [1.0, 0.0, 0.0]
-            } else {
-                [0.0, 1.0, 0.0]
+        for (name, fit) in [(name, fit), ("Normal", normal)] {
+            match fit {
+                Fit::Same => {}
+                Fit::Open => self.d.note(z, name, Unread::Undecided(name)),
+                Fit::Not => return Err(Unread::Undecided(name)),
             }
-        });
-        let at = Frame::new(Point3::new(origin[0], origin[1], origin[2]), vec(n), vec(x))
-            .ok_or(Unread::Degenerate)?;
+        }
         Ok(TargetKind::Placed {
             shape,
             at,

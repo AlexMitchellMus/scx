@@ -305,16 +305,15 @@ pub(super) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// How far the direction `e` states may be from the one it was rounded from, by the digits
-/// written: the sine of the angle.
+/// How far each number of the unit vector along the direction `e` states may be from the one it was
+/// rounded from, by the digits written.
 pub(super) fn direction_digits(e: At<'_, '_>) -> R<f64> {
     let v = triple(e, exact)?;
     let mut finest = f64::INFINITY;
     for t in e.text().split_ascii_whitespace() {
         finest = finest.min(half_unit(t, Factor::ONE).ok_or(Unread::Number)?);
     }
-    // Each of three may be off by it.
-    Ok((3.0 / dot(v, v)).sqrt() * finest)
+    Ok(finest / dot(v, v).sqrt())
 }
 
 fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {

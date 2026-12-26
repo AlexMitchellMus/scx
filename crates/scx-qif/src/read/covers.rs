@@ -19,9 +19,9 @@ use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, round_down};
 use scx_num::vector3d::Point3;
 
-use super::agree::{Fit, between, cross, dot, judge, known, size, unit_known, within};
+use super::agree::{Fit, Off, between, dot, judge, known, moved, within};
 use super::document::{
-    Document, R, Unread, V3, cross as flat_cross, direction, direction_digits, dot as flat_dot,
+    Document, R, Unread, V3, cross, direction, direction_digits, dot as flat_dot,
     moved as flat_moved, need, unit,
 };
 use super::model::MAX_ACCURACY;
@@ -66,13 +66,12 @@ pub(super) fn fit<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>, edges: &[On<'_>])
             let e = need(z, "Circle")?;
             let digits = finest(d, e, ["CenterPoint", "Diameter"])?;
             let (centre, diameter, normal) = circle(d, z)?;
-            let radius = 0.5 * diameter;
-            let turned = radius * direction_digits(need(e, "Normal")?)?;
             let round = Round {
                 centre,
-                radius,
+                radius: 0.5 * diameter,
                 normal,
             };
+            let turned = direction_digits(need(e, "Normal")?)?;
             ("Circle", round.on([digits, turned], edges))
         }
         _ => return Err(Unread::kind_of(z)),
@@ -83,20 +82,11 @@ pub(super) fn fit<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>, edges: &[On<'_>])
     }
 }
 
-/// How far a place may be from the one it was rounded from, mm: its numbers are as fine as the
-/// finest of them, for `40` beside `40.04` is no number of two digits. Three may each be off.
+/// How far each number of a place may be from the one it was rounded from, mm: they are as fine as
+/// the finest of them, for `40` beside `40.04` is no number of two digits.
 fn finest<'t, 'a>(d: &Document<'t, 'a>, e: At<'t, 'a>, places: [&'static str; 2]) -> R<f64> {
     let [a, b] = places;
-    Ok(3.0 * d.half_unit(need(e, a)?)?.min(d.half_unit(need(e, b)?)?))
-}
-
-/// The greater of two numbers.
-fn greater(a: Ivl, b: Ivl) -> Ivl {
-    Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
-}
-
-fn magnitude(x: Ivl) -> Ivl {
-    Ivl::new(x.mig(), x.mag())
+    Ok(d.half_unit(need(e, a)?)?.min(d.half_unit(need(e, b)?)?))
 }
 
 const fn place(p: Point3) -> V3 {
@@ -116,7 +106,7 @@ struct Span {
 fn in_a_row(spans: &[Span]) -> Fit {
     let pairs = spans.iter().zip(spans.iter().skip(1));
     pairs
-        .map(|(a, b)| judge(b.from - a.to, a.allowed + b.allowed, 0.0))
+        .map(|(a, b)| judge(Off::sure(b.from - a.to), a.allowed + b.allowed))
         .max()
         .unwrap_or(Fit::Same)
 }
@@ -128,14 +118,18 @@ fn allowance(edge: Edge<'_>, zone: f64) -> f64 {
     own(edge.accuracy()) + own(edge.start().accuracy()).max(own(edge.end().accuracy()))
 }
 
-/// How the line from `a` to `b`, whose places may be `digits` off by what is written, is all of
+/// How the line from `a` to `b`, whose numbers may be `digits` off by what is written, is all of
 /// `edges`; `None` where one of them is no line.
 fn on_line([a, b]: [V3; 2], digits: f64, edges: &[On<'_>]) -> Option<Fit> {
     let ab = between(b, a);
-    let length = size(ab);
+    let way = unit(ab.map(Ivl::mid))?;
+    let length = dot(ab, ab).sqrt();
     let along = |p: V3| dot(between(p, a), ab) / length;
     // How far a place is from the whole line.
-    let off = |p: V3| size(cross(between(p, a), ab)) / length;
+    let off = |p: V3| {
+        let less = Ivl::from(-1.0) * along(p) / length;
+        Off::aside(moved(between(p, a), ab, less), way, digits)
+    };
     let mut fit = Fit::Same;
     let mut spans = Vec::with_capacity(edges.len());
     // The places at either end so far, by where along the line they are.
@@ -147,19 +141,24 @@ fn on_line([a, b]: [V3; 2], digits: f64, edges: &[On<'_>]) -> Option<Fit> {
         };
         let allowed = allowance(*edge, *zone);
         let ends = [edge.start().point(), edge.end().point()].map(place);
-        let mut far = greater(off(ends[0]), off(ends[1]));
+        fit = fit.max(judge(off(ends[0]), allowed));
+        fit = fit.max(judge(off(ends[1]), allowed));
         match curve {
             Curve::Line(_) => {}
             // A spline is as straight as its control points, which lie about the chord of its
             // ends: how far it is from that and that from the line have one allowance together.
+            // The digits of the line can move it, but not straighten the spline.
             Curve::Nurbs(_) => {
-                for t in [interval.min(), interval.max()] {
-                    far = greater(far, off(place(curve.point(t))));
+                let [mut most, mut least] = [0.0_f64; 2];
+                for p in [interval.min(), interval.max()].map(|t| place(curve.point(t))) {
+                    let far = off(p);
+                    fit = fit.max(judge(far, allowed));
+                    (most, least) = (most.max(far.most()), least.max(far.least()));
                 }
                 let straight = |by: f64| by >= 0.0 && curve.line_within(*interval, by).is_some();
-                if !straight(round_down(allowed - far.hi)) {
-                    let open = allowed + digits - far.lo.max(0.0);
-                    if !straight(open.min(MAX_ACCURACY - far.hi)) {
+                let cap = MAX_ACCURACY - most;
+                if !straight(round_down((allowed - most).min(cap))) {
+                    if !straight(round_down((allowed - least).min(cap))) {
                         return None;
                     }
                     fit = fit.max(Fit::Open);
@@ -168,7 +167,6 @@ fn on_line([a, b]: [V3; 2], digits: f64, edges: &[On<'_>]) -> Option<Fit> {
             // An arc is no line, whatever its ends.
             _ => return None,
         }
-        fit = fit.max(judge(far, allowed, digits));
         let mut at = ends.map(|p| (along(p), p, allowed));
         if at[0].0.mid() > at[1].0.mid() {
             at.reverse();
@@ -187,7 +185,7 @@ fn on_line([a, b]: [V3; 2], digits: f64, edges: &[On<'_>]) -> Option<Fit> {
     }
     spans.sort_by(|a, b| a.from.mid().total_cmp(&b.from.mid()));
     for (end, own) in [(first?, a), (last?, b)] {
-        fit = fit.max(judge(size(between(end.1, own)), end.2, digits));
+        fit = fit.max(judge(Off::place(between(end.1, own), digits), end.2));
     }
     Some(fit.max(in_a_row(&spans)))
 }
@@ -200,10 +198,11 @@ struct Round {
 }
 
 impl Round {
-    /// How it is all of `edges`, whose places and normal may each be off by what is written; `None` where
-    /// one of them is no circle. Nothing here proves a spline to be one.
+    /// How it is all of `edges`, where the numbers of its centre and diameter may be `places` off by
+    /// what is written, and those of its normal `turned`; `None` where one of them is no circle.
+    /// Nothing here proves a spline to be one.
     fn on(&self, [places, turned]: [f64; 2], edges: &[On<'_>]) -> Option<Fit> {
-        let (radius, normal) = (known(self.radius), unit_known(self.normal));
+        let radius = known(self.radius);
         let mut fit = Fit::Same;
         let mut spans: Vec<Span> = Vec::with_capacity(edges.len());
         // Where the first edge starts, about the centre: the others are counted from there.
@@ -221,15 +220,12 @@ impl Round {
             let allowed = allowance(*edge, *zone);
             let z = c.frame().z();
             let z = [z.x, z.y, z.z];
-            // No point of the one is farther from the other than the two together. How few digits
-            // a place has says nothing of the normal.
-            let apart = size(between(place(c.frame().origin()), self.centre))
-                + magnitude(known(c.radius().mm()) - radius);
-            let tilt = radius * size(cross(unit_known(z), normal));
-            fit = fit
-                .max(judge(apart, allowed, places))
-                .max(judge(tilt, allowed, turned))
-                .max(judge(apart + tilt, allowed, places + turned));
+            // No point of the one is farther from the other than these three together: the last is
+            // how far its turn moves the rim, by the chord.
+            let off = Off::place(between(place(c.frame().origin()), self.centre), places)
+                + Off::number(known(c.radius().mm()) - radius, 0.5 * places)
+                + Off::turn(self.normal, z, turned) * self.radius;
+            fit = fit.max(judge(off, allowed));
             let forward = (flat_dot(z, self.normal) > 0.0) == (c.sense() == Sense::Forward);
             let first = if forward { edge.start() } else { edge.end() };
             let first = between(place(first.point()), self.centre);
@@ -237,7 +233,7 @@ impl Round {
             // How far off along the circle the two places at most put it.
             let wide: f64 = first.iter().map(|x| x.hi - x.lo).sum();
             let from = if let Some(x) = start {
-                let y = flat_cross(self.normal, x);
+                let y = cross(self.normal, x);
                 fmath::atan2(flat_dot(v, y), flat_dot(v, x)).rem_euclid(TAU) * self.radius
             } else {
                 let flat = flat_dot(v, self.normal);
@@ -265,7 +261,10 @@ impl Round {
         } else {
             (last.to - first.from - round, last.allowed + first.allowed)
         };
-        Some(fit.max(judge(gap, allowed, 0.0)).max(in_a_row(&spans)))
+        Some(
+            fit.max(judge(Off::sure(gap), allowed))
+                .max(in_a_row(&spans)),
+        )
     }
 }
 

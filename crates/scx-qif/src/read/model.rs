@@ -36,7 +36,7 @@ use scx_p21::{P21Error, Writer};
 use scx_step::{Built, ClosedModels, ImportWarning, StepError};
 
 use super::ReadOptions;
-use super::agree::{Fit, judge, known};
+use super::agree::{Fit, Off, judge, known};
 use super::document::{
     Document, NotRead, R, Unread, flag, identifier, may, moved, need, reference,
 };
@@ -49,7 +49,7 @@ use crate::uuid::Uuid;
 use crate::write::{EntityId, Identified, PERSISTENT_ID, Requirements};
 
 /// The accuracy the bodies are stated with (mm) where the document gives no larger tolerance.
-const ACCURACY: f64 = 1e-5;
+pub(super) const ACCURACY: f64 = 1e-5;
 /// The largest a document's tolerances make it.
 pub(super) const MAX_ACCURACY: f64 = 0.05;
 
@@ -133,6 +133,12 @@ pub struct ModelBody {
 /// cannot be compared, as a circle with a spline, is named and the target is not read. Where only
 /// the digits written or the rounding of doubles leave open whether it is, by no more than
 /// 0.05 mm, the target is read and that is named; so it is for the sweep of a ball without loops.
+/// The digits of one number explain nothing about another: 0.01 is not 0 written to two decimals.
+///
+/// A target with a place of its own is read as a frame and sizes, whose ends, corners or centre
+/// are where the document has them to 1e-5 mm; one that no frame of doubles holds is named and not
+/// read. Two limits of a size are read where the greater is the greater as they are written, or in
+/// two units where the conversion settles it.
 ///
 /// Other sets of the document, such as `AssemblySet`, `ComponentSet`, `PointCloudSet` or
 /// `ViewSet`, are in [`Model::passed_over`].
@@ -882,7 +888,7 @@ fn whole<'t, 'a>(d: &mut Document<'t, 'a>, sweep: At<'t, 'a>, radius: f64) -> R<
         // Two are rounded.
         (turn - known(TAU), 2.0 * digits),
     ];
-    let each = off.map(|(off, digits)| judge(off * known(radius), ACCURACY, digits * radius));
+    let each = off.map(|(off, digits)| judge(Off::number(off, digits) * radius, ACCURACY));
     match each.into_iter().max() {
         Some(fit) if fit < Fit::Not => Ok(fit),
         _ => Err(Unread::Undecided("LoopIds")),

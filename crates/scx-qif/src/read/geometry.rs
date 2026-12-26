@@ -11,8 +11,9 @@ use scx_p21::part42::geom::{
     SurfaceForm, Vector,
 };
 
-use super::agree::square;
+use super::agree::{Fit, Off, dot, judge, square, unit_known};
 use super::document::{Document, R, Unread, V3, cross, direction, flag, may, moved, need, unit};
+use super::model::ACCURACY;
 use super::tree::At;
 
 /// The highest order of a spline read.
@@ -79,10 +80,11 @@ pub(super) fn curve<'t, 'a>(d: &mut Document<'t, 'a>, e: At<'t, 'a>) -> R<Curve>
             let mut position = conic(d)?;
             // The build would turn an axis that is not in the curve's plane into it, which makes
             // another ellipse. Of a circle, or a surface about its axis, it only moves the start.
-            if let (Some(z), Some(x)) = (position.axis, position.ref_direction)
-                && !square(z, x)
-            {
-                return Err(Unread::Undecided("DirBeg"));
+            if let (Some(z), Some(x)) = (position.axis, position.ref_direction) {
+                let moved = Off::sure(dot(unit_known(z), unit_known(x))) * a.max(b);
+                if !square(z, x) || judge(moved, ACCURACY) != Fit::Same {
+                    return Err(Unread::Undecided("DirBeg"));
+                }
             }
             if a < b {
                 // The longer axis first, a quarter turn on: the same curve the same way round.

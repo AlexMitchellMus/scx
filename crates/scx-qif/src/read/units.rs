@@ -20,6 +20,7 @@
 //! `mil` is in [`LENGTHS`] alone, the thousandth of an inch. The angular mil has several sizes, so
 //! an angle in a unit of that name is not read, with a conversion or without.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use super::error::Malformed;
@@ -102,6 +103,11 @@ pub(crate) struct Factor {
 }
 
 impl Factor {
+    /// Whether this and `other` are the same unit for certain.
+    pub fn is(self, other: Self) -> bool {
+        self.same && other.same
+    }
+
     /// Of a number without a unit.
     pub const ONE: Self = Self {
         by: 1.0,
@@ -371,9 +377,31 @@ pub(crate) fn difference(a: &str, b: &str, factor: Factor) -> Option<f64> {
     Some(less * factor.by)
 }
 
-/// How the numbers `a` and `b` compare as they are written; `None` for more digits than fit.
-pub(crate) fn order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
-    aligned(a, b).map(|(a, b, _)| a.cmp(&b))
+/// How the numbers `a` and `b` compare as they are written, however many digits they have; `None`
+/// for a power of ten that is no number of 64 bits.
+pub(crate) fn order(a: &str, b: &str) -> Option<Ordering> {
+    // Below 0, the power of ten of the first digit, and the digits from there without the zeros
+    // they end with, which compare as they would filled up with those.
+    let parts = |text: &str| {
+        let below = text.starts_with('-');
+        let (digits, last) = decimal(text.trim_start_matches('-'))?;
+        let first = last.checked_add(i64::try_from(digits.len()).ok()?)?;
+        Some((below, first, digits.trim_end_matches('0').to_owned()))
+    };
+    let sign = |text: &str| match (is_zero(text), text.starts_with('-')) {
+        (true, _) => 0,
+        (false, false) => 1,
+        (false, true) => -1,
+    };
+    match sign(a).cmp(&sign(b)) {
+        Ordering::Equal if is_zero(a) => Some(Ordering::Equal),
+        Ordering::Equal => {
+            let ((below, i, x), (_, k, y)) = (parts(a)?, parts(b)?);
+            let size = i.cmp(&k).then_with(|| x.cmp(&y));
+            Some(if below { size.reverse() } else { size })
+        }
+        other => Some(other),
+    }
 }
 
 /// Half a unit of the last digit of the number `text`, in mm or radians: how far the number it
@@ -499,6 +527,33 @@ mod tests {
             Some((PI / 180.0, false))
         );
         assert_eq!(same(ANGLES[2].1, Quantity::Angle), Some((2.0 * PI, false)));
+    }
+
+    /// However the two are spelt, and whatever a double makes of them.
+    #[test]
+    fn numbers_compare_as_they_are_written() {
+        let zeros = "0".repeat(60);
+        for (a, b, want) in [
+            ("0.1", "0.10000000000000001", Ordering::Less),
+            (
+                "0.1",
+                &format!("0.10000000000000001{zeros}"),
+                Ordering::Less,
+            ),
+            ("0.1", &format!("0.1{zeros}"), Ordering::Equal),
+            ("0.1", &format!("0.1{zeros}1"), Ordering::Less),
+            (&format!("{zeros}9.5"), "10", Ordering::Less),
+            ("1e2", "+100.0", Ordering::Equal),
+            ("-0.1", "-0.10000000000000001", Ordering::Greater),
+            ("-3", "2", Ordering::Less),
+            ("-0.0", "0e5", Ordering::Equal),
+            ("-0", "1e-300", Ordering::Less),
+            ("0", "-1e-300", Ordering::Greater),
+            ("12e-1", "1.21", Ordering::Less),
+        ] {
+            assert_eq!(order(a, b), Some(want), "{a} {b}");
+            assert_eq!(order(b, a), Some(want.reverse()), "{b} {a}");
+        }
     }
 
     /// What is not 0 does not become 0, and a 0 stays one.

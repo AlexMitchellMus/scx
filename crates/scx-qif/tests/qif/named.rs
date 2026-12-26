@@ -339,6 +339,25 @@ fn limits_are_compared_before_the_size_is_taken_off() {
         ("8", false, "0.10000000000000002", "0.1"),
         // One double, and still the wrong way round.
         ("8", false, "0.10000000000000001", "0.1"),
+        // More digits than 128 bits hold.
+        (
+            "8",
+            false,
+            "0.10000000000000002000000000000000000000000",
+            "0.1",
+        ),
+        (
+            "8",
+            false,
+            "0.10000000000000001000000000000000000000000",
+            "0.1",
+        ),
+        (
+            "8",
+            false,
+            "-0.1",
+            "-0.1000000000000000000000000000000000000001",
+        ),
         ("8", true, "7", "6"),
         ("8", false, "7", "6"),
         // No deviation from the size that is a number.
@@ -356,6 +375,18 @@ fn limits_are_compared_before_the_size_is_taken_off() {
         (false, "-0.5", "0.25", [-0.5, 0.25]),
         (false, "0.25", "0.25", [0.25, 0.25]),
         (false, "0.1", "0.10000000000000001", [0.1, 0.1]),
+        (
+            false,
+            "0.1",
+            "0.1000000000000000000000000000000000000001",
+            [0.1, 0.1],
+        ),
+        (
+            false,
+            "0.1000000000000000000000000000000000000000",
+            "0.1",
+            [0.1, 0.1],
+        ),
     ] {
         let m = read_with("8", of_size, lower, upper);
         assert_eq!(m.skipped, []);
@@ -363,6 +394,131 @@ fn limits_are_compared_before_the_size_is_taken_off() {
         let limits = m.requirements.pmi.dimensions[0].limits.clone();
         assert_eq!(limits, Some(Limits::Deviations { upper, lower }));
     }
+    // Two sizes of which doubles do not hold what they are apart.
+    let m = read_with("1e12", true, "1000000000000.01", "1000000000000.02");
+    let why = Unread::Undecided("Tolerance");
+    assert!(names(&m, "DiameterCharacteristicNominal", &why));
+    assert_eq!(records(&m), all - 1);
+}
+
+/// Of two units the conversion says which limit is the larger, or nobody does: then there is none.
+#[test]
+fn limits_in_two_units_are_in_order_or_not_read() {
+    let inch = "<OtherUnits n=\"1\"><LinearUnit><SIUnitName>meter</SIUnitName>\
+                <UnitName>inch</UnitName><UnitConversion><Factor>0.0254</Factor>\
+                </UnitConversion></LinearUnit></OtherUnits></FileUnits>";
+    let text = plate().replacen("</FileUnits>", inch, 1);
+    let all = records(&read(&text));
+    let own = "<DiameterCharacteristicDefinition ";
+    let with = |min: &str, max: &str| {
+        let t = put(&text, own, "<MaxValue>0.05<", &format!("<MaxValue{max}<"));
+        read(&put(
+            &t,
+            own,
+            "<MinValue>-0.02<",
+            &format!("<MinValue{min}<"),
+        ))
+    };
+    const INCH: &str = " linearUnit=\"inch\">";
+    const MM: &str = " linearUnit=\"mm\">";
+    for (min, max) in [
+        (format!("{INCH}0.001"), ">0.0255".to_owned()),
+        (">0.0253".to_owned(), format!("{INCH}0.001")),
+        (format!("{INCH}0"), ">0".to_owned()),
+        // The same unit, named or not.
+        (format!("{MM}0.1"), ">0.1".to_owned()),
+    ] {
+        let m = with(&min, &max);
+        assert_eq!(
+            (records(&m), m.skipped.as_slice()),
+            (all, &[][..]),
+            "{min} {max}"
+        );
+    }
+    let undecided = Unread::Undecided("Tolerance");
+    for (min, max, why) in [
+        (
+            format!("{INCH}0.001"),
+            ">0.0253".to_owned(),
+            &Unread::Number,
+        ),
+        (format!("{INCH}0.001"), ">0.0254".to_owned(), &undecided),
+        (
+            ">0.02540000000000000001".to_owned(),
+            format!("{INCH}0.001"),
+            &undecided,
+        ),
+        (
+            format!("{MM}0.10000000000000001"),
+            ">0.1".to_owned(),
+            &Unread::Number,
+        ),
+    ] {
+        let m = with(&min, &max);
+        assert_eq!(records(&m), all - 1, "{min} {max}");
+        assert!(
+            names(&m, "DiameterCharacteristicNominal", why),
+            "{min} {max}"
+        );
+    }
+}
+
+/// A placed target is held against its own ends and corners once it is a frame, in mm however
+/// large it is and however far away.
+#[test]
+fn a_placed_target_ends_where_it_is_written() {
+    let text = plate();
+    // The first or second target with other elements in its zone; whether it is read, and what is
+    // said of it.
+    let with = |zone: &str, id: &str, all: &[(&str, &str)]| {
+        let mut t = text.clone();
+        for (name, to) in all {
+            let k = t.find(zone).unwrap();
+            let from = k + t[k..].find(&format!("<{name}>")).unwrap() + name.len() + 2;
+            let until = from + t[from..].find("</").unwrap();
+            t.replace_range(from..until, to);
+        }
+        let m = read(&t);
+        let why: Vec<_> = m.skipped.iter().map(|s| s.why.clone()).collect();
+        (targets(&m).contains(&id), why)
+    };
+    let line = |a: &str, b: &str| {
+        let ends = [("StartPoint", a), ("EndPoint", b)];
+        with("<FeatureZoneCurveLine ", "1", &ends)
+    };
+    let not = |name| (false, vec![Unread::Undecided(name)]);
+    let whole = (true, vec![]);
+    assert_eq!(line("10 17 0", "10 200000017 0"), whole);
+    assert_eq!(line("10 17 0", "10 200000017 0.16"), not("Line"));
+    assert_eq!(line("10 17 0", "10 200000017 0.00004"), not("Line"));
+    assert_eq!(line("536870912 17 0", "536870912 23.25 0"), whole);
+    // Doubles there are 0.25 apart.
+    let far = "1125899906842624";
+    let end = format!("10 {far}");
+    let to = "10 1125899906842625.25 0";
+    assert_eq!(line(&format!("{end} 0"), to), not("Line"));
+
+    let corner = |of: &[(&str, &str)]| with("<FeatureZoneAreaRectangular ", "2", of);
+    assert_eq!(corner(&[("Length", "200000000")]), whole);
+    assert_eq!(corner(&[("CornerPoint", "536870912 5 0")]), whole);
+    let far = format!("{far} 5 0");
+    let far = [("CornerPoint", far.as_str()), ("Length", "1.25")];
+    assert_eq!(corner(&far), not("Rectangle"));
+    // As square as directions have to be, and 0.09 mm off at the end of this length.
+    let lean = [
+        ("Width", "200000000"),
+        ("LengthDirection", "0 1 0"),
+        ("WidthDirection", "1 0.0000000009 0"),
+    ];
+    assert_eq!(corner(&lean[1..]), whole);
+    assert_eq!(corner(&lean), not("Rectangle"));
+    // A normal that is the plane's as directions go, and 0.09 mm off at the corners.
+    let lean = [
+        ("Length", "200000000"),
+        ("LengthDirection", "0 1 0.0000000009"),
+    ];
+    assert_eq!(corner(&lean[1..]), whole);
+    assert_eq!(corner(&lean), not("Normal"));
 }
 
 /// What else of a requirement was read as something it does not say, or left out without a word:
