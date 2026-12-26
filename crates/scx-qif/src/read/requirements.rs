@@ -20,14 +20,14 @@ use scx_step::pmi::{
 use scx_surface::Surface;
 
 use super::document::{
-    Document, R, Unread, V3, boolean, cross, direction, identifier, may, moved, need, reference,
-    unit,
+    Document, R, Unread, V3, boolean, cross, direction, dot, identifier, may, moved, need,
+    reference, square, unit,
 };
-use super::model::{Model, ModelBody, persistent};
+use super::model::{MAX_ACCURACY, Model, ModelBody, persistent};
 use super::tree::{At, Wrong};
 use super::units::Quantity;
 use crate::uuid::Uuid;
-use crate::write::{Mark, PERSISTENT_ID};
+use crate::write::{Mark, PERSISTENT_ID, is_fit};
 
 /// The kinds of tolerance and their characteristics' names.
 const KINDS: [(&str, ToleranceKind); 15] = [
@@ -61,14 +61,52 @@ const SIZES: [(&str, Size); 6] = [
 /// The elements of a definition that say how it is named or counted, not what is required.
 const ASIDE: [&str; 3] = ["Attributes", "Description", "Name"];
 
-/// The elements that put a tolerance's zone elsewhere, or let it hold less, than the record of its
-/// value says.
-const ANOTHER: [&str; 4] = [
+/// The elements that put a tolerance's zone elsewhere, make it another shape, or let it hold less,
+/// than the record of its value says.
+const ANOTHER: [&str; 6] = [
+    "BoundaryZone",
+    "ElongatedZone",
     "OuterDisposition",
     "UnequallyDisposedZone",
     "OffsetZone",
     "OrientationOnly",
 ];
+
+/// The elements of a definition, its zone's shape and its frame that the schemas have as
+/// `xs:boolean`: of these alone `0` is the same as leaving the element out. Of an
+/// `OuterDisposition` or a `MaximumToleranceValue` it is a length.
+const BOOLEANS: [&str; 21] = [
+    "BoundaryZone",
+    "CommonTolerance",
+    "CommonZone",
+    "ConstrainOrientation",
+    "ConstrainSubsequent",
+    "ContactingFeature",
+    "DatumFixed",
+    "DistanceVariable",
+    "EachElement",
+    "EachRadialElement",
+    "ElongatedZone",
+    "EnvelopeRequirement",
+    "FreeState",
+    "Independency",
+    "MedianFeature",
+    "OffsetZone",
+    "OrientationOnly",
+    "SeparateZone",
+    "StatisticalCharacteristic",
+    "TangentPlane",
+    "UnitedOrContinuousFeature",
+];
+
+/// Whether `e` says something that leaving it out does not.
+fn says(e: At<'_, '_>) -> bool {
+    match e.text() {
+        "false" => false,
+        "0" => !BOOLEANS.contains(&e.name()),
+        _ => true,
+    }
+}
 
 /// The kinds whose definition must say what the zone's shape is.
 const SHAPED: [ToleranceKind; 4] = [
@@ -155,8 +193,7 @@ pub(super) fn read<'t, 'a>(
     for e in datums {
         w.targets_of(e);
     }
-    for e in targets {
-        let read = w.target(e);
+    for (e, read) in w.targets(&targets) {
         if let Some((target, uuid)) = w.keep(e, read) {
             let record = Record::Target(r.pmi.targets.len());
             note(&mut out.numbers, &mut r.marks, record, e, None, uuid);
@@ -164,6 +201,9 @@ pub(super) fn read<'t, 'a>(
         }
     }
     for e in list(&["Characteristics", "CharacteristicNominals"])? {
+        if e.number().is_none() {
+            w.name(e, e.name(), Unread::Id);
+        }
         let read = w.characteristic(e);
         let Some(c) = w.keep(e, read) else { continue };
         let record = match c {
@@ -177,6 +217,9 @@ pub(super) fn read<'t, 'a>(
             }
         };
         let mark = w.may(e, e, "CharacteristicDesignator");
+        if let Some(m) = mark {
+            w.rest(e, m, &["Designator", "UUID"]);
+        }
         let designator = mark.and_then(|m| w.may(e, m, "Designator")).map(At::text);
         let uuid = mark.and_then(|m| {
             let read = may(m, "UUID").and_then(|u| u.map(identifier).transpose());
@@ -210,10 +253,6 @@ fn note(
     }
 }
 
-fn dot(a: V3, b: V3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
 enum Characteristic {
     Dimension(Dimension<On>),
     Tolerance(Tolerance<On>),
@@ -227,6 +266,25 @@ fn material(e: Option<At<'_, '_>>) -> R<Option<Material>> {
         Some("LEAST") => Ok(Some(Material::Least)),
         Some(other) => Err(Unread::word(other)),
     }
+}
+
+/// The ends of the `Line` of the zone `z`.
+fn line<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>) -> R<[V3; 2]> {
+    let l = need(z, "Line")?;
+    Ok([
+        d.point(need(l, "StartPoint")?)?,
+        d.point(need(l, "EndPoint")?)?,
+    ])
+}
+
+/// The centre, diameter and normal of the `Circle` of the zone `z`.
+fn circle<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>) -> R<(V3, f64, V3)> {
+    let c = need(z, "Circle")?;
+    Ok((
+        d.point(need(c, "CenterPoint")?)?,
+        d.size(c, "Diameter")?,
+        direction(need(c, "Normal")?)?,
+    ))
 }
 
 impl<'t, 'a> Work<'_, 't, 'a> {
@@ -293,9 +351,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     fn rest(&mut self, of: At<'t, 'a>, e: At<'t, 'a>, known: &[&str]) {
         for c in e.children() {
             let name = c.name();
-            // `false` is what leaving the element out says.
-            let says = !matches!(c.text(), "false" | "0");
-            if says && !ASIDE.contains(&name) && !known.contains(&name) {
+            if says(c) && !ASIDE.contains(&name) && !known.contains(&name) {
                 self.name(of, name, Unread::kind_of(c));
             }
         }
@@ -354,7 +410,14 @@ impl<'t, 'a> Work<'_, 't, 'a> {
 
     fn datum(&mut self, e: At<'t, 'a>) -> R<(Datum<On>, Option<Uuid>)> {
         let id = e.number().ok_or(Unread::Id)?;
+        if e.name() != "DatumDefinition" {
+            return Err(Unread::kind_of(e));
+        }
         let letters = need(e, "DatumLabel")?.text().to_owned();
+        // Which of two a drawing's letter means the document does not say.
+        if self.doubled.contains(&letters) {
+            return Err(Unread::Undecided("DatumLabel"));
+        }
         if letters.is_empty() || self.taken.contains(&letters) {
             return Err(Unread::word(&letters));
         }
@@ -403,13 +466,19 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 vec![self.simple(of, s)?]
             } else {
                 let mut all = Vec::new();
+                let mut places = BTreeSet::new();
                 let compound = need(x, "CompoundDatum")?;
                 self.rest(of, compound, &["Datum"]);
                 for c in compound.children() {
                     if c.name() == "Datum" {
                         self.d.spend(1)?;
                         all.push(self.simple(of, need(c, "SimpleDatum")?)?);
+                        places.extend(may(c, "SequenceNumber")?.map(At::text));
                     }
+                }
+                // The datums of a record's compartment have one place together.
+                if places.len() > 1 {
+                    self.name(of, "SequenceNumber", Unread::word("SequenceNumber"));
                 }
                 all
             };
@@ -543,6 +612,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     fn straight(&self, n: At<'t, 'a>, from: &[On], to: &[On]) -> R<()> {
         let mode = need(n, "AnalysisMode")?.text();
         if mode == "THREEDIMENSIONAL" {
+            if n.child("AnalysisVector").is_some() {
+                return Err(Unread::Undecided("AnalysisVector"));
+            }
             return Ok(());
         }
         if mode == "ONEDIMENSIONAL" {
@@ -680,6 +752,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         quantity: Quantity,
     ) -> R<Dimension<On>> {
         let value = self.value(need(n, "TargetValue")?, quantity)?;
+        // No size, distance or angle between two is below 0.
+        if value < 0.0 {
+            return Err(Unread::Number);
+        }
         let qualifier = match may(d, "DimensionType")?.map(At::text) {
             None => None,
             Some("BASIC_OR_TED") => Some(Qualifier::Theoretical),
@@ -708,21 +784,20 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             // One side alone, or a tolerance stated elsewhere, is no pair of deviations.
             let upper = self.value(need(t, "MaxValue")?, quantity)?;
             let lower = self.value(need(t, "MinValue")?, quantity)?;
-            let from = if boolean(need(t, "DefinedAsLimit")?.text())? {
-                value
-            } else {
-                0.0
-            };
-            let (upper, lower) = (upper - from, lower - from);
+            let of_size = boolean(need(t, "DefinedAsLimit")?.text())?;
+            // As they are stated: less the size, two that differ may round to the same.
             if lower > upper {
+                return Err(Unread::Number);
+            }
+            let from = if of_size { value } else { 0.0 };
+            let (upper, lower) = (upper - from, lower - from);
+            if !(upper.is_finite() && lower.is_finite()) {
                 return Err(Unread::Number);
             }
             Some(Limits::Deviations { upper, lower })
         } else if let Some(f) = fit {
-            Some(Limits::Fit {
-                deviation: self.d.copy(need(f, "FormVariance")?.text())?,
-                grade: self.d.copy(need(f, "Grade")?.text())?,
-            })
+            self.rest(n, f, &["FormVariance", "Grade"]);
+            Some(self.fit(f)?)
         } else {
             need(d, "NonTolerance")?;
             None
@@ -744,6 +819,29 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             limits,
             qualifier,
             datum: None,
+        })
+    }
+
+    /// The fit `f` states: a class of ISO 286-1, of a hole in capitals and of a shaft in small
+    /// letters, which has to be what the element says beside it.
+    fn fit(&mut self, f: At<'t, 'a>) -> R<Limits> {
+        let name = "zoneVariance";
+        let (deviation, grade) = (need(f, "FormVariance")?.text(), need(f, "Grade")?.text());
+        if !is_fit(deviation, grade) {
+            return Err(Unread::word(&format!("{deviation:.32}{grade:.32}")));
+        }
+        let hole = match f.given(name) {
+            Some("HOLE") => true,
+            Some("SHAFT") => false,
+            Some(other) => return Err(Unread::word(other)),
+            None => return Err(Unread::Missing(name)),
+        };
+        if hole != deviation.chars().all(char::is_uppercase) {
+            return Err(Unread::Undecided(name));
+        }
+        Ok(Limits::Fit {
+            deviation: self.d.copy(deviation)?,
+            grade: self.d.copy(grade)?,
         })
     }
 
@@ -798,7 +896,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     ) -> R<Tolerance<On>> {
         if let Some(c) = d
             .children()
-            .find(|c| ANOTHER.contains(&c.name()) && !matches!(c.text(), "false" | "0"))
+            .find(|c| ANOTHER.contains(&c.name()) && says(*c))
         {
             return Err(Unread::kind_of(c));
         }
@@ -807,7 +905,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if value_mm < 0.0 {
             return Err(Unread::Number);
         }
-        let zone = match may(d, "ZoneShape")? {
+        let shape = match may(d, "ZoneShape")? {
             None => None,
             Some(z) => {
                 let mut all = z.children();
@@ -817,9 +915,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 }
             }
         };
-        let zone = match zone {
+        let zone = match shape {
             None if SHAPED.contains(&kind) => return Err(Unread::Missing("ZoneShape")),
             None => Zone::Width,
+            Some(z) if z.children().any(|c| ANOTHER.contains(&c.name()) && says(c)) => {
+                return Err(Unread::kind_of(z));
+            }
             Some(z) => match z.name() {
                 "DiametricalZone" => Zone::Diameter,
                 "SphericalZone" => Zone::SphericalDiameter,
@@ -827,6 +928,10 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 _ => return Err(Unread::kind_of(z)),
             },
         };
+        // Which way the zone lies, or in how many directions.
+        if let Some(z) = shape {
+            self.rest(n, z, &[]);
+        }
         let known = [
             "ToleranceValue",
             "ZoneShape",
@@ -864,8 +969,38 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         })
     }
 
-    fn target(&mut self, e: At<'t, 'a>) -> R<(Target<On>, Option<Uuid>)> {
+    /// The targets `all` define. Which of two of one datum and one id is meant the document does
+    /// not say, whether both can be read or not: each is named.
+    #[allow(clippy::type_complexity)]
+    fn targets(&mut self, all: &[At<'t, 'a>]) -> Vec<(At<'t, 'a>, R<(Target<On>, Option<Uuid>)>)> {
+        let called: Vec<_> = all.iter().map(|e| self.called(*e)).collect();
+        let mut seen = BTreeSet::new();
+        let doubled: BTreeSet<_> = called
+            .iter()
+            .flatten()
+            .filter(|c| !seen.insert(*c))
+            .cloned()
+            .collect();
+        let each = all.iter().zip(called);
+        each.map(|(e, called)| {
+            let read = called.and_then(|c| {
+                if doubled.contains(&c) {
+                    Err(Unread::Undecided("DatumTargetLabel"))
+                } else {
+                    self.target(*e, c)
+                }
+            });
+            (*e, read)
+        })
+        .collect()
+    }
+
+    /// The letters of the datum the target `e` is of, and its own id there.
+    fn called(&mut self, e: At<'t, 'a>) -> R<(String, String)> {
         let id = e.number().ok_or(Unread::Id)?;
+        if e.name() != "DatumTarget" {
+            return Err(Unread::kind_of(e));
+        }
         let label = need(e, "DatumTargetLabel")?.text();
         // The datum that lists the target, or else the one its label begins with.
         let letters = label.trim_end_matches(|c: char| c.is_ascii_digit());
@@ -875,11 +1010,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             Some(Some(d))
                 if d != letters
                     && self.taken.contains(letters)
-                    && !label.starts_with(d.as_str()) =>
+                    && (!label.starts_with(d.as_str()) || letters.len() > d.len()) =>
             {
                 return Err(Unread::Undecided("DatumTargetLabel"));
             }
-            Some(Some(d)) => d.clone(),
+            Some(Some(d)) => self.d.copy(d)?,
             None if self.doubled.contains(letters) => {
                 return Err(Unread::Undecided("DatumTargetLabel"));
             }
@@ -889,6 +1024,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if own.is_empty() {
             return Err(Unread::word(label));
         }
+        let own = self.d.copy(own)?;
+        Ok((datum, own))
+    }
+
+    /// The target `e` of the datum and with the id `called`.
+    fn target(&mut self, e: At<'t, 'a>, called: (String, String)) -> R<(Target<On>, Option<Uuid>)> {
         let zone = self.d.follow(need(e, "TargetZoneId")?)?;
         let own_feature = may(e, "FeatureNominalId")?;
         let of_zone = may(zone, "SurfaceFeatureNominalId")?;
@@ -905,15 +1046,25 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             .map(|m| direction(need(m, "DatumTargetTranslationDirection")?))
             .transpose()?;
         let kind = self.zone(zone, feature, movable)?;
-        // A target on faces or an edge has no place for it.
+        if let TargetKind::Placed { on, .. } = &kind
+            && on.is_empty()
+        {
+            self.name(e, "FeatureNominalId", Unread::NoItems);
+        }
+        // One on an edge has no place for the surface it is on.
+        if let (Some(_), TargetKind::Curve(_)) = (feature, &kind) {
+            let name = "FeatureNominalId";
+            self.name(e, name, Unread::word(name));
+        }
+        // Nor has one on faces or an edge for the direction it moves in.
         if movable.is_some() && !matches!(kind, TargetKind::Placed { .. }) {
             let name = "MovableDatumTarget";
             self.name(e, name, Unread::word(name));
         }
         Ok((
             Target {
-                datum,
-                id: own.to_owned(),
+                datum: called.0,
+                id: called.1,
                 kind,
             },
             self.d.uuid(e, PERSISTENT_ID, persistent(e)),
@@ -927,16 +1078,39 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         feature: Option<At<'t, 'a>>,
         movable: Option<V3>,
     ) -> R<TargetKind<On>> {
-        let mut entities = |name: &'static str| -> R<Vec<On>> {
+        let mut entities = |name: &'static str, is: fn(&Item) -> bool| -> R<Vec<On>> {
             let mut out = Vec::new();
             for id in self.d.list(z, name)? {
-                out.extend_from_slice(self.items.get(&id).ok_or(Unread::Reference(id))?);
+                // A face's number among the edges is as wrong as one of nothing.
+                let on = self
+                    .items
+                    .get(&id)
+                    .filter(|on| on.iter().all(|on| is(&on.item)));
+                let on = on.ok_or(Unread::Reference(id))?;
+                self.d.spend(on.len())?;
+                out.extend_from_slice(on);
             }
             Ok(out)
         };
-        let (faces, edges) = (entities("FaceIds")?, entities("EdgeIds")?);
+        let faces = entities("FaceIds", |i| matches!(i, Item::Face(_)))?;
+        let edges = entities("EdgeIds", |i| matches!(i, Item::Edge(_)))?;
+        // The faces of the feature it lies on. It may say its own beside them, which are some of
+        // those then.
+        let within = match feature {
+            Some(f) if edges.is_empty() || !faces.is_empty() => self.feature(f)?,
+            _ => Vec::new(),
+        };
+        if feature.is_some() && !faces.is_empty() {
+            let all: BTreeSet<&On> = within.iter().collect();
+            if !faces.iter().all(|on| all.contains(on)) {
+                return Err(Unread::Undecided("FaceIds"));
+            }
+        }
         if z.name() == "FeatureZoneAreaIrregular" {
-            return if faces.is_empty() {
+            return if !edges.is_empty() {
+                // The outline of less than the faces.
+                Err(Unread::word("EdgeIds"))
+            } else if faces.is_empty() {
                 Err(Unread::NoItems)
             } else {
                 Ok(TargetKind::Area(faces))
@@ -948,6 +1122,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         if !edges.is_empty() {
             // Round an area they are its outline.
             return if z.name().starts_with("FeatureZoneCurve") && faces.is_empty() {
+                self.whole_edge(z, &edges)?;
                 Ok(TargetKind::Curve(edges))
             } else {
                 Err(Unread::word("EdgeIds"))
@@ -958,13 +1133,18 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let f = feature.ok_or(Unread::Missing("FeatureNominalId"))?;
             direction(need(f, "Normal")?)
         };
+        // Another normal than the plane's it lies on is another target.
+        let on_plane = |n: V3| -> R<V3> {
+            match feature.map(|f| may(f, "Normal")).transpose()?.flatten() {
+                Some(own) if dot(direction(own)?, n).abs() <= 1.0 - 1e-9 => {
+                    Err(Unread::Undecided("Normal"))
+                }
+                _ => Ok(n),
+            }
+        };
         let round = |d: &Document<'t, 'a>| -> R<(V3, f64, V3)> {
-            let c = need(z, "Circle")?;
-            Ok((
-                d.point(need(c, "CenterPoint")?)?,
-                d.size(c, "Diameter")?,
-                direction(need(c, "Normal")?)?,
-            ))
+            let (c, diameter, n) = circle(d, z)?;
+            Ok((c, diameter, on_plane(n)?))
         };
         let (shape, origin, n, x) = match z.name() {
             "FeatureZonePoint" => {
@@ -972,14 +1152,18 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 (TargetShape::Point, p, normal()?, None)
             }
             "FeatureZoneCurveLine" => {
-                let l = need(z, "Line")?;
-                let a = self.d.point(need(l, "StartPoint")?)?;
-                let b = self.d.point(need(l, "EndPoint")?)?;
+                let [a, b] = line(self.d, z)?;
                 let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
                 let x = unit(ab).ok_or(Unread::Degenerate)?;
                 let length = ab[0] * x[0] + ab[1] * x[1] + ab[2] * x[2];
                 let middle = moved(a, x, 0.5 * length);
-                (TargetShape::Line { length }, middle, normal()?, Some(x))
+                // The place of a target is a frame, whose length direction is across its normal:
+                // a line that is not would be turned into it at its old length.
+                let n = normal()?;
+                if !square(n, x) {
+                    return Err(Unread::Undecided("Line"));
+                }
+                (TargetShape::Line { length }, middle, n, Some(x))
             }
             "FeatureZoneAreaCircular" => {
                 let (c, diameter, n) = round(self.d)?;
@@ -994,12 +1178,12 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 let (length, width) = (self.d.size(r, "Length")?, self.d.size(r, "Width")?);
                 let x = direction(need(r, "LengthDirection")?)?;
                 let y = direction(need(r, "WidthDirection")?)?;
-                if dot(x, y).abs() > 1e-9 {
+                if !square(x, y) {
                     return Err(Unread::Undecided("WidthDirection"));
                 }
                 let corner = self.d.point(need(r, "CornerPoint")?)?;
                 let middle = moved(moved(corner, x, 0.5 * length), y, 0.5 * width);
-                let n = unit(cross(x, y)).ok_or(Unread::Degenerate)?;
+                let n = on_plane(unit(cross(x, y)).ok_or(Unread::Degenerate)?)?;
                 (TargetShape::Rectangle { length, width }, middle, n, Some(x))
             }
             _ => return Err(Unread::kind_of(z)),
@@ -1019,11 +1203,60 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             shape,
             at,
             on: match feature {
-                Some(f) => self.feature(f)?,
-                None => faces,
+                // Its own, where it says which of the feature's.
+                Some(_) if faces.is_empty() => within,
+                _ => faces,
             },
             movable,
         })
+    }
+
+    /// Whether the line or circle that the zone `z` states beside the one edge `edges` is all of
+    /// that edge, to the largest accuracy a body is built with: a record has the edge alone.
+    fn whole_edge(&self, z: At<'t, 'a>, edges: &[On]) -> R<()> {
+        let [on] = edges else {
+            return Ok(());
+        };
+        let Item::Edge(id) = on.item else {
+            return Ok(());
+        };
+        let edge = self.bodies.get(on.body).and_then(|b| b.built.body.edge(id));
+        let edge = edge.ok_or(Unread::NoItems)?;
+        let at = |p: Point3| [p.x, p.y, p.z];
+        let from = |a: V3, b: V3| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let near = |a: V3, b: V3| {
+            let v = from(a, b);
+            dot(v, v).sqrt() <= MAX_ACCURACY
+        };
+        let ends = [at(edge.start().point()), at(edge.end().point())];
+        if may(z, "Line")?.is_some() {
+            let [a, b] = line(self.d, z)?;
+            let same = |p: V3, q: V3| near(p, ends[0]) && near(q, ends[1]);
+            if !same(a, b) && !same(b, a) {
+                return Err(Unread::Undecided("Line"));
+            }
+        }
+        if may(z, "Circle")?.is_some() {
+            let (c, diameter, n) = circle(self.d, z)?;
+            // A whole circle has its middle across from where it starts.
+            let across = edge
+                .middle()
+                .map(at)
+                .filter(|_| edge.ends()[0] == edge.ends()[1]);
+            let on_it = |p: V3| {
+                let v = from(p, c);
+                (dot(v, v).sqrt() - 0.5 * diameter).abs() <= MAX_ACCURACY
+                    && dot(v, n).abs() <= MAX_ACCURACY
+            };
+            let same = across.is_some_and(|m| {
+                let v = from(m, ends[0]);
+                on_it(m) && on_it(ends[0]) && near(moved(ends[0], v, 0.5), c)
+            });
+            if !same {
+                return Err(Unread::Undecided("Circle"));
+            }
+        }
+        Ok(())
     }
 
     /// The standard the characteristics follow, if it is one a part can state. Any other is named.

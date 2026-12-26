@@ -215,6 +215,18 @@ impl Units {
         }
     }
 
+    /// The factor for an angle of the geometry that names the unit `name`, or none; `None` where
+    /// the document does not state it.
+    pub fn angle(&self, name: Option<&str>) -> Option<Factor> {
+        match name {
+            Some(name) => self.angles.named.get(name).and_then(Size::by),
+            None => match self.angles.primary {
+                Some(size) => size.by(),
+                None => self.assumed.map(|a| Factor::given(a.ang)),
+            },
+        }
+    }
+
     /// The factor for a PMI value of `quantity` that names the unit `name`, or none; `None`
     /// where the document does not state it.
     pub fn pmi(&self, quantity: Quantity, name: Option<&str>) -> Option<Factor> {

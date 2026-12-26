@@ -6,26 +6,34 @@
 //! that cannot be read or built is named in [`Model::skipped`] and the others are read.
 //!
 //! - **What a body is.** Closed shells of a `Body` are a solid, the one of form `OUTER` (or the
-//!   only one) outside and the others its voids, unless the body is a `SHEET`. Where several
-//!   shells do not say which one is outside, the body is not read. Open shells, and faces of a
+//!   only one, unless that is an `INNER` one) outside and the others its voids, unless the body
+//!   is a `SHEET` or `TRIMMED_SURFACE`. Where several shells do not say which one is outside, the
+//!   body is not read. Open shells, and faces of a
 //!   body without shells, are sheets; an open shell of a body that calls itself `SOLID` is a
 //!   contradiction. What a body lists beside its shells (wires, points) is named.
 //! - **Pieces.** The build makes a body of each part that hangs together. A `Body` whose shells
 //!   do not is several [`ModelBody`]s of its number and name.
 //! - **Several parts.** Only the one `RootPart` names is read, with the bodies it lists; where it
 //!   names none, none is. Where the document has one part alone, all bodies are its own.
+//!   Requirements that no part lists are the chosen one's if they are of its bodies.
+//! - **Accuracy.** A body is built with the greatest `tolerance` of its edges and vertices, but
+//!   no less than 1e-5 mm, which is what a document that states none gets, and no more than
+//!   0.05 mm, so that the build does not join what does not belong together. A document that
+//!   states more has that named ([`Unread::Accuracy`]), and its body is read. The tolerances of
+//!   its requirements have no part in this.
 //! - **Sides.** QIF's loops run counter-clockwise about the surface's own normal, STEP's about
 //!   the face's: a turned face has its bounds turned.
 //! - **Curves in a surface's parameters** (`Curve12`) are passed over; the build makes its own.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::{PI, TAU};
 
 use scx_brep::op::Cx;
 use scx_brep::{Entity, FaceId, ShellId};
 use scx_p21::exchange::{Exchange, FileDescription, FileName, Header, Instance, Param, Record};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
-use scx_step::{Built, ClosedModels, StepError};
+use scx_step::{Built, ClosedModels, ImportWarning, StepError};
 
 use super::ReadOptions;
 use super::document::{
@@ -42,7 +50,7 @@ use crate::write::{EntityId, Identified, PERSISTENT_ID, Requirements};
 /// The accuracy the bodies are stated with (mm) where the document gives no larger tolerance.
 const ACCURACY: f64 = 1e-5;
 /// The largest a document's tolerances make it.
-const MAX_ACCURACY: f64 = 0.05;
+pub(super) const MAX_ACCURACY: f64 = 0.05;
 
 /// A part read from a document.
 #[derive(Clone, Debug)]
@@ -65,6 +73,9 @@ pub struct Model {
     pub requirements: Requirements,
     /// Each record of [`requirements`](Self::requirements) and its number in the document.
     pub numbers: Vec<(scx_step::pmi::Record, u32)>,
+    /// What the STEP reader says of the bodies beside each one's own notes, with the numbers of
+    /// their `Body` elements.
+    pub warnings: Vec<(u32, ImportWarning)>,
     /// What is not read, and why.
     pub skipped: Vec<NotRead>,
     /// The parts of the document that a model reader passes over, by their elements' names, such
@@ -204,20 +215,16 @@ fn parts(
         bodies: Vec::new(),
         requirements: Requirements::new(),
         numbers: Vec::new(),
+        warnings: Vec::new(),
         skipped: Vec::new(),
         passed_over,
     };
     // One part has the document's bodies, whether it lists them or not. Of several each has
     // those it lists.
-    let listed = part.map(|p| lists(&mut d, p, &["BodyIds"]));
-    for id in listed.iter().flatten() {
-        if let (Some(p), false) = (part, d.by_id.contains_key(id)) {
-            d.note(p, "BodyIds", Unread::Reference(*id));
-        }
-    }
+    let bodies = part.map(|p| listed(&mut d, p, foreign.is_none()));
     let listed: Option<BTreeSet<u32>> = foreign
         .is_some()
-        .then(|| listed.into_iter().flatten().collect());
+        .then(|| bodies.into_iter().flatten().collect());
     let foreign = foreign.unwrap_or_default();
     let mut used = BTreeSet::new();
     let mut at = Some(root);
@@ -237,7 +244,7 @@ fn parts(
             .as_ref()
             .is_none_or(|l| id.is_some_and(|id| l.contains(&id)));
         let read = if owned {
-            body(&mut d, b, index, &mut used, opts, cx)
+            body(&mut d, b, index, &mut used, opts, cx, &mut out.warnings)
         } else {
             Err(Unread::Unowned)
         };
@@ -273,16 +280,51 @@ fn stated<'t, 'a>(
     at.text().to_owned()
 }
 
-/// The numbers `part` lists under `names`. A list that cannot be read is named.
-fn lists<'t, 'a>(d: &mut Document<'t, 'a>, part: At<'t, 'a>, names: &[&'static str]) -> Vec<u32> {
+/// The numbers `part` lists as its own ([`OWN`]). A list that cannot be read is named.
+fn lists<'t, 'a>(d: &mut Document<'t, 'a>, part: At<'t, 'a>) -> Vec<u32> {
     let mut out = Vec::new();
-    for name in names {
+    for (name, _) in OWN {
         match d.list(part, name) {
             Ok(ids) => out.extend(ids),
             Err(why) => d.note(part, name, why),
         }
     }
     out
+}
+
+/// The lists of what is a part's own, and how the names of the elements in each end.
+const OWN: [(&str, &str); 4] = [
+    ("BodyIds", "Body"),
+    ("CharacteristicNominalIds", "CharacteristicNominal"),
+    ("DatumDefinitionIds", "DatumDefinition"),
+    ("DatumTargetDefinitionIds", "DatumTarget"),
+];
+
+/// The bodies `part` lists. What it lists in vain is named, and a list that cannot be read if
+/// `alone`, where [`the_part`] has not done so.
+fn listed<'t, 'a>(d: &mut Document<'t, 'a>, part: At<'t, 'a>, alone: bool) -> Vec<u32> {
+    let mut bodies = Vec::new();
+    for (name, kind) in OWN {
+        let ids = match d.list(part, name) {
+            Ok(ids) => ids,
+            Err(why) => {
+                if alone {
+                    d.note(part, name, why);
+                }
+                continue;
+            }
+        };
+        for id in &ids {
+            let there = d.by_id.get(id);
+            if there.is_none_or(|e| !e.name().ends_with(kind)) {
+                d.note(part, name, Unread::Reference(*id));
+            }
+        }
+        if name == "BodyIds" {
+            bodies = ids;
+        }
+    }
+    bodies
 }
 
 /// The document's part: the only one, or of several the one `RootPart` names, if it names one.
@@ -292,12 +334,6 @@ fn the_part<'t, 'a>(
     d: &mut Document<'t, 'a>,
     root: At<'t, 'a>,
 ) -> (Option<At<'t, 'a>>, Option<BTreeSet<u32>>) {
-    const OWN: [&str; 4] = [
-        "BodyIds",
-        "CharacteristicNominalIds",
-        "DatumDefinitionIds",
-        "DatumTargetDefinitionIds",
-    ];
     let Some(product) = root.child("Product") else {
         return (None, None);
     };
@@ -334,7 +370,7 @@ fn the_part<'t, 'a>(
     let own = part.and_then(At::number);
     let mut foreign = BTreeSet::new();
     for p in parts.iter().filter(|p| own.is_none() || p.number() != own) {
-        foreign.extend(lists(d, *p, &OWN));
+        foreign.extend(lists(d, *p));
         let why = if part.is_some() {
             Unread::kind_of(*p)
         } else {
@@ -342,10 +378,41 @@ fn the_part<'t, 'a>(
         };
         d.note(*p, p.name(), why);
     }
-    for id in part.map(|p| lists(d, p, &OWN)).into_iter().flatten() {
+    for id in part.map(|p| lists(d, p)).into_iter().flatten() {
         foreign.remove(&id);
     }
     (part, (!parts.is_empty()).then_some(foreign))
+}
+
+/// What a shell of a solid says it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// `OUTER`.
+    Outer,
+    /// `INNER`.
+    Inner,
+    /// `UNKNOWN`, which is also what one that says nothing is.
+    Unsaid,
+}
+
+impl Role {
+    fn of(shell: At<'_, '_>) -> R<Self> {
+        match shell.given("form") {
+            Some("OUTER") => Ok(Self::Outer),
+            Some("INNER") => Ok(Self::Inner),
+            Some("UNKNOWN") | None => Ok(Self::Unsaid),
+            Some(other) => Err(Unread::word(other)),
+        }
+    }
+}
+
+/// Whether a body of this form is a sheet even where its shells are closed.
+fn is_sheet(form: Option<&str>) -> R<bool> {
+    match form {
+        Some("SHEET" | "TRIMMED_SURFACE") => Ok(true),
+        Some("SOLID" | "WIRE" | "MIXED" | "UNDEFINED") | None => Ok(false),
+        Some(other) => Err(Unread::word(other)),
+    }
 }
 
 /// A body restated: its exchange, and the STEP ids of its faces, edges and vertices by number.
@@ -371,8 +438,12 @@ fn body<'t, 'a>(
     used: &mut BTreeSet<u32>,
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
+    warnings: &mut Vec<(u32, ImportWarning)>,
 ) -> R<Vec<ModelBody>> {
     let id = b.number().ok_or(Unread::Id)?;
+    if b.name() != "Body" {
+        return Err(Unread::kind_of(b));
+    }
     if b.child("Transform").is_some() {
         return Err(Unread::Transform);
     }
@@ -387,9 +458,9 @@ fn body<'t, 'a>(
         tolerance: 0.0,
     };
     let form = b.given("form");
-    let sheet = form == Some("SHEET");
-    // Each shell: its number, whether it is closed, and its STEP id.
-    let mut shells: Vec<(Option<u32>, bool, bool, u64)> = Vec::new();
+    let sheet = is_sheet(form)?;
+    // Each shell: its number, whether it is closed, what it is, and its STEP id.
+    let mut shells: Vec<(Option<u32>, bool, Role, u64)> = Vec::new();
     for s in d.list(b, "ShellIds")? {
         let shell = own(d, s, "Shell", used)?;
         x.mark(shell);
@@ -399,14 +470,16 @@ fn body<'t, 'a>(
         for f in faces {
             ids.push(x.face(d, f, turned, used)?);
         }
+        let role = Role::of(shell)?;
         if ids.is_empty() {
+            d.note(shell, "FaceIds", Unread::NoItems);
             continue;
         }
         // A body that says it is solid says so of a shell that does not say.
         let closed = flag(shell, "closed", form == Some("SOLID"))?;
         let kind = if closed { "CLOSED_SHELL" } else { "OPEN_SHELL" };
         let step = x.simple(kind, vec![text(""), refs(&ids)])?;
-        shells.push((Some(s), closed, shell.given("form") == Some("OUTER"), step));
+        shells.push((Some(s), closed, role, step));
     }
     if shells.is_empty() {
         let mut ids = Vec::new();
@@ -417,7 +490,19 @@ fn body<'t, 'a>(
             return Err(form.map_or(Unread::NoItems, Unread::word));
         }
         let step = x.simple("OPEN_SHELL", vec![text(""), refs(&ids)])?;
-        shells.push((None, false, false, step));
+        shells.push((None, false, Role::Unsaid, step));
+    }
+    // Before anything can fail that this bears on.
+    let accuracy = x.tolerance.clamp(ACCURACY, MAX_ACCURACY);
+    if x.tolerance > accuracy {
+        let why = Unread::Accuracy {
+            stated: x.tolerance,
+            applied: accuracy,
+        };
+        d.note(b, "tolerance", why);
+    }
+    if form == Some("WIRE") {
+        return Err(Unread::Undecided("form"));
     }
     x.beside(d, b, used);
     let name = b.given("label").unwrap_or_default().to_owned();
@@ -426,10 +511,11 @@ fn body<'t, 'a>(
         return Err(Unread::Undecided("closed"));
     }
     let items = if solid {
-        let mut outside = shells.iter().enumerate().filter(|(_, s)| s.2);
-        let outer = match (outside.next(), outside.next(), shells.len()) {
+        let mut outside = (0..).zip(&shells).filter(|(_, s)| s.2 == Role::Outer);
+        let outer = match (outside.next(), outside.next(), shells.as_slice()) {
             (Some((k, _)), None, _) => k,
-            (None, _, 1) => 0,
+            // The only one is outside, unless it says it is not.
+            (None, _, [only]) if only.2 == Role::Unsaid => 0,
             _ => return Err(Unread::Undecided("form")),
         };
         let voids: Vec<u64> = shells
@@ -474,7 +560,6 @@ fn body<'t, 'a>(
         }
         items
     };
-    let accuracy = x.tolerance.clamp(ACCURACY, MAX_ACCURACY);
     let exchange = product(&mut x, &items, solid, accuracy)
         .map(|()| std::mem::take(&mut x.w))
         .map(|w| Exchange::new(header(), w.finish(None)))
@@ -485,6 +570,11 @@ fn body<'t, 'a>(
     }
     let mut import =
         scx_step::import(&exchange, &opts, cx).map_err(|e| Unread::Refused(e.into()))?;
+    let said = std::mem::take(&mut import.read.report.warnings);
+    warnings.extend(said.into_iter().map(|w| (id, w)));
+    if let Some(s) = import.read.skipped.pop() {
+        return Err(Unread::Dropped(Box::new(s.why)));
+    }
     if let Some(u) = import.unbuilt.pop() {
         return Err(Unread::Unbuilt(Box::new(u.why)));
     }
@@ -610,7 +700,11 @@ impl<'t, 'a> Restated<'t, 'a> {
         if bounds.is_empty() {
             // A whole sphere: STEP asks for a bound, and takes a point.
             let core = need(d.at(sid)?, "Sphere23Core").map_err(|_| Unread::Missing("LoopIds"))?;
-            let north = need(need(core, "LatitudeLongitudeSweep")?, "DirNorthPole")?;
+            let sweep = need(core, "LatitudeLongitudeSweep")?;
+            let north = need(sweep, "DirNorthPole")?;
+            if !whole(d, sweep)? {
+                return Err(Unread::Undecided("LoopIds"));
+            }
             let pole = moved(
                 d.point(need(core, "Location")?)?,
                 super::document::direction(north)?,
@@ -748,6 +842,17 @@ impl<'t, 'a> Restated<'t, 'a> {
             uuids,
         })
     }
+}
+
+/// Whether the sweep of a sphere is all of it: once round, from pole to pole, but for the last
+/// digits of what is written.
+fn whole<'t, 'a>(d: &mut Document<'t, 'a>, sweep: At<'t, 'a>) -> R<bool> {
+    let mut span = |name| match d.angles(need(sweep, name)?)?.as_slice() {
+        [from, to] => Ok(to - from),
+        _ => Err(Unread::Number),
+    };
+    let (latitude, longitude) = (span("DomainLatitude")?, span("DomainLongitude")?);
+    Ok(latitude >= PI - 1e-6 && longitude >= TAU - 1e-6)
 }
 
 /// What a body's pieces are finished with, made once for all of them.

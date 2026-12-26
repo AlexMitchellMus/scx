@@ -398,7 +398,7 @@ const fn is_name_character(c: char) -> bool {
 
 /// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case, grade
 /// `01`, `0` or `1` to `18`.
-fn is_fit(deviation: &str, grade: &str) -> bool {
+pub(crate) fn is_fit(deviation: &str, grade: &str) -> bool {
     let graded = grade == "01"
         || grade
             .parse::<u8>()

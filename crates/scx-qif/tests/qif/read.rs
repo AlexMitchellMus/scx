@@ -25,22 +25,22 @@ use crate::bodies::{self, V, all, block, edge_at, frame, run};
 use crate::model::{certified, document, kept, uuid};
 use crate::tree::Node;
 
-fn read(text: &str) -> Model {
+pub fn read(text: &str) -> Model {
     run(|cx| model(text.as_bytes(), &ReadOptions::default(), cx)).unwrap()
 }
 
-fn text_of(part: &Part<'_>) -> (String, Vec<EntityId>) {
+pub fn text_of(part: &Part<'_>) -> (String, Vec<EntityId>) {
     let w = run(|cx| write(&document(), &Header::default(), part, cx)).unwrap();
     assert!(w.left_out().is_empty());
     let entities = w.entities.clone();
     (certified(w), entities)
 }
 
-fn plain(name: &str, body: &Brep) -> String {
+pub fn plain(name: &str, body: &Brep) -> String {
     text_of(&Part::new(name, vec![Body::new(name, body)])).0
 }
 
-fn vol(b: &Brep) -> f64 {
+pub fn vol(b: &Brep) -> f64 {
     let accuracy = RelAccuracy::new(1e-9).unwrap();
     run(|cx| volume(b, accuracy, cx.scratch, &mut cx.budget(), cx.stop))
         .unwrap()
@@ -73,7 +73,7 @@ fn as_written(name: &str, built: &Built) {
 }
 
 /// The volume of each solid of [`all`], from its measures.
-fn truth(name: &str) -> f64 {
+pub fn truth(name: &str) -> f64 {
     match name {
         "block" => 6000.0,
         "cylinder" => 20.0 * PI,
@@ -189,7 +189,7 @@ fn on(item: Item) -> On {
 }
 
 /// The records of the plate: every kind of dimension, tolerance and target QIF has.
-fn requirements(body: &Brep) -> Requirements {
+pub fn requirements(body: &Brep) -> Requirements {
     let plane = |axis: usize, at: f64| {
         let f = body.faces().find(|f| {
             matches!(f.surface(), Surface::Plane(_))
@@ -1354,25 +1354,25 @@ fn what_refers_to_a_datum_that_is_not_read_is_not_read() {
 }
 
 /// `text` with the first `from` after the first `after` made `to`.
-fn put(text: &str, after: &str, from: &str, to: &str) -> String {
+pub fn put(text: &str, after: &str, from: &str, to: &str) -> String {
     let start = text.find(after).unwrap_or_else(|| panic!("{after}"));
     let k = start + text[start..].find(from).unwrap_or_else(|| panic!("{from}"));
     format!("{}{to}{}", &text[..k], &text[k + from.len()..])
 }
 
-fn plate_text() -> String {
+pub fn plate_text() -> String {
     let body = bodies::plate();
     let part = Part::new("Plate", vec![Body::new("Plate", &body)]).requiring(requirements(&body));
     text_of(&part).0
 }
 
 /// How many datums, targets, dimensions and tolerances are read.
-fn records(m: &Model) -> usize {
+pub fn records(m: &Model) -> usize {
     let pmi = &m.requirements.pmi;
     pmi.datums.len() + pmi.targets.len() + pmi.dimensions.len() + pmi.tolerances.len()
 }
 
-fn names(m: &Model, element: &str, why: &Unread) -> bool {
+pub fn names(m: &Model, element: &str, why: &Unread) -> bool {
     let same = |s: &NotRead| s.element == element && s.why == *why;
     m.skipped.iter().any(same)
 }

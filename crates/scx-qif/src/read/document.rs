@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_step::{BuildError, StepError};
+use scx_step::{BuildError, SkipReason, StepError};
 
 use super::tree::{At, Work, id};
 use super::units::{Units, exact, scaled};
@@ -53,6 +53,17 @@ pub enum Unread {
     Limit,
     /// The STEP reader, which builds the bodies, refuses it.
     Refused(Box<StepError>),
+    /// The STEP reader drops a part of it.
+    Dropped(Box<SkipReason>),
+    /// The part of a body's stated tolerance beyond the largest the build uses, which keeps it
+    /// from joining what does not belong together. The body is read all the same, unless
+    /// another record of its number says why not.
+    Accuracy {
+        /// The greatest `tolerance` of its edges and vertices, mm.
+        stated: f64,
+        /// The accuracy it is built with, mm.
+        applied: f64,
+    },
     /// It is read but cannot be built.
     Unbuilt(Box<BuildError>),
 }
@@ -194,6 +205,15 @@ impl<'t, 'a> Document<'t, 'a> {
         self.each(e, exact)
     }
 
+    /// The angles of the geometry that `e` lists, in radians.
+    pub fn angles(&mut self, e: At<'t, 'a>) -> R<Vec<f64>> {
+        let factor = self
+            .units
+            .angle(e.given("angularUnit"))
+            .ok_or(Unread::Unit)?;
+        self.each(e, |t| scaled(t, factor))
+    }
+
     fn each(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<f64>) -> R<Vec<f64>> {
         let mut out = Vec::new();
         for t in e.text().split_ascii_whitespace() {
@@ -207,6 +227,9 @@ impl<'t, 'a> Document<'t, 'a> {
     pub fn list(&mut self, of: At<'t, 'a>, name: &'static str) -> R<Vec<u32>> {
         let mut out = Vec::new();
         for r in may(of, name)?.into_iter().flat_map(At::children) {
+            if r.name() != "Id" {
+                return Err(Unread::kind_of(r));
+            }
             out.push(reference(r)?);
         }
         self.spend(out.len())?;
@@ -251,6 +274,15 @@ pub(super) fn boolean(text: &str) -> R<bool> {
 /// Whether the attribute `name` (`xs:boolean`) of `e` is true; `default` where it is not given.
 pub(super) fn flag(e: At<'_, '_>, name: &str, default: bool) -> R<bool> {
     e.given(name).map_or(Ok(default), boolean)
+}
+
+pub(super) fn dot(a: V3, b: V3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Whether two unit vectors are square to each other but for rounding.
+pub(super) fn square(a: V3, b: V3) -> bool {
+    dot(a, b).abs() <= 1e-9
 }
 
 fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {
