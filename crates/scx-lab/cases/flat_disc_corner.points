@@ -43,8 +43,8 @@ point drawn_100_below
   param r 1.0
   param s 3.0
   pin {"area":1019.4881069758521,"edges":48,"faces":20,"outcome":"valid","rank":4,"vertices":30,"volume":2334.1661796114167}
-  wrong pin
   expect free tol 0.5
+  wrong pin
 
 point acute
   note The flat at -4, the wall turning in to it: the pin refuses the corner (a round must be one Bezier span across its rails), scx builds it.

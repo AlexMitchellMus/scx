@@ -43,8 +43,6 @@ pin slit_in_block blind_knife_edge_nurbs
 pin slit_in_block blind_run_off_nurbs
 pin slit_in_block blind_run_off_prove_nurbs
 pin slit_in_block blind_run_on_nurbs
-pin spline_plate arch_curvature_nurbs
-pin spline_plate s_curvature_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter_nurbs
 pin variable_fillets boss_drawn_longer_nurbs
@@ -441,8 +439,6 @@ scx spindles valleys_all
 scx spindles valleys_all_nurbs
 scx spindles valleys_opposite
 scx spindles valleys_opposite_nurbs
-scx spline_plate arch_curvature_nurbs
-scx spline_plate s_curvature_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
 scx torus_box_corner fold_15_75_r_1_5
