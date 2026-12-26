@@ -8829,3 +8829,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, run): 71291.397419 on the analytic faces, TooLarge on the nets. By reading, `cut_fillet_at_open_end` takes an end face that is flat or that `continues_as_itself` (a cylinder, cone, sphere or torus) and refuses any other (`CliffEndFaceNotPlanar`).
 - scx: the same solid on both, and on a corner drawn as a free-form curve.
 - Row: PF9218. Evidence: crates/scx-lab/tests/angled_corner_block.rs.
+### `rim-chamfer-over-a-hole-depends-on-its-angle`
+
+**solidcore's chamfer of a bar's rim over a blind hole near the wall takes a different amount off when the hole is turned about the bar's axis.**
+- Input: a cylinder of radius 12 and height 24 along z, a blind hole of radius 1.2 and 3 deep in its top, 10.4 from the axis, at angle 0 or 0.8 rad. Chamfer the top rim by 3.
+- Truth: 10539.166661 at every angle (integral over the hole's disc).
+- solidcore (0b976da3bc, run): 10539.166650 at 0.8, and 10546.326538 at 0, 7.16 too much, valid by its own check. The cause is not looked for.
+- A round of 3 on the same body: refused at 0, 10708.313994 at 0.8 (truth 10708.314005).
+- scx: the truth at every angle, on planes and nets.
+- Row: PF9445 (scx refused it at some angles; cured). Evidence: crates/scx-blend/tests/boss_over_rim_blend.rs, `a_hole_near_the_wall_is_blended_over_at_every_angle`.
