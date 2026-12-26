@@ -78,6 +78,11 @@ Rules that follow, until Brett says otherwise:
   2026 Anthropic PBC (read 2026-12-26). Rattle's `NOTICE` says that this step follows CORE-MATH, which is MIT,
   and Fushimi says that its sum of the squares does too. `NOTICE` carries the notices of Rattle and CORE-MATH.
   The exact search of Rattle is not here.
+- The functions `power` and `inverse` in `crates/scx-num/src/fmath/whole_power.rs`, the fast path of `powi`,
+  come from Fushimi (<https://github.com/mattiasgronlund/fushimi>, commit `2a14f1be`, `pown_small` in
+  `src/dyadic/pow.rs` and `dd_div` in `src/dyadic/fast.rs`), which is MIT. Mattias Grönlund wrote this code,
+  with Claude, and offers it to SCX under the Apache License, Version 2.0 (statement of 2026-12-26). None of
+  it is from inari, from which Fushimi is a fork.
 - Nothing is published until the notices are in place.
 - `prototypes/body-structure/` was written from scratch with nothing copied.
 - `prototypes/field-device/` (#483) is the one prototype with outside crates: wgpu and what it pulls in, 101
