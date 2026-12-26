@@ -170788,3 +170788,49 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+## PF9491 as built (12-26): a junction on a crease slides along it, whatever the third face is
+
+- Body: a log r 20 along x, 0 to 105, a block 100 x 20 on it, and the log filled up to its tangent plane at the block's wall. The wall's foot and the fill's edge on the log are one line, y 10, z 17.320508, cut at x 100.
+  A round of 5 on the block's upright edge there ends on the fill, and the cut stands at 95. Delete Face of it gave three edges on the line, 0 to 95, 95 to 100 and 95 to 105: volume and feature check right, the full check
+  `EdgesOverlap`, and the next operation refused. The same on b5333a66c7; the pin gives 0 to 100 and 100 to 105.
+- Cause: the junction at the cut has two edges off the gap. PT14's ridge rule slides such a junction along their line, but asked three planes; here the third face is the log. The junction was then kept (`kept_side`) and got a new
+  edge along the two runs' meet, which is where the second edge already lay.
+- `ridge` now asks what makes the two edges one curve: each lies on its own run's face, the other run's surface holds it too beside the junction (`Work::holds`, the certified gap, to the intersection tolerance), and they leave it
+  opposite ways. The third face may be any. It replaces the test for lines and planes; there is no second rule. A spline edge that rides is run on along its faces' meet as the spoke is (`run_on`).
+- Two runs on one surface (a wall in two halves, a flat's two ends on a taper) are excluded first: they have no meet, and a rim's two arcs lie on both without being a crease. Such a junction is kept as before (`fuse_tip` and the
+  four-run closing need it).
+- A gap whose wall closes round on itself (a flat along a shaft) is left out too: the wall takes the whole rim, so no second edge is left on it. With it, the deeper of two flats on a split shaft gave a body whose step had no
+  extent; it is refused at the junction, as before.
+- Beside the junction is not enough (review 1317M): a wall turned by 5e-6 to 19e-6 leaves the crease by less than shows there and by more than the tolerance at the block's end, and was slid and then refused. The closure is now found
+  first, and `Slid::holds` holds each slid junction to the closure's own place for it, before anything is planned: that place on both curves, and each curve's stretch from the old junction to it proved on the other's
+  (`Work::lies_along`, `curve_curve_gap`), on the curves the closure runs on, so a net's continued piece, through a closed curve's cut. Where it does not hold, the junction is kept and the closure
+  found with it kept.
+- What is held is what the closure moves (`handed`): each edge's stretch from the junction's old end to its new one, on the closure's own curve and the way it goes, through the cut of a closed net curve too. Each is proved to lie on
+  the other, however short, unless both lie whole in a box no wider than the tolerance; and one grows by what the other gives up. No length read from samples decides what is proved.
+- A second closure is asked for only where that proof was put and failed. A defect of a search, or a refusal with no place to hold the edges to, is returned as it is.
+- A slide does not pass a run on its way (`Slid::passes_a_nearer`): the run the closure doesn't use is sought on the stretch given up alone, and one that is met there, or whose order is not decided, refuses the deletion, `Ambiguous`.
+- Nor does one pair of runs close the gap where the other pair would with the junction gone the other way (`Slid::could_go_back`): both its junctions meet, this one on the edge the slide has grow, as it stands. The two move the
+  junction opposite ways, which `met_first` leaves ambiguous too. A bevel of 0.04 across a round's end, deleted without the two triangles it left: the end and the round meet at the triangles' far corners, the triangles 15.7 along the
+  round the other way, in a sound body 0.64 short.
+- Old against new, both delete calls, both modes, full check and volume:
+  | bodies | c1155d612a, 1fd30f20f3 | now |
+  |---|---|---|
+  | log: rounds (Tangent, Follow) and bevels 0.5, 1, 3, 5, 9, 9.9; run past the block 0.5, 20; fill to y 4, 0, -5; steeper by 0.01, 1, 10 degrees; both ends; on a cone; as nets, promotion on and off | doubled edge in all | right in all |
+  | bevel 5 with 0.5 past the block | refused, `MeetsOtherFaces` | the same |
+  | fill 1 degree flatter; three planes (a slab's crease) | right | right |
+  | fill 0.01 degree flatter | refused, `LooseSpan` | the same |
+  | nothing past the block, round Tangent | refused, `Junction` | right with main cd99005b2e under it, refused (`GapDoesNotClose`) on 1fd30f20f3 |
+  | half and quarter disc on a frustum (a round crease), blends 1 and 3, one and two ends, as nets | doubled edge in all | right in all but one |
+  | the same with the cone's seam at the sharp corner | two vertices in one place | refused, `GapDoesNotClose` |
+  | the wall turned about the junction by 1e-6 (0.000005 at the end), on a prism's crease and on the log, as nets | doubled edge | right, slid |
+  | by 5e-6, 9e-6, 19e-6, 21e-6, the same bodies | right, kept | right, kept |
+  | the wall an arc that meets the crease at both ends and leaves it by 3e-5 between, both feet, as nets | right, kept; on the log as nets refused | the same |
+  | a bevel across a round's end alone, 164 slants, 136 sizes and the 97 found wrong beside #632, as nets | doubled edge or refused | refused in all |
+  | Offset Face of the rounded block's end, -2 to 4, r 3 and 5 | refused, `WallsTouch` | right in all |
+  | Offset Face of its wall outward, 0.5 to 4 | refused | right in all |
+  | the wall inward | refused; the sharp body too | the same |
+  The one: a quarter disc as nets, one round of 3. The volume is right to 2e-12 and no edge is doubled, but the wall's net keeps the `SurfaceFlaw` (an internal pole, sampled) it had before.
+  A shell of the healed body is refused as the sharp body's is.
+- Tests: scx-offset `ridge_ends.rs`, against hand sums; scx-local `delete/slide/tests.rs`, the proof, the order and the errors. sampled: none. retries: none.
+- slow-downs: a junction with two edges off the gap asks two certified gaps where it asked six feet, one that slides two extensions and two gaps more and up to three curves against a surface, and a closure whose junction is kept after all is found twice (`perf:` at the sites), not measured.
