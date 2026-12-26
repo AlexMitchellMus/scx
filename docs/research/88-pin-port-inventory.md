@@ -170244,3 +170244,17 @@ pin builds it, 0.789568 mm3.
   where. Read from the findings the import has anyway. The pin has no body its own check accepts for any such file of the table.
 - **Later operations.** A cut, a round or an offset on a body with so wide an edge is often refused where the same body with exact edges builds. None in the table was silently wrong.
 - **Debt.** Where the ring that is left is very thin (tube 0.029 for edges drawn at 0.2), Prove refuses `sign_undecided` what Sample builds right.
+## PF9445 and PF9334 as built (12-26, area-lab-hole-rim-3)
+
+The bar of radius 12 and height 24, its top rim blended, one feature on or in its top.
+
+| Row | What was wrong | What is built |
+|---|---|---|
+| PF9445: a blind hole near the wall (1.2 at 10.4) was refused at some angles round the axis | `delete_faces` held the wall off by boxes along the axes, which reach past the bar when the hole is turned | `filled_clear` bounds a plane, cylinder or cone face by its edges and their records (`ruled_within`), holds planes too (`beside_plane`), holds a net face by the control points of its pieces (`net_points`), and reads a flat net and a net wall as the plane and cylinder they are proved to be (`read_as`) |
+| PF9334: a rim's blend under a boss beside the axis was refused for the gap it would leave (PF9317) | the insert trimmed the blend at the boss's foot and lost it below the overhang | an upright boss across the contact circle is a feature of the band (`Band::ring`): taken off, the rim blended, the boss put back on its walls carried down |
+
+- PF9445's distances are intervals, the way to the wall's origin and the circles' reach among them, with the frame's own skew, as `misses_boxes` has them: with an origin far off nothing is cleared. A plane with its origin at 2^42 through a box is not shown beside it.
+- PF9445 reads a net over all its face covers (`covered`): the strip a uv box takes off at a closed net's cut is in, and what runs on past an open end counts as far as it may leave the net. A flat stretch is held by its rim only where the net's side is proved all over it, and its distance off the plane counts twice.
+- PF9334 on nets: where the rim's faces or the boss's are nets the boss stays the insert's, chosen before the blend. No net gains and none is lost; those with a gap are refused by name (`GapUnder`).
+- sampled: no new site. retries: none. slow-downs: none known; a net wall that a hole's box meets is read for a cylinder once.
+- Tests: `boss_over_rim_blend`, scx-local `delete_hole_by_rim` and `delete::tests`.
