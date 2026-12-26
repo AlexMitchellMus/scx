@@ -619,24 +619,24 @@ pub fn in_band(
     ) else {
         return false;
     };
-    let Some(quadric::Parallel {
-        r,
-        delta,
-        c,
-        meet: Some(coaxial::Meet::Points(points)),
-        ..
-    }) = quadric::Parallel::of(&ra, &rb, tol, zone.mm())
-    else {
+    let Some(pair) = quadric::Parallel::of(&ra, &rb, tol, zone.mm()) else {
         return false;
     };
+    let Some(coaxial::Meet::Points(points)) = &pair.meet else {
+        return false;
+    };
+    let crossings = quadric::crossings_of(points);
+    if !pair.lines_stand(&ra, &rb, &crossings, tol) {
+        return false;
+    }
     let [x, y, _] = ra.axes.local(p);
     band::holds(
-        (&ra, r[0]),
-        (&rb, r[1]),
-        c,
-        &quadric::crossings_of(&points),
+        (&ra, pair.r[0]),
+        (&rb, pair.r[1]),
+        pair.c,
+        &crossings,
         tol,
-        delta,
+        pair.delta,
         Point2::new(x, y),
     )
 }

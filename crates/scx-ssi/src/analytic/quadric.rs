@@ -240,6 +240,55 @@ impl Parallel {
         })
     }
 
+    /// Whether the crossings `at` of the section stand for the walls' crossings over the heights both
+    /// extents share, or the pair leans too far to be read as parallel (row PF9413). Each is one ruling
+    /// where no shared height has the crossing farther off it than the tolerance ([`stands`]).
+    ///
+    /// One pair keeps its lines, or its band (PF670), though its crossing runs: walls that face the
+    /// same way there, the crossing as far to the one side at the lowest height as to the other at the
+    /// highest, to the tolerance along the wall. Those are two cylinders of nearly one size a hair
+    /// off one another, a shank in its hole. Their walls part so slowly that the line stands on both to
+    /// the run all along, and the one wall gains at the foot what it gives back at the top. The
+    /// general method finds no seed between such walls. A bore a hair out of a larger disc is none:
+    /// its crescent narrows as the root of its depth, not evenly.
+    pub(super) fn lines_stand(
+        &self,
+        ra: &Revolution,
+        rb: &Revolution,
+        at: &[Point2],
+        tol: f64,
+    ) -> bool {
+        let Some(s) = self.shared else {
+            return true;
+        };
+        let [r1, r2] = self.r;
+        let [p, q] = s.ends;
+        // Axes whose lean moves nothing past the rounding of the section have one section all along.
+        let size = r1 + r2 + self.c.to_vec().length() + ra.reach + rb.reach;
+        if (q - p).length() <= gamma(8) * size {
+            return true;
+        }
+        // The angle on `a`'s wall of the crossing on the side `way`, `b`'s centre at `m`.
+        let angle = |m: Point2, way: f64| {
+            let d = m.to_vec().length();
+            let cos = 0.5 * (d + (r1 - r2) * (r1 + r2) / d) / r1;
+            (cos.abs() <= 1.0).then(|| fmath::atan2(m.y, m.x) + way * fmath::acos(cos))
+        };
+        let even = |x: Point2| {
+            let c = self.c.to_vec();
+            let way = (c.x * x.y - c.y * x.x).signum();
+            let (Some(low), Some(high), Some(mid)) =
+                (angle(p, way), angle(q, way), angle(self.c, way))
+            else {
+                return false;
+            };
+            let [low, high] = [low, high].map(|u| super::band::wrap(u - mid));
+            x.to_vec().dot(x - self.c) > 0.0 && 0.5 * r1 * (low + high).abs() <= tol
+        };
+        at.iter()
+            .all(|&x| stands((ra, r1), (rb, r2), x, s.heights, tol) || even(x))
+    }
+
     /// How deep the lens between the walls is at the deepest over the heights both extents share: `None`
     /// where they share none.
     pub(super) fn deepest(&self) -> Option<f64> {
@@ -285,7 +334,8 @@ fn stands(
     let at = fmath::atan2(q.y, q.x);
     let outside = |u: f64| {
         let (sin, cos) = fmath::sin_cos(u);
-        let foot = from + x.map(|k| k * iv(r1) * iv(cos)) + y.map(|k| k * iv(r1) * iv(sin));
+        let [sin, cos] = [sin, cos].map(|w| Ivl::outward_ulp(w, w) * iv(r1));
+        let foot = from + x.map(|k| k * cos) + y.map(|k| k * sin);
         let [g0, g1] = [low, high].map(|h| off(foot + z.map(|k| k * iv(h))) - wall);
         if (g0.pointwise_min(g1) - sag).lo > 0.0 {
             Some(true)
@@ -343,6 +393,12 @@ fn parallel(
     zone: f64,
     lens: ThinLens,
 ) -> Option<Closed<Intersection>> {
+    let pair = Parallel::of(ra, rb, tol, zone)?;
+    if let Some(Meet::Points(points)) = &pair.meet
+        && !pair.lines_stand(ra, rb, &crossings_of(points), tol)
+    {
+        return None;
+    }
     let Parallel {
         r: [r1, r2],
         delta,
@@ -350,7 +406,7 @@ fn parallel(
         meet,
         depth,
         shared,
-    } = Parallel::of(ra, rb, tol, zone)?;
+    } = pair;
     let za = ra.axes.z;
     let Some(Meet::Points(points)) = meet else {
         // Between the tolerance and its slack, or one cylinder within the tolerance but off
@@ -383,32 +439,22 @@ fn parallel(
                 .max(((q - c).length() - r2).abs());
             (off > rounding).then_some(off + delta + rounding)
         });
-    // The walls' lines midway stand for the pair only where the lean keeps them so (row PF9413).
-    // Over the heights both extents share, whichever operand is first:
-    // - a touch is one where the lens is proved under the zone at its deepest there too. Walls
-    //   that lean 5e-7 and overlap by 1.1 zones at one end of a height of 6 do so by 0.8 at the other,
-    //   and by less than the zone in the middle. A union keeps a lens under the zone too where
-    //   the axes lean too far to be parallel ([`ThinLens::Cross`]), which the longer of the two
-    //   tells;
-    // - a crossing is one ruling where no shared height has it farther off than the tolerance
-    //   ([`stands`]). Overlapping by the zone the walls cross 1.8e-3 rad apart, and the lens narrows
-    //   by a sixth over that height, which two rulings beside each other do not say.
-    // Such a pair is the leaning readings' and the general method's. A band (PF670) is one place
-    // about its crossing, wherever in it that runs. Axes whose lean moves nothing past the
-    // rounding of the section have one section all along.
-    if let Some(s) = shared {
-        let [p, q] = s.ends;
+    // A touch midway stands for the pair only where the lens is proved under the zone at its deepest
+    // over the heights both extents share too (row PF9413). Walls that lean 5e-7 and overlap by 1.1
+    // zones at one end of a height of 6 do so by 0.8 at the other, and by less than the zone in the
+    // middle. A union keeps a lens under the zone too where the axes lean too far to be parallel
+    // ([`ThinLens::Cross`]), which the longer of the two tells. Such a pair is the leaning readings'
+    // and the general method's, as one whose crossings run is ([`Parallel::lines_stand`]).
+    if let Some(s) = shared
+        && crossings.is_empty()
+        && !points.is_empty()
+    {
         let size = r1 + r2 + c.to_vec().length();
-        let deep = deepest([r1, r2], [p, q]) + s.wider;
+        let deep = deepest([r1, r2], s.ends) + s.wider;
         let leans = (rb.axes.z - za * rb.axes.z.dot(za).signum()).length() * ra.reach > tol;
-        let deeper = crossings.is_empty()
-            && !points.is_empty()
-            && (!depth.under(deep, size, tol) && deep > 0.0
-                || lens != ThinLens::Touch && leans && deep > gamma(8) * size);
-        let lines = banded.as_ref().is_none_or(|bd| bd.overlaps.is_empty());
-        let moves = |&x: &Point2| !stands((ra, r1), (rb, r2), x, s.heights, tol);
-        let runs = (q - p).length() > gamma(8) * (size + ra.reach + rb.reach);
-        if deeper || (lines && runs && crossings.iter().any(moves)) {
+        if !depth.under(deep, size, tol) && deep > 0.0
+            || lens != ThinLens::Touch && leans && deep > gamma(8) * size
+        {
             return None;
         }
     }

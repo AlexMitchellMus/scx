@@ -62,7 +62,7 @@ fn cross(a: Point2, b: Point2) -> f64 {
 }
 
 /// `x` moved by whole turns into `(-pi, pi]`.
-fn wrap(x: f64) -> f64 {
+pub(super) fn wrap(x: f64) -> f64 {
     let t = x.rem_euclid(TAU);
     if t > PI { t - TAU } else { t }
 }
