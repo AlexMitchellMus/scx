@@ -162,9 +162,11 @@ fn offset_unsaid(
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no
     // join to choose, so the section's round join is the move; the face-by-face move keeps
-    // the tube crossing itself through the axis, and refuses.
+    // the tube crossing itself through the axis, and refuses. So is a lemon grown past its two
+    // points (`past_its_points`, row PF9352), which has no edge to extend either.
     if let [(f, d)] = asks
-        && past_its_hole(body, *f, *d)
+        && (past_its_hole(body, *f, *d)
+            || crate::regions::past_its_points(body, *f, *d, cx.promotes()))
         && let Some(mut done) = crate::regions::by_section(body, asks, Join::Round, cx)?
     {
         done.settle(cx.scratch, mark);
@@ -813,6 +815,18 @@ fn gated(
     let mut done = match extended(body, asks, offsetting, &mut budget, cx) {
         Ok(done) => done,
         Err(refused) => return resolve(body, asks, refused, &mut budget, cx).map(Gated::unpassed),
+    };
+    // A separate piece or a hollow that a curved face grows over or into goes with the space it
+    // passed (the pin's `material_past_swallowed_skins`, #37791, row `PF9352`), as the direct
+    // move has it. A hole grown into the material is the breakthrough's below; a body of planes
+    // alone is the planar route's.
+    let done = if matches!(offsetting, Offsetting::Faces)
+        && crate::breakthrough::one_inward(asks).is_none()
+        && !crate::planar::takes(body, asks)
+    {
+        scx_local::without_engulfed_on(body, done, &mut budget, cx).map_err(OffsetError::of_move)?
+    } else {
+        done
     };
     let refused = if matches!(offsetting, Offsetting::Faces) {
         // A hole grown out through a non-neighbour is the filled body less the grown hole (the

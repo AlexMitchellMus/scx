@@ -47166,7 +47166,7 @@ solidcore::topology::brep::p6::closed_skins	solidcore-kernel	topology/brep/p6.rs
 solidcore::topology::brep::p6::points_in_skin	solidcore-kernel	topology/brep/p6.rs	2740	23	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::topology::brep::p6::nest_radius	solidcore-kernel	topology/brep/p6.rs	2765	9	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::topology::brep::p6::fire_at_skin	solidcore-kernel	topology/brep/p6.rs	2778	27	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::topology::brep::p6::misplaced_skins	solidcore-kernel	topology/brep/p6.rs	2819	17	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::topology::brep::p6::misplaced_skins	solidcore-kernel	topology/brep/p6.rs	2819	17	brep	replaced	scx_local::engulfed::without_engulfed	JUDGED	PI-ledger	PF9352 (12-25): the Boolean nests what is left of each skin
 solidcore::topology::brep::p6::skins_to_move	solidcore-kernel	topology/brep/p6.rs	2844	25	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::topology::brep::p6::place_skins	solidcore-kernel	topology/brep/p6.rs	2875	9	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::topology::brep::touching_cavities::touching_cavities_apart	solidcore-kernel	topology/brep/touching_cavities.rs	41	34	brep	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
@@ -47449,7 +47449,7 @@ solidcore::nurbs::nurbs_crv::CrvPieces::hull_points	solidcore-kernel	nurbs/nurbs
 solidcore::nurbs::nurbs_crv::CrvPieces::about	solidcore-kernel	nurbs/nurbs_crv.rs	2505	18	nurbs	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::nurbs::srf_adv::p6::grade_curved_params	solidcore-kernel	nurbs/srf_adv/p6.rs	120	52	nurbs-surface	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::construction::sheets::one_point	solidcore-kernel	offset/construction/sheets.rs	5340	20	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::construction::sheets::poles_apart	solidcore-kernel	offset/construction/sheets.rs	5366	38	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::construction::sheets::poles_apart	solidcore-kernel	offset/construction/sheets.rs	5366	38	offset	replaced	scx_offset::regions::past_its_points	JUDGED	PI-ledger	PF9352 (12-25): no knot is put between two sharp poles: a body that is one lemon grown is read in its meridian, its points capped by balls exactly
 solidcore::offset::draft::definition::Cone::drafted_about_plane_in_span	solidcore-kernel	offset/draft/definition.rs	659	23	taper	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::draft::definition::net_closes_under_draft	solidcore-kernel	offset/draft/definition.rs	713	43	taper	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::draft::definition::trim_cone_to_axial_span	solidcore-kernel	offset/draft/definition.rs	761	81	taper	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
@@ -47847,11 +47847,11 @@ solidcore::offset::draft::run_out::RunOut::leaves_only_the_corner	solidcore-offs
 solidcore::offset::draft::run_out::plan	solidcore-offset	offset/draft/run_out.rs	215	11	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::draft::run_out::drafted	solidcore-offset	offset/draft/run_out.rs	232	83	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::breakthrough::on_one_surface	solidcore-offset	offset/offset_executive/breakthrough.rs	374	15	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::breakthrough::void_sides	solidcore-offset	offset/offset_executive/breakthrough.rs	786	33	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::offset_executive::breakthrough::void_sides	solidcore-offset	offset/offset_executive/breakthrough.rs	786	33	offset	replaced	scx_local::engulfed::without_engulfed	JUDGED	PI-ledger	PF9352 (12-25): closed skins passed by a move are told by the Boolean of row PF7269, now asked after a face offset too
 solidcore::offset::offset_executive::breakthrough::regions_across	solidcore-offset	offset/offset_executive/breakthrough.rs	822	18	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::breakthrough::region_depths	solidcore-offset	offset/offset_executive/breakthrough.rs	843	31	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::breakthrough::material_past_swallowed_skins	solidcore-offset	offset/offset_executive/breakthrough.rs	895	58	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::breakthrough::nest_loose_skins	solidcore-offset	offset/offset_executive/breakthrough.rs	965	34	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::offset_executive::breakthrough::material_past_swallowed_skins	solidcore-offset	offset/offset_executive/breakthrough.rs	895	58	offset	replaced	scx_local::engulfed::without_engulfed	JUDGED	PI-ledger	PF9352 (12-25): closed skins passed by a move are told by the Boolean of row PF7269, now asked after a face offset too
+solidcore::offset::offset_executive::breakthrough::nest_loose_skins	solidcore-offset	offset/offset_executive/breakthrough.rs	965	34	offset	replaced	scx_local::engulfed::without_engulfed	JUDGED	PI-ledger	PF9352 (12-25): the Boolean nests what is left of each skin
 solidcore::offset::offset_executive::breakthrough::material	solidcore-offset	offset/offset_executive/breakthrough.rs	1001	7	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::breakthrough::skins_touching	solidcore-offset	offset/offset_executive/breakthrough.rs	1015	59	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::breakthrough::BodySkins::of	solidcore-offset	offset/offset_executive/breakthrough.rs	1088	4	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
@@ -47900,14 +47900,14 @@ solidcore::offset::offset_executive::p1::OffsetExecutive::set_drop_swallowed	sol
 solidcore::offset::offset_executive::p1::OffsetExecutive::drop_swallowed	solidcore-offset	offset/offset_executive/p1.rs	1239	3	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p1::OffsetExecutive::set_skin_swallowed	solidcore-offset	offset/offset_executive/p1.rs	1244	3	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p1::OffsetExecutive::skin_swallowed	solidcore-offset	offset/offset_executive/p1.rs	1250	3	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::p1::OffsetExecutive::build_wall_to_point	solidcore-offset	offset/offset_executive/p1.rs	2120	46	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::offset_executive::p1::OffsetExecutive::build_wall_to_point	solidcore-offset	offset/offset_executive/p1.rs	2120	46	offset	ported	scx_offset::thick_tip::Tip::moved		PI-ledger	PF9352 (12-25): a cone from the arc to the tip in place of the ruled net
 solidcore::offset::offset_executive::p1::OffsetExecutive::touching_at_ball_zone	solidcore-offset	offset/offset_executive/p1.rs	3222	66	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p2::vertex_balls	solidcore-offset	offset/offset_executive/p2.rs	519	6	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p2::vertices_made	solidcore-offset	offset/offset_executive/p2.rs	529	15	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p2::join_merge_splits	solidcore-offset	offset/offset_executive/p2.rs	560	19	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::p2::OffsetExecutive::side_walls_at_cone_tips	solidcore-offset	offset/offset_executive/p2.rs	3564	82	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::offset_executive::p2::OffsetExecutive::side_walls_at_cone_tips	solidcore-offset	offset/offset_executive/p2.rs	3564	82	offset	ported	scx_offset::thicken::build		PI-ledger	PF9352 (12-25): whole; the tips are read by scx_offset::thick_tip
 solidcore::offset::offset_executive::p2::OffsetExecutive::pair_ring_rounds	solidcore-offset	offset/offset_executive/p2.rs	4323	38	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
-solidcore::offset::offset_executive::p2::cone_tip_on_rim	solidcore-offset	offset/offset_executive/p2.rs	5769	37	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
+solidcore::offset::offset_executive::p2::cone_tip_on_rim	solidcore-offset	offset/offset_executive/p2.rs	5769	37	offset	ported	scx_offset::thick_tip::tip_at		PI-ledger	PF9352 (12-25): whole
 solidcore::offset::offset_executive::p2::local_operation_simple_swallowing	solidcore-offset	offset/offset_executive/p2.rs	5863	8	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p2::run_shell_offset_closing	solidcore-offset	offset/offset_executive/p2.rs	6566	87	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
 solidcore::offset::offset_executive::p2::hold_face_on_plane	solidcore-offset	offset/offset_executive/p2.rs	7263	41	offset	unmapped			PI-ledger	new at pin 0b976da3bc (repin-c32)
