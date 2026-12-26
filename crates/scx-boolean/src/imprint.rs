@@ -208,11 +208,11 @@ impl Imprint {
     /// the same reach): the result was built from a point placed on it unproven, as the pin
     /// builds it (80 `BO23k` as built). Run last, just before the draft is finished, so no
     /// test of the operation reads the records. Then each of [`Imprint::pairs`], on one edge.
-    pub(crate) fn record_sampled(&mut self) {
+    /// None goes on an edge of `apart`, those of the solids that take no part (row `PF9998`), which
+    /// keep their records: it is recorded as a pair's that has no edge.
+    pub(crate) fn record_sampled(&mut self, apart: &BTreeSet<EdgeId>) {
+        let mut moved: Vec<Owed> = Vec::new();
         for &(id, ranged) in &self.sampled {
-            let Some(e) = self.draft.edge_mut(id) else {
-                continue;
-            };
             let sampled = if ranged {
                 Basis::Sampled {
                     owed: Owed::CoincidentRange,
@@ -222,10 +222,19 @@ impl Imprint {
                     owed: Owed::NurbsEdgeFoot,
                 }
             };
+            if apart.contains(&id) {
+                moved.extend(sampled.owed());
+                continue;
+            }
+            let Some(e) = self.draft.edge_mut(id) else {
+                continue;
+            };
             e.accuracy = Some(owing(sampled, e.accuracy.as_deref()));
         }
         for &id in &self.runs {
-            if let Some(e) = self.draft.edge_mut(id) {
+            if apart.contains(&id) {
+                moved.push(Owed::RunAlongSampled);
+            } else if let Some(e) = self.draft.edge_mut(id) {
                 let sampled = Basis::Sampled {
                     owed: Owed::RunAlongSampled,
                 };
@@ -233,18 +242,20 @@ impl Imprint {
             }
         }
         for (owed, edges) in &self.pairs {
-            record_pair(&mut self.draft, *owed, edges);
+            record_pair(&mut self.draft, *owed, edges, apart);
         }
         for (basis, edges) in &self.decided {
-            record_decided(&mut self.draft, *basis, edges);
+            record_decided(&mut self.draft, *basis, edges, apart);
         }
         for edges in &self.spliced_late {
-            record_pair(&mut self.draft, Owed::ScxRetry, edges);
+            record_pair(&mut self.draft, Owed::ScxRetry, edges, apart);
         }
         // An edge keeps one owed proof: one already owing (an unproved run along, a sampled
         // foot) owes more than the retry that proved it.
         for &id in &self.retried {
-            if let Some(e) = self.draft.edge_mut(id)
+            if apart.contains(&id) {
+                moved.push(Owed::PinRetry);
+            } else if let Some(e) = self.draft.edge_mut(id)
                 && e.accuracy.as_ref().is_none_or(|r| r.basis.owed().is_none())
             {
                 let retry = Basis::Sampled {
@@ -252,6 +263,9 @@ impl Imprint {
                 };
                 e.accuracy = Some(owing(retry, e.accuracy.as_deref()));
             }
+        }
+        for owed in moved {
+            record_pair(&mut self.draft, owed, &[], apart);
         }
     }
 
@@ -340,9 +354,13 @@ impl Imprint {
 /// Records a sampled face pair's `owed` on the first of `edges` the draft still holds, or
 /// of the whole draft where it holds none. An edge keeps one owed proof, so one that owes
 /// another is passed over while there is an edge that owes none; a pair one of `edges`
-/// already records is left as it is.
-fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
+/// already records is left as it is. An edge of `apart` ([`Imprint::record_sampled`]) is passed
+/// over always: a draft of no other edge has it at body level.
+fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId], apart: &BTreeSet<EdgeId>) {
     let of = |id: EdgeId| {
+        if apart.contains(&id) {
+            return None;
+        }
         let e = draft.edge(id)?;
         Some((id, e.accuracy().and_then(|r| r.basis.owed())))
     };
@@ -360,6 +378,9 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
         .or_else(|| near.first().copied())
         .or_else(|| all().next())
     else {
+        if !apart.is_empty() {
+            draft.note(Basis::Sampled { owed });
+        }
         return;
     };
     if let Some(e) = draft.edge_mut(id) {
@@ -377,9 +398,12 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
 /// edges that owe nothing, one whose record is not an importer's statement goes first
 /// ([`scx_brep::Brep::owe`] alike, row PF5119): joined over a `Stated` record the mark would
 /// erase it, and the check would read the import's own record as a raise of the
-/// construction's (`LooseEdge`).
-fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
+/// construction's (`LooseEdge`). An edge of `apart` is passed over as [`record_pair`] does.
+fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId], apart: &BTreeSet<EdgeId>) {
     let of = |id: EdgeId| {
+        if apart.contains(&id) {
+            return None;
+        }
         let e = draft.edge(id)?;
         let r = e.accuracy().map(|r| r.basis);
         let stated = matches!(r, Some(Basis::Stated));
@@ -410,6 +434,9 @@ fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
         .or_else(|| near.first().copied())
         .or_else(|| all().next())
     else {
+        if !apart.is_empty() {
+            draft.note(basis);
+        }
         return;
     };
     if let Some(e) = draft.edge_mut(id) {
@@ -6374,6 +6401,8 @@ mod met_tests {
 
 #[cfg(test)]
 mod pair_tests {
+    use std::collections::BTreeSet;
+
     use scx_brep::{Document, EdgeId};
     use scx_num::cert::{Basis, Debts, Owed};
     use scx_num::frame::Frame;
@@ -6382,6 +6411,34 @@ mod pair_tests {
     use scx_testkit::bodies::made::block;
 
     use super::{record_decided, record_pair};
+
+    /// A debt never goes on an edge of a solid that takes no part (row `PF9998`), though it is the
+    /// pair's own: another edge takes it, and with none left the body has it.
+    #[test]
+    fn a_solid_apart_is_given_no_debt() {
+        let doc = Document::default();
+        let frame = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body;
+        let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+        let wants = [
+            Basis::Sampled {
+                owed: Owed::TraceMargin,
+            },
+            Basis::Decided {
+                owed: Owed::MarchCert,
+            },
+        ];
+        for left in [1, 0] {
+            let apart: BTreeSet<EdgeId> = ids.iter().copied().skip(left).collect();
+            let mut draft = body.edit();
+            record_pair(&mut draft, Owed::TraceMargin, &ids[1..], &apart);
+            record_decided(&mut draft, wants[1], &ids[1..], &apart);
+            let marked = draft.edges().filter(|e| e.accuracy().is_some());
+            let marked: Vec<EdgeId> = marked.map(scx_brep::Edge::id).collect();
+            assert_eq!(marked, ids[..left]);
+            assert_eq!(draft.noted(), if left == 0 { &wants[..] } else { &[] });
+        }
+    }
 
     /// What a face pair's answer owed, the start it does not hold (row PF7637) and the march's
     /// decision are each on the body, whether the pair has one edge or every edge.
@@ -6394,9 +6451,9 @@ mod pair_tests {
         let owed = Owed::MarchCert;
         for near in [&ids[..1], &ids[..]] {
             let mut draft = body.edit();
-            record_decided(&mut draft, Basis::Decided { owed }, near);
+            record_decided(&mut draft, Basis::Decided { owed }, near, &BTreeSet::new());
             for owed in [Owed::SampledNode, Owed::StartUnheld] {
-                record_pair(&mut draft, owed, near);
+                record_pair(&mut draft, owed, near, &BTreeSet::new());
             }
             let on = draft.edges().filter_map(scx_brep::Edge::accuracy);
             let all = on.fold(Debts::default(), |d, r| d.with(Debts::of(r.basis)));

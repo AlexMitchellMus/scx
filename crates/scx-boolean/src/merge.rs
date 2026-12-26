@@ -606,7 +606,13 @@ impl Fold<'_> {
         let taken: Vec<_> = (self.sampled.iter().map(|t| (t, false)))
             .chain(meet.sampled.iter().map(|t| (t, true)))
             .collect();
-        crate::boolean::record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+        crate::boolean::record_sampled(
+            &mut body,
+            &mut warnings,
+            &taken,
+            (&built.origins, &built.bystanders),
+            cx,
+        );
         Ok((
             Done::new(
                 body,

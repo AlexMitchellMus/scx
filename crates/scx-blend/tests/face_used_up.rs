@@ -523,6 +523,66 @@ fn a_top_under_a_leaning_picked_wall_goes_whole() {
     );
 }
 
+/// The faces of `body` that are not in `out` to the bit under their own ids, or are told of as
+/// changed, of those `on` picks.
+fn changed(
+    body: &Brep,
+    made: &scx_blend::Blended,
+    on: impl Fn(&scx_brep::Face<'_>) -> bool,
+) -> Vec<scx_brep::FaceId> {
+    let faces = &made.done.changes.faces;
+    (body.faces().filter(on))
+        .filter(|f| {
+            let now = made.done.body.face(f.id());
+            !now.is_some_and(|g| f.same_content(g))
+                || faces.kept(f.id()) != [f.id()]
+                || faces.touch(f.id()).is_some()
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The sliver and the slab it was parted from, both on nets, the bites 5 degrees wider below: the
+/// slab is another solid, in the plane of the sliver's top and touching nothing the blend cuts (row
+/// `PF9998`; its nets were written as planes and cones, and the blend refused as in its way).
+/// Volumes: the gap between the bites, `19 - 2 sqrt(r^2 - w^2)`, over the blend's section.
+#[test]
+fn the_slab_beside_a_net_sliver_keeps_its_nets() {
+    let r = |z: f64| 10.0 + fmath::tan(5.0_f64.to_radians()) * (20.0 - z);
+    let profile = [[0.0, -1.0], [r(-1.0), -1.0], [r(21.0), 21.0], [0.0, 21.0]];
+    let whole = [9.5, -9.5].iter().fold(slab(), |b, &y| {
+        let about = frame([45.0, y, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        cut(&b, &revolve_in(&about, polygon(&profile)))
+    });
+    let body = nets(&whole);
+    let sides = (body.lumps().count(), body.faces().len());
+    assert_eq!(sides, (2, 13));
+    // the sliver lies past x = 48 and within a millimetre of y = 0
+    let slab = |f: &scx_brep::Face<'_>| {
+        let b = f.surface_box().unwrap();
+        b.min().x < 46.0 || b.min().y < -3.0 || b.max().y > 3.0
+    };
+    assert_eq!(body.faces().filter(|f| !slab(f)).count(), 4);
+    for (ask, r, lost) in [
+        (chamfer_ask as Ask, 5.0, 3.597_354_756),
+        (round_ask, 5.0, 2.981_501_888),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let made = with_proofs(proofs, |cx| {
+                let asks = [ask(vec![edge_at(&body, RIM[0])], r)];
+                scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+            })
+            .unwrap_or_else(|e| panic!("{r} {proofs:?}: {e:?}"));
+            let out = &made.done.body;
+            sound("a sliver beside its slab", out);
+            assert_eq!(out.lumps().count(), 2);
+            let gone = vol(&body) - vol(out);
+            assert!((gone - lost).abs() < 1e-6, "{r} {proofs:?}: {gone}");
+            assert_eq!(changed(&body, &made, slab), [], "{r} {proofs:?}");
+        }
+    }
+}
+
 /// Upright walls written as exact nets give the closed forms' blend.
 #[test]
 fn a_top_between_net_walls_goes_whole() {

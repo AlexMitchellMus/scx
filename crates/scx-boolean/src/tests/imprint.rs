@@ -465,7 +465,7 @@ fn an_undecided_window_is_recorded_owing_the_scx_retry() {
             &Stop::new(),
         )
         .unwrap();
-        m.record_sampled();
+        m.record_sampled(&BTreeSet::new());
         m.draft
             .edges()
             .filter(|e| e.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::ScxRetry))

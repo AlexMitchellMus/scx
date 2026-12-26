@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, record_owed};
+use scx_brep::op::{
+    Cx, Done, Marks, MergeFaces, Proofs, Report, decided_warnings, marked, note_owed, record_owed,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, CrossProof, Document, EdgeId, Entity, FaceId, Operand};
@@ -501,7 +503,13 @@ pub(crate) fn staged(
     .map_err(|e| note_taken(cx, &sampled, e))?;
     let (mut body, mut warnings) = (built.body, built.warnings);
     let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
-    record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+    record_sampled(
+        &mut body,
+        &mut warnings,
+        &taken,
+        (&built.origins, &built.bystanders),
+        cx,
+    );
     let changes = drawn.since(built.changes, &body);
     Ok((
         Done::new(
@@ -550,11 +558,16 @@ pub(crate) struct Meet {
 /// face crossings and gaps, Full scope); at body level where none of them is left, or where
 /// `origins` is `None` (a step before a merge's last, whose faces the result renumbers). The
 /// body's Decided warnings are joined to `warnings`. Nothing where no sampled arm ran.
+///
+/// A face of `apart`, of a solid that took no part (row `PF9998`), keeps its records: what a decision
+/// owes for it goes on the pieces of the other faces it names, and at body level where it names none.
+/// So does what names no face, where there is such a solid. The proof of its own net, a deferral no body
+/// keeps, goes on another solid's face.
 pub(crate) fn record_sampled(
     body: &mut Brep,
     warnings: &mut Vec<scx_brep::op::Warning>,
     taken: &[(&crate::contact::Taken, bool)],
-    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    (origins, apart): (&BTreeMap<FaceId, (Side, FaceId)>, &BTreeSet<FaceId>),
     cx: &mut Cx<'_>,
 ) {
     if taken.is_empty() {
@@ -563,7 +576,7 @@ pub(crate) fn record_sampled(
     let mark = cx.scratch.owed_mark();
     let mut nets: BTreeSet<(Option<FaceId>, Owed)> = BTreeSet::new();
     for &(t, last) in taken {
-        let pieces: Vec<FaceId> = if last {
+        let mut pieces: Vec<FaceId> = if last {
             origins
                 .iter()
                 .filter(|(_, o)| t.faces.contains(o))
@@ -574,10 +587,21 @@ pub(crate) fn record_sampled(
         };
         if let Rests::Net(owed) = t.what {
             if !net_said(body, &pieces, owed) {
+                if !pieces.is_empty() && pieces.iter().all(|f| apart.contains(f)) {
+                    let others = body
+                        .faces()
+                        .map(scx_brep::Face::id)
+                        .filter(|f| !apart.contains(f));
+                    let others: Vec<FaceId> = others.collect();
+                    if !others.is_empty() {
+                        pieces = others;
+                    }
+                }
                 nets.insert((net_slot(body, &pieces), owed));
             }
             continue;
         }
+        pieces.retain(|f| !apart.contains(f));
         if pieces.is_empty() {
             t.what.note(cx, None);
         }
@@ -589,8 +613,17 @@ pub(crate) fn record_sampled(
     for (at, owed) in nets {
         Rests::Net(owed).note(cx, at.map(Entity::Face));
     }
-    warnings.extend(record_owed(body, cx.scratch, mark).unwrap_or_default());
+    let unplaced = if apart.is_empty() {
+        record_owed(body, cx.scratch, mark)
+    } else {
+        note_owed(body, cx.scratch, mark)
+    };
+    warnings.extend(unplaced.unwrap_or_default());
     warnings.extend(decided_warnings(body));
+    if !apart.is_empty() {
+        // what is at body level alone is said too
+        *warnings = marked(core::mem::take(warnings), body);
+    }
     warnings.sort();
     warnings.dedup();
 }
