@@ -6,7 +6,8 @@
 //! point of a tube of spine `S` and radius `r`. Over a second tube (or an exact circle or point,
 //! radius 0) of spine `S'` and radius `r'`, `d(q, S)` lies within `r'` of `d(s', S)` for the
 //! centre `s'` of `q`'s cross-section, so the two are at least `min d(S', S) - r' - r` apart, and,
-//! one inside the other, `r - max d(S', S) - r'`.
+//! one inside the other, `r - max d(S', S) - r'` (read where one spine is a point; two circles
+//! get the first alone, so a ring inside another's tube is left to the cells).
 //!
 //! That closes, in one read, the pairs the boxes close only cell by cell: two linked rings
 //! whose nearest points form a whole circle (each point of one spine as far from the other
@@ -49,17 +50,20 @@
 //!
 //! The split ends where the least lower bound is within `eps` of the least distance read, or
 //! after [`MOST`] arcs; either way the least lower bound held is the answer, less the rounding.
-//! A search works it out once for each two faces or edges it meets ([`Tubes`]).
+//! A search works it out once for each two faces or edges it meets ([`Tubes`]), and is
+//! charged for the arcs ([`ARCS_A_UNIT`]).
 
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::{Part, Source, source};
+use crate::error::BodyqError;
 
 /// The arcs a split of a circle starts from.
 const START: usize = 256;
@@ -67,6 +71,9 @@ const START: usize = 256;
 /// The arcs split at most, per pair of circles (about 20 ms where the least distance holds all the
 /// way round, the bound then within a part in 10^10 of the circles' size).
 const MOST: usize = 1 << 16;
+
+/// The arcs charged as one unit of work: about what a search spends on a pair it cuts.
+const ARCS_A_UNIT: u64 = 64;
 
 /// What a part is a subset of: points within `r` of a spine, every point of the part exactly `r`
 /// from the spine.
@@ -185,21 +192,45 @@ impl Tubes {
     /// A lower bound on the distance between a point of `a` and one of `b`, where each is a cell
     /// of a sphere or ring torus or a piece of an exact circle, and one of them a cell (see the
     /// module note). `None` for other parts and for a probe's.
-    pub(super) fn gap(&mut self, a: &Part<'_>, b: &Part<'_>) -> Option<f64> {
-        let (ta, tb) = (part_tube(a)?, part_tube(b)?);
+    ///
+    /// # Errors
+    /// The budget's and the stop's, between the arcs of a split: nothing is kept then.
+    pub(super) fn gap(
+        &mut self,
+        a: &Part<'_>,
+        b: &Part<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, BodyqError> {
+        let (Some(ta), Some(tb)) = (part_tube(a), part_tube(b)) else {
+            return Ok(None);
+        };
         if ta.r <= 0.0 && tb.r <= 0.0 {
-            return None;
+            return Ok(None);
         }
-        let key = (source(a)?, source(b)?);
-        *self.0.entry(key).or_insert_with(|| tube_gap(&ta, &tb))
+        let (Some(sa), Some(sb)) = (source(a), source(b)) else {
+            return Ok(None);
+        };
+        if let Some(&g) = self.0.get(&(sa, sb)) {
+            return Ok(g);
+        }
+        let g = tube_gap(&ta, &tb, budget, stop)?;
+        self.0.insert((sa, sb), g);
+        Ok(g)
     }
 }
 
-fn tube_gap(ta: &Tube, tb: &Tube) -> Option<f64> {
+fn tube_gap(
+    ta: &Tube,
+    tb: &Tube,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
     // two circles' least distance is the same either way round: split once
     if let (Spine::Circle(k1), Spine::Circle(k2)) = (&ta.spine, &tb.spine) {
         let slack = 64.0 * f64::EPSILON * (k1.scale() + k2.scale() + ta.r + tb.r);
-        return Some(split_min(k1, k2)? - ta.r - tb.r - slack);
+        let least = split_min(k1, k2, budget, stop)?;
+        return Ok(least.map(|d| d - ta.r - tb.r - slack));
     }
     let mut lo: Option<f64> = None;
     for (r, x) in [(ta, tb), (tb, ta)] {
@@ -209,7 +240,7 @@ fn tube_gap(ta: &Tube, tb: &Tube) -> Option<f64> {
             lo = Some(lo.map_or(g, |l| l.max(g)));
         }
     }
-    lo
+    Ok(lo)
 }
 
 /// Every point of `x` against the tube `r` (`r.r > 0`).
@@ -270,11 +301,17 @@ impl Ord for Arc {
 }
 
 /// A lower bound on the least distance from a point of `k1` to circle `k2` (see the module note).
-fn split_min(k1: &Circle, k2: &Circle) -> Option<f64> {
+fn split_min(
+    k1: &Circle,
+    k2: &Circle,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BodyqError> {
     let scale = k1.scale() + k2.scale();
     if !(scale.is_finite() && k1.r > 0.0 && k2.r > 0.0) {
-        return None;
+        return Ok(None);
     }
+    budget.charge(START as u64 / ARCS_A_UNIT)?;
     let eps = 2e-9 * (1.0 + scale).sqrt();
     let slack = 64.0 * f64::EPSILON * scale;
     let mut best = f64::INFINITY;
@@ -289,7 +326,7 @@ fn split_min(k1: &Circle, k2: &Circle) -> Option<f64> {
     let mut made = START;
     while let Some(a) = heap.pop() {
         if a.lower >= best - eps || made >= MOST || !a.lower.is_finite() {
-            return a.lower.is_finite().then_some(a.lower.min(best) - slack);
+            return Ok(a.lower.is_finite().then_some(a.lower.min(best) - slack));
         }
         let h = 0.5 * a.half;
         for mid in [a.mid - h, a.mid + h] {
@@ -302,8 +339,12 @@ fn split_min(k1: &Circle, k2: &Circle) -> Option<f64> {
             });
         }
         made += 2;
+        if (made as u64).is_multiple_of(ARCS_A_UNIT) {
+            stop.check()?;
+            budget.charge(1)?;
+        }
     }
-    None
+    Ok(None)
 }
 
 /// A lower bound on the distance from `k1`'s points over angles `mid +- half` to circle `k2`,
@@ -534,7 +575,9 @@ mod tests {
                 core::f64::consts::PI,
                 200_000,
             );
-            let lower = split_min(k1, k2).unwrap();
+            let lower = split_min(k1, k2, &mut Budget::new(MOST as u64), &Stop::new())
+                .unwrap()
+                .unwrap();
             let scale = k1.scale() + k2.scale();
             assert!(lower <= truth, "pair {i}: {lower} over {truth}");
             // within the split's own tolerance, where it ends before its cap
@@ -543,9 +586,35 @@ mod tests {
         }
     }
 
+    /// The split's arcs are charged, and a budget too small or a stop set ends it with no bound.
+    #[test]
+    fn a_split_is_charged_and_stopped() {
+        let ring = |o, z| circle(o, z, 30.0);
+        let (a, b) = (ring([0.0; 3], Vec3::Z), ring([30.0, 0.0, 0.0], Vec3::Y));
+        let mut all = Budget::new(MOST as u64);
+        assert!(split_min(&a, &b, &mut all, &Stop::new()).unwrap().is_some());
+        let first = START as u64 / ARCS_A_UNIT;
+        assert!(
+            all.used() > first && all.used() <= MOST as u64 / ARCS_A_UNIT,
+            "{}",
+            all.used()
+        );
+        for units in [0, first, all.used() - 1] {
+            assert!(split_min(&a, &b, &mut Budget::new(units), &Stop::new()).is_err());
+        }
+        let stop = Stop::new();
+        stop.set();
+        assert!(split_min(&a, &b, &mut Budget::new(MOST as u64), &stop).is_err());
+    }
+
     /// A ring torus is bounded by its spine, a horn or spindle one is not; a sphere by its centre.
     #[test]
     fn tubes_are_rings_and_spheres() {
+        let gap = |a: &Tube, b: &Tube| {
+            tube_gap(a, b, &mut Budget::new(MOST as u64), &Stop::new())
+                .unwrap()
+                .unwrap()
+        };
         let a = Tube {
             spine: Spine::Circle(circle([0.0; 3], Vec3::Z, 30.0)),
             r: 8.0,
@@ -554,20 +623,20 @@ mod tests {
             spine: Spine::Circle(circle([30.0, 0.0, 0.0], Vec3::Y, 30.0)),
             r: 8.0,
         };
-        let g = tube_gap(&a, &b).unwrap();
+        let g = gap(&a, &b);
         assert!(g <= 14.0 && g > 14.0 - 1e-7, "{g}");
         let ball = Tube {
             spine: Spine::Point(Point3::from([0.0; 3])),
             r: 21.0,
         };
-        let g = tube_gap(&a, &ball).unwrap();
+        let g = gap(&a, &ball);
         assert!(g <= 1.0 && g > 1.0 - 1e-11, "{g}");
         // a ball round the ring: the inside bound
         let shell = Tube {
             spine: Spine::Point(Point3::from([0.0; 3])),
             r: 40.0,
         };
-        let g = tube_gap(&a, &shell).unwrap();
+        let g = gap(&a, &shell);
         assert!(g <= 2.0 && g > 2.0 - 1e-11, "{g}");
     }
 }

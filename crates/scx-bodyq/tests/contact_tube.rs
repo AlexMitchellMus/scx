@@ -4,7 +4,7 @@
 //! as small as the circle's curvature allows, all the way round: a million units left the
 //! bracket open at every gap asked here. A ring torus is the points at its minor radius from its
 //! spine circle, so the gap is the least distance between the spines less the radii, which
-//! closes in a few pairs (`contact/tube.rs`). Each bracket is judged by the closed form, in four
+//! closes in a few pairs once the spines' distance is worked out (`contact/tube.rs`). Each bracket is judged by the closed form, in four
 //! frames and at two sizes.
 #![allow(
     clippy::unwrap_used,
@@ -28,6 +28,9 @@ const MINOR: f64 = 8.0;
 
 /// The work a search may take here.
 const WORK: u64 = 5_000;
+
+/// The most a split of a circle is charged: 65,536 arcs, 64 a unit.
+const SPLIT: u64 = 1_024;
 
 /// The world frame and three turned and moved ones, the last far out.
 fn frames(size: f64) -> [Frame; 4] {
@@ -118,7 +121,7 @@ fn linked_rings_close_on_their_spines() {
                 let (a, b) = linked(at, size, gap);
                 let what = format!("size {size}, gap {gap}, frame {i}");
                 let units = ask(&a, &b, gap, size, &what);
-                assert!(units <= 10, "{what}: {units} units");
+                assert!(units <= SPLIT + 10, "{what}: {units} units");
             }
         }
     }
@@ -134,7 +137,7 @@ fn linked_rings_are_apart() {
                 let what = format!("size {size}, gap {gap}, frame {i}");
                 let (a, b) = linked(at, size, gap);
                 let units = apart(&a, &b, gap, size, &what);
-                assert!(units <= 100, "{what}: {units} units");
+                assert!(units <= SPLIT + 100, "{what}: {units} units");
             }
         }
     }
