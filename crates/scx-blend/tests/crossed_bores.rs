@@ -118,7 +118,11 @@ fn between(b: &Brep) -> Vec<EdgeId> {
 }
 
 fn vol(b: &Brep) -> f64 {
-    let rel = RelAccuracy::new(1e-10).unwrap();
+    vol_to(b, 1e-10)
+}
+
+fn vol_to(b: &Brep, rel: f64) -> f64 {
+    let rel = RelAccuracy::new(rel).unwrap();
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
     volume(b, rel, &mut scratch, &mut budget, &Stop::new())
         .unwrap()
@@ -127,12 +131,16 @@ fn vol(b: &Brep) -> f64 {
 
 /// How far `b`'s volume may move with its faces anywhere within the part's zone.
 fn reach(b: &Brep) -> f64 {
+    b.resolution().zone().mm() * boundary(b)
+}
+
+/// The area of `b`'s faces.
+fn boundary(b: &Brep) -> f64 {
     let rel = RelAccuracy::new(1e-6).unwrap();
     let (mut scratch, mut budget) = (Scratch::new(), Budget::unlimited());
-    let boundary = area(b, rel, &mut scratch, &mut budget, &Stop::new())
+    area(b, rel, &mut scratch, &mut budget, &Stop::new())
         .unwrap()
-        .value;
-    b.resolution().zone().mm() * boundary
+        .value
 }
 
 /// The cube less both bores plus their common part: `16 r³ / 3` for equal bores, else
@@ -560,51 +568,75 @@ fn a_chamfer_across_a_bores_seam_is_one_face() {
     eleven_faces(false);
 }
 
-/// The union of two crossing cylinders. Just to either side of equal radii the
-/// rounds pass through a narrow waist instead of ending at a tangency.
+/// Two crossing cylinders of radius 25 and `rb` joined, the second's seam turned by `q` degrees,
+/// their meeting edges rounded 2 (#702).
+fn joined(rb: f64, q: f64) -> Brep {
+    let mm = Length::from_mm;
+    let (s, c) = fmath::sin_cos(q.to_radians());
+    in_mode(Proofs::Prove, |cx| {
+        let up = frame([0.0, 0.0, -50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        let along = frame([-50.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, c, s]);
+        let a = scx_make::cylinder(&up, mm(25.0), mm(100.0), cx)
+            .unwrap()
+            .body;
+        let b = scx_make::cylinder(&along, mm(rb), mm(100.0), cx)
+            .unwrap()
+            .body;
+        let joint = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
+        let ask = BlendAsk {
+            edges: between(&joint),
+            size: Size::Radius(mm(2.0)),
+            section: Section::Circle,
+        };
+        assert!(!ask.edges.is_empty());
+        scx_blend::blend(&joint, &[ask], cx).unwrap().done.body
+    })
+}
+
+/// #702: just to either side of equal radii each round passes a waist a hundredth of its width,
+/// near the middle of the round, and folded there past the rounds a face has. Meshed now at
+/// both radii, the seam at two places: closed, facing out, within its bounds, enclosing the body's
+/// volume to its bound times its area, and with no more triangles on one side than the other
+/// needs twice over (its frame scaled at the waist, 24.999 took four times 25.001's).
 #[test]
 fn rounded_junction_of_nearly_equal_cylinders_meshes() {
     use scx_tess::{TessSpec, tessellate};
+    use scx_testkit::mesh as oracle;
 
-    let mm = Length::from_mm;
-    let x = [1.0, 0.0, 0.0];
-    let y = [0.0, 1.0, 0.0];
-    let z = [0.0, 0.0, 1.0];
-    for rb in [24.999, 25.001] {
-        let body = in_mode(Proofs::Prove, |cx| {
-            let a = scx_make::cylinder(&frame([0.0, 0.0, -50.0], z, x), mm(25.0), mm(100.0), cx)
-                .unwrap()
-                .body;
-            let b = scx_make::cylinder(&frame([-50.0, 0.0, 0.0], x, y), mm(rb), mm(100.0), cx)
-                .unwrap()
-                .body;
-            let joint = boolean(&a, &b, BooleanOp::Union, cx).unwrap().body;
-            let ask = BlendAsk {
-                edges: between(&joint),
-                size: Size::Radius(mm(2.0)),
-                section: Section::Circle,
-            };
-            assert!(!ask.edges.is_empty());
-            scx_blend::blend(&joint, &[ask], cx).unwrap().done.body
-        });
-        let spec = TessSpec::new(mm(0.02), body.resolution())
+    let (chord, angle) = (0.1, 0.3);
+    let mut counts = Vec::new();
+    for (rb, q) in [(24.999, 0.0), (25.001, 37.0)] {
+        let at = format!("radius {rb}, turned {q}");
+        let body = joined(rb, q);
+        let spec = TessSpec::new(Length::from_mm(chord), body.resolution())
             .unwrap()
-            .with_angle(0.05)
+            .with_angle(angle)
             .unwrap();
         let mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new())
-            .unwrap_or_else(|e| panic!("radius {rb}: {e}"));
+            .unwrap_or_else(|e| panic!("{at}: {e}"));
         let covered = mesh.faces_with_triangles(body.face_slots());
-        for face in body.faces() {
-            assert!(covered[face.id().index()], "radius {rb}, {:?}", face.id());
-        }
+        assert!(body.faces().all(|f| covered[f.id().index()]), "{at}");
         assert_eq!(mesh.chord_bound.len(), body.faces().count());
-        for (face, bound) in &mesh.chord_bound {
-            assert!(bound.mm() <= 0.02, "radius {rb}, {face:?}: {bound:?}");
+        let bound = mesh
+            .chord_bound
+            .iter()
+            .map(|b| b.1.mm())
+            .fold(0.0, f64::max);
+        assert!(bound <= chord, "{at}: {bound}");
+        let limit = fmath::cos(angle) - 1e-12;
+        for (t, &[a, b, c]) in mesh.triangles.iter().zip(&mesh.normals) {
+            assert!(a.dot(b).min(b.dot(c)).min(c.dot(a)) >= limit, "{at}: {t:?}");
         }
-        assert_eq!(mesh.normals.len(), mesh.triangles.len());
-        let limit = fmath::cos(0.05);
-        for &[a, b, c] in &mesh.normals {
-            assert!(a.dot(b).min(b.dot(c)).min(c.dot(a)) >= limit, "radius {rb}");
-        }
+        let closed = oracle::Mesh {
+            vertices: mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect(),
+            triangles: mesh.triangles.clone(),
+        };
+        let found = oracle::violations(&closed, oracle::Limits::default());
+        assert!(found.is_empty(), "{at}: {:?}", found.first());
+        let gap = vol_to(&body, 1e-6) - closed.signed_volume();
+        assert!(gap.abs() <= bound * boundary(&body), "{at}: {gap}");
+        counts.push(mesh.triangles.len());
     }
+    let (least, most) = (counts.iter().min().unwrap(), counts.iter().max().unwrap());
+    assert!(*most <= 2 * least, "{counts:?}");
 }
