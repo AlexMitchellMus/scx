@@ -3824,6 +3824,9 @@ pub(crate) fn refine(
                         // The wire shares unresolved segments across faces.
                         // Check the candidate segment in shape::cuttable,
                         // since another strip may be on a different face.
+                        // perf: a face that stays refused beside such a strip runs the cut
+                        // rounds before it is (up to 0.5% more instructions on three NURBS
+                        // walls at a minimum angle); a mesh that was whole costs the same.
                         if round > 0 && cap.is_none() && s.cut_folds {
                             let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
                             chords_past(s, surface, on, *t, zone, &mut cuts).ok_or_else(lost)?;
