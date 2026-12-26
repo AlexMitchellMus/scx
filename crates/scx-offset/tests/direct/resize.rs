@@ -283,7 +283,7 @@ fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
     let new = edges(&out.body, new);
     let mut on = 0;
     for (old, at) in edges(b, flat) {
-        let meets = |to: &[bool; 4]| (0..4).any(|i| at[i] && to[i]);
+        let meets = |to: &[bool; 4]| at.iter().zip(to).any(|(a, b)| *a && *b);
         let want: BTreeSet<_> = new.iter().filter(|n| meets(n.1)).map(|n| *n.0).collect();
         let kept: BTreeSet<_> = out.changes.edges.kept(old).into_iter().collect();
         assert_eq!(kept, want, "{what}: {old:?} {at:?}");
