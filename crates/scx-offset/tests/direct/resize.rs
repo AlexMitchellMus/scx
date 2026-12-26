@@ -151,6 +151,7 @@ fn a_chord_goes_wherever_the_wall_s_seam_is() {
                     let want = volume(r, &[(90., to)]);
                     assert!((v - want).abs() < 1e-6, "{seam} {lean:?} {r} {to:?}: {v}");
                     assert_eq!(out.changes.faces.kept(ids[0]).len(), 1);
+                    flat_names(&b, ids[0], &out, &format!("{seam} {lean:?} {r} {to:?}"));
                 }
             }
         }
@@ -257,6 +258,40 @@ fn own_names(b: &Brep, out: &Done<Moved>, what: &str) -> usize {
     most
 }
 
+/// The edges of the first flat, at 90 degrees, lead to those of the new one: a chord to the chord
+/// at the same end, and a side to the side with the same sign of x. Returns how many lead on.
+fn flat_names(b: &Brep, flat: FaceId, out: &Done<Moved>, what: &str) -> usize {
+    // Low end, high end, x < 0, x > 0.
+    let place = |e: scx_brep::Edge<'_>| {
+        let at = [e.start().point(), e.middle().unwrap(), e.end().point()];
+        let level = |z: f64| at.iter().all(|p| (p.z - z).abs() < 1e-9);
+        let side = !level(-10.) && !level(10.);
+        [
+            level(-10.),
+            level(10.),
+            side && at.iter().any(|p| p.x < -0.1),
+            side && at.iter().any(|p| p.x > 0.1),
+        ]
+    };
+    let [new] = out.changes.faces.kept(flat)[..] else {
+        panic!("{what}")
+    };
+    let edges = |b: &Brep, f| -> BTreeMap<EdgeId, [bool; 4]> {
+        let uses = b.face(f).unwrap().uses().map(scx_brep::Use::edge);
+        uses.map(|e| (e.id(), place(e))).collect()
+    };
+    let new = edges(&out.body, new);
+    let mut on = 0;
+    for (old, at) in edges(b, flat) {
+        let meets = |to: &[bool; 4]| (0..4).any(|i| at[i] && to[i]);
+        let want: BTreeSet<_> = new.iter().filter(|n| meets(n.1)).map(|n| *n.0).collect();
+        let kept: BTreeSet<_> = out.changes.edges.kept(old).into_iter().collect();
+        assert_eq!(kept, want, "{what}: {old:?} {at:?}");
+        on += usize::from(!kept.is_empty());
+    }
+    on
+}
+
 /// Beside a second flat the wall is in two pieces. Where the first flat comes to touch an end they
 /// meet in a point, and where it loses that chord they are one piece. Each old piece and each edge
 /// of its rims leads to its own new one, so a pick on one side of the flat stays on that side.
@@ -273,6 +308,10 @@ fn each_side_of_the_flat_keeps_its_own_name() {
                     let want = volume(r, &[(90., to), (deg, [8.6, 8.6])]);
                     assert!((valid(&out.body, cx) - want).abs() < 1e-6, "{what}");
                     assert_eq!(own_names(&b, &out, &what), 1, "{what}");
+                    // The chord that goes has no name to give.
+                    let chords = if first[1] < 10. { 2 } else { 1 };
+                    let left = usize::from(chords == 2 || to[0] < r);
+                    assert_eq!(flat_names(&b, ids[0], &out, &what), 2 + left, "{what}");
                     for id in &ids {
                         assert_eq!(out.changes.faces.kept(*id).len(), 1, "{what}");
                     }

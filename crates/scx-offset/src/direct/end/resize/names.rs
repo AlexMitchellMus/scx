@@ -3,9 +3,13 @@
 //! Healing makes one piece of the two beside the flat and the cut parts it again, so the log
 //! says that each came from both. A saved pick on one side of the flat would then take both.
 //! Here a piece is part of the old one whose arc about the axis it lies on.
+//!
+//! The flat is cut anew, with new edges. Its chord at an end is the old chord there, and a side
+//! is the old side on that hand of the flat's middle.
 use super::{Brep, Done, FaceId, Moved, OffsetError, Surface, topology};
+use crate::thin::outward_plane;
 use scx_brep::op::Report;
-use scx_brep::{Changes, Document, EdgeId, EntityChanges, Origin, Origins, Tracked};
+use scx_brep::{Changes, Document, EdgeId, EntityChanges, Origin, Origins, Split, Tracked};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Cylinder;
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,6 +74,61 @@ fn rims(
     Some(out)
 }
 
+/// Where an edge of the flat is: at an end of the bar, or on either hand of the flat's middle.
+#[derive(Clone, Copy)]
+enum Place {
+    Chord(usize),
+    Side([bool; 2]),
+}
+
+impl Place {
+    fn meets(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Chord(a), Self::Chord(b)) => a == b,
+            (Self::Side([a, b]), Self::Side([c, d])) => a && c || b && d,
+            _ => false,
+        }
+    }
+}
+
+/// The edges of a flat of the bar about `wall`. A side is on both hands where it goes over the
+/// flat's middle by more than `middle`.
+fn border(
+    b: &Brep,
+    flat: FaceId,
+    ends: [FaceId; 2],
+    wall: &Cylinder,
+    axis: Vec3,
+    middle: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<Vec<(EdgeId, Place)>> {
+    let f = b.face(flat)?;
+    let across = axis.cross(outward_plane(f)?.1).normalized()?.as_vec();
+    let mut out = Vec::new();
+    for u in f.uses() {
+        tick()?;
+        let e = u.edge();
+        let end = ends
+            .iter()
+            .position(|&end| e.fins().any(|fin| fin.face == end));
+        let place = if let Some(end) = end {
+            Place::Chord(end)
+        } else {
+            let off = [e.start().point(), e.middle()?, e.end().point()]
+                .map(|p| (p - wall.frame().origin()).dot(across));
+            let most = off
+                .into_iter()
+                .fold(0., |a: f64, b| if b.abs() > a.abs() { b } else { a });
+            Place::Side([
+                most < 0. || off.into_iter().any(|x| x < -middle),
+                most > 0. || off.into_iter().any(|x| x > middle),
+            ])
+        };
+        out.push((e.id(), place));
+    }
+    Some(out)
+}
+
 /// The angle two arcs share, or less than 0 by the gap between them.
 fn shared(a: &Rim, b: &Rim) -> f64 {
     let s = (b.from - a.from).rem_euclid(TAU);
@@ -103,15 +162,19 @@ fn links<I: Tracked>(pairs: &[(I, I, f64)], slack: f64) -> Links<I> {
     out
 }
 
-/// Whether the log already says no more and no less than `links` of the entities they name.
-fn told<I: Tracked>(log: &EntityChanges<I>, links: &Links<I>) -> bool {
-    let olds: BTreeSet<I> = links.values().flatten().copied().collect();
-    olds.into_iter().all(|old| {
-        let kept: BTreeSet<I> = log.kept(old).into_iter().collect();
-        links
-            .iter()
-            .all(|(new, from)| kept.contains(new) == from.contains(&old))
-    })
+/// Adds to `links`, with no old one, every entity that the log says is part of one of `olds` and
+/// that is not. Whether the log says just what `links` do.
+fn told<I: Tracked>(log: &EntityChanges<I>, olds: &BTreeSet<I>, links: &mut Links<I>) -> bool {
+    let mut same = true;
+    for old in olds {
+        let kept: BTreeSet<I> = log.kept(*old).into_iter().collect();
+        let own = links.iter().filter(|(_, from)| from.contains(old));
+        same &= own.map(|(new, _)| new).eq(kept.iter());
+        for new in kept {
+            links.entry(new).or_default();
+        }
+    }
+    same
 }
 
 /// The new entities that have an old one's id and are not that one alone. An entity that keeps
@@ -129,31 +192,61 @@ fn misnamed<I: Tracked>(log: &EntityChanges<I>, links: &Links<I>) -> Vec<I> {
         .collect()
 }
 
-/// `links` with the new ids of `renamed`, written into the log.
-fn tell<I: Tracked>(log: &mut EntityChanges<I>, links: Links<I>, renamed: &BTreeMap<I, I>) {
-    let olds: BTreeSet<Origin> = links.values().flatten().map(|o| o.origin()).collect();
+/// `links` with the new ids of `renamed`, written into the log for `olds`.
+fn tell<I: Tracked>(
+    log: &mut EntityChanges<I>,
+    olds: &BTreeSet<I>,
+    links: Links<I>,
+    renamed: &BTreeMap<I, I>,
+) {
+    let own: BTreeSet<Origin> = olds.iter().map(|o| o.origin()).collect();
     let links: Links<I> = links
         .into_iter()
         .map(|(new, from)| (renamed.get(&new).copied().unwrap_or(new), from))
         .collect();
     for (new, origins) in &mut log.created {
         if let Some(from) = links.get(new) {
-            let other = origins.iter().filter(|o| !olds.contains(o)).copied();
+            let other = origins.iter().filter(|o| !own.contains(o)).copied();
             *origins = Origins::new(other.chain(from.iter().map(|o| o.origin())).collect());
         }
     }
+    // A split keeps the order the log found for its pieces.
     log.split.retain_mut(|s| {
-        s.pieces
-            .retain(|p| links.get(p).is_none_or(|from| from.contains(&s.from)));
+        if olds.contains(&s.from) {
+            s.pieces
+                .retain(|p| links.get(p).is_some_and(|from| from.contains(&s.from)));
+        }
         s.pieces.len() > 1
     });
+    for &from in olds {
+        let own = links.iter().filter(|(_, old)| old.contains(&from));
+        let pieces: Vec<I> = own.map(|(&new, _)| new).collect();
+        if pieces.len() < 2 {
+            continue;
+        }
+        match log.split.binary_search_by_key(&from, |s| s.from) {
+            Err(at) => log.split.insert(at, Split { from, pieces }),
+            Ok(at) => {
+                let said = log.split.get_mut(at).map(|s| &mut s.pieces);
+                if let Some(said) = said {
+                    said.extend(
+                        pieces
+                            .into_iter()
+                            .filter(|p| !said.contains(p))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+        }
+    }
 }
 
-/// `made`, a resize of `b`, with each piece of the wall and of its rims named after the old
-/// pieces it lies on.
+/// `made`, a resize of `b` with `flat` cut anew, with each piece of the wall and of its rims
+/// named after the old pieces it lies on, and the edges of the flat after the old ones.
 // perf: where the log said more, the body is finished once more to give those pieces their ids.
 pub(super) fn own_pieces(
     b: &Brep,
+    flat: FaceId,
     ends: [FaceId; 2],
     walls: [&Cylinder; 2],
     made: Done<Moved>,
@@ -187,17 +280,30 @@ pub(super) fn own_pieces(
         }
     }
     let faces: Vec<_> = faces.into_iter().map(|((o, n), s)| (o, n, s)).collect();
-    let (faces, edges) = (links(&faces, slack), links(&edges, slack));
-    if told(&made.changes.faces, &faces) && told(&made.changes.edges, &edges) {
+    let (mut faces, mut edges) = (links(&faces, slack), links(&edges, slack));
+    let axis = old.frame().z().as_vec();
+    let middle = slack * radius;
+    let sides = border(b, flat, ends, old, axis, middle, tick)?;
+    for f in made.changes.faces.kept(flat) {
+        for (new, at) in border(&made.body, f, [*a, *z], new, axis, middle, tick)? {
+            let from = sides.iter().filter(|(_, was)| was.meets(at));
+            edges.entry(new).or_default().extend(from.map(|(e, _)| *e));
+        }
+    }
+    let walls: BTreeSet<_> = was.iter().map(|r| r.wall).collect();
+    let lines = was.iter().map(|r| r.edge);
+    let lines: BTreeSet<_> = lines.chain(sides.iter().map(|(e, _)| *e)).collect();
+    let same = told(&made.changes.faces, &walls, &mut faces);
+    if told(&made.changes.edges, &lines, &mut edges) && same {
         return Some(Ok(made));
     }
-    Some(named(made, faces, edges, doc).ok_or_else(invalid))
+    Some(named(made, (&walls, faces), (&lines, edges), doc).ok_or_else(invalid))
 }
 
 fn named(
     mut made: Done<Moved>,
-    faces: Links<FaceId>,
-    edges: Links<EdgeId>,
+    (walls, faces): (&BTreeSet<FaceId>, Links<FaceId>),
+    (lines, edges): (&BTreeSet<EdgeId>, Links<EdgeId>),
     doc: Document,
 ) -> Option<Done<Moved>> {
     let mut draft = made.body.edit();
@@ -232,7 +338,7 @@ fn named(
         let (body, changes): (Brep, Changes) = draft.finish(&doc).ok()?;
         made = made.then(Done::new(body, changes, Report::empty(0)));
     }
-    tell(&mut made.changes.faces, faces, &new_faces);
-    tell(&mut made.changes.edges, edges, &new_edges);
+    tell(&mut made.changes.faces, walls, faces, &new_faces);
+    tell(&mut made.changes.edges, lines, edges, &new_edges);
     Some(made)
 }

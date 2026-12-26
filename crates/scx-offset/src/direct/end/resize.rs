@@ -396,7 +396,7 @@ pub(in crate::direct) fn resize(
     };
     let doc = *cx.doc;
     let mut made = scan(cx, &mut budget, |tick| {
-        names::own_pieces(b, ends, [wall, &to], made, doc, tick)
+        names::own_pieces(b, id, ends, [wall, &to], made, doc, tick)
     })?
     .ok_or_else(invalid)??;
     made.report = scx_brep::op::Report {

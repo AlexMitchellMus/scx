@@ -168211,6 +168211,7 @@ A flat moved or replaced together with one round of an open run (the lid or a si
 - **Names.** Healing makes one piece of the wall on the two sides of the flat, and the cut parts it again, so each old piece and each edge of its rims led to both new ones. `resize/names.rs` reads the arcs about the axis: an old
   piece leads to the new ones it shares an arc with at an end, by more than the angle a contact within the resolution leaves open (a piece with no such partner goes with the nearest). A new piece on both old ones has both names, and an old
   one that is really split leads to both parts. Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds.
+  The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. The flat's corners have no old name.
 - pin (0b976da3bc): refuses a lost chord, and gives wrong bodies in some requests where the flat reached one end only (docs/12 `bar-resized-to-a-flat-s-chord-loses-the-flat`). No route to port.
 - Not cured, refused as before: a flat used up at both ends, two flats with an event in one edit, flats that meet, a wall held as nets.
 - sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a rim that joins is finished once more. Instructions not measured.
