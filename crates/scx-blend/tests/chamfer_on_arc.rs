@@ -839,11 +839,18 @@ fn a_chamfer_on_a_sloping_end_keeps_cutting_as_its_rail_passes_the_middle() {
                 assert_eq!(locate(&out), PointClass::In(RegionId::OUTSIDE));
                 let cut = before - vol(&out);
                 assert!(cut > previous, "{slope} {d}: {cut} after {previous}");
-                if slope == 0. {
-                    // Integrate a quarter annulus with radius growing from r to r+d.
-                    let exact = PI * 0.25 * d * d * (r + d / 3.);
-                    assert!((cut - exact).abs() < 1e-8);
-                }
+                // A quarter annulus with radius growing from r to r+d. At one end
+                // the base keeps as much of it as the cone takes past the other. Leaning
+                // the end is a shear, which keeps volumes; the setbacks change by the
+                // square of the slope, and the traced cone is within the resolution.
+                let exact = PI * 0.25 * d * d * (r + d / 3.);
+                let cone = PI * 0.5 * SQRT_2 * d * (r + 0.5 * d);
+                let off = if slope == 0. {
+                    1e-8
+                } else {
+                    exact * slope * slope + 1e-5 * cone
+                };
+                assert!((cut - exact).abs() < off, "{slope} {d}: {cut} for {exact}");
                 previous = cut;
             }
         }
