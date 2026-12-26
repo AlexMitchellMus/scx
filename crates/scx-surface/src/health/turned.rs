@@ -126,15 +126,26 @@ fn from(&(n, w): &([f64; 3], f64), origin: [f64; 3]) -> Place {
 /// at those points. Nothing farther off grants room.
 fn points_to_a_rounding(rows: &Rows, m: usize, size: f64) -> Option<bool> {
     for row in rows.iter().take(m) {
-        let at: Vec<Place> = row.iter().map(|q| from(q, [0.0; 3])).collect();
-        for i in 0..3 {
-            let own = || at.iter().filter_map(|q| q.get(i).copied());
-            let stored = most(own())?.hi;
-            let lo = own().map(|x| x.lo).fold(f64::INFINITY, f64::min);
-            let hi = own().map(|x| x.hi).fold(f64::NEG_INFINITY, f64::max);
-            if hi - lo > ROW_SPREAD * size + gamma(STORED_ROUNDINGS) * stored {
-                return Some(false);
-            }
+        if !one_to_a_rounding(row.iter(), size)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// [`points_to_a_rounding`] of one row's points.
+fn one_to_a_rounding<'a>(
+    points: impl Iterator<Item = &'a ([f64; 3], f64)>,
+    size: f64,
+) -> Option<bool> {
+    let at: Vec<Place> = points.map(|q| from(q, [0.0; 3])).collect();
+    for i in 0..3 {
+        let own = || at.iter().filter_map(|q| q.get(i).copied());
+        let stored = most(own())?.hi;
+        let lo = own().map(|x| x.lo).fold(f64::INFINITY, f64::min);
+        let hi = own().map(|x| x.hi).fold(f64::NEG_INFINITY, f64::max);
+        if hi - lo > ROW_SPREAD * size + gamma(STORED_ROUNDINGS) * stored {
+            return Some(false);
         }
     }
     Some(true)
@@ -208,7 +219,7 @@ impl Turned {
         };
         let weight = |w: f64| Ivl::from(w) / whole;
         let heaviest = Ivl::from(section.first()?.1);
-        let spokes: Vec<Spoke> = section
+        let mut spokes: Vec<Spoke> = section
             .iter()
             .map(|q| {
                 let [x, y, _] = place(q);
@@ -218,7 +229,17 @@ impl Turned {
                 }
             })
             .collect();
+        let radius = spokes
+            .iter()
+            .map(|s| fmath::hypot(s.d[0], s.d[1]))
+            .fold(f64::INFINITY, f64::min);
+        let size = long * radius.min(1.0);
         let [x0, y0] = spokes.first()?.d;
+        // a section that ends where it begins to a rounding closes in the family's net; `error` has the
+        // difference
+        if one_to_a_rounding([section.first()?, section.last()?].into_iter(), size)? {
+            spokes.last_mut()?.d = [x0, y0];
+        }
         let mut profile = Vec::with_capacity(rows.len());
         let mut error = Vec::with_capacity(rows.len());
         for (k, row) in rows.iter().enumerate() {
@@ -242,15 +263,11 @@ impl Turned {
             error.push(most(off)?);
             profile.push(level);
         }
-        let radius = spokes
-            .iter()
-            .map(|s| fmath::hypot(s.d[0], s.d[1]))
-            .fold(f64::INFINITY, f64::min);
         Some(Self {
             profile,
             spokes,
             error,
-            size: long * radius.min(1.0),
+            size,
         })
     }
 }
@@ -372,8 +389,9 @@ enum End {
 /// The points of each span are shown to stand in one open half plane bounded by a line through the
 /// axis. The span then stands in it too, and turns by more than 0 and less than half a turn. So
 /// each end is under half a turn past the one before, and the signs of its cross and dot product
-/// with the first ray tell where it is ([`End`]). A whole turn is the first ray itself, the same numbers,
-/// and the section's last end only.
+/// with the first ray tell where it is ([`End`]). A whole turn is the first ray itself, the same numbers
+/// ([`Turned::read`] makes them so where the stored ones differ by a rounding), and the section's last
+/// end only.
 fn one_turn_at_most(spokes: &[Spoke], q: usize) -> Option<()> {
     let dot = |[x, y]: [f64; 2], [z, w]: [f64; 2]| {
         Ivl::from(x) * Ivl::from(z) + Ivl::from(y) * Ivl::from(w)

@@ -1546,6 +1546,9 @@ fn a_round_about_a_sharp_upright_is_no_pinched_row() {
         [0.3, 0.62],
         [0.1, 0.17],
         [0.05, 0.5],
+        // whole turns, whose ends are one point to a rounding only
+        [0.0, 1.0],
+        [0.13, 1.13],
     ];
     let tilts = [Vec3::Z, Vec3::new(0.2, -0.3, 0.9)];
     let mut wrong = Vec::new();
@@ -1555,6 +1558,10 @@ fn a_round_about_a_sharp_upright_is_no_pinched_row() {
                 let at = Point3::new(place, -place, 18.0);
                 let frame = Frame::new(at, tilt, Vec3::X).unwrap();
                 for turn in turns {
+                    // the uneven whole turn's bounds end sooner
+                    if turn[1] > 1.0 && place > 6.0 {
+                        continue;
+                    }
                     for low in [false, true] {
                         let s = round_about_an_upright(frame, r, turn, low);
                         let h = nurbs_health(&s);
