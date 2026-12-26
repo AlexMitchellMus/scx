@@ -13479,6 +13479,29 @@ pub(crate) fn arc_inside(ops: Operands<'_>, ed: Edge<'_>, t: Extent1d, s: &Surfa
     near < t.max() && !film && deep(near) && !deep(t.min()) && !deep(t.max())
 }
 
+/// Whether the line `e` goes as deep into the cylinder `k` as the zone, or not provably less, where
+/// it was read to touch it once (`hits`): [`arc_inside`]'s limit for a line.
+// perf: one interval distance per tangent hit of a line edge on a cylinder beside a face that is no plane.
+pub(crate) fn line_inside(
+    ops: Operands<'_>,
+    e: &Curve,
+    hits: &[scx_surface::CurveSurfaceHit],
+    k: &scx_surface::Cylinder,
+) -> bool {
+    let (c, z, r) = (k.frame().origin(), k.frame().z().as_vec(), k.radius().mm());
+    let zone = ops.a.resolution().zone();
+    let from = ops.deep_from(zone).max(0.5 * zone.mm());
+    matches!(e, Curve::Line(_))
+        && hits.iter().all(|h| match h {
+            scx_surface::CurveSurfaceHit::Point {
+                t,
+                contact: scx_surface::Contact::Tangent,
+                ..
+            } => depth_in_cylinder(e.point(*t), c, z, r).hi >= from,
+            _ => true,
+        })
+}
+
 /// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
 /// NURBS face `other`: the stretch `t` lies between the two crossings
 /// [`net_line_crossings`] proves either side of its middle, farther apart than `reach`

@@ -5201,6 +5201,12 @@ fn on_face(
                 (Surface::Plane(p), Surface::Cylinder(k)) => (k, &ge, p, &uv_box),
                 // The rim's own plane: it crosses the face wherever the rim does.
                 (Surface::Plane(_), Surface::Plane(_)) => continue,
+                // The line lies on this face too, so the face goes as deep into the cylinder as the
+                // line itself does (PF9413: a drill that comes through a bent plate's flange by the
+                // zone, where the flange's edge is the bend's).
+                (Surface::Cylinder(k), _) if crate::faceface::line_inside(ops, curve, &hits, k) => {
+                    continue;
+                }
                 _ => {
                     all = false;
                     break;
