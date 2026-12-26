@@ -1122,8 +1122,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Cubic Bézier faces and edges of tessellated items (`CUBIC_BEZIER_TRIANGULATED_FACE` and its
   kin), and a `TESSELLATED_EDGE` or `TESSELLATED_VERTEX` that a representation lists by itself:
   these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
-  shell they repeat points of its faces and are passed over. Every other tessellated kind of
-  AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
+  shell they repeat points of its faces and are passed over. The drawn annotations (a
+  `TESSELLATED_ANNOTATION_OCCURRENCE`, and any item that is a
+  `STYLED_TESSELLATED_ITEM_WITH_COLOURS` as well) are no shape of a part and are passed over too.
+  Every other tessellated kind of AP242 is read (issue #419), and the meshes are in
+  `Import::meshes` and `ProductTree::meshes`.
   Meshes are written as tessellated solids and shells where `WriteOptions::meshes` has them;
   curves, points and sets are not written.
 - `scx-p21` refuses a text of fewer than four bytes for each parameter, so a mesh of short
@@ -162337,8 +162340,8 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 
 - `scx_p21::short_names` holds the 2,407 pairs of ISO's list; `text.rs` had 36. solidcore has carried the same 2,407 pairs since
   its #36579 (`step/short_names.rs`); compared entry by entry, the two tables are equal. Source and limits: the module's header
-  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that it can
-  be taken out alone if ISO objects (Brett, D154: take).
+  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that
+  the pairs of short and long names can be taken out alone if ISO objects (Brett, D154: take). That holds for the pairs only: the long names stand in other files too (PF9434 as built).
 - Beyond solidcore: `write` refuses an entity given by its short name (`Unwritable::ShortName`), which would read back under the long one.
 - Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
   block read from short names and written again), `scx-p21` `round_trip` and the table's own.
@@ -162367,7 +162370,7 @@ Not a port: scx's own, by maxwxyz. The pin takes its surfaces for bodies (docs/1
 - **Old numbers hold**: every body keeps the number it had when these were bodies too (`ImportedBody::number`, `Imported::numbered`, `Import::all_built`, `PlacedBody::number`).
 - What a product's own shape lists too, or a file gives as the product's shape, stays a body, whatever the kind of its representation.
 - Ours: `ImportWarning::ConstructionBodies` says how many solids and surface models are there, copies a sketch maps of a part's body included, so none goes without a word; a body that a part without readable units and a sketch both list is
-  read in the sketch's units, as before, and not refused, and is placed in them where the part's other representations name one length unit only (where they name two, it is not placed, and `ImportWarning::LengthUnitsDiffer` gives both; sketches tied to sketches count, a shape of another part behind them does not); two parts tied to one sketch are not one shape for finding the items of a placement (`product::sides`).
+  read in the sketch's units, as before, and not refused, and is placed in them where the part's other representations name one length unit only (where they name two, it is not placed, and `ImportWarning::LengthUnitsDiffer` gives both; sketches tied to sketches count, a shape of another part behind them does not; a tied shape that holds no body, mesh or readable mapped item is not asked for its unit); two parts tied to one sketch are not one shape for finding the items of a placement (`product::sides`).
 - Ours too: a part only a sketch copies is walked after the others, so it takes no body's number at `MAX_PLACED`.
 - With #466 and #487: a mesh stays in `Import::meshes` and `ProductTree::meshes`, and `PlacedMesh::construction` says that only a sketch places it. A shell of a sketch does not stand for a face the part lists, and a sketch's meshes are placed after the shape's own. A sketch is no body of an alternative shape, and does not decide which
   shape of a part is the main one. The numbers of `ProductTree::alternatives` come after all others. A placement that is met again otherwise than by a sketch takes the place of the sketch's, during the walk, and counts once towards the limit.
@@ -165777,6 +165780,21 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - A cycle of conversions ends with no size: `scx_p21` follows four, the PMI reader five.
 - Not covered: tessellated items look up their unit themselves and name none.
 - docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
+
+## PF9411 as built (2026-12-26): a value of a part or an assembly that is not all there is not checked (PR #539)
+
+- `validation::compare` with the product tree (`Found::placed_by`) compares a total only where all it is of was read. `src/complete.rs` works out once for the file which representations have a solid or a surface model, themselves or by what their mapped items copy; solids and surface models are told apart, and only what can change the value counts.
+- **A mapped item left out** that may copy a body (`LackingShape::{solid, sheet}`): the totals of that kind, and the box, are `Why::LeftOut`, whether they match or not. A match says nothing there: the copy is known to be missing. One that copies a placement, a point or a mesh changes nothing, and a difference beside it shows now. An item whose map is not in the file may copy anything. This replaces PF8970's rule, by which a match stayed and any left out item hid a difference.
+- **A use of a part left out**, cyclic, more than 32 deep or past 100,000 instances (`ProductTree::lacking_uses`): the number of children, the notional centroid and the centre of what is placed are `Why::UseLeftOut { occurrence, why }`; the centre only where the use brings a body of its kind, by the main shape of its part. The number of children is not checked only where every instance of the assembly lacks a use; before, it was said to differ there.
+- **An occurrence that did not read** is not in the tree and not in `lacking_uses`. The tree lacks more uses than it says there (`LackingUses::number`), so centres over it are `Why::Incomplete`; the number of children still differs, as a child was lost.
+- **A limit on bodies** (`ProductTree::bodies_cut`): the totals of the part are `Why::TooMany`.
+- **An item that is not in the file** (`ProductTree::dangling`) may have been a body or a placement. A value that is that of the bodies read still matches, any other is `Why::Dangling`.
+- What an alternative of a part lacks is not held against its main shape, nor what only an alternative has against a use left out.
+- **Beside it:** two triangles back to back alone are `MeshRefusal::Empty` and no closed mesh; the box of tessellated shapes goes to the one alternative where the file hides all of the main shape; `tests/validation_meshes.rs` fails where the NIST file is there and does not read.
+- **Not taken from the PR**, as main has its own: that each reading of the notional ten has its own limit (its test is taken), and the rules for distances and sizes past every number (`Why::TooLarge`, where the PR says that they differ).
+- **Limits.** Without the product tree, and in `check`, nothing is known to be missing. A solid of a kind that is not read (a CSG solid) does not make its part incomplete. Where a limit ends the walk within a part, a body another representation placed already may count as missing.
+- The pin compares none of these.
+- Tests: `scx-step` `tests/validation_incomplete.rs`, `validation_assembly.rs`, `validation_meshes.rs`, `tessellated/items.rs`, `write/mesh.rs`. sampled: none. retries: none. pin-shape: none.
 
 ## PF9211 as built (12-25): in an assembly of several files each part's file has its own meshes
 
@@ -169715,6 +169733,40 @@ By maxwxyz (#536); the counting beside alternatives and the limit said once are 
 - `MAX_LOOKED_AT` was said again by each level of mapped items that was open when it was met. It is said once.
 - Tests: scx-step `products::related::tests`, eleven.
 
+## PF9152 as built (2026-12-25): the PMI a STEP file draws is read (PR #468)
+
+- `scx_step::callouts::read` and `read_until` (maxwxyz): callouts, annotation planes, drawings as lines, arcs, areas and triangles, links and placeholders; docs/research/100, slice 13. A caller asks for it; the import does not.
+- In a file without a `DRAUGHTING_CALLOUT` the annotation occurrences that a model or a plane shows stand for callouts (NIST ftc_08, edition 1: 60).
+- Changed for what was read before: the walk from a shape aspect to its items is a loop; an `INVISIBILITY` hides the items of every kind of shape representation; the set a callout is drawn with is no mesh of the part.
+- Ours on top: a stop; malformed lists listed; each cause once for an entity; the part found through the product tree's relationships; whole turns after a conversion of degrees; bow ties whose halves cancel refused; a long shared style walked once without losing a colour, and an occurrence's own style list once for all the callouts that have it.
+- Tests: scx-step `callouts`, `extras`, `tessellated`.
+
+## PF9153 and PF9154 as built (2026-12-25): saved views are read, and drawn PMI is written (PRs #477 and #478)
+
+- `scx_step::views::read`, `Views::shown` and `views::counts` (maxwxyz): cameras, sections, what each draughting model shows and hides; docs/research/100, slice 14. A caller asks for them.
+- `WriteOptions::drawn` (maxwxyz): planes, callouts, placeholders and saved views of a part, slice 15. What does not write is left out and listed, or refuses the file; the file takes the lowest edition that holds what can be written. With none given the file is unchanged.
+- Ours on top: a view shows what its shape places by a mapped item, and not what an `INVISIBILITY` of that item or of its styled item hides; whether a representation lists geometry is asked of it alone; figures that are not finite never agree; a link to a missing entity is listed.
+- A written view shows the part's meshes as well as its bodies. In several files, the views of a part with bodies and components are left out of the part's file, which has not the components, and listed (`DrawnCause::Components`).
+- Tests: scx-step `views`, `write::drawn` (round trips).
+
+### PF9324 as built (12-25)
+
+**An edge on a `TRIMMED_CURVE` that runs against its basis is the arc its two senses say, no longer the other one.** Reported by the author of #527. ISO 10303-42: `sense_agreement` says whether the trimmed curve runs as its basis, `same_sense`
+whether the edge runs as its curve. scx read the basis and dropped the first, as the pin does (docs/12 `step-trimmed-curve-sense-ignored`): on a circle, an ellipse or a closed spline the solid was the one over the rest of the curve, nothing found at Full.
+
+- `geom::trims::run` says how an edge runs along the curve made of its file's, for all four readers of an `EDGE_CURVE`'s sense: the edge itself, the short-edge join, the slivers and the peer of an edge with no curve. The curve that is stored is the basis
+  as before; only the edge's way along it changes. Nested trims, and `SURFACE_CURVE`s and replicas between, each count.
+- **Senses against trims.** The trims name the arc a second time. The middle of the arc decides which the trims cut, so no tolerance is needed. Where they cut the other arc the file contradicts itself: against the basis the trims' arc is built (what was built
+  before), along the basis the arc of the senses (as before). Both are said, `Note::TrimsDisagree`.
+- The comparison is made on the closed curve under every wrapper: a replica's trims and the edge's vertices are taken back through its map, and a parameter on a trimmed curve counts from its first trim (t2 1304P). It only chooses between the two arcs;
+  whether the trims hold the whole edge is not asked. Where a trim cannot be read on a curve against its basis, the senses' arc is built and `Note::TrimsUnread` says so. A stop or a spent budget is passed on.
+- On a whole circle (one vertex) no trim can tell. The senses decide; a file that says `same_sense` of the basis is mended by its loops, as the right file was before.
+- The profile of a swept surface already turned with its trim's sense; a replica of such a trim now does too.
+- pin: the same wrong solids at d917cbe37f. Our writer writes no `TRIMMED_CURVE`.
+- Tests: `scx-step/tests/trimmed_edges.rs`, files made in the test: nine arcs, both senses, both ways of the edge, trims by parameter, point and both, radians and degrees, past the start, `SURFACE_CURVE` outside and inside, one trim on another; a replica round the trim, in place and displaced, and a displaced one under it; a whole cylinder; one with its rims in two arcs, also
+  with one arc's curve left out; the contradictions. On main 144 of the first 288 files gave a wrong solid, 112 by its volume and 32 mirrored at the right one. The repository's 144 STEP files and NIST's 33 build the same bodies, notes and warnings as before (none of the 144 has such a curve; NIST's 4 against their basis are on no edge of a body).
+- sampled: none. retries: none. slow-downs: up to four feet more for an edge on a trimmed closed curve, nothing for any other.
+
 ### PF9315 as built (12-25)
 
 **A run is not traced again to a side of a wall's continued domain.** A rail that runs out at an open end short of its crossing is owed it further on, and the run is traced again from its start with a longer reach, at most three times (`trace::ran_on_out`, row `PT10b`).
@@ -169748,6 +169800,135 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   1.5e-10 where 1.3e-9 is asked. Tests: scx-surface `a_torus_net_leans_by_its_own_place_not_by_the_place_allowed`, scx-blend `the_rims_of_a_groove_written_as_nets_are_chamfered_on_its_torus`.
 - What a chamfer solved on the nets loses there, 3.4e-4 mm3 of 104.24, is lost in the net fitted to it, not in its feet: with the fit held to a quarter of its 5e-6 mm the loss is 4.7e-5, and 2.6e-5 where the feet are read on the quadrics. The
   face is within its tolerance, but errs to one side all along (row PF9596).
+## PF9183 as built (2026-12-25): the free curves and face-based surface models of a STEP file are read (PR #527, #427, #436)
+
+Not a port: scx's own, by maxwxyz. The pin reads neither entity.
+- `Import::curves` has each set of curves and points a part's shape lists (`GEOMETRIC_CURVE_SET`, the curves and points of a `GEOMETRIC_SET`, the two wireframe models, a curve listed by itself), made once, in millimetres, each curve as its bounded pieces. `ProductTree::curves` places them. What cannot be made is in `CurveSet::left_out` with its cause; past `MAX_CURVES` or `MAX_CURVE_SETS` a warning says so.
+- A trimmed curve is its piece by ISO 10303-42: angles in the file's unit, multiples of a line's written vector, down the parameter where the sense is `.F.`, round the start of a closed curve.
+- `FACE_BASED_SURFACE_MODEL` is a body, always a sheet, all its face sets one shell.
+- Ours, so that what was read before stays: bodies of such models are numbered after all others, those of alternatives included, and have a limit of their own at `MAX_PLACED`; one whose units do not read is skipped with that cause and refuses no file; it does not decide which shape of a part is the main one, and a shape without a length unit borrows none from it, nor from a set of curves.
+- Ours too: `PlacedCurves::alternative`; a spline counts towards `MAX_CURVES` by its control points each time it is made, and a long name by its length; a stopped import leaves a set out whole.
+- Limits: the writer writes no free curves. A closed face-based model that is written is a `SHELL_BASED_SURFACE_MODEL` of a closed shell, as any closed surface, which the default `ClosedModels::Solids` reads as a solid. Whether the segments of a composite curve meet is not checked. An `EDGE_CURVE` of a body on a `TRIMMED_CURVE` of sense `.F.` is built on the other arc, as before.
+### PF9212 as built (12-25, PR #467): complete geometric tolerances
+
+A part's geometric tolerances are read and written with all they say (research 100, slice 19): modifiers, zones with their projections and planes, units, shift, upper limit, all over, centres of several faces. What the landing added to the PR:
+
+- A datum system is shared by what it refers to, not by its name: the datum `A-B` and the common datum of `A` and `B` are two.
+- An item that two elements share is in the items of each. One element of several centres does not write; it would read back as an element for each.
+- A tolerance to another part's datum is skipped where its own part has a datum of the same letters, and so is a lower frame on another part. NIST's ftc_09 #11143 names another part's datums, whose letters its own part lacks, and is read as before.
+- The items of all features of a read are within 64 times the file's entities and 1024. Before, any number of tolerances could each copy one feature of thousands of faces.
+- NIST AP242 files: tolerances 348 to 360 of 362, dimensions, datums and targets as before.
+- A datum is of the part whose feature, size or target establishes it, whichever part it says it is of itself. The lists of the datum systems come out of the same room as the features: 400 tolerances to one system of 400 references read as 160,400 datums before.
+- A modifier that no edition of AP242 has is held, and left out of a file and listed (`Omitted::Modifier`); it asked for edition 4 before, whose enumeration lacks it.
+
+### PF9212 as built (12-25, PR #470): complete dimensions
+
+A part's dimensions are read and written with all they say (research 100, slice 20): modifiers, number formats with their unit, limits as values, a maximum or minimum, a path, an angle of one feature, the tolerance principle, and no value where the file has none. What the landing added to the PR:
+
+- What contradicts a dimension is a loss and not in its record, so that it still writes: limits out of order or beside a basic value, two deviations in two units, an angle with a path.
+- A deviation that is an angle on a length is skipped; main read its radians as millimetres.
+- A standard that RP 4.1 does not name is read from the part's dimensioning context alone, and the strict option refuses a file for it.
+- The notes the dimensions of a read hold, and the features of the patterns they are on, are within the read's room.
+
+## PF9434 as built (2026-12-26): what an import names as unused goes by a list, not by a name's ending (PR #576, #561 step 1, #427)
+
+Not a port: scx's own, by maxwxyz, on PF8559.
+- **Every one of the 2,417 entities of AP242 Editions 1 to 4 is read, in a named group or in `HELPERS`** (`unused/kinds.rs`), which `every_entity_of_ap242_stands_somewhere` holds. Before, a kind that ends in `_RELATIONSHIP`, `_ASSIGNMENT`, `_ROLE` and four more was silent whatever it says.
+  Any other kind is given by its entity name, also with such an ending; a unit is not, as the unit readers name one they cannot read. The list of names was compared with the four published schemas: the same 2,417.
+- **A record that only says something about others holds only records of its own group**: whole groups (`POINTERS`), and single kinds of the groups that do hold their content (`ABOUT`, ours). Without `ABOUT` an effectivity or a change that names a free curve or a requirement hid it, which main reports.
+- **Ours, content that was still silent:** an identifier given to anything but documents (`APPLIED_IDENTIFICATION_ASSIGNMENT`, `APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT`, `SAME_AS_EXTERNAL_ITEM_ASSIGNMENT`: a customer's part number stands in the link itself), a date without a time (`APPLIED_DATE_ASSIGNMENT`),
+  a `CHARACTERIZED_LOCATION_OBJECT`, and a `HYBRID_BREP_SHAPE_REPRESENTATION` with its assignments, whose other surfaces nothing reads and which main names.
+- `QUANTIFIED_ASSEMBLY_COMPONENT_USAGE` stands in "other uses of parts" until a reader takes it: PF9412 (below) does, and it is in `KNOWN`.
+- **Open gaps (#561, #427): a plain `PRODUCT_DEFINITION_RELATIONSHIP` between two parts and a property without a `GENERAL_PROPERTY` are still silent.** Points and placements a shape representation lists are silent on purpose.
+- Cost: linear. 100,000 records in a chain, a ring or a star take up to about twice main's instructions for the whole read (1,727M for 829M at worst, the ring), as grouped records are walked and unknown ones were not.
+- **For the walks and the links to documents, a record many others refer to has its names read once** (`Kinds::traits`; what representations list by itself is PF9528, below): each reference to one outside the group read them again, an unknown name of any length or a record of up to 64 types (t2 1310A). `a_shared_record_is_classified_once` counts it. 100,000 records on one of 20,000 letters: 1,065M instructions, 8,385M before; 100,000 tessellated sets on it: 1,263M, 11,824M before and 11,731M on main.
+- An entity name of more than 100 letters is shortened in the warning's text, with its length and the first record; `ImportWarning::Unused::what` has it in full, and two such names stay two entries.
+- `PRESENTATION_STYLE_BY_CONTEXT` is in "textures and other styles": its colour is read, but as the item's for every context, so where it applies is lost.
+- **The names (D154).** Provenance: ISO's list of short names (`short_names.rs`), and the author's list of the four editions, compared with the published schemas. The full list stands in `crates/scx-p21/src/short_names.rs`, `crates/scx-step/tests/data/ap242_entity_names.txt` and
+  `crates/scx-step/src/unused/kinds.rs`. A new edition changes the three together, and if ISO objects all three are concerned.
+- At the join with the PMI of a part (PF9212) and its free curves (PF9183): what those read stands in `KNOWN` and in no group (two `GEOMETRIC_TOLERANCE_WITH_DEFINED_..._UNIT`, `TOLERANCE_ZONE_DEFINITION`, `DEFAULT_TOLERANCE_TABLE`, `VERTEX_SHELL`, `FACE_BASED_SURFACE_MODEL` and others).
+- **PF9528: an item that many representations list by itself has its names read once for each kind of list** (`Kinds::place`), as construction geometry or as a free curve or surface. `an_item_of_many_lists_is_looked_at_once` counts it.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-step` `unused` and the tests in `unused/kinds.rs`.
+
+## PF9412 as built (2026-12-26): higher usages and usages with a quantity in STEP (PR #573, #560)
+
+**A `SPECIFIED_HIGHER_USAGE_OCCURRENCE` names one placement of a part several levels down and is no node of the tree; a usage written as several types is read by its types; a quantity stays with its usage.** Before, the first put the part in once more, and the second was
+refused (`BadParam`) and its part became a root. The pin has both faults. Read of ISO 10303-44's `specified_higher_usage_occurrence`: the direct path, `WR2` to `WR5`, with `next` a `NEXT_ASSEMBLY_USAGE_OCCURRENCE` and `upper` that or another higher one; and the PDM schema usage guide 4.3, §4.1.2.1, one node with its quantity.
+Not followed: the one connecting relationship `WR4` allows between the two usages (said, in `left_out`).
+
+- `Occurrence::higher` has the two usages. One that is no path from its assembly to its part is in `left_out`, as is one that stands on such a one or on itself in a circle. Each is decided once.
+- **A broken one still places its part where nothing else brings that into the tree** (`usage::sole`): its assembly is in the tree and has the part, by what the file says. Without this a part whose own usage names a missing assembly was in no tree, and one with no other usage lost the place the
+  higher usage gives it. Never one that would take a root below itself. Linear in the usages.
+- **The place a higher usage has of its own** (a `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` on it) is used where the usages on the way give none (`OwnPlaces`), else it is named (`ImportWarning::OwnPlacesNotUsed`): the two are not compared.
+  Several that name one placement, which `UR1` forbids, are named (`ImportWarning::PlacementNamedTwice`), and a place of theirs is used only where all give the same.
+- `Use::quantity`: the number, whether it counts pieces, the unit. A quantity that cannot be read has no number, and is not taken for one piece. `ImportWarning::OtherAmounts` names the usages that are not for one piece, as the tree has the part once for each.
+  A count in a unit with a factor (a dozen) is no number of pieces. Volume, area and centroid of an assembly above one are `NotChecked` (`Why::Incomplete`).
+- A laminate's layers taken out of the assembly renumber the usages a higher one names (`composite::parts`).
+- **Old body numbers** (`PlacedBody::number`, PF9229) stay: `products::once_read` gives the structure as it was read before, a higher usage one more child and the part of a usage of several types a root, and the old list is walked on that.
+  A higher usage that is left out keeps its place in that list too, and gets no node. perf: one more pass over the instances and a second walk of the bodies for a file with these records.
+- At the join with PF9411: a higher usage is no use that an assembly may lack (`complete::uses` asks `Occurrence::is_placement`), as it has no node; a broken one that places its part is one. `no_use_is_lacking_for_a_higher_usage` has the three.
+- The writer writes neither record. A file read and written again has the tree and the places, not the quantities and the names.
+- sampled: none. retries: none. pin functions ported: none.
+- Tests: `scx-p21/tests/usages.rs`, `scx-step/tests/usages.rs`, `validation_assembly::of_a_usage_of_several_pieces_no_centre_is_compared`.
+## PF9170 as built (12-25): a ball with holes across its seam is written with a pole and its rims (PR #538, scx#417 step 5)
+
+STEP writing, `scx-step` `write/topology/ball.rs`. The kernel closes every loop in `uv`, so a sphere's face that holds both poles has a seam from the one to the other, in pieces where holes lie across it.
+
+- **Before:** one bound went along the seam's pieces and round the holes. **Now** the face has a `VERTEX_LOOP` at the pole along the sphere's axis and one `FACE_BOUND` for each rim, as a whole ball had already. The seam's pieces are not in the file.
+- **Decided before a word is written, never tried:** `Item::unseamed` takes the loop apart. The seam stays, byte for byte as before, where it does not run from pole to pole, where a rim is round a pole or through it, where two rims share a vertex, where another face or a named item
+  (PMI, a persistent identifier) uses the seam or a pole, where the bounds would pass `MAX_BOUNDS`, and where a reader has no room for a seam of its own.
+- **Room for a seam** (`seam_has_room`) is asked for every reader whose tolerance is from the file's uncertainty to 100 times it. A reader widens the rims by its document's resolution where that is the coarser: asked at the uncertainty alone, a ball whose rim passes 1e-4 mm from a pole was not built
+  in a document of 1e-4 or 1e-3 mm; from the file with its seam it is. The curves are the ones the reader makes of the file, each from foot to foot of its written vertices (`edge_as_read`), cut into the pieces it cuts them into at the uncertainty, and those pieces are widened for the largest tolerance.
+- Room at 100 times the uncertainty alone is not enough: `Perpendicular::span` halves a piece whose hull the tolerance reaches, the halves' hulls are tighter, and a coarser reader can find a way where a finer finds none (t2, 1303F: three caps of 0.3 rad, 0.41239 rad from the pole, have room at 1e-3 mm
+  and none at 1e-5). So the seam stays where a piece could be halved between the two (`Piece::blocked_up_to`: 100 times its pad reaches 1), and where a piece blocks the whole turn. That can keep a seam every reader had room to leave out. The guard on winding is a check of its own.
+- The argument needs one curve and one interval at every allowance, and `add_edge` can take another at a coarser one. So the seam stays (`edge_as_read` is `None`) where a rim is one vertex on a spline whose ends do not meet each other within the finest allowance, a piece no longer than 1e-9 of its
+  spline, a spline whose control polygon turns back on itself, or an edge with both vertices far off its curve (t2, 1308E: the first two). `an_edge_as_read_is_the_same_for_every_reader` has one of each, which readers at 1e-5 and 1e-3 mm do read as two different edges.
+- **The rims have to stand** (`Item::rims_stand`). Before it places a seam a reader joins vertices and edges at its document's resolution. An edge of 1 um left out moved the end of the next by 11 um, and a ball that the file with its seam builds was lost at 1e-3 mm (t2, 1309J: four caps with thirteen
+  vertices to a rim). No allowance on the rims' width covers that. So the seam stays where, at 100 times the uncertainty, two vertices of the face's rims are within reach of each other; an edge that ends at one, on a rim or off it, has its two vertices so; a closed edge stays that near its vertex; a rim's edge
+  has a neighbour's other edge between the same two vertices within twice that all along (a sliver, a lens, a hairpin); a rim passes that near a pole of a neighbour; or the face across a rim is on the same ball. It asks whether the step could touch the rim, not whether it would. It is a cautious rule of the writer with the round trips below for evidence, no proof for every reader: a foot on a spline has an allowance, and an edge is asked over its stored interval.
+- **The pole's point** is the vertex's own while that is within the uncertainty less a thousandth, the share the reader leaves to rounding for a point (PF8777), else the pole itself. At the uncertainty itself, 21 of 1728 readings of a vertex put just there were not built; none now. Before, 860 of
+  the 1728 were right and without a note.
+- **Round trips:** 3406 bodies (balls with holes and flats, hollow, lens ends, on a rod, a hollow in a block, joined balls, rims through, over and beside a pole or the seam, mirrored, scaled 0.01 to 1000, far out; 26 placements), read in both modes, from files of the default, the first and the fourth
+  edition, in inches and in documents of 1e-6 to 1e-3 mm. 1198 have the new form, and all of their 14376 readings are right. The other files are the base's to the byte. Taking the room for every tolerance changed none of the 3406 files.
+- solidcore (d917cbe37f) reads all 1198 right; of the same bodies' files with the seam it lost 226 (refused, not measured or not valid), all with a rim beside the seam. The reader of a141f51a92 reads all 3406 right in either form.
+- sampled: none. retries: none. splits: none. pin-shape: none. slow-downs: a sphere's face asks for its room once; a body without a sphere asks nothing. Not measured.
+
+## PF9049 as built (2026-12-25): the numbers of user attributes and of PMI records a STEP file states are compared (PR #519, #428)
+
+- `validation::compare` with `Found::attributes(&attributes::read(..))` answers for each number of an `attribute validation property` (CAx-IF
+  practice for user defined attributes 1.8, section 8): by what the attributes are on, by type, the groups of a part, and the members of each
+  group (`On::Group`). With `Found::pmi(&pmi::read(..))` it answers for the numbers of a `pmi validation property`, as `pmi::counts::check` does.
+- A number that is not the one read is `Why::Attribute` and no difference only where attributes the file may count another way make up for it.
+  What counts for that is of the same part (or of a part the file does not say) and may be in that number: a material as a text or a measure, a
+  note as a text, an attribute on a face and an edge as either, one whose aspect names nothing as any but an occurrence's.
+- Where the reader lost an attribute that would be in just that number (a limit, a value or a unit that does not read), a short number differs,
+  whatever else could make up for it. By type this is not known: the list of what is left out has no types.
+- A property named by two associations is read twice. It is counted once, and the second time only as one the file may count, so it does not
+  stand in for one that was lost.
+- An attribute the file has in several groups is read in the first by id. Each of those groups may have it or not, so its number may be one off
+  for each such attribute and no more. The part has at least the groups that are there whichever ones are meant, and at most all that can be come
+  to (`validation/group_range.rs`); a number outside of that differs, and so does a short one where an attribute was lost for certain. The least
+  is a bound: of attributes that may share groups one is counted. A file made to have more ways than four times its entities gets `Why::TooMany`.
+- One rule tells the file's own numbers from the user's values, for `attributes::read` and for the comparison
+  (`validation/numbers.rs`), so that no item is both. `group user attributes` is a group's number where a `decomposition` makes its property
+  (or that one's general property) a group, or where no association makes the property an attribute; a group with no member read is answered
+  too. With an association and no `decomposition` the file does not tell: the reader gives the value, as before, and the group's number and
+  those of the part that it may be in are `Why::Attribute`, also where they are the ones found. An attribute that is itself called
+  `group user attributes` is one. The numbers in an `attribute validation property` are no attributes where that has an association either
+  (`Reason::Validation`); its other values are. Each item's name is looked through once, without the spaces around it,
+  however long it is and however many properties share it.
+- Numbers of PMI are answered for each entity they are stated of, also where a part's definition and its shapes share one representation. One
+  stated of an occurrence is `Why::NotOfAPart`.
+- Groups in each other are followed for as many steps as the file has entities. The order of the entities in the file changes no answer.
+- The numbers are validation properties: with `WriteOptions::validation` off none is written.
+- Ours on top of the PR: which attributes may make up for which number, what the reader lost, attributes given twice or in several groups, the
+  walk by id, and the number of PMI records counted once for each part. Not taken from it: its text that a named edition 1 keeps the checks of
+  sizes and tolerances (PF8712, D153 have it otherwise).
+- The numbers of notes (#454) are compared with the others, as `pmi::counts::check` counts them: both take them from one count (`Figures`).
+- Not compared: `geometric set user attributes`, and the names and values of attributes.
+- Tests: `scx-step` `tests/validation_attributes.rs`, `tests/write/attributes.rs`.
+
 ## PF9486 as built (12-26, area-lab-flat-corner-3): the flat corner of a filling and a cutting chamfer past a third of the arm
 
 An L outline (0,0) (30,0) (30,10) (10,10) (10,30) (0,30), 20 high; the inside upright and one top edge at its corner chamfered `d` in one
@@ -170336,3 +170517,30 @@ blends tried, a plain box included, and at 9.99999 it was refused or kept a stri
 - pin: d917cbe37f builds the same bodies on nets and planes. It refuses beside a side turned out by 45 degrees.
 - Tests: scx-blend `both_faces_used_up`, volumes in closed form; `runon_inclusive`, the raised nets.
 - sampled: none new. retries: none new.
+
+
+## PF9220 as built (12-26)
+
+A lip thinner than the wall under an open side: scx kept the lip and left the side wall beside it thinner than asked, without a word. It says so now (`WarningKind::ThinBesideOpening`). Bodies change only where planes read from nets, or a taper under the zone, hid the strip before (266 of the 4608 shells below).
+
+- The bound. Lip 0.25 wide and 2.4 high, bar 5 high, wall 0.4, the opening's slope `s`. The wall's inset meets the opening at 2.4 + 0.15 / s, and the cavity ends at 4.6. They meet in the cavity from `s` = 0.15 / 2.2 = 0.0682 on. Below that, at no lean and leaning the other way too, a whole wall would close the opening. So the 0.066 to 0.07 of the row is geometry, and nothing asks for an angle.
+- How thin. Beside the lip's top moved in, the side wall is 0.25 - 0.4 s thick for `s` above 0, 0.25 otherwise. The row's 0.026 was counted from the lip's 0.25, not from the 0.4 asked: no lean at all has a wall 0.15 thinner than asked.
+- What is said: the lip's top, the thinnest wall square to the side face, and the largest wall that is whole, the lesser of the lip's width and 0.25 / (1 + s). The thinnest is left out where its place is not over that face.
+- How it is known: `strip::opening::thin_lips` reads the section from the planes, then asks the finished body whether the cavity comes down to the lip's top moved in. It holds for every route the shell took.
+- An opening that leans far out over the lip (slope -0.4, wall 0.4, bar 3 high) leaves the lip's top facing the right way, and the wall is still as thin as the lip at its foot: said too.
+- Within a zone of the bound itself the lip is kept while the meeting lies less than a zone deeper than the cavity's far end. The warning goes with the body as it was built.
+- One direction: the strip's three planes were asked to run along one direction to rounding (1.4e-14), which planes read back from nets on a body turned in space miss by a little, so a lip there could go unsaid (it did at the slope 0.001). They may part by the zone over the strip's length now, and so may the walls beside the opening.
+- Read at its own ends (12-26, correction). With that much taper allowed, a reading at the point of a line nearest the world's origin depends on where the body stands: a lip that widens by 4.8e-6 over its 20 vanished 2^20 off and was 0.3125 wide at -2^18. `Lines` reads the planes in the sections at the first and the last end of the strip's two edges. Each test there is linear along the strip, so where the two ends give one list of answers it holds all the way. Where they differ the strip is offset as any other face. With a taper under a zone that is so only where the opening's end at the cavity's far corner is narrower than a zone, and the shell is refused for it (`TopologyChanges`), as on the base. The figures are the thinnest end's.
+- Base against this over 4608 shells (sharp, rounded and chamfered lips; walls 0.2 to 0.5; 16 leans; planes, nets, turned; with and without that taper; at 0, 2^20 and -2^18): the base gave a sharp lip another answer by place on turned nets, and kept 266 lips without a word where the same part of planes ends on the opening (126) or is refused by the lip's name (140). All 266 now answer as that part does; nothing else changed, and no sharp lip's answer hangs on its place. A rounded or chamfered lip's does on a turned body 2^20 off, as before (`WallTooThin`, `FacesUndecided`, `TopologyChanges`).
+- Where the strip closes (12-26, second correction): the width was taken as if the wall ran along the strip. The zone lets a short strip's wall run across it: 0.0002 long, with a wall leaning 0.04 along it and an opening leaning 0.2, the largest wall was told as 0.208160205 for 0.208187930. `closing` takes the motion of the strip's edge in the section itself. Test: `a_short_strip_closes_where_its_insets_edges_meet`.
+- Its sign (12-26, last correction): the two terms of the rate may all but cancel, and between steep faces that lean across each other the cross products' part along the strip may be less than their rounding, so no guard scaled by the terms told the sign safely. `closing` encloses the rate from the stored normals in intervals. A rate not shown to be over 0 gives no closing limit, which does not show that the strip never closes; otherwise the upper end is taken. Only the rate is enclosed: the depth and its division by the rate are ordinary floating point. 4.3 million triples of normals aimed at such places, through the function itself, against 60 digits: no wrong sign and no rate told too small; the guard before it told 14,109 signs wrong. Of the signs that guard told right 122,914 are open now, each of a rate at most 1.9 times what the last bits of its normals move it by, and 62,399 it left open are told. Tests: `a_strip_between_steep_faces_closes_by_the_sign_of_what_is_left`, `a_strip_whose_steep_faces_run_across_each_other_does_not_close`.
+- One list of the shell's flats and one budget serve all its lips. Where that budget runs out, a lip the plan kept is said with its thickness open.
+- A chamfered outer edge under a wall it does not survive: the wall square to the chamfer may be a little thinner than asked where the opening leans (lip 0.25, chamfer 0.1, wall 0.2, slope 0.08: 0.1964). Said too.
+- Nets: a net that is a plane is read as one, and the figures are the planes'. With geometry promotion off the shell of such a lip is refused, as before.
+- A lip whose outer edge is rounded or chamfered is refused at a wall thicker than the lip, at every lean, as before.
+- Not covered: a lip under an opening that is no plane (a ring under an open cone or spline). A ring 0.25 wide under an open cylinder is refused at walls 0.3 to 0.5.
+- 0.0682 to 0.104 stays refused by the lip's name. The wall would end on the opening, but without the lip's top its side and the opening meet at 2.4 - 0.25 / s, under the bar's foot. A right body exists, a slit (180.7024 at 0.07, by hand); the pin does not build it either.
+- pin 0b976da3bc: refuses every one below the bound that was run (docs/12 `shell-thin-lip-under-an-opening-refused`).
+- Tests: `scx-offset` `lip_under_lean` (9), upright and turned, planes and nets, Prove and Sample; `strip::opening` units `a_strip_is_read_at_its_own_ends_wherever_it_stands`, `a_lip_is_said_where_the_work_runs_out`.
+- retries: none. sampled: none. pin-shape: none. slow-downs: one more pass over the faces of a shell with an open face; closest points only at a thin lip; a strip beside an opening is read in two sections, not one.
+- Old against new: 60 leans past the bound at three walls on a turned body, planes and nets (360 shells), had no wrong body on the base either (0.07 to 0.49, walls 0.3 to 0.5).

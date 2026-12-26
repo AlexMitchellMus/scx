@@ -5714,7 +5714,8 @@ pub(crate) fn blend_placed(
         done,
         mut made,
         corners,
-    } = blend_lawful(&split.body, &split.asks, opts, cx)?;
+    } = blend_lawful(&split.body, &split.asks, opts, cx)
+        .map_err(|e| picked_named(e, &split.back))?;
     for m in &mut made {
         if let Some(&e) = split.back.get(&m.edge) {
             m.edge = e;
@@ -5742,7 +5743,8 @@ fn blend_lawful(
     let Some(cut) = crate::law_split::cut(body, asks, cx)? else {
         return blend_narrowing(body, asks, opts, cx);
     };
-    let made = blend_narrowing(&cut.body, &cut.asks, opts, cx)?;
+    let made =
+        blend_narrowing(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
     Ok(back_on(cut, made, cx))
 }
 
@@ -5758,7 +5760,8 @@ fn blend_narrowing(
     let Some(cut) = crate::narrow_split::cut(body, asks, cx)? else {
         return blend_uncut(body, asks, opts, cx);
     };
-    let made = blend_uncut(&cut.body, &cut.asks, opts, cx)?;
+    let made =
+        blend_uncut(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
     Ok(back_on(cut, made, cx))
 }
 
@@ -5776,8 +5779,58 @@ pub(crate) fn blend_seams_narrowing(
     let Some(cut) = crate::narrow_split::cut(body, asks, cx)? else {
         return blend_seams(body, asks, opts, cx);
     };
-    let made = blend_seams(&cut.body, &cut.asks, opts, cx)?;
+    let made =
+        blend_seams(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
     Ok(back_on(cut, made, cx))
+}
+
+/// `refused`, a refusal of a blend on a body whose asked edges were cut, with each asked edge it names
+/// the one that was picked, by `back`, its pieces' edges: the caller does not have the cut body.
+fn picked_named(refused: InsertError, back: &BTreeMap<EdgeId, EdgeId>) -> InsertError {
+    fn within(e: &mut InsertError, to: &dyn Fn(EdgeId) -> EdgeId) {
+        match e {
+            InsertError::NoRoom { edge, .. }
+            | InsertError::FaceUsedUp { edge, .. }
+            | InsertError::ClosedTurn { edge, .. }
+            | InsertError::SeamUndecided { edge, .. }
+            | InsertError::RimCone { edge, .. }
+            | InsertError::Swallowed { edge, .. }
+            | InsertError::RunsIntoUnpicked { edge, .. }
+            | InsertError::PastPartedEdge { edge, .. }
+            | InsertError::CrossingPasses { edge, .. }
+            | InsertError::RunOutDefect { edge, .. }
+            | InsertError::BallEnds { edge, .. }
+            | InsertError::Unbounded { edge, .. }
+            | InsertError::Trim { edge, .. }
+            | InsertError::PastFace { edge, .. }
+            | InsertError::IntoMaterial { edge, .. }
+            | InsertError::Joint { edge, .. }
+            | InsertError::StripLift { edge, .. }
+            | InsertError::RestUnsettled { edge, .. }
+            | InsertError::Side { edge, .. }
+            | InsertError::FlatPicked { edge, .. }
+            | InsertError::InTheWay { edge, .. }
+            | InsertError::TooLarge { edge, .. }
+            | InsertError::TooSmall { edge, .. } => *edge = to(*edge),
+            InsertError::RailsCross { edges, rolled, .. }
+            | InsertError::MixedRounds { edges, rolled, .. }
+            | InsertError::MixedOfFourEdges { edges, rolled, .. } => {
+                *edges = edges.map(to);
+                if let Some(rolled) = rolled {
+                    within(rolled, to);
+                }
+            }
+            InsertError::BandsCross { edges, .. } => *edges = edges.map(to),
+            InsertError::Plan(cause) => *cause = cause.clone().on(to),
+            InsertError::Geom { cause, .. } => *cause = cause.clone().on(to),
+            InsertError::EndFaces { cause, .. } => within(cause, to),
+            InsertError::Unrolled { why, .. } => *why = why.clone().on(to),
+            _ => {}
+        }
+    }
+    let mut refused = refused;
+    within(&mut refused, &|e| back.get(&e).copied().unwrap_or(e));
+    refused
 }
 
 /// `blended`, made on `cut`'s body, told on the body that was cut.
@@ -7945,7 +7998,8 @@ pub(crate) fn blend_seams(
             corners,
         } = match crate::narrow_split::cut(&off.body, &off.asks, cx)? {
             Some(cut) => {
-                let made = blend_run_on(&cut.body, &cut.asks, &opts, cx)?;
+                let made = blend_run_on(&cut.body, &cut.asks, &opts, cx)
+                    .map_err(|e| picked_named(e, &cut.back))?;
                 back_on(cut, made, cx)
             }
             None => blend_run_on(&off.body, &off.asks, &opts, cx)?,
@@ -7979,7 +8033,8 @@ fn blend_run_on(
     let Some(cut) = crate::narrow_split::cut(body, &more, cx)? else {
         return blend_asks(body, &more, opts, cx);
     };
-    let made = blend_asks(&cut.body, &cut.asks, opts, cx)?;
+    let made =
+        blend_asks(&cut.body, &cut.asks, opts, cx).map_err(|e| picked_named(e, &cut.back))?;
     Ok(back_on(cut, made, cx))
 }
 
@@ -14655,7 +14710,7 @@ fn saddle_passes(
                 InsertError::Plan(PlanError::Trace { ask, cause }) => {
                     InsertError::Plan(PlanError::Trace {
                         ask,
-                        cause: cause.on(|edge| {
+                        cause: cause.on(&|edge| {
                             let of = origin.iter().find(|(piece, _, _)| *piece == edge);
                             of.map_or(edge, |&(_, asked, _)| asked)
                         }),
@@ -42356,13 +42411,49 @@ mod past_proof_tests {
 
 #[cfg(test)]
 mod fit_named {
-    use super::{FitIn, InsertError, PlanError, named_fit, unnamed};
+    use super::{FitIn, InsertError, PlanError, named_fit, picked_named, unnamed};
     use crate::{GeomError, Overflow, RollWhy, TraceError};
     use scx_brep::{EdgeId, FaceId, VertexId};
     use scx_num::vector3d::Point3;
+    use std::collections::BTreeMap;
 
     fn trace(cause: TraceError) -> InsertError {
         InsertError::Plan(PlanError::Trace { ask: 0, cause })
+    }
+
+    /// A refusal of a blend on a cut body names the picked edge, not its piece: its own edge, a
+    /// trace's, and a size's.
+    #[test]
+    fn a_refusal_on_a_cut_body_names_the_edge_picked() {
+        let (picked, piece, other) = (
+            EdgeId::from_raw(20),
+            EdgeId::from_raw(22),
+            EdgeId::from_raw(14),
+        );
+        let back = BTreeMap::from([(piece, picked)]);
+        let no_edge = |edge| {
+            InsertError::Plan(PlanError::Trace {
+                ask: 1,
+                cause: crate::TraceError::NoEdge { edge },
+            })
+        };
+        let size = |edge| {
+            InsertError::Plan(PlanError::Trace {
+                ask: 1,
+                cause: crate::TraceError::Size {
+                    edge,
+                    cause: crate::SizeError::AngleNotHeld { edge },
+                },
+            })
+        };
+        for (was, want) in [(piece, picked), (picked, picked), (other, other)] {
+            assert_eq!(picked_named(no_edge(was), &back), no_edge(want));
+            assert_eq!(picked_named(size(was), &back), size(want));
+            assert_eq!(
+                picked_named(InsertError::InTheWay { edge: was }, &back),
+                InsertError::InTheWay { edge: want }
+            );
+        }
     }
 
     /// Every cause that names a fit (row `PF3343`) is read in the ask's own size, and named

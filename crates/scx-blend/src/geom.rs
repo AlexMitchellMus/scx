@@ -1781,6 +1781,51 @@ pub enum GeomError {
 }
 
 impl GeomError {
+    /// The same refusal with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::DebtLost { edge, .. }
+        | Self::RibNeedsGeneral { edge, .. }
+        | Self::PastFace { edge, .. }
+        | Self::Crossing { edge, .. }
+        | Self::RibTrace { edge, .. }
+        | Self::CapShort { edge, .. }
+        | Self::EndPlane { edge, .. }
+        | Self::AtSeam { edge, .. }
+        | Self::PastEnd { edge, .. }
+        | Self::RunOut { edge, .. }
+        | Self::Grazes { edge, .. }
+        | Self::MidRun { edge, .. }
+        | Self::OpenOffSection { edge, .. }
+        | Self::RailPastEndFace { edge, .. }
+        | Self::EndsCross { edge, .. }
+        | Self::PastSideEdge { edge, .. }
+        | Self::OverflowsSideEdge { edge, .. }
+        | Self::PassesOverEndFace { edge, .. }
+        | Self::PoleEnd { edge, .. }
+        | Self::HandOff { edge, .. }
+        | Self::HandedShort { edge, .. }
+        | Self::RollingBallLaw { edge, .. }
+        | Self::Empty { edge, .. }
+        | Self::Net { edge, .. }
+        | Self::Valley { edge, .. }
+        | Self::ValleyInCap { edge, .. }
+        | Self::Surface { edge, .. }
+        | Self::Orient { edge, .. }
+        | Self::Station { edge, .. }
+        | Self::RailOff { edge, .. }
+        | Self::JointAtOneFoot { edge, .. }
+        | Self::JointPastRail { edge, .. }
+        | Self::Pcurve { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
+}
+
+impl GeomError {
     /// The kind (07 §6).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {

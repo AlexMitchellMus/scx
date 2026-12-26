@@ -1652,6 +1652,21 @@ pub enum WarningKind {
         /// farthest off, where several did.
         by: FaceId,
     },
+    /// A shell's wall is thinner than asked beside an opening (row `PF9220`). The entity is the top of a
+    /// lip, a flat of the body given between the open face and a wall that is inset. In its whole
+    /// thickness that wall would run past the opening and close it, or be cut by the opening's plane, so
+    /// the lip stands as it was and the cavity ends on that plane, carried down beside the lip's top.
+    /// The body is right but for that wall, which is as thick as asked again deeper than the lip's top
+    /// moved in. Where the whole wall ends on the opening it is built so and nothing is said.
+    ThinBesideOpening {
+        /// The thinnest that wall is beside the lip's top, square to its outer face. `None`
+        /// where the place is not over that face, as on a side shorter than the wall asked, and where
+        /// the work ran out before it was measured.
+        thinnest: Option<Mm>,
+        /// The largest wall that is whole beside this lip. Another part of the body may stop a
+        /// shell at a thinner one.
+        largest: Mm,
+    },
     /// Both edges of a step lower than its two rounds are blended, and the flat at its foot is
     /// too narrow for the round there to stand where the top's round, left in its own place, puts
     /// it (row `PF9073`, ruling D165). So the foot's round kept its place instead, resting on the

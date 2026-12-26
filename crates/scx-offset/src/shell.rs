@@ -333,6 +333,7 @@ pub fn shell(
     }
     .and_then(|done| crate::skins::with_lost_pieces(body, open, thickness, join, done, cx))
     .and_then(|done| declared_openings(body, open, t, done, cx))
+    .and_then(|done| said_thin(body, open, t, done, cx))
     .map(|mut done| {
         let said = repairs.iter().map(|&(f, r)| r.warning(f));
         done.report.warnings.extend(said);
@@ -430,6 +431,33 @@ fn declared_openings(
         });
     }
     done.report.warnings.sort();
+    Ok(done)
+}
+
+/// `done`, the shell of `body` by `t` open at `open`, with every lip said beside which an inward wall
+/// came out thinner than asked (`crate::strip::opening`, row `PF9220`).
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`].
+fn said_thin(
+    body: &Brep,
+    open: &[FaceId],
+    t: f64,
+    mut done: Done<Shelled>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Shelled>, OffsetError> {
+    if t < 0.0 {
+        let opened = open.iter().copied().collect();
+        let thin = crate::strip::opening::thin_lips(body, &opened, -t, &done.body, cx)?;
+        for w in thin {
+            // a shell made part by part has said its own
+            if !done.report.warnings.contains(&w) {
+                done.report.warnings.push(w);
+            }
+        }
+        done.report.warnings.sort();
+    }
     Ok(done)
 }
 

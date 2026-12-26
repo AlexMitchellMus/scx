@@ -566,6 +566,31 @@ pub enum RollWhy {
 }
 
 impl RollWhy {
+    /// The same reason with the asked edge it names as `to` gives it: the edge of a body made for
+    /// the blend as the picked edge it is a piece of.
+    #[must_use]
+    pub(crate) fn on(mut self, to: &dyn Fn(EdgeId) -> EdgeId) -> Self {
+        if let Self::FarEdge { edge, .. }
+        | Self::WallFoot { edge, .. }
+        | Self::NotLine { edge, .. }
+        | Self::Short { edge, .. }
+        | Self::Rollover { edge, .. }
+        | Self::Loose { edge, .. }
+        | Self::StripBelowResolution { edge, .. }
+        | Self::KeepsNothing { edge, .. }
+        | Self::RunsInto { edge, .. }
+        | Self::ReachUndecided { edge, .. }
+        | Self::BesideUndecided { edge, .. }
+        | Self::PastAxis { edge, .. }
+        | Self::LensUnresolved { edge, .. } = &mut self
+        {
+            *edge = to(*edge);
+        }
+        self
+    }
+}
+
+impl RollWhy {
     /// Whether the overflow is refused as asked (no round of that size exists there), not
     /// left to a later step.
     #[must_use]
