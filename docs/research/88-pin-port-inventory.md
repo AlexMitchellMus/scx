@@ -167029,3 +167029,24 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+### PF9352 as built (12-25)
+
+**Three grown bodies solidcore's own tests build, refused here before.**
+
+- **A ball over a loose cube** (#37791), refused `TopologyChanges`. A face offset now ends, as a direct move does (row PF7269), in `scx_local::without_engulfed`: a separate piece or a hollow that a curved face grows over or into goes with the space it passed, by one Boolean.
+  Not asked for a body of planes alone (the planar route decides it) nor for a hole grown into the material (the breakthrough's). A body of one closed skin returns at once.
+- **A lemon grown past its two points** (#37484), refused `NoNormal`. A body that is one arc turned about its chord is read in its meridian before anything is built (`regions::past_its_points`), as a torus grown past its hole is: the arc at `r + d` and a ball's cap about each point, exact. Both joins give it, for the body has no edge to extend.
+  Its section is read off the one face; the section Boolean refuses a cut through such a point. An arc's revolution held as a net is read as one too (`arc_revolution`), in every meridian reading. The pin splits the patch between its poles and fits the offset; scx's answer has no fit in it.
+- **A cone's sheet to its tip** (#37421), `Defect(Geometry)`. The sheet is sound (Full check clean): the thicken asked the tip for its one normal, and there is none.
+  - A part turn with its tip on the rim (`thick_tip.rs`, the pin's `side_walls_at_cone_tips`): the tip's fan of normals makes an arc, and one more wall, the cone from the arc to the tip, closes the solid. Alone, or as the round corner of a strip between two flats, whose seams run along rulings: both normals stand still there, so the seam is settled in closed form.
+  - A whole turn is read in its meridian (`thick_section.rs`): outward a ball's cap about the tip, inward the slab ends at the axis. The pin caps it alike.
+  - Refused by name, `Corner` at the tip or the fold of the face's own offset (`Part::Apex`): a part turn thickened to the side where its rulings cross, or to both sides (the pin refuses both); a whole cone that meets another face in a crease; a surface held as a net.
+- **Table**, before and after, Prove and Sample, as made, turned, 9.9 m from the origin and on nets, each a clean solid at Full with the volume within 1e-7 of its closed form (the cube's part left over by the midpoint rule):
+  - ball, hollow ball and post of radius 3 beside a unit cube 1 away, grown 0.5, 1.5, 2, 2.2 and 4; a hollow closing over a loose ball; a ball over a piece with a hollow. Before: right short of what is loose, and for the post as made at every size; every other one refused (the balls from 1.5 on, the post on nets at 1.5, 2.2 and 4).
+    After: all right, but one: at 2 the ball touches the cube's far side, and on nets under Sample the Boolean refuses the pair (`SsiPair`); under Prove it builds;
+  - lemon of radius 10 on a chord of 10: 0.01, 0.1, 1, 3 and 20 refused before, right now; -0.1 and -1 right before and after;
+  - cones of 30, 90, 180, 200, 270, 359 and 360 degrees by 0.01, 0.5, 1, 4 and 20, out, in and both, and the strip by 0.1, 1 and 3: all refused before (far from the origin by an edge's name, elsewhere as a defect); right now but for the refusals above.
+  No row was a wrong body before or after, and no right one was lost.
+- **Still open:** a net of a cone to its tip is not read as its cone, because the side of its last piece is not proved (`Owed::SingularPiece`): the thicken refuses it by its tip. A lemon beside other pieces, asked with them, stays refused.
+- Pin functions ported: `side_walls_at_cone_tips`, `cone_tip_on_rim`, `build_wall_to_point`. Replaced: `poles_apart`, `void_sides`, `material_past_swallowed_skins`, `nest_loose_skins`, `misplaced_skins`.
+- Tests: scx-offset `loose_ball.rs`. Sampled: none new. Retries: none. Slow-downs: a face offset of a body of more than one closed skin asks one more question of its skins; not measured.
