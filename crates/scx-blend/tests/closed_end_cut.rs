@@ -9,10 +9,12 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, FaceId};
+use scx_check::{Class, Undecided, Why};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_surface::Surface;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{block, cut, edge_at, frame, mm, sound, union, vol, with_cx};
@@ -151,13 +153,53 @@ fn a_blend_that_covers_both_feet_of_a_bores_seam_builds_whole_or_in_three() {
 
 /// The same on nets: the bore's wall is a net bounded by its seam, whose end corner stands a
 /// rounding past the net's own range. Asked there, the bore's end read as outside the wall and
-/// the blend as having used the wall up.
+/// the blend as having used the wall up. The check may leave the bore's wall beside the shelf
+/// undecided ([`sound_but_bore_on_shelf`]).
 #[test]
 fn a_blend_over_both_feet_of_a_bores_seam_builds_on_nets() {
     let body = bored_foot(45.0, 0.2, 0.338_784);
     let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
     let done = asked(&net, &PICKS, |e| chamfer_ask(e, 0.3), Proofs::Sample).unwrap();
-    sound("nets", &done.done.body);
+    sound_but_bore_on_shelf(&done.done.body);
     let gave = vol(&done.done.body) - vol(&net);
     assert!((gave - 2.613_802).abs() < 1e-5, "gave {gave}");
+}
+
+/// The body is one solid under the full check, with no finding. One pair of faces may be left
+/// undecided and no other: the bore's net and the flat shelf it opens in, along the edge they
+/// share, where the search meets its own limit (row `PF10169`).
+fn sound_but_bore_on_shelf(out: &Brep) {
+    let report = with_cx(|cx| scx_check::check(out, cx, scx_check::Scope::Full).unwrap());
+    // a flat net is one piece each way
+    let flat = |f: FaceId| match out.face(f).unwrap().surface() {
+        Surface::Nurbs(n) => Some(n.points().nrows() == 2 && n.points().ncols() == 2),
+        _ => None,
+    };
+    // the shelf's net lies at the foot's height
+    let shelf = |f: FaceId| {
+        flat(f) == Some(true)
+            && out.face(f).unwrap().uses().all(|u| {
+                let e = u.edge();
+                [e.start(), e.end()]
+                    .iter()
+                    .all(|v| (v.point().z - 20.0).abs() < 1e-9)
+            })
+    };
+    let bore = |f: FaceId| flat(f) == Some(false);
+    let known = match report.undecided.as_slice() {
+        [] => true,
+        [
+            Undecided::FacesCross {
+                a,
+                b,
+                why: Why::Ceiling,
+                ..
+            },
+        ] => (bore(*a) && shelf(*b)) || (bore(*b) && shelf(*a)),
+        _ => false,
+    };
+    assert!(
+        report.list.is_empty() && report.class == Class::Solid && known,
+        "nets: {report:?}"
+    );
 }

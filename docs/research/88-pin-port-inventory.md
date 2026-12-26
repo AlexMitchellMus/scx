@@ -171859,6 +171859,10 @@ or two asked in different sizes, stop at the slot (D161, D166, the coordinator's
   (`op::spanning`), no part's certificate as the whole's.
 - **Work.** One line against the blend's surface, only where both rails end past a foot; the direction test per open piece, only between rivals;
   one certified gap search a side of a seam made whole. No retries.
+- **Owed (PF10169, S).** On nets the Full check can leave the bore's wall beside the shelf it opens in undecided, `FacesCross` by `Ceiling`: the search
+  between the two nets along the edge they share meets its own limit. The chamfer of 0.3 on nets is so since join 1289, in Sample. Its faces, edges and
+  volume are those from before the join, 2.613801697 added, with no finding, and the points differ by about 1e-14. Prove left this pair and the wall
+  beside the bore undecided on the row's own branch already. The test names the pair and allows no other.
 - **Tests**, `closed_end_cut`: five blends whole or in three, both modes, and one on nets.
 
 ## PF9930 as built (2026-12-26): point clouds and scans, and a property without a general one (PR #681, #427)
