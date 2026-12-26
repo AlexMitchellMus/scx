@@ -138,6 +138,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`thin-lens-of-parallel-cylinders-on-a-seam`](#thin-lens-of-parallel-cylinders-on-a-seam): the common part of two parallel cylinders 2e-5 deep in each other is refused or invalid where a seam stands in the lens.
 - [`bar-end-tilted-through-the-other-refused`](#bar-end-tilted-through-the-other-refused): the end of a round bar tilted until it cuts the other end is refused, and so is the way back from such a bar.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
+- [`top-between-arcs-used-up-refused`](#top-between-arcs-used-up-refused): a round or a chamfer all round the flat top of the lens two round posts share is refused at half the lens's thickness, where the top is used up, and just under it.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
 - [`foot-round-over-drilled-strip-refused`](#foot-round-over-drilled-strip-refused): a concave round rolling over a drilled strip onto the next round is refused (TrimLeaks) though the part builds to a closed form.
@@ -8916,3 +8917,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 0b976da3bc, every fix on, run): `NoRoom` at 0.5 and 5 on the whole joint and at 2 on either half.
 - scx: builds them, sampled to within the fit's 5e-6 mm over the round's area (3.1e-5 to 1.2e-4 mm3 out at 5) and proved 7e-9 mm3 out at 5.
 - Row: none (scx right; PF9555 and PF9556 are scx's own refusals of it). Evidence: crates/scx-blend/tests/smooth_point_vertex.rs.
+
+### `top-between-arcs-used-up-refused`
+
+**solidcore refuses to round or chamfer the whole top of a lens by half its thickness, where the blends meet in a ridge.**
+
+- Input: two cylinders of radius 10 and height 5, their axes 18 or 19.9 apart, their common part; both edges of the top rounded, or chamfered with equal setbacks, by half the thickness (1 or 0.05).
+- Truth: round 1 is 55.383877369, chamfer 1 is 51.630013213, round 0.05 is 0.664292639 and chamfer 0.05 is 0.662168110, by quadrature over the height of the common area of two discs, in closed form.
+- solidcore (pin e5dbdcde30, every fix on, run): 0.5 on the thick lens and 0.04 on the thin one are right. The rounds of 0.9999, 1 and 0.05 end in `corner_edges_not_computed`, the chamfers of 1, 1.0001 and 0.05 in a failed step of the fillet, the rounds of 1.0001, 1.5 and 0.06 in `TooLarge` with size 0.
+- scx: builds all four at the bound, Full clean, and past it names the bound.
+- Evidence: crates/scx-blend/tests/arched_top_taken.rs. Row: PF9836.

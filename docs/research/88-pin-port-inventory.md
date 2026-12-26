@@ -170788,3 +170788,22 @@ strip beside them at its ends (cube 20, bore 15, 5 degrees: from r 1.7745).
 - At 10 degrees on a turned part, 7 of 124 sizes from 1.3 to 1.9 are refused by name (the second Boolean misses a piece of its imprint, by rounding); none at 5 degrees.
 - Tests: scx-blend `waisted_bore_side.rs`, and `cone_wall` unit tests of the mirror's bound and of the caps' plane. sampled: none new. retries: none.
 - Left: one upright alone (the pin builds it; row PF9703), the waist after sampled uprights (row PF9673), unlike tapers (the pin refuses, `trim_leaks`), chamfers.
+
+## PF9836 as built (2026-12-26, PR #659, issue #636)
+
+The whole top of a lens rounded or chamfered by half its thickness came back with the used-up top left in as a face of no width.
+
+- Bound: a plane top of lines and outward arcs between square walls keeps some of itself up to the radius of its largest circle (scx-blend `arched_top.rs`), read before anything is built. Within the edges' accuracy of it each blend is built alone and the bodies are
+  intersected, as a polygon's top is (PF7618); past it the answer is `TooLarge` with the bound.
+- Section: two level tubes of one radius, outside their centre circles, meet in a hyperbola's branch lifted onto the tubes (scx-ssi `analytic/level.rs`), written as cubics proved within 1/64 of the tolerance of both tubes as stored. Beside a touch the section itself
+  may stand farther off, and the curve says so (`on_surfaces` is its `near`).
+- Added at the landing: a tube's own angle runs up its frame's z turned by its sense. The first form read it up the bare z, so a pair with a tube of reversed sense lost part of its section, or all of it, with no word. Held by
+  `level/tests.rs::sections_of_tubes_anywhere`: 1,500 pairs, tilted, up to kilometres off, radii an ulp apart, nearly nested, either sense, against a second parametrisation of the section.
+- Added: past the bound the rounds of two lines that run along one another still roll past the top and meet under it, as main builds them (a plate with bowed ends 4 wide, 5 high, r 2.1: 355.907493121, the integral's too). The bound alone refused them.
+- Added: a top with a post in it is refused at its outline's very bound (to 3e-11 of it), naming no size, where it came back broken. Farther off nothing changed.
+- Compared with main cd99005b2e on about 2,200 rows: lenses 2, 0.1 and 0.01 thick, unlike posts, a D, bowed plates, three and four posts, wedges, arcs nearly nested, posts and holes in the top, unlike sizes on the two edges, low plates, both ends, turned and off the origin,
+  tops given as nets. Sizes from 0.5 short of the bound to 3 past it. No right body is lost (one with a post, 1e-11 short of the bound, is refused), and none is wrong that main had right.
+- PF9681's finer lift settles PF8099's two corners another way. The closed form settles them, and PF4758's pairs, where the tubes are alike and level; the lift is needed everywhere else. Neither replaces the other.
+- Left: walls given as nets are not read: refused at the bound, and up to 1e-6 short of it a sliver of a top with two edges within coincidence, both as on main. A crescent (an inward arc) used up at its bound comes back broken, as before. The rounds of a lens turned in space are refused at the bound at some places, a rounding deciding which (`LooseSpan` in the intersection), naming 0.99, which builds; rounds of
+  half an arc's radius and more are refused there too.
+- sampled: none new. retries: none; where the intersection stops, the refusal names the size short of the bound.
