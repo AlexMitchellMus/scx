@@ -259,10 +259,11 @@ fn slots_hold(nears: &[[f64; 3]], retried: bool) {
 
 /// A slot's straight side that the wall brings onto the seam lies along it from the floor to
 /// the rim: the seam ends at the floor's corner. One a tongue parts, the seam clear of the
-/// lower stretch, is met once, at the floor of the upper.
+/// lower stretch, is met once, at the floor of the upper. One whose floor the seam crosses first
+/// ends it there, though the line goes on through the tongue (row `PF9743`).
 #[test]
 fn a_slots_side_along_the_seam_ends_it_at_the_floor() {
-    slots_hold(&[[1.0; 3], [1.5, 2.0, 0.5]], false);
+    slots_hold(&[[1.0; 3], [1.5, 2.0, 0.5], [0.5, 2.0, 0.5]], false);
 }
 
 /// The seam meets the slot's outline at a corner, runs along its side, and meets it again across
@@ -270,5 +271,114 @@ fn a_slots_side_along_the_seam_ends_it_at_the_floor() {
 /// first corner: the seam's end is not moved on, and the try with the seam turned builds it.
 #[test]
 fn a_slot_met_again_beyond_a_corner_is_not_cut_short() {
-    slots_hold(&[[1.0, 2.0, 0.5], [1.0, 2.0, 1.0], [0.5, 2.0, 0.5]], true);
+    slots_hold(&[[1.0, 2.0, 0.5], [1.0, 2.0, 1.0]], true);
+}
+
+/// A slot cut in from the rim to 6 from the axis as [`slotted`], its outline across the seam's
+/// plane any four corners `(across, z)`, or mirrored in that plane.
+fn quarried(corners: [[f64; 2]; 4], mirrored: bool, down: bool) -> Brep {
+    let (sin, cos) = (fmath::sin(SEAM), fmath::cos(SEAM));
+    let f = frame([0.0; 3], [cos, sin, 0.0], [-sin, cos, 0.0]);
+    let mut outline = corners.to_vec();
+    if mirrored {
+        outline = outline.iter().rev().map(|&[y, z]| [-y, z]).collect();
+    }
+    cut(
+        &whole(down),
+        &extrude_in(&f, polygon(&outline), Vec::new(), 6.0, 12.0),
+    )
+}
+
+/// The volume of [`quarried`] with every wall and the bottom moved in by `t`: the slot's sides
+/// moved out along their normals, its height summed over the disc beyond 6 - t (Simpson's rule).
+fn quarried_volume(corners: [[f64; 2]; 4], t: f64) -> f64 {
+    let big = 10.0 - t;
+    // near side, floor and far side as lines `n . p = d`, outward normals, moved by `t`
+    let line = |[a, b]: [f64; 2], [c, d]: [f64; 2]| {
+        let long = fmath::hypot(c - a, d - b);
+        let (nx, ny) = ((d - b) / long, (a - c) / long);
+        (nx, ny, nx * a + ny * b + t)
+    };
+    let [low, far, up, near] = corners;
+    let (floor, right, left) = (line(low, far), line(far, up), line(near, low));
+    let across = |l: (f64, f64, f64), z: f64| (l.2 - l.1 * z) / l.0;
+    let height = |y: f64| {
+        let bottom = (floor.2 - floor.0 * y) / floor.1;
+        // the near side leans: where it stands over the slot it bounds the height from above or below
+        let (mut lo, mut hi) = (bottom, 50.0_f64);
+        if left.1.abs() > 1e-12 {
+            let z = (left.2 - left.0 * y) / left.1;
+            if left.1 > 0.0 {
+                hi = hi.min(z);
+            } else {
+                lo = lo.max(z);
+            }
+        }
+        (hi - lo).max(0.0)
+    };
+    let corner = {
+        let det = left.0 * floor.1 - floor.0 * left.1;
+        (left.2 * floor.1 - floor.2 * left.1) / det
+    };
+    let mut stops = [corner, across(left, 50.0), across(right, 40.0)];
+    stops.sort_by(f64::total_cmp);
+    let mut cut = 0.0;
+    for w in stops.windows(2) {
+        let (m, h) = (400, (w[1] - w[0]) / 400.0);
+        for i in 0..=m {
+            let y = w[0] + h * f64::from(i);
+            let k = if i == 0 || i == m {
+                1.0
+            } else {
+                2.0 + 2.0 * f64::from(i % 2)
+            };
+            cut += k * h / 3.0 * ((big * big - y * y).sqrt() - (6.0 - t)) * height(y);
+        }
+    }
+    PI * big * big * (50.0 - t) - cut
+}
+
+/// A slot whose floor slants, whose near side leans, or whose near side stands on the seam, and
+/// each mirrored: whether the rim's corner passes the seam, the floor's, or both.
+#[test]
+fn a_slot_of_any_shape_takes_the_seams_end_where_it_goes() {
+    let mut bodies = Vec::new();
+    for (name, corners) in [
+        (
+            "floor falls",
+            [[0.5, 35.0], [4.0, 32.0], [4.0, 52.0], [0.5, 52.0]],
+        ),
+        (
+            "floor rises",
+            [[0.5, 35.0], [4.0, 38.0], [4.0, 52.0], [0.5, 52.0]],
+        ),
+        (
+            "on the seam",
+            [[0.0, 35.0], [4.0, 38.0], [4.0, 52.0], [0.0, 52.0]],
+        ),
+        (
+            "rim alone",
+            [[2.5, 35.0], [4.0, 35.0], [4.0, 52.0], [0.3, 52.0]],
+        ),
+        (
+            "floor alone",
+            [[0.5, 35.0], [4.0, 36.0], [4.0, 52.0], [2.5, 52.0]],
+        ),
+    ] {
+        let want = quarried_volume(corners, 0.0) - quarried_volume(corners, 1.0);
+        for mirrored in [false, true] {
+            for down in [false, true] {
+                let b = quarried(corners, mirrored, down);
+                let (got, whole) = (vol(&b), quarried_volume(corners, 0.0));
+                assert!((got - whole).abs() < 1e-6, "{name}: {got} for {whole}");
+                bodies.push((
+                    format!("{name} mirrored {mirrored} down {down}"),
+                    b,
+                    1.0,
+                    want,
+                ));
+            }
+        }
+    }
+    hold(&bodies, false);
 }

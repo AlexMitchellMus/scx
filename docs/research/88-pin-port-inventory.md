@@ -172980,3 +172980,17 @@ PR #693 (voki6). One distance on several flat faces, where some close at their r
 - As before, none of the three reads a crate's tests, benches or examples.
 - Tests: `shared_modules_keep_declaration_order_and_fall_back_for_a_different_path`, `shared_files_retain_sorted_order_and_include_unreferenced_sources`.
 - pin: not compared; tooling only. sampled: none. retries: none. slow-downs: none.
+
+## PF9743 as built (12-27), slice 1: a thread's groove that starts on the bore's seam
+
+- **Before:** a closed shell of a bore with a thread whose groove starts on the bore's seam, or a degree after it, was refused at every wall (`NoPoint`, `LoopCrossesItself`). A groove of a turn or more cuts the bore's wall into one face with two seams on one line, one below the groove and one above, and that line crosses the groove's edges once a turn. The wall moves the groove's flat start past the seam. The search for the seam's new end gave up at the second seam and wherever the line met the outline more than once.
+- **Now** (`scx_local::replace::seam_end`): the seam ends at the first edge it crosses, coming from the end that stays. Up to there it lies in the face, so it is a cut of the face, whatever the line meets beyond. Where the first meeting is a corner the old rule stays: one meeting only. A second seam on the same line is passed over. A corner the seam did not end at, moved across the seam between its ends, lets go of the end on its side (`Work::passed_by`). No seam is turned, and nothing is tried twice. Where a corner passes at an end that also loses an arc of its rim (PF9303: a notch's floor corner beside its rim corner), the rim's reading stands alone: the search for the new end is the same, and only there is the old end off the outline.
+- **solidcore** builds these from a wall of 0.1 and refuses 0.05. With the start 37 degrees round it refuses the acid body, which scx builds.
+- **Table** (Sample): turns 1, 1.03, 1.1, 2 at starts 0, 1e-6, -1e-6, 1, -1 and 37 degrees and turns 2.5, 5.25 at 0, 1 and -1, walls 0.05 to 0.21; outward 0.05 and 0.1 at 1.1 and 1.5 turns. All 72 inward and 20 of 24 outward build, Full clean, within 1e-4 of the volume by quadrature. Main refused every start at 0, 1e-6 and -1e-6, all inward at 1 degree, and -1 degree at whole turns.
+- **Refused as before:**
+  - Outward with the start a degree before the seam (`EdgeVanishes`, the other four): the start passes the seam's end along the groove's edge, and the arc between the two is used up. Only an arc of a circle is taken out so.
+  - Under Prove every thread, at its blunt start (`NoCurve`, PF10145).
+  - From a wall of 0.2157 the grown turns of pitch 1 meet (PF9743, slice 2).
+- **Prove** covers the seam on a groove with no spline in it: a stair of three partial turns, 400 degrees, round the bore.
+- Tests: `crates/scx-offset/tests/threaded_bore.rs`, a sample of the table; `shell_notched_cup.rs`, slots with a slanted floor, a leaning side and a side on the seam, each mirrored; lab `acid_3_padded_block` `threaded_thin_wall`, the acid test's own thread at a wall of 0.1.
+- sampled: the threads' tests and the lab point. retries: none. slow-downs: two feet on lines for each moved corner of a face with a straight seam, not measured.

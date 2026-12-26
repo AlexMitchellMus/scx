@@ -30,6 +30,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-skewed-corner-thickened-without-the-walls-foot`](#pin-skewed-corner-thickened-without-the-walls-foot): a sheet of a floor and a wall whose seam is not square to the floor's sides, thickened into the corner, lacks a corner of the sheet itself.
+- [`threaded-bore-shelled-heavy-at-the-groove-s-ends`](#threaded-bore-shelled-heavy-at-the-groove-s-ends): a closed shell of a block with a threaded bore holds a little too much at the groove's two ends, more the thicker the wall.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
@@ -548,6 +549,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore (pin 0b976da3bc, every fix on, run): 27668.524626, valid by its own check, 1.8 less. The wall ends in the floor's end plane, so a corner of the wall's outer face is cut off. Its own test (#37601, #39565) takes that volume for the truth. Away from the corner it refuses (`NotSolid`).
 - scx (PF8955): right to either side, the end closed by a triangle on the plane the two parts meet in.
 - Row: none (scx right). Evidence: `a_skewed_corner_sheet_thickens_to_either_side` in crates/scx-offset/tests/sc_repin_c32_offset.rs. Seen: pin 0b976da3bc.
+
+### `threaded-bore-shelled-heavy-at-the-groove-s-ends`
+
+**The closed shell of a block with a threaded bore holds a little too much, at the two ends of the thread's groove, and the result is called valid.**
+
+- Input: a block 30 x 30 x 24, a bore of radius 2.4585 down to z 5, and in it an M6x1 groove (0.125 wide at radius 3, flanks at 60 degrees, pitch 1) half a turn long from z 10, its ends flat; shelled closed at 1.2. Also at 0.3, 0.5 and 0.9, and three quarters of a turn.
+- Truth: 5596.714531 at 1.2, by quadrature: each flank moved by the wall is a screw sweep of the moved line, each flat end moves along its normal. A second method, the nearest distance to the flank solved numerically, agrees to 1e-6.
+- solidcore (pin e5dbdcde30, every fix on, run): 5596.811163 at 1.2, `check` valid, 0.0966 too much; 0.044 at 0.9, 0.008 at 0.5 and 0.002 at 0.3. The excess is the same at three quarters of a turn and wherever the groove starts, so it sits at the ends.
+- scx: 5596.71453 (Sample mode; under Prove the groove's blunt start is refused, PF10145).
+- Row: none (scx right). Evidence: crates/scx-offset/tests/threaded_bore.rs holds scx to the same quadrature. Seen: pin e5dbdcde30.
 
 ### `pin-short-wall-all-on-nets-shelled-thin`
 

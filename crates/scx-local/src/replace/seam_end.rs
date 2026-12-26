@@ -13,6 +13,15 @@
 //! So too where the seam ended at a corner, the notch's side standing on it: the moved corner
 //! leaves the seam, which ends on the notch's floor or on the rim.
 //!
+//! And where a corner the seam did not end at passes it, between its ends: the outline now
+//! crosses the seam before the old end, which stays behind as a plain place on its edge.
+//!
+//! A thread's groove in a bore (row `PF9743`) that starts on the bore's seam has all of them: with
+//! a turn or more the wall has one seam below the groove and one above, on one line, and that
+//! line crosses the groove's edges once a turn. Each seam ends at the first edge it crosses,
+//! coming from the end that stays: up to there it lies in the face, so it is a cut of it whatever
+//! the line meets beyond.
+//!
 //! A seam is a cut of the face's chart and bounds nothing, so its end is wherever it first
 //! meets the face's outline. The rim's two arcs become one, from the corner that passed, and
 //! the edge the seam meets is cut there. The seam's curve is not turned: it is the moved
@@ -41,6 +50,7 @@ use super::{GapCause, NewCurve, SignedRuns, Work, absent, flip};
 use crate::error::{LocalDefect, LocalError};
 
 /// Where a seam ends now.
+#[derive(Clone, Copy)]
 enum Onto {
     /// At a corner of the outline.
     Corner(VertexId),
@@ -147,6 +157,16 @@ fn lost(body: &Brep, gone: EdgeId) -> Option<(Loose, Rim)> {
     found
 }
 
+/// Adds `l`, whose rim lost an arc, to `loose`, in place of what a corner that passed the seam
+/// between its ends said of the same end. Both look for the seam's new end the same way, from the
+/// end that stays. They differ in the old end alone: where both its arcs keep some length it is a
+/// plain place on the outline still, and where one is gone it is off the outline, whatever shape
+/// the notch has, and the two arcs must become one.
+fn instead(loose: &mut Vec<Loose>, l: Loose) {
+    loose.retain(|o| o.rim.is_some() || o.gap.is_some() || (o.seam, o.end) != (l.seam, l.end));
+    loose.push(l);
+}
+
 /// `uses`, one round of a loop, parted at the end `end` of `seam`: the run from the use that
 /// leaves it along the seam to the one that comes back, and the rest of the outline.
 fn parted(
@@ -218,6 +238,7 @@ impl Work<'_, '_> {
             if !matches!(line, Curve::Line(_)) {
                 continue;
             }
+            let before = out.len();
             for end in [v0, v1] {
                 let Some(&p) = vertices.get(&end).filter(|_| !decided.contains(&end)) else {
                     continue;
@@ -251,8 +272,90 @@ impl Work<'_, '_> {
                     });
                 }
             }
+            // a corner that left its own seam says what becomes of that end
+            if out.len() > before {
+                continue;
+            }
+            if let Some(end) = self.passed_by(face, (seam, [v0, v1]), &line, vertices)? {
+                out.push(Loose {
+                    face,
+                    seam,
+                    end,
+                    rim: None,
+                    gap: None,
+                });
+            }
         }
         Ok(Left(out))
+    }
+
+    /// The end of the straight `seam` of `face` that a corner of the outline on that end's side
+    /// lets go of: the corner, on neither end, has passed the seam's line between its two ends, so
+    /// the outline now crosses the seam before the end it had. `None` where none has.
+    // perf: two feet on lines for each moved corner of the outline.
+    fn passed_by(
+        &mut self,
+        face: FaceId,
+        (seam, ends): (EdgeId, [VertexId; 2]),
+        line: &Curve,
+        vertices: &BTreeMap<VertexId, Point3>,
+    ) -> Result<Option<VertexId>, LocalError> {
+        let body = self.body;
+        let edge = body.edge(seam).ok_or_else(|| absent(seam.into()))?;
+        let EdgeShape::Curve { curve: old, .. } = edge.shape() else {
+            return Ok(None);
+        };
+        let rec = body.face(face).ok_or_else(|| absent(face.into()))?.record();
+        let mut run = [0.0; 2];
+        for (t, v) in run.iter_mut().zip(ends) {
+            let p = self.place(v, vertices)?;
+            *t = self
+                .feet
+                .invert(line, p, None, self.budget, self.stop)?
+                .foot()
+                .at;
+        }
+        let run = [run[0].min(run[1]), run[0].max(run[1])];
+        for end in ends {
+            let leaves = |u: &EdgeUse| (u.sense == Sense::Forward) == (ends[0] == end);
+            let Some((_, rest)) = rec
+                .loops
+                .iter()
+                .find_map(|lp| parted(&lp.uses, seam, leaves))
+            else {
+                return Ok(None);
+            };
+            let mut corners = BTreeSet::new();
+            for u in &rest {
+                corners.extend(
+                    body.edge(u.edge)
+                        .ok_or_else(|| absent(u.edge.into()))?
+                        .ends(),
+                );
+            }
+            for v in corners.into_iter().filter(|v| !ends.contains(v)) {
+                let Some(&now) = vertices.get(&v) else {
+                    continue;
+                };
+                let was = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+                let a = self
+                    .feet
+                    .invert(old, was, None, self.budget, self.stop)?
+                    .foot()
+                    .at;
+                let b = self
+                    .feet
+                    .invert(line, now, None, self.budget, self.stop)?
+                    .foot()
+                    .at;
+                let (off, to) = (was - old.point(a), now - line.point(b));
+                let apart = off.length() > self.tol && to.length() > self.tol;
+                if apart && off.dot(to) < 0.0 && b > run[0] && b < run[1] {
+                    return Ok(Some(end));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// The arcs among `touched` on a closed curve, between a seam's end and a corner
@@ -325,7 +428,7 @@ impl Work<'_, '_> {
                 continue;
             }
             rims.push(rim);
-            loose.push(l);
+            instead(&mut loose, l);
         }
         for &gone in met {
             let vanishes = GapCause::EdgeVanishes { edge: gone };
@@ -355,7 +458,7 @@ impl Work<'_, '_> {
                 return Err(super::gap(self.around(gone)?, vanishes).into());
             };
             rims.extend(l.rim);
-            loose.push(l);
+            instead(&mut loose, l);
         }
         // where each seam's ends are now, both of one seam together
         let mut now: BTreeMap<EdgeId, BTreeMap<VertexId, Point3>> = BTreeMap::new();
@@ -369,6 +472,11 @@ impl Work<'_, '_> {
             let met = self.seam_meets(&l, curves, corners, vertices, edges)?;
             let Some(onto) = met.filter(free) else {
                 let Some(cause) = l.gap else {
+                    // a seam a corner passed keeps its end, and its loop is judged as it is
+                    if l.rim.is_none() {
+                        let seam = self.edge(l.seam, curves.get(&l.seam), vertices)?;
+                        edges.insert(l.seam, seam);
+                    }
                     continue;
                 };
                 return Err(super::gap(vec![l.face], cause).into());
@@ -417,8 +525,8 @@ impl Work<'_, '_> {
     /// The one place `l`'s straight seam meets the rest of its face's outline, going from the
     /// seam's other end the way the old seam ran: a corner, a place inside an edge, or the
     /// first corner of a stretch of the outline that lies along the seam, each corner joined to
-    /// the next by a straight edge. `None` where it meets none, meets an edge that did not
-    /// move, or meets the outline anywhere else.
+    /// the next by a straight edge. `None` where it meets none, meets first an edge that did not
+    /// move, or meets first a corner and then the outline anywhere else.
     fn seam_meets(
         &mut self,
         l: &Loose,
@@ -472,7 +580,7 @@ impl Work<'_, '_> {
         else {
             return Ok(None);
         };
-        let mut met: Vec<(f64, Onto)> = Vec::new();
+        let mut met: Vec<(f64, Option<Onto>)> = Vec::new();
         let mut round: BTreeMap<VertexId, usize> = BTreeMap::new();
         let gone = |e: EdgeId| l.rim.is_some_and(|r| r.gone == e);
         let stays = |e: EdgeId| l.rim.is_some_and(|r| r.stays == e);
@@ -506,17 +614,32 @@ impl Work<'_, '_> {
             let d = along(foot.at);
             if foot.distance <= self.tol && d > slack {
                 // a corner the outline passes twice says nothing of where the seam goes in
-                if uses != 2 {
-                    return Ok(None);
-                }
-                met.push((d, Onto::Corner(v)));
+                met.push((d, (uses == 2).then_some(Onto::Corner(v))));
             }
         }
         for u in rest.iter().filter(|u| !gone(u.edge) && !stays(u.edge)) {
             let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
             // a second seam in the outline says nothing of where this one goes
             let Some(beyond) = edge.fins().map(|f| f.face).find(|&f| f != l.face) else {
-                return Ok(None);
+                // but one on this seam's own line, farther along it: a groove of a turn or
+                // more leaves the wall one below it and one above
+                let own = match (curves.get(&u.edge), edge.shape()) {
+                    (Some(NewCurve::Seam(c)), _) => c,
+                    (None, EdgeShape::Curve { curve, .. }) => curve,
+                    _ => return Ok(None),
+                };
+                if !matches!(own, Curve::Line(_)) {
+                    return Ok(None);
+                }
+                for t in [0.0, 1.0] {
+                    let inv = self
+                        .feet
+                        .invert(line, own.point(t), None, self.budget, self.stop)?;
+                    if inv.foot().distance > self.tol {
+                        return Ok(None);
+                    }
+                }
+                continue;
             };
             let surface = self.surface_of(beyond)?.clone();
             let near = places.first().copied().unwrap_or(corners[0]);
@@ -557,27 +680,28 @@ impl Work<'_, '_> {
                 if foot.distance > self.tol || !self.on_run(curve, ivl, foot.at) {
                     continue;
                 }
-                if moved.is_none() {
-                    return Ok(None);
-                }
                 let at = curve.domain().period().map_or(foot.at, |per| {
                     ivl.min() + (foot.at - ivl.min()).rem_euclid(per)
                 });
-                if !(at > ivl.min() && at < ivl.max()) {
-                    return Ok(None);
-                }
-                met.push((d, Onto::Edge(u.edge, at)));
+                let inside = moved.is_some() && at > ivl.min() && at < ivl.max();
+                met.push((d, inside.then_some(Onto::Edge(u.edge, at))));
             }
         }
         met.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // past the first place the outline may only go on along the seam, corner to corner
+        // the first place is inside an edge: the seam's run up to there lies in the face, and
+        // what the seam's line meets beyond is no concern of a cut that ends here
+        if let Some((_, Some(onto @ Onto::Edge(..)))) = met.first() {
+            return Ok(Some(*onto));
+        }
+        // past a corner the outline may only go on along the seam, corner to corner: a line that
+        // touches a corner and crosses farther on need not end at the corner
         let one = met.windows(2).all(|w| match w {
-            [(_, Onto::Corner(a)), (_, Onto::Corner(b))] => {
+            [(_, Some(Onto::Corner(a))), (_, Some(Onto::Corner(b)))] => {
                 straight.iter().any(|e| e == &[*a, *b] || e == &[*b, *a])
             }
             _ => false,
         });
-        Ok(met.into_iter().next().map(|m| m.1).filter(|_| one))
+        Ok(met.into_iter().next().and_then(|m| m.1).filter(|_| one))
     }
 }
 
