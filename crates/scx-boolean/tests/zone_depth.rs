@@ -124,7 +124,7 @@ fn hold(
     lens: f64,
     doc: Document,
     what: &str,
-) {
+) -> Brep {
     let body = boolean(a, b, op, &mut PlainCx::new().cx(&doc))
         .unwrap_or_else(|e| panic!("{what}: {e:?}"))
         .body;
@@ -140,6 +140,7 @@ fn hold(
         (got[0] - want[0]).abs() <= 0.1 * lens && (got[1] - want[1]).abs() <= 2e-6,
         "{what}: {got:?}, want {want:?}, lens {lens:e}"
     );
+    body
 }
 
 /// The union of `a` and `b`, in both orders, at a depth whose union has `solids`: `apart` is the two
@@ -165,7 +166,8 @@ fn hold_union(
 
 /// A rod of radius 9, 30 long, lying on the block's top: level, and leaning so that it is as deep as
 /// asked at one end and 2e-6 less at the other. Read as a touch at the resolution, the level one was two
-/// solids that cross, 1.61 too much area (`rod-sunk-just-under-the-zone-two-lumps` in docs/12).
+/// solids that cross, 1.61 too much area (`rod-sunk-just-under-the-zone-two-lumps` in docs/12). From
+/// the resolution on either cut from the other loses the lens too.
 #[test]
 fn a_rod_sunk_into_a_block_joins_it_from_the_resolution_on() {
     let doc = Document::default();
@@ -184,7 +186,27 @@ fn a_rod_sunk_into_a_block_joins_it_from_the_resolution_on() {
                 ];
                 let apart = [BLOCK[0] + PI * r * r * l, BLOCK[1] + 2.0 * PI * r * (l + r)];
                 let what = format!("rod {zones} zones, falling {fall}, {place:?}");
-                hold_union([&place.block(doc), &rod], solids, apart, shared, doc, &what);
+                let block = place.block(doc);
+                hold_union([&block, &rod], solids, apart, shared, doc, &what);
+                if zones < 1.0 {
+                    continue;
+                }
+                // Cut from each other, either leaves the lens out of itself: nothing is kept back for
+                // the result to record as removed.
+                let flat = integral(0.0, l, |x| 2.0 * at(x)[1]);
+                let round = integral(0.0, l, |x| at(x)[2]);
+                let cut = [
+                    [BLOCK[0] - shared[0], BLOCK[1] - flat + round + ends],
+                    [
+                        PI * r * r * l - shared[0],
+                        2.0 * PI * r * (l + r) + flat - round - ends,
+                    ],
+                ];
+                for ([a, b], want) in [[&block, &rod], [&rod, &block]].into_iter().zip(cut) {
+                    let op = BooleanOp::Subtract;
+                    let body = hold([a, b], op, 1, want, shared[0], doc, &what);
+                    assert!(body.removed().is_empty(), "{what}");
+                }
             }
         }
     }
@@ -288,6 +310,51 @@ fn a_bore_through_a_wall_by_the_resolution_opens_it_at_its_own_width() {
             let what = format!("bore {zones} zones, {place:?}");
             let pair = [&place.block(doc), &rod];
             hold(pair, BooleanOp::Subtract, 1, want, area * l, doc, &what);
+        }
+    }
+}
+
+/// A boss of radius 2.4 on the block's top, over its side by the resolution, stood into the top by
+/// less and by more than the two tolerances of height up to which the side and the boss's wall are
+/// read as touching whatever the depth. One solid either side of that, in both orders; and the boss
+/// less the block leaves its overhang out, named.
+#[test]
+fn a_boss_over_the_side_by_the_resolution_joins_the_block_however_little_height_they_share() {
+    let doc = Document::default();
+    let (r, h) = (2.4, 4.8);
+    let [area, half, arc] = segment(r, ZONE);
+    for place in [Place::Home, Place::Away] {
+        for shared in [0.0, 1.9, 2.1, 3.0] {
+            let sunk = shared * ZONE;
+            let f = place.frame(
+                [20.0 - r + ZONE, 0.0, -sunk],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0],
+            );
+            let boss = made::cylinder(&f, mm(r), mm(h), &doc).unwrap().body;
+            let inside = PI * r * r - area;
+            let want = [
+                BLOCK[0] + PI * r * r * h - inside * sunk,
+                BLOCK[1] + 2.0 * PI * r * h - (2.0 * PI * r - arc) * sunk - 2.0 * half * sunk
+                    + 2.0 * area,
+            ];
+            let block = place.block(doc);
+            for (pair, order) in [([&block, &boss], "a b"), ([&boss, &block], "b a")] {
+                let what = format!("boss sharing {shared} zones, {place:?}, {order}");
+                hold(pair, BooleanOp::Union, 1, want, 1e-5, doc, &what);
+            }
+            // The boss less the block: what hangs over the side is a wall as thin as the resolution, left
+            // out and recorded.
+            if shared > 2.0 {
+                let top = [
+                    PI * r * r * h - inside * sunk,
+                    2.0 * PI * r * (h - sunk + r),
+                ];
+                let what = format!("boss sharing {shared} zones less the block, {place:?}");
+                let op = BooleanOp::Subtract;
+                let body = hold([&boss, &block], op, 1, top, 1e-5, doc, &what);
+                assert!(!body.removed().is_empty(), "{what}");
+            }
         }
     }
 }

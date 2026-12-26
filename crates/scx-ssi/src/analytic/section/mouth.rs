@@ -53,7 +53,7 @@ use super::super::coaxial::{Depth, Revolution};
 use super::super::quadric::Parallel;
 use super::{
     Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, line_ends, over_height,
-    runs_on, scale,
+    runs_on, scale, thin_at,
 };
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
@@ -203,10 +203,12 @@ fn cylinder(
         return None;
     }
     let dm = (d - nz * vm) / s;
-    // How far the cylinder passes the plane at its deepest, along the plane's normal.
+    // How far the cylinder passes the plane at the middle height, along the plane's normal.
     let depth = s * (r - dm.abs());
     let lens = over_height(Depth::between(touch, axes.o, p0), [v0, v1], tol);
-    if !(depth > -zone && lens.under(depth, r + d.abs() + nz.abs() * vm.abs(), tol)) {
+    // Past it no deeper than a touch at either end of the shared heights, as the section reads it.
+    let thin = |v: f64| thin_at((d - nz * v) / s, (r, d, nz, s), [v0, v1], lens, tol);
+    if !(depth > -zone && thin(v0) && thin(v1)) {
         return None;
     }
     // Along the plane within half the zone over the height: the lines' stand-off changes by

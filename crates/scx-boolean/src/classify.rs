@@ -1579,6 +1579,27 @@ fn lies_on(
         Side::A => [mine, g],
         Side::B => [g, mine],
     };
+    // A lens as deep as the zone is no one place, whatever its rims record (row PF6252).
+    // perf: up to five bounds, only for a plane's and a cylinder's pieces.
+    if matches!(
+        (view.surface(), gb.surface()),
+        (Surface::Plane(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Plane(_))
+    ) && !m.opened.contains(&pair)
+    {
+        let far = [
+            far_from(gb.surface(), &corners),
+            wall_far(view.surface(), view.uv_enclosure(), gb.surface()),
+            turned_far(m, f, gb.surface()),
+            slice_far(view.surface(), uv_box, gb.surface()),
+            plane_far(view.surface(), uv_box, gb.surface()),
+        ];
+        let far = far.into_iter().flatten().fold(f64::INFINITY, f64::min);
+        // the corners of a piece's box are read a rounding of copies off their places
+        let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+        if far - rounding <= reach - ends && crossed_as_deep(ops, [fa, gb], far) {
+            return Ok(None);
+        }
+    }
     if !m.opened.contains(&pair)
         && !near(far_from(gb.surface(), &corners))
         && !near(turned_far(m, f, gb.surface()))
@@ -2138,6 +2159,10 @@ fn strips(
                         }
                         continue;
                     }
+                    // Two walls that cross as deep as the zone are two places (row PF6252).
+                    if !m.opened.contains(&[ga, gb]) && crossed_as_deep(ops, [sa, sb], gap) {
+                        continue;
+                    }
                     gaps.insert([pa, pb], gap);
                     let backs = [material_back(ops.a, ga)?, material_back(ops.b, gb)?];
                     let same = with == (backs[0] == backs[1]);
@@ -2157,6 +2182,32 @@ fn strips(
         }
     }
     Ok((out, bounding, apart, gaps))
+}
+
+/// Whether two pieces of `faces`, a plane and a cylinder the section reads as crossing, up to `far`
+/// apart, are two places though within the coincidence: `far` is not proved under the pair's own
+/// tolerance (row PF6252). The lens between them is then a solid or a void of its own, as the section
+/// that bounds it says, and is neither left out nor filled.
+// perf: one plane section, only for a plane's and a cylinder's pieces that near and that deep.
+fn crossed_as_deep(ops: Operands<'_>, faces: [Face<'_>; 2], far: f64) -> bool {
+    let [fa, fb] = faces;
+    let touch = ops.touch(fa.accuracy(), fb.accuracy());
+    let (Some(ua), Some(ub)) = (fa.uv_box(), fb.uv_box()) else {
+        return false;
+    };
+    let (k, ke, p, pe) = match (fa.surface(), fb.surface()) {
+        (Surface::Cylinder(k), Surface::Plane(p)) => (k, ua, p, ub),
+        (Surface::Plane(p), Surface::Cylinder(k)) => (k, ub, p, ua),
+        _ => return false,
+    };
+    let tol = Length::from_mm(ops.coincidence(fa.accuracy(), fb.accuracy()));
+    // A piece ends within the coincidence of the faces' own ends (a section's line ends where it
+    // leaves the faces' boxes), so along a leaning axis it is read that much short of its depth there.
+    let lean = k.frame().z().as_vec().dot(p.frame().z().as_vec()).abs();
+    if far + lean * tol.mm() < ops.deep_from(touch) {
+        return false;
+    }
+    scx_ssi::analytic::plane_crosses_cylinder(k, &ke, p, &pe, tol, touch)
 }
 
 /// Pieces of `a` and of `b` that are one strip, each with whether the operands' materials lie
@@ -2432,8 +2483,10 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f6
 ///
 /// In a section square to the axis, the distance from `s` is monotone in the angle from one
 /// direction to its opposite (the plane's normal, or away from the other axis), so the
-/// farthest point of the strip's arc is an end of it or where it meets that line. An axis
-/// off a plane by an angle adds at most the angle's sine over the strip's length.
+/// farthest point of the strip's arc is an end of it or where it meets that line. Along a ruling
+/// the distance from a plane is linear, so for an axis off a plane by an angle the arcs at the
+/// strip's two ends hold the farthest (row PF6252: a rod as deep as the zone at one end of a block
+/// and `2e-6` less at the other, whose strip read from its middle passed the zone and went unrecorded).
 ///
 /// Off a cylinder's axis by the angle `t` (PF4035: two cylinders leaning `1e-6`, their
 /// lens's strip 6 long, where the sine over the length, `1.55e-5`, passed the zone the
@@ -2497,6 +2550,12 @@ pub(crate) fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64
         _ => return None,
     };
     let with = normal.dot(c.normal(mid).as_vec()) > 0.0;
+    // perf: two more arcs, only for a cylinder off a plane.
+    if let Surface::Plane(_) = s
+        && lean > 0.0
+    {
+        return Some((arc(uv.y_min())?.0.max(arc(uv.y_max())?.0), with));
+    }
     let long = 0.5 * uv.y_length() + r;
     if let Surface::Cylinder(k) = s
         && lean > 0.0

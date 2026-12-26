@@ -100,6 +100,35 @@ impl<'a> Operands<'a> {
         scx_num::units::coincident(self.a.resolution(), p, q)
     }
 
+    /// [`Self::touch`] of a pair of faces for the selection `pinch`; where the lens between them would be
+    /// a film of its result ([`crate::mouth::films`], row PF6252), a rounding of copies past the reach,
+    /// by which the closed form holds it to the reach alone. Stages 2 and 4 both ask here, so one
+    /// decision holds for the rims and the section.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::mouth::films`].
+    pub(crate) fn touch_for(
+        self,
+        pinch: Option<crate::mouth::Pinch>,
+        faces: [Face<'_>; 2],
+        [p, q]: [Option<Accuracy>; 2],
+    ) -> Result<Length, BooleanError> {
+        Ok(match pinch {
+            Some(pinch) if crate::mouth::films(self, pinch, faces)? => {
+                let rounding = scx_num::tol::rounding_of_copies(self.size()).mm();
+                Length::from_mm(self.coincidence(p, q) + rounding)
+            }
+            _ => self.touch(p, q),
+        })
+    }
+
+    /// The depth in mm from which a lens is not proved under `touch`, the rounding of copies counted
+    /// against it: from there two faces are two places, not one (row PF6252).
+    pub(crate) fn deep_from(self, touch: Length) -> f64 {
+        touch.mm() - scx_num::tol::rounding_of_copies(self.size()).mm()
+    }
+
     /// The capture distance, in mm: the farthest a merged point holds a place off its own
     /// reach (the pin's `intersect_insert_relate` capture distance, upstream's [B669] note,
     /// read by `proto_vertex_contains_point` before every proto vertex lookup).
@@ -251,7 +280,7 @@ impl<'a> Operands<'a> {
         p: Option<Accuracy>,
         q: Option<Accuracy>,
         rims: analytic::Rims,
-        lens: analytic::ThinLens,
+        (lens, touch): (analytic::ThinLens, Length),
         beyond: analytic::Beyond<'_>,
     ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
@@ -264,7 +293,7 @@ impl<'a> Operands<'a> {
             be,
             [reach, reach],
             self.a.resolution(),
-            self.touch(p, q),
+            touch,
             rims,
             lens,
             beyond,

@@ -8624,6 +8624,8 @@ fn pairs<'o>(
             out.crescents.insert([fa, fb], (line, reach));
         }
         let over = touched.over_seams(ops, [face_a, face_b], reach);
+        // A lens that would be a film of the result is read to the reach (row PF6252).
+        let touch = ops.touch_for(found.pinch, [face_a, face_b], [pa_acc, pb_acc])?;
         // The decision site CoincideBudget (PF4645): two nets certified one surface within the
         // pin's budget of exact work under Sample; its mark is recorded on what the pair builds.
         let mut closed = ops
@@ -8634,7 +8636,7 @@ fn pairs<'o>(
                 pa_acc,
                 pb_acc,
                 touched.rims(ops, Side::A, face_a, face_b),
-                lens,
+                (lens, touch),
                 over.beyond(),
             )?
             .settle_with(|m| out.decided.push(([fa, fb], m.site().basis())));
@@ -8676,7 +8678,7 @@ fn pairs<'o>(
                 [&ua, &ub],
                 &over,
                 reach,
-                ops.touch(pa_acc, pb_acc),
+                touch,
                 closed,
                 budget,
                 stop,

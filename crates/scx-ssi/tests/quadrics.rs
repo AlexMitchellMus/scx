@@ -2228,6 +2228,77 @@ fn a_mouth_on_a_narrow_leaning_strip_stays_within_the_zone() {
     }
 }
 
+/// PF6252: a plane leaning along a cylinder, past it by less than the zone at the middle height and
+/// by more at one end, crosses it there. The section and the mouth both read the depth at both
+/// ends: where the section has two lines there is no mouth, and where it has one tangent line,
+/// the deepest end under the zone too, there is one.
+#[test]
+fn a_mouth_opens_only_where_the_section_reads_a_touch_at_both_ends() {
+    let zone = 1e-5;
+    let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    let pin = cylinder(world(), 1.0, Sense::Forward, [0.0, TAU], [-1.0, 1.0]);
+    // The depth at the middle; it changes by 2e-6 to either end.
+    for (deep, crosses) in [(7e-6, false), (7.9e-6, false), (8.1e-6, true), (9e-6, true)] {
+        for nz in [-2e-6_f64, 2e-6] {
+            let s = ((1.0 - nz) * (1.0 + nz)).sqrt();
+            let n = v(s, 0.0, nz);
+            let at = Point3::new(0.0, 0.0, 0.0) + n * (s - deep);
+            let wall = plane_side(frame(at, n, v(0.0, 1.0, 0.0)), [-3.0, 3.0], [-3.0, 3.0]);
+            for (a, b) in [(&pin, &wall), (&wall, &pin)] {
+                let what = format!("{deep} deep, leaning {nz}");
+                let (curves, points) = pieces(&what, solve_at(a, b, zone));
+                assert!(points.is_empty(), "{what}: {points:?}");
+                let want = if crosses {
+                    Contact::Transversal
+                } else {
+                    Contact::Tangent
+                };
+                assert!(
+                    curves.len() == 1 + usize::from(crosses)
+                        && curves.iter().all(|c| c.contact == want),
+                    "{what}: {curves:?}"
+                );
+                let mouth = analytic::opened(
+                    &a.surface,
+                    &a.extent,
+                    &b.surface,
+                    &b.extent,
+                    [acc, acc],
+                    res,
+                );
+                assert_eq!(mouth.is_none(), crosses, "{what}: {mouth:?}");
+            }
+        }
+    }
+}
+
+/// PF6252: a wall and a cylinder as deep in it as the zone, to a rounding, that share at most two
+/// tolerances of height (a boss over a block's side) touch; just beyond that they cross.
+#[test]
+fn a_wall_and_a_cylinder_sharing_two_tolerances_of_height_touch_and_beyond_them_cross() {
+    let zone = 1e-5;
+    let pin = cylinder(world(), 2.4, Sense::Forward, [0.0, TAU], [0.0, 4.8]);
+    for (shared, lines) in [(1.99, 1), (2.01, 2), (3.0, 2)] {
+        let f = frame(
+            p(2.4 - zone * (1.0 - 1e-10), 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            v(0.0, 1.0, 0.0),
+        );
+        let up = f.y().z;
+        let ends = [-25.0 * up, shared * zone * up];
+        let wall = plane_side(
+            f,
+            [-20.0, 20.0],
+            [ends[0].min(ends[1]), ends[0].max(ends[1])],
+        );
+        for (a, b) in [(&pin, &wall), (&wall, &pin)] {
+            let (curves, _) = pieces("wall", solve_at(a, b, zone));
+            assert_eq!(curves.len(), lines, "{shared} zones shared: {curves:?}");
+        }
+    }
+}
+
 /// PF7630: the near end of a mouth's lines on a plane leaning 0.96 along the axis. The lines stand
 /// `0.52` zones off the plane at the shared heights' near end, so a plane face ending there ends
 /// them `0.96 * 0.52 / 0.28^2 = 6.37` zones short, past all of the `0.5` zones shared: no mouth.

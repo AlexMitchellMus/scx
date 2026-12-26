@@ -405,9 +405,10 @@ impl Depth {
     /// plane's origin and a cylinder's, two cylinders'): each coordinate of the difference rounds
     /// by a unit in its last place, and its product with a unit normal by three more, within
     /// `gamma(8)` of its length (row PF6232). The places are themselves rounded where they were
-    /// moved or turned to, a few units in the last place of their own size, so a copy of a pair
-    /// stands as deep as the pair only to that: `gamma(8)` of both sizes more (row PF6252), and a
-    /// pair at the zone crosses wherever it is placed.
+    /// moved or turned to, a few units in the last place of their own size: `gamma(8)` of both
+    /// sizes more is an allowance for placing the pair (row PF6252). It only withholds a touch
+    /// from a pair too near the zone to tell; it is no bound on what an unknown history of
+    /// transforms did to the places.
     pub(super) fn between(zone: f64, a: Point3, b: Point3) -> Self {
         Self::Zone {
             zone,

@@ -429,16 +429,35 @@ pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
     (v0 <= v1).then_some([v0, v1])
 }
 
-/// `depth`, or the reach where the plane's face and the cylinder's share no height past the
-/// tolerance of each (a boss standing on a block, over its side): there is no wall there for the
+/// `depth`, or the reach where the plane's face and the cylinder's share at most two tolerances of
+/// height, one for each (a boss standing on a block, over its side): there is no wall there for the
 /// lens to cut. What becomes of the overhang is decided in the plane between the two, where a sliver
-/// up to the reach wide goes, so the wall below it is read as touched too (row PF6252).
+/// up to the reach wide goes, so the wall below it is read as touched too (row PF6252). The reach too
+/// where the caller's own tolerance for a lens is wider than it: a lens that would be a film of what is
+/// built.
 pub(super) fn over_height(depth: Depth, [v0, v1]: [f64; 2], tol: f64) -> Depth {
-    if v1 - v0 <= 2.0 * tol {
-        Depth::Reach
-    } else {
-        depth
+    match depth {
+        Depth::Zone { zone, .. } if v1 - v0 > 2.0 * tol && zone <= tol => depth,
+        _ => Depth::Reach,
     }
+}
+
+/// Whether the plane passes a cylinder of radius `r` no deeper than `depth` allows a touch
+/// (row PF6252) at one height, `dl` its distance from the axis in the cross-section there. `d` is
+/// the plane's distance from the axis's origin along its normal, `nz` and `s` the normal's parts
+/// along the axis and across it, `heights` the two faces' shared ones. The depth is linear in the
+/// height, so the two ends bound it: the section and the mouth both ask at both, and so agree
+/// which pairs cross.
+pub(super) fn thin_at(
+    dl: f64,
+    (r, d, nz, s): (f64, f64, f64, f64),
+    heights: [f64; 2],
+    depth: Depth,
+    tol: f64,
+) -> bool {
+    let deep = s * (r - dl.abs());
+    let size = r + d.abs() + nz.abs() * heights[0].abs().max(heights[1].abs());
+    deep <= 0.0 || depth.under(deep, size, tol)
 }
 
 /// The ends of a line along a cylinder's wall as a plane face and the cylinder's own clip it
@@ -526,11 +545,7 @@ pub(super) fn cylinder(
         // within 1e-9 of the generator.
         let ends = [delta(v0), delta(v1)];
         let one_side = ends[0].signum() == ends[1].signum();
-        let size = r + d.abs() + nz.abs() * v0.abs().max(v1.abs());
-        let under = |dl: f64| {
-            let deep = s * (r - dl.abs());
-            deep <= 0.0 || depth.under(deep, size, tol)
-        };
+        let under = |dl: f64| thin_at(dl, (r, d, nz, s), [v0, v1], depth, tol);
         let near = |dl: f64| s * (r - dl.abs()) >= -tol && under(dl);
         let touch = one_side && ends.iter().all(|&dl| near(dl));
         let deepest = scale(e_r, dm.signum());

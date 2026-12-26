@@ -127,6 +127,49 @@ impl Pinch {
     }
 }
 
+/// Whether what a plane cuts off a cylinder is a film of the result (row PF6252): the part of the
+/// round between the two walls, on the plane's side away from the axis, is solid, and neither what is
+/// past the round nor what is past the plane there is. It is a wall no thicker than the lens is deep:
+/// the overhang of a boss less its block, or what a rod sunk into a block shares with it. Such a wall
+/// as deep as the resolution to rounding is pinched with the thinner ones, and recorded, as a straight
+/// one is (PF8251): the pair is read to the reach. Everywhere else the lens is a void or lies inside
+/// the result, and is the faces' crossing from the resolution on.
+///
+/// # Errors
+///
+/// [`BooleanDefect::Draft`] where a face is not its body's.
+pub(crate) fn films(
+    ops: Operands<'_>,
+    pinch: Pinch,
+    faces: [Face<'_>; 2],
+) -> Result<bool, BooleanError> {
+    let [fa, fb] = faces;
+    let (round, c, flat, p, sides) = match (fa.surface(), fb.surface()) {
+        (Surface::Cylinder(c), Surface::Plane(p)) => (fa, c, fb, p, [Side::A, Side::B]),
+        (Surface::Plane(p), Surface::Cylinder(c)) => (fb, c, fa, p, [Side::B, Side::A]),
+        _ => return Ok(false),
+    };
+    let [mine, theirs] = sides.map(|s| match s {
+        Side::A => Membership::A,
+        Side::B => Membership::B,
+    });
+    let Some(uv) = round.uv_box() else {
+        return Ok(false);
+    };
+    let at = c.point(uv.mid());
+    let out = c.normal(uv.mid()).as_vec().dot(at - c.frame().origin());
+    let [of_round, of_flat] = sides.map(|s| ops.of(s));
+    let inside = material_back(of_round, round.id())? == (out > 0.0);
+    let above = (c.frame().origin() - p.frame().origin()).dot(p.frame().z().as_vec()) > 0.0;
+    let past = material_back(of_flat, flat.id())? == above;
+    let cell = |in_round: bool, past_flat: bool| {
+        let (r, f) = (in_round == inside, past_flat == past);
+        let one = if r { mine } else { Membership::NONE };
+        pinch.solid(if f { one.union(theirs) } else { one })
+    };
+    Ok(cell(true, true) && !cell(false, true) && !cell(true, false))
+}
+
 /// The tangent contact of a closed-form answer: the middle of its first tangent curve, or its
 /// first touch point.
 fn tangent_at(answer: &Closed<Intersection>) -> Option<Point3> {
@@ -676,7 +719,9 @@ pub(crate) fn open(
         }
         // PF8231: the touch may stand past a seam of a face, on a piece beside this one.
         return Ok(
-            match open_past_seam(ops, pinch, links, faces, uv, over, reach, budget, stop)? {
+            match open_past_seam(
+                ops, pinch, links, faces, uv, over, reach, touch, budget, stop,
+            )? {
                 Some((mouth, crevice)) => (mouth, Answer::Opened { crevice }),
                 None => (answer, Answer::Given),
             },
@@ -742,6 +787,7 @@ fn open_past_seam(
     uv: [&Extent2d; 2],
     over: &OverSeams<'_>,
     reach: Accuracy,
+    touch: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Closed<Intersection>, bool)>, BooleanError> {
@@ -761,20 +807,34 @@ fn open_past_seam(
             let (Some(a), Some(b)) = (ops.a.face(*a), ops.b.face(*b)) else {
                 continue;
             };
-            let own = analytic::intersect(a.surface(), ua, b.surface(), ub, [reach, reach], res);
+            // The rule the pair's own section is read by: a lens as deep as the zone is no touch
+            // over a seam either (row PF6252).
+            let own = analytic::intersect_lens(
+                a.surface(),
+                ua,
+                b.surface(),
+                ub,
+                [reach, reach],
+                res,
+                touch,
+                analytic::Rims::default(),
+                analytic::ThinLens::Touch,
+                analytic::Beyond::default(),
+            );
             if tangent_at(&own).is_none() {
                 continue;
             }
-            let touch = [a, b];
+            let pair = [a, b];
             // The touch's own pair, over the seams it has: an answer that is not empty asks for none.
             let (_, how) = open(
                 ops,
                 pinch,
                 links,
-                touch,
+                pair,
                 [ua, ub],
                 over,
                 reach,
+                touch,
                 own,
                 budget,
                 stop,
@@ -790,13 +850,14 @@ fn open_past_seam(
             if !one(fa, Side::A, a)? || !one(fb, Side::B, b)? {
                 continue;
             }
-            let mouth = analytic::opened(
+            let mouth = analytic::opened_past(
                 fa.surface(),
                 uv[0],
                 fb.surface(),
                 uv[1],
                 [reach, reach],
                 res,
+                touch,
             );
             if let Some(mouth) = mouth
                 && matches!(&mouth, Closed::Solved(Intersection::Pieces { curves, .. }) if !curves.is_empty())
