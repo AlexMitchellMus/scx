@@ -620,6 +620,33 @@ fn a_tab_on_the_far_end_is_never_cut_off() {
     }
 }
 
+/// A tab right across the far end of the neck, parted from it by the bites 5 degrees in below: another
+/// solid, clear of the blend. As nets it stays on them, and the chamfer of 12 takes what it takes of
+/// the end alone (row `PF9998`). Volume: the gap between the bites over the chamfer's section, to the end.
+#[test]
+fn a_net_tab_apart_from_the_far_end_is_as_it_was() {
+    let all = tapers(5.0).iter().fold(slab(), |b, t| cut(&b, t));
+    let across = tab([[-9.0, -9.0], [9.0, 9.0]], 17.0);
+    let own = common(&all, &block([41.0, -9.0, -1.0], [40.0, 18.0, 22.0]));
+    let body = nets(&union(&tapered(&slab(), 5.0), &common(&across, &own)));
+    assert_eq!(body.lumps().count(), 2);
+    let tab = |f: &scx_brep::Face<'_>| f.surface_box().unwrap().max().x < 43.9;
+    assert_eq!(body.faces().filter(tab).count(), 5);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let made = with_proofs(proofs, |cx| {
+            let asks = [chamfer_ask(vec![edge_at(&body, RIM[0])], 12.0)];
+            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+        })
+        .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        let out = &made.done.body;
+        sound("a tab apart from the end", out);
+        assert_eq!(out.lumps().count(), 2);
+        let gone = vol(&body) - vol(out);
+        assert!((gone - 47.078_733_420).abs() < 1e-6, "{proofs:?}: {gone}");
+        assert_eq!(changed(&body, &made, tab), [], "{proofs:?}");
+    }
+}
+
 /// The picked edge's own wall leaning, alone and with the walls beside it.
 #[test]
 fn a_top_under_a_leaning_picked_wall_goes_whole() {
