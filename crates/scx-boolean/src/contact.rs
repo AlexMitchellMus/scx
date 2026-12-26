@@ -152,11 +152,23 @@ fn ends_beside_start(hits: &[CurveSurfaceHit], interval: Extent1d) -> bool {
     runs.peek().is_some() && runs.all(|t| interval.min() < t.min() && t.max() < interval.max())
 }
 
+/// Whether `run` holds all of `part` moved by `by`, the moved ends compared as they are and not as
+/// they round: far from zero a sum rounds onto the end of a run that stops short of it (t2 1313N: from
+/// `2^30`, a turn on, `6.4e-8` short).
+fn holds_moved(run: Extent1d, part: Extent1d, by: f64) -> bool {
+    // A sum rounded to one side of a double is on that side of it or on it; rounded onto it, what
+    // the rounding left off says which.
+    let (lo, lo_rest) = eft::two_sum(part.min(), by);
+    let (hi, hi_rest) = eft::two_sum(part.max(), by);
+    (run.min() < lo || (run.min() == lo && lo_rest >= 0.0))
+        && (hi < run.max() || (hi == run.max() && hi_rest <= 0.0))
+}
+
 /// The gap a closed edge's overlaps leave across its start ([`ends_beside_start`]) closed as
 /// [`bridged`] closes one between two of them: the first is taken back to the edge's start and the
 /// last on to its end, where one run of `wide` holds both parts of the gap and `gap` measures each,
-/// from the vertex to the overlap, below `limit`. On a curve of `period` a run may be read a turn from the interval. Else none of it
-/// is closed.
+/// from the vertex to the overlap, below `limit`. On a curve of `period` the run may hold one of the
+/// parts a turn on, or a turn back ([`holds_moved`]). Else none of it is closed.
 fn close_up<E>(
     out: &mut [Bridged],
     wide: &[CurveSurfaceHit],
@@ -184,13 +196,9 @@ fn close_up<E>(
     ) else {
         return Ok(());
     };
-    let holds = |r: Extent1d, part: Extent1d| r.min() <= part.min() && part.max() <= r.max();
     let whole = wide.iter().filter_map(overlap).any(|r| {
-        (holds(r, after) && holds(r, before))
-            || period.is_some_and(|p| {
-                (r.min() <= before.min() && after.max() + p <= r.max())
-                    || (r.min() <= before.min() - p && after.max() <= r.max())
-            })
+        let both = |on: f64, back: f64| holds_moved(r, after, on) && holds_moved(r, before, back);
+        both(0.0, 0.0) || period.is_some_and(|p| both(p, 0.0) || both(0.0, -p))
     });
     if !whole {
         return Ok(());
@@ -7080,6 +7088,39 @@ mod lying_tests {
         assert_eq!(closed(&[[0.0, 5.0]], [0.0, 6.0], 0.25), None);
         assert_eq!(closed(&[[5.0, 6.5]], [0.0, 6.0], 0.25), None);
         assert_eq!(closed(&[], [0.0, 6.0], 0.25), None);
+    }
+
+    /// t2 1313N on PF8448: a run read a turn on, or a turn back, holds the part there only where it
+    /// reaches the part's own end, not the double that end rounds to. From `2^30` a turn on, the run
+    /// that stops at that double is `6.4e-8` short, `6.4e-6` mm at a radius of 100; one double
+    /// further it holds the part.
+    #[test]
+    fn a_run_a_turn_on_that_stops_short_by_rounding_closes_no_gap() {
+        use super::{Bridged, close_up, ends_beside_start};
+        use crate::BooleanError;
+        use core::f64::consts::TAU;
+
+        let run = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let lies = |t: Extent1d| CurveSurfaceHit::Overlap { t };
+        let a = f64::from(1_u32 << 30);
+        let b = a + TAU;
+        // each span of the case, and of its reflection
+        for back in [false, true] {
+            let at = |x: f64, y: f64| if back { run(-y, -x) } else { run(x, y) };
+            let (edge, piece) = (at(a, b), at(a + 0.25, b - 0.25));
+            let closed = |end: f64| {
+                assert!(ends_beside_start(&[lies(piece)], edge));
+                let mut out: Vec<Bridged> = vec![(lies(piece), None)];
+                let wide = [lies(at(b - 0.25, end))];
+                close_up(&mut out, &wide, (edge, Some(TAU)), 1e-5, |v, _| {
+                    Ok::<_, BooleanError>((0.0, v))
+                })
+                .unwrap();
+                out[0].0 == lies(edge)
+            };
+            assert!(!closed(b + 0.25), "back {back}");
+            assert!(closed((b + 0.25).next_up()), "back {back}");
+        }
     }
 
     /// An edge along the plane `z = 0` up to `t0`, then rising as `rise s^2` over the next

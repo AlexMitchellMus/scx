@@ -167623,6 +167623,7 @@ Since PF8817 a held chamfer that runs on along its walls ends at the latest wher
   lie on every face of the other at the place, which the touch on the wall had failed.
 - The cure (scx-boolean `contact.rs` `ends_beside_start`, `close_up`): the gap a closed edge's overlaps leave across its vertex is judged as any other gap: one run of the wide read holds it, and the edge is within the
   coincidence of the face over it. It is closed up to the vertex from both sides, and the bridge recorded as before (`Owed::BridgeGap`).
+- A run read a turn on holds a part of the gap only where it reaches that part's own end: the sum is compared exactly (`holds_moved`), not as it rounds (t2 1313N; from `2^30` a run `6.4e-8` short was taken as holding it).
 - It needs no net and no seeds: a straight post and a cone off its circle, 7e-6 or more aside, had the same second vertex in their common body in both modes.
 - sampled: `BridgeGap`, no new debt. retries: none. slow-downs: a closed edge whose overlaps leave out its vertex pays one foot, and one more read of the face where the vertex is beside it.
 - Tests: scx-boolean `a_closed_edges_gap_across_its_start_is_closed`; scx-blend `tapered_join` `a_cone_beside_a_post_is_not_cut_where_its_circle_passes_the_posts_box`.
