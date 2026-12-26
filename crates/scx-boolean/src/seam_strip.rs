@@ -67,7 +67,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId};
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
@@ -328,7 +328,8 @@ fn beside_contact(
     let mut gone: BTreeSet<usize> = BTreeSet::new();
     // The pairs a piece went from.
     let mut freed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
-    for run in runs(&ff.lying, stood) {
+    let idle = |side: Side, e: EdgeId| Ok(beside(side, e)?.is_some());
+    for run in runs(&ff.lying, stood, idle, budget, stop)? {
         let Some(l) = run.first().and_then(|&i| ff.lying.get(i)) else {
             continue;
         };
@@ -339,6 +340,7 @@ fn beside_contact(
         if !pairs.iter().all(settled) {
             continue;
         }
+        budget.charge((ff.sections.len() + ff.touches.len()) as u64)?;
         let sections: Vec<Option<[usize; 2]>> = (ff.sections.iter())
             .filter(|s| pairs.contains(&s.faces))
             .map(|s| s.ends)
@@ -369,6 +371,8 @@ fn beside_contact(
         if t.point.is_some() || !inner(t) || !settled(&t.faces) {
             continue;
         }
+        stop.check()?;
+        budget.charge(gone.len() as u64)?;
         let mut on: [Vec<On>; 2] = Default::default();
         let mut gap = 0.0_f64;
         for (side, slot) in Side::BOTH.into_iter().zip(&mut on) {
@@ -391,6 +395,7 @@ fn beside_contact(
                     continue;
                 };
                 let reach = ops.coincidence(recorded(edge.accuracy()), None);
+                budget.charge(points.len() as u64)?;
                 if let Some(f) = edge_foot(edge, side, t.at, reach, budget, stop)?
                     && f.distance <= reach
                     && f.t > l.t.min()
@@ -449,15 +454,21 @@ fn beside_contact(
         keep
     });
     let mut loose: BTreeSet<usize> = BTreeSet::new();
+    let crossed: BTreeSet<[FaceId; 2]> = ff.sections.iter().map(|s| s.faces).collect();
+    // the points nothing holds, and those two edges touch at: read once for every touch
+    let held = held(ff);
+    let free: Vec<(usize, &Point)> = (points.iter().enumerate())
+        .filter(|(i, _)| !held.contains(i))
+        .collect();
+    let kisses = Kisses::of(points);
     for t in &ff.touches {
-        if !inner(t) || !settled(&t.faces) || ff.sections.iter().any(|s| s.faces == t.faces) {
+        if !inner(t) || !settled(&t.faces) || crossed.contains(&t.faces) {
             continue;
         }
-        for (i, p) in points.iter().enumerate() {
-            if t.point == Some(i) || holds(ff, i) {
-                continue;
-            }
-            if rim_end(ops, points, ff, t, i)? {
+        stop.check()?;
+        budget.charge(free.len() as u64)?;
+        for &(i, p) in &free {
+            if rim_end(ops, points, &kisses, ff, t, i, budget, stop)? {
                 loose.insert(i);
                 continue;
             }
@@ -561,26 +572,64 @@ impl Tight {
     }
 }
 
-/// Whether the point `i` is the end of a seam of one of the touch `t`'s two walls on that wall's closed rim,
-/// lying on a rim of the other wall, where those two rims touch at a point of their own that is of the same
-/// touch: the wall from `t` to it is proved within coincidence of the other ([`joined`]). The other rim is a
-/// line or a circle: from where it touches a circle the two part steadily for half a turn, so all between
-/// that point and this one is within what this one is. Rims of any other pair, or a touch of this one
-/// elsewhere, say nothing of the point.
+/// The points an edge of each side touches the other's at, by the two edges (`a`'s, then `b`'s), each with
+/// the parameters of both there.
+struct Kisses(BTreeMap<(EdgeId, EdgeId), Vec<Kiss>>);
+
+/// A point two edges touch at, by its index, with the parameters of both there.
+type Kiss = (usize, [f64; 2]);
+
+impl Kisses {
+    fn of(points: &[Point]) -> Self {
+        let mut out: BTreeMap<_, Vec<Kiss>> = BTreeMap::new();
+        for (i, p) in points.iter().enumerate().filter(|(_, p)| p.tangent) {
+            let [a, b] = &p.on;
+            if let ([On::Edge { edge: ea, t: ta }], [On::Edge { edge: eb, t: tb }]) =
+                (a.as_slice(), b.as_slice())
+            {
+                out.entry((*ea, *eb)).or_default().push((i, [*ta, *tb]));
+            }
+        }
+        Self(out)
+    }
+
+    /// The touches of `side`'s edge `own` and the other side's `other`, the parameters `own`'s first.
+    fn at(&self, side: Side, own: EdgeId, other: EdgeId) -> impl Iterator<Item = Kiss> + '_ {
+        let key = match side {
+            Side::A => (own, other),
+            Side::B => (other, own),
+        };
+        (self.0.get(&key).into_iter().flatten()).map(move |&(i, [a, b])| match side {
+            Side::A => (i, [a, b]),
+            Side::B => (i, [b, a]),
+        })
+    }
+}
+
+/// Whether the point `i` is the end of a seam of one of the touch `t`'s two walls on that wall's rim, a whole
+/// circle, lying on a rim of the other wall, a line or a circle, where those two rims touch at a point of
+/// their own that is of the same touch, all of it proved: the wall from `t` to that point within coincidence
+/// of the other wall ([`joined`]), and the two rims from there to this one within coincidence of each other
+/// ([`arcs_together`]). A rim of another shape may leave the other and come back to it. Rims of any other
+/// pair, or a touch of this one elsewhere, say nothing of the point.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn rim_end(
     ops: Operands<'_>,
     points: &[Point],
+    kisses: &Kisses,
     ff: &FaceFace,
     t: &Touch,
     i: usize,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<bool, BooleanError> {
     let Some(p) = points.get(i) else {
         return Ok(false);
     };
     let [a, b] = &p.on;
-    let (side, v, other) = match (a.as_slice(), b.as_slice()) {
-        ([On::Vertex(v)], [On::Edge { edge, .. }]) => (Side::A, *v, *edge),
-        ([On::Edge { edge, .. }], [On::Vertex(v)]) => (Side::B, *v, *edge),
+    let (side, v, other, u) = match (a.as_slice(), b.as_slice()) {
+        ([On::Vertex(v)], [On::Edge { edge, t }]) => (Side::A, *v, *edge, *t),
+        ([On::Edge { edge, t }], [On::Vertex(v)]) => (Side::B, *v, *edge, *t),
         _ => return Ok(false),
     };
     let k = idx(side);
@@ -593,14 +642,7 @@ fn rim_end(
     let Some(vertex) = ops.of(side).vertex(v) else {
         return Ok(false);
     };
-    let even = matches!(
-        ops.of(side.other()).edge(other).map(scx_brep::Edge::shape),
-        Some(EdgeShape::Curve {
-            curve: Curve::Line(_) | Curve::Circle(_),
-            ..
-        })
-    );
-    if !even || !bounds(side.other(), other, far) {
+    if !bounds(side.other(), other, far) {
         return Ok(false);
     }
     // the vertex's edges: one closed rim of the wall, and seams of the wall
@@ -621,17 +663,69 @@ fn rim_end(
     let Some(rim) = rim else {
         return Ok(false);
     };
-    let on = |q: &Point, k: usize, r: EdgeId| {
-        q.on.get(k)
-            .is_some_and(|on| matches!(on.as_slice(), [On::Edge { edge, .. }] if *edge == r))
+    let (Some(re), Some(oe)) = (ops.of(side).edge(rim), ops.of(side.other()).edge(other)) else {
+        return Ok(false);
     };
-    Ok(points.iter().enumerate().any(|(j, q)| {
-        j != i
-            && q.tangent
-            && on(q, k, rim)
-            && on(q, 1 - k, other)
-            && joined(ops, ff, side, t, q.at)
-    }))
+    let (
+        EdgeShape::Curve {
+            curve: round @ Curve::Circle(_),
+            interval,
+        },
+        EdgeShape::Curve {
+            curve: along @ (Curve::Line(_) | Curve::Circle(_)),
+            ..
+        },
+    ) = (re.shape(), oe.shape())
+    else {
+        return Ok(false);
+    };
+    let within = ops.coincidence(recorded(re.accuracy()), recorded(oe.accuracy()));
+    let [x, y] = oe.ends();
+    let turns = x == y && matches!(along, Curve::Circle(_));
+    for (j, [r, o]) in kisses.at(side, rim, other) {
+        budget.charge(1)?;
+        let Some(q) = points.get(j) else {
+            continue;
+        };
+        // the short way on both: to the nearer of the rim's two ends, the seam's vertex, and round the
+        // other where it is whole
+        let end = if r - interval.min() <= interval.max() - r {
+            interval.min()
+        } else {
+            interval.max()
+        };
+        let whole = 2.0 * PI;
+        let u = if turns {
+            u + whole * ((o - u) / whole).round()
+        } else {
+            u
+        };
+        if arcs_together([round, along], [r, o], [end, u], within, budget, stop)?
+            && joined(ops, ff, side, t, q.at, budget, stop)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the two curves are proved within `within` of each other all the way from the parameters `from`,
+/// one on each, to those `to` ([`Curve::proved_along`], which draws on no budget: a unit is charged here for
+/// its bounded search).
+fn arcs_together(
+    [a, b]: [&Curve; 2],
+    from: [f64; 2],
+    to: [f64; 2],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    budget.charge(1)?;
+    a.proved_along(b, from, to, within, budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BooleanError::of_budget(x),
+            _ => BooleanError::Cancelled,
+        })
 }
 
 /// The faces beside the edge `e` of `side` where it bounds nothing ([`crate::mouth::split_of`]); `None`
@@ -670,16 +764,17 @@ fn one_crossing(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let mut joins: Vec<Join> = Vec::new();
+    // the points no join may take: those joined already, and a dip's or a corner's
+    let mut taken: BTreeSet<usize> = (ff.dips.iter().map(|d| d.point))
+        .chain(ff.shared_corners.iter().map(|&(_, i)| i))
+        .collect();
     for l in &ff.lying {
+        stop.check()?;
         let [p, q] = l.ends;
         if p == q
             || l.along.is_some()
             || stood.contains(&(l.side, l.edge, l.face))
-            || joins
-                .iter()
-                .any(|j| [j.from, j.into].iter().any(|i| l.ends.contains(i)))
-            || ff.dips.iter().any(|d| l.ends.contains(&d.point))
-            || ff.shared_corners.iter().any(|(_, i)| l.ends.contains(i))
+            || l.ends.iter().any(|i| taken.contains(i))
         {
             continue;
         }
@@ -692,6 +787,7 @@ fn one_crossing(
         let Some(own) = beside(ops, l.side, l.edge)?.filter(|f| f.len() == 2) else {
             continue;
         };
+        budget.charge(ff.sections.len() as u64)?;
         // the one face beside the edge whose section ends at the point, if one does
         let at = |i: usize| {
             let k = idx(l.side);
@@ -717,6 +813,7 @@ fn one_crossing(
             && !tight.any(ops, &ff.sections, &[f, g].map(pair), budget, stop)?
         {
             joins.push(Join { from: p, into: q });
+            taken.extend([p, q]);
         }
     }
     if !joins.is_empty() {
@@ -776,6 +873,7 @@ fn strip_to(
     let Some(over) = Extent2d::hull([a, b]) else {
         return Ok(false);
     };
+    budget.charge(1)?;
     Ok(crate::classify::strip_gap(c, &over, sx)
         .is_some_and(|(gap, _)| gap + off <= ops.coincidence(fo.accuracy(), fx.accuracy())))
 }
@@ -784,10 +882,20 @@ fn strip_to(
 /// way from the touch to the place `to` on it, along the straight line of its parameters. The line is read in
 /// [`BOXES`] boxes: two leaning rods lie close along a slanted line, and one box over all of it reaches far
 /// to either side.
-fn joined(ops: Operands<'_>, ff: &FaceFace, side: Side, t: &Touch, to: Point3) -> bool {
+///
+/// perf: a unit of work a box.
+fn joined(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    side: Side,
+    t: &Touch,
+    to: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     /// A box is off the line by its own width, so the bound's excess falls with their number.
     const BOXES: u32 = 16;
-    let held = || {
+    let line = || {
         let k = idx(side);
         let fo = ops.of(side).face(*t.faces.get(k)?)?;
         let fx = ops.of(side.other()).face(*t.faces.get(1 - k)?)?;
@@ -811,14 +919,22 @@ fn joined(ops: Operands<'_>, ff: &FaceFace, side: Side, t: &Touch, to: Point3) -
             let s = f64::from(i) / f64::from(BOXES);
             Point2::new(a.x + du * s, a.y + dv * s)
         };
-        let band = ops.coincidence(fo.accuracy(), fx.accuracy());
-        Some((0..BOXES).all(|i| {
-            Extent2d::hull([at(i), at(i + 1)])
-                .and_then(|over| crate::classify::strip_gap(c, &over, other))
-                .is_some_and(|(gap, _)| gap + off <= band)
-        }))
+        let within = ops.coincidence(fo.accuracy(), fx.accuracy()) - off;
+        Some((c, other, within, (0..=BOXES).map(at).collect::<Vec<_>>()))
     };
-    held().unwrap_or(false)
+    let Some((c, other, within, at)) = line() else {
+        return Ok(false);
+    };
+    for ends in at.windows(2) {
+        stop.check()?;
+        budget.charge(1)?;
+        let gap = Extent2d::hull(ends.iter().copied())
+            .and_then(|over| crate::classify::strip_gap(c, &over, other));
+        if !gap.is_some_and(|(gap, _)| gap <= within) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the point `i` is one `side`'s surface runs on through: inside an edge that bounds nothing
@@ -840,25 +956,63 @@ fn split_there(
 /// face they make up: pieces that share an end. A piece along a boundary edge of the face is that contact,
 /// and one of an edge a section was joined into stands for that crossing (`stood`): neither is in a run,
 /// nor joins two.
-fn runs(lying: &[Lying], stood: &BTreeSet<(Side, EdgeId, FaceId)>) -> Vec<Vec<usize>> {
+///
+/// Only the pieces of an edge that bounds nothing are in one (`idle`, asked once an edge: [`beside`]).
+///
+/// perf: one pass over the pieces, and each of such an edge is looked up once by its ends and walked once,
+/// a unit of work each time. The pass itself is not charged, as no pass over the pieces is.
+fn runs(
+    lying: &[Lying],
+    stood: &BTreeSet<(Side, EdgeId, FaceId)>,
+    idle: impl Fn(Side, EdgeId) -> Result<bool, BooleanError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Vec<usize>>, BooleanError> {
     let key = |l: &Lying| (l.side, l.edge, l.face);
-    let mut out: Vec<Vec<usize>> = Vec::new();
+    // the pieces that end at each point, by their edge and face
+    let mut at: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    let mut left: BTreeSet<usize> = BTreeSet::new();
+    let mut asked: BTreeMap<(Side, EdgeId), bool> = BTreeMap::new();
     for (i, l) in lying.iter().enumerate() {
+        stop.check()?;
         if l.along.is_some() || stood.contains(&key(l)) {
             continue;
         }
-        let meets = |run: &Vec<usize>| {
-            (run.iter().filter_map(|&k| lying.get(k)))
-                .any(|x| key(x) == key(l) && x.ends.iter().any(|e| l.ends.contains(e)))
+        let known = match asked.get(&(l.side, l.edge)) {
+            Some(&known) => known,
+            None => idle(l.side, l.edge)?,
         };
-        // it may close the gap between two stretches
-        let (met, mut rest): (Vec<_>, Vec<_>) = out.into_iter().partition(meets);
-        let mut run: Vec<usize> = met.into_iter().flatten().collect();
-        run.push(i);
-        rest.push(run);
-        out = rest;
+        asked.insert((l.side, l.edge), known);
+        if !known {
+            continue;
+        }
+        budget.charge(1)?;
+        left.insert(i);
+        for e in l.ends {
+            at.entry((key(l), e)).or_default().push(i);
+        }
     }
-    out
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    while let Some(first) = left.pop_first() {
+        let mut run: Vec<usize> = Vec::new();
+        let mut next = vec![first];
+        while let Some(i) = next.pop() {
+            stop.check()?;
+            budget.charge(1)?;
+            run.push(i);
+            let Some(l) = lying.get(i) else {
+                continue;
+            };
+            for e in l.ends {
+                // taken out: the pieces at a point are read once
+                let met = at.remove(&(key(l), e)).unwrap_or_default();
+                next.extend(met.into_iter().filter(|k| left.remove(k)));
+            }
+        }
+        run.sort_unstable();
+        out.push(run);
+    }
+    Ok(out)
 }
 
 /// Whether the pair's sections, given by their ends, run on past the `run` of `lying`: an even number end
@@ -885,6 +1039,16 @@ fn run_on(
         whole &= if n == 0 { split(e)? } else { n % 2 == 0 };
     }
     Ok(some && whole)
+}
+
+/// The points anything of `ff` ends at, stands on or records ([`holds`]).
+fn held(ff: &FaceFace) -> BTreeSet<usize> {
+    (ff.sections.iter().filter_map(|s| s.ends).flatten())
+        .chain(ff.lying.iter().flat_map(|l| l.ends))
+        .chain(ff.touches.iter().filter_map(|t| t.point))
+        .chain(ff.dips.iter().map(|d| d.point))
+        .chain(ff.shared_corners.iter().map(|&(_, p)| p))
+        .collect()
 }
 
 /// Whether anything of `ff` ends at, stands on or records the point `i`.
@@ -1995,6 +2159,17 @@ mod tests {
         assert_eq!(corners.collect::<Vec<_>>(), [Some(1.0), Some(3.0)]);
     }
 
+    fn stretches(lying: &[Lying], stood: &BTreeSet<(Side, EdgeId, FaceId)>) -> Vec<Vec<usize>> {
+        runs(
+            lying,
+            stood,
+            |_, _| Ok(true),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
     /// Two stretches of one edge on one face are read each on its own sections, whichever comes first, and
     /// a piece along a boundary edge is in neither and joins nothing (t2 1320W).
     #[test]
@@ -2015,7 +2190,7 @@ mod tests {
                 (first, second)
             };
             let lying = [x[0], y[0], bound, x[1], other, y[1]];
-            let runs = runs(&lying, &BTreeSet::new());
+            let runs = stretches(&lying, &BTreeSet::new());
             let whole: Vec<Vec<usize>> = (runs.into_iter())
                 .filter(|r| run_on(&lying, r, &sections, |_| Ok(false)).unwrap())
                 .collect();
@@ -2024,9 +2199,241 @@ mod tests {
         }
         // a piece that closes the gap makes them one stretch
         let lying = [first[0], second[0], piece(0, 0, [2, 3])];
-        assert_eq!(runs(&lying, &BTreeSet::new()), [vec![0, 1, 2]]);
+        assert_eq!(stretches(&lying, &BTreeSet::new()), [vec![0, 1, 2]]);
         // the edge of a section joined into it stands for that crossing
         let key = (Side::A, EdgeId::from_raw(0), FaceId::from_raw(0));
-        assert!(runs(&lying, &BTreeSet::from([key])).is_empty());
+        assert!(stretches(&lying, &BTreeSet::from([key])).is_empty());
+    }
+
+    /// Grouping costs a few units a piece, however many edges the pieces are of, and in whatever order one
+    /// stretch's pieces come; it stops when asked to, and when its work runs out (t2 1326M).
+    #[test]
+    fn stretches_are_grouped_in_the_work_of_their_pieces() {
+        let n = 20_000_u32;
+        let apart: Vec<Lying> = (0..n)
+            .map(|i| piece(i, 0, [2 * i as usize, 2 * i as usize + 1]))
+            .collect();
+        // one stretch, its even pieces first, then the odd ones that bridge them
+        let one: Vec<Lying> = (0..n)
+            .step_by(2)
+            .chain((1..n).step_by(2))
+            .map(|i| piece(0, 0, [i as usize, i as usize + 1]))
+            .collect();
+        let all = |_: Side, _: EdgeId| Ok(true);
+        for (lying, count) in [(&apart, n as usize), (&one, 1)] {
+            let mut budget = Budget::unlimited();
+            let found = runs(lying, &BTreeSet::new(), all, &mut budget, &Stop::new()).unwrap();
+            assert_eq!(found.len(), count);
+            assert_eq!(found.iter().map(Vec::len).sum::<usize>(), n as usize);
+            assert!(budget.used() <= 2 * u64::from(n), "{}", budget.used());
+            let limit = budget.used() - 1;
+            let short = runs(
+                lying,
+                &BTreeSet::new(),
+                all,
+                &mut Budget::new(limit),
+                &Stop::new(),
+            );
+            assert!(
+                matches!(short, Err(BooleanError::Exhausted { .. })),
+                "{short:?}"
+            );
+            let stop = Stop::new();
+            stop.set();
+            let stopped = runs(
+                lying,
+                &BTreeSet::new(),
+                all,
+                &mut Budget::unlimited(),
+                &stop,
+            );
+            assert!(
+                matches!(stopped, Err(BooleanError::Cancelled)),
+                "{stopped:?}"
+            );
+        }
+        // an edge that bounds something is in no stretch, is asked for once, and costs nothing
+        let asked = core::sync::atomic::AtomicUsize::new(0);
+        let none = |_: Side, _: EdgeId| {
+            asked.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            Ok(false)
+        };
+        let mut nothing = Budget::new(0);
+        let found = runs(&one, &BTreeSet::new(), none, &mut nothing, &Stop::new()).unwrap();
+        assert!(found.is_empty() && asked.into_inner() == 1);
+        // the third piece makes one stretch of the first two; the fourth is of another face
+        let lying = [
+            piece(0, 0, [0, 1]),
+            piece(0, 0, [2, 3]),
+            piece(0, 0, [1, 2]),
+            piece(0, 1, [1, 2]),
+        ];
+        assert_eq!(
+            stretches(&lying, &BTreeSet::new()),
+            [vec![0, 1, 2], vec![3]]
+        );
+    }
+
+    /// A rod standing against a block's side, its top rim's seam vertex `turn` round the wall from the ruling
+    /// the two touch along, and the block's top edge at that vertex's height. With `slope` the rod's top is
+    /// cut along a plane that rises toward the block by it: an ellipse that meets the edge's height at the
+    /// vertex and again as far the other side of the ruling, and stands over it between. Whether the vertex
+    /// is taken for the rims' touch at `-turn` (the ellipse) or on the ruling (a flat top), and the largest
+    /// distance of the rim from the edge between the two.
+    fn rod_against_a_block(
+        slope: f64,
+        turn: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> (Result<bool, BooleanError>, bool, f64) {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made::{block, cylinder};
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let seam = Vec3::new(fmath::sin(turn), fmath::cos(turn), 0.0);
+        let stand = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+        let mut rod = cylinder(
+            &stand,
+            mm(2.0),
+            mm(if slope > 0.0 { 80.0 } else { 30.0 }),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let mut high = 30.0;
+        if slope > 0.0 {
+            let up = Vec3::new(0.0, -slope, 1.0);
+            let up = up * (1.0 / up.length());
+            let out = up.cross(Vec3::X);
+            let low = Point3::new(0.0, 0.0, 30.0) - Vec3::X * 50.0 - out * 100.0;
+            let tool = block(
+                &Frame::new(low, up, Vec3::X).unwrap(),
+                [mm(100.0), mm(200.0), mm(200.0)],
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let op = crate::BooleanOp::Subtract;
+            rod = crate::boolean(&rod, &tool, op, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            high += slope * 2.0 * fmath::cos(turn);
+        }
+        let low = Frame::new(Point3::new(-10.0, 2.0, high - 20.0), Vec3::Z, Vec3::X).unwrap();
+        let wall = block(&low, [mm(20.0), mm(10.0), mm(20.0)], &doc)
+            .unwrap()
+            .body;
+        let ops = Operands { a: &rod, b: &wall };
+        let at = Point3::new(2.0 * seam.x, 2.0 * seam.y, high);
+        let near = |p: Point3, q: Point3| p.distance(q) < 1e-9;
+        let v = rod.vertices().find(|v| near(v.point(), at)).unwrap();
+        let rim = (v.edges()).find(|e| e.ends()[0] == e.ends()[1]).unwrap();
+        let curve = |e: scx_brep::Edge<'_>| match e.shape() {
+            EdgeShape::Curve { curve, .. } => curve.clone(),
+            EdgeShape::Collapsed => unreachable!(),
+        };
+        let edge = (wall.edges())
+            .find(|e| {
+                let mid = e.ends().map(|v| wall.vertex(v).unwrap().point());
+                near(mid[0].midpoint(mid[1]), Point3::new(0.0, 2.0, high))
+            })
+            .unwrap();
+        let (round, line) = (curve(rim), curve(edge));
+        let t = |c: &Curve, p: Point3| c.invert(p, None).unwrap().foot().at;
+        let meet = if slope > 0.0 {
+            Point3::new(-at.x, at.y, high)
+        } else {
+            Point3::new(0.0, 2.0, high)
+        };
+        let point = |at: Point3, on: [On; 2], tangent: bool| Point {
+            at,
+            anchor: None,
+            gap: 0.0,
+            on: on.map(|o| vec![o]),
+            tangent,
+            banded: false,
+            crossed: 0.0,
+        };
+        let [r, o, u] = [t(&round, meet), t(&line, meet), t(&line, at)];
+        let on = |edge: EdgeId, t: f64| On::Edge { edge, t };
+        let points = [
+            point(at, [On::Vertex(v.id()), on(edge.id(), u)], false),
+            point(meet, [on(rim.id(), r), on(edge.id(), o)], true),
+        ];
+        let own = (rod.faces())
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let far = (edge.fins().map(|f| f.face))
+            .find(|&f| {
+                let n = wall
+                    .face(f)
+                    .unwrap()
+                    .surface()
+                    .normal(Point2::ORIGIN, [Approach::Above; 2]);
+                Vec3::from(n.unwrap()).dot(Vec3::Y).abs() > 0.5
+            })
+            .unwrap();
+        let faces = [own, far];
+        let touch = Touch {
+            faces,
+            at: Point3::new(0.0, 2.0, high - 5.0),
+            point: None,
+            on: faces.map(Entity::Face),
+            alone: true,
+        };
+        let (kisses, ff) = (Kisses::of(&points), FaceFace::default());
+        let found = rim_end(ops, &points, &kisses, &ff, &touch, 0, budget, stop);
+        // the vertex's parameter on the rim, the short way from the meeting
+        let whole = 2.0 * PI;
+        let end = t(&round, at);
+        let end = end + whole * ((r - end) / whole).round();
+        let mut free = Budget::unlimited();
+        let arcs = arcs_together(
+            [&round, &line],
+            [r, o],
+            [end, u],
+            1e-5,
+            &mut free,
+            &Stop::new(),
+        );
+        let off = (0..=100)
+            .map(|i| {
+                let p = round.point(r + (end - r) * f64::from(i) / 100.0);
+                fmath::hypot(p.y - 2.0, p.z - high)
+            })
+            .fold(0.0, f64::max);
+        (found, arcs.unwrap(), off)
+    }
+
+    /// The end of a seam goes with its rim's touch only where the two rims stay together between the two: a
+    /// circle does, near its touch; a sloping cut's ellipse meets the other rim again at the same height and
+    /// stands `9e-5` over it between (t2 1326M).
+    #[test]
+    fn a_rim_that_leaves_and_comes_back_keeps_its_seam_s_end() {
+        let free = Budget::unlimited;
+        let go = Stop::new();
+        // 9e-6 off the edge at the vertex, and no further between
+        let (found, arcs, off) = rod_against_a_block(0.0, 3e-3, &mut free(), &go);
+        assert!(found.unwrap() && arcs && off < 1e-5, "{off}");
+        // the vertex 1e-4 off
+        let (found, arcs, off) = rod_against_a_block(0.0, 1e-2, &mut free(), &go);
+        assert!(!found.unwrap() && !arcs && off > 5e-5, "{off}");
+        let (found, arcs, off) = rod_against_a_block(10.0, 3e-3, &mut free(), &go);
+        assert!(!found.unwrap() && !arcs && off > 5e-5, "{off}");
+        // the search is charged, and stops
+        let (short, ..) = rod_against_a_block(0.0, 3e-3, &mut Budget::new(4), &go);
+        assert!(
+            matches!(short, Err(BooleanError::Exhausted { .. })),
+            "{short:?}"
+        );
+        let stop = Stop::new();
+        stop.set();
+        let (stopped, ..) = rod_against_a_block(0.0, 3e-3, &mut free(), &stop);
+        assert!(
+            matches!(stopped, Err(BooleanError::Cancelled)),
+            "{stopped:?}"
+        );
     }
 }
