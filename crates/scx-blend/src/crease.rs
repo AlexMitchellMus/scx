@@ -13306,11 +13306,22 @@ mod tests {
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let wedge = |b: &Brep, x0: f64, cx: &mut Cx<'_>| {
-            let (r, cuts) = chamfer(b, x0, 0.0, 1.0);
-            region(&r, &cuts, &[], None, b, &mut Budget::unlimited(), cx)
-                .unwrap()
-                .unwrap()
-                .0
+            // its sides on the two faces, whatever section [`region`] takes: which piece of a split
+            // chamfer keeps the face's id hangs on it, and the tests need the one they cut away to
+            let (r, _) = chamfer(b, x0, 0.0, 1.0);
+            let [fa, fb] = r.feet;
+            let frame = Frame::new(r.start, r.dir, unit(fa).unwrap()).unwrap();
+            let (x, y): (Vec3, Vec3) = (frame.x().into(), frame.y().into());
+            let local = |w: Vec3| Point2::new(w.dot(x), w.dot(y));
+            let (p, q, t) = (Point2::ORIGIN, local(fa), local(fb));
+            let sides = vec![
+                Segment::line(p, q),
+                Segment::line(q, t),
+                Segment::line(t, p),
+            ];
+            let section = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+            let span = Span::new(Length::from_mm(0.0), Length::from_mm(10.0));
+            extrude(&section, &frame, span, cx).unwrap().body
         };
         let block = cuboid([0.0, 0.0, -15.0], [30.0, 20.0, 15.0]);
         let w = wedge(&block, 0.0, &mut cx);
