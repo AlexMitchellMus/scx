@@ -227,7 +227,7 @@ fn plan(
                 .unwrap_or_else(|| (f.id(), f.surface().clone())),
             through: through.map(|frame| Surface::Plane(scx_surface::Plane::new(frame))),
             ends: [a.0, z.0],
-            to: to.clone(),
+            to: *to,
         });
     }
     chosen
@@ -394,7 +394,7 @@ pub(in crate::direct) fn resize(
     else {
         return Err(invalid());
     };
-    let doc = cx.doc;
+    let doc = *cx.doc;
     let mut made = scan(cx, &mut budget, |tick| {
         names::own_pieces(b, ends, [wall, &to], made, doc, tick)
     })?

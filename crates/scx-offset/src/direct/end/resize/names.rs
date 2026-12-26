@@ -157,7 +157,7 @@ pub(super) fn own_pieces(
     ends: [FaceId; 2],
     walls: [&Cylinder; 2],
     made: Done<Moved>,
-    doc: &Document,
+    doc: Document,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Result<Done<Moved>, OffsetError>> {
     let invalid = || topology(&ends);
@@ -198,7 +198,7 @@ fn named(
     mut made: Done<Moved>,
     faces: Links<FaceId>,
     edges: Links<EdgeId>,
-    doc: &Document,
+    doc: Document,
 ) -> Option<Done<Moved>> {
     let mut draft = made.body.edit();
     let mut new_edges = BTreeMap::new();
@@ -229,7 +229,7 @@ fn named(
         new_faces.insert(f, new);
     }
     if !new_edges.is_empty() || !new_faces.is_empty() {
-        let (body, changes): (Brep, Changes) = draft.finish(doc).ok()?;
+        let (body, changes): (Brep, Changes) = draft.finish(&doc).ok()?;
         made = made.then(Done::new(body, changes, Report::empty(0)));
     }
     tell(&mut made.changes.faces, faces, &new_faces);
