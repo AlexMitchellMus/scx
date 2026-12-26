@@ -8180,7 +8180,7 @@ fn turned_cap(
         // ([`left`]): it meets the plane beyond the end face's own edge (row PF9482: a chamfer
         // of a slot's round end wider than the box beside and under it)
         let leaves = || {
-            leaves_turned(body, plan, r, t, k, (v, q), tol)
+            leaves_turned(body, plan, r, t, k, (v, &EndPlane { q, at, n }), tol)
                 .filter(|(at, _)| *at == TurnedLeave::Before || past.is_some())
         };
         // a rail past the far end of its face's side edge on a wall the edge runs into ends on
@@ -9348,6 +9348,15 @@ enum TurnedLeave {
     After,
 }
 
+/// The end plane a rail run on past the edge's end stops at.
+struct EndPlane {
+    /// The rail's crossing with it ([`crossing`]).
+    q: Point3,
+    /// A point of the plane, and its unit normal towards the side kept.
+    at: Point3,
+    n: Vec3,
+}
+
 /// The circle a rail of a turned round runs on, read from one end of the edge.
 struct RailCircle {
     centre: Point3,
@@ -9360,6 +9369,8 @@ struct RailCircle {
     /// The end's angle, 0 or the sweep.
     angle: f64,
     sweep: f64,
+    /// How far rounding may turn the end's angle, or a point's about the centre.
+    slack: f64,
 }
 
 impl RailCircle {
@@ -9377,7 +9388,19 @@ impl RailCircle {
             height,
             angle: t.angle(r, v),
             sweep: t.sweep,
+            slack: Self::slack(t.centre, r.start, across.length()),
         })
+    }
+
+    /// [`RailCircle::slack`] of a rail of `radius` on an edge that starts at `start`: the rounding
+    /// of both points over the lesser of the two circles' radii.
+    fn slack(centre: Point3, start: Point3, radius: f64) -> f64 {
+        (rounding(centre) + rounding(start)) / radius.min((start - centre).length())
+    }
+
+    /// The way past the end: on past the sweep at the end, back past 0 at the start.
+    fn out(&self) -> f64 {
+        if self.angle > 0.0 { 1.0 } else { -1.0 }
     }
 
     /// The turn of `p` past the end, away from the edge, in `(-pi, pi]`, and how far `p` stands
@@ -9390,9 +9413,7 @@ impl RailCircle {
         let off = fmath::hypot(flat.length() - self.radius, z - self.height);
         let [u, s] = self.from;
         let a = fmath::atan2(flat.dot(s), flat.dot(u));
-        // past the end: on past the sweep at the end, back past 0 at the start
-        let out = if self.angle > 0.0 { 1.0 } else { -1.0 };
-        let d = (out * (a - self.angle)).rem_euclid(tau);
+        let d = (self.out() * (a - self.angle)).rem_euclid(tau);
         let d = if d > core::f64::consts::PI {
             d - tau
         } else {
@@ -9401,17 +9422,31 @@ impl RailCircle {
         (d, off)
     }
 
-    /// Where a leave at `p`, known to `reach`, lies on the circle: before the end by more than
-    /// `reach`, or past it and before `q`, the rail's crossing with the end plane. `None` off the
-    /// circle, at the end itself, from `q` on, and further back than the middle of the sweep: the
-    /// march reads each end from the rail's middle out, so a leave there is the other end's.
-    fn place(&self, p: Point3, q: Point3, reach: f64) -> Option<TurnedLeave> {
+    /// Whether the rail `d` past the end is still on the side of `end` it is kept on, by more than
+    /// rounding. Read on the plane itself: where the rail only grazes it, rounding moves
+    /// [`EndPlane::q`] along the rail by far more than it moves the rail off the plane.
+    fn short_of(&self, d: f64, end: &EndPlane) -> bool {
+        let a = self.angle + self.out() * d;
+        let [u, s] = self.from;
+        let flat = u * fmath::cos(a) + s * fmath::sin(a);
+        let x = self.centre + self.axis * self.height + flat * self.radius;
+        end.n.dot(x - end.at) > rounding(x) + rounding(end.at) + rounding(self.centre)
+    }
+
+    /// Where a leave at `p` lies on the circle, the crossing itself anywhere on it within `reach`
+    /// of `p`: before the end, or past it and before the end plane, wherever in that stretch it is
+    /// and however the angles are rounded. `None` where that is open, off the circle, at the end
+    /// itself, from the end plane on, and further back than the middle of the sweep: the march
+    /// reads each end from the rail's middle out, so a leave there is the other end's.
+    fn place(&self, p: Point3, reach: f64, end: &EndPlane) -> Option<TurnedLeave> {
         let (a, off) = self.past(p);
-        // a comparison with a NaN fails: such a leave is nowhere
+        // the crossing's turn is within `w` of `a`. A comparison with a NaN fails: such a leave,
+        // or one with a reach over the radius, is nowhere
+        let w = fmath::asin((reach + rounding(p)) / self.radius) + self.slack;
         let on = off <= reach;
-        if on && a > 0.0 && a < self.past(q).0 {
+        if on && a - w > 0.0 && a + w < self.past(end.q).0 && self.short_of(a + w, end) {
             Some(TurnedLeave::After)
-        } else if on && -a * self.radius > reach && -a <= 0.5 * self.sweep {
+        } else if on && a + w < 0.0 && -a <= 0.5 * self.sweep {
             Some(TurnedLeave::Before)
         } else {
             None
@@ -9419,12 +9454,12 @@ impl RailCircle {
     }
 }
 
-/// Where the rail `k` of the turned round `r` leaves its face about the edge's end `v`, `q` its
-/// crossing with the end plane there: a Leaves of the plan on `r`'s chain, its point on the
-/// rail's circle ([`RailCircle::place`]).
+/// Where the rail `k` of the turned round `r` leaves its face about the edge's end `v`, `end` the
+/// end plane there: a Leaves of the plan on `r`'s chain, its point on the rail's circle
+/// ([`RailCircle::place`]).
 ///
 /// Before `v`, a crossing the run's own rail makes at that end, not a contact
-/// ([`crate::Leave::contact`]). Past `v`, a leave before `q`; onto an edge the plan also blends
+/// ([`crate::Leave::contact`]). Past `v`, a leave before `end`; onto an edge the plan also blends
 /// only as a crossing. That is #19967's one feature past its short wall (row PF9482): the arc's
 /// rail runs on past `P` and leaves across the V's edge, which is picked too. The two bands
 /// overlap there past both edges' ends, so what is left is what either blend alone leaves, the
@@ -9438,17 +9473,17 @@ fn leaves_turned(
     r: &Round,
     t: &Turned,
     k: usize,
-    (v, q): (VertexId, Point3),
+    (v, end): (VertexId, &EndPlane),
     tol: f64,
 ) -> Option<(TurnedLeave, Option<Owed>)> {
     let circle = RailCircle::new(r, t, k, v)?;
-    let at_v = |run: usize, end: usize| {
+    let at_v = |run: usize, e: usize| {
         plan.chains()
             .get(r.chain)
             .and_then(crate::plan::Planned::trace)
             .and_then(|trace| trace.runs().get(run))
             .and_then(|run| run.pieces().ends(body))
-            .is_some_and(|ends| ends.get(end) == Some(&v))
+            .is_some_and(|ends| ends.get(e) == Some(&v))
     };
     let blended = |e: EdgeId| {
         plan.chains()
@@ -9464,7 +9499,7 @@ fn leaves_turned(
             continue;
         }
         let crosses = leave.contact().is_none();
-        match circle.place(leave.point, q, tol + leave.bound) {
+        match circle.place(leave.point, tol + leave.bound, end) {
             Some(TurnedLeave::Before) if crosses && at_v(*run, leave.end) => {
                 return Some((TurnedLeave::Before, leave.owed()));
             }
@@ -13666,48 +13701,94 @@ mod tests {
         }
     }
 
-    /// A leave on a turned rail (row PF9482), the edge a quarter turn of radius 5 and the end
-    /// plane crossed 0.3 past its end: before the end within the half of the edge there, past it
-    /// up to the crossing, and nowhere else. From either end, and where the edge is all but a
-    /// whole turn.
+    /// A leave on a turned rail (row PF9482), the edge a turn of radius 5 and the end plane crossed
+    /// 0.3 past its end: before the end within the half of the edge there, past it up to the
+    /// crossing, and nowhere else. From either end, for a short turn, a quarter and all but a whole
+    /// one, at home and 2^30 off. A leave that may be on either side of the end or of the plane is
+    /// nowhere: at the end and at the crossing whatever the last bits say, and wherever its reach
+    /// takes in either.
     #[test]
     fn a_turned_rails_leave_is_placed_about_the_end() {
         let axis = Vec3::new(0.0, 0.0, 1.0);
-        let at = |a: f64, r: f64, z: f64| {
-            Point3::new(1.0 + r * fmath::cos(a), 2.0 + r * fmath::sin(a), 3.0 + z)
-        };
-        for sweep in [0.5 * PI, 2.0 * PI - 0.004] {
-            for start in [false, true] {
-                let circle = RailCircle {
-                    centre: Point3::new(1.0, 2.0, 3.0),
-                    axis,
-                    from: [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
-                    radius: 5.0,
-                    height: 0.5,
-                    angle: if start { 0.0 } else { sweep },
-                    sweep,
-                };
-                // `x` past the end
-                let on = |x: f64| at(if start { -x } else { sweep + x }, 5.0, 0.5);
-                let place = |x: f64| circle.place(on(x), on(0.3), 1e-6);
-                for (x, want) in [
-                    (0.1, Some(TurnedLeave::After)),
-                    (0.299, Some(TurnedLeave::After)),
-                    (0.301, None),
-                    (1.5, None),
-                    (0.0, None),
-                    (-1e-8, None),
-                    (-0.01, Some(TurnedLeave::Before)),
-                    (-0.49 * sweep, Some(TurnedLeave::Before)),
-                    (-0.51 * sweep, None),
-                ] {
-                    assert_eq!(place(x), want, "{x} past, sweep {sweep}, start {start}");
-                }
-                // off the circle, along the axis and across it
-                for p in [at(circle.angle, 5.0, 0.6), at(circle.angle, 4.9, 0.5)] {
-                    assert_eq!(circle.place(p, on(0.3), 1e-6), None);
-                }
+        let (before, after) = (Some(TurnedLeave::Before), Some(TurnedLeave::After));
+        for (away, sweep, start) in [0.0, fmath::powi(2.0, 30)].into_iter().flat_map(|away| {
+            [0.2, 0.6, 0.5 * PI, 2.0 * PI - 0.004]
+                .into_iter()
+                .flat_map(move |sweep| [(away, sweep, false), (away, sweep, true)])
+        }) {
+            let centre = Point3::new(1.0 + away, 2.0 + away, 3.0);
+            let dir = |a: f64| Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+            let at = |a: f64, r: f64, z: f64| centre + dir(a) * r + axis * z;
+            let circle = RailCircle {
+                centre,
+                axis,
+                from: [dir(0.0), dir(0.5 * PI)],
+                radius: 5.0,
+                height: 0.5,
+                angle: if start { 0.0 } else { sweep },
+                sweep,
+                slack: RailCircle::slack(centre, at(0.0, 5.0, 0.0), 5.0),
+            };
+            // `x` past the end
+            let turned = |x: f64| if start { -x } else { sweep + x };
+            let on = |x: f64| at(turned(x), 5.0, 0.5);
+            let what = format!("sweep {sweep}, start {start}, {away} off");
+            // the plane through the axis `x` past the end, the end on the side kept
+            let across = |x: f64| EndPlane {
+                q: on(x),
+                at: on(x),
+                n: dir(turned(x)).cross(axis) * circle.out(),
+            };
+            let end = across(0.3);
+            for (x, reach, want) in [
+                (0.1, 1e-6, after),
+                (0.299, 1e-6, after),
+                (0.301, 1e-6, None),
+                (1.5, 1e-6, None),
+                (-0.01, 1e-6, before),
+                (-0.49 * sweep, 1e-6, before),
+                (-0.51 * sweep, 1e-6, None),
+                // the end and the crossing themselves, and next to them
+                (0.0, 1e-6, None),
+                (0.0, 0.0, None),
+                (1e-8, 1e-6, None),
+                (-1e-8, 1e-6, None),
+                (0.3, 1e-6, None),
+                (0.3, 0.0, None),
+                // 5e-8 short of the crossing or past the end, and the reach on past it
+                (0.3 - 1e-8, 1e-7, None),
+                (1e-8, 1e-7, None),
+                // a wide reach over the end, over the crossing, and clear of both
+                (0.01, 0.06, None),
+                (0.29, 0.06, None),
+                (-0.01, 0.06, None),
+                (0.02, 0.06, after),
+                (0.28, 0.06, after),
+                (-0.02, 0.06, before),
+            ] {
+                assert_eq!(circle.place(on(x), reach, &end), want, "{x} past, {what}");
             }
+            // 5e-8 clear is clear where the coordinates tell it, and not 2^30 off
+            for x in [1e-8, 0.3 - 1e-8] {
+                let want = if away > 0.0 { None } else { after };
+                assert_eq!(circle.place(on(x), 1e-8, &end), want, "{x} past, {what}");
+            }
+            // off the circle, along the axis and across it
+            for p in [at(circle.angle, 5.0, 0.6), at(circle.angle, 4.9, 0.5)] {
+                assert_eq!(circle.place(p, 1e-6, &end), None, "{what}");
+            }
+            // a plane the rail grazes, 2.5e-8 deep: 5e-5 before the crossing the rail is 5e-9 over
+            // it, which 2^30 off is less than rounding, so the crossing may as well be before
+            let dip = 1e-4;
+            let graze = EndPlane {
+                q: on(0.3),
+                at: at(turned(0.3 + dip), 5.0 * fmath::cos(dip), 0.5),
+                n: -dir(turned(0.3 + dip)),
+            };
+            let want = if away > 0.0 { None } else { after };
+            let near = circle.place(on(0.3 - 1e-5), 1e-6, &graze);
+            assert_eq!(near, want, "{what}");
+            assert_eq!(circle.place(on(0.28), 1e-6, &graze), after, "{what}");
         }
     }
 }
