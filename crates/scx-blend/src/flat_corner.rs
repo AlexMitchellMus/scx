@@ -1138,6 +1138,7 @@ pub(crate) struct OnNets {
 }
 
 /// A blend as wide as its face, near enough ([`as_wide_as_its_face`]).
+#[allow(clippy::struct_excessive_bools)] // independent readings of one blend
 struct Wide {
     /// The stored numbers do not tell its width from the face's.
     untold: bool,
