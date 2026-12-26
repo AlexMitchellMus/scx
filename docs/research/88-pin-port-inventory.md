@@ -170224,3 +170224,23 @@ The bar of radius 12 and height 24, its top rim blended as wide as the bar, one 
 - Truth: each volume from the area two discs share and the ring a rounded bottom takes off, worked out in the test. The pin agrees on every cup it was asked.
 - Tests: `crates/scx-offset/tests/shell_notched_cup.rs`: the four walls, the seam at the corner before and after the move, a shell outward, two notches, a slot whose side lies along the seam, and slots met again beyond a corner; the seam's curve up and down, upright and turned, both proof modes, promotion on and off.
 - sampled: none. retries: none added. slow-downs: not measured; the new search runs only where an arc has lost its length or a corner has left its seam.
+### PF9173 as built (12-26)
+
+**An edge off the one surface its faces are on is not refused for the body's size.** A ring torus R 1, r 0.2 written as a patch and the rest round it, the edges between them 5e-3 off it, was refused `step_gap_past_body`; the
+pin builds it, 0.789568 mm3.
+
+- **The limit** (PF1659, PF2029) refuses an edge whose gap is past the file's stated uncertainty and past the body's size over 1000. It is there because two faces that stand apart at an edge leave a band open, which an accuracy
+  covers and does not join, and the volume then depends on how it is measured. The pin's limit is one length for any body: three times the gap within 1 mm.
+- **What it missed.** Faces on one surface meet on it wherever the edge is drawn. `Assembler::meet_on_one_surface` (assemble.rs): the edge is used twice at least, all its faces are on one surface, and its gap is less than the longest
+  side of the box of its curve. Then the gap is recorded as the edge's accuracy, as any other. An edge farther off than its own width says nothing of where its faces part and keeps the refusal; so do edges between two surfaces, on
+  small bodies too. No new constant.
+- **One surface means no distance at all** (`one_surface`): equal records, or analytic ones equal in everything but the angle their turn starts at. `scx_surface::same_surface` allows a zone on the centre and one on each radius, which
+  puts two faces more than a zone apart: a cap and the rest on balls of radius 5 and 5 + d, the centres d apart, stand 1.6e-5 apart at d = 8e-6, and the import check found nothing. Those keep the refusal. With no distance between
+  any two, none adds up over many faces.
+- **The box's longest side, not its diagonal.** A circle's box is 1.4 times as wide from corner to corner as the circle, and a circle no wider than its gap is a `DegenerateEdge` to the check. The box encloses the edge, so this only
+  refuses more; it does not prove that the edge spans its gap.
+- **Never an unclean body, nor an undecided one.** A body opened by this alone is refused unless the import's own check is clean, nothing found and nothing left open. The refusal is `step_gap_past_body` on an edge that is past the
+  limit, with its own gap, and says beside it (`Blocked`) what that edge runs into where the check shows the contact (`TubeNotClear`, two edges within coincidence), else that the check finds a fault, or leaves a question open, and
+  where. Read from the findings the import has anyway. The pin has no body its own check accepts for any such file of the table.
+- **Later operations.** A cut, a round or an offset on a body with so wide an edge is often refused where the same body with exact edges builds. None in the table was silently wrong.
+- **Debt.** Where the ring that is left is very thin (tube 0.029 for edges drawn at 0.2), Prove refuses `sign_undecided` what Sample builds right.
