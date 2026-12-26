@@ -5490,17 +5490,6 @@ impl Work<'_, '_> {
         }
     }
 
-    /// Whether `p` lies on the new surface of each of `faces`, within the tolerance.
-    fn on_all(&mut self, faces: &BTreeSet<FaceId>, p: Point3) -> Result<bool, LocalError> {
-        for &f in faces {
-            let s = self.surface_of(f)?.clone();
-            if self.foot(&s, p)?.1 > self.tol {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
     /// Whether a vertex at `old`, of the edges `round`, stays there: a curve the caller gives one of them
     /// passes through it, and it is on the surface every face of `faces` has now, each within what a use
     /// with no record may stand off by.
@@ -5532,6 +5521,17 @@ impl Work<'_, '_> {
         for &f in faces {
             let s = self.surface_of(f)?.clone();
             if self.foot(&s, old)?.1 > near {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Whether `p` lies on the new surface of each of `faces`, within the tolerance.
+    fn on_all(&mut self, faces: &BTreeSet<FaceId>, p: Point3) -> Result<bool, LocalError> {
+        for &f in faces {
+            let s = self.surface_of(f)?.clone();
+            if self.foot(&s, p)?.1 > self.tol {
                 return Ok(false);
             }
         }
