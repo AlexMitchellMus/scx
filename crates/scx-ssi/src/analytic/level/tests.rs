@@ -6,6 +6,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -14,6 +15,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Surface, Torus};
 
+use crate::SsiError;
 use crate::analytic::{Contact, Intersection, IntersectionCurve, intersect};
 
 const TOL: f64 = 1e-5;
@@ -466,6 +468,44 @@ fn truth(a: &Window, b: &Window, clear: f64) -> Vec<Point3> {
     found
 }
 
+/// Whether the section of the tubes as stored passes `p`, near both tubes' tops or under them: on
+/// one tube within twice the tolerance of it, the other is crossed. No farther inside either centre circle
+/// than the tolerance, past which the point is out of both windows. Of tubes exactly alike and level,
+/// or so far out that the reading's own rounding is no less than what is asked, nothing is asked.
+fn there(a: &Window, b: &Window, p: Point3) -> bool {
+    let ((fa, [ma, r], ..), (fb, [mb, rb], ..)) = (a, b);
+    let up = |f: &Frame| Vec3::from(f.z());
+    let level = fa.origin().z == fb.origin().z && up(fa) == up(fb) && r == rb;
+    if level || fa.origin().x.abs().max(fb.origin().x.abs()) > 1e3 {
+        return true;
+    }
+    // the upright one of the two
+    let ((f, m, r), (g, n, rb)) = if up(fa) == Vec3::Z {
+        ((fa, ma, r), (fb, mb, rb))
+    } else {
+        ((fb, mb, rb), (fa, ma, r))
+    };
+    let side = (g.origin().x - f.origin().x).signum();
+    let v = p - f.origin();
+    let (mut under, mut over) = (false, false);
+    for (i, k) in (-16_i32..=16).flat_map(|i| (-4_i32..=4).map(move |k| (i, k))) {
+        let x = side * v.x + 2.0 * TOL * f64::from(i) / 16.0;
+        let y = v.y + 2.0 * TOL * f64::from(k) / 4.0;
+        let out = fmath::hypot(x, y) - m;
+        let w = ((r - out) * (r + out)).max(0.0).sqrt();
+        let q = f.origin() + Vec3::new(side * x, y, if v.z < 0.0 { -w } else { w });
+        let far = q - g.origin();
+        let beyond = fmath::hypot(far.dot(*g.x()), far.dot(*g.y())) - n;
+        if out < -TOL || beyond < -TOL {
+            continue;
+        }
+        let off = read(g, [*n, *rb], q)[2];
+        under |= off <= 5e-14;
+        over |= off >= -5e-14;
+    }
+    under && over
+}
+
 /// Whether the closed form answers the two windows; where it does, its curves hold every point of
 /// `truth`.
 fn answered(tag: &str, a: &Window, b: &Window, truth: &[Point3]) -> bool {
@@ -485,6 +525,9 @@ fn answered(tag: &str, a: &Window, b: &Window, truth: &[Point3]) -> bool {
             (0..=4000).map(move |i| (c.curve.point(c.span.min() + step * f64::from(i)), step))
         })
         .collect();
+    for (p, _) in points.iter().step_by(50) {
+        assert!(there(a, b, *p), "{tag}: no section by {p:?}");
+    }
     for p in truth {
         assert!(
             points
@@ -617,5 +660,114 @@ fn windows_on_tubes_a_hair_apart() {
     assert!(
         told > 1500 && held > 100_000 && left > 100 && 10 * level[1] > 9 * level[0],
         "{told} told, {held} held, {left} left, level {level:?}"
+    );
+}
+
+/// Two rings of a ten and a one whose centre circles touch, the second `2^-42` higher: beside the touch
+/// neither top is over the other, and the section is two pieces that end 2.6e-3 either side of it. No
+/// curve is told through the touch: it is unresolved, at once; level rings have one.
+#[test]
+fn a_lift_of_a_hair_where_the_circles_touch() {
+    let ring = |x: f64, lift: f64| Frame::new(Point3::new(x, 0.0, lift), Vec3::Z, Vec3::X).unwrap();
+    let (r, v) = ([10.0, 1.0], [FRAC_PI_2 - 0.01, FRAC_PI_2]);
+    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+    for half in [4e-6, 0.01] {
+        for lift in [0.0, fmath::powi(2.0, -42), -fmath::powi(2.0, -42)] {
+            let a = (ring(0.0, 0.0), r, [-half, half], v);
+            let b = (ring(20.0, lift), r, [0.0, TAU], v);
+            let points = truth(&a, &b, 1e-6);
+            // the narrow window holds none of the two pieces
+            assert_eq!(points.is_empty(), half < 1e-3, "{half} {lift}");
+            for (one, two) in [(&a, &b), (&b, &a)] {
+                let tag = format!("half {half} lift {lift:e}");
+                assert_eq!(answered(&tag, one, two, &points), lift == 0.0, "{tag}");
+                let ((sa, ea), (sb, eb)) = (stored(one), stored(two));
+                let found = intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], res);
+                if lift == 0.0 {
+                    let Some(Intersection::Pieces { curves, .. }) = found.as_solved() else {
+                        panic!("{tag}: {found:?}");
+                    };
+                    let [c] = &curves[..] else {
+                        panic!("{tag}: {} curves", curves.len());
+                    };
+                    assert_eq!(c.contact, Contact::Transversal, "{tag}");
+                    continue;
+                }
+                assert!(found.as_solved().is_none(), "{tag}: {found:?}");
+                // nor does the general method look for what it cannot tell
+                let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+                let (acc, by) = ([Accuracy::ZERO; 2], res.approx());
+                let told = crate::intersect(&sa, &ea, &sb, &eb, acc, res, by, &mut budget, &stop);
+                let Err(SsiError::Unresolved { at, .. }) = told else {
+                    panic!("{tag}: {told:?}");
+                };
+                assert!(
+                    at.distance(Point3::new(10.0, 0.0, 1.0)) < 1e-9,
+                    "{tag}: {at:?}"
+                );
+                assert_eq!(budget.used(), 0, "{tag}");
+            }
+        }
+    }
+}
+
+/// Windows about the touch of circles that touch, or cross or stand apart by a little, on tubes a hair
+/// off being level, alike and upright: what the closed form answers is all there and is all of it, and
+/// it answers every level pair.
+#[test]
+fn windows_where_the_circles_nearly_touch() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = |lo: f64, hi: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        #[allow(clippy::cast_precision_loss)] // the top 53 bits, exact
+        let share = (state >> 11) as f64 / (1_u64 << 53) as f64;
+        lo + (hi - lo) * share
+    };
+    let (mut told, mut left, mut level) = (0, 0, 0);
+    for case in 0..2000 {
+        let r = draw(0.2, 2.0);
+        let (ma, mb) = (r + draw(0.5, 20.0), r + draw(0.5, 20.0));
+        let past = [0.0, 1.0, -1.0, 1.0][case % 4] * fmath::exp(draw(-26.0, -2.0));
+        let even = case % 5 == 0;
+        let mut hair = || {
+            if even {
+                0.0
+            } else {
+                fmath::exp(draw(-37.0, -28.0))
+            }
+        };
+        let (lift, wide, tilt) = (hair() - hair(), hair() - hair(), hair());
+        let fa = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let fb = Frame::new(
+            Point3::new(ma + mb + past, 0.0, lift),
+            Vec3::new(0.3 * tilt, tilt, 1.0),
+            Vec3::X,
+        )
+        .unwrap();
+        let round = |draw: &mut dyn FnMut(f64, f64) -> f64| fmath::exp(draw(-13.0, -1.0));
+        let u = [-round(&mut draw), round(&mut draw)];
+        let (va, vb) = (fmath::exp(draw(-9.0, 0.3)), fmath::exp(draw(-9.0, 0.3)));
+        let a = (fa, [ma, r], u, [FRAC_PI_2 - va, FRAC_PI_2]);
+        let b = (fb, [mb, r + wide], [0.0, TAU], [FRAC_PI_2 - vb, FRAC_PI_2]);
+        let points = truth(&a, &b, 3.0 * TOL / r);
+        for (one, two) in [(&a, &b), (&b, &a)] {
+            let tag = format!(
+                "case {case} past {past:e} lift {lift:e} wide {wide:e} tilt {tilt:e}: {a:?} {b:?}"
+            );
+            let own = answered(&tag, one, two, &points);
+            // where the windows reach under the middle, the section's highest place
+            if even && 0.5 * past < r * fmath::sin(va.min(vb)) - 2.0 * TOL {
+                assert!(own, "{tag}");
+                level += 1;
+            }
+            told += usize::from(!even && own);
+            left += usize::from(!even && !own);
+        }
+    }
+    assert!(
+        told > 200 && left > 200 && level > 600,
+        "{told} told, {left} left, {level} level"
     );
 }

@@ -56,6 +56,17 @@
 //! narrower too: all three must keep the same pieces, their ends within the tolerance. The section
 //! is then in as many pieces, each beside its own. Any other pair is the general method's.
 //!
+//! *The middle.* Where the circles touch or nearly do, `d` turns at the middle `s = 0`, at
+//! `d_m = (D - M_0 - M_1) / 2`. Of tubes `e` from alike and level the section is not there where `d`
+//! is under about half the root of `2 r e`: it has turned back over a top, out of the outside, and
+//! two pieces end up to the root of a length apart (2.6e-3 for `e = 2^-42`, radii 10 and 1). Each
+//! cut above joins the sides there, as the angle still ends within the tolerance. So of tubes not
+//! exactly alike and level the middle is answered only where `d_m` is twice that root and the
+//! extents hold it plainly; the rest of them are declined before anything is fitted
+//! ([`Pair::breaks`]). Where `d_m` is under that either way the general method is not asked
+//! either, but answers at once that the touch is not resolved ([`undecided`]): it halved the gap
+//! there for a minute to say so.
+//!
 //! *The bound.* A point of the stored section is on the first tube, `d_0` past its circle, and `d_1`
 //! past the second's, `|d_0^2 - d_1^2| <= 2 r e + e^2`, so `|d_0 - d_1|` is no more than the root of
 //! that. A step along the hyperbola's normal changes `rho_0 - rho_1` at the rate `2 S`,
@@ -102,8 +113,9 @@ const SWAY: f64 = 0.25;
 
 /// `a` over `ae` against `b` over `be` where they are two such tori within `tol` (module docs),
 /// clipped to both extents. `None` for any other pair, for tubes that differ in radius or height
-/// by more than a rounding, for a pair whose section the extents may cut another way (module docs), that overlap by no more than the tolerance or whose circles nearly
-/// touch from inside, and for extents that reach inside a centre circle.
+/// by more than a rounding, for a pair whose section the extents may cut another way or that may
+/// hold none at its middle (module docs), for tubes that overlap by no more than the tolerance or
+/// whose circles nearly touch from inside, and for extents that reach inside a centre circle.
 // perf: a few products for every pair of tori; the spline's proof where it answers, in place of
 // the general method's trace.
 pub(super) fn section(
@@ -113,16 +125,8 @@ pub(super) fn section(
     be: &Extent2d,
     tol: f64,
 ) -> Option<Closed<Intersection>> {
-    let (Surface::Torus(ta), Surface::Torus(tb)) = (a, b) else {
-        return None;
-    };
-    let pair = Pair::of(ta, tb, tol)?;
-    // A point past the outside by the angle `lean` lies on the other curve of the module docs,
-    // no farther than half the tolerance from where the circles cross.
-    let lean = 0.5 * tol * pair.parting() / pair.r;
-    let (fa, fb) = (pair.angles(ta, ae, lean)?, pair.angles(tb, be, lean)?);
-    let f = [fa[0].max(fb[0]), fa[1].min(fb[1])];
-    if (f[1] - f[0]) * pair.r <= tol {
+    let (pair, f) = Pair::over([a, b], [ae, be], tol)?;
+    if pair.breaks(f, tol) {
         return None;
     }
     let parts = (Part::of(a, ae)?, Part::of(b, be)?);
@@ -180,6 +184,22 @@ pub(super) fn section(
     Some(Closed::Solved(Intersection::pieces(curves, Vec::new())))
 }
 
+/// The place where two such tubes not exactly alike and level touch by so little that nothing at the
+/// tolerance tells whether they meet there: circles that touch to within twice the root of the
+/// module docs, the extents reaching the touch. The general method halves the gap between them down
+/// to its own limit there and is none the wiser.
+// perf: a few products for a pair of tori that has no closed form.
+pub(super) fn undecided(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> Option<Point3> {
+    let (pair, f) = Pair::over(s, e, tol)?;
+    if !pair.breaks(f, tol) || pair.past().abs() >= pair.clear() {
+        return None;
+    }
+    let [low, high] = f;
+    let w = if high >= -low { pair.r } else { -pair.r };
+    let [x, y, z] = pair.space([pair.a, 0.0, w]);
+    Some(Point3::new(x, y, z))
+}
+
 /// Whether two lots of pieces are the same but for their ends, each within `tol` of its own.
 fn alike(one: &[Run], two: &[Run], tol: f64) -> bool {
     let ends = |r: &Run| Some([r.cubics.first()?.ends[0].p, r.cubics.last()?.ends[1].p]);
@@ -211,11 +231,27 @@ struct Pair {
     q: f64,
     /// How far a point may be off its place, and the tubes off being alike and level, by rounding.
     rounding: f64,
-    /// How far the second tube as stored stands from one like the first and level with it.
+    /// How far the second tube as stored stands from one like the first and level with it: zero
+    /// only where it is one.
     apart: f64,
 }
 
 impl Pair {
+    /// Two such tubes with the range of the tube angle both extents hold. `None` where they are no
+    /// such pair, hold no more than the tolerance, or reach inside a centre circle.
+    fn over([a, b]: [&Surface; 2], [ae, be]: [&Extent2d; 2], tol: f64) -> Option<(Self, [f64; 2])> {
+        let (Surface::Torus(ta), Surface::Torus(tb)) = (a, b) else {
+            return None;
+        };
+        let pair = Self::of(ta, tb, tol)?;
+        // A point past the outside by the angle `lean` lies on the other curve of the module docs,
+        // no farther than half the tolerance from where the circles cross.
+        let lean = 0.5 * tol * pair.parting() / pair.r;
+        let (fa, fb) = (pair.angles(ta, ae, lean)?, pair.angles(tb, be, lean)?);
+        let f = [fa[0].max(fb[0]), fa[1].min(fb[1])];
+        ((f[1] - f[0]) * pair.r > tol).then_some((pair, f))
+    }
+
     fn of(ta: &Torus, tb: &Torus, tol: f64) -> Option<Self> {
         let (xa, xb) = (
             Axes::new(ta.frame(), ta.sense()),
@@ -229,7 +265,13 @@ impl Pair {
         let d = flat.length();
         let size = xa.o.to_vec().length() + xb.o.to_vec().length() + ma + mb + r;
         let rounding = ROUND * size;
-        let apart = lift.abs() + z.cross(xb.z).length() * (mb + r) + (tb.minor().mm() - r).abs();
+        // no angle only between two axes that are one, bit for bit
+        let tilt = if xb.z == z || xb.z == -z {
+            0.0
+        } else {
+            z.cross(xb.z).length().max(f64::EPSILON)
+        };
+        let apart = lift.abs() + tilt * (mb + r) + (tb.minor().mm() - r).abs();
         // The tubes' overlap over the line of centres, and the circles' distance from nesting.
         let (over, clear) = (ma + mb + 2.0 * r - d, d - (ma - mb).abs());
         if !(apart <= rounding && over > 2.0 * tol && clear > 2.0 * tol && rounding < SHARE * tol) {
@@ -277,8 +319,38 @@ impl Pair {
 
     /// The tube angle at the middle `s = 0`: past a quarter turn where the circles cross.
     fn middle(&self) -> f64 {
+        fmath::acos((self.past() / self.r).clamp(-1.0, 1.0))
+    }
+
+    /// The most `|d_0^2 - d_1^2|` comes to on the section of the tubes as stored, as a length.
+    fn root(&self) -> f64 {
+        (2.0 * self.r * self.apart + self.apart * self.apart).sqrt()
+    }
+
+    /// How far both circles are past at the middle, `d_m`: negative where they cross.
+    fn past(&self) -> f64 {
         let [ma, mb] = self.major;
-        fmath::acos((0.5 * (self.d - ma - mb) / self.r).clamp(-1.0, 1.0))
+        0.5 * (self.d - ma - mb)
+    }
+
+    /// How far past both circles the middle is there for certain.
+    fn clear(&self) -> f64 {
+        2.0 * self.root() + self.rounding
+    }
+
+    /// Whether the tube angles `f` may reach the section's middle where the tubes as stored may
+    /// have none (module docs). Never of tubes exactly alike and level.
+    fn breaks(&self, [low, high]: [f64; 2], tol: f64) -> bool {
+        if self.apart == 0.0 {
+            return false;
+        }
+        let (middle, room) = (self.middle(), SWAY * tol / self.r);
+        // where [`Self::stretches`] may join the sides, over the widest angles asked
+        let near = middle - tol / self.r - room;
+        let there = self.past() >= self.clear();
+        [high, -low]
+            .into_iter()
+            .any(|f| f >= near && !(there && f >= middle + room))
     }
 
     /// `s` in `[0, pi]` at the tube angle `f` on the side `y >= 0`.
@@ -357,6 +429,7 @@ impl Pair {
         // a place's rounding moves it by no more than itself, wherever it is
         let off = (off - self.rounding).max(0.0);
         let [p0, .., p3] = *q;
+        let root = if apart > 0.0 { self.root() } else { 0.0 };
         let at = |[x, y, w]: [f64; 3]| {
             let (ra, rb) = (
                 fmath::hypot(x + 0.5 * self.d, y),
@@ -373,7 +446,6 @@ impl Pair {
             if d > 0.5 * r {
                 return plain;
             }
-            let root = (2.0 * r * apart + apart * apart).sqrt();
             plain.min((2.0 * root + 3.0 * own) / half + 4.0 * (bent + off))
         };
         let most = at(p0).max(at(p3));

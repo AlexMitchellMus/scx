@@ -186,7 +186,7 @@ mod screw_meridian;
 mod screw_plane;
 mod screw_touch;
 mod section;
-pub(crate) use section::{beside_tangents, may_meet};
+pub(crate) use section::{beside_tangents, may_meet, unresolved_touch};
 mod spindle;
 mod swept;
 mod tangent_cones;

@@ -263,13 +263,15 @@ fn between_rails(
     for &f in own.keys() {
         budget.charge(1)?;
         let Some(face) = out.face(f) else { continue };
-        for u in face.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+        for u in face.loops().flat_map(scx_brep::Loop::uses) {
+            stop.check()?;
             for g in u.edge().fins().map(|x| x.face).filter(|g| *g != f) {
                 let Some(beside) = out.face(g) else { continue };
                 if !matches!(beside.surface(), Surface::Plane(_)) || !seen.insert(g) {
                     continue;
                 }
                 for l in beside.loops() {
+                    stop.check()?;
                     let mut uses = l.uses();
                     let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
                         continue;

@@ -242,15 +242,7 @@ impl Top {
                 *l = l.map(|v| -v);
             }
         }
-        // the sides that differ: the parts of one circle or one line are one
-        let mut own: Vec<Side> = Vec::new();
-        for s in sides {
-            budget.charge(own.len() as u64)?;
-            if !own.iter().any(|o| o.same(&s)) {
-                own.push(s);
-            }
-        }
-        let sides = own;
+        let sides = distinct(sides, budget, stop)?;
         let arcs = |s: &Side| match *s {
             Side::Arc(c, r) => Some((c, r)),
             Side::Line(_) => None,
@@ -386,6 +378,56 @@ fn square(z: Vec3, up: Vec3, r: f64, near: f64) -> bool {
 /// How often [`along`] takes a third off.
 const THIRDS: u32 = 200;
 
+/// The sides compared between two looks at the stop.
+const POLL: usize = 1024;
+
+/// The sides that differ: the parts of one circle or one line are one.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each two compared.
+fn distinct(sides: Vec<Side>, budget: &mut Budget, stop: &Stop) -> Result<Vec<Side>, InsertError> {
+    let mut own: Vec<Side> = Vec::new();
+    for s in sides {
+        stop.check()?;
+        budget.charge(own.len() as u64)?;
+        let mut known = false;
+        for some in own.chunks(POLL) {
+            stop.check()?;
+            if some.iter().any(|o| o.same(&s)) {
+                known = true;
+                break;
+            }
+        }
+        if !known {
+            own.push(s);
+        }
+    }
+    Ok(own)
+}
+
+/// The highest vertex `[x, y, rho]` over three of `lines` that all of them allow; none over zero is
+/// `[0, 0, 0]`.
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each three, and one for each line where all are asked.
+fn highest(lines: &[[f64; 4]], budget: &mut Budget, stop: &Stop) -> Result<[f64; 3], InsertError> {
+    let mut top = [0.0; 3];
+    crate::taken_whole::each_vertex(lines, |v| {
+        stop.check()?;
+        budget.charge(1)?;
+        if v[2] > top[2] {
+            budget.charge(lines.len() as u64)?;
+            if crate::taken_whole::feasible(lines, v) {
+                top = v;
+            }
+        }
+        Ok::<(), InsertError>(())
+    })?;
+    Ok(top)
+}
+
 /// Newton's steps on the three edges that hold the circle: each doubles the digits.
 const TANGENTS: usize = 12;
 
@@ -406,8 +448,8 @@ fn deepest(
         best > 0.0 && sides.iter().all(|s| s.within(q) >= best - near)
     };
     for (i, a) in sides.iter().enumerate() {
-        stop.check()?;
         for b in sides.iter().skip(i + 1) {
+            stop.check()?;
             budget.charge(1)?;
             let found = match [*a, *b] {
                 [Side::Line(l), Side::Line(m)] => match strip(l, m) {
@@ -437,19 +479,7 @@ fn deepest(
             .map(|s| s.tangent(q).map(|[ax, ay, b]| [ax, ay, b, 1.0]))
             .collect();
         let Some(lines) = lines else { return Ok(None) };
-        let mut top = [0.0; 3];
-        crate::taken_whole::each_vertex(&lines, |v| {
-            budget.charge(1)?;
-            if v[2] > top[2] {
-                stop.check()?;
-                budget.charge(all)?;
-                if crate::taken_whole::feasible(&lines, v) {
-                    top = v;
-                }
-            }
-            Ok::<(), InsertError>(())
-        })?;
-        let [x, y, best] = top;
+        let [x, y, best] = highest(&lines, budget, stop)?;
         if best.is_nan() || best <= 0.0 {
             return Ok(None);
         }
@@ -613,5 +643,25 @@ mod tests {
             assert!(matches!(stopped, Err(InsertError::Stopped)));
             assert_eq!(used, 0);
         }
+    }
+    /// The two searches over the sides look at the stop themselves, whatever they find: sides that
+    /// all differ, and lines of which no three meet in one place.
+    #[test]
+    fn the_searches_over_the_sides_stop_when_asked() {
+        let sides: Vec<Side> = (0..50_u32)
+            .map(|i| Side::Arc([f64::from(i), 0.0], 100.0))
+            .collect();
+        let lines: Vec<[f64; 4]> = (0..50_u32).map(|i| [1.0, 0.0, f64::from(i), 1.0]).collect();
+        let (stop, mut budget) = (Stop::new(), Budget::new(u64::MAX));
+        let own = distinct(sides.clone(), &mut budget, &stop).unwrap();
+        assert_eq!((own.len(), budget.used()), (50, 1225));
+        assert_eq!(highest(&lines, &mut budget, &stop).unwrap(), [0.0; 3]);
+        assert_eq!(budget.used(), 1225 + 19_600);
+        stop.set();
+        let told = distinct(sides, &mut budget, &stop);
+        assert!(matches!(told, Err(InsertError::Stopped)));
+        let told = highest(&lines, &mut budget, &stop);
+        assert!(matches!(told, Err(InsertError::Stopped)));
+        assert_eq!(budget.used(), 1225 + 19_600);
     }
 }
