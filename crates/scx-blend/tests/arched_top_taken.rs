@@ -10,7 +10,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, TAU};
 
 use scx_blend::{InsertError, Size};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
@@ -565,15 +565,17 @@ fn a_bowed_plate_rounded_past_half_its_width() {
     }
 }
 
-/// The lens with a post in its top. At half the thickness the outline's blends leave nothing of the
-/// top but what bears the post: one off the middle is refused there, naming no size, one in the
-/// middle builds up to a hair short of it. With a hole in place of the post nothing builds there.
+/// The lens with a post in its top, 3 over it. One on the ridge its blends meet in, off the middle,
+/// is refused at the bound, naming no size, and a hair short of it. One in the middle holds all that is
+/// left of the top there, one beside the ridge stands in a single edge's blend: both build a hair short
+/// of the bound, and are never told as a broken body at it. With a hole in place of the post nothing
+/// builds there.
 #[test]
 fn a_lens_with_a_post_or_a_hole_in_it() {
-    let (sides, _) = lens(10.0, THICK);
+    let (sides, left) = lens(10.0, THICK);
     let base = part(&Frame::WORLD, &sides, HIGH, 0.0);
-    let pin = |y: f64, r: f64, z: f64, high: f64| {
-        let f = Frame::new(Point3::new(9.0, y, z), Vec3::Z, Vec3::X).unwrap();
+    let pin = |[x, y]: [f64; 2], r: f64, z: f64, high: f64| {
+        let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
         with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(high), cx).unwrap().body)
     };
     let join = |tool: &Brep| {
@@ -582,10 +584,36 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
             done.unwrap().body
         })
     };
-    for (y, r) in [(2.5, 0.2), (0.0, 0.3)] {
+    // what the post adds: over its foot, from the blends' height there up
+    let over = |[x, y]: [f64; 2], r: f64, round: bool| {
+        let n = 600_u32;
+        let mut sum = 0.0;
+        for i in 0..n {
+            for k in 0..n {
+                let rho = r * (f64::from(i) + 0.5) / f64::from(n);
+                let (s, c) = fmath::sin_cos(TAU * (f64::from(k) + 0.5) / f64::from(n));
+                let (px, py) = (x + rho * c, y + rho * s);
+                let deep = 10.0 - fmath::hypot(px, py).max(fmath::hypot(px - THICK, py));
+                let out = 1.0 - deep;
+                let fall = if round {
+                    1.0 - (1.0 - out * out).sqrt()
+                } else {
+                    out
+                };
+                sum += rho * (3.0 + fall);
+            }
+        }
+        sum * r * TAU / (f64::from(n) * f64::from(n))
+    };
+    let hair = 1.0 - 1e-11;
+    for (at, r, ridge) in [
+        ([9.0, 2.5], 0.2, true),
+        ([9.0, 0.0], 0.3, false),
+        ([9.3, 2.0], 0.1, false),
+    ] {
         for (post, b) in [
-            (true, join(&pin(y, r, 4.0, 4.0))),
-            (false, cut(&base, &pin(y, r, -1.0, 7.0))),
+            (true, join(&pin(at, r, 4.0, 4.0))),
+            (false, cut(&base, &pin(at, r, -1.0, 7.0))),
         ] {
             let edges: Vec<EdgeId> = rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z)
                 .into_iter()
@@ -594,25 +622,55 @@ fn a_lens_with_a_post_or_a_hole_in_it() {
                         return false;
                     };
                     let p = curve.point(interval.mid());
-                    p.distance(Point3::new(9.0, y, HIGH)) > 0.5
+                    p.distance(Point3::new(at[0], at[1], HIGH)) > 0.5
                 })
                 .collect();
             assert_eq!(edges.len(), 2);
-            for round in [true, false] {
-                let tag = format!("post {post} at {y}, round {round}");
-                let ask = |size| Blend { size, round };
-                sound(&tag, &made(&b, &edges, ask(0.3)).unwrap());
-                let e = crate::sc::refused(made(&b, &edges, ask(1.0)));
-                if post {
-                    assert!(
-                        matches!(e, InsertError::TooLarge { fits: 0.0, .. }),
-                        "{tag}: {e}"
-                    );
+            for (round, proofs) in [true, false].into_iter().flat_map(|x| BOTH.map(|p| (x, p))) {
+                let tag = format!("post {post} at {at:?}, round {round}, {proofs:?}");
+                let made = |size| made_by(proofs, &b, &edges, Blend { size, round });
+                sound(&tag, &made(0.3).unwrap());
+                let e = crate::sc::refused(made(1.0));
+                if post && ridge {
+                    let none = matches!(e, InsertError::TooLarge { fits: 0.0, .. });
+                    assert!(none, "{tag}: {e}");
                 }
-                if post && y == 0.0 {
-                    sound(&tag, &made(&b, &edges, ask(1.0 - 1e-6)).unwrap());
+                if !post || ridge {
+                    crate::sc::refused(made(hair));
+                    continue;
+                }
+                for size in [1.0 - 1e-6, hair] {
+                    let got = made(size).unwrap_or_else(|e| panic!("{tag}, {size}: {e}"));
+                    sound(&tag, &got);
+                    let want = volume_of(&left, HIGH, Blend { size, round }) + over(at, r, round);
+                    // the integral over the foot, to its steps
+                    assert!(
+                        rel(vol(&got), want) < 2e-6,
+                        "{tag}, {size}: {} vs {want}",
+                        vol(&got)
+                    );
                 }
             }
         }
+    }
+}
+
+/// A crescent, a post less another moved by two: what its blends leave is no more than a line at
+/// its middle, and a blend of just that size is refused, naming none, not built round a face of no width.
+#[test]
+fn a_crescent_used_up_at_its_middle_is_refused() {
+    let post = |x: f64, z: f64, high: f64| {
+        let f = Frame::new(Point3::new(x, 0.0, z), Vec3::Z, Vec3::X).unwrap();
+        with_cx(|cx| scx_make::cylinder(&f, mm(10.0), mm(high), cx).unwrap().body)
+    };
+    let b = cut(&post(0.0, 0.0, HIGH), &post(2.0, -1.0, HIGH + 2.0));
+    let edges = rim(&b, Point3::new(0.0, 0.0, HIGH), Vec3::Z);
+    assert_eq!(edges.len(), 2);
+    for (round, proofs) in [true, false].into_iter().flat_map(|x| BOTH.map(|p| (x, p))) {
+        let made = |size| made_by(proofs, &b, &edges, Blend { size, round });
+        sound("crescent", &made(0.5).unwrap());
+        let e = crate::sc::refused(made(1.0));
+        let none = matches!(e, InsertError::TooLarge { fits: 0.0, .. });
+        assert!(none, "round {round}, {proofs:?}: {e}");
     }
 }

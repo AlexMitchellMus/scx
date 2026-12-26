@@ -2728,7 +2728,9 @@ pub fn blend_with(
         report.warnings.sort();
         report.warnings.dedup();
     }
-    let made = crate::cut_edges::noted(body, asks, made, spent + read, cx)?;
+    let work = crate::taken_whole::used_up(&made, spent + read, cx)?;
+    made.done.report.work += work;
+    let made = crate::cut_edges::noted(body, asks, made, spent + read + work, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
     crate::turned_wall::noted(body, asks, made, (spent, opts), cx)
 }
@@ -5360,8 +5362,12 @@ fn blend_read(
     };
     if let Some((sizes, lost, short)) = limit {
         let made = match (blend_at_limit(body, asks, &sizes, opts, cx), short) {
-            // the intersection's own limit, not a spent budget nor a defect
-            (Err(e), Some(short)) if e.kind() == ErrorKind::Unsupported => return Err(short),
+            // the intersection's own limit alone: not a blend's or the plan's refusal, a spent
+            // budget nor a defect
+            (Err(InsertError::Swallowed { cause, .. }), Some(short)) if matches!(&*cause, SwallowedWhy::Boolean(e) if e.kind() == ErrorKind::Unsupported) =>
+            {
+                return Err(short);
+            }
             (made, _) => made?,
         };
         let lost = lost.into_iter().map(|l| {

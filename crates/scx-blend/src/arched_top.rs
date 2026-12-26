@@ -3,7 +3,7 @@
 //! #636): the lens two round posts have in common, a D, a plate with bowed ends. The polygon's
 //! rule ([`crate::taken_whole`]) for the shapes its linear programme does not read.
 //!
-//! Read is a loop, a face's only one or its outline, each edge a line or a circle's arc bowed out of the face, the face
+//! Read is a face of one loop, each edge a line or a circle's arc bowed out of it, the face
 //! within every one of their half planes and discs, so it is what these have in common; and each
 //! edge's wall a plane or a cylinder square to the face. Beside such a wall a round of `r` and a
 //! chamfer of setback `r` both stand `r` in from the edge, so what a blend of `s` all round leaves
@@ -22,6 +22,9 @@
 //! ([`crate::taken_whole`]). The two that hold the circle touch there along one tangent; between two
 //! arcs' rounds `scx_ssi` has the section in closed form.
 //!
+//! A circle or a line split into several edges is one side, so the search is over the few that differ;
+//! it and the reads of the face are charged and stop when asked.
+//!
 //! Of what a size `best - left` leaves, `left` is the largest circle's radius, and the area of a
 //! convex region is no more than that radius times its length round.
 
@@ -29,11 +32,13 @@ use std::f64::consts::PI;
 
 use scx_brep::{Brep, EdgeShape, FaceId, Use};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
 
+use crate::InsertError;
 use crate::flat::line_of;
 
 /// An edge as it bounds the face, in the face's own axes.
@@ -51,6 +56,21 @@ impl Side {
         match *self {
             Self::Line([ax, ay, b]) => ax * q[0] + ay * q[1] + b,
             Self::Arc(c, r) => r - fmath::hypot(q[0] - c[0], q[1] - c[1]),
+        }
+    }
+
+    /// Whether the two are one line or one circle, to the rounding.
+    fn same(&self, o: &Self) -> bool {
+        let alike = |a: f64, b: f64, size: f64| (a - b).abs() <= gamma(256) * size;
+        match (*self, *o) {
+            (Self::Line([ax, ay, b]), Self::Line([cx, cy, d])) => {
+                alike(ax, cx, 1.0) && alike(ay, cy, 1.0) && alike(b, d, 1.0 + b.abs())
+            }
+            (Self::Arc(c, r), Self::Arc(d, q)) => {
+                let size = r + c[0].abs() + c[1].abs();
+                alike(c[0], d[0], size) && alike(c[1], d[1], size) && alike(r, q, size)
+            }
+            _ => false,
         }
     }
 
@@ -117,65 +137,92 @@ pub(crate) enum Fit {
 
 impl Top {
     /// The face `f` of `body` on `plane` with the loop `uses`; `None` for any face the module does
-    /// not read, a polygon and a disc with a split rim among them, and where the loop does not run
-    /// round `round_all`.
+    /// not read, a polygon and a disc with a split rim among them.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget or a stop.
     pub(crate) fn of<'b>(
         body: &'b Brep,
         f: FaceId,
         plane: &Plane,
         uses: &[Use<'b>],
-        round_all: &[Point3],
-    ) -> Option<Self> {
-        if uses.len() < 2 {
-            return None;
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Self>, InsertError> {
+        let round_edge = |u: &Use<'b>| {
+            let shape = u.edge().shape();
+            matches!(
+                shape,
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            )
+        };
+        if uses.len() < 2 || !uses.iter().any(round_edge) {
+            return Ok(None);
         }
         let frame = plane.frame();
         let (x, y, up) = (*frame.x(), *frame.y(), Vec3::from(frame.z()));
-        let origin = uses.first()?.start().point();
+        let Some(first) = uses.first() else {
+            return Ok(None);
+        };
+        let origin = first.start().point();
         let local = |p: Point3| [(p - origin).dot(x), (p - origin).dot(y)];
         let (mut sides, mut seen, mut round) = (Vec::new(), Vec::new(), 0.0);
         // each arc's middle and half its turn
         let mut bows: Vec<([f64; 2], [f64; 2], f64, f64)> = Vec::new();
         let (mut accuracy, mut least) = (0.0_f64, f64::INFINITY);
         for u in uses {
+            stop.check()?;
+            budget.charge(1)?;
             let edge = u.edge();
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                return None;
+                return Ok(None);
             };
             let own = crate::chain::accuracy(body, edge);
             (accuracy, least) = (accuracy.max(own), least.min(own));
             let half = local(curve.point(interval.mid()));
             seen.extend([local(u.start().point()), half]);
-            let wall = edge.fins().map(|x| x.face).find(|&g| g != f)?;
-            let wall = body.face(wall)?.surface();
+            let wall = edge.fins().map(|x| x.face).find(|&g| g != f);
+            let Some(wall) = wall.and_then(|g| body.face(g)) else {
+                return Ok(None);
+            };
+            let wall = wall.surface();
             let length = curve
                 .point(interval.min())
                 .distance(curve.point(interval.max()));
             if let Curve::Circle(c) = curve {
                 let Surface::Cylinder(w) = wall else {
-                    return None;
+                    return Ok(None);
                 };
                 let (o, r) = (c.frame().origin(), c.radius().mm());
                 let z = Vec3::from(w.frame().z());
                 let off = w.frame().origin() - o;
                 let beside = (off - z * off.dot(z)).length() + (w.radius().mm() - r).abs();
                 if !square(z, up, r, own) || beside > own {
-                    return None;
+                    return Ok(None);
                 }
                 let turn = (interval.max() - interval.min()).abs();
                 bows.push((local(o), half, r, 0.5 * turn));
                 sides.push(Side::Arc(local(o), r));
                 round += r * turn;
             } else {
-                let (at, along) = line_of(curve, *interval, own)?;
+                let Some((at, along)) = line_of(curve, *interval, own) else {
+                    return Ok(None);
+                };
                 let Surface::Plane(w) = wall else {
-                    return None;
+                    return Ok(None);
                 };
                 // the wall holds the line, so it is square where its normal lies in the face
                 if !(length > own && w.frame().z().as_vec().dot(up).abs() * length <= own) {
-                    return None;
+                    return Ok(None);
                 }
-                let inward: Vec3 = up.cross(along).normalized()?.into();
+                let Some(inward) = up.cross(along).normalized() else {
+                    return Ok(None);
+                };
+                let inward = Vec3::from(inward);
                 let (ax, ay) = (inward.dot(x), inward.dot(y));
                 let [px, py] = local(at);
                 sides.push(Side::Line([ax, ay, -(ax * px + ay * py)]));
@@ -195,46 +242,61 @@ impl Top {
                 *l = l.map(|v| -v);
             }
         }
+        // the sides that differ: the parts of one circle or one line are one
+        let mut own: Vec<Side> = Vec::new();
+        for s in sides {
+            budget.charge(own.len() as u64)?;
+            if !own.iter().any(|o| o.same(&s)) {
+                own.push(s);
+            }
+        }
+        let sides = own;
         let arcs = |s: &Side| match *s {
             Side::Arc(c, r) => Some((c, r)),
             Side::Line(_) => None,
         };
-        let first = sides.iter().find_map(arcs)?;
+        let Some(first) = sides.iter().find_map(arcs) else {
+            return Ok(None);
+        };
         // the rim of one disc, however it is split, is a ball's or a dome's top
         let one = sides.iter().all(|s| {
             arcs(s).is_some_and(|(c, r)| {
                 fmath::hypot(c[0] - first.0[0], c[1] - first.0[1]) + (r - first.1).abs() <= accuracy
             })
         });
+        if one {
+            return Ok(None);
+        }
         // the face within every side: its corners, its edges' middles and each arc's place farthest
         // out of the side
         for s in &sides {
-            seen.extend(bows.iter().filter_map(|b| farthest(b, s)));
-        }
-        let holds = sides
-            .iter()
-            .all(|s| seen.iter().all(|&q| s.within(q) >= -accuracy))
-            && round_all
-                .iter()
-                .all(|&p| sides.iter().all(|s| s.within(local(p)) > 0.0));
-        if one || !holds {
-            return None;
+            stop.check()?;
+            budget.charge((seen.len() + bows.len()) as u64)?;
+            let holds = |q: [f64; 2]| s.within(q) >= -accuracy;
+            if !(seen.iter().all(|&q| holds(q))
+                && bows.iter().filter_map(|b| farthest(b, s)).all(holds))
+            {
+                return Ok(None);
+            }
         }
         let bow = sides
             .iter()
             .filter_map(arcs)
             .fold(f64::INFINITY, |m, (_, r)| m.min(r));
-        let deepest = deepest(&sides, middle)?;
+        let Some(deepest) = deepest(&sides, middle, budget, stop)? else {
+            return Ok(None);
+        };
         let lines = |s: &Side| match *s {
             Side::Line(l) => Some(l),
             Side::Arc(..) => None,
         };
+        budget.charge((sides.len() * sides.len()) as u64)?;
         let strip = sides.iter().filter_map(lines).enumerate().any(|(i, l)| {
             sides.iter().filter_map(lines).skip(i + 1).any(|m| {
                 strip(l, m).is_some_and(|(half, ..)| half <= deepest.best * (1.0 + gamma(1024)))
             })
         });
-        Some(Self {
+        Ok(Some(Self {
             best: deepest.best,
             accuracy,
             least,
@@ -242,7 +304,7 @@ impl Top {
             round,
             bow,
             strip,
-        })
+        }))
     }
 
     /// Whether the blends build at the bound itself: a chamfer's cones do, and a round's tubes
@@ -265,13 +327,6 @@ impl Top {
         };
         let area = left * round * (1.0 + gamma(1024)) + gamma(1024) * self.round * self.best;
         Fit::At { width, area }
-    }
-
-    /// Whether `size` is the bound but for the roundings of the rails that meet there: the blends of
-    /// an outline then leave a face of no width between them, unseen where a post stands in the top.
-    /// A post in the way of the strip bears bodies as near as `1e-11` of the bound.
-    pub(crate) fn closes(&self, size: f64) -> bool {
-        (self.best - size).abs() <= gamma(1 << 18) * self.best
     }
 
     /// The way round what `pair` leaves at `size`, `left` short of the bound: within a box over the
@@ -328,48 +383,84 @@ fn square(z: Vec3, up: Vec3, r: f64, near: f64) -> bool {
     z.cross(up).length() * r <= near
 }
 
+/// How often [`along`] takes a third off.
+const THIRDS: u32 = 200;
+
 /// Newton's steps on the three edges that hold the circle: each doubles the digits.
 const TANGENTS: usize = 12;
 
 /// The largest circle within all the `sides` (module docs), sought from `middle`.
-fn deepest(sides: &[Side], middle: [f64; 2]) -> Option<Deepest> {
+///
+/// # Errors
+///
+/// A spent budget or a stop: a unit for each side and each three asked.
+fn deepest(
+    sides: &[Side],
+    middle: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Deepest>, InsertError> {
+    let all = sides.len() as u64;
     let held = |best: f64, q: [f64; 2]| {
         let near = gamma(4096) * (best + fmath::hypot(q[0], q[1]));
         best > 0.0 && sides.iter().all(|s| s.within(q) >= best - near)
     };
     for (i, a) in sides.iter().enumerate() {
+        stop.check()?;
         for b in sides.iter().skip(i + 1) {
+            budget.charge(1)?;
             let found = match [*a, *b] {
-                [Side::Line(l), Side::Line(m)] => {
-                    strip(l, m).and_then(|(best, at, run)| Some((best, along(sides, at, run)?)))
-                }
+                [Side::Line(l), Side::Line(m)] => match strip(l, m) {
+                    Some((best, at, run)) => {
+                        budget.charge(all * u64::from(THIRDS))?;
+                        along(sides, at, run).map(|q| (best, q))
+                    }
+                    None => None,
+                },
                 pair => diameter(pair),
             };
-            if let Some((best, q)) = found
-                && held(best, q)
-            {
-                return Some(Deepest {
+            let Some((best, q)) = found else { continue };
+            budget.charge(all)?;
+            if held(best, q) {
+                return Ok(Some(Deepest {
                     best,
                     pair: Some([*a, *b]),
-                });
+                }));
             }
         }
     }
     let (mut q, mut last) = (middle, f64::INFINITY);
     for _ in 0..TANGENTS {
-        let lines: Vec<[f64; 4]> = sides
+        budget.charge(all)?;
+        let lines: Option<Vec<[f64; 4]>> = sides
             .iter()
             .map(|s| s.tangent(q).map(|[ax, ay, b]| [ax, ay, b, 1.0]))
-            .collect::<Option<_>>()?;
-        let (best, at) = crate::taken_whole::deepest(&lines)?;
-        let at = at.first()?;
-        q = [at.x, at.y];
+            .collect();
+        let Some(lines) = lines else { return Ok(None) };
+        let mut top = [0.0; 3];
+        crate::taken_whole::each_vertex(&lines, |v| {
+            budget.charge(1)?;
+            if v[2] > top[2] {
+                stop.check()?;
+                budget.charge(all)?;
+                if crate::taken_whole::feasible(&lines, v) {
+                    top = v;
+                }
+            }
+            Ok::<(), InsertError>(())
+        })?;
+        let [x, y, best] = top;
+        if best.is_nan() || best <= 0.0 {
+            return Ok(None);
+        }
+        q = [x, y];
+        budget.charge(all)?;
         if (best - last).abs() <= gamma(1024) * best && held(best, q) {
-            return Some(Deepest { best, pair: None });
+            return Ok(Some(Deepest { best, pair: None }));
         }
         last = best;
     }
-    None
+    Ok(None)
 }
 
 /// The largest circle between two sides, one an arc, and its centre: on the line of the two
@@ -422,7 +513,7 @@ fn along(sides: &[Side], at: [f64; 2], run: [f64; 2]) -> Option<[f64; 2]> {
         }
         Side::Line(_) => None,
     })?;
-    for _ in 0..200 {
+    for _ in 0..THIRDS {
         let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
         if nearest(a) < nearest(b) {
             lo = a;
@@ -431,4 +522,96 @@ fn along(sides: &[Side], at: [f64; 2], run: [f64; 2]) -> Option<[f64; 2]> {
         }
     }
     Some(on(0.5 * (lo + hi)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    /// The arcs `[centre, from, turn]` of radius ten, each in `n` parts, 5 high.
+    fn prism(arcs: &[([f64; 2], f64, f64)], n: u32) -> Brep {
+        let ways: Vec<([f64; 2], f64, f64)> = arcs
+            .iter()
+            .flat_map(|&(c, from, turn)| {
+                (0..n).map(move |i| {
+                    let at = |k: u32| from + turn * f64::from(k) / f64::from(n);
+                    (c, at(i), at(i + 1))
+                })
+            })
+            .collect();
+        let start = |&(c, a, _): &([f64; 2], f64, f64)| {
+            Point2::new(c[0] + 10.0 * fmath::cos(a), c[1] + 10.0 * fmath::sin(a))
+        };
+        let count = ways.len();
+        let segments = (0..count)
+            .map(|i| {
+                let (p, q) = (start(&ways[i]), start(&ways[(i + 1) % count]));
+                let [x, y] = ways[i].0;
+                Segment::arc(Point2::new(x, y), p, q, Sense::Forward)
+            })
+            .collect();
+        let doc = scx_brep::Document::default();
+        let region = Region::new(segments, Vec::new(), doc.resolution()).unwrap();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let span = scx_make::Span::new(Length::from_mm(0.0), Length::from_mm(5.0));
+        scx_make::extrude(&region, &Frame::WORLD, span, &mut cx)
+            .unwrap()
+            .body
+    }
+
+    /// The top face read within `limit`, with the work it took.
+    fn read(b: &Brep, limit: u64, stop: &Stop) -> (Result<Option<Top>, InsertError>, u64) {
+        let top = b.faces().find_map(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return None;
+            };
+            (p.frame().origin().z > 4.0).then_some((f, p))
+        });
+        let (f, plane) = top.unwrap();
+        let uses: Vec<Use<'_>> = f.loops().next().unwrap().uses().collect();
+        let mut budget = Budget::new(limit);
+        let read = Top::of(b, f.id(), plane, &uses, &mut budget, stop);
+        (read, budget.used())
+    }
+
+    /// A disc's rim in 1,000 arcs is told from a top in a few units an arc, and a lens of as many
+    /// has the bound of its two circles in as few; a tight allowance and a stop end either.
+    #[test]
+    fn a_split_outline_is_read_in_a_few_units_an_arc() {
+        let half = fmath::acos(0.9);
+        let disc = prism(&[([0.0; 2], 0.0, 2.0 * PI)], 1000);
+        let lens = prism(
+            &[
+                ([0.0; 2], -half, 2.0 * half),
+                ([18.0, 0.0], PI - half, 2.0 * half),
+            ],
+            500,
+        );
+        for (b, best) in [(&disc, None), (&lens, Some(1.0))] {
+            let (top, work) = read(b, u64::MAX, &Stop::new());
+            let top = top.unwrap();
+            assert_eq!(top.is_some(), best.is_some());
+            if let (Some(top), Some(best)) = (&top, best) {
+                assert!((top.best - best).abs() < 1e-12, "{}", top.best);
+            }
+            assert!((1000..10_000).contains(&work), "{work}");
+            for limit in [0, 1, 500, work - 1] {
+                let (short, used) = read(b, limit, &Stop::new());
+                assert!(matches!(short, Err(InsertError::Exhausted(_))), "{limit}");
+                assert!(used <= work, "{used} of {limit}");
+            }
+            let stop = Stop::new();
+            stop.set();
+            let (stopped, used) = read(b, u64::MAX, &stop);
+            assert!(matches!(stopped, Err(InsertError::Stopped)));
+            assert_eq!(used, 0);
+        }
+    }
 }

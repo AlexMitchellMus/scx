@@ -55,8 +55,8 @@
 //! blends are built each alone and intersected. A size past it is refused naming the bound where
 //! that builds, else the bound less the margin. Two things are left to the blends as they are. The
 //! rounds of two lines that run along one another, past their half way: they meet under the top and
-//! build (a plate with bowed ends 4 wide, rounded by 2.1). And a top with a hole or a post in it,
-//! but at its outline's very bound: there a face of no width was left, and it is refused.
+//! build (a plate with bowed ends 4 wide, rounded by 2.1). And a top with a hole or a post in it:
+//! where its blends leave a part between two of their own rails on one line, the finished body is refused ([`used_up`]).
 //!
 //! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
 //! walls have unequal balls, and the bound of a common ball is no common setback.
@@ -65,8 +65,7 @@
 //! the fork's `sm_CornerTakesPerRadius`, the pin's `corner_takes_per_radius`).
 //!
 //! **Differs from the pin.** The pin reads any plane face whose edges are all blended; here
-//! only a convex face of one loop is read, of lines or of lines and arcs between square walls (and
-//! the outline alone of such a one with holes, at its bound).
+//! only a convex face of one loop is read, of lines or of lines and arcs between square walls.
 //! Of a face with a hole or a reflex corner the half planes of its edges do not bound the face
 //! (the pin's "toward the middle" normal can point out of it), so the programme's answer is not
 //! the face's deepest point; those keep the blend as it was. A chamfer's fit is named in its
@@ -82,6 +81,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
@@ -101,7 +101,7 @@ use scx_surface::blend::Section;
 use crate::arched_top::{self, Fit};
 use crate::fit::{Ball, ball_through};
 use crate::flat::line_of;
-use crate::insert::edge_ball;
+use crate::insert::{Blended, edge_ball};
 use crate::plan::{Character, FIT_MARGIN, character};
 use crate::{Bend, BlendAsk, Chamfer, InsertError, PlanError, Size};
 
@@ -226,6 +226,88 @@ pub(crate) struct Lost {
     pub(crate) bound: f64,
 }
 
+/// Refuses a blend whose finished body keeps a plane face, or a part of one, between two edges of the
+/// blend's own faces that are one line (row `PF9836`): the size asked uses that part up, and the body
+/// has no closed shape there. Asked of the body as the user gets it: on the way a post set aside may be
+/// put back over such a part. One line: nowhere further apart than a rail may stand from its own curve,
+/// the approximation tolerance. A strip wider than that is a face (row `PF7192`, one of 1e-5).
+/// The work, charged to what `spent` left of the operation's budget.
+///
+/// # Errors
+///
+/// [`InsertError::TooLarge`], naming no size; a spent budget or a stop.
+// perf: the uses of each made face's edges walked once; two curves compared for each loop of two such
+pub(crate) fn used_up(made: &Blended, spent: u64, cx: &mut Cx<'_>) -> Result<u64, InsertError> {
+    let mut budget = cx.budget();
+    budget.record(spent);
+    let one = cx.doc.resolution().approx();
+    let found = between_rails(made, one, &mut budget, cx.stop);
+    let work = budget.used().saturating_sub(spent);
+    cx.scratch.note_charged(work);
+    match found? {
+        Some(edge) => Err(InsertError::too_large(edge, 0.0)),
+        None => Ok(work),
+    }
+}
+
+/// The asked edge of a blend face beside such a part.
+fn between_rails(
+    made: &Blended,
+    width: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, InsertError> {
+    let out = &made.done.body;
+    let own: BTreeMap<FaceId, EdgeId> = made.made.iter().map(|m| (m.face, m.edge)).collect();
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in own.keys() {
+        budget.charge(1)?;
+        let Some(face) = out.face(f) else { continue };
+        for u in face.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
+            for g in u.edge().fins().map(|x| x.face).filter(|g| *g != f) {
+                let Some(beside) = out.face(g) else { continue };
+                if !matches!(beside.surface(), Surface::Plane(_)) || !seen.insert(g) {
+                    continue;
+                }
+                for l in beside.loops() {
+                    let mut uses = l.uses();
+                    let (Some(a), Some(b), None) = (uses.next(), uses.next(), uses.next()) else {
+                        continue;
+                    };
+                    let (a, b) = (a.edge(), b.edge());
+                    let blend =
+                        |e: scx_brep::Edge<'_>| e.fins().find_map(|x| own.get(&x.face).copied());
+                    let (Some(edge), Some(_)) = (blend(a), blend(b)) else {
+                        continue;
+                    };
+                    let (
+                        EdgeShape::Curve {
+                            curve: p,
+                            interval: s,
+                        },
+                        EdgeShape::Curve {
+                            curve: q,
+                            interval: t,
+                        },
+                    ) = (a.shape(), b.shape())
+                    else {
+                        continue;
+                    };
+                    let one = |of, from, budget: &mut Budget| {
+                        crate::strip::unresolved(of, from, width, budget, stop)
+                    };
+                    if a.id() != b.id()
+                        && (one((p, *s), (q, *t), budget)? || one((q, *t), (p, *s), budget)?)
+                    {
+                        return Ok(Some(edge));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether `asks` take a convex polygon face whole (module docs). Refused:
 /// [`InsertError::TooLarge`] on the face's first asked edge, naming the least bound over the
 /// faces sized, less the fit margin. `mitres`: the caller's options leave two blends that meet
@@ -285,29 +367,17 @@ pub(crate) fn taken_whole(
         let Surface::Plane(plane) = face.surface() else {
             continue;
         };
-        // Of a face with holes or bosses the outline alone is read, and only one of arcs: the loop
-        // that runs round the others.
-        let pierced = face.loops().len() > 1;
-        let others = |k: usize| -> Vec<Point3> {
-            let all = face.loops().enumerate().filter(|&(i, _)| i != k);
-            all.filter_map(|(_, l)| Some(l.uses().next()?.start().point()))
-                .collect()
+        // (a face with holes or bosses is left to the blend itself)
+        let mut loops = face.loops();
+        let (Some(l), None) = (loops.next(), loops.next()) else {
+            continue;
         };
-        let outline = face.loops().enumerate().find(|&(k, l)| {
-            !pierced
-                || l.uses().all(|u| of(u.edge().id()).is_some()) && {
-                    let uses: Vec<_> = l.uses().collect();
-                    arched_top::Top::of(body, f, plane, &uses, &others(k)).is_some()
-                }
-        });
-        let Some((_, l)) = outline else { continue };
         let edges: Vec<EdgeId> = l.uses().map(|u| u.edge().id()).collect();
         if edges.iter().any(|&e| of(e).is_none()) {
             continue;
         }
         let uses: Vec<_> = l.uses().collect();
-        if let Some(top) = arched_top::Top::of(body, f, plane, &uses, &[]) {
-            budget.charge(edges.len() as u64)?;
+        if let Some(top) = arched_top::Top::of(body, f, plane, &uses, &mut budget, cx.stop)? {
             let asked = |e: &EdgeId| of(*e).map(|a| a.size.scale().mm());
             let size = edges.iter().filter_map(asked).fold(f64::INFINITY, f64::min);
             let fit = top.fit(size);
@@ -318,26 +388,15 @@ pub(crate) fn taken_whole(
                 .iter()
                 .any(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Radius(_))));
             // Past the bound the rounds of two edges that run along one another roll past the top
-            // and meet under it, as anywhere (row `PF2798`). A post in a top may stand where the
-            // strip left is narrowest, so its blends build as near the bound as may be.
-            let on = if pierced {
-                !top.closes(size)
-            } else {
-                fit == Fit::Short || (fit == Fit::Past && rounds && top.strip)
-            };
+            // and meet under it, as anywhere (row `PF2798`).
+            let on = fit == Fit::Short || (fit == Fit::Past && rounds && top.strip);
             if !on {
                 arched.extend(&edges);
                 let builds = mitres
                     && ruled
-                    && !pierced
                     && top.builds(rounds)
                     && mitred(body, asks, &arched, &mut budget, cx.stop)?.is_some();
-                // what stands in a pierced top may bound it lower: no size is named
-                let open = if pierced {
-                    0.0
-                } else {
-                    (top.best - FIT_MARGIN * top.accuracy).max(0.0)
-                };
+                let open = (top.best - FIT_MARGIN * top.accuracy).max(0.0);
                 if short.is_none_or(|(l, _)| open < l) {
                     short = Some((open, first));
                 }
@@ -365,7 +424,7 @@ pub(crate) fn taken_whole(
             }
             continue;
         }
-        if pierced || edges.len() < 3 {
+        if edges.len() < 3 {
             continue;
         }
         let frame = plane.frame();
@@ -2005,16 +2064,12 @@ fn judged(bands: &[Band]) -> Option<Judged> {
 /// hull of their roundings has a few corners. The best is found first: were vertices let go under a
 /// lower one, those that let them go might not be at the best themselves.
 pub(crate) fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
-    let feasible = |[qx, qy, rho]: [f64; 3]| {
-        lines
-            .iter()
-            .all(|&[ax, ay, b, t]| rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK)
-    };
     let mut best = 0.0_f64;
-    each_vertex(lines, |v| {
-        if v[2] > best && feasible(v) {
+    let Ok(()) = each_vertex(lines, |v| {
+        if v[2] > best && feasible(lines, v) {
             best = v[2];
         }
+        Ok::<(), Infallible>(())
     });
     if !(best > 0.0) {
         return None;
@@ -2022,18 +2077,30 @@ pub(crate) fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
     // the vertices at the best, to the programme's slack
     let least = best * (1.0 - SLACK) - SLACK;
     let mut hull: Vec<Point2> = Vec::new();
-    each_vertex(lines, |v| {
+    let Ok(()) = each_vertex(lines, |v| {
         let q = Point2::new(v[0], v[1]);
-        if v[2] > 0.0 && v[2] >= least && !in_hull(&hull, q) && feasible(v) {
+        if v[2] > 0.0 && v[2] >= least && !in_hull(&hull, q) && feasible(lines, v) {
             hull.push(q);
             hull = hull_of(core::mem::take(&mut hull));
         }
+        Ok::<(), Infallible>(())
     });
     Some((best, hull))
 }
 
-/// Every triple's vertex `[qx, qy, rho]`, where the three lines are tight.
-fn each_vertex(lines: &[[f64; 4]], mut see: impl FnMut([f64; 3])) {
+/// Whether `rho <= t (a . q + b)` for every line, to the slack.
+pub(crate) fn feasible(lines: &[[f64; 4]], [qx, qy, rho]: [f64; 3]) -> bool {
+    lines
+        .iter()
+        .all(|&[ax, ay, b, t]| rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK)
+}
+
+/// Every triple's vertex `[qx, qy, rho]`, where the three lines are tight; `see` ends the search by an
+/// error, and is shown `rho = 0` for three with no single vertex.
+pub(crate) fn each_vertex<E>(
+    lines: &[[f64; 4]],
+    mut see: impl FnMut([f64; 3]) -> Result<(), E>,
+) -> Result<(), E> {
     let det3 = |m: &[[f64; 3]; 3]| -> f64 {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -2057,6 +2124,7 @@ fn each_vertex(lines: &[[f64; 4]], mut see: impl FnMut([f64; 3])) {
                 let det = det3(&m);
                 // the pin's `EFF_ZERO` test (the same 1e-12): no single vertex
                 if !(det.abs() > SLACK) {
+                    see([0.0; 3])?;
                     continue;
                 }
                 let mut sol = [0.0_f64; 3];
@@ -2069,10 +2137,11 @@ fn each_vertex(lines: &[[f64; 4]], mut see: impl FnMut([f64; 3])) {
                     }
                     *s = det3(&cm) / det;
                 }
-                see(sol);
+                see(sol)?;
             }
         }
     }
+    Ok(())
 }
 
 /// Whether `q` lies in the convex hull whose corners are `hull`, counter-clockwise (one point, or
