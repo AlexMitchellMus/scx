@@ -497,6 +497,55 @@ fn a_neck_behind_the_blend_leaves_the_top_to_it() {
     );
 }
 
+/// The neck opens within the blend, which runs on over it and out at the part's far end, `x = 44`: the two
+/// bites part 1.37 (tapers) and 3.14 (slanted bores) below the top, and the chamfer of 10 is over
+/// that end down to a depth of 4 (row PF9130). The round of 10 passes over the necks, 0.03 above the
+/// tapers'. The volumes are integrals over `x` and `y` of the depth the blend takes of each
+/// upright line, to 1e-9.
+#[test]
+fn a_blend_over_a_neck_runs_out_at_the_far_end() {
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    takes_the_top(
+        "tapers 20 out, over the end",
+        &tapered(&disc(), 20.0),
+        &[
+            (chamfer, 10.0, 119.130_976_460),
+            (round, 10.0, 44.006_765_442),
+        ],
+    );
+    takes_the_top(
+        "slanted bores 20 out, over the end",
+        &drilled(&disc(), 20.0),
+        &[
+            (chamfer, 10.0, 69.921_559_656),
+            (round, 10.0, 24.010_542_702),
+        ],
+    );
+}
+
+/// What stands on the far end within the blend's reach is no part of the column: with a tab there the
+/// chamfer is not taken this way, and no tab is cut off.
+#[test]
+fn a_tab_on_the_far_end_is_never_cut_off() {
+    let body = union(
+        &tapered(&disc(), 20.0),
+        &block([42.0, -0.3, 16.5], [2.5, 0.6, 1.0]),
+    );
+    assert_eq!(body.lumps().count(), 1);
+    let pick = edge_at(&body, RIM[0]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let got = with_proofs(proofs, |cx| {
+            let asks = [chamfer_ask(vec![pick], 10.0)];
+            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+        });
+        let e = got.err().unwrap_or_else(|| panic!("{proofs:?}: built"));
+        assert!(
+            e.input_entities().contains(&scx_brep::Entity::Edge(pick)),
+            "{proofs:?}: {e:?}"
+        );
+    }
+}
+
 /// The picked edge's own wall leaning, alone and with the walls beside it.
 #[test]
 fn a_top_under_a_leaning_picked_wall_goes_whole() {

@@ -167362,9 +167362,23 @@ Not built, refused as before: the NURBS images (row PF8923); a round whose arc o
   Where the walls at the picked edge all read as planes the crease trim answers, as for planes: an edge between two nets bowed by 1e-5 is an arc.
 - One picked round under `EdgeOverflow::KeepEdges` whose top has an edge facing the picked one (no corner shared) is left to the outline's routes,
   which keep that edge or refuse by name. Found by `net_runoff`: a side 10 deep under a round of 12 was rolled past where the edge was to be kept.
-- Still refused: a neck that opens inside the blend's solid, or a blend that reaches the part's far end.
+- Still refused here: a neck that opens inside the blend's solid, or a blend that reaches the part's far end (row PF9130, below).
 - Pin functions ported: none. Sampled: none new. Retries: none.
 - Tests: `face_used_up.rs`, six of them for this row, volumes by quadrature, both modes, on the closed forms and on nets (the tab only as built).
+### PF9130 as built (12-26, keep-edge-3): a blend over a neck that opens within it
+
+**The case.** PF8743's top between bites that taper or lean fast: the two bites part under the top, and the blend is wide and deep enough to
+  run over that neck and out at the part's far end (a piece ending at `x = 44`, 6 behind the rim, chamfer 10). scx refused `blend_unrolled`: the walls' edges on the
+  far end are within the blend's solid, and the drop where the bites meet ends there before it is clear.
+
+- `Column::stands_alone` goes on from such an edge to the face the wall ends at. Where that is a plane that faces away from the picked edge at each of its
+  corners (`Column::faces_back`), its own edges are asked in turn. An edge that is neither clear nor on such a face (a tab, a hole, a part that goes on) leaves the refusal as it was.
+- A drop may end on such a face, and those faces' edges help place the ends of the blend's solid. All that only chooses the route: `build` shows of the piece itself that nothing bounds it but the part's faces and the blend.
+- Not the pin's route (`fillet_cliff_overflow.rs`, `fillet_overflow.rs`, trimmed at the creases): PF8550's, one step wider.
+
+**Measured** over 3712 blends (rim and straight edge; flats, tapers, slanted bores; sizes 0.5 to 12, both modes, plain and nets, alone and in the whole part): 72 refused are now
+  built, clean, their 18 volumes right to 1e-9 by the integral over the plan; no other blend changed. Not covered: a sliver still joined to the part behind the neck.
+
 ### PF8755 as built (12-25)
 
 **A closed rail whose end is a hair off its support's seam is cut where it crosses the seam.** A shaft of radius 10 with a cross hole of radius 3, the hole's seam at 0.01 degrees: the mouth chamfered 0.3 was refused `SeamUndecided` in both

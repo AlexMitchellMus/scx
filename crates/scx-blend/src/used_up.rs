@@ -21,7 +21,8 @@
 //! under `F` is then the column on `F`, and what of it the blend takes is joined to nothing beside
 //! it: each wall is bounded there by `F`'s edges and those drops alone ([`Column::stands_alone`]), so
 //! no tab, hole or notch opens it. A plate the column stands on lies deeper, and a neck that opens
-//! between two tapering bites lies behind the blend. `F` is used up where each of its edges lies nearer the picked one than the blend's
+//! between two tapering bites lies behind the blend, or ends within it: the blend then runs on over the
+//! neck and out at the part's far end (row `PF9130`, [`Column::faces_back`]). `F` is used up where each of its edges lies nearer the picked one than the blend's
 //! foot does, by more than the tolerance, and none behind it ([`Column::within`]): the greatest
 //! distance over a line or a circle is at an end or where it turns ([`Lone::nearest_axis`],
 //! [`Lone::turning`]); an ellipse is halved until each piece is shown on its side.
@@ -195,10 +196,15 @@ impl Over<'_> {
     }
 
     /// Points of the edge `e` from its end `v` on the top down to where it is clear of the
-    /// blend's solid, the last of them there; `None` where it does not start down from the top
-    /// or is never seen clear. The points only place the ends of the blend's solid: [`build`]
+    /// blend's solid, the last of them there, or down to its end where that is on one of `backs`; `None`
+    /// where it does not start down from the top or is never seen clear. The points only place the ends of the blend's solid: [`build`]
     /// shows from the piece itself that it lies between them.
-    fn down_to(&self, body: &Brep, (e, v): (EdgeId, VertexId)) -> Option<Vec<Point3>> {
+    fn down_to(
+        &self,
+        body: &Brep,
+        (e, v): (EdgeId, VertexId),
+        backs: &BTreeSet<FaceId>,
+    ) -> Option<Vec<Point3>> {
         let edge = body.edge(e)?;
         let EdgeShape::Curve { curve, interval } = edge.shape() else {
             return None;
@@ -234,7 +240,29 @@ impl Over<'_> {
             points.push(at(s));
             last = s;
         }
-        None
+        let end = edge.ends().into_iter().find(|x| *x != v)?;
+        (faces_at(body, end).iter().any(|f| backs.contains(f))).then_some(points)
+    }
+
+    /// Where the edges of `backs` stand along the picked one, read at places of each: like the drops they
+    /// only place the ends of the blend's solid.
+    fn along_ends(&self, body: &Brep, backs: &BTreeSet<FaceId>) -> Vec<f64> {
+        let edges = backs.iter().filter_map(|f| body.face(*f)).flat_map(|f| {
+            f.uses().filter_map(|u| match u.edge().shape() {
+                EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
+                EdgeShape::Collapsed => None,
+            })
+        });
+        edges
+            .flat_map(|(curve, t)| {
+                (0..=DROP_STEPS).map(move |k| {
+                    let s = f64::from(k) / f64::from(DROP_STEPS);
+                    curve.point(t.min() + (t.max() - t.min()) * s)
+                })
+            })
+            .filter(|p| !self.clear(*p).is_some_and(|d| d > 0.0))
+            .filter_map(|p| Some(self.blend.place(self.top, p)?.along))
+            .collect()
     }
 }
 
@@ -443,16 +471,17 @@ impl Column {
             section,
             tol,
         };
-        if !self.stands_alone(body, &over) {
+        let Some(backs) = self.stands_alone(body, &over, &mut nets, budget, cx)? else {
             return Ok(None);
-        }
+        };
         for &drop in &self.drops {
-            let Some(points) = over.down_to(body, drop) else {
+            let Some(points) = over.down_to(body, drop, &backs) else {
                 return Ok(None);
             };
             let places = points.into_iter().filter_map(|p| blend.place(self.top, p));
             lower.extend(places.map(|at| at.along));
         }
+        lower.extend(over.along_ends(body, &backs));
         let Some(span) = span(body, &blend, &along, &lower) else {
             return Ok(None);
         };
@@ -543,18 +572,60 @@ impl Column {
         })
     }
 
-    /// Whether every wall is whole within the blend's solid: every edge of it but the frame's is
-    /// clear of that. What the blend takes under the top is then joined to nothing beside it.
-    fn stands_alone(&self, body: &Brep, over: &Over<'_>) -> bool {
-        self.walls.iter().all(|&w| {
-            body.face(w).is_some_and(|f| {
-                f.loops()
-                    .flat_map(scx_brep::Loop::uses)
-                    .map(scx_brep::Use::edge)
-                    .filter(|e| !self.frame.contains(&e.id()))
-                    .all(|e| over.edge_clear(&e))
+    /// The faces the part ends at within the blend's solid, behind the top, where what the blend takes
+    /// under the top is joined to nothing beside it: every edge of a wall but the frame's is clear of the
+    /// blend's solid, or is where the wall ends at such a face, and so of those faces in turn. `None`
+    /// where some edge is neither: a tab, a hole, or a part that goes on.
+    // perf: PF9130: one recognition of each net face behind the top the blend reaches
+    fn stands_alone(
+        &self,
+        body: &Brep,
+        over: &Over<'_>,
+        nets: &mut Nets,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<BTreeSet<FaceId>>, InsertError> {
+        let mut backs = BTreeSet::new();
+        let mut look: Vec<FaceId> = self.walls.iter().copied().collect();
+        while let Some(f) = look.pop() {
+            let edges = (body.face(f).into_iter()).flat_map(|f| f.uses().map(scx_brep::Use::edge));
+            for e in edges.filter(|e| !self.frame.contains(&e.id())) {
+                if over.edge_clear(&e) {
+                    continue;
+                }
+                let beside: BTreeSet<FaceId> = e.fins().map(|x| x.face).collect();
+                for &g in &beside {
+                    if self.walls.contains(&g) || backs.contains(&g) {
+                        continue;
+                    }
+                    if !read(body, [g], nets, budget, cx)? || !self.faces_back(body, over, nets, g)
+                    {
+                        return Ok(None);
+                    }
+                    backs.insert(g);
+                    look.push(g);
+                }
+                if beside.is_disjoint(&backs) {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(backs))
+    }
+
+    /// Whether the part ends at `f`: a plane that faces away from the picked edge at each of its corners.
+    /// This only chooses the route; that the piece taken is bounded by the part and the blend alone is shown
+    /// of the piece itself ([`build`]).
+    fn faces_back(&self, body: &Brep, over: &Over<'_>, nets: &Nets, f: FaceId) -> bool {
+        let (Some(face), Some(s)) = (body.face(f), nets.surface(body, f)) else {
+            return false;
+        };
+        matches!(s, Surface::Plane(_))
+            && face.uses().map(|u| u.start().point()).all(|p| {
+                crate::cliff::outward_on(body, f, s, p)
+                    .zip(over.blend.inward(self.top, p))
+                    .is_some_and(|(n, into)| under(crate::crease::SMOOTH, n.dot(into)))
             })
-        })
     }
 
     /// Where the top's corners and turning points stand along the edge, where every edge of the
