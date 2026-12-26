@@ -170424,15 +170424,19 @@ A flat moved or replaced together with one round of an open run (the lid or a si
   - contact is read along the axis: the plane leaves the wall within the resolution of the end. The PR read the depth of the chord, and a chord 1e-6 deep is still 0.009 long; that refused 30 requests main builds;
   - a flat with one chord that keeps it stays with the local edit.
 - Measured, 10,388 requests over nine stocks, both orders, the caps moved in some, against an integral of the section, each checked at Full. Right on main 2998, with the PR 5124, now 5710; on main 12eae4ae33 it is 3130 and 5786. No right answer lost and none wrong.
-  The counts are the same in Prove and in Sample, turned, 770 m out and with the seam elsewhere, and a request refused before and after gives the same error.
-- 1300 more within 1e-9 to 1e-2 of contact, on either side: right on main 428, now 1208, none lost and none wrong. Of the 92 refused, all refused on main too, 70 are flats used up and 22 a chord to 5e-6 deep (one at 2e-5) that the Boolean's cut does not build (`Defect(Build)`).
+  The counts are the same in Prove and in Sample, turned, and with the seam elsewhere. 770 m out they are 3068 and 5740: the 46 fewer all move two flats and take main's own route (`LoopCrossesItself`).
+- 1300 more within 1e-9 to 1e-2 of contact, on either side: right on main 464 (12eae4ae33), now 1208, none lost and none wrong. Of the 92 refused, all refused on main too, 70 are flats used up and 22 a chord to 5e-6 deep (one at 2e-5) that the Boolean's cut does not build (`Defect(Build)`).
 - **Names.** Healing makes one piece of the wall on the two sides of the flat, and the cut parts it again, so each old piece and each edge of its rims led to both new ones. `resize/names.rs` reads the arcs about the axis: an old
-  piece leads to the new ones it shares an arc with at an end, by more than the angle a contact within the resolution leaves open (a piece with no such partner goes with the nearest). A new piece on both old ones has both names, and an old
-  one that is really split leads to both parts. Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds.
-  The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. The flat's corners have no old name.
+  piece leads to the new ones it shares an arc with at an end. A new piece on both old ones has both names, and an old one that is really split leads to both parts.
+  An arc counts past 2 sqrt(2 zone/R). That is a convention for names: a chord as deep as the zone spans 2 acos(1 - zone/R), which it is to first order.
+  A piece that shares no such arc lies where a flat was. It goes by its rim, the arcs from one flat to the next (the wall's seam does not end one): to the rim its own overlaps, else to the one that starts or stops at the same flat.
+  Where that is not one alone it has no successor, and a new piece no old name. It never leads to two, and never to the nearest: a strip as far from the one side as from the other went by the last bit of an angle, so by where the chart starts.
+  Where the log said more, those pieces get new ids: one that keeps its id is the old one, whatever the log adds. The body is then finished once more.
+  The flat is cut anew: its chord at an end takes the name of the old chord there, a side that of the old side on the same hand of the flat's middle, as main names them on the bodies it builds. A corner keeps its name where its chord stays, on its own hand;
+  with a chord that goes its corners go, and the point where the flat then touches the end is neither.
 - pin (0b976da3bc): refuses a lost chord, and gives wrong bodies in some requests where the flat reached one end only (docs/12 `bar-resized-to-a-flat-s-chord-loses-the-flat`). No route to port.
 - Not cured, refused as before: a flat used up at both ends, two flats with an event in one edit, flats that meet, a wall held as nets.
-- sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a rim that joins is finished once more. Instructions not measured.
+- sampled: none. retries: none. slow-downs: each edit that gives a wall another cylinder reads the bar's faces first, 14 to 61 units of work on the bars that main built; a body with a rim that joins is finished once more, and so is one whose pieces need new ids. Instructions not measured.
 - Tests: scx-offset `direct::resize`, and the author's `direct::bar::resize_across_one_chord_and_back`.
 
 ### PF9428 as built (12-26, from PR #571)
