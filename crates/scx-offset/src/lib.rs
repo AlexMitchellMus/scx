@@ -94,7 +94,7 @@ mod used_up;
 
 pub use draft::draft_faces;
 pub use error::{
-    BlendWhy, HoleWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
+    BlendWhy, HoleWhy, JoinWhy, KindWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError,
     OffsetSurfaceError, OffsetUnsupported, Part, SheetWhy, ShellWhy, TopologyCause, WallContact,
     WallLimit,
 };

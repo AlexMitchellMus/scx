@@ -175,6 +175,7 @@ mod tangent_field;
 mod to_nurbs;
 mod torus;
 pub mod trace_refit;
+mod trim_cut;
 mod trim_image;
 mod trough;
 mod turns;
@@ -301,6 +302,7 @@ pub use swept_quadric::{
 pub use tangent_field::{CurveEnd, TangentField, TangentFieldError};
 pub use to_nurbs::restricted_from;
 pub use torus::Torus;
+pub use trim_cut::{MarginCut, MarginKept, OtherSides, cut_margin};
 pub use trim_image::{ImageBound, ImageRefusal, KNOT_RANGE_SLACK, certify_image, certify_stretch};
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use turns::{TurnedHit, Turns};

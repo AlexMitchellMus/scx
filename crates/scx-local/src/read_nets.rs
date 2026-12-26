@@ -128,6 +128,17 @@ pub fn read(
 }
 
 impl Read {
+    /// [`Read::body`] itself, for an edit that works on the nets and puts none back:
+    /// [`Owed::FitNetRead`] is recorded for each face on a fitted one.
+    #[must_use]
+    pub fn kept(self, cx: &mut Cx<'_>) -> Brep {
+        // sampled: as in [`Read::back`] (Owed::FitNetRead).
+        for &f in &self.fitted {
+            cx.scratch.owe(Owed::FitNetRead, Some(Entity::Face(f)));
+        }
+        self.body
+    }
+
     /// `done`, the edit of [`Read::body`], with the faces not `asked` put back on their own
     /// surfaces where their nets were closed forms, and [`Owed::FitNetRead`] recorded where a
     /// fitted net stays. Every id of `done` stands; some surfaces change.

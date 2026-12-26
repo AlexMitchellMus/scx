@@ -46,6 +46,9 @@
 //!   the blend is made again on the supports' new edge at its recorded size and section
 //!   ([`scx_blend::blend`]): a G2 round stays G2, a conic keeps its `ρ`.
 //!
+//! Rounds that meet each other in mitres, one of them a stored blend, are made again
+//! together, at one radius, and not moved in place ([`mitred`]).
+//!
 //! A blend face asked with a distance other than both its supports' is
 //! [`BlendWhy::Distance`]: its offset alone is no blend of its supports. Except, where faces
 //! of a body are offset and the rest kept (the pin's `OffsetFacesExecutive`), a clean round
@@ -57,7 +60,6 @@
 //! analytic round adds `LO6`'s tangency proofs only when one of its rulings' (or circles')
 //! faces is asked.
 //! A body with neither does no more work than before.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -73,12 +75,16 @@ use scx_local::blend::{Identified, NotAFillet, Recognised, RoundKind};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, Offsetting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::units::Length;
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::blend::{Law, Section, Size};
 use scx_surface::{BlendSurface, Definition, Surface, same_surface};
 
@@ -198,6 +204,12 @@ fn found(
     // follow them (the pin's mitred groups, row `PF1381`): read again once linked.
     let mut todo: Vec<FaceId> = near.into_iter().collect();
     let mut again: BTreeSet<FaceId> = BTreeSet::new();
+    // A body offset whole: rounds that meet in mitres on a curved wall come off together.
+    let mut mitred = if moves == Moves::Offset && picks == Picks::Not {
+        mitred::groups(body, &asked, cx)?
+    } else {
+        BTreeMap::new()
+    };
     let mut next = 0;
     loop {
         for &g in &linked {
@@ -214,6 +226,11 @@ fn found(
         }
         let Some(face) = body.face(f) else { continue };
         if moves == Moves::Turned && asked.contains_key(&f) {
+            continue;
+        }
+        if let Some(c) = mitred.remove(&f) {
+            linked.insert(f);
+            out.push(c);
             continue;
         }
         // a link's round ends stay where they are when a side of it moves (row PF8061); one asked
@@ -686,14 +703,18 @@ fn in_place(
                 let blend = b.base().blend();
                 if blend.section() == Section::Circle && matches!(blend.size(), Size::Constant(_)) {
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
-                    // meets another round (a corner of a chain), or runs over a crease of a
-                    // wall's offset, is moved in place.
-                    stored(body, f, b)?
-                        .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
-                        .filter(|(supports, _, _)| {
-                            meets_round(body, f, *supports, at_d)
-                                || supports.iter().any(|&g| crosses_crease(body, f, g))
+                    // meets another round (a corner of a chain), runs over a crease of a
+                    // wall's offset, or rolls on more than its wall, is moved in place.
+                    matched(body, f, b)?
+                        .filter(|walls| walls.iter().all(|&(g, _)| at_d(g)))
+                        .filter(|walls| {
+                            meets_round(body, f, walls.map(|(g, _)| g), at_d)
+                                || (walls.iter())
+                                    .any(|&(g, on)| on == On::Kin || crosses_crease(body, f, g))
                         })
+                        .map(|walls| stored_on(f, b, walls.map(|(g, _)| g)))
+                        .transpose()?
+                        .flatten()
                         .map(|(supports, size, _)| InPlace::Moved { supports, size, d })
                 } else {
                     None
@@ -1242,7 +1263,15 @@ fn law_in_place(
 /// surfaces, one face each) and its size as the blend asks it, in the body's lengths: the
 /// definition's scaled as its placement scales (row `PF8767`).
 pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, OffsetError> {
-    let (Some([s1, s2]), Some(k)) = (supports_of(body, f, b)?, b.scale()) else {
+    match supports_of(body, f, b)? {
+        Some(on) => stored_on(f, b, on),
+        None => Ok(None),
+    }
+}
+
+/// [`stored`] for a blend whose supports are known to be `on`.
+fn stored_on(f: FaceId, b: &BlendSurface, on: [FaceId; 2]) -> Result<Read, OffsetError> {
+    let Some(k) = b.scale() else {
         return Ok(None);
     };
     let blend = b.base().blend();
@@ -1255,7 +1284,7 @@ pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, O
         Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(placed(a))),
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
-    Ok(Some(([s1, s2], size, blend.section())))
+    Ok(Some((on, size, blend.section())))
 }
 
 /// A stored blend's supports: the faces across its edges on the definition's support
@@ -1265,8 +1294,34 @@ pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, O
 fn supports_of(
     body: &Brep,
     f: FaceId,
-    surface: &BlendSurface,
+    b: &BlendSurface,
 ) -> Result<Option<[FaceId; 2]>, OffsetError> {
+    Ok(matched(body, f, b)?.map(|walls| walls.map(|(g, _)| g)))
+}
+
+/// How a wall lies on the support a round stores for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum On {
+    /// They are one surface.
+    Same,
+    /// The records differ, as three makers write them ([`on_support`]; rows `PF4434`,
+    /// `PF8990`): run on past the wall's end, or read on its net. The round is moved in place
+    /// ([`in_place`]), as the pin offsets a round on a B-spline wall as itself
+    /// (`surface::procedural_blend::offset::procedural_offset` gives none there). Rolled again
+    /// instead, the ball runs on past the wall's end over the offset of the wall alone, not of
+    /// the run-on it was made with, and gives another round there: 0.19 mm3 off on a spline
+    /// prism rounded 4, wall 1, with a clean check.
+    Kin,
+}
+
+/// [`supports_of`] with how each wall lies on its support. The one place the records are
+/// compared, in the body's frame: what is decided from how they matched reads it here, for a
+/// second comparison would have to place the supports again.
+fn matched(
+    body: &Brep,
+    f: FaceId,
+    surface: &BlendSurface,
+) -> Result<Option<[(FaceId, On); 2]>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
@@ -1275,19 +1330,31 @@ fn supports_of(
     }
     let blend = surface.base().blend();
     // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
-    // placement apart: its supports are compared where the body stands.
-    let placed = if *surface.place() == scx_num::math::Affine::IDENTITY {
+    // placement apart: its supports are compared where the body stands, each rail in the
+    // parameters its placed support has.
+    let placed = if *surface.place() == Affine::IDENTITY {
         None
     } else {
         let [a, b] = blend.supports();
         let image = |s: &Surface| {
             s.transformed(surface.place())
-                .map(|(s, _)| s)
                 .map_err(|_| unsupported(f, BlendWhy::Supports))
         };
         Some([image(a.surface())?, image(b.surface())?])
     };
-    let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
+    // where on each support the round's rail runs, over the whole of its net
+    let run = surface.base().net().domain().x_interval();
+    let mut rails = blend.supports().each_ref().map(|s| {
+        let p = s.rail().enclose_boxed_over(run.min(), run.max());
+        Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)
+    });
+    for (rail, (_, map)) in rails.iter_mut().zip(placed.iter().flatten()) {
+        *rail = rail.and_then(|r| {
+            let (a, b) = (map.apply(r.min()), map.apply(r.max()));
+            Extent2d::from_bounds(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+        });
+    }
+    let mut on: [BTreeMap<FaceId, On>; 2] = [BTreeMap::new(), BTreeMap::new()];
     let res = body.resolution();
     let own = face.bounding_box();
     for u in face.uses() {
@@ -1300,29 +1367,263 @@ fn supports_of(
                 let surface = placed
                     .as_ref()
                     .and_then(|v| v.get(k))
-                    .unwrap_or_else(|| s.surface());
+                    .map_or_else(|| s.surface(), |(placed, _)| placed);
                 // One point set, whatever frame: a support whose face had its seam turned
                 // about its axis (the shell's seam step) is the same cylinder on another
                 // frame, so its round is still this body's.
-                if over.as_ref().map_or_else(
+                let how = if (rails.get(k).copied().flatten())
+                    .zip(ran_over(g))
+                    .is_some_and(|(rail, uv)| on_support((g.surface(), uv), surface, rail, res))
+                {
+                    On::Kin
+                } else if over.as_ref().map_or_else(
                     || g.surface() == surface,
                     |o| same_surface(g.surface(), surface, o, res),
-                ) && let Some(set) = on.get_mut(k)
-                {
-                    set.insert(n.face);
+                ) {
+                    On::Same
+                } else {
+                    continue;
+                };
+                if let Some(set) = on.get_mut(k) {
+                    set.insert(n.face, how);
                 }
             }
         }
     }
     let [a, b] = on;
-    let (Some(&s1), Some(&s2)) = (a.first(), b.first()) else {
+    let (Some((&s1, &on1)), Some((&s2, &on2))) = (a.first_key_value(), b.first_key_value()) else {
         // Its supports are not beside it: not this body's blend; an ordinary face.
         return Ok(None);
     };
     if a.len() != 1 || b.len() != 1 || s1 == s2 {
         return Err(unsupported(f, BlendWhy::Supports));
     }
-    Ok(Some([s1, s2]))
+    Ok(Some([(s1, on1), (s2, on2)]))
+}
+
+/// Whether the wall `g` lies on `support`, a round's stored support, though the two records
+/// differ. Three makers write such a pair:
+/// - the round ran past the end of its wall (row `PF1955`): its support is the wall's net run on
+///   ruled past its sides ([`NurbsSurface::ruled_around`]), the wall's own net inside them;
+/// - the wall was put on its net for the offset ([`crate::read_nets`]): the support is still
+///   the procedural surface that net is of, over the same `uv`;
+/// - the wall was flat on a net when the round was rolled and is on its plane now, or the
+///   other way round ([`flat_on`]). This compares the two records; no face changes its kind.
+///
+/// Read from the records: the run-on (or the net) is made again as its maker makes it, and is
+/// the wall's where the two are one net but for rounding ([`apart`]). That bounds them inside
+/// the nets' knots. The wall's region (`uv`, the uses as they run, [`ran_over`]) and the
+/// round's `rail` on the support may pass a net's end, by a rounding of the parameters or more:
+/// how far either surface goes in space over that stretch is bounded ([`travel`]) and counted
+/// against the zone with the rest, since beside a far origin a rounding of a parameter is no
+/// small step in space. On a flat wall the height past the end is bounded instead
+/// ([`flat_on`]), as a round's net runs on well past its face.
+///
+/// **What it shows is where the surfaces lie, not how they slope**: two nets within the zone at
+/// every control point can still turn from each other over a short span. That the round is
+/// tangent to its wall comes from its making, and that the two still meet after the move is
+/// assumed from it: the moved rail's gap from both faces is measured and the round recorded as
+/// owed ([`crate::moved_round`], [`Owed::MovedRound`]).
+fn on_support(
+    (g, uv): (&Surface, Extent2d),
+    support: &Surface,
+    rail: Extent2d,
+    res: Resolution,
+) -> bool {
+    let wall = match (g, support) {
+        (Surface::Plane(p), Surface::Nurbs(n)) => return flat_on(n, support, p, rail, res),
+        (Surface::Nurbs(n), Surface::Plane(p)) => return flat_on(n, g, p, uv, res),
+        (Surface::Nurbs(wall), _) => wall,
+        _ => return false,
+    };
+    // the two nets' distance inside the knots, and each one's way past them, over the wall's
+    // region and over the rail: a run-on starts as the wall goes on, so the wall's bounds its
+    // own there
+    let one = |a: &NurbsSurface<3>, b: &NurbsSurface<3>| {
+        apart(a, b).is_some_and(|d| {
+            let past = travel(wall, g, uv) + travel(b, support, rail);
+            (Ivl::from(d) + Ivl::from(2.0) * past).hi <= res.zone().mm()
+        })
+    };
+    match support {
+        Surface::Nurbs(s) => {
+            let (d, to) = (wall.domain(), s.domain());
+            let past = to.min().x <= d.min().x
+                && to.min().y <= d.min().y
+                && to.max().x >= d.max().x
+                && to.max().y >= d.max().y;
+            past && to != d && wall.ruled_around(to).is_ok_and(|r| one(&r, s))
+        }
+        Surface::Procedural(p) if !matches!(p.definition(), Definition::Blend(_)) => p
+            .net_over(&scx_surface::one_period(support, uv))
+            .is_some_and(|(net, _)| one(wall, net)),
+        _ => false,
+    }
+}
+
+/// A box of the parameters the face `g` runs over, as its uses run: [`scx_brep::Face::uv_box`]
+/// is cut to the ends of the surface's domain and drops what a use runs past them.
+fn ran_over(g: scx_brep::Face<'_>) -> Option<Extent2d> {
+    g.uses().try_fold(g.uv_box()?, |all, u| {
+        let run = match u.geom() {
+            UseGeom::Pcurve { curve, interval } => {
+                let p = curve.enclose_boxed_over(interval.min(), interval.max());
+                Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?
+            }
+            UseGeom::Point(p) => Extent2d::from_bounds(p.x, p.y, p.x, p.y)?,
+        };
+        Some(all.union(run))
+    })
+}
+
+/// What a sum of the control values of `n` (the net of `s`) can grow to over the box `at` of
+/// its parameters, against their largest: 1 inside the knots, where the basis is a mean.
+///
+/// Past the knots a net is its end piece's polynomial continued. That piece's Bernstein
+/// coefficients are means of the control values, and at `x` spans past an end the Bernstein
+/// polynomials of degree `n` sum, taken as sizes, to `(1 + 2 x)^n`: the growth, each way. A
+/// direction in which `s` repeats is taken back by whole periods, and then nothing passes the
+/// knots by more than they fall short of a period.
+fn growth(n: &NurbsSurface<3>, s: &Surface, at: Extent2d) -> Ivl {
+    let (one, two, none) = (Ivl::from(1.0), Ivl::from(2.0), Ivl::from(0.0));
+    let repeats = s.domain();
+    let mut grown = one;
+    for (axis, at, dom) in [
+        (ParamAxis::U, at.x_interval(), repeats.u),
+        (ParamAxis::V, at.y_interval(), repeats.v),
+    ] {
+        let knots = n.knot_vector(axis);
+        let (lo, hi) = knots.ends();
+        let (from, to) = (Ivl::from(lo), Ivl::from(hi));
+        let (mut below, mut above) = (from - Ivl::from(at.min()), Ivl::from(at.max()) - to);
+        if let ParamDomain::Periodic { period, .. } = dom
+            && period > 0.0
+        {
+            let turn = Ivl::from(((at.mid() - lo.midpoint(hi)) / period).round()) * period.into();
+            let short = (Ivl::from(period) - (to - from)).hi;
+            below = Ivl::from((below + turn).hi.min(short));
+            above = Ivl::from((above - turn).hi.min(short));
+        }
+        let inner = || (knots.knots().iter().copied()).filter(|&t| t > lo && t < hi);
+        let first = Ivl::from(inner().next().unwrap_or(hi)) - from;
+        let last = to - Ivl::from(inner().next_back().unwrap_or(lo));
+        let over = |past: Ivl, span: Ivl| {
+            if past.hi > 0.0 {
+                (one + two * none.hull(Ivl::from(past.hi)) / span).hi
+            } else {
+                1.0
+            }
+        };
+        let by = over(below, first).max(over(above, last));
+        if by > 1.0 {
+            grown = (0..knots.degree()).fold(grown, |g, _| g * Ivl::from(by));
+        }
+    }
+    grown
+}
+
+/// The control values `value(H, w)` of the net's stored homogeneous points and weights, with
+/// the least and the greatest weight.
+fn control<T>(n: &NurbsSurface<3>, value: impl Fn(&[f64; 3], f64) -> T) -> (Vec<T>, [f64; 2]) {
+    match (n.weighted_points(), n.weights()) {
+        (Some(h), Some(w)) => (
+            (h.points().iter().zip(w.points()).map(|(h, &w)| value(h, w))).collect(),
+            (w.points().iter()).fold([f64::INFINITY, 0.0], |[a, b], &w| [a.min(w), b.max(w)]),
+        ),
+        _ => (
+            n.points().points().iter().map(|h| value(h, 1.0)).collect(),
+            [1.0; 2],
+        ),
+    }
+}
+
+/// The least the weights `[least, most]` can come to where the basis has grown to `grown`
+/// ([`growth`]): its values sum to one, so those below zero come to `m`, half of what it has grown by, at most,
+/// and the rest to `1 + m`. Equal weights stay as they are.
+fn least_weight([least, most]: [f64; 2], grown: Ivl) -> f64 {
+    let more = (grown - Ivl::from(1.0)) / Ivl::from(2.0);
+    (Ivl::from(least) - (Ivl::from(most) - Ivl::from(least)) * more).lo
+}
+
+/// How far the net `n` of `s` goes in space, at most, past its knots within the box `at` of its
+/// parameters: from the nearest point of the knots' box to any point of `at`. Nothing where
+/// `at` lies inside, infinite where a weight may vanish.
+///
+/// The basis moves by at most `growth - 1` in all, so the net's homogeneous points about one of
+/// its own, of size `r` at most, move by `r` times that, and the weights by theirs.
+fn travel(n: &NurbsSurface<3>, s: &Surface, at: Extent2d) -> Ivl {
+    let grown = growth(n, s, at);
+    if grown.hi <= 1.0 {
+        return Ivl::from(0.0);
+    }
+    let Some(o) = n.points().points().first().map(|o| o.map(Ivl::from)) else {
+        return Ivl::from(f64::INFINITY);
+    };
+    let (sizes, weights) = control(n, |h, w| {
+        let [x, y, z] = *h;
+        let d =
+            [(x, o[0]), (y, o[1]), (z, o[2])].map(|(x, o)| (Ivl::from(x) - Ivl::from(w) * o).mag());
+        scx_num::interval::norm3_upper(d)
+    });
+    let r = Ivl::from(sizes.into_iter().fold(0.0, f64::max));
+    let moved = r * (Ivl::from(grown.hi) - Ivl::from(1.0));
+    let least = least_weight(weights, grown);
+    if !(least > 0.0 && moved.is_finite()) {
+        return Ivl::from(f64::INFINITY);
+    }
+    let weighed = if n.is_rational() {
+        moved + moved * Ivl::from(weights[1]) / Ivl::from(weights[0])
+    } else {
+        moved
+    };
+    Ivl::from((weighed / Ivl::from(least)).hi)
+}
+
+/// Whether the net `n` of `s` lies in the plane `p` over the box `at` of its parameters, within
+/// the zone, rounding counted.
+///
+/// Inside the knots every point of the net is a weighted mean of its control points, the
+/// weights above zero, so none is higher than the highest of them; past them the heights grow
+/// as [`growth`] says. A rational net's are the ratios of its stored homogeneous points and
+/// weights, which are what it evaluates.
+fn flat_on(
+    n: &NurbsSurface<3>,
+    s: &Surface,
+    p: &scx_surface::Plane,
+    at: Extent2d,
+    res: Resolution,
+) -> bool {
+    let o = p.frame().origin().to_array().map(Ivl::from);
+    let z = p.frame().z().as_vec().to_array().map(Ivl::from);
+    let dot = |a: [Ivl; 3]| a[0] * z[0] + a[1] * z[1] + a[2] * z[2];
+    // `z` is a unit vector but for its rounding: the height is over its length
+    let zone = Ivl::from(res.zone().mm()) * dot(z).sqrt();
+    let (heights, weights) = control(n, |h, w| {
+        let [x, y, t] = *h;
+        let k = Ivl::from(w);
+        let from = [(x, o[0]), (y, o[1]), (t, o[2])].map(|(x, o)| Ivl::from(x) - k * o);
+        (dot(from).mag(), w)
+    });
+    let grown = growth(n, s, at);
+    if grown.hi <= 1.0 {
+        return heights.iter().all(|&(h, w)| h <= (zone * Ivl::from(w)).lo);
+    }
+    let least = least_weight(weights, grown);
+    let highest = heights.iter().fold(0.0, |m: f64, &(h, _)| m.max(h));
+    least > 0.0
+        && grown.is_finite()
+        && (Ivl::from(highest) * grown).hi <= (zone * Ivl::from(least)).lo
+}
+
+/// How far apart two nets of equal knots and weights are, at most, at any parameter inside the
+/// knots ([`NurbsSurface::distance`], which reads the stored homogeneous points and counts every
+/// rounding); `None` where knots or weights differ.
+fn apart(a: &NurbsSurface<3>, b: &NurbsSurface<3>) -> Option<f64> {
+    let same = [ParamAxis::U, ParamAxis::V]
+        .iter()
+        .all(|&axis| a.knot_vector(axis) == b.knot_vector(axis))
+        && a.weights() == b.weights();
+    same.then(|| a.distance(b).ok()).flatten()
 }
 
 /// An analytic round (`LO6`, a chain of this one cylinder or torus) when a face across one of
@@ -2280,6 +2581,7 @@ fn follow<K>(
 mod behind;
 mod flat_end;
 mod link;
+mod mitred;
 mod turn;
 pub(crate) use turn::mixed::{named_corner, require_reach, same_patch, same_roll};
 pub(crate) use turn::{Turn, a_round_stops, heal, prepare_turn};
@@ -3733,6 +4035,107 @@ mod pf8869 {
             &cut(0.1, [3.8, 4.9]),
             REACH
         ));
+    }
+}
+
+#[cfg(test)]
+mod pf4434 {
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+    use scx_surface::Plane;
+
+    use super::*;
+
+    /// A bilinear net over `u` and `v` with its corners at `z` over the unit square, `z[0]` at
+    /// the start of `u` and `z[1]` at its end.
+    fn bilinear(u: [f64; 2], v: [f64; 2], z: [f64; 2]) -> NurbsSurface<3> {
+        let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let rows = vec![
+            [0.0, 0.0, z[0]],
+            [0.0, 1.0, z[0]],
+            [1.0, 0.0, z[1]],
+            [1.0, 1.0, z[1]],
+        ];
+        NurbsSurface::new(kv(u), kv(v), Net::new(2, 2, rows).unwrap(), None).unwrap()
+    }
+
+    fn span(u: [f64; 2], v: [f64; 2]) -> Extent2d {
+        Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap()
+    }
+
+    /// Beside a far origin (`2^35`, a span of `2^-8`) a step of the parameter within its rounding is a long way over a
+    /// short span. Two nets 8e-6 apart at both ends of `u`, on either side of each other, are
+    /// 1.2e-5 apart a quarter of a span past one: a rail that runs there is on neither.
+    #[test]
+    fn a_rail_a_rounding_past_a_far_net_is_measured_in_space() {
+        let (h, l) = (34_359_738_368.0, 0.003_906_25);
+        let (u, v, res) = ([h, h + l], [0.0, 1.0], Document::default().resolution());
+        let to = span(u, [0.0, 2.0]);
+        let wall = Surface::from(bilinear(u, v, [0.0; 2]));
+        let tilted = bilinear(u, v, [-8e-6, 8e-6]).ruled_around(to).unwrap();
+        let (at, support) = (span(u, v), Surface::from(tilted));
+        let on = |rail, at| on_support((&wall, at), &support, rail, res);
+        assert!(on(span(u, [0.2; 2]), at));
+        assert!(!on(span([h, h + 1.25 * l], [0.2; 2]), at));
+        // and so for the wall's own region
+        assert!(!on(span(u, [0.2; 2]), span([h, h + 1.25 * l], v)));
+    }
+
+    /// A wall whose uses run on past its net's open end, as far as a body's check allows (a use
+    /// reaches as far as its bound), is read there: over its box, which is cut to the net's
+    /// knots, it is flat within the zone, and the net continued over its short last span is not.
+    #[test]
+    fn a_wall_run_on_past_its_net_is_flat_only_where_it_runs() {
+        let doc = Document::default();
+        let mut cx = scx_brep::op::PlainCx::new();
+        let sides = [Length::from_mm(1.0); 3];
+        let block = scx_make::block(&Frame::WORLD, sides, &mut cx.cx(&doc)).unwrap();
+        let block = scx_bodyq::nurbs_twin(&block.body, &[]).unwrap().body;
+        let top = (block.faces())
+            .find(|f| (f.uses()).all(|u| u.edge().start().point().z > 0.5))
+            .unwrap();
+        let (id, whole) = (top.id(), top.uv_box().unwrap());
+        let (u, v) = (whole.x_interval(), whole.y_interval());
+        // the same map of the parameters, the net's last span 8e-6 long and its end 4e-6 short
+        let (joint, cut) = (u.max() - 1.2e-5, u.max() - 4e-6);
+        for (tilt, flat) in [(0.0, true), (5e-6, false)] {
+            let at = |u: f64, v: f64, z: f64| {
+                let p = top.surface().point(scx_num::vector2d::Point2::new(u, v));
+                [p.x, p.y, p.z + z]
+            };
+            let ku = KnotVector::new(1, vec![u.min(), u.min(), joint, cut, cut]).unwrap();
+            let kv = KnotVector::new(1, vec![v.min(), v.min(), v.max(), v.max()]).unwrap();
+            let rows = vec![
+                at(u.min(), v.min(), 0.0),
+                at(u.min(), v.max(), 0.0),
+                at(joint, v.min(), 0.0),
+                at(joint, v.max(), 0.0),
+                at(cut, v.min(), tilt),
+                at(cut, v.max(), tilt),
+            ];
+            let net = Net::new(3, 2, rows).unwrap();
+            let short = NurbsSurface::new(ku, kv, net, None);
+            let mut draft = block.edit();
+            draft.face_mut(id).unwrap().surface = Surface::from(short.unwrap());
+            let body = draft.finish(&doc).unwrap().0;
+            let g = body.face(id).unwrap();
+            let ran = ran_over(g).unwrap();
+            assert!(g.uv_box().unwrap().x_max() <= cut, "the box is cut");
+            assert!(ran.x_max() >= u.max(), "the uses run on");
+            // 4e-6 under the edges: the net is 9e-6 over it at its end, 1.15e-5 at the edge
+            let plane = Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, 1.0 - 4e-6), Vec3::Z, Vec3::X).unwrap(),
+            );
+            let (p, res) = (Surface::Plane(plane), body.resolution());
+            let on = |at| on_support((g.surface(), at), &p, whole, res);
+            assert!(on(g.uv_box().unwrap()));
+            assert_eq!(on(ran), flat, "tilt {tilt}");
+        }
     }
 }
 

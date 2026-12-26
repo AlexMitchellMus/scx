@@ -2413,6 +2413,8 @@ enum Side {
     Inner,
     /// [`Side::Inner`] with a double knot `7e-10` past the corner.
     Stub,
+    /// [`Side::Clamped`] run on past its far end, with a triple knot `8e-15` before that end.
+    FarStub,
     /// A polyline, along `y` for `4e-6` past the corner and straight to its far end from there:
     /// a short span with a bend of its own.
     Bend,
@@ -2468,6 +2470,20 @@ fn off_corner_uses(acc: Option<f64>, end: bool, side: Side) -> Vec<EdgeUse> {
                 [0.0, 1.0, 0.0],
             ],
         ),
+        Side::FarStub => {
+            let own = bezier(
+                0.0,
+                vec![
+                    [1.0, 0.0, 0.0],
+                    [1.0, 0.3, 0.0],
+                    [0.3, 1.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ],
+            );
+            let Curve::Nurbs(n) = own else { unreachable!() };
+            let long = n.lengthened(span(0.0, 1.4)).unwrap();
+            Curve::Nurbs(Arc::new(long.insert_knot(1.0 - 8e-15, 3).unwrap()))
+        }
         Side::Bend => {
             let knots = KnotVector::new(1, vec![0.0, 0.0, 4e-6, 1.0, 1.0]).unwrap();
             let pts = vec![[1.0, 0.0, 0.0], [1.0, 4e-6, 0.0], [0.0, 1.0, 0.0]];
@@ -2617,6 +2633,34 @@ fn a_nurbs_end_moved_beside_a_knot_keeps_no_stub_of_a_span() {
     }
     let [x, y] = at(&moved, 1.0);
     assert!(x.abs() < 1e-15 && (y - 1.0).abs() < 1e-15);
+}
+
+/// The same at the use's other end, a knot `8e-15` before it, where the move runs over the whole
+/// use and the curve is cut there too (row PF9058): no span is left between the knot and the end,
+/// where the control points' rounding turned the trim at a radius of `3e-14`.
+#[test]
+fn a_nurbs_end_moved_along_the_whole_use_leaves_no_stub_at_the_far_end() {
+    let (written, over, none) = second_pcurve(false, Side::FarStub);
+    assert_eq!((over, none), (span(0.0, 1.0), None));
+    assert_eq!(written.knot_vector().multiplicity(1.0 - 8e-15), 3);
+    let (moved, over, bound) = second_pcurve(true, Side::FarStub);
+    assert_eq!(over, span(0.0, 1.0));
+    assert_eq!(
+        moved.knots(),
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        "one span over the use"
+    );
+    let bound = bound.expect("the NURBS use records its move");
+    assert!((1e-7..=1e-7 * (1.0 + 1e-5)).contains(&bound), "{bound}");
+    let at = |n: &NurbsCurve<2>, t: f64| n.point(t, scx_nurbs::Approach::Below).unwrap();
+    for i in 0..=16 {
+        let t = f64::from(i) / 16.0;
+        let ([x, y], [a, b]) = (at(&moved, t), at(&written, t));
+        let far = fmath::hypot(x - a, y - b);
+        assert!(far <= bound, "{far} at {t}");
+    }
+    let [x, y] = at(&moved, 1.0);
+    assert!(x.abs() < 1e-14 && (y - 1.0).abs() < 1e-14, "{x} {y}");
 }
 
 /// A use whose exact form stands off an offset held by its definition, given with that same
@@ -3942,6 +3986,65 @@ fn a_restated_surface_widens_its_uses_by_its_bound() {
             assert!(*x >= y + by && *x <= y + by * (1.0 + 1e-9), "{x} {y} {by}");
         }
     }
+}
+
+/// A face's net cut where the face reads it: the uses and the edges that state a distance state it
+/// wider, an edge that states none stays, and with a use that states none nothing changes.
+#[test]
+fn a_recut_surface_widens_what_uses_and_edges_state() {
+    let made = generate(Kind::Block, 1, 1).unwrap();
+    let (body, _) = made.draft.finish(&doc()).unwrap();
+    let zone = body.resolution().zone();
+    let (f, s) = body
+        .faces()
+        .next()
+        .map(|f| (f.id(), f.surface().clone()))
+        .unwrap();
+    let mut d = body.edit();
+    assert_eq!(d.recut_surface(f, s.clone(), 1e-9, zone), None);
+    d.recut_surface(f, s.clone(), 0.0, zone).unwrap();
+    let stated = |mm: f64| {
+        Some(Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        }))
+    };
+    let edges: Vec<_> = body
+        .face(f)
+        .unwrap()
+        .uses()
+        .map(|u| u.edge().id())
+        .collect();
+    let with = |mm: f64| {
+        let mut d = body.edit();
+        d.edit_face(f, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = stated(mm);
+            }
+        })
+        .unwrap();
+        d.edge_mut(edges[0]).unwrap().accuracy = stated(2e-7);
+        d
+    };
+    let mut d = with(1e-7);
+    d.recut_surface(f, s.clone(), 1e-9, zone).unwrap();
+    let (got, _) = d.finish(&doc()).unwrap();
+    let near = |r: Option<&Recorded>, want: f64| {
+        let mm = r.unwrap().acc.length().mm();
+        assert!(mm >= want && mm <= want * (1.0 + 1e-9), "{mm} {want}");
+    };
+    for u in got.face(f).unwrap().uses() {
+        near(u.bound(), 1.01e-7);
+        let edge = u.edge();
+        if edge.id() == edges[0] {
+            near(edge.accuracy(), 2.01e-7);
+        } else {
+            assert_eq!(edge.accuracy(), None);
+        }
+    }
+    // the edges that state none are within the resolution by their uses alone
+    let mut d = with(zone.mm());
+    assert_eq!(d.recut_surface(f, s, 1e-9, zone), None);
 }
 
 /// The debts [`owed_uses`] writes: how the use's face was made, and its pcurve's own gap.
