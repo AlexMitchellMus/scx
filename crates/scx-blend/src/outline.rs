@@ -1327,6 +1327,16 @@ pub(crate) struct KeptPick {
     back: [f64; 2],
 }
 
+impl KeptPick {
+    fn of(t: &Touch) -> Self {
+        Self {
+            edge: t.edge,
+            face: t.kept,
+            back: [t.f, t.q].map(|x| x.distance(t.p)),
+        }
+    }
+}
+
 /// How many pieces a whole turn is read in ([`Taking::read`]).
 const TURN_PIECES: f64 = 48.0;
 
@@ -2334,11 +2344,7 @@ pub(crate) fn kept_pick(
     cx: &mut Cx<'_>,
 ) -> Result<Option<KeptPick>, InsertError> {
     Ok(match settled(body, plan, asks, opts, budget, cx)? {
-        Some(Settled::Kept { touch, .. }) => Some(KeptPick {
-            edge: touch.edge,
-            face: touch.kept,
-            back: [touch.f, touch.q].map(|x| x.distance(touch.p)),
-        }),
+        Some(Settled::Kept { touch, .. }) => Some(KeptPick::of(&touch)),
         _ => None,
     })
 }
@@ -2459,7 +2465,7 @@ fn taken(
         },
         cut => cut,
     };
-    let Some(t) = touch(body, plan, edge, cut, promotes, budget, stop)? else {
+    let Some(t) = touch(body, Some(plan), edge, cut, promotes, budget, stop)? else {
         return Ok(None);
     };
     let r = cut.scale();
@@ -2491,7 +2497,7 @@ fn kept_width(
     };
     // the round of that width in the open edge
     let r = 0.5 * w / scx_num::fmath::cos(0.5 * wedge);
-    let Some(t) = touch(body, plan, e, Cut::Ball(r), promotes, budget, stop)? else {
+    let Some(t) = touch(body, Some(plan), e, Cut::Ball(r), promotes, budget, stop)? else {
         return Ok(None);
     };
     // (a net off its plane has the round itself roll past, asked at that size)
@@ -3024,7 +3030,8 @@ pub(crate) fn angle_past(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Some(s) = setup(body, plan, e, distance.mm(), budget, stop)?.filter(|s| !s.uncut) else {
+    let Some(s) = setup(body, Some(plan), e, distance.mm(), budget, stop)?.filter(|s| !s.uncut)
+    else {
         return Ok(None);
     };
     let [r0, r1] = &s.rims;
@@ -3099,11 +3106,99 @@ pub(crate) fn keep(
     if !foot {
         crate::insert::kept_over_foot(body, plan, asks, (e, &t.nets), budget, cx)?;
     }
-    let res = cx.doc.resolution();
-    let built = region(body, &t, res, budget, cx)?;
-    let Some(def_res) = Resolution::new(res.approx() * 2.0) else {
+    cut_out(body, &t, budget, cx).map(Some)
+}
+
+/// The lone blend of `asks` as wide as the bar it goes round, to the resolution, with a boss's foot on
+/// the bar's axis as the far edge of the end's flat (row `PF9277`): the ball touching the wall stands
+/// still on the axis, so no plan has a station of it, and none is needed to read that it keeps the
+/// foot ([`touch`]).  `None` where the blend is no such one.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn still(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Still>, InsertError> {
+    let [ask] = asks else { return Ok(None) };
+    let &[edge] = ask.edges.as_slice() else {
         return Ok(None);
     };
+    let cut = match (&ask.size, ask.section) {
+        (crate::Size::Radius(r), Section::Circle) => Cut::Ball(r.mm()),
+        _ => return Ok(None),
+    };
+    let zone = body.resolution().zone().mm();
+    let as_wide = match body.edge(edge).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        }) => (c.radius().mm() - cut.scale()).abs() <= zone,
+        _ => false,
+    };
+    if !as_wide || opts.edge_overflow != EdgeOverflow::KeepEdges || opts.wall_foot != WallFoot::Stop
+    {
+        return Ok(None);
+    }
+    budget.charge(1)?;
+    if crate::plan::character(body, edge, cut.scale(), budget, stop).map_err(InsertError::Plan)?
+        != crate::plan::Character::Sharp(Bend::Convex)
+    {
+        return Ok(None);
+    }
+    Ok(match touch(body, None, edge, cut, false, budget, stop)? {
+        Some(Taken::Kept(touch)) => Some(Still(touch)),
+        _ => None,
+    })
+}
+
+/// A blend that keeps a foot with its ball standing still ([`still`]).
+pub(crate) struct Still(Box<Touch>);
+
+impl Still {
+    /// The pick, as it keeps its foot.
+    pub(crate) fn pick(&self) -> KeptPick {
+        KeptPick::of(&self.0)
+    }
+
+    /// The blend, built.
+    ///
+    /// # Errors
+    ///
+    /// As [`keep`]'s.
+    pub(crate) fn built(
+        &self,
+        body: &Brep,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Kept, InsertError> {
+        cut_out(body, &self.0, budget, cx)
+    }
+}
+
+/// `body` less the region of the blend `t`, which keeps a far edge.
+///
+/// # Errors
+///
+/// As [`keep`]'s.
+fn cut_out(
+    body: &Brep,
+    t: &Touch,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Kept, InsertError> {
+    let (e, r) = (t.edge, t.r);
+    let res = cx.doc.resolution();
+    let unmade = || InsertError::KeptEdge {
+        chain: 0,
+        cause: CreaseError::NoRound,
+    };
+    let built = region(body, t, res, budget, cx)?;
+    let def_res = Resolution::new(res.approx() * 2.0).ok_or_else(unmade)?;
     let (done, changes, rounds, round) = built;
     // what the Boolean states of the edges it made is of the planes the faces were read as
     let done = if t.carried > 0.0 {
@@ -3122,14 +3217,10 @@ pub(crate) fn keep(
     {
         return Err(refused);
     }
-    let unmade = || InsertError::KeptEdge {
-        chain: 0,
-        cause: CreaseError::NoRound,
-    };
     let blend = if t.chord {
-        MadeBlend::Rolled(chord_blend(body, &t, def_res).ok_or_else(unmade)?)
+        MadeBlend::Rolled(chord_blend(body, t, def_res).ok_or_else(unmade)?)
     } else {
-        let (support, _) = crate::on_edge::kept_support(&t, def_res).ok_or_else(unmade)?;
+        let (support, _) = crate::on_edge::kept_support(t, def_res).ok_or_else(unmade)?;
         let Some(EdgeShape::Curve { curve, .. }) = body.edge(t.far).map(scx_brep::Edge::shape)
         else {
             return Err(unmade());
@@ -3169,7 +3260,7 @@ pub(crate) fn keep(
             },
         });
     }
-    Ok(Some((done, changes, made, Vec::new())))
+    Ok((done, changes, made, Vec::new()))
 }
 
 /// The definition of a chamfer kept at a face's far edge (row `PF7858`): the chamfer of two
@@ -3355,7 +3446,7 @@ pub(crate) fn outward_at(body: &Brep, f: FaceId, (v, p): (VertexId, Point3)) -> 
 #[allow(clippy::too_many_lines)]
 fn setup(
     body: &Brep,
-    plan: &Plan,
+    plan: Option<&Plan>,
     e: EdgeId,
     r: f64,
     budget: &mut Budget,
@@ -3417,7 +3508,7 @@ fn setup(
                 let own = crate::own_plane::of_net(body, *g, vertex.point(), None, inward, held);
                 let on = |own: &OwnPlane| matches!(own, OwnPlane::On { .. });
                 if !own.as_ref().is_some_and(on) {
-                    *ledge = crate::free_cap::ledge_plane(body, plan, v, e);
+                    *ledge = plan.and_then(|plan| crate::free_cap::ledge_plane(body, plan, v, e));
                 }
                 // a net end: the plane its own corners span through the vertex (row PF7782)
                 if ledge.is_none()
@@ -3618,7 +3709,7 @@ fn setup(
 #[allow(clippy::too_many_lines)]
 fn touch(
     body: &Brep,
-    plan: &Plan,
+    plan: Option<&Plan>,
     e: EdgeId,
     cut: Cut,
     promotes: bool,
@@ -3674,7 +3765,12 @@ fn touch(
             let Some(line) = lines.get(kk) else {
                 return Ok(None);
             };
-            (kk, q, outline.centre, line.foot(outline.centre))
+            let (c, f) = (outline.centre, line.foot(outline.centre));
+            let (c, f) = match (spine, cylinder.get(kk)) {
+                (Spine::Turned { .. }, Some(Some(_))) => still_ball(c, f, q, tol).unwrap_or((c, f)),
+                _ => (c, f),
+            };
+            (kk, q, c, f)
         }
         Cut::Chord(chamfer) => {
             let Some((at, sides, _)) = sides_at(lines, c2, [r0, r1], tol) else {
@@ -3722,7 +3818,10 @@ fn touch(
         // band of its apple (the pin asks for a ring torus here and rolls a spindle round past
         // instead, docs/12 `pin-keep-edges-spindle-rolls-past`)
         Spine::Turned { .. } if ball => {
-            if !(c.x > tol) || crate::on_edge::folds(c, f, q, r, tol) {
+            // (a ball whose centre is on the axis turns into itself: a band of a sphere, row PF9277)
+            #[allow(clippy::float_cmp)] // set, not computed ([`still_ball`])
+            let still = c.x == 0.0;
+            if !(still || c.x > tol) || crate::on_edge::folds(c, f, q, r, tol) {
                 return Ok(None);
             }
         }
@@ -3819,6 +3918,10 @@ fn touch(
     if let (Spine::Turned { o, a }, true, None) =
         (spine, closed, cylinder.get(kk).copied().flatten())
     {
+        // (the ball that stands still touches the wall: there is a plan)
+        let Some(plan) = plan else {
+            return Ok(None);
+        };
         contact_stays(
             body,
             plan,
@@ -3923,8 +4026,8 @@ fn touch(
     // build it on leave it unbuilt, and it is not rolled past that rim instead (row PF7157)
     let carried = read + ended;
     if carried > tol {
-        return match plan.overflows() {
-            [overflow] => Err(InsertError::Unrolled {
+        return match plan.map(Plan::overflows) {
+            Some([overflow]) => Err(InsertError::Unrolled {
                 overflow: Box::new(*overflow),
                 why: RollWhy::FarEdge { edge: far },
             }),
@@ -3998,6 +4101,18 @@ fn touch(
     }))
 }
 
+/// The ball of a round as wide as the bar it goes round, to `tol`, kept at the foot `q` of a boss on
+/// the bar's axis (row `PF9277`): its centre `c` is set on the axis and it is the ball that touches the
+/// wall all round, at `f`, and passes through `q`. Its centre and that foot, where `c` is within
+/// `tol` of the axis `x = 0`.
+fn still_ball(c: Point2, f: Point2, q: Point2, tol: f64) -> Option<(Point2, Point2)> {
+    let up = f.x * f.x - q.x * q.x;
+    (c.x.abs() <= tol && q.x > tol && up > 0.0).then(|| {
+        let y = q.y + (c.y - q.y).signum() * up.sqrt();
+        (Point2::new(0.0, y), Point2::new(f.x, y))
+    })
+}
+
 /// How far past the wall the region of a round rolled past by a hair closes, of its radius
 /// (row `PF8630`).
 const HAIR_PAST: f64 = 1e-3;
@@ -4068,7 +4183,7 @@ fn rolled(
         rims,
         // (none about an axis)
         nets: _,
-    }) = setup(body, plan, e, r, budget, stop)?
+    }) = setup(body, Some(plan), e, r, budget, stop)?
     else {
         return Ok(None);
     };
@@ -4084,7 +4199,7 @@ fn rolled(
     // perf: the outline's reading is taken a second time here (the keep route read it first)
     // (an arc has no end cut, so the promotion setting changes nothing there)
     if law == EdgeOverflow::KeepEdges
-        && touch(body, plan, e, Cut::Ball(r), true, budget, stop)?.is_some()
+        && touch(body, Some(plan), e, Cut::Ball(r), true, budget, stop)?.is_some()
     {
         return Ok(None);
     }

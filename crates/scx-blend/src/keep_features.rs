@@ -490,8 +490,19 @@ struct Slopes {
 pub(crate) struct Kept {
     features: Vec<Feature>,
     /// The rims whose ball stands still on the bar's axis inside the foot of a boss that goes round
-    /// the axis: that foot is a far edge the round rolls past ([`goes_round`], row `PF9074`).
-    past: Vec<scx_brep::EdgeId>,
+    /// the axis, with one of the boss's faces: that foot is a far edge the round rolls past
+    /// ([`goes_round`], row `PF9074`), unless it ends there ([`Self::at_feet`]).
+    past: Vec<(scx_brep::EdgeId, FaceId)>,
+}
+
+impl Kept {
+    /// The features left where the round ends at the feet it passes else (row `PF9277`): such a boss
+    /// stays on the body, as under a narrower round. `None` where that is all of them.
+    pub(crate) fn at_feet(mut self) -> Option<Self> {
+        let feet: Vec<FaceId> = self.past.drain(..).map(|(_, f)| f).collect();
+        (self.features).retain(|k| !k.faces.iter().any(|f| feet.contains(f)));
+        (!self.features.is_empty()).then_some(self)
+    }
 }
 
 /// [`Kept`] for `asks` on `body`, `None` where no feature lies whole in a band of an asked
@@ -515,7 +526,7 @@ pub(crate) fn ahead(
     let mut taken: BTreeSet<FaceId> = BTreeSet::new();
     // the edge whose band each feature was found in
     let mut of_edge: Vec<scx_brep::EdgeId> = Vec::new();
-    let mut past: Vec<scx_brep::EdgeId> = Vec::new();
+    let mut past: Vec<(scx_brep::EdgeId, FaceId)> = Vec::new();
     let mut budget = cx.budget();
     for ask in asks {
         for &edge in &ask.edges {
@@ -916,7 +927,7 @@ pub(crate) fn ahead(
                         && feature.column.is_some()
                         && goes_round(&face, at, foot_at, zone, &mut budget, cx)?
                     {
-                        past.push(edge);
+                        past.extend(feature.faces.first().map(|&f| (edge, f)));
                     }
                     features.push(feature);
                     features.extend(bores);
@@ -5575,7 +5586,7 @@ pub(crate) fn blend_kept(
     }
     // asked to keep the far edge, the round rolled past it: the pick is named
     if opts.edge_overflow == crate::EdgeOverflow::KeepEdges {
-        for &e in &kept.past {
+        for &(e, _) in &kept.past {
             cx.scratch.note_warning(crate::insert::rolled_past(e));
         }
     }
