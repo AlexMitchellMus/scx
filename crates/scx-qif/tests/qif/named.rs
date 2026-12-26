@@ -337,6 +337,8 @@ fn limits_are_compared_before_the_size_is_taken_off() {
     for (value, of_size, lower, upper) in [
         ("8", true, "0.10000000000000002", "0.1"),
         ("8", false, "0.10000000000000002", "0.1"),
+        // One double, and still the wrong way round.
+        ("8", false, "0.10000000000000001", "0.1"),
         ("8", true, "7", "6"),
         ("8", false, "7", "6"),
         // No deviation from the size that is a number.
@@ -353,6 +355,7 @@ fn limits_are_compared_before_the_size_is_taken_off() {
         (true, "7.5", "8.25", [-0.5, 0.25]),
         (false, "-0.5", "0.25", [-0.5, 0.25]),
         (false, "0.25", "0.25", [0.25, 0.25]),
+        (false, "0.1", "0.10000000000000001", [0.1, 0.1]),
     ] {
         let m = read_with("8", of_size, lower, upper);
         assert_eq!(m.skipped, []);

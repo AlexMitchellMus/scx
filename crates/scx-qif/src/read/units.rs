@@ -102,6 +102,12 @@ pub(crate) struct Factor {
 }
 
 impl Factor {
+    /// Of a number without a unit.
+    pub const ONE: Self = Self {
+        by: 1.0,
+        same: true,
+    };
+
     /// A factor the caller gives, which is what it is.
     fn given(by: f64) -> Self {
         Self {
@@ -338,6 +344,36 @@ fn decimal(text: &str) -> Option<(String, i64)> {
     let last = power.parse::<i64>().ok()?;
     let last = last.checked_sub(i64::try_from(part.len()).ok()?)?;
     Some((all.trim_start_matches('0').to_owned(), last))
+}
+
+/// Two numbers as whole ones of the same power of ten, which is the third; `None` for more
+/// digits than fit.
+fn aligned(a: &str, b: &str) -> Option<(i128, i128, i64)> {
+    let whole = |text: &str| {
+        let (digits, last) = decimal(text)?;
+        let digits = if is_zero(text) { "0" } else { &digits };
+        Some((digits.parse::<i128>().ok()?, last))
+    };
+    let ((a, i), (b, k)) = (whole(a)?, whole(b)?);
+    let last = i.min(k);
+    let up = |x: i128, from: i64| {
+        let more = u32::try_from(from.checked_sub(last)?).ok()?;
+        x.checked_mul(10i128.checked_pow(more)?)
+    };
+    Some((up(a, i)?, up(b, k)?, last))
+}
+
+/// The number `a` less the number `b`, as they are written: rounded once, however many digits
+/// the two have in common. `None` for more digits than fit.
+pub(crate) fn difference(a: &str, b: &str, factor: Factor) -> Option<f64> {
+    let (a, b, last) = aligned(a, b)?;
+    let less: f64 = format!("{}e{last}", a.checked_sub(b)?).parse().ok()?;
+    Some(less * factor.by)
+}
+
+/// How the numbers `a` and `b` compare as they are written; `None` for more digits than fit.
+pub(crate) fn order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    aligned(a, b).map(|(a, b, _)| a.cmp(&b))
 }
 
 /// Half a unit of the last digit of the number `text`, in mm or radians: how far the number it

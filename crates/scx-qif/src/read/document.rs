@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 
+use scx_num::interval::Ivl;
 use scx_step::{BuildError, SkipReason, StepError};
 
+use super::agree::known;
 use super::tree::{At, Work, id};
-use super::units::{Units, exact, half_unit, scaled};
+use super::units::{Factor, Units, difference, exact, half_unit, scaled};
 use crate::uuid::Uuid;
 
 /// Why something in a document is not read.
@@ -205,13 +207,23 @@ impl<'t, 'a> Document<'t, 'a> {
         self.each(e, exact)
     }
 
-    /// The angles of the geometry that `e` lists, in radians, each with half a unit of its last digit.
-    pub fn angles_written(&mut self, e: At<'t, 'a>) -> R<Vec<(f64, f64)>> {
+    /// The two angles `e` lists, in radians, and the second less the first, which is taken as
+    /// they are written: two that have most of their digits in common are not rounded first. The
+    /// last is half a unit of the finest digit of either.
+    pub fn sweep(&mut self, e: At<'t, 'a>) -> R<([f64; 2], Ivl, f64)> {
         let factor = self
             .units
             .angle(e.given("angularUnit"))
             .ok_or(Unread::Unit)?;
-        self.each(e, |t| Some((scaled(t, factor)?, half_unit(t, factor)?)))
+        self.spend(2)?;
+        let mut all = e.text().split_ascii_whitespace();
+        let (Some(a), Some(b), None) = (all.next(), all.next(), all.next()) else {
+            return Err(Unread::Number);
+        };
+        let read = |t: &str| Some((scaled(t, factor)?, half_unit(t, factor)?));
+        let ((from, i), (to, k)) = read(a).zip(read(b)).ok_or(Unread::Number)?;
+        let span = difference(b, a, factor).map_or_else(|| known(to) - known(from), known);
+        Ok(([from, to], span, i.min(k)))
     }
 
     /// Half a unit of the last digit of the finest of the lengths `e` lists, mm.
@@ -227,7 +239,7 @@ impl<'t, 'a> Document<'t, 'a> {
         Ok(finest)
     }
 
-    fn each<T>(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<T>) -> R<Vec<T>> {
+    fn each(&mut self, e: At<'t, 'a>, read: impl Fn(&str) -> Option<f64>) -> R<Vec<f64>> {
         let mut out = Vec::new();
         for t in e.text().split_ascii_whitespace() {
             out.push(read(t).ok_or(Unread::Number)?);
@@ -293,16 +305,16 @@ pub(super) fn dot(a: V3, b: V3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
-/// Whether two unit vectors are square to each other but for rounding.
-pub(super) fn square(a: V3, b: V3) -> bool {
-    dot(a, b).abs() <= 1e-9
-}
-
-/// Whether two unit vectors run along one line, either way, as nearly as the writer takes two
-/// directions for one. By their cross product: the cosine of a small angle does not tell it.
-pub(super) fn along(a: V3, b: V3) -> bool {
-    let c = cross(a, b);
-    dot(c, c).sqrt() <= 1e-6
+/// How far the direction `e` states may be from the one it was rounded from, by the digits
+/// written: the sine of the angle.
+pub(super) fn direction_digits(e: At<'_, '_>) -> R<f64> {
+    let v = triple(e, exact)?;
+    let mut finest = f64::INFINITY;
+    for t in e.text().split_ascii_whitespace() {
+        finest = finest.min(half_unit(t, Factor::ONE).ok_or(Unread::Number)?);
+    }
+    // Each of three may be off by it.
+    Ok((3.0 / dot(v, v)).sqrt() * finest)
 }
 
 fn triple(e: At<'_, '_>, read: impl Fn(&str) -> Option<f64>) -> R<V3> {

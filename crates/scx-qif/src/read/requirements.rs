@@ -7,6 +7,7 @@
 //! record is read without it. One that would make the record another requirement
 //! ([`ANOTHER`]) is not read past: then the record is named.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::Entity;
@@ -19,10 +20,11 @@ use scx_step::pmi::{
 };
 use scx_surface::Surface;
 
-use super::covers::{self, Fit, circle, line};
+use super::agree::{self, Fit, I3, between, judge, known, size, square, unit_known};
+use super::covers::{self, circle, line};
 use super::document::{
-    Document, R, Unread, V3, along, boolean, cross, direction, dot, identifier, may, moved, need,
-    reference, square, unit,
+    Document, R, Unread, V3, boolean, cross, direction, identifier, may, moved, need, reference,
+    unit,
 };
 use super::model::{Model, ModelBody, persistent};
 use super::tree::{At, Wrong};
@@ -616,7 +618,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         }
         if mode == "ONEDIMENSIONAL" {
             let stated = direction(need(n, "AnalysisVector")?)?;
-            if self.apart(from, to).is_some_and(|own| along(own, stated)) {
+            let stated = unit_known(stated);
+            if self
+                .apart(from, to)
+                .is_some_and(|own| agree::along(own, stated))
+            {
                 return Ok(());
             }
         }
@@ -624,13 +630,13 @@ impl<'t, 'a> Work<'_, 't, 'a> {
     }
 
     /// The direction in which `from` and `to` are apart, where their shapes have one.
-    fn apart(&self, from: &[On], to: &[On]) -> Option<V3> {
+    fn apart(&self, from: &[On], to: &[On]) -> Option<I3> {
         enum End {
-            Plane(V3),
-            Axis(V3, V3),
+            Plane(I3),
+            Axis(V3, I3),
             Other,
         }
-        let vec = |v: UnitVec3| [v.x, v.y, v.z];
+        let vec = |v: UnitVec3| unit_known([v.x, v.y, v.z]);
         let end = |on: &[On]| {
             // Several may be apart in several directions.
             let [on] = on else {
@@ -650,19 +656,23 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             })
         };
         match (end(from)?, end(to)?) {
-            (End::Plane(a), End::Plane(b)) => along(a, b).then_some(a),
+            (End::Plane(a), End::Plane(b)) => agree::along(a, b).then_some(a),
             (End::Plane(a), _) | (_, End::Plane(a)) => Some(a),
-            (End::Axis(p, a), End::Axis(q, b)) if along(a, b) => {
-                let d = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
-                unit(moved(d, a, -dot(d, a)))
+            (End::Axis(p, a), End::Axis(q, b)) if agree::along(a, b) => {
+                // Two axes nearer than their places are known have no direction between them.
+                let d = between(q, p);
+                let along = agree::dot(d, a) * (-1.0).into();
+                let across = agree::moved(d, a, along);
+                let apart = size(across);
+                (apart.lo > 0.0).then(|| across.map(|x| x / apart))
             }
             _ => None,
         }
     }
 
     /// The normal that all of `on` have, if they are planes.
-    fn parallel(&self, on: &[On]) -> Option<V3> {
-        let mut normal: Option<V3> = None;
+    fn parallel(&self, on: &[On]) -> Option<I3> {
+        let mut normal: Option<I3> = None;
         for on in on {
             let (Item::Face(f) | Item::Centre(f)) = on.item else {
                 return None;
@@ -671,8 +681,8 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 return None;
             };
             let z = p.frame().z();
-            let z = [z.x, z.y, z.z];
-            if !along(*normal.get_or_insert(z), z) {
+            let z = unit_known([z.x, z.y, z.z]);
+            if !agree::along(*normal.get_or_insert(z), z) {
                 return None;
             }
         }
@@ -780,12 +790,24 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 ],
             );
             // One side alone, or a tolerance stated elsewhere, is no pair of deviations.
-            let upper = self.value(need(t, "MaxValue")?, quantity)?;
-            let lower = self.value(need(t, "MinValue")?, quantity)?;
+            let (max, min) = (need(t, "MaxValue")?, need(t, "MinValue")?);
+            let (upper, lower) = (self.value(max, quantity)?, self.value(min, quantity)?);
             let of_size = boolean(need(t, "DefinedAsLimit")?.text())?;
             // As they are stated: less the size, two that differ may round to the same.
-            if lower > upper {
+            let unit = |e: At<'t, 'a>| match quantity {
+                Quantity::Length => e.given("linearUnit"),
+                Quantity::Angle => e.given("angularUnit"),
+            };
+            let written = (unit(max) == unit(min))
+                .then(|| super::units::order(max.text(), min.text()))
+                .flatten();
+            let less = known(upper) - known(lower);
+            if written.map_or(less.hi < 0.0, Ordering::is_lt) {
                 return Err(Unread::Number);
+            }
+            // In two units, by less than their conversion rounds.
+            if written.is_none() && less.lo < 0.0 && (upper, lower) != (0.0, 0.0) {
+                self.name(n, "Tolerance", Unread::Undecided("Tolerance"));
             }
             let from = if of_size { value } else { 0.0 };
             let (upper, lower) = (upper - from, lower - from);
@@ -1136,7 +1158,9 @@ impl<'t, 'a> Work<'_, 't, 'a> {
         // Another normal than the plane's it lies on is another target.
         let on_plane = |n: V3| -> R<V3> {
             match feature.map(|f| may(f, "Normal")).transpose()?.flatten() {
-                Some(own) if !along(direction(own)?, n) => Err(Unread::Undecided("Normal")),
+                Some(own) if !agree::along(unit_known(direction(own)?), unit_known(n)) => {
+                    Err(Unread::Undecided("Normal"))
+                }
                 _ => Ok(n),
             }
         };
@@ -1158,8 +1182,11 @@ impl<'t, 'a> Work<'_, 't, 'a> {
                 // The place of a target is a frame, whose length direction is across its normal:
                 // a line that is not would be turned into it at its old length.
                 let n = normal()?;
-                if !square(n, x) {
-                    return Err(Unread::Undecided("Line"));
+                let across = agree::dot(unit_known(n), between(b, a));
+                match judge(across, 1e-9 * length, 0.0) {
+                    Fit::Same => {}
+                    Fit::Open => self.d.note(z, "Line", Unread::Undecided("Line")),
+                    Fit::Not => return Err(Unread::Undecided("Line")),
                 }
                 (TargetShape::Line { length }, middle, n, Some(x))
             }
@@ -1228,7 +1255,7 @@ impl<'t, 'a> Work<'_, 't, 'a> {
             let zone = body.resolution().zone().mm();
             on.push((body.edge(id).ok_or(Unread::NoItems)?, zone));
         }
-        if covers::fit(self.d, z, &on)? == Fit::Digits {
+        if covers::fit(self.d, z, &on)? == Fit::Open {
             let name = if z.name() == "FeatureZoneCurveLine" {
                 "Line"
             } else {

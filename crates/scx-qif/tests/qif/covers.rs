@@ -202,6 +202,82 @@ fn a_targets_line_over_several_edges_is_all_of_them() {
     assert_eq!(target(&t), not);
 }
 
+/// How far away a body stands along one axis is no reason to take a line or circle for another
+/// along the others.
+#[test]
+fn a_target_far_away_is_held_to_the_same_accuracy() {
+    let far = 536_870_912.0;
+    for h in [0.0, 1000.0, far] {
+        let body = block([0.0, 0.0, h], [10.0; 3]);
+        let own = edges(&body, |p| p[1].abs() < 1e-9 && p[2] == h);
+        let (text, _) = on_edge(&body, own[0]);
+        let with = |y: f64| target(&swap(&text, LINE, "Line", &line([0.0, y, h], [10.0, y, h])));
+        assert_eq!(target(&text), Ok(1), "{h}");
+        assert_eq!(with(0.0), Ok(1), "{h}");
+        assert_eq!(with(0.000015), Ok(1), "{h}");
+        assert_eq!(with(0.000025), Err(vec![Unread::Undecided("Line")]), "{h}");
+
+        let pin = cylinder(
+            &frame([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            5.0,
+            10.0,
+        );
+        let rim = edges(&pin, |p| p[2] == h);
+        let (text, _) = on_edge(&pin, rim[0]);
+        let with = |y: f64, diameter: f64| {
+            let c = circle([0.0, y, h], diameter, [0.0, 0.0, 1.0]);
+            target(&swap(&text, CIRCLE, "Circle", &c))
+        };
+        let not = Err(vec![Unread::Undecided("Circle")]);
+        assert_eq!(target(&text), Ok(1), "{h}");
+        assert_eq!(with(0.0, 10.0), Ok(1), "{h}");
+        assert_eq!(with(0.000015, 10.0), Ok(1), "{h}");
+        assert_eq!(with(0.000025, 10.0), not, "{h}");
+        assert_eq!(with(0.0, 10.0000501), not, "{h}");
+        // Each alone would do.
+        assert_eq!(with(0.000015, 10.00003), not, "{h}");
+    }
+}
+
+/// How far a spline is from the chord of its ends, and that from the stated line, have one
+/// allowance together.
+#[test]
+fn a_spline_and_its_chord_have_one_allowance() {
+    let body = block([0.0; 3], [10.0; 3]);
+    let own = edges(&body, |p| p[1].abs() < 1e-9 && p[2].abs() < 1e-9);
+    let (text, number) = on_edge(&body, own[0]);
+    let root = Node::read(&text);
+    let edge = root
+        .named("Edge")
+        .into_iter()
+        .find(|e| e.id() == number(own[0]))
+        .unwrap();
+    let curve = edge.at("Curve").ids()[0];
+    let start = text.find(&format!("<Segment13 id=\"{curve}\"")).unwrap();
+    let end = start + text[start..].find("</Segment13>").unwrap() + "</Segment13>".len();
+    let with = |bow: f64, y: f64| {
+        let spline = format!(
+            "<Nurbs13 id=\"{curve}\"><Nurbs13Core><Order>3</Order>\
+             <Knots n=\"6\">0 0 0 1 1 1</Knots><CPs n=\"3\">0 0 0 5 {bow} 0 10 0 0</CPs>\
+             </Nurbs13Core></Nurbs13>"
+        );
+        let t = format!("{}{spline}{}", &text[..start], &text[end..]);
+        target(&swap(
+            &t,
+            LINE,
+            "Line",
+            &line([0.0, y, 0.0], [10.0, y, 0.0]),
+        ))
+    };
+    let not = Err(vec![Unread::Undecided("Line")]);
+    assert_eq!(with(0.0, 0.0), Ok(1));
+    assert_eq!(with(0.000015, 0.0), Ok(1));
+    assert_eq!(with(0.0, 0.000015), Ok(1));
+    assert_eq!(with(0.000015, -0.000015), not);
+    // Written finely enough to tell.
+    assert_eq!(with(0.000025, 0.0000001), not);
+}
+
 /// A chord is not its arc, and a circle is all of the arcs listed: not one of them, nor an
 /// ellipse through two of its points.
 #[test]
@@ -300,6 +376,8 @@ fn a_ball_without_loops_is_all_of_its_sphere() {
             vec![
                 (S, N, T, Whole),
                 (S, N, "1 7.283185307179586", Whole),
+                (S, N, "536870912 536870918.283185307", Whole),
+                (S, N, "4503599627370496 4503599627370497", Not),
                 (S, N, "-3.141592653589793 3.141592653589793", Whole),
                 ("-1.5707963", "1.5707963", "0 6.2831853", Whole),
                 ("-1.57", "1.57", T, Named),
@@ -326,6 +404,25 @@ fn a_ball_without_loops_is_all_of_its_sphere() {
                 (S, "3", T, Not),
                 (S, N, "0 6.2831850", Not),
                 (S, N, "0 6.2831844", Not),
+                // The same from far away, where doubles lose it; and a whole turn there.
+                (S, N, "536870912 536870918.2831844", Not),
+                (S, N, "4503599627370496 4503599627370497", Not),
+                (S, N, "536870912 536870918.283185307", Named),
+                (S, N, "536870912 536870918.28318530717958648", Whole),
+                (
+                    S,
+                    N,
+                    "4503599627370496 4503599627370502.28318530717958648",
+                    Whole,
+                ),
+                // More digits than are taken off exactly.
+                (S, N, "0 6.28318530717958647692528676655900576839433", Whole),
+                (
+                    S,
+                    N,
+                    "4503599627370496 4503599627370497.0000000000000000000000001",
+                    Not,
+                ),
                 (S, N, "0 6.2831862", Not),
                 (S, N, "0 7", Not),
             ],

@@ -5,34 +5,27 @@
 //! lost unless they are the same: of the same kind, in the same place, and all of it once, whether
 //! one edge has it or several one after another.
 //!
-//! Two places are the same if they are no farther apart than the accuracies of the edge and the
-//! vertices compared, each the body's resolution where the body has no larger one on record, and
-//! the rounding of the doubles. What the document allows elsewhere has no part in it. A number
-//! written to few digits may be off by more: that is told apart ([`Fit::Digits`]), and the caller
-//! names it.
+//! Each edge and vertex has the accuracy it has on record as its allowance, the body's resolution
+//! where that is no smaller; what the document allows elsewhere has no part in it, nor has how
+//! well a difference is known (`agree`).
 
 use std::f64::consts::TAU;
 
 use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
 use scx_num::cert::Recorded;
-use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::{Ivl, round_down};
 use scx_num::vector3d::Point3;
 
-use super::document::{Document, R, Unread, V3, cross, direction, dot, moved, need, unit};
+use super::agree::{Fit, between, cross, dot, judge, known, size, unit_known, within};
+use super::document::{
+    Document, R, Unread, V3, cross as flat_cross, direction, direction_digits, dot as flat_dot,
+    moved as flat_moved, need, unit,
+};
 use super::model::MAX_ACCURACY;
 use super::tree::At;
-
-/// How well two statements of one thing agree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Fit {
-    /// To the accuracy of what is compared.
-    Same,
-    /// Only to the digits that are written.
-    Digits,
-}
 
 /// An edge and its body's resolution, mm.
 pub(super) type On<'a> = (Edge<'a>, f64);
@@ -57,184 +50,222 @@ pub(super) fn circle<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>) -> R<(V3, f64,
 }
 
 /// Whether the line or circle of the curve zone `z` is all of `edges`, each of them there once,
-/// and nothing else.
+/// and nothing else: [`Fit::Same`], or [`Fit::Open`] where the document does not settle it.
 ///
 /// # Errors
 ///
 /// [`Unread::Undecided`] with the element that is another line or circle than the edges.
 pub(super) fn fit<'t, 'a>(d: &Document<'t, 'a>, z: At<'t, 'a>, edges: &[On<'_>]) -> R<Fit> {
-    let (name, places, shape) = match z.name() {
+    let (name, found) = match z.name() {
         "FeatureZoneCurveLine" => {
-            let [a, b] = line(d, z)?;
-            let ab = minus(b, a);
-            let along = unit(ab).ok_or(Unread::Degenerate)?;
-            let shape = Shape::Line {
-                from: a,
-                along,
-                length: dot(ab, along),
-            };
-            ("Line", ["StartPoint", "EndPoint"], shape)
+            let e = need(z, "Line")?;
+            let digits = finest(d, e, ["StartPoint", "EndPoint"])?;
+            ("Line", on_line(line(d, z)?, digits, edges))
         }
         "FeatureZoneCurveCircular" => {
+            let e = need(z, "Circle")?;
+            let digits = finest(d, e, ["CenterPoint", "Diameter"])?;
             let (centre, diameter, normal) = circle(d, z)?;
-            let shape = Shape::Circle {
+            let radius = 0.5 * diameter;
+            let turned = radius * direction_digits(need(e, "Normal")?)?;
+            let round = Round {
                 centre,
-                radius: 0.5 * diameter,
+                radius,
                 normal,
             };
-            ("Circle", ["CenterPoint", "Diameter"], shape)
+            ("Circle", round.on([digits, turned], edges))
         }
         _ => return Err(Unread::kind_of(z)),
     };
-    if shape.is(edges, 0.0) {
-        return Ok(Fit::Same);
+    match found {
+        Some(fit) if fit < Fit::Not => Ok(fit),
+        _ => Err(Unread::Undecided(name)),
     }
-    // The document's numbers are as fine as the finest of them: `40` beside `40.04` is no number
-    // of two digits. Three coordinates may each be off.
-    let e = need(z, name)?;
-    let mut finest = f64::INFINITY;
-    for p in places {
-        finest = finest.min(d.half_unit(need(e, p)?)?);
-    }
-    if shape.is(edges, (3.0 * finest).min(MAX_ACCURACY)) {
-        return Ok(Fit::Digits);
-    }
-    Err(Unread::Undecided(name))
 }
 
-fn minus(a: V3, b: V3) -> V3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+/// How far a place may be from the one it was rounded from, mm: its numbers are as fine as the
+/// finest of them, for `40` beside `40.04` is no number of two digits. Three may each be off.
+fn finest<'t, 'a>(d: &Document<'t, 'a>, e: At<'t, 'a>, places: [&'static str; 2]) -> R<f64> {
+    let [a, b] = places;
+    Ok(3.0 * d.half_unit(need(e, a)?)?.min(d.half_unit(need(e, b)?)?))
 }
 
-fn size(v: V3) -> f64 {
-    dot(v, v).sqrt()
+/// The greater of two numbers.
+fn greater(a: Ivl, b: Ivl) -> Ivl {
+    Ivl::new(a.lo.max(b.lo), a.hi.max(b.hi))
+}
+
+fn magnitude(x: Ivl) -> Ivl {
+    Ivl::new(x.mig(), x.mag())
 }
 
 const fn place(p: Point3) -> V3 {
     [p.x, p.y, p.z]
 }
 
-/// What a zone states, mm.
-enum Shape {
-    Line { from: V3, along: V3, length: f64 },
-    Circle { centre: V3, radius: f64, normal: V3 },
-}
-
-/// The part of a line or circle that an edge is: where it starts and ends along it, and how far
-/// off those may be, mm.
+/// The part of a line or circle that an edge is: where along it that starts and ends, mm, and
+/// how far each of the two may be off.
 struct Span {
-    from: f64,
-    to: f64,
-    slack: f64,
+    from: Ivl,
+    to: Ivl,
+    allowed: f64,
 }
 
-impl Shape {
-    /// Whether `edges` are all of it, each off by no more than its own accuracy and `more`.
-    fn is(&self, edges: &[On<'_>], more: f64) -> bool {
-        let mut spans = Vec::with_capacity(edges.len());
-        // Where round a circle the first edge starts: the others are counted from there.
-        let mut start = None;
-        for (edge, zone) in edges {
-            let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                return false;
-            };
-            let ends = [curve.point(interval.min()), curve.point(interval.max())].map(place);
-            let slack = accuracy(edge.accuracy(), *zone)
-                + accuracy(edge.start().accuracy(), *zone)
-                    .max(accuracy(edge.end().accuracy(), *zone))
-                + self.rounding(ends)
-                + more;
-            match self.span(curve, *interval, ends, [slack, more], &mut start) {
-                Some(s) => spans.push(s),
-                None => return false,
-            }
-        }
-        spans.sort_by(|a, b| a.from.total_cmp(&b.from));
-        let whole = match self {
-            Self::Line { length, .. } => *length,
-            Self::Circle { radius, .. } => TAU * radius,
-        };
-        // Each starts where the one before it ends, from the start to the end.
-        let (mut at, mut slack) = (0.0, more);
-        for s in &spans {
-            if (s.from - at).abs() > s.slack + slack {
-                return false;
-            }
-            (at, slack) = (s.to, s.slack);
-        }
-        !spans.is_empty() && (whole - at).abs() <= slack + more
-    }
+/// Whether each of `spans`, which are sorted, starts where the one before it ends. Two edges
+/// meet at a vertex that each may be off from.
+fn in_a_row(spans: &[Span]) -> Fit {
+    let pairs = spans.iter().zip(spans.iter().skip(1));
+    pairs
+        .map(|(a, b)| judge(b.from - a.to, a.allowed + b.allowed, 0.0))
+        .max()
+        .unwrap_or(Fit::Same)
+}
 
-    /// What the roundings of the places compared, and of their differences, come to at most.
-    fn rounding(&self, ends: [V3; 2]) -> f64 {
-        let own = match self {
-            Self::Line { from, length, .. } => size(*from) + length,
-            Self::Circle { centre, radius, .. } => size(*centre) + TAU * radius,
-        };
-        16.0 * f64::EPSILON * (own + size(ends[0]) + size(ends[1]))
-    }
+/// What the edge on the body of the resolution `zone` may be off by, mm: its curve from what it
+/// stands for, and a vertex from its curve.
+fn allowance(edge: Edge<'_>, zone: f64) -> f64 {
+    let own = |r| accuracy(r, zone);
+    own(edge.accuracy()) + own(edge.start().accuracy()).max(own(edge.end().accuracy()))
+}
 
-    /// The part of it that `curve` is over `interval`, whose ends are `ends`; `None` where it is
-    /// farther from it than `slack` anywhere, of which `more` is for the digits of places, or of a
-    /// kind that does not tell.
-    fn span(
-        &self,
-        curve: &Curve,
-        interval: Extent1d,
-        ends: [V3; 2],
-        [slack, more]: [f64; 2],
-        start: &mut Option<V3>,
-    ) -> Option<Span> {
-        match self {
-            Self::Line { from, along, .. } => {
-                // A spline is as straight as its control points; an arc is not, whatever its ends.
-                curve.line_within(interval, slack)?;
-                let mut at = [0.0; 2];
-                for (at, p) in at.iter_mut().zip(ends) {
-                    let v = minus(p, *from);
-                    *at = dot(v, *along);
-                    if size(moved(v, *along, -*at)) > slack {
+/// How the line from `a` to `b`, whose places may be `digits` off by what is written, is all of
+/// `edges`; `None` where one of them is no line.
+fn on_line([a, b]: [V3; 2], digits: f64, edges: &[On<'_>]) -> Option<Fit> {
+    let ab = between(b, a);
+    let length = size(ab);
+    let along = |p: V3| dot(between(p, a), ab) / length;
+    // How far a place is from the whole line.
+    let off = |p: V3| size(cross(between(p, a), ab)) / length;
+    let mut fit = Fit::Same;
+    let mut spans = Vec::with_capacity(edges.len());
+    // The places at either end so far, by where along the line they are.
+    let mut first: Option<(Ivl, V3, f64)> = None;
+    let mut last: Option<(Ivl, V3, f64)> = None;
+    for (edge, zone) in edges {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let allowed = allowance(*edge, *zone);
+        let ends = [edge.start().point(), edge.end().point()].map(place);
+        let mut far = greater(off(ends[0]), off(ends[1]));
+        match curve {
+            Curve::Line(_) => {}
+            // A spline is as straight as its control points, which lie about the chord of its
+            // ends: how far it is from that and that from the line have one allowance together.
+            Curve::Nurbs(_) => {
+                for t in [interval.min(), interval.max()] {
+                    far = greater(far, off(place(curve.point(t))));
+                }
+                let straight = |by: f64| by >= 0.0 && curve.line_within(*interval, by).is_some();
+                if !straight(round_down(allowed - far.hi)) {
+                    let open = allowed + digits - far.lo.max(0.0);
+                    if !straight(open.min(MAX_ACCURACY - far.hi)) {
                         return None;
                     }
+                    fit = fit.max(Fit::Open);
                 }
-                Some(Span {
-                    from: at[0].min(at[1]),
-                    to: at[0].max(at[1]),
-                    slack,
-                })
             }
-            Self::Circle {
-                centre,
-                radius,
-                normal,
-            } => {
-                // Nothing here proves a spline a circle: it is named.
-                let Curve::Circle(c) = curve else { return None };
-                let z = c.frame().z();
-                let z = [z.x, z.y, z.z];
-                // How few digits a place has says nothing of the direction.
-                let tilt = radius * size(cross(z, *normal));
-                let off = size(minus(place(c.frame().origin()), *centre))
-                    + (c.radius().mm() - radius).abs();
-                if tilt > slack - more || tilt + off > slack {
-                    return None;
-                }
-                let forward = (dot(z, *normal) > 0.0) == (c.sense() == Sense::Forward);
-                let first = minus(if forward { ends[0] } else { ends[1] }, *centre);
-                let from = if let Some(x) = *start {
-                    let y = cross(*normal, x);
-                    fmath::atan2(dot(first, y), dot(first, x)).rem_euclid(TAU)
-                } else {
-                    *start = Some(unit(moved(first, *normal, -dot(first, *normal)))?);
-                    0.0
-                };
-                Some(Span {
-                    from: from * radius,
-                    to: (from + interval.length()) * radius,
-                    slack,
-                })
-            }
+            // An arc is no line, whatever its ends.
+            _ => return None,
         }
+        fit = fit.max(judge(far, allowed, digits));
+        let mut at = ends.map(|p| (along(p), p, allowed));
+        if at[0].0.mid() > at[1].0.mid() {
+            at.reverse();
+        }
+        if first.is_none_or(|f| at[0].0.mid() < f.0.mid()) {
+            first = Some(at[0]);
+        }
+        if last.is_none_or(|l| at[1].0.mid() > l.0.mid()) {
+            last = Some(at[1]);
+        }
+        spans.push(Span {
+            from: at[0].0,
+            to: at[1].0,
+            allowed,
+        });
+    }
+    spans.sort_by(|a, b| a.from.mid().total_cmp(&b.from.mid()));
+    for (end, own) in [(first?, a), (last?, b)] {
+        fit = fit.max(judge(size(between(end.1, own)), end.2, digits));
+    }
+    Some(fit.max(in_a_row(&spans)))
+}
+
+/// A circle that is stated, mm.
+struct Round {
+    centre: V3,
+    radius: f64,
+    normal: V3,
+}
+
+impl Round {
+    /// How it is all of `edges`, whose places and normal may each be off by what is written; `None` where
+    /// one of them is no circle. Nothing here proves a spline to be one.
+    fn on(&self, [places, turned]: [f64; 2], edges: &[On<'_>]) -> Option<Fit> {
+        let (radius, normal) = (known(self.radius), unit_known(self.normal));
+        let mut fit = Fit::Same;
+        let mut spans: Vec<Span> = Vec::with_capacity(edges.len());
+        // Where the first edge starts, about the centre: the others are counted from there.
+        let mut start = None;
+        let mut turn = 0.0;
+        let rounding = 16.0 * f64::EPSILON * TAU * self.radius;
+        for (edge, zone) in edges {
+            let EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } = edge.shape()
+            else {
+                return None;
+            };
+            let allowed = allowance(*edge, *zone);
+            let z = c.frame().z();
+            let z = [z.x, z.y, z.z];
+            // No point of the one is farther from the other than the two together. How few digits
+            // a place has says nothing of the normal.
+            let apart = size(between(place(c.frame().origin()), self.centre))
+                + magnitude(known(c.radius().mm()) - radius);
+            let tilt = radius * size(cross(unit_known(z), normal));
+            fit = fit
+                .max(judge(apart, allowed, places))
+                .max(judge(tilt, allowed, turned))
+                .max(judge(apart + tilt, allowed, places + turned));
+            let forward = (flat_dot(z, self.normal) > 0.0) == (c.sense() == Sense::Forward);
+            let first = if forward { edge.start() } else { edge.end() };
+            let first = between(place(first.point()), self.centre);
+            let v = first.map(Ivl::mid);
+            // How far off along the circle the two places at most put it.
+            let wide: f64 = first.iter().map(|x| x.hi - x.lo).sum();
+            let from = if let Some(x) = start {
+                let y = flat_cross(self.normal, x);
+                fmath::atan2(flat_dot(v, y), flat_dot(v, x)).rem_euclid(TAU) * self.radius
+            } else {
+                let flat = flat_dot(v, self.normal);
+                start = Some(unit(flat_moved(v, self.normal, -flat))?);
+                0.0
+            };
+            let from = within(Ivl::from(from), 2.0 * wide + rounding);
+            turn = interval.length();
+            let sweep = within(Ivl::from(turn * self.radius), rounding);
+            spans.push(Span {
+                from,
+                to: from + sweep,
+                allowed,
+            });
+        }
+        spans.sort_by(|a, b| a.from.mid().total_cmp(&b.from.mid()));
+        // The last ends where the first starts, once round. One edge alone meets itself.
+        let (first, last) = (spans.first()?, spans.last()?);
+        let round = Ivl::from(TAU) * Ivl::from(self.radius);
+        let (gap, allowed) = if spans.len() == 1 {
+            (
+                within(Ivl::from(turn * self.radius), rounding) - round,
+                last.allowed,
+            )
+        } else {
+            (last.to - first.from - round, last.allowed + first.allowed)
+        };
+        Some(fit.max(judge(gap, allowed, 0.0)).max(in_a_row(&spans)))
     }
 }
 

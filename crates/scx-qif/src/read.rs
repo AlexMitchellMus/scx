@@ -7,8 +7,10 @@
 //! never believed. Nothing recurses.
 //!
 //! Modules, bottom to top: `error`, `xml`, `tree`, `units`, `results`; `document`,
+//! `agree`,
 //! `geometry`, `covers`, `requirements`, `model`.
 
+mod agree;
 mod covers;
 mod document;
 mod error;

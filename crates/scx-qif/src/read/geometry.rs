@@ -11,9 +11,8 @@ use scx_p21::part42::geom::{
     SurfaceForm, Vector,
 };
 
-use super::document::{
-    Document, R, Unread, V3, cross, direction, flag, may, moved, need, square, unit,
-};
+use super::agree::square;
+use super::document::{Document, R, Unread, V3, cross, direction, flag, may, moved, need, unit};
 use super::tree::At;
 
 /// The highest order of a spline read.
