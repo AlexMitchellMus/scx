@@ -171126,3 +171126,17 @@ of `rib_march::Pair::correct` magnifies the rounding of the two points it subtra
   corner patches' written poles nearly singular; the test for it is kept, ignored.
 - Tests: scx-blend `full_rounds_far.rs` (post, its chamfer, a hole's floor; 12 places; both modes); `sc_d4_blend.rs`, `sc_d4_shell.rs` run.
 - sampled: none. retries: none. slow-downs: none.
+
+## PF9192 as built (12-26): two pieces of a rim parted at its wall's seam are one blend by what they are made from
+
+- **Case:** a rim's arc in two edges, parted where its wall's seam stands on it, with a chamfer 0.4 along the flat and 0.8 along the wall:
+  a hole in a sphere, a post in a torus, a hole in a cone with the seam at 180 degrees. Two chamfer faces for one; volume, names and check right.
+- **Cause:** each edge reads the chamfer's cone at a station of its own, and `groups::rounds` took the two for one face only where the bound on
+  their gap was within the rounding of the coordinates. Both are roundings: 3.4e-13 mm over 3.2e-13 (cone, 180), 3.8e-13 to 4.0e-13 over 3.3e-13 to
+  3.7e-13 (sphere), 7.4e-13 to 7.9e-13 over 3.0e-13 to 3.7e-13 (torus). On the sphere and the torus the offsets that hold the distances are read
+  once for each edge as well, and differ in the last place. PF9844 moves a cone's angle by 1e-15 or so, and the cone hole with its seam at 100
+  went from 3.79e-13 to 4.76e-13, over its 3.94e-13.
+- **Now:** `groups::one_blend` asks what the two pieces are made from, up front: the same two faces, read as the same surfaces from the same sides, one
+  section, and the same size as it was asked (a chamfer's distances, not the offsets that hold them). No number read at a station takes part. Such
+  pieces are one form; the gap between their readings is still bounded and recorded on the rails (`moved`), and one that a joint may not
+  have (1e-3 of the zone, or the fit tolerance) keeps them two. Any other pair is held to rounding as before. No seam is moved.
