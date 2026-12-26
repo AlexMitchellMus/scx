@@ -1504,6 +1504,35 @@ pub(crate) fn sides_across(
     sides(body, edge, size, budget, stop)
 }
 
+/// Whether the two faces of `edge` fold back onto each other at its middle, the angle between them
+/// under a right one, and their sides are read ([`sides`]): a knife edge, past which neither face
+/// goes on. `false` for faces that run on into each other however slight the crease, and for a smooth
+/// seam. Row `PF9482`: a bore's wall and the side of the box it touches fold back; a groove's hollow
+/// floor and the ramp it runs on into do not, and a ball rolls on over that joint.
+///
+/// # Errors
+///
+/// A spent budget or a stop (an edge that does not read is no knife edge).
+pub(crate) fn folds_back(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let Ok((_, [a, b])) = curve_of(body, edge) else {
+        return Ok(false);
+    };
+    match read(body, edge, 0.5 * (a + b), budget, stop) {
+        Ok(r) => {
+            let [b0, b1] = r.into;
+            Ok(b0.dot(b1) > ROUNDING && decide_sides(body, edge, &r, size).is_ok())
+        }
+        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(e),
+        Err(_) => Ok(false),
+    }
+}
+
 /// The parts [`sides_along`] reads an edge in: 17 readings, both ends and 15 between.
 const ALONG: u32 = 16;
 

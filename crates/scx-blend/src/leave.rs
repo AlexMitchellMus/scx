@@ -1556,8 +1556,10 @@ impl<'l> Leaver<'_, 'l> {
     /// face ends at the edge all the same: the rail leaves it where its foot crosses the edge's
     /// fence ([`fence::fence`]), which holds whatever the angle there. A flat net across and an
     /// extrusion's net as support are read as the plane and the cylinder are. As a NURBS face's
-    /// undecided crossing is read ([`Leaver::undecided`]), and like it not taken as smooth: a
-    /// smooth seam is left to the pass that reads seams. A fence the rail only grazes leaves the
+    /// undecided crossing is read ([`Leaver::undecided`]), and like it not taken as smooth. Only an
+    /// edge whose faces fold back onto each other is read ([`crate::chain::folds_back`]): where they
+    /// run on into each other, a smooth seam or a slight crease, the ball rolls on past the edge, and
+    /// it is left to the passes that read such edges. A fence the rail only grazes leaves the
     /// others' order open, so nothing is kept then and the leave stays as the forms left it.
     // perf: PF9482: only where no analytic face across is crossed: per edge of the face with a
     // fence, the faces' sides at its middle and the fence's sign at the bracket's ends
@@ -1590,10 +1592,10 @@ impl<'l> Leaver<'_, 'l> {
             };
             let scale = self.station(bracket[0], budget)?.offsets();
             let scale = scale[0].abs().max(scale[1].abs());
-            match crate::sides(self.body, c.edge, scale, budget, stop) {
-                Ok(_) => {}
-                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                Err(_) => continue,
+            // where the faces run on into each other the ball rolls on over the edge: the rail's end
+            // is no touch there, and a round ended at it is cut short
+            if !crate::chain::folds_back(self.body, c.edge, scale, budget, stop)? {
+                continue;
             }
             let gauge = [(k, Gauge::Form(&form))];
             match self.by_forms(candidates, &gauge, bracket, end, &mut found, budget, stop) {
