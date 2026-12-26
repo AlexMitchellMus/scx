@@ -10,6 +10,7 @@
 //! module lists the steps), and the body is checked under `Scope::Import`: a body with findings
 //! is given with them.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -620,55 +621,71 @@ fn open_closed_shells(body: &ImportedBody, built: &Brep, parts: &mut Assembled) 
 }
 
 /// The refusal of a body whose check, its findings and open questions `found`, is not clean, by one
-/// of `kept`, the edges kept past
-/// the body's size ([`Assembled::kept_on_one`]); `None` where it is clean or none was kept. It is
-/// the edge the check is at, else the first, with its own gap, and what the check says beside it
-/// ([`Blocked`]). `named` gives an entity's key in the file and how far off it lies.
+/// of `kept`, the edges kept past the body's size ([`Assembled::kept_on_one`]); `None` where it is
+/// clean or none was kept. It is the edge the check is at, else the first, with its own gap, and
+/// what the check says beside it ([`Blocked`]). `named` gives an entity's key in the file and how
+/// far off it lies: it is asked once for each entity a finding is at, and not at all for `None`.
 fn blocked(
-    kept: Vec<BuildError>,
-    found: (&[Finding], &[Undecided]),
+    mut kept: Vec<BuildError>,
+    (list, undecided): (&[Finding], &[Undecided]),
     named: impl Fn(Entity) -> Option<(u64, f64)>,
 ) -> Option<BuildError> {
-    let own = |past: &BuildError| match past {
-        BuildError::GapPastBody { entity, .. } => Some(*entity),
-        _ => None,
-    };
-    // The kept edge at one of `sites`, and the file's entity at the other.
-    let at = |(first, second): (Entity, Option<Entity>)| {
-        let sites = [named(first), second.and_then(&named)];
-        let edge = kept
-            .iter()
-            .position(|k| sites.iter().flatten().any(|s| own(k) == Some(s.0)));
-        let past = edge.and_then(|k| own(kept.get(k)?));
-        let other = sites.into_iter().flatten().find(|s| Some(s.0) != past);
-        (edge, other)
-    };
-    let contact = found.0.iter().find_map(|f| {
-        if !matches!(
-            f,
-            Finding::TubeNotClear { .. }
-                | Finding::EdgesWithinCoincidence { .. }
-                | Finding::EdgeAlongChain { .. }
-        ) {
-            return None;
+    if kept.is_empty() || (list.is_empty() && undecided.is_empty()) {
+        return None;
+    }
+    let mut index: BTreeMap<u64, usize> = BTreeMap::new();
+    for (k, past) in kept.iter().enumerate() {
+        if let BuildError::GapPastBody { entity, .. } = past {
+            index.entry(*entity).or_insert(k);
         }
-        let (Some(edge), Some((entity, gap))) = at(f.sites()) else {
-            return None;
-        };
-        Some((edge, Blocked::RunsInto { entity, gap }))
-    });
+    }
+    // The first kept edge at one of `sites`, and the first other entity of the file there.
+    let at = |sites: [Option<Entity>; 3]| {
+        let sites = sites.map(|s| s.and_then(&named));
+        let edge = sites
+            .iter()
+            .flatten()
+            .filter_map(|s| index.get(&s.0).map(|&k| (k, s.0)))
+            .min();
+        let other = |s: &(u64, f64)| Some(s.0) != edge.map(|e| e.1);
+        (edge.map(|e| e.0), sites.into_iter().flatten().find(other))
+    };
+    // A chain's second link is not among a finding's two sites.
+    let two = |(first, second), last: Option<EdgeId>| [Some(first), second, last.map(Entity::Edge)];
+    let found_at = |f: &Finding| match f {
+        Finding::EdgeAlongChain { chain, .. } => at(two(f.sites(), Some(chain[1]))),
+        _ => at(two(f.sites(), None)),
+    };
+    let open_at = |u: &Undecided| match u {
+        Undecided::EdgeAlongChain { chain, .. } => at(two(u.sites(), Some(chain[1]))),
+        _ => at(two(u.sites(), None)),
+    };
+    let contact = list
+        .iter()
+        .filter(|f| {
+            matches!(
+                f,
+                Finding::TubeNotClear { .. }
+                    | Finding::EdgesWithinCoincidence { .. }
+                    | Finding::EdgeAlongChain { .. }
+            )
+        })
+        .find_map(|f| match found_at(f) {
+            (Some(edge), Some((entity, gap))) => Some((edge, Blocked::RunsInto { entity, gap })),
+            _ => None,
+        });
     let fault = || {
-        let (edge, other) = at(found.0.first()?.sites());
+        let (edge, other) = found_at(list.first()?);
         let at = other.map(|o| o.0);
         Some((edge.unwrap_or(0), Blocked::Fault { at }))
     };
     let open = || {
-        let (edge, other) = at(found.1.first()?.sites());
+        let (edge, other) = open_at(undecided.first()?);
         let at = other.map(|o| o.0);
         Some((edge.unwrap_or(0), Blocked::Unsettled { at }))
     };
     let (edge, why) = contact.or_else(fault).or_else(open)?;
-    let mut past = kept.into_iter().nth(edge)?;
+    let mut past = kept.swap_remove(edge);
     if let BuildError::GapPastBody { blocked, .. } = &mut past {
         *blocked = Some(why);
     }
@@ -715,18 +732,31 @@ fn finished(
     // body only if the check is clean, nothing found and nothing left open: a refusal never becomes
     // a body with a fault, nor one whose wide edges are not known to be clear of the rest.
     let kept = core::mem::take(&mut parts.kept_on_one);
-    let refused = blocked(kept, (&findings.list, &findings.undecided), |e| {
-        fn key<I: PartialEq>(of: &[(u64, I)], id: &I) -> Option<u64> {
-            of.iter().find(|x| x.1 == *id).map(|x| x.0)
-        }
-        let (entity, acc) = match e {
-            Entity::Face(id) => (key(&parts.faces, &id)?, None),
-            Entity::Edge(id) => (key(&parts.edges, &id)?, body_out.edge(id)?.accuracy()),
-            Entity::Vertex(id) => (key(&parts.vertices, &id)?, body_out.vertex(id)?.accuracy()),
-            _ => return None,
-        };
-        Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
-    });
+    let refused = {
+        // The file's key of each entity, made once, for a refusal alone.
+        let keys = LazyCell::new(|| {
+            let faces = parts.faces.iter().map(|&(k, id)| (Entity::Face(id), k));
+            let edges = parts.edges.iter().map(|&(k, id)| (Entity::Edge(id), k));
+            let vertices = parts
+                .vertices
+                .iter()
+                .map(|&(k, id)| (Entity::Vertex(id), k));
+            let mut keys: BTreeMap<Entity, u64> = BTreeMap::new();
+            for (e, k) in faces.chain(edges).chain(vertices) {
+                keys.entry(e).or_insert(k);
+            }
+            keys
+        });
+        blocked(kept, (&findings.list, &findings.undecided), |e| {
+            let acc = match e {
+                Entity::Edge(id) => body_out.edge(id)?.accuracy(),
+                Entity::Vertex(id) => body_out.vertex(id)?.accuracy(),
+                _ => None,
+            };
+            let entity = *keys.get(&e)?;
+            Some((entity, acc.map_or(0.0, |r| r.acc.length().mm())))
+        })
+    };
     if let Some(refused) = refused {
         return Err(refused);
     }
@@ -2720,6 +2750,8 @@ mod left_out_rounds_tests {
 #[cfg(test)]
 mod blocked_tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use scx_check::Why;
     use scx_surface::Bracket;
 
@@ -2786,5 +2818,61 @@ mod blocked_tests {
         let open = tube(Entity::Edge(edge(2)), Entity::Vertex(vertex(5)));
         let left = Blocked::Unsettled { at: Some(205) };
         assert_eq!(refused(&[], &[open]), Some((102, 0.5, left)));
+        // The second kept edge as either link of a chain, the first being the edge along it.
+        for chain in [[2, 9], [9, 2]] {
+            let along = Finding::EdgeAlongChain {
+                edge: edge(8),
+                chain: chain.map(edge),
+                gap: near,
+                allowed,
+            };
+            assert_eq!(refused(&[along], &[]), Some((102, 0.5, runs(108))));
+        }
+    }
+
+    /// The refusal reads each finding once, however many are at other edges, and none where no edge
+    /// was kept or the check is clean.
+    #[test]
+    fn findings_away_from_the_kept_edges_are_each_read_once() {
+        let edge = EdgeId::from_raw;
+        let pair = |a, b| Finding::EdgesWithinCoincidence {
+            a: edge(a),
+            b: edge(b),
+            gap: Bracket::new(0.0, 0.1).unwrap(),
+            allowed: Length::from_mm(0.2),
+        };
+        let mut list: Vec<Finding> = (5..2005).map(|n| pair(2 * n, 2 * n + 1)).collect();
+        list.push(pair(3, 4));
+        let kept = || {
+            vec![BuildError::GapPastBody {
+                entity: 4,
+                gap: 0.5,
+                size: 9.0,
+                blocked: None,
+            }]
+        };
+        let asked = AtomicUsize::new(0);
+        let named = |e| {
+            asked.fetch_add(1, Ordering::Relaxed);
+            match e {
+                Entity::Edge(id) => Some((id.index() as u64, 0.1)),
+                _ => None,
+            }
+        };
+        let runs = Blocked::RunsInto {
+            entity: 3,
+            gap: 0.1,
+        };
+        let Some(BuildError::GapPastBody {
+            entity, blocked: b, ..
+        }) = blocked(kept(), (&list, &[]), named)
+        else {
+            panic!("not refused by its gap");
+        };
+        assert_eq!((entity, b), (4, Some(runs)));
+        assert_eq!(asked.into_inner(), 2 * list.len());
+        let never = |e| panic!("{e:?} asked for");
+        assert_eq!(blocked(vec![], (&list, &[]), never), None);
+        assert_eq!(blocked(kept(), (&[], &[]), never), None);
     }
 }
