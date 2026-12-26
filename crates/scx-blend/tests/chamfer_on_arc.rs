@@ -33,7 +33,7 @@ use core::f64::consts::{PI, SQRT_2};
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, PlanError, Size, TraceError, blend};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Contacts, Scope};
+use scx_check::{Class, Contacts, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -705,6 +705,22 @@ fn a_chamfer_crossing_the_round_twice_takes_its_own_volume() {
             let check = scx_check::check(&h, cx, Scope::Full).unwrap();
             assert_eq!(check.class, Class::Solid);
             assert!(check.list.is_empty(), "{proofs:?} {w}: {check:?}");
+            // Only the two strips may be left undecided, and only under Prove at 0.23, where an
+            // intersector stalls beside their common plane (row `PF9967`).
+            let strips: Vec<_> = h
+                .faces()
+                .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let open = matches!(
+                (&check.undecided[..], &strips[..]),
+                ([Undecided::SsiRefused { a, b, .. }], [x, y]) if [a, b] == [x, y]
+            );
+            let may = proofs == Proofs::Prove && w == 0.23;
+            assert!(
+                check.undecided.is_empty() || may && open,
+                "{proofs:?} {w}: {check:?}"
+            );
             // under Sample the strips are traced to the pin's spans, 3e-5 of volume here
             let within = if proofs == Proofs::Prove { 1e-6 } else { 5e-5 };
             let got = before - vol(&h);

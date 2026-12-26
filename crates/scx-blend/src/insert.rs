@@ -19443,8 +19443,9 @@ fn once_routed(
         &mut corners,
     )?;
     ins.place_short_seam_holes()?;
+    let mut turned = Vec::with_capacity(panels.len());
     for panel in &panels {
-        ins.split_panel(panel, *cx.doc)?;
+        turned.push(ins.split_panel(panel, *cx.doc)?);
     }
     let continued = core::mem::take(&mut ins.continued);
     let rail_ends = core::mem::take(&mut ins.rail_ends);
@@ -19546,6 +19547,7 @@ fn once_routed(
         }
         _ => unfinished(cx.doc.resolution())(u),
     })?;
+    end_panel::check(&out, &turned, zone, budget, cx.stop)?;
     if !parted.is_empty() {
         for p in scx_check::pinched(&out) {
             if let Some((face, at)) = parted.get(&p.vertex) {
