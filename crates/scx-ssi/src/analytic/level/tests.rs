@@ -388,3 +388,234 @@ fn sections_of_tubes_anywhere() {
     }
     assert!(solved > 1400 && held > 5000, "{solved} solved, {held} held");
 }
+
+/// A point at the angles `u` and `v` of the ring torus of radii `m` and `r` about `f`.
+fn on(f: &Frame, [m, r]: [f64; 2], u: f64, v: f64) -> Point3 {
+    let ((s, c), (h, k)) = (fmath::sin_cos(u), fmath::sin_cos(v));
+    f.origin() + (*f.x() * c + *f.y() * s) * (m + r * k) + Vec3::from(f.z()) * (r * h)
+}
+
+/// The angles of `p` about the same, `u` in `[0, 2 pi)`, and its distance off it.
+fn read(f: &Frame, [m, r]: [f64; 2], p: Point3) -> [f64; 3] {
+    let v = p - f.origin();
+    let (x, y, h) = (v.dot(*f.x()), v.dot(*f.y()), v.dot(Vec3::from(f.z())));
+    let out = fmath::hypot(x, y) - m;
+    [
+        fmath::atan2(y, x).rem_euclid(TAU),
+        fmath::atan2(h, out),
+        fmath::hypot(out, h) - r,
+    ]
+}
+
+/// A torus with the step angles `u` and `v` its extent spans, read as it is stored.
+type Window = (Frame, [f64; 2], [f64; 2], [f64; 2]);
+
+fn stored((f, [m, r], u, v): &Window) -> (Surface, Extent2d) {
+    let t = Torus::new(*f, Length::from_mm(*m), Length::from_mm(*r), Sense::Forward).unwrap();
+    let (lo, hi) = (
+        t.from_step(Point2::new(u[0], v[0])),
+        t.from_step(Point2::new(u[1], v[1])),
+    );
+    let e = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+    (Surface::Torus(t), e)
+}
+
+/// The points of the section of the tubes as stored, inside both windows by more than `clear`
+/// radians: along `a`'s tube angle, the crossing with `b` beside the level one found by halving.
+fn truth(a: &Window, b: &Window, clear: f64) -> Vec<Point3> {
+    let ((fa, ra, ua, va), (fb, rb, ub, vb)) = (a, b);
+    let d = (fb.origin() - fa.origin()).length();
+    let within = |x: f64, [lo, hi]: [f64; 2]| x > lo + clear && x < hi - clear;
+    let round = |x: f64, [lo, hi]: [f64; 2]| {
+        let on = (x - lo).rem_euclid(TAU);
+        on > clear && on < hi - lo - clear
+    };
+    let mut found = Vec::new();
+    for i in 0..200 {
+        let v = va[0] + (va[1] - va[0]) * (f64::from(i) + 0.5) / 200.0;
+        let out = ra[1] * fmath::cos(v);
+        let (p, q) = (ra[0] + out, rb[0] + out);
+        let c = (d * d + p * p - q * q) / (2.0 * d * p);
+        if c.abs() >= 1.0 {
+            continue;
+        }
+        for side in [1.0, -1.0] {
+            let off = |u: f64| read(fb, *rb, on(fa, *ra, side * u, v))[2];
+            // from over `b`'s centre circle, inside its tube, out
+            let near = (d * d + p * p - rb[0] * rb[0]) / (2.0 * d * p);
+            let (mut lo, mut hi) = (fmath::acos(near.min(1.0)), fmath::acos(c) + 0.1);
+            if off(lo) >= 0.0 || off(hi) <= 0.0 {
+                continue;
+            }
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                if off(mid) > 0.0 {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let p = on(fa, *ra, side * hi, v);
+            let [u, _, _] = read(fa, *ra, p);
+            let [w, z, _] = read(fb, *rb, p);
+            if round(u, *ua) && within(v, *va) && round(w, *ub) && within(z, *vb) {
+                found.push(p);
+            }
+        }
+    }
+    found
+}
+
+/// Whether the closed form answers the two windows; where it does, its curves hold every point of
+/// `truth`.
+fn answered(tag: &str, a: &Window, b: &Window, truth: &[Point3]) -> bool {
+    let ((sa, ea), (sb, eb)) = (stored(a), stored(b));
+    let Some(found) = super::section(&sa, &ea, &sb, &eb, TOL) else {
+        return false;
+    };
+    let curves = match found.as_solved() {
+        Some(Intersection::Empty) => &[][..],
+        Some(Intersection::Pieces { curves, .. }) => curves,
+        _ => panic!("{tag}: {found:?}"),
+    };
+    let points: Vec<(Point3, f64)> = curves
+        .iter()
+        .flat_map(|c| {
+            let step = (c.span.max() - c.span.min()) / 4000.0;
+            (0..=4000).map(move |i| (c.curve.point(c.span.min() + step * f64::from(i)), step))
+        })
+        .collect();
+    for p in truth {
+        assert!(
+            points
+                .iter()
+                .any(|(q, step)| q.distance(*p) <= step + 2.0 * TOL),
+            "{tag}: {p:?} of the section is on none of {} curves",
+            curves.len()
+        );
+    }
+    true
+}
+
+/// Two rings of a ten and a one, the second `2^-26` higher: beside their tops that moves the section
+/// by 1.3e-4, out of a narrow window. Never told empty, nor one piece where the window holds
+/// another; the same windows on level rings are answered.
+#[test]
+fn a_lift_of_a_hair_beside_the_tops() {
+    let ring =
+        |x: f64, lift: f64| Frame::new(Point3::new(x, 0.0, 4.0 + lift), Vec3::Z, Vec3::X).unwrap();
+    let r = [10.0, 1.0];
+    let top = |from: f64, to: f64| [FRAC_PI_2 - from, FRAC_PI_2 - to];
+    let lift = fmath::powi(2.0, -26);
+    // where the section crosses the first ring at 5e-5 under its top
+    let raised = 0.927_312_481_340_824_6;
+    let level = fmath::acos(6.0 / (10.0 + fmath::sin(5e-5)));
+    let mut control = 0;
+    for half in [3e-6, 5e-6, 6e-6] {
+        // the window about the crossing alone, and one that holds the other side's too
+        for (high, at) in [(lift, raised), (0.0, level)] {
+            for both in [false, true] {
+                let to = if both { TAU - level + 1e-5 } else { at + half };
+                let far = 1_000_000.0;
+                let a = (ring(far, 0.0), r, [at - half, to], top(8e-5, 2e-5));
+                let b = (ring(far + 12.0, high), r, [0.0, TAU], top(22e-5, 5e-5));
+                let points = truth(&a, &b, 1e-7);
+                assert!(!points.is_empty(), "{half} {high} {both}");
+                for (one, two) in [(&a, &b), (&b, &a)] {
+                    let tag = format!("half {half} lift {high} both {both}");
+                    let told = answered(&tag, one, two, &points);
+                    assert_eq!(told, high == 0.0, "{tag}");
+                    control += usize::from(told);
+                    // nor by the rest of the pair's methods
+                    let ((sa, ea), (sb, eb)) = (stored(one), stored(two));
+                    let res = Resolution::new(Length::from_mm(TOL)).unwrap();
+                    let found = intersect(&sa, &ea, &sb, &eb, [Accuracy::ZERO; 2], res);
+                    assert!(
+                        !matches!(found.as_solved(), Some(Intersection::Empty)),
+                        "{tag}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(control, 12);
+}
+
+/// Narrow windows about a point of the section of tubes a hair off being level, alike and upright:
+/// whatever the closed form answers holds all of the section of the tubes as stored.
+#[test]
+fn windows_on_tubes_a_hair_apart() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut draw = |lo: f64, hi: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        #[allow(clippy::cast_precision_loss)] // the top 53 bits, exact
+        let share = (state >> 11) as f64 / (1_u64 << 53) as f64;
+        lo + (hi - lo) * share
+    };
+    let (mut told, mut held, mut left, mut level) = (0, 0, 0, [0, 0]);
+    for case in 0..3000 {
+        let r = draw(0.2, 2.0);
+        let (ma, mb) = (r + draw(0.5, 20.0), r + draw(0.5, 20.0));
+        let (least, most) = ((ma - mb).abs(), ma + mb);
+        let d = least + (most - least) * draw(0.1, 1.0);
+        let far = [0.0, 100.0, 1e6][case % 3];
+        let hair = |x: f64| fmath::exp(x) * f64::from(u8::from(case % 5 != 0));
+        let (lift, wide, tilt) = (
+            hair(draw(-37.0, -14.0)) * draw(-1.0, 1.0),
+            hair(draw(-37.0, -14.0)) * draw(-1.0, 1.0),
+            hair(draw(-37.0, -14.0)),
+        );
+        let fa = Frame::new(Point3::new(far, 0.0, 4.0), Vec3::Z, Vec3::X).unwrap();
+        let fb = Frame::new(
+            Point3::new(far + d, 0.0, 4.0 + lift),
+            Vec3::new(0.3 * tilt, tilt, 1.0),
+            Vec3::X,
+        )
+        .unwrap();
+        // the middle of the windows, from the tops to a turn of 1.2 under them, and their sizes
+        let v = FRAC_PI_2 - fmath::exp(draw(-11.0, 0.2));
+        let small = fmath::exp(draw(-12.0, -1.0));
+        let out = r * fmath::cos(v);
+        let (p, q) = (ma + out, mb + out);
+        let c = (d * d + p * p - q * q) / (2.0 * d * p);
+        if c.abs() >= 0.999 {
+            continue;
+        }
+        let u = fmath::acos(c) + small * draw(-2.0, 2.0);
+        let high = |by: f64| (v + by).min(FRAC_PI_2);
+        let (below, above) = (small * draw(0.2, 2.0), small * draw(0.2, 2.0));
+        let a = (
+            fa,
+            [ma, r],
+            [u - small, u + small * draw(0.5, 200.0)],
+            [v - below, high(above)],
+        );
+        let b = (
+            fb,
+            [mb, r + wide],
+            [0.0, TAU],
+            [v - small * draw(0.2, 4.0), high(small * draw(0.2, 4.0))],
+        );
+        if a.2[1] - a.2[0] >= 6.0 {
+            continue;
+        }
+        let points = truth(&a, &b, 3.0 * TOL / r);
+        for (one, two) in [(&a, &b), (&b, &a)] {
+            level[0] += usize::from(case % 5 == 0);
+            let tag = format!("case {case} lift {lift:e} wide {wide:e} tilt {tilt:e}: {a:?} {b:?}");
+            if answered(&tag, one, two, &points) {
+                told += 1;
+                level[1] += usize::from(case % 5 == 0);
+                held += points.len();
+            } else {
+                left += 1;
+            }
+        }
+    }
+    assert!(
+        told > 1500 && held > 100_000 && left > 100 && 10 * level[1] > 9 * level[0],
+        "{told} told, {held} held, {left} left, level {level:?}"
+    );
+}

@@ -44,12 +44,31 @@
 //! is of degree 12, bounded by its Bernstein coefficients, and is
 //! `((rho - M)^2 + w^2 - r^2) ((rho + M)^2 + w^2 - r^2)`. The first factor is
 //! `(t - r) (t + r)`, `t` the distance from the centre circle, so the point stands
-//! `|t - r| <= |F| / (r ((rho + M)^2 - r^2))` off the tube. That distance is all that is proved
-//! ([`on_surfaces`](super::IntersectionCurve::on_surfaces)): beside a touch the section of tubes a
-//! rounding apart stands farther off.
+//! `|t - r| <= |F| / (r ((rho + M)^2 - r^2))` off the tube. That distance is what the curve states
+//! ([`on_surfaces`](super::IntersectionCurve::on_surfaces)).
+//!
+//! **What the extents keep.** Near both tubes is not near the section: at the angle `f` a tube
+//! `e` higher, or wider by `e`, moves the section by about `e / cos f`, and at the tops by the root
+//! of `2 r e`: 1.7e-4 for a lift of 1.5e-8 on a tube of radius 1. A narrow extent then holds
+//! a part of the section that the level curve never enters. So the way between the curve written and
+//! the section of the tubes as stored is bounded ([`Pair::sway`]), their own lift, tilt and radii
+//! read exactly, and the curve is cut by both extents that much wider and that much
+//! narrower too: all three must keep the same pieces, their ends within the tolerance. The section
+//! is then in as many pieces, each beside its own. Any other pair is the general method's.
+//!
+//! *The bound.* A point of the stored section is on the first tube, `d_0` past its circle, and `d_1`
+//! past the second's, `|d_0^2 - d_1^2| <= 2 r e + e^2`, so `|d_0 - d_1|` is no more than the root of
+//! that. A step along the hyperbola's normal changes `rho_0 - rho_1` at the rate `2 S`,
+//! `S = b / sqrt(rho_0 rho_1)` the sine of half the angle between the directions to the centres: near
+//! the tops that step and the height's own change are the way. Elsewhere it is `e` over the sine
+//! of the angle between the normals, `2 z sqrt(1 - z^2)`, `z = S cos f`. Both grow or fall one way
+//! between two quarter turns, so a cubic's ends bound them. The cubic itself stands off
+//! both tubes by what is proved, and off the hyperbola by `|x - a C|`, which the coefficients of
+//! `x^2 - a^2 (1 + y^2 / b^2)` bound.
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
@@ -72,9 +91,18 @@ const SHARE: f64 = 1.0 / 64.0;
 /// joins to its neighbour still is ([`Run::joined`]).
 const FIRST: f64 = 0.98;
 
+/// The share of the tolerance a cubic may stray along the tubes from their section.
+const STRAY: f64 = 1.0 / 64.0;
+
+/// The room over a bound on the way between the two that a slightly wider extent leaves.
+const ROOM: f64 = 1.25;
+
+/// The share of the tolerance the curve may stand off the section of the tubes as stored.
+const SWAY: f64 = 0.25;
+
 /// `a` over `ae` against `b` over `be` where they are two such tori within `tol` (module docs),
 /// clipped to both extents. `None` for any other pair, for tubes that differ in radius or height
-/// by more than a rounding, that overlap by no more than the tolerance or whose circles nearly
+/// by more than a rounding, for a pair whose section the extents may cut another way (module docs), that overlap by no more than the tolerance or whose circles nearly
 /// touch from inside, and for extents that reach inside a centre circle.
 // perf: a few products for every pair of tori; the spline's proof where it answers, in place of
 // the general method's trace.
@@ -97,21 +125,72 @@ pub(super) fn section(
     if (f[1] - f[0]) * pair.r <= tol {
         return None;
     }
-    let clip = Clip::new(Part::of(a, ae)?, Part::of(b, be)?, tol);
-    let (goal, sides) = (SHARE * tol, clip.sides());
-    let mut curves: Vec<IntersectionCurve> = Vec::new();
-    for (s, closed) in pair.stretches(f, tol) {
-        let run = pair.trace(s, closed, FIRST * goal)?;
-        for mut kept in clipped(&run, &clip, &sides, tol)? {
-            kept.joined(goal, |q| pair.proved(q), |p| pair.space(p))?;
-            if kept.length() > tol {
-                let mut curve = written(&kept, &clip, goal, widest(&kept))?;
-                curve.on_surfaces = Some(Length::from_mm(goal));
-                curves.push(curve);
-            }
+    let parts = (Part::of(a, ae)?, Part::of(b, be)?);
+    let clip = Clip::new(parts.0, parts.1, tol);
+    let (goal, stray) = (SHARE * tol, STRAY * tol);
+    // The runs over tube angles `by` wider.
+    let traced = |by: f64| -> Option<Vec<Run>> {
+        let f = [f[0] - by / pair.r, f[1] + by / pair.r];
+        if f[1] <= f[0] {
+            return None;
+        }
+        let of = |(s, closed)| pair.trace(s, closed, FIRST * goal, stray);
+        pair.stretches(f, tol).into_iter().map(of).collect()
+    };
+    let cut = |runs: &[Run], clip: &Clip<'_>| -> Option<Vec<Run>> {
+        let sides = clip.sides();
+        let mut kept = Vec::new();
+        for run in runs {
+            let pieces = clipped(run, clip, &sides, tol)?;
+            kept.extend(pieces.into_iter().filter(|k| k.length() > tol));
+        }
+        Some(kept)
+    };
+    // The runs end where the level section itself does at the tube angles; the cubics between
+    // are cut round the circles.
+    let runs = traced(0.0)?;
+    let [level, whole] = pair.swayed(&runs)?.map(|by| ROOM * by + pair.rounding);
+    if whole.is_nan() || whole > SWAY * tol {
+        return None;
+    }
+    let mut kept = cut(&runs, &clip)?;
+    for sign in [1.0, -1.0] {
+        let runs = traced(sign * level)?;
+        let [l, w] = pair.swayed(&runs)?;
+        if !(l <= level && w <= whole) {
+            return None;
+        }
+        let by = sign * whole;
+        let clip = Clip::new(parts.0.widened(by), parts.1.widened(by), tol);
+        if !alike(&kept, &cut(&runs, &clip)?, tol) {
+            return None;
         }
     }
+    let mut curves: Vec<IntersectionCurve> = Vec::new();
+    for run in &mut kept {
+        let proved = |q: &[[f64; 3]; 4]| {
+            let off = pair.proved(q)?;
+            (pair.sway(q, [pair.bent(q), off], 0.0)? <= stray).then_some(off)
+        };
+        run.joined(goal, proved, |p| pair.space(p))?;
+        let mut curve = written(run, &clip, goal, widest(run))?;
+        curve.on_surfaces = Some(Length::from_mm(goal));
+        curves.push(curve);
+    }
     Some(Closed::Solved(Intersection::pieces(curves, Vec::new())))
+}
+
+/// Whether two lots of pieces are the same but for their ends, each within `tol` of its own.
+fn alike(one: &[Run], two: &[Run], tol: f64) -> bool {
+    let ends = |r: &Run| Some([r.cubics.first()?.ends[0].p, r.cubics.last()?.ends[1].p]);
+    let beside = |a: &Run, b: &Run| {
+        let (Some(p), Some(q)) = (ends(a), ends(b)) else {
+            return false;
+        };
+        a.closed == b.closed
+            && (a.closed || p.iter().zip(&q).all(|(p, q)| norm(sub(*p, *q)) <= tol))
+    };
+    one.len() == two.len() && one.iter().zip(two).all(|(a, b)| beside(a, b))
 }
 
 /// The two tubes in the axes of the module docs.
@@ -132,6 +211,8 @@ struct Pair {
     q: f64,
     /// How far a point may be off its place, and the tubes off being alike and level, by rounding.
     rounding: f64,
+    /// How far the second tube as stored stands from one like the first and level with it.
+    apart: f64,
 }
 
 impl Pair {
@@ -143,7 +224,7 @@ impl Pair {
         let (ma, mb, r) = (ta.major().mm(), tb.major().mm(), ta.minor().mm());
         let between = xb.o - xa.o;
         let z = xa.z;
-        let lift = between.dot(z);
+        let lift = height(xa.o, xb.o, z);
         let flat = between - z * lift;
         let d = flat.length();
         let size = xa.o.to_vec().length() + xb.o.to_vec().length() + ma + mb + r;
@@ -167,6 +248,7 @@ impl Pair {
             end: 1.0 + rise,
             q: rise * (2.0 + rise),
             rounding: rounding + apart,
+            apart,
         })
     }
 
@@ -253,9 +335,72 @@ impl Pair {
         [p.x, p.y, p.z]
     }
 
-    /// The cubics from `s[0]` to `s[1]`, each within `goal`; the last ends where the first starts
+    /// The most the level section over `runs`, and their cubics, stand off the section of the tubes
+    /// as stored (module docs).
+    fn swayed(&self, runs: &[Run]) -> Option<[f64; 2]> {
+        let mut most = [0.0_f64; 2];
+        for c in runs.iter().flat_map(|r| &r.cubics) {
+            let [from, to] = &c.ends;
+            let q = hermite(from, to)?.0;
+            let own = [self.bent(&q), self.proved(&q)?];
+            for (m, off) in most.iter_mut().zip([[0.0; 2], own]) {
+                *m = m.max(self.sway(&q, off, self.apart)?);
+            }
+        }
+        Some(most)
+    }
+
+    /// The most the cubic `q`, `bent` off the hyperbola and `off` both tubes at most, stands off the section of the first tube
+    /// and one `apart` from the second, twice over for what the first order leaves out.
+    fn sway(&self, q: &[[f64; 3]; 4], [bent, off]: [f64; 2], apart: f64) -> Option<f64> {
+        let ([ma, mb], r) = (self.major, self.r);
+        // a place's rounding moves it by no more than itself, wherever it is
+        let off = (off - self.rounding).max(0.0);
+        let [p0, .., p3] = *q;
+        let at = |[x, y, w]: [f64; 3]| {
+            let (ra, rb) = (
+                fmath::hypot(x + 0.5 * self.d, y),
+                fmath::hypot(x - 0.5 * self.d, y),
+            );
+            let d = (0.5 * ((ra - ma) + (rb - mb))).max(0.0);
+            let half = self.b / (ra * rb).sqrt();
+            // `1 - z^2` as `sin^2 f + cos^2 f (1 - S^2)`.
+            let (c, s) = (d / r, w / r);
+            let rest = ((ra + rb - self.d) * (ra + rb + self.d) / (4.0 * ra * rb)).max(0.0);
+            let across = 2.0 * c * half * (s * s + c * c * rest).sqrt();
+            let own = apart + 2.0 * off;
+            let plain = if own > 0.0 { 2.0 * own / across } else { 0.0 };
+            if d > 0.5 * r {
+                return plain;
+            }
+            let root = (2.0 * r * apart + apart * apart).sqrt();
+            plain.min((2.0 * root + 3.0 * own) / half + 4.0 * (bent + off))
+        };
+        let most = at(p0).max(at(p3));
+        most.is_finite().then_some(most)
+    }
+
+    /// How far `q` may stand off the hyperbola along `x`.
+    fn bent(&self, q: &[[f64; 3]; 4]) -> f64 {
+        let (a, b) = (self.a, self.b);
+        let most = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0_f64, |m, x| m.max(x.abs()));
+        let (xs, ys) = (q.map(|[x, _, _]| x), q.map(|[_, y, _]| y));
+        let far = most(&mut ys.into_iter()) / b;
+        let either = most(&mut xs.into_iter()) + a.abs() * (1.0 + far * far).sqrt();
+        if a == 0.0 || xs.iter().any(|x| x * a <= 0.0) {
+            return either;
+        }
+        let (xx, yy) = (times(&xs, &xs), times(&ys, &ys));
+        let off = xx
+            .iter()
+            .zip(&yy)
+            .map(|(x, y)| x - a * a - y * (a / b) * (a / b));
+        either.min(most(&mut { off }) / a.abs())
+    }
+
+    /// The cubics from `s[0]` to `s[1]`, each within `goal` of the tubes and `stray` of their section; the last ends where the first starts
     /// where `closed`.
-    fn trace(&self, [s0, s1]: [f64; 2], closed: bool, goal: f64) -> Option<Run> {
+    fn trace(&self, [s0, s1]: [f64; 2], closed: bool, goal: f64, stray: f64) -> Option<Run> {
         // Joints at the quarter turns: the middles and the outsides, where the section mirrors.
         let mut joints = vec![s0];
         joints.extend(
@@ -273,24 +418,29 @@ impl Pair {
             } else {
                 self.at(s)?
             };
-            self.fit(from, (s, to), goal, 0, &mut cubics)?;
+            self.fit(from, (s, to), [goal, stray], 0, &mut cubics)?;
             from = (s, to);
         }
         Some(Run { cubics, closed })
     }
 
-    /// The cubics between two places, halved until each is proved within `goal`, onto `cubics`.
+    /// The cubics between two places, halved until each is proved within `goal` and `stray`, onto
+    /// `cubics`.
     fn fit(
         &self,
         (s0, from): (f64, Place),
         (s1, to): (f64, Place),
-        goal: f64,
+        [goal, stray]: [f64; 2],
         depth: u32,
         cubics: &mut Vec<Cubic>,
     ) -> Option<()> {
         if norm(sub(to.d, from.d)) <= TURN
             && let Some((q, length)) = hermite(&from, &to)
-            && self.proved(&q).is_some_and(|off| off <= goal)
+            && let Some(off) = self.proved(&q)
+            && off <= goal
+            && self
+                .sway(&q, [self.bent(&q), off], 0.0)
+                .is_some_and(|by| by <= stray)
         {
             cubics.push(Cubic {
                 p: q.iter().map(|p| self.space(*p)).collect(),
@@ -304,8 +454,8 @@ impl Pair {
         }
         let s = 0.5 * (s0 + s1);
         let mid = (s, self.at(s)?);
-        self.fit((s0, from), mid, goal, depth + 1, cubics)?;
-        self.fit(mid, (s1, to), goal, depth + 1, cubics)
+        self.fit((s0, from), mid, [goal, stray], depth + 1, cubics)?;
+        self.fit(mid, (s1, to), [goal, stray], depth + 1, cubics)
     }
 
     /// How far the cubic `q`, in the pair's axes, may stand off either tube (module docs), its
@@ -351,6 +501,18 @@ impl Pair {
         let under = r * ((rho + m) * (rho + m) - r * r);
         (rho > 0.0 && under > 0.0).then(|| (most + ROUND * large * large) / under)
     }
+}
+
+/// How far `p` stands over `o` along `z`, summed exactly: a rounding of it is the root of itself at
+/// the tops.
+fn height(o: Point3, p: Point3, z: Vec3) -> f64 {
+    let whole = [(p.x, o.x, z.x), (p.y, o.y, z.y), (p.z, o.z, z.z)]
+        .into_iter()
+        .fold(Expansion::of(0.0), |sum, (p, o, z)| {
+            sum.add(&Expansion::difference(p, o).mul(&Expansion::of(z)))
+        })
+        .enclosure();
+    0.5 * (whole.lo + whole.hi)
 }
 
 /// The length along `run` at the joint farthest out from the tubes' tops, where the tubes cross
