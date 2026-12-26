@@ -21,6 +21,7 @@ use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_surface::{Plane, Surface};
 
 use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{
@@ -374,11 +375,16 @@ fn turned(x: f64, y: f64, profile: &[[f64; 2]]) -> Brep {
     )
 }
 
-/// The piece between two bites whose radius falls by `tan q` a millimetre down from 10 at the top.
-fn tapered(of: &Brep, q: f64) -> Brep {
+/// Two bites whose radius falls by `tan q` a millimetre down from 10 at the top.
+fn tapers(q: f64) -> [Brep; 2] {
     let r = |z: f64| 10.0 - fmath::tan(q.to_radians()) * (20.0 - z);
     let profile = [[0.0, -1.0], [r(-1.0), -1.0], [r(21.0), 21.0], [0.0, 21.0]];
-    between(of, &[9.5, -9.5].map(|y| turned(45.0, y, &profile)))
+    [9.5, -9.5].map(|y| turned(45.0, y, &profile))
+}
+
+/// The piece between the two [`tapers`].
+fn tapered(of: &Brep, q: f64) -> Brep {
+    between(of, &tapers(q))
 }
 
 /// The piece between two bites of radius 10 whose axes, `(45, +-9.5)` at the top, lean `q` apart
@@ -523,26 +529,94 @@ fn a_blend_over_a_neck_runs_out_at_the_far_end() {
     );
 }
 
+/// The far end written as two faces of its plane, parted at `z = 17` within the blend, is the end still.
+#[test]
+fn a_far_end_in_two_faces_of_one_plane_is_run_over() {
+    let whole = tapered(&disc(), 20.0);
+    let at_the_end =
+        |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().x - 44.0).abs() < 1e-6);
+    let end = whole.faces().find(at_the_end).unwrap().id();
+    let level = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 17.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let split = with_proofs(Proofs::Prove, |cx| {
+        scx_boolean::split_faces(&whole, &[end], &[scx_boolean::Tool::Surface(&level)], cx)
+    })
+    .unwrap()
+    .body;
+    assert_eq!(split.faces().len(), whole.faces().len() + 1);
+    // the top and the end's upper face go, and the blend comes
+    let faces = [whole.faces().len(), 1];
+    let ask = (chamfer_ask as Ask, 10.0);
+    takes("split end", &split, &RIM, ask, 119.130_976_460, faces);
+}
+
+/// A tab on the far end `x = 44` that narrows to its tip at `x = 42`, about the height `z`: between the
+/// upright planes over `plan` (y at the tip and at 44.5, on each side) and two that lean.
+fn tab(plan: [[f64; 2]; 2], z: f64) -> Brep {
+    let [[a, b], [c, d]] = plan;
+    let upright = extrude_in(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        polygon(&[[42.0, a], [44.5, b], [44.5, d], [42.0, c]]),
+        vec![],
+        15.0,
+        21.0,
+    );
+    let across = extrude_in(
+        &frame([0.0, 0.0, z], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(&[[41.0, -0.02], [45.0, -0.34], [45.0, 0.34], [41.0, 0.02]]),
+        vec![],
+        -4.0,
+        4.0,
+    );
+    common(&upright, &across)
+}
+
 /// What stands on the far end within the blend's reach is no part of the column: with a tab there the
-/// chamfer is not taken this way, and no tab is cut off.
+/// chamfer is not taken this way, and no tab is cut off. The chamfer is over `z = 60 - x`, so it takes a
+/// tab's whole foot at `x = 44` and leaves its tip at `x = 42`. The four sides of a tab that narrows face
+/// away from the picked edge as the far end does. One stands in the middle of the end, and one at its
+/// outline, flush with a bite's wall.
 #[test]
 fn a_tab_on_the_far_end_is_never_cut_off() {
-    let body = union(
-        &tapered(&disc(), 20.0),
-        &block([42.0, -0.3, 16.5], [2.5, 0.6, 1.0]),
+    let end = tapered(&disc(), 20.0);
+    let middle = |z: f64| tab([[-0.1, -0.3], [0.1, 0.3]], z);
+    let longer = common(
+        &tapers(20.0).iter().fold(disc(), |b, t| cut(&b, t)),
+        &block([41.0, -9.0, -1.0], [40.0, 18.0, 22.0]),
     );
-    assert_eq!(body.lumps().count(), 1);
-    let pick = edge_at(&body, RIM[0]);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
-        let got = with_proofs(proofs, |cx| {
-            let asks = [chamfer_ask(vec![pick], 10.0)];
-            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
-        });
-        let e = got.err().unwrap_or_else(|| panic!("{proofs:?}: built"));
-        assert!(
-            e.input_entities().contains(&scx_brep::Entity::Edge(pick)),
-            "{proofs:?}: {e:?}"
-        );
+    let beside = common(&longer, &tab([[0.3, 0.1], [3.0, 3.0]], 17.0));
+    for (name, tab) in [
+        ("straight", block([42.0, -0.3, 16.5], [2.5, 0.6, 1.0])),
+        ("narrowing at 17", middle(17.0)),
+        ("narrowing at 17.4", middle(17.4)),
+        ("flush with a wall", beside),
+    ] {
+        let body = union(&end, &tab);
+        assert_eq!(body.lumps().count(), 1, "{name}");
+        if name == "narrowing at 17" {
+            let v = vol(&body);
+            assert!((v - 889.224_151_300).abs() < 1e-6, "{v}");
+        }
+        for of in [&body, &nets(&body)] {
+            let pick = edge_at(of, RIM[0]);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let got = with_proofs(proofs, |cx| {
+                    let asks = [chamfer_ask(vec![pick], 10.0)];
+                    scx_blend::blend_with(of, &asks, &BlendOptions::default(), cx)
+                });
+                let e = got
+                    .err()
+                    .unwrap_or_else(|| panic!("{name} {proofs:?}: built"));
+                assert_eq!(e.name(), "blend_unrolled", "{name} {proofs:?}: {e:?}");
+                assert!(
+                    e.input_entities().contains(&scx_brep::Entity::Edge(pick)),
+                    "{name} {proofs:?}: {e:?}"
+                );
+            }
+        }
     }
 }
 
