@@ -95,6 +95,7 @@ mod chamfer_section;
 mod cliff;
 mod closed;
 mod closed_turn;
+mod common_foot;
 mod cone_flat;
 mod cone_join;
 mod cone_wall;

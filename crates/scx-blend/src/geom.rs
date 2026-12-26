@@ -386,10 +386,6 @@ pub(crate) use groups::EndSlots;
 mod plane_side;
 mod sampled;
 
-/// The most steps [`Ctx::common_foot`] takes: each squares what is left of a crossing no more
-/// than a zone off.
-const THREE_STEPS: usize = 12;
-
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// One run's blend face: its surface, the two rails it meets its supports along, and how it
@@ -3324,7 +3320,7 @@ fn leaves_at(spine: &Spine, own: f64, [a, b]: [f64; 2], turns: &[f64]) -> f64 {
 
 /// The kernel's effective zero of a length at `p` ([`EFF_ZERO`] scaled as the curve shape
 /// check scales it): points closer are one point.
-fn zero_at(p: Point3) -> f64 {
+pub(crate) fn zero_at(p: Point3) -> f64 {
     EFF_ZERO * (1.0 + p.x.abs().max(p.y.abs()).max(p.z.abs()))
 }
 
@@ -9595,9 +9591,9 @@ impl Ctx<'_> {
     /// it lies on the edge to within the edge's recorded accuracy (`reach` for an edge with
     /// none), so the edge, re-ended there, still holds its vertex; the pin takes it where
     /// it has moved within its vertex's tolerance. Where a surface has no implicit form (a net,
-    /// a blend), it is solved on their tangent planes ([`Ctx::common_foot`]), beside an edge
-    /// that records an accuracy only; the pin leaves `p` there. Else, and where the solve does
-    /// not settle, `p` as it was (the pin's too). Decided
+    /// a blend), it is solved on their tangent planes ([`crate::common_foot`]), beside an
+    /// edge that records an accuracy only; the pin leaves `p` there. Else, and where the solve
+    /// does not settle or its answer is not proved the only one as near, `p` as it was (the pin's too). Decided
     /// from the geometry, not a second try: the crossing is the edge's either way.
     #[allow(clippy::too_many_arguments)]
     fn on_three(
@@ -9625,8 +9621,14 @@ impl Ctx<'_> {
         } else if let Some(off) = recorded {
             // perf: PF9673: at an end between two faces with a net or a blend among them, and
             // only on an edge that records how far it stands off its faces, three inversions a
-            // step, three to five steps
-            self.common_foot([surface, s0, s1], p, off, budget)?
+            // step, three to five steps, and one enclosure of each surface's partials
+            crate::common_foot::common_foot(
+                [surface, s0, s1],
+                p,
+                (off, self.tol),
+                budget,
+                self.stop,
+            )?
         } else {
             None
         };
@@ -9640,65 +9642,6 @@ impl Ctx<'_> {
             Err(_) => return Ok(p),
         };
         Ok(if off <= within { c } else { p })
-    }
-
-    /// The common point of the round and its two end faces `[round, f0, f1]` near `p`, where one
-    /// of them has no implicit form (row `PF9673`: the crease two rounds of a waisted bore meet
-    /// along, a sampled mitre `off` from both): from `p`, the crossing of the three tangent
-    /// planes at its feet, again until it stands. `None` where a foot or a normal is not read,
-    /// the steps do not settle, or the point is farther along the crease than an edge `off` the
-    /// faces can have put the crossing: twice `off` over the sine the crease meets the round at
-    /// (so also where the faces are tangent and have no crease there).
-    fn common_foot(
-        &self,
-        surfaces: [&Surface; 3],
-        p: Point3,
-        off: f64,
-        budget: &mut Budget,
-    ) -> Result<Option<Point3>, GeomError> {
-        let mut x = p;
-        let mut last = f64::INFINITY;
-        for _ in 0..THREE_STEPS {
-            budget.charge(1)?;
-            let mut n = [Vec3::new(0.0, 0.0, 0.0); 3];
-            let mut gaps = [0.0; 3];
-            for ((s, n), gap) in surfaces.iter().zip(&mut n).zip(&mut gaps) {
-                let within = match s {
-                    Surface::Nurbs(net) => Some(net.domain()),
-                    _ => None,
-                };
-                let found = s.invert(x, None, within.as_ref(), budget, self.stop);
-                let Some(found) = crate::foot::on_surface(found)? else {
-                    return Ok(None);
-                };
-                let at = found.into_foot().at;
-                let Some(normal) = s.normal(at, ABOVE) else {
-                    return Ok(None);
-                };
-                *n = normal.as_vec();
-                *gap = (s.point(at) - x).dot(*n);
-            }
-            let [round, f0, f1] = n;
-            let [g, g0, g1] = gaps;
-            let crease = f0.cross(f1);
-            let step =
-                (crease * g + f1.cross(round) * g0 + round.cross(f0) * g1) / round.dot(crease);
-            let size = step.length();
-            let settled = size <= zero_at(x);
-            // no nearer than the feet are read to: taken where it is on all three
-            let stalled = size > 0.5 * last && gaps.iter().all(|g| g.abs() <= 1e-3 * self.tol);
-            if settled || stalled {
-                let sine = round.dot(crease).abs() / crease.length();
-                let near = (x - p).length() * sine <= 2.0 * off;
-                return Ok(near.then_some(x));
-            }
-            if !size.is_finite() || size > 0.5 * last {
-                return Ok(None);
-            }
-            last = size;
-            x += step;
-        }
-        Ok(None)
     }
 
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
