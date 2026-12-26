@@ -80,6 +80,7 @@ mod surface;
 mod sweep;
 mod terms;
 mod thick_section;
+mod thick_tip;
 mod thicken;
 mod thin;
 mod thread_separator;
