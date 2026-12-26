@@ -131,6 +131,9 @@ for the hyperbolic functions, `exp_m1` and `powf`. `docs/06-licence-and-source.m
 error. Outside `[-1019, 1022]`, `fast_exp_edge` gives the results that are subnormal or near the overflow.
 In Fushimi the product is in `fast_exp_by`, and `exp2_rn` uses it.
 
+- **The bound, by hand.** `by_ln2` is within `2^-95`, and its low part is below `2^-43`, which is small beside
+  `k C2`. So the bound of `fast_exp` above holds, `2^-70.2` against the `2^-68` that the test allows. The largest
+  error seen is `2^-72.5`.
 - **The last phase does not change.** `accurate::exp2` takes the arguments that the rounding test leaves,
   3 to 4 in 100,000: 128 bits, and then 512. It is the same code as before.
 - **Whole numbers are exact.** The fast path or `accurate::exp2` gives them. The second makes the power of two
