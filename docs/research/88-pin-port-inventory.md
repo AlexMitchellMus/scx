@@ -167372,7 +167372,11 @@ Not built, refused as before: the NURBS images (row PF8923); a round whose arc o
   far end are within the blend's solid, and the drop where the bites meet ends there before it is clear.
 
 - `Column::stands_alone` goes on from such an edge to the face the wall ends at. Where that is a plane that faces away from the picked edge at each of its
-  corners (`Column::faces_back`), its own edges are asked in turn. An edge that is neither clear nor on such a face (a tab, a hole, a part that goes on) leaves the refusal as it was.
+  corners (`Column::faces_back`), its own edges are asked in turn. All such faces must lie in one plane, split or whole. An edge that is neither clear nor on such a face
+  (a tab or a hole, inside the far end or at its outline, or a part that goes on) leaves the refusal as it was.
+- Why one plane (review 1322Z): a tab that narrows to its tip has four sides that face away from the picked edge as the far end does. A first form went on over them, right round the tab.
+  The chamfer of 10 is over `z = 60 - x`: it took the tab's foot at `x = 44` and left its tip at `x = 42` as a second lump, 769.898680924 of 889.224151300.
+- Each edge, corner and piece read on that walk is charged and polled, on planes as on nets.
 - A drop may end on such a face, and those faces' edges help place the ends of the blend's solid. All that only chooses the route: `build` shows of the piece itself that nothing bounds it but the part's faces and the blend.
 - Not the pin's route (`fillet_cliff_overflow.rs`, `fillet_overflow.rs`, trimmed at the creases): PF8550's, one step wider.
 
