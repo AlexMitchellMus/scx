@@ -399,6 +399,9 @@ pub(in crate::direct) fn resize(
         names::own_pieces(b, ends, [wall, &to], made, doc, tick)
     })?
     .ok_or_else(invalid)??;
-    made.report.work = budget.used();
+    made.report = scx_brep::op::Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
