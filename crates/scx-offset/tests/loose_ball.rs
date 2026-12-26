@@ -481,7 +481,7 @@ fn a_cone_thickens_at_its_tip() {
 
 /// The side named by a point whose nearest on the sheet is the tip: below it along the axis every
 /// ruling's outward side; off to the side of a quarter turn some rulings' outward side and
-/// others' inward, so neither.
+/// others' inward, so neither. The sheet mirrored has its natural normal on its other side.
 #[test]
 fn a_point_past_the_tip_names_the_side_of_every_ruling() {
     let c = 3.0_f64.sqrt() / 2.0;
@@ -491,6 +491,19 @@ fn a_point_past_the_tip_names_the_side_of_every_ruling() {
         let sheet = skin(&turned(&section, turn), |s| !matches!(s, Surface::Plane(_)));
         let cap = if faces == 4 { PI / 3.0 } else { 0.0 };
         let slab = 10.0 * turn * (2.5 + c / 2.0) + cap;
+        // its natural normal is on the other side, and its points as they were
+        let mirrored = {
+            let doc = Document::default();
+            let swap = Affine::from_axes(
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Point3::ORIGIN,
+            );
+            let mut d = sheet.edit();
+            d.transform(&swap, &doc).unwrap();
+            d.finish(&doc).unwrap().0
+        };
         for (point, want) in [
             ([0.0, 0.0, -3.0], Want::Solid(slab, faces)),
             ([-0.1, -0.1, -3.0], Want::Solid(slab, faces)),
@@ -504,11 +517,13 @@ fn a_point_past_the_tip_names_the_side_of_every_ruling() {
                 point: Point3::new(point[0], point[1], point[2]),
                 thickness: mm(1.0),
             };
-            row(&mut misses, &format!("{turn} {how:?}"), want, |cx| {
-                thicken(&sheet, how, Join::Extend, cx)
-                    .map(|d| d.body)
-                    .map_err(|e| format!("{e:?}"))
-            });
+            for (side, sheet) in [("as made", &sheet), ("mirrored", &mirrored)] {
+                row(&mut misses, &format!("{side} {turn} {how:?}"), want, |cx| {
+                    thicken(sheet, how, Join::Extend, cx)
+                        .map(|d| d.body)
+                        .map_err(|e| format!("{e:?}"))
+                });
+            }
         }
     }
     settle(&misses);
