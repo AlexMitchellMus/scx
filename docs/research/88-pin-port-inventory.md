@@ -170912,15 +170912,19 @@ go to lost or refused the lens. That method was not at fault. Three readings bef
   at home; the shell was refused (`Loops`, `Pcurve`, `Trace`). Both ask `arc_inside` now: a dip as deep as the zone, between two ends that are not, is a crossing. A rim within the tolerance of the wall on its far side too (a plug's in a hole of its size, which bounds a film) and a seam (an edge whose two uses are of one face, a ring's) are read as before; that settles nothing about how a seam's dip should be read. A NURBS wall is asked as the
   cylinder stage 2 read it to be. Of a rod in a bore the wall's arc between the crossings runs beside the cap, not on it, and is dropped
   (`turned_inside`, which now reads a circle's side too).
-- **Table.** Leans of 5e-7, 2e-6 and 1e-4 in the plane of the centres and of 5, 30, 60 and 90 degrees across it, radii equal and not, 12 depths from 0.5 to 10 zones, four places, union, difference and intersection in both orders, analytic and
-  NURBS, Full check. Areas and volumes from our own integral. No row that was right on the base is worse; one place of the crossed rods (90 degrees, far off, at exactly the zone) still reads the lens as a touch in differences and intersections, as on the base. Every refusal of the three smallest leans is gone, and both orders agree.
-- **A rod in a bore** (12.5 and 5, leans of 5e-7 to 1e-4, 7 depths, the rod the longer or the shorter): the longer rod at exactly the zone was refused in 2 of 4 places or in all and now builds; no right body is lost. Left, as on
-  the base: a rod less the disc round it leaves two slivers and is refused by name.
+- **A line edge at the zone** meets a cylinder at its two crossings where each face beside it does. That was read for flat faces only (PF3258); a face that is round, or no plane, counts where the line itself goes as deep into the
+  cylinder as the zone (`faceface::line_inside`, the limit of `arc_inside`), since the line lies on that face too. A drill through a bent plate's flange by exactly the zone (PF9018) was refused `Trace` between the two rules: the
+  flange crossed the drill and the edge at its bend touched it. It crosses there now, as a hair deeper, so nothing is opened and nothing is said; just under the zone the line is opened and recorded as before (`bend_drill.rs`).
+- **Table.** Leans of 4e-7 to 1e-4 in the plane of the centres and across it, 5, 30, 60 and 90 degrees, rods beside each other, rods in bores, discs round them, shanks in holes, radii equal and not, 10 depths from 0.9 to 100
+  zones, at home and turned far off, union, difference and intersection in both orders, analytic and NURBS, Prove and Sample, Full check; areas and volumes from our own integral.
+- **A lens that closes inside the height has a pointed end** (a lean of 2e-6): its curve turns there within less than the zone, and the check says so (`CurveShape`, `Radius`). The bodies are right; the finding is on the traced section, and stays (row PF9861).
 - **"0.2 to 0.5 of the lens left out at 1.0001 zones" was the measure, not the body.** The end of the lens that is less deep than the zone is closed and recorded in `Brep::removed`; the shell is left open there by 5e-8 mm2, so a volume taken about a
   far point reads a part of the lens too much or too little. `scx_mass` states it (an error of 1e-4 mm3 and more, not proved closed). The areas are the truth's to 1e-8. The same holds for the leaning rod on a block on nets, turned and far:
   about the contact every operation is the truth's to 2e-10 mm3, the lens 4.6e-6.
 - pin 0b976da3bc: refuses one order and gives the other the parallel reading's lens (docs/12 `leaning-cylinders-lens-past-the-resolution-by-order`), so no guide.
-- Tests: scx-boolean `zone_depth.rs` `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`.
+- Tests: scx-ssi `quadrics.rs` `a_leaning_pairs_curves_stand_where_its_walls_cross_however_it_is_read`, `a_leaning_pair_of_two_sizes_gives_a_ruling_only_where_it_stands`; scx-boolean `zone_depth.rs`
+  `two_leaning_rods_share_a_narrowing_lens_from_the_resolution_on`, `a_bore_leaning_out_of_a_disc_by_the_resolution_opens_its_wall`, `a_short_rod_far_up_a_leaning_one_shares_the_lens_where_it_stands`,
+  `a_rod_beside_a_ring_joins_it_wherever_the_ring_is_cut`, and `a_bar_driven_into_a_ring...` with the ring's cut in three places; scx-make `bend_drill.rs` at the zone and just under it.
 - sampled: none. retries: none. Cost: a dozen products a pair of cylinders, one closed-form read more for a circle with one touch on a cylinder.
 
 ## PF9719 as built (2026-12-26): a round along a groove floor's end comes out on the ramp past it
