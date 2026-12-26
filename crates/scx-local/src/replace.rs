@@ -175,6 +175,7 @@ mod socket_corner;
 mod split;
 mod step;
 mod touch;
+mod turned;
 use ends_short::OnRun;
 
 use crate::feet::Feet;
@@ -1484,6 +1485,7 @@ fn replace_core(
         riding: BTreeMap::new(),
         rounds: BTreeMap::new(),
         noded: Vec::new(),
+        turns: BTreeMap::new(),
         node_runs: Vec::new(),
         held: crate::delete::Held::WORLD,
     };
@@ -2567,6 +2569,8 @@ pub(crate) struct Work<'a, 'b> {
     pub(crate) sampled: Option<Sampled>,
     /// The sections joined through a crossing node ([`nodes::through`]).
     pub(crate) noded: Vec<Arc<NurbsCurve<3>>>,
+    /// The edges between a round and a wall turned against each other ([`turned`], row `PF9517`).
+    pub(crate) turns: BTreeMap<EdgeId, turned::Turn>,
     /// The certified runs of traced crossings beside their crossing nodes ([`NodeRun`]).
     pub(crate) node_runs: Vec<NodeRun>,
     /// The frame the heal's reach is held in ([`crate::delete::Held`], PF808).
@@ -3020,6 +3024,10 @@ type Candidate = (
     Option<HeldEdge>,
 );
 
+/// The rank of a turned wall's ruling ([`turned`]), before every other: the round's end arc meets
+/// the wall there no deeper than the resolution, which reads as one touch beside the ruling.
+const RULING: u8 = 4;
+
 /// An unchanged edge's run and its recorded accuracy, the reach within which every point of
 /// that run lies of each face the edge bounds.
 #[derive(Clone, Copy)]
@@ -3396,8 +3404,9 @@ impl Work<'_, '_> {
             }
         }
         for &e in &changed {
-            // A carried edge is not met again: its faces need not be two (a sheet's open
-            // edge, carried with its one face).
+            // A carried edge keeps its image here, and its faces need not be two (a sheet's
+            // open edge, carried with its one face). Only one whose image stops short of a new
+            // end is met again, once the vertices have their places (`Self::falls_short`).
             if is_collapsed(body, e)? || self.carries_edge(e)? {
                 continue;
             }
@@ -3692,21 +3701,23 @@ impl Work<'_, '_> {
                 }
             }
         }
-        // A kept edge between two kept faces, its curve a traced section that stops short of
-        // a moved end (the old cut ended it on the moved face's old surface), is met again
-        // over the work box, as a changed edge is: the pin extends both faces and mates the
-        // edge on the section of their extended surfaces (`mate_edges`, its extended edge;
-        // #31092, a half torus's flat face moved out past a notch across its rim: the torus
-        // and the notch's wall meet below the old face). A curve that reaches both ends
-        // keeps its run, as before.
+        // A bounded section can stop short of a new end (#31092). This can happen
+        // both on two fixed faces and on two faces moving together when a third
+        // face stays put. In the latter case measure against the *image* of the
+        // curve. Keep the original run whenever it still reaches both ends. The pin
+        // extends both faces and mates the edge on the section of the extended surfaces
+        // (`mate_edges`).
         let mut corners = corners;
         for &e in &touched {
-            if changed.contains(&e)
-                || curves.contains_key(&e)
-                || collapsed.contains(&e)
-                || gone.contains(&e)
-                || !self.falls_short(e, &vertices)?
-            {
+            if collapsed.contains(&e) || gone.contains(&e) {
+                continue;
+            }
+            let image = match curves.get(&e) {
+                Some(NewCurve::Carried(c, _)) => Some(c),
+                None if !changed.contains(&e) => None,
+                _ => continue,
+            };
+            if !self.falls_short(e, image, &vertices)? {
                 continue;
             }
             // A line of the continued nets is that line, with no section to meet (row PF8816).
@@ -3721,14 +3732,20 @@ impl Work<'_, '_> {
             if corners.is_none() {
                 corners = Some(self.work_box(&moved)?);
             }
-            // perf: one section of the two kept surfaces per such edge; the test above is one
-            // foot per moved end of a kept NURBS edge, the one `Self::edge` reads again
-            // (kept in `Feet`).
+            // perf: one section of the pair for all its short edges; the test above is one foot
+            // per end of a NURBS edge that its curve was not carried with, the one
+            // `Self::edge` reads again (kept in `Feet`).
+            let pair = [a.min(b), a.max(b)];
+            if let Some(c) = traced.get(&pair) {
+                curves.insert(e, c.clone());
+                continue;
+            }
             // Two faces on one surface (an imprint across a plane) have no section to meet
             // on: the edge keeps its run, as before.
             match self.edge_section(e, a, b, &boxed(&corners)?)? {
                 NewCurve::Coincident => {}
                 c => {
+                    traced.insert(pair, c.clone());
                     curves.insert(e, c);
                 }
             }
@@ -3777,6 +3794,7 @@ impl Work<'_, '_> {
             };
             edges.insert(e, new);
         }
+        self.turned_edges_stand(&edges)?;
         self.runs_past_tangent(&edges, &steps)?;
         dropped.extend(gone);
         dropped.extend(self.balls.values().flat_map(|b| &b.own));
@@ -4405,7 +4423,13 @@ impl Work<'_, '_> {
         } else {
             (self.extent(&sa, corners)?, self.extent(&sb, corners)?)
         };
-        self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)
+        let section = self.section_over(e, (&sa, &ea), (&sb, &eb), Loose::Keep)?;
+        if let NewCurve::Pieces(pieces, false) = &section
+            && let Some(rulings) = self.turned_touch(e, (a, b), pieces)
+        {
+            return Ok(NewCurve::Pieces(rulings, false));
+        }
+        Ok(section)
     }
 
     /// The part of `s`, face `f`'s new surface, that [`Self::edge_section`] seeks a section
@@ -5315,7 +5339,8 @@ impl Work<'_, '_> {
                         })
                     });
                     if let Some(pc) = picked.transpose()?.flatten() {
-                        cands.push((3, pc.curve.clone(), fins, None, None));
+                        let rank = if self.has_rulings(id) { RULING } else { 3 };
+                        cands.push((rank, pc.curve.clone(), fins, None, None));
                     }
                 }
                 None => {}
@@ -5344,7 +5369,7 @@ impl Work<'_, '_> {
         // lens's column loop on a NURBS column, #24625).
         if let [(r, c, around, _, _), (q, d, other, _, _)] = cands.as_slice()
             && r == q
-            && [1, 3].contains(r)
+            && [1, 3, RULING].contains(r)
             && faces.len() == 2
             && [around, other].map(Vec::len) == [2, 2]
             && faces
@@ -5357,8 +5382,10 @@ impl Work<'_, '_> {
         }
         // Of the sections, one through a crossing node first: the surfaces nearly touch there,
         // and any other section of one of them meets the other at next to no angle.
-        cands
-            .sort_by_key(|(rank, c, _, _, _)| (*rank, !self.noded.iter().any(|n| nodes::is(c, n))));
+        cands.sort_by_key(|(rank, c, _, _, _)| {
+            let noded = self.noded.iter().any(|n| nodes::is(c, n));
+            (*rank != RULING, *rank, !noded)
+        });
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
@@ -6407,13 +6434,16 @@ impl Work<'_, '_> {
         })
     }
 
-    /// Whether kept edge `e`'s curve, a NURBS curve over a bounded domain (a traced
-    /// section), lies farther than the section tolerance from one of its ends' new places in
-    /// `vertices`: the edge runs past where its curve stops. A line runs on as its line and
-    /// an analytic curve on its closed form ([`Self::edge`]); an end not moved stays on it.
+    /// Whether edge `e`'s curve, a NURBS curve over a bounded domain (a traced section),
+    /// lies farther than the section tolerance from one of its ends' new places in `vertices`:
+    /// the edge runs past where its curve stops. The curve is the edge's own, or its `image`
+    /// where the carry moved both its faces. A line runs on as its line and an analytic curve
+    /// on its closed form ([`Self::edge`]). An end not moved stays on it, and so does one
+    /// carried by the same map as its edge.
     fn falls_short(
         &mut self,
         e: EdgeId,
+        image: Option<&Curve>,
         vertices: &BTreeMap<VertexId, Point3>,
     ) -> Result<bool, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
@@ -6421,6 +6451,7 @@ impl Work<'_, '_> {
         let EdgeShape::Curve { curve, .. } = &geom.shape else {
             return Ok(false);
         };
+        let curve = image.unwrap_or(curve);
         if !matches!(curve, Curve::Nurbs(_)) || curve.as_line().is_some() {
             return Ok(false);
         }
@@ -6428,6 +6459,9 @@ impl Work<'_, '_> {
             let Some(&p) = vertices.get(&v) else {
                 continue;
             };
+            if image.is_some() && self.carries_vertex(v)? {
+                continue;
+            }
             let found = self.feet.invert(curve, p, None, self.budget, self.stop)?;
             if found.foot().distance > self.tol {
                 return Ok(true);
@@ -8133,6 +8167,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
@@ -8577,6 +8612,7 @@ mod reach_extent_tests {
             riding: BTreeMap::new(),
             rounds: BTreeMap::new(),
             noded: Vec::new(),
+            turns: BTreeMap::new(),
             node_runs: Vec::new(),
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
