@@ -32,6 +32,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, CurveError, Inversion, Meeting};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -199,45 +200,67 @@ fn side(
 }
 
 /// A plane, and the side of it something is asked to keep to: a point on it, its unit normal
-/// to that side, and the resolution.
+/// to that side, the resolution, and the most the boundary may lie below the plane.
 struct Beyond {
     from: Point3,
     axis: UnitVec3,
     zone: f64,
+    most: f64,
 }
+
+/// The most a strip's boundary may be known to, in resolutions, for a plane to part it from
+/// another.
+const MOST_ZONES: f64 = 16.0;
 
 /// How a net stands over one of its knot spans.
 #[derive(Clone, Copy, PartialEq)]
 enum Span {
     /// Wholly past the plane, by more than the resolution.
     Clear,
-    /// Its height rises along `u`, at an angle to the plane.
+    /// Its height over the boundary's lowest, times the weight, rises along `u`, at an angle to
+    /// the plane.
     Rises,
     /// The same, falling.
     Falls,
 }
 
-/// Whether the face on `net` within `uv`, bounded by `edges`, keeps to the side `p` of the
-/// plane, to the resolution, touching it only beside its own boundary.
+/// Whether the face on `net` within `uv` keeps to the side `p` of the plane, to what its own
+/// boundary is known to, touching it only beside that boundary. `edges` are its edges, each with
+/// how far the face's own boundary on the net may lie from it.
 ///
-/// Over each knot span the height, times the weight, is a combination of the control points'
-/// with weights that sum to one, and its slope along `u` of their steps. Each span either
-/// clears the plane or is steep: every step there goes the same way, at an angle to the plane.
-/// From a point of the face below the plane, going down along `u` in a steep span stays below:
-/// it can enter only a span steep the same way, so it leaves the face, through an edge below
-/// the plane; and no edge is. (The common end is such an edge, on the plane.)
+/// Let `low` be how far below the plane the boundary on the net may lie, at most. The net holds
+/// `w P`, so `G = w (h + low)`, `h` the height, is a polynomial on each knot span with the control
+/// points' values, and its slope along `u` has the signs of their steps where these agree; `G` is
+/// below zero where `h` is below `-low`, whatever `w` does (`w h` alone may rise while `h` falls).
+/// Each span either clears the plane, or every step of `G` in it goes the same way, at an angle to
+/// the plane. From a point of the face below `-low`, going down along `u` in a steep span `G`
+/// stays below zero: it can enter only a span steep the same way (`G` is continuous across a
+/// knot), so it leaves the face through its boundary below `-low`; and none of it is. (The common
+/// end is part of the boundary, on the plane.)
 ///
 /// `false` says only that this did not show it.
 fn keeps_side<'a>(
     net: &NurbsSurface<3>,
     uv: Extent2d,
-    edges: impl Iterator<Item = (&'a Curve, Extent1d)>,
+    edges: impl Iterator<Item = (&'a Curve, Extent1d, f64)>,
     p: &Beyond,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
     let d = net.domain();
     if !(d.contains_point(uv.min(), 0.0) && d.contains_point(uv.max(), 0.0)) {
+        return Ok(false);
+    }
+    let mut low = 0.0_f64;
+    for (curve, over, off) in edges {
+        match curve.heights_over(over, p.from, p.axis, 0.25 * p.zone, budget, stop) {
+            Ok(Some(h)) => low = low.max(scx_num::interval::round_up(off - h.least.lo)),
+            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+            _ => return Ok(false),
+        }
+    }
+    if low > p.most {
         return Ok(false);
     }
     // the knot spans that meet the box, each by its last control point
@@ -258,7 +281,7 @@ fn keeps_side<'a>(
         let mut row = Vec::with_capacity(us.len());
         for &i in &us {
             stop.check()?;
-            let Some(s) = p.span(net, [i - du..=i, j - dv..=j], sin) else {
+            let Some(s) = p.span(net, [i - du..=i, j - dv..=j], low, sin) else {
                 return Ok(false);
             };
             row.push(s);
@@ -270,47 +293,44 @@ fn keeps_side<'a>(
             return Ok(false);
         }
     }
-    for (curve, over) in edges {
-        let reach = curve.heights_over(over, p.from, p.axis, 0.25 * p.zone, budget, stop);
-        match reach {
-            Ok(Some(h)) if h.least.lo >= -p.zone => {}
-            Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-            _ => return Ok(false),
-        }
-    }
     Ok(!us.is_empty() && !vs.is_empty())
 }
 
 impl Beyond {
-    /// How `net` stands over the knot span of the control points `is` and `js`; `None` where
-    /// they do not show it.
+    /// How `net` stands over the knot span of the control points `is` and `js`, its boundary no
+    /// lower than `-low` ([`keeps_side`]); `None` where they do not show it. Read from the
+    /// homogeneous points the net is evaluated by, not from the points these round to.
     fn span(
         &self,
         net: &NurbsSurface<3>,
         [is, js]: [core::ops::RangeInclusive<usize>; 2],
+        low: f64,
         sin: f64,
     ) -> Option<Span> {
         let n = self.axis.as_vec();
+        let stored = net.weighted_points().unwrap_or_else(|| net.points());
         let (mut clear, mut rises, mut falls) = (true, true, true);
         for j in js {
             let mut last: Option<(Ivl, Vec3)> = None;
             for i in is.clone() {
-                let [x, y, z] = *net.points().get(i, j)?;
+                let [x, y, z] = *stored.get(i, j)?;
                 let w = net.weights().map_or(Some(1.0), |w| w.get(i, j).copied())?;
                 if !(w > 0.0 && w.is_finite()) {
                     return None;
                 }
-                let h = Ivl::difference(x, self.from.x) * Ivl::from(n.x)
-                    + Ivl::difference(y, self.from.y) * Ivl::from(n.y)
-                    + Ivl::difference(z, self.from.z) * Ivl::from(n.z);
-                if !h.is_finite() {
+                let w = Ivl::from(w);
+                let off = [(x, self.from.x), (y, self.from.y), (z, self.from.z)]
+                    .map(|(a, o)| Ivl::from(a) - w * Ivl::from(o));
+                let [a, b, c] = off;
+                let h = a * Ivl::from(n.x) + b * Ivl::from(n.y) + c * Ivl::from(n.z);
+                let g = h + w * Ivl::from(low);
+                if !g.is_finite() {
                     return None;
                 }
-                clear &= h.lo > self.zone;
-                let here = (h * Ivl::from(w), (Point3::new(x, y, z) - self.from) * w);
-                if let Some((h0, p0)) = last {
-                    let step = here.0 - h0;
+                clear &= (h - w * Ivl::from(self.zone)).lo > 0.0;
+                let here = (g, Vec3::new(a.mid(), b.mid(), c.mid()));
+                if let Some((g0, p0)) = last {
+                    let step = here.0 - g0;
                     let least = sin * (here.1 - p0).length();
                     rises &= step.lo > least;
                     falls &= step.hi < -least;
@@ -348,18 +368,76 @@ fn strip_keeps_side(
     let (Some(net), Some(uv)) = (s.exact_net(), face.uv_whole()) else {
         return Ok(false);
     };
-    let edges = face.uses().filter_map(|u| match u.edge().shape() {
-        EdgeShape::Curve { curve, interval } => Some((curve, *interval)),
-        EdgeShape::Collapsed => None,
+    // how far the face's boundary on its surface may lie from an edge: what the use records of its
+    // pcurve, and at the edge's ends, where the next pcurve starts, what the vertices record
+    let at_least = |r: Option<&Recorded>| r.map_or(p.zone, |r| r.acc.length().mm().max(p.zone));
+    let edges: Option<Vec<_>> = face
+        .uses()
+        .map(|u| {
+            let e = u.edge();
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            let ends = at_least(e.start().accuracy()).max(at_least(e.end().accuracy()));
+            Some((curve, *interval, at_least(u.bound()) + ends))
+        })
+        .collect();
+    let Some(edges) = edges else {
+        return Ok(false);
+    };
+    keeps_side(net, uv, edges.into_iter(), p, budget, stop)
+}
+
+/// The two strips either side of the turned patch `middle`, read now, and whether its plane
+/// parts them: the whole of one on one side and the whole of the other on the other.
+fn neighbours<'a>(
+    out: &'a Brep,
+    middle: FaceId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<([Face<'a>; 2], bool)>, InsertError> {
+    let Some(patch) = out.face(middle) else {
+        return Ok(None);
+    };
+    let mut sides = patch.uses().map(|u| {
+        let e = u.edge();
+        let other = e.fins().find(|fin| fin.face != middle)?.face;
+        let f = out.face(other)?;
+        (e.fins().len() == 2 && is_strip(f.surface())).then_some(f)
     });
-    keeps_side(net, uv, edges, p, budget, stop)
+    let (Some(Some(a)), Some(Some(b)), None) = (sides.next(), sides.next(), sides.next()) else {
+        return Ok(None);
+    };
+    let (Surface::Plane(plane), Some(u)) = (patch.surface(), patch.uses().next()) else {
+        return Ok(None);
+    };
+    if a.id() == b.id() {
+        return Ok(None);
+    }
+    let from = u.edge().start().point();
+    let up = plane.frame().z();
+    let half = |axis| Beyond {
+        from,
+        axis,
+        zone,
+        most: MOST_ZONES * zone,
+    };
+    for (x, y) in [(a, b), (b, a)] {
+        if strip_keeps_side(x, &half(up), budget, stop)?
+            && strip_keeps_side(y, &half(-up), budget, stop)?
+        {
+            return Ok(Some(([a, b], true)));
+        }
+    }
+    Ok(Some(([a, b], false)))
 }
 
 /// Whether the two strips either side of each turned patch (`middles`, each with the end it was
 /// split from) meet only on the patch's plane. The neighbours are read here, after the shared
 /// nets have been joined: two strips at insertion may be parts of one face now.
 ///
-/// Each pair is parted by the plane ([`keeps_side`]) or asked of the intersector, and refused
+/// Each pair is parted by the plane ([`neighbours`]) or asked of the intersector, and refused
 /// where that finds a crossing or cannot tell.
 pub(super) fn check(
     out: &Brep,
@@ -371,37 +449,9 @@ pub(super) fn check(
     let mut parted: Vec<(FaceId, FaceId)> = Vec::new();
     let mut asked: Vec<((FaceId, FaceId), FaceId)> = Vec::new();
     for &(middle, end) in middles {
-        let bad = || InsertError::Loop { face: end };
-        let patch = out.face(middle).ok_or_else(bad)?;
-        let mut sides = patch.uses().map(|u| {
-            let e = u.edge();
-            let other = e.fins().find(|fin| fin.face != middle)?.face;
-            let f = out.face(other)?;
-            (e.fins().len() == 2 && is_strip(f.surface())).then_some(f)
-        });
-        let (Some(Some(a)), Some(Some(b)), None) = (sides.next(), sides.next(), sides.next())
-        else {
-            return Err(bad());
-        };
-        if a.id() == b.id() {
-            return Err(bad());
-        }
+        let ([a, b], apart) =
+            neighbours(out, middle, zone, budget, stop)?.ok_or(InsertError::Loop { face: end })?;
         let pair = (a.id().min(b.id()), a.id().max(b.id()));
-        if parted.contains(&pair) {
-            continue;
-        }
-        let Surface::Plane(plane) = patch.surface() else {
-            return Err(bad());
-        };
-        let from = patch.uses().next().ok_or_else(bad)?.edge().start().point();
-        let up = plane.frame().z();
-        let mut apart = false;
-        for (x, y) in [(a, b), (b, a)] {
-            let half = |axis| Beyond { from, axis, zone };
-            apart = apart
-                || strip_keeps_side(x, &half(up), budget, stop)?
-                    && strip_keeps_side(y, &half(-up), budget, stop)?;
-        }
         if apart {
             parted.push(pair);
         } else {
@@ -529,9 +579,13 @@ impl Insert<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{BlendAsk, Chamfer, Size};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::units::Length;
     use scx_num::vector3d::sqrt;
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::Net;
+    use scx_surface::blend::Section;
     use std::sync::Arc;
 
     const ZONE: f64 = 1e-5;
@@ -544,8 +598,14 @@ mod tests {
 
     /// `rows` of control points along `u` over `0..=end`, weighted across by `w`.
     fn strip(end: f64, rows: &[Vec<[f64; 3]>], w: &[f64]) -> NurbsSurface<3> {
-        let (nu, nv) = (rows.len(), w.len());
-        let weights = (0..nu).flat_map(|_| w.iter().copied()).collect();
+        let w: Vec<_> = rows.iter().map(|_| w.to_vec()).collect();
+        weighted(end, rows, &w)
+    }
+
+    /// The same with a row of weights for each row of points.
+    fn weighted(end: f64, rows: &[Vec<[f64; 3]>], w: &[Vec<f64>]) -> NurbsSurface<3> {
+        let (nu, nv) = (rows.len(), w[0].len());
+        let weights = w.concat();
         NurbsSurface::new(
             bezier_knots(nu - 1, end),
             bezier_knots(nv - 1, 1.0),
@@ -574,8 +634,9 @@ mod tests {
             from: Point3::new(0.0, 0.0, 0.0),
             axis: UnitVec3::checked(Vec3::new(0.0, 0.0, up)).unwrap(),
             zone: ZONE,
+            most: ZONE,
         };
-        let edges = sides.iter().map(|(c, over)| (c, *over));
+        let edges = sides.iter().map(|(c, over)| (c, *over, 0.0));
         keeps_side(s, d, edges, &p, &mut Budget::new(1 << 16), &Stop::new()).unwrap()
     }
 
@@ -637,6 +698,114 @@ mod tests {
         };
         assert!(!keeps(&dips(-3.0), 1.0));
         assert!(keeps(&dips(0.5), 1.0));
+    }
+
+    /// Weights falling along `u` (review 1325L): the height times the weight rises at every step
+    /// and no edge is lower than 0.58 of the resolution, but the height itself falls to twice the
+    /// resolution below the plane, as the weight falls faster.
+    #[test]
+    fn a_strip_whose_weights_fall_is_not_read_from_height_times_weight() {
+        let w = [1.0, 0.01, 0.01];
+        let numerators = [[0.0, -1.16, 0.0], [0.14, -1.0, 0.14], [0.16, 0.02, 0.16]];
+        let rows: Vec<Vec<[f64; 3]>> = (0..3)
+            .map(|i| {
+                (0..3)
+                    .map(|j| {
+                        let (x, y) = (25.0 * i as f64, 5.0 * j as f64);
+                        [x * ZONE, y * ZONE, numerators[i][j] / w[i] * ZONE]
+                    })
+                    .collect()
+            })
+            .collect();
+        let s = weighted(1.0, &rows, &w.map(|w| vec![w; 3]));
+        let c = Curve::Nurbs(Arc::new(s.iso(ParamAxis::U, 0.75).unwrap()));
+        let deep = c.point(0.5).z / ZONE;
+        assert!((deep + 2.043_478_26).abs() < 1e-6, "{deep}");
+        assert!(!keeps(&s, 1.0));
+        // weights that fall over a strip that does rise are no hindrance
+        let rows = [0.0, 1.0, 2.0].map(|x| vec![[x, 0.0, x], [x, 1.0, x], [x, 2.0, x]]);
+        assert!(keeps(
+            &weighted(1.0, &rows, &[1.0, 0.9, 0.8].map(|w| vec![w; 3])),
+            1.0
+        ));
+    }
+
+    /// The groove of `chamfer_on_arc.rs`, half its outer lip rounded by 0.4 and the next arc
+    /// chamfered by `w`: the body, and one turned patch.
+    fn split_step(w: f64, cx: &mut Cx<'_>) -> (Brep, FaceId) {
+        let mm = Length::from_mm;
+        let at = Frame::new(Point3::new(-10.5, -11.875, -9.0), Vec3::Z, Vec3::X).unwrap();
+        let plate = scx_make::block(&at, [mm(21.0), mm(23.75), mm(18.0)], cx);
+        let (s, c) = (scx_num::fmath::sin(0.02), scx_num::fmath::cos(0.02));
+        let (z, x) = (Vec3::new(-s, 0.0, c), Vec3::new(c, 0.0, s));
+        let at = Frame::new(Point3::new(1.0, 0.0, 9.0), z, x).unwrap();
+        let groove = scx_make::torus(&at, mm(7.0), mm(2.0), cx).unwrap().body;
+        let less = scx_boolean::BooleanOp::Subtract;
+        let b = scx_boolean::boolean(&plate.unwrap().body, &groove, less, cx)
+            .unwrap()
+            .body;
+        let lip = |b: &Brep, to: Point3| {
+            let far = |e: &Edge<'_>| match e.shape() {
+                EdgeShape::Curve { curve, interval } => curve.point(interval.mid()).distance(to),
+                EdgeShape::Collapsed => f64::INFINITY,
+            };
+            let e = b.edges().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+            vec![e.id()]
+        };
+        let round = BlendAsk {
+            edges: lip(&b, Point3::new(-8.0, 0.0, 9.0)),
+            size: Size::Radius(mm(0.4)),
+            section: Section::Circle,
+        };
+        let b = crate::blend(&b, &[round], cx).unwrap().done.body;
+        let bevel = BlendAsk {
+            edges: lip(&b, Point3::new(7.364, 6.364, 9.0)),
+            size: Size::Chamfer(Chamfer::Equal(mm(w))),
+            section: Section::Chord,
+        };
+        let b = crate::blend(&b, &[bevel], cx).unwrap().done.body;
+        let turned =
+            |f: &Face<'_>| matches!(f.surface(), Surface::Plane(_)) && f.uses().count() == 2;
+        let middle = b.faces().find(turned).unwrap().id();
+        (b, middle)
+    }
+
+    /// A pair the plane is not shown to part is asked of the intersector, and refused where that
+    /// cannot tell. The plane parts the strips of these two bodies; asked at a resolution of 20
+    /// mm, at which no span of them clears it, it does not. The intersector then settles the pair
+    /// at 0.25, and may stall on it at 0.23 (row `PF9967`).
+    #[test]
+    fn a_pair_the_plane_does_not_part_is_asked_of_the_intersector() {
+        let (doc, settings) = (Document::default(), Settings::new());
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        for w in [0.25, 0.23] {
+            let (b, middle) = split_step(w, cx);
+            let budget = &mut Budget::unlimited();
+            let mut read = |zone| {
+                neighbours(&b, middle, zone, budget, &stop)
+                    .unwrap()
+                    .unwrap()
+            };
+            assert!(read(ZONE).1, "{w}");
+            let ([x, y], apart) = read(20.0);
+            assert!(!apart, "{w}");
+            let pair = (x.id().min(y.id()), x.id().max(y.id()));
+            let (bad, open) =
+                scx_check::faces_cross_pairs(&b, &[pair], &mut Budget::unlimited(), &stop).unwrap();
+            assert!(bad.is_empty(), "{w}: {bad:?}");
+            assert!(w != 0.25 || open.is_empty(), "{open:?}");
+            let end = b.faces().next().unwrap().id();
+            let asked = check(&b, &[(middle, end)], 20.0, &mut Budget::unlimited(), &stop);
+            if open.is_empty() {
+                assert!(asked.is_ok(), "{w}: {asked:?}");
+            } else {
+                assert!(
+                    matches!(asked, Err(InsertError::Loop { face }) if face == end),
+                    "{w}: {asked:?}"
+                );
+            }
+        }
     }
 
     fn poly(points: &[[f64; 2]]) -> Curve {
