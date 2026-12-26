@@ -9914,7 +9914,8 @@ impl Ctx<'_> {
         } else if let Some(off) = recorded {
             // perf: PF9673: at an end between two faces with a net or a blend among them, and
             // only on an edge that records how far it stands off its faces, three inversions a
-            // step, three to five steps, and one enclosure of each surface's partials
+            // step, three to five steps, then one enclosure of each surface's partials and
+            // boxes over all the rest of each net's parameters
             crate::common_foot::common_foot(
                 [surface, s0, s1],
                 p,

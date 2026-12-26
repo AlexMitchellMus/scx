@@ -6,18 +6,29 @@
 //! The solve is Newton's on the three tangent planes ([`common_foot`]). It starts at the
 //! crossing of the round with the edge, and nothing holds it to the root beside that start: at a
 //! graze a step can pass the nearer root and settle on one farther along the crease. So what it
-//! settles on is taken only where it is proved the one common point of the three surfaces' parts
-//! round it ([`alone`]) in the whole ball the move stays in, and where it stands on all three as
-//! points of space, not only along their normals.
+//! settles on is taken only where three things are proved, each in intervals:
+//!
+//! - it lies within a thousandth of the tolerance of each surface ([`gap`]), read from local
+//!   differences, for two world points far out are rounded too coarsely to be subtracted;
+//! - no surface comes into the ball round the start through the answer but by the part that runs
+//!   on from its foot ([`Part::only`]);
+//! - on those parts the three have at most one common point in that ball ([`alone`]).
+//!
+//! That is at most one: that an exact common point exists, and how near the answer is to it, is
+//! not said. Where the round meets the crease at a sine `s` it could be the gaps over `s` away.
 
 use scx_num::budget::{Budget, Stop};
+
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::closure::ends_within;
+use scx_nurbs_surface::{About, ParamAxis};
+use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 
 use crate::foot::{Footless, on_surface};
@@ -32,12 +43,13 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 /// crossing of the three tangent planes at its feet, again until it stands. `None` where
 ///
 /// - a foot or a normal is not read, or the steps do not settle;
-/// - the point is not on all three to a thousandth of `tol`, foot to point (a foot on a net's
-///   side can be far off with nothing of it along the normal);
+/// - the point is not proved within a thousandth of `tol` of all three (a foot on a net's side
+///   can be far off with nothing of it along the normal);
 /// - it is farther along the crease than an edge `off` the faces can have put the crossing:
 ///   twice `off` over the sine the crease meets the round at (so also where the faces are
 ///   tangent and have no crease there);
-/// - another common point is not excluded as near to `p` ([`alone`]).
+/// - another common point is not excluded as near to `p`: on the parts round the feet
+///   ([`alone`]), or where a surface comes back ([`Part::only`]).
 pub(crate) fn common_foot(
     surfaces: [&Surface; 3],
     p: Point3,
@@ -68,25 +80,31 @@ pub(crate) fn common_foot(
             *foot = Foot {
                 at,
                 normal: normal.as_vec(),
-                gap: s.point(at) - x,
+                gap: match gap(s, at, normal.as_vec(), x, 1e-3 * tol) {
+                    Some(g) => g,
+                    None => return Ok(None),
+                },
             };
         }
         let start = *first.get_or_insert(feet);
         let [round, f0, f1] = feet.map(|f| f.normal);
-        let [g, g0, g1] = feet.map(|f| f.gap.dot(f.normal));
+        let [g, g0, g1] = feet.map(|f| f.gap.along);
         let crease = f0.cross(f1);
         let step = (crease * g + f1.cross(round) * g0 + round.cross(f0) * g1) / round.dot(crease);
         let size = step.length();
         if !size.is_finite() {
             return Ok(None);
         }
-        let on_all = feet.iter().all(|f| f.gap.length() <= 1e-3 * tol);
+        let on_all = feet.iter().all(|f| f.gap.off <= 1e-3 * tol);
         // settled on all three (far off, a step under the zero there can leave it well off them),
         // or no nearer than the feet are read to
         if (on_all && size <= crate::geom::zero_at(x)) || size >= 0.5 * last {
             let sine = round.dot(crease).abs() / crease.length();
             let near = (x - p).length() * sine <= 2.0 * off;
-            let taken = on_all && near && (x == p || alone(surfaces, (p, start), (x, feet)));
+            if !(on_all && near) {
+                return Ok(None);
+            }
+            let taken = x == p || alone(surfaces, (p, start), (x, feet), budget, stop)?;
             return Ok(taken.then_some(x));
         }
         last = size;
@@ -95,30 +113,89 @@ pub(crate) fn common_foot(
     Ok(None)
 }
 
-/// A surface's foot of a point: its parameters, the normal there, and the way from the point to
-/// it.
+/// How a surface lies from a point, enclosed from local differences ([`gap`]).
+#[derive(Clone, Copy, Default)]
+struct Gap {
+    /// About how far from the point the surface is along the foot's normal: what a step goes by.
+    along: f64,
+    /// The most the surface is off the point: a point of it is no farther.
+    off: f64,
+}
+
+/// How `s` lies from `x`, whose foot on it is at `at` with the normal `normal`; `near` is how far
+/// off the answer is asked about. `None` where that is not enclosed.
+///
+/// - A kind with an equation `f` ([`Implicit`]), in coordinates about its own origin: with
+///   `|grad f| >= g` in the box `near` round `x`, the way up or down the gradient from `x` meets
+///   `f = 0` within `|f| / g` while that is under `near`, and the kind's own surface lies within
+///   [`Implicit::shift`] of it. Past `near` the bound is infinite and only the step is read.
+/// - A net (a blend's face is one) by its points less `x`, each difference enclosed.
+/// - Any other by its own box at `at`, less `x`: too wide to be on anything far out.
+fn gap(s: &Surface, at: Point2, normal: Vec3, x: Point3, near: f64) -> Option<Gap> {
+    let here = x.map(Ivl::from);
+    if let Some(form) = Implicit::of(s) {
+        let value = form.value(Vec3::new(here.x, here.y, here.z));
+        let wide = Ivl::new(-near, near);
+        let grad = form.grad(Vec3::new(here.x + wide, here.y + wide, here.z + wide));
+        let least = grad.norm().lo;
+        let up = Vec3::new(grad.x.mid(), grad.y.mid(), grad.z.mid());
+        let along = -value.mid() / up.dot(normal);
+        if !along.is_finite() {
+            return None;
+        }
+        let at_most = Extent3d::from_point(x)
+            .map(|b| form.shift(form.reach(&b) + near))
+            .map(|shift| ((Ivl::from(value.mag()) / Ivl::from(least)) + Ivl::from(shift)).hi);
+        let off = at_most
+            .filter(|o| least > 0.0 && *o <= near)
+            .unwrap_or(f64::INFINITY);
+        return Some(Gap { along, off });
+    }
+    let exact = s.exact();
+    let away = if let Surface::Nurbs(net) = &*exact {
+        let spot = [Ivl::from(at.x), Ivl::from(at.y)];
+        let [x, y, z] = net
+            .partials_over_copies::<0>(spot, About::Point([x.x, x.y, x.z]))
+            .ok()?
+            .point();
+        Vec3::new(x, y, z)
+    } else {
+        let b = s.box_over(Extent2d::from_point(at)?)?;
+        Vec3::new(
+            Ivl::new(b.x_min(), b.x_max()) - here.x,
+            Ivl::new(b.y_min(), b.y_max()) - here.y,
+            Ivl::new(b.z_min(), b.z_max()) - here.z,
+        )
+    };
+    let off = norm3_upper([away.x.mag(), away.y.mag(), away.z.mag()]);
+    let along = Vec3::new(away.x.mid(), away.y.mid(), away.z.mid()).dot(normal);
+    along.is_finite().then_some(Gap { along, off })
+}
+
+/// A surface's foot of a point: its parameters, the normal there, and how the surface lies from
+/// the point.
 #[derive(Clone, Copy)]
 struct Foot {
     at: Point2,
     normal: Vec3,
-    gap: Vec3,
+    gap: Gap,
 }
 
 impl Default for Foot {
     fn default() -> Self {
-        let none = Vec3::new(0.0, 0.0, 0.0);
         Self {
             at: Point2::new(0.0, 0.0),
-            normal: none,
-            gap: none,
+            normal: Vec3::new(0.0, 0.0, 0.0),
+            gap: Gap::default(),
         }
     }
 }
 
-/// Whether `x` (its feet `feet`) is the only point the three surfaces can have in common as near
-/// to `p` (its feet `start`) as `x` is, on their parts that run on from those feet.
+/// Whether the three surfaces have at most one common point as near to `p` (its feet `start`) as
+/// `x` is (its feet `feet`).
 ///
-/// On each part, from the feet out to all it has in that ball ([`Part::round`]), a chord `w`
+/// In that ball each surface is the one part that runs on from the feet ([`Part::only`]). On
+/// that part ([`Part::round`]) a chord `w`
 /// between two of its points leaves the plane square to the normal `n_i` at `x`'s foot by no more
 /// than `s_i |w|`. Two common points would be such a chord of all three at once, and
 /// `w = sum (n_i . w) (n_j x n_k) / det` then gives `|w| <= sum s_i |n_j x n_k| / |det| |w|`: none
@@ -127,7 +204,9 @@ fn alone(
     surfaces: [&Surface; 3],
     (p, start): (Point3, [Foot; 3]),
     (x, feet): (Point3, [Foot; 3]),
-) -> bool {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Footless> {
     let lift = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
     let way = |a: Point3, b: Point3| {
         norm3_upper([
@@ -144,32 +223,43 @@ fn alone(
     let mut all = Ivl::from(0.0);
     for (((s, from), foot), across) in surfaces.iter().zip(start).zip(feet).zip(faces) {
         // from `x`'s foot to anything in the ball round `p` through `x`, and to `p`'s own foot
-        let at = s.point(foot.at);
-        let reach = [way(at, x), travel, travel, way(s.point(from.at), p)]
+        let reach = [foot.gap.off, travel, travel, way(s.point(from.at), p)]
             .into_iter()
             .fold(Ivl::from(0.0), |a, b| a + Ivl::from(b))
             .hi;
-        let Some(slope) = Part::round(s, foot, from.at, reach) else {
-            return false;
+        let Some(part) = Part::round(s, foot, from.at, reach) else {
+            return Ok(false);
         };
+        if !part.only(s, foot, (p, travel), budget, stop)? {
+            return Ok(false);
+        }
         all = all
-            + Ivl::from(slope)
+            + Ivl::from(part.lean)
                 * Ivl::from(norm3_upper([
                     across.x.mag(),
                     across.y.mag(),
                     across.z.mag(),
                 ]));
     }
-    all.hi < det.mig()
+    Ok(all.hi < det.mig())
 }
 
 /// A surface's part round a foot.
-struct Part;
+struct Part {
+    /// How far a chord between two points of the part can lean out of the plane square to the
+    /// foot's normal, as a share of its length.
+    lean: f64,
+    /// The parameter box that holds the part.
+    over: Extent2d,
+}
+
+/// The most boxes [`Part::only`] looks at on one surface: the ones left narrow by halves towards
+/// the part, some thirty deep on a net a part is a thousand-millionth of.
+const BOXES: usize = 4096;
 
 impl Part {
-    /// How far a chord between two points of the part of `s` that runs on from `foot` inside the
-    /// ball of radius `reach` round it can lean out of the plane square to the foot's normal, as
-    /// a share of its length. `None` where that part is not enclosed: the partials are not (an
+    /// The part of `s` that runs on from `foot` inside the ball of radius `reach` round it.
+    /// `None` where that part is not enclosed: the partials are not (an
     /// offset's, a sweep's), they turn too much over the box, the box runs over a side a net
     /// closes at, or the foot or `other`, another foot in the ball, is not in it.
     ///
@@ -179,7 +269,7 @@ impl Part {
     /// `D (1 - q) <= max |t_k| / h_k |w|`. The box is made so that a chord from the foot to its
     /// border is longer than `reach`: what lies in the ball beyond the border, on this part,
     /// would have to cross it. A net's own sides end the part, so the box is cut there.
-    fn round(s: &Surface, foot: Foot, other: Point2, reach: f64) -> Option<f64> {
+    fn round(s: &Surface, foot: Foot, other: Point2, reach: f64) -> Option<Self> {
         // (a blend's face is its net)
         let s = &*s.exact();
         let jet = s.jet::<1>(foot.at, ABOVE);
@@ -202,7 +292,7 @@ impl Part {
         let mut hi = [mid[0] + h[0], mid[1] + h[1]];
         // the foot's own turn of a direction that repeats
         let domain = s.domain();
-        let near = |d: scx_num::domain::ParamDomain, t: f64, m: f64| {
+        let near = |d: ParamDomain, t: f64, m: f64| {
             d.period().map_or(t, |p| t + p * ((m - t) / p).round())
         };
         let other = [
@@ -255,8 +345,123 @@ impl Part {
         let lean = (partials.into_iter().zip(h)).fold(Ivl::from(0.0), |a, (d, h)| {
             a + Ivl::from(n.dot(d).mag()) * Ivl::from(h)
         });
-        Some((lean * Ivl::from(most) / (Ivl::from(1.0) - Ivl::from(q))).hi)
+        Some(Self {
+            lean: (lean * Ivl::from(most) / (Ivl::from(1.0) - Ivl::from(q))).hi,
+            over,
+        })
     }
+
+    /// Whether all `s` has within `travel` of `p` is this part, the one round `foot`: false where
+    /// it comes back into that ball by other parameters, and in doubt.
+    ///
+    /// A plane never does. A cylinder, a cone, a sphere and a torus do only once the ball is as
+    /// wide as the surface is round there, which a quarter of its least radius stays well under.
+    /// Any other surface's parameters beside the part's box are cut into boxes, each proved
+    /// farther than `travel` or halved.
+    fn only(
+        &self,
+        s: &Surface,
+        foot: Foot,
+        (p, travel): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Footless> {
+        let round = match s {
+            Surface::Plane(_) => return Ok(true),
+            Surface::Cylinder(c) => c.radius().mm(),
+            Surface::Sphere(c) => c.radius().mm(),
+            Surface::Torus(t) => t.minor().mm().min(t.major().mm() - t.minor().mm()),
+            // the way to the axis along the normal is longer than the way straight there
+            Surface::Cone(c) => {
+                let slope = c.slope();
+                let from = s.point(foot.at) - c.frame().origin();
+                let up = from.dot(c.frame().z().into());
+                (c.radius().mm() + slope * up).abs() / (1.0 + slope * slope).sqrt()
+            }
+            _ => {
+                return self.nothing_beside(s, foot, (p, travel), budget, stop);
+            }
+        };
+        Ok(4.0 * (travel + foot.gap.off) < round)
+    }
+
+    /// [`Part::only`] by the parameters: every one of `s` outside the part's box is proved
+    /// farther than `travel` from `p`.
+    fn nothing_beside(
+        &self,
+        s: &Surface,
+        foot: Foot,
+        (p, travel): (Point3, f64),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Footless> {
+        let s = &*s.exact();
+        // all of a direction, a repeating one as the turn about the foot
+        let all = |d: ParamDomain, at: f64| match d {
+            ParamDomain::Bounded(e) => Some([e.min(), e.max()]),
+            _ => d.period().map(|t| [at - 0.5 * t, at + 0.5 * t]),
+        };
+        let domain = s.domain();
+        let (Some([u0, u1]), Some([v0, v1])) = (all(domain.u, foot.at.x), all(domain.v, foot.at.y))
+        else {
+            return Ok(false);
+        };
+        let (lo, hi) = (self.over.min(), self.over.max());
+        // the four boxes beside the part's
+        let mut left: Vec<[f64; 4]> = [
+            [u0, lo.x, v0, v1],
+            [hi.x, u1, v0, v1],
+            [lo.x, hi.x, v0, lo.y],
+            [lo.x, hi.x, hi.y, v1],
+        ]
+        .into_iter()
+        .filter(|[a, b, c, d]| a < b && c < d)
+        .collect();
+        let [part_u, part_v] = [hi.x - lo.x, hi.y - lo.y];
+        for _ in 0..BOXES {
+            let Some([a, b, c, d]) = left.pop() else {
+                return Ok(true);
+            };
+            budget.charge(1).map_err(Footless::Exhausted)?;
+            stop.check().map_err(|_| Footless::Stopped)?;
+            let Some(held) = Extent2d::from_bounds(a, c, b, d).and_then(|uv| s.box_over(uv)) else {
+                return Ok(false);
+            };
+            if farther(&held, p, travel) {
+                continue;
+            }
+            // halved across the direction that is longer, each by the part's own size
+            let along_u = (b - a) / part_u >= (d - c) / part_v;
+            let (at, ends) = if along_u {
+                (0.5 * (a + b), [a, b])
+            } else {
+                (0.5 * (c + d), [c, d])
+            };
+            let [first, last] = ends;
+            if !(first < at && at < last) {
+                return Ok(false);
+            }
+            left.extend(if along_u {
+                [[a, at, c, d], [at, b, c, d]]
+            } else {
+                [[a, b, c, at], [a, b, at, d]]
+            });
+        }
+        Ok(false)
+    }
+}
+
+/// Whether all of `held` is proved farther than `d` from `p`.
+fn farther(held: &Extent3d, p: Point3, d: f64) -> bool {
+    let apart = |lo: f64, hi: f64, x: f64| {
+        let below = Ivl::difference(lo, x).lo;
+        let above = Ivl::difference(x, hi).lo;
+        Ivl::from(below.max(above).max(0.0)).square()
+    };
+    let squared = apart(held.x_min(), held.x_max(), p.x)
+        + apart(held.y_min(), held.y_max(), p.y)
+        + apart(held.z_min(), held.z_max(), p.z);
+    squared.lo > Ivl::from(d).square().hi
 }
 
 #[cfg(test)]
@@ -392,5 +597,69 @@ mod tests {
             (got - Point3::new(0.0, 0.0, 0.0)).length() < 1e-12,
             "{got:?}"
         );
+    }
+
+    /// Review 1324V: a net along `y` whose section folds back, so that its last strip meets the
+    /// crease at 0.01 where its first, the one the steps run on, meets it at 0.1. Neither is
+    /// taken. With the fold left out the first strip's is.
+    #[test]
+    fn a_crossing_is_not_taken_where_a_net_comes_back_nearer() {
+        let section = [
+            [-1.0, 33e-6],
+            [1.0, -27e-6],
+            [1.0, -0.01],
+            [0.01, -0.01],
+            [0.01, 1e-6],
+        ];
+        let net = |rows: &[[f64; 2]]| {
+            let n = rows.len() - 1;
+            let mut knots = vec![0.0];
+            knots.extend((0..=n).map(|k| f64::from(u8::try_from(k).unwrap())));
+            knots.push(*knots.last().unwrap());
+            let points = rows
+                .iter()
+                .flat_map(|[x, z]| [[*x, -1.0, *z], [*x, 1.0, *z]])
+                .collect();
+            Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(
+                    KnotVector::new(1, knots).unwrap(),
+                    KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                    Net::new(rows.len(), 2, points).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            ))
+        };
+        let faces = [
+            plane([0.0; 3], Vec3::new(0.0, 1.0, 0.0)),
+            plane([0.0; 3], Vec3::new(0.0, 0.0, 1.0)),
+        ];
+        let p = Point3::new(0.0, 0.0, 3e-6);
+        let folded = net(&section);
+        assert_eq!(solve([&folded, &faces[0], &faces[1]], p), None);
+        let flat = net(&section[..2]);
+        let got = solve([&flat, &faces[0], &faces[1]], p).unwrap();
+        assert!((got.x - 0.1).abs() < 1e-9, "{got:?}");
+    }
+
+    /// Review 1324V: a plane that leans 1e-5 crosses the others at `x = 0.1`, at `z = 0`, 2^32 and
+    /// 2^35. Its distance is read about its own origin, so the steps are not ended short of it by
+    /// what world points far up are rounded to, 1e-6 off it.
+    #[test]
+    fn a_crossing_far_off_is_on_all_three() {
+        for h in [0.0, 4_294_967_296.0, 34_359_738_368.0] {
+            let flat = plane([0.0, 0.0, h], Vec3::new(0.0, 0.0, 1.0));
+            let wall = net(
+                &[
+                    [[-1.0, 0.0, h - 1.0], [-1.0, 0.0, h + 1.0]],
+                    [[1.0, 0.0, h - 1.0], [1.0, 0.0, h + 1.0]],
+                ],
+                [0.0, 1.0],
+            );
+            let lean = plane([0.1, 0.0, h], Vec3::new(1e-5, 0.0, 1.0));
+            let got = solve([&flat, &wall, &lean], Point3::new(0.0, 1e-6, h)).unwrap();
+            assert!((got.x - 0.1).abs() < 1e-9, "{h}: {got:?}");
+            assert!(got.y.abs() < 1e-9 && got.z == h, "{h}: {got:?}");
+        }
     }
 }
