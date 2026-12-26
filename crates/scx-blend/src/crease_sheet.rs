@@ -3022,7 +3022,6 @@ mod tests {
             }],
             middle: Some((top, at)),
             blends: Vec::new(),
-            ask: 0,
             spent: None,
             filled: None,
             stops: false,

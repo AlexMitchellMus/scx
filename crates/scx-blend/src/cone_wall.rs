@@ -1673,8 +1673,9 @@ mod tests {
         let read = |proofs: Proofs| {
             let budget = &mut Budget::unlimited();
             let faces = [fins[0], fins[1]];
+            let reads = proofs.into();
             let plan = crate::plan::plan_continuing(
-                &body, &asks, faces, [None; 2], tol, budget, &stop, proofs, false,
+                &body, &asks, faces, [None; 2], tol, budget, &stop, reads, false,
             )
             .unwrap();
             let run = &plan.chains()[0].trace().unwrap().runs()[0];
