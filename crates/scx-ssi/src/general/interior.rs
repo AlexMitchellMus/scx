@@ -106,6 +106,77 @@ pub(super) fn start(
     (gap.length() <= near).then(|| (pa + gap * -0.5, uv))
 }
 
+/// The place near `pair` where one line is normal to both surfaces, by Newton's method from its
+/// pieces' middles: its parameters where they lie in both pieces, a place within `tol` of a
+/// piece's edge counted in it. `None` where the solve leaves them or does not converge.
+///
+/// Unlike the survey's critical points, which are those of the height along the pair's own
+/// direction, the place is the same for every pair that holds it: where it lies on an edge or a
+/// corner of pieces, each finds it.
+pub(super) fn common_normal(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    pair: &PiecePair,
+    tol: f64,
+) -> Option<[Point2; 2]> {
+    let [sa, sb] = s;
+    let mut uv = [pair.a.uv.mid(), pair.b.uv.mid()];
+    let frame = |s: &Surface, q: Point2| {
+        let j = s.jet::<2>(q, [Approach::Above; 2]);
+        let first = [j.get(1, 0)?, j.get(0, 1)?];
+        Some((
+            s.point(q),
+            first,
+            [j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?],
+        ))
+    };
+    // How far the last step moved either point, in space.
+    let mut moved = f64::INFINITY;
+    for _ in 0..STEPS {
+        let (pa, [au, av], [auu, auv, avv]) = frame(sa, uv[0])?;
+        let (pb, [bu, bv], [buu, buv, bvv]) = frame(sb, uv[1])?;
+        if moved <= NODE_TOL * tol {
+            let held = |uv: &Extent2d, q: Point2, du: Vec3, dv: Vec3| {
+                let past = |x: f64, lo: f64, hi: f64| (lo - x).max(x - hi).max(0.0);
+                past(q.x, uv.x_min(), uv.x_max()) * du.length() <= tol
+                    && past(q.y, uv.y_min(), uv.y_max()) * dv.length() <= tol
+            };
+            let inside = held(&pair.a.uv, uv[0], au, av) && held(&pair.b.uv, uv[1], bu, bv);
+            return inside.then_some(uv);
+        }
+        let d = pa - pb;
+        let n = au.cross(av);
+        let (nu, nv) = (auu.cross(av) + au.cross(auv), auv.cross(av) + au.cross(avv));
+        let m = [
+            [
+                au.dot(au) + d.dot(auu),
+                av.dot(au) + d.dot(auv),
+                -bu.dot(au),
+                -bv.dot(au),
+                -d.dot(au),
+            ],
+            [
+                au.dot(av) + d.dot(auv),
+                av.dot(av) + d.dot(avv),
+                -bu.dot(av),
+                -bv.dot(av),
+                -d.dot(av),
+            ],
+            [nu.dot(bu), nv.dot(bu), n.dot(buu), n.dot(buv), -n.dot(bu)],
+            [nu.dot(bv), nv.dot(bv), n.dot(buv), n.dot(bvv), -n.dot(bv)],
+        ];
+        let [du, dv, ds, dt] = solve4(m)?;
+        uv = [
+            inside(e[0], Point2::new(uv[0].x + du, uv[0].y + dv)).0,
+            inside(e[1], Point2::new(uv[1].x + ds, uv[1].y + dt)).0,
+        ];
+        moved = (au * du + av * dv)
+            .length()
+            .max((bu * ds + bv * dt).length());
+    }
+    None
+}
+
 /// The pin's boundary start point on a rim of a pair (`find_boundary_start_points_under`: the
 /// local solve of a surface's natural boundary curve against the other surface, from the
 /// middles of a leaf pair of the two): the point where the side of piece `on` (0 or 1) at its

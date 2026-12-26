@@ -2400,3 +2400,70 @@ fn a_search_that_lands_on_no_start_owes_its_empty_answer() {
     );
     assert_eq!(owed, Owed::InteriorStart);
 }
+
+/// A small loop beside another curve, in the search of pairs with no plans (row PF9780): two sheets
+/// cross along a line near `x = 55` and share a closed lens 1e-3 deep about (25, 13), on a knot line
+/// of one and off every middle of a piece. The search landed on the long curve alone and answered it
+/// with nothing said of the lens. (No pair asked by the front door is known to come here and be
+/// answered with a second curve; the search is asked itself.)
+#[test]
+fn a_search_that_finds_one_curve_keeps_the_small_loop_beside_it() {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    // The heights over `x` and their slopes at each knot, 12.5 apart; the lens is at the third.
+    const STEP: f64 = 12.5;
+    let heights = [
+        (-2.0, 0.0),
+        (-1.0, 0.1),
+        (1e-3, 0.0),
+        (-1.0, -0.1),
+        (-1.0, 0.1),
+        (1.0, 0.0),
+    ];
+    let mut along = vec![(0.0, heights[0].0)];
+    let mut knots = vec![0.0];
+    for (k, w) in (0_u8..).zip(heights.windows(2)) {
+        let (x, [(p, dp), (q, dq)]) = (f64::from(k) * STEP, [w[0], w[1]]);
+        knots.extend([x; 3]);
+        along.push((x + STEP / 3.0, p + dp * STEP / 3.0));
+        along.push((x + 2.0 * STEP / 3.0, q - dq * STEP / 3.0));
+        along.push((x + STEP, q));
+    }
+    let end = STEP * 5.0;
+    knots.extend([end; 4]);
+    // `(y - 13)^2 / 50` over `y` from 0 to 40, taken off.
+    let across = [(0.0, 169.0), (20.0, -351.0), (40.0, 729.0)];
+    let net = |rows: &[(f64, f64)], ku: Vec<f64>, off: f64| {
+        let points = (rows.iter())
+            .flat_map(|&(x, z)| across.map(|(y, w)| [x, y, z - off * w / 50.0]))
+            .collect();
+        let s = NurbsSurface::new(
+            KnotVector::new(if rows.len() == 2 { 1 } else { 3 }, ku).unwrap(),
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 40.0, 40.0, 40.0]).unwrap(),
+            Net::new(rows.len(), 3, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(s.unwrap()))
+    };
+    let bumps = net(&along, knots, 1.0);
+    let flat = net(&[(0.0, 0.0), (end, 0.0)], vec![0.0, 0.0, end, end], 0.0);
+    let e = Extent2d::from_bounds(0.0, 0.0, end, 40.0).unwrap();
+    for [a, b] in [[&bumps, &flat], [&flat, &bumps]] {
+        let got = super::searched(
+            [a, b],
+            [&e, &e],
+            [Accuracy::ZERO; 2],
+            res(),
+            zone(),
+            super::Rule::SAMPLED,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let (t, _) = got.unwrap().expect("the search answers");
+        let closed: Vec<bool> = (t.branches.iter())
+            .map(|b| matches!(b.ends, super::Ends::Closed))
+            .collect();
+        assert_eq!(closed.len(), 2, "{closed:?}");
+        assert_eq!(closed.iter().filter(|c| **c).count(), 1, "{closed:?}");
+    }
+}
