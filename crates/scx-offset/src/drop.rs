@@ -255,7 +255,7 @@ fn tangent_supports(body: &Brep, f: FaceId) -> Option<BTreeSet<FaceId>> {
 ///
 /// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`].
 fn in_a_corner<'a>(
-    face: scx_brep::Face<'a>,
+    face: Face<'a>,
     around: impl Iterator<Item = scx_brep::Edge<'a>>,
     rails: &[FaceId],
     budget: &mut Budget,
@@ -999,7 +999,7 @@ mod tests {
             let p = |k: i32| {
                 let a = (45.0 + turn + 90.0 * f64::from(k)).to_radians();
                 let h = 800f64.sqrt();
-                Point2::new(h * scx_num::fmath::cos(a), h * scx_num::fmath::sin(a))
+                Point2::new(h * fmath::cos(a), h * fmath::sin(a))
             };
             scx_make::loft::Section::new(
                 at([0.0, 0.0, z]),
@@ -1079,7 +1079,7 @@ mod tests {
         let made = b.face(round).unwrap().surface().clone();
         let used = |s: &Surface, by: f64| {
             [by, -by].map(|along| {
-                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 super::whole(s, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
             })
         };
@@ -1126,7 +1126,7 @@ mod tests {
             let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
             let s = made.transformed(&a).unwrap().0;
             for along in [0.5, 5.0, -0.5, -5.0] {
-                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
                 let along = Length::from_mm(along);
                 assert!(!super::whole(&s, along, 1e-6, &mut budget, &stop).unwrap());
             }
@@ -1144,7 +1144,7 @@ mod tests {
         let by = Affine::uniform_scaling(Point3::ORIGIN, 1.4).unwrap();
         let placed = b.face(round).unwrap().surface().transformed(&by).unwrap().0;
         let used = |along: f64| {
-            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             super::whole(&placed, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
         };
         assert!(![mean, -mean].map(used).contains(&true));

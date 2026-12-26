@@ -4360,7 +4360,7 @@ fn build(
         let vertex = draft.add_vertex(VertexRecord::new(far)).map_err(table)?;
         let from = Origin::Offset(Entity::Vertex(v));
         draft.derive(vertex, from).map_err(lineage)?;
-        let to = nv.get(&v).copied().ok_or_else(defect)?;
+        let to = nv.get(&(v, 0)).copied().ok_or_else(defect)?;
         let short = straight(draft, [far, near], [vertex, to])?;
         draft.derive(short, from).map_err(lineage)?;
         let up = if kept_low {
