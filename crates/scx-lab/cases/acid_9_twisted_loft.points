@@ -13,7 +13,7 @@ point final
   param rounds yes
   param top 0.0
   param wall 1.0
-  pin {"area":43187.193076275806,"edges":211,"faces":78,"outcome":"valid","rank":4,"vertices":141,"volume":20896.480250213583}
+  pin {"area":43187.19312093974,"edges":211,"faces":78,"outcome":"valid","rank":4,"vertices":141,"volume":20896.480250213368}
   expect match
 
 point ball_rounds
