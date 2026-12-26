@@ -187,9 +187,9 @@ fn findings_as_input(
 
 /// Every case the pin builds builds under `proofs` and takes off the pin's volume (1e-8
 /// relative). Its Full check finds nothing but the input's own pinch (PF4742), and leaves
-/// undecided only what the input left (the pinch's radial orders). Under Prove 8 3 18 26 r 2/2 left
-/// its two smooth corners too (row PF8099) until the section of level tubes of one radius was read
-/// in closed form (issue #636); PF4758's pairs, once left there, are decided as well.
+/// undecided only what the input left (the pinch's radial orders). Every smooth corner is proved:
+/// row PF8099's two (8 3 18 26, r 2/2) by the trims' finer lifts (row PF9681) and by the closed form
+/// of level tubes of one radius (issue #636), which decides PF4758's pairs too.
 fn builds_as_the_pin(proofs: Proofs) {
     // consecutive cases share their input body (they differ in r2): its Full check and volume
     // are read once per input
