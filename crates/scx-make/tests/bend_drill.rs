@@ -139,7 +139,8 @@ fn right(sheet: &Sheet, d: f64, offs: &[f64], lumps: usize) {
                     how: Removal::Opened,
                 };
                 let said = done.report.warnings.iter().any(|w| w.kind == opened);
-                assert_eq!(said, off.abs() < 2e-5 && lumps == 1, "{at}");
+                // as deep as the zone the drill and the flange cross at two places, and nothing is opened
+                assert_eq!(said, off.abs() < 1e-5 && lumps == 1, "{at}");
             });
         }
     }
@@ -152,7 +153,7 @@ fn right(sheet: &Sheet, d: f64, offs: &[f64], lumps: usize) {
 fn a_drill_along_a_flange_to_its_bend_leaves_each_end_its_own_vertex() {
     let thin = |r| Sheet { t: 1., r, out: 60. };
     for d in [3., 2.5, 4.] {
-        right(&thin(2.), d, &[0., 1e-7, 1e-6, 1e-5, 1e-4], 1);
+        right(&thin(2.), d, &[0., 1e-7, 1e-6, 9.99999e-6, 1e-5, 1e-4], 1);
     }
     right(&thin(2.), 3., &[-1e-7, -1e-6, -1e-4], 1);
     // a bend wider than the drill, and a thicker sheet
