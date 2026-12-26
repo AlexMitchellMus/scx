@@ -176,6 +176,28 @@ fn a_round_that_no_longer_joins_its_walls_is_refused() {
     }
 }
 
+/// A bore of 4 about (8, 6) in the L: it touches one wall, cuts the other, and leaves the piece of
+/// their corner behind it. Closed and cut again it would lose that piece.
+#[test]
+fn a_bore_with_the_corner_behind_it_is_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let points = [
+        [10., 6. - f64::sqrt(12.)],
+        [10., -10.],
+        [20., -10.],
+        [20., 32.],
+        [-10., 32.],
+        [-10., 10.],
+        [8., 10.],
+    ];
+    let b = prism(&points, ([8., 6.], Sense::Reversed), 0., cx);
+    for by in [[0.1, 0.], [-0.5, -0.5], [0.3, 0.3]] {
+        assert!(moved(&b, by, 0., cx).is_err(), "{by:?}");
+    }
+}
+
 /// A bore that took the corner of a block, both walls cut, is still moved as a bore.
 #[test]
 fn a_bore_opened_at_a_corner_still_moves() {

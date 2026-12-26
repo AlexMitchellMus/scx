@@ -172132,3 +172132,30 @@ on its rim, which the kernel's search has already read.
 - PF8542's opened body and the planar Boolean are not touched. The Boolean still answers `Defect` to two operands whose shallow sides lie within the zone and cross a third line farther apart.
 - Tests: scx-planar `an_opened_corner_is_pinched_where_it_was_whichever_sides_were_moved`, `a_loose_outline_pinches_at_the_middle_of_two_corners_past_the_zone`, `a_group_of_starts_that_is_no_pair_is_read_from_the_first_of_them` (three groups, as main reads each from every start and both ways round); scx-boolean `corner_on_side`, 315 cuts (triangles of four widths with the corner 0 to 0.1 mm either side of the plate's side, a lopsided one, two arcs, the rim of a disc; five places, turned and up to 3.6 m off), each read from both faces and crossed by two lines.
 - sampled, retries, slow-downs, forgone: none.
+### PF9505 as built (12-26)
+
+**A fillet moved alone keeps its material.** An L, its inside edge rounded 4 (17268.672588), only the round's cylinder moved 0.1 along both walls: main answered 17195.247650, the corner sharp with a groove in each wall, clean at Full and without a warning. The closed form and the pin give 17255.248763.
+
+- Cause: `direct/feature.rs` took any cylinder between two walls of a prism for a bore opened into a notch (`open_bore`). It closed it, which takes a fillet's material away, and cut the whole circle at the new place. In main since d2724ea6ef (12-20).
+- The pin has no such route: it moves every face by one local edit (`local_operation_simple`). `corner_round` now reads, before anything is built, whether the two flat sides touch the circle or run on behind it, and meet past it. Such a round goes to the local edit, whose crossings PF9428's `round_sides` chooses.
+- A round moved so far that its axis is no longer before the corner along both sides is refused (`TopologyChanges`), inside corners and outside ones. The local edit ran the sides on past their corner to the far side of the circle: a round of 1 on the block moved 2 along one wall gave 8067.123890.
+- A bore opened into a notch is closed and cut again only where its sides run into the circle and meet inside it, or are one plane. Otherwise closing it loses the piece before the corner, and it is refused.
+- The round end of a slot, which its sides touch, moves along the slot. It was refused.
+- **Table** (7442 requests; 228 bores whose body or control could not be made are left out), sizes 1, 4 and 8, moves 0.001 to 3 each way, even and uneven, also turned 37 degrees; right / wrong / refused. "Wrong" counts a body where the round has left its walls:
+  | | requests | main | now |
+  |---|---|---|---|
+  | fillet, ends open | 294 | 0 / 286 / 8 | 124 / 0 / 170 |
+  | fillet, another fillet at the notch's other corner | 294 | 0 / 286 / 8 | 124 / 0 / 170 |
+  | fillet, a step at one end | 294 | 0 / 284 / 10 | 124 / 0 / 170 |
+  | fillet against a wall, one end or both | 588 | 144 / 152 / 292 | 248 / 0 / 340 |
+  | round on an outside edge | 294 | 72 / 76 / 146 | 124 / 0 / 170 |
+  | the same six by `move_faces` | 882 | 0 / 428 / 454 | 0 / 0 / 882 |
+  | the same six on nets, promotion on and off | 588 | 0 / 0 / 588 | 0 / 0 / 588 |
+  | bevels | 2352 | 2060 / 0 / 292 | 2060 / 0 / 292 |
+  | opened bores: one flat, a corner, an oblique side, a step, a leaning cap, a slot's floor | 1496 | 1432 / 0 / 64 | 1432 / 0 / 64 |
+  | slot ends and keyholes | 132 | 0 / 0 / 132 | 12 / 0 / 120 |
+
+  No right body is lost. The outside edges and the fillets against a wall are PF9428's gain, but for the moves past a wall. Volumes by closed form, the bores' by Booleans; every body built is clean at Full; Sample gives the same volumes.
+- Still refused by name where the pin builds: `move_faces` on a round alone (`TouchesBlend`); a round moved off one wall and along the other, for which the pin leaves a ledge (17276.672588 at 0.1). A round on nets is refused too; the pin was not asked.
+- pin (0b976da3bc, every fix on), 25 moves of the round of 4 on the L and on the block: right for moves into the corner, but for two uneven ones (docs/12 `a-round-moved-unevenly-takes-the-far-crossing`); refused off both walls and used up.
+- Tests: scx-offset `moved_fillet.rs` (6). sampled: none. retries: none. slow-downs: none known; the reading is a few products on one face's edges, not measured.
