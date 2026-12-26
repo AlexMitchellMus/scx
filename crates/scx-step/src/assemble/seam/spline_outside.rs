@@ -15,21 +15,23 @@ use scx_brep::EdgeId;
 use scx_num::cert::Owed;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
 use super::{Lifted, Seam, Work, poles, side_line, widest_free};
 use crate::assemble::{Assembler, Result};
 
 /// Whether `surface` is a spline that goes round one way and is proved to close at a pole at either
-/// end.
+/// end: all of each end within [`POLE`] of one point of it, by
+/// [`scx_nurbs_surface::NurbsSurface::iso_reach`], never by samples.
 ///
+/// It is the one test for a spline whose rim has two sides, of the face and of the faces beside it.
 /// [`poles`] reads a pole within a reach that grows with the distance from the origin, and an open
-/// spline far out has two of them. What closes all round is asked for its side, so here the reach is
-/// no more than `1e-9 (1 + size)`, the spline's own size, from end to end, for the distance: the same
-/// wherever the spline stands, but for the rounding of its numbers there.
+/// spline far out has two of them. Here where the spline stands may only take from the reach: the
+/// rounding of the points there is held against it. So no opening closes by being moved, and what
+/// closes near the origin is not known to somewhere past 1e6 mm out: at 4.5e6 mm that rounding is all
+/// of the reach. A spline this does not prove closed is read as if there were no such rule.
 pub(super) fn closed_spline(surface: &Surface) -> bool {
     let Surface::Nurbs(n) = surface else {
         return false;
@@ -39,27 +41,18 @@ pub(super) fn closed_spline(surface: &Surface) -> bool {
         [false, true] => [Boundary::UMin, Boundary::UMax],
         _ => return false,
     };
-    closes_at(n, sides).unwrap_or(false)
+    sides.into_iter().all(|side| {
+        let (uv, range) = side_line(n, side);
+        n.point(uv, [Approach::Above; 2])
+            .and_then(|p| n.iso_reach(side.along(), uv, range, p, POLE))
+            .is_ok_and(|held| held == Some(true))
+    })
 }
 
-fn closes_at(n: &NurbsSurface<3>, sides: [Boundary; 2]) -> Option<bool> {
-    let lines = sides.map(|side| (side, side_line(n, side)));
-    let [a, b] = lines.map(|(_, (uv, _))| n.point(uv, [Approach::Above; 2]).ok());
-    let ends = [a?, b?];
-    let [from, to] = ends.map(Point3::from);
-    let size = from.distance(to);
-    for ((side, (uv, range)), p) in lines.into_iter().zip(ends) {
-        let far = Point3::from(p).to_vec().length();
-        let reach = (1e-9 * (1.0 + size) + ROUNDING * far).min(1e-9 * (1.0 + far));
-        if n.iso_reach(side.along(), uv, range, p, reach).ok()? != Some(true) {
-            return Some(false);
-        }
-    }
-    Some(true)
-}
-
-/// The rounding of a point's numbers and of a spline's value there, relative.
-const ROUNDING: f64 = 64.0 * f64::EPSILON;
+/// How far, in mm, an end of a closed spline may reach from one point: the rounding of the numbers
+/// of a part up to 70 m across, and a ten-thousandth of the reading resolution. It is the least reach
+/// [`poles`] has anywhere, so whatever closes here has its two poles there, and a seam to them.
+const POLE: f64 = 1e-9;
 
 /// Whether `surface` is a ball, or a spline that closes as one: a rim on it bounds a face on
 /// either side.
@@ -189,41 +182,125 @@ mod tests {
     use std::sync::Arc;
 
     use scx_nurbs::KnotVector;
-    use scx_nurbs_surface::Net;
+    use scx_nurbs_surface::{Net, NurbsSurface};
 
     use super::*;
 
-    /// A square spindle of straight sides, its ends `open` wide, closes at them or does not wherever
-    /// it stands and whichever parameter goes round it.
-    #[test]
-    fn a_spline_closes_at_its_poles_wherever_it_stands() {
+    const FAR: f64 = (1_u64 << 30) as f64;
+
+    /// A square spindle of straight sides, `size` from its waist to either end, its ends `open` wide,
+    /// each point placed by `place`; `swapped` has the other parameter go round it.
+    fn spindle(
+        size: f64,
+        open: f64,
+        swapped: bool,
+        place: impl Fn([f64; 3]) -> [f64; 3],
+    ) -> Surface {
         let knots = |k: &[f64]| KnotVector::new(1, k.to_vec()).unwrap();
         let round = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 0.0)];
         let around = [0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0];
         let along = [0.0, 0.0, 1.0, 2.0, 2.0];
-        for far in [0.0, 1.0, 1e3, 1e6] {
-            for (open, want) in [(0.0, true), (1e-10, true), (1e-6, false), (5e-4, false)] {
-                let at = |i: usize, j: usize| {
-                    let (x, y) = round[i];
-                    let (r, z) = [(0.5 * open, -1.0), (1.0, 0.0), (0.5 * open, 1.0)][j];
-                    [far + r * x, r * y - far, far + z]
+        let at = |i: usize, j: usize| {
+            let (x, y) = round[i];
+            let (r, z) = [(0.5 * open, -size), (1.0, 0.0), (0.5 * open, size)][j];
+            place([r * x, r * y, z])
+        };
+        let points = if swapped {
+            (0..15).map(|k| at(k % 5, k / 5)).collect()
+        } else {
+            (0..15).map(|k| at(k / 3, k % 3)).collect()
+        };
+        let ([u, v], [rows, columns], axis) = if swapped {
+            ([&along[..], &around[..]], [3, 5], ParamAxis::V)
+        } else {
+            ([&around[..], &along[..]], [5, 3], ParamAxis::U)
+        };
+        let net = Net::new(rows, columns, points).unwrap();
+        let n = NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
+        Surface::Nurbs(Arc::new(n.with_period(axis).unwrap()))
+    }
+
+    /// `p` turned about two axes, by angles whose sine and cosine are not whole.
+    fn turned([x, y, z]: [f64; 3]) -> [f64; 3] {
+        let [x, y] = [0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y];
+        let (c, s) = (5.0 / 13.0, 12.0 / 13.0);
+        [c * x - s * z, y, s * x + c * z]
+    }
+
+    /// Every way the spindles below are placed, `far` out: along each axis and all three, as drawn,
+    /// turned and then moved, and moved and then turned.
+    fn places(far: f64) -> Vec<(String, impl Fn([f64; 3]) -> [f64; 3])> {
+        let ways = [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, -1.0, 1.0],
+        ];
+        let mut out = Vec::new();
+        for way in ways {
+            for turn in 0..3 {
+                let place = move |p: [f64; 3]| {
+                    let p = if turn == 1 { turned(p) } else { p };
+                    let p: [f64; 3] = core::array::from_fn(|k| far * way[k] + p[k]);
+                    if turn == 2 { turned(p) } else { p }
                 };
-                for swapped in [false, true] {
-                    let points = if swapped {
-                        (0..15).map(|k| at(k % 5, k / 5)).collect()
-                    } else {
-                        (0..15).map(|k| at(k / 3, k % 3)).collect()
-                    };
-                    let ([u, v], [rows, columns], axis) = if swapped {
-                        ([&along[..], &around[..]], [3, 5], ParamAxis::V)
-                    } else {
-                        ([&around[..], &along[..]], [5, 3], ParamAxis::U)
-                    };
-                    let net = Net::new(rows, columns, points).unwrap();
-                    let n = NurbsSurface::new(knots(u), knots(v), net, None).unwrap();
-                    let sheet = Surface::Nurbs(Arc::new(n.with_period(axis).unwrap()));
-                    let got = closed_spline(&sheet);
-                    assert_eq!(got, want, "far {far}, open {open}, swapped {swapped}");
+                out.push((format!("{far} along {way:?}, turn {turn}"), place));
+            }
+        }
+        out
+    }
+
+    /// An end that is open near the origin is open wherever the spline is moved or turned, whichever
+    /// parameter goes round it. Read by the distance from the origin these closed on the way out.
+    #[test]
+    fn an_open_spline_stays_open_wherever_it_stands() {
+        let open = [
+            (1.0, 2.5e-9),
+            (1.0, 1e-8),
+            (1.0, 1e-6),
+            (1.0, 1.2e-5),
+            (1.0, 5e-4),
+            (1e5, 2.5e-9),
+            (1e5, 5e-5),
+        ];
+        for far in [0.0, 1.0, 10.0, 1e3, 1e6, 4e6, FAR, 64.0 * FAR, 1e4 * FAR] {
+            for (place, at) in places(far) {
+                for (size, open) in open {
+                    for swapped in [false, true] {
+                        let closed = closed_spline(&spindle(size, open, swapped, &at));
+                        assert!(
+                            !closed,
+                            "size {size}, open {open}, {place}, swapped {swapped}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends that are a point, or a rounding from it, close out to 1e6 mm. From 1e7 mm on the points'
+    /// own rounding is over the reach and nothing is said to close, a point itself neither.
+    #[test]
+    fn a_spline_closes_at_its_poles_until_rounding_hides_them() {
+        for (far, want) in [
+            (0.0, true),
+            (1.0, true),
+            (10.0, true),
+            (1e3, true),
+            (1e6, true),
+            (1e7, false),
+            (FAR, false),
+            (64.0 * FAR, false),
+        ] {
+            for (place, at) in places(far) {
+                for (size, open) in [(1.0, 0.0), (1.0, 1e-10), (1e5, 0.0), (1e5, 1e-10)] {
+                    for swapped in [false, true] {
+                        let sheet = spindle(size, open, swapped, &at);
+                        let case = format!("size {size}, open {open}, {place}, swapped {swapped}");
+                        assert_eq!(closed_spline(&sheet), want, "{case}");
+                        // What closes has the poles its seam is built to.
+                        assert!(!want || super::super::closed_at_two_poles(&sheet), "{case}");
+                    }
                 }
             }
         }
