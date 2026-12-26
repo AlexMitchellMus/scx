@@ -12,6 +12,7 @@ use scx_curve::Curve2;
 use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1089,21 +1090,57 @@ pub(super) fn cylinder_exact(
 
 /// The side of `plane` the axis of `k` is on over the heights its face over `se` shares with the
 /// plane's over `pe`: `true` where the normal points. The distance is linear along the axis, so the
-/// two ends of that stretch, the ones [`cylinder`] reads the depth at, hold it; what the axis does
-/// past them, at its origin too, does not count. `None` where the faces share no height, the axis
-/// crosses the plane there, or an end is as near the plane as its distance is rounded.
+/// two ends of a stretch hold it; what the axis does past the shared one, at its origin too, does not
+/// count. Asked over the stretch [`cylinder`] reads the depth at, and over one that holds the true
+/// one ([`heights_held`]): far out the first can miss a part of it, the part where the axis crosses.
+/// `None` where the faces share no height, the axis crosses the plane there, or an end is as near the
+/// plane as its distance is rounded.
 pub(super) fn axis_side(k: &Cylinder, se: &Extent2d, plane: &Plane, pe: &Extent2d) -> Option<bool> {
     let axes = Axes::new(k.frame(), k.sense());
     let (n, p0) = (*plane.frame().z(), plane.frame().origin());
-    let (nz, d) = (axes.local_vec(n)[2], n.dot(p0 - axes.o));
+    let apart = [
+        Ivl::difference(p0.x, axes.o.x),
+        Ivl::difference(p0.y, axes.o.y),
+        Ivl::difference(p0.z, axes.o.z),
+    ];
+    let along = |[x, y, z]: [Ivl; 3], w: Vec3| x * w.x.into() + y * w.y.into() + z * w.z.into();
+    let (nz, d) = (
+        along([n.x, n.y, n.z].map(Ivl::from), axes.z),
+        along(apart, n),
+    );
     let (_, face) = step_bounds(|p| k.to_step(p), se);
-    let shared = cut_heights(face, heights(&axes, plane, pe))?;
-    let [low, high] = shared.map(|v| {
-        let rounding = gamma(8) * ((p0 - axes.o).length() + v.abs());
-        let off = nz * v - d;
-        (off.abs() > rounding).then_some(off > 0.0)
+    let read = cut_heights(face, heights(&axes, plane, pe))?;
+    let held = cut_heights(face, heights_held(&axes, along(apart, axes.z), plane, pe))?;
+    let size = (p0 - axes.o).length();
+    let mut sides = [read, held].into_iter().flatten().map(|v| {
+        let rounding = gamma(8) * (size + v.abs());
+        let off = nz * v.into() - d;
+        if off.lo > rounding {
+            Some(true)
+        } else if off.hi < -rounding {
+            Some(false)
+        } else {
+            None
+        }
     });
-    (low? == high?).then_some(high?)
+    let side = sides.next()??;
+    sides.all(|other| other == Some(side)).then_some(side)
+}
+
+/// [`heights`] rounded outward, `from` the height of the plane's origin over the axes': that
+/// difference and the two terms of the plane's own parameters, no point of the plane between them.
+/// Such a point far out is rounded to the grid of its coordinates, and with it a face's end nearer the
+/// origin than that grid is wide.
+fn heights_held(axes: &Axes, from: Ivl, plane: &Plane, pe: &Extent2d) -> [f64; 2] {
+    let f = plane.frame();
+    let term = |t: Vec3, lo: f64, hi: f64| {
+        let slope = Ivl::from(t.x) * axes.z.x.into()
+            + Ivl::from(t.y) * axes.z.y.into()
+            + Ivl::from(t.z) * axes.z.z.into();
+        slope * Ivl::new(lo, hi)
+    };
+    let all = from + term(*f.x(), pe.x_min(), pe.x_max()) + term(*f.y(), pe.y_min(), pe.y_max());
+    [all.lo, all.hi]
 }
 
 /// Whether [`cylinder`] reads `plane` over `pe` against `k` over `se` within `tol`, a lens under

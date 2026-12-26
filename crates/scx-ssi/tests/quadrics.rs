@@ -2320,6 +2320,30 @@ fn an_axis_is_on_the_side_it_keeps_over_the_shared_heights() {
     }
 }
 
+/// PF6252: an axis at 45 degrees that crosses the plane's face `g` inside its edge has no side, at the
+/// world's origin and 2^40 out, where the face's far edge rounds onto its frame's origin and the
+/// stretch left is all on one side. With the crossing off the face it has one, at both places.
+#[test]
+fn an_axis_that_crosses_a_face_far_out_is_on_no_side_of_it() {
+    let g = 1.0 / 65_536.0;
+    let along = v(1.0, 0.0, 1.0).normalized().unwrap().as_vec();
+    for out in [0.0, 1_099_511_627_776.0] {
+        for up in [1.0, -1.0] {
+            for (u0, side) in [(-3.0 * g, None), (0.25, Some(up > 0.0))] {
+                let x = v(1.0, 0.0, 0.0);
+                let f = frame(p(out, 0.0, 0.0), v(0.0, 0.0, up), x);
+                let flat = plane_side(f, [u0, 1.0], [-1.0, 1.0]);
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    let f = frame(p(out, 0.0, g), along, v(0.0, 1.0, 0.0));
+                    let rod = cylinder(f, 0.01, sense, [0.0, TAU], [-1.0, 1.0]);
+                    let what = format!("{out} out, up {up}, from {u0}, {sense:?}");
+                    assert_eq!(axis_side_of(&rod, &flat), side, "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// [`analytic::axis_side`] of a cylinder and a plane.
 fn axis_side_of(rod: &Side, flat: &Side) -> Option<bool> {
     let (Surface::Cylinder(k), Surface::Plane(q)) = (&rod.surface, &flat.surface) else {

@@ -1344,7 +1344,7 @@ pub fn plane_crosses_cylinder(
 
 /// The side of `plane` over `pe` the axis of `k` over `ke` keeps to along the heights both faces
 /// share, `true` where the plane's normal points: read at the two ends of that stretch, as the
-/// section reads its depth. `None` where no one side is established: no height is shared, the
+/// section reads its depth, and at the ends of one rounded outward. `None` where no one side is established: no height is shared, the
 /// axis crosses the plane there, or stands off it by no more than rounding.
 #[must_use]
 pub fn axis_side(k: &Cylinder, ke: &Extent2d, plane: &Plane, pe: &Extent2d) -> Option<bool> {

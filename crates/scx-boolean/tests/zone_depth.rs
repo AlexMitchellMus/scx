@@ -236,6 +236,21 @@ fn a_rod_as_deep_as_the_resolution_and_its_rounding_joins_the_block() {
         let op = BooleanOp::Subtract;
         let body = hold([&block, &rod], op, 1, want, shared[0], doc, &what);
         assert!(body.removed().is_empty(), "{what}");
+        // The end arcs hang below the top by the depth as built. What is recorded for them bounds that,
+        // by no more than the search's width there: 4e-12 of one and the largest coordinate.
+        let gap = r - f.origin().z;
+        let recorded: Vec<f64> = body
+            .edges()
+            .filter_map(|e| e.accuracy().map(|a| a.acc.length().mm()))
+            .collect();
+        assert!(!recorded.is_empty(), "{what}");
+        for bound in recorded {
+            let past = bound - gap;
+            assert!(
+                (0.0..=4e-12 * (1.0 + 20.0)).contains(&past),
+                "{what}: {past:e} past the gap"
+            );
+        }
     }
 }
 
