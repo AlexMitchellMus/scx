@@ -401,8 +401,15 @@ pub(crate) fn by_section(
     let half = reading.bounds;
     let [_, y0, x1, y1] = half;
     let whole = [-x1, y0, x1, y1];
-    let Some((p, mut report)) = section_regions(body, &fr, fr.origin(), whole, &mut budget, cx)?
-    else {
+    let pointed = match (body.faces().next(), reading.sides.as_slice()) {
+        (Some(f), &[(side, _)]) if body.faces().len() == 1 => pointed(f, side, res),
+        _ => None,
+    };
+    let read = match pointed {
+        Some(p) => Some((vec![p], Report::empty(0))),
+        None => section_regions(body, &fr, fr.origin(), whole, &mut budget, cx)?,
+    };
+    let Some((p, mut report)) = read else {
         return Ok(None);
     };
     let (Some(right_box), Some(left_box)) = (rect(half, res), rect([-x1, y0, 0.0, y1], res)) else {
@@ -494,6 +501,64 @@ pub(crate) fn by_section(
     let (brep, changes) =
         transplant(body, &turned.body, &origins, cx).map_err(OffsetError::Defect)?;
     Ok(Some(Done::new(brep, changes, report.kind())))
+}
+
+/// The arc `f` turns about its chord, where `f` is that whole surface: a lemon, whose two points are
+/// the chord's ends and whose only other edge is its seam.
+fn lemon(f: Face<'_>, tol: f64) -> Option<ArcRevolution> {
+    let arc = arc_revolution(f.surface(), tol)?;
+    let half = arc.half_chord()?;
+    let foot = arc.centre - arc.axis * (arc.centre - arc.origin).dot(arc.axis);
+    let on_axis = arc.centre - (foot - arc.origin);
+    // its two points, and no edge but its seam between them
+    let (mut low, mut high) = (false, false);
+    for e in f.uses().map(scx_brep::Use::edge) {
+        if !matches!(e.shape(), scx_brep::EdgeShape::Collapsed) {
+            if e.fins().len() != 2 {
+                return None;
+            }
+            continue;
+        }
+        let at = (e.start().point() - on_axis).dot(arc.axis);
+        let off = (e.start().point() - on_axis - arc.axis * at).length();
+        if off > tol || (at.abs() - half).abs() > tol {
+            return None;
+        }
+        (low, high) = (low || at < 0.0, high || at > 0.0);
+    }
+    (low && high).then_some(arc)
+}
+
+/// Whether `body` is a lemon ([`lemon`]) and is asked to grow by `d`: its points have no one
+/// normal, so no offset of its surface is its offset's face there. Each point grows to a cap of a
+/// ball, as the pin's does, and its meridian's rounded offset is the body whichever join is asked:
+/// it has no edge between two faces to extend (row `PF9352`).
+pub(crate) fn past_its_points(body: &Brep, f: FaceId, d: Length) -> bool {
+    let mut faces = body.faces();
+    let (Some(only), None) = (faces.next(), faces.next()) else {
+        return false;
+    };
+    only.id() == f && d.mm() > 0.0 && lemon(only, body.resolution().zone().mm()).is_some()
+}
+
+/// The section of a lemon ([`lemon`]) by a plane holding its axis, read off its one face: the arc
+/// and its mirror between the two points. The section Boolean does not cut a face at such a point.
+fn pointed(f: Face<'_>, side: Side, res: scx_num::units::Resolution) -> Option<Region> {
+    let half = lemon(f, res.zone().mm())?.half_chord()?;
+    let Side::Circle {
+        c, inside: true, ..
+    } = side
+    else {
+        return None;
+    };
+    let (low, high) = (Point2::new(0.0, c[1] - half), Point2::new(0.0, c[1] + half));
+    let arc = |x: f64, from, to| Segment::arc(Point2::new(x, c[1]), from, to, Sense::Forward);
+    Region::new(
+        vec![arc(c[0], low, high), arc(-c[0], high, low)],
+        Vec::new(),
+        res,
+    )
+    .ok()
 }
 
 /// Every face of a prism offset inward by `d < 0` with [`Join::Extend`], read in its
@@ -1670,22 +1735,28 @@ fn add_side(
     }
 }
 
-/// A procedural revolution whose generator is a circular arc in a plane holding the axis (an
-/// arc turned about a line in its plane: a barrel's side, a spindle torus's part), `None` for
-/// any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
+/// A revolution, procedural or as a net, whose generator is a circular arc in a plane holding
+/// the axis (an arc turned about a line in its plane: a barrel's side, a spindle torus's part),
+/// `None` for any other surface: the generator as NURBS (exact for a conic) proved a circular arc within
 /// `tol` ([`scx_curve::Curve::as_arc`], the pin's `create_analytic_curve` read-back).
 fn arc_revolution(s: &Surface, tol: f64) -> Option<ArcRevolution> {
-    let Surface::Procedural(p) = s else {
-        return None;
+    let (n, o, axis) = match s {
+        Surface::Procedural(p) => {
+            let scx_surface::Definition::Revolution(r) = p.definition() else {
+                return None;
+            };
+            (r.generator_nurbs()?, r.origin(), r.axis().as_vec())
+        }
+        // The same surface held as a net (row `PF9352`).
+        Surface::Nurbs(n) => {
+            let r = scx_surface::net_revolution(n).filter(|r| r.gap <= tol)?;
+            (r.meridian, r.centre, r.axis)
+        }
+        _ => return None,
     };
-    let scx_surface::Definition::Revolution(r) = p.definition() else {
-        return None;
-    };
-    let n = r.generator_nurbs()?;
     let domain = n.domain();
     let curve = scx_curve::Curve::Nurbs(std::sync::Arc::new(n));
     let (circle, _) = curve.as_arc(domain, tol)?;
-    let (o, axis) = (r.origin(), r.axis().as_vec());
     let fr = circle.frame();
     let (centre, plane) = (fr.origin(), fr.z().as_vec());
     let radius = circle.radius().mm();
@@ -1718,6 +1789,15 @@ struct ArcRevolution {
     rho: f64,
     /// The circle's radius.
     radius: f64,
+}
+
+impl ArcRevolution {
+    /// Half the chord the circle cuts from the axis; `None` where its centre is not past the axis
+    /// or it does not reach it.
+    fn half_chord(&self) -> Option<f64> {
+        let left = self.radius * self.radius - self.rho * self.rho;
+        (self.rho < 0.0 && left > 0.0).then(|| left.sqrt())
+    }
 }
 
 /// The reading of a body of revolution (module docs), or `None`.

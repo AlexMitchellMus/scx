@@ -156,9 +156,10 @@ fn offset_unsaid(
     // outside the axis turned, chosen by geometry before anything is built (the pin's
     // `offset_faces_with` -> `torus_grown_past_its_hole`, #34708). A body with no edges has no
     // join to choose, so the section's round join is the move; the face-by-face move keeps
-    // the tube crossing itself through the axis, and refuses.
+    // the tube crossing itself through the axis, and refuses. So is a lemon grown past its two
+    // points (`past_its_points`, row PF9352), which has no edge to extend either.
     if let [(f, d)] = asks
-        && past_its_hole(body, *f, *d)
+        && (past_its_hole(body, *f, *d) || crate::regions::past_its_points(body, *f, *d))
         && let Some(mut done) = crate::regions::by_section(body, asks, Join::Round, cx)?
     {
         done.settle(cx.scratch, mark);
