@@ -161947,7 +161947,7 @@ each. At 9.9999 as at 9.9.
 - **An outline that is not told** is not paired: one with a wall that stays a spline (its corners alone do not say which stretch
   of it is cut), or with an edge on a round wall that is no circle, ellipse or rational quadratic (by reading, no body of it was run). So is
   one with a net wall that is not matched at the other mouth (two nets of one wall may be written in two ways), unless the two are proved to be
-  two cuts (`two_cuts`): every wall of both runs exactly along one line in its stored numbers, the same for all (a plane holds it, a cylinder's axis and every ruling are parallel to it), and seen along it the places of the two whole mouths, a spline's by all its control points, lie strictly apart. The cut goes on
+  two cuts (`two_cuts`; how, see PF9064 as built). The cut goes on
   along the face's normal from a mouth its walls are shown square to, as before; reached at a mouth it leans to it is refused by name
   (`BoreNotCarried`), until PF8968 builds it. An upright slot with a spline side under a wall leaning 1 in 3, 0.5 wide at 1 from the edge: right at 2.37 and refused
   at 2.38, the wall's mouth being 2.3717 from the edge. Main goes on right to 2.7 and silently loses 0.001107 at 2.8, 0.032513 at 3, 0.939311 at 4.
@@ -170066,3 +170066,30 @@ chamfered 1, on nets: refused `blend_unrolled` in both modes, promotion on or of
   closed with chamfer 1.5 and wall 3 (`Unresolved`), closed with chamfer 3 and walls 1.5 and 2 (`Stalled`), and open below with chamfer 1.5 and wall 1.5 (`Stalled`). All four are clean under Sample. They were refused before.
 - The blended faces are the same bits wherever they were read. Moved faces are fitted over the margin too, so their nets change: by 3.3e-6 mm at most on the leaned block at walls 1 to 4.
 - Tests: scx-offset `chamfer_run_on.rs` (2), and scx-blend's test of the stop. sampled: none new. retries: none. slow-downs: not measured.
+## PF9064 as built (12-25): two mouths of two cuts, told on a part turned off its axes
+
+- **The fault.** Two cuts in one chamfered corner, one of them with a wall that stays a net, are two only where that is proved
+  (PF8843). The proof asked that every wall of both follow one line exactly in its stored numbers. On a part turned off its axes each
+  wall is rounded by itself, so no such line is stored, and a chamfer that reaches the leaning mouth was refused, `BoreNotCarried`.
+- **The witness** (`two_cuts`), two things together:
+  1. Each mouth opens one closed ring of walls that ends by itself (`ring_of`). Every edge of every wall is the mouth's, lies between
+     two of the walls, or belongs to one loop of one face. That face is the cut's own floor, or is flat with the whole body behind it
+     (`behind`, read from the edges, all faces being flat or of straight rulings), so that what leaves there has left the body. No edge
+     may be stored more than the zone past that face, and one whose record, or that of an end or a pcurve, is looser than the zone must
+     stand clear of the face by it: a loose record never excuses an obstruction. A
+     step, a branch, or another cut the ring runs into leaves an edge not accounted for, and nothing is claimed.
+  2. Each ring, carried on straight over all the way there is between the two, stays strictly apart from the other's
+     (`Ring::carried`): its ends' places, and as much more as the steepest of its lines goes. The lines are the edges
+     its walls meet in, read from end to end with their accuracy, a cylinder's axis and a net's rulings. The rulings at a net's control
+     points bound those between only where they all go one way along the direction asked and the face keeps to the knots' domain
+     (`lean`); one family of rulings that does not is left out, and a net with none left is not told.
+- **Why the first is not enough.** One straight cut across the open corner leaves a closed ring on either side of it, each with an end of
+  its own: a slot drilled from 3 under the floor to 8 up in the wall has two floors. It is one cut, and is refused as one.
+- **Why the second is not enough.** A tool that jogs between its mouths, by ramps that meet neither, has two mouths apart however they
+  are looked at. The first form of this row bounded the ends' difference by the area the walls at the mouths show, left such ramps out, and took it for
+  two. So did PF8843's exact line where the jog's shoulders are exactly parallel.
+- **The convention.** A cut goes on straight across the open corner. The body holds nothing of it there, so a cut that jogs in the open
+  air can not be known, and its two mouths are taken for two cuts'.
+- **Still refused by name:** mouths that touch, cross or lie in one line along the walls; mouths closer than the ends' accuracy, carried on, can tell;
+  a ring that does not close or end by itself; a body with a face that is neither flat nor of straight rulings, where a ring
+  has no floor of its own.
